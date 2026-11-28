@@ -277,11 +277,124 @@ static class ControlCenterTests {
         }
     }
 
+    static void MenuParityControlsAndActions() {
+        using (var f = new Fixture("graphite", "dark")) {
+            f.Owner.ShowControlCenter(ControlCenterPage.Diagnostics);
+            Application.DoEvents();
+            var form = f.Owner.ActiveControlCenter;
+            var noticeLbl = (Label)Field(form, "noticeLabel");
+
+            // 1. Diagnostics page: Export Adaptation Evidence + Runtime Environment & License rows
+            var exportRow = form.Controls.Find("ExportAdaptationEvidenceRow", true);
+            var exportBtnArr = form.Controls.Find("ExportAdaptationEvidenceButton", true);
+            var envRow = form.Controls.Find("DiagnosticsEnvRow", true);
+            var licRow = form.Controls.Find("DiagnosticsLicenseRow", true);
+            var srcBtn = form.Controls.Find("DiagnosticsSourceButton", true);
+            Check(exportRow.Length == 1 && exportBtnArr.Length == 1, "Diagnostics page exposes Export Adaptation Evidence row and button");
+            Check(envRow.Length == 1 && licRow.Length == 1 && srcBtn.Length == 1, "Diagnostics page exposes runtime environment and AGPL license/source rows");
+
+            // Reject invalid target inside DataDirectory safely without leaving busy flag stuck
+            form.ChooseAdaptationExportPath = delegate { return Path.Combine(DeviceSettings.DataDirectory, "blocked.txt"); };
+            var exportBtn = (ControlCenterButton)exportBtnArr[0];
+            exportBtn.GetType().GetMethod("OnClick", Private).Invoke(exportBtn, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Check(!f.Owner.IsAdaptationExportBusy, "rejected adaptation export path never leaves busy lock stuck");
+            Check(noticeLbl.Text.Contains("目录之外") || noticeLbl.Text.Contains("导出工具不可用"), "adaptation export surfaces clear validation or missing-tool notice: " + noticeLbl.Text);
+
+            // 2. Settings page: Software update status + manual check button + Audio button bindings card
+            form.SelectPage(ControlCenterPage.Settings);
+            Application.DoEvents();
+            var updRow = form.Controls.Find("SoftwareUpdateStatusRow", true);
+            var updBtnArr = form.Controls.Find("CheckUpdatesButton", true);
+            var audioCard = form.Controls.Find("AudioBindingsCard", true);
+            var spkRow = form.Controls.Find("AudioBindSpeakerRow", true);
+            var hsRow = form.Controls.Find("AudioBindHeadsetRow", true);
+            var micRow = form.Controls.Find("AudioBindMicrophoneRow", true);
+            var resetAudioArr = form.Controls.Find("AudioResetBindingsButton", true);
+            Check(updRow.Length == 1 && updBtnArr.Length == 1, "Settings page exposes software version/update status row and manual check button");
+            Check(audioCard.Length == 1 && spkRow.Length == 1 && hsRow.Length == 1 && micRow.Length == 1 && resetAudioArr.Length == 1, "Settings page exposes speaker/headset/microphone audio bindings card");
+
+            var updBtn = (ControlCenterButton)updBtnArr[0];
+            updBtn.GetType().GetMethod("OnClick", Private).Invoke(updBtn, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Check(noticeLbl.Text.Contains("检查软件更新"), "manual update button triggers update check notice");
+
+            // Bind speaker endpoint -> verify reflected -> reset via button
+            var pAud = DeviceSettings.Current;
+            pAud.SetEndpoint("speaker", "headset");
+            f.Owner.SavePreferences(pAud);
+            form.RefreshData();
+            Application.DoEvents();
+            bool sawBoundLabel = false;
+            foreach (Control c in form.Controls.Find("AudioBindSpeakerRow", true)[0].Controls) {
+                if (c.Text != null && c.Text.Contains("有线耳机")) sawBoundLabel = true;
+            }
+            Check(sawBoundLabel, "audio binding row displays currently bound endpoint name");
+            var resetBtn = (ControlCenterButton)form.Controls.Find("AudioResetBindingsButton", true)[0];
+            resetBtn.GetType().GetMethod("OnClick", Private).Invoke(resetBtn, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Check(String.IsNullOrEmpty(DeviceSettings.Current.SpeakerEndpointId) && String.IsNullOrEmpty(DeviceSettings.Current.HeadsetEndpointId) && String.IsNullOrEmpty(DeviceSettings.Current.MicrophoneEndpointId), "reset audio bindings button clears all manual endpoint bindings");
+
+            // 3. Devices page: Top / Up / Down device ordering
+            form.SelectPage(ControlCenterPage.Devices);
+            SetField(form, "selectedDeviceKey", "dev-kb");
+            form.GetType().GetMethod("RebuildCurrentPage", Private).Invoke(form, new object[] { false });
+            Application.DoEvents();
+            var ordRow = form.Controls.Find("DeviceOrderRow", true);
+            var topBtnArr = form.Controls.Find("DeviceMoveTopButton", true);
+            var upBtnArr = form.Controls.Find("DeviceMoveUpButton", true);
+            var downBtnArr = form.Controls.Find("DeviceMoveDownButton", true);
+            Check(ordRow.Length == 1 && topBtnArr.Length == 1 && upBtnArr.Length == 1 && downBtnArr.Length == 1, "Devices page exposes device ordering row and Top/Up/Down buttons");
+
+            var topBtn = (ControlCenterButton)topBtnArr[0];
+            topBtn.GetType().GetMethod("OnClick", Private).Invoke(topBtn, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            var afterTop = WirelessLayout.Build(f.Owner, 0, 100000, true).All;
+            Check(afterTop.Count > 0 && afterTop[0].Id == "dev-kb", "clicking Top moves selected device to index 0 in main layout");
+
+            var downBtn = (ControlCenterButton)form.Controls.Find("DeviceMoveDownButton", true)[0];
+            downBtn.GetType().GetMethod("OnClick", Private).Invoke(downBtn, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            var afterDown = WirelessLayout.Build(f.Owner, 0, 100000, true).All;
+            Check(afterDown.Count > 1 && afterDown[1].Id == "dev-kb", "clicking Down moves selected device to index 1 in main layout");
+
+            // 4. Placement page: Multi-tray icon groups management (Add / Member count / Delete)
+            form.SelectPlacementCard(0);
+            Application.DoEvents();
+            var tgCard = form.Controls.Find("TrayGroupsCard", true);
+            var addGrpArr = form.Controls.Find("AddTrayGroupButton", true);
+            Check(tgCard.Length == 1 && addGrpArr.Length == 1, "Placement Tray tab exposes multi-tray groups card and Add button");
+
+            var addGrpBtn = (ControlCenterButton)addGrpArr[0];
+            addGrpBtn.GetType().GetMethod("OnClick", Private).Invoke(addGrpBtn, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Check(DeviceSettings.Current.TrayGroups.Count == 1, "clicking Add Tray Group creates a new tray group");
+            string gid = DeviceSettings.Current.TrayGroups[0].Id;
+            Check(form.Controls.Find("TrayGroupRow_" + gid, true).Length == 1, "new tray group renders rename/delete row");
+
+            var pGrp = DeviceSettings.Current;
+            TrayConfiguration.Move(pGrp, "dev-headset", gid);
+            f.Owner.SavePreferences(pGrp);
+            form.RefreshData();
+            Application.DoEvents();
+            var memBtnArr = form.Controls.Find("PickTrayGroupMembersButton_" + gid, true);
+            Check(memBtnArr.Length == 1 && memBtnArr[0].Text.Contains("1 台"), "member picker button reflects assigned device count");
+
+            var delBtn = (ControlCenterButton)form.Controls.Find("DeleteTrayGroupButton_" + gid, true)[0];
+            delBtn.GetType().GetMethod("OnClick", Private).Invoke(delBtn, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Check(DeviceSettings.Current.TrayGroups.Count == 0 && TrayConfiguration.Owner(DeviceSettings.Current, "dev-headset") == TrayConfiguration.FirstId, "deleting tray group removes it and returns members to primary tray icon");
+
+            form.Close();
+            Application.DoEvents();
+        }
+    }
+
     static void RenderVerificationScreenshots() {
         string shotDir = Path.Combine(output, "ui02-screenshots");
         Directory.CreateDirectory(shotDir);
         string[] themes = { "dark", "light" };
-        ControlCenterPage[] pages = { ControlCenterPage.Devices, ControlCenterPage.Appearance, ControlCenterPage.Placement, ControlCenterPage.Settings };
+        ControlCenterPage[] pages = { ControlCenterPage.Devices, ControlCenterPage.Appearance, ControlCenterPage.Placement, ControlCenterPage.Diagnostics, ControlCenterPage.Settings };
         foreach (string theme in themes) {
             using (var f = new Fixture("graphite", theme)) {
                 f.Owner.ShowControlCenter(ControlCenterPage.Devices);
@@ -386,6 +499,7 @@ static class ControlCenterTests {
         Run("single instance and dispose lifecycle", SingleInstanceAndLifecycle);
         Run("device capability grouping", DeviceCapabilityGrouping);
         Run("all 6 pages navigation and bounds clamp", AllPagesAndBoundsClamp);
+        Run("menu parity controls and actions", MenuParityControlsAndActions);
         Run("high contrast rendering", HighContrastRendering);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
