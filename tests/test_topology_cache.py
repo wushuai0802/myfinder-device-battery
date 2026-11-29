@@ -907,7 +907,7 @@ class DescriptorCacheTests(unittest.TestCase):
     def test_atk_nano_input_report_is_proven_without_hardware_commands(self):
         from providers import pulsar
         for report_id, length in ((0, 8), (8, 64), (85, 32)):
-            for pid in (0x1216, 0x12F5):
+            for pid in (0x11DC, 0x1216, 0x12F5):
                 self.cache.clear()
                 self.batch3_descriptor((0x373B, pid), (0xFF05, 1), {report_id: length}, {8: 64})
                 info, = self.scan([PATH_A])
@@ -947,7 +947,7 @@ class DescriptorCacheTests(unittest.TestCase):
 
     def test_atk_headset_report_proof_is_descriptor_only_and_cached(self):
         from providers import atk_headset
-        for pid in (0x1262, 0x12D6):
+        for pid in (0x1262, 0x12D4, 0x12D6):
             for length in (22, 64):
                 with self.subTest(pid=pid, input_length=length):
                     self.cache.clear()
@@ -1007,11 +1007,12 @@ class DescriptorCacheTests(unittest.TestCase):
 
     def test_atk_headset_proof_never_expands_to_firmware_or_other_devices(self):
         for identity, collection in (((0x373B, 0x1262), (0xFF82, 1)),
+                                     ((0x373B, 0x12D4), (0xFF82, 1)),
                                      ((0x373B, 0x12D6), (0xFF82, 1)),
                                      ((0x373B, 0x1262), (0xFF90, 2)),
                                      ((0x373B, 0x1204), (0xFF90, 1)),
                                      ((0x373B, 0x1258), (0xFF60, 0x61)),
-                                     ((0x373B, 0x12D4), (0xFF90, 1)),
+                                     ((0x373B, 0x12D3), (0xFF90, 1)),
                                      ((0x291D, 0x1262), (0xFF90, 1))):
             with self.subTest(identity=identity, collection=collection):
                 self.cache.clear()
