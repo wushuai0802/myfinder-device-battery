@@ -42,7 +42,28 @@ if ($LASTEXITCODE -ne 0) { throw 'Offline tests failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Appearance preview failed.' }
 & (Join-Path $projectRoot 'tests\Run.ps1') -OutputDirectory (Join-Path $buildOutput 'tests')
 if(-not $?){throw 'Regression checks failed.'}
+$skinPluginBuild = Join-Path $projectRoot 'plugins\transparent-skin-widget\build.ps1'
+$skinPluginOut = Join-Path $buildOutput 'plugins\transparent-skin-widget'
+if (Test-Path -LiteralPath $skinPluginBuild -PathType Leaf) {
+    & $skinPluginBuild -OutputDirectory $skinPluginOut
+    if ($LASTEXITCODE -ne 0) { throw 'Transparent skin widget plugin build or tests failed.' }
+}
+$builtFiles = @('AtkMouseBattery.exe','AtkBatteryProbe.exe')
+$extraSources = @()
+if (Test-Path -LiteralPath (Join-Path $skinPluginOut 'MyFinderSkinWidget.exe') -PathType Leaf) {
+    $builtFiles += 'plugins/transparent-skin-widget/MyFinderSkinWidget.exe'
+    $pluginRoot = Join-Path $projectRoot 'plugins\transparent-skin-widget'
+    foreach ($sub in @('src','skins')) {
+        $subDir = Join-Path $pluginRoot $sub
+        if (Test-Path -LiteralPath $subDir -PathType Container) {
+            foreach ($f in (Get-ChildItem -LiteralPath $subDir -File | Sort-Object Name)) {
+                $rel = ('plugins/transparent-skin-widget/' + $sub + '/' + $f.Name)
+                $extraSources += [pscustomobject]@{path=$rel;sha256=(Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+            }
+        }
+    }
+}
 $buildInfo=[ordered]@{schema=2;version=$release.version;releaseSha256=(Get-FileHash -LiteralPath (Join-Path $projectRoot 'release.json') -Algorithm SHA256).Hash.ToLowerInvariant();
-    files=@('AtkMouseBattery.exe','AtkBatteryProbe.exe' | ForEach-Object {[pscustomobject]@{path=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $buildOutput $_) -Algorithm SHA256).Hash.ToLowerInvariant()}});
-    sources=@(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | Sort-Object Name | ForEach-Object {[pscustomobject]@{path=('scripts/'+$_.Name);sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}})+@([pscustomobject]@{path=$iconRelative;sha256=(Get-FileHash -LiteralPath $iconPath -Algorithm SHA256).Hash.ToLowerInvariant()},[pscustomobject]@{path='engine/device_pack_schema.json';sha256=(Get-FileHash -LiteralPath (Join-Path $projectRoot 'engine\device_pack_schema.json') -Algorithm SHA256).Hash.ToLowerInvariant()})}
+    files=@($builtFiles | ForEach-Object {[pscustomobject]@{path=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $buildOutput ($_.Replace('/','\'))) -Algorithm SHA256).Hash.ToLowerInvariant()}});
+    sources=@(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | Sort-Object Name | ForEach-Object {[pscustomobject]@{path=('scripts/'+$_.Name);sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}})+@([pscustomobject]@{path=$iconRelative;sha256=(Get-FileHash -LiteralPath $iconPath -Algorithm SHA256).Hash.ToLowerInvariant()},[pscustomobject]@{path='engine/device_pack_schema.json';sha256=(Get-FileHash -LiteralPath (Join-Path $projectRoot 'engine\device_pack_schema.json') -Algorithm SHA256).Hash.ToLowerInvariant()})+$extraSources}
 [IO.File]::WriteAllText((Join-Path $buildOutput 'build-info.json'),($buildInfo | ConvertTo-Json -Depth 6),(New-Object Text.UTF8Encoding($false)))
