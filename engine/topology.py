@@ -473,6 +473,24 @@ def discover(paths, excluded=(), *, full=False):
                     info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                     _descriptor_fallback(info, caps, ("input", "output"))
                     caps_complete = reports_proven(info)
+            if (caps_complete and attrs.vendor == 0x3654 and attrs.product == 0x6901
+                    and (caps.page, caps.usage) == (0xFF02, 0x0002)
+                    and caps.input == caps.output == 65):
+                from providers.darkrim_headset import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
+            if (caps_complete and attrs.vendor == 0x1532 and attrs.product == 0x0550
+                    and (caps.page, caps.usage) == (0xFF00, 0x0001)
+                    and caps.input == caps.output == 64):
+                from providers.barracuda_x import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
             if caps_complete and attrs.vendor == 0x046A and attrs.product in (0x01E0, 0x01DE) and (
                     caps.page, caps.usage) == (0xFF1C, 0x0092):
                 from mchose_keyboard_hid import keyboard_caps

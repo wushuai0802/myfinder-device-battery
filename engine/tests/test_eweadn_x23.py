@@ -1,4 +1,4 @@
-"""The X23 Pro Win32 report offset differs for unnumbered hidapi input."""
+"""The X23 Pro Win32 report offset and retained passive-handle regressions."""
 from pathlib import Path
 import sys
 import unittest
@@ -6,7 +6,6 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _hidstub  # noqa: F401
-import battery_hid
 from providers import eweadn_x23 as x23
 
 PATH = rb"\\?\HID#VID_04F3&PID_026F&MI_01&Col04#fixture#{test}"
@@ -26,19 +25,62 @@ class X23Tests(unittest.TestCase):
             with self.subTest(identifier=identifier, level=level):
                 dev = MagicMock()
                 windows_frame = bytes((identifier, 1, 2, 3, level)) + bytes(27)
-                dev.read.return_value = list(windows_frame if identifier else windows_frame[1:])
+                dev.read.side_effect = [list(windows_frame if identifier else windows_frame[1:])]
                 target = row(input_report_sizes={str(identifier): 32})
                 neighbor = row(path=PATH.replace(b"Col04", b"Col03"))
-                with patch.object(battery_hid.hidlist, "enumerate", return_value=[neighbor, target]), \
-                     patch.object(battery_hid.hid, "device", return_value=dev):
-                    card, = x23.EweadnX23Provider().poll()
-                self.assertEqual((card.level, card.charging_known, card.kind), (level, False, "mouse"))
-                dev.open_path.assert_called_once_with(PATH)
-                dev.read.assert_called_once_with(32 if identifier else 31, 1200)
-                dev.write.assert_not_called()
-                dev.get_feature_report.assert_not_called()
-                dev.send_feature_report.assert_not_called()
+                provider = x23.EweadnX23Provider()
+                try:
+                    with patch.object(x23.hidlist, "enumerate", return_value=[neighbor, target]), \
+                         patch.object(x23.hid, "device", return_value=dev):
+                        card, = provider.poll()
+                    self.assertEqual((card.level, card.charging_known, card.kind, card.online, card.cached),
+                                     (level, False, "mouse", True, False))
+                    dev.open_path.assert_called_once_with(PATH)
+                    self.assertEqual(dev.read.call_args.args[0], 32 if identifier else 31)
+                    dev.write.assert_not_called()
+                    dev.get_feature_report.assert_not_called()
+                    dev.send_feature_report.assert_not_called()
+                    # Handle stays open for subsequent 5-second pushes
+                    dev.close.assert_not_called()
+                finally:
+                    provider.close()
                 dev.close.assert_called_once()
+
+    def test_retained_handle_drains_queued_pushes_and_keeps_history_until_unplug(self):
+        dev = MagicMock()
+        frame_old = list(bytes((4, 1, 2, 3, 71)) + bytes(27))
+        frame_new = list(bytes((4, 1, 2, 3, 68)) + bytes(27))
+        # Poll 1 (open + listen): no push during initial 1.2s window -> empty
+        # Poll 2 (retained handle + drain): two queued pushes -> takes newest (68%)
+        # Poll 3 (retained handle + drain): silence -> historical 68%
+        # Poll 4 (unplugged): closes handle and clears card
+        dev.read.side_effect = [
+            [],
+            frame_old, frame_new, [],
+            [],
+        ]
+        provider = x23.EweadnX23Provider()
+        inv = [row()]
+        with patch.object(x23.hidlist, "enumerate", return_value=inv), \
+             patch.object(x23.hid, "device", return_value=dev) as factory:
+            self.assertEqual(provider.poll(), [])
+            self.assertEqual(factory.call_count, 1)
+            dev.open_path.assert_called_once_with(PATH)
+
+            cards2 = provider.poll()
+            self.assertEqual(len(cards2), 1)
+            self.assertEqual((cards2[0].level, cards2[0].online, cards2[0].cached), (68, True, False))
+            self.assertEqual(factory.call_count, 1)  # reused open handle
+
+            cards3 = provider.poll()
+            self.assertEqual(len(cards3), 1)
+            self.assertEqual((cards3[0].level, cards3[0].online, cards3[0].cached), (68, False, True))
+            dev.close.assert_not_called()
+
+        with patch.object(x23.hidlist, "enumerate", return_value=[]):
+            self.assertEqual(provider.poll(), [])
+        dev.close.assert_called_once()
+        dev.write.assert_not_called()
 
     def test_similar_collections_and_unproven_report_ids_are_never_opened(self):
         for rows in ([row(path=PATH.replace(b"Col04", b"Col040"))], [row(usage_page=1)],
@@ -47,14 +89,14 @@ class X23Tests(unittest.TestCase):
                      [row(input_report_sizes=None)], [row(input_report_sizes={"4": 32, "5": 32})],
                      [row(input_report_sizes={"04": 32})], [row(input_report_length=31)],
                      [row(), row(input_report_sizes=None)]):
-            with self.subTest(rows=rows), patch.object(battery_hid.hidlist, "enumerate", return_value=rows), \
-                 patch.object(battery_hid.hid, "device") as factory:
+            with self.subTest(rows=rows), patch.object(x23.hidlist, "enumerate", return_value=rows), \
+                 patch.object(x23.hid, "device") as factory:
                 self.assertEqual(x23.EweadnX23Provider().poll(), [])
                 factory.assert_not_called()
 
     def test_invalid_percent_silence_and_other_ids_produce_no_new_reading(self):
         provider = x23.EweadnX23Provider()
-        for raw in ([], [4]*31, [5]*32, [4,1,2,3,101] + [0]*27):
+        for raw in ([], [4] * 31, [5] * 32, [4, 1, 2, 3, 101] + [0] * 27):
             dev = MagicMock()
             dev.read.return_value = raw
             self.assertIsNone(provider._query(dev, row()))
@@ -62,3 +104,7 @@ class X23Tests(unittest.TestCase):
         dev = MagicMock()
         dev.read.return_value = bytes(31)
         self.assertIsNone(provider._query(dev, row(input_report_sizes={"0": 32})))
+
+
+if __name__ == "__main__":
+    unittest.main()
