@@ -1,4 +1,4 @@
-"""BY reads for shared 3554:FA09; model-gated BY for 41E4:2001 and 41E4:2004.
+"""BY reads for shared 3554:FA09; model-gated BY for 41E4:2001, 41E4:2004, and 05AC:024F.
 
 Protocol facts independently implemented from M HUB / VGN HUB, not vendor code.
 See upstream-protocols.md for framing, identification and untested limits.
@@ -13,6 +13,7 @@ PIDS = {
     (0x3554, 0xFA09): "2.4G 无线键盘（3554:FA09）",
     (0x41E4, 0x2001): "MCHOSE BY keyboard (model identification required)",
     (0x41E4, 0x2004): "MCHOSE BY keyboard (model identification required)",
+    (0x05AC, 0x024F): "MCHOSE BY keyboard (model identification required)",
 }
 RECEIVER_NAMES = frozenset(("2.4G Wireless Receiver", "MCHOSE 2.4G Wireless"))
 

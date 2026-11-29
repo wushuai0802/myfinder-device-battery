@@ -165,8 +165,10 @@ def build_index(root=None, *, engine_root=None):
         vid, pid = word(vid), word(pid)
         if not all(isinstance(s, str) and s.strip() for s in (provider, name, kind)):
             raise ValueError("missing device metadata")
-        devices.add((provider, vid, pid, name, kind, source))
         vendors.setdefault(provider, set()).add(vid)
+        if (vid, pid) in SHARED_UNINDEXED:
+            return
+        devices.add((provider, vid, pid, name, kind, source))
 
     for path in sorted((engine / "providers").glob("*.py")):
         module = path.stem

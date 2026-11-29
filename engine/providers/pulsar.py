@@ -121,11 +121,28 @@ FB49_ID = (0x3554, 0xFB49)
 FB49_KEY_PREFIX = "pulsar:3554fb49:"
 F3_MASTERGT_ID = (0x391D, 0x1A1A)
 F3_MASTERGT_KEY_PREFIX = "pulsar:391d1a1a:"
+VGN_Y2_STRICT_IDS = frozenset((
+    FB49_ID,
+    (0x3554, 0xFB4A),
+    (0x3554, 0xFB4B),
+    (0x3554, 0xFB52),
+    (0x3554, 0xFB54),
+    (0x3554, 0xFB58),
+    (0x391D, 0x102D),
+    (0x391D, 0x1039),
+    (0x391D, 0x1A05),
+    (0x391D, 0x1A2F),
+    (0x391D, 0x1A30),
+    (0x391D, 0x1A31),
+    (0x391D, 0x1A32),
+))
 STRICT_REPORT8_PREFIXES = {
+    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in VGN_Y2_STRICT_IDS},
     FB3E_ID: FB3E_KEY_PREFIX,
     FB49_ID: FB49_KEY_PREFIX,
     F3_MASTERGT_ID: F3_MASTERGT_KEY_PREFIX,
 }
+_GENERIC_RECEIVER_NAMES = frozenset(("vgn usb receiver", "2.4g wireless receiver", "wireless receiver"))
 # Exact N9 identities use serial/Bolutek, never the broad ATK mouse fallback.
 ATK_HEADSET_PIDS = {0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6}
 # Dedicated ATK HECHI mouse (FFA0:0002) and HFD keyboard (FF60:0061) PIDs
@@ -212,6 +229,11 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xF506: "VGN F1 MOBA",  # #644; official VGN HUB FF02/report-8 route
         0xFB3E: "VGN 2.4G 接收器 (FB3E)",  # Shared by multiple mouse models, #733 / #802.
         0xFB49: "VGN DragonFly F2 Ultra+",  # #1217; official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0xFB4A: "VGN UFO Pro",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0xFB4B: "VGN UFO Ultra",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0xFB52: "VGN Y2 Master",  # #792; official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0xFB54: "VGN Y2 Pro Max",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0xFB58: "VGN Dragonfly 3 Master",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
     },
     0x373B: {
         0x1085: "ATK VXE R1 SE+ (2.4 GHz)",
@@ -226,7 +248,14 @@ PIDS: Dict[int, Dict[int, str]] = {
         0x5501: "Pulsar Link 8K Dongle",  # #134 + Pulsar web snapshot; 待实机验证
     },
     0x391D: {
+        0x102D: "VGN Dragonfly F2 MasterGT",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0x1039: "VGN Dragonfly 3 MINI SE+",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0x1A05: "VGN Dragonfly 3 Master",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0x1A1A: "VGN Dragonfly 3 MasterGT",  # PR #66 contributor capture; C / 待实机验证
+        0x1A2F: "VGN Dragonfly Y2 V2 MasterGT",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0x1A30: "VGN Dragonfly F2 Turbo",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0x1A31: "VGN Dragonfly F2 Turbo+",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0x1A32: "VGN Dragonfly F1 V2 SE+",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
     },
 }
 
@@ -1153,8 +1182,14 @@ class PulsarProvider(Provider):
                         continue
                     key = STRICT_REPORT8_PREFIXES[(vid, pid)] + d["physical_id"]
                     present.add(key)
-                    if (vid, pid) == FB49_ID:
-                        name = str(d.get("product_string") or "").strip() or pids[pid]
+                    if (vid, pid) in VGN_Y2_STRICT_IDS:
+                        product_name = str(d.get("product_string") or "").strip()
+                        if (vid, pid) == FB49_ID and product_name:
+                            name = product_name
+                        elif product_name and product_name.casefold() not in _GENERIC_RECEIVER_NAMES:
+                            name = product_name
+                        else:
+                            name = pids[pid]
                         parse_reply = parse_fb49_power
                     else:
                         name = pids[pid]

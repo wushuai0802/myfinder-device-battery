@@ -1,4 +1,4 @@
-"""Read the original MCHOSE G3 V2 wireless receiver using its M HUB battery page."""
+"""Read original MCHOSE G3 V2 / G3 A wireless receivers using their M HUB battery page."""
 import math
 import re
 import time
@@ -8,9 +8,13 @@ from battery_hid import BatteryHidProvider
 
 VID = 0x3837
 PIDS = {0x4245: "MCHOSE G3 V2"}
-USB_PARENT = re.compile(r"pnp:usb\\vid_3837&pid_4245\\[^\\\s\x00-\x1f]{1,256}", re.I | re.ASCII)
+PRODUCTS = {
+    "MCHOSE G3 V2": "MCHOSE G3 V2",
+    "MCHOSE G3 A": "MCHOSE G3 A",
+}
+USB_PARENT = re.compile(r"pnp:usb\\vid_3837&pid_4245(?:&rev_[0-9a-f]{4})?\\[^\\\s\x00-\x1f]{1,256}", re.I | re.ASCII)
 HID_PATH = re.compile(
-    r"\\\\\?\\hid#vid_3837&pid_4245&mi_([0-9a-f]{2})(?:&col[0-9a-f]{2})?"
+    r"\\\\\?\\hid#vid_3837&pid_4245(?:&rev_[0-9a-f]{4})?&mi_([0-9a-f]{2})(?:&col[0-9a-f]{2})?"
     r"(?:#[^#\\\s\x00-\x1f]{1,256}){1,6}", re.I | re.ASCII)
 
 
@@ -34,7 +38,7 @@ class MchoseG3V2Provider(BatteryHidProvider):
         pid = info.get("product_id")
         physical = info.get("physical_id")
         interface = info.get("interface_number")
-        if (info.get("vendor_id") != VID or pid not in PIDS or info.get("product_string") != PIDS[pid]
+        if (info.get("vendor_id") != VID or pid not in PIDS or info.get("product_string") not in PRODUCTS
                 or (info.get("usage_page"), info.get("usage")) != cls.collection
                 or type(interface) is not int or not 0 <= interface <= 255
                 or not isinstance(physical, str) or not USB_PARENT.fullmatch(physical)):
@@ -47,6 +51,10 @@ class MchoseG3V2Provider(BatteryHidProvider):
                 return False
         match = HID_PATH.fullmatch(path) if isinstance(path, str) and len(path) <= 1024 else None
         return bool(match and int(match[1], 16) == interface)
+
+    def device_name(self, info):
+        product_string = info.get("product_string")
+        return PRODUCTS[product_string] if product_string in PRODUCTS else PIDS[info["product_id"]]
 
     def _pick(self, infos):
         # The common picker rejects duplicate collections and proves both report IDs/sizes.
