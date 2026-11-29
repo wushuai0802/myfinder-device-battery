@@ -544,6 +544,7 @@ static class ControlCenterTests {
 
                 Check(form.Controls.Find("SkinPluginCard", true).Length == 1, "settings page renders SkinPluginCard");
                 Check(form.Controls.Find("SkinPluginStatusRow", true).Length == 1, "settings page renders SkinPluginStatusRow");
+                Check(form.Controls.Find("SkinPluginAutoStartRow", true).Length == 1, "settings page renders SkinPluginAutoStartRow");
                 Check(form.Controls.Find("SkinPluginSelectRow", true).Length == 1, "settings page renders SkinPluginSelectRow");
                 Check(form.Controls.Find("SkinPluginFolderRow", true).Length == 1, "settings page renders SkinPluginFolderRow");
 
@@ -616,6 +617,123 @@ static class ControlCenterTests {
         }
     }
 
+    static void AutoStartToggles() {
+        string tempRoot = Path.Combine(output, "autostart-" + Guid.NewGuid().ToString("N"));
+        string startupDir = Path.Combine(tempRoot, "startup");
+        string fakeExe = Path.Combine(tempRoot, "AtkMouseBattery.exe");
+        string mockPluginDir = Path.Combine(tempRoot, "plugin");
+        string mockSkinExe = Path.Combine(mockPluginDir, "MyFinderSkinWidget.exe");
+        string mockSkins = Path.Combine(mockPluginDir, "skins");
+        string mockUserSkins = Path.Combine(tempRoot, "user-skins");
+        string mockSettings = Path.Combine(tempRoot, "plugin-settings.json");
+        Directory.CreateDirectory(startupDir);
+        Directory.CreateDirectory(mockSkins);
+        File.WriteAllText(fakeExe, "stub-main");
+        File.WriteAllText(mockSkinExe, "stub-plugin");
+        File.WriteAllText(Path.Combine(mockSkins, "glass-minimal.json"), "{\"schema\":1,\"id\":\"glass-minimal\",\"name\":\"极简全透明\"}");
+
+        byte[] fakeApproval = null;
+        int clearApprovalCount = 0;
+        bool fakeRunning = false;
+        int launchCount = 0;
+        string launchedSkin = null;
+
+        StartupDiagnostics.StartupDirectoryOverride = delegate { return startupDir; };
+        StartupDiagnostics.ExecutablePathOverride = delegate { return fakeExe; };
+        StartupDiagnostics.ApprovalReaderOverride = delegate { return fakeApproval; };
+        StartupDiagnostics.ApprovalClearOverride = delegate { clearApprovalCount++; fakeApproval = null; };
+        StartupDiagnostics.InvalidateCache();
+
+        SkinPluginLauncher.ExecutableOverride = delegate { return mockSkinExe; };
+        SkinPluginLauncher.RunningStateOverride = delegate { return fakeRunning; };
+        SkinPluginLauncher.UserSkinsDirectoryOverride = delegate { return mockUserSkins; };
+        SkinPluginLauncher.SettingsPathOverride = delegate { return mockSettings; };
+        SkinPluginLauncher.LaunchActionOverride = delegate(string exe, string sk) { launchCount++; launchedSkin = sk; fakeRunning = true; };
+
+        try {
+            using (var f = new Fixture("graphite", "dark")) {
+                var initPref = DeviceSettings.Current;
+                initPref.LocalApi.Enabled = false;
+                initPref.SkinPluginAutoStart = false;
+                f.Owner.SavePreferences(initPref);
+
+                f.Owner.ShowControlCenter(ControlCenterPage.Settings);
+                var form = f.Owner.ActiveControlCenter;
+                form.Size = new Size(1040, 760);
+                Application.DoEvents();
+
+                // 1. Main app AutoStartToggle create -> verify -> delete -> Windows disabled block
+                Check(form.Controls.Find("AutoStartSettingRow", true).Length == 1, "settings page renders AutoStartSettingRow");
+                var autoToggle = form.Controls.Find("AutoStartToggle", true)[0] as ControlCenterToggle;
+                Check(autoToggle != null && !autoToggle.Checked, "AutoStartToggle starts unchecked in empty startup folder");
+
+                autoToggle.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(autoToggle, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(StartupDiagnostics.IsEnabled() && File.Exists(Path.Combine(startupDir, "MyFinder 设备电量.lnk")), "AutoStartToggle creates startup shortcut");
+                var autoToggleAfterOn = form.Controls.Find("AutoStartToggle", true)[0] as ControlCenterToggle;
+                Check(autoToggleAfterOn != null && autoToggleAfterOn.Checked, "AutoStartToggle stays checked after enabling");
+
+                autoToggleAfterOn.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(autoToggleAfterOn, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(!StartupDiagnostics.IsEnabled() && !File.Exists(Path.Combine(startupDir, "MyFinder 设备电量.lnk")) && clearApprovalCount == 1, "AutoStartToggle removes startup shortcut and clears approval when turned off");
+
+                // Orphan disabled approval with no shortcut is cleared automatically instead of deadlocking
+                fakeApproval = new byte[] { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                var autoToggleOrphan = form.Controls.Find("AutoStartToggle", true)[0] as ControlCenterToggle;
+                autoToggleOrphan.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(autoToggleOrphan, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(StartupDiagnostics.IsEnabled() && clearApprovalCount == 2, "AutoStartToggle clears orphan StartupApproved value and enables cleanly");
+
+                // Existing shortcut disabled in Task Manager refuses bypass and snaps toggle back
+                fakeApproval = new byte[] { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                StartupDiagnostics.InvalidateCache();
+                form.RefreshData();
+                Application.DoEvents();
+                var autoToggleBlocked = form.Controls.Find("AutoStartToggle", true)[0] as ControlCenterToggle;
+                Check(autoToggleBlocked != null && !autoToggleBlocked.Checked, "AutoStartToggle shows unchecked when existing shortcut is disabled in Windows");
+                autoToggleBlocked.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(autoToggleBlocked, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(!StartupDiagnostics.IsEnabled(), "AutoStartToggle refuses to enable when existing shortcut is disabled by Windows");
+                var autoToggleSnapped = form.Controls.Find("AutoStartToggle", true)[0] as ControlCenterToggle;
+                Check(autoToggleSnapped != null && !autoToggleSnapped.Checked, "AutoStartToggle snaps back to unchecked when blocked by Windows");
+
+                // 2. SkinPluginAutoStartToggle persists setting, auto-enables LocalApi, and TryAutoStartSkinPlugin guards
+                var skinAutoToggle = form.Controls.Find("SkinPluginAutoStartToggle", true)[0] as ControlCenterToggle;
+                Check(skinAutoToggle != null && !skinAutoToggle.Checked, "SkinPluginAutoStartToggle starts unchecked");
+                skinAutoToggle.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(skinAutoToggle, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(DeviceSettings.Current.SkinPluginAutoStart && DeviceSettings.Current.LocalApi.Enabled, "enabling SkinPluginAutoStart persists flag and enables LocalApi");
+                Check(DeviceSettings.LoadBindings(f.SettingsFile).SkinPluginAutoStart, "SkinPluginAutoStart round-trips through settings.json");
+
+                // TryAutoStartSkinPlugin launches when API is running and not yet running, skips if already running
+                Check(f.Owner.LocalApiRunning, "LocalApi is running after enabling SkinPluginAutoStart");
+                Check(f.Owner.TryAutoStartSkinPlugin() && launchCount == 1 && launchedSkin == "glass-minimal.json", "TryAutoStartSkinPlugin launches skin plugin with selected skin");
+                Check(!f.Owner.TryAutoStartSkinPlugin() && launchCount == 1, "TryAutoStartSkinPlugin is idempotent when plugin is already running");
+
+                // Turning off disables auto-start cleanly
+                fakeRunning = false;
+                var skinAutoToggleOff = form.Controls.Find("SkinPluginAutoStartToggle", true)[0] as ControlCenterToggle;
+                skinAutoToggleOff.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(skinAutoToggleOff, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(!DeviceSettings.Current.SkinPluginAutoStart && !f.Owner.TryAutoStartSkinPlugin() && launchCount == 1, "disabling SkinPluginAutoStart stops startup launch");
+
+                form.Close();
+                Application.DoEvents();
+            }
+        } finally {
+            StartupDiagnostics.StartupDirectoryOverride = null;
+            StartupDiagnostics.ExecutablePathOverride = null;
+            StartupDiagnostics.ApprovalReaderOverride = null;
+            StartupDiagnostics.ApprovalClearOverride = null;
+            StartupDiagnostics.InvalidateCache();
+            SkinPluginLauncher.ExecutableOverride = null;
+            SkinPluginLauncher.RunningStateOverride = null;
+            SkinPluginLauncher.UserSkinsDirectoryOverride = null;
+            SkinPluginLauncher.SettingsPathOverride = null;
+            SkinPluginLauncher.LaunchActionOverride = null;
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -632,6 +750,7 @@ static class ControlCenterTests {
         Run("menu parity controls and actions", MenuParityControlsAndActions);
         Run("high contrast rendering", HighContrastRendering);
         Run("skin plugin one-click launch, rescue, stop, and folder management", SkinPluginManagementCard);
+        Run("auto-start toggles for main app and skin plugin", AutoStartToggles);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

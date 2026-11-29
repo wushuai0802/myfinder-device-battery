@@ -396,6 +396,7 @@ namespace AtkBatteryTray {
                 else if(id==225)pref.ShowUpdateBadge=!pref.ShowUpdateBadge;
                 else if(id==226)pref.CheckFeedbackReplies=!pref.CheckFeedbackReplies;
                 else if(id==227)pref.IncludeBetaUpdates=!pref.IncludeBetaUpdates;
+                else if(id==PopupPages.AutoStartToggleId){StartupDiagnostics.InvalidateCache();string st,msg;StartupDiagnostics.TrySetEnabled(!StartupDiagnostics.IsEnabled(),out st,out msg);navigation.Notice=msg;owner.ConfigurationChanged(false);UpdateLayoutSize();Invalidate();return;}
                 else if(id==217){owner.ClearReadingHistory();navigation.Notice="正在清除历史读数…";Invalidate();return;}
                 else if(id==218){pref.TrayDeviceId=pref.TrayDeviceId==control.DeviceKey?null:control.DeviceKey;}
                 else if(id>=252&&id<=255) {
@@ -867,6 +868,18 @@ namespace AtkBatteryTray {
         internal int LocalApiPort {get{return localApi==null?0:localApi.ListeningPort;}}
         internal string LocalApiSessionPath {get{return localApi==null?"":localApi.SessionFilePath;}}
         internal string LocalApiError {get{return localApi==null?null:localApi.LastError;}}
+        internal bool TryAutoStartSkinPlugin() {
+            var pref=DeviceSettings.Current;
+            if(pref==null||!pref.SkinPluginAutoStart)return false;
+            if(SkinPluginLauncher.IsRunning())return false;
+            if(!LocalApiRunning){SafeDiagnostic.Transition("skin_plugin","autostart_skipped_api_off");return false;}
+            string exe=SkinPluginLauncher.FindExecutable();
+            if(exe==null){SafeDiagnostic.Transition("skin_plugin","autostart_exe_missing");return false;}
+            string err;
+            bool ok=SkinPluginLauncher.LaunchOrSwitchSkin(exe,SkinPluginLauncher.ReadSelectedSkinName(),out err);
+            SafeDiagnostic.Transition("skin_plugin",ok?"autostart_launched":"autostart_failed");
+            return ok;
+        }
         internal bool TaskbarOverlayRunning {get{return taskbarOverlay!=null&&taskbarOverlay.IsRunning;}}
         internal string TaskbarOverlayStatusCode {get{return taskbarOverlay==null?"disabled":taskbarOverlay.StatusCode;}}
         internal string TaskbarOverlayStatusMessage {get{return taskbarOverlay==null?"默认关闭":taskbarOverlay.StatusMessage;}}
@@ -1222,6 +1235,7 @@ namespace AtkBatteryTray {
             UpdateIcon();
             if(desktopWidget!=null)desktopWidget.ApplySettings();
             if(localApi!=null)localApi.ApplySettings();
+            if(diagnostics&&DeviceSettings.Current.SkinPluginAutoStart)dispatch.BeginInvoke((MethodInvoker)delegate{TryAutoStartSkinPlugin();});
             if(taskbarOverlay!=null)taskbarOverlay.ApplySettings();
             refresh.Interval=DeviceSettings.Current.BackgroundSeconds*1000;refresh.Tick+=delegate {if(!panelOpen){RequestRead(true,false);RequestHeadsetRead(false);RequestAudioRead(false);RequestWirelessRead(false);}};refresh.Start();
             expiryTimer.Tick+=delegate{expiryTimer.Stop();UpdateIcon();};

@@ -109,14 +109,117 @@ namespace AtkBattery {
         }}
     }
     public static class StartupDiagnostics {
+        const string ShortcutFileName="MyFinder 设备电量.lnk";
+        const string ApprovalRegistryPath=@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+        static readonly object CacheLock=new object();
         static DateTime checkedAt;static string cached;
-        public static string Describe(){if(cached!=null&&(DateTime.UtcNow-checkedAt).TotalSeconds<5)return cached;checkedAt=DateTime.UtcNow;
-            string name="MyFinder 设备电量.lnk",path=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup),name);if(!File.Exists(path))return cached="未设置";
+        static int stateVersion;
+        internal static int StateVersion {get{return System.Threading.Interlocked.CompareExchange(ref stateVersion,0,0);}}
+        internal static Func<string> StartupDirectoryOverride {get;set;}
+        internal static Func<string> ExecutablePathOverride {get;set;}
+        internal static Func<string,byte[]> ApprovalReaderOverride {get;set;}
+        internal static Action<string> ApprovalClearOverride {get;set;}
+        internal static void InvalidateCache(){lock(CacheLock){cached=null;}System.Threading.Interlocked.Increment(ref stateVersion);}
+        internal static bool IsEnabled(){return Describe()=="已启用";}
+        static string ResolveStartupDirectory(){return StartupDirectoryOverride!=null?StartupDirectoryOverride():Environment.GetFolderPath(Environment.SpecialFolder.Startup);}
+        static string ResolveExecutablePath(){return ExecutablePathOverride!=null?ExecutablePathOverride():Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AtkMouseBattery.exe");}
+        static Exception Unwrap(Exception ex){var tie=ex as TargetInvocationException;return tie!=null&&tie.InnerException!=null?tie.InnerException:ex;}
+        static bool TryReadApproval(string name,out byte[] approval) {
+            approval=null;
+            if(ApprovalReaderOverride!=null){approval=ApprovalReaderOverride(name);return true;}
+            using(var key=Registry.CurrentUser.OpenSubKey(ApprovalRegistryPath))if(key!=null){object raw=key.GetValue(name);if(raw!=null&&!(raw is byte[]))return false;approval=raw as byte[];}
+            return true;
+        }
+        static void ClearApproval(string name) {
+            try {
+                if(ApprovalClearOverride!=null){ApprovalClearOverride(name);return;}
+                using(var key=Registry.CurrentUser.OpenSubKey(ApprovalRegistryPath,true))if(key!=null)key.DeleteValue(name,false);
+            }catch(Exception ex){SafeDiagnostic.Transition("startup","approval_clear_error:"+Unwrap(ex).GetType().Name);}
+        }
+        public static string Describe(){
+            lock(CacheLock){if(cached!=null&&(DateTime.UtcNow-checkedAt).TotalSeconds<5)return cached;}
+            string result="无法确认";
             object shell=null,link=null;
-            try{var type=Type.GetTypeFromProgID("WScript.Shell");if(type==null)return cached="无法确认";shell=Activator.CreateInstance(type);link=type.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{path});var t=link.GetType();string target=Convert.ToString(t.InvokeMember("TargetPath",BindingFlags.GetProperty,null,link,null)),args=Convert.ToString(t.InvokeMember("Arguments",BindingFlags.GetProperty,null,link,null));
-                byte[] approval=null;using(var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder"))if(key!=null){object raw=key.GetValue(name);if(raw!=null&&!(raw is byte[]))return cached="无法确认";approval=raw as byte[];}
-                return cached=Evaluate(target,args,Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AtkMouseBattery.exe"),approval);
-            }catch(Exception){return cached="无法确认";}finally{if(link!=null&&Marshal.IsComObject(link))Marshal.FinalReleaseComObject(link);if(shell!=null&&Marshal.IsComObject(shell))Marshal.FinalReleaseComObject(shell);}
+            try{
+                string dir=ResolveStartupDirectory();if(String.IsNullOrWhiteSpace(dir))result="无法确认";
+                else{
+                    string path=Path.Combine(dir,ShortcutFileName);
+                    if(!File.Exists(path))result="未设置";
+                    else{
+                        var type=Type.GetTypeFromProgID("WScript.Shell");
+                        if(type==null)result="无法确认";
+                        else{
+                            shell=Activator.CreateInstance(type);
+                            link=type.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{path});
+                            var t=link.GetType();
+                            string target=Convert.ToString(t.InvokeMember("TargetPath",BindingFlags.GetProperty,null,link,null));
+                            string args=Convert.ToString(t.InvokeMember("Arguments",BindingFlags.GetProperty,null,link,null));
+                            byte[] approval;
+                            if(!TryReadApproval(ShortcutFileName,out approval))result="无法确认";
+                            else result=Evaluate(target,args,ResolveExecutablePath(),approval);
+                        }
+                    }
+                }
+            }catch(Exception ex){SafeDiagnostic.Transition("startup","describe_error:"+Unwrap(ex).GetType().Name);result="无法确认";}
+            finally{if(link!=null&&Marshal.IsComObject(link))Marshal.FinalReleaseComObject(link);if(shell!=null&&Marshal.IsComObject(shell))Marshal.FinalReleaseComObject(shell);}
+            lock(CacheLock){checkedAt=DateTime.UtcNow;cached=result;}
+            return result;
+        }
+        internal static bool TrySetEnabled(bool enable,out string status,out string message) {
+            object shell=null,link=null;
+            try {
+                string dir=ResolveStartupDirectory();
+                if(String.IsNullOrWhiteSpace(dir)){status="无法确认";message="无法定位 Windows 启动目录";return false;}
+                string path=Path.Combine(dir,ShortcutFileName);
+                if(enable) {
+                    string exe=ResolveExecutablePath();
+                    if(String.IsNullOrWhiteSpace(exe)||!File.Exists(exe)){InvalidateCache();status=Describe();message="未找到主程序可执行文件，无法开启开机自启";return false;}
+                    bool shortcutExists=File.Exists(path);
+                    byte[] approval;
+                    bool approvalOk=TryReadApproval(ShortcutFileName,out approval);
+                    if(!shortcutExists&&(!approvalOk||(approval!=null&&(approval.Length==0||(approval[0]!=2&&approval[0]!=6))))) {
+                        // Orphan StartupApproved entry with no shortcut: clear stale registry state so user isn't deadlocked
+                        ClearApproval(ShortcutFileName);
+                        approvalOk=TryReadApproval(ShortcutFileName,out approval);
+                    }
+                    if(!approvalOk){status="无法确认";message="无法读取 Windows 启动应用状态，请检查任务管理器「启动应用」";return false;}
+                    if(approval!=null&&(approval.Length==0||(approval[0]!=2&&approval[0]!=6))){
+                        if(approval.Length>0&&(approval[0]==3||approval[0]==7)){status="Windows 已禁用";message="Windows 任务管理器已禁用此启动项，请到「任务管理器 → 启动应用」中重新启用";return false;}
+                        status="无法确认";message="Windows 启动项状态异常，请先检查任务管理器「启动应用」";return false;
+                    }
+                    string fullExe=Path.GetFullPath(exe);
+                    Directory.CreateDirectory(dir);
+                    var type=Type.GetTypeFromProgID("WScript.Shell");
+                    if(type==null){status="无法确认";message="系统不支持创建启动快捷方式（WScript.Shell 不可用）";return false;}
+                    shell=Activator.CreateInstance(type);
+                    link=type.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{path});
+                    var t=link.GetType();
+                    t.InvokeMember("TargetPath",BindingFlags.SetProperty,null,link,new object[]{fullExe});
+                    t.InvokeMember("WorkingDirectory",BindingFlags.SetProperty,null,link,new object[]{Path.GetDirectoryName(fullExe)??""});
+                    t.InvokeMember("Arguments",BindingFlags.SetProperty,null,link,new object[]{""});
+                    t.InvokeMember("Description",BindingFlags.SetProperty,null,link,new object[]{"MyFinder Device Battery - start quietly at login."});
+                    t.InvokeMember("IconLocation",BindingFlags.SetProperty,null,link,new object[]{fullExe+",0"});
+                    t.InvokeMember("Save",BindingFlags.InvokeMethod,null,link,null);
+                    InvalidateCache();status=Describe();
+                    if(status=="已启用"){message="已开启开机自启（开机后将在托盘静默运行）";return true;}
+                    message="启动快捷方式已写入，但当前状态为："+status;return false;
+                } else {
+                    if(File.Exists(path))File.Delete(path);
+                    ClearApproval(ShortcutFileName);
+                    InvalidateCache();status=Describe();
+                    if(status=="未设置"){message="已关闭开机自启";return true;}
+                    message="关闭开机自启后当前状态为："+status;return false;
+                }
+            }catch(Exception ex){
+                Exception rootEx=Unwrap(ex);
+                SafeDiagnostic.Transition("startup","toggle_error:"+rootEx.GetType().Name);
+                InvalidateCache();status=Describe();
+                message="切换开机自启失败，请检查启动目录权限";
+                return false;
+            }finally{
+                if(link!=null&&Marshal.IsComObject(link))Marshal.FinalReleaseComObject(link);
+                if(shell!=null&&Marshal.IsComObject(shell))Marshal.FinalReleaseComObject(shell);
+            }
         }
         internal static string Evaluate(string target,string args,string expected,byte[] approval){
             if(String.IsNullOrWhiteSpace(target)||!File.Exists(target)||!String.Equals(Path.GetFullPath(target),Path.GetFullPath(expected),StringComparison.OrdinalIgnoreCase)||!String.IsNullOrEmpty(args))return "目标失效";

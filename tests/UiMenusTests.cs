@@ -149,12 +149,43 @@ static class UiMenusTests {
         }
     }
     static void PreferenceOrder(){
-        using(var f=new Fixture()){
-            Check(Texts(Rows(f.Owner,PopupPage.Preferences))=="显示|外观|配色|布局|字号|托盘图标|桌面常驻显示|减弱动效|提醒|低电量提醒|提醒阈值|数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复","preferences include theme style, layout, font size, desktop placement and the requested noninteractive groups");
-            f.Page(PopupPage.Preferences);var toggle=f.Find("自动检查反馈回复");Check(toggle.Id==226&&toggle.Checked,"feedback checking defaults on in the settings page");f.Activate(toggle);
-            Check(!DeviceSettings.Current.CheckFeedbackReplies&&f.Saves==1,"feedback checking toggle uses the existing configuration writer");
-            var beta=f.Find("提醒测试版更新");Check(beta.Id==227&&beta.Checked,"beta update reminders default on in the settings page");f.Activate(beta);
-            Check(!DeviceSettings.Current.IncludeBetaUpdates&&f.Saves==2,"beta reminder toggle uses the existing configuration writer");
+        string tempRoot=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"ui-startup-"+Guid.NewGuid().ToString("N"));
+        string startupDir=Path.Combine(tempRoot,"startup");
+        string fakeExe=Path.Combine(tempRoot,"AtkMouseBattery.exe");
+        Directory.CreateDirectory(startupDir);
+        File.WriteAllText(fakeExe,"stub");
+        byte[] fakeApproval=null;
+        StartupDiagnostics.StartupDirectoryOverride=delegate{return startupDir;};
+        StartupDiagnostics.ExecutablePathOverride=delegate{return fakeExe;};
+        StartupDiagnostics.ApprovalReaderOverride=delegate{return fakeApproval;};
+        StartupDiagnostics.InvalidateCache();
+        try{
+            using(var f=new Fixture()){
+                Check(Texts(Rows(f.Owner,PopupPage.Preferences))=="显示|外观|配色|布局|字号|托盘图标|桌面常驻显示|减弱动效|提醒|低电量提醒|提醒阈值|启动|开机自启|数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复","preferences include theme style, layout, font size, desktop placement, autostart and the requested noninteractive groups");
+                f.Page(PopupPage.Preferences);var toggle=f.Find("自动检查反馈回复");Check(toggle.Id==226&&toggle.Checked,"feedback checking defaults on in the settings page");f.Activate(toggle);
+                Check(!DeviceSettings.Current.CheckFeedbackReplies&&f.Saves==1,"feedback checking toggle uses the existing configuration writer");
+                var beta=f.Find("提醒测试版更新");Check(beta.Id==227&&beta.Checked,"beta update reminders default on in the settings page");f.Activate(beta);
+                Check(!DeviceSettings.Current.IncludeBetaUpdates&&f.Saves==2,"beta reminder toggle uses the existing configuration writer");
+                var autoStart=f.Find("开机自启");Check(autoStart.Id==PopupPages.AutoStartToggleId&&!autoStart.Checked,"autostart toggle starts off in clean startup folder");
+                f.Activate(autoStart);
+                Check(StartupDiagnostics.IsEnabled()&&File.Exists(Path.Combine(startupDir,"MyFinder 设备电量.lnk")),"activating autostart creates startup shortcut");
+                Check(f.Find("开机自启").Checked,"preferences reflects enabled autostart");
+                f.Activate(f.Find("开机自启"));
+                Check(!StartupDiagnostics.IsEnabled()&&!File.Exists(Path.Combine(startupDir,"MyFinder 设备电量.lnk")),"toggling autostart off deletes startup shortcut");
+                // Existing shortcut disabled in Task Manager blocks re-enabling with guidance; orphan entry without shortcut is cleared cleanly
+                f.Activate(f.Find("开机自启"));
+                fakeApproval=new byte[]{3,0,0,0,0,0,0,0,0,0,0,0};
+                StartupDiagnostics.InvalidateCache();
+                f.Activate(f.Find("开机自启"));
+                Check(!StartupDiagnostics.IsEnabled()&&f.Navigation.Notice.Contains("任务管理器"),"disabled Windows startup approval on existing shortcut blocks enable with Task Manager guidance");
+            }
+        }finally{
+            StartupDiagnostics.StartupDirectoryOverride=null;
+            StartupDiagnostics.ExecutablePathOverride=null;
+            StartupDiagnostics.ApprovalReaderOverride=null;
+            StartupDiagnostics.ApprovalClearOverride=null;
+            StartupDiagnostics.InvalidateCache();
+            try{if(Directory.Exists(tempRoot))Directory.Delete(tempRoot,true);}catch(IOException){}catch(UnauthorizedAccessException){}
         }
     }
     static bool IsInteger(float value){return Math.Abs(value-(float)Math.Round(value))<.001f;}

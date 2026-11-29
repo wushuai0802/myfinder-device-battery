@@ -49,7 +49,7 @@ namespace AtkBatteryTray {
         }
     }
     internal static class PopupPages {
-        internal const int AutoDetectToggleId=265,StoppedDevicesEntryId=266,StopReadingEntryId=267,ConfirmStopReadingId=268,ControlCenterEntryId=208,DesktopPlacementEntryId=209;
+        internal const int AutoDetectToggleId=265,StoppedDevicesEntryId=266,StopReadingEntryId=267,ConfirmStopReadingId=268,AutoStartToggleId=269,ControlCenterEntryId=208,DesktopPlacementEntryId=209;
         internal static Color Foreground(bool dark){return ThemePalette.Current(dark).Foreground;}
         internal static Color Muted(bool dark){return ThemePalette.Current(dark).Muted;}
         internal static Color Track(bool dark){return ThemePalette.Current(dark).Track;}
@@ -147,6 +147,12 @@ namespace AtkBatteryTray {
                 rows.Add(Toggle(215,"减弱动效",pref.ReducedMotion));
                 rows.Add(Section("提醒"));rows.Add(Toggle(212,"低电量提醒",pref.LowBatteryNotifications));rows.Add(Row(213,"提醒阈值",pref.WarningThreshold+"%"));
                 preferenceSplit=rows.Count;
+                rows.Add(Section("启动"));
+                string startupState=StartupState();
+                var autoStart=Toggle(AutoStartToggleId,"开机自启",startupState=="已启用");
+                if(startupState=="Windows 已禁用")autoStart.Detail="Windows 任务管理器已禁用，请到启动应用开启";
+                else if(startupState=="目标失效")autoStart.Detail="快捷方式路径已变更，重新开启可修复";
+                rows.Add(autoStart);
                 rows.Add(Section("数据"));
                 rows.Add(Row(216,"后台同步间隔",pref.BackgroundSeconds==60?"1分钟":pref.BackgroundSeconds==120?"2分钟":"5分钟"));
                 rows.Add(Toggle(214,"跨重启保留读数",pref.RememberReadings));

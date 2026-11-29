@@ -139,7 +139,7 @@ static class ThemeTests {
         int count=0;for(int y=(int)(area.Top*scale);y<(int)(area.Bottom*scale);y++)for(int x=(int)(area.Left*scale);x<(int)(area.Right*scale);x++)if(match(image.GetPixel(x,y)))count++;return count;
     }
     static void PreferencePages(){
-        const string first="显示|外观|配色|布局|字号|托盘图标|桌面常驻显示|减弱动效|提醒|低电量提醒|提醒阈值",second="数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复";
+        const string first="显示|外观|配色|布局|字号|托盘图标|桌面常驻显示|减弱动效|提醒|低电量提醒|提醒阈值",second="启动|开机自启|数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复";
         using(var f=new Fixture()){
             var nav=new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=7};var rows=PopupPages.Build(f.Owner,nav,false);
             Check(PageTexts(rows)==first,"first preferences page keeps all nine display/reminder settings together");
@@ -148,7 +148,7 @@ static class ThemeTests {
                 var footer=new RectangleF(13,image.Height/2-25,234,20);Check(Pixels(image,footer,2,delegate(Color c){return c.ToArgb()!=ThemePalette.Current(false).Card.ToArgb();})==0,"first page footer does not repeat the data notice");
             }
             int firstHeight=PopupPages.SizeFor(rows).Height;nav.Offset=PageOffset(rows,8,7);rows=PopupPages.Build(f.Owner,nav,false);
-            Check(PageTexts(rows)==second&&rows.FindAll(delegate(PopupControl row){return row.Id>=200;}).Count==8,"second page has all eight data/device-recognition/update/feedback settings");
+            Check(PageTexts(rows)==second&&rows.FindAll(delegate(PopupControl row){return row.Id>=200;}).Count==9,"second page has all nine startup/data/device-recognition/update/feedback settings");
             int groupHeight=Math.Max(firstHeight,PopupPages.SizeFor(rows).Height);
             var clear=rows.Find(delegate(PopupControl row){return row.Id==217;});var deviceRecognition=rows.Find(delegate(PopupControl row){return row.Section&&row.Text=="设备识别";});
             Check(clear.Detail==HistoryNotice&&clear.Rect.Bottom+2==deviceRecognition.Rect.Top,"the only history notice is directly below the data action");
@@ -163,7 +163,7 @@ static class ThemeTests {
                     foreach(float scale in new[]{1f,1.25f,1.5f,2f})Check(UiState.ScaleSize(size,scale).Height<=Math.Ceiling(limit*scale),"preferences also fit after DPI scaling");
                     var next=rows.Find(delegate(PopupControl row){return row.Id==8;});if(next==null)break;nav.Offset=PageOffset(rows,8,nav.Offset+nav.VisibleChoices);Check(pages<20,"bounded preferences finish");
                 }
-                Check(seen.Count==17,"all seventeen settings remain reachable with height "+limit);Check(limit>=groupHeight?pages==2:pages>2,"group paging is used only when both full pages fit");
+                Check(seen.Count==18,"all eighteen settings remain reachable with height "+limit);Check(limit>=groupHeight?pages==2:pages>2,"group paging is used only when both full pages fit");
                 while(nav.Offset>0){rows=PopupPages.Build(f.Owner,nav,false);int before=nav.Offset;nav.Offset=PageOffset(rows,7,Math.Max(0,before-nav.VisibleChoices));Check(nav.Offset<before,"bounded previous page always moves backwards");}
             }
             f.Nav.Page=PopupPage.Preferences;rows=f.Rows();if(PageTexts(rows)==first){f.Activate(rows.Find(delegate(PopupControl row){return row.Id==8;}));Check(PageTexts(f.Rows())==second,"real popup action follows the group page boundary");f.Activate(f.Rows().Find(delegate(PopupControl row){return row.Id==7;}));Check(PageTexts(f.Rows())==first,"real popup previous action restores first groups");}
