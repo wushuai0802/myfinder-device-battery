@@ -290,6 +290,40 @@ class AtkNanoTests(unittest.TestCase):
         self.assertEqual(len({s.key for s in first}), 2)
         self.assertEqual({s.key for s in first}, {s.key for s in second})
 
+    def test_11dc_8k_nano_uses_bitmouse_path_and_supports_confirmed_windows_report(self):
+        info = entry("nk8k-a", product_id=0x11DC, product_string="NK_MOUSE_8K_NANO_DONGLE")
+        with fixture([reply(77), reply(0, command=0x0F)], [info]) as bus:
+            status, = P.PulsarProvider().poll()
+        self.assertEqual((status.level, status.kind, status.verification_level, status.name,
+                          status.charging, status.charging_known),
+                         (77, "mouse", "C", "ATK / VXE 8K NANO receiver", False, True))
+        self.assertIsNone(status.dpi)
+        self.assertEqual(bus.writes, [(info["path"], REQUEST), (info["path"], CHARGING_REQUEST)])
+        # Confirmed repeated-Input-08 Windows report path works on 373B:11DC as on 373B:1216.
+        confirmed = entry(
+            "nk8k-confirmed",
+            product_id=0x11DC,
+            product_string="NK_MOUSE_8K_NANO_DONGLE",
+            input_report_sizes=None,
+            output_report_sizes={"8": 64},
+            input_report_length=64,
+            output_report_length=64,
+            report_descriptor_error="collection maximum mismatch",
+            declared_report_sizes={"input": {"8": 127}, "output": {"8": 64}, "feature": {}},
+            nano_windows_report_confirmed=True,
+        )
+        with fixture([reply(64)], [confirmed]) as bus:
+            status, = P.PulsarProvider().poll()
+        self.assertEqual((status.level, status.name), (64, "ATK / VXE 8K NANO receiver"))
+        # Unproven 11DC must never fall back to legacy FF02 CompX.
+        unproven = [entry("nk8k-b", product_id=0x11DC, input_report_sizes=None),
+                    entry("nk8k-b", product_id=0x11DC, usage_page=0xFF02, usage=2, path=b"nk8k-ff02")]
+        with fixture([reply()], unproven) as bus:
+            provider = P.PulsarProvider()
+            self.assertEqual(provider.poll(), [])
+        self.assertEqual((bus.opened, bus.writes, bus.reads), ([], [], []))
+        self.assertEqual(provider.reader_diagnostics(), ["NANO input report unproven"])
+
     def test_12f5_dongle_m1_uses_bitmouse_path_and_never_falls_back_to_compx(self):
         info = entry("m1-a", product_id=0x12F5, product_string="Wireless mouse 8k dongle-M1")
         with fixture([reply(84)], [info]) as bus:

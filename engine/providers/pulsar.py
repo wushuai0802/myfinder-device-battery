@@ -127,7 +127,7 @@ STRICT_REPORT8_PREFIXES = {
     F3_MASTERGT_ID: F3_MASTERGT_KEY_PREFIX,
 }
 # Exact N9 identities use serial/Bolutek, never the broad ATK mouse fallback.
-ATK_HEADSET_PIDS = {0x1204, 0x1262, 0x12D6}
+ATK_HEADSET_PIDS = {0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6}
 
 
 class _HIDP_CAPS(ctypes.Structure):
@@ -230,17 +230,19 @@ PIDS: Dict[int, Dict[int, str]] = {
 # Separate from PIDS: that table's listed mice use the legacy CompX protocol.
 NANO_PIDS = {
     0x373B: {
+        0x11DC: "ATK / VXE 8K NANO receiver",
         0x1216: "ATK / VXE NANO receiver",
         0x12F5: "ATK 8K dongle-M1",
     },
 }
 NANO_REPORT_ID = 0x08
 NANO_REPORT_LEN = 64
+NANO_WINDOWS_REPORT_IDS = frozenset(((0x373B, 0x11DC), (0x373B, 0x1216)))
 
 
 def atk_nano_windows_report_candidate(info):
-    """Match the supported 373B:1216 NANO layout whose descriptor repeats Input 08."""
-    if ((info.get("vendor_id"), info.get("product_id")) != (0x373B, 0x1216)
+    """Match supported NearLink NANO layouts whose descriptor repeats Input 08."""
+    if ((info.get("vendor_id"), info.get("product_id")) not in NANO_WINDOWS_REPORT_IDS
             or (info.get("usage_page"), info.get("usage")) != (0xFF05, 0x0001)
             or (info.get("input_report_length"), info.get("output_report_length"))
             != (NANO_REPORT_LEN, NANO_REPORT_LEN)

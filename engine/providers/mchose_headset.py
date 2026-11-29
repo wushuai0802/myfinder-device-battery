@@ -52,19 +52,47 @@ FIRMWARE_COLLECTION = (0xFF22, 0x0001)
 FIRMWARE_REQUEST = [0xAA, 0x01, 0x01] + [0] * 61
 FIRMWARE_READ_DELAY_SECONDS = 0.3
 ORIGINAL_PRODUCT_NAME = "mchose v9 pro"
+G9_PRO_PRODUCT_NAME = "mchose g9 pro"
+# Official M HUB P8_MIN_RECEIVER_VERSION_BY_MODEL_KEY for 291D:385D receivers.
+PRO_MIN_RECEIVER_VERSIONS = {
+    ORIGINAL_PRODUCT_NAME: 8,
+    G9_PRO_PRODUCT_NAME: 6,
+}
 
 
 def make_request():
     return [0x55, 0x65, 0x01] + [0] * 61
 
 
-def _is_original_v9_pro(info):
+def _normalized_product_name(info):
     product_name = info.get("product_string")
+    return product_name.strip().casefold() if isinstance(product_name, str) else ""
+
+
+def _is_original_v9_pro(info):
     return (
         (info.get("vendor_id"), info.get("product_id")) == PRO_ID
-        and isinstance(product_name, str)
-        and product_name.strip().casefold() == ORIGINAL_PRODUCT_NAME
+        and _normalized_product_name(info) == ORIGINAL_PRODUCT_NAME
     )
+
+
+def _is_g9_pro(info):
+    return (
+        (info.get("vendor_id"), info.get("product_id")) == PRO_ID
+        and _normalized_product_name(info) == G9_PRO_PRODUCT_NAME
+    )
+
+
+def _min_receiver_firmware(info):
+    if _is_g9_pro(info):
+        return PRO_MIN_RECEIVER_VERSIONS[G9_PRO_PRODUCT_NAME]
+    return PRO_MIN_RECEIVER_VERSIONS[ORIGINAL_PRODUCT_NAME]
+
+
+def _device_name(info):
+    if _is_g9_pro(info):
+        return "MCHOSE G9 PRO"
+    return PIDS[info["vendor_id"], info["product_id"]]
 
 
 def parse_reply(reply, *, allow_full=False):
@@ -242,17 +270,18 @@ class MchoseHeadsetProvider(Provider):
                     self._firmware_versions[key] = (self._read_receiver_firmware(firmware_info["path"])
                                                     if firmware_info is not None else None)
                 version = self._firmware_versions[key]
+                min_version = _min_receiver_firmware(info)
                 if version is None:
                     self._diag.append("  接收器固件版本未知，按原方式查询")
-                elif version < 8:
-                    self._diag.append("  接收器固件低于 0008，官方驱动也不支持电量")
+                elif version < min_version:
+                    self._diag.append(f"  接收器固件低于 {min_version:04d}，官方驱动也不支持电量")
                     continue
             reading = self._query(info["path"], allow_full=_is_original_v9_pro(info))
             if reading is None:
                 continue
             level, charging, online = reading
             out.append(DeviceStatus(
-                f"mchose_headset:{physical}", PIDS[info["vendor_id"], info["product_id"]],
+                f"mchose_headset:{physical}", _device_name(info),
                 level, charging, online, self.name, kind="headset",
                 connection_known=True, charging_known=online, physical_id=physical,
                 level_unavailable=level is None))

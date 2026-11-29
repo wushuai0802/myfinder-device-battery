@@ -501,6 +501,7 @@ def discover(paths, excluded=(), *, full=False):
 
             if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
                     (0x373B, 0x1262, 0xFF90, 0x0001),
+                    (0x373B, 0x12D4, 0xFF90, 0x0001),
                     (0x373B, 0x12D6, 0xFF90, 0x0001)):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
@@ -522,6 +523,7 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3837, 0x1018, 0xFF0B, 0x00C4),
                     (0x3837, 0x1014, 0xFF01, 0x0001),
                     (0x3837, 0x1016, 0xFF01, 0x0001),
+                    (0x373B, 0x11DC, 0xFF05, 0x0001),
                     (0x373B, 0x1216, 0xFF05, 0x0001),
                     (0x373B, 0x12F5, 0xFF05, 0x0001),
                     (0x35D8, 0x0133, 0xFF02, 0x0002),
@@ -546,7 +548,7 @@ def discover(paths, excluded=(), *, full=False):
                         (0x35D8, 0x0133), (0x3837, 0x1018), (0x3837, 0x101D),
                         (0x3837, 0x1014),
                         (0x3837, 0x1016),
-                        (0x373B, 0x1216), (0x373B, 0x12F5),
+                        (0x373B, 0x11DC), (0x373B, 0x1216), (0x373B, 0x12F5),
                         (0x41E4, 0x2001), (0x41E4, 0x2004), (0x3554, 0xFA09), (0x3554, 0xFB26),
                         (0x3554, 0xFB3E), (0x3554, 0xFB49), (0x391D, 0x1A1A)):
                     # The alternate 1018 collection is useful only at 4D/64.
@@ -568,7 +570,8 @@ def discover(paths, excluded=(), *, full=False):
                         info["v3_windows_report_confirmed"] = True
                         caps_complete = True
                 if (not caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
-                        == (0x373B, 0x1216, 0xFF05, 0x0001)
+                        in ((0x373B, 0x11DC, 0xFF05, 0x0001),
+                            (0x373B, 0x1216, 0xFF05, 0x0001))
                         and info.get("report_descriptor_error") == "collection maximum mismatch"):
                     from providers.pulsar import (NANO_REPORT_ID, NANO_REPORT_LEN,
                                                   atk_nano_windows_report_candidate)

@@ -49,7 +49,8 @@ def fixture(frames=(), inventory=None, **kwargs):
 class AtkHeadsetTests(unittest.TestCase):
     def test_only_battery_frame_and_v2_state_semantics(self):
         self.assertEqual(A.make_request(), REQUEST)
-        for pid, name in ((0x1262, "ATK N9 V2 Ultimate"), (0x12D6, "ATK N9 V2 ULTRA")):
+        for pid, name in ((0x1262, "ATK N9 V2 Ultimate"), (0x12D4, "ATK N9 V2 PRO"),
+                          (0x12D6, "ATK N9 V2 ULTRA")):
             for state in (0x02, 0x03, 0x04):
                 for level in (0, 73, 100):
                     with self.subTest(pid=pid, state=state, level=level), fixture(
@@ -146,7 +147,7 @@ class AtkHeadsetTests(unittest.TestCase):
             self.assertEqual(bus.writes, [])
 
     def test_wrong_identity_collection_or_ambiguous_receiver_never_opens(self):
-        changes = [dict(product_id=pid) for pid in (0x1204, 0x1258, 0x1261, 0x12D4, 0x12D5, 0x1278)]
+        changes = [dict(product_id=pid) for pid in (0x1204, 0x1258, 0x1261, 0x12D3, 0x12D5, 0x1278)]
         changes += [dict(vendor_id=0x291D), dict(vendor_id=0x3554),
                     dict(usage_page=0xFF82), dict(usage_page=0xFF02, usage=2),
                     dict(usage_page=0x000C), dict(usage=2), dict(path=b""),
@@ -195,7 +196,7 @@ class AtkHeadsetTests(unittest.TestCase):
 
     def test_requested_headsets_never_receive_the_pulsar_mouse_fallback(self):
         # Adversarial mouse-like metadata must not override the known headset ID.
-        for pid in (0x1204, 0x1262, 0x12D6):
+        for pid in (0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6):
             info = entry(product_id=pid, usage_page=0xFF02, usage=2,
                          input_report_length=17, output_report_length=17,
                          input_report_sizes={"8": 17}, output_report_sizes={"8": 17})
@@ -209,7 +210,8 @@ class AtkHeadsetTests(unittest.TestCase):
             self.assertEqual(bus.writes, [])
 
     def test_constant_output_0x55_64_proven_path_works_and_fail_closes_on_mismatch(self):
-        for pid, name in ((0x1262, "ATK N9 V2 Ultimate"), (0x12D6, "ATK N9 V2 ULTRA")):
+        for pid, name in ((0x1262, "ATK N9 V2 Ultimate"), (0x12D4, "ATK N9 V2 PRO"),
+                          (0x12D6, "ATK N9 V2 ULTRA")):
             for in_len in (22, 32, 64):
                 info = entry(product_id=pid, input_report_length=in_len,
                              input_report_sizes={"85": in_len},

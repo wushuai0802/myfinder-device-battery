@@ -139,9 +139,10 @@ inferred from graph omissions.
 | Identity | Catalog / controller evidence | Decision |
 | --- | --- | --- |
 | `373B:1262` / decimal 4706 | D `productId:4706,usage` at 1041170, `controller:wo`, `model:"bolutek"`, N9 V2 Ultimate | Enable receiver only, C. |
+| `373B:12D4` / decimal 4820 | Same `controller:wo`, `model:"bolutek"` V2 PRO receiver; #1250 supplies real-hardware `FF82:0001 FF90:0001` collection diagnostics (`"ATK N9V2 PRO dongle"`) | Enable receiver only, C (待实机验证); wired `12D3` remains excluded from both `atk_headset` and Pulsar CompX fallback. |
 | `373B:12D6` / decimal 4822 | D `productId:4822` at 1041870, same controller/model, N9 V2 ULTRA | Enable receiver only, C. |
 | `373B:1204` / decimal 4612 | D `productId:4612` at 1040567, `controller:yh`, `model:"n9-pro"`, Electron/Windows only, serial options 9600/8N1 | Record only; do not send HID 55 or mouse 08 frames. |
-| Other N9 catalog entries | Initial Pro `11CB`/wired `11CA`, initial Ultra wired `1203`; V2 Pro receiver `12D4`/wired `12D3`, Ultimate wired `1261`, ULTRA wired `12D5` | Not enabled by this change. V2 entries share `wo`, but these other identities/transports lack the supplied collection diagnostics. |
+| Other N9 catalog entries | Initial Pro `11CB`/wired `11CA`, initial Ultra wired `1203`; V2 Pro wired `12D3`, Ultimate wired `1261`, ULTRA wired `12D5` | Not enabled by this change. |
 
 The headset catalog's `usagePage:12,usage:1` is a consumer-control discovery
 filter, **not** the Windows battery collection. D's Bolutek constants at
@@ -4849,3 +4850,14 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
 
 - **Source & Protocol (`engine/providers/asus_azoth.py`, Grade C)**:
   - Corroborated by local `seerge/g-helper` (`PeripheralsProvider.cs`, `Azoth.cs`, `StrixScopeII.cs`, `AsusKeyboard.cs`): OMNI paired-model IDs `0x1B42` (`ROG Azoth Extreme`, `#1232`), `0x1CF1` (`ROG Azoth Extreme SE`), and `0x1B7A` (`ROG Strix Scope II 96 RX Wireless`) inherit `AzothOmni` / `StrixScopeII96WirelessOmni` on `0B05:1ACE` (`MI_02&Col02`, report `0x02`, 64 bytes), querying `02 12 01` with percentage at `reply[6]`. Gated behind `Col01` `01 A0` paired-PID confirmation; charging stays `charging_known = False` (`_UNVERIFIED_CHARGING_NAMES`) until verified on hardware with charger toggled. [Issue #1232](https://github.com/wushuai0802/myfinder-device-battery/issues/1232)
+
+
+## Batch 11-29 Candidate Extensions (`373B:11DC`, `373B:12D4`, `MCHOSE G9 PRO`)
+
+- **ATK / VXE 8K NANO (`373B:11DC`, `#1240` / `#1241`, `engine/providers/pulsar.py` `AtkNanoProvider`, Grade C)**:
+  - Official ATK HUB bundle (`.ai/evidence/atkhub/chunks/filter-DJ0h7EXv.js:88018`) registers `{vendorId:14139, productId:4572, usagePage:65285, usage:1, custom:{name:"NK mouse 8K NANO dongle", isNearlink:true}}` directly adjacent to `373B:1216` (`4630`, `"NK mouse NANO dongle"`).
+  - `#1240`/`#1241` Windows diagnostics confirm `373B:11DC` (`NK_MOUSE_8K_NANO_DONGLE`) exposes the identical `FF05:0001 / FFB1:0001 / FFB3:0001` collection set (no `FF02:0002`). Added `0x11DC` to `NANO_PIDS`, `NANO_WINDOWS_REPORT_IDS`, and `engine/topology.py` (`(0x373B, 0x11DC, 0xFF05, 0x0001)` + `_descriptor_fallback` + `HidP_InitializeReportForID` confirmation); never falls back to legacy CompX `FF02:0002`. [Issue #1240](https://github.com/wushuai0802/myfinder-device-battery/issues/1240) · [Issue #1241](https://github.com/wushuai0802/myfinder-device-battery/issues/1241)
+- **ATK N9 V2 PRO 2.4G Receiver (`373B:12D4`, `#1250`, `engine/providers/atk_headset.py`, Grade C)**:
+  - Official ATK Hub 3.2.31 already established `373B:12D4` shares `controller:wo` / `model:"bolutek"` with `373B:1262` and `373B:12D6`; `#1250` now supplies real-hardware collection diagnostics (`373B:12D4 "ATK N9V2 PRO dongle" 000B:0001 000C:0001 FF82:0001 FF90:0001`). Enabled `0x12D4` in `atk_headset.py` and `topology.py` (with `allow_fixed_usage`, `output_constant_only`, and `_descriptor_fallback`), and added both `0x12D4` and wired `0x12D3` to `pulsar.ATK_HEADSET_PIDS` so CompX fallback never probes them. Wired `373B:12D3` stays unenabled. [Issue #1250](https://github.com/wushuai0802/myfinder-device-battery/issues/1250)
+- **MCHOSE G9 PRO 2.4G (`291D:385D`, `#1245`, `engine/providers/mchose_headset.py`, Grade C)**:
+  - Official M HUB bundle (`.ai/evidence/mhub/main-DCRwBIvm.js:607934`, `P8_MIN_RECEIVER_VERSION_BY_MODEL_KEY = {"MCHOSE G9 PRO": 6, "MCHOSE V9 PRO": 8}`; `p8VersionConfig` `versionDongle: "0006"`) confirms `MCHOSE G9 PRO` shares `291D:385D` BLK protocol with `MCHOSE V9 PRO` but has a lower receiver firmware floor (`0006` vs `0008`). Lowered the `FF22` firmware gate to `0006` exclusively for trimmed casefolded `"mchose g9 pro"` and display its card as `"MCHOSE G9 PRO"` while preserving V9 PRO's `0008` floor and keeping state `0x04` (full) restricted exclusively to `"mchose v9 pro"`. [Issue #1245](https://github.com/wushuai0802/myfinder-device-battery/issues/1245)

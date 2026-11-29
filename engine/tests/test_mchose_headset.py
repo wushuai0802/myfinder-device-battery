@@ -524,6 +524,43 @@ class MchoseHeadsetTests(unittest.TestCase):
             self.assertEqual(bus.writes, [(entry(physical)["path"], M.make_request()) for physical in ("one", "two")])
 
 
+    def test_g9_pro_uses_0006_firmware_floor_own_name_and_never_inherits_full_state(self):
+        for version, allowed in (((0, 0, 0, 5), False), ((0, 0, 0, 6), True),
+                                 ((0, 0, 0, 7), True), ((0, 0, 0, 8), True)):
+            inventory = pro_inventory("g9")
+            for item in inventory:
+                item["product_string"] = "MCHOSE G9 PRO"
+            provider = M.MchoseHeadsetProvider()
+            with self.subTest(version=version), fixture(
+                    [reply(80)], inventory=inventory,
+                    firmware_frames=[firmware_reply(version)]) as bus:
+                statuses = provider.poll()
+            if allowed:
+                status, = statuses
+                self.assertEqual((status.name, status.level, status.charging, status.online, status.kind),
+                                 ("MCHOSE G9 PRO", 80, False, True, "headset"))
+                self.assertEqual(bus.writes, [(inventory[1]["path"], M.make_request())])
+            else:
+                self.assertEqual(statuses, [])
+                self.assertEqual(bus.writes, [])
+                self.assertIn("接收器固件低于 0006，官方驱动也不支持电量",
+                              " ".join(provider.diagnostics()))
+        # G9 PRO still rejects state 04 (full) even on firmware >= 0006.
+        inventory = pro_inventory("g9-full")
+        for item in inventory:
+            item["product_string"] = "  mChOsE g9 PrO \t"
+        provider = M.MchoseHeadsetProvider()
+        with fixture([reply(100, 0x04)], inventory=inventory,
+                     firmware_frames=[firmware_reply((0, 0, 0, 6))]):
+            self.assertEqual(provider.poll(), [])
+            self.assertIn("state=0x04", " ".join(provider.diagnostics()))
+        # Non-PRO_ID receivers never inherit G9 PRO's lowered firmware floor or name.
+        self.assertEqual(M._min_receiver_firmware(dict(vendor_id=0x3837, product_id=0x600A,
+                                                       product_string="MCHOSE G9 PRO")), 8)
+        self.assertEqual(M._min_receiver_firmware(dict(vendor_id=0x291D, product_id=0x385D,
+                                                       product_string=123)), 8)
+
+
 class MchoseX9Tests(unittest.TestCase):
     def setUp(self):
         self.provider = M.MchoseHeadsetProvider()

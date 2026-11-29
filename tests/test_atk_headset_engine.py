@@ -122,8 +122,9 @@ class AtkHeadsetBridgeTests(unittest.TestCase):
         self.assertEqual(verification_for("atk_headset")[0], "C")
         self.assertNotIn("atk_headset", server.DPI_PROVIDERS)
 
-    def test_offline_index_has_only_the_two_enabled_v2_receivers(self):
+    def test_offline_index_has_only_the_enabled_v2_receivers(self):
         expected = [(0x373B, 0x1262, "ATK N9 V2 Ultimate", "headset"),
+                    (0x373B, 0x12D4, "ATK N9 V2 PRO", "headset"),
                     (0x373B, 0x12D6, "ATK N9 V2 ULTRA", "headset")]
         for engine_root in (None, ENGINE):
             with self.subTest(engine_root=engine_root):
@@ -136,10 +137,10 @@ class AtkHeadsetBridgeTests(unittest.TestCase):
                 self.assertNotIn("atk_headset", index["partial"])
 
     def test_candidate_count_does_not_claim_initial_n9_or_rs7(self):
-        unsupported = [A.entry(product_id=pid) for pid in (0x1204, 0x1258, 0x12D4, 0x1278)]
+        unsupported = [A.entry(product_id=pid) for pid in (0x1204, 0x1258, 0x12D3, 0x1278)]
         self.assertEqual(server.recognized_candidate_count("atk_headset", unsupported), 0)
-        supported = [A.entry(), A.entry("ultra", product_id=0x12D6)]
-        self.assertEqual(server.recognized_candidate_count("atk_headset", unsupported + supported), 2)
+        supported = [A.entry(), A.entry("pro", product_id=0x12D4), A.entry("ultra", product_id=0x12D6)]
+        self.assertEqual(server.recognized_candidate_count("atk_headset", unsupported + supported), 3)
 
     def test_scoped_poll_keeps_two_receivers_separate_and_hides_private_identity(self):
         inventory = [A.entry("one"), A.entry("two", product_id=0x12D6)]
