@@ -1425,9 +1425,13 @@ namespace AtkBatteryTray {
         readonly Panel noticeBar;
         readonly Label noticeLabel;
         readonly Timer noticeTimer = new Timer { Interval = 3600 };
+        readonly ContextMenuStrip pickerMenu = new ContextMenuStrip();
         readonly Timer skinStateTimer = new Timer { Interval = 650 };
         readonly bool ownsWindowIcon;
         readonly Icon windowIcon;
+
+        internal Func<string> ChooseAdaptationExportPath { get; set; }
+        internal Func<System.Diagnostics.ProcessStartInfo, bool> AdaptationExportRunner { get; set; }
 
         ThemePalette palette;
         DialogTheme dialogTheme;
@@ -1473,6 +1477,7 @@ namespace AtkBatteryTray {
             rail.PageSelected += delegate(object sender, ControlCenterPage page) { SelectPage(page); };
 
             noticeBar = new Panel { Dock = DockStyle.Bottom, Height = 32, Visible = false, Padding = new Padding(28, 5, 28, 5) };
+            ThemedContextMenu.Apply(pickerMenu);
             noticeLabel = new Label { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
             noticeBar.Controls.Add(noticeLabel);
             noticeTimer.Tick += delegate { noticeTimer.Stop(); if (!IsDisposed) noticeBar.Visible = false; };
@@ -1649,14 +1654,27 @@ namespace AtkBatteryTray {
             sb.Append(pref.Theme).Append('|').Append(pref.ThemeStyle).Append('|').Append(pref.PanelLayout).Append('|').Append(pref.FontSize).Append('|');
             sb.Append(pref.ReducedMotion).Append('|').Append(pref.HideTrayIcon).Append('|').Append(pref.TrayIconStyle).Append('|').Append(pref.TraySource).Append('|').Append(pref.TrayDeviceId ?? "").Append('|');
             if (pref.TrayGroups != null) {
-                foreach (var g in pref.TrayGroups) {
-                    if (g == null) continue;
-                    sb.Append("tg:").Append(g.Id ?? "").Append(':').Append(g.Name ?? "").Append(':').Append(g.IconStyle ?? "").Append(';');
+                foreach (var tg in pref.TrayGroups) {
+                    if (tg == null) continue;
+                    sb.Append("grp:").Append(tg.Id ?? "").Append(':').Append(tg.Name ?? "").Append(':').Append(tg.IconStyle ?? "").Append(':').Append(tg.Source ?? "").Append(':').Append(tg.DeviceId ?? "");
+                    if (tg.Members != null) {
+                        foreach (string mid in tg.Members) sb.Append(',').Append(mid);
+                    }
+                    sb.Append(';');
                 }
             }
             sb.Append(pref.LowBatteryNotifications).Append('|').Append(pref.WarningThreshold).Append('|').Append(pref.BackgroundSeconds).Append('|');
             sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
+            sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
+            sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|');
+            if (owner.Audio != null && owner.Audio.Devices != null) {
+                sb.Append("aud:").Append(owner.Audio.Devices.Length).Append(':');
+                foreach (var ad in owner.Audio.Devices) {
+                    if (ad == null) continue;
+                    sb.Append(ad.Id ?? "").Append(':').Append(ad.Name ?? "").Append(':').Append(ad.Flow).Append(';');
+                }
+            }
             sb.Append(pref.UpdateInstallDirectory ?? "").Append('|').Append(owner.IsStableInstalled).Append('|');
             if (pref.DesktopWidget != null) {
                 var w = pref.DesktopWidget;
@@ -1684,6 +1702,9 @@ namespace AtkBatteryTray {
             }
             if (pref.HiddenDeviceIds != null) {
                 foreach (string hid in pref.HiddenDeviceIds) sb.Append("hid:").Append(hid).Append(';');
+            }
+            if (pref.DeviceOrder != null) {
+                foreach (string oid in pref.DeviceOrder) sb.Append("ord:").Append(oid).Append(';');
             }
             return sb.ToString();
         }
@@ -2272,6 +2293,51 @@ namespace AtkBatteryTray {
                 rows.Add(CreateSettingRow("在主面板显示", hideDesc, showToggle, true));
             }
 
+            if (item.Unadapted == null) {
+                var layoutCards = WirelessLayout.Build(owner, 0, 100000, true).All;
+                var currentOrder = new List<string>();
+                foreach (var c in layoutCards) {
+                    if (c != null && c.Id != "empty") currentOrder.Add(c.Id);
+                }
+                int orderIdx = currentOrder.IndexOf(item.Key);
+                if (orderIdx >= 0 && currentOrder.Count > 1) {
+                    var orderBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
+                    var topBtn = CreateActionButton("置顶", delegate {
+                        UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, 0, currentOrder); });
+                        ShowNotice("已将「" + item.Name + "」置顶");
+                    });
+                    topBtn.Name = "DeviceMoveTopButton";
+                    topBtn.Enabled = orderIdx > 0;
+                    topBtn.Margin = new Padding(0, 0, 6, 0);
+
+                    var upBtn = CreateActionButton("上移", delegate {
+                        UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, orderIdx - 1, currentOrder); });
+                        ShowNotice("已将「" + item.Name + "」上移一位");
+                    });
+                    upBtn.Name = "DeviceMoveUpButton";
+                    upBtn.Enabled = orderIdx > 0;
+                    upBtn.Margin = new Padding(0, 0, 6, 0);
+
+                    var downBtn = CreateActionButton("下移", delegate {
+                        UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, orderIdx + 1, currentOrder); });
+                        ShowNotice("已将「" + item.Name + "」下移一位");
+                    });
+                    downBtn.Name = "DeviceMoveDownButton";
+                    downBtn.Enabled = orderIdx < currentOrder.Count - 1;
+                    downBtn.Margin = Padding.Empty;
+
+                    orderBtns.Controls.Add(topBtn);
+                    orderBtns.Controls.Add(upBtn);
+                    orderBtns.Controls.Add(downBtn);
+                    orderBtns.PerformLayout();
+                    var ordPrefSize = orderBtns.GetPreferredSize(Size.Empty);
+                    orderBtns.Size = new Size(Math.Max(140, ordPrefSize.Width + 4), Math.Max(ControlCenterTokens.ButtonHeight, ordPrefSize.Height));
+                    var orderRow = CreateSettingRow("主面板排序", "当前第 " + (orderIdx + 1) + " / " + currentOrder.Count + " 位，决定托盘弹出面板中的显示顺序", orderBtns, true);
+                    orderRow.Name = "DeviceOrderRow";
+                    rows.Add(orderRow);
+                }
+            }
+
             if (item.CanPinTray) {
                 var pinToggle = new ControlCenterToggle(palette, dark) { Checked = item.PinnedTray };
                 pinToggle.Toggled += delegate {
@@ -2571,14 +2637,236 @@ namespace AtkBatteryTray {
                 detailCard.Controls.Add(rows[i]);
             }
 
+            Control trayGroupsHeading = null;
+            Control trayGroupsCard = null;
+            if (selectedPlacementCard == 0) {
+                trayGroupsHeading = CreateSectionHeading("多托盘图标分组", 16);
+                trayGroupsCard = BuildTrayGroupsCard(pref);
+            }
+
             var gap = CreateSpacer(16);
+            int childIdx = 0;
+            if (trayGroupsCard != null) {
+                root.Controls.Add(trayGroupsCard);
+                root.Controls.Add(trayGroupsHeading);
+                root.Controls.SetChildIndex(trayGroupsCard, childIdx++);
+                root.Controls.SetChildIndex(trayGroupsHeading, childIdx++);
+            }
             root.Controls.Add(detailCard);
             root.Controls.Add(gap);
             root.Controls.Add(cardsGrid);
-            root.Controls.SetChildIndex(detailCard, 0);
-            root.Controls.SetChildIndex(gap, 1);
-            root.Controls.SetChildIndex(cardsGrid, 2);
+            root.Controls.SetChildIndex(detailCard, childIdx++);
+            root.Controls.SetChildIndex(gap, childIdx++);
+            root.Controls.SetChildIndex(cardsGrid, childIdx++);
             return root;
+        }
+
+        void ClearPickerMenu() {
+            if (pickerMenu.Visible) pickerMenu.Close();
+            while (pickerMenu.Items.Count > 0) {
+                var item = pickerMenu.Items[0];
+                pickerMenu.Items.RemoveAt(0);
+                item.Dispose();
+            }
+        }
+
+        List<WirelessCard> CollectTrayMemberCandidates(AudioBindings pref) {
+            var cards = WirelessLayout.Build(owner, 0, 100000, true).All.FindAll(delegate(WirelessCard card) {
+                return card != null && card.Id != "empty" && !card.AudioOnly && card.Id != "native:audio";
+            });
+            if (pref != null && pref.TrayGroups != null) {
+                foreach (var group in pref.TrayGroups) {
+                    if (group == null || group.Members == null) continue;
+                    foreach (string id in group.Members) {
+                        if (!cards.Exists(delegate(WirelessCard c) { return c.Id == id; })) {
+                            string alias;
+                            string name = id == "native:mouse" ? pref.MouseAlias :
+                                id == "native:headset" ? pref.HeadsetAlias :
+                                pref.DeviceAliases.TryGetValue(id, out alias) ? alias : "已断开的设备";
+                            cards.Add(new WirelessCard { Id = id, Name = name, Kind = "device" });
+                        }
+                    }
+                }
+            }
+            return cards;
+        }
+
+        Control BuildTrayGroupsCard(AudioBindings pref) {
+            var card = CreateCard(new Padding(16, 8, 16, 8));
+            card.Dock = DockStyle.Top;
+            card.Name = "TrayGroupsCard";
+            var groupRows = new List<Control>();
+            var groups = pref.TrayGroups ?? new List<TrayGroup>();
+
+            var addBtn = CreateActionButton("添加托盘图标", delegate {
+                UpdatePreference(delegate(AudioBindings p) {
+                    TrayConfiguration.Add(p);
+                    p.TrayGroupHintShown = true;
+                });
+                ShowNotice("已添加附加托盘图标（若被收纳，请在任务栏设置中展开）");
+            }, false, false);
+            addBtn.Name = "AddTrayGroupButton";
+            addBtn.Enabled = groups.Count < 3;
+            var hdrRow = CreateSettingRow(
+                "附加托盘图标（" + (groups.Count + 1) + " / 4）",
+                "主托盘图标 1 自动包含未分组设备；" + TrayConfiguration.HiddenIconHint,
+                addBtn,
+                false);
+            hdrRow.Name = "TrayGroupsHeaderRow";
+            groupRows.Add(hdrRow);
+
+            var candidates = CollectTrayMemberCandidates(pref);
+            for (int gIdx = 0; gIdx < groups.Count; gIdx++) {
+                var grp = groups[gIdx];
+                if (grp == null) continue;
+                string gid = grp.Id;
+                string gName = grp.Name;
+
+                var nameAndDel = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
+                var nameInput = new ControlCenterTextBox(gName, palette, dark, subFont, 150);
+                nameInput.Name = "TrayGroupNameInput_" + gid;
+                nameInput.Margin = new Padding(0, 0, 8, 0);
+                nameInput.Committed += delegate {
+                    if (rebuilding || closing || IsDisposed) return;
+                    string nextName = TrayConfiguration.CleanName(nameInput.ValueText, gName);
+                    if (nextName == gName) {
+                        if (deferredDataRefresh) RefreshData();
+                        return;
+                    }
+                    UpdatePreference(delegate(AudioBindings p) {
+                        if (TrayConfiguration.Find(p, gid) != null) TrayConfiguration.Rename(p, gid, nextName);
+                    });
+                    ShowNotice("分组名称已保存");
+                };
+                var delBtn = CreateActionButton("删除", delegate {
+                    UpdatePreference(delegate(AudioBindings p) {
+                        if (TrayConfiguration.Find(p, gid) != null) TrayConfiguration.Remove(p, gid);
+                    });
+                    ShowNotice("已删除「" + gName + "」，成员已回到主托盘图标");
+                }, true);
+                delBtn.Name = "DeleteTrayGroupButton_" + gid;
+                delBtn.Margin = Padding.Empty;
+                nameAndDel.Controls.Add(nameInput);
+                nameAndDel.Controls.Add(delBtn);
+                nameAndDel.PerformLayout();
+                var ndSize = nameAndDel.GetPreferredSize(Size.Empty);
+                nameAndDel.Size = new Size(Math.Max(180, ndSize.Width + 4), Math.Max(ControlCenterTokens.ButtonHeight, ndSize.Height));
+                var nameRow = CreateSettingRow("分组名称 · " + gName, "最多 12 个字符，回车或失焦保存；删除后设备自动回归主托盘", nameAndDel, true);
+                nameRow.Name = "TrayGroupRow_" + gid;
+                groupRows.Add(nameRow);
+
+                var ruleAndPin = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
+                int grpRuleIdx = !String.IsNullOrEmpty(grp.DeviceId) ? -1 : (grp.Source == "active" ? 1 : 0);
+                var ruleSeg = CreateSegmentedChoices(new[] { "最低电量", "当前使用" }, grpRuleIdx, delegate(int idx) {
+                    UpdatePreference(delegate(AudioBindings p) {
+                        var target = TrayConfiguration.Find(p, gid);
+                        if (target != null) {
+                            target.Source = idx == 1 ? "active" : "lowest";
+                            target.DeviceId = null;
+                        }
+                    });
+                });
+                ruleSeg.Margin = new Padding(0, 0, 8, 0);
+                ruleAndPin.Controls.Add(ruleSeg);
+
+                string pinnedLabel = "固定设备";
+                if (!String.IsNullOrEmpty(grp.DeviceId)) {
+                    var pinnedCard = candidates.Find(delegate(WirelessCard c) { return c.Id == grp.DeviceId; });
+                    pinnedLabel = "固定：" + (pinnedCard != null ? pinnedCard.Name : "已断开设备");
+                }
+                ControlCenterButton pinBtn = null;
+                pinBtn = CreateActionButton(pinnedLabel, delegate {
+                    ClearPickerMenu();
+                    var latestPref = DeviceSettings.Current;
+                    var latestGroup = TrayConfiguration.Find(latestPref, gid);
+                    if (latestGroup == null) return;
+                    var autoItem = new ToolStripMenuItem("按规则自动（不固定）") { Checked = String.IsNullOrEmpty(latestGroup.DeviceId) };
+                    autoItem.Click += delegate {
+                        UpdatePreference(delegate(AudioBindings p) {
+                            var target = TrayConfiguration.Find(p, gid);
+                            if (target != null) target.DeviceId = null;
+                        });
+                    };
+                    pickerMenu.Items.Add(autoItem);
+                    if (latestGroup.Members != null && latestGroup.Members.Count > 0) {
+                        pickerMenu.Items.Add(new ToolStripSeparator());
+                        var latestCandidates = CollectTrayMemberCandidates(latestPref);
+                        foreach (string memberId in latestGroup.Members) {
+                            string mid = memberId;
+                            var cardInfo = latestCandidates.Find(delegate(WirelessCard c) { return c.Id == mid; });
+                            string mName = cardInfo != null ? cardInfo.Name : "已断开设备";
+                            var mItem = new ToolStripMenuItem(mName.Replace("&", "&&")) { Checked = latestGroup.DeviceId == mid };
+                            mItem.Click += delegate {
+                                UpdatePreference(delegate(AudioBindings p) {
+                                    var target = TrayConfiguration.Find(p, gid);
+                                    if (target != null && target.Members.Contains(mid)) target.DeviceId = mid;
+                                });
+                            };
+                            pickerMenu.Items.Add(mItem);
+                        }
+                    } else {
+                        pickerMenu.Items.Add(new ToolStripSeparator());
+                        pickerMenu.Items.Add(new ToolStripMenuItem("请先在下方为分组添加成员设备") { Enabled = false });
+                    }
+                    ThemedContextMenu.Apply(pickerMenu);
+                    pickerMenu.Show(pinBtn, new Point(0, pinBtn.Height + 2));
+                });
+                pinBtn.Name = "PinTrayGroupDeviceButton_" + gid;
+                pinBtn.Margin = Padding.Empty;
+                ruleAndPin.Controls.Add(pinBtn);
+                ruleAndPin.PerformLayout();
+                var rpSize = ruleAndPin.GetPreferredSize(Size.Empty);
+                ruleAndPin.Size = new Size(Math.Max(200, rpSize.Width + 4), Math.Max(ControlCenterTokens.ButtonHeight, rpSize.Height));
+                groupRows.Add(CreateSettingRow("显示规则 · " + gName, "选择此托盘图标的展示策略，或固定为组内某台设备", ruleAndPin, true, false, 220));
+
+                var memberNames = new List<string>();
+                if (grp.Members != null) {
+                    foreach (string mid in grp.Members) {
+                        var cardInfo = candidates.Find(delegate(WirelessCard c) { return c.Id == mid; });
+                        memberNames.Add(cardInfo != null ? cardInfo.Name : "已断开设备");
+                    }
+                }
+                string memberDesc = memberNames.Count > 0
+                    ? "已包含：" + String.Join("、", memberNames.ToArray())
+                    : "尚未分配设备，点击右侧选择归入此托盘图标的设备";
+                ControlCenterButton membersBtn = null;
+                membersBtn = CreateActionButton("选择设备 (" + memberNames.Count + " 台)", delegate {
+                    ClearPickerMenu();
+                    var latestPref = DeviceSettings.Current;
+                    var latestGroup = TrayConfiguration.Find(latestPref, gid);
+                    if (latestGroup == null) return;
+                    var latestCandidates = CollectTrayMemberCandidates(latestPref);
+                    if (latestCandidates.Count == 0) {
+                        pickerMenu.Items.Add(new ToolStripMenuItem("当前暂无可分配设备") { Enabled = false });
+                    } else {
+                        foreach (var c in latestCandidates) {
+                            string cid = c.Id;
+                            bool inThis = latestGroup.Members.Contains(cid);
+                            string ownerGroupId = TrayConfiguration.Owner(latestPref, cid);
+                            string suffix = (!inThis && ownerGroupId != TrayConfiguration.FirstId)
+                                ? "（当前在 " + TrayConfiguration.Name(latestPref, ownerGroupId) + "）"
+                                : "";
+                            var item = new ToolStripMenuItem((c.Name + suffix).Replace("&", "&&")) { Checked = inThis };
+                            item.Click += delegate {
+                                UpdatePreference(delegate(AudioBindings p) {
+                                    var target = TrayConfiguration.Find(p, gid);
+                                    if (target != null) {
+                                        TrayConfiguration.Move(p, cid, target.Members.Contains(cid) ? TrayConfiguration.FirstId : gid);
+                                    }
+                                });
+                            };
+                            pickerMenu.Items.Add(item);
+                        }
+                    }
+                    ThemedContextMenu.Apply(pickerMenu);
+                    pickerMenu.Show(membersBtn, new Point(0, membersBtn.Height + 2));
+                });
+                membersBtn.Name = "PickTrayGroupMembersButton_" + gid;
+                groupRows.Add(CreateSettingRow("包含设备 · " + gName, memberDesc, membersBtn, true));
+            }
+
+            for (int i = groupRows.Count - 1; i >= 0; i--) card.Controls.Add(groupRows[i]);
+            return card;
         }
 
         Control CreateTaskbarOffsetStepper(int initialOffset) {
@@ -2750,18 +3038,55 @@ namespace AtkBatteryTray {
                 ShowNotice("已复制诊断摘要（不含序列号和路径）");
             }), true);
 
+            var exportBtn = CreateActionButton(owner.IsAdaptationExportBusy ? "导出中…" : "导出资料", delegate {
+                owner.ExportAdaptationEvidenceFromHost(this, delegate(string msg) {
+                    if (!IsDisposed) ShowNotice(msg);
+                }, ChooseAdaptationExportPath, AdaptationExportRunner);
+            });
+            exportBtn.Name = "ExportAdaptationEvidenceButton";
+            exportBtn.Enabled = !owner.IsAdaptationExportBusy;
+            var rExport = CreateSettingRow("导出适配资料", "采集外设 HID 接口元数据（脱敏），用于提交未适配设备排障分析", exportBtn, true);
+            rExport.Name = "ExportAdaptationEvidenceRow";
+
             var r5 = CreateSettingRow("查看兼容设备清单", "在浏览器打开项目支持的全部设备与验证等级说明", CreateActionButton("打开清单", delegate {
                 openLink("https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md");
             }), true);
 
             card.Controls.Add(r5);
+            card.Controls.Add(rExport);
             card.Controls.Add(r4);
             card.Controls.Add(r3);
             card.Controls.Add(r2);
             if (rTaskbar != null) card.Controls.Add(rTaskbar);
             card.Controls.Add(r1);
+
+            var envHeading = CreateSectionHeading("运行环境与开源许可", 16);
+            var envCard = CreateCard(new Padding(16, 8, 16, 8));
+            envCard.Dock = DockStyle.Top;
+            string envSub = "版本 " + AppRuntime.Version +
+                " · 开机启动：" + PopupPages.StartupState() +
+                " · 配置：" + (DeviceSettings.UsingDefaults ? "读取失败（使用默认）" : "正常") +
+                " · 诊断写入：" + owner.StorageHealthText;
+            var verBadge = new ControlCenterBadge(AppRuntime.Version, palette, dark, subFont, ControlCenterBadgeTone.Muted, false, true);
+            var e1 = CreateSettingRow("运行环境", envSub, verBadge, false);
+            e1.Name = "DiagnosticsEnvRow";
+
+            var sourceBtn = CreateActionButton("查看源码", delegate {
+                openLink("https://github.com/wushuai0802/myfinder-device-battery");
+            });
+            sourceBtn.Name = "DiagnosticsSourceButton";
+            var e2 = CreateSettingRow("开源许可与源码", "AGPL-3.0-only · 按现状提供（无担保）· github.com/wushuai0802/myfinder-device-battery", sourceBtn, true);
+            e2.Name = "DiagnosticsLicenseRow";
+
+            envCard.Controls.Add(e2);
+            envCard.Controls.Add(e1);
+
+            root.Controls.Add(envCard);
+            root.Controls.Add(envHeading);
             root.Controls.Add(card);
-            root.Controls.SetChildIndex(card, 0);
+            root.Controls.SetChildIndex(envCard, 0);
+            root.Controls.SetChildIndex(envHeading, 1);
+            root.Controls.SetChildIndex(card, 2);
             return root;
         }
 
@@ -2825,14 +3150,65 @@ namespace AtkBatteryTray {
             }), true));
             for (int i = genRows.Count - 1; i >= 0; i--) generalCard.Controls.Add(genRows[i]);
 
-            // Group 2: Updates & Local API
+            // Group 2: Audio Button Bindings
+            var audioCard = CreateCard(new Padding(16, 8, 16, 8));
+            audioCard.Dock = DockStyle.Top;
+            audioCard.Name = "AudioBindingsCard";
+            var audioRows = new List<Control>();
+            audioRows.Add(CreateAudioBindingRow("扬声器按钮", "speaker", pref.SpeakerEndpointId, "AudioBindSpeakerRow", "AudioBindSpeakerButton", false));
+            audioRows.Add(CreateAudioBindingRow("耳机按钮", "headset", pref.HeadsetEndpointId, "AudioBindHeadsetRow", "AudioBindHeadsetButton", true));
+            audioRows.Add(CreateAudioBindingRow("麦克风按钮", "microphone", pref.MicrophoneEndpointId, "AudioBindMicrophoneRow", "AudioBindMicrophoneButton", true));
+
+            var audioActBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
+            var refreshAudioBtn = CreateActionButton("刷新列表", delegate {
+                owner.RefreshAudioDevices();
+                ShowNotice("正在刷新系统音频设备列表…");
+            }, false, false, "refresh");
+            refreshAudioBtn.Name = "AudioRefreshButton";
+            refreshAudioBtn.Margin = new Padding(0, 0, 8, 0);
+            var resetAudioBtn = CreateActionButton("恢复自动识别", delegate {
+                UpdatePreference(delegate(AudioBindings p) {
+                    p.SpeakerEndpointId = null;
+                    p.HeadsetEndpointId = null;
+                    p.MicrophoneEndpointId = null;
+                }, true);
+                ShowNotice("已恢复默认音源自动识别");
+            });
+            resetAudioBtn.Name = "AudioResetBindingsButton";
+            resetAudioBtn.Margin = Padding.Empty;
+            audioActBtns.Controls.Add(refreshAudioBtn);
+            audioActBtns.Controls.Add(resetAudioBtn);
+            audioActBtns.PerformLayout();
+            var abSize = audioActBtns.GetPreferredSize(Size.Empty);
+            audioActBtns.Size = new Size(Math.Max(160, abSize.Width + 4), Math.Max(ControlCenterTokens.ButtonHeight, abSize.Height));
+            var audioActRow = CreateSettingRow("音频设备列表与默认绑定", "插拔声卡或耳机后可刷新列表，或一键清除手动绑定", audioActBtns, true);
+            audioActRow.Name = "AudioBindActionsRow";
+            audioRows.Add(audioActRow);
+            for (int i = audioRows.Count - 1; i >= 0; i--) audioCard.Controls.Add(audioRows[i]);
+
+            // Group 3: Updates & Local API
             var extCard = CreateCard(new Padding(16, 8, 16, 8));
             extCard.Dock = DockStyle.Top;
             var extRows = new List<Control>();
 
+            string updateSub = "当前版本 " + AppRuntime.Version + " · " + owner.UpdateStatus +
+                (!String.IsNullOrEmpty(owner.UpdateFailure) ? "（上次失败：" + owner.UpdateFailure + "）" : "");
+            var checkUpdateBtn = CreateActionButton(owner.UpdateAvailable ? "查看新版本" : "检查更新", delegate {
+                if (owner.UpdateAvailable) {
+                    owner.OpenUpdate();
+                } else {
+                    owner.CheckUpdates();
+                    ShowNotice("正在检查软件更新…");
+                }
+            }, false, owner.UpdateAvailable);
+            checkUpdateBtn.Name = "CheckUpdatesButton";
+            var updateStatusRow = CreateSettingRow("软件版本与更新", updateSub, checkUpdateBtn, false);
+            updateStatusRow.Name = "SoftwareUpdateStatusRow";
+            extRows.Add(updateStatusRow);
+
             var autoUpdate = new ControlCenterToggle(palette, dark) { Checked = pref.AutoCheckUpdates };
             autoUpdate.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoCheckUpdates = autoUpdate.Checked; }); };
-            extRows.Add(CreateSettingRow("自动检查更新", "定期检查 GitHub 签名版本更新", autoUpdate, false));
+            extRows.Add(CreateSettingRow("自动检查更新", "定期检查 GitHub 签名版本更新", autoUpdate, true));
 
             var badgeToggle = new ControlCenterToggle(palette, dark) { Checked = pref.ShowUpdateBadge };
             badgeToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.ShowUpdateBadge = badgeToggle.Checked; }); };
@@ -3073,6 +3449,7 @@ namespace AtkBatteryTray {
             for (int i = skinRows.Count - 1; i >= 0; i--) skinCard.Controls.Add(skinRows[i]);
 
             var h1 = CreateSectionHeading("设备与后台同步", 2);
+            var hAudio = CreateSectionHeading("音源与麦克风绑定", 16);
             var h2 = CreateSectionHeading("更新与开放接口", 16);
             var h3 = CreateSectionHeading("透明自定义皮肤插件（扩展）", 16);
 
@@ -3081,20 +3458,76 @@ namespace AtkBatteryTray {
             root.Controls.Add(h3);
             root.Controls.Add(extCard);
             root.Controls.Add(h2);
+            root.Controls.Add(audioCard);
+            root.Controls.Add(hAudio);
             root.Controls.Add(generalCard);
             root.Controls.Add(h1);
             root.Controls.SetChildIndex(skinCard, 0);
             root.Controls.SetChildIndex(h3, 1);
             root.Controls.SetChildIndex(extCard, 2);
             root.Controls.SetChildIndex(h2, 3);
-            root.Controls.SetChildIndex(generalCard, 4);
-            root.Controls.SetChildIndex(h1, 5);
+            root.Controls.SetChildIndex(audioCard, 4);
+            root.Controls.SetChildIndex(hAudio, 5);
+            root.Controls.SetChildIndex(generalCard, 6);
+            root.Controls.SetChildIndex(h1, 7);
             return root;
+        }
+
+        Control CreateAudioBindingRow(string title, string role, string selectedId, string rowName, string btnName, bool topBorder) {
+            string currentText = String.IsNullOrEmpty(selectedId)
+                ? "当前：自动识别（默认）"
+                : "当前绑定：" + UiState.EndpointName(owner.Audio, selectedId);
+            ControlCenterButton pickBtn = null;
+            pickBtn = CreateActionButton("选择设备", delegate {
+                ClearPickerMenu();
+                var latestPref = DeviceSettings.Current;
+                string latestSelected = latestPref.EndpointFor(role);
+                var autoItem = new ToolStripMenuItem("自动识别（默认）") { Checked = String.IsNullOrEmpty(latestSelected) };
+                autoItem.Click += delegate {
+                    UpdatePreference(delegate(AudioBindings p) { p.SetEndpoint(role, null); }, true);
+                    ShowNotice("已将" + title + "恢复为自动识别");
+                };
+                pickerMenu.Items.Add(autoItem);
+                pickerMenu.Items.Add(new ToolStripSeparator());
+                int flow = role == "microphone" ? 1 : 0;
+                int count = 0;
+                bool selectedFound = false;
+                if (owner.Audio != null && owner.Audio.Devices != null) {
+                    foreach (var dev in owner.Audio.Devices) {
+                        if (dev == null || dev.Flow != flow) continue;
+                        string devId = dev.Id;
+                        string label = String.IsNullOrWhiteSpace(dev.Name) ? "未命名设备" : dev.Name;
+                        bool isSel = AudioControl.SameId(devId, latestSelected);
+                        var item = new ToolStripMenuItem(label.Replace("&", "&&")) { Checked = isSel };
+                        item.Click += delegate {
+                            UpdatePreference(delegate(AudioBindings p) { p.SetEndpoint(role, devId); }, true);
+                            ShowNotice(title + "已绑定至「" + label + "」");
+                        };
+                        pickerMenu.Items.Add(item);
+                        count++;
+                        selectedFound |= isSel;
+                    }
+                }
+                if (count == 0) {
+                    pickerMenu.Items.Add(new ToolStripMenuItem("未发现设备，请先点击刷新列表") { Enabled = false });
+                }
+                if (!String.IsNullOrEmpty(latestSelected) && !selectedFound) {
+                    pickerMenu.Items.Add(new ToolStripMenuItem("当前绑定设备未连接") { Enabled = false, Checked = true });
+                }
+                ThemedContextMenu.Apply(pickerMenu);
+                pickerMenu.Show(pickBtn, new Point(0, pickBtn.Height + 2));
+            });
+            pickBtn.Name = btnName;
+            var row = CreateSettingRow(title, currentText, pickBtn, topBorder);
+            row.Name = rowName;
+            return row;
         }
 
         protected override void Dispose(bool disposing) {
             if (disposing) {
                 noticeTimer.Dispose();
+                ClearPickerMenu();
+                pickerMenu.Dispose();
                 skinStateTimer.Stop();
                 skinStateTimer.Dispose();
                 installTip.Dispose();

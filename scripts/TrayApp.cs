@@ -89,7 +89,6 @@ namespace AtkBatteryTray {
         int presentationDepth;
         bool ignoreDeactivate;
         bool feedbackModal;
-        bool adaptationExportBusy;
         FeedbackForm feedbackDialog;
         readonly System.Windows.Forms.Timer deactivateRelease=new System.Windows.Forms.Timer();
         bool deferredDeactivation;
@@ -466,45 +465,25 @@ namespace AtkBatteryTray {
             owner.OpenMyFeedback();
         }
         void ExportAdaptationEvidence() {
-            if (adaptationExportBusy) return;
-            ProcessStartInfo start;
-            using (var dialog = new SaveFileDialog {
-                Title = "导出适配资料",
-                Filter = "接口资料 (*.txt)|*.txt",
-                DefaultExt = "txt",
-                FileName = "myfinder-hid-inventory.txt",
-                RestoreDirectory = true
-            }) {
-                ignoreDeactivate = true;
-                CancelDeferredDeactivation();
-                try {
-                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                } finally {
-                    ignoreDeactivate = false;
+            if (owner.IsAdaptationExportBusy) return;
+            owner.ExportAdaptationEvidenceFromHost(this, delegate(string msg) {
+                if (!IsDisposed) Notice(msg);
+            }, delegate {
+                using (var dialog = new SaveFileDialog {
+                    Title = "导出适配资料",
+                    Filter = "接口资料 (*.txt)|*.txt",
+                    DefaultExt = "txt",
+                    FileName = "myfinder-hid-inventory.txt",
+                    RestoreDirectory = true
+                }) {
+                    ignoreDeactivate = true;
+                    CancelDeferredDeactivation();
+                    try {
+                        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+                    } finally {
+                        ignoreDeactivate = false;
+                    }
                 }
-                try {
-                    string root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
-                    start = AdaptationEvidence.CreateStartInfo(root, DeviceSettings.DataDirectory, dialog.FileName);
-                } catch (FileNotFoundException) {
-                    Notice("导出工具不可用，请检查程序文件是否完整。");
-                    return;
-                } catch (Exception error) {
-                    if (!(error is ArgumentException || error is IOException ||
-                        error is UnauthorizedAccessException || error is NotSupportedException)) throw;
-                    Notice("请选择程序目录和数据目录之外的本地文件。");
-                    return;
-                }
-            }
-            adaptationExportBusy = true;
-            Notice("正在导出接口资料…");
-            ThreadPool.QueueUserWorkItem(delegate {
-                bool success = AdaptationEvidence.Export(start);
-                try {
-                    BeginInvoke((MethodInvoker)delegate {
-                        adaptationExportBusy = false;
-                        Notice(success ? "已保存接口资料，请手动附到对应反馈。" : "导出失败，请检查保存位置后重试。");
-                    });
-                } catch (InvalidOperationException) {}
             });
         }
         void EditAlias(bool mouse,string deviceKey=null,string groupKey=null) {
@@ -896,6 +875,80 @@ namespace AtkBatteryTray {
         internal bool RecreateTaskbarOverlay(string reason="manual"){return !disposed&&taskbarOverlay!=null&&taskbarOverlay.RecreateOverlay(reason,true);}
         internal TaskbarBatteryOverlayForm ActiveTaskbarOverlay {get{return taskbarOverlay==null?null:taskbarOverlay.ActiveForm;}}
         internal void ShowDetailsFromOverlay(){if(!disposed)ShowDetails(false);}
+        bool adaptationExportBusy;
+        internal bool IsAdaptationExportBusy { get { return adaptationExportBusy; } }
+        internal void ExportAdaptationEvidenceFromHost(IWin32Window parent, Action<string> notify, Func<string> chooseTargetPath = null, Func<ProcessStartInfo, bool> exportRunner = null) {
+            if (disposed || adaptationExportBusy) return;
+            adaptationExportBusy = true;
+            bool started = false;
+            try {
+                string target;
+                if (chooseTargetPath != null) {
+                    target = chooseTargetPath();
+                } else {
+                    using (var dialog = new SaveFileDialog {
+                        Title = "导出适配资料",
+                        Filter = "接口资料 (*.txt)|*.txt",
+                        DefaultExt = "txt",
+                        FileName = "myfinder-hid-inventory.txt",
+                        RestoreDirectory = true
+                    }) {
+                        target = dialog.ShowDialog(parent) == DialogResult.OK ? dialog.FileName : null;
+                    }
+                }
+                if (disposed || String.IsNullOrWhiteSpace(target)) return;
+                ProcessStartInfo start;
+                try {
+                    string root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
+                    start = AdaptationEvidence.CreateStartInfo(root, DeviceSettings.DataDirectory, target);
+                } catch (FileNotFoundException) {
+                    if (notify != null) notify("导出工具不可用，请检查程序文件是否完整。");
+                    return;
+                } catch (Exception error) {
+                    if (!(error is ArgumentException || error is IOException ||
+                        error is UnauthorizedAccessException || error is NotSupportedException)) throw;
+                    if (notify != null) notify("请选择程序目录和数据目录之外的本地文件。");
+                    return;
+                }
+                if (controlCenter != null) controlCenter.NotifyDataChanged();
+                if (notify != null) notify("正在导出接口资料…");
+                Func<ProcessStartInfo, bool> runner = exportRunner ?? AdaptationEvidence.Export;
+                started = true;
+                ThreadPool.QueueUserWorkItem(delegate {
+                    bool success = false;
+                    try {
+                        success = runner(start);
+                    } catch (Exception) {
+                        success = false;
+                    }
+                    if (disposed) return;
+                    try {
+                        dispatch.BeginInvoke((MethodInvoker)delegate {
+                            adaptationExportBusy = false;
+                            if (disposed) return;
+                            if (controlCenter != null) controlCenter.NotifyDataChanged();
+                            if (notify != null) {
+                                try {
+                                    notify(success ? "已保存接口资料，请手动附到对应反馈。" : "导出失败，请检查保存位置后重试。");
+                                } catch (Exception ex) {
+                                    if (!(ex is ObjectDisposedException || ex is InvalidOperationException)) throw;
+                                    SafeDiagnostic.Transition("adaptation_export", "host_closed");
+                                }
+                            }
+                        });
+                    } catch (Exception ex) {
+                        if (!(ex is ObjectDisposedException || ex is InvalidOperationException)) throw;
+                        adaptationExportBusy = false;
+                        SafeDiagnostic.Transition("adaptation_export", "dispatch_closed");
+                    }
+                });
+            } finally {
+                if (!started) {
+                    adaptationExportBusy = false;
+                    if (!disposed && controlCenter != null) controlCenter.NotifyDataChanged();
+                }
+            }
+        }
         internal void OpenFeedbackFromHost(IWin32Window parent,bool missingDevice,Action<string> copyText,Action<string> openLink){
             if(disposed)return;
             using(var dialog=new FeedbackForm(CreateFeedbackReport(),missingDevice,Style.Dark,copyText,openLink,feedbackReplies:FeedbackReplies,openMyFeedback:OpenMyFeedback)){
