@@ -828,6 +828,44 @@ class PulsarTest(unittest.TestCase):
         self.assertIn("did not answer", diag)
         self.assertIn("greyed", diag)
 
+    def test_aula_v3_se_f5d5_real_captures_and_strict_gate(self):
+        # Real user hardware captures on 3554:F5D5 ("2.4G Wireless Receiver", CX):
+        # 75% (0x4b) and 70% (0x46) at 3981 mV (0x0f8d)
+        cap_75 = list(bytes.fromhex("08 04 00 00 00 02 4b 00 0f 8d 00 00 00 00 00 00 60"))
+        cap_70 = list(bytes.fromhex("08 04 00 00 00 02 46 00 0f 8d 00 00 00 00 00 00 65"))
+        self.assertEqual((75, False), P.parse_fb49_power(cap_75))
+        self.assertEqual((70, False), P.parse_fb49_power(cap_70))
+
+        for expected_level, frame in ((75, cap_75), (70, cap_70)):
+            bus = FakeBus(0x3554, 0xF5D5, [frame])
+            for col in bus.cols:
+                col.info.update(
+                    product_string="2.4G Wireless Receiver",
+                    physical_id=r"pnp:usb\vid_3554&pid_f5d5\fixture",
+                    input_report_length=17,
+                    output_report_length=17,
+                    input_report_sizes={"8": 17},
+                    output_report_sizes={"8": 17},
+                )
+            P.hidlist = types.SimpleNamespace(enumerate=bus.enumerate)
+            P.hid = types.SimpleNamespace(device=bus.device_class())
+            found = P.PulsarProvider().poll()
+            self.assertEqual(1, len(found))
+            self.assertEqual(("AULA V3 SE", expected_level, False, False),
+                             (found[0].name, found[0].level, found[0].charging, found[0].charging_known))
+
+        # Unproven report lengths must never open or send anything
+        unproven = FakeBus(0x3554, 0xF5D5, [cap_75])
+        for col in unproven.cols:
+            col.info.update(
+                product_string="2.4G Wireless Receiver",
+                physical_id=r"pnp:usb\vid_3554&pid_f5d5\fixture",
+            )
+        P.hidlist = types.SimpleNamespace(enumerate=unproven.enumerate)
+        P.hid = types.SimpleNamespace(device=unproven.device_class())
+        self.assertEqual([], P.PulsarProvider().poll())
+        self.assertEqual([], unproven.written())
+
 
 if __name__ == "__main__":
     unittest.main()

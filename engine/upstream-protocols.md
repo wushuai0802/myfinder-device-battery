@@ -4921,3 +4921,13 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
   - Wraps Airoha `50 41` commands in 64B YS-Tech frames (`[02, 80, len, crcLo, crcHi, payload...]`, CRC-16/XMODEM) with `get_input_report(0x02, 64)` `'O'`/`'F'` ACK handling; symmetrically enters remote mode (`E1 01`), queries read-only `BATTERY (0x21)` and `CABLE (0x2A)` only after `status == 0` ACK, and unconditionally exits remote mode (`E1 00`) in `finally:`. Pending real-hardware validation. [Issue #1275](https://github.com/wushuai0802/myfinder-device-battery/issues/1275)
 - **EWEADN X23 Pro 2.4G (`04F3:026F`, `#1252`, `engine/providers/eweadn_x23.py`, Grade C)**:
   - Upgraded from open-and-close 1.2s per-poll read (which frequently missed the receiver's ~5s passive push cadence on `1.4.0`) to a retained read-only passive handle matching `rapoo.py` (`_listen` on first open, `_drain` on subsequent polls, historical status on silence until unplug/proof loss, zero writes and zero Feature requests). [Issue #1252](https://github.com/wushuai0802/myfinder-device-battery/issues/1252)
+
+
+## AULA V3 SE 2.4G (`3554:F5D5`)
+
+- **Source & Evidence (`engine/providers/pulsar.py`, Grade C — user hardware capture, `#165` / `#486` / `#503`)**:
+  - User hardware report on Windows 11 (`v1.4.0` embedded Python + `hid_inventory.py`) confirmed `3554:F5D5` (`"2.4G Wireless Receiver"`, mfr `"CX"`) exposes `MI_01 Col05` `FF02:0002` with exact bidirectional Report `0x08` = 17 bytes.
+  - Real hardware replies to `08 04 ... 49` passed CompX `0x55` checksum and showed live discharge over time:
+    - `08 04 00 00 00 02 4b 00 0f 8d 00 00 00 00 00 00 60` (`75%`, `3981 mV`)
+    - `08 04 00 00 00 02 46 00 0f 8d 00 00 00 00 00 00 65` (`70%`, `3981 mV`)
+  - Added to `AULA_STRICT_IDS` / `STRICT_REPORT8_PREFIXES` (`pick_strict_report8` + `parse_fb49_power`) and `topology.py` descriptor proof so `3554:F5D5` opens only when `MI_01` `FF02:0002` proves Report `08/17B` on a resolved USB parent; `charging_known` stays `False` and DPI remains disabled pending charging/sleep comparison against official software. (Same report also confirmed MCHOSE G87 `41E4:2001` already works out of the box via `mchose_by_keyboard`, model code `03000000021c`, reading `100%`.)
