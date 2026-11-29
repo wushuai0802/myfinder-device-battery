@@ -3,6 +3,8 @@
   "schema": 1,
   "id": "vertical-bars-card",
   "name": "竖向透明电量条",
+  "category": "compact",
+  "tag": "经典紧凑 · 竖条",
   "author": "MyFinder",
   "description": "轻透明暗玻璃卡片竖排展示设备名称、线性电量条与百分比，适合屏幕角落常驻。",
   "canvas": {

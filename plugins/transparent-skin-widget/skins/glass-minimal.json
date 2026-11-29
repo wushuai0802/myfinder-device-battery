@@ -3,6 +3,8 @@
   "schema": 1,
   "id": "glass-minimal",
   "name": "极简全透明浮标",
+  "category": "compact",
+  "tag": "经典紧凑 · 0% 透明",
   "author": "MyFinder",
   "description": "0% 纯透明无底板，仅保留彩色外设图标与带深色反差描边的清晰电量百分比。",
   "canvas": {

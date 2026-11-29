@@ -52,7 +52,10 @@ static class SkinWidgetTests {
     }
 
     static void SkinSchemaAndSecurity() {
-        string[] expectedSkins = { "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json" };
+        string[] expectedSkins = {
+            "bento-glass.json", "daylight-glass.json", "nothing-matrix.json", "analog-rack.json", "cyber-telemetry.json", "mond-minimal.json",
+            "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json"
+        };
         for (int i = 0; i < expectedSkins.Length; i++) {
             string path = Path.Combine(skinsDir, expectedSkins[i]);
             LoadedSkin sk;
@@ -79,11 +82,21 @@ static class SkinWidgetTests {
         Color resolved = SkinColorParser.Resolve("auto", devLow, stops, Color.White);
         Check(resolved.R == 0xEF && resolved.G == 0x44 && resolved.B == 0x44, "colorStops matches lowest threshold >= percent");
 
-        // Template expansion + bidi/control sanitization + null percent
-        var snap = new ApiSnapshot { DeviceCount = 2, AppVersion = "1.4.1" };
+        // Template expansion + bidi/control sanitization + null percent + v1.1 summary/index tokens
+        var snap = new ApiSnapshot {
+            DeviceCount = 2,
+            AppVersion = "1.4.1",
+            Devices = new List<ApiDeviceSnapshot> {
+                new ApiDeviceSnapshot { Name = "M1", Kind = "mouse", Transport = "2.4 GHz", Percent = 12, Online = true, Low = true, Charging = true },
+                new ApiDeviceSnapshot { Name = "KB", Kind = "keyboard", Transport = "Bluetooth", Percent = 68, Online = true }
+            }
+        };
         Check(SkinTemplateEngine.Expand("{name} {percentText} {{{kindLabel}}}", devLow, snap) == "M1evil 12% {鼠标}", "template expands placeholders, escapes braces, and strips bidi/control chars");
         Check(SkinTemplateEngine.Expand("{percentText}/{status}", devNull, snap) == "--/离线", "null percent renders as -- and offline status");
+        Check(SkinTemplateEngine.Expand("{onlineCount}/{onlineCount2}/{chargingCount}/{minPercentText}", null, snap) == "2/02/1/12%", "v1.1 snapshot summary tokens expand accurately");
+        Check(SkinTemplateEngine.Expand("{index}:{kindUpper}:{transportShort}", snap.Devices[0], snap, 1) == "02:MOUSE:2.4G", "v1.1 index, kindUpper, and transportShort tokens expand accurately");
         Check(SkinTemplateEngine.MatchesCondition("low", devLow) && !SkinTemplateEngine.MatchesCondition("charging", devLow), "visibleWhen filters low and charging accurately");
+        Check(!SkinTemplateEngine.MatchesCondition("notFirst", devLow, 0) && SkinTemplateEngine.MatchesCondition("notFirst", devLow, 1), "v1.1 visibleWhen=notFirst hides index 0 and shows index >= 1");
 
         // Path traversal / ADS / reserved device name rejections
         Check(!SkinSecurity.IsSafeRelativeAssetPath("../secret.png"), "rejects parent traversal");
@@ -122,6 +135,24 @@ static class SkinWidgetTests {
         string parseErr;
         byte[] badJson = Encoding.UTF8.GetBytes("{\"schema\":99,\"id\":\"x\",\"name\":\"x\",\"canvas\":{},\"layout\":{\"mode\":\"horizontal\"}}");
         Check(!SkinLoader.TryLoadFromBytes(badJson, "bad.json", tmpSkinDir, out invalidSkin, out parseErr), "unsupported schema version rejected");
+
+        // v1.1 DoS guard: expanded sub-primitives budget (> 1024 rejected cleanly)
+        var dosSb = new StringBuilder();
+        dosSb.Append("{\"schema\":1,\"id\":\"dos\",\"name\":\"dos\",\"canvas\":{},\"layout\":{\"mode\":\"vertical\",\"maxDevices\":8},\"deviceTemplate\":[");
+        for (int k = 0; k < 10; k++) {
+            if (k > 0) dosSb.Append(',');
+            dosSb.Append("{\"type\":\"bar\",\"x\":0,\"y\":0,\"width\":100,\"height\":8,\"segments\":32}");
+        }
+        dosSb.Append("]}");
+        byte[] dosJson = Encoding.UTF8.GetBytes(dosSb.ToString());
+        Check(!SkinLoader.TryLoadFromBytes(dosJson, "dos.json", tmpSkinDir, out invalidSkin, out parseErr) && parseErr.Contains("1024"), "v1.1 expanded sub-primitive DoS budget rejects > 1024 sub-shapes");
+
+        // v1.1 headerHeight + footerHeight logical canvas sizing
+        LoadedSkin bentoSkin;
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "bento-glass.json"), out bentoSkin, out parseErr), "load bento-glass for header/footer sizing check");
+        Size bentoSz = SkinRenderer.ComputeLogicalSize(bentoSkin.Document, snap, ApiConnectionState.Connected);
+        Check(bentoSz.Width >= 240 && bentoSz.Height >= 110, "bento-glass headerHeight and grid sizing produce valid canvas bounds");
+        bentoSkin.Dispose();
     }
 
     static void LoopbackPortGuardAndLiveSse() {
@@ -237,7 +268,7 @@ static class SkinWidgetTests {
         var st = new PluginSettings { SkinName = "../evil.json", AnchorXRatio = 0.25, AnchorYRatio = 0.75, ClickThrough = true, TopMost = true, OpacityPercent = 85 };
         PluginSettings.SaveAtomic(cfgPath, st);
         var loaded = PluginSettings.Load(cfgPath);
-        Check(loaded.SkinName == "glass-minimal.json" && loaded.ClickThrough && loaded.TopMost && loaded.OpacityPercent == 85 && Math.Abs(loaded.AnchorXRatio - 0.25) < 0.001, "PluginSettings saves atomically and sanitizes invalid skin path");
+        Check(loaded.SkinName == "bento-glass.json" && loaded.ClickThrough && loaded.TopMost && loaded.OpacityPercent == 85 && Math.Abs(loaded.AnchorXRatio - 0.25) < 0.001, "PluginSettings saves atomically and sanitizes invalid skin path to bento-glass.json");
 
         // 0% transparent hit-test alpha vs click-through true alpha=0 check
         LoadedSkin minimal;
@@ -304,7 +335,9 @@ static class SkinWidgetTests {
     static void VisualShowcaseAndColdStartRender() {
         int rc = Program.RenderPreviewSheet(skinsDir, outputDir);
         string sheetFile = Path.Combine(outputDir, "phase2-skins-wallpapers-showcase.png");
-        Check(rc == 0 && File.Exists(sheetFile) && new FileInfo(sheetFile).Length > 4000, "all 4 skins multi-wallpaper showcase PNG rendered");
+        string cardsFile = Path.Combine(outputDir, "phase2-v11-6cards-showcase.png");
+        Check(rc == 0 && File.Exists(sheetFile) && new FileInfo(sheetFile).Length > 4000, "multi-wallpaper classic showcase PNG rendered");
+        Check(File.Exists(cardsFile) && new FileInfo(cardsFile).Length > 10000, "v1.1 6-card high-DPI showcase PNG rendered");
 
         // Also render cold-start onboarding, unauthorized, offline badge, and reload-error states
         LoadedSkin sk;

@@ -1,0 +1,176 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "daylight-glass",
+  "name": "晨雾浅色玻璃卡",
+  "category": "card",
+  "tag": "Fluent 浅色",
+  "author": "MyFinder",
+  "description": "浅白瓷感半透明渐变底 + 顶部内高光 + 独立设备内槽，专为浅色与办公壁纸设计。",
+  "canvas": {
+    "padding": 14,
+    "cornerRadius": 20,
+    "background": "#FFFFFFEC",
+    "backgroundEnd": "#EEF4FCE2",
+    "gradientAngle": 160,
+    "innerHighlightColor": "#FFFFFFFF",
+    "borderColor": "#94A3B842",
+    "borderWidth": 1.0,
+    "shadowOpacity": 34
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 292,
+    "itemHeight": 61,
+    "gap": 8,
+    "headerHeight": 36,
+    "maxDevices": 5,
+    "emptyText": "暂无已连接外设"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 16,
+      "y": 21,
+      "width": 8,
+      "height": 8,
+      "fill": "#10B981FF"
+    },
+    {
+      "type": "text",
+      "x": 30,
+      "y": 15,
+      "width": 150,
+      "height": 20,
+      "text": "桌面外设电源",
+      "fontFamily": "Segoe UI",
+      "fontSize": 13,
+      "bold": true,
+      "align": "left",
+      "color": "#0F172AFF"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 15,
+      "width": 84,
+      "height": 20,
+      "fill": "#0F172A0C",
+      "stroke": "#0F172A14",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 15,
+      "width": 84,
+      "height": 20,
+      "text": "{onlineCount} 台已连接",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "center",
+      "color": "#475569FF"
+    },
+    {
+      "type": "line",
+      "x": 14,
+      "y": 42,
+      "width": 0,
+      "height": 0,
+      "color": "#0F172A18",
+      "strokeWidth": 1.0
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 292,
+      "height": 61,
+      "cornerRadius": 13,
+      "fill": "#FFFFFFEC",
+      "fillEnd": "#F8FAFCDE",
+      "gradientAngle": 180,
+      "stroke": "#0F172A18",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "rect",
+      "x": 10,
+      "y": 9,
+      "width": 30,
+      "height": 30,
+      "cornerRadius": 9,
+      "fill": "#F1F5F9FF",
+      "stroke": "#CBD5E190",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 17,
+      "y": 16,
+      "width": 16,
+      "height": 16,
+      "color": "auto"
+    },
+    {
+      "type": "text",
+      "x": 48,
+      "y": 8,
+      "width": 164,
+      "height": 18,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12.5,
+      "bold": true,
+      "align": "left",
+      "color": "#0F172AFF"
+    },
+    {
+      "type": "text",
+      "x": 48,
+      "y": 25,
+      "width": 164,
+      "height": 14,
+      "text": "{transportShort} · {status}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10,
+      "bold": false,
+      "align": "left",
+      "color": "#64748BFF"
+    },
+    {
+      "type": "text",
+      "x": 216,
+      "y": 10,
+      "width": 66,
+      "height": 24,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 15.5,
+      "bold": true,
+      "align": "right",
+      "color": "#0F172AFF",
+      "colorStops": [
+        { "at": 15, "color": "#DC2626FF" }
+      ]
+    },
+    {
+      "type": "bar",
+      "x": 10,
+      "y": 46,
+      "width": 272,
+      "height": 6,
+      "cornerRadius": 3,
+      "trackColor": "#0F172A16",
+      "fill": "auto",
+      "chargingColor": "#0284C7FF",
+      "lowColor": "#DC2626FF"
+    }
+  ]
+}

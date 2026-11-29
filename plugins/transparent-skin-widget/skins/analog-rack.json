@@ -1,0 +1,204 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "analog-rack",
+  "name": "博朗 / TE 机架仪",
+  "category": "card",
+  "tag": "Braun 工业风",
+  "author": "MyFinder",
+  "description": "暖灰象牙拉丝渐变底 + 通道丝印编号 + 220° 模拟表盘刻度弧 + 工业安全橙高亮。",
+  "canvas": {
+    "padding": 14,
+    "cornerRadius": 16,
+    "background": "#F1EFE9F4",
+    "backgroundEnd": "#E1DDD3F0",
+    "gradientAngle": 180,
+    "innerHighlightColor": "#FFFFFFFF",
+    "borderColor": "#FFFFFFE0",
+    "borderWidth": 1.0,
+    "shadowOpacity": 48
+  },
+  "layout": {
+    "mode": "horizontal",
+    "itemWidth": 114,
+    "itemHeight": 126,
+    "gap": 8,
+    "headerHeight": 34,
+    "maxDevices": 4,
+    "emptyText": "NO CHANNELS"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 14,
+      "y": 20,
+      "width": 6,
+      "height": 6,
+      "fill": "#EA580CFF"
+    },
+    {
+      "type": "text",
+      "x": 25,
+      "y": 14,
+      "width": 220,
+      "height": 18,
+      "text": "PWR.CONSOLE // {onlineCount2} CH",
+      "fontFamily": "Consolas",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "left",
+      "color": "#44403CFF"
+    },
+    {
+      "type": "rect",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 14,
+      "width": 40,
+      "height": 17,
+      "cornerRadius": 4,
+      "fill": "#EA580CFF"
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 14,
+      "width": 40,
+      "height": 17,
+      "text": "LIVE",
+      "fontFamily": "Consolas",
+      "fontSize": 9.5,
+      "bold": true,
+      "align": "center",
+      "color": "#FFFFFFFF"
+    },
+    {
+      "type": "line",
+      "x": 14,
+      "y": 40,
+      "width": 0,
+      "height": 0,
+      "color": "#1C191726",
+      "strokeWidth": 1.0
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 114,
+      "height": 126,
+      "cornerRadius": 11,
+      "fill": "#FFFFFFB0",
+      "fillEnd": "#F7F5F0A6",
+      "gradientAngle": 180,
+      "stroke": "#1C191722",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "x": 4,
+      "y": 6,
+      "width": 106,
+      "height": 13,
+      "text": "CH.{index}",
+      "fontFamily": "Consolas",
+      "fontSize": 9.5,
+      "bold": true,
+      "align": "center",
+      "color": "#78716CFF"
+    },
+    {
+      "type": "pill",
+      "x": 27,
+      "y": 21,
+      "width": 60,
+      "height": 60,
+      "fill": "#EAE6DD90",
+      "stroke": "#1C191716",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "ring",
+      "x": 27,
+      "y": 21,
+      "width": 60,
+      "height": 60,
+      "strokeWidth": 4.4,
+      "startAngle": 160,
+      "sweepAngle": 220,
+      "ticks": 13,
+      "stroke": "#57534EC0",
+      "trackColor": "#1C191720",
+      "fill": "#292524FF",
+      "chargingColor": "#EA580CFF",
+      "lowColor": "#DC2626FF"
+    },
+    {
+      "type": "text",
+      "x": 20,
+      "y": 38,
+      "width": 74,
+      "height": 21,
+      "text": "{percent}",
+      "fontFamily": "Consolas",
+      "fontSize": 17,
+      "bold": true,
+      "align": "center",
+      "color": "#1C1917FF",
+      "colorStops": [
+        { "at": 15, "color": "#DC2626FF" }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 20,
+      "y": 58,
+      "width": 74,
+      "height": 12,
+      "text": "PCT",
+      "fontFamily": "Consolas",
+      "fontSize": 8,
+      "bold": true,
+      "align": "center",
+      "color": "#78716CFF"
+    },
+    {
+      "type": "text",
+      "x": 5,
+      "y": 85,
+      "width": 104,
+      "height": 15,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10,
+      "bold": true,
+      "align": "center",
+      "color": "#1C1917FF"
+    },
+    {
+      "type": "rect",
+      "x": 8,
+      "y": 103,
+      "width": 98,
+      "height": 16,
+      "cornerRadius": 5,
+      "fill": "#1C19170D"
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 104,
+      "width": 98,
+      "height": 14,
+      "text": "{transportShort} {chargingIcon}",
+      "fontFamily": "Consolas",
+      "fontSize": 9,
+      "bold": true,
+      "align": "center",
+      "color": "#EA580CFF"
+    }
+  ]
+}

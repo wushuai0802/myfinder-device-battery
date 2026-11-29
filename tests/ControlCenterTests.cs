@@ -394,7 +394,7 @@ static class ControlCenterTests {
         string shotDir = Path.Combine(output, "ui02-screenshots");
         Directory.CreateDirectory(shotDir);
         string[] themes = { "dark", "light" };
-        ControlCenterPage[] pages = { ControlCenterPage.Devices, ControlCenterPage.Appearance, ControlCenterPage.Placement, ControlCenterPage.Diagnostics, ControlCenterPage.Settings };
+        ControlCenterPage[] pages = { ControlCenterPage.Devices, ControlCenterPage.Appearance, ControlCenterPage.Placement, ControlCenterPage.DesktopPlugins, ControlCenterPage.Diagnostics, ControlCenterPage.Settings };
         foreach (string theme in themes) {
             using (var f = new Fixture("graphite", theme)) {
                 f.Owner.ShowControlCenter(ControlCenterPage.Devices);
@@ -493,7 +493,7 @@ static class ControlCenterTests {
         Check(!SkinPluginLauncher.IsSafeSkinFileName("a:ads.json"), "rejects ADS skin filename");
         Check(!SkinPluginLauncher.IsSafeSkinFileName("x\" --exit \"y.json"), "rejects quote argument injection in skin filename");
         Check(!SkinPluginLauncher.IsSafeSkinFileName("CON.json"), "rejects Windows reserved device name in skin filename");
-        Check(SkinPluginLauncher.IsSafeSkinFileName("glass-minimal.json"), "accepts clean json skin filename");
+        Check(SkinPluginLauncher.IsSafeSkinFileName("bento-glass.json"), "accepts clean json skin filename");
 
         string mockRoot = Path.Combine(output, "mock-skin-plugin");
         string mockSkins = Path.Combine(mockRoot, "skins");
@@ -502,16 +502,24 @@ static class ControlCenterTests {
         string mockSettings = Path.Combine(output, "mock-skin-settings.json");
         Directory.CreateDirectory(mockSkins);
         if (Directory.Exists(mockUserSkins)) Directory.Delete(mockUserSkins, true);
+        if (File.Exists(mockSettings)) File.Delete(mockSettings);
         File.WriteAllText(mockExe, "stub");
         File.WriteAllText(Path.Combine(mockSkins, "skin.schema.json"), "{\"$schema\":\"http://json-schema.org/draft-07/schema#\"}");
-        File.WriteAllText(Path.Combine(mockSkins, "glass-minimal.json"), "{\"schema\":1,\"id\":\"glass-minimal\",\"name\":\"极简全透明\"}");
-        File.WriteAllText(Path.Combine(mockSkins, "neon-hud-rings.json"), "{\"schema\":1,\"id\":\"neon-hud-rings\",\"name\":\"霓虹圆环\"}");
-        File.WriteAllText(Path.Combine(mockSkins, "vertical-bars-card.json"), "{\"schema\":1,\"id\":\"vertical-bars-card\",\"name\":\"竖向电量条\"}");
-        File.WriteAllText(Path.Combine(mockSkins, "desktop-corner-grid.json"), "{\"schema\":1,\"id\":\"desktop-corner-grid\",\"name\":\"双列网格\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "bento-glass.json"), "{\"schema\":1,\"id\":\"bento-glass\",\"name\":\"液态玻璃便当盒\",\"category\":\"card\",\"tag\":\"macOS / Bento\",\"description\":\"2x2 玻璃便当盒圆环卡片\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "daylight-glass.json"), "{\"schema\":1,\"id\":\"daylight-glass\",\"name\":\"晨雾浅色玻璃卡\",\"category\":\"card\",\"tag\":\"Fluent 浅色\",\"description\":\"浅色壁纸专属白玻璃进度条卡片\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "nothing-matrix.json"), "{\"schema\":1,\"id\":\"nothing-matrix\",\"name\":\"点阵工业仪表卡\",\"category\":\"card\",\"tag\":\"Nothing OS\",\"description\":\"炭黑网格 12 段式工业电量条\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "analog-rack.json"), "{\"schema\":1,\"id\":\"analog-rack\",\"name\":\"博朗 / TE 机架仪\",\"category\":\"card\",\"tag\":\"Braun 工业风\",\"description\":\"米白铝合金面板机械刻度表盘\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "cyber-telemetry.json"), "{\"schema\":1,\"id\":\"cyber-telemetry\",\"name\":\"战术遥测 HUD\",\"category\":\"card\",\"tag\":\"Sci-Fi HUD\",\"description\":\"青色四角取景框与高反差遥测条\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "mond-minimal.json"), "{\"schema\":1,\"id\":\"mond-minimal\",\"name\":\"杂志排版海报\",\"category\":\"card\",\"tag\":\"0% 纯透明海报\",\"description\":\"0% 无底板大字号海报排版\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "glass-minimal.json"), "{\"schema\":1,\"id\":\"glass-minimal\",\"name\":\"极简全透明\",\"category\":\"compact\",\"tag\":\"经典胶囊\",\"description\":\"紧凑单行胶囊\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "neon-hud-rings.json"), "{\"schema\":1,\"id\":\"neon-hud-rings\",\"name\":\"霓虹圆环\",\"category\":\"compact\",\"tag\":\"经典圆环\",\"description\":\"紧凑霓虹圆环\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "vertical-bars-card.json"), "{\"schema\":1,\"id\":\"vertical-bars-card\",\"name\":\"竖向电量条\",\"category\":\"compact\",\"tag\":\"经典竖条\",\"description\":\"紧凑竖条\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "desktop-corner-grid.json"), "{\"schema\":1,\"id\":\"desktop-corner-grid\",\"name\":\"双列网格\",\"category\":\"compact\",\"tag\":\"经典网格\",\"description\":\"高密度网格\"}");
 
         bool fakeRunning = false;
         string launchedExe = null;
         string launchedSkin = null;
+        int reloadCount = 0;
         int rescueCount = 0;
         int exitCount = 0;
         string openedDir = null;
@@ -521,13 +529,14 @@ static class ControlCenterTests {
         SkinPluginLauncher.UserSkinsDirectoryOverride = delegate { return mockUserSkins; };
         SkinPluginLauncher.SettingsPathOverride = delegate { return mockSettings; };
         SkinPluginLauncher.LaunchActionOverride = delegate(string exe, string sk) { launchedExe = exe; launchedSkin = sk; fakeRunning = true; };
+        SkinPluginLauncher.ReloadActionOverride = delegate { reloadCount++; };
         SkinPluginLauncher.RescueActionOverride = delegate { rescueCount++; };
         SkinPluginLauncher.ExitActionOverride = delegate { exitCount++; fakeRunning = false; };
         SkinPluginLauncher.OpenFolderActionOverride = delegate(string dir) { openedDir = dir; };
 
         try {
             var discovered = SkinPluginLauncher.DiscoverSkins(mockExe);
-            Check(discovered.Count == 4 && discovered[0].FileName == "glass-minimal.json" && discovered[0].DisplayName == "极简全透明", "discovers 4 built-in skins with friendly names in order");
+            Check(discovered.Count == 10 && discovered[0].FileName == "bento-glass.json" && discovered[0].Category == "card" && discovered[6].FileName == "glass-minimal.json" && discovered[6].Category == "compact", "discovers all 10 built-in skins with categories and metadata in order");
 
             string shotDir = Path.Combine(output, "ui02-screenshots");
             Directory.CreateDirectory(shotDir);
@@ -537,43 +546,80 @@ static class ControlCenterTests {
                 initPref.LocalApi.Enabled = false;
                 f.Owner.SavePreferences(initPref);
 
+                // Verify Settings page links cleanly to DesktopPlugins page without duplicating SkinPluginCard
                 f.Owner.ShowControlCenter(ControlCenterPage.Settings);
                 var form = f.Owner.ActiveControlCenter;
-                form.Size = new Size(1040, 760);
+                form.Size = new Size(1060, 780);
                 Application.DoEvents();
+                Check(form.Controls.Find("SkinPluginCard", true).Length == 0, "Settings page no longer embeds legacy SkinPluginCard");
+                var jumpBtns = form.Controls.Find("SettingsOpenDesktopPluginsButton", true);
+                Check(jumpBtns.Length == 1, "Settings page exposes SettingsOpenDesktopPluginsButton link");
+                jumpBtns[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(jumpBtns[0], new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(form.CurrentPage == ControlCenterPage.DesktopPlugins, "clicking SettingsOpenDesktopPluginsButton navigates to DesktopPlugins page");
 
-                Check(form.Controls.Find("SkinPluginCard", true).Length == 1, "settings page renders SkinPluginCard");
-                Check(form.Controls.Find("SkinPluginStatusRow", true).Length == 1, "settings page renders SkinPluginStatusRow");
-                Check(form.Controls.Find("SkinPluginAutoStartRow", true).Length == 1, "settings page renders SkinPluginAutoStartRow");
-                Check(form.Controls.Find("SkinPluginSelectRow", true).Length == 1, "settings page renders SkinPluginSelectRow");
-                Check(form.Controls.Find("SkinPluginFolderRow", true).Length == 1, "settings page renders SkinPluginFolderRow");
+                Check(form.Controls.Find("SkinPluginCard", true).Length == 1, "DesktopPlugins page renders SkinPluginCard");
+                Check(form.Controls.Find("SkinPluginStatusRow", true).Length == 1, "DesktopPlugins page renders SkinPluginStatusRow");
+                Check(form.Controls.Find("SkinPluginAutoStartRow", true).Length == 1, "DesktopPlugins page renders SkinPluginAutoStartRow");
+                Check(form.Controls.Find("SkinGalleryCardGrid", true).Length == 1, "DesktopPlugins page renders 6-card gallery grid");
+                Check(form.Controls.Find("SkinGalleryCompactGrid", true).Length == 1, "DesktopPlugins page renders 4-compact gallery grid");
+                Check(form.Controls.Find("SkinPluginBehaviorCard", true).Length == 1, "DesktopPlugins page renders SkinPluginBehaviorCard");
+                Check(form.Controls.Find("SkinPluginFolderRow", true).Length == 1, "DesktopPlugins page renders SkinPluginFolderRow");
 
                 var launchBtns = form.Controls.Find("SkinPluginLaunchButton", true);
                 Check(launchBtns.Length == 1 && launchBtns[0].Enabled, "one-click launch button visible and enabled when stopped");
 
-                // Simulate clicking one-click launch -> auto-enables LocalApi and launches plugin!
+                // Clicking one-click launch -> auto-enables LocalApi and launches plugin with default bento-glass.json!
                 launchBtns[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(launchBtns[0], new object[] { EventArgs.Empty });
                 Application.DoEvents();
                 Check(DeviceSettings.Current.LocalApi.Enabled, "clicking one-click launch automatically enables LocalApi");
-                Check(launchedExe == mockExe && launchedSkin == "glass-minimal.json", "one-click launch invokes plugin with selected skin");
+                Check(launchedExe == mockExe && launchedSkin == "bento-glass.json", "one-click launch invokes plugin with default bento-glass.json");
 
                 // Running state now exposes Rescue and Stop buttons
                 var rescueBtns = form.Controls.Find("SkinPluginRescueButton", true);
                 var stopBtns = form.Controls.Find("SkinPluginStopButton", true);
                 Check(rescueBtns.Length == 1 && stopBtns.Length == 1, "running state displays rescue and stop buttons");
 
-                // Capture dark screenshot scrolled to bottom showing SkinPluginCard
-                var scrollHost = form.Controls.Find("SkinPluginCard", true)[0].Parent as ScrollableControl;
-                if (scrollHost != null) scrollHost.AutoScrollPosition = new Point(0, 1400);
+                // Click a visual gallery card to switch skin -> updates settings.json and calls launcher
+                var nothingCards = form.Controls.Find("SkinGalleryCard_nothing-matrix", true);
+                Check(nothingCards.Length == 1, "gallery renders SkinGalleryCard_nothing-matrix");
+                nothingCards[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(nothingCards[0], new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(launchedSkin == "nothing-matrix.json" && SkinPluginLauncher.ReadSelectedSkinName() == "nothing-matrix.json", "clicking gallery card switches skin and persists to settings.json");
+
+                // Bidirectional plugin window options: ClickThrough + TopMost write settings.json & broadcast Reload while preserving Anchor ratios
+                var ctToggle = form.Controls.Find("SkinPluginClickThroughToggle", true)[0] as ControlCenterToggle;
+                var tmToggle = form.Controls.Find("SkinPluginTopMostToggle", true)[0] as ControlCenterToggle;
+                Check(ctToggle != null && tmToggle != null && !ctToggle.Checked && !tmToggle.Checked, "plugin behavior toggles start reflecting settings.json defaults");
+                ctToggle.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(ctToggle, new object[] { EventArgs.Empty });
+                tmToggle.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(tmToggle, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                var savedOpts = SkinPluginLauncher.ReadOptions();
+                Check(savedOpts.ClickThrough && savedOpts.TopMost && reloadCount >= 2, "toggling ClickThrough and TopMost writes settings.json and broadcasts Reload when running");
+
+                // Capture dark screenshot of DesktopPlugins page (top + 6-card gallery)
+                var scrollHost = form.Controls.Find("SkinPluginCard", true)[0].Parent.Parent as ScrollableControl;
+                if (scrollHost != null) scrollHost.AutoScrollPosition = Point.Empty;
                 Application.DoEvents();
                 using (var bmp = new Bitmap(form.Width, form.Height)) {
                     form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
-                    string file = Path.Combine(shotDir, "cc-settings-skin-plugin-dark.png");
+                    string file = Path.Combine(shotDir, "cc-desktop-plugins-dark.png");
                     bmp.Save(file, ImageFormat.Png);
-                    Check(File.Exists(file) && new FileInfo(file).Length > 2000, "rendered dark settings SkinPluginCard screenshot");
+                    Check(File.Exists(file) && new FileInfo(file).Length > 2000, "rendered dark DesktopPlugins page screenshot");
+                }
+                // Also capture scrolled bottom showing compact skins + behavior card
+                if (scrollHost != null) scrollHost.AutoScrollPosition = new Point(0, 900);
+                Application.DoEvents();
+                using (var bmp = new Bitmap(form.Width, form.Height)) {
+                    form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                    string file = Path.Combine(shotDir, "cc-desktop-plugins-dark-bottom.png");
+                    bmp.Save(file, ImageFormat.Png);
+                    Check(File.Exists(file) && new FileInfo(file).Length > 2000, "rendered dark DesktopPlugins bottom section screenshot");
                 }
 
                 // Trigger Rescue, Open Folder, and Stop
+                rescueBtns = form.Controls.Find("SkinPluginRescueButton", true);
+                stopBtns = form.Controls.Find("SkinPluginStopButton", true);
                 rescueBtns[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(rescueBtns[0], new object[] { EventArgs.Empty });
                 var openBtns = form.Controls.Find("SkinPluginOpenFolderButton", true);
                 openBtns[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(openBtns[0], new object[] { EventArgs.Empty });
@@ -587,20 +633,17 @@ static class ControlCenterTests {
                 Application.DoEvents();
             }
 
-            // Also capture light theme Settings page scrolled to SkinPluginCard (stopped state with one-click button)
+            // Also capture light theme DesktopPlugins page screenshot
             using (var f = new Fixture("graphite", "light")) {
-                f.Owner.ShowControlCenter(ControlCenterPage.Settings);
+                f.Owner.ShowControlCenter(ControlCenterPage.DesktopPlugins);
                 var form = f.Owner.ActiveControlCenter;
-                form.Size = new Size(1040, 760);
-                Application.DoEvents();
-                var scrollHost = form.Controls.Find("SkinPluginCard", true)[0].Parent as ScrollableControl;
-                if (scrollHost != null) scrollHost.AutoScrollPosition = new Point(0, 1400);
+                form.Size = new Size(1060, 780);
                 Application.DoEvents();
                 using (var bmp = new Bitmap(form.Width, form.Height)) {
                     form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
-                    string file = Path.Combine(shotDir, "cc-settings-skin-plugin-light.png");
+                    string file = Path.Combine(shotDir, "cc-desktop-plugins-light.png");
                     bmp.Save(file, ImageFormat.Png);
-                    Check(File.Exists(file) && new FileInfo(file).Length > 2000, "rendered light settings SkinPluginCard screenshot");
+                    Check(File.Exists(file) && new FileInfo(file).Length > 2000, "rendered light DesktopPlugins page screenshot");
                 }
                 form.Close();
                 Application.DoEvents();
@@ -611,6 +654,7 @@ static class ControlCenterTests {
             SkinPluginLauncher.UserSkinsDirectoryOverride = null;
             SkinPluginLauncher.SettingsPathOverride = null;
             SkinPluginLauncher.LaunchActionOverride = null;
+            SkinPluginLauncher.ReloadActionOverride = null;
             SkinPluginLauncher.RescueActionOverride = null;
             SkinPluginLauncher.ExitActionOverride = null;
             SkinPluginLauncher.OpenFolderActionOverride = null;
@@ -697,7 +741,9 @@ static class ControlCenterTests {
                 var autoToggleSnapped = form.Controls.Find("AutoStartToggle", true)[0] as ControlCenterToggle;
                 Check(autoToggleSnapped != null && !autoToggleSnapped.Checked, "AutoStartToggle snaps back to unchecked when blocked by Windows");
 
-                // 2. SkinPluginAutoStartToggle persists setting, auto-enables LocalApi, and TryAutoStartSkinPlugin guards
+                // 2. SkinPluginAutoStartToggle now lives on DesktopPlugins page: persists setting, auto-enables LocalApi, and TryAutoStartSkinPlugin guards
+                form.SelectPage(ControlCenterPage.DesktopPlugins);
+                Application.DoEvents();
                 var skinAutoToggle = form.Controls.Find("SkinPluginAutoStartToggle", true)[0] as ControlCenterToggle;
                 Check(skinAutoToggle != null && !skinAutoToggle.Checked, "SkinPluginAutoStartToggle starts unchecked");
                 skinAutoToggle.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(skinAutoToggle, new object[] { EventArgs.Empty });
@@ -707,7 +753,7 @@ static class ControlCenterTests {
 
                 // TryAutoStartSkinPlugin launches when API is running and not yet running, skips if already running
                 Check(f.Owner.LocalApiRunning, "LocalApi is running after enabling SkinPluginAutoStart");
-                Check(f.Owner.TryAutoStartSkinPlugin() && launchCount == 1 && launchedSkin == "glass-minimal.json", "TryAutoStartSkinPlugin launches skin plugin with selected skin");
+                Check(f.Owner.TryAutoStartSkinPlugin() && launchCount == 1 && launchedSkin == "bento-glass.json", "TryAutoStartSkinPlugin launches skin plugin with default bento-glass.json");
                 Check(!f.Owner.TryAutoStartSkinPlugin() && launchCount == 1, "TryAutoStartSkinPlugin is idempotent when plugin is already running");
 
                 // Turning off disables auto-start cleanly
@@ -746,7 +792,7 @@ static class ControlCenterTests {
 
         Run("single instance and dispose lifecycle", SingleInstanceAndLifecycle);
         Run("device capability grouping", DeviceCapabilityGrouping);
-        Run("all 6 pages navigation and bounds clamp", AllPagesAndBoundsClamp);
+        Run("all 7 pages navigation and bounds clamp", AllPagesAndBoundsClamp);
         Run("menu parity controls and actions", MenuParityControlsAndActions);
         Run("high contrast rendering", HighContrastRendering);
         Run("skin plugin one-click launch, rescue, stop, and folder management", SkinPluginManagementCard);

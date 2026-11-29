@@ -9,7 +9,7 @@ using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
-    public enum ControlCenterPage { Devices, Appearance, Placement, Reminders, Diagnostics, Settings }
+    public enum ControlCenterPage { Devices, Appearance, Placement, DesktopPlugins, Reminders, Diagnostics, Settings }
 
     internal enum DeviceBatteryCapability { Supported, NoBatteryPlaceholder }
 
@@ -720,7 +720,7 @@ namespace AtkBatteryTray {
         readonly List<RailItem> items = new List<RailItem>();
         ThemePalette palette;
         bool dark;
-        bool placementActiveDot, settingsActiveDot;
+        bool placementActiveDot, desktopPluginActiveDot, settingsActiveDot;
         ControlCenterPage selected = ControlCenterPage.Devices;
         int hovered = -1;
 
@@ -739,6 +739,7 @@ namespace AtkBatteryTray {
             items.Add(new RailItem { Page = ControlCenterPage.Devices, Label = "设备", Icon = "devices", Bottom = false });
             items.Add(new RailItem { Page = ControlCenterPage.Appearance, Label = "外观", Icon = "look", Bottom = false });
             items.Add(new RailItem { Page = ControlCenterPage.Placement, Label = "显示位置", Icon = "place", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.DesktopPlugins, Label = "桌面插件", Icon = "plugins", Bottom = false });
             items.Add(new RailItem { Page = ControlCenterPage.Reminders, Label = "提醒", Icon = "remind", Bottom = false });
             items.Add(new RailItem { Page = ControlCenterPage.Diagnostics, Label = "诊断与反馈", Icon = "diag", Bottom = true });
             items.Add(new RailItem { Page = ControlCenterPage.Settings, Label = "设置", Icon = "settings", Bottom = true });
@@ -754,9 +755,10 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal void UpdateIndicators(bool placementActive, bool apiRunning) {
-            if (placementActiveDot == placementActive && settingsActiveDot == apiRunning) return;
+        internal void UpdateIndicators(bool placementActive, bool desktopPluginActive, bool apiRunning) {
+            if (placementActiveDot == placementActive && desktopPluginActiveDot == desktopPluginActive && settingsActiveDot == apiRunning) return;
             placementActiveDot = placementActive;
+            desktopPluginActiveDot = desktopPluginActive;
             settingsActiveDot = apiRunning;
             Invalidate();
         }
@@ -909,7 +911,9 @@ namespace AtkBatteryTray {
                 DrawRailIcon(g, item.Icon, new RectangleF(rect.X + 12f, rect.Y + (rect.Height - 16f) / 2f, 16f, 16f), fg);
                 CompactRenderer.DrawLabel(g, item.Label, new RectangleF(rect.X + 36f, rect.Y, rect.Width - 52f, rect.Height), 13f, isSel, fg, StringAlignment.Near);
 
-                bool showDot = (item.Page == ControlCenterPage.Placement && placementActiveDot) || (item.Page == ControlCenterPage.Settings && settingsActiveDot);
+                bool showDot = (item.Page == ControlCenterPage.Placement && placementActiveDot)
+                    || (item.Page == ControlCenterPage.DesktopPlugins && desktopPluginActiveDot)
+                    || (item.Page == ControlCenterPage.Settings && settingsActiveDot);
                 if (showDot) {
                     using (var db = new SolidBrush(ThemePalette.LevelColor(90, dark))) {
                         g.FillEllipse(db, rect.Right - 14f, rect.Y + (rect.Height - 6f) / 2f, 6f, 6f);
@@ -939,6 +943,11 @@ namespace AtkBatteryTray {
                     using (var p = VisualDesign.RoundRect(x + 1, y + 2, w - 2, h - 4, 2)) g.DrawPath(pen, p);
                     g.DrawLine(pen, x + 1, y + h - 5.5f, x + w - 1, y + h - 5.5f);
                     g.DrawLine(pen, x + w - 6.5f, y + h - 3.5f, x + w - 3, y + h - 3.5f);
+                } else if (kind == "plugins") {
+                    using (var p1 = VisualDesign.RoundRect(x + 1.5f, y + 1.5f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p1);
+                    using (var p2 = VisualDesign.RoundRect(x + 9f, y + 1.5f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p2);
+                    using (var p3 = VisualDesign.RoundRect(x + 1.5f, y + 9f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p3);
+                    using (var p4 = VisualDesign.RoundRect(x + 9f, y + 9f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p4);
                 } else if (kind == "remind") {
                     g.DrawArc(pen, x + 3.5f, y + 2f, w - 7, 8, 180, 180);
                     g.DrawLine(pen, x + 3.5f, y + 6f, x + 3.5f, y + 11.5f);
@@ -1107,6 +1116,346 @@ namespace AtkBatteryTray {
             string caption = styleName;
             CompactRenderer.DrawLabel(g, caption, new RectangleF(4, 46, Width - 8, 20), 12f, selected, selected ? hostPalette.Foreground : ControlCenterTokens.SecondaryText(hostPalette, dark), StringAlignment.Center);
             if (Focused && ShowFocusCues) CompactRenderer.Outline(g, card, hostPalette.Accent, 1);
+        }
+    }
+
+    internal sealed class ControlCenterSkinGalleryCard : Control {
+        readonly SkinPluginEntry entry;
+        readonly ThemePalette palette;
+        readonly bool dark;
+        readonly bool selected;
+        readonly bool pluginRunning;
+        bool hovered;
+
+        internal event EventHandler Chosen;
+
+        internal ControlCenterSkinGalleryCard(SkinPluginEntry entry, ThemePalette palette, bool dark, bool selected, bool pluginRunning) {
+            this.entry = entry;
+            this.palette = palette;
+            this.dark = dark;
+            this.selected = selected;
+            this.pluginRunning = pluginRunning;
+            TabStop = true;
+            Cursor = Cursors.Hand;
+            AccessibleName = (entry.DisplayName ?? entry.FileName) + "桌面插件皮肤";
+            AccessibleRole = AccessibleRole.RadioButton;
+            Name = "SkinGalleryCard_" + Path.GetFileNameWithoutExtension(entry.FileName ?? "skin");
+            Height = 106;
+            Dock = DockStyle.Fill;
+            Margin = Padding.Empty;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
+            BackColor = palette.WindowBackground;
+        }
+
+        internal string SkinFileName { get { return entry.FileName; } }
+
+        void Activate() { if (Chosen != null) Chosen(this, EventArgs.Empty); }
+
+        protected override void OnClick(EventArgs e) { base.OnClick(e); Activate(); }
+        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnKeyDown(KeyEventArgs e) {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { e.Handled = true; Activate(); }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            var g = e.Graphics;
+            g.Clear(palette.WindowBackground);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+
+            var card = new RectangleF(1f, 1f, Math.Max(20f, Width - 2f), Math.Max(20f, Height - 2f));
+            Color surface = VisualDesign.HighContrast
+                ? (selected ? palette.Selected : palette.Card)
+                : (hovered ? palette.RaisedSurface : palette.Card);
+            CompactRenderer.Fill(g, card, surface, 11f);
+
+            Color emerald = ThemePalette.LevelColor(90, dark);
+            if (selected && !VisualDesign.HighContrast) {
+                Color tint = pluginRunning ? emerald : palette.Accent;
+                CompactRenderer.Fill(g, card, Color.FromArgb(dark ? 20 : 12, tint), 11f);
+            }
+
+            Color borderColor = selected
+                ? (VisualDesign.HighContrast ? palette.SelectedForeground : (pluginRunning ? Color.FromArgb(dark ? 195 : 210, emerald) : Color.FromArgb(dark ? 175 : 190, palette.Accent)))
+                : (VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(hovered ? (dark ? 96 : 112) : (dark ? 54 : 68), palette.Border));
+            using (var borderPath = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, 11f))
+            using (var borderPen = new Pen(borderColor, selected ? 1.6f : 1f)) {
+                g.DrawPath(borderPen, borderPath);
+            }
+
+            var thumbRect = new RectangleF(12f, 12f, 108f, Math.Max(48f, Height - 24f));
+            DrawMiniPreview(g, thumbRect, entry.FileName ?? "", dark, palette);
+
+            float textX = thumbRect.Right + 13f;
+            float textRight = Width - 12f;
+            float textW = Math.Max(40f, textRight - textX);
+
+            string badgeText = selected
+                ? (pluginRunning ? "运行中" : "已选用")
+                : (entry.IsUserCustom ? "自定义" : null);
+            float badgeW = 0f;
+            if (!String.IsNullOrEmpty(badgeText)) {
+                bool showLiveDot = selected && pluginRunning && !VisualDesign.HighContrast;
+                badgeW = showLiveDot ? 58f : 48f;
+                var badgeRect = new RectangleF(textRight - badgeW, 12f, badgeW, 20f);
+                Color badgeBg = selected
+                    ? (pluginRunning
+                        ? Color.FromArgb(dark ? 42 : 26, emerald)
+                        : Color.FromArgb(dark ? 34 : 18, palette.Accent))
+                    : Color.FromArgb(dark ? 32 : 18, palette.Foreground);
+                Color badgeFg = selected
+                    ? (pluginRunning ? emerald : palette.Foreground)
+                    : ControlCenterTokens.SecondaryText(palette, dark);
+                if (VisualDesign.HighContrast) {
+                    badgeBg = palette.Card;
+                    badgeFg = palette.Foreground;
+                }
+                CompactRenderer.Fill(g, badgeRect, badgeBg, 10f);
+                if (!VisualDesign.HighContrast && selected) {
+                    using (var bp = VisualDesign.RoundRect(badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, 10f))
+                    using (var pen = new Pen(Color.FromArgb(dark ? 72 : 54, pluginRunning ? emerald : palette.Accent), 0.9f)) {
+                        g.DrawPath(pen, bp);
+                    }
+                }
+                if (showLiveDot) {
+                    using (var dotB = new SolidBrush(emerald)) {
+                        g.FillEllipse(dotB, badgeRect.X + 8f, badgeRect.Y + 7f, 5.5f, 5.5f);
+                    }
+                    CompactRenderer.DrawLabel(g, badgeText, new RectangleF(badgeRect.X + 15f, badgeRect.Y, badgeRect.Width - 19f, badgeRect.Height), 10.5f, true, badgeFg, StringAlignment.Center);
+                } else {
+                    CompactRenderer.DrawLabel(g, badgeText, badgeRect, 10.5f, true, badgeFg, StringAlignment.Center);
+                }
+            }
+
+            Color titleColor = VisualDesign.HighContrast && selected ? palette.SelectedForeground : palette.Foreground;
+            Color secColor = VisualDesign.HighContrast && selected ? palette.SelectedForeground : ControlCenterTokens.SecondaryText(palette, dark);
+            string title = String.IsNullOrWhiteSpace(entry.DisplayName) ? Path.GetFileNameWithoutExtension(entry.FileName ?? "") : entry.DisplayName;
+            float titleW = Math.Max(30f, textW - (badgeW > 0f ? badgeW + 6f : 0f));
+            CompactRenderer.DrawLabel(g, title, new RectangleF(textX, 11f, titleW, 21f), 13.5f, true, titleColor, StringAlignment.Near);
+
+            // Subtle micro-pill tag chip
+            string tag = String.IsNullOrWhiteSpace(entry.Tag) ? (entry.IsUserCustom ? "自定义 JSON" : "内置皮肤") : entry.Tag;
+            using (var tagFont = new Font("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel)) {
+                SizeF tagSz = g.MeasureString(tag, tagFont);
+                float chipW = Math.Min(textW, Math.Max(46f, tagSz.Width + 10f));
+                var chipRect = new RectangleF(textX, 35f, chipW, 18f);
+                if (!VisualDesign.HighContrast) {
+                    CompactRenderer.Fill(g, chipRect, Color.FromArgb(dark ? 20 : 12, palette.Foreground), 5f);
+                    using (var cp = VisualDesign.RoundRect(chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height, 5f))
+                    using (var pen = new Pen(Color.FromArgb(dark ? 28 : 20, palette.Foreground), 0.8f)) {
+                        g.DrawPath(pen, cp);
+                    }
+                }
+                CompactRenderer.DrawLabel(g, tag, chipRect, 10f, false, secColor, StringAlignment.Center);
+            }
+
+            string desc = String.IsNullOrWhiteSpace(entry.Description) ? entry.FileName : entry.Description;
+            using (var descFont = new Font("Segoe UI", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var descBrush = new SolidBrush(secColor))
+            using (var sf = new StringFormat(StringFormatFlags.LineLimit) { Trimming = StringTrimming.EllipsisWord }) {
+                g.DrawString(desc, descFont, descBrush, new RectangleF(textX, 58f, textW, Math.Max(30f, Height - 66f)), sf);
+            }
+
+            if (Focused && ShowFocusCues) {
+                CompactRenderer.Outline(g, card, palette.Accent, 1f);
+            }
+        }
+
+        static void DrawMiniPreview(Graphics g, RectangleF r, string fileName, bool dark, ThemePalette hostPalette) {
+            if (VisualDesign.HighContrast) {
+                using (var p = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f))
+                using (var pen = new Pen(hostPalette.Foreground, 1f)) {
+                    g.DrawPath(pen, p);
+                }
+                CompactRenderer.DrawLabel(g, "UI", r, 12f, true, hostPalette.Foreground, StringAlignment.Center);
+                return;
+            }
+            string key = (fileName ?? "").ToLowerInvariant();
+            using (var clip = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f)) {
+                var state = g.Save();
+                g.SetClip(clip);
+
+                if (key == "bento-glass.json") {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(20, 32, 54), Color.FromArgb(10, 15, 28), 145f)) {
+                        g.FillRectangle(bg, r);
+                    }
+                    // Top header bar + mini status pill
+                    using (var dot = new SolidBrush(Color.FromArgb(52, 211, 153))) g.FillEllipse(dot, r.X + 7f, r.Y + 7f, 4f, 4f);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 7.5f, 22f, 3f), Color.FromArgb(170, 241, 245, 249), 1.5f);
+                    CompactRenderer.Fill(g, new RectangleF(r.Right - 36f, r.Y + 5.5f, 29f, 7f), Color.FromArgb(54, 56, 189, 248), 3.5f);
+
+                    Color[] rings = { Color.FromArgb(52, 211, 153), Color.FromArgb(56, 189, 248), Color.FromArgb(251, 113, 133), Color.FromArgb(52, 211, 153) };
+                    float[] sweeps = { 320f, 210f, 55f, 270f };
+                    float tw = (r.Width - 18f) / 2f;
+                    float th = (r.Height - 25f) / 2f;
+                    for (int i = 0; i < 4; i++) {
+                        float cx = r.X + 6f + (i % 2) * (tw + 6f);
+                        float cy = r.Y + 16f + (i / 2) * (th + 4.5f);
+                        CompactRenderer.Fill(g, new RectangleF(cx, cy, tw, th), Color.FromArgb(26, 255, 255, 255), 5f);
+                        using (var tileBorder = VisualDesign.RoundRect(cx, cy, tw, th, 5f))
+                        using (var bp = new Pen(Color.FromArgb(30, 255, 255, 255), 0.7f)) g.DrawPath(bp, tileBorder);
+                        using (var pTrack = new Pen(Color.FromArgb(44, 255, 255, 255), 2.1f))
+                        using (var pArc = new Pen(rings[i], 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                            var rr = new RectangleF(cx + 5.5f, cy + (th - 14f) / 2f, 14f, 14f);
+                            g.DrawEllipse(pTrack, rr);
+                            g.DrawArc(pArc, rr, -90f, sweeps[i]);
+                        }
+                        CompactRenderer.Fill(g, new RectangleF(cx + 24f, cy + th * 0.34f, Math.Max(8f, tw - 30f), 3f), Color.FromArgb(195, 241, 245, 249), 1.5f);
+                        CompactRenderer.Fill(g, new RectangleF(cx + 24f, cy + th * 0.58f, Math.Max(6f, tw - 35f), 2.2f), Color.FromArgb(115, 148, 163, 184), 1f);
+                    }
+                } else if (key == "daylight-glass.json") {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(212, 229, 248), Color.FromArgb(236, 244, 254), 145f)) {
+                        g.FillRectangle(bg, r);
+                    }
+                    var inner = new RectangleF(r.X + 6f, r.Y + 5f, r.Width - 12f, r.Height - 10f);
+                    CompactRenderer.Fill(g, inner, Color.FromArgb(238, 255, 255, 255), 7f);
+                    using (var ip = VisualDesign.RoundRect(inner.X, inner.Y, inner.Width, inner.Height, 7f))
+                    using (var pen = new Pen(Color.FromArgb(42, 100, 116, 139), 0.8f)) g.DrawPath(pen, ip);
+                    using (var dot = new SolidBrush(Color.FromArgb(16, 185, 129))) g.FillEllipse(dot, inner.X + 7f, inner.Y + 6.5f, 4f, 4f);
+                    CompactRenderer.Fill(g, new RectangleF(inner.X + 14f, inner.Y + 7f, 28f, 3f), Color.FromArgb(200, 15, 23, 42), 1.5f);
+                    Color[] bars = { Color.FromArgb(16, 185, 129), Color.FromArgb(2, 132, 199), Color.FromArgb(220, 38, 38) };
+                    float[] pcts = { 0.88f, 0.58f, 0.22f };
+                    for (int i = 0; i < 3; i++) {
+                        float y = inner.Y + 15f + i * 17f;
+                        CompactRenderer.Fill(g, new RectangleF(inner.X + 6f, y, inner.Width - 12f, 14f), Color.FromArgb(248, 250, 252), 4f);
+                        CompactRenderer.Fill(g, new RectangleF(inner.X + 9f, y + 3f, 8f, 8f), Color.FromArgb(226, 232, 240), 2.5f);
+                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 3.5f, 30f, 2.6f), Color.FromArgb(190, 15, 23, 42), 1.2f);
+                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 8.5f, inner.Width - 32f, 3f), Color.FromArgb(226, 232, 240), 1.5f);
+                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 8.5f, (inner.Width - 32f) * pcts[i], 3f), bars[i], 1.5f);
+                    }
+                } else if (key == "nothing-matrix.json") {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(22, 23, 27), Color.FromArgb(13, 14, 17), 180f)) g.FillRectangle(bg, r);
+                    using (var red = new SolidBrush(Color.FromArgb(225, 29, 72))) g.FillEllipse(red, r.X + 8f, r.Y + 8f, 4.5f, 4.5f);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 16f, r.Y + 8.5f, 34f, 3f), Color.FromArgb(145, 161, 161, 170), 1.5f);
+                    using (var dotB = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) {
+                        for (int dr = 0; dr < 2; dr++) for (int dc = 0; dc < 5; dc++) g.FillEllipse(dotB, r.Right - 28f + dc * 4.2f, r.Y + 7f + dr * 4.2f, 2f, 2f);
+                    }
+                    using (var div = new Pen(Color.FromArgb(28, 255, 255, 255), 0.8f)) g.DrawLine(div, r.X + 8f, r.Y + 18f, r.Right - 8f, r.Y + 18f);
+                    Color[] rowColors = { Color.FromArgb(248, 250, 252), Color.FromArgb(56, 189, 248) };
+                    int[] litCounts = { 9, 6 };
+                    for (int row = 0; row < 2; row++) {
+                        float ry = r.Y + 24f + row * 25f;
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 7f, ry, r.Width - 14f, 21f), Color.FromArgb(16, 255, 255, 255), 5f);
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry + 4.5f, 36f, 2.8f), Color.FromArgb(190, 244, 244, 245), 1.2f);
+                        for (int col = 0; col < 10; col++) {
+                            Color segCol = col < litCounts[row] ? rowColors[row] : Color.FromArgb(34, 255, 255, 255);
+                            CompactRenderer.Fill(g, new RectangleF(r.X + 11f + col * 8.6f, ry + 11.5f, 6.2f, 5f), segCol, 2f);
+                        }
+                    }
+                } else if (key == "analog-rack.json") {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(241, 239, 233), Color.FromArgb(224, 220, 210), 180f)) g.FillRectangle(bg, r);
+                    using (var orange = new SolidBrush(Color.FromArgb(234, 88, 12))) g.FillEllipse(orange, r.X + 7f, r.Y + 7f, 4f, 4f);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 7.5f, 34f, 2.8f), Color.FromArgb(165, 68, 64, 60), 1f);
+                    CompactRenderer.Fill(g, new RectangleF(r.Right - 22f, r.Y + 5.5f, 15f, 7f), Color.FromArgb(234, 88, 12), 2f);
+                    using (var div = new Pen(Color.FromArgb(36, 28, 25, 23), 0.8f)) g.DrawLine(div, r.X + 7f, r.Y + 16f, r.Right - 7f, r.Y + 16f);
+                    Color[] dialCols = { Color.FromArgb(41, 37, 36), Color.FromArgb(234, 88, 12), Color.FromArgb(220, 38, 38) };
+                    float[] dialSw = { 200f, 130f, 45f };
+                    float cw = (r.Width - 20f) / 3f;
+                    for (int i = 0; i < 3; i++) {
+                        float cx = r.X + 6f + i * (cw + 4f);
+                        CompactRenderer.Fill(g, new RectangleF(cx, r.Y + 21f, cw, r.Height - 27f), Color.FromArgb(185, 255, 255, 255), 5f);
+                        float d = Math.Min(22f, cw - 6f);
+                        var dial = new RectangleF(cx + (cw - d) / 2f, r.Y + 28f, d, d);
+                        using (var track = new Pen(Color.FromArgb(44, 28, 25, 23), 2.4f))
+                        using (var arc = new Pen(dialCols[i], 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                            g.DrawArc(track, dial, 155f, 230f);
+                            g.DrawArc(arc, dial, 155f, dialSw[i]);
+                        }
+                        CompactRenderer.Fill(g, new RectangleF(cx + 4f, r.Bottom - 15f, cw - 8f, 3f), Color.FromArgb(110, 41, 37, 36), 1f);
+                    }
+                } else if (key == "cyber-telemetry.json") {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(6, 20, 34), Color.FromArgb(3, 11, 20), 180f)) g.FillRectangle(bg, r);
+                    using (var cyanPen = new Pen(Color.FromArgb(34, 211, 238), 1.6f)) {
+                        float m = 5f, arm = 9f;
+                        g.DrawLine(cyanPen, r.X + m, r.Y + m, r.X + m + arm, r.Y + m);
+                        g.DrawLine(cyanPen, r.X + m, r.Y + m, r.X + m, r.Y + m + arm);
+                        g.DrawLine(cyanPen, r.Right - m - arm, r.Y + m, r.Right - m, r.Y + m);
+                        g.DrawLine(cyanPen, r.Right - m, r.Y + m, r.Right - m, r.Y + m + arm);
+                        g.DrawLine(cyanPen, r.X + m, r.Bottom - m, r.X + m + arm, r.Bottom - m);
+                        g.DrawLine(cyanPen, r.X + m, r.Bottom - m - arm, r.X + m, r.Bottom - m);
+                        g.DrawLine(cyanPen, r.Right - m - arm, r.Bottom - m, r.Right - m, r.Bottom - m);
+                        g.DrawLine(cyanPen, r.Right - m, r.Bottom - m - arm, r.Right - m, r.Bottom - m);
+                    }
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 11f, 36f, 2.5f), Color.FromArgb(200, 34, 211, 238), 1f);
+                    Color[] cCols = { Color.FromArgb(34, 211, 238), Color.FromArgb(251, 191, 36), Color.FromArgb(244, 63, 94) };
+                    int[] cLits = { 8, 5, 2 };
+                    for (int row = 0; row < 3; row++) {
+                        float ry = r.Y + 20f + row * 17.5f;
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry, r.Width - 22f, 14f), Color.FromArgb(115, 12, 35, 56), 2.5f);
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry + 2f, 2.2f, 10f), cCols[row], 1f);
+                        for (int s = 0; s < 8; s++) {
+                            Color sc = s < cLits[row] ? cCols[row] : Color.FromArgb(34, 34, 211, 238);
+                            CompactRenderer.Fill(g, new RectangleF(r.X + 17f + s * 9.5f, ry + 7.5f, 7f, 3.8f), sc, 1f);
+                        }
+                    }
+                } else if (key == "mond-minimal.json") {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(34, 58, 86), Color.FromArgb(148, 112, 98), 145f)) {
+                        g.FillRectangle(bg, r);
+                    }
+                    float half = r.Width * 0.5f;
+                    CompactRenderer.DrawLabel(g, "94%", new RectangleF(r.X + 3f, r.Y + 14f, half - 5f, 26f), 17f, false, Color.White, StringAlignment.Center);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + (half - 20f) / 2f, r.Y + 42f, 20f, 2f), Color.FromArgb(52, 211, 153), 1f);
+                    CompactRenderer.DrawLabel(g, "MOUSE", new RectangleF(r.X + 3f, r.Y + 48f, half - 5f, 14f), 8f, true, Color.FromArgb(230, 255, 255, 255), StringAlignment.Center);
+
+                    using (var div = new Pen(Color.FromArgb(125, 255, 255, 255), 0.9f)) {
+                        g.DrawLine(div, r.X + half, r.Y + 18f, r.X + half, r.Bottom - 18f);
+                    }
+
+                    CompactRenderer.DrawLabel(g, "58%", new RectangleF(r.X + half + 2f, r.Y + 14f, half - 5f, 26f), 17f, false, Color.White, StringAlignment.Center);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + half + (half - 20f) / 2f, r.Y + 42f, 20f, 2f), Color.FromArgb(125, 211, 252), 1f);
+                    CompactRenderer.DrawLabel(g, "AUDIO", new RectangleF(r.X + half + 2f, r.Y + 48f, half - 5f, 14f), 8f, true, Color.FromArgb(230, 255, 255, 255), StringAlignment.Center);
+                } else if (key == "glass-minimal.json") {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(32, 41, 58), Color.FromArgb(19, 25, 38), 135f)) {
+                        g.FillRectangle(bg, r);
+                    }
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 8f, r.Y + 27f, r.Width - 16f, 26f), Color.FromArgb(175, 15, 23, 42), 13f);
+                    using (var dot1 = new SolidBrush(Color.FromArgb(52, 211, 153))) g.FillEllipse(dot1, r.X + 16f, r.Y + 37f, 6f, 6f);
+                    using (var dot2 = new SolidBrush(Color.FromArgb(56, 189, 248))) g.FillEllipse(dot2, r.X + 56f, r.Y + 37f, 6f, 6f);
+                    CompactRenderer.DrawLabel(g, "94%", new RectangleF(r.X + 24f, r.Y + 31f, 30f, 18f), 10f, true, Color.White, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, "58%", new RectangleF(r.X + 64f, r.Y + 31f, 30f, 18f), 10f, true, Color.White, StringAlignment.Near);
+                } else if (key == "neon-hud-rings.json") {
+                    using (var bg = new SolidBrush(Color.FromArgb(12, 16, 28))) g.FillRectangle(bg, r);
+                    Color[] neon = { Color.FromArgb(52, 211, 153), Color.FromArgb(34, 211, 238), Color.FromArgb(245, 158, 11) };
+                    for (int i = 0; i < 3; i++) {
+                        var rr = new RectangleF(r.X + 12f + i * 30f, r.Y + 27f, 24f, 24f);
+                        using (var pt = new Pen(Color.FromArgb(38, 255, 255, 255), 2.4f)) g.DrawEllipse(pt, rr);
+                        using (var p = new Pen(neon[i], 2.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawArc(p, rr, -90f, 285f - i * 65f);
+                    }
+                } else if (key == "vertical-bars-card.json") {
+                    using (var bg = new SolidBrush(Color.FromArgb(20, 24, 34))) g.FillRectangle(bg, r);
+                    float[] hs = { 42f, 30f, 18f };
+                    Color[] cs = { Color.FromArgb(52, 211, 153), Color.FromArgb(96, 165, 250), Color.FromArgb(251, 191, 36) };
+                    for (int i = 0; i < 3; i++) {
+                        float x = r.X + 22f + i * 26f;
+                        CompactRenderer.Fill(g, new RectangleF(x, r.Y + 15f, 13f, 50f), Color.FromArgb(38, 255, 255, 255), 4f);
+                        CompactRenderer.Fill(g, new RectangleF(x, r.Y + 65f - hs[i], 13f, hs[i]), cs[i], 4f);
+                    }
+                } else if (key == "desktop-corner-grid.json") {
+                    using (var bg = new SolidBrush(Color.FromArgb(18, 22, 30))) g.FillRectangle(bg, r);
+                    for (int i = 0; i < 4; i++) {
+                        float x = r.X + 9f + (i % 2) * 47f;
+                        float y = r.Y + 13f + (i / 2) * 29f;
+                        CompactRenderer.Fill(g, new RectangleF(x, y, 42f, 23f), Color.FromArgb(32, 255, 255, 255), 5f);
+                        CompactRenderer.Fill(g, new RectangleF(x + 5f, y + 6f, 22f, 2.5f), Color.FromArgb(175, 226, 232, 240), 1f);
+                        CompactRenderer.Fill(g, new RectangleF(x + 5f, y + 15f, 29f - i * 4f, 3.2f), i == 3 ? Color.FromArgb(245, 158, 11) : Color.FromArgb(52, 211, 153), 1.5f);
+                    }
+                } else {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(24, 32, 48), Color.FromArgb(15, 23, 42), 135f)) {
+                        g.FillRectangle(bg, r);
+                    }
+                    CompactRenderer.DrawLabel(g, "{ JSON }", r, 12f, true, Color.FromArgb(125, 211, 252), StringAlignment.Center);
+                }
+                g.Restore(state);
+            }
+            using (var borderPath = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f))
+            using (var pen = new Pen(Color.FromArgb(dark ? 48 : 34, hostPalette.Foreground), 1f)) {
+                g.DrawPath(pen, borderPath);
+            }
         }
     }
 
@@ -1483,7 +1832,7 @@ namespace AtkBatteryTray {
             noticeTimer.Tick += delegate { noticeTimer.Stop(); if (!IsDisposed) noticeBar.Visible = false; };
             skinStateTimer.Tick += delegate {
                 skinStateTimer.Stop();
-                if (!IsDisposed && currentPage == ControlCenterPage.Settings) RebuildCurrentPage();
+                if (!IsDisposed && (currentPage == ControlCenterPage.DesktopPlugins || currentPage == ControlCenterPage.Settings)) RebuildCurrentPage();
             };
 
             pageHost = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(30, 22, 30, 24) };
@@ -1682,7 +2031,7 @@ namespace AtkBatteryTray {
                 sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|');
             }
             sb.Append(pref.LocalApi != null && pref.LocalApi.Enabled).Append('|').Append(owner.LocalApiRunning).Append('|').Append(owner.LocalApiPort).Append('|');
-            sb.Append(SkinPluginLauncher.IsRunning()).Append('|');
+            sb.Append(SkinPluginLauncher.IsRunning()).Append('|').Append(SkinPluginLauncher.ReadOptionsSignature()).Append('|');
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
                 sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|');
@@ -1827,7 +2176,10 @@ namespace AtkBatteryTray {
             deferredDataRefresh = false;
             lastDataSignature = ComputeDataSignature();
             var pref = DeviceSettings.Current;
-            rail.UpdateIndicators((pref.DesktopWidget != null && pref.DesktopWidget.Enabled) || (pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled), owner.LocalApiRunning);
+            rail.UpdateIndicators(
+                (pref.DesktopWidget != null && pref.DesktopWidget.Enabled) || (pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled),
+                SkinPluginLauncher.IsRunning(),
+                owner.LocalApiRunning);
 
             Point savedScroll = resetScroll ? Point.Empty : pageHost.AutoScrollPosition;
             bool lockRedraw = pageHost.IsHandleCreated && pageHost.Visible;
@@ -1843,6 +2195,7 @@ namespace AtkBatteryTray {
                 if (currentPage == ControlCenterPage.Devices) content = BuildDevicesPage();
                 else if (currentPage == ControlCenterPage.Appearance) content = BuildAppearancePage();
                 else if (currentPage == ControlCenterPage.Placement) content = BuildPlacementPage();
+                else if (currentPage == ControlCenterPage.DesktopPlugins) content = BuildDesktopPluginsPage();
                 else if (currentPage == ControlCenterPage.Reminders) content = BuildRemindersPage();
                 else if (currentPage == ControlCenterPage.Diagnostics) content = BuildDiagnosticsPage();
                 else content = BuildSettingsPage();
@@ -1850,7 +2203,9 @@ namespace AtkBatteryTray {
                 pageHost.Controls.Add(content);
             } finally {
                 pageHost.ResumeLayout(true);
-                if (!resetScroll && (savedScroll.X != 0 || savedScroll.Y != 0)) {
+                if (resetScroll) {
+                    pageHost.AutoScrollPosition = Point.Empty;
+                } else if (savedScroll.X != 0 || savedScroll.Y != 0) {
                     pageHost.AutoScrollPosition = new Point(-savedScroll.X, -savedScroll.Y);
                 }
                 rebuilding = false;
@@ -2013,7 +2368,10 @@ namespace AtkBatteryTray {
                 }
                 lastDataSignature = ComputeDataSignature();
                 var latest = DeviceSettings.Current;
-                rail.UpdateIndicators((latest.DesktopWidget != null && latest.DesktopWidget.Enabled) || (latest.TaskbarOverlay != null && latest.TaskbarOverlay.Enabled), owner.LocalApiRunning);
+                rail.UpdateIndicators(
+                    (latest.DesktopWidget != null && latest.DesktopWidget.Enabled) || (latest.TaskbarOverlay != null && latest.TaskbarOverlay.Enabled),
+                    SkinPluginLauncher.IsRunning(),
+                    owner.LocalApiRunning);
                 if (afterSave != null) afterSave();
             } catch (Exception ex) {
                 ShowNotice("设置未保存：" + ex.Message);
@@ -2659,6 +3017,313 @@ namespace AtkBatteryTray {
             root.Controls.SetChildIndex(detailCard, childIdx++);
             root.Controls.SetChildIndex(gap, childIdx++);
             root.Controls.SetChildIndex(cardsGrid, childIdx++);
+            return root;
+        }
+
+        // ==================== PAGE 4: DESKTOP PLUGINS ====================
+        void LaunchOrSwitchSkinFromControlCenter(string skinExe, string skinFileName, string displayName) {
+            if (skinExe == null) {
+                ShowNotice("请先运行 plugins\\transparent-skin-widget\\build.ps1 构建插件");
+                return;
+            }
+            bool autoEnabledApi = false;
+            var curPref = DeviceSettings.Current;
+            if (curPref.LocalApi == null || !curPref.LocalApi.Enabled) {
+                UpdatePreference(delegate(AudioBindings p) {
+                    if (p.LocalApi == null) p.LocalApi = new LocalApiSettings();
+                    p.LocalApi.Enabled = true;
+                });
+                autoEnabledApi = true;
+                if (!owner.LocalApiRunning) {
+                    ShowNotice("无法启动本机只读开放接口：" + (owner.LocalApiError ?? "请检查端口占用后重试"));
+                    return;
+                }
+            }
+            string launchErr;
+            if (SkinPluginLauncher.LaunchOrSwitchSkin(skinExe, skinFileName, out launchErr)) {
+                string label = String.IsNullOrWhiteSpace(displayName) ? (skinFileName ?? "默认皮肤") : displayName;
+                ShowNotice(autoEnabledApi
+                    ? "已自动开启本机只读开放接口并启用皮肤：" + label
+                    : (SkinPluginLauncher.IsRunning() ? "已切换桌面插件皮肤：" + label : "已启动桌面插件：" + label));
+                RebuildCurrentPage();
+                skinStateTimer.Stop();
+                skinStateTimer.Start();
+            } else {
+                ShowNotice(launchErr ?? "启动或切换桌面插件失败");
+            }
+        }
+
+        bool UpdateSkinPluginOption(Action<SkinPluginOptions> mutate, string successNotice) {
+            string err;
+            if (!SkinPluginLauncher.UpdateOptions(mutate, out err)) {
+                ShowNotice(err ?? "保存桌面插件设置失败");
+                return false;
+            }
+            if (SkinPluginLauncher.IsRunning()) {
+                SkinPluginLauncher.SendReload();
+            }
+            lastDataSignature = ComputeDataSignature();
+            if (!String.IsNullOrEmpty(successNotice)) ShowNotice(successNotice);
+            return true;
+        }
+
+        Control CreateSkinGalleryGrid(string name, List<SkinPluginEntry> entries, string selectedSkin, bool skinRunning, string skinExe) {
+            int rows = (entries.Count + 1) / 2;
+            var grid = new TableLayoutPanel {
+                Name = name,
+                Dock = DockStyle.Top,
+                ColumnCount = 2,
+                RowCount = Math.Max(1, rows),
+                Height = Math.Max(1, rows) * 116,
+                BackColor = palette.WindowBackground,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            for (int r = 0; r < rows; r++) {
+                grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 116f));
+            }
+            for (int i = 0; i < entries.Count; i++) {
+                var item = entries[i];
+                bool isSel = String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase);
+                var card = new ControlCenterSkinGalleryCard(item, palette, dark, isSel, skinRunning);
+                int col = i % 2;
+                int row = i / 2;
+                card.Margin = new Padding(col == 0 ? 0 : 6, 0, col == 0 ? 6 : 0, 10);
+                card.Chosen += delegate {
+                    LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName);
+                };
+                grid.Controls.Add(card, col, row);
+            }
+            return grid;
+        }
+
+        Control BuildDesktopPluginsPage() {
+            var widgetJumpBtn = CreateActionButton("内置悬浮小组件", delegate {
+                selectedPlacementCard = 1;
+                SelectPage(ControlCenterPage.Placement);
+            });
+            widgetJumpBtn.Name = "DesktopPluginsOpenWidgetButton";
+            var root = CreatePageRoot("桌面插件", "常驻桌面的独立声明式 JSON 透明卡片插件，与内置悬浮小组件互不干扰，支持一键切换与热重载", widgetJumpBtn);
+            var pref = DeviceSettings.Current;
+            string skinExe = SkinPluginLauncher.FindExecutable();
+            bool skinRunning = SkinPluginLauncher.IsRunning();
+            var pluginOpts = SkinPluginLauncher.ReadOptions();
+            string selectedSkin = pluginOpts.SkinName ?? SkinPluginLauncher.DefaultSkinFileName;
+            var discoveredSkins = SkinPluginLauncher.DiscoverSkins(skinExe);
+
+            var cardSkins = new List<SkinPluginEntry>();
+            var compactSkins = new List<SkinPluginEntry>();
+            var customSkins = new List<SkinPluginEntry>();
+            string activeDisplayName = Path.GetFileNameWithoutExtension(selectedSkin);
+            for (int i = 0; i < discoveredSkins.Count; i++) {
+                var item = discoveredSkins[i];
+                if (String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase) && !String.IsNullOrWhiteSpace(item.DisplayName)) {
+                    activeDisplayName = item.DisplayName;
+                }
+                if (item.IsUserCustom) customSkins.Add(item);
+                else if (String.Equals(item.Category, "card", StringComparison.OrdinalIgnoreCase)) cardSkins.Add(item);
+                else compactSkins.Add(item);
+            }
+
+            // 1. Status & Auto-start card
+            var statusCard = CreateCard(new Padding(16, 8, 16, 8));
+            statusCard.Dock = DockStyle.Top;
+            statusCard.Name = "SkinPluginCard";
+            var statusRows = new List<Control>();
+
+            var statusBtns = new FlowLayoutPanel {
+                AutoSize = false,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = palette.Card,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            var statusBadge = new ControlCenterBadge(
+                skinRunning ? "运行中" : (skinExe != null ? "未运行" : "未构建"),
+                palette,
+                dark,
+                subFont,
+                skinRunning ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted,
+                skinRunning,
+                true);
+            statusBadge.Margin = new Padding(0, 4, 10, 0);
+            statusBtns.Controls.Add(statusBadge);
+
+            if (skinRunning) {
+                var rescueBtn = CreateActionButton("归位解锁", delegate {
+                    SkinPluginLauncher.SendRescue();
+                    ShowNotice("已向桌面插件发送归位与解除穿透指令");
+                });
+                rescueBtn.Name = "SkinPluginRescueButton";
+                rescueBtn.Margin = new Padding(0, 0, 8, 0);
+                statusBtns.Controls.Add(rescueBtn);
+
+                var stopBtn = CreateActionButton("停止插件", delegate {
+                    SkinPluginLauncher.SendExit();
+                    ShowNotice("已发送停止信号，桌面插件即将优雅退出");
+                    RebuildCurrentPage();
+                    skinStateTimer.Stop();
+                    skinStateTimer.Start();
+                });
+                stopBtn.Name = "SkinPluginStopButton";
+                stopBtn.Margin = Padding.Empty;
+                statusBtns.Controls.Add(stopBtn);
+            } else {
+                var launchBtn = CreateActionButton(skinExe != null ? "一键启动" : "未构建", delegate {
+                    LaunchOrSwitchSkinFromControlCenter(skinExe, selectedSkin, activeDisplayName);
+                }, false, skinExe != null);
+                launchBtn.Name = "SkinPluginLaunchButton";
+                launchBtn.Enabled = skinExe != null;
+                launchBtn.Margin = Padding.Empty;
+                statusBtns.Controls.Add(launchBtn);
+            }
+            statusBtns.PerformLayout();
+            var skinBtnPref = statusBtns.GetPreferredSize(Size.Empty);
+            statusBtns.Size = new Size(Math.Max(148, skinBtnPref.Width + 6), Math.Max(30, skinBtnPref.Height));
+
+            string skinStatusSub = skinRunning
+                ? "运行中 · 当前皮肤：" + activeDisplayName + "（按住 Ctrl+左Alt 可临时解锁拖动）"
+                : skinExe != null
+                    ? "未运行 · 点击右侧「一键启动」或下方任意卡片即可拉起（自动开启本机只读接口）"
+                    : "未找到 MyFinderSkinWidget.exe（运行 plugins\\transparent-skin-widget\\build.ps1 生成）";
+            var skinStatusRow = CreateSettingRow("透明桌面插件进程", skinStatusSub, statusBtns, false);
+            skinStatusRow.Name = "SkinPluginStatusRow";
+            statusRows.Add(skinStatusRow);
+
+            var skinAutoToggle = new ControlCenterToggle(palette, dark) { Checked = pref.SkinPluginAutoStart, Enabled = skinExe != null || pref.SkinPluginAutoStart };
+            skinAutoToggle.Name = "SkinPluginAutoStartToggle";
+            skinAutoToggle.Toggled += delegate {
+                if (skinAutoToggle.Checked) {
+                    if (SkinPluginLauncher.FindExecutable() == null) {
+                        skinAutoToggle.Checked = false;
+                        ShowNotice("未找到桌面插件程序，无法开启随主程序自动启动");
+                        return;
+                    }
+                    UpdatePreference(delegate(AudioBindings p) {
+                        p.SkinPluginAutoStart = true;
+                        if (p.LocalApi == null) p.LocalApi = new LocalApiSettings();
+                        p.LocalApi.Enabled = true;
+                    });
+                    ShowNotice(owner.LocalApiRunning
+                        ? "已开启桌面插件随主程序自动启动（已同步启用本机只读接口）"
+                        : "已开启随主程序自启，但本机只读接口未就绪：" + (owner.LocalApiError ?? "请检查端口占用"));
+                } else {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.SkinPluginAutoStart = false; });
+                    ShowNotice("已关闭桌面插件随主程序自动启动（本机只读接口保持现状）");
+                }
+            };
+            var skinAutoRow = CreateSettingRow("随主程序自动启动", "主程序启动且本机只读接口就绪时，自动拉起上次选定的桌面插件皮肤", skinAutoToggle, true);
+            skinAutoRow.Name = "SkinPluginAutoStartRow";
+            statusRows.Add(skinAutoRow);
+
+            for (int i = statusRows.Count - 1; i >= 0; i--) statusCard.Controls.Add(statusRows[i]);
+
+            // 2. Bidirectional plugin window options & custom folder card
+            var behaviorCard = CreateCard(new Padding(16, 8, 16, 8));
+            behaviorCard.Dock = DockStyle.Top;
+            behaviorCard.Name = "SkinPluginBehaviorCard";
+            var behaviorRows = new List<Control>();
+
+            var clickThroughToggle = new ControlCenterToggle(palette, dark) { Checked = pluginOpts.ClickThrough };
+            clickThroughToggle.Name = "SkinPluginClickThroughToggle";
+            clickThroughToggle.Toggled += delegate {
+                bool next = clickThroughToggle.Checked;
+                if (!UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.ClickThrough = next; },
+                    next ? "已开启桌面插件鼠标穿透（按住 Ctrl+左Alt 可临时解锁拖动）" : "已关闭桌面插件鼠标穿透，可直接拖动卡片")) {
+                    clickThroughToggle.Checked = !next;
+                }
+            };
+            var clickThroughRow = CreateSettingRow("锁定位置（鼠标穿透）", "开启后点击直接穿透到底层窗口；按住 Ctrl+左Alt 可临时恢复拖动", clickThroughToggle, false);
+            clickThroughRow.Name = "SkinPluginClickThroughRow";
+            behaviorRows.Add(clickThroughRow);
+
+            var topMostToggle = new ControlCenterToggle(palette, dark) { Checked = pluginOpts.TopMost };
+            topMostToggle.Name = "SkinPluginTopMostToggle";
+            topMostToggle.Toggled += delegate {
+                bool next = topMostToggle.Checked;
+                if (!UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.TopMost = next; },
+                    next ? "已开启桌面插件窗口置顶（总在最前）" : "已取消桌面插件置顶，适合常驻桌面壁纸")) {
+                    topMostToggle.Checked = !next;
+                }
+            };
+            var topMostRow = CreateSettingRow("总在最前（窗口置顶）", "开启后悬浮于普通窗口之上；关闭时更适合作为常驻桌面壁纸卡片", topMostToggle, true);
+            topMostRow.Name = "SkinPluginTopMostRow";
+            behaviorRows.Add(topMostRow);
+
+            int[] opacityValues = { 60, 75, 90, 100 };
+            string[] opacityLabels = { "60%", "75%", "90%", "100%" };
+            int opacityIdx = 3;
+            int minOpacityDiff = int.MaxValue;
+            for (int i = 0; i < opacityValues.Length; i++) {
+                int diff = Math.Abs(pluginOpts.OpacityPercent - opacityValues[i]);
+                if (diff < minOpacityDiff) { minOpacityDiff = diff; opacityIdx = i; }
+            }
+            var opacitySeg = CreateSegmentedChoices(opacityLabels, opacityIdx, delegate(int idx) {
+                int targetOpacity = opacityValues[idx];
+                UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.OpacityPercent = targetOpacity; },
+                    "桌面插件整体不透明度已调整为 " + targetOpacity + "%");
+            });
+            opacitySeg.Name = "SkinPluginOpacitySegments";
+            var opacityRow = CreateSettingRow("整体不透明度", "实时调节桌面插件的整体显示强度，支持 60%–100% 快捷档位", opacitySeg, true);
+            opacityRow.Name = "SkinPluginOpacityRow";
+            behaviorRows.Add(opacityRow);
+
+            var openSkinDirBtn = CreateActionButton("打开目录", delegate {
+                string dir = SkinPluginLauncher.OpenUserSkinsFolder(skinExe);
+                ShowNotice("已打开自定义皮肤目录（升级主程序不覆盖）：" + dir);
+            });
+            openSkinDirBtn.Name = "SkinPluginOpenFolderButton";
+            var skinFolderRow = CreateSettingRow("自定义皮肤目录", "将 .json 皮肤放入该目录即可实时热重载，主程序升级不会覆盖", openSkinDirBtn, true);
+            skinFolderRow.Name = "SkinPluginFolderRow";
+            behaviorRows.Add(skinFolderRow);
+
+            for (int i = behaviorRows.Count - 1; i >= 0; i--) behaviorCard.Controls.Add(behaviorRows[i]);
+
+            // Assemble sections top-to-bottom
+            var sections = new List<Control>();
+            sections.Add(CreateSectionHeading("运行状态与启动", 2));
+            sections.Add(statusCard);
+
+            if (cardSkins.Count > 0) {
+                sections.Add(CreateSectionHeading("常驻桌面卡片（" + cardSkins.Count + " 套）", 16));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCardGrid", cardSkins, selectedSkin, skinRunning, skinExe));
+            }
+            if (compactSkins.Count > 0) {
+                sections.Add(CreateSectionHeading("经典紧凑皮肤（" + compactSkins.Count + " 套）", 12));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCompactGrid", compactSkins, selectedSkin, skinRunning, skinExe));
+            }
+            if (customSkins.Count > 0) {
+                sections.Add(CreateSectionHeading("我的自定义皮肤（" + customSkins.Count + " 套）", 12));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe));
+            }
+            if (cardSkins.Count == 0 && compactSkins.Count == 0 && customSkins.Count == 0) {
+                sections.Add(CreateSectionHeading("皮肤画廊", 16));
+                var emptySkinsCard = CreateCard(new Padding(16));
+                emptySkinsCard.Dock = DockStyle.Top;
+                emptySkinsCard.Controls.Add(new Label {
+                    Text = "未发现可用皮肤文件。请先构建桌面插件或在下方自定义目录中放入 .json 皮肤。",
+                    Font = subFont,
+                    ForeColor = secondary,
+                    BackColor = palette.Card,
+                    AutoSize = true
+                });
+                sections.Add(emptySkinsCard);
+            }
+
+            sections.Add(CreateSectionHeading("窗口行为与自定义目录", 12));
+            sections.Add(behaviorCard);
+            sections.Add(CreateSpacer(18));
+
+            // DockStyle.Top stacks bottom-to-top in child index order; assign TabIndex top-to-bottom so initial focus stays at top
+            int z = 0;
+            for (int i = sections.Count - 1; i >= 0; i--) {
+                sections[i].TabIndex = i;
+                root.Controls.Add(sections[i]);
+                root.Controls.SetChildIndex(sections[i], z++);
+            }
             return root;
         }
 
@@ -3333,193 +3998,38 @@ namespace AtkBatteryTray {
                     ShowNotice("已复制 api-session.json 路径（令牌请从受保护文件读取）");
                 }), true));
             }
-            for (int i = extRows.Count - 1; i >= 0; i--) extCard.Controls.Add(extRows[i]);
 
-            // Companion transparent JSON skin widget management card (zero in-process coupling; connects via LocalApiServer SSE)
-            var skinCard = CreateCard(new Padding(16, 8, 16, 8));
-            skinCard.Dock = DockStyle.Top;
-            skinCard.Name = "SkinPluginCard";
-            var skinRows = new List<Control>();
-
-            string skinExe = SkinPluginLauncher.FindExecutable();
-            bool skinRunning = SkinPluginLauncher.IsRunning();
-            var discoveredSkins = SkinPluginLauncher.DiscoverSkins(skinExe);
-            string selectedSkin = SkinPluginLauncher.ReadSelectedSkinName();
-
-            var statusBtns = new FlowLayoutPanel {
-                AutoSize = false,
-                WrapContents = false,
-                FlowDirection = FlowDirection.LeftToRight,
-                BackColor = palette.Card,
-                Margin = Padding.Empty,
-                Padding = Padding.Empty
-            };
-            if (skinRunning) {
-                var rescueBtn = CreateActionButton("归位解锁", delegate {
-                    SkinPluginLauncher.SendRescue();
-                    ShowNotice("已向透明皮肤插件发送归位与解除穿透指令");
-                });
-                rescueBtn.Name = "SkinPluginRescueButton";
-                rescueBtn.Margin = new Padding(0, 0, 8, 0);
-                statusBtns.Controls.Add(rescueBtn);
-
-                var stopBtn = CreateActionButton("停止插件", delegate {
-                    SkinPluginLauncher.SendExit();
-                    ShowNotice("已发送停止信号，透明皮肤插件即将优雅退出");
-                    RebuildCurrentPage();
-                    skinStateTimer.Stop();
-                    skinStateTimer.Start();
-                });
-                stopBtn.Name = "SkinPluginStopButton";
-                stopBtn.Margin = Padding.Empty;
-                statusBtns.Controls.Add(stopBtn);
-            } else {
-                var launchBtn = CreateActionButton(skinExe != null ? "一键启动" : "未构建", delegate {
-                    if (skinExe == null) {
-                        ShowNotice("请先运行 plugins\\transparent-skin-widget\\build.ps1 构建插件");
-                        return;
-                    }
-                    bool autoEnabledApi = false;
-                    var curPref = DeviceSettings.Current;
-                    if (curPref.LocalApi == null || !curPref.LocalApi.Enabled) {
-                        UpdatePreference(delegate(AudioBindings p) { p.LocalApi.Enabled = true; });
-                        autoEnabledApi = true;
-                        if (!owner.LocalApiRunning) {
-                            ShowNotice("无法启动本机只读开放接口：" + (owner.LocalApiError ?? "请检查端口占用后重试"));
-                            return;
-                        }
-                    }
-                    string launchErr;
-                    if (SkinPluginLauncher.LaunchOrSwitchSkin(skinExe, selectedSkin, out launchErr)) {
-                        ShowNotice(autoEnabledApi ? "已自动开启本机只读开放接口并启动透明皮肤插件" : "已启动透明皮肤插件");
-                        RebuildCurrentPage();
-                        skinStateTimer.Stop();
-                        skinStateTimer.Start();
-                    } else {
-                        ShowNotice(launchErr ?? "启动透明皮肤插件失败");
-                    }
-                }, false);
-                launchBtn.Name = "SkinPluginLaunchButton";
-                launchBtn.Enabled = skinExe != null;
-                launchBtn.Margin = Padding.Empty;
-                statusBtns.Controls.Add(launchBtn);
-            }
-            statusBtns.PerformLayout();
-            var skinBtnPref = statusBtns.GetPreferredSize(Size.Empty);
-            statusBtns.Size = new Size(Math.Max(92, skinBtnPref.Width + 4), Math.Max(30, skinBtnPref.Height));
-
-            string skinStatusSub = skinRunning
-                ? "运行中 · 经 127.0.0.1 SSE 实时同步（Ctrl+左Alt 可临时拖动）"
-                : skinExe != null
-                    ? "独立声明式 JSON 皮肤进程；一键启动时自动开启本机只读接口"
-                    : "未找到 MyFinderSkinWidget.exe（运行 plugins\\transparent-skin-widget\\build.ps1 生成）";
-            var skinStatusRow = CreateSettingRow("透明皮肤伴生插件", skinStatusSub, statusBtns, false);
-            skinStatusRow.Name = "SkinPluginStatusRow";
-            skinRows.Add(skinStatusRow);
-
-            var skinAutoToggle = new ControlCenterToggle(palette, dark) { Checked = pref.SkinPluginAutoStart, Enabled = skinExe != null || pref.SkinPluginAutoStart };
-            skinAutoToggle.Name = "SkinPluginAutoStartToggle";
-            skinAutoToggle.Toggled += delegate {
-                if (skinAutoToggle.Checked) {
-                    if (SkinPluginLauncher.FindExecutable() == null) {
-                        skinAutoToggle.Checked = false;
-                        ShowNotice("未找到透明皮肤插件程序，无法开启随主程序自动启动");
-                        return;
-                    }
-                    UpdatePreference(delegate(AudioBindings p) {
-                        p.SkinPluginAutoStart = true;
-                        if (p.LocalApi == null) p.LocalApi = new LocalApiSettings();
-                        p.LocalApi.Enabled = true;
-                    });
-                    ShowNotice(owner.LocalApiRunning
-                        ? "已开启皮肤插件随主程序自动启动（已同步启用本机只读接口）"
-                        : "已开启随主程序自启，但本机只读接口未就绪：" + (owner.LocalApiError ?? "请检查端口占用"));
-                } else {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.SkinPluginAutoStart = false; });
-                    ShowNotice("已关闭皮肤插件随主程序自动启动（本机只读接口保持现状）");
-                }
-            };
-            var skinAutoRow = CreateSettingRow("随主程序自动启动", "主程序启动且本机只读接口就绪时自动拉起上次选定的透明皮肤", skinAutoToggle, true);
-            skinAutoRow.Name = "SkinPluginAutoStartRow";
-            skinRows.Add(skinAutoRow);
-
-            if (discoveredSkins.Count > 0) {
-                int showCount = Math.Min(4, discoveredSkins.Count);
-                string[] skinLabels = new string[showCount];
-                string[] skinFiles = new string[showCount];
-                int activeSkinIdx = 0;
-                for (int s = 0; s < showCount; s++) {
-                    skinFiles[s] = discoveredSkins[s].FileName;
-                    string lbl = discoveredSkins[s].DisplayName ?? Path.GetFileNameWithoutExtension(skinFiles[s]);
-                    if (lbl.Length > 7) lbl = lbl.Substring(0, 6) + "…";
-                    skinLabels[s] = lbl;
-                    if (String.Equals(skinFiles[s], selectedSkin, StringComparison.OrdinalIgnoreCase)) activeSkinIdx = s;
-                }
-                var skinSeg = CreateSegmentedChoices(skinLabels, activeSkinIdx, delegate(int idx) {
-                    if (skinExe == null) {
-                        ShowNotice("未找到插件程序，无法切换皮肤");
-                        return;
-                    }
-                    bool autoEnabledApi = false;
-                    var curPref = DeviceSettings.Current;
-                    if (curPref.LocalApi == null || !curPref.LocalApi.Enabled) {
-                        UpdatePreference(delegate(AudioBindings p) { p.LocalApi.Enabled = true; });
-                        autoEnabledApi = true;
-                        if (!owner.LocalApiRunning) {
-                            ShowNotice("无法启动本机只读开放接口：" + (owner.LocalApiError ?? "请检查端口占用后重试"));
-                            return;
-                        }
-                    }
-                    string launchErr;
-                    if (SkinPluginLauncher.LaunchOrSwitchSkin(skinExe, skinFiles[idx], out launchErr)) {
-                        ShowNotice(autoEnabledApi
-                            ? "已开启本机接口并切换皮肤：" + discoveredSkins[idx].DisplayName
-                            : "已切换透明皮肤：" + discoveredSkins[idx].DisplayName);
-                        RebuildCurrentPage();
-                        skinStateTimer.Stop();
-                        skinStateTimer.Start();
-                    } else {
-                        ShowNotice(launchErr ?? "切换皮肤失败");
-                    }
-                });
-                var skinSelectRow = CreateSettingRow("快速切换皮肤", "支持热切换内置与自定义 JSON 皮肤（编辑保存自动刷新）", skinSeg, true);
-                skinSelectRow.Name = "SkinPluginSelectRow";
-                skinRows.Add(skinSelectRow);
-            }
-
-            var openSkinDirBtn = CreateActionButton("打开目录", delegate {
-                string dir = SkinPluginLauncher.OpenUserSkinsFolder(skinExe);
-                ShowNotice("已打开自定义皮肤目录（升级主程序不覆盖）：" + dir);
+            bool skinRunningLink = SkinPluginLauncher.IsRunning();
+            var openPluginsBtn = CreateActionButton("前往管理", delegate {
+                SelectPage(ControlCenterPage.DesktopPlugins);
             });
-            openSkinDirBtn.Name = "SkinPluginOpenFolderButton";
-            var skinFolderRow = CreateSettingRow("自定义皮肤目录", "放入 .json 皮肤即可实时热重载，主程序升级不会覆盖", openSkinDirBtn, true);
-            skinFolderRow.Name = "SkinPluginFolderRow";
-            skinRows.Add(skinFolderRow);
+            openPluginsBtn.Name = "SettingsOpenDesktopPluginsButton";
+            string pluginsLinkSub = skinRunningLink
+                ? "运行中 · 前往左侧「桌面插件」专页切换 10 套皮肤或调节穿透与透明度"
+                : "已独立为左侧「桌面插件」专页，支持 6 套桌面卡片与 4 套经典紧凑皮肤";
+            var pluginsLinkRow = CreateSettingRow("常驻桌面插件（透明 JSON 皮肤）", pluginsLinkSub, openPluginsBtn, true);
+            pluginsLinkRow.Name = "SettingsDesktopPluginsLinkRow";
+            extRows.Add(pluginsLinkRow);
 
-            for (int i = skinRows.Count - 1; i >= 0; i--) skinCard.Controls.Add(skinRows[i]);
+            for (int i = extRows.Count - 1; i >= 0; i--) extCard.Controls.Add(extRows[i]);
 
             var h1 = CreateSectionHeading("设备与后台同步", 2);
             var hAudio = CreateSectionHeading("音源与麦克风绑定", 16);
             var h2 = CreateSectionHeading("更新与开放接口", 16);
-            var h3 = CreateSectionHeading("透明自定义皮肤插件（扩展）", 16);
 
             // DockStyle.Top stacks bottom-to-top in child order
-            root.Controls.Add(skinCard);
-            root.Controls.Add(h3);
             root.Controls.Add(extCard);
             root.Controls.Add(h2);
             root.Controls.Add(audioCard);
             root.Controls.Add(hAudio);
             root.Controls.Add(generalCard);
             root.Controls.Add(h1);
-            root.Controls.SetChildIndex(skinCard, 0);
-            root.Controls.SetChildIndex(h3, 1);
-            root.Controls.SetChildIndex(extCard, 2);
-            root.Controls.SetChildIndex(h2, 3);
-            root.Controls.SetChildIndex(audioCard, 4);
-            root.Controls.SetChildIndex(hAudio, 5);
-            root.Controls.SetChildIndex(generalCard, 6);
-            root.Controls.SetChildIndex(h1, 7);
+            root.Controls.SetChildIndex(extCard, 0);
+            root.Controls.SetChildIndex(h2, 1);
+            root.Controls.SetChildIndex(audioCard, 2);
+            root.Controls.SetChildIndex(hAudio, 3);
+            root.Controls.SetChildIndex(generalCard, 4);
+            root.Controls.SetChildIndex(h1, 5);
             return root;
         }
 

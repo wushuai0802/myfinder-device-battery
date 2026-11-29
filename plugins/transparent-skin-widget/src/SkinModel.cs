@@ -50,6 +50,9 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "padding")] public int Padding;
         [DataMember(Name = "cornerRadius")] public float CornerRadius;
         [DataMember(Name = "background")] public string Background;
+        [DataMember(Name = "backgroundEnd")] public string BackgroundEnd;
+        [DataMember(Name = "gradientAngle")] public float GradientAngle;
+        [DataMember(Name = "innerHighlightColor")] public string InnerHighlightColor;
         [DataMember(Name = "borderColor")] public string BorderColor;
         [DataMember(Name = "borderWidth")] public float BorderWidth;
         [DataMember(Name = "shadowOpacity")] public int ShadowOpacity;
@@ -59,6 +62,9 @@ namespace MyFinderSkinWidget {
             Padding = 10;
             CornerRadius = 14f;
             Background = "transparent";
+            BackgroundEnd = null;
+            GradientAngle = 135f;
+            InnerHighlightColor = null;
             BorderColor = "transparent";
             BorderWidth = 0f;
             ShadowOpacity = 0;
@@ -73,6 +79,8 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "gap")] public int Gap;
         [DataMember(Name = "columns")] public int Columns;
         [DataMember(Name = "maxDevices")] public int MaxDevices;
+        [DataMember(Name = "headerHeight")] public int HeaderHeight;
+        [DataMember(Name = "footerHeight")] public int FooterHeight;
         [DataMember(Name = "filterKinds")] public List<string> FilterKinds;
         [DataMember(Name = "emptyText")] public string EmptyText;
 
@@ -84,6 +92,8 @@ namespace MyFinderSkinWidget {
             Gap = 10;
             Columns = 2;
             MaxDevices = 4;
+            HeaderHeight = 0;
+            FooterHeight = 0;
             EmptyText = "暂无在线外设";
         }
     }
@@ -91,12 +101,15 @@ namespace MyFinderSkinWidget {
     [DataContract]
     internal sealed class SkinElement {
         [DataMember(Name = "type")] public string Type;
+        [DataMember(Name = "anchor")] public string Anchor;
         [DataMember(Name = "x")] public float X;
         [DataMember(Name = "y")] public float Y;
         [DataMember(Name = "width")] public float Width;
         [DataMember(Name = "height")] public float Height;
         [DataMember(Name = "cornerRadius")] public float CornerRadius;
         [DataMember(Name = "fill")] public string Fill;
+        [DataMember(Name = "fillEnd")] public string FillEnd;
+        [DataMember(Name = "gradientAngle")] public float GradientAngle;
         [DataMember(Name = "stroke")] public string Stroke;
         [DataMember(Name = "strokeWidth")] public float StrokeWidth;
         [DataMember(Name = "color")] public string Color;
@@ -112,8 +125,16 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "haloColor")] public string HaloColor;
         [DataMember(Name = "haloWidth")] public float HaloWidth;
         [DataMember(Name = "direction")] public string Direction;
+        [DataMember(Name = "segments")] public int Segments;
+        [DataMember(Name = "segmentGap")] public float SegmentGap;
         [DataMember(Name = "startAngle")] public float StartAngle;
         [DataMember(Name = "sweepAngle")] public float SweepAngle;
+        [DataMember(Name = "ticks")] public int Ticks;
+        [DataMember(Name = "armLength")] public float ArmLength;
+        [DataMember(Name = "cols")] public int Cols;
+        [DataMember(Name = "rows")] public int Rows;
+        [DataMember(Name = "dotSize")] public float DotSize;
+        [DataMember(Name = "dotGap")] public float DotGap;
         [DataMember(Name = "icon")] public string Icon;
         [DataMember(Name = "src")] public string Src;
         [DataMember(Name = "visibleWhen")] public string VisibleWhen;
@@ -121,12 +142,22 @@ namespace MyFinderSkinWidget {
 
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
+            Anchor = "topLeft";
             FontFamily = "Segoe UI";
             FontSize = 13f;
             Align = "left";
             Direction = "ltr";
+            GradientAngle = 90f;
+            Segments = 0;
+            SegmentGap = 3f;
             StartAngle = -90f;
             SweepAngle = 360f;
+            Ticks = 0;
+            ArmLength = 12f;
+            Cols = 6;
+            Rows = 3;
+            DotSize = 2.5f;
+            DotGap = 4f;
             VisibleWhen = "any";
             Opacity = 1f;
             StrokeWidth = 1f;
@@ -140,6 +171,8 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "schema")] public int Schema;
         [DataMember(Name = "id")] public string Id;
         [DataMember(Name = "name")] public string Name;
+        [DataMember(Name = "category")] public string Category;
+        [DataMember(Name = "tag")] public string Tag;
         [DataMember(Name = "author")] public string Author;
         [DataMember(Name = "description")] public string Description;
         [DataMember(Name = "canvas")] public SkinCanvas Canvas;
@@ -150,6 +183,7 @@ namespace MyFinderSkinWidget {
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
             Schema = 1;
+            Category = "card";
             Canvas = new SkinCanvas();
             Layout = new SkinLayout();
             Elements = new List<SkinElement>();
@@ -257,7 +291,14 @@ namespace MyFinderSkinWidget {
         internal const int MaxElements = 64;
         internal const int MaxDevices = 8;
         internal const int MaxExpandedPrimitives = 256;
+        internal const int MaxExpandedSubPrimitives = 1024;
         internal const int MaxCanvasDimension = 2048;
+        internal const int MaxHeaderHeight = 240;
+        internal const int MaxFooterHeight = 120;
+        internal const int MaxBarSegments = 32;
+        internal const int MaxRingTicks = 60;
+        internal const int MaxDotCols = 24;
+        internal const int MaxDotRows = 16;
         internal const float MaxHaloWidth = 6f;
         internal const int MaxImageFileBytes = 2 * 1024 * 1024;
         internal const int MaxImageDimension = 2048;
@@ -304,6 +345,10 @@ namespace MyFinderSkinWidget {
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         static extern uint GetFinalPathNameByHandle(SafeFileHandle hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
 
+        internal static bool IsFinite(float value) {
+            return !Single.IsNaN(value) && !Single.IsInfinity(value);
+        }
+
         internal static bool IsSafeRelativeAssetPath(string relativePath) {
             if (String.IsNullOrWhiteSpace(relativePath)) return false;
             string p = relativePath.Trim();
@@ -338,7 +383,6 @@ namespace MyFinderSkinWidget {
                 return false;
             }
 
-            // Open directory handle to get canonical Win32 root prefix
             string canonicalRoot;
             using (var dirHandle = CreateFile(fullRoot, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
                 if (dirHandle.IsInvalid) { error = "无法打开皮肤目录句柄"; return false; }
@@ -388,7 +432,6 @@ namespace MyFinderSkinWidget {
                 }
             }
 
-            // Manual PNG signature + IHDR dimension check BEFORE GDI+ decoding (defeats decompression bombs)
             int w, h;
             if (!TryReadPngDimensions(bytes, out w, out h)) {
                 error = "仅支持合法 PNG 图片格式: " + relativePath;
@@ -425,7 +468,6 @@ namespace MyFinderSkinWidget {
             width = 0;
             height = 0;
             if (data == null || data.Length < 24) return false;
-            // PNG magic: 89 50 4E 47 0D 0A 1A 0A + IHDR chunk (length 13 + "IHDR")
             if (data[0] != 0x89 || data[1] != 0x50 || data[2] != 0x4E || data[3] != 0x47 ||
                 data[4] != 0x0D || data[5] != 0x0A || data[6] != 0x1A || data[7] != 0x0A) return false;
             if (data[12] != (byte)'I' || data[13] != (byte)'H' || data[14] != (byte)'D' || data[15] != (byte)'R') return false;
@@ -447,7 +489,6 @@ namespace MyFinderSkinWidget {
             for (int i = 0; i < raw.Length && sb.Length < maxLen; i++) {
                 char c = raw[i];
                 if (Char.IsControl(c)) continue;
-                // Strip Unicode Bidi override/isolate control characters
                 if ((c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069') || c == '\u200E' || c == '\u200F') continue;
                 sb.Append(c);
             }
@@ -457,8 +498,9 @@ namespace MyFinderSkinWidget {
 
     internal static class SkinLoader {
         static readonly string[] ValidLayoutModes = { "horizontal", "vertical", "grid", "absolute" };
-        static readonly string[] ValidElementTypes = { "rect", "pill", "text", "bar", "ring", "icon", "image" };
-        static readonly string[] ValidVisibleWhen = { "any", "online", "offline", "charging", "notcharging", "low" };
+        static readonly string[] ValidElementTypes = { "rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots" };
+        static readonly string[] ValidAnchors = { "topleft", "topright", "bottomleft", "bottomright" };
+        static readonly string[] ValidVisibleWhen = { "any", "online", "offline", "charging", "notcharging", "low", "notfirst" };
 
         internal static bool TryLoadFromFile(string path, out LoadedSkin skin, out string error) {
             skin = null;
@@ -528,7 +570,6 @@ namespace MyFinderSkinWidget {
             };
             loaded.Warnings.AddRange(warnings);
 
-            // Pre-load and validate any local PNG image assets referenced by elements
             long decodedBudget = 0;
             var allElements = new List<SkinElement>();
             if (doc.Elements != null) allElements.AddRange(doc.Elements);
@@ -551,6 +592,16 @@ namespace MyFinderSkinWidget {
             return true;
         }
 
+        internal static int EstimateElementSubPrimitives(SkinElement el) {
+            if (el == null) return 0;
+            string t = (el.Type ?? "").Trim().ToLowerInvariant();
+            if (t == "bar" && el.Segments > 0) return Math.Min(SkinSecurity.MaxBarSegments, el.Segments);
+            if (t == "ring" && el.Ticks > 0) return 1 + Math.Min(SkinSecurity.MaxRingTicks, el.Ticks);
+            if (t == "dots") return Math.Max(1, Math.Min(SkinSecurity.MaxDotCols, el.Cols)) * Math.Max(1, Math.Min(SkinSecurity.MaxDotRows, el.Rows));
+            if (t == "brackets") return 8;
+            return 1;
+        }
+
         static bool ValidateAndNormalize(SkinDocument doc, List<string> warnings, out string error) {
             error = null;
             if (doc.Schema != 1) {
@@ -560,12 +611,19 @@ namespace MyFinderSkinWidget {
             if (String.IsNullOrWhiteSpace(doc.Name)) doc.Name = Path.GetFileNameWithoutExtension(doc.Id ?? "custom-skin");
             doc.Name = SkinSecurity.SanitizeUntrustedText(doc.Name, 48);
             doc.Id = SkinSecurity.SanitizeUntrustedText(String.IsNullOrWhiteSpace(doc.Id) ? doc.Name : doc.Id, 48);
+            doc.Category = SkinSecurity.SanitizeUntrustedText(String.IsNullOrWhiteSpace(doc.Category) ? "card" : doc.Category, 24).ToLowerInvariant();
+            doc.Tag = SkinSecurity.SanitizeUntrustedText(doc.Tag ?? "", 32);
+            doc.Description = SkinSecurity.SanitizeUntrustedText(doc.Description ?? "", 160);
             if (doc.Canvas == null) doc.Canvas = new SkinCanvas();
             if (doc.Layout == null) doc.Layout = new SkinLayout();
             if (doc.Elements == null) doc.Elements = new List<SkinElement>();
             if (doc.DeviceTemplate == null) doc.DeviceTemplate = new List<SkinElement>();
 
-            // Canvas bounds & color validation
+            // Strict finite float check on canvas
+            if (!SkinSecurity.IsFinite(doc.Canvas.CornerRadius) || !SkinSecurity.IsFinite(doc.Canvas.BorderWidth) || !SkinSecurity.IsFinite(doc.Canvas.GradientAngle)) {
+                error = "canvas 包含非法的 NaN/Infinity 数值";
+                return false;
+            }
             doc.Canvas.Padding = Math.Max(0, Math.Min(64, doc.Canvas.Padding));
             doc.Canvas.CornerRadius = Math.Max(0f, Math.Min(128f, doc.Canvas.CornerRadius));
             doc.Canvas.BorderWidth = Math.Max(0f, Math.Min(8f, doc.Canvas.BorderWidth));
@@ -575,12 +633,19 @@ namespace MyFinderSkinWidget {
                 error = "canvas.background 颜色格式无效（请使用 #RRGGBB、#RRGGBBAA 或 transparent）: " + doc.Canvas.Background;
                 return false;
             }
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.BackgroundEnd) && !SkinColorParser.TryParseHex(doc.Canvas.BackgroundEnd, out tmp)) {
+                error = "canvas.backgroundEnd 颜色格式无效: " + doc.Canvas.BackgroundEnd;
+                return false;
+            }
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.InnerHighlightColor) && !SkinColorParser.TryParseHex(doc.Canvas.InnerHighlightColor, out tmp)) {
+                error = "canvas.innerHighlightColor 颜色格式无效: " + doc.Canvas.InnerHighlightColor;
+                return false;
+            }
             if (!String.IsNullOrWhiteSpace(doc.Canvas.BorderColor) && !SkinColorParser.TryParseHex(doc.Canvas.BorderColor, out tmp)) {
                 error = "canvas.borderColor 颜色格式无效: " + doc.Canvas.BorderColor;
                 return false;
             }
 
-            // Layout validation
             string mode = (doc.Layout.Mode ?? "horizontal").Trim().ToLowerInvariant();
             if (Array.IndexOf(ValidLayoutModes, mode) < 0) {
                 error = "layout.mode 无效（可选 horizontal / vertical / grid / absolute）: " + doc.Layout.Mode;
@@ -592,6 +657,8 @@ namespace MyFinderSkinWidget {
             doc.Layout.Gap = Math.Max(0, Math.Min(48, doc.Layout.Gap));
             doc.Layout.Columns = Math.Max(1, Math.Min(4, doc.Layout.Columns > 0 ? doc.Layout.Columns : 2));
             doc.Layout.MaxDevices = Math.Max(1, Math.Min(SkinSecurity.MaxDevices, doc.Layout.MaxDevices > 0 ? doc.Layout.MaxDevices : 4));
+            doc.Layout.HeaderHeight = Math.Max(0, Math.Min(SkinSecurity.MaxHeaderHeight, doc.Layout.HeaderHeight));
+            doc.Layout.FooterHeight = Math.Max(0, Math.Min(SkinSecurity.MaxFooterHeight, doc.Layout.FooterHeight));
             if (String.IsNullOrWhiteSpace(doc.Layout.EmptyText)) doc.Layout.EmptyText = "暂无在线外设";
             doc.Layout.EmptyText = SkinSecurity.SanitizeUntrustedText(doc.Layout.EmptyText, 64);
 
@@ -623,6 +690,17 @@ namespace MyFinderSkinWidget {
 
             if (!ValidateElementList(doc.Elements, "elements", warnings, out error)) return false;
             if (!ValidateElementList(doc.DeviceTemplate, "deviceTemplate", warnings, out error)) return false;
+
+            // Global sub-primitive DoS budget check (accounts for bar.segments, ring.ticks, dots cols*rows, brackets)
+            int rootSubCost = 0;
+            for (int i = 0; i < doc.Elements.Count; i++) rootSubCost += EstimateElementSubPrimitives(doc.Elements[i]);
+            int tplSubCost = 0;
+            for (int i = 0; i < doc.DeviceTemplate.Count; i++) tplSubCost += EstimateElementSubPrimitives(doc.DeviceTemplate[i]);
+            int totalSubPrimitives = rootSubCost + tplSubCost * doc.Layout.MaxDevices;
+            if (totalSubPrimitives > SkinSecurity.MaxExpandedSubPrimitives) {
+                error = "皮肤展开后子图元总预算超限 (" + totalSubPrimitives + " > " + SkinSecurity.MaxExpandedSubPrimitives + ")";
+                return false;
+            }
             return true;
         }
 
@@ -637,11 +715,37 @@ namespace MyFinderSkinWidget {
                     return false;
                 }
                 el.Type = t;
+
+                if (!SkinSecurity.IsFinite(el.X) || !SkinSecurity.IsFinite(el.Y) || !SkinSecurity.IsFinite(el.Width) || !SkinSecurity.IsFinite(el.Height) ||
+                    !SkinSecurity.IsFinite(el.CornerRadius) || !SkinSecurity.IsFinite(el.GradientAngle) || !SkinSecurity.IsFinite(el.StrokeWidth) ||
+                    !SkinSecurity.IsFinite(el.FontSize) || !SkinSecurity.IsFinite(el.HaloWidth) || !SkinSecurity.IsFinite(el.SegmentGap) ||
+                    !SkinSecurity.IsFinite(el.StartAngle) || !SkinSecurity.IsFinite(el.SweepAngle) || !SkinSecurity.IsFinite(el.ArmLength) ||
+                    !SkinSecurity.IsFinite(el.DotSize) || !SkinSecurity.IsFinite(el.DotGap) || !SkinSecurity.IsFinite(el.Opacity)) {
+                    error = field + "[" + i + "] 包含非法的 NaN/Infinity 数值";
+                    return false;
+                }
+
+                string anc = (el.Anchor ?? "topLeft").Trim().ToLowerInvariant();
+                if (Array.IndexOf(ValidAnchors, anc) < 0) {
+                    warnings.Add(field + "[" + i + "].anchor 未知，已回退为 topLeft: " + el.Anchor);
+                    anc = "topleft";
+                }
+                el.Anchor = anc;
+
                 el.Opacity = Math.Max(0f, Math.Min(1f, el.Opacity));
                 el.HaloWidth = Math.Max(0f, Math.Min(SkinSecurity.MaxHaloWidth, el.HaloWidth));
                 el.FontSize = Math.Max(7f, Math.Min(96f, el.FontSize > 0 ? el.FontSize : 13f));
                 el.StrokeWidth = Math.Max(0.5f, Math.Min(16f, el.StrokeWidth > 0 ? el.StrokeWidth : 1f));
                 el.CornerRadius = Math.Max(0f, Math.Min(128f, el.CornerRadius));
+                el.Segments = Math.Max(0, Math.Min(SkinSecurity.MaxBarSegments, el.Segments));
+                el.SegmentGap = Math.Max(1f, Math.Min(12f, el.SegmentGap > 0f ? el.SegmentGap : 3f));
+                el.Ticks = Math.Max(0, Math.Min(SkinSecurity.MaxRingTicks, el.Ticks));
+                el.ArmLength = Math.Max(4f, Math.Min(48f, el.ArmLength > 0f ? el.ArmLength : 12f));
+                el.Cols = Math.Max(1, Math.Min(SkinSecurity.MaxDotCols, el.Cols > 0 ? el.Cols : 6));
+                el.Rows = Math.Max(1, Math.Min(SkinSecurity.MaxDotRows, el.Rows > 0 ? el.Rows : 3));
+                el.DotSize = Math.Max(1f, Math.Min(8f, el.DotSize > 0f ? el.DotSize : 2.5f));
+                el.DotGap = Math.Max(1f, Math.Min(16f, el.DotGap > 0f ? el.DotGap : 4f));
+
                 string vw = (el.VisibleWhen ?? "any").Trim().ToLowerInvariant();
                 if (Array.IndexOf(ValidVisibleWhen, vw) < 0) {
                     warnings.Add(field + "[" + i + "].visibleWhen 未知，已回退为 any: " + el.VisibleWhen);
@@ -650,6 +754,7 @@ namespace MyFinderSkinWidget {
                 el.VisibleWhen = vw;
 
                 if (!ValidateOptionalColor(el.Fill, field + "[" + i + "].fill", out error)) return false;
+                if (!ValidateOptionalColor(el.FillEnd, field + "[" + i + "].fillEnd", out error)) return false;
                 if (!ValidateOptionalColor(el.Stroke, field + "[" + i + "].stroke", out error)) return false;
                 if (!ValidateOptionalColor(el.Color, field + "[" + i + "].color", out error)) return false;
                 if (!ValidateOptionalColor(el.TrackColor, field + "[" + i + "].trackColor", out error)) return false;
@@ -684,9 +789,10 @@ namespace MyFinderSkinWidget {
     }
 
     internal static class SkinTemplateEngine {
-        internal static bool MatchesCondition(string visibleWhen, ApiDeviceSnapshot dev) {
+        internal static bool MatchesCondition(string visibleWhen, ApiDeviceSnapshot dev, int deviceIndex = 0) {
             string mode = (visibleWhen ?? "any").Trim().ToLowerInvariant();
             if (mode == "any" || mode.Length == 0) return true;
+            if (mode == "notfirst") return deviceIndex > 0;
             if (dev == null) return mode == "offline";
             if (mode == "online") return dev.Online;
             if (mode == "offline") return !dev.Online;
@@ -696,7 +802,7 @@ namespace MyFinderSkinWidget {
             return true;
         }
 
-        internal static string Expand(string template, ApiDeviceSnapshot dev, ApiSnapshot snap) {
+        internal static string Expand(string template, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex = 0) {
             if (String.IsNullOrEmpty(template)) return "";
             var sb = new StringBuilder(template.Length + 16);
             int i = 0;
@@ -711,7 +817,7 @@ namespace MyFinderSkinWidget {
                     int close = template.IndexOf('}', i + 1);
                     if (close > i + 1) {
                         string key = template.Substring(i + 1, close - i - 1);
-                        sb.Append(ResolveToken(key, dev, snap));
+                        sb.Append(ResolveToken(key, dev, snap, deviceIndex));
                         i = close + 1;
                         continue;
                     }
@@ -726,29 +832,64 @@ namespace MyFinderSkinWidget {
             return SkinSecurity.SanitizeUntrustedText(sb.ToString(), 96);
         }
 
-        static string ResolveToken(string key, ApiDeviceSnapshot dev, ApiSnapshot snap) {
+        static string ResolveToken(string key, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex) {
             string safeName = dev != null ? SkinSecurity.SanitizeUntrustedText(dev.Name ?? "设备", 32) : "";
             string shortName = safeName.Length > 10 ? safeName.Substring(0, 9) + "…" : safeName;
             string kind = dev != null ? (dev.Kind ?? "device").ToLowerInvariant() : "device";
             string kindLabel = kind == "mouse" ? "鼠标" : kind == "keyboard" ? "键盘" : kind == "headset" ? "耳机" : kind == "gamepad" ? "手柄" : "外设";
+            string kindUpper = kind == "mouse" ? "MOUSE" : kind == "keyboard" ? "KEYBD" : kind == "headset" ? "AUDIO" : kind == "gamepad" ? "PAD" : "DEV";
             string pctNum = (dev != null && dev.Percent.HasValue) ? dev.Percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
             string pctText = (dev != null && dev.Percent.HasValue) ? (dev.Percent.Value.ToString(CultureInfo.InvariantCulture) + "%") : "--";
             string status = dev == null ? "离线" : dev.Charging ? "充电中" : !dev.Online ? "离线" : dev.Low ? "低电量" : "在线";
+            string rawTransport = dev != null ? SkinSecurity.SanitizeUntrustedText(dev.Transport ?? "", 16) : "";
+            string transportShort = FormatShortTransport(rawTransport);
+
+            int onlineCount = 0;
+            int chargingCount = 0;
+            int? minPercent = null;
+            if (snap != null && snap.Devices != null) {
+                for (int i = 0; i < snap.Devices.Count; i++) {
+                    var d = snap.Devices[i];
+                    if (d == null || String.Equals(d.Capability, "none", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (d.Online) onlineCount++;
+                    if (d.Charging) chargingCount++;
+                    if (d.Percent.HasValue && (!minPercent.HasValue || d.Percent.Value < minPercent.Value)) {
+                        minPercent = d.Percent.Value;
+                    }
+                }
+            }
 
             switch (key) {
                 case "name": return safeName;
+                case "nameUpper": return safeName.ToUpperInvariant();
                 case "shortName": return shortName;
                 case "percent": return pctNum;
                 case "percentText": return pctText;
                 case "kind": return kind;
                 case "kindLabel": return kindLabel;
-                case "transport": return dev != null ? SkinSecurity.SanitizeUntrustedText(dev.Transport ?? "", 16) : "";
+                case "kindUpper": return kindUpper;
+                case "transport": return rawTransport;
+                case "transportShort": return transportShort;
                 case "status": return status;
                 case "chargingIcon": return (dev != null && dev.Charging) ? "⚡" : "";
                 case "deviceCount": return snap != null ? snap.DeviceCount.ToString(CultureInfo.InvariantCulture) : "0";
+                case "onlineCount": return onlineCount.ToString(CultureInfo.InvariantCulture);
+                case "onlineCount2": return onlineCount.ToString("00", CultureInfo.InvariantCulture);
+                case "chargingCount": return chargingCount.ToString(CultureInfo.InvariantCulture);
+                case "minPercentText": return minPercent.HasValue ? (minPercent.Value.ToString(CultureInfo.InvariantCulture) + "%") : "--";
+                case "index": return (deviceIndex + 1).ToString("00", CultureInfo.InvariantCulture);
                 case "appVersion": return snap != null ? SkinSecurity.SanitizeUntrustedText(snap.AppVersion ?? "", 24) : "";
                 default: return "{" + key + "}";
             }
+        }
+
+        static string FormatShortTransport(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return "WL";
+            string s = raw.Trim().ToLowerInvariant();
+            if (s.IndexOf("2.4", StringComparison.Ordinal) >= 0) return "2.4G";
+            if (s.IndexOf("blue", StringComparison.Ordinal) >= 0 || s.IndexOf("ble", StringComparison.Ordinal) >= 0 || s.IndexOf("蓝牙", StringComparison.Ordinal) >= 0) return "BLE";
+            if (s.IndexOf("usb", StringComparison.Ordinal) >= 0 || s.IndexOf("wired", StringComparison.Ordinal) >= 0 || s.IndexOf("有线", StringComparison.Ordinal) >= 0) return "USB";
+            return raw.Length > 5 ? raw.Substring(0, 5).ToUpperInvariant() : raw.ToUpperInvariant();
         }
     }
 }

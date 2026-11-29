@@ -1,6 +1,6 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "MyFinder Transparent Skin Widget Schema v1",
+  "title": "MyFinder Transparent Skin Widget Schema v1 (v1.1 Extensions)",
   "description": "Declarative, zero-script JSON skin format for MyFinder Transparent Skin Widget. Colors use CSS hex (#RRGGBB or #RRGGBBAA), 'transparent', or semantic tokens ('auto', 'level', 'charging', 'low').",
   "type": "object",
   "required": ["schema", "id", "name", "canvas", "layout"],
@@ -9,6 +9,8 @@
     "schema": { "type": "integer", "const": 1 },
     "id": { "type": "string", "minLength": 1, "maxLength": 48 },
     "name": { "type": "string", "minLength": 1, "maxLength": 48 },
+    "category": { "type": "string", "enum": ["card", "compact"], "default": "card" },
+    "tag": { "type": "string", "maxLength": 32 },
     "author": { "type": "string", "maxLength": 64 },
     "description": { "type": "string", "maxLength": 160 },
     "canvas": {
@@ -19,6 +21,9 @@
         "padding": { "type": "integer", "minimum": 0, "maximum": 64, "default": 10 },
         "cornerRadius": { "type": "number", "minimum": 0, "maximum": 128, "default": 14 },
         "background": { "type": "string", "default": "transparent", "description": "CSS #RRGGBB, #RRGGBBAA, or transparent" },
+        "backgroundEnd": { "type": "string", "description": "Optional gradient end color for canvas" },
+        "gradientAngle": { "type": "number", "default": 135 },
+        "innerHighlightColor": { "type": "string", "description": "Optional 1px glass top inner specular highlight" },
         "borderColor": { "type": "string", "default": "transparent" },
         "borderWidth": { "type": "number", "minimum": 0, "maximum": 8, "default": 0 },
         "shadowOpacity": { "type": "integer", "minimum": 0, "maximum": 100, "default": 0 }
@@ -33,6 +38,8 @@
         "gap": { "type": "integer", "minimum": 0, "maximum": 48, "default": 10 },
         "columns": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
         "maxDevices": { "type": "integer", "minimum": 1, "maximum": 8, "default": 4 },
+        "headerHeight": { "type": "integer", "minimum": 0, "maximum": 240, "default": 0 },
+        "footerHeight": { "type": "integer", "minimum": 0, "maximum": 120, "default": 0 },
         "filterKinds": {
           "type": "array",
           "items": { "type": "string", "enum": ["mouse", "keyboard", "headset", "gamepad", "device"] }
@@ -64,13 +71,16 @@
       "type": "object",
       "required": ["type"],
       "properties": {
-        "type": { "type": "string", "enum": ["rect", "pill", "text", "bar", "ring", "icon", "image"] },
+        "type": { "type": "string", "enum": ["rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots"] },
+        "anchor": { "type": "string", "enum": ["topLeft", "topRight", "bottomLeft", "bottomRight"], "default": "topLeft" },
         "x": { "type": "number" },
         "y": { "type": "number" },
         "width": { "type": "number", "minimum": 0 },
         "height": { "type": "number", "minimum": 0 },
         "cornerRadius": { "type": "number", "minimum": 0, "maximum": 128 },
         "fill": { "type": "string" },
+        "fillEnd": { "type": "string" },
+        "gradientAngle": { "type": "number", "default": 90 },
         "stroke": { "type": "string" },
         "strokeWidth": { "type": "number", "minimum": 0.5, "maximum": 16 },
         "color": { "type": "string" },
@@ -78,7 +88,7 @@
         "lowColor": { "type": "string" },
         "chargingColor": { "type": "string" },
         "colorStops": { "type": "array", "items": { "$ref": "#/definitions/colorStop" } },
-        "text": { "type": "string", "description": "Placeholders: {name}, {shortName}, {percent}, {percentText}, {kind}, {kindLabel}, {transport}, {status}, {chargingIcon}, {deviceCount}, {appVersion}" },
+        "text": { "type": "string", "description": "Placeholders: {name}, {nameUpper}, {shortName}, {percent}, {percentText}, {kind}, {kindLabel}, {kindUpper}, {transport}, {transportShort}, {status}, {chargingIcon}, {deviceCount}, {onlineCount}, {onlineCount2}, {chargingCount}, {minPercentText}, {index}, {appVersion}" },
         "fontFamily": { "type": "string", "default": "Segoe UI" },
         "fontSize": { "type": "number", "minimum": 7, "maximum": 96, "default": 13 },
         "bold": { "type": "boolean", "default": false },
@@ -86,11 +96,19 @@
         "haloColor": { "type": "string" },
         "haloWidth": { "type": "number", "minimum": 0, "maximum": 6, "default": 0 },
         "direction": { "type": "string", "enum": ["ltr", "rtl", "btt"], "default": "ltr" },
+        "segments": { "type": "integer", "minimum": 0, "maximum": 32, "default": 0 },
+        "segmentGap": { "type": "number", "minimum": 1, "maximum": 12, "default": 3 },
         "startAngle": { "type": "number", "default": -90 },
         "sweepAngle": { "type": "number", "default": 360 },
+        "ticks": { "type": "integer", "minimum": 0, "maximum": 60, "default": 0 },
+        "armLength": { "type": "number", "minimum": 4, "maximum": 48, "default": 12 },
+        "cols": { "type": "integer", "minimum": 1, "maximum": 24, "default": 6 },
+        "rows": { "type": "integer", "minimum": 1, "maximum": 16, "default": 3 },
+        "dotSize": { "type": "number", "minimum": 1, "maximum": 8, "default": 2.5 },
+        "dotGap": { "type": "number", "minimum": 1, "maximum": 16, "default": 4 },
         "icon": { "type": "string", "enum": ["auto", "mouse", "keyboard", "headset", "gamepad", "bolt", "device"] },
         "src": { "type": "string", "description": "Relative PNG path inside the skin folder (<= 2 MiB, <= 2048x2048)" },
-        "visibleWhen": { "type": "string", "enum": ["any", "online", "offline", "charging", "notCharging", "low"], "default": "any" },
+        "visibleWhen": { "type": "string", "enum": ["any", "online", "offline", "charging", "notCharging", "low", "notFirst"], "default": "any" },
         "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 }
       }
     }

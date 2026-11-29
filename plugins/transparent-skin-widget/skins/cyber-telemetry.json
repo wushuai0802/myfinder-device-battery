@@ -1,0 +1,169 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "cyber-telemetry",
+  "name": "战术遥测 HUD",
+  "category": "card",
+  "tag": "Sci-Fi HUD",
+  "author": "MyFinder",
+  "description": "极低透明度深青底 + 四角 L 形战术瞄准括号 + 10 段方块能量阵列，电竞全息风。",
+  "canvas": {
+    "padding": 16,
+    "cornerRadius": 6,
+    "background": "#061422C8",
+    "backgroundEnd": "#030B14DC",
+    "gradientAngle": 180,
+    "borderColor": "#22D3EE44",
+    "borderWidth": 1.0,
+    "shadowOpacity": 44
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 296,
+    "itemHeight": 42,
+    "gap": 8,
+    "headerHeight": 32,
+    "maxDevices": 5,
+    "emptyText": "[NO_TELEMETRY_SIGNAL]"
+  },
+  "elements": [
+    {
+      "type": "brackets",
+      "x": 2,
+      "y": 2,
+      "width": 0,
+      "height": 0,
+      "armLength": 14,
+      "strokeWidth": 2.0,
+      "color": "#22D3EEFF"
+    },
+    {
+      "type": "text",
+      "x": 16,
+      "y": 14,
+      "width": 170,
+      "height": 18,
+      "text": "[PWR_TELEMETRY]",
+      "fontFamily": "Consolas",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "left",
+      "color": "#22D3EEFF"
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 16,
+      "y": 14,
+      "width": 116,
+      "height": 18,
+      "text": "LINK:{onlineCount2} // OK",
+      "fontFamily": "Consolas",
+      "fontSize": 10,
+      "bold": true,
+      "align": "right",
+      "color": "#67E8F9E6"
+    },
+    {
+      "type": "line",
+      "x": 16,
+      "y": 39,
+      "width": 0,
+      "height": 0,
+      "color": "#22D3EE42",
+      "strokeWidth": 1.0
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 296,
+      "height": 42,
+      "cornerRadius": 4,
+      "fill": "#0C233880",
+      "stroke": "#22D3EE24",
+      "strokeWidth": 0.9
+    },
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 5,
+      "width": 3,
+      "height": 32,
+      "cornerRadius": 1.5,
+      "fill": "#22D3EEFF",
+      "colorStops": [
+        { "at": 15, "color": "#F43F5EFF" },
+        { "at": 100, "color": "#22D3EEFF" }
+      ]
+    },
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 5,
+      "width": 3,
+      "height": 32,
+      "cornerRadius": 1.5,
+      "fill": "#FBBF24FF",
+      "visibleWhen": "charging"
+    },
+    {
+      "type": "text",
+      "x": 10,
+      "y": 5,
+      "width": 58,
+      "height": 16,
+      "text": "[{kindUpper}]",
+      "fontFamily": "Consolas",
+      "fontSize": 10,
+      "bold": true,
+      "align": "left",
+      "color": "#22D3EED8"
+    },
+    {
+      "type": "text",
+      "x": 68,
+      "y": 5,
+      "width": 160,
+      "height": 16,
+      "text": "{nameUpper}",
+      "fontFamily": "Consolas",
+      "fontSize": 11,
+      "bold": true,
+      "align": "left",
+      "color": "#F0F9FFFF"
+    },
+    {
+      "type": "text",
+      "x": 228,
+      "y": 4,
+      "width": 60,
+      "height": 17,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Consolas",
+      "fontSize": 13.5,
+      "bold": true,
+      "align": "right",
+      "color": "#F8FAFCFF",
+      "colorStops": [
+        { "at": 15, "color": "#FB7185FF" }
+      ]
+    },
+    {
+      "type": "bar",
+      "x": 10,
+      "y": 27,
+      "width": 276,
+      "height": 7,
+      "cornerRadius": 1.5,
+      "segments": 10,
+      "segmentGap": 3,
+      "trackColor": "#22D3EE22",
+      "fill": "#22D3EEFF",
+      "chargingColor": "#FBBF24FF",
+      "lowColor": "#F43F5EFF"
+    }
+  ]
+}

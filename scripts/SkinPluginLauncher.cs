@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -14,14 +16,27 @@ namespace AtkBatteryTray {
     internal sealed class SkinPluginEntry {
         internal string FileName;
         internal string DisplayName;
+        internal string Category;
+        internal string Tag;
+        internal string Description;
         internal bool IsUserCustom;
     }
 
+    internal sealed class SkinPluginOptions {
+        internal string SkinName = SkinPluginLauncher.DefaultSkinFileName;
+        internal bool ClickThrough;
+        internal bool TopMost;
+        internal int OpacityPercent = 100;
+    }
+
     // Zero-coupling companion process launcher & IPC bridge for plugins/transparent-skin-widget.
-    // Never links plugin assemblies in-process; communicates only via CLI launch + Win32 named messages.
+    // Never links plugin assemblies in-process; communicates only via CLI launch, atomic settings.json, and Win32 named messages.
     internal static class SkinPluginLauncher {
+        internal const string DefaultSkinFileName = "bento-glass.json";
+
         const int HWND_BROADCAST = 0xFFFF;
         const string SingleInstanceMutexName = @"Local\MyFinderSkinWidget_SingleInstance";
+        const string SettingsWriteMutexName = @"Local\MyFinderSkinWidget_SettingsWrite";
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern uint RegisterWindowMessage(string lpString);
@@ -29,11 +44,10 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll", SetLastError = true)]
         static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
+        static readonly uint ReloadMsg = RegisterWindowMessage("MyFinderSkinWidget_Reload");
         static readonly uint RescueMsg = RegisterWindowMessage("MyFinderSkinWidget_Rescue");
         static readonly uint ExitMsg = RegisterWindowMessage("MyFinderSkinWidget_Exit");
 
-        static readonly Regex SkinNameRegex = new Regex("\"name\"\\s*:\\s*\"([^\"\\\\]{1,48})\"", RegexOptions.Compiled);
-        static readonly Regex SelectedSkinRegex = new Regex("\"SkinName\"\\s*:\\s*\"([^\"\\\\]{1,80})\"", RegexOptions.Compiled);
         static readonly Regex SafeSkinFileRegex = new Regex(@"^[\w\-][\w\-\. ]{0,74}\.json\z", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex ReservedDeviceRegex = new Regex(@"^(con|prn|aux|nul|com[1-9]|lpt[1-9])\z", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
@@ -43,9 +57,52 @@ namespace AtkBatteryTray {
         internal static Func<string> UserSkinsDirectoryOverride;
         internal static Func<string> SettingsPathOverride;
         internal static Action<string, string> LaunchActionOverride;
+        internal static Action ReloadActionOverride;
         internal static Action RescueActionOverride;
         internal static Action ExitActionOverride;
         internal static Action<string> OpenFolderActionOverride;
+
+        [DataContract]
+        sealed class PluginSettingsDto {
+            [DataMember(Order = 1)] public int Schema = 1;
+            [DataMember(Order = 2)] public string SkinName = DefaultSkinFileName;
+            [DataMember(Order = 3)] public double AnchorXRatio = 0.92;
+            [DataMember(Order = 4)] public double AnchorYRatio = 0.08;
+            [DataMember(Order = 5)] public string MonitorDeviceName = "";
+            [DataMember(Order = 6)] public bool ClickThrough;
+            [DataMember(Order = 7)] public bool TopMost;
+            [DataMember(Order = 8)] public int OpacityPercent = 100;
+
+            [OnDeserializing]
+            void OnDeserializing(StreamingContext context) {
+                Schema = 1;
+                SkinName = DefaultSkinFileName;
+                AnchorXRatio = 0.92;
+                AnchorYRatio = 0.08;
+                MonitorDeviceName = "";
+                OpacityPercent = 100;
+            }
+
+            internal void Normalize() {
+                Schema = 1;
+                if (!IsSafeSkinFileName(SkinName)) SkinName = DefaultSkinFileName;
+                if (Double.IsNaN(AnchorXRatio) || Double.IsInfinity(AnchorXRatio)) AnchorXRatio = 0.92;
+                if (Double.IsNaN(AnchorYRatio) || Double.IsInfinity(AnchorYRatio)) AnchorYRatio = 0.08;
+                AnchorXRatio = Math.Max(0.0, Math.Min(1.0, AnchorXRatio));
+                AnchorYRatio = Math.Max(0.0, Math.Min(1.0, AnchorYRatio));
+                if (MonitorDeviceName == null) MonitorDeviceName = "";
+                if (MonitorDeviceName.Length > 64) MonitorDeviceName = MonitorDeviceName.Substring(0, 64);
+                OpacityPercent = Math.Max(25, Math.Min(100, OpacityPercent));
+            }
+        }
+
+        [DataContract]
+        sealed class SkinMetadataDto {
+            [DataMember(Name = "name")] public string Name;
+            [DataMember(Name = "category")] public string Category;
+            [DataMember(Name = "tag")] public string Tag;
+            [DataMember(Name = "description")] public string Description;
+        }
 
         internal static string DefaultUserRoot {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderSkinWidget"); }
@@ -127,19 +184,123 @@ namespace AtkBatteryTray {
             return true;
         }
 
-        internal static string ReadSelectedSkinName() {
+        static PluginSettingsDto ReadSettingsDto() {
             string path = PluginSettingsPath;
-            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return "glass-minimal.json";
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return new PluginSettingsDto();
             try {
-                string text = File.ReadAllText(path, Encoding.UTF8);
-                var m = SelectedSkinRegex.Match(text);
-                if (m.Success && IsSafeSkinFileName(m.Groups[1].Value)) {
-                    return m.Groups[1].Value;
+                byte[] raw = File.ReadAllBytes(path);
+                if (raw.Length == 0 || raw.Length > 32768) return new PluginSettingsDto();
+                int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
+                var ser = new DataContractJsonSerializer(typeof(PluginSettingsDto));
+                using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
+                    var dto = ser.ReadObject(ms) as PluginSettingsDto;
+                    if (dto == null) return new PluginSettingsDto();
+                    dto.Normalize();
+                    return dto;
                 }
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("skin_plugin", "read_settings_error:" + ex.GetType().Name);
+                return new PluginSettingsDto();
             }
-            return "glass-minimal.json";
+        }
+
+        static bool SaveSettingsDto(PluginSettingsDto dto, out string error) {
+            error = null;
+            string path = PluginSettingsPath;
+            if (String.IsNullOrWhiteSpace(path)) {
+                error = "未配置插件设置文件路径";
+                return false;
+            }
+            dto.Normalize();
+            string tmp = path + ".tmp." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N").Substring(0, 6);
+            try {
+                string dir = Path.GetDirectoryName(path);
+                if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                var ser = new DataContractJsonSerializer(typeof(PluginSettingsDto));
+                using (var ms = new MemoryStream()) {
+                    ser.WriteObject(ms, dto);
+                    File.WriteAllBytes(tmp, ms.ToArray());
+                }
+                if (File.Exists(path)) {
+                    try {
+                        File.Replace(tmp, path, null, true);
+                    } catch (IOException) {
+                        File.Copy(tmp, path, true);
+                        File.Delete(tmp);
+                    }
+                } else {
+                    File.Move(tmp, path);
+                }
+                return true;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("skin_plugin", "save_settings_error:" + ex.GetType().Name);
+                error = "写入插件设置失败：" + ex.Message;
+                try {
+                    if (File.Exists(tmp)) File.Delete(tmp);
+                } catch (Exception cleanupEx) {
+                    SafeDiagnostic.Transition("skin_plugin", "save_settings_cleanup_error:" + cleanupEx.GetType().Name);
+                }
+                return false;
+            }
+        }
+
+        internal static SkinPluginOptions ReadOptions() {
+            var dto = ReadSettingsDto();
+            return new SkinPluginOptions {
+                SkinName = dto.SkinName,
+                ClickThrough = dto.ClickThrough,
+                TopMost = dto.TopMost,
+                OpacityPercent = dto.OpacityPercent
+            };
+        }
+
+        internal static string ReadOptionsSignature() {
+            var opts = ReadOptions();
+            return (opts.SkinName ?? DefaultSkinFileName) + ":" + (opts.ClickThrough ? "1" : "0") + ":" + (opts.TopMost ? "1" : "0") + ":" + opts.OpacityPercent;
+        }
+
+        internal static string ReadSelectedSkinName() {
+            return ReadOptions().SkinName;
+        }
+
+        internal static bool UpdateOptions(Action<SkinPluginOptions> mutate, out string error) {
+            error = null;
+            Mutex writeLock = null;
+            bool acquired = false;
+            try {
+                try {
+                    writeLock = new Mutex(false, SettingsWriteMutexName);
+                    try {
+                        acquired = writeLock.WaitOne(1500);
+                    } catch (AbandonedMutexException) {
+                        acquired = true;
+                    }
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("skin_plugin", "settings_lock_error:" + ex.GetType().Name);
+                }
+                var dto = ReadSettingsDto();
+                var opts = new SkinPluginOptions {
+                    SkinName = dto.SkinName,
+                    ClickThrough = dto.ClickThrough,
+                    TopMost = dto.TopMost,
+                    OpacityPercent = dto.OpacityPercent
+                };
+                if (mutate != null) mutate(opts);
+                dto.SkinName = IsSafeSkinFileName(opts.SkinName) ? opts.SkinName : dto.SkinName;
+                dto.ClickThrough = opts.ClickThrough;
+                dto.TopMost = opts.TopMost;
+                dto.OpacityPercent = Math.Max(25, Math.Min(100, opts.OpacityPercent));
+                return SaveSettingsDto(dto, out error);
+            } finally {
+                if (acquired && writeLock != null) {
+                    try {
+                        writeLock.ReleaseMutex();
+                    } catch (Exception ex) {
+                        SafeDiagnostic.Transition("skin_plugin", "settings_unlock_error:" + ex.GetType().Name);
+                    }
+                }
+                if (writeLock != null) writeLock.Dispose();
+            }
         }
 
         internal static List<SkinPluginEntry> DiscoverSkins(string executablePath) {
@@ -162,11 +323,34 @@ namespace AtkBatteryTray {
         }
 
         static int BuiltInOrder(string fileName) {
-            if (String.Equals(fileName, "glass-minimal.json", StringComparison.OrdinalIgnoreCase)) return 0;
-            if (String.Equals(fileName, "neon-hud-rings.json", StringComparison.OrdinalIgnoreCase)) return 1;
-            if (String.Equals(fileName, "vertical-bars-card.json", StringComparison.OrdinalIgnoreCase)) return 2;
-            if (String.Equals(fileName, "desktop-corner-grid.json", StringComparison.OrdinalIgnoreCase)) return 3;
+            if (String.Equals(fileName, "bento-glass.json", StringComparison.OrdinalIgnoreCase)) return 0;
+            if (String.Equals(fileName, "daylight-glass.json", StringComparison.OrdinalIgnoreCase)) return 1;
+            if (String.Equals(fileName, "nothing-matrix.json", StringComparison.OrdinalIgnoreCase)) return 2;
+            if (String.Equals(fileName, "analog-rack.json", StringComparison.OrdinalIgnoreCase)) return 3;
+            if (String.Equals(fileName, "cyber-telemetry.json", StringComparison.OrdinalIgnoreCase)) return 4;
+            if (String.Equals(fileName, "mond-minimal.json", StringComparison.OrdinalIgnoreCase)) return 5;
+            if (String.Equals(fileName, "glass-minimal.json", StringComparison.OrdinalIgnoreCase)) return 6;
+            if (String.Equals(fileName, "neon-hud-rings.json", StringComparison.OrdinalIgnoreCase)) return 7;
+            if (String.Equals(fileName, "vertical-bars-card.json", StringComparison.OrdinalIgnoreCase)) return 8;
+            if (String.Equals(fileName, "desktop-corner-grid.json", StringComparison.OrdinalIgnoreCase)) return 9;
             return 100;
+        }
+
+        static string DefaultCategoryFor(string fileName) {
+            int rank = BuiltInOrder(fileName);
+            if (rank >= 0 && rank <= 5) return "card";
+            return "compact";
+        }
+
+        static string SanitizeSingleLine(string text, int maxLen) {
+            if (String.IsNullOrWhiteSpace(text)) return "";
+            var sb = new StringBuilder(Math.Min(text.Length, maxLen));
+            for (int i = 0; i < text.Length && sb.Length < maxLen; i++) {
+                char c = text[i];
+                if (Char.IsControl(c)) sb.Append(' ');
+                else sb.Append(c);
+            }
+            return sb.ToString().Trim();
         }
 
         static void CollectDirectorySkins(string dir, bool isUser, HashSet<string> seen, List<SkinPluginEntry> list) {
@@ -176,33 +360,48 @@ namespace AtkBatteryTray {
                 for (int i = 0; i < files.Length; i++) {
                     string file = Path.GetFileName(files[i]);
                     if (!IsSafeSkinFileName(file) || !seen.Add(file)) continue;
-                    string label = ReadFriendlySkinName(files[i], Path.GetFileNameWithoutExtension(file));
-                    list.Add(new SkinPluginEntry { FileName = file, DisplayName = label, IsUserCustom = isUser });
+                    var entry = ReadSkinMetadata(files[i], file, isUser);
+                    list.Add(entry);
                 }
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("skin_plugin", "discover_skins_error:" + ex.GetType().Name);
             }
         }
 
-        static string ReadFriendlySkinName(string path, string fallback) {
+        static SkinPluginEntry ReadSkinMetadata(string path, string fileName, bool isUser) {
+            string fallbackName = Path.GetFileNameWithoutExtension(fileName);
+            var entry = new SkinPluginEntry {
+                FileName = fileName,
+                DisplayName = fallbackName,
+                Category = DefaultCategoryFor(fileName),
+                Tag = isUser ? "自定义皮肤" : "",
+                Description = "",
+                IsUserCustom = isUser
+            };
             try {
                 var fi = new FileInfo(path);
                 if (fi.Length > 0 && fi.Length <= 262144) {
-                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                    using (var reader = new StreamReader(fs, Encoding.UTF8)) {
-                        char[] head = new char[512];
-                        int n = reader.Read(head, 0, head.Length);
-                        string snippet = new string(head, 0, n);
-                        var m = SkinNameRegex.Match(snippet);
-                        if (m.Success && !String.IsNullOrWhiteSpace(m.Groups[1].Value)) {
-                            return m.Groups[1].Value.Trim();
+                    byte[] raw = File.ReadAllBytes(path);
+                    int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
+                    var ser = new DataContractJsonSerializer(typeof(SkinMetadataDto));
+                    using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
+                        var meta = ser.ReadObject(ms) as SkinMetadataDto;
+                        if (meta != null) {
+                            string nm = SanitizeSingleLine(meta.Name, 36);
+                            if (nm.Length > 0) entry.DisplayName = nm;
+                            string cat = SanitizeSingleLine(meta.Category, 16).ToLowerInvariant();
+                            if (cat == "card" || cat == "compact") entry.Category = cat;
+                            string tag = SanitizeSingleLine(meta.Tag, 24);
+                            if (tag.Length > 0) entry.Tag = tag;
+                            string desc = SanitizeSingleLine(meta.Description, 90);
+                            if (desc.Length > 0) entry.Description = desc;
                         }
                     }
                 }
             } catch (Exception ex) {
-                SafeDiagnostic.Transition("skin_plugin", "read_skin_name_error:" + ex.GetType().Name);
+                SafeDiagnostic.Transition("skin_plugin", "read_skin_meta_error:" + ex.GetType().Name);
             }
-            return fallback;
+            return entry;
         }
 
         internal static bool LaunchOrSwitchSkin(string executablePath, string skinFileName, out string error) {
@@ -213,12 +412,29 @@ namespace AtkBatteryTray {
             }
             string safeSkin = String.IsNullOrEmpty(skinFileName) ? null : skinFileName;
             if (LaunchActionOverride != null) {
+                if (safeSkin != null) {
+                    string persistErr;
+                    UpdateOptions(delegate(SkinPluginOptions o) { o.SkinName = safeSkin; }, out persistErr);
+                }
                 LaunchActionOverride(executablePath, safeSkin);
+                return true;
+            }
+            if (safeSkin != null && IsRunning()) {
+                string persistErr;
+                if (!UpdateOptions(delegate(SkinPluginOptions o) { o.SkinName = safeSkin; }, out persistErr)) {
+                    error = persistErr ?? "写入皮肤配置失败";
+                    return false;
+                }
+                SendReload();
                 return true;
             }
             if (String.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath)) {
                 error = "未找到透明皮肤插件程序（MyFinderSkinWidget.exe）";
                 return false;
+            }
+            if (safeSkin != null) {
+                string persistErr;
+                UpdateOptions(delegate(SkinPluginOptions o) { o.SkinName = safeSkin; }, out persistErr);
             }
             try {
                 var psi = new ProcessStartInfo {
@@ -235,6 +451,16 @@ namespace AtkBatteryTray {
                 SafeDiagnostic.Transition("skin_plugin", "launch_failed:" + ex.GetType().Name);
                 error = "启动插件失败：" + ex.Message;
                 return false;
+            }
+        }
+
+        internal static void SendReload() {
+            if (ReloadActionOverride != null) {
+                ReloadActionOverride();
+                return;
+            }
+            if (ReloadMsg != 0) {
+                PostMessage(new IntPtr(HWND_BROADCAST), ReloadMsg, IntPtr.Zero, IntPtr.Zero);
             }
         }
 
@@ -266,8 +492,17 @@ namespace AtkBatteryTray {
                     string exeDir = Path.GetDirectoryName(executablePath);
                     string srcSchema = Path.Combine(Path.Combine(exeDir ?? "", "skins"), "skin.schema.json");
                     string dstSchema = Path.Combine(dir, "skin.schema.json");
-                    if (File.Exists(srcSchema) && !File.Exists(dstSchema)) {
-                        File.Copy(srcSchema, dstSchema, false);
+                    if (File.Exists(srcSchema)) {
+                        bool shouldCopy = !File.Exists(dstSchema);
+                        if (!shouldCopy) {
+                            string existingHead = File.ReadAllText(dstSchema, Encoding.UTF8);
+                            if (existingHead.IndexOf("MyFinder Transparent Skin Widget Schema", StringComparison.Ordinal) >= 0) {
+                                shouldCopy = true;
+                            }
+                        }
+                        if (shouldCopy) {
+                            File.Copy(srcSchema, dstSchema, true);
+                        }
                     }
                 } catch (Exception ex) {
                     SafeDiagnostic.Transition("skin_plugin", "copy_schema_error:" + ex.GetType().Name);

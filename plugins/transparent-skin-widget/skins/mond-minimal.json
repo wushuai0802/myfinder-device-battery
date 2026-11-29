@@ -1,0 +1,98 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "mond-minimal",
+  "name": "杂志排版海报",
+  "category": "card",
+  "tag": "0% 纯透明海报",
+  "author": "MyFinder",
+  "description": "0% 无底板纯净海报排版，轻盈大数字 + 极细电量色底划线 + 竖向分隔线融入壁纸构图。",
+  "canvas": {
+    "padding": 10,
+    "cornerRadius": 16,
+    "background": "transparent",
+    "borderColor": "transparent",
+    "borderWidth": 0,
+    "shadowOpacity": 0
+  },
+  "layout": {
+    "mode": "horizontal",
+    "itemWidth": 114,
+    "itemHeight": 78,
+    "gap": 10,
+    "maxDevices": 4,
+    "emptyText": "NO DEVICES"
+  },
+  "deviceTemplate": [
+    {
+      "type": "line",
+      "x": -5,
+      "y": 14,
+      "width": 0,
+      "height": 50,
+      "color": "#FFFFFF66",
+      "strokeWidth": 1.0,
+      "visibleWhen": "notFirst"
+    },
+    {
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 114,
+      "height": 38,
+      "text": "{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 31,
+      "bold": false,
+      "align": "center",
+      "color": "#FFFFFFFF",
+      "colorStops": [
+        { "at": 15, "color": "#FDA4AFFF" }
+      ],
+      "haloColor": "#0000008C",
+      "haloWidth": 1.0
+    },
+    {
+      "type": "bar",
+      "x": 38,
+      "y": 41,
+      "width": 38,
+      "height": 2.5,
+      "cornerRadius": 1.25,
+      "trackColor": "#FFFFFF3A",
+      "fill": "auto",
+      "chargingColor": "#7DD3FCFF",
+      "lowColor": "#FDA4AFFF"
+    },
+    {
+      "type": "text",
+      "x": 2,
+      "y": 48,
+      "width": 110,
+      "height": 15,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "center",
+      "color": "#FFFFFFF6",
+      "haloColor": "#00000094",
+      "haloWidth": 0.9
+    },
+    {
+      "type": "text",
+      "x": 2,
+      "y": 63,
+      "width": 110,
+      "height": 13,
+      "text": "{kindUpper} · {transportShort}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9,
+      "bold": false,
+      "align": "center",
+      "color": "#E2E8F0DC",
+      "haloColor": "#0000008C",
+      "haloWidth": 0.85
+    }
+  ]
+}
