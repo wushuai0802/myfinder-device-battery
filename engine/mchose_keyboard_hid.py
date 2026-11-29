@@ -67,17 +67,24 @@ def keyboard_caps(api, data, caps):
 class KeyboardProvider(Provider):
     """Subclasses supply only an exact identity and read-only exchanges."""
     vid = 0x3837
+    products = None  # Optional exact product_string -> display name mapping.
 
     def __init__(self):
         self._diag = []
         self.sequence = 0
 
+    def _allowed_products(self):
+        if self.products is not None:
+            return self.products
+        return {self.product: None}
+
     def _pick(self, infos):
+        allowed_products = self._allowed_products()
         candidates = []
         for info in infos:
             if info.get("vendor_id") != self.vid or info.get("product_id") not in self.pids:
                 self._diag.append("VID/PID mismatch or missing: nothing sent")
-            elif info.get("product_string") != self.product:
+            elif info.get("product_string") not in allowed_products:
                 self._diag.append("exact product name mismatch or missing: nothing sent")
             elif (info.get("usage_page"), info.get("usage")) != self.collection:
                 self._diag.append("collection mismatch or missing: nothing sent on this collection")
@@ -175,8 +182,10 @@ class KeyboardProvider(Provider):
                 if reading is not None:
                     level, charging = reading
                     key = physical if physical != "unresolved" else repr(info["path"])
+                    name = (self._allowed_products().get(info.get("product_string"))
+                            or self.pids[info["product_id"]])
                     result.append(DeviceStatus(
-                        f"{self.name}:{key}", self.pids[info["product_id"]],
+                        f"{self.name}:{key}", name,
                         level, charging, True, self.name, kind="keyboard",
                         physical_id=info.get("physical_id", ""), connection_known=True,
                         charging_known=True, verification_level="C"))

@@ -431,11 +431,26 @@ def discover(paths, excluded=(), *, full=False):
             if caps_complete and attrs.vendor == 0x3837 and (
                     (attrs.product, info["product_string"], caps.page, caps.usage) in (
                         (0x1015, "MCHOSE G98 V3 2.4G", 0xFF80, 1),
-                        (0x3033, "MCHOSE G87 V2 2.4G", 1, 0))):
+                        (0x3033, "MCHOSE G87 V2 2.4G", 1, 0),
+                        (0x3033, "MCHOSE G75 V2 2.4G", 1, 0))):
                 from mchose_keyboard_hid import keyboard_caps
                 info.update(keyboard_caps(hid, data, caps))
                 caps_complete = all(info.get(key) is not None
                                     for key in ("input_report_ids", "output_report_ids"))
+            if caps_complete and attrs.vendor == 0x373B and (caps.page, caps.usage) == (0xFFA0, 0x0002):
+                from providers.atk_hechi import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
+            if caps_complete and attrs.vendor == 0x373B and (caps.page, caps.usage) == (0xFF60, 0x0061):
+                from providers.atk_hfd_keyboard import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
             if caps_complete and attrs.vendor == 0x046A and attrs.product in (0x01E0, 0x01DE) and (
                     caps.page, caps.usage) == (0xFF1C, 0x0092):
                 from mchose_keyboard_hid import keyboard_caps

@@ -24,7 +24,7 @@ MAX_ENTRIES = 2000
 MAX_FAMILIES = 64
 BRAND_PROVIDERS = frozenset((
     "families",
-    "atk_headset",
+    "atk_headset", "atk_hechi", "atk_hfd_keyboard",
     "razer", "audeze", "wlmouse", "mchose", "mchose_headset", "hyperx_alpha2", "hyperx_cloud3",
     "mchose_qhw_keyboard", "mchose_glw_keyboard",
     "mchose_by_keyboard",
