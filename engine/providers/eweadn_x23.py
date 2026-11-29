@@ -1,5 +1,24 @@
-"""Listen to the X23 Pro receiver's sensor reports. The mouse is never queried."""
-from battery_hid import BatteryHidProvider
+"""Listen to the X23 Pro receiver's sensor reports. The mouse is never queried.
+
+The 04F3:026F receiver pushes a 32-byte native input on MI_01 Col04 (000A:0000)
+about every 5 seconds. Keeping the read-only handle open between polls lets
+Windows queue arriving pushes so polls drain to the newest valid reading instead
+of missing pushes outside a short 1.2 s open-and-close window (#1252).
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import datetime, timezone
+import time
+
+try:
+    import hid
+except ImportError:  # pragma: no cover
+    hid = None
+
+from battery_hid import report_proof_summary
+from providers import hidlist
+from providers.base import DeviceStatus, Provider
 
 VID = 0x04F3
 PIDS = {0x026F: "EWEADN X23 Pro"}
@@ -7,6 +26,10 @@ PRODUCT = "X23 Pro Receiver"
 USB_PARENT = "pnp:usb\\vid_04f3&pid_026f\\"
 HID_PATH = "\\\\?\\hid#vid_04f3&pid_026f&mi_01&col04#"
 WINDOWS_LENGTH = 32
+READ_WINDOW_MS = 1200
+MAX_READS = 16
+DRAIN_TIMEOUT_MS = 1
+MAX_DRAIN = 64
 
 
 def matches_collection(info):
@@ -33,30 +56,210 @@ def report_id(info):
     return number if number <= 255 and key == str(number) else None
 
 
-class EweadnX23Provider(BatteryHidProvider):
+def parse_report(raw, identifier):
+    """Validate one 32-byte native input (31 bytes when unnumbered) and return percent."""
+    if identifier is None or not isinstance(raw, (bytes, bytearray, list, tuple)):
+        return None
+    length = WINDOWS_LENGTH - (identifier == 0)
+    if len(raw) != length:
+        return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
+    if (identifier and raw[0] != identifier) or not any(raw):
+        return None
+    level = raw[4 if identifier else 3]
+    return level if 0 <= level <= 100 else None
+
+
+class EweadnX23Provider(Provider):
     name = "eweadn_x23"
     vid, pids = VID, PIDS
     kind = "mouse"
 
+    def __init__(self):
+        self._diag = []
+        self._handles = {}  # physical_id -> (path, open hid handle)
+        self._last = {}     # physical_id -> last DeviceStatus
+        self._paths = {}    # physical_id -> observed HID paths
+
     def _pick(self, infos):
         matches = [info for info in infos if matches_collection(info)]
         if len(matches) != 1:
+            self._diag.append("X23 Pro MI_01 Col04 000A:0000 missing or ambiguous; not opened")
             return None
         info = matches[0]
         physical = info.get("physical_id") or ""
         if (not physical.lower().startswith(USB_PARENT) or not physical[len(USB_PARENT):]
-                or "\\" in physical[len(USB_PARENT):] or report_id(info) is None):
+                or "\\" in physical[len(USB_PARENT):]):
+            self._diag.append("X23 Pro USB parent unproven; not opened")
+            return None
+        if report_id(info) is None:
+            self._diag.append("X23 Pro 32-byte input report unproven"
+                              + report_proof_summary(info, "input", include_declared=True)
+                              + "; not opened")
             return None
         return info
 
     def _query(self, dev, info):
         identifier = report_id(info)
+        if identifier is None:
+            return None
         # Windows ReadFile includes an ID byte even on an unnumbered report.
         # hidapi removes that zero byte. The upstream battery field is byte 4.
         length = WINDOWS_LENGTH - (identifier == 0)
-        raw = dev.read(length, 1200)
-        if (len(raw) != length or (identifier and raw[0] != identifier)
-                or not any(raw)):
+        raw = dev.read(length, READ_WINDOW_MS)
+        level = parse_report(raw, identifier)
+        return (level, False, "") if level is not None else None
+
+    def _listen(self, dev, info):
+        identifier = report_id(info)
+        if identifier is None:
             return None
-        level = raw[4 if identifier else 3]
-        return (level, False, "") if 0 <= level <= 100 else None
+        length = WINDOWS_LENGTH - (identifier == 0)
+        deadline = time.monotonic() + READ_WINDOW_MS / 1000.0
+        for _ in range(MAX_READS):
+            remaining_ms = min(READ_WINDOW_MS, int((deadline - time.monotonic()) * 1000))
+            if remaining_ms <= 0:
+                break
+            raw = dev.read(length, remaining_ms)
+            if not raw:
+                break
+            level = parse_report(raw, identifier)
+            if level is not None:
+                return level
+        self._diag.append("X23 Pro opened; no battery push in initial window"
+                          + report_proof_summary(info, "input"))
+        return None
+
+    def _drain(self, dev, info):
+        identifier = report_id(info)
+        if identifier is None:
+            return None
+        length = WINDOWS_LENGTH - (identifier == 0)
+        newest = None
+        for _ in range(MAX_DRAIN):
+            raw = dev.read(length, DRAIN_TIMEOUT_MS)
+            if not raw:
+                break
+            level = parse_report(raw, identifier)
+            if level is not None:
+                newest = level
+        if newest is None:
+            self._diag.append("X23 Pro opened; no queued battery push"
+                              + report_proof_summary(info, "input"))
+        return newest
+
+    def _release(self, physical):
+        entry = self._handles.pop(physical, None)
+        if entry is not None:
+            try:
+                entry[1].close()
+            except OSError:
+                self._diag.append("X23 Pro HID handle close failed")
+
+    def close(self):
+        for physical in list(self._handles):
+            self._release(physical)
+
+    def __del__(self):
+        try:
+            self.close()
+        except (OSError, AttributeError):
+            pass
+
+    @staticmethod
+    def _historical(status):
+        return replace(status, online=False, cached=True, wake_on_input=True,
+                       connection_known=False, charging_known=False)
+
+    def poll(self):
+        self._diag = []
+        if hid is None:
+            return []
+        try:
+            inventory = hidlist.enumerate(VID)
+        except OSError:
+            self._diag.append("X23 Pro enumeration failed; retaining history")
+            return [self._historical(s) for s in self._last.values()]
+
+        groups = {}
+        present_paths = set()
+        for info in inventory:
+            if info.get("vendor_id") != VID or info.get("product_id") not in PIDS:
+                continue
+            present_paths.add(info.get("path"))
+            physical = info.get("physical_id") or ""
+            if not physical or physical.startswith("collection:"):
+                self._diag.append("X23 Pro USB parent unproven; not opened")
+                continue
+            groups.setdefault(physical, []).append(info)
+
+        result = []
+        found = set()
+        for physical, infos in sorted(groups.items()):
+            self._paths[physical] = {d.get("path") for d in infos if d.get("path")}
+            level = None
+            info = self._pick(infos)
+            if info is None or not info.get("path"):
+                self._release(physical)
+            else:
+                entry = self._handles.get(physical)
+                if entry is not None and entry[0] != info["path"]:
+                    self._release(physical)
+                    entry = None
+                try:
+                    if entry is None:
+                        dev = hid.device()
+                        try:
+                            dev.open_path(info["path"])
+                        except (OSError, ValueError):
+                            try:
+                                dev.close()
+                            except OSError:
+                                pass
+                            raise
+                        self._handles[physical] = (info["path"], dev)
+                        level = self._listen(dev, info)
+                    else:
+                        level = self._drain(entry[1], info)
+                except (OSError, ValueError):
+                    self._diag.append("X23 Pro input read failed; no new measurement"
+                                      + report_proof_summary(info, "input"))
+                    self._release(physical)
+            if level is not None:
+                received = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+                status = DeviceStatus(
+                    key=f"{self.name}:{physical}",
+                    name=PIDS[info["product_id"]],
+                    level=level,
+                    charging=False,
+                    online=True,
+                    source=self.name,
+                    kind=self.kind,
+                    physical_id=physical,
+                    connection_known=True,
+                    charging_known=False,
+                    verification_level="C",
+                    measured_at_utc=received,
+                    queried_at_utc=received,
+                )
+                self._last[physical] = status
+                found.add(physical)
+                result.append(status)
+
+        for physical in list(self._paths):
+            if physical in found:
+                continue
+            if physical in groups or self._paths[physical] & present_paths:
+                if physical in self._last:
+                    result.append(self._historical(self._last[physical]))
+            else:
+                self._last.pop(physical, None)
+                del self._paths[physical]
+        for physical in [p for p in self._handles if p not in groups]:
+            self._release(physical)
+        return result
+
+    def diagnostics(self):
+        return list(self._diag)
