@@ -1,0 +1,78 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "vertical-bars-card",
+  "name": "竖向透明电量条",
+  "author": "MyFinder",
+  "description": "轻透明暗玻璃卡片竖排展示设备名称、线性电量条与百分比，适合屏幕角落常驻。",
+  "canvas": {
+    "padding": 12,
+    "cornerRadius": 14,
+    "background": "#11182788",
+    "borderColor": "#E2E8F030",
+    "borderWidth": 1.0,
+    "shadowOpacity": 35
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 212,
+    "itemHeight": 34,
+    "gap": 8,
+    "maxDevices": 5,
+    "emptyText": "暂无在线外设"
+  },
+  "deviceTemplate": [
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 0,
+      "y": 2,
+      "width": 16,
+      "height": 16,
+      "color": "auto"
+    },
+    {
+      "type": "text",
+      "x": 22,
+      "y": 0,
+      "width": 132,
+      "height": 18,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12,
+      "bold": true,
+      "align": "left",
+      "color": "#F8FAFCFF",
+      "haloColor": "#02061790",
+      "haloWidth": 0.9
+    },
+    {
+      "type": "text",
+      "x": 156,
+      "y": 0,
+      "width": 56,
+      "height": 18,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12,
+      "bold": true,
+      "align": "right",
+      "color": "#F8FAFCFF",
+      "colorStops": [
+        { "at": 15, "color": "#FCA5A5FF" }
+      ]
+    },
+    {
+      "type": "bar",
+      "x": 0,
+      "y": 23,
+      "width": 212,
+      "height": 7,
+      "cornerRadius": 3.5,
+      "trackColor": "#FFFFFF26",
+      "fill": "auto",
+      "chargingColor": "#38BDF8FF",
+      "lowColor": "#EF4444FF"
+    }
+  ]
+}

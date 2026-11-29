@@ -1,0 +1,85 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "desktop-corner-grid",
+  "name": "双列透明药丸网格",
+  "author": "MyFinder",
+  "description": "无整体大底板，每台设备独立半透明小药丸按 2 列整齐排布，多外设桌面更清爽。",
+  "canvas": {
+    "padding": 6,
+    "cornerRadius": 12,
+    "background": "transparent",
+    "borderColor": "transparent",
+    "borderWidth": 0,
+    "shadowOpacity": 0
+  },
+  "layout": {
+    "mode": "grid",
+    "columns": 2,
+    "itemWidth": 132,
+    "itemHeight": 34,
+    "gap": 8,
+    "maxDevices": 6,
+    "emptyText": "暂无外设"
+  },
+  "deviceTemplate": [
+    {
+      "type": "pill",
+      "x": 0,
+      "y": 0,
+      "width": 132,
+      "height": 34,
+      "fill": "#0F172A8E",
+      "stroke": "#F8FAFC30",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 10,
+      "y": 9,
+      "width": 16,
+      "height": 16,
+      "color": "auto"
+    },
+    {
+      "type": "text",
+      "x": 30,
+      "y": 4,
+      "width": 56,
+      "height": 14,
+      "text": "{kindLabel}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": false,
+      "align": "left",
+      "color": "#CBD5E1EE"
+    },
+    {
+      "type": "bar",
+      "x": 30,
+      "y": 21,
+      "width": 52,
+      "height": 5,
+      "cornerRadius": 2.5,
+      "trackColor": "#FFFFFF28",
+      "fill": "auto"
+    },
+    {
+      "type": "text",
+      "x": 84,
+      "y": 5,
+      "width": 40,
+      "height": 24,
+      "text": "{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 13,
+      "bold": true,
+      "align": "right",
+      "color": "#F8FAFCFF",
+      "colorStops": [
+        { "at": 15, "color": "#FCA5A5FF" }
+      ]
+    }
+  ]
+}
