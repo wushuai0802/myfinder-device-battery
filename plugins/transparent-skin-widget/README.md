@@ -19,18 +19,20 @@
 
 ## 快速使用
 
-1. 在 MyFinder Device Battery 主程序中打开 **控制中心 → 设置**，开启 **本机只读开放接口（JSON-RPC 2.0）**。
-2. 在本目录运行构建与自测脚本：
+1. 在本目录运行构建与自测脚本：
    ```powershell
    pwsh -File .\build.ps1
    ```
-3. 启动 `dist\MyFinderSkinWidget.exe`（内置 4 套开箱皮肤：`glass-minimal.json`、`neon-hud-rings.json`、`vertical-bars-card.json`、`desktop-corner-grid.json`）。
+2. **推荐方式（控制中心一键管理）**：打开 MyFinder Device Battery **控制中心 → 设置 → 透明自定义皮肤插件（扩展）**，点击 **「一键启动」** 即可自动开启本机只读开放接口并拉起 `MyFinderSkinWidget.exe`，同时支持热切换皮肤、归位解锁、优雅停止与打开自定义皮肤目录。
+3. **独立方式**：也可在「控制中心 → 设置」手动开启本机只读开放接口后，直接启动 `dist\MyFinderSkinWidget.exe`（内置 4 套开箱皮肤：`glass-minimal.json`、`neon-hud-rings.json`、`vertical-bars-card.json`、`desktop-corner-grid.json`）。
+4. **自定义皮肤持久化目录**：将自制 `.json` 皮肤放入 `%LocalAppData%\MyFinderSkinWidget\skins`（通过控制中心或托盘菜单「打开自定义皮肤目录」直达），同名文件优先于内置皮肤且**主程序升级时不会被覆盖**。
 
 ### 命令行参数
 
-- `--skin <filename.json>`：指定启动皮肤（仅允许 `skins/` 目录内相对文件名）
+- `--skin <filename.json>`：指定启动皮肤；若实例已在运行则热切换至该皮肤并立即刷新
 - `--skins-dir <dir>`：指定自定义皮肤目录
-- `--reset`：启动时重置窗口位置至主屏并关闭鼠标穿透
+- `--reset`：启动或二启时重置窗口位置至主屏并关闭鼠标穿透
+- `--exit`：向已运行实例发送优雅退出广播
 - `--preview <outDir>`：离线渲染所有皮肤在浅色/暗色/彩色壁纸下的预览对比图
 
 ## 编写自定义皮肤（`skin.json`）

@@ -47,6 +47,14 @@ namespace MyFinderSkinWidget {
             OpacityPercent = Math.Max(25, Math.Min(100, OpacityPercent));
         }
 
+        internal static string DefaultUserSkinsDir {
+            get {
+                return Path.Combine(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderSkinWidget"),
+                    "skins");
+            }
+        }
+
         internal static string DefaultPath {
             get {
                 return Path.Combine(
@@ -109,14 +117,16 @@ namespace MyFinderSkinWidget {
         [DllImport("user32.dll", SetLastError = true)]
         static extern bool DestroyIcon(IntPtr hIcon);
 
-        readonly string skinsDir;
+        readonly string builtInSkinsDir;
+        readonly string userSkinsDir;
         readonly string settingsPath;
         readonly PluginSettings settings;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly LayeredSkinWindow window;
         readonly LocalApiClient apiClient;
         readonly System.Windows.Forms.Timer reloadDebounceTimer = new System.Windows.Forms.Timer { Interval = 220 };
-        FileSystemWatcher skinWatcher;
+        FileSystemWatcher builtInSkinWatcher;
+        FileSystemWatcher userSkinWatcher;
         NotifyIcon trayIcon;
         Icon ownedTrayIcon;
         IntPtr ownedIconHandle = IntPtr.Zero;
@@ -128,12 +138,14 @@ namespace MyFinderSkinWidget {
         string reloadError = "";
         bool disposed;
 
-        internal SkinPluginContext(string skinsDirectory, string settingsFilePath, string sessionFilePath, string overrideSkinName, bool resetOnStart) {
-            skinsDir = Path.GetFullPath(skinsDirectory);
+        internal SkinPluginContext(string skinsDirectory, string userSkinsDirectory, string settingsFilePath, string sessionFilePath, string overrideSkinName, bool resetOnStart) {
+            builtInSkinsDir = Path.GetFullPath(skinsDirectory);
+            userSkinsDir = String.IsNullOrWhiteSpace(userSkinsDirectory) ? null : Path.GetFullPath(userSkinsDirectory);
             settingsPath = settingsFilePath;
             settings = PluginSettings.Load(settingsPath);
             if (!String.IsNullOrWhiteSpace(overrideSkinName) && SkinSecurity.IsSafeRelativeAssetPath(overrideSkinName)) {
                 settings.SkinName = overrideSkinName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? overrideSkinName : overrideSkinName + ".json";
+                PluginSettings.SaveAtomic(settingsPath, settings);
             }
             if (resetOnStart) {
                 settings.ClickThrough = false;
@@ -147,6 +159,8 @@ namespace MyFinderSkinWidget {
             window = new LayeredSkinWindow(menu, settings.ClickThrough, settings.TopMost, settings.AnchorXRatio, settings.AnchorYRatio, settings.MonitorDeviceName, settings.OpacityPercent);
             window.PositionCommitted += OnPositionCommitted;
             window.RescueRequested += OnRescueRequested;
+            window.ReloadRequested += OnExternalReloadRequested;
+            window.ExitRequested += delegate { ExitThread(); };
             window.TaskbarRecreated += RecreateTrayIcon;
             window.SessionUnlocked += delegate { if (apiClient != null) apiClient.TriggerReconnect(); };
 
@@ -156,7 +170,7 @@ namespace MyFinderSkinWidget {
             };
 
             LoadInitialSkin();
-            StartSkinWatcher();
+            StartSkinWatchers();
             RecreateTrayIcon();
 
             window.Show();
@@ -166,6 +180,12 @@ namespace MyFinderSkinWidget {
             apiClient.SnapshotReceived += OnSnapshotReceived;
             apiClient.StateChanged += OnConnectionStateChanged;
             apiClient.Start();
+        }
+
+        void OnExternalReloadRequested() {
+            var refreshed = PluginSettings.Load(settingsPath);
+            settings.SkinName = refreshed.SkinName;
+            ReloadActiveSkin();
         }
 
         void LoadInitialSkin() {
@@ -181,20 +201,31 @@ namespace MyFinderSkinWidget {
         }
 
         string ResolveSkinPath(string skinFileName) {
-            return Path.Combine(skinsDir, skinFileName ?? "glass-minimal.json");
+            string name = skinFileName ?? "glass-minimal.json";
+            if (!String.IsNullOrEmpty(userSkinsDir)) {
+                string userPath = Path.Combine(userSkinsDir, name);
+                if (File.Exists(userPath)) return userPath;
+            }
+            return Path.Combine(builtInSkinsDir, name);
         }
 
         string[] DiscoverSkins() {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var names = new List<string>();
-            if (!Directory.Exists(skinsDir)) return names.ToArray();
-            string[] files = Directory.GetFiles(skinsDir, "*.json", SearchOption.TopDirectoryOnly);
-            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            CollectSkinFiles(userSkinsDir, seen, names);
+            CollectSkinFiles(builtInSkinsDir, seen, names);
+            names.Sort(StringComparer.OrdinalIgnoreCase);
+            return names.ToArray();
+        }
+
+        static void CollectSkinFiles(string dir, HashSet<string> seen, List<string> names) {
+            if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+            string[] files = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly);
             for (int i = 0; i < files.Length; i++) {
                 string name = Path.GetFileName(files[i]);
                 if (String.Equals(name, "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
-                names.Add(name);
+                if (seen.Add(name)) names.Add(name);
             }
-            return names.ToArray();
         }
 
         void ReloadActiveSkin() {
@@ -213,10 +244,18 @@ namespace MyFinderSkinWidget {
             PushViewState();
         }
 
-        void StartSkinWatcher() {
+        void StartSkinWatchers() {
+            builtInSkinWatcher = CreateDirectoryWatcher(builtInSkinsDir);
+            if (!String.IsNullOrEmpty(userSkinsDir) && !String.Equals(userSkinsDir, builtInSkinsDir, StringComparison.OrdinalIgnoreCase)) {
+                try { Directory.CreateDirectory(userSkinsDir); } catch (Exception ex) { Debug.WriteLine("Create userSkinsDir: " + ex.Message); }
+                userSkinWatcher = CreateDirectoryWatcher(userSkinsDir);
+            }
+        }
+
+        FileSystemWatcher CreateDirectoryWatcher(string dir) {
             try {
-                if (!Directory.Exists(skinsDir)) return;
-                var fsw = new FileSystemWatcher(skinsDir) {
+                if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return null;
+                var fsw = new FileSystemWatcher(dir) {
                     IncludeSubdirectories = true,
                     NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime | NotifyFilters.Size
                 };
@@ -225,9 +264,10 @@ namespace MyFinderSkinWidget {
                 fsw.Renamed += OnSkinDirRenamed;
                 fsw.Error += delegate { ScheduleReloadOnUiThread(); };
                 fsw.EnableRaisingEvents = true;
-                skinWatcher = fsw;
+                return fsw;
             } catch (Exception ex) {
-                Debug.WriteLine("StartSkinWatcher: " + ex.Message);
+                Debug.WriteLine("CreateDirectoryWatcher: " + ex.Message);
+                return null;
             }
         }
 
@@ -336,11 +376,16 @@ namespace MyFinderSkinWidget {
                 reloadItem.Click += delegate { ReloadActiveSkin(); };
                 menu.Items.Add(reloadItem);
 
-                var openDirItem = new ToolStripMenuItem("打开皮肤目录");
+                var openDirItem = new ToolStripMenuItem("打开自定义皮肤目录");
                 openDirItem.Click += delegate {
                     try {
-                        Directory.CreateDirectory(skinsDir);
-                        Process.Start("explorer.exe", skinsDir);
+                        string dirToOpen = !String.IsNullOrEmpty(userSkinsDir) ? userSkinsDir : builtInSkinsDir;
+                        Directory.CreateDirectory(dirToOpen);
+                        string builtInSchema = Path.Combine(builtInSkinsDir, "skin.schema.json");
+                        string destSchema = Path.Combine(dirToOpen, "skin.schema.json");
+                        if (File.Exists(builtInSchema) && !File.Exists(destSchema)) File.Copy(builtInSchema, destSchema, false);
+                        string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                        Process.Start(new ProcessStartInfo { FileName = explorerExe, Arguments = "\"" + dirToOpen + "\"", UseShellExecute = false });
                     } catch (Exception ex) {
                         Debug.WriteLine("Open skins dir: " + ex.Message);
                     }
@@ -457,10 +502,15 @@ namespace MyFinderSkinWidget {
             if (disposing) {
                 reloadDebounceTimer.Stop();
                 reloadDebounceTimer.Dispose();
-                if (skinWatcher != null) {
-                    skinWatcher.EnableRaisingEvents = false;
-                    skinWatcher.Dispose();
-                    skinWatcher = null;
+                if (builtInSkinWatcher != null) {
+                    builtInSkinWatcher.EnableRaisingEvents = false;
+                    builtInSkinWatcher.Dispose();
+                    builtInSkinWatcher = null;
+                }
+                if (userSkinWatcher != null) {
+                    userSkinWatcher.EnableRaisingEvents = false;
+                    userSkinWatcher.Dispose();
+                    userSkinWatcher = null;
                 }
                 if (apiClient != null) apiClient.Dispose();
                 DisposeTrayIcon();
@@ -490,18 +540,28 @@ namespace MyFinderSkinWidget {
             Application.SetCompatibleTextRenderingDefault(false);
 
             string skinsDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "skins");
+            bool customSkinsDirSpecified = false;
             string skinName = null;
             string sessionPath = null;
             string previewDir = null;
             bool resetOnStart = false;
+            bool exitRunning = false;
 
             for (int i = 0; i < args.Length; i++) {
                 string a = args[i];
                 if (a == "--reset") resetOnStart = true;
-                else if (a == "--skins-dir" && i + 1 < args.Length) skinsDir = args[++i];
+                else if (a == "--exit") exitRunning = true;
+                else if (a == "--skins-dir" && i + 1 < args.Length) { skinsDir = args[++i]; customSkinsDirSpecified = true; }
                 else if (a == "--skin" && i + 1 < args.Length) skinName = args[++i];
                 else if (a == "--session" && i + 1 < args.Length) sessionPath = args[++i];
                 else if (a == "--preview" && i + 1 < args.Length) previewDir = args[++i];
+            }
+
+            if (exitRunning) {
+                if (LayeredSkinWindow.ExitMessageId != 0) {
+                    PostMessage(new IntPtr(HWND_BROADCAST), LayeredSkinWindow.ExitMessageId, IntPtr.Zero, IntPtr.Zero);
+                }
+                return 0;
             }
 
             if (!String.IsNullOrEmpty(previewDir)) {
@@ -511,13 +571,24 @@ namespace MyFinderSkinWidget {
             bool createdNew;
             using (var mutex = new Mutex(true, @"Local\MyFinderSkinWidget_SingleInstance", out createdNew)) {
                 if (!createdNew) {
+                    if (!String.IsNullOrWhiteSpace(skinName) && SkinSecurity.IsSafeRelativeAssetPath(skinName)) {
+                        string normalized = skinName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? skinName : skinName + ".json";
+                        var cur = PluginSettings.Load(PluginSettings.DefaultPath);
+                        cur.SkinName = normalized;
+                        PluginSettings.SaveAtomic(PluginSettings.DefaultPath, cur);
+                        if (LayeredSkinWindow.ReloadMessageId != 0) {
+                            PostMessage(new IntPtr(HWND_BROADCAST), LayeredSkinWindow.ReloadMessageId, IntPtr.Zero, IntPtr.Zero);
+                        }
+                        return 0;
+                    }
                     // Second launch rescues an existing click-through or off-screen instance!
                     if (LayeredSkinWindow.RescueMessageId != 0) {
                         PostMessage(new IntPtr(HWND_BROADCAST), LayeredSkinWindow.RescueMessageId, IntPtr.Zero, IntPtr.Zero);
                     }
                     return 0;
                 }
-                using (var ctx = new SkinPluginContext(skinsDir, PluginSettings.DefaultPath, sessionPath, skinName, resetOnStart)) {
+                string userSkinsDir = customSkinsDirSpecified ? null : PluginSettings.DefaultUserSkinsDir;
+                using (var ctx = new SkinPluginContext(skinsDir, userSkinsDir, PluginSettings.DefaultPath, sessionPath, skinName, resetOnStart)) {
                     Application.Run(ctx);
                 }
             }

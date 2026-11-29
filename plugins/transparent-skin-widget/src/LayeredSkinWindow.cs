@@ -265,6 +265,8 @@ namespace MyFinderSkinWidget {
         }
 
         internal static readonly uint RescueMessageId = RegisterWindowMessage("MyFinderSkinWidget_Rescue");
+        internal static readonly uint ReloadMessageId = RegisterWindowMessage("MyFinderSkinWidget_Reload");
+        internal static readonly uint ExitMessageId = RegisterWindowMessage("MyFinderSkinWidget_Exit");
         internal static readonly uint TaskbarCreatedMessageId = RegisterWindowMessage("TaskbarCreated");
 
         readonly DibLayeredSurface surface = new DibLayeredSurface();
@@ -298,6 +300,8 @@ namespace MyFinderSkinWidget {
 
         internal event Action<double, double, string> PositionCommitted;
         internal event Action RescueRequested;
+        internal event Action ReloadRequested;
+        internal event Action ExitRequested;
         internal event Action TaskbarRecreated;
         internal event Action SessionUnlocked;
 
@@ -577,6 +581,16 @@ namespace MyFinderSkinWidget {
             }
             if (RescueMessageId != 0 && (uint)m.Msg == RescueMessageId) {
                 var handler = RescueRequested;
+                if (handler != null) handler();
+                return;
+            }
+            if (ReloadMessageId != 0 && (uint)m.Msg == ReloadMessageId) {
+                var handler = ReloadRequested;
+                if (handler != null) handler();
+                return;
+            }
+            if (ExitMessageId != 0 && (uint)m.Msg == ExitMessageId) {
+                var handler = ExitRequested;
                 if (handler != null) handler();
                 return;
             }

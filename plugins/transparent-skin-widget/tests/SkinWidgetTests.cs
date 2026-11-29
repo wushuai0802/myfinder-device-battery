@@ -287,6 +287,16 @@ static class SkinWidgetTests {
             win.ResetPositionAndUnlock();
             Application.DoEvents();
             Check(!win.IsClickThroughActive && (ReadNativeExStyle(win.Handle) & WS_EX_TRANSPARENT) == 0, "ResetPositionAndUnlock unlocks click-through cleanly");
+
+            // Verify ReloadRequested and ExitRequested named Win32 messages dispatch cleanly
+            int reloadCount = 0;
+            int exitCount = 0;
+            win.ReloadRequested += delegate { reloadCount++; };
+            win.ExitRequested += delegate { exitCount++; };
+            SendMessage(win.Handle, (int)LayeredSkinWindow.ReloadMessageId, IntPtr.Zero, IntPtr.Zero);
+            SendMessage(win.Handle, (int)LayeredSkinWindow.ExitMessageId, IntPtr.Zero, IntPtr.Zero);
+            Application.DoEvents();
+            Check(reloadCount == 1 && exitCount == 1, "ReloadMessageId and ExitMessageId dispatch events for Control Center IPC");
         }
         minimal.Dispose();
     }

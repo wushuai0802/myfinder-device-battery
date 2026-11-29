@@ -373,6 +373,136 @@ static class ControlCenterTests {
         }
     }
 
+    static void SkinPluginManagementCard() {
+        Check(!SkinPluginLauncher.IsSafeSkinFileName("../evil.json"), "rejects traversal skin filename");
+        Check(!SkinPluginLauncher.IsSafeSkinFileName("skin.schema.json"), "rejects schema file as skin");
+        Check(!SkinPluginLauncher.IsSafeSkinFileName("a.exe"), "rejects non-json skin filename");
+        Check(!SkinPluginLauncher.IsSafeSkinFileName("a:ads.json"), "rejects ADS skin filename");
+        Check(!SkinPluginLauncher.IsSafeSkinFileName("x\" --exit \"y.json"), "rejects quote argument injection in skin filename");
+        Check(!SkinPluginLauncher.IsSafeSkinFileName("CON.json"), "rejects Windows reserved device name in skin filename");
+        Check(SkinPluginLauncher.IsSafeSkinFileName("glass-minimal.json"), "accepts clean json skin filename");
+
+        string mockRoot = Path.Combine(output, "mock-skin-plugin");
+        string mockSkins = Path.Combine(mockRoot, "skins");
+        string mockUserSkins = Path.Combine(output, "mock-user-skins");
+        string mockExe = Path.Combine(mockRoot, "MyFinderSkinWidget.exe");
+        string mockSettings = Path.Combine(output, "mock-skin-settings.json");
+        Directory.CreateDirectory(mockSkins);
+        if (Directory.Exists(mockUserSkins)) Directory.Delete(mockUserSkins, true);
+        File.WriteAllText(mockExe, "stub");
+        File.WriteAllText(Path.Combine(mockSkins, "skin.schema.json"), "{\"$schema\":\"http://json-schema.org/draft-07/schema#\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "glass-minimal.json"), "{\"schema\":1,\"id\":\"glass-minimal\",\"name\":\"极简全透明\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "neon-hud-rings.json"), "{\"schema\":1,\"id\":\"neon-hud-rings\",\"name\":\"霓虹圆环\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "vertical-bars-card.json"), "{\"schema\":1,\"id\":\"vertical-bars-card\",\"name\":\"竖向电量条\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "desktop-corner-grid.json"), "{\"schema\":1,\"id\":\"desktop-corner-grid\",\"name\":\"双列网格\"}");
+
+        bool fakeRunning = false;
+        string launchedExe = null;
+        string launchedSkin = null;
+        int rescueCount = 0;
+        int exitCount = 0;
+        string openedDir = null;
+
+        SkinPluginLauncher.ExecutableOverride = delegate { return mockExe; };
+        SkinPluginLauncher.RunningStateOverride = delegate { return fakeRunning; };
+        SkinPluginLauncher.UserSkinsDirectoryOverride = delegate { return mockUserSkins; };
+        SkinPluginLauncher.SettingsPathOverride = delegate { return mockSettings; };
+        SkinPluginLauncher.LaunchActionOverride = delegate(string exe, string sk) { launchedExe = exe; launchedSkin = sk; fakeRunning = true; };
+        SkinPluginLauncher.RescueActionOverride = delegate { rescueCount++; };
+        SkinPluginLauncher.ExitActionOverride = delegate { exitCount++; fakeRunning = false; };
+        SkinPluginLauncher.OpenFolderActionOverride = delegate(string dir) { openedDir = dir; };
+
+        try {
+            var discovered = SkinPluginLauncher.DiscoverSkins(mockExe);
+            Check(discovered.Count == 4 && discovered[0].FileName == "glass-minimal.json" && discovered[0].DisplayName == "极简全透明", "discovers 4 built-in skins with friendly names in order");
+
+            string shotDir = Path.Combine(output, "ui02-screenshots");
+            Directory.CreateDirectory(shotDir);
+
+            using (var f = new Fixture("graphite", "dark")) {
+                var initPref = DeviceSettings.Current;
+                initPref.LocalApi.Enabled = false;
+                f.Owner.SavePreferences(initPref);
+
+                f.Owner.ShowControlCenter(ControlCenterPage.Settings);
+                var form = f.Owner.ActiveControlCenter;
+                form.Size = new Size(1040, 760);
+                Application.DoEvents();
+
+                Check(form.Controls.Find("SkinPluginCard", true).Length == 1, "settings page renders SkinPluginCard");
+                Check(form.Controls.Find("SkinPluginStatusRow", true).Length == 1, "settings page renders SkinPluginStatusRow");
+                Check(form.Controls.Find("SkinPluginSelectRow", true).Length == 1, "settings page renders SkinPluginSelectRow");
+                Check(form.Controls.Find("SkinPluginFolderRow", true).Length == 1, "settings page renders SkinPluginFolderRow");
+
+                var launchBtns = form.Controls.Find("SkinPluginLaunchButton", true);
+                Check(launchBtns.Length == 1 && launchBtns[0].Enabled, "one-click launch button visible and enabled when stopped");
+
+                // Simulate clicking one-click launch -> auto-enables LocalApi and launches plugin!
+                launchBtns[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(launchBtns[0], new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(DeviceSettings.Current.LocalApi.Enabled, "clicking one-click launch automatically enables LocalApi");
+                Check(launchedExe == mockExe && launchedSkin == "glass-minimal.json", "one-click launch invokes plugin with selected skin");
+
+                // Running state now exposes Rescue and Stop buttons
+                var rescueBtns = form.Controls.Find("SkinPluginRescueButton", true);
+                var stopBtns = form.Controls.Find("SkinPluginStopButton", true);
+                Check(rescueBtns.Length == 1 && stopBtns.Length == 1, "running state displays rescue and stop buttons");
+
+                // Capture dark screenshot scrolled to bottom showing SkinPluginCard
+                var scrollHost = form.Controls.Find("SkinPluginCard", true)[0].Parent as ScrollableControl;
+                if (scrollHost != null) scrollHost.AutoScrollPosition = new Point(0, 1400);
+                Application.DoEvents();
+                using (var bmp = new Bitmap(form.Width, form.Height)) {
+                    form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                    string file = Path.Combine(shotDir, "cc-settings-skin-plugin-dark.png");
+                    bmp.Save(file, ImageFormat.Png);
+                    Check(File.Exists(file) && new FileInfo(file).Length > 2000, "rendered dark settings SkinPluginCard screenshot");
+                }
+
+                // Trigger Rescue, Open Folder, and Stop
+                rescueBtns[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(rescueBtns[0], new object[] { EventArgs.Empty });
+                var openBtns = form.Controls.Find("SkinPluginOpenFolderButton", true);
+                openBtns[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(openBtns[0], new object[] { EventArgs.Empty });
+                stopBtns[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(stopBtns[0], new object[] { EventArgs.Empty });
+                Application.DoEvents();
+
+                Check(rescueCount == 1, "rescue button broadcasts rescue signal");
+                Check(exitCount == 1, "stop button broadcasts graceful exit signal");
+                Check(openedDir == mockUserSkins && File.Exists(Path.Combine(mockUserSkins, "skin.schema.json")), "open folder creates user skins dir and copies skin.schema.json");
+                form.Close();
+                Application.DoEvents();
+            }
+
+            // Also capture light theme Settings page scrolled to SkinPluginCard (stopped state with one-click button)
+            using (var f = new Fixture("graphite", "light")) {
+                f.Owner.ShowControlCenter(ControlCenterPage.Settings);
+                var form = f.Owner.ActiveControlCenter;
+                form.Size = new Size(1040, 760);
+                Application.DoEvents();
+                var scrollHost = form.Controls.Find("SkinPluginCard", true)[0].Parent as ScrollableControl;
+                if (scrollHost != null) scrollHost.AutoScrollPosition = new Point(0, 1400);
+                Application.DoEvents();
+                using (var bmp = new Bitmap(form.Width, form.Height)) {
+                    form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                    string file = Path.Combine(shotDir, "cc-settings-skin-plugin-light.png");
+                    bmp.Save(file, ImageFormat.Png);
+                    Check(File.Exists(file) && new FileInfo(file).Length > 2000, "rendered light settings SkinPluginCard screenshot");
+                }
+                form.Close();
+                Application.DoEvents();
+            }
+        } finally {
+            SkinPluginLauncher.ExecutableOverride = null;
+            SkinPluginLauncher.RunningStateOverride = null;
+            SkinPluginLauncher.UserSkinsDirectoryOverride = null;
+            SkinPluginLauncher.SettingsPathOverride = null;
+            SkinPluginLauncher.LaunchActionOverride = null;
+            SkinPluginLauncher.RescueActionOverride = null;
+            SkinPluginLauncher.ExitActionOverride = null;
+            SkinPluginLauncher.OpenFolderActionOverride = null;
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -387,6 +517,7 @@ static class ControlCenterTests {
         Run("device capability grouping", DeviceCapabilityGrouping);
         Run("all 6 pages navigation and bounds clamp", AllPagesAndBoundsClamp);
         Run("high contrast rendering", HighContrastRendering);
+        Run("skin plugin one-click launch, rescue, stop, and folder management", SkinPluginManagementCard);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
