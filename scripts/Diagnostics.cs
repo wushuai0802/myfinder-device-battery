@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -109,6 +110,25 @@ namespace AtkBattery {
         }}
     }
     public static class StartupDiagnostics {
+        [ComImport,Guid("00021401-0000-0000-C000-000000000046")] class ShellLink {}
+        [ComImport,Guid("000214F9-0000-0000-C000-000000000046"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IShellLinkW {
+            void GetPath([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,int length,IntPtr findData,uint flags);
+            void GetIDList(out IntPtr list); void SetIDList(IntPtr list);
+            void GetDescription([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder value,int length);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string value);
+            void GetWorkingDirectory([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder value,int length);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string value);
+            void GetArguments([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder value,int length);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string value);
+            void GetHotkey(out short value); void SetHotkey(short value);
+            void GetShowCmd(out int value); void SetShowCmd(int value);
+            void GetIconLocation([Out,MarshalAs(UnmanagedType.LPWStr)] StringBuilder value,int length,out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string value,int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string value,uint reserved);
+            void Resolve(IntPtr window,uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string value);
+        }
         const string ShortcutFileName="MyFinder 设备电量.lnk";
         const string ApprovalRegistryPath=@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
         static readonly object CacheLock=new object();
@@ -124,6 +144,36 @@ namespace AtkBattery {
         static string ResolveStartupDirectory(){return StartupDirectoryOverride!=null?StartupDirectoryOverride():Environment.GetFolderPath(Environment.SpecialFolder.Startup);}
         static string ResolveExecutablePath(){return ExecutablePathOverride!=null?ExecutablePathOverride():Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AtkMouseBattery.exe");}
         static Exception Unwrap(Exception ex){var tie=ex as TargetInvocationException;return tie!=null&&tie.InnerException!=null?tie.InnerException:ex;}
+        static void ReadShortcut(string path,out string target,out string args) {
+            object native=new ShellLink();
+            try {
+                ((IPersistFile)native).Load(Path.GetFullPath(path),0);
+                var link=(IShellLinkW)native;
+                var value=new StringBuilder(32768);
+                link.GetPath(value,value.Capacity,IntPtr.Zero,4);
+                target=value.ToString();
+                value.Length=0;
+                link.GetArguments(value,value.Capacity);
+                args=value.ToString();
+            } finally {
+                if(Marshal.IsComObject(native))Marshal.FinalReleaseComObject(native);
+            }
+        }
+        static void WriteShortcut(string path,string fullExe) {
+            object native=new ShellLink();
+            try {
+                var link=(IShellLinkW)native;
+                link.SetPath(fullExe);
+                link.SetArguments("");
+                link.SetWorkingDirectory(Path.GetDirectoryName(fullExe)??"");
+                link.SetDescription("MyFinder Device Battery - start quietly at login.");
+                link.SetShowCmd(1);
+                link.SetIconLocation(fullExe,0);
+                ((IPersistFile)native).Save(Path.GetFullPath(path),true);
+            } finally {
+                if(Marshal.IsComObject(native))Marshal.FinalReleaseComObject(native);
+            }
+        }
         static bool TryReadApproval(string name,out byte[] approval) {
             approval=null;
             if(ApprovalReaderOverride!=null){approval=ApprovalReaderOverride(name);return true;}
@@ -139,34 +189,24 @@ namespace AtkBattery {
         public static string Describe(){
             lock(CacheLock){if(cached!=null&&(DateTime.UtcNow-checkedAt).TotalSeconds<5)return cached;}
             string result="无法确认";
-            object shell=null,link=null;
             try{
                 string dir=ResolveStartupDirectory();if(String.IsNullOrWhiteSpace(dir))result="无法确认";
                 else{
                     string path=Path.Combine(dir,ShortcutFileName);
                     if(!File.Exists(path))result="未设置";
                     else{
-                        var type=Type.GetTypeFromProgID("WScript.Shell");
-                        if(type==null)result="无法确认";
-                        else{
-                            shell=Activator.CreateInstance(type);
-                            link=type.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{path});
-                            var t=link.GetType();
-                            string target=Convert.ToString(t.InvokeMember("TargetPath",BindingFlags.GetProperty,null,link,null));
-                            string args=Convert.ToString(t.InvokeMember("Arguments",BindingFlags.GetProperty,null,link,null));
-                            byte[] approval;
-                            if(!TryReadApproval(ShortcutFileName,out approval))result="无法确认";
-                            else result=Evaluate(target,args,ResolveExecutablePath(),approval);
-                        }
+                        string target,args;
+                        ReadShortcut(path,out target,out args);
+                        byte[] approval;
+                        if(!TryReadApproval(ShortcutFileName,out approval))result="无法确认";
+                        else result=Evaluate(target,args,ResolveExecutablePath(),approval);
                     }
                 }
             }catch(Exception ex){SafeDiagnostic.Transition("startup","describe_error:"+Unwrap(ex).GetType().Name);result="无法确认";}
-            finally{if(link!=null&&Marshal.IsComObject(link))Marshal.FinalReleaseComObject(link);if(shell!=null&&Marshal.IsComObject(shell))Marshal.FinalReleaseComObject(shell);}
             lock(CacheLock){checkedAt=DateTime.UtcNow;cached=result;}
             return result;
         }
         internal static bool TrySetEnabled(bool enable,out string status,out string message) {
-            object shell=null,link=null;
             try {
                 string dir=ResolveStartupDirectory();
                 if(String.IsNullOrWhiteSpace(dir)){status="无法确认";message="无法定位 Windows 启动目录";return false;}
@@ -189,17 +229,7 @@ namespace AtkBattery {
                     }
                     string fullExe=Path.GetFullPath(exe);
                     Directory.CreateDirectory(dir);
-                    var type=Type.GetTypeFromProgID("WScript.Shell");
-                    if(type==null){status="无法确认";message="系统不支持创建启动快捷方式（WScript.Shell 不可用）";return false;}
-                    shell=Activator.CreateInstance(type);
-                    link=type.InvokeMember("CreateShortcut",BindingFlags.InvokeMethod,null,shell,new object[]{path});
-                    var t=link.GetType();
-                    t.InvokeMember("TargetPath",BindingFlags.SetProperty,null,link,new object[]{fullExe});
-                    t.InvokeMember("WorkingDirectory",BindingFlags.SetProperty,null,link,new object[]{Path.GetDirectoryName(fullExe)??""});
-                    t.InvokeMember("Arguments",BindingFlags.SetProperty,null,link,new object[]{""});
-                    t.InvokeMember("Description",BindingFlags.SetProperty,null,link,new object[]{"MyFinder Device Battery - start quietly at login."});
-                    t.InvokeMember("IconLocation",BindingFlags.SetProperty,null,link,new object[]{fullExe+",0"});
-                    t.InvokeMember("Save",BindingFlags.InvokeMethod,null,link,null);
+                    WriteShortcut(path,fullExe);
                     InvalidateCache();status=Describe();
                     if(status=="已启用"){message="已开启开机自启（开机后将在托盘静默运行）";return true;}
                     message="启动快捷方式已写入，但当前状态为："+status;return false;
@@ -216,9 +246,6 @@ namespace AtkBattery {
                 InvalidateCache();status=Describe();
                 message="切换开机自启失败，请检查启动目录权限";
                 return false;
-            }finally{
-                if(link!=null&&Marshal.IsComObject(link))Marshal.FinalReleaseComObject(link);
-                if(shell!=null&&Marshal.IsComObject(shell))Marshal.FinalReleaseComObject(shell);
             }
         }
         internal static string Evaluate(string target,string args,string expected,byte[] approval){
