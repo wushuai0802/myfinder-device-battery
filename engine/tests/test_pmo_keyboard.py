@@ -1,0 +1,155 @@
+"""Synthetic HID fixtures for PMO RDR keyboards (36B0:3002 & USB siblings)."""
+from contextlib import contextmanager
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _hidstub  # noqa: F401
+from providers import pmo_keyboard as P
+
+
+def entry(pid=0x3002, physical=r"pnp:usb\vid_36b0&pid_3002\6&pmo&0&1", **changes):
+    info = {
+        "vendor_id": 0x36B0,
+        "product_id": pid,
+        "product_string": "Wireless 2.4G Dongle",
+        "usage_page": 0xFF60,
+        "usage": 0x0061,
+        "input_report_length": 65,
+        "output_report_length": 65,
+        "input_report_sizes": {"0": 65},
+        "output_report_sizes": {"0": 65},
+        "path": f"pmo-{pid:04x}".encode(),
+        "physical_id": physical,
+    }
+    info.update(changes)
+    return info
+
+
+def rdr_reply(cmd, payload=b"", offset=0, status=0x55):
+    buf = bytearray(64)
+    buf[0] = 0xAA
+    buf[1] = cmd
+    buf[2] = offset & 0xFF
+    buf[3] = (offset >> 8) & 0xFF
+    buf[7] = status
+    buf[8:8 + len(payload)] = payload
+    return bytes(buf)
+
+
+def dev_info_payload(kb_type=101):
+    e = bytearray(56)
+    e[11] = kb_type
+    return bytes(e)
+
+
+class FakeHid:
+    def __init__(self, frames=(), write_result=None, read_ms=10):
+        self.frames = list(frames)
+        self.write_result = write_result
+        self.read_ms = read_ms
+        self.now = 0.0
+        self.opened, self.closed, self.writes, self.reads = [], [], [], []
+
+    def device(self):
+        bus = self
+
+        class Handle:
+            def open_path(self, path):
+                self.path = path
+                bus.opened.append(path)
+
+            def write(self, data):
+                bus.writes.append((self.path, bytes(data)))
+                return len(data) if bus.write_result is None else bus.write_result
+
+            def read(self, size, timeout):
+                bus.reads.append((self.path, size, timeout))
+                bus.now += (min(bus.read_ms, timeout) if bus.frames else timeout) / 1000
+                value = bus.frames.pop(0) if bus.frames else b""
+                if isinstance(value, Exception):
+                    raise value
+                return value
+
+            def close(self):
+                bus.closed.append(self.path)
+
+        return Handle()
+
+
+@contextmanager
+def fixture(frames=(), inventory=None, **kwargs):
+    bus = FakeHid(frames, **kwargs)
+    infos = [entry()] if inventory is None else inventory
+    with patch.object(P, "hid", bus), \
+            patch.object(P.hidlist, "enumerate", return_value=infos), \
+            patch.object(P, "time", SimpleNamespace(monotonic=lambda: bus.now)):
+        yield bus
+
+
+class PmoKeyboardTests(unittest.TestCase):
+    def test_receiver_3002_identifies_aurora80_queries_battery_and_always_stops_comm(self):
+        provider = P.PmoKeyboardProvider()
+        frames = [
+            rdr_reply(P.CMD_START_COMM),
+            rdr_reply(P.CMD_GET_DEVICEINFO, dev_info_payload(101)),
+            rdr_reply(P.CMD_GET_BATTERY_STATUS, bytes((76, 1))),
+        ]
+        with fixture(frames) as bus:
+            statuses = provider.poll()
+        self.assertEqual(len(statuses), 1)
+        st = statuses[0]
+        self.assertEqual((st.name, st.level, st.charging, st.kind), ("PMO Aurora 80", 76, True, "keyboard"))
+        self.assertTrue(st.charging_known)
+        cmds = [w[1][2] for w in bus.writes]
+        self.assertEqual(cmds, [P.CMD_START_COMM, P.CMD_GET_DEVICEINFO, P.CMD_GET_BATTERY_STATUS, P.CMD_STOP_COMM])
+        self.assertEqual(bus.closed, bus.opened)
+
+        # Second poll reuses cached model name and skips CMD_GET_DEVICEINFO.
+        frames2 = [
+            rdr_reply(P.CMD_START_COMM),
+            rdr_reply(P.CMD_GET_BATTERY_STATUS, bytes((75, 0))),
+        ]
+        with fixture(frames2) as bus2:
+            statuses2 = provider.poll()
+        self.assertEqual(len(statuses2), 1)
+        self.assertEqual((statuses2[0].name, statuses2[0].level, statuses2[0].charging), ("PMO Aurora 80", 75, False))
+        self.assertEqual([w[1][2] for w in bus2.writes], [P.CMD_START_COMM, P.CMD_GET_BATTERY_STATUS, P.CMD_STOP_COMM])
+
+    def test_non_pmo_3002_is_rejected_and_remembered_without_battery_query(self):
+        provider = P.PmoKeyboardProvider()
+        frames = [
+            rdr_reply(P.CMD_START_COMM),
+            rdr_reply(P.CMD_GET_DEVICEINFO, dev_info_payload(250)),
+        ]
+        with fixture(frames) as bus:
+            self.assertEqual(provider.poll(), [])
+        cmds = [w[1][2] for w in bus.writes]
+        self.assertEqual(cmds, [P.CMD_START_COMM, P.CMD_GET_DEVICEINFO, P.CMD_STOP_COMM])
+
+        # Remembered on subsequent polls: zero I/O until unplug.
+        with fixture([]) as bus2:
+            self.assertEqual(provider.poll(), [])
+            self.assertEqual(bus2.opened, [])
+            self.assertEqual(bus2.writes, [])
+
+    def test_unproven_or_rainyrt_257b_never_opens(self):
+        bad_inventories = [
+            [entry(input_report_length=257, output_report_length=257,
+                   input_report_sizes={"0": 257}, output_report_sizes={"0": 257})],
+            [entry(input_report_sizes=None)],
+            [entry(physical="collection:fallback")],
+            [entry(path=b"a"), entry(path=b"b")],
+        ]
+        for inv in bad_inventories:
+            with self.subTest(inv=inv), fixture([], inv) as bus:
+                self.assertEqual(P.PmoKeyboardProvider().poll(), [])
+                self.assertEqual(bus.opened, [])
+                self.assertEqual(bus.writes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
