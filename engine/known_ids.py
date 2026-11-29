@@ -33,6 +33,8 @@ from providers.profiles import profiles, registered_ids
 # Only the name (first tuple item) is needed; parser function references are inert.
 TABLES = {
     "atk_headset": ("PIDS",),
+    "atk_hechi": ("PIDS",),
+    "atk_hfd_keyboard": ("PIDS",),
     "ajazz_aj179_nlp": ("PIDS",),
     "ajazz_ak980": ("WIRED_PIDS",),
     "am_infinity_97": ("PIDS",),

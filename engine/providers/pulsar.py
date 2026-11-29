@@ -128,6 +128,9 @@ STRICT_REPORT8_PREFIXES = {
 }
 # Exact N9 identities use serial/Bolutek, never the broad ATK mouse fallback.
 ATK_HEADSET_PIDS = {0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6}
+# Dedicated ATK HECHI mouse (FFA0:0002) and HFD keyboard (FF60:0061) PIDs
+# must never enter the broad CompX FF02:0002 fallback.
+ATK_DEDICATED_PIDS = {0x111F, 0x1147, 0x1148, 0x114E, 0x1196}
 
 
 class _HIDP_CAPS(ctypes.Structure):
@@ -1130,6 +1133,9 @@ class PulsarProvider(Provider):
                     continue  # Never fall back to CompX, even if NANO proof fails.
                 if vid == 0x373B and pid in ATK_HEADSET_PIDS:
                     self._diag.append(f"  ATK {vid:04x}:{pid:04x} headset reserved: nothing sent")
+                    continue
+                if vid == 0x373B and pid in ATK_DEDICATED_PIDS:
+                    self._diag.append(f"  ATK {vid:04x}:{pid:04x} dedicated provider reserved: nothing sent")
                     continue
                 mine = [d for d in infos if d["product_id"] == pid]
                 if not mine:

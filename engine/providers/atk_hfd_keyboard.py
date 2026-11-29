@@ -1,0 +1,210 @@
+"""ATK HFD 2.4G keyboard battery queries from ATK HUB's HFD keyboard driver.
+
+Protocol derived from official ATK HUB bundle
+(.ai/evidence/atkhub/chunks/demoMode.store-DxbvbikM.js &
+keyboard-info.util-BIIiAZ5K.js, solutionProvider HFD, controller ps/P6,
+usagePage 0xFF60, usage 0x0061, unnumbered Report ID 0, 32-byte payload /
+33 bytes on Windows including the unnumbered report-ID slot):
+- 373B:111F: ATK A87 PRO 2.4G (#1206, #1247)
+- 373B:114E: ATK A98 2.4G
+
+Never opens sibling collection FF59:0061. Sends one read-only battery query
+(`00 02 96 24` zero-padded to 33 bytes, no write retries) and reads the 32-byte
+unnumbered Input reply (`raw[0..2] == 02 96 24`, `raw[3] == batteryLevel`,
+`raw[4] == batteryCharge`). Following official `ps.getPowerInfo()`:
+- `batteryCharge == 0`: discharging, report `batteryLevel` (1..100%).
+- `batteryCharge == 1`: charging, official hides percentage (`level_unavailable=True`).
+"""
+from __future__ import annotations
+
+import math
+import re
+import time
+from typing import List, Optional, Tuple
+
+try:
+    import hid
+except ImportError:  # pragma: no cover
+    hid = None
+
+from battery_hid import report_proof_summary
+from . import hidlist
+from .base import DeviceStatus, Provider
+
+VID = 0x373B
+PIDS = {
+    0x111F: "ATK A87 PRO",
+    0x114E: "ATK A98",
+}
+COLLECTION = (0xFF60, 0x0061)
+REPORT_ID = 0
+REPORT_BYTES = 33        # 1-byte Windows unnumbered report ID slot + 32-byte payload
+INPUT_PAYLOAD_BYTES = 32  # hidapi strips leading 0 on unnumbered input reports
+CMD_GET_KEYBOARD_VALUE = 0x02
+CUSTOM_ID = 0x96
+BATTERY_SUBCMD = 0x24
+READ_TIMEOUT_MS = 1000
+MAX_READS = 16
+REQUEST = bytes((REPORT_ID, CMD_GET_KEYBOARD_VALUE, CUSTOM_ID, BATTERY_SUBCMD)) + bytes(REPORT_BYTES - 4)
+
+
+def _valid_parent(physical: object, pid: int) -> bool:
+    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+        return False
+    return re.fullmatch(
+        rf"pnp:usb\\vid_373b&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\\s]+",
+        physical,
+        re.I | re.ASCII,
+    ) is not None
+
+
+def matches_collection(info: dict) -> bool:
+    return (
+        info.get("vendor_id") == VID
+        and info.get("product_id") in PIDS
+        and (info.get("usage_page"), info.get("usage")) == COLLECTION
+    )
+
+
+def reports_proven(info: dict) -> bool:
+    return (
+        info.get("input_report_length") == REPORT_BYTES
+        and info.get("output_report_length") == REPORT_BYTES
+        and info.get("input_report_sizes") == {"0": REPORT_BYTES}
+        and info.get("output_report_sizes") == {"0": REPORT_BYTES}
+    )
+
+
+def make_request() -> bytes:
+    return REQUEST
+
+
+def parse_reply(raw: object) -> Optional[Tuple[Optional[int], bool]]:
+    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != INPUT_PAYLOAD_BYTES:
+        return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
+    frame = bytes(raw)
+    if frame == REQUEST[1:]:
+        return None
+    if frame[0] != CMD_GET_KEYBOARD_VALUE or frame[1] != CUSTOM_ID or frame[2] != BATTERY_SUBCMD:
+        return None
+    level = frame[3]
+    charge = frame[4]
+    if charge == 0:
+        if not 1 <= level <= 100:
+            return None
+        return level, False
+    if charge == 1:
+        return None, True
+    return None
+
+
+class AtkHfdKeyboardProvider(Provider):
+    name = "atk_hfd_keyboard"
+
+    def __init__(self):
+        self._diag: List[str] = []
+
+    def poll(self) -> List[DeviceStatus]:
+        self._diag = []
+        if hid is None:
+            return []
+        try:
+            inventory = hidlist.enumerate(VID)
+        except OSError:
+            self._diag.append("ATK HFD keyboard enumeration failed: nothing sent")
+            return []
+
+        groups = {}
+        for info in inventory:
+            if not matches_collection(info):
+                continue
+            pid = info["product_id"]
+            physical = info.get("physical_id")
+            if not _valid_parent(physical, pid):
+                self._diag.append("ATK HFD USB parent unresolved: nothing sent")
+                continue
+            groups.setdefault((physical, pid), []).append(info)
+
+        result = []
+        for (physical, pid), candidates in groups.items():
+            if (len(candidates) != 1
+                    or not isinstance(candidates[0].get("path"), (bytes, str))
+                    or not candidates[0].get("path")):
+                self._diag.append("ATK HFD FF60:0061 collection missing or ambiguous: nothing sent")
+                continue
+            info = candidates[0]
+            if not reports_proven(info):
+                self._diag.append(
+                    "ATK HFD report 0/33 unproven"
+                    + report_proof_summary(info, "input", include_declared=True)
+                    + report_proof_summary(info, "output", include_declared=True)
+                    + ": nothing sent"
+                )
+                continue
+            reading = self._read(info["path"])
+            if reading is None:
+                continue
+            level, charging = reading
+            result.append(DeviceStatus(
+                f"{self.name}:{physical}",
+                PIDS[pid],
+                level=level,
+                charging=charging,
+                online=True,
+                source=self.name,
+                kind="keyboard",
+                physical_id=physical,
+                connection_known=True,
+                charging_known=True,
+                level_unavailable=(level is None),
+                verification_level="C",
+            ))
+        return result
+
+    def _read(self, path) -> Optional[Tuple[Optional[int], bool]]:
+        dev = None
+        try:
+            dev = hid.device()
+            dev.open_path(path)
+            if dev.write(make_request()) != REPORT_BYTES:
+                self._diag.append("ATK HFD short/failed battery query write; no retry")
+                return None
+            deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
+            for _ in range(MAX_READS):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                raw = dev.read(INPUT_PAYLOAD_BYTES, max(1, math.ceil(remaining * 1000)))
+                if not raw:
+                    break
+                parsed = parse_reply(raw)
+                if parsed is not None:
+                    return parsed
+                if (isinstance(raw, (bytes, bytearray, list, tuple))
+                        and len(raw) == INPUT_PAYLOAD_BYTES
+                        and bytes(raw) != REQUEST[1:]
+                        and raw[0] == CMD_GET_KEYBOARD_VALUE
+                        and raw[1] == CUSTOM_ID
+                        and raw[2] == BATTERY_SUBCMD):
+                    # Skip zero-level discharging placeholders or transient echoes;
+                    # abort only on an explicitly malformed status byte.
+                    if raw[4] not in (0, 1):
+                        self._diag.append("ATK HFD rejected battery reply")
+                        return None
+            self._diag.append("ATK HFD no valid battery reply within bounds")
+            return None
+        except OSError:
+            self._diag.append("ATK HFD battery I/O failed")
+            return None
+        finally:
+            if dev is not None:
+                try:
+                    dev.close()
+                except OSError:
+                    self._diag.append("HID handle close failed")
+
+    def diagnostics(self) -> List[str]:
+        return list(self._diag)

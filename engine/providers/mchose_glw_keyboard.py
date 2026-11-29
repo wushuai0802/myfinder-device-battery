@@ -1,4 +1,4 @@
-"""G87 V2 GLW read-only configuration path, C / unverified.
+"""G87 V2 / G75 V2 GLW read-only configuration path, C / unverified.
 
 See research/batch2-protocols.md §1 and M1/M2. The official SDK has no identified
 open-source licence; only protocol facts are independently implemented here.
@@ -8,6 +8,10 @@ from mchose_keyboard_hid import KeyboardProvider
 
 VID = 0x3837
 PIDS = {0x3033: "MCHOSE G87 V2"}
+PRODUCTS = {
+    "MCHOSE G87 V2 2.4G": "MCHOSE G87 V2",
+    "MCHOSE G75 V2 2.4G": "MCHOSE G75 V2",
+}
 
 
 def make_request(command, offset, length):
@@ -42,6 +46,7 @@ class MchoseGlwKeyboardProvider(KeyboardProvider):
     name = "mchose_glw_keyboard"
     pids = PIDS
     product = "MCHOSE G87 V2 2.4G"
+    products = PRODUCTS
     collection = (1, 0)
     input_id = None  # Learn the single actual input ID from the descriptor.
     output_id = 0

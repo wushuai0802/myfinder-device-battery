@@ -355,6 +355,23 @@ class KeyboardHealthTests(unittest.TestCase):
                                diagnostics=lines)
                 self.assertEqual(engine._snapshot()["health"][0]["errorCode"], expected)
 
+    def test_glw_g75_v2_matches_exact_name_and_displays_g75_v2(self):
+        info = entry("glw", product_string="MCHOSE G75 V2 2.4G")
+        with fixture("glw", glw_frames(level=84, charging=True), inventory=[info]) as bus:
+            statuses = G.MchoseGlwKeyboardProvider().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].name, "MCHOSE G75 V2")
+        self.assertEqual(statuses[0].level, 84)
+        self.assertTrue(statuses[0].charging)
+        self.assertEqual(statuses[0].verification_level, "C")
+        self.assertEqual(len(bus.writes), 3)
+
+        bad_info = entry("glw", product_string="MCHOSE G75 V2 2.4G ")
+        with fixture("glw", glw_frames(level=84), inventory=[bad_info]) as bus:
+            self.assertEqual(G.MchoseGlwKeyboardProvider().poll(), [])
+            self.assertEqual(bus.opened, [])
+            self.assertEqual(bus.writes, [])
+
 
 if __name__ == "__main__":
     unittest.main()
