@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using AtkBattery;
@@ -11,6 +13,21 @@ using AtkBatteryTray;
 
 static class DesktopWidgetTests {
     const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
+    const int GWL_EXSTYLE = -20;
+    const long WS_EX_TRANSPARENT = 0x00000020L;
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLong", SetLastError = true)]
+    static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr", SetLastError = true)]
+    static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    static long ReadNativeExStyle(IntPtr hWnd) {
+        return (IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, GWL_EXSTYLE) : new IntPtr(GetWindowLong32(hWnd, GWL_EXSTYLE))).ToInt64();
+    }
     static int checks, failures;
     static string output;
 
@@ -65,12 +82,70 @@ static class DesktopWidgetTests {
         weird.DesktopWidget.HiddenStyle = "unknown-tab";
         weird.DesktopWidget.FullscreenPolicy = "bogus";
         weird.DesktopWidget.OpacityPercent = 12;
+        weird.DesktopWidget.BackgroundOpacityPercent = -25;
+        weird.DesktopWidget.TransparentTextTone = "neon";
         weird.DesktopWidget.MaxDevices = 99;
         weird.DesktopWidget.AnchorXRatio = Double.NaN;
         weird.DesktopWidget.AnchorYRatio = 4.2;
         DeviceSettings.SaveBindings(path, weird);
         var normalized = DeviceSettings.LoadBindings(path);
-        Check(normalized.DesktopWidget.Style == "capsule" && normalized.DesktopWidget.DockEdge == "none" && normalized.DesktopWidget.HiddenStyle == "handle" && normalized.DesktopWidget.FullscreenPolicy == "hide" && normalized.DesktopWidget.OpacityPercent == 70 && normalized.DesktopWidget.MaxDevices == 4 && normalized.DesktopWidget.AnchorXRatio >= 0 && normalized.DesktopWidget.AnchorYRatio == 1.0, "malformed widget fields normalize safely");
+        Check(normalized.DesktopWidget.Style == "capsule" && normalized.DesktopWidget.DockEdge == "none" && normalized.DesktopWidget.HiddenStyle == "handle" && normalized.DesktopWidget.FullscreenPolicy == "hide" && normalized.DesktopWidget.OpacityPercent == 70 && normalized.DesktopWidget.BackgroundOpacityPercent == 0 && normalized.DesktopWidget.TransparentTextTone == "auto" && normalized.DesktopWidget.MaxDevices == 4 && normalized.DesktopWidget.AnchorXRatio >= 0 && normalized.DesktopWidget.AnchorYRatio == 1.0, "malformed widget fields normalize safely");
+
+        // Transparent / click-through fields default, round-trip (including explicit 0%), clamp upper bound, and preserve legacy JSON default 100%
+        Check(fresh.DesktopWidget.BackgroundOpacityPercent == 100 && !fresh.DesktopWidget.ClickThrough && fresh.DesktopWidget.TransparentTextTone == "auto", "transparent and click-through defaults are opaque + unlocked + auto tone");
+
+        var trans = fresh.Clone();
+        trans.DesktopWidget.Enabled = true;
+        trans.DesktopWidget.BackgroundOpacityPercent = 0;
+        trans.DesktopWidget.ClickThrough = true;
+        trans.DesktopWidget.TransparentTextTone = "light";
+        DeviceSettings.SaveBindings(path, trans);
+        var loadedTrans = DeviceSettings.LoadBindings(path);
+        Check(loadedTrans.DesktopWidget.BackgroundOpacityPercent == 0 && loadedTrans.DesktopWidget.ClickThrough && loadedTrans.DesktopWidget.TransparentTextTone == "light", "explicit 0% background opacity, click-through, and light tone round-trip cleanly");
+
+        var over = fresh.Clone();
+        over.DesktopWidget.BackgroundOpacityPercent = 180;
+        over.DesktopWidget.TransparentTextTone = "dark";
+        DeviceSettings.SaveBindings(path, over);
+        var loadedOver = DeviceSettings.LoadBindings(path);
+        Check(loadedOver.DesktopWidget.BackgroundOpacityPercent == 100 && loadedOver.DesktopWidget.TransparentTextTone == "dark", "background opacity > 100 clamps to 100 and dark tone persists");
+
+        string legacyPath = Path.Combine(output, "widget-legacy-no-bgopacity.json");
+        var legacySeed = fresh.Clone();
+        legacySeed.DesktopWidget.Enabled = true;
+        legacySeed.DesktopWidget.BackgroundOpacityPercent = 100;
+        DeviceSettings.SaveBindings(legacyPath, legacySeed);
+        string legacyJson = File.ReadAllText(legacyPath).Replace("\"BackgroundOpacityPercent\":100,", "").Replace(",\"BackgroundOpacityPercent\":100", "");
+        Check(legacyJson.IndexOf("BackgroundOpacityPercent", StringComparison.Ordinal) < 0, "legacy JSON fixture omits BackgroundOpacityPercent");
+        File.WriteAllText(legacyPath, legacyJson);
+        var loadedLegacy = DeviceSettings.LoadBindings(legacyPath);
+        Check(loadedLegacy.DesktopWidget.Enabled && loadedLegacy.DesktopWidget.BackgroundOpacityPercent == 100 && !loadedLegacy.DesktopWidget.ClickThrough && loadedLegacy.DesktopWidget.TransparentTextTone == "auto", "legacy JSON without BackgroundOpacityPercent defaults safely to 100% opaque");
+
+        // Zero-lockout invariant: ClickThrough desktop widget cannot hide the primary tray icon when taskbar overlay is off
+        var lockout = new AudioBindings();
+        lockout.HideTrayIcon = true;
+        lockout.DesktopWidget.Enabled = true;
+        lockout.DesktopWidget.ClickThrough = true;
+        lockout.TaskbarOverlay.Enabled = false;
+        Check(!TrayVisibilityPolicy.HasClickableWidget(lockout), "click-through widget does not count as clickable surface");
+        Check(TrayVisibilityPolicy.ShouldShowTrayIcon(lockout, "idle"), "tray icon stays visible when only desktop surface is click-through");
+        DeviceSettings.SaveBindings(path, lockout);
+        var healed = DeviceSettings.LoadBindings(path);
+        Check(!healed.HideTrayIcon, "DeviceSettings.Validate auto-heals HideTrayIcon=false when only desktop widget is click-through");
+
+        var clickable = new AudioBindings();
+        clickable.HideTrayIcon = true;
+        clickable.DesktopWidget.Enabled = true;
+        clickable.DesktopWidget.ClickThrough = false;
+        clickable.TaskbarOverlay.Enabled = false;
+        Check(TrayVisibilityPolicy.HasClickableWidget(clickable) && !TrayVisibilityPolicy.ShouldShowTrayIcon(clickable, "idle"), "non-click-through widget still allows hiding tray icon");
+
+        var withTaskbar = new AudioBindings();
+        withTaskbar.HideTrayIcon = true;
+        withTaskbar.DesktopWidget.Enabled = true;
+        withTaskbar.DesktopWidget.ClickThrough = true;
+        withTaskbar.TaskbarOverlay.Enabled = true;
+        Check(!TrayVisibilityPolicy.ShouldShowTrayIcon(withTaskbar, "ready"), "ready taskbar overlay still permits hiding tray icon even when desktop widget is click-through");
     }
 
     static void GeometryAndEdgeSnap() {
@@ -491,6 +566,212 @@ static class DesktopWidgetTests {
                 Check(tinyHb.Width == 10 && tinyHb.Height == 10, "hidden style " + hs + " renders safely at tiny 10x10 frame");
             }
         }
+
+        // Render true-transparent wallpaper showcase (0% light/dark text, 25%, 50%, 100%, and Ctrl+Alt temp-unlock dashed rim)
+        using (var transSheet = new Bitmap(1140, 620, PixelFormat.Format32bppArgb))
+        using (var tg = Graphics.FromImage(transSheet)) {
+            tg.Clear(Color.FromArgb(18, 22, 28));
+            int bandW = 364;
+            int bandH = 576;
+            int[] bandX = { 16, 388, 760 };
+            string[] bandTitles = { "Light Daylight Wallpaper", "Dark Midnight Wallpaper", "Vivid Gradient Wallpaper" };
+
+            using (var titleFont = new Font("Segoe UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var rowFont = new Font("Segoe UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel))
+            for (int col = 0; col < 3; col++) {
+                var rect = new Rectangle(bandX[col], 22, bandW, bandH);
+                if (col == 0) {
+                    using (var br = new LinearGradientBrush(rect, Color.FromArgb(242, 247, 255), Color.FromArgb(214, 228, 245), 90f))
+                        tg.FillRectangle(br, rect);
+                } else if (col == 1) {
+                    using (var br = new LinearGradientBrush(rect, Color.FromArgb(14, 18, 28), Color.FromArgb(28, 38, 56), 90f))
+                        tg.FillRectangle(br, rect);
+                } else {
+                    using (var br = new LinearGradientBrush(rect, Color.FromArgb(52, 118, 224), Color.FromArgb(228, 92, 134), 45f))
+                        tg.FillRectangle(br, rect);
+                }
+                bool darkTheme = col != 0;
+                var pal = darkTheme ? darkPal : lightPal;
+                Color hdrCol = col == 0 ? Color.FromArgb(24, 30, 42) : Color.White;
+                using (var tb = new SolidBrush(hdrCol)) tg.DrawString(bandTitles[col], titleFont, tb, rect.X + 12, rect.Y + 10);
+
+                int y = rect.Y + 42;
+                // Row 1: Capsule 0% transparent (auto tone)
+                var cfgCap0 = new DesktopWidgetSettings { Style = "capsule", BackgroundOpacityPercent = 0, TransparentTextTone = "auto", ClickThrough = true };
+                var capSz = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", 3, false, "none", false);
+                using (var lb = new SolidBrush(hdrCol)) tg.DrawString("Capsule · 0% Transparent (Auto)", rowFont, lb, rect.X + 12, y);
+                using (var b = LayeredSurface.RenderToBitmap(capSz, 1.25f, delegate(Graphics g, SizeF sz) { DesktopWidgetRenderer.Paint(g, sz, entries, pal, darkTheme, cfgCap0, false, false, false, null, DesktopWidgetExpandedHit.Empty, false); }))
+                    tg.DrawImageUnscaled(b, rect.X + 12, y + 18);
+                y += 78;
+
+                // Row 2: Rings 0% transparent
+                var cfgRing0 = new DesktopWidgetSettings { Style = "rings", BackgroundOpacityPercent = 0, TransparentTextTone = col == 0 ? "dark" : "light", ClickThrough = true };
+                var ringSz = DesktopWidgetGeometry.CollapsedLogicalSize("rings", 3, false, "none", false);
+                using (var lb = new SolidBrush(hdrCol)) tg.DrawString("Rings · 0% Transparent (" + cfgRing0.TransparentTextTone + ")", rowFont, lb, rect.X + 12, y);
+                using (var b = LayeredSurface.RenderToBitmap(ringSz, 1.25f, delegate(Graphics g, SizeF sz) { DesktopWidgetRenderer.Paint(g, sz, entries, pal, darkTheme, cfgRing0, false, false, false, null, DesktopWidgetExpandedHit.Empty, false); }))
+                    tg.DrawImageUnscaled(b, rect.X + 12, y + 18);
+                y += 96;
+
+                // Row 3: Strip 0% transparent
+                var cfgStrip0 = new DesktopWidgetSettings { Style = "strip", BackgroundOpacityPercent = 0, TransparentTextTone = "auto", ClickThrough = true };
+                var stripSz = DesktopWidgetGeometry.CollapsedLogicalSize("strip", 3, false, "none", false);
+                using (var lb = new SolidBrush(hdrCol)) tg.DrawString("Strip · 0% Transparent", rowFont, lb, rect.X + 12, y);
+                using (var b = LayeredSurface.RenderToBitmap(stripSz, 1.25f, delegate(Graphics g, SizeF sz) { DesktopWidgetRenderer.Paint(g, sz, entries, pal, darkTheme, cfgStrip0, false, false, false, null, DesktopWidgetExpandedHit.Empty, false); }))
+                    tg.DrawImageUnscaled(b, rect.X + 12, y + 18);
+                y += 66;
+
+                // Row 4: Capsule 25% frosted glass
+                var cfgCap25 = new DesktopWidgetSettings { Style = "capsule", BackgroundOpacityPercent = 25, TransparentTextTone = "auto" };
+                using (var lb = new SolidBrush(hdrCol)) tg.DrawString("Capsule · 25% Frosted", rowFont, lb, rect.X + 12, y);
+                using (var b = LayeredSurface.RenderToBitmap(capSz, 1.25f, delegate(Graphics g, SizeF sz) { DesktopWidgetRenderer.Paint(g, sz, entries, pal, darkTheme, cfgCap25, false, false, false, null, DesktopWidgetExpandedHit.Empty, false); }))
+                    tg.DrawImageUnscaled(b, rect.X + 12, y + 18);
+                y += 78;
+
+                // Row 5: Capsule 50% translucent
+                var cfgCap50 = new DesktopWidgetSettings { Style = "capsule", BackgroundOpacityPercent = 50, TransparentTextTone = "auto" };
+                using (var lb = new SolidBrush(hdrCol)) tg.DrawString("Capsule · 50% Translucent", rowFont, lb, rect.X + 12, y);
+                using (var b = LayeredSurface.RenderToBitmap(capSz, 1.25f, delegate(Graphics g, SizeF sz) { DesktopWidgetRenderer.Paint(g, sz, entries, pal, darkTheme, cfgCap50, false, false, false, null, DesktopWidgetExpandedHit.Empty, false); }))
+                    tg.DrawImageUnscaled(b, rect.X + 12, y + 18);
+                y += 78;
+
+                // Row 6: Capsule 0% + Ctrl+Alt Temp-Unlocked dashed accent rim
+                using (var lb = new SolidBrush(hdrCol)) tg.DrawString("Capsule · 0% + Ctrl+Alt Temp Unlock", rowFont, lb, rect.X + 12, y);
+                using (var b = LayeredSurface.RenderToBitmap(capSz, 1.25f, delegate(Graphics g, SizeF sz) { DesktopWidgetRenderer.Paint(g, sz, entries, pal, darkTheme, cfgCap0, false, false, false, null, DesktopWidgetExpandedHit.Empty, true); }))
+                    tg.DrawImageUnscaled(b, rect.X + 12, y + 18);
+            }
+            string transFile = Path.Combine(dir, "widget-transparent-wallpapers-showcase.png");
+            transSheet.Save(transFile, ImageFormat.Png);
+            Check(File.Exists(transFile) && new FileInfo(transFile).Length > 4000, "transparent wallpaper showcase screenshot rendered");
+        }
+    }
+
+    static void TransparentAndClickThroughBehavior() {
+        // 1. Pure click-through policy truth table
+        Check(!DesktopWidgetClickThroughPolicy.ResolveEffectiveClickThrough(false, false, false, false, false), "click-through off -> never active");
+        Check(DesktopWidgetClickThroughPolicy.ResolveEffectiveClickThrough(true, false, false, false, false), "click-through on + collapsed + idle -> active");
+        Check(!DesktopWidgetClickThroughPolicy.ResolveEffectiveClickThrough(true, true, false, false, false), "expanded panel temporarily suspends click-through");
+        Check(!DesktopWidgetClickThroughPolicy.ResolveEffectiveClickThrough(true, false, true, false, false), "dragging temporarily suspends click-through");
+        Check(!DesktopWidgetClickThroughPolicy.ResolveEffectiveClickThrough(true, false, false, true, false), "context menu temporarily suspends click-through");
+        Check(!DesktopWidgetClickThroughPolicy.ResolveEffectiveClickThrough(true, false, false, false, true), "Ctrl+Alt temp unlock temporarily suspends click-through");
+
+        // 2. Effective background opacity rules
+        var cfg0 = new DesktopWidgetSettings { BackgroundOpacityPercent = 0, ClickThrough = false };
+        var cfg95 = new DesktopWidgetSettings { BackgroundOpacityPercent = 95, ClickThrough = false };
+        Check(DesktopWidgetRenderer.ResolveEffectiveBackgroundOpacity(cfg0, false) == 0, "collapsed 0% keeps true transparent 0%");
+        Check(DesktopWidgetRenderer.ResolveEffectiveBackgroundOpacity(cfg0, true) == 82, "expanded panel lifts 0% backing to readable 82%");
+        Check(DesktopWidgetRenderer.ResolveEffectiveBackgroundOpacity(cfg95, true) == 95, "expanded panel preserves higher configured opacity");
+        VisualDesign.HighContrastOverride = true;
+        try {
+            Check(DesktopWidgetRenderer.ResolveEffectiveBackgroundOpacity(cfg0, false) == 100, "high contrast always enforces 100% opaque backing");
+        } finally {
+            VisualDesign.HighContrastOverride = false;
+        }
+
+        // 3. 0% transparent hit-test alpha vs click-through true alpha=0 pixel check
+        var pal = ThemePalette.For("graphite", true);
+        var oneEntry = new List<DesktopWidgetEntry> { new DesktopWidgetEntry { Id = "m1", Name = "ATK", Kind = "mouse", Percent = 88, Fresh = true } };
+        var capSize = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", 1, false, "none", false);
+        var cfgUnlocked0 = new DesktopWidgetSettings { Style = "capsule", BackgroundOpacityPercent = 0, ClickThrough = false };
+        var cfgLocked0 = new DesktopWidgetSettings { Style = "capsule", BackgroundOpacityPercent = 0, ClickThrough = true };
+        using (var bmpUnlocked = LayeredSurface.RenderToBitmap(capSize, 1.0f, delegate(Graphics g, SizeF sz) {
+            DesktopWidgetRenderer.Paint(g, sz, oneEntry, pal, true, cfgUnlocked0, false, false, false, null, DesktopWidgetExpandedHit.Empty, false);
+        })) {
+            Check(bmpUnlocked.GetPixel(0, 0).A == 0, "0% transparent capsule keeps outer corner completely transparent");
+            Check(bmpUnlocked.GetPixel(bmpUnlocked.Width / 2, 4).A >= 1, "0% transparent unlocked capsule preserves hit-test alpha=1 inside pill for easy dragging");
+        }
+        using (var bmpLocked = LayeredSurface.RenderToBitmap(capSize, 1.0f, delegate(Graphics g, SizeF sz) {
+            DesktopWidgetRenderer.Paint(g, sz, oneEntry, pal, true, cfgLocked0, false, false, false, null, DesktopWidgetExpandedHit.Empty, false);
+        })) {
+            Check(bmpLocked.GetPixel(bmpLocked.Width / 2, 4).A == 0, "0% transparent click-through capsule omits even alpha=1 backing pixels");
+        }
+
+        // 4. Live DesktopWidgetForm native WS_EX_TRANSPARENT + Ctrl+Alt temp unlock + hoverWatchTimer persistence + Control Center UI controls
+        var pref = new AudioBindings { ThemeStyle = "graphite", Theme = "dark", ReducedMotion = true, RememberReadings = false };
+        pref.DesktopWidget.Enabled = true;
+        pref.DesktopWidget.BackgroundOpacityPercent = 0;
+        pref.DesktopWidget.ClickThrough = true;
+        pref.DesktopWidget.TransparentTextTone = "light";
+        pref.DesktopWidget.DockEdge = "right";
+        pref.DesktopWidget.AutoHideOnEdge = true;
+        DeviceSettings.UseTransientConfiguration(pref);
+        string livePath = Path.Combine(output, "widget-transparent-live.json");
+
+        using (var owner = new TrayContext(false,
+            delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 88, TimestampUtc = DateTime.UtcNow } }; },
+            delegate(int s) { return null; },
+            null, null, false, null, null, null, delegate { return false; },
+            null, null, null, null,
+            delegate(AudioBindings s) { DeviceSettings.SaveBindings(livePath, s); DeviceSettings.UseTransientConfiguration(s); })) {
+            ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+            owner.Current = new BatteryReading { Percent = 88, TimestampUtc = DateTime.UtcNow };
+            owner.NativeMousePresent = true;
+            owner.ConfigurationChanged(false);
+            Application.DoEvents();
+
+            var form = owner.ActiveDesktopWidget;
+            Check(form != null && !form.IsDisposed, "transparent click-through widget launches cleanly");
+            Check(form.IsClickThroughActive && !form.IsTempUnlocked, "widget starts in active click-through mode");
+            Check((ReadNativeExStyle(form.Handle) & WS_EX_TRANSPARENT) != 0, "native Win32 WS_EX_TRANSPARENT bit is set on handle");
+
+            // Edge auto-hide tick must NOT hide click-through widget and must NOT stop hoverWatchTimer
+            var t0 = DateTime.UtcNow;
+            form.EvaluateEdgeAutoHideTick(new Point(-9999, -9999), t0);
+            form.EvaluateEdgeAutoHideTick(new Point(-9999, -9999), t0.AddMilliseconds(600));
+            var watchTimerObj = (System.Windows.Forms.Timer)Field(form, "hoverWatchTimer");
+            Check(!form.IsAutoHiddenOnEdge && watchTimerObj.Enabled, "click-through widget stays revealed and keeps Ctrl+Alt hoverWatchTimer alive");
+
+            // Simulate Ctrl+Alt near widget -> temporarily lifts WS_EX_TRANSPARENT
+            form.EvaluateClickThroughTick(true);
+            Application.DoEvents();
+            Check(form.IsTempUnlocked && !form.IsClickThroughActive, "Ctrl+Alt near widget temporarily unlocks click-through");
+            Check((ReadNativeExStyle(form.Handle) & WS_EX_TRANSPARENT) == 0, "native WS_EX_TRANSPARENT bit is cleared during Ctrl+Alt temp unlock");
+
+            // Release Ctrl+Alt -> restores WS_EX_TRANSPARENT
+            form.EvaluateClickThroughTick(false);
+            Application.DoEvents();
+            Check(!form.IsTempUnlocked && form.IsClickThroughActive, "releasing Ctrl+Alt restores click-through state");
+            Check((ReadNativeExStyle(form.Handle) & WS_EX_TRANSPARENT) != 0, "native WS_EX_TRANSPARENT bit is restored after temp unlock ends");
+            Check(SendMessage(form.Handle, 0x0084, IntPtr.Zero, IntPtr.Zero) == new IntPtr(-1), "WM_NCHITTEST returns HTTRANSPARENT while click-through is active");
+
+            // Simulated interrupted drag -> WM_CANCELMODE must clear dragging and re-engage click-through
+            form.GetType().GetField("dragging", Private).SetValue(form, true);
+            form.EvaluateClickThroughTick(false);
+            Check(!form.IsClickThroughActive, "active drag suspends click-through");
+            SendMessage(form.Handle, 0x001F, IntPtr.Zero, IntPtr.Zero); // WM_CANCELMODE
+            Application.DoEvents();
+            Check(!(bool)Field(form, "dragging") && form.IsClickThroughActive && (ReadNativeExStyle(form.Handle) & WS_EX_TRANSPARENT) != 0, "WM_CANCELMODE resets stuck drag state and re-locks click-through");
+
+            // Verify Control Center Placement widget panel exposes opacity, text tone (visible at <=50%), and click-through rows
+            owner.ShowControlCenter(ControlCenterPage.Placement);
+            var cc = owner.ActiveControlCenter;
+            cc.Size = new Size(1040, 740);
+            cc.SelectPlacementCard(1);
+            Application.DoEvents();
+            Check(cc.Controls.Find("WidgetBackgroundOpacityRow", true).Length == 1, "Control Center exposes WidgetBackgroundOpacityRow");
+            Check(cc.Controls.Find("WidgetTextToneRow", true).Length == 1, "Control Center exposes WidgetTextToneRow when background opacity <= 50%");
+            Check(cc.Controls.Find("WidgetClickThroughRow", true).Length == 1, "Control Center exposes WidgetClickThroughRow");
+
+            string shotDir = Path.Combine(output, "t50-screenshots");
+            Directory.CreateDirectory(shotDir);
+            using (var ccBmp = new Bitmap(cc.Width, cc.Height)) {
+                cc.DrawToBitmap(ccBmp, new Rectangle(0, 0, cc.Width, cc.Height));
+                string ccShot = Path.Combine(shotDir, "widget-control-center-transparent.png");
+                ccBmp.Save(ccShot, ImageFormat.Png);
+                Check(File.Exists(ccShot) && new FileInfo(ccShot).Length > 2000, "Control Center transparent widget settings screenshot rendered");
+            }
+            cc.Close();
+            Application.DoEvents();
+
+            // Disable click-through -> native bit immediately cleared
+            var off = DeviceSettings.Current;
+            off.DesktopWidget.ClickThrough = false;
+            owner.SavePreferences(off);
+            owner.ConfigurationChanged(false);
+            Application.DoEvents();
+            Check(!form.IsClickThroughActive && (ReadNativeExStyle(form.Handle) & WS_EX_TRANSPARENT) == 0, "disabling ClickThrough clears native WS_EX_TRANSPARENT immediately");
+
+            owner.ExitThread();
+        }
     }
 
     [STAThread]
@@ -507,6 +788,7 @@ static class DesktopWidgetTests {
         Run("layered display watch fullscreen/maximized state machine", DisplayWatchStateMachine);
         Run("live widget lifecycle and LayeredSurface commits", LiveWidgetLifecycleAndSurface);
         Run("expanded widget DPI/audio quick actions and hot-unplug fallback", QuickActionsHitTestAndLiveDispatch);
+        Run("transparent background and click-through zero-lockout behavior", TransparentAndClickThroughBehavior);
         Run("rendered widget showcase PNG", RenderWidgetShowcase);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
