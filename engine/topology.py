@@ -547,7 +547,19 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3554, 0xFB26, 0xFF02, 0x0002),
                     (0x3554, 0xFB3E, 0xFF02, 0x0002),
                     (0x3554, 0xFB49, 0xFF02, 0x0002),
+                    (0x3554, 0xFB4A, 0xFF02, 0x0002),
+                    (0x3554, 0xFB4B, 0xFF02, 0x0002),
+                    (0x3554, 0xFB52, 0xFF02, 0x0002),
+                    (0x3554, 0xFB54, 0xFF02, 0x0002),
+                    (0x3554, 0xFB58, 0xFF02, 0x0002),
+                    (0x391D, 0x102D, 0xFF02, 0x0002),
+                    (0x391D, 0x1039, 0xFF02, 0x0002),
+                    (0x391D, 0x1A05, 0xFF02, 0x0002),
                     (0x391D, 0x1A1A, 0xFF02, 0x0002),
+                    (0x391D, 0x1A2F, 0xFF02, 0x0002),
+                    (0x391D, 0x1A30, 0xFF02, 0x0002),
+                    (0x391D, 0x1A31, 0xFF02, 0x0002),
+                    (0x391D, 0x1A32, 0xFF02, 0x0002),
                     (0x41E4, 0x2001, 0xFF04, 0x0002),
                     (0x41E4, 0x2001, 0xFF02, 0x0002),
                     (0x41E4, 0x2004, 0xFF02, 0x0002),
@@ -565,7 +577,10 @@ def discover(paths, excluded=(), *, full=False):
                         (0x3837, 0x1016),
                         (0x373B, 0x11DC), (0x373B, 0x1216), (0x373B, 0x12F5),
                         (0x41E4, 0x2001), (0x41E4, 0x2004), (0x3554, 0xFA09), (0x3554, 0xFB26),
-                        (0x3554, 0xFB3E), (0x3554, 0xFB49), (0x391D, 0x1A1A)):
+                        (0x3554, 0xFB3E), (0x3554, 0xFB49),
+                        (0x3554, 0xFB4A), (0x3554, 0xFB4B), (0x3554, 0xFB52), (0x3554, 0xFB54), (0x3554, 0xFB58),
+                        (0x391D, 0x102D), (0x391D, 0x1039), (0x391D, 0x1A05), (0x391D, 0x1A1A),
+                        (0x391D, 0x1A2F), (0x391D, 0x1A30), (0x391D, 0x1A31), (0x391D, 0x1A32)):
                     # The alternate 1018 collection is useful only at 4D/64.
                     # Do not repeatedly open a known 41-byte/zero-capacity TLC
                     # for raw metadata. Keep all prior primary/provider gates.
@@ -823,8 +838,17 @@ def discover(paths, excluded=(), *, full=False):
                 info.update(battery_caps(hid, data, caps))
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info[k] is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and (attrs.vendor, attrs.product) == (0x05AC, 0x024F)
+                    and info["product_string"] in ("2.4G Wireless Receiver", "MCHOSE 2.4G Wireless")
+                    and (caps.page, caps.usage) in ((0xFF04, 0x0002), (0xFF02, 0x0002))):
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info.get(key) is not None
+                                    for key in ("input_report_sizes", "output_report_sizes"))
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
-                    (0x3837, 0x4245, 0xFF01, 0x0010) and info["product_string"] == "MCHOSE G3 V2"
+                    (0x3837, 0x4245, 0xFF01, 0x0010)
+                    and info["product_string"] in ("MCHOSE G3 V2", "MCHOSE G3 A")
                     and caps.input == caps.output == 65):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))

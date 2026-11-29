@@ -199,7 +199,7 @@ class MchoseByKeyboardTests(unittest.TestCase):
 
     def test_caps_identity_collection_or_uniqueness_defects_prevent_all_io(self):
         defects = [dict(vendor_id=0x258A), dict(product_id=0xFA07),
-                   dict(vendor_id=0x05AC, product_id=0x024F), dict(usage_page=0xFF02),
+                   dict(vendor_id=0x05AC, product_id=0x0250), dict(usage_page=0xFF02),
                    dict(usage=1), dict(path=b""), dict(physical_id="collection:unknown")]
         for direction in ("input", "output"):
             defects += [{direction + "_report_length": size} for size in (None, 19, 21, 64)]

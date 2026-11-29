@@ -138,7 +138,7 @@ PROVIDER_VIDS = {
     "inphic": (0x7768,),
     "mchose_qhw_keyboard": (0x3837,), "mchose_glw_keyboard": (0x3837,), "mchose_k99v3": (0x3837,),
     "mchose_v9pro2": (0x3837,),
-    "mchose_by_keyboard": (0x3554, 0x41E4),
+    "mchose_by_keyboard": (0x05AC, 0x3554, 0x41E4),
     "hyperx_cloud3": (0x03F0,), "hyperx": (0x03F0,), "keychron": (0x3434,),
     "hyperx_cloud_flight": (0x0951,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710, 0x391D), "jbl": (0x0ECB,),
