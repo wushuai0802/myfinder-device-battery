@@ -115,8 +115,8 @@ static class ThemeTests {
         using(var f=new Fixture()){
             var rows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=100},false);
             string actual=String.Join("|",rows.FindAll(delegate(PopupControl row){return row.Id!=6;}).ConvertAll(delegate(PopupControl row){return row.Text;}).ToArray());
-            Check(actual=="显示|外观|配色|布局|字号|托盘图标|桌面常驻显示|减弱动效|提醒|低电量提醒|提醒阈值|数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复","preference sections and order");
-            foreach(string name in new[]{"显示","提醒","数据","设备识别","更新"}){
+            Check(actual=="显示|外观|配色|布局|字号|托盘图标|桌面常驻显示|减弱动效|提醒|低电量提醒|提醒阈值|启动|开机自启|数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复","preference sections and order");
+            foreach(string name in new[]{"显示","提醒","启动","数据","设备识别","更新"}){
                 var row=rows.Find(delegate(PopupControl c){return c.Text==name;});Check(row.Information&&row.Id<0&&row.Rect.Height>=29&&row.Rect.Height<=31,"section is 30px information (24px label + 6px top breathing room)");Check(PopupPages.Hit(rows,new PointF(row.Rect.X+10,row.Rect.Y+10))==null&&PopupPages.FindStable(rows,row.StableKey)==null,"section cannot be hit or focused");
             }
             foreach(int count in new[]{2,3,7}){
@@ -125,7 +125,7 @@ static class ThemeTests {
                     rows=PopupPages.Build(f.Owner,nav,false);var size=PopupPages.SizeFor(rows);float bottom=0;foreach(var row in rows){Check(row.Rect.Bottom<=size.Height&&row.Rect.Top>=bottom,"paged rows fit without overlap");bottom=row.Rect.Bottom;if(row.Id!=6&&row.Id!=7&&row.Id!=8)seen.Add(row.Text);}
                     var next=rows.Find(delegate(PopupControl c){return c.Id==8;});if(next==null)break;nav.Offset+=count;
                 }
-                Check(seen.Count==22,"every grouped preference remains reachable at "+count);
+                Check(seen.Count==24,"every grouped preference remains reachable at "+count);
             }
         }
     }
