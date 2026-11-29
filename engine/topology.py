@@ -458,6 +458,21 @@ def discover(paths, excluded=(), *, full=False):
                     info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                     _descriptor_fallback(info, caps, ("input", "output"))
                     caps_complete = reports_proven(info)
+            if caps_complete and attrs.vendor == 0x38B1 and (caps.page, caps.usage) == (0xFF00, 0x0001):
+                from providers.ikf_headset import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
+            if (caps_complete and attrs.vendor == 0x36B0 and (caps.page, caps.usage) == (0xFF60, 0x0061)
+                    and caps.input == caps.output == 65):
+                from providers.pmo_keyboard import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
             if caps_complete and attrs.vendor == 0x046A and attrs.product in (0x01E0, 0x01DE) and (
                     caps.page, caps.usage) == (0xFF1C, 0x0092):
                 from mchose_keyboard_hid import keyboard_caps
@@ -559,6 +574,7 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3554, 0xFB52, 0xFF02, 0x0002),
                     (0x3554, 0xFB54, 0xFF02, 0x0002),
                     (0x3554, 0xFB58, 0xFF02, 0x0002),
+                    (0x3554, 0xF54F, 0xFF02, 0x0002),
                     (0x391D, 0x102D, 0xFF02, 0x0002),
                     (0x391D, 0x1039, 0xFF02, 0x0002),
                     (0x391D, 0x1A05, 0xFF02, 0x0002),
@@ -586,6 +602,7 @@ def discover(paths, excluded=(), *, full=False):
                         (0x41E4, 0x2001), (0x41E4, 0x2004), (0x3554, 0xFA09), (0x3554, 0xFB26),
                         (0x3554, 0xFB3E), (0x3554, 0xFB49),
                         (0x3554, 0xFB4A), (0x3554, 0xFB4B), (0x3554, 0xFB52), (0x3554, 0xFB54), (0x3554, 0xFB58),
+                        (0x3554, 0xF54F),
                         (0x391D, 0x102D), (0x391D, 0x1039), (0x391D, 0x1A05), (0x391D, 0x1A1A),
                         (0x391D, 0x1A2F), (0x391D, 0x1A30), (0x391D, 0x1A31), (0x391D, 0x1A32)):
                     # The alternate 1018 collection is useful only at 4D/64.

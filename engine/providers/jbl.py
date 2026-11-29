@@ -27,6 +27,7 @@ from .base import DeviceStatus, Provider, hexdump, log
 
 JBL_VID = 0x0ECB
 JBL_PID_QUANTUM910 = 0x2088
+JBL_PID_QUANTUM_TWS = 0x208A
 
 USAGE_PAGE = 0xFF13             # the receiver's vendor collection
 USAGE = 0x0001
@@ -48,6 +49,7 @@ PROBE_LISTEN_S = 10.0
 
 PIDS = {
     JBL_PID_QUANTUM910: "JBL Quantum 910 Wireless",
+    JBL_PID_QUANTUM_TWS: "JBL Quantum TWS",  # #1234; receive-only FF13:0001 candidate; C / 待实机验证
 }
 
 
@@ -153,7 +155,7 @@ class JblProvider(Provider):
         self._readers: Dict[bytes, _Reader] = {}
         self._listen_first = listen_first     # seconds the first poll waits for a level (probe)
 
-    def _pick(self, infos: List[dict]) -> Optional[dict]:
+    def _pick(self, infos: List[dict], *, strict_usage: bool = False) -> Optional[dict]:
         # pick the collection by usage, never by interface number or position: a
         # reporter's dump of a real receiver shows exactly one vendor collection,
         # 0ecb:2088 as ff13:0001 on interface 5, while the Linux reference reaches the
@@ -161,6 +163,9 @@ class JblProvider(Provider):
         for d in infos:
             if d.get("usage_page") == USAGE_PAGE and d.get("usage") == USAGE:
                 return d
+        if strict_usage:
+            self._diag.append(f"  no {USAGE_PAGE:04x}:{USAGE:04x} collection; not opened")
+            return None
         self._diag.append(f"  no {USAGE_PAGE:04x}:{USAGE:04x} collection among {len(infos)}; "
                           f"using the first")
         return infos[0] if infos else None
@@ -198,7 +203,7 @@ class JblProvider(Provider):
             mine = [d for d in infos if d["product_id"] == pid]
             if not mine:
                 continue
-            d = self._pick(mine)
+            d = self._pick(mine, strict_usage=(pid == JBL_PID_QUANTUM_TWS))
             if d is None:
                 continue
             name = PIDS[pid]
@@ -209,6 +214,8 @@ class JblProvider(Provider):
                               f"iface={d.get('interface_number')} "
                               f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
             level = self._listen(path)
+            if pid == JBL_PID_QUANTUM_TWS and level == 0:
+                level = None  # Ignore 0% placeholder on unverified TWS variant
             if level is not None:
                 self._last[path] = level
                 out.append(DeviceStatus(key, name, level, False, True, "jbl", kind="headset"))

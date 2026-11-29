@@ -136,13 +136,18 @@ VGN_Y2_STRICT_IDS = frozenset((
     (0x391D, 0x1A31),
     (0x391D, 0x1A32),
 ))
+THUNDEROBOT_STRICT_IDS = frozenset((
+    (0x3554, 0xF54F),  # #1234 / #607 Thunderobot ML6PRO 8K receiver; strict Report 08/17B
+))
 STRICT_REPORT8_PREFIXES = {
-    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in VGN_Y2_STRICT_IDS},
+    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in (VGN_Y2_STRICT_IDS | THUNDEROBOT_STRICT_IDS)},
     FB3E_ID: FB3E_KEY_PREFIX,
     FB49_ID: FB49_KEY_PREFIX,
     F3_MASTERGT_ID: F3_MASTERGT_KEY_PREFIX,
 }
-_GENERIC_RECEIVER_NAMES = frozenset(("vgn usb receiver", "2.4g wireless receiver", "wireless receiver"))
+_GENERIC_RECEIVER_NAMES = frozenset((
+    "vgn usb receiver", "2.4g wireless receiver", "2.4g wireless 8k receiver", "wireless receiver",
+))
 # Exact N9 identities use serial/Bolutek, never the broad ATK mouse fallback.
 ATK_HEADSET_PIDS = {0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6}
 # Dedicated ATK HECHI mouse (FFA0:0002) and HFD keyboard (FF60:0061) PIDs
@@ -227,6 +232,7 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xF505: "VGN Dragonfly 4K Receiver",  # maintainer's VGN F1 Pro, 2026-11-05
         0xF503: "VGN F1 Moba F503",  # #592 user capture; C / 待实机验证
         0xF506: "VGN F1 MOBA",  # #644; official VGN HUB FF02/report-8 route
+        0xF54F: "Thunderobot ML6PRO",  # #1234 / #607; strict FF02/report-8 17B candidate; C / 待实机验证
         0xFB3E: "VGN 2.4G 接收器 (FB3E)",  # Shared by multiple mouse models, #733 / #802.
         0xFB49: "VGN DragonFly F2 Ultra+",  # #1217; official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB4A: "VGN UFO Pro",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
@@ -1182,7 +1188,7 @@ class PulsarProvider(Provider):
                         continue
                     key = STRICT_REPORT8_PREFIXES[(vid, pid)] + d["physical_id"]
                     present.add(key)
-                    if (vid, pid) in VGN_Y2_STRICT_IDS:
+                    if (vid, pid) in VGN_Y2_STRICT_IDS or (vid, pid) in THUNDEROBOT_STRICT_IDS:
                         product_name = str(d.get("product_string") or "").strip()
                         if (vid, pid) == FB49_ID and product_name:
                             name = product_name
