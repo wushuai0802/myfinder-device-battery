@@ -1140,7 +1140,7 @@ namespace AtkBatteryTray {
             AccessibleName = (entry.DisplayName ?? entry.FileName) + "桌面插件皮肤";
             AccessibleRole = AccessibleRole.RadioButton;
             Name = "SkinGalleryCard_" + Path.GetFileNameWithoutExtension(entry.FileName ?? "skin");
-            Height = 96;
+            Height = 106;
             Dock = DockStyle.Fill;
             Margin = Padding.Empty;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -1172,24 +1172,26 @@ namespace AtkBatteryTray {
             Color surface = VisualDesign.HighContrast
                 ? (selected ? palette.Selected : palette.Card)
                 : (hovered ? palette.RaisedSurface : palette.Card);
-            CompactRenderer.Fill(g, card, surface, 10f);
+            CompactRenderer.Fill(g, card, surface, 11f);
 
+            Color emerald = ThemePalette.LevelColor(90, dark);
             if (selected && !VisualDesign.HighContrast) {
-                CompactRenderer.Fill(g, card, Color.FromArgb(dark ? 22 : 14, palette.Accent), 10f);
+                Color tint = pluginRunning ? emerald : palette.Accent;
+                CompactRenderer.Fill(g, card, Color.FromArgb(dark ? 20 : 12, tint), 11f);
             }
 
             Color borderColor = selected
-                ? (VisualDesign.HighContrast ? palette.SelectedForeground : palette.Accent)
-                : (VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 62 : 76, palette.Border));
-            using (var borderPath = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, 10f))
+                ? (VisualDesign.HighContrast ? palette.SelectedForeground : (pluginRunning ? Color.FromArgb(dark ? 195 : 210, emerald) : Color.FromArgb(dark ? 175 : 190, palette.Accent)))
+                : (VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(hovered ? (dark ? 96 : 112) : (dark ? 54 : 68), palette.Border));
+            using (var borderPath = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, 11f))
             using (var borderPen = new Pen(borderColor, selected ? 1.6f : 1f)) {
                 g.DrawPath(borderPen, borderPath);
             }
 
-            var thumbRect = new RectangleF(12f, 12f, 94f, Math.Max(40f, Height - 24f));
+            var thumbRect = new RectangleF(12f, 12f, 108f, Math.Max(48f, Height - 24f));
             DrawMiniPreview(g, thumbRect, entry.FileName ?? "", dark, palette);
 
-            float textX = thumbRect.Right + 12f;
+            float textX = thumbRect.Right + 13f;
             float textRight = Width - 12f;
             float textW = Math.Max(40f, textRight - textX);
 
@@ -1198,38 +1200,65 @@ namespace AtkBatteryTray {
                 : (entry.IsUserCustom ? "自定义" : null);
             float badgeW = 0f;
             if (!String.IsNullOrEmpty(badgeText)) {
-                badgeW = 48f;
-                var badgeRect = new RectangleF(textRight - badgeW, 12f, badgeW, 19f);
+                bool showLiveDot = selected && pluginRunning && !VisualDesign.HighContrast;
+                badgeW = showLiveDot ? 58f : 48f;
+                var badgeRect = new RectangleF(textRight - badgeW, 12f, badgeW, 20f);
                 Color badgeBg = selected
                     ? (pluginRunning
-                        ? Color.FromArgb(dark ? 42 : 28, ThemePalette.LevelColor(90, dark))
-                        : Color.FromArgb(dark ? 46 : 26, palette.Accent))
-                    : Color.FromArgb(dark ? 36 : 22, palette.Foreground);
+                        ? Color.FromArgb(dark ? 42 : 26, emerald)
+                        : Color.FromArgb(dark ? 34 : 18, palette.Accent))
+                    : Color.FromArgb(dark ? 32 : 18, palette.Foreground);
                 Color badgeFg = selected
-                    ? (pluginRunning ? ThemePalette.LevelColor(90, dark) : palette.Accent)
+                    ? (pluginRunning ? emerald : palette.Foreground)
                     : ControlCenterTokens.SecondaryText(palette, dark);
                 if (VisualDesign.HighContrast) {
                     badgeBg = palette.Card;
                     badgeFg = palette.Foreground;
                 }
-                CompactRenderer.Fill(g, badgeRect, badgeBg, 9.5f);
-                CompactRenderer.DrawLabel(g, badgeText, badgeRect, 10.5f, true, badgeFg, StringAlignment.Center);
+                CompactRenderer.Fill(g, badgeRect, badgeBg, 10f);
+                if (!VisualDesign.HighContrast && selected) {
+                    using (var bp = VisualDesign.RoundRect(badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, 10f))
+                    using (var pen = new Pen(Color.FromArgb(dark ? 72 : 54, pluginRunning ? emerald : palette.Accent), 0.9f)) {
+                        g.DrawPath(pen, bp);
+                    }
+                }
+                if (showLiveDot) {
+                    using (var dotB = new SolidBrush(emerald)) {
+                        g.FillEllipse(dotB, badgeRect.X + 8f, badgeRect.Y + 7f, 5.5f, 5.5f);
+                    }
+                    CompactRenderer.DrawLabel(g, badgeText, new RectangleF(badgeRect.X + 15f, badgeRect.Y, badgeRect.Width - 19f, badgeRect.Height), 10.5f, true, badgeFg, StringAlignment.Center);
+                } else {
+                    CompactRenderer.DrawLabel(g, badgeText, badgeRect, 10.5f, true, badgeFg, StringAlignment.Center);
+                }
             }
 
             Color titleColor = VisualDesign.HighContrast && selected ? palette.SelectedForeground : palette.Foreground;
             Color secColor = VisualDesign.HighContrast && selected ? palette.SelectedForeground : ControlCenterTokens.SecondaryText(palette, dark);
             string title = String.IsNullOrWhiteSpace(entry.DisplayName) ? Path.GetFileNameWithoutExtension(entry.FileName ?? "") : entry.DisplayName;
             float titleW = Math.Max(30f, textW - (badgeW > 0f ? badgeW + 6f : 0f));
-            CompactRenderer.DrawLabel(g, title, new RectangleF(textX, 11f, titleW, 20f), 13f, true, titleColor, StringAlignment.Near);
+            CompactRenderer.DrawLabel(g, title, new RectangleF(textX, 11f, titleW, 21f), 13.5f, true, titleColor, StringAlignment.Near);
 
+            // Subtle micro-pill tag chip
             string tag = String.IsNullOrWhiteSpace(entry.Tag) ? (entry.IsUserCustom ? "自定义 JSON" : "内置皮肤") : entry.Tag;
-            CompactRenderer.DrawLabel(g, tag, new RectangleF(textX, 32f, textW, 15f), 10.5f, false, selected && !VisualDesign.HighContrast ? palette.Accent : secColor, StringAlignment.Near);
+            using (var tagFont = new Font("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel)) {
+                SizeF tagSz = g.MeasureString(tag, tagFont);
+                float chipW = Math.Min(textW, Math.Max(46f, tagSz.Width + 10f));
+                var chipRect = new RectangleF(textX, 35f, chipW, 18f);
+                if (!VisualDesign.HighContrast) {
+                    CompactRenderer.Fill(g, chipRect, Color.FromArgb(dark ? 20 : 12, palette.Foreground), 5f);
+                    using (var cp = VisualDesign.RoundRect(chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height, 5f))
+                    using (var pen = new Pen(Color.FromArgb(dark ? 28 : 20, palette.Foreground), 0.8f)) {
+                        g.DrawPath(pen, cp);
+                    }
+                }
+                CompactRenderer.DrawLabel(g, tag, chipRect, 10f, false, secColor, StringAlignment.Center);
+            }
 
             string desc = String.IsNullOrWhiteSpace(entry.Description) ? entry.FileName : entry.Description;
             using (var descFont = new Font("Segoe UI", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var descBrush = new SolidBrush(secColor))
             using (var sf = new StringFormat(StringFormatFlags.LineLimit) { Trimming = StringTrimming.EllipsisWord }) {
-                g.DrawString(desc, descFont, descBrush, new RectangleF(textX, 49f, textW, Math.Max(28f, Height - 58f)), sf);
+                g.DrawString(desc, descFont, descBrush, new RectangleF(textX, 58f, textW, Math.Max(30f, Height - 66f)), sf);
             }
 
             if (Focused && ShowFocusCues) {
@@ -1239,7 +1268,7 @@ namespace AtkBatteryTray {
 
         static void DrawMiniPreview(Graphics g, RectangleF r, string fileName, bool dark, ThemePalette hostPalette) {
             if (VisualDesign.HighContrast) {
-                using (var p = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 7f))
+                using (var p = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f))
                 using (var pen = new Pen(hostPalette.Foreground, 1f)) {
                     g.DrawPath(pen, p);
                 }
@@ -1247,71 +1276,102 @@ namespace AtkBatteryTray {
                 return;
             }
             string key = (fileName ?? "").ToLowerInvariant();
-            using (var clip = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 7f)) {
+            using (var clip = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f)) {
                 var state = g.Save();
                 g.SetClip(clip);
 
                 if (key == "bento-glass.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(18, 28, 46), Color.FromArgb(11, 16, 30), 135f)) {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(20, 32, 54), Color.FromArgb(10, 15, 28), 145f)) {
                         g.FillRectangle(bg, r);
                     }
-                    Color[] rings = { Color.FromArgb(52, 211, 153), Color.FromArgb(99, 102, 241), Color.FromArgb(245, 158, 11), Color.FromArgb(244, 114, 182) };
+                    // Top header bar + mini status pill
+                    using (var dot = new SolidBrush(Color.FromArgb(52, 211, 153))) g.FillEllipse(dot, r.X + 7f, r.Y + 7f, 4f, 4f);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 7.5f, 22f, 3f), Color.FromArgb(170, 241, 245, 249), 1.5f);
+                    CompactRenderer.Fill(g, new RectangleF(r.Right - 36f, r.Y + 5.5f, 29f, 7f), Color.FromArgb(54, 56, 189, 248), 3.5f);
+
+                    Color[] rings = { Color.FromArgb(52, 211, 153), Color.FromArgb(56, 189, 248), Color.FromArgb(251, 113, 133), Color.FromArgb(52, 211, 153) };
+                    float[] sweeps = { 320f, 210f, 55f, 270f };
                     float tw = (r.Width - 18f) / 2f;
-                    float th = (r.Height - 18f) / 2f;
+                    float th = (r.Height - 25f) / 2f;
                     for (int i = 0; i < 4; i++) {
                         float cx = r.X + 6f + (i % 2) * (tw + 6f);
-                        float cy = r.Y + 6f + (i / 2) * (th + 6f);
-                        CompactRenderer.Fill(g, new RectangleF(cx, cy, tw, th), Color.FromArgb(30, 255, 255, 255), 4f);
-                        using (var pTrack = new Pen(Color.FromArgb(45, 255, 255, 255), 2.2f))
-                        using (var pArc = new Pen(rings[i], 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                            var rr = new RectangleF(cx + 5f, cy + (th - 14f) / 2f, 14f, 14f);
+                        float cy = r.Y + 16f + (i / 2) * (th + 4.5f);
+                        CompactRenderer.Fill(g, new RectangleF(cx, cy, tw, th), Color.FromArgb(26, 255, 255, 255), 5f);
+                        using (var tileBorder = VisualDesign.RoundRect(cx, cy, tw, th, 5f))
+                        using (var bp = new Pen(Color.FromArgb(30, 255, 255, 255), 0.7f)) g.DrawPath(bp, tileBorder);
+                        using (var pTrack = new Pen(Color.FromArgb(44, 255, 255, 255), 2.1f))
+                        using (var pArc = new Pen(rings[i], 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                            var rr = new RectangleF(cx + 5.5f, cy + (th - 14f) / 2f, 14f, 14f);
                             g.DrawEllipse(pTrack, rr);
-                            g.DrawArc(pArc, rr, -90f, 250f - i * 35f);
+                            g.DrawArc(pArc, rr, -90f, sweeps[i]);
                         }
-                        using (var bLine = new SolidBrush(Color.FromArgb(180, 241, 245, 249))) {
-                            g.FillRectangle(bLine, cx + 23f, cy + th * 0.42f, Math.Max(6f, tw - 27f), 3f);
-                        }
+                        CompactRenderer.Fill(g, new RectangleF(cx + 24f, cy + th * 0.34f, Math.Max(8f, tw - 30f), 3f), Color.FromArgb(195, 241, 245, 249), 1.5f);
+                        CompactRenderer.Fill(g, new RectangleF(cx + 24f, cy + th * 0.58f, Math.Max(6f, tw - 35f), 2.2f), Color.FromArgb(115, 148, 163, 184), 1f);
                     }
                 } else if (key == "daylight-glass.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(215, 232, 248), Color.FromArgb(240, 246, 255), 135f)) {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(212, 229, 248), Color.FromArgb(236, 244, 254), 145f)) {
                         g.FillRectangle(bg, r);
                     }
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 6f, r.Y + 6f, r.Width - 12f, r.Height - 12f), Color.FromArgb(228, 255, 255, 255), 6f);
-                    Color[] bars = { Color.FromArgb(37, 99, 235), Color.FromArgb(16, 185, 129), Color.FromArgb(245, 158, 11) };
-                    float[] pcts = { 0.86f, 0.68f, 0.42f };
+                    var inner = new RectangleF(r.X + 6f, r.Y + 5f, r.Width - 12f, r.Height - 10f);
+                    CompactRenderer.Fill(g, inner, Color.FromArgb(238, 255, 255, 255), 7f);
+                    using (var ip = VisualDesign.RoundRect(inner.X, inner.Y, inner.Width, inner.Height, 7f))
+                    using (var pen = new Pen(Color.FromArgb(42, 100, 116, 139), 0.8f)) g.DrawPath(pen, ip);
+                    using (var dot = new SolidBrush(Color.FromArgb(16, 185, 129))) g.FillEllipse(dot, inner.X + 7f, inner.Y + 6.5f, 4f, 4f);
+                    CompactRenderer.Fill(g, new RectangleF(inner.X + 14f, inner.Y + 7f, 28f, 3f), Color.FromArgb(200, 15, 23, 42), 1.5f);
+                    Color[] bars = { Color.FromArgb(16, 185, 129), Color.FromArgb(2, 132, 199), Color.FromArgb(220, 38, 38) };
+                    float[] pcts = { 0.88f, 0.58f, 0.22f };
                     for (int i = 0; i < 3; i++) {
-                        float y = r.Y + 15f + i * 16f;
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 13f, y, r.Width - 26f, 5.5f), Color.FromArgb(226, 232, 240), 2.5f);
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 13f, y, (r.Width - 26f) * pcts[i], 5.5f), bars[i], 2.5f);
+                        float y = inner.Y + 15f + i * 17f;
+                        CompactRenderer.Fill(g, new RectangleF(inner.X + 6f, y, inner.Width - 12f, 14f), Color.FromArgb(248, 250, 252), 4f);
+                        CompactRenderer.Fill(g, new RectangleF(inner.X + 9f, y + 3f, 8f, 8f), Color.FromArgb(226, 232, 240), 2.5f);
+                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 3.5f, 30f, 2.6f), Color.FromArgb(190, 15, 23, 42), 1.2f);
+                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 8.5f, inner.Width - 32f, 3f), Color.FromArgb(226, 232, 240), 1.5f);
+                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 8.5f, (inner.Width - 32f) * pcts[i], 3f), bars[i], 1.5f);
                     }
                 } else if (key == "nothing-matrix.json") {
-                    using (var bg = new SolidBrush(Color.FromArgb(16, 18, 21))) g.FillRectangle(bg, r);
-                    using (var red = new SolidBrush(Color.FromArgb(225, 29, 72))) g.FillEllipse(red, r.Right - 13f, r.Y + 8f, 5f, 5f);
-                    using (var dim = new SolidBrush(Color.FromArgb(72, 148, 163, 184)))
-                    using (var lit = new SolidBrush(Color.FromArgb(245, 248, 250))) {
-                        for (int row = 0; row < 2; row++) {
-                            float y = r.Y + 23f + row * 22f;
-                            for (int col = 0; col < 10; col++) {
-                                g.FillRectangle(col < (row == 0 ? 8 : 5) ? lit : dim, r.X + 10f + col * 7.4f, y, 5f, 11f);
-                            }
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(22, 23, 27), Color.FromArgb(13, 14, 17), 180f)) g.FillRectangle(bg, r);
+                    using (var red = new SolidBrush(Color.FromArgb(225, 29, 72))) g.FillEllipse(red, r.X + 8f, r.Y + 8f, 4.5f, 4.5f);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 16f, r.Y + 8.5f, 34f, 3f), Color.FromArgb(145, 161, 161, 170), 1.5f);
+                    using (var dotB = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) {
+                        for (int dr = 0; dr < 2; dr++) for (int dc = 0; dc < 5; dc++) g.FillEllipse(dotB, r.Right - 28f + dc * 4.2f, r.Y + 7f + dr * 4.2f, 2f, 2f);
+                    }
+                    using (var div = new Pen(Color.FromArgb(28, 255, 255, 255), 0.8f)) g.DrawLine(div, r.X + 8f, r.Y + 18f, r.Right - 8f, r.Y + 18f);
+                    Color[] rowColors = { Color.FromArgb(248, 250, 252), Color.FromArgb(56, 189, 248) };
+                    int[] litCounts = { 9, 6 };
+                    for (int row = 0; row < 2; row++) {
+                        float ry = r.Y + 24f + row * 25f;
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 7f, ry, r.Width - 14f, 21f), Color.FromArgb(16, 255, 255, 255), 5f);
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry + 4.5f, 36f, 2.8f), Color.FromArgb(190, 244, 244, 245), 1.2f);
+                        for (int col = 0; col < 10; col++) {
+                            Color segCol = col < litCounts[row] ? rowColors[row] : Color.FromArgb(34, 255, 255, 255);
+                            CompactRenderer.Fill(g, new RectangleF(r.X + 11f + col * 8.6f, ry + 11.5f, 6.2f, 5f), segCol, 2f);
                         }
                     }
                 } else if (key == "analog-rack.json") {
-                    using (var bg = new SolidBrush(Color.FromArgb(244, 242, 236))) g.FillRectangle(bg, r);
-                    using (var topBar = new SolidBrush(Color.FromArgb(228, 224, 214))) g.FillRectangle(topBar, r.X, r.Y, r.Width, 13f);
-                    using (var orange = new SolidBrush(Color.FromArgb(234, 88, 12))) g.FillEllipse(orange, r.X + 8f, r.Y + 4f, 5f, 5f);
-                    for (int i = 0; i < 2; i++) {
-                        var dial = new RectangleF(r.X + 10f + i * 40f, r.Y + 21f, 34f, 34f);
-                        using (var track = new Pen(Color.FromArgb(204, 198, 186), 3.2f))
-                        using (var arc = new Pen(i == 0 ? Color.FromArgb(234, 88, 12) : Color.FromArgb(30, 41, 59), 3.2f)) {
-                            g.DrawArc(track, dial, 135f, 270f);
-                            g.DrawArc(arc, dial, 135f, i == 0 ? 220f : 155f);
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(241, 239, 233), Color.FromArgb(224, 220, 210), 180f)) g.FillRectangle(bg, r);
+                    using (var orange = new SolidBrush(Color.FromArgb(234, 88, 12))) g.FillEllipse(orange, r.X + 7f, r.Y + 7f, 4f, 4f);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 7.5f, 34f, 2.8f), Color.FromArgb(165, 68, 64, 60), 1f);
+                    CompactRenderer.Fill(g, new RectangleF(r.Right - 22f, r.Y + 5.5f, 15f, 7f), Color.FromArgb(234, 88, 12), 2f);
+                    using (var div = new Pen(Color.FromArgb(36, 28, 25, 23), 0.8f)) g.DrawLine(div, r.X + 7f, r.Y + 16f, r.Right - 7f, r.Y + 16f);
+                    Color[] dialCols = { Color.FromArgb(41, 37, 36), Color.FromArgb(234, 88, 12), Color.FromArgb(220, 38, 38) };
+                    float[] dialSw = { 200f, 130f, 45f };
+                    float cw = (r.Width - 20f) / 3f;
+                    for (int i = 0; i < 3; i++) {
+                        float cx = r.X + 6f + i * (cw + 4f);
+                        CompactRenderer.Fill(g, new RectangleF(cx, r.Y + 21f, cw, r.Height - 27f), Color.FromArgb(185, 255, 255, 255), 5f);
+                        float d = Math.Min(22f, cw - 6f);
+                        var dial = new RectangleF(cx + (cw - d) / 2f, r.Y + 28f, d, d);
+                        using (var track = new Pen(Color.FromArgb(44, 28, 25, 23), 2.4f))
+                        using (var arc = new Pen(dialCols[i], 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                            g.DrawArc(track, dial, 155f, 230f);
+                            g.DrawArc(arc, dial, 155f, dialSw[i]);
                         }
+                        CompactRenderer.Fill(g, new RectangleF(cx + 4f, r.Bottom - 15f, cw - 8f, 3f), Color.FromArgb(110, 41, 37, 36), 1f);
                     }
                 } else if (key == "cyber-telemetry.json") {
-                    using (var bg = new SolidBrush(Color.FromArgb(8, 14, 24))) g.FillRectangle(bg, r);
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(6, 20, 34), Color.FromArgb(3, 11, 20), 180f)) g.FillRectangle(bg, r);
                     using (var cyanPen = new Pen(Color.FromArgb(34, 211, 238), 1.6f)) {
-                        float m = 6f, arm = 9f;
+                        float m = 5f, arm = 9f;
                         g.DrawLine(cyanPen, r.X + m, r.Y + m, r.X + m + arm, r.Y + m);
                         g.DrawLine(cyanPen, r.X + m, r.Y + m, r.X + m, r.Y + m + arm);
                         g.DrawLine(cyanPen, r.Right - m - arm, r.Y + m, r.Right - m, r.Y + m);
@@ -1321,51 +1381,68 @@ namespace AtkBatteryTray {
                         g.DrawLine(cyanPen, r.Right - m - arm, r.Bottom - m, r.Right - m, r.Bottom - m);
                         g.DrawLine(cyanPen, r.Right - m, r.Bottom - m - arm, r.Right - m, r.Bottom - m);
                     }
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 24f, r.Width - 28f, 5f), Color.FromArgb(34, 211, 238), 2f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 37f, (r.Width - 28f) * 0.65f, 5f), Color.FromArgb(245, 158, 11), 2f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 50f, (r.Width - 28f) * 0.42f, 5f), Color.FromArgb(52, 211, 153), 2f);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 11f, 36f, 2.5f), Color.FromArgb(200, 34, 211, 238), 1f);
+                    Color[] cCols = { Color.FromArgb(34, 211, 238), Color.FromArgb(251, 191, 36), Color.FromArgb(244, 63, 94) };
+                    int[] cLits = { 8, 5, 2 };
+                    for (int row = 0; row < 3; row++) {
+                        float ry = r.Y + 20f + row * 17.5f;
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry, r.Width - 22f, 14f), Color.FromArgb(115, 12, 35, 56), 2.5f);
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry + 2f, 2.2f, 10f), cCols[row], 1f);
+                        for (int s = 0; s < 8; s++) {
+                            Color sc = s < cLits[row] ? cCols[row] : Color.FromArgb(34, 34, 211, 238);
+                            CompactRenderer.Fill(g, new RectangleF(r.X + 17f + s * 9.5f, ry + 7.5f, 7f, 3.8f), sc, 1f);
+                        }
+                    }
                 } else if (key == "mond-minimal.json") {
                     using (var bg = new LinearGradientBrush(r, Color.FromArgb(34, 58, 86), Color.FromArgb(148, 112, 98), 145f)) {
                         g.FillRectangle(bg, r);
                     }
-                    CompactRenderer.DrawLabel(g, "86", new RectangleF(r.X + 6f, r.Y + 14f, 38f, 28f), 19f, false, Color.White, StringAlignment.Center);
-                    using (var div = new Pen(Color.FromArgb(140, 255, 255, 255), 1f)) {
-                        g.DrawLine(div, r.X + r.Width * 0.5f, r.Y + 18f, r.X + r.Width * 0.5f, r.Bottom - 18f);
+                    float half = r.Width * 0.5f;
+                    CompactRenderer.DrawLabel(g, "94%", new RectangleF(r.X + 3f, r.Y + 14f, half - 5f, 26f), 17f, false, Color.White, StringAlignment.Center);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + (half - 20f) / 2f, r.Y + 42f, 20f, 2f), Color.FromArgb(52, 211, 153), 1f);
+                    CompactRenderer.DrawLabel(g, "MOUSE", new RectangleF(r.X + 3f, r.Y + 48f, half - 5f, 14f), 8f, true, Color.FromArgb(230, 255, 255, 255), StringAlignment.Center);
+
+                    using (var div = new Pen(Color.FromArgb(125, 255, 255, 255), 0.9f)) {
+                        g.DrawLine(div, r.X + half, r.Y + 18f, r.X + half, r.Bottom - 18f);
                     }
-                    CompactRenderer.DrawLabel(g, "64", new RectangleF(r.X + r.Width * 0.5f + 2f, r.Y + 14f, 38f, 28f), 19f, false, Color.White, StringAlignment.Center);
-                    CompactRenderer.DrawLabel(g, "MOUSE   KB", new RectangleF(r.X + 4f, r.Bottom - 22f, r.Width - 8f, 14f), 8.5f, true, Color.FromArgb(225, 255, 255, 255), StringAlignment.Center);
+
+                    CompactRenderer.DrawLabel(g, "58%", new RectangleF(r.X + half + 2f, r.Y + 14f, half - 5f, 26f), 17f, false, Color.White, StringAlignment.Center);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + half + (half - 20f) / 2f, r.Y + 42f, 20f, 2f), Color.FromArgb(125, 211, 252), 1f);
+                    CompactRenderer.DrawLabel(g, "AUDIO", new RectangleF(r.X + half + 2f, r.Y + 48f, half - 5f, 14f), 8f, true, Color.FromArgb(230, 255, 255, 255), StringAlignment.Center);
                 } else if (key == "glass-minimal.json") {
                     using (var bg = new LinearGradientBrush(r, Color.FromArgb(32, 41, 58), Color.FromArgb(19, 25, 38), 135f)) {
                         g.FillRectangle(bg, r);
                     }
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 7f, r.Y + 23f, r.Width - 14f, 24f), Color.FromArgb(170, 15, 23, 42), 12f);
-                    using (var dot1 = new SolidBrush(Color.FromArgb(52, 211, 153))) g.FillEllipse(dot1, r.X + 15f, r.Y + 32f, 6f, 6f);
-                    using (var dot2 = new SolidBrush(Color.FromArgb(56, 189, 248))) g.FillEllipse(dot2, r.X + 49f, r.Y + 32f, 6f, 6f);
-                    CompactRenderer.DrawLabel(g, "86%", new RectangleF(r.X + 22f, r.Y + 26f, 26f, 18f), 9.5f, true, Color.White, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, "64%", new RectangleF(r.X + 56f, r.Y + 26f, 26f, 18f), 9.5f, true, Color.White, StringAlignment.Near);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 8f, r.Y + 27f, r.Width - 16f, 26f), Color.FromArgb(175, 15, 23, 42), 13f);
+                    using (var dot1 = new SolidBrush(Color.FromArgb(52, 211, 153))) g.FillEllipse(dot1, r.X + 16f, r.Y + 37f, 6f, 6f);
+                    using (var dot2 = new SolidBrush(Color.FromArgb(56, 189, 248))) g.FillEllipse(dot2, r.X + 56f, r.Y + 37f, 6f, 6f);
+                    CompactRenderer.DrawLabel(g, "94%", new RectangleF(r.X + 24f, r.Y + 31f, 30f, 18f), 10f, true, Color.White, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, "58%", new RectangleF(r.X + 64f, r.Y + 31f, 30f, 18f), 10f, true, Color.White, StringAlignment.Near);
                 } else if (key == "neon-hud-rings.json") {
                     using (var bg = new SolidBrush(Color.FromArgb(12, 16, 28))) g.FillRectangle(bg, r);
                     Color[] neon = { Color.FromArgb(52, 211, 153), Color.FromArgb(34, 211, 238), Color.FromArgb(245, 158, 11) };
                     for (int i = 0; i < 3; i++) {
-                        var rr = new RectangleF(r.X + 10f + i * 26f, r.Y + 24f, 22f, 22f);
-                        using (var p = new Pen(neon[i], 2.5f)) g.DrawArc(p, rr, -90f, 270f - i * 50f);
+                        var rr = new RectangleF(r.X + 12f + i * 30f, r.Y + 27f, 24f, 24f);
+                        using (var pt = new Pen(Color.FromArgb(38, 255, 255, 255), 2.4f)) g.DrawEllipse(pt, rr);
+                        using (var p = new Pen(neon[i], 2.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawArc(p, rr, -90f, 285f - i * 65f);
                     }
                 } else if (key == "vertical-bars-card.json") {
                     using (var bg = new SolidBrush(Color.FromArgb(20, 24, 34))) g.FillRectangle(bg, r);
-                    float[] hs = { 38f, 28f, 18f };
+                    float[] hs = { 42f, 30f, 18f };
                     Color[] cs = { Color.FromArgb(52, 211, 153), Color.FromArgb(96, 165, 250), Color.FromArgb(251, 191, 36) };
                     for (int i = 0; i < 3; i++) {
-                        float x = r.X + 18f + i * 22f;
-                        CompactRenderer.Fill(g, new RectangleF(x, r.Y + 14f, 12f, 44f), Color.FromArgb(40, 255, 255, 255), 3f);
-                        CompactRenderer.Fill(g, new RectangleF(x, r.Y + 58f - hs[i], 12f, hs[i]), cs[i], 3f);
+                        float x = r.X + 22f + i * 26f;
+                        CompactRenderer.Fill(g, new RectangleF(x, r.Y + 15f, 13f, 50f), Color.FromArgb(38, 255, 255, 255), 4f);
+                        CompactRenderer.Fill(g, new RectangleF(x, r.Y + 65f - hs[i], 13f, hs[i]), cs[i], 4f);
                     }
                 } else if (key == "desktop-corner-grid.json") {
                     using (var bg = new SolidBrush(Color.FromArgb(18, 22, 30))) g.FillRectangle(bg, r);
                     for (int i = 0; i < 4; i++) {
-                        float x = r.X + 8f + (i % 2) * 41f;
-                        float y = r.Y + 12f + (i / 2) * 26f;
-                        CompactRenderer.Fill(g, new RectangleF(x, y, 36f, 21f), Color.FromArgb(36, 255, 255, 255), 4f);
-                        CompactRenderer.Fill(g, new RectangleF(x + 4f, y + 14f, 24f - i * 3f, 3f), i == 3 ? Color.FromArgb(245, 158, 11) : Color.FromArgb(52, 211, 153), 1.5f);
+                        float x = r.X + 9f + (i % 2) * 47f;
+                        float y = r.Y + 13f + (i / 2) * 29f;
+                        CompactRenderer.Fill(g, new RectangleF(x, y, 42f, 23f), Color.FromArgb(32, 255, 255, 255), 5f);
+                        CompactRenderer.Fill(g, new RectangleF(x + 5f, y + 6f, 22f, 2.5f), Color.FromArgb(175, 226, 232, 240), 1f);
+                        CompactRenderer.Fill(g, new RectangleF(x + 5f, y + 15f, 29f - i * 4f, 3.2f), i == 3 ? Color.FromArgb(245, 158, 11) : Color.FromArgb(52, 211, 153), 1.5f);
                     }
                 } else {
                     using (var bg = new LinearGradientBrush(r, Color.FromArgb(24, 32, 48), Color.FromArgb(15, 23, 42), 135f)) {
@@ -1375,7 +1452,7 @@ namespace AtkBatteryTray {
                 }
                 g.Restore(state);
             }
-            using (var borderPath = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 7f))
+            using (var borderPath = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f))
             using (var pen = new Pen(Color.FromArgb(dark ? 48 : 34, hostPalette.Foreground), 1f)) {
                 g.DrawPath(pen, borderPath);
             }
@@ -2997,7 +3074,7 @@ namespace AtkBatteryTray {
                 Dock = DockStyle.Top,
                 ColumnCount = 2,
                 RowCount = Math.Max(1, rows),
-                Height = Math.Max(1, rows) * 106,
+                Height = Math.Max(1, rows) * 116,
                 BackColor = palette.WindowBackground,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
@@ -3005,7 +3082,7 @@ namespace AtkBatteryTray {
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
             for (int r = 0; r < rows; r++) {
-                grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 106f));
+                grid.RowStyles.Add(new RowStyle(SizeType.Absolute, 116f));
             }
             for (int i = 0; i < entries.Count; i++) {
                 var item = entries[i];
@@ -3023,7 +3100,12 @@ namespace AtkBatteryTray {
         }
 
         Control BuildDesktopPluginsPage() {
-            var root = CreatePageRoot("桌面插件", "常驻桌面的独立声明式 JSON 透明卡片插件，与内置悬浮小组件互不干扰，支持一键切换与热重载");
+            var widgetJumpBtn = CreateActionButton("内置悬浮小组件", delegate {
+                selectedPlacementCard = 1;
+                SelectPage(ControlCenterPage.Placement);
+            });
+            widgetJumpBtn.Name = "DesktopPluginsOpenWidgetButton";
+            var root = CreatePageRoot("桌面插件", "常驻桌面的独立声明式 JSON 透明卡片插件，与内置悬浮小组件互不干扰，支持一键切换与热重载", widgetJumpBtn);
             var pref = DeviceSettings.Current;
             string skinExe = SkinPluginLauncher.FindExecutable();
             bool skinRunning = SkinPluginLauncher.IsRunning();
@@ -3059,6 +3141,17 @@ namespace AtkBatteryTray {
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
+            var statusBadge = new ControlCenterBadge(
+                skinRunning ? "运行中" : (skinExe != null ? "未运行" : "未构建"),
+                palette,
+                dark,
+                subFont,
+                skinRunning ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted,
+                skinRunning,
+                true);
+            statusBadge.Margin = new Padding(0, 4, 10, 0);
+            statusBtns.Controls.Add(statusBadge);
+
             if (skinRunning) {
                 var rescueBtn = CreateActionButton("归位解锁", delegate {
                     SkinPluginLauncher.SendRescue();
@@ -3089,7 +3182,7 @@ namespace AtkBatteryTray {
             }
             statusBtns.PerformLayout();
             var skinBtnPref = statusBtns.GetPreferredSize(Size.Empty);
-            statusBtns.Size = new Size(Math.Max(92, skinBtnPref.Width + 4), Math.Max(30, skinBtnPref.Height));
+            statusBtns.Size = new Size(Math.Max(148, skinBtnPref.Width + 6), Math.Max(30, skinBtnPref.Height));
 
             string skinStatusSub = skinRunning
                 ? "运行中 · 当前皮肤：" + activeDisplayName + "（按住 Ctrl+左Alt 可临时解锁拖动）"
@@ -3222,6 +3315,7 @@ namespace AtkBatteryTray {
 
             sections.Add(CreateSectionHeading("窗口行为与自定义目录", 12));
             sections.Add(behaviorCard);
+            sections.Add(CreateSpacer(18));
 
             // DockStyle.Top stacks bottom-to-top in child index order; assign TabIndex top-to-bottom so initial focus stays at top
             int z = 0;
