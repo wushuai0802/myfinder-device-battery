@@ -1666,6 +1666,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.LowBatteryNotifications).Append('|').Append(pref.WarningThreshold).Append('|').Append(pref.BackgroundSeconds).Append('|');
             sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
+            sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
             sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
             sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|');
             if (owner.Audio != null && owner.Audio.Devices != null) {
@@ -3100,6 +3101,29 @@ namespace AtkBatteryTray {
             generalCard.Dock = DockStyle.Top;
             var genRows = new List<Control>();
 
+            string startupState = StartupDiagnostics.Describe();
+            bool startupEnabled = startupState == "已启用";
+            string startupSub = startupState == "已启用"
+                ? "当前：已启用 · 开机后自动在托盘静默运行"
+                : startupState == "Windows 已禁用"
+                    ? "当前：Windows 已禁用 · 请在任务管理器「启动应用」中重新启用"
+                    : startupState == "目标失效"
+                        ? "当前：目标失效（路径已变更）· 重新开启可自动修复指向当前程序"
+                        : startupState == "未设置"
+                            ? "当前：未设置 · 开启后将在 Windows 启动目录创建快捷方式"
+                            : "当前：无法确认 · 点击切换可尝试重新写入启动快捷方式";
+            var autoStartToggle = new ControlCenterToggle(palette, dark) { Checked = startupEnabled };
+            autoStartToggle.Name = "AutoStartToggle";
+            autoStartToggle.Toggled += delegate {
+                string nextState, msg;
+                StartupDiagnostics.TrySetEnabled(autoStartToggle.Checked, out nextState, out msg);
+                ShowNotice(msg);
+                RebuildCurrentPage();
+            };
+            var autoStartRow = CreateSettingRow("开机自启", startupSub, autoStartToggle, false);
+            autoStartRow.Name = "AutoStartSettingRow";
+            genRows.Add(autoStartRow);
+
             var probeToggle = new ControlCenterToggle(palette, dark) { Checked = pref.AutoDetectMoreDevices, Enabled = !owner.IsProbeToggleBusy };
             probeToggle.Toggled += delegate {
                 if (owner.IsProbeToggleBusy) return;
@@ -3116,7 +3140,7 @@ namespace AtkBatteryTray {
                     RebuildCurrentPage();
                 });
             };
-            genRows.Add(CreateSettingRow("自动识别更多设备", "实验功能 · 只发送读取电量的查询；更改后将重启读取组件", probeToggle, false));
+            genRows.Add(CreateSettingRow("自动识别更多设备", "实验功能 · 只发送读取电量的查询；更改后将重启读取组件", probeToggle, true));
 
             var stopped = owner.StoppedFamilyDevices;
             if (stopped.Count > 0) {
@@ -3392,6 +3416,32 @@ namespace AtkBatteryTray {
             var skinStatusRow = CreateSettingRow("透明皮肤伴生插件", skinStatusSub, statusBtns, false);
             skinStatusRow.Name = "SkinPluginStatusRow";
             skinRows.Add(skinStatusRow);
+
+            var skinAutoToggle = new ControlCenterToggle(palette, dark) { Checked = pref.SkinPluginAutoStart, Enabled = skinExe != null || pref.SkinPluginAutoStart };
+            skinAutoToggle.Name = "SkinPluginAutoStartToggle";
+            skinAutoToggle.Toggled += delegate {
+                if (skinAutoToggle.Checked) {
+                    if (SkinPluginLauncher.FindExecutable() == null) {
+                        skinAutoToggle.Checked = false;
+                        ShowNotice("未找到透明皮肤插件程序，无法开启随主程序自动启动");
+                        return;
+                    }
+                    UpdatePreference(delegate(AudioBindings p) {
+                        p.SkinPluginAutoStart = true;
+                        if (p.LocalApi == null) p.LocalApi = new LocalApiSettings();
+                        p.LocalApi.Enabled = true;
+                    });
+                    ShowNotice(owner.LocalApiRunning
+                        ? "已开启皮肤插件随主程序自动启动（已同步启用本机只读接口）"
+                        : "已开启随主程序自启，但本机只读接口未就绪：" + (owner.LocalApiError ?? "请检查端口占用"));
+                } else {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.SkinPluginAutoStart = false; });
+                    ShowNotice("已关闭皮肤插件随主程序自动启动（本机只读接口保持现状）");
+                }
+            };
+            var skinAutoRow = CreateSettingRow("随主程序自动启动", "主程序启动且本机只读接口就绪时自动拉起上次选定的透明皮肤", skinAutoToggle, true);
+            skinAutoRow.Name = "SkinPluginAutoStartRow";
+            skinRows.Add(skinAutoRow);
 
             if (discoveredSkins.Count > 0) {
                 int showCount = Math.Min(4, discoveredSkins.Count);

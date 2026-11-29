@@ -149,6 +149,7 @@ namespace AtkBattery {
         [DataMember(Order=35, EmitDefaultValue=false)] public TaskbarOverlaySettings TaskbarOverlay = new TaskbarOverlaySettings();
         [DataMember(Order=36, EmitDefaultValue=false)] public bool HideTrayIcon;
         [DataMember(Order=37, EmitDefaultValue=false)] public string UpdateInstallDirectory;
+        [DataMember(Order=38, EmitDefaultValue=false)] public bool SkinPluginAutoStart;
         [OnDeserializing] void Defaults(StreamingContext context) {
             Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
@@ -177,6 +178,7 @@ namespace AtkBattery {
             copy.TaskbarOverlay=TaskbarOverlay==null?new TaskbarOverlaySettings():TaskbarOverlay.Clone();
             copy.HideTrayIcon=HideTrayIcon;
             copy.UpdateInstallDirectory=UpdateInstallDirectory;
+            copy.SkinPluginAutoStart=SkinPluginAutoStart;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
