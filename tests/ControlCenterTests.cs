@@ -629,6 +629,22 @@ static class ControlCenterTests {
                 Check(rescueCount == 1, "rescue button broadcasts rescue signal");
                 Check(exitCount == 1, "stop button broadcasts graceful exit signal");
                 Check(openedDir == mockUserSkins && File.Exists(Path.Combine(mockUserSkins, "skin.schema.json")), "open folder creates user skins dir and copies skin.schema.json");
+
+                // Symmetric cross-navigation: Placement page header button jumps straight to DesktopPlugins page.
+                form.SelectPage(ControlCenterPage.Placement);
+                Application.DoEvents();
+                var toPluginsBtns = form.Controls.Find("PlacementOpenDesktopPluginsButton", true);
+                Check(toPluginsBtns.Length == 1 && toPluginsBtns[0].Text == "常驻桌面插件", "Placement page exposes symmetric header jump button to DesktopPlugins");
+                using (var bmp = new Bitmap(form.Width, form.Height)) {
+                    form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                    string file = Path.Combine(shotDir, "cc-placement-with-plugins-jump.png");
+                    bmp.Save(file, ImageFormat.Png);
+                    Check(File.Exists(file) && new FileInfo(file).Length > 2000, "rendered Placement page screenshot with DesktopPlugins jump button");
+                }
+                toPluginsBtns[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(toPluginsBtns[0], new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(form.CurrentPage == ControlCenterPage.DesktopPlugins, "clicking Placement header jump button opens DesktopPlugins page");
+
                 form.Close();
                 Application.DoEvents();
             }

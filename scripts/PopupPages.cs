@@ -69,9 +69,12 @@ namespace AtkBatteryTray {
         static string PlacementSummary(AudioBindings pref,bool shortPrompt) {
             bool widget=pref!=null&&pref.DesktopWidget!=null&&pref.DesktopWidget.Enabled;
             bool taskbar=pref!=null&&pref.TaskbarOverlay!=null&&pref.TaskbarOverlay.Enabled;
-            if(widget&&taskbar)return "桌面与任务栏";
+            bool plugin=SkinPluginLauncher.IsRunning();
+            int active=(widget?1:0)+(taskbar?1:0)+(plugin?1:0);
+            if(active>=2)return taskbar?"桌面与任务栏":"多处常驻";
             if(widget)return "桌面小组件";
             if(taskbar)return "任务栏电量";
+            if(plugin)return "桌面插件";
             return shortPrompt?"固定到桌面":"未开启";
         }
         static List<WirelessCard> TrayDevices(TrayContext owner){return WirelessLayout.Build(owner,0,100000,true).All.FindAll(delegate(WirelessCard card){return card.Id!="empty"&&!card.AudioOnly&&(card.Device!=null||card.NativeMouse||card.NativeHeadset);});}

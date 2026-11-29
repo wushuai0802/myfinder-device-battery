@@ -311,7 +311,13 @@ namespace AtkBatteryTray {
             if(id==PopupPages.StoppedDevicesEntryId){Go(PopupPage.StoppedDevices);return;}
             if(id==PopupPages.StopReadingEntryId){Go(PopupPage.ConfirmStopReading);return;}
             if(id==207){Go(PopupPage.DeviceMissing);return;}
-            if(id==PopupPages.ControlCenterEntryId||id==PopupPages.DesktopPlacementEntryId){if(!disposingPopup&&!Disposing&&!IsDisposed&&Visible)CloseAnimated();owner.ShowControlCenter(ControlCenterPage.Placement);return;}
+            if(id==PopupPages.ControlCenterEntryId||id==PopupPages.DesktopPlacementEntryId){
+                var pref=DeviceSettings.Current;
+                bool onlySkinPlugin=(pref==null||pref.DesktopWidget==null||!pref.DesktopWidget.Enabled)&&(pref==null||pref.TaskbarOverlay==null||!pref.TaskbarOverlay.Enabled)&&SkinPluginLauncher.IsRunning();
+                if(!disposingPopup&&!Disposing&&!IsDisposed&&Visible)CloseAnimated();
+                owner.ShowControlCenter(onlySkinPlugin?ControlCenterPage.DesktopPlugins:ControlCenterPage.Placement);
+                return;
+            }
             if(id==205){owner.RefreshAudioDevices();return;}
             if(id==257){navigation.SelectedDeviceKey=control.DeviceKey;var cards=WirelessLayout.Build(owner,0,100000,true).All;var card=cards.Find(delegate(WirelessCard item){return item.Id==control.DeviceKey;});navigation.SelectedDeviceName=card==null?control.Text:card.Name;Go(PopupPage.ManageDevice);return;}
             if(id==256){if(control.DeviceKey=="native:mouse")Go(PopupPage.Mouse);else if(control.DeviceKey=="native:headset")Go(PopupPage.Headset);else if(control.DeviceKey=="native:audio"){navigation.AudioDeviceKey=null;navigation.AudioDeviceName=null;Go(PopupPage.Audio);}else Go(PopupPage.Device);return;}
@@ -1217,7 +1223,10 @@ namespace AtkBatteryTray {
                 }
             };
             menu.Items.Add(unlockWidgetItem);
-            menu.Opening+=delegate {var dw=DeviceSettings.Current.DesktopWidget;unlockWidgetItem.Visible=dw!=null&&dw.Enabled&&dw.ClickThrough;};
+            var rescueSkinPluginItem=new ToolStripMenuItem("归位并解锁桌面插件"){Visible=false};
+            rescueSkinPluginItem.Click+=delegate {if(SkinPluginLauncher.IsRunning())SkinPluginLauncher.SendRescue();};
+            menu.Items.Add(rescueSkinPluginItem);
+            menu.Opening+=delegate {var dw=DeviceSettings.Current.DesktopWidget;unlockWidgetItem.Visible=dw!=null&&dw.Enabled&&dw.ClickThrough;rescueSkinPluginItem.Visible=SkinPluginLauncher.IsRunning();};
             var update=new ToolStripMenuItem("\u5237\u65b0");update.Click+=delegate {RefreshBattery();};menu.Items.Add(update);
             menu.Items.Add(audioSettingsMenu);menu.Opening+=delegate {BuildAudioSettingsMenu();};
             var settingsItem=new ToolStripMenuItem("设置");settingsItem.Click+=delegate {ShowSettings();};menu.Items.Add(settingsItem);
