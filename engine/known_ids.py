@@ -53,6 +53,7 @@ TABLES = {
     "mchose_by_keyboard": ("PIDS",),
     "moondrop": ("PIDS",),
     "sony_inzone": ("PIDS",),
+    "sony_gamepad": ("PIDS",),
     "zhuaudio": ("PIDS",),
     "g3m": ("PIDS",), "eweadn": ("PIDS",), "flydigi": ("PIDS",),
     "eweadn_s9pro": ("PIDS",),
