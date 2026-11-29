@@ -1,0 +1,628 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Text;
+using System.Threading;
+using Microsoft.Win32;
+
+namespace MyFinderSkinWidget {
+    internal enum ApiConnectionState {
+        WaitingForApi,
+        Connecting,
+        Connected,
+        Unauthorized,
+        Offline
+    }
+
+    [DataContract]
+    internal sealed class ApiSessionInfo {
+        [DataMember(Name = "schema")] public int Schema;
+        [DataMember(Name = "host")] public string Host;
+        [DataMember(Name = "port")] public int Port;
+        [DataMember(Name = "rpcUrl")] public string RpcUrl;
+        [DataMember(Name = "eventsUrl")] public string EventsUrl;
+        [DataMember(Name = "token")] public string Token;
+        [DataMember(Name = "pid")] public int Pid;
+        [DataMember(Name = "startedAtUtc")] public string StartedAtUtc;
+    }
+
+    internal static class LoopbackPortGuard {
+        const int AF_INET = 2;
+        const int TCP_TABLE_OWNER_PID_LISTENER = 3;
+        const int ERROR_INSUFFICIENT_BUFFER = 122;
+
+        [DllImport("iphlpapi.dll", SetLastError = true)]
+        static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct MIB_TCPROW_OWNER_PID {
+            public uint state;
+            public uint localAddr;
+            public uint localPort;
+            public uint remoteAddr;
+            public uint remotePort;
+            public uint owningPid;
+        }
+
+        // Defeats stale api-session.json port hijacking across local sessions:
+        // confirms the target PID is alive and owns the listening TCP socket on 127.0.0.1:<port> before sending Bearer token.
+        internal static bool VerifyLoopbackPortOwner(int port, int expectedPid, out string reason) {
+            reason = null;
+            if (port < 1024 || port > 65535) { reason = "invalid_port"; return false; }
+            if (expectedPid <= 0) { reason = "missing_pid"; return false; }
+            try {
+                using (var proc = Process.GetProcessById(expectedPid)) {
+                    if (proc.HasExited) { reason = "pid_exited"; return false; }
+                }
+            } catch (ArgumentException) {
+                reason = "pid_not_running";
+                return false;
+            } catch (InvalidOperationException) {
+                reason = "pid_exited";
+                return false;
+            } catch (Exception ex) {
+                // AccessDenied on cross-integrity check still means process exists; fall through to TCP table check.
+                reason = "pid_check_" + ex.GetType().Name;
+            }
+
+            int bufLen = 0;
+            uint res = GetExtendedTcpTable(IntPtr.Zero, ref bufLen, false, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+            if (res != ERROR_INSUFFICIENT_BUFFER || bufLen <= 0) {
+                reason = "tcp_table_probe_failed_" + res.ToString(CultureInfo.InvariantCulture);
+                return false;
+            }
+            IntPtr buffer = Marshal.AllocHGlobal(bufLen);
+            try {
+                res = GetExtendedTcpTable(buffer, ref bufLen, false, AF_INET, TCP_TABLE_OWNER_PID_LISTENER, 0);
+                if (res != 0) {
+                    reason = "tcp_table_read_failed_" + res.ToString(CultureInfo.InvariantCulture);
+                    return false;
+                }
+                int count = Marshal.ReadInt32(buffer);
+                int rowSize = Marshal.SizeOf(typeof(MIB_TCPROW_OWNER_PID));
+                IntPtr rowPtr = new IntPtr(buffer.ToInt64() + 4);
+                for (int i = 0; i < count; i++) {
+                    var row = (MIB_TCPROW_OWNER_PID)Marshal.PtrToStructure(rowPtr, typeof(MIB_TCPROW_OWNER_PID));
+                    rowPtr = new IntPtr(rowPtr.ToInt64() + rowSize);
+                    int localPort = ((int)(row.localPort & 0xFF) << 8) | (int)((row.localPort >> 8) & 0xFF);
+                    bool isLoopbackOrAny = row.localAddr == 0x0100007Fu || row.localAddr == 0u;
+                    if (localPort == port && isLoopbackOrAny && (int)row.owningPid == expectedPid) {
+                        reason = null;
+                        return true;
+                    }
+                }
+                reason = "port_owner_mismatch";
+                return false;
+            } finally {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+    }
+
+    internal sealed class LocalApiClient : IDisposable {
+        const int MaxEventBytes = 1024 * 1024;
+        const int MaxHeaderBytes = 16 * 1024;
+        const int SseReadTimeoutMs = 45000;
+        const int ConnectTimeoutMs = 3000;
+
+        static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false, true);
+
+        readonly string sessionFilePath;
+        readonly ManualResetEventSlim wakeSignal = new ManualResetEventSlim(false);
+        readonly object socketGate = new object();
+        readonly Random jitter = new Random();
+
+        Thread workerThread;
+        FileSystemWatcher sessionWatcher;
+        TcpClient activeTcp;
+        volatile bool running;
+        volatile bool disposed;
+        volatile bool powerResumePending;
+        string lastUnauthorizedToken;
+
+        internal event Action<ApiSnapshot> SnapshotReceived;
+        internal event Action<ApiConnectionState, string> StateChanged;
+
+        internal static string DefaultSessionPath {
+            get {
+                return Path.Combine(
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderDeviceBattery"),
+                    "api-session.json");
+            }
+        }
+
+        internal string SessionFilePath { get { return sessionFilePath; } }
+
+        internal LocalApiClient(string sessionFilePath = null) {
+            this.sessionFilePath = String.IsNullOrWhiteSpace(sessionFilePath) ? DefaultSessionPath : sessionFilePath;
+        }
+
+        internal void Start() {
+            if (disposed || running) return;
+            running = true;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
+            TryStartSessionWatcher();
+            workerThread = new Thread(RunLoop) { IsBackground = true, Name = "MyFinderSkinSseClient" };
+            workerThread.Start();
+        }
+
+        void TryStartSessionWatcher() {
+            try {
+                string dir = Path.GetDirectoryName(sessionFilePath);
+                if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+                var fsw = new FileSystemWatcher(dir) {
+                    IncludeSubdirectories = false,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime
+                };
+                fsw.Created += OnSessionDirEvent;
+                fsw.Changed += OnSessionDirEvent;
+                fsw.Renamed += OnSessionDirRenamed;
+                fsw.Deleted += OnSessionDirEvent;
+                fsw.Error += delegate { lastUnauthorizedToken = null; wakeSignal.Set(); };
+                fsw.EnableRaisingEvents = true;
+                sessionWatcher = fsw;
+            } catch (Exception ex) {
+                RaiseState(ApiConnectionState.WaitingForApi, "目录监听回退轮询: " + ex.GetType().Name);
+            }
+        }
+
+        void OnSessionDirEvent(object sender, FileSystemEventArgs e) {
+            if (e != null && String.Equals(e.Name, Path.GetFileName(sessionFilePath), StringComparison.OrdinalIgnoreCase)) {
+                lastUnauthorizedToken = null;
+                wakeSignal.Set();
+            }
+        }
+
+        void OnSessionDirRenamed(object sender, RenamedEventArgs e) {
+            if (e != null && (String.Equals(e.Name, Path.GetFileName(sessionFilePath), StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(e.OldName, Path.GetFileName(sessionFilePath), StringComparison.OrdinalIgnoreCase))) {
+                lastUnauthorizedToken = null;
+                wakeSignal.Set();
+            }
+        }
+
+        void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e) {
+            if (e != null && e.Mode == PowerModes.Resume) {
+                powerResumePending = true;
+                CloseActiveSocket();
+                wakeSignal.Set();
+            }
+        }
+
+        internal void TriggerReconnect() {
+            if (disposed) return;
+            lastUnauthorizedToken = null;
+            CloseActiveSocket();
+            wakeSignal.Set();
+        }
+
+        void CloseActiveSocket() {
+            TcpClient tcp;
+            lock (socketGate) {
+                tcp = activeTcp;
+                activeTcp = null;
+            }
+            if (tcp != null) {
+                try { tcp.Close(); } catch (Exception ex) { Debug.WriteLine("CloseActiveSocket: " + ex.Message); }
+            }
+        }
+
+        void RunLoop() {
+            int backoffMs = 1000;
+            while (running && !disposed) {
+                if (powerResumePending) {
+                    powerResumePending = false;
+                    // Give OS network stack & host process ~2s after wake before reconnecting.
+                    WaitInterruptible(2000 + jitter.Next(0, 600));
+                    if (!running || disposed) break;
+                }
+
+                if (sessionWatcher == null) TryStartSessionWatcher();
+
+                ApiSessionInfo session;
+                string readErr;
+                if (!TryReadSessionFile(sessionFilePath, out session, out readErr)) {
+                    RaiseState(ApiConnectionState.WaitingForApi, readErr ?? "等待 MyFinder 开启本机只读接口");
+                    WaitInterruptible(3000);
+                    continue;
+                }
+
+                // Prevent 401 hot-loop when token has not rotated yet
+                if (!String.IsNullOrEmpty(lastUnauthorizedToken) && lastUnauthorizedToken == session.Token) {
+                    RaiseState(ApiConnectionState.Unauthorized, "本机接口令牌已失效，等待刷新");
+                    WaitInterruptible(10000);
+                    continue;
+                }
+
+                string ownerErr;
+                if (!LoopbackPortGuard.VerifyLoopbackPortOwner(session.Port, session.Pid, out ownerErr)) {
+                    RaiseState(ApiConnectionState.Offline, "主程序接口未就绪 (" + (ownerErr ?? "stale_session") + ")");
+                    WaitInterruptible(Math.Min(backoffMs, 5000));
+                    backoffMs = NextBackoff(backoffMs);
+                    continue;
+                }
+
+                RaiseState(ApiConnectionState.Connecting, "正在连接 MyFinder 本机接口…");
+                bool receivedValidSnapshot = false;
+                int httpStatus = 0;
+                string streamErr = null;
+                try {
+                    StreamEvents(session, ref receivedValidSnapshot, out httpStatus, out streamErr);
+                } catch (Exception ex) {
+                    streamErr = ex.GetType().Name;
+                }
+
+                if (!running || disposed) break;
+
+                if (receivedValidSnapshot) {
+                    backoffMs = 1000;
+                } else if (httpStatus == 401) {
+                    lastUnauthorizedToken = session.Token;
+                    RaiseState(ApiConnectionState.Unauthorized, "接口令牌认证失败 (401)，等待会话更新");
+                    WaitInterruptible(10000);
+                    continue;
+                } else {
+                    backoffMs = NextBackoff(backoffMs);
+                }
+
+                RaiseState(ApiConnectionState.Offline, String.IsNullOrEmpty(streamErr) ? "连接已断开，准备重连" : "连接断开 (" + streamErr + ")");
+                WaitInterruptible(backoffMs + jitter.Next(0, 350));
+            }
+        }
+
+        int NextBackoff(int currentMs) {
+            if (currentMs < 2000) return 2000;
+            if (currentMs < 5000) return 5000;
+            return 10000;
+        }
+
+        void WaitInterruptible(int ms) {
+            wakeSignal.Reset();
+            wakeSignal.Wait(ms);
+        }
+
+        void StreamEvents(ApiSessionInfo session, ref bool receivedValidSnapshot, out int httpStatus, out string error) {
+            httpStatus = 0;
+            error = null;
+            using (var tcp = new TcpClient()) {
+                lock (socketGate) {
+                    if (!running || disposed) return;
+                    activeTcp = tcp;
+                }
+                try {
+                    var ar = tcp.BeginConnect(IPAddress.Loopback, session.Port, null, null);
+                    if (!ar.AsyncWaitHandle.WaitOne(ConnectTimeoutMs)) {
+                        error = "connect_timeout";
+                        return;
+                    }
+                    tcp.EndConnect(ar);
+                    tcp.NoDelay = true;
+
+                    using (var stream = tcp.GetStream()) {
+                        stream.ReadTimeout = SseReadTimeoutMs;
+                        stream.WriteTimeout = 5000;
+
+                        // Strict loopback HTTP/1.1 SSE request: Host=127.0.0.1:port, Bearer token, NO Origin header.
+                        string req = "GET /events HTTP/1.1\r\n"
+                            + "Host: 127.0.0.1:" + session.Port.ToString(CultureInfo.InvariantCulture) + "\r\n"
+                            + "Authorization: Bearer " + session.Token + "\r\n"
+                            + "Accept: text/event-stream\r\n"
+                            + "Cache-Control: no-cache\r\n"
+                            + "Connection: keep-alive\r\n\r\n";
+                        byte[] reqBytes = Encoding.ASCII.GetBytes(req);
+                        stream.Write(reqBytes, 0, reqBytes.Length);
+                        stream.Flush();
+
+                        Dictionary<string, string> headers;
+                        byte[] leftover;
+                        if (!ReadResponseHeaders(stream, out httpStatus, out headers, out leftover, out error)) {
+                            return;
+                        }
+                        if (httpStatus != 200) {
+                            error = "http_" + httpStatus.ToString(CultureInfo.InvariantCulture);
+                            return;
+                        }
+                        string ct;
+                        if (!headers.TryGetValue("content-type", out ct) || ct.IndexOf("text/event-stream", StringComparison.OrdinalIgnoreCase) < 0) {
+                            error = "invalid_content_type";
+                            return;
+                        }
+
+                        string te;
+                        bool isChunked = headers.TryGetValue("transfer-encoding", out te) && te.IndexOf("chunked", StringComparison.OrdinalIgnoreCase) >= 0;
+                        Stream bodyStream = new PrefixedStream(leftover, stream);
+                        if (isChunked) bodyStream = new ChunkedReadStream(bodyStream);
+
+                        using (var reader = new StreamReader(bodyStream, Utf8NoBom, false, 4096, true)) {
+                            string eventName = null;
+                            var dataBuf = new StringBuilder();
+                            while (running && !disposed) {
+                                string line = reader.ReadLine();
+                                if (line == null) {
+                                    error = "eof";
+                                    break;
+                                }
+                                if (line.Length == 0) {
+                                    if (dataBuf.Length > 0) {
+                                        string payload = dataBuf.ToString();
+                                        dataBuf.Length = 0;
+                                        if (String.IsNullOrEmpty(eventName) || eventName == "snapshot") {
+                                            ApiSnapshot snap;
+                                            if (TryParseSnapshot(payload, out snap)) {
+                                                receivedValidSnapshot = true;
+                                                lastUnauthorizedToken = null;
+                                                RaiseState(ApiConnectionState.Connected, "已连接 MyFinder 本机接口");
+                                                var handler = SnapshotReceived;
+                                                if (handler != null) handler(snap);
+                                            }
+                                        }
+                                    }
+                                    eventName = null;
+                                    continue;
+                                }
+                                if (line[0] == ':') {
+                                    // SSE comment / keepalive heartbeat
+                                    continue;
+                                }
+                                if (line.StartsWith("event:", StringComparison.Ordinal)) {
+                                    eventName = line.Substring(6).Trim();
+                                } else if (line.StartsWith("data:", StringComparison.Ordinal)) {
+                                    string part = line.Substring(5);
+                                    if (part.Length > 0 && part[0] == ' ') part = part.Substring(1);
+                                    if (dataBuf.Length + part.Length + 1 > MaxEventBytes) {
+                                        error = "event_too_large";
+                                        break;
+                                    }
+                                    if (dataBuf.Length > 0) dataBuf.Append('\n');
+                                    dataBuf.Append(part);
+                                }
+                            }
+                        }
+                    }
+                } finally {
+                    lock (socketGate) {
+                        if (activeTcp == tcp) activeTcp = null;
+                    }
+                }
+            }
+        }
+
+        static bool ReadResponseHeaders(Stream stream, out int statusCode, out Dictionary<string, string> headers, out byte[] leftover, out string error) {
+            statusCode = 0;
+            headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            leftover = new byte[0];
+            error = null;
+
+            byte[] buf = new byte[MaxHeaderBytes];
+            int filled = 0;
+            int headerEnd = -1;
+            while (filled < buf.Length) {
+                int read = stream.Read(buf, filled, buf.Length - filled);
+                if (read <= 0) { error = "header_eof"; return false; }
+                int scanStart = Math.Max(0, filled - 3);
+                filled += read;
+                for (int i = scanStart; i <= filled - 4; i++) {
+                    if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+                        headerEnd = i + 4;
+                        break;
+                    }
+                }
+                if (headerEnd > 0) break;
+            }
+            if (headerEnd < 0) { error = "header_too_large"; return false; }
+
+            if (filled > headerEnd) {
+                leftover = new byte[filled - headerEnd];
+                Buffer.BlockCopy(buf, headerEnd, leftover, 0, leftover.Length);
+            }
+            string headerText = Encoding.ASCII.GetString(buf, 0, headerEnd - 4);
+            string[] lines = headerText.Split(new[] { "\r\n" }, StringSplitOptions.None);
+            if (lines.Length == 0) { error = "empty_status"; return false; }
+            string[] statusParts = lines[0].Split(' ');
+            if (statusParts.Length < 2 || !Int32.TryParse(statusParts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out statusCode)) {
+                error = "malformed_status";
+                return false;
+            }
+            for (int i = 1; i < lines.Length; i++) {
+                int colon = lines[i].IndexOf(':');
+                if (colon <= 0) continue;
+                string k = lines[i].Substring(0, colon).Trim();
+                string v = lines[i].Substring(colon + 1).Trim();
+                headers[k] = v;
+            }
+            return true;
+        }
+
+        internal static bool TryReadSessionFile(string path, out ApiSessionInfo session, out string error) {
+            session = null;
+            error = null;
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) {
+                error = "未找到 api-session.json（请先在控制中心开启本机只读开放接口）";
+                return false;
+            }
+            for (int attempt = 0; attempt < 3; attempt++) {
+                try {
+                    var attrs = File.GetAttributes(path);
+                    if ((attrs & FileAttributes.ReparsePoint) != 0) {
+                        error = "拒绝符号链接会话文件";
+                        return false;
+                    }
+                    byte[] raw;
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                        if (fs.Length <= 2 || fs.Length > 8192) {
+                            error = "会话文件尺寸异常";
+                            return false;
+                        }
+                        raw = new byte[(int)fs.Length];
+                        int off = 0;
+                        while (off < raw.Length) {
+                            int r = fs.Read(raw, off, raw.Length - off);
+                            if (r <= 0) break;
+                            off += r;
+                        }
+                        if (off != raw.Length) { Thread.Sleep(40); continue; }
+                    }
+                    int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
+                    var ser = new DataContractJsonSerializer(typeof(ApiSessionInfo));
+                    using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
+                        var parsed = ser.ReadObject(ms) as ApiSessionInfo;
+                        if (parsed == null || parsed.Schema != 1 || parsed.Port < 1024 || parsed.Port > 65535 || String.IsNullOrWhiteSpace(parsed.Token)) {
+                            error = "会话文件字段不完整";
+                            return false;
+                        }
+                        session = parsed;
+                        return true;
+                    }
+                } catch (IOException) {
+                    if (attempt < 2) { Thread.Sleep(60); continue; }
+                    error = "会话文件读取冲突";
+                    return false;
+                } catch (SerializationException) {
+                    if (attempt < 2) { Thread.Sleep(60); continue; }
+                    error = "会话文件正在写入中";
+                    return false;
+                } catch (Exception ex) {
+                    error = "无法读取会话文件 (" + ex.GetType().Name + ")";
+                    return false;
+                }
+            }
+            return false;
+        }
+
+        internal static bool TryParseSnapshot(string json, out ApiSnapshot snapshot) {
+            snapshot = null;
+            if (String.IsNullOrWhiteSpace(json) || json.Length > MaxEventBytes) return false;
+            try {
+                byte[] bytes = Utf8NoBom.GetBytes(json);
+                var ser = new DataContractJsonSerializer(typeof(ApiSnapshot));
+                using (var ms = new MemoryStream(bytes, false)) {
+                    snapshot = ser.ReadObject(ms) as ApiSnapshot;
+                    if (snapshot != null && snapshot.Devices == null) snapshot.Devices = new List<ApiDeviceSnapshot>();
+                    return snapshot != null;
+                }
+            } catch (Exception ex) {
+                Debug.WriteLine("TryParseSnapshot: " + ex.Message);
+                return false;
+            }
+        }
+
+        void RaiseState(ApiConnectionState state, string message) {
+            var handler = StateChanged;
+            if (handler != null) handler(state, message);
+        }
+
+        public void Dispose() {
+            if (disposed) return;
+            disposed = true;
+            running = false;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            CloseActiveSocket();
+            wakeSignal.Set();
+            if (sessionWatcher != null) {
+                try {
+                    sessionWatcher.EnableRaisingEvents = false;
+                    sessionWatcher.Dispose();
+                } catch (Exception ex) { Debug.WriteLine("Dispose watcher: " + ex.Message); }
+                sessionWatcher = null;
+            }
+            if (workerThread != null && workerThread.IsAlive) {
+                try { workerThread.Join(1200); } catch (Exception ex) { Debug.WriteLine("Join worker: " + ex.Message); }
+            }
+            wakeSignal.Dispose();
+        }
+
+        sealed class PrefixedStream : Stream {
+            readonly byte[] prefix;
+            readonly Stream inner;
+            int pos;
+
+            internal PrefixedStream(byte[] prefix, Stream inner) {
+                this.prefix = prefix ?? new byte[0];
+                this.inner = inner;
+            }
+
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { throw new NotSupportedException(); } }
+            public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+
+            public override int Read(byte[] buffer, int offset, int count) {
+                if (pos < prefix.Length) {
+                    int take = Math.Min(count, prefix.Length - pos);
+                    Buffer.BlockCopy(prefix, pos, buffer, offset, take);
+                    pos += take;
+                    return take;
+                }
+                return inner.Read(buffer, offset, count);
+            }
+        }
+
+        sealed class ChunkedReadStream : Stream {
+            readonly Stream inner;
+            int remainingInChunk;
+            bool finished;
+
+            internal ChunkedReadStream(Stream inner) {
+                this.inner = inner;
+            }
+
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { throw new NotSupportedException(); } }
+            public override long Position { get { throw new NotSupportedException(); } set { throw new NotSupportedException(); } }
+            public override void Flush() { }
+            public override long Seek(long offset, SeekOrigin origin) { throw new NotSupportedException(); }
+            public override void SetLength(long value) { throw new NotSupportedException(); }
+            public override void Write(byte[] buffer, int offset, int count) { throw new NotSupportedException(); }
+
+            public override int Read(byte[] buffer, int offset, int count) {
+                if (finished || count <= 0) return 0;
+                if (remainingInChunk == 0) {
+                    string sizeLine = ReadAsciiLine();
+                    if (sizeLine == null) { finished = true; return 0; }
+                    int semi = sizeLine.IndexOf(';');
+                    if (semi >= 0) sizeLine = sizeLine.Substring(0, semi);
+                    int size;
+                    if (!Int32.TryParse(sizeLine.Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out size) || size <= 0) {
+                        finished = true;
+                        return 0;
+                    }
+                    remainingInChunk = size;
+                }
+                int toRead = Math.Min(count, remainingInChunk);
+                int read = inner.Read(buffer, offset, toRead);
+                if (read <= 0) { finished = true; return 0; }
+                remainingInChunk -= read;
+                if (remainingInChunk == 0) {
+                    // Consume trailing CRLF after chunk payload
+                    ReadAsciiLine();
+                }
+                return read;
+            }
+
+            string ReadAsciiLine() {
+                var sb = new StringBuilder(32);
+                while (sb.Length < 128) {
+                    int b = inner.ReadByte();
+                    if (b < 0) return sb.Length > 0 ? sb.ToString() : null;
+                    if (b == '\n') break;
+                    if (b != '\r') sb.Append((char)b);
+                }
+                return sb.ToString();
+            }
+        }
+    }
+}

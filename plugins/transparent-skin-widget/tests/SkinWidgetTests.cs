@@ -1,0 +1,356 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Globalization;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using MyFinderSkinWidget;
+
+static class SkinWidgetTests {
+    const int GWL_EXSTYLE = -20;
+    const long WS_EX_TRANSPARENT = 0x00000020L;
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLong", SetLastError = true)]
+    static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr", SetLastError = true)]
+    static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    static long ReadNativeExStyle(IntPtr hWnd) {
+        return (IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, GWL_EXSTYLE) : new IntPtr(GetWindowLong32(hWnd, GWL_EXSTYLE))).ToInt64();
+    }
+
+    static int checks;
+    static int failures;
+    static string outputDir;
+    static string skinsDir;
+
+    static void Check(bool cond, string msg) {
+        if (!cond) throw new Exception(msg);
+        checks++;
+    }
+
+    static void Run(string name, Action act) {
+        try {
+            act();
+            Console.WriteLine("PASS " + name);
+        } catch (Exception ex) {
+            failures++;
+            Console.Error.WriteLine("FAIL " + name + ": " + (ex.InnerException ?? ex).Message);
+        }
+    }
+
+    static void SkinSchemaAndSecurity() {
+        string[] expectedSkins = { "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json" };
+        for (int i = 0; i < expectedSkins.Length; i++) {
+            string path = Path.Combine(skinsDir, expectedSkins[i]);
+            LoadedSkin sk;
+            string err;
+            Check(SkinLoader.TryLoadFromFile(path, out sk, out err), "built-in skin loads cleanly (" + expectedSkins[i] + "): " + err);
+            Check(sk.Warnings.Count == 0, "built-in skin has zero warnings (" + expectedSkins[i] + ")");
+            sk.Dispose();
+        }
+
+        // CSS #RRGGBB and #RRGGBBAA color parsing
+        Color c;
+        Check(SkinColorParser.TryParseHex("#112233", out c) && c.A == 255 && c.R == 0x11 && c.G == 0x22 && c.B == 0x33, "#RRGGBB parses with alpha 255");
+        Check(SkinColorParser.TryParseHex("#11223380", out c) && c.A == 0x80 && c.R == 0x11 && c.G == 0x22 && c.B == 0x33, "CSS #RRGGBBAA puts alpha last");
+        Check(SkinColorParser.TryParseHex("transparent", out c) && c.A == 0, "transparent keyword parses to alpha 0");
+        Check(!SkinColorParser.TryParseHex("#123", out c), "invalid 3-digit hex rejected");
+
+        // ColorStops + semantic tokens
+        var devLow = new ApiDeviceSnapshot { Name = "M1\u202Eevil\r\n", Kind = "mouse", Percent = 12, Online = true, Low = true };
+        var devNull = new ApiDeviceSnapshot { Name = "KB", Kind = "keyboard", Percent = null, Online = false };
+        var stops = new List<SkinColorStop> {
+            new SkinColorStop { At = 15, Color = "#EF4444FF" },
+            new SkinColorStop { At = 100, Color = "#22C55EFF" }
+        };
+        Color resolved = SkinColorParser.Resolve("auto", devLow, stops, Color.White);
+        Check(resolved.R == 0xEF && resolved.G == 0x44 && resolved.B == 0x44, "colorStops matches lowest threshold >= percent");
+
+        // Template expansion + bidi/control sanitization + null percent
+        var snap = new ApiSnapshot { DeviceCount = 2, AppVersion = "1.4.1" };
+        Check(SkinTemplateEngine.Expand("{name} {percentText} {{{kindLabel}}}", devLow, snap) == "M1evil 12% {鼠标}", "template expands placeholders, escapes braces, and strips bidi/control chars");
+        Check(SkinTemplateEngine.Expand("{percentText}/{status}", devNull, snap) == "--/离线", "null percent renders as -- and offline status");
+        Check(SkinTemplateEngine.MatchesCondition("low", devLow) && !SkinTemplateEngine.MatchesCondition("charging", devLow), "visibleWhen filters low and charging accurately");
+
+        // Path traversal / ADS / reserved device name rejections
+        Check(!SkinSecurity.IsSafeRelativeAssetPath("../secret.png"), "rejects parent traversal");
+        Check(!SkinSecurity.IsSafeRelativeAssetPath(@"C:\Windows\win.ini"), "rejects drive absolute path");
+        Check(!SkinSecurity.IsSafeRelativeAssetPath("icon.png:stream"), "rejects NTFS ADS");
+        Check(!SkinSecurity.IsSafeRelativeAssetPath("CON.png"), "rejects Windows reserved device name");
+        Check(!SkinSecurity.IsSafeRelativeAssetPath(@"\\server\share\a.png"), "rejects UNC path");
+        Check(SkinSecurity.IsSafeRelativeAssetPath("assets/logo.png"), "accepts clean relative path");
+
+        // PNG decompression bomb header check (30000x30000 rejected before GDI+ decode)
+        string tmpSkinDir = Path.Combine(outputDir, "tmp-skin-sec");
+        Directory.CreateDirectory(tmpSkinDir);
+        byte[] bombPng = new byte[32];
+        byte[] sig = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, (byte)'I', (byte)'H', (byte)'D', (byte)'R' };
+        Buffer.BlockCopy(sig, 0, bombPng, 0, sig.Length);
+        // Width = 30000 (0x00007530), Height = 30000
+        bombPng[18] = 0x75; bombPng[19] = 0x30;
+        bombPng[22] = 0x75; bombPng[23] = 0x30;
+        File.WriteAllBytes(Path.Combine(tmpSkinDir, "bomb.png"), bombPng);
+        long budget = 0;
+        Bitmap badBmp;
+        string imgErr;
+        Check(!SkinSecurity.TryLoadSafePng(tmpSkinDir, "bomb.png", ref budget, out badBmp, out imgErr) && badBmp == null && imgErr.Contains("超限"), "PNG IHDR decompression bomb rejected before GDI+ decode");
+
+        // Valid local PNG loads into cloned memory Bitmap without keeping file locked
+        string goodPngPath = Path.Combine(tmpSkinDir, "badge.png");
+        using (var tiny = new Bitmap(8, 8, PixelFormat.Format32bppPArgb)) tiny.Save(goodPngPath, ImageFormat.Png);
+        Bitmap goodBmp;
+        Check(SkinSecurity.TryLoadSafePng(tmpSkinDir, "badge.png", ref budget, out goodBmp, out imgErr) && goodBmp != null && goodBmp.Width == 8 && budget == 256, "valid local PNG loads cleanly and accounts decode budget");
+        File.Delete(goodPngPath); // Must succeed immediately (no file lock)
+        Check(!File.Exists(goodPngPath), "loaded PNG releases file handle immediately for hot-reload");
+        goodBmp.Dispose();
+
+        // Invalid skin schema rejected cleanly
+        LoadedSkin invalidSkin;
+        string parseErr;
+        byte[] badJson = Encoding.UTF8.GetBytes("{\"schema\":99,\"id\":\"x\",\"name\":\"x\",\"canvas\":{},\"layout\":{\"mode\":\"horizontal\"}}");
+        Check(!SkinLoader.TryLoadFromBytes(badJson, "bad.json", tmpSkinDir, out invalidSkin, out parseErr), "unsupported schema version rejected");
+    }
+
+    static void LoopbackPortGuardAndLiveSse() {
+        string token1 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        string token2 = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        string activeToken = token1;
+        bool rejectOriginObserved = false;
+        int connectionsAccepted = 0;
+
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start(4);
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        int myPid = Process.GetCurrentProcess().Id;
+
+        try {
+            string reason;
+            Check(LoopbackPortGuard.VerifyLoopbackPortOwner(port, myPid, out reason), "GetExtendedTcpTable verifies current process owns loopback listening port: " + reason);
+            Check(!LoopbackPortGuard.VerifyLoopbackPortOwner(port, 999999, out reason), "GetExtendedTcpTable rejects mismatched/stale PID before sending Bearer token");
+
+            string sessionPath = Path.Combine(outputDir, "mock-api-session.json");
+            WriteSession(sessionPath, port, myPid, token1);
+
+            volatile_bool stopServer = new volatile_bool();
+            var serverThread = new Thread((ThreadStart)delegate {
+                while (!stopServer.Value) {
+                    if (!listener.Pending()) { Thread.Sleep(15); continue; }
+                    using (var client = listener.AcceptTcpClient())
+                    using (var stream = client.GetStream()) {
+                        stream.ReadTimeout = 3000;
+                        connectionsAccepted++;
+                        byte[] buf = new byte[4096];
+                        int n = stream.Read(buf, 0, buf.Length);
+                        string req = Encoding.ASCII.GetString(buf, 0, Math.Max(0, n));
+                        if (req.IndexOf("Origin:", StringComparison.OrdinalIgnoreCase) >= 0) rejectOriginObserved = true;
+
+                        bool authOk = req.IndexOf("Authorization: Bearer " + activeToken, StringComparison.Ordinal) >= 0;
+                        if (!authOk) {
+                            byte[] unauth = Encoding.ASCII.GetBytes("HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: 24\r\nConnection: close\r\n\r\n{\"error\":\"unauthorized\"}");
+                            stream.Write(unauth, 0, unauth.Length);
+                            stream.Flush();
+                            continue;
+                        }
+
+                        // Send HTTP 200 chunked SSE stream with keepalive + snapshot event!
+                        byte[] hdr = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nTransfer-Encoding: chunked\r\nCache-Control: no-store\r\n\r\n");
+                        stream.Write(hdr, 0, hdr.Length);
+                        string sseFrame = ": keepalive\n\nevent: snapshot\ndata: {\"schema\":1,\"generatedAtUtc\":\"2026-11-29T02:00:00Z\",\"appVersion\":\"1.4.1-beta.8\",\"deviceCount\":1,\"devices\":[{\"id\":\"m1\",\"name\":\"ATK A9 Air+\",\"kind\":\"mouse\",\"transport\":\"2.4 GHz\",\"capability\":\"battery\",\"percent\":94,\"fresh\":true,\"charging\":false,\"approximate\":false,\"low\":false,\"online\":true,\"connectionState\":\"connected\",\"confirmedAtUtc\":\"2026-11-29T02:00:00Z\"}]}\n\n";
+                        byte[] payload = Encoding.UTF8.GetBytes(sseFrame);
+                        byte[] chunkHead = Encoding.ASCII.GetBytes(payload.Length.ToString("x", CultureInfo.InvariantCulture) + "\r\n");
+                        stream.Write(chunkHead, 0, chunkHead.Length);
+                        stream.Write(payload, 0, payload.Length);
+                        stream.Write(new byte[] { (byte)'\r', (byte)'\n' }, 0, 2);
+                        stream.Flush();
+
+                        // Keep open briefly until token rotates or test stops
+                        DateTime holdUntil = DateTime.UtcNow.AddSeconds(4);
+                        while (!stopServer.Value && activeToken == token1 && DateTime.UtcNow < holdUntil) {
+                            Thread.Sleep(25);
+                        }
+                    }
+                }
+            }) { IsBackground = true };
+            serverThread.Start();
+
+            ApiSnapshot received = null;
+            var gotSnapshot = new ManualResetEventSlim(false);
+            var gotUnauth = new ManualResetEventSlim(false);
+            var gotSecondSnapshot = new ManualResetEventSlim(false);
+            int snapCount = 0;
+
+            using (var client = new LocalApiClient(sessionPath)) {
+                client.SnapshotReceived += delegate(ApiSnapshot s) {
+                    received = s;
+                    int c = Interlocked.Increment(ref snapCount);
+                    if (c == 1) gotSnapshot.Set();
+                    else if (c >= 2) gotSecondSnapshot.Set();
+                };
+                client.StateChanged += delegate(ApiConnectionState st, string msg) {
+                    if (st == ApiConnectionState.Unauthorized) gotUnauth.Set();
+                };
+                client.Start();
+
+                Check(gotSnapshot.Wait(4000), "LocalApiClient connects and parses chunked SSE snapshot frame");
+                Check(!rejectOriginObserved, "LocalApiClient never sends browser Origin header");
+                Check(received != null && received.Devices != null && received.Devices.Count == 1 && received.Devices[0].Percent == 94 && received.Devices[0].Name == "ATK A9 Air+", "parsed live snapshot matches device battery and name");
+
+                // Rotate token on server -> trigger 401 -> update api-session.json -> verify auto-recovery!
+                activeToken = token2;
+                client.TriggerReconnect();
+                Check(gotUnauth.Wait(4000), "rotated token yields Unauthorized state");
+                WriteSession(sessionPath, port, myPid, token2);
+                Check(gotSecondSnapshot.Wait(5000), "updating api-session.json with rotated token automatically reconnects and delivers fresh snapshot");
+            }
+
+            stopServer.Value = true;
+            serverThread.Join(1000);
+            Check(connectionsAccepted >= 2, "mock loopback SSE server handled initial + rotated connections");
+        } finally {
+            listener.Stop();
+        }
+    }
+
+    sealed class volatile_bool { public volatile bool Value; }
+
+    static void WriteSession(string path, int port, int pid, string token) {
+        string json = "{\"schema\":1,\"host\":\"127.0.0.1\",\"port\":" + port + ",\"rpcUrl\":\"http://127.0.0.1:" + port + "/rpc\",\"eventsUrl\":\"http://127.0.0.1:" + port + "/events\",\"token\":\"" + token + "\",\"pid\":" + pid + ",\"startedAtUtc\":\"2026-11-29T02:00:00Z\"}";
+        File.WriteAllText(path, json, new UTF8Encoding(false));
+    }
+
+    static void LayeredWindowClickThroughAndSettings() {
+        // Atomic settings persistence + traversal sanitization
+        string cfgPath = Path.Combine(outputDir, "plugin-settings.json");
+        var st = new PluginSettings { SkinName = "../evil.json", AnchorXRatio = 0.25, AnchorYRatio = 0.75, ClickThrough = true, TopMost = true, OpacityPercent = 85 };
+        PluginSettings.SaveAtomic(cfgPath, st);
+        var loaded = PluginSettings.Load(cfgPath);
+        Check(loaded.SkinName == "glass-minimal.json" && loaded.ClickThrough && loaded.TopMost && loaded.OpacityPercent == 85 && Math.Abs(loaded.AnchorXRatio - 0.25) < 0.001, "PluginSettings saves atomically and sanitizes invalid skin path");
+
+        // 0% transparent hit-test alpha vs click-through true alpha=0 check
+        LoadedSkin minimal;
+        string err;
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "glass-minimal.json"), out minimal, out err), "load glass-minimal for alpha check");
+        var snap = new ApiSnapshot {
+            Schema = 1, DeviceCount = 1,
+            Devices = new List<ApiDeviceSnapshot> { new ApiDeviceSnapshot { Id = "m1", Name = "ATK", Kind = "mouse", Capability = "battery", Percent = 88, Online = true } }
+        };
+        Size lsz = SkinRenderer.ComputeLogicalSize(minimal.Document, snap, ApiConnectionState.Connected);
+        using (var unlockedBmp = DibLayeredSurface.RenderToBitmap(lsz, 1.0f, delegate(Graphics g, SizeF sz) {
+            SkinRenderer.Paint(g, sz, minimal, snap, ApiConnectionState.Connected, "", false, false, "");
+        })) {
+            Check(unlockedBmp.GetPixel(lsz.Width / 2, 2).A >= 1, "unlocked 0% transparent skin keeps alpha=1 hit-test backing inside canvas");
+        }
+        using (var lockedBmp = DibLayeredSurface.RenderToBitmap(lsz, 1.0f, delegate(Graphics g, SizeF sz) {
+            SkinRenderer.Paint(g, sz, minimal, snap, ApiConnectionState.Connected, "", true, false, "");
+        })) {
+            Check(lockedBmp.GetPixel(lsz.Width / 2, 2).A == 0, "click-through 0% transparent skin omits alpha=1 backing pixels");
+        }
+
+        // Live LayeredSkinWindow Win32 WS_EX_TRANSPARENT + WM_NCHITTEST + Ctrl+LeftAlt temp unlock + WM_CANCELMODE + Rescue
+        using (var menu = new ContextMenuStrip())
+        using (var win = new LayeredSkinWindow(menu, true, false, 0.8, 0.1, "", 100)) {
+            win.Show();
+            win.ApplyViewState(minimal, snap, ApiConnectionState.Connected, "", "");
+            Application.DoEvents();
+            Check(win.IsClickThroughActive && (ReadNativeExStyle(win.Handle) & WS_EX_TRANSPARENT) != 0, "LayeredSkinWindow enables native WS_EX_TRANSPARENT when click-through is configured");
+            Check(SendMessage(win.Handle, 0x0084, IntPtr.Zero, IntPtr.Zero) == new IntPtr(-1), "WM_NCHITTEST returns HTTRANSPARENT while click-through is active");
+
+            win.EvaluateTempUnlockTick(true);
+            Application.DoEvents();
+            Check(win.IsTempUnlocked && !win.IsClickThroughActive && (ReadNativeExStyle(win.Handle) & WS_EX_TRANSPARENT) == 0, "Ctrl+LeftAlt near window clears WS_EX_TRANSPARENT temporarily");
+
+            win.EvaluateTempUnlockTick(false);
+            Application.DoEvents();
+            Check(!win.IsTempUnlocked && win.IsClickThroughActive && (ReadNativeExStyle(win.Handle) & WS_EX_TRANSPARENT) != 0, "releasing Ctrl+LeftAlt restores native WS_EX_TRANSPARENT");
+
+            // Stuck drag cleared by WM_CANCELMODE
+            win.GetType().GetField("dragging", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(win, true);
+            win.EvaluateTempUnlockTick(false);
+            Check(!win.IsClickThroughActive, "dragging suspends click-through");
+            SendMessage(win.Handle, 0x001F, IntPtr.Zero, IntPtr.Zero);
+            Application.DoEvents();
+            Check(!(bool)win.GetType().GetField("dragging", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(win) && win.IsClickThroughActive, "WM_CANCELMODE resets stuck drag state and restores click-through");
+
+            win.ResetPositionAndUnlock();
+            Application.DoEvents();
+            Check(!win.IsClickThroughActive && (ReadNativeExStyle(win.Handle) & WS_EX_TRANSPARENT) == 0, "ResetPositionAndUnlock unlocks click-through cleanly");
+        }
+        minimal.Dispose();
+    }
+
+    static void VisualShowcaseAndColdStartRender() {
+        int rc = Program.RenderPreviewSheet(skinsDir, outputDir);
+        string sheetFile = Path.Combine(outputDir, "phase2-skins-wallpapers-showcase.png");
+        Check(rc == 0 && File.Exists(sheetFile) && new FileInfo(sheetFile).Length > 4000, "all 4 skins multi-wallpaper showcase PNG rendered");
+
+        // Also render cold-start onboarding, unauthorized, offline badge, and reload-error states
+        LoadedSkin sk;
+        string err;
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "vertical-bars-card.json"), out sk, out err), "load skin for states showcase");
+        var snap = new ApiSnapshot {
+            Schema = 1, DeviceCount = 2,
+            Devices = new List<ApiDeviceSnapshot> {
+                new ApiDeviceSnapshot { Id = "m1", Name = "ATK A9 Air+", Kind = "mouse", Capability = "battery", Percent = 82, Online = true },
+                new ApiDeviceSnapshot { Id = "h1", Name = "ROG Delta II", Kind = "headset", Capability = "battery", Percent = 14, Low = true, Online = true }
+            }
+        };
+        using (var stateBmp = new Bitmap(680, 310, PixelFormat.Format32bppArgb))
+        using (var g = Graphics.FromImage(stateBmp)) {
+            g.Clear(Color.FromArgb(24, 32, 46));
+            Size waitSz = SkinRenderer.ComputeLogicalSize(sk.Document, null, ApiConnectionState.WaitingForApi);
+            using (var b = DibLayeredSurface.RenderToBitmap(waitSz, 1.0f, delegate(Graphics sg, SizeF sz) {
+                SkinRenderer.Paint(sg, sz, sk, null, ApiConnectionState.WaitingForApi, "请在「控制中心 → 设置」开启本机只读开放接口", false, false, "");
+            })) g.DrawImageUnscaled(b, 20, 20);
+
+            Size unauthSz = SkinRenderer.ComputeLogicalSize(sk.Document, null, ApiConnectionState.Unauthorized);
+            using (var b = DibLayeredSurface.RenderToBitmap(unauthSz, 1.0f, delegate(Graphics sg, SizeF sz) {
+                SkinRenderer.Paint(sg, sz, sk, null, ApiConnectionState.Unauthorized, "会话令牌已过期，等待自动刷新", false, false, "");
+            })) g.DrawImageUnscaled(b, 350, 20);
+
+            Size cardSz = SkinRenderer.ComputeLogicalSize(sk.Document, snap, ApiConnectionState.Offline);
+            using (var b = DibLayeredSurface.RenderToBitmap(cardSz, 1.0f, delegate(Graphics sg, SizeF sz) {
+                SkinRenderer.Paint(sg, sz, sk, snap, ApiConnectionState.Offline, "", true, false, "");
+            })) g.DrawImageUnscaled(b, 20, 100);
+
+            Size errSz = SkinRenderer.ComputeLogicalSize(sk.Document, snap, ApiConnectionState.Connected, "JSON 语法错误");
+            using (var b = DibLayeredSurface.RenderToBitmap(errSz, 1.0f, delegate(Graphics sg, SizeF sz) {
+                SkinRenderer.Paint(sg, sz, sk, snap, ApiConnectionState.Connected, "", false, true, "JSON 语法错误");
+            })) g.DrawImageUnscaled(b, 350, 100);
+
+            string statesFile = Path.Combine(outputDir, "phase2-states-showcase.png");
+            stateBmp.Save(statesFile, ImageFormat.Png);
+            Check(File.Exists(statesFile) && new FileInfo(statesFile).Length > 2000, "cold-start / offline / error states showcase PNG rendered");
+        }
+        sk.Dispose();
+    }
+
+    [STAThread]
+    static int Main(string[] args) {
+        outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-skin-widget-tests");
+        skinsDir = args.Length > 1 ? Path.GetFullPath(args[1]) : Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "skins"));
+        Directory.CreateDirectory(outputDir);
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        Application.EnableVisualStyles();
+
+        Run("JSON skin schema, CSS colors, templates, and PNG/path security", SkinSchemaAndSecurity);
+        Run("GetExtendedTcpTable PID port guard and live chunked SSE + 401 rotation", LoopbackPortGuardAndLiveSse);
+        Run("LayeredSkinWindow click-through, Ctrl+LeftAlt unlock, WM_CANCELMODE, atomic settings", LayeredWindowClickThroughAndSettings);
+        Run("multi-wallpaper 4-skin & cold-start/offline visual showcase", VisualShowcaseAndColdStartRender);
+
+        Console.WriteLine(checks + " checks, " + failures + " failed groups");
+        return failures == 0 ? 0 : 1;
+    }
+}
