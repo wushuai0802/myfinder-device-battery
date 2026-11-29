@@ -1655,7 +1655,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.UpdateInstallDirectory ?? "").Append('|').Append(owner.IsStableInstalled).Append('|');
             if (pref.DesktopWidget != null) {
                 var w = pref.DesktopWidget;
-                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|');
+                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|');
             }
             sb.Append(pref.LocalApi != null && pref.LocalApi.Enabled).Append('|').Append(owner.LocalApiRunning).Append('|').Append(owner.LocalApiPort).Append('|');
             if (pref.TaskbarOverlay != null) {
@@ -2457,6 +2457,36 @@ namespace AtkBatteryTray {
                 rows.Add(CreateSettingRow("收起形态", "平时停靠在桌面上的紧凑外观", CreateSegmentedChoices(DesktopWidgetGeometry.StyleNames, styleIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.Style = DesktopWidgetGeometry.StyleKeys[idx]; });
                 }), true));
+
+                int bgOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(w.BackgroundOpacityPercent);
+                var bgOpRow = CreateSettingRow("背景不透明度", "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
+                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.BackgroundOpacityPercent = DesktopWidgetGeometry.BackgroundOpacitySteps[idx]; });
+                }), true);
+                bgOpRow.Name = "WidgetBackgroundOpacityRow";
+                rows.Add(bgOpRow);
+
+                if (w.BackgroundOpacityPercent <= 50) {
+                    int toneIdx = Math.Max(0, Array.IndexOf(DesktopWidgetGeometry.TextToneKeys, DesktopWidgetGeometry.NormalizeTextTone(w.TransparentTextTone)));
+                    var toneRow = CreateSettingRow("透明文字反差", "低底板透明度下可手动指定浅色或深色文字，适配深浅壁纸", CreateSegmentedChoices(DesktopWidgetGeometry.TextToneNames, toneIdx, delegate(int idx) {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.TransparentTextTone = DesktopWidgetGeometry.TextToneKeys[idx]; });
+                    }), true);
+                    toneRow.Name = "WidgetTextToneRow";
+                    rows.Add(toneRow);
+                }
+
+                var clickThroughToggle = new ControlCenterToggle(palette, dark) { Checked = w.ClickThrough };
+                clickThroughToggle.Toggled += delegate {
+                    bool wasHidden = DeviceSettings.Current.HideTrayIcon;
+                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.ClickThrough = clickThroughToggle.Checked; });
+                    if (clickThroughToggle.Checked && wasHidden && !DeviceSettings.Current.HideTrayIcon) {
+                        ShowNotice("已开启鼠标穿透并自动恢复托盘图标，确保可随时解锁");
+                    } else if (clickThroughToggle.Checked) {
+                        ShowNotice("已开启鼠标穿透 · 按住 Ctrl+Alt 悬停小组件可临时拖动或右键解锁");
+                    }
+                };
+                var ctRow = CreateSettingRow("锁定位置（鼠标穿透）", "点击直接穿透不挡桌面操作；按住 Ctrl+Alt 悬停可临时拖动，或在托盘右键/此处关闭", clickThroughToggle, true);
+                ctRow.Name = "WidgetClickThroughRow";
+                rows.Add(ctRow);
 
                 int edgeIdx = Array.IndexOf(DesktopWidgetGeometry.EdgeKeys, DesktopWidgetGeometry.NormalizeEdge(w.DockEdge));
                 rows.Add(CreateSettingRow("贴边停靠", "拖近或推到屏幕四边会自动吸附并记住所在显示器", CreateSegmentedChoices(DesktopWidgetGeometry.EdgeNames, edgeIdx, delegate(int idx) {

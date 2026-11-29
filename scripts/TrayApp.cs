@@ -1142,6 +1142,16 @@ namespace AtkBatteryTray {
             var menu=new ContextMenuStrip();
             var detail=new ToolStripMenuItem("设备电量与音频");detail.Click+=delegate {ShowDetails();};menu.Items.Add(detail);
             var controlCenterItem=new ToolStripMenuItem("控制中心");controlCenterItem.Click+=delegate {ShowControlCenter();};menu.Items.Add(controlCenterItem);
+            var unlockWidgetItem=new ToolStripMenuItem("解锁桌面小组件（关闭穿透）"){Visible=false};
+            unlockWidgetItem.Click+=delegate {
+                var p=DeviceSettings.Current;
+                if(p.DesktopWidget!=null&&p.DesktopWidget.ClickThrough){
+                    p.DesktopWidget.ClickThrough=false;
+                    try{SavePreferences(p);ConfigurationChanged(false);}catch(Exception ex){SafeDiagnostic.Transition("desktop_widget","unlock_save_failed:"+ex.GetType().Name);}
+                }
+            };
+            menu.Items.Add(unlockWidgetItem);
+            menu.Opening+=delegate {var dw=DeviceSettings.Current.DesktopWidget;unlockWidgetItem.Visible=dw!=null&&dw.Enabled&&dw.ClickThrough;};
             var update=new ToolStripMenuItem("\u5237\u65b0");update.Click+=delegate {RefreshBattery();};menu.Items.Add(update);
             menu.Items.Add(audioSettingsMenu);menu.Opening+=delegate {BuildAudioSettingsMenu();};
             var settingsItem=new ToolStripMenuItem("设置");settingsItem.Click+=delegate {ShowSettings();};menu.Items.Add(settingsItem);
