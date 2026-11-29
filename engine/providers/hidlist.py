@@ -78,15 +78,21 @@ if sys.platform == "win32":
 def interface_paths() -> Optional[FrozenSet[str]]:
     """Paths of the present HID interfaces, lower-case, without opening any device.
     None if the configuration manager is not available (non-Windows)."""
+    return windows_interface_paths(bytes(_HID_GUID))
+
+
+def windows_interface_paths(guid_bytes: bytes) -> Optional[FrozenSet[str]]:
+    """List present paths for a Windows interface class without opening them."""
     if _cfgmgr is None:
         return None
+    guid = _GUID.from_buffer_copy(guid_bytes)
     for _ in range(4):                       # the list can grow between the two calls
         size = ctypes.c_ulong(0)
-        if _cfgmgr.CM_Get_Device_Interface_List_SizeW(ctypes.byref(size), ctypes.byref(_HID_GUID),
+        if _cfgmgr.CM_Get_Device_Interface_List_SizeW(ctypes.byref(size), ctypes.byref(guid),
                                                       None, _PRESENT) != _CR_SUCCESS:
             return None
         buf = ctypes.create_unicode_buffer(size.value + 1)
-        rc = _cfgmgr.CM_Get_Device_Interface_ListW(ctypes.byref(_HID_GUID), None, buf,
+        rc = _cfgmgr.CM_Get_Device_Interface_ListW(ctypes.byref(guid), None, buf,
                                                    size.value + 1, _PRESENT)
         if rc == _CR_BUFFER_SMALL:
             continue
