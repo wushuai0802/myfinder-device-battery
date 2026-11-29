@@ -59,7 +59,7 @@ namespace AtkBatteryTray {
             else if(name=="mouse")b=new RectangleF(3.2f,.7f,13.6f,18.6f);
             else if(name=="headset")b=new RectangleF(1.7f,1.2f,16.6f,16.6f);
             else if(name=="keyboard")b=new RectangleF(.2f,3.2f,19.6f,14.6f);
-            else if(name=="speaker"||name=="settings")b=new RectangleF(1.2f,2.2f,name=="speaker"?16.6f:17.6f,15.6f);
+            else if(name=="speaker"||name=="settings"||name=="window")b=new RectangleF(1.2f,2.2f,name=="speaker"?16.6f:17.6f,15.6f);
             else if(name=="mic")b=new RectangleF(3.2f,1.2f,13.6f,18.6f);
             else if(name=="mic-off")b=new RectangleF(1.2f,1.2f,17.6f,18.6f);
             else if(name=="power")b=new RectangleF(2.2f,.2f,15.6f,17.6f);

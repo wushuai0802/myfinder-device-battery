@@ -49,7 +49,7 @@ namespace AtkBatteryTray {
         }
     }
     internal static class PopupPages {
-        internal const int AutoDetectToggleId=265,StoppedDevicesEntryId=266,StopReadingEntryId=267,ConfirmStopReadingId=268;
+        internal const int AutoDetectToggleId=265,StoppedDevicesEntryId=266,StopReadingEntryId=267,ConfirmStopReadingId=268,ControlCenterEntryId=208,DesktopPlacementEntryId=209;
         internal static Color Foreground(bool dark){return ThemePalette.Current(dark).Foreground;}
         internal static Color Muted(bool dark){return ThemePalette.Current(dark).Muted;}
         internal static Color Track(bool dark){return ThemePalette.Current(dark).Track;}
@@ -66,6 +66,14 @@ namespace AtkBatteryTray {
         static string WrappedText(PopupControl row){return String.IsNullOrEmpty(row.Value)?row.Text:row.Text+"\n"+row.Value;}
         static PopupControl Toggle(int id,string text,bool value){var row=Row(id,text);row.Toggle=true;row.Checked=value;return row;}
         static string OutputName(AudioReading audio){return UiState.CurrentOutputName(audio);}
+        static string PlacementSummary(AudioBindings pref,bool shortPrompt) {
+            bool widget=pref!=null&&pref.DesktopWidget!=null&&pref.DesktopWidget.Enabled;
+            bool taskbar=pref!=null&&pref.TaskbarOverlay!=null&&pref.TaskbarOverlay.Enabled;
+            if(widget&&taskbar)return "桌面与任务栏";
+            if(widget)return "桌面小组件";
+            if(taskbar)return "任务栏电量";
+            return shortPrompt?"固定到桌面":"未开启";
+        }
         static List<WirelessCard> TrayDevices(TrayContext owner){return WirelessLayout.Build(owner,0,100000,true).All.FindAll(delegate(WirelessCard card){return card.Id!="empty"&&!card.AudioOnly&&(card.Device!=null||card.NativeMouse||card.NativeHeadset);});}
         static string FixedTrayName(TrayContext owner,string id){var device=TrayDevices(owner).Find(delegate(WirelessCard card){return card.Id==id;});return "固定："+(device==null?"已断开的设备":device.Name);}
         static string TrayRule(TrayContext owner,string source,string deviceId){return !String.IsNullOrEmpty(deviceId)?FixedTrayName(owner,deviceId):source=="active"?"当前使用的设备":source=="auto"?"自动":source=="mouse"?"鼠标优先":source=="headset"?"耳机优先":source=="keyboard"?"键盘优先":"最低电量";}
@@ -110,6 +118,7 @@ namespace AtkBatteryTray {
             }
             if(nav.Page==PopupPage.More) {
                 if(owner.UpdateAvailable)rows.Add(Row(260,owner.UpdateStatus,null,"update"));
+                rows.Add(Row(ControlCenterEntryId,"控制中心",PlacementSummary(pref,true),"window"));
                 rows.Add(Row(200,"音源与麦克风",null,"speaker"));rows.Add(Row(201,"显示与提醒",null,"settings"));
                 rows.Add(Row(206,"设备管理",null,"keyboard"));rows.Add(Row(207,"设备没显示？",null,"info"));
                 rows.Add(Row(202,"状态与诊断",null,"info"));rows.Add(Row(204,"退出",null,"power"));
@@ -134,6 +143,7 @@ namespace AtkBatteryTray {
                 rows.Add(Row(229,"布局",PanelLayouts.Name(pref.PanelLayout)));
                 rows.Add(Row(228,"字号",pref.FontSize=="large"?"较大":"标准"));
                 rows.Add(Row(211,"托盘图标",(pref.TrayGroups.Count+1)+" 个"));
+                rows.Add(Row(DesktopPlacementEntryId,"桌面常驻显示",PlacementSummary(pref,false)));
                 rows.Add(Toggle(215,"减弱动效",pref.ReducedMotion));
                 rows.Add(Section("提醒"));rows.Add(Toggle(212,"低电量提醒",pref.LowBatteryNotifications));rows.Add(Row(213,"提醒阈值",pref.WarningThreshold+"%"));
                 preferenceSplit=rows.Count;
@@ -351,7 +361,7 @@ namespace AtkBatteryTray {
                 if(device!=null&&device.CanDisable)rows.Add(Row(StopReadingEntryId,"停止读取"));
             }
             if(nav.Page!=PopupPage.Devices&&nav.Page!=PopupPage.PickBinding&&nav.Page!=PopupPage.StoppedDevices) {
-                int visible=Math.Max(2,nav.VisibleChoices);
+                int visible=nav.Page==PopupPage.More?Math.Max(8,nav.VisibleChoices):Math.Max(2,nav.VisibleChoices);
                 var preferences=preferenceSplit>0?PreferenceRows(rows,nav,visible,preferenceSplit):null;
                 if(preferences!=null)rows=preferences;
                 else if(nav.MaximumHeight>0&&(rows.Count>visible||PageHeight(rows,0,rows.Count,0)>nav.MaximumHeight))rows=BoundedRows(rows,nav,visible);
@@ -453,6 +463,7 @@ namespace AtkBatteryTray {
                 if(row.Id==4)row.Busy=owner.IsRefreshing;
                 if(row.Id==5)row.Busy=owner.IsHeadsetRefreshing;
                 if(row.Id==251||row.Id>=2000&&row.Id<3000)row.Busy=owner.IsDeviceRefreshing(row.DeviceKey??nav.SelectedDeviceKey);
+                if((row.Id==ControlCenterEntryId||row.Id==DesktopPlacementEntryId)&&!String.IsNullOrEmpty(row.Value))row.AccessibleName=row.Text+"，"+row.Value;
             }
             return rows;
         }
@@ -687,7 +698,7 @@ namespace AtkBatteryTray {
                     if(!String.IsNullOrEmpty(row.Value))VisualDesign.DrawLabel(g,row.Value,new RectangleF(x+textWidth,rect.Y,rect.Right-x-textWidth-(row.Information&&row.Text=="适配验证"?10:19),rect.Height),VisualDesign.SubtitleFontSize,false,detailColor,StringAlignment.Far);
                     if(!String.IsNullOrEmpty(row.LayoutKey))PaintLayoutPreview(g,row.LayoutKey,LayoutPreviewRect(rect),dark);
                     if(row.Selected)VisualDesign.DrawSymbol(g,"check",new RectangleF(rect.Right-22,rect.Y+(float)Math.Floor((rect.Height-14)/2),14,14),themeChoice?blue:palette.SelectedForeground);
-                    else if(row.Id==2||row.Id==3||row.Id>=200&&row.Id<=203||row.Id==206||row.Id==207||row.Id==210||row.Id==211||row.Id==213||row.Id==216||row.Id>=220&&row.Id<=224||row.Id==228||row.Id==229||row.Id>=230&&row.Id<=232||row.Id==StoppedDevicesEntryId||row.Id==StopReadingEntryId||row.Id==7||row.Id==8||row.Id>=1000&&row.ActionKey!="tray:member"&&row.ActionKey!="tray:group-pin"&&row.ActionKey!="family:enable"||row.ActionKey=="tray:group"||row.ActionKey=="tray:rename"||row.ActionKey=="tray:rules"||row.ActionKey=="tray:style"||row.ActionKey=="tray:members")VisualDesign.DrawSymbol(g,row.Id==7?"back":"chevron",new RectangleF(rect.Right-18,rect.Y+(float)Math.Floor((rect.Height-12)/2),12,12),detailColor);
+                    else if(row.Id==2||row.Id==3||row.Id>=200&&row.Id<=203||row.Id==206||row.Id==207||row.Id==ControlCenterEntryId||row.Id==DesktopPlacementEntryId||row.Id==210||row.Id==211||row.Id==213||row.Id==216||row.Id>=220&&row.Id<=224||row.Id==228||row.Id==229||row.Id>=230&&row.Id<=232||row.Id==StoppedDevicesEntryId||row.Id==StopReadingEntryId||row.Id==7||row.Id==8||row.Id>=1000&&row.ActionKey!="tray:member"&&row.ActionKey!="tray:group-pin"&&row.ActionKey!="family:enable"||row.ActionKey=="tray:group"||row.ActionKey=="tray:rename"||row.ActionKey=="tray:rules"||row.ActionKey=="tray:style"||row.ActionKey=="tray:members")VisualDesign.DrawSymbol(g,row.Id==7?"back":"chevron",new RectangleF(rect.Right-18,rect.Y+(float)Math.Floor((rect.Height-12)/2),12,12),detailColor);
                 }
                 });
             }

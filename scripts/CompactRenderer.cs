@@ -232,6 +232,10 @@ namespace AtkBatteryTray {
                 }else if(name=="settings") {
                     g.DrawLine(pen,2,5,18,5);g.DrawLine(pen,2,10,18,10);g.DrawLine(pen,2,15,18,15);
                     g.DrawEllipse(pen,6,3,4,4);g.DrawEllipse(pen,12,8,4,4);g.DrawEllipse(pen,4,13,4,4);
+                }else if(name=="window") {
+                    using(var shape=VisualDesign.RoundRect(2,3,16,14,2.5f))g.DrawPath(pen,shape);
+                    g.DrawLine(pen,2,7.5f,18,7.5f);
+                    using(var pill=VisualDesign.RoundRect(5.5f,10.5f,6.5f,3.5f,1.5f))g.DrawPath(pen,pill);
                 }else if(name=="power") {
                     g.DrawArc(pen,3,3,14,14,-50,280);g.DrawLine(pen,10,1,10,9);
                 }else if(name=="check")g.DrawLines(pen,new[]{new PointF(3,10),new PointF(8,15),new PointF(17,5)});
