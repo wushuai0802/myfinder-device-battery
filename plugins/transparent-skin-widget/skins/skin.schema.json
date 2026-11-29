@@ -1,0 +1,98 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MyFinder Transparent Skin Widget Schema v1",
+  "description": "Declarative, zero-script JSON skin format for MyFinder Transparent Skin Widget. Colors use CSS hex (#RRGGBB or #RRGGBBAA), 'transparent', or semantic tokens ('auto', 'level', 'charging', 'low').",
+  "type": "object",
+  "required": ["schema", "id", "name", "canvas", "layout"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema": { "type": "integer", "const": 1 },
+    "id": { "type": "string", "minLength": 1, "maxLength": 48 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 48 },
+    "author": { "type": "string", "maxLength": 64 },
+    "description": { "type": "string", "maxLength": 160 },
+    "canvas": {
+      "type": "object",
+      "properties": {
+        "width": { "type": "integer", "minimum": 0, "maximum": 2048 },
+        "height": { "type": "integer", "minimum": 0, "maximum": 2048 },
+        "padding": { "type": "integer", "minimum": 0, "maximum": 64, "default": 10 },
+        "cornerRadius": { "type": "number", "minimum": 0, "maximum": 128, "default": 14 },
+        "background": { "type": "string", "default": "transparent", "description": "CSS #RRGGBB, #RRGGBBAA, or transparent" },
+        "borderColor": { "type": "string", "default": "transparent" },
+        "borderWidth": { "type": "number", "minimum": 0, "maximum": 8, "default": 0 },
+        "shadowOpacity": { "type": "integer", "minimum": 0, "maximum": 100, "default": 0 }
+      }
+    },
+    "layout": {
+      "type": "object",
+      "properties": {
+        "mode": { "type": "string", "enum": ["horizontal", "vertical", "grid", "absolute"], "default": "horizontal" },
+        "itemWidth": { "type": "integer", "minimum": 24, "maximum": 640, "default": 108 },
+        "itemHeight": { "type": "integer", "minimum": 18, "maximum": 320, "default": 36 },
+        "gap": { "type": "integer", "minimum": 0, "maximum": 48, "default": 10 },
+        "columns": { "type": "integer", "minimum": 1, "maximum": 4, "default": 2 },
+        "maxDevices": { "type": "integer", "minimum": 1, "maximum": 8, "default": 4 },
+        "filterKinds": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["mouse", "keyboard", "headset", "gamepad", "device"] }
+        },
+        "emptyText": { "type": "string", "maxLength": 64, "default": "暂无在线外设" }
+      }
+    },
+    "elements": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/definitions/element" }
+    },
+    "deviceTemplate": {
+      "type": "array",
+      "maxItems": 64,
+      "items": { "$ref": "#/definitions/element" }
+    }
+  },
+  "definitions": {
+    "colorStop": {
+      "type": "object",
+      "required": ["at", "color"],
+      "properties": {
+        "at": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "color": { "type": "string" }
+      }
+    },
+    "element": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "type": "string", "enum": ["rect", "pill", "text", "bar", "ring", "icon", "image"] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 0 },
+        "height": { "type": "number", "minimum": 0 },
+        "cornerRadius": { "type": "number", "minimum": 0, "maximum": 128 },
+        "fill": { "type": "string" },
+        "stroke": { "type": "string" },
+        "strokeWidth": { "type": "number", "minimum": 0.5, "maximum": 16 },
+        "color": { "type": "string" },
+        "trackColor": { "type": "string" },
+        "lowColor": { "type": "string" },
+        "chargingColor": { "type": "string" },
+        "colorStops": { "type": "array", "items": { "$ref": "#/definitions/colorStop" } },
+        "text": { "type": "string", "description": "Placeholders: {name}, {shortName}, {percent}, {percentText}, {kind}, {kindLabel}, {transport}, {status}, {chargingIcon}, {deviceCount}, {appVersion}" },
+        "fontFamily": { "type": "string", "default": "Segoe UI" },
+        "fontSize": { "type": "number", "minimum": 7, "maximum": 96, "default": 13 },
+        "bold": { "type": "boolean", "default": false },
+        "align": { "type": "string", "enum": ["left", "center", "right"], "default": "left" },
+        "haloColor": { "type": "string" },
+        "haloWidth": { "type": "number", "minimum": 0, "maximum": 6, "default": 0 },
+        "direction": { "type": "string", "enum": ["ltr", "rtl", "btt"], "default": "ltr" },
+        "startAngle": { "type": "number", "default": -90 },
+        "sweepAngle": { "type": "number", "default": 360 },
+        "icon": { "type": "string", "enum": ["auto", "mouse", "keyboard", "headset", "gamepad", "bolt", "device"] },
+        "src": { "type": "string", "description": "Relative PNG path inside the skin folder (<= 2 MiB, <= 2048x2048)" },
+        "visibleWhen": { "type": "string", "enum": ["any", "online", "offline", "charging", "notCharging", "low"], "default": "any" },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 }
+      }
+    }
+  }
+}

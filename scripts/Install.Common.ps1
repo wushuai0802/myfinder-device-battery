@@ -374,8 +374,9 @@ function Remove-DeviceBatteryMigratedInstallation([string]$OldInstallDirectory,$
 
 function Get-DeviceBatteryOwnedProcesses([string]$InstallDirectory) {
     $owned=@((Join-Path $InstallDirectory 'outputs\AtkMouseBattery.exe'),
+        (Join-Path $InstallDirectory 'plugins\transparent-skin-widget\MyFinderSkinWidget.exe'),
         (Join-Path $InstallDirectory 'engine\runtime\python.exe'),(Join-Path $InstallDirectory 'engine\runtime\pythonw.exe'))
-    foreach($process in @(Get-Process -Name AtkMouseBattery,python,pythonw -ErrorAction SilentlyContinue)) {
+    foreach($process in @(Get-Process -Name AtkMouseBattery,MyFinderSkinWidget,python,pythonw -ErrorAction SilentlyContinue)) {
         try {if($process.Path -in $owned){$process}}catch{}
     }
 }

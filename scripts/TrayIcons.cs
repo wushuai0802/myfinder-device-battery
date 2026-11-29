@@ -50,21 +50,23 @@ namespace AtkBatteryTray {
         static string Fit(string value,int length){value=value??"无线设备";if(value.Length<=length)return value;int take=Math.Max(0,length-1);if(take>0&&Char.IsHighSurrogate(value[take-1]))take--;return value.Substring(0,take)+"…";}
     }
     internal static class TrayVisibilityPolicy {
+        internal static bool HasClickableWidget(AudioBindings pref){
+            return pref!=null&&pref.DesktopWidget!=null&&pref.DesktopWidget.Enabled&&!pref.DesktopWidget.ClickThrough;
+        }
         internal static bool HasAlternativeSurface(AudioBindings pref){
             if(pref==null)return false;
-            bool widget=pref.DesktopWidget!=null&&pref.DesktopWidget.Enabled;
             bool taskbar=pref.TaskbarOverlay!=null&&pref.TaskbarOverlay.Enabled;
-            return widget||taskbar;
+            return HasClickableWidget(pref)||taskbar;
         }
         internal static bool IsTaskbarSafeToHideTray(string statusCode){
             return statusCode=="ready"||statusCode=="ready_avoided"||statusCode=="fullscreen_hidden";
         }
         internal static bool ShouldShowTrayIcon(AudioBindings pref,string taskbarStatusCode){
             if(pref==null||!pref.HideTrayIcon)return true;
-            if(pref.DesktopWidget!=null&&pref.DesktopWidget.Enabled)return false;
+            if(HasClickableWidget(pref))return false;
             if(pref.TaskbarOverlay!=null&&pref.TaskbarOverlay.Enabled&&IsTaskbarSafeToHideTray(taskbarStatusCode))return false;
-            // Fail-safe: keep primary tray icon visible whenever taskbar overlay is uninitialized,
-            // disabled, unknown, or persistently degraded (e.g. auto-hide/non-bottom/plugin conflict).
+            // Fail-safe: keep primary tray icon visible whenever no clickable alternative surface is active
+            // (including click-through desktop widget or degraded taskbar overlay).
             return true;
         }
     }

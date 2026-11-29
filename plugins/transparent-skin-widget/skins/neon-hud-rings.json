@@ -1,0 +1,79 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "neon-hud-rings",
+  "name": "霓虹玻璃圆环 HUD",
+  "author": "MyFinder",
+  "description": "半透明磨砂暗底 + 大圆环电量仪表 + 充电闪电徽章，适合电竞与暗色壁纸桌面。",
+  "canvas": {
+    "padding": 12,
+    "cornerRadius": 18,
+    "background": "#0F172A9E",
+    "borderColor": "#94A3B844",
+    "borderWidth": 1.0,
+    "shadowOpacity": 45
+  },
+  "layout": {
+    "mode": "horizontal",
+    "itemWidth": 72,
+    "itemHeight": 68,
+    "gap": 10,
+    "maxDevices": 4,
+    "emptyText": "等待外设连接"
+  },
+  "deviceTemplate": [
+    {
+      "type": "ring",
+      "x": 12,
+      "y": 2,
+      "width": 48,
+      "height": 48,
+      "strokeWidth": 4.2,
+      "trackColor": "#FFFFFF28",
+      "colorStops": [
+        { "at": 15, "color": "#F87171FF" },
+        { "at": 35, "color": "#FBBF24FF" },
+        { "at": 100, "color": "#34D399FF" }
+      ],
+      "chargingColor": "#38BDF8FF"
+    },
+    {
+      "type": "text",
+      "x": 14,
+      "y": 14,
+      "width": 44,
+      "height": 24,
+      "text": "{percent}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 15,
+      "bold": true,
+      "align": "center",
+      "color": "#F8FAFCFF",
+      "haloColor": "#020617B8",
+      "haloWidth": 1.0
+    },
+    {
+      "type": "icon",
+      "icon": "bolt",
+      "x": 50,
+      "y": 2,
+      "width": 12,
+      "height": 12,
+      "color": "#38BDF8FF",
+      "visibleWhen": "charging"
+    },
+    {
+      "type": "text",
+      "x": 0,
+      "y": 51,
+      "width": 72,
+      "height": 16,
+      "text": "{kindLabel}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 11,
+      "bold": false,
+      "align": "center",
+      "color": "#CBD5E1EE"
+    }
+  ]
+}

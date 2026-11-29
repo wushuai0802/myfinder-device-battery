@@ -45,8 +45,11 @@ namespace AtkBattery {
         [DataMember(Order=10)] public double AnchorYRatio = 0.08;
         [DataMember(Order=11, EmitDefaultValue=false)] public string MonitorDeviceName;
         [DataMember(Order=12)] public string HiddenStyle = "handle";
+        [DataMember(Order=13)] public int BackgroundOpacityPercent = 100;
+        [DataMember(Order=14, EmitDefaultValue=false)] public bool ClickThrough;
+        [DataMember(Order=15, EmitDefaultValue=false)] public string TransparentTextTone = "auto";
         [OnDeserializing] void Defaults(StreamingContext context) {
-            Style="capsule";DockEdge="none";AutoHideOnEdge=true;TopMost=true;FullscreenPolicy="hide";CompactOnMaximized=true;OpacityPercent=96;MaxDevices=3;AnchorXRatio=0.96;AnchorYRatio=0.08;HiddenStyle="handle";
+            Style="capsule";DockEdge="none";AutoHideOnEdge=true;TopMost=true;FullscreenPolicy="hide";CompactOnMaximized=true;OpacityPercent=96;MaxDevices=3;AnchorXRatio=0.96;AnchorYRatio=0.08;HiddenStyle="handle";BackgroundOpacityPercent=100;TransparentTextTone="auto";
         }
         public DesktopWidgetSettings Clone(){return (DesktopWidgetSettings)MemberwiseClone();}
         internal void Normalize() {
@@ -55,6 +58,8 @@ namespace AtkBattery {
             HiddenStyle=AtkBatteryTray.DesktopWidgetGeometry.NormalizeHiddenStyle(HiddenStyle);
             FullscreenPolicy=AtkBatteryTray.DesktopDisplayWatch.NormalizePolicy(FullscreenPolicy);
             OpacityPercent=Math.Max(70,Math.Min(100,OpacityPercent==0?96:OpacityPercent));
+            BackgroundOpacityPercent=Math.Max(0,Math.Min(100,BackgroundOpacityPercent));
+            TransparentTextTone=AtkBatteryTray.DesktopWidgetGeometry.NormalizeTextTone(TransparentTextTone);
             MaxDevices=Math.Max(1,Math.Min(4,MaxDevices==0?3:MaxDevices));
             if(Double.IsNaN(AnchorXRatio)||Double.IsInfinity(AnchorXRatio))AnchorXRatio=0.96;
             if(Double.IsNaN(AnchorYRatio)||Double.IsInfinity(AnchorYRatio))AnchorYRatio=0.08;
@@ -300,7 +305,7 @@ namespace AtkBattery {
             foreach(var pair in settings.AudioDeviceBindings){ValidateDeviceId(pair.Key);if(pair.Value==null)throw new InvalidDataException("Invalid device audio bindings");foreach(string role in new[]{"speaker","headset","microphone"})pair.Value.SetEndpoint(role,pair.Value.EndpointFor(role));}
             if(settings.TaskbarOverlay==null)settings.TaskbarOverlay=new TaskbarOverlaySettings();
             settings.TaskbarOverlay.Normalize();
-            if(settings.HideTrayIcon&&!settings.DesktopWidget.Enabled&&!settings.TaskbarOverlay.Enabled)settings.HideTrayIcon=false;
+            if(settings.HideTrayIcon&&!AtkBatteryTray.TrayVisibilityPolicy.HasAlternativeSurface(settings))settings.HideTrayIcon=false;
             settings.UpdateInstallDirectory=String.IsNullOrWhiteSpace(settings.UpdateInstallDirectory)?null:settings.UpdateInstallDirectory.Trim();
             if(settings.UpdateInstallDirectory!=null) {
                 if(settings.UpdateInstallDirectory.Length>240)throw new InvalidDataException("Invalid update install directory");

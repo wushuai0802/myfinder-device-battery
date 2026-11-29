@@ -1426,6 +1426,7 @@ namespace AtkBatteryTray {
         readonly Label noticeLabel;
         readonly Timer noticeTimer = new Timer { Interval = 3600 };
         readonly ContextMenuStrip pickerMenu = new ContextMenuStrip();
+        readonly Timer skinStateTimer = new Timer { Interval = 650 };
         readonly bool ownsWindowIcon;
         readonly Icon windowIcon;
 
@@ -1480,6 +1481,10 @@ namespace AtkBatteryTray {
             noticeLabel = new Label { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
             noticeBar.Controls.Add(noticeLabel);
             noticeTimer.Tick += delegate { noticeTimer.Stop(); if (!IsDisposed) noticeBar.Visible = false; };
+            skinStateTimer.Tick += delegate {
+                skinStateTimer.Stop();
+                if (!IsDisposed && currentPage == ControlCenterPage.Settings) RebuildCurrentPage();
+            };
 
             pageHost = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(30, 22, 30, 24) };
             DialogScrollbars.Track(pageHost, dialogTheme);
@@ -1673,9 +1678,10 @@ namespace AtkBatteryTray {
             sb.Append(pref.UpdateInstallDirectory ?? "").Append('|').Append(owner.IsStableInstalled).Append('|');
             if (pref.DesktopWidget != null) {
                 var w = pref.DesktopWidget;
-                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|');
+                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|');
             }
             sb.Append(pref.LocalApi != null && pref.LocalApi.Enabled).Append('|').Append(owner.LocalApiRunning).Append('|').Append(owner.LocalApiPort).Append('|');
+            sb.Append(SkinPluginLauncher.IsRunning()).Append('|');
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
                 sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|');
@@ -2524,6 +2530,36 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.Style = DesktopWidgetGeometry.StyleKeys[idx]; });
                 }), true));
 
+                int bgOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(w.BackgroundOpacityPercent);
+                var bgOpRow = CreateSettingRow("背景不透明度", "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
+                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.BackgroundOpacityPercent = DesktopWidgetGeometry.BackgroundOpacitySteps[idx]; });
+                }), true);
+                bgOpRow.Name = "WidgetBackgroundOpacityRow";
+                rows.Add(bgOpRow);
+
+                if (w.BackgroundOpacityPercent <= 50) {
+                    int toneIdx = Math.Max(0, Array.IndexOf(DesktopWidgetGeometry.TextToneKeys, DesktopWidgetGeometry.NormalizeTextTone(w.TransparentTextTone)));
+                    var toneRow = CreateSettingRow("透明文字反差", "低底板透明度下可手动指定浅色或深色文字，适配深浅壁纸", CreateSegmentedChoices(DesktopWidgetGeometry.TextToneNames, toneIdx, delegate(int idx) {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.TransparentTextTone = DesktopWidgetGeometry.TextToneKeys[idx]; });
+                    }), true);
+                    toneRow.Name = "WidgetTextToneRow";
+                    rows.Add(toneRow);
+                }
+
+                var clickThroughToggle = new ControlCenterToggle(palette, dark) { Checked = w.ClickThrough };
+                clickThroughToggle.Toggled += delegate {
+                    bool wasHidden = DeviceSettings.Current.HideTrayIcon;
+                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.ClickThrough = clickThroughToggle.Checked; });
+                    if (clickThroughToggle.Checked && wasHidden && !DeviceSettings.Current.HideTrayIcon) {
+                        ShowNotice("已开启鼠标穿透并自动恢复托盘图标，确保可随时解锁");
+                    } else if (clickThroughToggle.Checked) {
+                        ShowNotice("已开启鼠标穿透 · 按住 Ctrl+Alt 悬停小组件可临时拖动或右键解锁");
+                    }
+                };
+                var ctRow = CreateSettingRow("锁定位置（鼠标穿透）", "点击直接穿透不挡桌面操作；按住 Ctrl+Alt 悬停可临时拖动，或在托盘右键/此处关闭", clickThroughToggle, true);
+                ctRow.Name = "WidgetClickThroughRow";
+                rows.Add(ctRow);
+
                 int edgeIdx = Array.IndexOf(DesktopWidgetGeometry.EdgeKeys, DesktopWidgetGeometry.NormalizeEdge(w.DockEdge));
                 rows.Add(CreateSettingRow("贴边停靠", "拖近或推到屏幕四边会自动吸附并记住所在显示器", CreateSegmentedChoices(DesktopWidgetGeometry.EdgeNames, edgeIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.DockEdge = DesktopWidgetGeometry.EdgeKeys[idx]; });
@@ -3275,23 +3311,165 @@ namespace AtkBatteryTray {
             }
             for (int i = extRows.Count - 1; i >= 0; i--) extCard.Controls.Add(extRows[i]);
 
+            // Companion transparent JSON skin widget management card (zero in-process coupling; connects via LocalApiServer SSE)
+            var skinCard = CreateCard(new Padding(16, 8, 16, 8));
+            skinCard.Dock = DockStyle.Top;
+            skinCard.Name = "SkinPluginCard";
+            var skinRows = new List<Control>();
+
+            string skinExe = SkinPluginLauncher.FindExecutable();
+            bool skinRunning = SkinPluginLauncher.IsRunning();
+            var discoveredSkins = SkinPluginLauncher.DiscoverSkins(skinExe);
+            string selectedSkin = SkinPluginLauncher.ReadSelectedSkinName();
+
+            var statusBtns = new FlowLayoutPanel {
+                AutoSize = false,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = palette.Card,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            if (skinRunning) {
+                var rescueBtn = CreateActionButton("归位解锁", delegate {
+                    SkinPluginLauncher.SendRescue();
+                    ShowNotice("已向透明皮肤插件发送归位与解除穿透指令");
+                });
+                rescueBtn.Name = "SkinPluginRescueButton";
+                rescueBtn.Margin = new Padding(0, 0, 8, 0);
+                statusBtns.Controls.Add(rescueBtn);
+
+                var stopBtn = CreateActionButton("停止插件", delegate {
+                    SkinPluginLauncher.SendExit();
+                    ShowNotice("已发送停止信号，透明皮肤插件即将优雅退出");
+                    RebuildCurrentPage();
+                    skinStateTimer.Stop();
+                    skinStateTimer.Start();
+                });
+                stopBtn.Name = "SkinPluginStopButton";
+                stopBtn.Margin = Padding.Empty;
+                statusBtns.Controls.Add(stopBtn);
+            } else {
+                var launchBtn = CreateActionButton(skinExe != null ? "一键启动" : "未构建", delegate {
+                    if (skinExe == null) {
+                        ShowNotice("请先运行 plugins\\transparent-skin-widget\\build.ps1 构建插件");
+                        return;
+                    }
+                    bool autoEnabledApi = false;
+                    var curPref = DeviceSettings.Current;
+                    if (curPref.LocalApi == null || !curPref.LocalApi.Enabled) {
+                        UpdatePreference(delegate(AudioBindings p) { p.LocalApi.Enabled = true; });
+                        autoEnabledApi = true;
+                        if (!owner.LocalApiRunning) {
+                            ShowNotice("无法启动本机只读开放接口：" + (owner.LocalApiError ?? "请检查端口占用后重试"));
+                            return;
+                        }
+                    }
+                    string launchErr;
+                    if (SkinPluginLauncher.LaunchOrSwitchSkin(skinExe, selectedSkin, out launchErr)) {
+                        ShowNotice(autoEnabledApi ? "已自动开启本机只读开放接口并启动透明皮肤插件" : "已启动透明皮肤插件");
+                        RebuildCurrentPage();
+                        skinStateTimer.Stop();
+                        skinStateTimer.Start();
+                    } else {
+                        ShowNotice(launchErr ?? "启动透明皮肤插件失败");
+                    }
+                }, false);
+                launchBtn.Name = "SkinPluginLaunchButton";
+                launchBtn.Enabled = skinExe != null;
+                launchBtn.Margin = Padding.Empty;
+                statusBtns.Controls.Add(launchBtn);
+            }
+            statusBtns.PerformLayout();
+            var skinBtnPref = statusBtns.GetPreferredSize(Size.Empty);
+            statusBtns.Size = new Size(Math.Max(92, skinBtnPref.Width + 4), Math.Max(30, skinBtnPref.Height));
+
+            string skinStatusSub = skinRunning
+                ? "运行中 · 经 127.0.0.1 SSE 实时同步（Ctrl+左Alt 可临时拖动）"
+                : skinExe != null
+                    ? "独立声明式 JSON 皮肤进程；一键启动时自动开启本机只读接口"
+                    : "未找到 MyFinderSkinWidget.exe（运行 plugins\\transparent-skin-widget\\build.ps1 生成）";
+            var skinStatusRow = CreateSettingRow("透明皮肤伴生插件", skinStatusSub, statusBtns, false);
+            skinStatusRow.Name = "SkinPluginStatusRow";
+            skinRows.Add(skinStatusRow);
+
+            if (discoveredSkins.Count > 0) {
+                int showCount = Math.Min(4, discoveredSkins.Count);
+                string[] skinLabels = new string[showCount];
+                string[] skinFiles = new string[showCount];
+                int activeSkinIdx = 0;
+                for (int s = 0; s < showCount; s++) {
+                    skinFiles[s] = discoveredSkins[s].FileName;
+                    string lbl = discoveredSkins[s].DisplayName ?? Path.GetFileNameWithoutExtension(skinFiles[s]);
+                    if (lbl.Length > 7) lbl = lbl.Substring(0, 6) + "…";
+                    skinLabels[s] = lbl;
+                    if (String.Equals(skinFiles[s], selectedSkin, StringComparison.OrdinalIgnoreCase)) activeSkinIdx = s;
+                }
+                var skinSeg = CreateSegmentedChoices(skinLabels, activeSkinIdx, delegate(int idx) {
+                    if (skinExe == null) {
+                        ShowNotice("未找到插件程序，无法切换皮肤");
+                        return;
+                    }
+                    bool autoEnabledApi = false;
+                    var curPref = DeviceSettings.Current;
+                    if (curPref.LocalApi == null || !curPref.LocalApi.Enabled) {
+                        UpdatePreference(delegate(AudioBindings p) { p.LocalApi.Enabled = true; });
+                        autoEnabledApi = true;
+                        if (!owner.LocalApiRunning) {
+                            ShowNotice("无法启动本机只读开放接口：" + (owner.LocalApiError ?? "请检查端口占用后重试"));
+                            return;
+                        }
+                    }
+                    string launchErr;
+                    if (SkinPluginLauncher.LaunchOrSwitchSkin(skinExe, skinFiles[idx], out launchErr)) {
+                        ShowNotice(autoEnabledApi
+                            ? "已开启本机接口并切换皮肤：" + discoveredSkins[idx].DisplayName
+                            : "已切换透明皮肤：" + discoveredSkins[idx].DisplayName);
+                        RebuildCurrentPage();
+                        skinStateTimer.Stop();
+                        skinStateTimer.Start();
+                    } else {
+                        ShowNotice(launchErr ?? "切换皮肤失败");
+                    }
+                });
+                var skinSelectRow = CreateSettingRow("快速切换皮肤", "支持热切换内置与自定义 JSON 皮肤（编辑保存自动刷新）", skinSeg, true);
+                skinSelectRow.Name = "SkinPluginSelectRow";
+                skinRows.Add(skinSelectRow);
+            }
+
+            var openSkinDirBtn = CreateActionButton("打开目录", delegate {
+                string dir = SkinPluginLauncher.OpenUserSkinsFolder(skinExe);
+                ShowNotice("已打开自定义皮肤目录（升级主程序不覆盖）：" + dir);
+            });
+            openSkinDirBtn.Name = "SkinPluginOpenFolderButton";
+            var skinFolderRow = CreateSettingRow("自定义皮肤目录", "放入 .json 皮肤即可实时热重载，主程序升级不会覆盖", openSkinDirBtn, true);
+            skinFolderRow.Name = "SkinPluginFolderRow";
+            skinRows.Add(skinFolderRow);
+
+            for (int i = skinRows.Count - 1; i >= 0; i--) skinCard.Controls.Add(skinRows[i]);
+
             var h1 = CreateSectionHeading("设备与后台同步", 2);
             var hAudio = CreateSectionHeading("音源与麦克风绑定", 16);
             var h2 = CreateSectionHeading("更新与开放接口", 16);
+            var h3 = CreateSectionHeading("透明自定义皮肤插件（扩展）", 16);
 
             // DockStyle.Top stacks bottom-to-top in child order
+            root.Controls.Add(skinCard);
+            root.Controls.Add(h3);
             root.Controls.Add(extCard);
             root.Controls.Add(h2);
             root.Controls.Add(audioCard);
             root.Controls.Add(hAudio);
             root.Controls.Add(generalCard);
             root.Controls.Add(h1);
-            root.Controls.SetChildIndex(extCard, 0);
-            root.Controls.SetChildIndex(h2, 1);
-            root.Controls.SetChildIndex(audioCard, 2);
-            root.Controls.SetChildIndex(hAudio, 3);
-            root.Controls.SetChildIndex(generalCard, 4);
-            root.Controls.SetChildIndex(h1, 5);
+            root.Controls.SetChildIndex(skinCard, 0);
+            root.Controls.SetChildIndex(h3, 1);
+            root.Controls.SetChildIndex(extCard, 2);
+            root.Controls.SetChildIndex(h2, 3);
+            root.Controls.SetChildIndex(audioCard, 4);
+            root.Controls.SetChildIndex(hAudio, 5);
+            root.Controls.SetChildIndex(generalCard, 6);
+            root.Controls.SetChildIndex(h1, 7);
             return root;
         }
 
@@ -3350,6 +3528,8 @@ namespace AtkBatteryTray {
                 noticeTimer.Dispose();
                 ClearPickerMenu();
                 pickerMenu.Dispose();
+                skinStateTimer.Stop();
+                skinStateTimer.Dispose();
                 installTip.Dispose();
                 if (titleFont != null) titleFont.Dispose();
                 if (headingFont != null) headingFont.Dispose();
