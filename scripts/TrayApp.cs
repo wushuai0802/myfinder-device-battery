@@ -312,6 +312,7 @@ namespace AtkBatteryTray {
             if(id==PopupPages.StoppedDevicesEntryId){Go(PopupPage.StoppedDevices);return;}
             if(id==PopupPages.StopReadingEntryId){Go(PopupPage.ConfirmStopReading);return;}
             if(id==207){Go(PopupPage.DeviceMissing);return;}
+            if(id==PopupPages.ControlCenterEntryId||id==PopupPages.DesktopPlacementEntryId){if(!disposingPopup&&!Disposing&&!IsDisposed&&Visible)CloseAnimated();owner.ShowControlCenter(ControlCenterPage.Placement);return;}
             if(id==205){owner.RefreshAudioDevices();return;}
             if(id==257){navigation.SelectedDeviceKey=control.DeviceKey;var cards=WirelessLayout.Build(owner,0,100000,true).All;var card=cards.Find(delegate(WirelessCard item){return item.Id==control.DeviceKey;});navigation.SelectedDeviceName=card==null?control.Text:card.Name;Go(PopupPage.ManageDevice);return;}
             if(id==256){if(control.DeviceKey=="native:mouse")Go(PopupPage.Mouse);else if(control.DeviceKey=="native:headset")Go(PopupPage.Headset);else if(control.DeviceKey=="native:audio"){navigation.AudioDeviceKey=null;navigation.AudioDeviceName=null;Go(PopupPage.Audio);}else Go(PopupPage.Device);return;}

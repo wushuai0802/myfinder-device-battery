@@ -94,18 +94,63 @@ static class UiMenusTests {
     }
     static void MoreRows(){
         using(var f=new Fixture()){
-            const string expected="音源与麦克风|显示与提醒|设备管理|设备没显示？|状态与诊断|退出";
-            Check(Texts(Rows(f.Owner,PopupPage.More))==expected,"more options contains exactly the six requested rows without an update");
+            const string expected="控制中心|音源与麦克风|显示与提醒|设备管理|设备没显示？|状态与诊断|退出";
+            var baseRows=Rows(f.Owner,PopupPage.More);
+            Check(Texts(baseRows)==expected,"more options contains control center plus the six requested rows without an update");
+            var ccRow=baseRows.Find(delegate(PopupControl row){return row.Id==PopupPages.ControlCenterEntryId;});
+            Check(ccRow!=null&&ccRow.Value=="固定到桌面"&&ccRow.Icon=="window","more options highlights pinning to desktop when neither widget nor taskbar overlay is enabled");
             f.Update(true);var rows=Rows(f.Owner,PopupPage.More);
-            Check(Texts(rows)=="有新版本 9.8.7|"+expected&&rows[1].Id==260,"available update is first and keeps action 260");
+            Check(Texts(rows)=="有新版本 9.8.7|"+expected&&rows[1].Id==260,"available update is first and keeps action 260 without paginating exit away");
             f.Update(false);Check(Texts(Rows(f.Owner,PopupPage.More))==expected,"the update row disappears when no release is available");
             Check(Rows(f.Owner,PopupPage.Main).Exists(delegate(PopupControl row){return row.Id==0&&row.Enabled;}),"sync-all remains on the main footer");
             Check(Rows(f.Owner,PopupPage.Diagnostics).Exists(delegate(PopupControl row){return row.Id==261&&row.Text=="检查更新";}),"manual update checking remains in diagnostics");
         }
     }
+    static void ControlCenterPlacementEntries(){
+        using(var f=new Fixture()){
+            var pref=DeviceSettings.Current;
+            pref.DesktopWidget.Enabled=false;pref.TaskbarOverlay.Enabled=false;DeviceSettings.UseTransientConfiguration(pref);
+            var moreNone=Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;});
+            var prefNone=Rows(f.Owner,PopupPage.Preferences).Find(delegate(PopupControl r){return r.Id==PopupPages.DesktopPlacementEntryId;});
+            Check(moreNone!=null&&moreNone.Value=="固定到桌面"&&moreNone.AccessibleName=="控制中心，固定到桌面","more menu control center row exposes pin-to-desktop hint");
+            Check(prefNone!=null&&prefNone.Value=="未开启"&&prefNone.AccessibleName=="桌面常驻显示，未开启","preferences desktop placement row shows disabled state");
+
+            pref.DesktopWidget.Enabled=true;pref.TaskbarOverlay.Enabled=false;DeviceSettings.UseTransientConfiguration(pref);
+            Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="桌面小组件","more menu reflects active desktop widget");
+            Check(Rows(f.Owner,PopupPage.Preferences).Find(delegate(PopupControl r){return r.Id==PopupPages.DesktopPlacementEntryId;}).Value=="桌面小组件","preferences reflects active desktop widget");
+
+            pref.DesktopWidget.Enabled=false;pref.TaskbarOverlay.Enabled=true;DeviceSettings.UseTransientConfiguration(pref);
+            Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="任务栏电量","more menu reflects active taskbar overlay");
+            Check(Rows(f.Owner,PopupPage.Preferences).Find(delegate(PopupControl r){return r.Id==PopupPages.DesktopPlacementEntryId;}).Value=="任务栏电量","preferences reflects active taskbar overlay");
+
+            pref.DesktopWidget.Enabled=true;pref.TaskbarOverlay.Enabled=true;DeviceSettings.UseTransientConfiguration(pref);
+            Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="桌面与任务栏","more menu reflects both placement modes active");
+            Check(Rows(f.Owner,PopupPage.Preferences).Find(delegate(PopupControl r){return r.Id==PopupPages.DesktopPlacementEntryId;}).Value=="桌面与任务栏","preferences reflects both placement modes active");
+
+            // Activating from PopupPage.More opens Control Center on Placement page.
+            f.Page(PopupPage.More);
+            f.Activate(f.Find("控制中心"));
+            Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Placement,"activating control center in more menu opens placement page directly");
+            f.Owner.ActiveControlCenter.SelectPage(ControlCenterPage.Devices);
+
+            // Activating from PopupPage.Preferences switches Control Center back to Placement page.
+            f.Page(PopupPage.Preferences);
+            f.Activate(f.Find("桌面常驻显示"));
+            Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Placement,"activating desktop placement row in preferences opens placement page directly");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
+
+            // Cramped 360px height guard holds even when an update is available in large-font mode.
+            pref.FontSize="large";DeviceSettings.UseTransientConfiguration(pref);
+            f.Update(true);
+            var crampedNav=new PopupNavigation {Page=PopupPage.More,VisibleChoices=7,MaximumHeight=360};
+            var crampedRows=PopupPages.Build(f.Owner,crampedNav,true);
+            Check(PopupPages.SizeFor(crampedRows).Height<=360,"more menu with update still fits 360px work area in large-font mode");
+            f.Update(false);
+        }
+    }
     static void PreferenceOrder(){
         using(var f=new Fixture()){
-            Check(Texts(Rows(f.Owner,PopupPage.Preferences))=="显示|外观|配色|布局|字号|托盘图标|减弱动效|提醒|低电量提醒|提醒阈值|数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复","preferences include theme style, layout, font size and the requested noninteractive groups");
+            Check(Texts(Rows(f.Owner,PopupPage.Preferences))=="显示|外观|配色|布局|字号|托盘图标|桌面常驻显示|减弱动效|提醒|低电量提醒|提醒阈值|数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复","preferences include theme style, layout, font size, desktop placement and the requested noninteractive groups");
             f.Page(PopupPage.Preferences);var toggle=f.Find("自动检查反馈回复");Check(toggle.Id==226&&toggle.Checked,"feedback checking defaults on in the settings page");f.Activate(toggle);
             Check(!DeviceSettings.Current.CheckFeedbackReplies&&f.Saves==1,"feedback checking toggle uses the existing configuration writer");
             var beta=f.Find("提醒测试版更新");Check(beta.Id==227&&beta.Checked,"beta update reminders default on in the settings page");f.Activate(beta);
@@ -637,7 +682,7 @@ static class UiMenusTests {
             Run("grid pointer, spatial keyboard, focus and fallback region",GridInputAndRegion);Run("grid whole-row scroll, fixed controls and group height animation",GridScrollAndAnimation);
             if(args.Length==1&&args[0]=="--grid")return failures==0?0:1;
             Run("layout preferences, immediate save and popup heights",PanelLayoutPreferences);
-            Run("more-options rows",MoreRows);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);
+            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);
             Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices, no real clipboard/browser/settings writes");return failures==0?0:1;
         }finally{VisualDesign.HighContrastOverride=null;cached.SetValue(null,previous);}
     }
