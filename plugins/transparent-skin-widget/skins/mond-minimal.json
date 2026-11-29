@@ -1,0 +1,86 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "mond-minimal",
+  "name": "杂志排版海报",
+  "category": "card",
+  "tag": "0% 纯透明海报",
+  "author": "MyFinder",
+  "description": "0% 无底板、无进度条，34px 轻盈大数字 + 大写设备标签 + 极细竖向分隔线融入壁纸构图。",
+  "canvas": {
+    "padding": 10,
+    "cornerRadius": 16,
+    "background": "transparent",
+    "borderColor": "transparent",
+    "borderWidth": 0,
+    "shadowOpacity": 0
+  },
+  "layout": {
+    "mode": "horizontal",
+    "itemWidth": 112,
+    "itemHeight": 68,
+    "gap": 10,
+    "maxDevices": 4,
+    "emptyText": "NO DEVICES"
+  },
+  "deviceTemplate": [
+    {
+      "type": "line",
+      "x": -5,
+      "y": 11,
+      "width": 0,
+      "height": 46,
+      "color": "#FFFFFF72",
+      "strokeWidth": 1.0,
+      "visibleWhen": "notFirst"
+    },
+    {
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 112,
+      "height": 38,
+      "text": "{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 31,
+      "bold": false,
+      "align": "center",
+      "color": "#FFFFFFFF",
+      "colorStops": [
+        { "at": 15, "color": "#FDA4AFFF" }
+      ],
+      "haloColor": "#000000A8",
+      "haloWidth": 1.2
+    },
+    {
+      "type": "text",
+      "x": 2,
+      "y": 40,
+      "width": 108,
+      "height": 14,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "center",
+      "color": "#FFFFFFF2",
+      "haloColor": "#000000B0",
+      "haloWidth": 1.0
+    },
+    {
+      "type": "text",
+      "x": 2,
+      "y": 54,
+      "width": 108,
+      "height": 13,
+      "text": "{kindUpper} · {transportShort}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9.5,
+      "bold": false,
+      "align": "center",
+      "color": "#E2E8F0DC",
+      "haloColor": "#000000A8",
+      "haloWidth": 0.9
+    }
+  ]
+}

@@ -1,0 +1,120 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "nothing-matrix",
+  "name": "点阵工业仪表卡",
+  "category": "card",
+  "tag": "Nothing OS",
+  "author": "MyFinder",
+  "description": "哑光炭黑底 + 点阵纹理 + 猩红状态点 + 12 段分段胶囊能量条，极客工业风。",
+  "canvas": {
+    "padding": 14,
+    "cornerRadius": 22,
+    "background": "#16171AF0",
+    "backgroundEnd": "#0F1012F5",
+    "gradientAngle": 180,
+    "innerHighlightColor": "#FFFFFF1C",
+    "borderColor": "#FFFFFF20",
+    "borderWidth": 1.0,
+    "shadowOpacity": 60
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 288,
+    "itemHeight": 56,
+    "gap": 9,
+    "headerHeight": 30,
+    "maxDevices": 5,
+    "emptyText": "NO DEVICES LINKED"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 15,
+      "y": 20,
+      "width": 7,
+      "height": 7,
+      "fill": "#E11D48FF"
+    },
+    {
+      "type": "text",
+      "x": 28,
+      "y": 14,
+      "width": 210,
+      "height": 18,
+      "text": "MYFINDER // PWR · {onlineCount2} ONLINE",
+      "fontFamily": "Consolas",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "left",
+      "color": "#A1A1AAFF"
+    },
+    {
+      "type": "dots",
+      "anchor": "topRight",
+      "x": 16,
+      "y": 14,
+      "cols": 6,
+      "rows": 3,
+      "dotSize": 2.4,
+      "dotGap": 3.6,
+      "color": "#FFFFFF42"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 288,
+      "height": 56,
+      "cornerRadius": 13,
+      "fill": "#FFFFFF0B",
+      "stroke": "#FFFFFF16",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "x": 12,
+      "y": 10,
+      "width": 196,
+      "height": 18,
+      "text": "{nameUpper}  {transportShort}",
+      "fontFamily": "Consolas",
+      "fontSize": 11,
+      "bold": true,
+      "align": "left",
+      "color": "#D4D4D8FF"
+    },
+    {
+      "type": "text",
+      "x": 208,
+      "y": 7,
+      "width": 68,
+      "height": 22,
+      "text": "{percentText}",
+      "fontFamily": "Consolas",
+      "fontSize": 18,
+      "bold": true,
+      "align": "right",
+      "color": "#FAFAFAFF",
+      "colorStops": [
+        { "at": 15, "color": "#FB7185FF" }
+      ]
+    },
+    {
+      "type": "bar",
+      "x": 12,
+      "y": 38,
+      "width": 264,
+      "height": 7,
+      "cornerRadius": 3.5,
+      "segments": 12,
+      "segmentGap": 4,
+      "trackColor": "#FFFFFF1C",
+      "fill": "#FAFAFAFF",
+      "chargingColor": "#38BDF8FF",
+      "lowColor": "#E11D48FF"
+    }
+  ]
+}

@@ -3,6 +3,8 @@
   "schema": 1,
   "id": "desktop-corner-grid",
   "name": "双列透明药丸网格",
+  "category": "compact",
+  "tag": "经典紧凑 · 药丸网格",
   "author": "MyFinder",
   "description": "无整体大底板，每台设备独立半透明小药丸按 2 列整齐排布，多外设桌面更清爽。",
   "canvas": {

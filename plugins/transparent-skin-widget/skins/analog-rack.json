@@ -1,0 +1,162 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "analog-rack",
+  "name": "博朗 / TE 机架仪",
+  "category": "card",
+  "tag": "Braun 工业风",
+  "author": "MyFinder",
+  "description": "暖灰象牙拉丝渐变底 + 通道丝印编号 + 220° 模拟表盘刻度弧 + 工业安全橙高亮。",
+  "canvas": {
+    "padding": 14,
+    "cornerRadius": 16,
+    "background": "#EEECE5F0",
+    "backgroundEnd": "#E0DDD4EC",
+    "gradientAngle": 180,
+    "innerHighlightColor": "#FFFFFFFF",
+    "borderColor": "#FFFFFFDC",
+    "borderWidth": 1.0,
+    "shadowOpacity": 48
+  },
+  "layout": {
+    "mode": "horizontal",
+    "itemWidth": 96,
+    "itemHeight": 116,
+    "gap": 8,
+    "headerHeight": 32,
+    "maxDevices": 4,
+    "emptyText": "NO CHANNELS"
+  },
+  "elements": [
+    {
+      "type": "text",
+      "x": 14,
+      "y": 14,
+      "width": 210,
+      "height": 18,
+      "text": "PWR.CONSOLE // {onlineCount2} CH",
+      "fontFamily": "Consolas",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "left",
+      "color": "#57534EFF"
+    },
+    {
+      "type": "rect",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 14,
+      "width": 38,
+      "height": 16,
+      "cornerRadius": 4,
+      "fill": "#EA580CFF"
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 14,
+      "width": 38,
+      "height": 16,
+      "text": "LIVE",
+      "fontFamily": "Consolas",
+      "fontSize": 9.5,
+      "bold": true,
+      "align": "center",
+      "color": "#FFFFFFFF"
+    },
+    {
+      "type": "line",
+      "x": 14,
+      "y": 38,
+      "width": 0,
+      "height": 0,
+      "color": "#1C191724",
+      "strokeWidth": 1.0
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 96,
+      "height": 116,
+      "cornerRadius": 10,
+      "fill": "#FFFFFF94",
+      "stroke": "#1C191720",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "x": 4,
+      "y": 6,
+      "width": 88,
+      "height": 13,
+      "text": "CH.{index}",
+      "fontFamily": "Consolas",
+      "fontSize": 9.5,
+      "bold": true,
+      "align": "center",
+      "color": "#78716CFF"
+    },
+    {
+      "type": "ring",
+      "x": 18,
+      "y": 21,
+      "width": 60,
+      "height": 60,
+      "strokeWidth": 4.4,
+      "startAngle": 160,
+      "sweepAngle": 220,
+      "ticks": 11,
+      "stroke": "#78716C88",
+      "trackColor": "#1C191720",
+      "fill": "#292524FF",
+      "chargingColor": "#EA580CFF",
+      "lowColor": "#DC2626FF"
+    },
+    {
+      "type": "text",
+      "x": 12,
+      "y": 40,
+      "width": 72,
+      "height": 22,
+      "text": "{percent}",
+      "fontFamily": "Consolas",
+      "fontSize": 17,
+      "bold": true,
+      "align": "center",
+      "color": "#1C1917FF",
+      "colorStops": [
+        { "at": 15, "color": "#DC2626FF" }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 6,
+      "y": 82,
+      "width": 84,
+      "height": 15,
+      "text": "{shortName}",
+      "fontFamily": "Consolas",
+      "fontSize": 10,
+      "bold": true,
+      "align": "center",
+      "color": "#292524FF"
+    },
+    {
+      "type": "text",
+      "x": 6,
+      "y": 98,
+      "width": 84,
+      "height": 13,
+      "text": "{transportShort} {chargingIcon}",
+      "fontFamily": "Consolas",
+      "fontSize": 9.5,
+      "bold": true,
+      "align": "center",
+      "color": "#EA580CFF"
+    }
+  ]
+}

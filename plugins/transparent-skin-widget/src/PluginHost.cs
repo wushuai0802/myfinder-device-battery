@@ -16,7 +16,7 @@ namespace MyFinderSkinWidget {
     [DataContract]
     internal sealed class PluginSettings {
         [DataMember(Order = 1)] public int Schema = 1;
-        [DataMember(Order = 2)] public string SkinName = "glass-minimal.json";
+        [DataMember(Order = 2)] public string SkinName = "bento-glass.json";
         [DataMember(Order = 3)] public double AnchorXRatio = 0.92;
         [DataMember(Order = 4)] public double AnchorYRatio = 0.08;
         [DataMember(Order = 5)] public string MonitorDeviceName = "";
@@ -27,7 +27,7 @@ namespace MyFinderSkinWidget {
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
             Schema = 1;
-            SkinName = "glass-minimal.json";
+            SkinName = "bento-glass.json";
             AnchorXRatio = 0.92;
             AnchorYRatio = 0.08;
             MonitorDeviceName = "";
@@ -37,7 +37,7 @@ namespace MyFinderSkinWidget {
         internal void Normalize() {
             Schema = 1;
             if (!SkinSecurity.IsSafeRelativeAssetPath(SkinName) || !SkinName.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) {
-                SkinName = "glass-minimal.json";
+                SkinName = "bento-glass.json";
             }
             if (Double.IsNaN(AnchorXRatio) || Double.IsInfinity(AnchorXRatio)) AnchorXRatio = 0.92;
             if (Double.IsNaN(AnchorYRatio) || Double.IsInfinity(AnchorYRatio)) AnchorYRatio = 0.08;
@@ -82,14 +82,28 @@ namespace MyFinderSkinWidget {
             }
         }
 
+        internal const string SettingsWriteMutexName = @"Local\MyFinderSkinWidget_SettingsWrite";
+
         internal static void SaveAtomic(string path, PluginSettings settings) {
             if (String.IsNullOrWhiteSpace(path) || settings == null) return;
             settings.Normalize();
             string dir = Path.GetDirectoryName(path);
             if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            string tmp = path + ".tmp." + Process.GetCurrentProcess().Id;
+            string tmp = path + ".tmp." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N").Substring(0, 6);
             var ser = new DataContractJsonSerializer(typeof(PluginSettings));
+            Mutex writeLock = null;
+            bool acquired = false;
             try {
+                try {
+                    writeLock = new Mutex(false, SettingsWriteMutexName);
+                    try {
+                        acquired = writeLock.WaitOne(1500);
+                    } catch (AbandonedMutexException) {
+                        acquired = true;
+                    }
+                } catch (Exception ex) {
+                    Debug.WriteLine("PluginSettings.SaveAtomic mutex: " + ex.Message);
+                }
                 using (var ms = new MemoryStream()) {
                     ser.WriteObject(ms, settings);
                     File.WriteAllBytes(tmp, ms.ToArray());
@@ -109,6 +123,10 @@ namespace MyFinderSkinWidget {
                 if (File.Exists(tmp)) {
                     try { File.Delete(tmp); } catch (IOException) { /* best-effort cleanup */ }
                 }
+                if (acquired && writeLock != null) {
+                    try { writeLock.ReleaseMutex(); } catch (ApplicationException) { /* not owned */ }
+                }
+                if (writeLock != null) writeLock.Dispose();
             }
         }
     }
@@ -185,6 +203,10 @@ namespace MyFinderSkinWidget {
         void OnExternalReloadRequested() {
             var refreshed = PluginSettings.Load(settingsPath);
             settings.SkinName = refreshed.SkinName;
+            settings.ClickThrough = refreshed.ClickThrough;
+            settings.TopMost = refreshed.TopMost;
+            settings.OpacityPercent = refreshed.OpacityPercent;
+            window.ApplyWindowOptions(settings.ClickThrough, settings.TopMost, settings.OpacityPercent);
             ReloadActiveSkin();
         }
 
@@ -609,19 +631,86 @@ namespace MyFinderSkinWidget {
                 }
             };
 
+            string[] preferredCards = {
+                "bento-glass.json", "daylight-glass.json", "nothing-matrix.json",
+                "analog-rack.json", "cyber-telemetry.json", "mond-minimal.json"
+            };
+            var cardSkins = new List<LoadedSkin>();
+            for (int i = 0; i < preferredCards.Length; i++) {
+                string fp = Path.Combine(skinsDir, preferredCards[i]);
+                LoadedSkin sk;
+                string err;
+                if (File.Exists(fp) && SkinLoader.TryLoadFromFile(fp, out sk, out err)) cardSkins.Add(sk);
+            }
+
             string[] files = Directory.Exists(skinsDir) ? Directory.GetFiles(skinsDir, "*.json", SearchOption.TopDirectoryOnly) : new string[0];
             Array.Sort(files, StringComparer.OrdinalIgnoreCase);
             var loadedSkins = new List<LoadedSkin>();
             for (int i = 0; i < files.Length; i++) {
-                if (String.Equals(Path.GetFileName(files[i]), "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
+                string fn = Path.GetFileName(files[i]);
+                if (String.Equals(fn, "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
+                if (Array.IndexOf(preferredCards, fn.ToLowerInvariant()) >= 0) continue;
                 LoadedSkin sk;
                 string err;
                 if (SkinLoader.TryLoadFromFile(files[i], out sk, out err)) loadedSkins.Add(sk);
                 else Console.Error.WriteLine("PREVIEW LOAD FAIL " + files[i] + ": " + err);
             }
-            if (loadedSkins.Count == 0) return 1;
+            if (cardSkins.Count == 0 && loadedSkins.Count == 0) return 1;
 
             try {
+                // 1. Render 2x3 high-DPI gallery of the 6 flagship desktop card skins over tailored wallpapers
+                if (cardSkins.Count > 0) {
+                    using (var gallery = new Bitmap(1620, 980, PixelFormat.Format32bppArgb))
+                    using (var gg = Graphics.FromImage(gallery)) {
+                        gg.Clear(Color.FromArgb(14, 18, 26));
+                        gg.SmoothingMode = SmoothingMode.AntiAlias;
+                        gg.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                        int cellW = 516;
+                        int cellH = 460;
+                        using (var titleFont = new Font("Segoe UI", 16f, FontStyle.Bold, GraphicsUnit.Pixel))
+                        using (var subFont = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+                        for (int idx = 0; idx < cardSkins.Count && idx < 6; idx++) {
+                            int col = idx % 3;
+                            int row = idx / 3;
+                            int x = 22 + col * (cellW + 14);
+                            int y = 24 + row * (cellH + 16);
+                            var cell = new Rectangle(x, y, cellW, cellH);
+                            bool lightBackdrop = idx == 1;
+                            if (idx == 0) {
+                                using (var br = new LinearGradientBrush(cell, Color.FromArgb(24, 46, 82), Color.FromArgb(10, 15, 28), 135f)) gg.FillRectangle(br, cell);
+                            } else if (idx == 1) {
+                                using (var br = new LinearGradientBrush(cell, Color.FromArgb(220, 233, 246), Color.FromArgb(241, 245, 249), 135f)) gg.FillRectangle(br, cell);
+                            } else if (idx == 2) {
+                                using (var br = new LinearGradientBrush(cell, Color.FromArgb(22, 24, 30), Color.FromArgb(12, 14, 18), 135f)) gg.FillRectangle(br, cell);
+                            } else if (idx == 3) {
+                                using (var br = new LinearGradientBrush(cell, Color.FromArgb(58, 50, 42), Color.FromArgb(36, 31, 27), 135f)) gg.FillRectangle(br, cell);
+                            } else if (idx == 4) {
+                                using (var br = new LinearGradientBrush(cell, Color.FromArgb(18, 18, 42), Color.FromArgb(5, 24, 38), 135f)) gg.FillRectangle(br, cell);
+                            } else {
+                                using (var br = new LinearGradientBrush(cell, Color.FromArgb(36, 72, 114), Color.FromArgb(148, 108, 92), 145f)) gg.FillRectangle(br, cell);
+                            }
+                            var sk = cardSkins[idx];
+                            Color txtCol = lightBackdrop ? Color.FromArgb(20, 28, 44) : Color.White;
+                            Color subCol = lightBackdrop ? Color.FromArgb(71, 85, 105) : Color.FromArgb(186, 204, 224);
+                            using (var tb = new SolidBrush(txtCol)) gg.DrawString((idx + 1) + ". " + sk.Document.Name + " (" + Path.GetFileName(sk.SourcePath) + ")", titleFont, tb, x + 16, y + 14);
+                            using (var sb = new SolidBrush(subCol)) gg.DrawString(sk.Document.Tag ?? "", subFont, sb, x + 16, y + 36);
+
+                            Size lsz = SkinRenderer.ComputeLogicalSize(sk.Document, sampleSnap, ApiConnectionState.Connected);
+                            float scale = Math.Min(1.35f, Math.Min((cellW - 36f) / Math.Max(1f, lsz.Width), (cellH - 82f) / Math.Max(1f, lsz.Height)));
+                            using (var bmp = DibLayeredSurface.RenderToBitmap(lsz, scale, delegate(Graphics sg, SizeF sz) {
+                                SkinRenderer.Paint(sg, sz, sk, sampleSnap, ApiConnectionState.Connected, "", true, false, "");
+                            })) {
+                                int ox = x + (cellW - bmp.Width) / 2;
+                                int oy = y + 60 + Math.Max(0, (cellH - 72 - bmp.Height) / 2);
+                                gg.DrawImageUnscaled(bmp, ox, oy);
+                            }
+                        }
+                        gallery.Save(Path.Combine(outDir, "phase2-v11-6cards-showcase.png"), ImageFormat.Png);
+                    }
+                }
+
+                // 2. Keep classic compact multi-wallpaper showcase sheet as well
+                var sheetSkins = loadedSkins.Count > 0 ? loadedSkins : cardSkins;
                 using (var sheet = new Bitmap(1260, 740, PixelFormat.Format32bppArgb))
                 using (var g = Graphics.FromImage(sheet)) {
                     g.Clear(Color.FromArgb(16, 20, 26));
@@ -642,8 +731,8 @@ namespace MyFinderSkinWidget {
                         using (var tb = new SolidBrush(titleCol)) g.DrawString(bandNames[col], hdrFont, tb, rect.X + 12, rect.Y + 10);
 
                         int y = rect.Y + 40;
-                        for (int s = 0; s < loadedSkins.Count; s++) {
-                            var sk = loadedSkins[s];
+                        for (int s = 0; s < sheetSkins.Count && s < 4; s++) {
+                            var sk = sheetSkins[s];
                             using (var lb = new SolidBrush(titleCol)) g.DrawString(sk.Document.Name + " (" + Path.GetFileName(sk.SourcePath) + ")", subFont, lb, rect.X + 12, y);
                             Size lsz = SkinRenderer.ComputeLogicalSize(sk.Document, sampleSnap, ApiConnectionState.Connected);
                             float scale = Math.Min(1.0f, (rect.Width - 24f) / Math.Max(1f, lsz.Width));
@@ -660,6 +749,7 @@ namespace MyFinderSkinWidget {
                 }
                 return 0;
             } finally {
+                for (int i = 0; i < cardSkins.Count; i++) cardSkins[i].Dispose();
                 for (int i = 0; i < loadedSkins.Count; i++) loadedSkins[i].Dispose();
             }
         }

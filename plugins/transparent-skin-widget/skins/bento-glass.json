@@ -1,0 +1,149 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "bento-glass",
+  "name": "液态玻璃便当盒",
+  "category": "card",
+  "tag": "macOS / Bento",
+  "author": "MyFinder",
+  "description": "顶栏状态摘要胶囊 + 2×2 微玻璃独立子卡 + 52px 粗圆环内嵌设备图标，新安装默认推荐。",
+  "canvas": {
+    "padding": 14,
+    "cornerRadius": 22,
+    "background": "#182236D6",
+    "backgroundEnd": "#0C1220E6",
+    "gradientAngle": 155,
+    "innerHighlightColor": "#FFFFFF38",
+    "borderColor": "#FFFFFF2E",
+    "borderWidth": 1.0,
+    "shadowOpacity": 55
+  },
+  "layout": {
+    "mode": "grid",
+    "columns": 2,
+    "itemWidth": 138,
+    "itemHeight": 116,
+    "gap": 10,
+    "headerHeight": 32,
+    "maxDevices": 4,
+    "emptyText": "暂无在线外设"
+  },
+  "elements": [
+    {
+      "type": "text",
+      "x": 16,
+      "y": 14,
+      "width": 110,
+      "height": 22,
+      "text": "外设电量",
+      "fontFamily": "Segoe UI",
+      "fontSize": 13,
+      "bold": true,
+      "align": "left",
+      "color": "#F8FAFCED"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 14,
+      "width": 136,
+      "height": 22,
+      "fill": "#38BDF826",
+      "stroke": "#38BDF848",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 14,
+      "width": 136,
+      "height": 22,
+      "text": "{onlineCount} 台在线 · 最低 {minPercentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "center",
+      "color": "#7DD3FCFF"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 138,
+      "height": 116,
+      "cornerRadius": 15,
+      "fill": "#FFFFFF17",
+      "fillEnd": "#FFFFFF0A",
+      "gradientAngle": 180,
+      "stroke": "#FFFFFF1C",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "ring",
+      "x": 43,
+      "y": 10,
+      "width": 52,
+      "height": 52,
+      "strokeWidth": 4.6,
+      "trackColor": "#FFFFFF24",
+      "fill": "auto",
+      "chargingColor": "#38BDF8FF",
+      "lowColor": "#FB7185FF"
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 58,
+      "y": 25,
+      "width": 22,
+      "height": 22,
+      "color": "auto"
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 65,
+      "width": 122,
+      "height": 20,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 16,
+      "bold": true,
+      "align": "center",
+      "color": "#F8FAFCFF",
+      "colorStops": [
+        { "at": 15, "color": "#FB7185FF" }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 85,
+      "width": 122,
+      "height": 15,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": false,
+      "align": "center",
+      "color": "#CBD5E1F0"
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 99,
+      "width": 122,
+      "height": 13,
+      "text": "{transportShort} · {status}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9.5,
+      "bold": false,
+      "align": "center",
+      "color": "#94A3B8E0"
+    }
+  ]
+}

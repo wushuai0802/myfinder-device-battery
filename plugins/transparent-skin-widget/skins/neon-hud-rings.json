@@ -3,6 +3,8 @@
   "schema": 1,
   "id": "neon-hud-rings",
   "name": "霓虹玻璃圆环 HUD",
+  "category": "compact",
+  "tag": "经典紧凑 · 圆环",
   "author": "MyFinder",
   "description": "半透明磨砂暗底 + 大圆环电量仪表 + 充电闪电徽章，适合电竞与暗色壁纸桌面。",
   "canvas": {

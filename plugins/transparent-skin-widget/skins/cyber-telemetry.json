@@ -1,0 +1,122 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "cyber-telemetry",
+  "name": "战术遥测 HUD",
+  "category": "card",
+  "tag": "Sci-Fi HUD",
+  "author": "MyFinder",
+  "description": "极低透明度深青底 + 四角 L 形战术瞄准括号 + 10 段方块能量阵列，电竞全息风。",
+  "canvas": {
+    "padding": 16,
+    "cornerRadius": 6,
+    "background": "#06121EB8",
+    "backgroundEnd": "#040C16CC",
+    "gradientAngle": 180,
+    "borderColor": "#22D3EE38",
+    "borderWidth": 1.0,
+    "shadowOpacity": 40
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 294,
+    "itemHeight": 34,
+    "gap": 10,
+    "headerHeight": 30,
+    "maxDevices": 5,
+    "emptyText": "[NO_TELEMETRY_SIGNAL]"
+  },
+  "elements": [
+    {
+      "type": "brackets",
+      "x": 2,
+      "y": 2,
+      "width": 0,
+      "height": 0,
+      "armLength": 13,
+      "strokeWidth": 2.0,
+      "color": "#22D3EEFF"
+    },
+    {
+      "type": "text",
+      "x": 16,
+      "y": 14,
+      "width": 170,
+      "height": 18,
+      "text": "[PWR_TELEMETRY]",
+      "fontFamily": "Consolas",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "left",
+      "color": "#22D3EEFF"
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 16,
+      "y": 14,
+      "width": 110,
+      "height": 18,
+      "text": "LINK:{onlineCount2} // OK",
+      "fontFamily": "Consolas",
+      "fontSize": 10,
+      "bold": true,
+      "align": "right",
+      "color": "#22D3EED8"
+    },
+    {
+      "type": "line",
+      "x": 16,
+      "y": 38,
+      "width": 0,
+      "height": 0,
+      "color": "#22D3EE3A",
+      "strokeWidth": 1.0
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "text",
+      "x": 0,
+      "y": 0,
+      "width": 228,
+      "height": 17,
+      "text": "[{kindUpper}] {nameUpper}",
+      "fontFamily": "Consolas",
+      "fontSize": 11,
+      "bold": true,
+      "align": "left",
+      "color": "#E0F2FEFF"
+    },
+    {
+      "type": "text",
+      "x": 230,
+      "y": 0,
+      "width": 64,
+      "height": 17,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Consolas",
+      "fontSize": 13.5,
+      "bold": true,
+      "align": "right",
+      "color": "#F8FAFCFF",
+      "colorStops": [
+        { "at": 15, "color": "#FB7185FF" }
+      ]
+    },
+    {
+      "type": "bar",
+      "x": 0,
+      "y": 23,
+      "width": 294,
+      "height": 7,
+      "cornerRadius": 1,
+      "segments": 10,
+      "segmentGap": 3,
+      "trackColor": "#22D3EE24",
+      "fill": "#22D3EEFF",
+      "chargingColor": "#A78BFAFF",
+      "lowColor": "#F43F5EFF"
+    }
+  ]
+}
