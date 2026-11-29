@@ -35,7 +35,10 @@ static class UiMenusTests {
         internal readonly PopupNavigation Navigation;
         internal int Reads,Saves;
         internal string Copied,Opened;
+        readonly Func<bool> previousSkinRunningOverride;
         internal Fixture(){
+            previousSkinRunningOverride=SkinPluginLauncher.RunningStateOverride;
+            SkinPluginLauncher.RunningStateOverride=delegate{return false;};
             DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=false,ReducedMotion=true,VolumeCollapsed=false});
             Owner=new TrayContext(false,delegate(bool battery){Interlocked.Increment(ref Reads);return new MouseSnapshot();},delegate(int stage){throw new Exception("No DPI writes");},null,null,false,
                 null,null,null,delegate{return false;},null,null,null,null,delegate(AudioBindings settings){Saves++;DeviceSettings.UseTransientConfiguration(settings);});
@@ -90,7 +93,7 @@ static class UiMenusTests {
             var controller=(UpdateController)FormatterServices.GetUninitializedObject(typeof(UpdateController));
             Set(controller,"available",new UpdateRelease {Tag="v9.8.7"});Set(Owner,"updates",controller);
         }
-        public void Dispose(){Set(Owner,"updates",null);Owner.ExitThread();if(!Popup.IsDisposed)Popup.Dispose();Owner.Dispose();}
+        public void Dispose(){SkinPluginLauncher.RunningStateOverride=previousSkinRunningOverride;Set(Owner,"updates",null);Owner.ExitThread();if(!Popup.IsDisposed)Popup.Dispose();Owner.Dispose();}
     }
     static void MoreRows(){
         using(var f=new Fixture()){
@@ -138,6 +141,53 @@ static class UiMenusTests {
             f.Activate(f.Find("桌面常驻显示"));
             Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Placement,"activating desktop placement row in preferences opens placement page directly");
             if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
+
+            // Standalone desktop card plugin running states, smart routing, and tray context menu rescue symmetry.
+            int trayRescues=0;
+            var prevRescue=SkinPluginLauncher.RescueActionOverride;
+            SkinPluginLauncher.RescueActionOverride=delegate{trayRescues++;};
+            try{
+                SkinPluginLauncher.RunningStateOverride=delegate{return true;};
+                pref.DesktopWidget.Enabled=false;pref.TaskbarOverlay.Enabled=false;DeviceSettings.UseTransientConfiguration(pref);
+                Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="桌面插件","more menu reflects running desktop card plugin");
+                Check(Rows(f.Owner,PopupPage.Preferences).Find(delegate(PopupControl r){return r.Id==PopupPages.DesktopPlacementEntryId;}).Value=="桌面插件","preferences reflects running desktop card plugin");
+
+                f.Page(PopupPage.More);
+                f.Activate(f.Find("控制中心"));
+                Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.DesktopPlugins,"activating control center routes directly to DesktopPlugins when only the card plugin is running");
+                f.Owner.ActiveControlCenter.SelectPage(ControlCenterPage.Devices);
+                f.Page(PopupPage.Preferences);
+                f.Activate(f.Find("桌面常驻显示"));
+                Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.DesktopPlugins,"activating desktop placement row routes directly to DesktopPlugins when only the card plugin is running");
+
+                pref.DesktopWidget.Enabled=true;pref.TaskbarOverlay.Enabled=false;DeviceSettings.UseTransientConfiguration(pref);
+                Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="多处常驻","more menu shows multi-surface label when both widget and plugin are active");
+                f.Page(PopupPage.More);
+                f.Activate(f.Find("控制中心"));
+                Check(f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Placement,"activating control center opens Placement when built-in widget is also enabled");
+
+                pref.DesktopWidget.Enabled=false;pref.TaskbarOverlay.Enabled=true;DeviceSettings.UseTransientConfiguration(pref);
+                Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="桌面与任务栏","more menu combines desktop plugin and taskbar overlay cleanly");
+                if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
+
+                var trayMenu=((NotifyIcon)Field(f.Owner,"tray")).ContextMenuStrip;
+                ToolStripMenuItem rescueItem=null;
+                foreach(ToolStripItem item in trayMenu.Items)if(item.Text=="归位并解锁桌面插件")rescueItem=(ToolStripMenuItem)item;
+                Check(rescueItem!=null,"tray context menu contains rescue item for desktop plugin");
+                Call(trayMenu,"OnOpening",new System.ComponentModel.CancelEventArgs());
+                Check(rescueItem.Available,"tray rescue item is available while desktop plugin is running");
+                rescueItem.PerformClick();
+                Check(trayRescues==1,"clicking tray rescue item invokes SkinPluginLauncher.SendRescue");
+
+                SkinPluginLauncher.RunningStateOverride=delegate{return false;};
+                Call(trayMenu,"OnOpening",new System.ComponentModel.CancelEventArgs());
+                Check(!rescueItem.Available,"tray rescue item hides when desktop plugin is not running");
+                rescueItem.PerformClick();
+                Check(trayRescues==1,"clicking rescue item after plugin stops is a safe no-op");
+            }finally{
+                SkinPluginLauncher.RescueActionOverride=prevRescue;
+                SkinPluginLauncher.RunningStateOverride=delegate{return false;};
+            }
 
             // Cramped 360px height guard holds even when an update is available in large-font mode.
             pref.FontSize="large";DeviceSettings.UseTransientConfiguration(pref);

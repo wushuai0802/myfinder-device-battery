@@ -2803,7 +2803,11 @@ namespace AtkBatteryTray {
 
         // ==================== PAGE 3: PLACEMENT ====================
         Control BuildPlacementPage() {
-            var root = CreatePageRoot("显示位置", "选择在系统托盘、桌面悬浮胶囊或任务栏旁查看外设电量");
+            var pluginsJumpBtn = CreateActionButton("常驻桌面插件", delegate {
+                SelectPage(ControlCenterPage.DesktopPlugins);
+            });
+            pluginsJumpBtn.Name = "PlacementOpenDesktopPluginsButton";
+            var root = CreatePageRoot("显示位置", "选择在系统托盘、桌面悬浮胶囊或任务栏旁查看外设电量", pluginsJumpBtn);
             var pref = DeviceSettings.Current;
 
             var cardsGrid = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, RowCount = 1, Height = 124, BackColor = palette.WindowBackground, Margin = new Padding(0, 0, 0, 14) };
