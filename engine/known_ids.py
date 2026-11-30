@@ -52,6 +52,7 @@ TABLES = {
     "mchose_v9pro2": ("PIDS",),
     "mchose_by_keyboard": ("PIDS",),
     "moondrop": ("PIDS",),
+    "misiom_scorpio": ("PIDS",),
     "sony_inzone": ("PIDS",),
     "sony_gamepad": ("PIDS",),
     "ikf_headset": ("PIDS",),

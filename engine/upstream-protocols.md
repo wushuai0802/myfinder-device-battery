@@ -4946,3 +4946,11 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
   - Narrowed multi-collection `FF60:0061` Sonix receivers (`F87ProV2` / `MINI 60 HE PRO` on `0C45:FEFE` and `F99 MAX` on `05AC:024F`) strictly to `interface_number == 3` (`MI_03`) before uniqueness checks so sibling `MI_04` (`65B` junk) cannot trigger false ambiguity rejection while duplicate `MI_03` still fails closed.
   - Matched `"MINI 60 HE Pro Dongle"` / `"MINI 60 HE PRO Dongle"` case-insensitively (`.casefold()`) across `aula_keyboard.py` and `topology.py`.
 
+
+
+## Misiom Scorpio 2.4G (`3206:7015`, `#383`, vendor driver control interface)
+
+- **Misiom Scorpio (`3206:7015`, `#383`, `engine/providers/misiom_scorpio.py`, Grade C)**:
+  - `#383` in-app diagnostics report `3206:7015 "Misiom-Scorpio"` exposing only `000B:0005`, `000C:0001`, `FF02:0001` and `FF02:0002` HID collections, none of which carry a battery channel. The receiver is an XMOS-based vendor audio device, so the reading goes through the installed Misiom Windows audio driver instead of HID: the provider lists present interfaces for `KSCATEGORY_AUDIO` `6994ad04-93ef-11d0-a3cc-00a0c9223196` (`...\\xmosctl`) and the vendor Control interface `50894fa4-9206-4a91-8728-cf6f268f271d` (`...\\control`), keeps only paths whose `pnp:usb\\vid_3206&pid_7015&mi_00#` parent matches an enumerated `Misiom-Scorpio` receiver, and requires exactly one such path per physical receiver.
+  - One read-only query per poll: opens the interface read/write and issues IOCTL `0x2214D3` with a 128-byte request beginning `17 43 17 87 00 00 01`; the reply must start with `87` followed by a level in `1..100` (`0` is the vendor software's uninitialized placeholder), otherwise no reading is reported. Charging stays unknown. Without the vendor driver no interface matches, so the provider performs zero I/O and reports nothing rather than guessing.
+  - A contributor hardware comparison matched O HUB 1.1.1 at 89%; a re-check on current `main` returned 85% against O HUB 89%, and the shared-driver write path has not been co-existence tested, so the reader stays **Grade C** pending maintainer real-hardware validation. [Issue #383](https://github.com/wushuai0802/myfinder-device-battery/issues/383)
