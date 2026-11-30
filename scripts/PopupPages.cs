@@ -793,10 +793,10 @@ namespace AtkBatteryTray {
                     float badgeW=countBadge==null?0:(countBadge.Length<=2?(VisualDesign.LargeFont?24f:20f):(VisualDesign.LargeFont?30f:25f));
                     float titleMaxW=countBadge==null?availTitle:Math.Max(32,availTitle-badgeW-5);
                     var titleRect=new RectangleF(titleLeft,rect.Y+4,titleMaxW,sliderLabelHeight);
-                    VisualDesign.DrawLabel(g,row.Text,titleRect,VisualDesign.SubtitleFontSize,true,mutedState?muted:color,StringAlignment.Near);
+                    VisualDesign.DrawLabel(g,row.Text,titleRect,VisualDesign.DeviceNameFontSize,false,mutedState?muted:color,StringAlignment.Near);
                     if(countBadge!=null) {
-                        var titleInk=InteractionLayout.LabelBounds(g,row.Text,titleRect,VisualDesign.SubtitleFontSize,true,StringAlignment.Near,StringTrimming.EllipsisCharacter);
-                        float badgeH=VisualDesign.LargeFont?16f:14f;
+                        var titleInk=InteractionLayout.LabelBounds(g,row.Text,titleRect,VisualDesign.DeviceNameFontSize,false,StringAlignment.Near,StringTrimming.EllipsisCharacter);
+                        float badgeH=VisualDesign.LargeFont?16f:15f;
                         float badgeX=Math.Min(titleLeft+titleMaxW+4,(titleInk.IsEmpty?titleLeft:titleInk.Right)+5);
                         var badgeRect=new RectangleF(badgeX,rect.Y+4+(float)Math.Round((sliderLabelHeight-badgeH)/2f),badgeW,badgeH);
                         InteractionLayout.Include(badgeRect);
@@ -804,7 +804,7 @@ namespace AtkBatteryTray {
                             Color badgeBg=VisualDesign.HighContrast?palette.Card:Color.FromArgb(dark?30:20,palette.Foreground);
                             CompactRenderer.Fill(g,badgeRect,badgeBg,4f);
                             if(VisualDesign.HighContrast)CompactRenderer.Outline(g,badgeRect,palette.Border,1f);
-                            VisualDesign.DrawLabel(g,countBadge,badgeRect,VisualDesign.LargeFont?10.5f:9.5f,false,mutedState?muted:detailColor,StringAlignment.Center);
+                            VisualDesign.DrawLabel(g,countBadge,badgeRect,VisualDesign.LargeFont?11f:10f,false,mutedState?muted:detailColor,StringAlignment.Center);
                         }
                     }
                     VisualDesign.DrawLabel(g,mutedState?"已静音":val+"%",new RectangleF(rect.Right-(valueWidth+8),rect.Y+4,valueWidth,sliderLabelHeight),VisualDesign.SubtitleFontSize,mutedState,mutedState?lowRed:detailColor,StringAlignment.Far);
@@ -823,15 +823,15 @@ namespace AtkBatteryTray {
                         VisualDesign.DrawSymbol(g,"mixer",iconRect,VisualDesign.HighContrast?muted:palette.Tertiary);
                         float line1Y=rect.Y+(VisualDesign.LargeFont?36:34);
                         float line2Y=rect.Y+(VisualDesign.LargeFont?60:54);
-                        VisualDesign.DrawLabel(g,row.Text,new RectangleF(rect.X+8,line1Y,rect.Width-16,VisualDesign.LargeFont?22:18),VisualDesign.SubtitleFontSize,false,muted,StringAlignment.Center);
-                        if(!String.IsNullOrEmpty(row.Detail))VisualDesign.DrawLabel(g,row.Detail,new RectangleF(rect.X+4,line2Y,rect.Width-8,VisualDesign.LargeFont?20:18),VisualDesign.LargeFont?11.5f:10.5f,false,VisualDesign.HighContrast?muted:palette.Tertiary,StringAlignment.Center);
+                        VisualDesign.DrawLabel(g,row.Text,new RectangleF(rect.X+8,line1Y,rect.Width-16,VisualDesign.LargeFont?22:19),VisualDesign.DeviceNameFontSize,false,muted,StringAlignment.Center);
+                        if(!String.IsNullOrEmpty(row.Detail))VisualDesign.DrawLabel(g,row.Detail,new RectangleF(rect.X+4,line2Y,rect.Width-8,VisualDesign.LargeFont?20:18),VisualDesign.SubtitleFontSize,false,VisualDesign.HighContrast?muted:palette.Tertiary,StringAlignment.Center);
                     }
                 }else if(row.Slider) {
                     int? actual=owner.Audio==null?null:owner.Audio.OutputVolumePercent;
                     int? value=nav.VolumePreview>=0?(int?)nav.VolumePreview:owner.DesiredVolume??actual;
                     int valueWidth=VisualDesign.LargeFont?48:40,sliderLabelHeight=VisualDesign.LargeFont?26:23;
                     string masterTitle=nav.VolumePreview>=0||owner.DesiredVolume.HasValue?"系统音量 · 待应用":(nav.Page==PopupPage.VolumeMixer&&!String.IsNullOrEmpty(row.Detail)&&row.Detail!="未检测到系统输出"?"系统音量 · "+row.Detail:"系统输出音量");
-                    VisualDesign.DrawLabel(g,masterTitle,new RectangleF(x,rect.Y+1,rect.Width-65,sliderLabelHeight),VisualDesign.SubtitleFontSize,false,color,StringAlignment.Near);
+                    VisualDesign.DrawLabel(g,masterTitle,new RectangleF(x,rect.Y+1,rect.Width-65,sliderLabelHeight),VisualDesign.DeviceNameFontSize,false,color,StringAlignment.Near);
                     VisualDesign.DrawLabel(g,value.HasValue?value+"%":"--",new RectangleF(rect.Right-(valueWidth+8),rect.Y+1,valueWidth,sliderLabelHeight),VisualDesign.SubtitleFontSize,false,detailColor,StringAlignment.Far);
                     var meter=VolumeTrack(rect);CompactRenderer.DrawVolumeTrack(g,meter,dark,value.GetValueOrDefault()/100f,0,row.Enabled?blue:muted);
                     float fill=value.HasValue?meter.Width*value.Value/100f:0;

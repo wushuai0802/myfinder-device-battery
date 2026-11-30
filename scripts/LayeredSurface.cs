@@ -116,7 +116,8 @@ namespace AtkBatteryTray {
             var phys = ComputePhysicalSize(logicalSize, scale);
             var bmp = new Bitmap(phys.Width, phys.Height, PixelFormat.Format32bppPArgb);
             try {
-                using (var g = Graphics.FromImage(bmp)) {
+                using (var g = Graphics.FromImage(bmp))
+                using (CompactRenderer.BeginClearTypeSurface(bmp, g)) {
                     g.Clear(Color.Transparent);
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -141,7 +142,8 @@ namespace AtkBatteryTray {
             float scale = Math.Max(1f, Math.Min(4f, dpiScale));
             var target = ComputePhysicalSize(logicalSize, scale);
             var bmp = EnsureBuffer(target);
-            using (var g = Graphics.FromImage(bmp)) {
+            using (var g = Graphics.FromImage(bmp))
+            using (CompactRenderer.BeginClearTypeSurface(bmp, g)) {
                 g.Clear(Color.Transparent);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;

@@ -279,8 +279,9 @@ static class VolumeMixerTests {
                 pageNav.Go(PopupPage.VolumeMixer, PopupPages.VolumeMixerEntryId);
                 var pageControls = PopupPages.Build(ctx, pageNav, true);
                 Size sz = PopupPages.SizeFor(pageControls);
-                using (var bmp = new Bitmap(sz.Width, sz.Height, PixelFormat.Format32bppArgb))
-                using (var g = Graphics.FromImage(bmp)) {
+                using (var bmp = new Bitmap(sz.Width, sz.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                using (CompactRenderer.BeginClearTypeSurface(bmp, g)) {
                     g.Clear(isDark ? Color.FromArgb(14, 17, 23) : Color.FromArgb(236, 240, 246));
                     InteractionRegion firstRowRegion = null;
                     InteractionLayout.Observer = delegate(InteractionRegion r) { if (r.Id == PopupPages.SessionSliderIdBase) firstRowRegion = r; };
@@ -293,17 +294,35 @@ static class VolumeMixerTests {
                     var firstMuteRect = PopupPages.AppSessionMuteRect(firstRow.Rect);
                     Check(firstRowRegion != null && firstRowRegion.Bounds.Left <= firstMuteRect.Left + 0.5f,
                         "VolumeMixer row hover highlight encompasses left mute icon cleanly (" + themeTag + ")");
+                    Check(bmp.GetPixel(60, (int)firstRow.Rect.Top + 12).A == 255,
+                        "ClearType text on opaque card preserves full 255 alpha (" + themeTag + ")");
                     string file = Path.Combine(shotDir, "mixer-page-" + themeTag + ".png");
                     bmp.Save(file, ImageFormat.Png);
                     Check(File.Exists(file) && new FileInfo(file).Length > 1500, "rendered VolumeMixer page screenshot: " + themeTag);
+                }
+
+                // A2) High-DPI (1.5x / 144 DPI) layered-window ClearType screenshot
+                using (var bmp = new Bitmap((int)Math.Ceiling(sz.Width * 1.5f), (int)Math.Ceiling(sz.Height * 1.5f), PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                using (CompactRenderer.BeginClearTypeSurface(bmp, g)) {
+                    g.Clear(Color.Transparent);
+                    g.ScaleTransform(1.5f, 1.5f);
+                    PopupPages.Paint(g, ctx, pageNav, pageControls, isDark, PopupPages.SessionSliderIdBase, -1, -1);
+                    // Outer transparent corner must stay transparent while interior card text stays opaque (A==255)
+                    Check(bmp.GetPixel(0, 0).A == 0 && bmp.GetPixel(bmp.Width / 2, bmp.Height / 2).A == 255,
+                        "1.5x layered ClearType preserves transparent rounded corners and opaque interior (" + themeTag + ")");
+                    string file = Path.Combine(shotDir, "mixer-page-150dpi-" + themeTag + ".png");
+                    bmp.Save(file, ImageFormat.Png);
+                    Check(File.Exists(file) && new FileInfo(file).Length > 2000, "rendered 1.5x DPI VolumeMixer screenshot: " + themeTag);
                 }
 
                 // B) Main panel system volume bar showing new Mixer icon next to Collapse toggle
                 var mainNav = new PopupNavigation();
                 var mainCtrls = PopupPages.Build(ctx, mainNav, true);
                 RectangleF volRect = VisualDesign.SystemVolumeRectFor(true, ctx.Dpi);
-                using (var bmp = new Bitmap((int)volRect.Width + 24, (int)volRect.Height + 24, PixelFormat.Format32bppArgb))
-                using (var g = Graphics.FromImage(bmp)) {
+                using (var bmp = new Bitmap((int)volRect.Width + 24, (int)volRect.Height + 24, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                using (CompactRenderer.BeginClearTypeSurface(bmp, g)) {
                     g.Clear(isDark ? Color.FromArgb(14, 17, 23) : Color.FromArgb(236, 240, 246));
                     g.TranslateTransform(12, 12);
                     CompactRenderer.SystemVolume(g, new RectangleF(0, 0, volRect.Width, volRect.Height), ctx.Audio, isDark, new PanelFeedback { HoverAction = PopupPages.VolumeMixerEntryId }, true);
@@ -323,13 +342,23 @@ static class VolumeMixerTests {
             Check(emptyControls.Exists(delegate(PopupControl c) { return c.ActionKey == "mixer:empty" && c.Information; }),
                 "empty VolumeMixer uses dedicated centered empty-state control");
             Size emptySz = PopupPages.SizeFor(emptyControls);
-            using (var bmp = new Bitmap(emptySz.Width, emptySz.Height, PixelFormat.Format32bppArgb))
-            using (var g = Graphics.FromImage(bmp)) {
+            using (var bmp = new Bitmap(emptySz.Width, emptySz.Height, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp))
+            using (CompactRenderer.BeginClearTypeSurface(bmp, g)) {
                 g.Clear(Color.FromArgb(14, 17, 23));
                 PopupPages.Paint(g, ctx, emptyNav, emptyControls, true, -1, -1, -1);
                 string file = Path.Combine(shotDir, "mixer-page-empty-dark.png");
                 bmp.Save(file, ImageFormat.Png);
                 Check(File.Exists(file) && new FileInfo(file).Length > 1000, "rendered empty VolumeMixer screenshot");
+            }
+
+            // C1b) Verify translucent surface safely falls back to grayscale AA without turning transparent pixels opaque
+            using (var transBmp = new Bitmap(160, 40, PixelFormat.Format32bppPArgb))
+            using (var transG = Graphics.FromImage(transBmp))
+            using (CompactRenderer.BeginClearTypeSurface(transBmp, transG)) {
+                transG.Clear(Color.FromArgb(128, 30, 34, 42));
+                CompactRenderer.DrawLabel(transG, "半透明防彩边测试", new RectangleF(4, 4, 152, 32), 12f, false, Color.White, StringAlignment.Near);
+                Check(transBmp.GetPixel(155, 2).A == 128, "translucent background falls back safely without forcing opaque alpha block");
             }
 
             // C2) LargeFont VolumeMixer screenshot (dark) & Collapsed main bar screenshot
@@ -342,8 +371,9 @@ static class VolumeMixerTests {
                 var largeControls = PopupPages.Build(ctx, largeNav, true);
                 Size largeSz = PopupPages.SizeFor(largeControls);
                 Check(largeSz.Width == VisualDesign.PanelWidth && VisualDesign.LargeFont, "LargeFont setting applies to VolumeMixer panel width");
-                using (var bmp = new Bitmap(largeSz.Width, largeSz.Height, PixelFormat.Format32bppArgb))
-                using (var g = Graphics.FromImage(bmp)) {
+                using (var bmp = new Bitmap(largeSz.Width, largeSz.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                using (CompactRenderer.BeginClearTypeSurface(bmp, g)) {
                     g.Clear(Color.FromArgb(14, 17, 23));
                     PopupPages.Paint(g, ctx, largeNav, largeControls, true, PopupPages.SessionSliderIdBase, -1, -1);
                     string file = Path.Combine(shotDir, "mixer-page-large-dark.png");
@@ -353,8 +383,9 @@ static class VolumeMixerTests {
                 DeviceSettings.UseTransientConfiguration(new AudioBindings { FontSize = "normal", VolumeCollapsed = true });
                 var collapsedRect = new RectangleF(0, 0, VisualDesign.PanelWidth, VisualDesign.CurrentSystemVolumeHeight);
                 Check(DeviceSettings.Current.VolumeCollapsed && collapsedRect.Height == 32, "Collapsed main bar uses 32px height");
-                using (var bmp = new Bitmap((int)collapsedRect.Width + 24, (int)collapsedRect.Height + 24, PixelFormat.Format32bppArgb))
-                using (var g = Graphics.FromImage(bmp)) {
+                using (var bmp = new Bitmap((int)collapsedRect.Width + 24, (int)collapsedRect.Height + 24, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                using (CompactRenderer.BeginClearTypeSurface(bmp, g)) {
                     g.Clear(Color.FromArgb(14, 17, 23));
                     g.TranslateTransform(12, 12);
                     CompactRenderer.SystemVolume(g, collapsedRect, ctx.Audio, true, new PanelFeedback { HoverAction = PopupPages.VolumeMixerEntryId }, true);
