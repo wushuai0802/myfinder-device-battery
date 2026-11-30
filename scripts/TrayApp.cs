@@ -241,8 +241,12 @@ namespace AtkBatteryTray {
                             return;
                         }
                     }
-                    bool hasPaging=controls.Exists(delegate(PopupControl c){return c.Id==7||c.Id==8;});
-                    if(hasPaging){navigation.Offset=Math.Max(0,navigation.Offset+(e.Delta<0?1:-1));UpdateLayoutSize();Invalidate();}
+                    int pageBtnId=e.Delta<0?8:7;
+                    var pageBtn=controls.Find(delegate(PopupControl c){return c.Id==pageBtnId&&c.Enabled;});
+                    if(pageBtn!=null){
+                        navigation.Offset=pageBtn.PageOffset>=0?pageBtn.PageOffset:Math.Max(0,navigation.Offset+(e.Delta<0?1:-1));
+                        UpdateLayoutSize();Invalidate();
+                    }
                     return;
                 }
                 if(navigation.Page!=PopupPage.Main){navigation.Offset=Math.Max(0,navigation.Offset+(e.Delta<0?1:-1));UpdateLayoutSize();Invalidate();}

@@ -125,6 +125,25 @@ namespace AtkBatteryTray {
         internal static IDisposable BeginClearTypeSurface(Bitmap target,Graphics graphics) {
             return new ClearTypeScope(target,graphics);
         }
+        internal static bool IsClearTypeActive(Graphics g) {
+            return activeClearTypeTarget!=null&&ReferenceEquals(g,activeClearTypeGraphics);
+        }
+        internal static float MeasureSingleLineWidth(Graphics g,string text,float fontSize,bool bold) {
+            if(String.IsNullOrEmpty(text))return 0f;
+            fontSize=VisualDesign.SnapFontSize(fontSize);
+            string family="Segoe UI";foreach(char c in text)if(c>=0x2e80&&c<=0x9fff){family="Microsoft YaHei UI";break;}
+            if(IsClearTypeActive(g)&&fontSize<=16f) {
+                float sy=1f;
+                using(var matrix=g.Transform){var m=matrix.Elements;if(m[3]>0)sy=m[3];}
+                float scaledPx=(float)Math.Max(1,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero));
+                using(var font=new Font(family,scaledPx,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel)) {
+                    var sz=TextRenderer.MeasureText(text,font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
+                    return sz.Width/sy;
+                }
+            }
+            var ink=InteractionLayout.LabelBounds(g,text,new RectangleF(0,0,2000,40),fontSize,bold,StringAlignment.Near,StringTrimming.None);
+            return ink.IsEmpty?0f:ink.Right;
+        }
         static bool TryPaintClearType(Graphics g,string text,string family,RectangleF rect,float fontSize,bool bold,Color color,StringAlignment align,StringTrimming trimming,bool wrap) {
             var target=activeClearTypeTarget;
             if(target==null||!ReferenceEquals(g,activeClearTypeGraphics))return false;

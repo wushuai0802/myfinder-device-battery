@@ -234,6 +234,10 @@ static class VolumeMixerTests {
                 "clicking app icon tile hits mute button before slider");
             Check(PopupPages.Hit(mixerControls, new PointF(neteaseSlider.Rect.Right - 20f, neteaseSlider.Rect.Bottom - 8f)).Id == neteaseSlider.Id,
                 "clicking slider track hits volume slider control");
+            var muteBox = PopupPages.AppSessionMuteRect(neteaseSlider.Rect);
+            var appTrack = PopupPages.AppSessionTrack(neteaseSlider.Rect);
+            Check(appTrack.Left - 7.5f >= muteBox.Right + 2f,
+                "0% hovered slider knob maintains safe visual clearance from left mute tile");
 
             // 4b. Dragging a muted app above 0% optimistically unmutes it in UI preview; 0% keeps mute state
             mixerNav.SessionVolumePreviewKey = "exe:c:\\apps\\discord.exe";
@@ -359,6 +363,41 @@ static class VolumeMixerTests {
                 transG.Clear(Color.FromArgb(128, 30, 34, 42));
                 CompactRenderer.DrawLabel(transG, "半透明防彩边测试", new RectangleF(4, 4, 152, 32), 12f, false, Color.White, StringAlignment.Near);
                 Check(transBmp.GetPixel(155, 2).A == 128, "translucent background falls back safely without forcing opaque alpha block");
+            }
+
+            // C1c) Verify long app name + 2-digit session badge (x12) never overlaps title or percentage
+            var edgeAudio = makeReading(true);
+            edgeAudio.AppSessions = new[] {
+                new AudioAppSession { Key = "k-zero", DisplayName = "QQ", VolumePercent = 0, Muted = false, Active = true, SessionCount = 2, EndpointId = "ep-headset" },
+                new AudioAppSession { Key = "k-long", DisplayName = "Microsoft Edge 浏览器超长测试标题名称", VolumePercent = 100, Muted = false, Active = true, SessionCount = 12, EndpointId = "ep-headset" }
+            };
+            ctx.Audio = edgeAudio;
+            var edgeNav = new PopupNavigation();
+            edgeNav.Go(PopupPage.VolumeMixer, PopupPages.VolumeMixerEntryId);
+            var edgeCtrls = PopupPages.Build(ctx, edgeNav, true);
+            Size edgeSz = PopupPages.SizeFor(edgeCtrls);
+            using (var bmp = new Bitmap((int)Math.Ceiling(edgeSz.Width * 1.25f), (int)Math.Ceiling(edgeSz.Height * 1.25f), PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp))
+            using (CompactRenderer.BeginClearTypeSurface(bmp, g)) {
+                g.Clear(Color.FromArgb(14, 17, 23));
+                g.ScaleTransform(1.25f, 1.25f);
+                DrawnLabel longTitleLbl = null, badgeLbl = null, pctLbl = null;
+                CompactRenderer.LabelObserver = delegate(DrawnLabel lbl) {
+                    if (lbl.Text == "Microsoft Edge 浏览器超长测试标题名称") longTitleLbl = lbl;
+                    else if (lbl.Text == "×12") badgeLbl = lbl;
+                    else if (lbl.Text == "100%") pctLbl = lbl;
+                };
+                try {
+                    PopupPages.Paint(g, ctx, edgeNav, edgeCtrls, true, PopupPages.SessionSliderIdBase, -1, -1);
+                } finally {
+                    CompactRenderer.LabelObserver = null;
+                }
+                Check(longTitleLbl != null && badgeLbl != null && pctLbl != null
+                    && badgeLbl.LogicalRect.Left >= longTitleLbl.LogicalRect.Right + 4f
+                    && badgeLbl.LogicalRect.Right <= pctLbl.LogicalRect.Left - 1f,
+                    "long app title + 2-digit session count badge maintain clean separation without overlap");
+                string edgeFile = Path.Combine(shotDir, "mixer-page-edge-125-dark.png");
+                bmp.Save(edgeFile, ImageFormat.Png);
             }
 
             // C2) LargeFont VolumeMixer screenshot (dark) & Collapsed main bar screenshot
