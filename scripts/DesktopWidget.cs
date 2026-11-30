@@ -2034,14 +2034,14 @@ namespace AtkBatteryTray {
 
         void SetWidgetTip(string text) {
             if (text == lastWidgetTip) return;
-            lastWidgetTip = text;
-            try { widgetTip.SetToolTip(this, text); } catch (Exception) { }
+            try { widgetTip.SetToolTip(this, text); lastWidgetTip = text; }
+            catch (Exception) { lastWidgetTip = null; }
         }
 
         void ClearWidgetTip() {
             if (lastWidgetTip == null) return;
-            lastWidgetTip = null;
-            try { widgetTip.SetToolTip(this, null); } catch (Exception) { }
+            try { widgetTip.SetToolTip(this, null); lastWidgetTip = null; }
+            catch (Exception) { lastWidgetTip = null; }
         }
 
         protected override void OnVisibleChanged(EventArgs e) {
