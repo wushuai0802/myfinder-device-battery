@@ -314,7 +314,7 @@ class LogitechCenturionProvider(Provider):
         try:
             if is_g522:
                 for _ in range(16):
-                    if not dev.read(FRAME_SIZE, 0):
+                    if not dev.read(FRAME_SIZE, 1):
                         break
             known = self._features.get(path)
             if known is None:

@@ -82,6 +82,13 @@ static class CardsFeedbackTests {
         Check(owner.GenericIdleSummary==null&&owner.GenericIdleCount==0&&!String.IsNullOrEmpty(owner.GenericError),"worker failure clears stale idle state");
         CheckFooter(owner,"读取组件暂不可用",true);
         Apply(owner,HealthSnapshot("{\"state\":\"ok\"},{\"state\":\"unsupported\"},{\"state\":\"no_devices\"},{\"state\":\"deferred\",\"reason\":\"round_budget\"}"));CheckHealthPresentation(owner,0,0);
+        var manyHealth=new List<string>();
+        for(int i=0;i<94;i++)manyHealth.Add("{\"provider\":\"idle_"+i+"\",\"state\":\"no_devices\"}");
+        manyHealth.Add("{\"provider\":\"vgn_v4_keyboard\",\"state\":\"timeout\",\"errorCode\":\"timeout\"}");
+        var largeHealthSnap=HealthSnapshot(String.Join(",",manyHealth.ToArray()),"[\"vgn_v4_keyboard: timeout\"]");
+        Check(largeHealthSnap.Health.Length==95,"worker preserves >64 health items up to 160 cap");
+        Apply(owner,largeHealthSnap);CheckHealthPresentation(owner,1,0);
+        Check(owner.DiagnosticSummary().Contains("vgn_v4_keyboard：timeout / timeout"),"diagnostic text retains tail reader failure beyond 64 providers");
     }
     static void ReaderFooterActions(TrayContext owner){
         var original=DeviceSettings.Current;

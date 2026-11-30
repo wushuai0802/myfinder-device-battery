@@ -1,4 +1,4 @@
-"""Synthetic 64-byte Output/Input tests for VGN V98Pro V4 / TIMI (vendor-bytech SDK)."""
+"""Synthetic 64-byte Output/Input & Wireless8K 0x66 framing tests for VGN V98Pro V4 / TIMI."""
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -7,12 +7,13 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _hidstub  # noqa: F401
+import server
 from providers import vgn_v4_keyboard as V
 
 P = V.VgnV4KeyboardProvider
 
 
-def entry(pid=0x2A03, rid=4, **changes):
+def entry(pid=0x200B, rid=9, **changes):
     info = dict(
         vendor_id=V.VID,
         product_id=pid,
@@ -21,7 +22,7 @@ def entry(pid=0x2A03, rid=4, **changes):
         interface_number=3,
         path=rf"\\?\hid#vid_391d&pid_{pid:04x}&mi_03#synthetic".encode(),
         physical_id=rf"pnp:usb\vid_391d&pid_{pid:04x}\0001",
-        product_string="VGN V98Pro V4 8K 2.4G Dongle",
+        product_string="VGN V98Pro V4 8K 2.4G Dongle" if pid in V.WIRELESS_8K_PIDS else "VGN V98Pro V4",
         input_report_length=64,
         output_report_length=64,
         input_report_sizes={str(rid): 64},
@@ -31,7 +32,7 @@ def entry(pid=0x2A03, rid=4, **changes):
     return info
 
 
-def reply(level=85, flags=0x00, *, rid=4, cmd=0x87, param=0x00, total=0x01, cur=0x00, data_len=2):
+def reply_body(level=85, flags=0x00, *, rid=9, cmd=0x87, param=0x00, total=0x01, cur=0x00, data_len=2):
     body = bytearray(63)
     body[0] = cmd
     body[1] = param
@@ -41,10 +42,23 @@ def reply(level=85, flags=0x00, *, rid=4, cmd=0x87, param=0x00, total=0x01, cur=
     body[6] = level
     body[7] = flags
     body[62] = V.calculate_crc(rid, bytes(body))
-    return bytes((rid,)) + bytes(body)
+    return bytes(body)
+
+
+def reply(level=85, flags=0x00, *, rid=9, cmd=0x87, param=0x00, total=0x01, cur=0x00, data_len=2):
+    return bytes((rid,)) + reply_body(
+        level=level, flags=flags, rid=rid, cmd=cmd, param=param, total=total, cur=cur, data_len=data_len
+    )
+
+
+def w8k_packet_frames(inner: bytes, rid=9, start_sync=0):
+    frames, end_sync = V.w8k_split_frames(inner, rid, start_sync=start_sync)
+    return [pkt for _, _, _, pkt in frames], end_sync
 
 
 class FakeHid:
+    """Mock HID backend that strictly forbids blocking dev.read(n, 0)."""
+
     def __init__(self, replies=(), write_result=None, fail=None, drain=()):
         self.replies = list(replies)
         self.drain = list(drain)
@@ -70,6 +84,8 @@ class FakeHid:
 
             def read(self, length, timeout):
                 if timeout == 0:
+                    raise AssertionError("blocking dev.read(len, 0) forbidden")
+                if timeout == V.DRAIN_TIMEOUT_MS:
                     bus.drains.append(length)
                     return bus.drain.pop(0) if bus.drain else b""
                 bus.reads.append((length, timeout))
@@ -90,12 +106,101 @@ class FakeHid:
         return Handle()
 
 
-def fixture(replies=(), inventory=None, **kwargs):
+class FakeWireless8KBus:
+    """Interactive Wireless8K 0x66 dongle emulator validating framing, checksums, and ACKs."""
+
+    def __init__(self, *, rid=9, reply_payloads=None, drop_ack_on_frame=None, drop_all_acks=False,
+                 corrupt_rx_frame=None, drain=()):
+        self.rid = rid
+        self.reply_payloads = list(reply_payloads if reply_payloads is not None else [reply_body(77, 0x10, rid=rid)])
+        self.drop_ack_on_frame = drop_ack_on_frame
+        self.drop_all_acks = drop_all_acks
+        self.corrupt_rx_frame = corrupt_rx_frame
+        self.drain = list(drain)
+        self.opened, self.closed, self.writes, self.reads, self.drains = [], [], [], [], []
+        self.received_inners = []
+        self.host_acks_received = 0
+        self.now = 0.0
+        self._rx_chunks = []
+        self._queue = []
+        self._dongle_sync = 0
+        self._dropped_once = False
+
+    def device(self):
+        bus = self
+
+        class Handle:
+            def open_path(self, path):
+                self.path = path
+                bus.opened.append(path)
+
+            def write(self, packet):
+                pkt = bytes(packet)
+                bus.writes.append((self.path, pkt))
+                parsed = V.w8k_parse_frame(pkt, bus.rid)
+                if parsed is None:
+                    raise AssertionError(f"host wrote invalid 0x66 frame: {pkt[:12].hex(' ')}")
+                sync_flag, total, current, length, chunk, header4 = parsed
+                if length == 0:
+                    bus.host_acks_received += 1
+                    return len(pkt)
+                if bus.drop_all_acks:
+                    return len(pkt)
+                if bus.drop_ack_on_frame == current and not bus._dropped_once:
+                    bus._dropped_once = True
+                    return len(pkt)
+                bus._queue.append(V.w8k_make_ack(bus.rid, header4))
+                if current == 1:
+                    bus._rx_chunks = []
+                if current == len(bus._rx_chunks) + 1:
+                    bus._rx_chunks.append(chunk)
+                if current == total and len(bus._rx_chunks) == total:
+                    combined = b"".join(bus._rx_chunks)
+                    bus._rx_chunks = []
+                    bus.received_inners.append(combined)
+                    if combined == V.make_request(bus.rid):
+                        for payload in bus.reply_payloads:
+                            frames, bus._dongle_sync = w8k_packet_frames(
+                                payload, rid=bus.rid, start_sync=bus._dongle_sync
+                            )
+                            if bus.corrupt_rx_frame is not None and 1 <= bus.corrupt_rx_frame <= len(frames):
+                                bad = bytearray(frames[bus.corrupt_rx_frame - 1])
+                                bad[10] ^= 0xFF
+                                frames[bus.corrupt_rx_frame - 1] = bytes(bad)
+                            bus._queue.extend(frames)
+                return len(pkt)
+
+            def read(self, length, timeout):
+                if timeout == 0:
+                    raise AssertionError("blocking dev.read(len, 0) forbidden")
+                if timeout == V.DRAIN_TIMEOUT_MS:
+                    bus.drains.append(length)
+                    return bus.drain.pop(0) if bus.drain else b""
+                bus.reads.append((length, timeout))
+                if bus._queue:
+                    bus.now += 0.005
+                    return bus._queue.pop(0)
+                bus.now += timeout / 1000.0
+                return b""
+
+            def send_feature_report(self, *args):
+                raise AssertionError("feature write forbidden")
+
+            def get_feature_report(self, *args):
+                raise AssertionError("feature read forbidden")
+
+            def close(self):
+                bus.closed.append(self.path)
+
+        return Handle()
+
+
+def fixture(replies=(), inventory=None, *, bus=None, **kwargs):
     inv = [entry()] if inventory is None else inventory
 
     class Ctx:
         def __enter__(self):
-            self.bus = FakeHid(replies, **kwargs)
+            self.bus = FakeHid(replies, **kwargs) if bus is None else bus
             self.patches = [
                 patch.object(V, "hid", self.bus),
                 patch.object(V.hidlist, "enumerate", return_value=inv),
@@ -115,7 +220,7 @@ def fixture(replies=(), inventory=None, **kwargs):
 
 class VgnV4KeyboardTests(unittest.TestCase):
     def test_request_frame_matches_vendor_bytech_64b_crc_protocol(self):
-        # Independent check: rid=4, cmd=0x87, total=1 -> sum = 4 + 135 + 1 = 140 -> crc = 255 - 140 = 0x73.
+        # rid=4, cmd=0x87, total=1 -> sum = 4 + 135 + 1 = 140 -> crc = 255 - 140 = 0x73.
         req = V.make_request(4)
         self.assertEqual(len(req), 64)
         self.assertEqual(list(req[:8]), [0x04, 0x87, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00])
@@ -123,15 +228,39 @@ class VgnV4KeyboardTests(unittest.TestCase):
         self.assertEqual(req[63], 0x73)
         self.assertEqual((sum(req) & 0xFF), 0xFF)
 
-        # Also verify wrap-around report ID (rid=0x80 -> sum=0x80+0x88=0x108 -> %256=8 -> crc=247=0xF7).
-        req_high = V.make_request(0x80)
-        self.assertEqual(req_high[0], 0x80)
-        self.assertEqual(req_high[63], 0xF7)
+        req_9 = V.make_request(9)
+        self.assertEqual(req_9[0], 9)
+        self.assertEqual(req_9[63], 0x6E)
         with self.assertRaises(ValueError):
             V.make_request(0)
 
-    def test_supported_pids_and_valid_reply_produce_reading_and_skip_bubble_events(self):
-        for pid, name in V.PIDS.items():
+    def test_wireless8k_0x66_frame_split_parse_and_ack(self):
+        inner = V.make_request(9)
+        frames, end_sync = V.w8k_split_frames(inner, 9, start_sync=0)
+        self.assertEqual(len(frames), 5)
+        self.assertEqual(end_sync, 5)
+        self.assertEqual([len(pkt) for _, _, _, pkt in frames], [64] * 5)
+        # Verify frame 1 bit-packing: total=5, cur=1, len=14, sync=1 -> b1=0x05, b2=0x01, b3=0x8E
+        s1, t1, c1, pkt1 = frames[0]
+        self.assertEqual((s1, t1, c1), (1, 5, 1))
+        self.assertEqual(list(pkt1[:5]), [0x09, 0x66, 0x05, 0x01, 0x8E])
+        # Round-trip all 5 frames through parser and reconstruct exact inner payload
+        rebuilt = bytearray()
+        for expected_sync, expected_total, expected_cur, pkt in frames:
+            parsed = V.w8k_parse_frame(pkt, 9)
+            self.assertIsNotNone(parsed)
+            rx_sync, rx_total, rx_cur, rx_len, chunk, header4 = parsed
+            self.assertEqual((rx_sync, rx_total, rx_cur), (expected_sync, expected_total, expected_cur))
+            self.assertEqual(rx_len, len(chunk))
+            ack = V.w8k_make_ack(9, header4)
+            ack_parsed = V.w8k_parse_frame(ack, 9)
+            self.assertEqual(ack_parsed[:4], (expected_sync, expected_total, expected_cur, 0))
+            rebuilt.extend(chunk)
+        self.assertEqual(bytes(rebuilt), inner)
+
+    def test_wired_pids_use_direct_64b_path_and_skip_bubble_events(self):
+        for pid in sorted(V.WIRED_PIDS):
+            name = V.PIDS[pid]
             for physical in (
                 rf"pnp:usb\vid_391d&pid_{pid:04x}\0001",
                 rf"pnp:usb\vid_391d&pid_{pid:04x}&rev_0100\0001",
@@ -152,15 +281,68 @@ class VgnV4KeyboardTests(unittest.TestCase):
                 self.assertEqual([length for length, _ in bus.reads], [64, 64])
                 self.assertEqual(bus.opened, bus.closed)
 
+    def test_wireless8k_24g_pids_use_0x66_framing_and_ack_handshake(self):
+        for pid in sorted(V.WIRELESS_8K_PIDS):
+            name = V.PIDS[pid]
+            # Test both 63B raw un body (standard hi -> In callback) and 64B leading-rid variant.
+            for payload in (reply_body(88, 0x10, rid=9), reply(88, 0x10, rid=9)):
+                bus = FakeWireless8KBus(rid=9, reply_payloads=[payload])
+                with self.subTest(pid=pid, payload_len=len(payload)), fixture(
+                        inventory=[entry(pid, rid=9)], bus=bus):
+                    status, = P().poll()
+                self.assertEqual((status.name, status.level, status.charging, status.kind, status.online),
+                                 (name, 88, True, "keyboard", True))
+                self.assertFalse(status.charging_known)
+                self.assertTrue(status.connection_known)
+                self.assertEqual(status.verification_level, "C")
+                self.assertEqual(bus.received_inners, [V.make_request(9)])
+                self.assertEqual(bus.host_acks_received, 5)
+                self.assertEqual(bus.opened, bus.closed)
+
+    def test_wireless8k_skips_bubble_packet_retries_dropped_ack_and_advances_sync(self):
+        bubble = reply_body(99, rid=9, cmd=0xFE)
+        real = reply_body(63, 0x00, rid=9)
+        bus = FakeWireless8KBus(rid=9, reply_payloads=[bubble, real], drop_ack_on_frame=2)
+        provider = P()
+        with fixture(inventory=[entry(0x2A03, rid=9)], bus=bus):
+            status1, = provider.poll()
+        self.assertEqual((status1.level, status1.charging), (63, False))
+        # Frame 2 was retried once -> 6 TX frames + 10 host ACKs (5 for bubble + 5 for real) = 16 writes.
+        self.assertEqual(bus.host_acks_received, 10)
+        self.assertEqual(len(bus.writes), 16)
+
+        # Second poll advances syncFlag so frame 1 starts at sync=6 instead of repeating 1.
+        bus2 = FakeWireless8KBus(rid=9, reply_payloads=[reply_body(62, 0x00, rid=9)])
+        with fixture(inventory=[entry(0x2A03, rid=9)], bus=bus2):
+            status2, = provider.poll()
+        self.assertEqual(status2.level, 62)
+        first_tx_parsed = V.w8k_parse_frame(bus2.writes[0][1], 9)
+        self.assertEqual(first_tx_parsed[0], 6)
+
+    def test_wireless8k_ack_timeout_and_corrupt_rx_checksum_fail_closed(self):
+        bus_timeout = FakeWireless8KBus(rid=9, drop_all_acks=True)
+        provider = P()
+        with fixture(inventory=[entry(0x2A03, rid=9)], bus=bus_timeout):
+            self.assertEqual(provider.poll(), [])
+        self.assertEqual(provider.diagnostics(), ["VGN V4 8K frame ACK timeout"])
+        self.assertEqual(len(bus_timeout.writes), V.W8K_MAX_FRAME_ATTEMPTS)
+        self.assertEqual(bus_timeout.opened, bus_timeout.closed)
+
+        bus_corrupt = FakeWireless8KBus(rid=9, corrupt_rx_frame=3)
+        provider2 = P()
+        with fixture(inventory=[entry(0x2A03, rid=9)], bus=bus_corrupt):
+            self.assertEqual(provider2.poll(), [])
+        self.assertEqual(provider2.diagnostics(), ["VGN V4 no valid battery reply within deadline"])
+        self.assertEqual(bus_corrupt.opened, bus_corrupt.closed)
+
     def test_inbound_checksum_not_strictly_required_matches_sdk_isValidResponse(self):
-        # vendor-bytech SDK isValidResponse checks cmd/param/total/cur without verifying inbound CRC.
         raw = bytearray(reply(level=64, flags=0x00, rid=4))
         raw[63] ^= 0xFF
         self.assertEqual(V.parse_reply(bytes(raw), 4), (64, False))
 
-    def test_stale_queued_replies_drained_before_query_write(self):
+    def test_stale_queued_replies_drained_before_query_write_without_zero_timeout(self):
         stale = [reply(level=12, rid=4), reply(level=99, rid=4, cmd=0xFE)]
-        with fixture([reply(level=81, rid=4)], drain=stale) as bus:
+        with fixture([reply(level=81, rid=4)], [entry(0x200B, rid=4)], drain=stale) as bus:
             status, = P().poll()
         self.assertEqual(status.level, 81)
         self.assertEqual(bus.drains, [64, 64, 64])
@@ -171,14 +353,14 @@ class VgnV4KeyboardTests(unittest.TestCase):
         for bad in (
             b"",
             bytes(64),
-            V.make_request(4),
+            V.make_request(9),
             reply(level=0),
             reply(level=101),
-            reply(level=80, rid=5),  # wrong report ID
-            reply(level=80, cmd=0xFE),  # bubble event
-            reply(level=80, cmd=0x98),  # bubble event
-            reply(level=80, cmd=0x94),  # bubble event
-            reply(level=80, cmd=0x83),  # unrelated command
+            reply(level=80, rid=5),
+            reply(level=80, cmd=0xFE),
+            reply(level=80, cmd=0x98),
+            reply(level=80, cmd=0x94),
+            reply(level=80, cmd=0x83),
             reply(level=80, param=0x01),
             reply(level=80, total=0x02),
             reply(level=80, cur=0x01),
@@ -186,24 +368,24 @@ class VgnV4KeyboardTests(unittest.TestCase):
             reply(level=80, data_len=57),
             reply(level=80)[:63],
         ):
-            with self.subTest(bad=bad[:10]), fixture([bad]) as bus:
+            with self.subTest(bad=bad[:10]), fixture([bad], [entry(0x200B, rid=9)]) as bus:
                 self.assertEqual(P().poll(), [])
                 self.assertEqual(len(bus.writes), 1)
                 self.assertEqual(bus.opened, bus.closed)
 
     def test_unproven_descriptors_zero_rid_and_wrong_collections_never_open(self):
         for bad_inv in (
-            [entry(product_id=0x2A01)],  # vgn_beiying, not v4
+            [entry(product_id=0x2A01)],
             [entry(usage_page=0xFF00, usage=0x0001)],
-            [entry(rid=0)],  # unnumbered report ID 0 rejected by vendor-bytech Ot()
+            [entry(rid=0)],
             [entry(input_report_length=65, output_report_length=65,
-                   input_report_sizes={"4": 65}, output_report_sizes={"4": 65})],
+                   input_report_sizes={"9": 65}, output_report_sizes={"9": 65})],
             [entry(input_report_sizes=None)],
             [entry(output_report_sizes=None)],
-            [entry(output_report_sizes={"4": 64, "5": 64})],  # ambiguous multiple output report IDs
-            [entry(input_report_sizes={"5": 64}, output_report_sizes={"4": 64})],  # mismatched IDs
+            [entry(output_report_sizes={"9": 64, "10": 64})],
+            [entry(input_report_sizes={"10": 64}, output_report_sizes={"9": 64})],
             [entry(physical_id="collection:unknown")],
-            [entry(physical_id=r"pnp:usb\vid_391d&pid_2a04\0001")],  # mismatched PID parent
+            [entry(pid=0x2A03, physical_id=r"pnp:usb\vid_391d&pid_2a04\0001")],
             [entry(), entry(path=b"dup")],
         ):
             with self.subTest(bad=bad_inv[0]), fixture([reply(80)], bad_inv) as bus:
@@ -212,16 +394,58 @@ class VgnV4KeyboardTests(unittest.TestCase):
                 self.assertEqual(bus.writes, [])
 
     def test_io_and_short_write_failures_never_retry(self):
-        with fixture([reply(80)], write_result=63) as bus:
+        with fixture([reply(80)], [entry(0x200B, rid=9)], write_result=63) as bus:
             self.assertEqual(P().poll(), [])
         self.assertEqual(len(bus.writes), 1)
         self.assertEqual(bus.reads, [])
         self.assertEqual(bus.opened, bus.closed)
 
         for fail in ("open", "write", "read"):
-            with self.subTest(fail=fail), fixture([reply(80)], fail=fail) as bus:
+            with self.subTest(fail=fail), fixture([reply(80)], [entry(0x200B, rid=9)], fail=fail) as bus:
                 self.assertEqual(P().poll(), [])
                 self.assertEqual(bus.opened, bus.closed)
+
+    def test_server_snapshot_sorts_active_health_ahead_of_no_devices(self):
+        engine = server.BatteryEngine()
+        try:
+            for idx in range(90):
+                engine.health[f"idle_{idx:02d}"] = {
+                    "provider": f"idle_{idx:02d}",
+                    "readerId": f"id-{idx:02d}",
+                    "state": "no_devices",
+                    "deviceCount": 0,
+                    "scope": "provider",
+                }
+            engine.health["vgn_v4_keyboard|pnp:usb\\vid_391d&pid_2a03\\1"] = {
+                "provider": "vgn_v4_keyboard",
+                "readerId": "id-vgn",
+                "state": "timeout",
+                "deviceCount": 0,
+                "errorCode": "timeout",
+                "scope": "device",
+            }
+            snap = engine._snapshot(1, 1, True)
+            self.assertEqual(snap["health"][0]["provider"], "vgn_v4_keyboard")
+            self.assertEqual(snap["health"][0]["state"], "timeout")
+            self.assertEqual(len(snap["health"]), 91)
+        finally:
+            engine.close()
+
+    def test_hygiene_ast_guard_catches_blocking_zero_timeout_reads(self):
+        tools_dir = Path(__file__).resolve().parents[2] / "tools"
+        sys.path.insert(0, str(tools_dir))
+        try:
+            import check_code_hygiene as hygiene
+            errs = []
+            hygiene.check_provider_zero_timeout_reads(
+                "dev.read(max(a, b),\n    0)\ndev.read(64, timeout_ms=0)\ndev.read(64, 1)\n",
+                Path("engine/providers/sample.py"),
+                errs,
+            )
+            self.assertEqual(len(errs), 2)
+        finally:
+            if str(tools_dir) in sys.path:
+                sys.path.remove(str(tools_dir))
 
 
 if __name__ == "__main__":

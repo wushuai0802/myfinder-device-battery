@@ -91,6 +91,8 @@ class Receiver:
         return None
 
     def read(self, timeout_ms):
+        if timeout_ms == 0:
+            raise AssertionError("blocking dev.read(len, 0) forbidden")
         if self.queue:
             return self.queue.pop(0)
         self.clock.now += timeout_ms / 1000

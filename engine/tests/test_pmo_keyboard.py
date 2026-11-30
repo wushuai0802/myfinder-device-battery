@@ -68,6 +68,8 @@ class FakeHid:
 
             def read(self, size, timeout):
                 if timeout == 0:
+                    raise AssertionError("blocking dev.read(len, 0) forbidden")
+                if timeout == P.DRAIN_TIMEOUT_MS:
                     return b""
                 bus.reads.append((self.path, size, timeout))
                 bus.now += (min(bus.read_ms, timeout) if bus.frames else timeout) / 1000
