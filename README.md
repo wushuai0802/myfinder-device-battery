@@ -4,7 +4,9 @@
 
 Windows 上的多品牌无线鼠标、耳机与键盘电量卡片，支持 MyDockFinder / MyFinder，也可独立作为系统托盘应用使用。
 
-当前源码版本 **1.4.1-beta.12**（测试版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装Python、厂商驱动或填写VID/PID。公开可下载版本以 Releases 页面为准，旧版本保留在历史Release中。
+当前源码版本 **1.4.1-beta.13**（测试版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装Python、厂商驱动或填写VID/PID。公开可下载版本以 Releases 页面为准，旧版本保留在历史Release中。
+
+1.4.1-beta.13 为针对 1.4.1-beta.12 实机排查发现的定向热修（PR #1304）：修复 VGN V98Pro V4 / TIMI、PMO Wave75 系列、罗技 G522 LIGHTSPEED 与 Astro A50 Gen 4 在 Windows `cython-hidapi` 上因 `dev.read(..., 0)` 导致 7 秒超时阻塞的问题并加入 AST 静态门禁；为 VGN V98Pro V4 2.4G 8K 接收器（`391D:2A03/2A04/2A0A`，#530 等）补齐官方 `Wireless8K 0x66` 5 帧分包与双向 ACK 传输层（有线 `200B/200C/201C` 保持直发）；同时将非 `no_devices` 读取器健康项置顶并将客户端 `ReaderHealth` 上限从 64 提升至 160，解决超过 64 个读取器后尾部设备诊断被截断隐身的问题。
 
 1.4.1-beta.12 合并 5 个硬件协议 PR（#1278/#1279/#1295/#1277/#1298，目录 89 个读取器）与主程序高 DPI 修复 PR #1297：新增 DARKRIM SHADOW 寸渊影弑（`3654:6901`）、雷蛇 Barracuda X 2022（`1532:0550`）、狼蛛 AULA V3 SE（`3554:F5D5`，用户实机验证）、觅声天蝎座（`3206:7015`，社区 PR #1277）、罗技 G522 LIGHTSPEED（`046D:0B18`）与 Astro A50 Gen 4（`9886:002C`）C 级只读候选；修复 PMO Wave75 `36B0:3002` 33B RDR（用户实机验证 89%）、VGN V98Pro V4 64B `vendor-bytech` 协议重写、黑爵 AK980 PRO `0C45:FEFE` 33B 固件兼容、狼蛛 Sonix `MI_03` 收窄与前行者 X23 Pro 常驻被动监听；界面侧正式嵌入 `PerMonitorV2` 高 DPI 清单并优化跨 DPI 桌面悬浮窗拖动光标与右键「重置位置（移回屏幕中央）」（#1283）。
 
