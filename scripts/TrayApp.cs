@@ -1158,10 +1158,11 @@ namespace AtkBatteryTray {
             MouseSnapshot result=null;
             for(int attempt=0;attempt<2;attempt++) {
                 try {
-                    var next=MouseBattery.ReadSnapshot(includeBattery&&(result==null||result.Battery==null));
+                    bool includeDpi=DeviceSettings.Current.DpiControlEnabled;
+                    var next=MouseBattery.ReadSnapshot(includeBattery&&(result==null||result.Battery==null),includeDpi);
                     if(result!=null&&result.Battery!=null&&next.Battery==null&&result.DeviceKey==next.DeviceKey){next.Battery=result.Battery;next.BatteryError=null;}
                     result=next;
-                    if((result.Dpi!=null||!DeviceSettings.Current.DpiControlEnabled)&&(!includeBattery||result.Battery!=null))break;
+                    if((result.Dpi!=null||!includeDpi)&&(!includeBattery||result.Battery!=null))break;
                 } catch(Exception e) {
                     if(result==null)result=new MouseSnapshot {BatteryError=e.Message,DpiError=e.Message};
                 }

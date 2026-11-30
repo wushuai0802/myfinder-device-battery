@@ -273,11 +273,11 @@ namespace AtkBattery {
             config.TimestampUtc=DateTime.UtcNow;
             return config;
         }
-        public static MouseSnapshot ReadSnapshot(bool includeBattery) {
-            try { return WithGate<MouseSnapshot>(delegate { return ReadSnapshotUnlocked(includeBattery); }); }
-            catch(Exception error) { return new MouseSnapshot {BatteryError=includeBattery?error.Message:null,DpiError=error.Message}; }
+        public static MouseSnapshot ReadSnapshot(bool includeBattery,bool includeDpi=true) {
+            try { return WithGate<MouseSnapshot>(delegate { return ReadSnapshotUnlocked(includeBattery,includeDpi); }); }
+            catch(Exception error) { return new MouseSnapshot {BatteryError=includeBattery?error.Message:null,DpiError=includeDpi?error.Message:null}; }
         }
-        static MouseSnapshot ReadSnapshotUnlocked(bool includeBattery) {
+        static MouseSnapshot ReadSnapshotUnlocked(bool includeBattery,bool includeDpi=true) {
             var snapshot=new MouseSnapshot();
             var devices=Enumerate().FindAll(d=>d.UsagePage==0xff02&&d.Usage==2&&d.InputLength==17&&d.OutputLength==17);
             if(devices.Count!=1)throw new IOException("Expected one ATK 17-byte I/O collection");
@@ -288,7 +288,7 @@ namespace AtkBattery {
                     try { snapshot.Battery=ParseBattery(Query(file,device,4));snapshot.Battery.Product=device.Product;snapshot.Battery.DeviceKey=snapshot.DeviceKey; }
                     catch(Exception error) { snapshot.BatteryError=error.Message; }
                 }
-                if(DeviceSettings.Current.DpiControlEnabled) {
+                if(includeDpi) {
                     try { var system=EepromGet(file,device,0,10);snapshot.Dpi=ReadDpiConfigFromHandle(file,device,system); }
                     catch(Exception error) { snapshot.DpiError=error.Message; }
                 }
