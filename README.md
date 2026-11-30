@@ -4,7 +4,9 @@
 
 Windows 上的多品牌无线鼠标、耳机与键盘电量卡片，支持 MyDockFinder / MyFinder，也可独立作为系统托盘应用使用。
 
-当前源码版本 **1.4.1-beta.11**（测试版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装Python、厂商驱动或填写VID/PID。公开可下载版本以 Releases 页面为准，旧版本保留在历史Release中。
+当前源码版本 **1.4.1-beta.12**（测试版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装Python、厂商驱动或填写VID/PID。公开可下载版本以 Releases 页面为准，旧版本保留在历史Release中。
+
+1.4.1-beta.12 合并 5 个硬件协议 PR（#1278/#1279/#1295/#1277/#1298，目录 89 个读取器）与主程序高 DPI 修复 PR #1297：新增 DARKRIM SHADOW 寸渊影弑（`3654:6901`）、雷蛇 Barracuda X 2022（`1532:0550`）、狼蛛 AULA V3 SE（`3554:F5D5`，用户实机验证）、觅声天蝎座（`3206:7015`，社区 PR #1277）、罗技 G522 LIGHTSPEED（`046D:0B18`）与 Astro A50 Gen 4（`9886:002C`）C 级只读候选；修复 PMO Wave75 `36B0:3002` 33B RDR（用户实机验证 89%）、VGN V98Pro V4 64B `vendor-bytech` 协议重写、黑爵 AK980 PRO `0C45:FEFE` 33B 固件兼容、狼蛛 Sonix `MI_03` 收窄与前行者 X23 Pro 常驻被动监听；界面侧正式嵌入 `PerMonitorV2` 高 DPI 清单并优化跨 DPI 桌面悬浮窗拖动光标与右键「重置位置（移回屏幕中央）」（#1283）。
 
 1.4.1-beta.11 聚焦控制中心「桌面插件」专页重构、v1.1 常驻桌面卡片皮肤与全链路体验协同（PR #1271/#1273，#1246/#944）：控制中心左侧栏拆出独立顶层「桌面插件」专页，配备分组 2 列 GDI+ 实景缩略图画廊与跨进程双向同步穿透/置顶/透明度控制；独立皮肤引擎升级至 v1.1 并新增 6 套常驻桌面卡片皮肤（`bento-glass` 默认、`daylight-glass`、`nothing-matrix`、`analog-rack`、`cyber-telemetry`、`mond-minimal`，共内置 10 套）；同步补齐主面板常驻状态感知与直达路由、托盘右键「归位并解锁桌面插件」及控制中心「显示位置 ↔ 桌面插件」双页互跳。
 
