@@ -69,6 +69,23 @@ class AulaF99MaxProvider(BatteryHidProvider):
     parse_reply = staticmethod(parse_reply)
 
     def _pick(self, infos):
+        vendor_cols = [
+            i for i in infos
+            if i.get("vendor_id") == VID and i.get("product_id") in PIDS
+            and (i.get("usage_page"), i.get("usage")) == self.collection
+        ]
+        if (len(vendor_cols) > 1
+                and all(i.get("product_string") == PRODUCT for i in vendor_cols)
+                and any(type(i.get("interface_number")) is int and i["interface_number"] == 3 for i in vendor_cols)):
+            # Narrow multi-collection Sonix receivers strictly to MI_03 before
+            # uniqueness proof so sibling MI_04 (65B) is excluded while duplicate
+            # MI_03 collections still fail closed.
+            infos = [
+                i for i in infos
+                if not (i.get("vendor_id") == VID and i.get("product_id") in PIDS
+                        and (i.get("usage_page"), i.get("usage")) == self.collection)
+                or (type(i.get("interface_number")) is int and i["interface_number"] == 3)
+            ]
         info = super()._pick(infos)
         if info is None:
             return None

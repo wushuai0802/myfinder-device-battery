@@ -4931,3 +4931,18 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
     - `08 04 00 00 00 02 4b 00 0f 8d 00 00 00 00 00 00 60` (`75%`, `3981 mV`)
     - `08 04 00 00 00 02 46 00 0f 8d 00 00 00 00 00 00 65` (`70%`, `3981 mV`)
   - Added to `AULA_STRICT_IDS` / `STRICT_REPORT8_PREFIXES` (`pick_strict_report8` + `parse_fb49_power`) and `topology.py` descriptor proof so `3554:F5D5` opens only when `MI_01` `FF02:0002` proves Report `08/17B` on a resolved USB parent; `charging_known` stays `False` and DPI remains disabled pending charging/sleep comparison against official software. (Same report also confirmed MCHOSE G87 `41E4:2001` already works out of the box via `mchose_by_keyboard`, model code `03000000021c`, reading `100%`.)
+
+
+## Keyboard Receiver Fixes (AJAZZ AK980 PRO 33B, VGN V98Pro V4 64B vendor-bytech, AULA MI_03 / MINI 60 HE Pro)
+
+- **AJAZZ AK980 PRO 2.4G (`0C45:FEFE`, `engine/providers/ajazz_ak980.py` + `engine/topology.py`, Grade C)**:
+  - Real user `myfinder-hid-inventory.txt` (`1.4.1-beta.11`, firmware `0136`) confirmed `0C45:FEFE "AJAZZ AK980 PRO 2.4G"` exposes `MI_03` (`FF60:0061`, `col=None`) with `InputReportByteLength=33` / `OutputReportByteLength=33` (`{"0": 33}`) and `MI_04` (`FF60:0061`, `col=None`) with `65B` junk frames.
+  - Updated `ajazz_ak980.py` and `topology.py` to accept equal descriptor-proven `(33, 65)` unnumbered I/O on 2.4G `MI_03` (wired `0C45:8039` stays strictly 65B; `MI_04` remains excluded) and send/read using the proven report length (`33B` write / `32B` read or `65B` write / `64B` read).
+- **VGN V98Pro V4 / TIMI (`391D:2A03 / 2A04 / 2A0A / 200B / 200C / 201C`, `#530` / `#702` / `#447` / `#567` / `#949`, `engine/providers/vgn_v4_keyboard.py` + `engine/topology.py`, Grade C)**:
+  - Re-examination of `#530` real `391D:2A03` USBPcap (`pkt#22`) showed `MI_03` (`FF60:0061`) uses `EP 0x84 IN 64B` + `EP 0x04 OUT 64B` (36B HID report descriptor), not 521B Feature reports.
+  - Live official VGN HUB (`https://hub.vgnlab.com/assets/vendor-bytech-Chc84dq5.js`, `class xs` -> `nA.getBatteryStatus()` / `un` protocol) proved V98Pro V4 uses the **64-byte Output/Input** `vendor-bytech` protocol (1B non-zero numbered `reportId` from `outputReports[0]` + 63B `totalPacketSize` body, `cmd=0x87`, outbound tail checksum `(255 - ((rid + sum(body[:62])) % 256)) & 0xFF`; inbound `isValidResponse` checks `cmd=0x87/param=0/total=1/cur=0`, `2 <= data_len <= 56`, `level = body[6]`, `charging = bool((body[7] & 0xF0) >> 4)`, skipping unsolicited bubble events `0xFE`/`0x98`/`0x94`).
+  - Rewrote `vgn_v4_keyboard.py` and `topology.py` from the misattributed 521B Feature class to the real 64-byte Output/Input `vendor-bytech` protocol (`charging_known` stays `False` pending `#530` real-hardware verification).
+- **AULA Keyboards (`engine/providers/aula_keyboard.py`, `engine/providers/aula_f99max.py`, `engine/topology.py`, Grade C)**:
+  - Narrowed multi-collection `FF60:0061` Sonix receivers (`F87ProV2` / `MINI 60 HE PRO` on `0C45:FEFE` and `F99 MAX` on `05AC:024F`) strictly to `interface_number == 3` (`MI_03`) before uniqueness checks so sibling `MI_04` (`65B` junk) cannot trigger false ambiguity rejection while duplicate `MI_03` still fails closed.
+  - Matched `"MINI 60 HE Pro Dongle"` / `"MINI 60 HE PRO Dongle"` case-insensitively (`.casefold()`) across `aula_keyboard.py` and `topology.py`.
+

@@ -123,6 +123,25 @@ class AulaF99MaxTests(unittest.TestCase):
         self.assertEqual(bus.reads, [])
         self.assertEqual(bus.opened, bus.closed)
 
+    def test_sibling_mi04_65b_collection_excluded_without_false_ambiguity(self):
+        mi03 = entry(interface_number=3, path=b"f99-mi03")
+        mi04 = entry(
+            interface_number=4,
+            input_report_length=65,
+            output_report_length=65,
+            input_report_sizes={"0": 65},
+            output_report_sizes={"0": 65},
+            path=b"f99-mi04",
+        )
+        with fixture(replies(level=71), [mi04, mi03]) as bus:
+            status, = F.AulaF99MaxProvider().poll()
+        self.assertEqual((status.name, status.level), ("AULA F99 MAX", 71))
+        self.assertEqual(bus.opened, [b"f99-mi03"])
+        # Duplicate MI_03 must still fail closed.
+        with fixture(replies(level=71), [mi03, entry(interface_number=3, path=b"f99-mi03-dup")]) as bus:
+            self.assertEqual(F.AulaF99MaxProvider().poll(), [])
+            self.assertEqual((bus.opened, bus.writes), ([], []))
+
 
 if __name__ == "__main__":
     unittest.main()

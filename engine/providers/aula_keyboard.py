@@ -31,6 +31,8 @@ PRODUCTS = {
     PRODUCT: "AULA F87ProV2",
     MINI60_PRODUCT: "AULA MINI 60 HE PRO",
 }
+PRODUCTS_FOLDED = {k.casefold(): v for k, v in PRODUCTS.items()}
+MINI60_PRODUCT_FOLDED = MINI60_PRODUCT.casefold()
 INTERFACE = 3
 F108_VID = 0x05AC
 F108_PID = 0x024F
@@ -158,18 +160,35 @@ class AulaKeyboardProvider(BatteryHidProvider):
         return result
 
     def device_name(self, info):
-        return PRODUCTS.get(info.get("product_string")) or PIDS.get(info.get("product_id"), "AULA Keyboard")
+        product = str(info.get("product_string") or "").casefold()
+        return PRODUCTS_FOLDED.get(product) or PIDS.get(info.get("product_id"), "AULA Keyboard")
 
     def _pick(self, infos):
+        vendor_cols = [
+            i for i in infos
+            if i.get("vendor_id") == VID and i.get("product_id") in PIDS
+            and (i.get("usage_page"), i.get("usage")) == self.collection
+        ]
+        if vendor_cols and all(str(i.get("product_string") or "").casefold() in PRODUCTS_FOLDED for i in vendor_cols):
+            # Narrow verified AULA 0C45:FEFE receivers strictly to MI_03 before
+            # candidate uniqueness check so Sonix MI_04 (65B) is excluded while
+            # duplicate MI_03 collections still fail closed.
+            infos = [
+                i for i in infos
+                if not (i.get("vendor_id") == VID and i.get("product_id") in PIDS
+                        and (i.get("usage_page"), i.get("usage")) == self.collection)
+                or (type(i.get("interface_number")) is int and i["interface_number"] == INTERFACE)
+            ]
         info = super()._pick(infos)
         if info is None:
             return None
         physical = info.get("physical_id")
+        product_folded = str(info.get("product_string") or "").casefold()
         if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
             self._diag.append("physical parent unresolved; uniqueness unknown: nothing sent")
         elif (type(info.get("interface_number")) is not int
               or info["interface_number"] != INTERFACE
-              or info.get("product_string") not in PRODUCTS):
+              or product_folded not in PRODUCTS_FOLDED):
             self._diag.append("unverified AULA keyboard interface/product: nothing sent")
         elif (info["input_report_sizes"] != {"0": 33}
               or info["output_report_sizes"] != {"0": 33}):
@@ -191,7 +210,7 @@ class AulaKeyboardProvider(BatteryHidProvider):
         without retries or dual-stack 0xA0 probing, and treat a 0% payload as
         asleep/offline rather than a live 0% reading.
         """
-        if info.get("product_string") == MINI60_PRODUCT:
+        if str(info.get("product_string") or "").casefold() == MINI60_PRODUCT_FOLDED:
             parsed = super()._query(dev, info)
             if parsed is not None and parsed[0] == 0:
                 self._diag.append("device asleep/offline; no new reading; connection unknown")

@@ -12,12 +12,14 @@ recovered from official web driver `https://ajazz.driveall.cn/custom-keys`,
 * 2.4G ``0C45:FEFE``: shared VID:PID. Never opens unless every ``FF60:0061``
   collection on the receiver carries ``product_string == "AJAZZ AK980 PRO 2.4G"``.
   Narrows strictly to ``interface_number == 3`` (``MI_03``) before uniqueness
-  proof so ``MI_04`` junk frames are excluded while duplicate ``MI_03``
-  collections still fail closed, plus proven 65-byte input/output reports.
-* Sends one single 65-byte GET_DEVICE_INFO query (`00 AA 10 30 00 00 00 01 ...`)
-  with no retries, verifies echoed ``0x0C45:0x8039`` hardware fingerprint in
-  ``payload[4:8]``, checks ``workMode`` (0 wired, 2 wireless) and extracts
-  ``payload[17]`` (1..100%). Charging semantics remain unconfirmed (`False`).
+  proof so ``MI_04`` (65B junk frames) is excluded while duplicate ``MI_03``
+  collections still fail closed, and accepts equal descriptor-proven unnumbered
+  33-byte (real hardware firmware 0136) or 65-byte input/output reports.
+* Sends one single GET_DEVICE_INFO query (`00 AA 10 30 00 00 00 01 ...` padded
+  to the proven 33 or 65 byte report length) with no retries, verifies echoed
+  ``0x0C45:0x8039`` hardware fingerprint in ``payload[4:8]`` (``raw[12:16]``),
+  checks ``workMode`` (0 wired, 2 wireless) and extracts ``payload[17]``
+  (``raw[25]``, 1..100%). Charging semantics remain unconfirmed (`False`).
 """
 from __future__ import annotations
 
@@ -46,7 +48,9 @@ DONGLE_INTERFACE = 3
 
 REPORT_BYTES = 65
 PAYLOAD_BYTES = 64
-REQUEST = bytes([0x00, 0xAA, 0x10, 0x30, 0x00, 0x00, 0x00, 0x01]) + bytes(REPORT_BYTES - 8)
+DONGLE_REPORT_BYTES = (33, 65)
+REQUEST_PREFIX = bytes([0x00, 0xAA, 0x10, 0x30, 0x00, 0x00, 0x00, 0x01])
+REQUEST = REQUEST_PREFIX + bytes(REPORT_BYTES - len(REQUEST_PREFIX))
 ECHO_FINGERPRINT = bytes([0x45, 0x0C, 0x39, 0x80])
 
 READ_TIMEOUT_MS = 600
@@ -123,12 +127,20 @@ def is_candidate_info(info):
     return False
 
 
-def make_request():
-    return REQUEST
+def make_request(report_bytes=REPORT_BYTES):
+    if report_bytes not in DONGLE_REPORT_BYTES:
+        raise ValueError("unsupported AK980 PRO report length")
+    return REQUEST_PREFIX + bytes(report_bytes - len(REQUEST_PREFIX))
 
 
-def _valid_header(raw, pid=None):
-    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != PAYLOAD_BYTES:
+def _valid_header(raw, pid=None, payload_bytes=None):
+    if payload_bytes is not None:
+        expected_lengths = (payload_bytes,)
+    elif pid == WIRED_PID:
+        expected_lengths = (PAYLOAD_BYTES,)
+    else:
+        expected_lengths = (32, PAYLOAD_BYTES)
+    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) not in expected_lengths:
         return False
     if not isinstance(raw, (bytes, bytearray)):
         if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
@@ -140,9 +152,9 @@ def _valid_header(raw, pid=None):
     return raw[24] in expected_modes
 
 
-def parse_reply(reply, pid=None):
-    """Parse 64-byte unnumbered AK980 PRO GET_DEVICE_INFO reply."""
-    if not _valid_header(reply, pid):
+def parse_reply(reply, pid=None, payload_bytes=None):
+    """Parse 32-byte or 64-byte unnumbered AK980 PRO GET_DEVICE_INFO reply."""
+    if not _valid_header(reply, pid, payload_bytes=payload_bytes):
         return None
     level = reply[25]
     if not 1 <= level <= 100:
@@ -157,7 +169,7 @@ class AjazzAk980Provider(BatteryHidProvider):
     kind = "keyboard"
     input_id = 0
     output_id = 0
-    input_bounds = (REPORT_BYTES, REPORT_BYTES)
+    input_bounds = (33, REPORT_BYTES)
     output_bytes = REPORT_BYTES
     charging_known = False
     verification_level = "C"
@@ -191,17 +203,19 @@ class AjazzAk980Provider(BatteryHidProvider):
                 return None
             info = wired_rows[0]
             expected_iface = WIRED_INTERFACE
+            allowed_sizes = (REPORT_BYTES,)
         elif dongle_rows:
             if any(i.get("product_string") != DONGLE_PRODUCT for i in dongle_rows):
                 return None
-            # Narrow strictly to MI_03 before uniqueness check so MI_04 is excluded
-            # while duplicate MI_03 collections (even unproven ones) still fail.
+            # Narrow strictly to MI_03 before uniqueness check so MI_04 (65B junk)
+            # is excluded while duplicate MI_03 collections still fail closed.
             mi03 = [i for i in dongle_rows if type(i.get("interface_number")) is int and i["interface_number"] == DONGLE_INTERFACE]
             if len(mi03) != 1 or not _matches_dongle(mi03[0]):
                 self._diag.append("missing or ambiguous eligible collection: nothing sent")
                 return None
             info = mi03[0]
             expected_iface = DONGLE_INTERFACE
+            allowed_sizes = DONGLE_REPORT_BYTES
         else:
             return None
 
@@ -209,18 +223,25 @@ class AjazzAk980Provider(BatteryHidProvider):
         if not info.get("path") or not _valid_parent(physical, pid) or not _valid_path(info.get("path"), pid, expected_iface):
             self._diag.append("AK980 PRO USB parent or path unproven: nothing sent")
             return None
+        in_len = info.get("input_report_length")
+        out_len = info.get("output_report_length")
+        if (type(in_len) is not int or type(out_len) is not int
+                or in_len != out_len or in_len not in allowed_sizes):
+            self._diag.append("report IDs/lengths unknown or incompatible: nothing sent"
+                              + report_proof_summary(info, "input", include_declared=True))
+            return None
         for direction in ("input", "output"):
-            maximum = info.get(direction + "_report_length")
             sizes = info.get(direction + "_report_sizes")
-            if (type(maximum) is not int or maximum != REPORT_BYTES
-                    or not isinstance(sizes, dict) or sizes != {"0": REPORT_BYTES}):
+            if not isinstance(sizes, dict) or sizes != {"0": in_len}:
                 self._diag.append("report IDs/lengths unknown or incompatible: nothing sent"
                                   + report_proof_summary(info, direction, include_declared=True))
                 return None
         return info
 
     def _query(self, dev, info):
-        request = make_request()
+        report_bytes = info["output_report_length"]
+        payload_bytes = report_bytes - 1
+        request = make_request(report_bytes)
         if dev.write(request) != len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None
@@ -230,17 +251,17 @@ class AjazzAk980Provider(BatteryHidProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(PAYLOAD_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(payload_bytes, max(1, math.ceil(remaining * 1000)))
             if not raw:
                 break
-            if len(raw) != PAYLOAD_BYTES:
+            if len(raw) != payload_bytes:
                 self._diag.append("rejected input report length")
                 continue
-            if _valid_header(raw, pid):
+            if _valid_header(raw, pid, payload_bytes=payload_bytes):
                 if raw[25] == 0:
                     self._diag.append("device asleep/offline; no new reading; connection unknown")
                     return None
-                parsed = parse_reply(raw, pid)
+                parsed = parse_reply(raw, pid, payload_bytes=payload_bytes)
                 if parsed is not None:
                     return parsed
             self._diag.append("rejected battery reply")
