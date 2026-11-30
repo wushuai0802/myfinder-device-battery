@@ -210,6 +210,24 @@ static class ControlCenterTests {
             var mouseAfter = updatedItems.Find(delegate(ControlCenterDeviceItem it) { return it.IsNativeMouse; });
             Check(mouseAfter != null && mouseAfter.ActiveDpiIndex == 1 && mouseAfter.CurrentDpi == 800, "DPI stage change triggers live Control Center refresh");
 
+            // Disabling DPI control toggle hides Control Center DPI stages and blocks native DPI writes
+            var dpiOffPref = DeviceSettings.Current;
+            dpiOffPref.DpiControlEnabled = false;
+            f.Owner.SavePreferences(dpiOffPref);
+            f.Owner.ConfigurationChanged(false);
+            form.RefreshData();
+            Application.DoEvents();
+            var mouseNoDpi = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.IsNativeMouse; });
+            Check(mouseNoDpi != null && mouseNoDpi.DpiStages == null && !mouseNoDpi.HasWritableDpi && !f.Owner.CanSetNativeDpi, "disabling DpiControlEnabled hides Control Center DPI stages and blocks native DPI writes");
+            dpiOffPref = DeviceSettings.Current;
+            dpiOffPref.DpiControlEnabled = true;
+            f.Owner.SavePreferences(dpiOffPref);
+            f.Owner.ConfigurationChanged(false);
+            form.RefreshData();
+            Application.DoEvents();
+            var mouseRestored = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.IsNativeMouse; });
+            Check(mouseRestored != null && mouseRestored.DpiStages != null && mouseRestored.DpiStages.Length > 0, "re-enabling DpiControlEnabled restores Control Center DPI stages");
+
             form.Close();
             Application.DoEvents();
         }

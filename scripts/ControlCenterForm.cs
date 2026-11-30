@@ -2013,7 +2013,7 @@ namespace AtkBatteryTray {
                 }
             }
             sb.Append(pref.LowBatteryNotifications).Append('|').Append(pref.WarningThreshold).Append('|').Append(pref.BackgroundSeconds).Append('|');
-            sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.AutoCheckUpdates).Append('|');
+            sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.DpiControlEnabled).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
             sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
@@ -2105,7 +2105,7 @@ namespace AtkBatteryTray {
                     item.Transport = "2.4 GHz 接收器";
                     item.StateText = card.Battery != null && card.Battery.Fresh ? "在线 · " + card.Battery.TimeText : "暂未取得读数";
                     item.VerificationText = "本项目已实机验证（A 级）";
-                    if (owner.Dpi != null && owner.Dpi.Stages != null && owner.Dpi.Stages.Count > 0) {
+                    if (pref.DpiControlEnabled && owner.Dpi != null && owner.Dpi.Stages != null && owner.Dpi.Stages.Count > 0) {
                         var arr = new int[owner.Dpi.Stages.Count];
                         for (int i = 0; i < owner.Dpi.Stages.Count; i++) arr[i] = owner.Dpi.Stages[i].XDpi;
                         item.DpiStages = arr;
@@ -2126,7 +2126,7 @@ namespace AtkBatteryTray {
                         dev.VerificationLevel == "A" ? "本项目已实机验证（A 级）" :
                         dev.VerificationLevel == "B" ? "多方验证（B 级）" : "C 级，待实机验证";
                     item.CanStopFamily = dev.CanDisable;
-                    if (dev.Dpi != null && dev.Dpi.Supported && dev.Dpi.Stages != null && dev.Dpi.Stages.Length > 0) {
+                    if (pref.DpiControlEnabled && dev.Dpi != null && dev.Dpi.Supported && dev.Dpi.Stages != null && dev.Dpi.Stages.Length > 0) {
                         item.DpiStages = dev.Dpi.Stages;
                         item.CurrentDpi = dev.Dpi.Current;
                         item.ActiveDpiIndex = dev.Dpi.Current.HasValue ? Array.IndexOf(dev.Dpi.Stages, dev.Dpi.Current.Value) : -1;
@@ -3815,6 +3815,17 @@ namespace AtkBatteryTray {
                 });
             };
             genRows.Add(CreateSettingRow("自动识别更多设备", "实验功能 · 只发送读取电量的查询；更改后将重启读取组件", probeToggle, true));
+
+            var dpiControlToggle = new ControlCenterToggle(palette, dark) { Checked = pref.DpiControlEnabled };
+            dpiControlToggle.Name = "DpiControlToggle";
+            dpiControlToggle.Toggled += delegate {
+                bool next = dpiControlToggle.Checked;
+                UpdatePreference(delegate(AudioBindings p) { p.DpiControlEnabled = next; });
+                ShowNotice(next ? "已开启鼠标 DPI 切换" : "已关闭鼠标 DPI 切换，不再发送 DPI 修改指令");
+            };
+            var dpiControlRow = CreateSettingRow("鼠标 DPI 切换", "关闭后隐藏主面板、控制中心与桌面小组件中的 DPI 档位条，且不发送任何 DPI 修改指令", dpiControlToggle, true);
+            dpiControlRow.Name = "DpiControlSettingRow";
+            genRows.Add(dpiControlRow);
 
             var stopped = owner.StoppedFamilyDevices;
             if (stopped.Count > 0) {

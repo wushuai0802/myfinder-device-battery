@@ -116,7 +116,7 @@ namespace AtkBatteryTray {
             return value.Fresh?device.Transport+" · 已连接":device.Online?"电量暂不可读":"连接待确认";
         }
         internal static string RefreshText(WirelessDevice device){return device!=null&&device.RefreshScope=="provider"?"同步同组设备":"同步此设备";}
-        internal static int DpiStageCount(WirelessDevice device){return device!=null&&device.Kind=="mouse"&&device.Dpi!=null&&device.Dpi.Supported&&device.Dpi.Stages!=null?Math.Min(8,device.Dpi.Stages.Length):0;}
+        internal static int DpiStageCount(WirelessDevice device){return DeviceSettings.Current.DpiControlEnabled&&device!=null&&device.Kind=="mouse"&&device.Dpi!=null&&device.Dpi.Supported&&device.Dpi.Stages!=null?Math.Min(8,device.Dpi.Stages.Length):0;}
         internal static string DpiLabel(WirelessDevice device){return device!=null&&device.Dpi!=null&&device.Dpi.StageSource=="quick"?"快捷DPI":"DPI";}
         internal static bool DpiFresh(WirelessDevice device) {
             return device!=null&&device.Dpi!=null&&device.Dpi.Supported&&device.Dpi.Current.HasValue&&WirelessDpi.ValidValue(device.Dpi.Current.Value)&&String.IsNullOrEmpty(device.Dpi.Error)&&(!device.Dpi.CanSet||WirelessDpi.ValidToken(device.Dpi.TargetToken))&&device.Online&&device.ConnectionState=="connected"&&UiState.Recent(device.Dpi.CheckedTime,DateTime.UtcNow,90);

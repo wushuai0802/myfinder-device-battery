@@ -352,6 +352,7 @@ namespace AtkBatteryTray {
             });
         }
         internal static string MouseSubtitle(BatteryView mouse,DpiConfig dpi,string dpiError) {
+            if(!DeviceSettings.Current.DpiControlEnabled)return mouse.Percent.HasValue&&!mouse.Fresh?"上次确认 "+mouse.TimeText:!mouse.Percent.HasValue?"等待设备回读":"2.4 GHz · 已连接";
             string text="DPI未读取";if(dpi!=null&&dpi.Stages!=null&&dpi.ActiveStage>=0&&dpi.ActiveStage<dpi.Stages.Count)text=(String.IsNullOrEmpty(dpiError)?"当前 ":"上次 ")+dpi.Stages[dpi.ActiveStage].XDpi+" DPI";
             return mouse.Percent.HasValue&&!mouse.Fresh?"上次确认 "+mouse.TimeText:!mouse.Percent.HasValue?"等待设备回读":text;
         }
@@ -366,6 +367,7 @@ namespace AtkBatteryTray {
         // Honor an explicit sleep state only; cached/offline is not proof of sleep.
         internal static bool RingSleeping(WirelessDevice device){return device!=null&&(device.ConnectionState=="sleeping"||device.MeasurementState=="sleeping");}
         static void NativeDpiControls(Graphics g,DpiConfig dpi,float top,bool dark,PanelFeedback feedback,int hoverStage=-1,GridControlGroup group=null,RectangleF? surface=null) {
+            if(!DeviceSettings.Current.DpiControlEnabled)return;
             int count=dpi!=null&&dpi.Stages!=null?dpi.Stages.Count:0;
             if(count>0) {
                 Fill(g,group==null?VisualDesign.StageTrackRect(top,count):group.Track,Track(dark),9);
@@ -545,8 +547,8 @@ namespace AtkBatteryTray {
             int panelWidth=VisualDesign.PanelWidth,headsetHeight=VisualDesign.HeadsetCardHeight;
             int mouseHeight=VisualDesign.MouseCardHeight(dpi);bool visible=VisualDesign.ShouldShowHeadset(headset)||audioCard!=null;float progress=visible?Math.Max(0,Math.Min(1,headsetProgress)):0;
             DrawPanelCard(g,0,mouseHeight,dark,mouse);
-            string dpiText="DPI未读取";
-            if(dpi!=null&&dpi.Stages!=null&&dpi.ActiveStage>=0&&dpi.ActiveStage<dpi.Stages.Count)dpiText=(String.IsNullOrEmpty(dpiError)?"当前 ":"上次 ")+dpi.Stages[dpi.ActiveStage].XDpi+" DPI";
+            string dpiText=preferences.DpiControlEnabled?"DPI未读取":"2.4 GHz · 已连接";
+            if(preferences.DpiControlEnabled&&dpi!=null&&dpi.Stages!=null&&dpi.ActiveStage>=0&&dpi.ActiveStage<dpi.Stages.Count)dpiText=(String.IsNullOrEmpty(dpiError)?"当前 ":"上次 ")+dpi.Stages[dpi.ActiveStage].XDpi+" DPI";
             string subtitle=mouse.Percent.HasValue&&!mouse.Fresh?"上次确认 "+mouse.TimeText:!mouse.Percent.HasValue?"等待设备回读":dpiText;
             Header(g,preferences.MouseAlias,subtitle,"mouse",0,mouseHeight,dark,feedback,2);Meter(g,mouse,0,mouseHeight,dark,feedback,4,batteryProgress);
             NativeDpiControls(g,dpi,0,dark,feedback,hoverStage);

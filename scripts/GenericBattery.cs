@@ -518,6 +518,7 @@ namespace AtkBattery {
             int submittedGeneration;lock(lifecycle)submittedGeneration=generation;
             lock(query){
             var write=new WirelessDpiResult {DeviceId=deviceId,TargetToken=targetToken,RequestedDpi=dpi};bool attempted=false;
+            if(!DeviceSettings.Current.DpiControlEnabled)return DpiFailure(write,"DPI 控制已在设置中关闭。",false);
             if(!Regex.IsMatch(deviceId??"",@"^device-[a-f0-9]{24}$")||!WirelessDpi.ValidToken(targetToken)||!WirelessDpi.ValidValue(dpi)||!WirelessDpi.ValidValue(expectedDpi))return DpiFailure(write,"无效的DPI控制目标。",false);
             try {
                 Process child;int currentGeneration;string expectedProvider;

@@ -24,7 +24,7 @@ namespace AtkBatteryTray {
         internal static int TileWidth {get{return (VisualDesign.PanelWidth-8)/2;}}
         internal static int Inset {get{return VisualDesign.LargeFont?12:11;}}
         internal static int TitleHeight {get{return VisualDesign.LargeFont?20:18;}}
-        internal static int DpiCount(WirelessCard card){return card.NativeMouse?card.Dpi==null||card.Dpi.Stages==null?0:Math.Min(8,card.Dpi.Stages.Count):WirelessLayout.DpiStageCount(card.Device);}
+        internal static int DpiCount(WirelessCard card){if(!DeviceSettings.Current.DpiControlEnabled)return 0;return card.NativeMouse?card.Dpi==null||card.Dpi.Stages==null?0:Math.Min(8,card.Dpi.Stages.Count):WirelessLayout.DpiStageCount(card.Device);}
         internal static int DetailAction(WirelessLayout layout,WirelessCard card){return card.NativeMouse?2:card.NativeHeadset?3:card.AudioOnly?200:1000+layout.All.IndexOf(card);}
         internal static void Arrange(WirelessLayout layout,int offset,int maximumHeight,int controlOffset=0) {
             var grid=new GridLayout();layout.Grid=grid;float y=9;

@@ -288,8 +288,10 @@ namespace AtkBattery {
                     try { snapshot.Battery=ParseBattery(Query(file,device,4));snapshot.Battery.Product=device.Product;snapshot.Battery.DeviceKey=snapshot.DeviceKey; }
                     catch(Exception error) { snapshot.BatteryError=error.Message; }
                 }
-                try { var system=EepromGet(file,device,0,10);snapshot.Dpi=ReadDpiConfigFromHandle(file,device,system); }
-                catch(Exception error) { snapshot.DpiError=error.Message; }
+                if(DeviceSettings.Current.DpiControlEnabled) {
+                    try { var system=EepromGet(file,device,0,10);snapshot.Dpi=ReadDpiConfigFromHandle(file,device,system); }
+                    catch(Exception error) { snapshot.DpiError=error.Message; }
+                }
             }
             snapshot.CheckedAtUtc=DateTime.UtcNow;return snapshot;
         }
