@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.1-beta.15
+
+本版合并 4 批硬件协议新增与扩展 PR（#1318 / #1322 / #1324 / #1325 + #1328，目录增至 90 个读取器，新增与扩展均为 C 级）：
+
+### 新增硬件支持与扩展
+- **华硕 ROG GearLink OMNI 无线键盘全系（`0B05:1ACE` OMNI 接收器，#1310，PR #1318，待实机验证）**：在 `asus_azoth` 中新增经官方 ASUS GearLink 核验的 16 款 OMNI 无线键盘 PID，涵盖 **ROG 术士 98 / ROG Strix Morph 96 Wireless**（`0x1CEA`，#1310）、`Morph 96 X Wireless`（`0x1E0C`）、`Morph 96 Wireless PBZ`（`0x1E5D`）、`ROG Azoth X`（`0x1C25`）、`ROG Azoth 96 HE`（`0x1C12`/`0x1EC3`）、`ROG Azoth II`（`0x1DA0`）、`ROG Azoth Extreme Edition 20`（`0x1DA4`）、`ROG Falcata`（`0x1C31`）、`ROG Falchion Ace 65 HE Wireless`（`0x1DF1`/`0x1E3D`/`0x1E3E`）、`ROG Falchion Ace TKL HE Wireless`（`0x1E05`/`0x1E41`/`0x1E42`）与 `ASUS TX75 Analog Gaming Keyboard`（`0x1D6A`）；同步更新 `_MOUSE_PIDS` 以兼容同接收器配对的新款 ROG 无线鼠标（`asus_azoth` 不打开鼠标通道）；充电状态暂标未知，并排除 `ProArt KD300`（`0x1D47`）。
+- **VGN 蜻蜓 DragonFly F1 SE 2.4G（`3554:FB50`，#509，PR #1322，用户实机验证）**：基于官方 VGN HUB（`vgn-f1-pm`）与用户完整 Windows 实机抓包（放电 50%、充电 55–95%、满电 100% 与休眠静默），接入 `pulsar` 严格 `MI_01` `FF02:0002` Report `08`（17B）只读电量与充电状态路径（DPI 暂禁用）。
+- **迈从 MCHOSE K7 V2 Ultra+ 及 M HUB `4116/4120` 同系 V3 8K 鼠标（`3837:1014` / `3837:1018`，#1320 / #1057，PR #1322，待实机验证）**：对照官方 M HUB 为 `V3_WINDOWS_REPORT_PRODUCTS` 放行 `MCHOSE K7 V2 Pro / Pro+ / Ultra / Ultra+`、`A7 V3 Magnetic`、`K5 Pro / Ultra` 与 `R7 Ultra` 共 8 款同系型号（沿用严格 `MI_02` `FF01:0001` 4D/64 内存描述符确认门禁，继续排除 `V7 Pro` 等非同系型号）。
+- **达尔优 DAREU A950 Air 2.4G 接收器（`260D:1175`，#921，社区 PR #1324 `@SuYunHan`，用户实机验证）**：纳入声明式方案族 `dareu_jm_24g`（精确 `260D:1175`，`MI_01` `FF05:0000` / `FF03:0000` 门禁）。
+- **狼蛛 AULA F87 Pro V2 C（`38A6:2712` / `0C45:FEFC`，社区 PR #1325 `@liuqingang940-cyber` + PR #1328 加固，用户实机验证 16% / 100%）**：新增独立只读读取器 `aula_f87v2c`，支持 `38A6:2712`（`MI_02` `FF68:0061` 65B）与 `0C45:FEFC`（`MI_02` `FF80:0001` 33B，要求精确 `"AULA F87ProV2C* Dongle"` 产品名并校验 `A6 38 12 27` 硬件指纹），合并前补齐父设备校验、运行时报告长度证明、0% 占位拒绝与异常收敛（充电状态暂标未知）。
+
 ## 1.4.1-beta.14
 
 本版为针对黑爵 AK980 PRO 2.4G（`fw 0136` / 33B 固件）实机反馈的定向热修（PR #1312，不新增目录外 VID:PID，全部 89 个读取器保留，相关修复为 C 级且已在实机验证读出 98%）：

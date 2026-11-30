@@ -4,7 +4,9 @@
 
 Windows 上的多品牌无线鼠标、耳机与键盘电量卡片，支持 MyDockFinder / MyFinder，也可独立作为系统托盘应用使用。
 
-当前源码版本 **1.4.1-beta.14**（测试版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装Python、厂商驱动或填写VID/PID。公开可下载版本以 Releases 页面为准，旧版本保留在历史Release中。
+当前源码版本 **1.4.1-beta.15**（测试版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装Python、厂商驱动或填写VID/PID。公开可下载版本以 Releases 页面为准，旧版本保留在历史Release中。
+
+1.4.1-beta.15 合并 4 批硬件协议新增与扩展 PR（#1318/#1322/#1324/#1325+#1328，目录增至 90 个读取器，均为 C 级）：扩展 `asus_azoth` 支持 16 款官方 ASUS GearLink OMNI 无线键盘（含 ROG 术士 98 / ROG Strix Morph 96 Wireless `0x1CEA` #1310、Azoth X / 96 HE / II、Falcata、Falchion Ace HE 与 TX75，并同步 OMNI 鼠标配对槽白名单）；新增 VGN 蜻蜓 DragonFly F1 SE（`3554:FB50`，#509，用户实机验证充放电与休眠）与迈从 MCHOSE K7 V2 Ultra+ 等 8 款 M HUB `4116/4120` V3 8K 鼠标（`3837:1014`/`1018`，#1320/#1057）；合入社区贡献的达尔优 A950 Air 2.4G（`260D:1175`，#921，PR #1324）与经加固的狼蛛 AULA F87 Pro V2 C 独立只读读取器（`38A6:2712` / `0C45:FEFC`，PR #1325/#1328，贡献者实机验证 16%/100%）。
 
 1.4.1-beta.14 为针对黑爵 AJAZZ AK980 PRO 2.4G（`0C45:FEFE`，`fw 0136` 33B 固件）实机反馈的定向热修（PR #1312，用户实机验证 98%）：在 33B 2.4G `MI_03` 通道优先发送经实机验证的 Sonix 33B 累加和电量查询 `00 20 01 ... 21`（`0%` 休眠/回显与写入错误直接 fail-closed 不回退），仅在无有效 Sonix 回包时单次回退至官方网页驱动的 32B 华芬达 `00 AA 10 18 00 00 00 00`，65B 有线（`0C45:8039`）与 65B 2.4G 链路保持不变（#966）。
 
