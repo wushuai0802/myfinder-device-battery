@@ -1283,6 +1283,8 @@ namespace AtkBatteryTray {
         DateTime lastCursorInsideUtc = DateTime.UtcNow;
         WidgetVisibilityMode visibilityMode = WidgetVisibilityMode.Normal;
         Point dragStartCursor, dragStartLocation, dragPhysicalLocation;
+        int dragGrabOffsetX, dragGrabOffsetY;
+        float dragGrabDpiScale = 1f;
         Size logicalSize;
         Rectangle currentPhysicalBounds;
         Point currentPhysicalPos;
@@ -1310,8 +1312,10 @@ namespace AtkBatteryTray {
             this.owner = owner;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
+            AutoScaleMode = AutoScaleMode.None;
             ShowInTaskbar = false;
             TopMost = DeviceSettings.Current.DesktopWidget.TopMost;
+            Cursor = Cursors.SizeAll;
             Name = "MyFinderDesktopWidgetForm";
 
             BuildContextMenu();
@@ -1555,6 +1559,13 @@ namespace AtkBatteryTray {
                 clickThrough.Click += delegate { UpdateWidgetConfig(delegate(DesktopWidgetSettings w) { w.ClickThrough = !w.ClickThrough; }); };
                 menu.Items.Add(clickThrough);
 
+                var resetPos = new ToolStripMenuItem("重置位置（移回屏幕中央）");
+                resetPos.Click += delegate {
+                    var screen = Screen.FromPoint(Cursor.Position);
+                    ResetPositionToCenter(screen != null ? screen.DeviceName : null);
+                };
+                menu.Items.Add(resetPos);
+
                 menu.Items.Add(new ToolStripSeparator());
                 var openCc = new ToolStripMenuItem("打开控制中心");
                 openCc.Click += delegate { owner.ShowControlCenter(ControlCenterPage.Placement); };
@@ -1578,6 +1589,18 @@ namespace AtkBatteryTray {
                 menu.Items.Add(exitItem);
                 e.Cancel = false;
             };
+        }
+
+        internal void ResetPositionToCenter(string monitorDeviceName = null) {
+            expanded = false;
+            autoHiddenOnEdge = false;
+            UpdateWidgetConfig(delegate(DesktopWidgetSettings w) {
+                w.DockEdge = "none";
+                w.AnchorXRatio = 0.5;
+                w.AnchorYRatio = 0.5;
+                w.ClickThrough = false;
+                if (!String.IsNullOrEmpty(monitorDeviceName)) w.MonitorDeviceName = monitorDeviceName;
+            });
         }
 
         void UpdateWidgetConfig(Action<DesktopWidgetSettings> mutate) {
@@ -1729,7 +1752,7 @@ namespace AtkBatteryTray {
             hiddenTab = !expanded && !cfg.ClickThrough && autoHiddenOnEdge && DesktopWidgetGeometry.NormalizeEdge(cfg.DockEdge) != "none";
             stripMode = visibilityMode == WidgetVisibilityMode.EdgeStrip;
 
-            var screen = ResolveTargetScreen(cfg);
+            var screen = dragging ? Screen.FromPoint(Cursor.Position) : ResolveTargetScreen(cfg);
             workArea = screen.WorkingArea;
             currentDpiScale = NativeDisplay.ScaleAt(new Point(workArea.Left + workArea.Width / 2, workArea.Top + workArea.Height / 2));
 
@@ -1973,6 +1996,7 @@ namespace AtkBatteryTray {
             base.OnMouseEnter(e);
             hovered = true;
             lastCursorInsideUtc = DateTime.UtcNow;
+            if (!expanded && !effectiveClickThrough) Cursor = Cursors.SizeAll;
             if (autoHiddenOnEdge) {
                 autoHiddenOnEdge = false;
                 TransitionToCurrentState(280, true, 1.45);
@@ -2006,6 +2030,11 @@ namespace AtkBatteryTray {
                 dragStartCursor = Cursor.Position;
                 dragStartLocation = currentPhysicalBounds.IsEmpty ? Location : currentPhysicalBounds.Location;
                 dragPhysicalLocation = dragStartLocation;
+                int grabMaxW = currentPhysicalBounds.Width > 0 ? currentPhysicalBounds.Width : Width;
+                int grabMaxH = currentPhysicalBounds.Height > 0 ? currentPhysicalBounds.Height : Height;
+                dragGrabOffsetX = Math.Max(0, Math.Min(grabMaxW, dragStartCursor.X - dragStartLocation.X));
+                dragGrabOffsetY = Math.Max(0, Math.Min(grabMaxH, dragStartCursor.Y - dragStartLocation.Y));
+                dragGrabDpiScale = Math.Max(1f, currentDpiScale);
                 Capture = true;
                 SyncHoverWatch();
             }
@@ -2014,17 +2043,30 @@ namespace AtkBatteryTray {
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
             if (dragging) {
+                Cursor = Cursors.SizeAll;
                 var now = Cursor.Position;
                 int dx = now.X - dragStartCursor.X;
                 int dy = now.Y - dragStartCursor.Y;
                 if (!dragMoved && (Math.Abs(dx) > 4 || Math.Abs(dy) > 4)) dragMoved = true;
                 if (dragMoved) {
-                    dragPhysicalLocation = new Point(dragStartLocation.X + dx, dragStartLocation.Y + dy);
+                    float liveScale = Math.Max(1f, NativeDisplay.ScaleAt(now));
+                    if (Math.Abs(liveScale - dragGrabDpiScale) > 0.01f) {
+                        float ratio = liveScale / dragGrabDpiScale;
+                        dragPhysicalLocation = new Point(
+                            now.X - (int)Math.Round(dragGrabOffsetX * ratio),
+                            now.Y - (int)Math.Round(dragGrabOffsetY * ratio));
+                    } else {
+                        dragPhysicalLocation = new Point(dragStartLocation.X + dx, dragStartLocation.Y + dy);
+                    }
                     RenderNow(true);
                 }
                 return;
             }
             lastCursorInsideUtc = DateTime.UtcNow;
+            if (!expanded) {
+                Cursor = effectiveClickThrough ? Cursors.Default : Cursors.SizeAll;
+                return;
+            }
             if (expanded && !animating) {
                 float lx = e.X / Math.Max(1f, currentDpiScale);
                 float ly = e.Y / Math.Max(1f, currentDpiScale);
@@ -2035,7 +2077,7 @@ namespace AtkBatteryTray {
                     bool interactive = nextHit.Kind != DesktopWidgetExpandedHitKind.None;
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioSpeaker && (cachedAudio == null || !cachedAudio.SpeakerAvailable)) interactive = false;
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioHeadset && (cachedAudio == null || !cachedAudio.HeadsetAvailable)) interactive = false;
-                    Cursor = interactive ? Cursors.Hand : Cursors.Default;
+                    Cursor = interactive ? Cursors.Hand : Cursors.SizeAll;
                     RenderNow(false);
                 }
             }
