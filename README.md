@@ -4,7 +4,9 @@
 
 Windows 上的多品牌无线鼠标、耳机与键盘电量卡片，支持 MyDockFinder / MyFinder，也可独立作为系统托盘应用使用。
 
-当前源码版本 **1.4.1-beta.13**（测试版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装Python、厂商驱动或填写VID/PID。公开可下载版本以 Releases 页面为准，旧版本保留在历史Release中。
+当前源码版本 **1.4.1-beta.14**（测试版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装Python、厂商驱动或填写VID/PID。公开可下载版本以 Releases 页面为准，旧版本保留在历史Release中。
+
+1.4.1-beta.14 为针对黑爵 AJAZZ AK980 PRO 2.4G（`0C45:FEFE`，`fw 0136` 33B 固件）实机反馈的定向热修（PR #1312，用户实机验证 98%）：在 33B 2.4G `MI_03` 通道优先发送经实机验证的 Sonix 33B 累加和电量查询 `00 20 01 ... 21`（`0%` 休眠/回显与写入错误直接 fail-closed 不回退），仅在无有效 Sonix 回包时单次回退至官方网页驱动的 32B 华芬达 `00 AA 10 18 00 00 00 00`，65B 有线（`0C45:8039`）与 65B 2.4G 链路保持不变（#966）。
 
 1.4.1-beta.13 为针对 1.4.1-beta.12 实机排查发现的定向热修（PR #1304）：修复 VGN V98Pro V4 / TIMI、PMO Wave75 系列、罗技 G522 LIGHTSPEED 与 Astro A50 Gen 4 在 Windows `cython-hidapi` 上因 `dev.read(..., 0)` 导致 7 秒超时阻塞的问题并加入 AST 静态门禁；为 VGN V98Pro V4 2.4G 8K 接收器（`391D:2A03/2A04/2A0A`，#530 等）补齐官方 `Wireless8K 0x66` 5 帧分包与双向 ACK 传输层（有线 `200B/200C/201C` 保持直发）；同时将非 `no_devices` 读取器健康项置顶并将客户端 `ReaderHealth` 上限从 64 提升至 160，解决超过 64 个读取器后尾部设备诊断被截断隐身的问题。
 
