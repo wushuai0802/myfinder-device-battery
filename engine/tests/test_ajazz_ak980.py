@@ -24,8 +24,8 @@ DONGLE_MI04_PATH = rb"\\?\hid#vid_0c45&pid_fefe&mi_04&col01#synthetic"
 DONGLE_PARENT = r"pnp:usb\vid_0c45&pid_fefe\synthetic"
 
 
-def reply(level=100, work_mode=2, charge=0, cmd=0x10, vid=0x0C45, pid=0x8039, length=64):
-    head = bytes([0x55, cmd, 0x30, 0x00, 0x00, 0x00, 0x01, 0x00])
+def reply(level=100, work_mode=2, charge=0, cmd=0x10, vid=0x0C45, pid=0x8039, length=64, rep_len=0x30):
+    head = bytes([0x55, cmd, rep_len, 0x00, 0x00, 0x00, 0x01, 0x00])
     payload = bytearray(48)
     payload[0] = 0x40
     payload[4:6] = vid.to_bytes(2, "little")
@@ -35,6 +35,17 @@ def reply(level=100, work_mode=2, charge=0, cmd=0x10, vid=0x0C45, pid=0x8039, le
     payload[18] = charge
     raw = head + bytes(payload)
     return raw[:length].ljust(length, b"\0")
+
+
+def sonix_reply(level=98, bad_checksum=False):
+    frame = bytearray(32)
+    frame[0] = 0x20
+    frame[1] = 0x01
+    frame[2] = 0x00
+    frame[3] = level
+    checksum = sum(frame[:31]) & 0xFF
+    frame[31] = (checksum ^ 0xFF) if bad_checksum else checksum
+    return bytes(frame)
 
 
 def wired_entry(**changes):
@@ -165,7 +176,7 @@ class AjazzAk980Tests(unittest.TestCase):
             self.assertEqual(p.poll(), [])
         self.assertIn("device asleep/offline; no new reading; connection unknown", p.diagnostics())
 
-    def test_dongle_33b_mi03_with_65b_mi04_sibling_and_no_col_suffix(self):
+    def test_dongle_33b_mi03_sonix_2001_and_huafenda_18_fallback(self):
         # Real user firmware 0136 layout: MI_03 is 33B (no &colXX), MI_04 is 65B junk.
         mi03_33 = dongle_entry(
             path=rb"\\?\hid#vid_0c45&pid_fefe&mi_03#7&370ee378&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
@@ -184,21 +195,70 @@ class AjazzAk980Tests(unittest.TestCase):
         )
         inv = [mi04_65, mi03_33]
         junk32 = bytes([0x0F, 0x01, 0x01, 0x11]) + bytes(28)
-        with fixture([junk32, reply(level=73, work_mode=2, charge=0, length=32)], inv, write_result=33) as bus:
+
+        # Primary 33B path: Sonix 20 01 query (real fw 0136 hardware capture 98% = 0x62, sum 0x83).
+        with fixture([junk32, sonix_reply(level=98)], inv, write_result=33) as bus:
+            statuses = P().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].charging_known),
+                         ("AJAZZ AK980 PRO", 98, False))
+        self.assertEqual(bus.opened, [mi03_33["path"]])
+        self.assertEqual(bus.writes, [A.SONIX_33B_REQUEST])
+        self.assertEqual(len(bus.writes[0]), 33)
+        self.assertTrue(all(length == 32 for length, _ in bus.reads))
+
+        # Sonix 20 01 sleep/echo reply (level=0) stops cleanly without issuing Huafenda fallback.
+        p = P()
+        with fixture([sonix_reply(level=0)], inv, write_result=33) as bus:
+            self.assertEqual(p.poll(), [])
+        self.assertEqual(bus.writes, [A.SONIX_33B_REQUEST])
+        self.assertIn("device asleep/offline; no new reading; connection unknown", p.diagnostics())
+
+        # Sonix 20 01 write failure stops immediately with no fallback write.
+        p = P()
+        with fixture([], inv, write_result=10) as bus:
+            self.assertEqual(p.poll(), [])
+        self.assertEqual(bus.writes, [A.SONIX_33B_REQUEST])
+        self.assertIn("short/failed battery query write; no retry", p.diagnostics())
+
+        # Bad Sonix checksum or out-of-range percentage is rejected (no false reading).
+        for bad in (sonix_reply(level=98, bad_checksum=True), sonix_reply(level=101)):
+            with fixture([bad, b""], inv, write_result=33) as bus:
+                self.assertEqual(P().poll(), [])
+                self.assertEqual(bus.writes, [A.SONIX_33B_REQUEST, A.HUAFENDA_33B_REQUEST])
+
+        # Non-Sonix 33B Huafenda receiver: 20 01 gets empty/timeout, falls back once to AA 10 18.
+        with fixture([b"", junk32, reply(level=73, work_mode=2, charge=0, length=32, rep_len=0x18)],
+                     inv, write_result=33) as bus:
             statuses = P().poll()
         self.assertEqual(len(statuses), 1)
         self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].charging_known),
                          ("AJAZZ AK980 PRO", 73, False))
-        self.assertEqual(bus.opened, [mi03_33["path"]])
-        self.assertEqual(bus.writes, [A.make_request(33)])
-        self.assertEqual(len(bus.writes[0]), 33)
-        self.assertTrue(all(length == 32 for length, _ in bus.reads))
+        self.assertEqual(bus.writes, [A.SONIX_33B_REQUEST, A.HUAFENDA_33B_REQUEST])
+        self.assertEqual(bus.writes[1][:8], bytes([0x00, 0xAA, 0x10, 0x18, 0x00, 0x00, 0x00, 0x00]))
 
-        # 33B dongle still rejects 0% sleep reply without emitting 0%.
+        # Huafenda 33B fallback still rejects 0% sleep reply without emitting 0%.
         p = P()
-        with fixture([reply(level=0, work_mode=2, length=32)], inv, write_result=33) as bus:
+        with fixture([b"", reply(level=0, work_mode=2, length=32, rep_len=0x18)], inv, write_result=33) as bus:
             self.assertEqual(p.poll(), [])
         self.assertIn("device asleep/offline; no new reading; connection unknown", p.diagnostics())
+
+        # Real hardware fw 0136 echoes of non-Sonix AA 10 18/30 frames (tail checksum d2/ea)
+        # must never be misread as battery readings.
+        echo_18 = bytes([0xAA, 0x10, 0x18] + [0] * 28 + [0xD2])
+        echo_30 = bytes([0xAA, 0x10, 0x30] + [0] * 28 + [0xEA])
+        for echo in (echo_18, echo_30):
+            with fixture([b"", echo], inv, write_result=33) as bus:
+                self.assertEqual(P().poll(), [])
+                self.assertEqual(bus.writes, [A.SONIX_33B_REQUEST, A.HUAFENDA_33B_REQUEST])
+
+        # OSError during 33B write/read fails closed cleanly without falling back.
+        for err_stage in ("write", "read"):
+            p = P()
+            with fixture([], inv, write_result=33, error_at=err_stage) as bus:
+                self.assertEqual(p.poll(), [])
+            self.assertEqual(bus.writes, [A.SONIX_33B_REQUEST])
+            self.assertIn("battery I/O failed; connection unknown", p.diagnostics())
 
         # Asymmetric 33/65 on dongle and 33/33 on wired must fail closed.
         for bad_inv in (
