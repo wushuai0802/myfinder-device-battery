@@ -33,7 +33,7 @@ BRAND_PROVIDERS = frozenset((
     "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "mchose_k99v3", "mchose_v9pro2",
     "zhuaudio",
     "cherry", "cherry_mw5500",
-    "aula_mouse", "aula_keyboard", "weikav_nut75", "veekos_shine60",
+    "aula_mouse", "aula_keyboard", "aula_f87v2c", "weikav_nut75", "veekos_shine60",
     "lingbao",
     "g3m", "mchose_g3v2", "eweadn", "eweadn_s9pro", "valkyrie", "eweadn_x23", "eweadn_x87", "flydigi", "betop",
     "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "vgn_v4_keyboard",

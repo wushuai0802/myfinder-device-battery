@@ -974,6 +974,19 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = (info.get("input_report_sizes") == {"0": 65}
                                  and info.get("output_report_sizes") == {"0": 65})
             if (caps_complete
+                    and info.get("interface_number") == 2
+                    and str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2")
+                    and (((attrs.vendor, attrs.product, caps.page, caps.usage) == (
+                              0x38A6, 0x2712, 0xFF68, 0x0061) and caps.input == caps.output == 65)
+                         or ((attrs.vendor, attrs.product, caps.page, caps.usage) == (
+                              0x0C45, 0xFEFC, 0xFF80, 0x0001) and caps.input == caps.output == 33))):
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                expected = caps.input
+                caps_complete = (info.get("input_report_sizes") == {"0": expected}
+                                 and info.get("output_report_sizes") == {"0": expected})
+            if (caps_complete
                     and attrs.vendor == 0x7768 and attrs.product in (0x642C, 0x6D2C)
                     and (caps.page, caps.usage) == (0xFFB2, 0x0001)
                     and info.get("interface_number") == 1):

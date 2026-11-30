@@ -4994,3 +4994,12 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
   - Local official M HUB (`.ai/evidence/mhub/main-DCRwBIvm.js`, `mouseDiffConfig` & `newMouse3955`) registers `MCHOSE K7 V2 Pro`, `K7 V2 Pro+`, `K7 V2 Ultra`, `K7 V2 Ultra+` (`#1320` / `#1057`), `A7 V3 Magnetic`, `K5 Pro`, `K5 Ultra`, and `R7 Ultra` on the exact same `["4116" (0x1014), "4120" (0x1018)]` V3 8K receiver family as `MCHOSE A7 V3 Ultra+` / `A7 V3 Pro`.
   - `#1320` real Windows diagnostics confirm `3837:1014 "MCHOSE K7 V2 Ultra+"` (`MI_02` `FF01:0001`, 4D 64B reconstructed Windows descriptor) was skipped only by the `V3_WINDOWS_REPORT_PRODUCTS` name allow-list. Extended `V3_WINDOWS_REPORT_PRODUCTS` with these 8 M HUB-verified `4116/4120` models while keeping WCH/other models (`MCHOSE V7 Pro`, etc.) excluded. Pending real-hardware verification. [Issue #1320](https://github.com/wushuai0802/myfinder-device-battery/issues/1320)
 
+
+## AULA F87 Pro V2 C (`38A6:2712` / `0C45:FEFC`, PR #1325)
+
+- **Source & Protocol (`engine/providers/aula_f87v2c.py` + `engine/topology.py`, Grade C)**:
+  - Contributed by `@liuqingang940-cyber` (PR #1325) with live Windows hardware captures on both endpoints and corroborated by official AULA HUB (`https://hub.aulacn.com/assets/index-iZ0-Eypr.js`, registering `{vId: 0x38a6, pId: 0x2712, usagePage: 0xff68, usage: 0x61}`).
+  - Endpoint A (`38A6:2712`, `MI_02`, `FF68:0061`, product `"AULA F87ProV2C*"` without `"dongle"`, proven unnumbered 65B I/O report `0`): sends `00 AA 10 38 00 00 00 01` padded to 65B; requires 64B reply `55 10 38 00` with identity `A6 38 12 27` at `reply[12:16]` and `1..100%` at `reply[25]` (captured `0x10` = `16%`).
+  - Endpoint B (`0C45:FEFC`, `MI_02`, `FF80:0001`, product `"AULA F87ProV2C* Dongle"`, proven unnumbered 33B I/O report `0`): sends `00 AA 10 18 00` padded to 33B; requires 32B reply `55 10 18 00` with identity `A6 38 12 27` at `reply[12:16]` and `1..100%` at `reply[25]` (captured `0x64` = `100%`).
+  - Hardened before merge: fixed `DONGLE_VID` -> `DONGLE_VENDOR` `NameError` in `poll()`, removed silent `except OSError: pass`, rejected `0%` placeholders, required explicit proven `{"0": 65}` / `{"0": 33}` report sizes (backed by `topology.py` `battery_caps` + `_descriptor_fallback`), validated USB parent matching VID/PID, kept `charging_known = False` and `requiresModelMatch = True` for shared `0C45:FEFC`. Pending maintainer real-hardware validation. [PR #1325](https://github.com/wushuai0802/myfinder-device-battery/pull/1325)
+
