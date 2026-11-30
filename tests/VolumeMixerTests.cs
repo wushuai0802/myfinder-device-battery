@@ -1,0 +1,334 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Reflection;
+using System.Threading;
+using System.Windows.Forms;
+using AtkBattery;
+using AtkBatteryTray;
+
+static class VolumeMixerTests {
+    static int checks;
+    static int failures;
+    static string outputDir;
+
+    static void Check(bool condition, string message) {
+        if (!condition) throw new Exception(message);
+        checks++;
+    }
+
+    static void Run(string name, Action action) {
+        try {
+            action();
+            Console.WriteLine("PASS " + name);
+        } catch (Exception ex) {
+            failures++;
+            Console.Error.WriteLine("FAIL " + name + ": " + (ex.InnerException ?? ex).Message);
+        }
+    }
+
+    static void WaitUntil(Func<bool> predicate, int timeoutMs) {
+        var deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline) {
+            Application.DoEvents();
+            if (predicate()) return;
+            Thread.Sleep(15);
+        }
+        Application.DoEvents();
+    }
+
+    static void SessionAggregationAndSanitization() {
+        // 1. Multi-tab browser sessions aggregate by executable path, active-only filter excludes inactive & system sounds
+        var raw = new List<RawAudioSession> {
+            new RawAudioSession { ProcessId = 101, ExecutablePath = @"C:\Program Files\Google\Chrome\Application\chrome.exe", FileDescription = "Google Chrome", VolumePercent = 40, Muted = false, Active = true },
+            new RawAudioSession { ProcessId = 102, ExecutablePath = @"c:\program files\google\chrome\application\chrome.exe", FileDescription = "Google Chrome", VolumePercent = 75, Muted = true, Active = true },
+            new RawAudioSession { ProcessId = 200, ExecutablePath = @"D:\Music\cloudmusic.exe", RawDisplayName = "网易云音乐\u202E\r\n", VolumePercent = 62, Muted = false, Active = true },
+            new RawAudioSession { ProcessId = 300, ExecutablePath = @"C:\Apps\discord.exe", FileDescription = "Discord", VolumePercent = 90, Muted = true, Active = true },
+            new RawAudioSession { ProcessId = 301, ExecutablePath = @"C:\Apps\discord.exe", FileDescription = "Discord", VolumePercent = 85, Muted = true, Active = true },
+            new RawAudioSession { ProcessId = 400, ExecutablePath = @"C:\Apps\paused.exe", FileDescription = "Paused Player", VolumePercent = 100, Muted = false, Active = false },
+            new RawAudioSession { ProcessId = 0, RawDisplayName = "System Sounds", VolumePercent = 50, Muted = false, Active = true, IsSystemSounds = true }
+        };
+
+        var grouped = AudioControl.AggregateActiveSessions(raw, "ep-headset");
+        Check(grouped.Length == 3, "aggregates active app sessions and excludes inactive + system sounds (got " + grouped.Length + ")");
+
+        AudioAppSession chrome = Array.Find(grouped, delegate(AudioAppSession s) { return s.DisplayName == "Google Chrome"; });
+        Check(chrome != null && chrome.SessionCount == 2 && chrome.VolumePercent == 75 && !chrome.Muted && chrome.EndpointId == "ep-headset",
+            "Chrome multi-tab sessions merge case-insensitively with max volume and unmuted if any tab unmuted");
+
+        AudioAppSession discord = Array.Find(grouped, delegate(AudioAppSession s) { return s.DisplayName == "Discord"; });
+        Check(discord != null && discord.SessionCount == 2 && discord.Muted,
+            "Discord stays muted when all sessions in group are muted");
+
+        AudioAppSession netease = Array.Find(grouped, delegate(AudioAppSession s) { return s.DisplayName == "网易云音乐"; });
+        Check(netease != null && netease.VolumePercent == 62,
+            "DisplayName strips control & bidi override characters cleanly");
+
+        // 2. Friendly name fallback hierarchy: DisplayName -> FileDescription -> exe stem -> pid
+        Check(AudioControl.ResolveFriendlySessionName("@%SystemRoot%\\System32\\AudioSrv.Dll,-202", "Spotify Music", @"C:\Spotify\Spotify.exe", 99) == "Spotify Music",
+            "unresolved @indirect display name falls back to FileDescription");
+        Check(AudioControl.ResolveFriendlySessionName("", "", @"C:\Games\StarRail.exe", 88) == "StarRail",
+            "empty display name and description fall back to executable stem");
+        Check(AudioControl.ResolveFriendlySessionName("", "", "", 777) == "应用 #777",
+            "elevated process without readable path falls back cleanly to pid label");
+
+        // 3. AudioCommand & AudioReading JSON round-trip via AudioBrokerClient.Encode/Decode
+        var cmd = new AudioCommand { Operation = "session-volume", Endpoint = "ep-1", SessionKey = "exe:c:\\a.exe", Percent = 42, IncludeSessions = true };
+        var cmdBack = AudioBrokerClient.Decode<AudioCommand>(AudioBrokerClient.Encode(cmd));
+        Check(cmdBack != null && cmdBack.Operation == "session-volume" && cmdBack.SessionKey == "exe:c:\\a.exe" && cmdBack.Percent == 42 && cmdBack.IncludeSessions,
+            "AudioCommand round-trips session fields through JSON broker codec");
+
+        var resp = new AudioResponse { Id = 7, Reading = new AudioReading { VolumeEndpointId = "ep-headset", OutputVolumePercent = 80, AppSessions = grouped, AppSessionsLoaded = true, OperationSucceeded = true, TimestampUtc = DateTime.UtcNow } };
+        var respBack = AudioBrokerClient.Decode<AudioResponse>(AudioBrokerClient.Encode(resp));
+        Check(respBack != null && respBack.Reading != null && respBack.Reading.AppSessionsLoaded && respBack.Reading.AppSessions.Length == 3,
+            "AudioResponse round-trips AppSessions array through JSON broker codec");
+    }
+
+    static void MixerPopupNavigationDragMuteAndWidgetEntry() {
+        DeviceSettings.UseTransientConfiguration(new AudioBindings {
+            Theme = "dark",
+            ThemeStyle = "graphite",
+            VolumeCollapsed = false
+        });
+
+        var sessionVols = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var sessionMutes = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        sessionVols["exe:c:\\apps\\cloudmusic.exe"] = 72;
+        sessionMutes["exe:c:\\apps\\cloudmusic.exe"] = false;
+        sessionVols["exe:c:\\apps\\chrome.exe"] = 48;
+        sessionMutes["exe:c:\\apps\\chrome.exe"] = false;
+        sessionVols["exe:c:\\apps\\discord.exe"] = 85;
+        sessionMutes["exe:c:\\apps\\discord.exe"] = true;
+
+        int masterVol = 78;
+        int sessionReadCalls = 0;
+        int sessionVolCalls = 0;
+        int sessionMuteCalls = 0;
+        string lastVolKey = null;
+        int lastVolVal = -1;
+        string lastMuteKey = null;
+        bool lastMuteVal = false;
+
+        Func<bool, AudioReading> makeReading = delegate(bool includeSessions) {
+            var r = new AudioReading {
+                ActiveOutput = "headset",
+                SpeakerAvailable = true,
+                HeadsetAvailable = true,
+                MicrophoneAvailable = true,
+                MicrophoneMuted = false,
+                SpeakerId = "ep-speaker",
+                HeadsetId = "ep-headset",
+                MicrophoneId = "ep-mic",
+                SpeakerName = "Realtek 扬声器",
+                HeadsetName = "HyperX Cloud Alpha",
+                MicrophoneName = "HyperX 麦克风",
+                ConsoleOutputId = "ep-headset",
+                MultimediaOutputId = "ep-headset",
+                VolumeEndpointId = "ep-headset",
+                OutputVolumePercent = masterVol,
+                Devices = new[] {
+                    new AudioDeviceChoice { Id = "ep-speaker", Name = "Realtek 扬声器", Flow = 0 },
+                    new AudioDeviceChoice { Id = "ep-headset", Name = "HyperX Cloud Alpha", Flow = 0 }
+                },
+                OperationSucceeded = true,
+                TimestampUtc = DateTime.UtcNow
+            };
+            if (includeSessions) {
+                r.AppSessionsLoaded = true;
+                r.AppSessions = new[] {
+                    new AudioAppSession { Key = "exe:c:\\apps\\cloudmusic.exe", DisplayName = "网易云音乐", VolumePercent = sessionVols["exe:c:\\apps\\cloudmusic.exe"], Muted = sessionMutes["exe:c:\\apps\\cloudmusic.exe"], Active = true, SessionCount = 1, EndpointId = "ep-headset" },
+                    new AudioAppSession { Key = "exe:c:\\apps\\chrome.exe", DisplayName = "Google Chrome", VolumePercent = sessionVols["exe:c:\\apps\\chrome.exe"], Muted = sessionMutes["exe:c:\\apps\\chrome.exe"], Active = true, SessionCount = 3, EndpointId = "ep-headset" },
+                    new AudioAppSession { Key = "exe:c:\\apps\\discord.exe", DisplayName = "Discord", VolumePercent = sessionVols["exe:c:\\apps\\discord.exe"], Muted = sessionMutes["exe:c:\\apps\\discord.exe"], Active = true, SessionCount = 2, EndpointId = "ep-headset" }
+                };
+            }
+            return r;
+        };
+
+        Func<AudioCommand, AudioReading> executor = delegate(AudioCommand cmd) {
+            if (cmd.Operation == "read") {
+                if (cmd.IncludeSessions) sessionReadCalls++;
+                return makeReading(cmd.IncludeSessions);
+            }
+            if (cmd.Operation == "volume") {
+                masterVol = cmd.Percent;
+                return makeReading(cmd.IncludeSessions);
+            }
+            if (cmd.Operation == "session-volume") {
+                sessionVolCalls++;
+                lastVolKey = cmd.SessionKey;
+                lastVolVal = cmd.Percent;
+                sessionVols[cmd.SessionKey] = cmd.Percent;
+                return makeReading(true);
+            }
+            if (cmd.Operation == "session-mute") {
+                sessionMuteCalls++;
+                lastMuteKey = cmd.SessionKey;
+                lastMuteVal = cmd.Mute;
+                sessionMutes[cmd.SessionKey] = cmd.Mute;
+                return makeReading(true);
+            }
+            return makeReading(false);
+        };
+
+        var ctx = new TrayContext(
+            false,
+            delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 88, TimestampUtc = DateTime.UtcNow } }; },
+            delegate(int stage) { return new DpiConfig { ActiveStage = 0, Stages = new List<DpiStage> { new DpiStage { XDpi = 800, YDpi = 800 }, new DpiStage { XDpi = 1600, YDpi = 1600 } }, DeviceKey = "mouse:test", TimestampUtc = DateTime.UtcNow }; },
+            delegate { return new HeadsetReading { Connected = true, ConnectionVerified = true, Percent = 64, TimestampUtc = DateTime.UtcNow, ConnectionTimestampUtc = DateTime.UtcNow }; },
+            delegate { return makeReading(false); },
+            false,
+            delegate(string t) { return makeReading(false); },
+            delegate(bool m) { return makeReading(false); },
+            delegate(string ep, int v) { masterVol = v; return makeReading(false); },
+            null,
+            executor,
+            null,
+            null,
+            null,
+            null,
+            false);
+
+        try {
+            ctx.Audio = makeReading(false);
+            Check(sessionReadCalls == 0, "idle tray startup never enumerates app audio sessions");
+
+            // 1. Main page exposes VolumeMixerEntryId (242) next to volume slider
+            var nav = new PopupNavigation();
+            var mainControls = PopupPages.Build(ctx, nav, true);
+            var mixerBtn = mainControls.Find(delegate(PopupControl c) { return c.Id == PopupPages.VolumeMixerEntryId; });
+            Check(mixerBtn != null && mixerBtn.Enabled && mixerBtn.ActionKey == "volume:mixer", "Main popup exposes enabled VolumeMixerEntryId (242)");
+
+            // 2. Routine Audio page also exposes VolumeMixerEntryId
+            nav.Go(PopupPage.Audio, 200);
+            var audioControls = PopupPages.Build(ctx, nav, true);
+            Check(audioControls.Exists(delegate(PopupControl c) { return c.Id == PopupPages.VolumeMixerEntryId; }), "Audio sub-page exposes VolumeMixerEntryId");
+
+            // 3. DesktopWidget expanded layout includes AudioMixer button and hits cleanly
+            var widgetEntries = new List<DesktopWidgetEntry> {
+                new DesktopWidgetEntry { Id = "m1", Name = "ATK A9 Air+", Kind = "mouse", Percent = 88, Fresh = true }
+            };
+            var widgetAudio = new DesktopWidgetAudioState { SpeakerAvailable = true, HeadsetAvailable = true, MicrophoneAvailable = true, ActiveOutput = "headset" };
+            var expandedLayout = DesktopWidgetExpandedLayout.Build(widgetEntries, widgetAudio, false);
+            Check(expandedLayout.HasAudioBar && !expandedLayout.AudioMixerRect.IsEmpty && expandedLayout.AudioMixerRect.Right <= expandedLayout.AudioBarRect.Right + 0.5f,
+                "DesktopWidget expanded audio bar lays out AudioMixerRect cleanly inside AudioBarRect");
+            var hit = expandedLayout.HitTest(expandedLayout.AudioMixerRect.X + 10f, expandedLayout.AudioMixerRect.Y + 10f);
+            Check(hit.Kind == DesktopWidgetExpandedHitKind.AudioMixer, "DesktopWidget expanded hit-test resolves AudioMixer button");
+
+            // 4. Open VolumeMixer via ShowVolumeMixerFromWidget -> loads sessions, mutates volume & mute!
+            ctx.ShowVolumeMixerFromWidget();
+            WaitUntil(delegate { return sessionReadCalls >= 1 && ctx.Audio != null && ctx.Audio.AppSessionsLoaded; }, 2000);
+            Check(sessionReadCalls >= 1 && ctx.Audio.AppSessionsLoaded && ctx.Audio.AppSessions.Length == 3,
+                "ShowVolumeMixerFromWidget opens mixer and loads active sessions on demand");
+
+            var mixerNav = new PopupNavigation();
+            mixerNav.Go(PopupPage.VolumeMixer, PopupPages.VolumeMixerEntryId);
+            var mixerControls = PopupPages.Build(ctx, mixerNav, true);
+            var neteaseSlider = mixerControls.Find(delegate(PopupControl c) { return c.Slider && c.SessionKey == "exe:c:\\apps\\cloudmusic.exe"; });
+            var neteaseMute = mixerControls.Find(delegate(PopupControl c) { return c.ActionKey == "session:mute:exe:c:\\apps\\cloudmusic.exe"; });
+            Check(neteaseSlider != null && neteaseMute != null, "VolumeMixer builds paired mute button and slider row for each active app");
+            Check(PopupPages.Hit(mixerControls, new PointF(neteaseMute.Rect.X + 10f, neteaseMute.Rect.Y + 10f)).Id == neteaseMute.Id,
+                "clicking app icon tile hits mute button before slider");
+            Check(PopupPages.Hit(mixerControls, new PointF(neteaseSlider.Rect.Right - 20f, neteaseSlider.Rect.Bottom - 8f)).Id == neteaseSlider.Id,
+                "clicking slider track hits volume slider control");
+
+            ctx.SelectAppSessionVolume("ep-headset", "exe:c:\\apps\\cloudmusic.exe", 35);
+            WaitUntil(delegate { return sessionVolCalls >= 1 && !ctx.IsAudioBusy && ctx.Audio.AppSessions[0].VolumePercent == 35; }, 2000);
+            Check(sessionVolCalls >= 1 && lastVolKey == "exe:c:\\apps\\cloudmusic.exe" && lastVolVal == 35 && ctx.Audio.AppSessions[0].VolumePercent == 35,
+                "SelectAppSessionVolume dispatches session-volume command and updates session state");
+
+            ctx.ToggleAppSessionMute("ep-headset", "exe:c:\\apps\\cloudmusic.exe", true);
+            WaitUntil(delegate { return sessionMuteCalls >= 1 && !ctx.IsAudioBusy && ctx.Audio.AppSessions[0].Muted; }, 2000);
+            Check(sessionMuteCalls >= 1 && lastMuteKey == "exe:c:\\apps\\cloudmusic.exe" && lastMuteVal && ctx.Audio.AppSessions[0].Muted,
+                "ToggleAppSessionMute dispatches session-mute command and updates mute state");
+
+            // 5. Render dark & light visual verification screenshots!
+            string shotDir = Path.Combine(outputDir, "mixer-screenshots");
+            Directory.CreateDirectory(shotDir);
+            ctx.Audio = makeReading(true); // restore clean screenshot values (72% / 48% / muted 85%)
+            sessionVols["exe:c:\\apps\\cloudmusic.exe"] = 72;
+            sessionMutes["exe:c:\\apps\\cloudmusic.exe"] = false;
+            ctx.Audio = makeReading(true);
+
+            foreach (bool isDark in new[] { true, false }) {
+                string themeTag = isDark ? "dark" : "light";
+                // A) VolumeMixer sub-page with 3 active apps (1 muted, 1 merged multi-tab)
+                var pageNav = new PopupNavigation();
+                pageNav.Go(PopupPage.VolumeMixer, PopupPages.VolumeMixerEntryId);
+                var pageControls = PopupPages.Build(ctx, pageNav, true);
+                Size sz = PopupPages.SizeFor(pageControls);
+                using (var bmp = new Bitmap(sz.Width, sz.Height, PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(bmp)) {
+                    g.Clear(isDark ? Color.FromArgb(14, 17, 23) : Color.FromArgb(236, 240, 246));
+                    PopupPages.Paint(g, ctx, pageNav, pageControls, isDark, PopupPages.SessionSliderIdBase, -1, -1);
+                    string file = Path.Combine(shotDir, "mixer-page-" + themeTag + ".png");
+                    bmp.Save(file, ImageFormat.Png);
+                    Check(File.Exists(file) && new FileInfo(file).Length > 1500, "rendered VolumeMixer page screenshot: " + themeTag);
+                }
+
+                // B) Main panel system volume bar showing new Mixer icon next to Collapse toggle
+                var mainNav = new PopupNavigation();
+                var mainCtrls = PopupPages.Build(ctx, mainNav, true);
+                RectangleF volRect = VisualDesign.SystemVolumeRectFor(true, ctx.Dpi);
+                using (var bmp = new Bitmap((int)volRect.Width + 24, (int)volRect.Height + 24, PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(bmp)) {
+                    g.Clear(isDark ? Color.FromArgb(14, 17, 23) : Color.FromArgb(236, 240, 246));
+                    g.TranslateTransform(12, 12);
+                    CompactRenderer.SystemVolume(g, new RectangleF(0, 0, volRect.Width, volRect.Height), ctx.Audio, isDark, new PanelFeedback { HoverAction = PopupPages.VolumeMixerEntryId }, true);
+                    string file = Path.Combine(shotDir, "mixer-main-bar-" + themeTag + ".png");
+                    bmp.Save(file, ImageFormat.Png);
+                    Check(File.Exists(file) && new FileInfo(file).Length > 800, "rendered main volume bar with mixer button: " + themeTag);
+                }
+            }
+
+            // C) Empty active sessions state screenshot (dark)
+            var emptyAudio = makeReading(true);
+            emptyAudio.AppSessions = new AudioAppSession[0];
+            ctx.Audio = emptyAudio;
+            var emptyNav = new PopupNavigation();
+            emptyNav.Go(PopupPage.VolumeMixer, PopupPages.VolumeMixerEntryId);
+            var emptyControls = PopupPages.Build(ctx, emptyNav, true);
+            Size emptySz = PopupPages.SizeFor(emptyControls);
+            using (var bmp = new Bitmap(emptySz.Width, emptySz.Height, PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(bmp)) {
+                g.Clear(Color.FromArgb(14, 17, 23));
+                PopupPages.Paint(g, ctx, emptyNav, emptyControls, true, -1, -1, -1);
+                string file = Path.Combine(shotDir, "mixer-page-empty-dark.png");
+                bmp.Save(file, ImageFormat.Png);
+                Check(File.Exists(file) && new FileInfo(file).Length > 1000, "rendered empty VolumeMixer screenshot");
+            }
+
+            // D) DesktopWidget expanded view showing Speaker + Headset + Mic + Mixer icon bar
+            var expandedSz = expandedLayout.LogicalSize;
+            using (var bmp = new Bitmap(expandedSz.Width + 24, expandedSz.Height + 24, PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(bmp)) {
+                g.Clear(Color.FromArgb(14, 17, 23));
+                g.TranslateTransform(12, 12);
+                DesktopWidgetRenderer.Paint(g, expandedSz, widgetEntries, ThemePalette.Current(true), true, new DesktopWidgetSettings { BackgroundOpacityPercent = 92 }, true, false, false, widgetAudio, new DesktopWidgetExpandedHit { Kind = DesktopWidgetExpandedHitKind.AudioMixer, RowIndex = -1, StageIndex = -1 });
+                string file = Path.Combine(shotDir, "widget-expanded-mixer-dark.png");
+                bmp.Save(file, ImageFormat.Png);
+                Check(File.Exists(file) && new FileInfo(file).Length > 1500, "rendered DesktopWidget expanded audio mixer bar screenshot");
+            }
+        } finally {
+            ctx.Dispose();
+        }
+    }
+
+    [STAThread]
+    static int Main(string[] args) {
+        outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-mixer-tests");
+        Directory.CreateDirectory(outputDir);
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
+        NativeDisplay.EnableDpiAwareness();
+        Application.EnableVisualStyles();
+        DialogVisibility.ConsumeStartupShowCommand();
+        VisualDesign.HighContrastOverride = false;
+
+        Run("WASAPI active app session aggregation, sanitization, and JSON codec", SessionAggregationAndSanitization);
+        Run("VolumeMixer sub-page navigation, mute/volume actions, widget quick entry, and visual screenshots", MixerPopupNavigationDragMuteAndWidgetEntry);
+
+        Console.WriteLine(checks + " checks, " + failures + " failed groups");
+        return failures == 0 ? 0 : 1;
+    }
+}

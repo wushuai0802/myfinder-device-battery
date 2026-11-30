@@ -36,6 +36,8 @@ namespace AtkBattery {
         public string VolumeEndpointId;
         public string[] Endpoints;
         public AudioDeviceChoice[] Devices = new AudioDeviceChoice[0];
+        public AudioAppSession[] AppSessions = new AudioAppSession[0];
+        public bool AppSessionsLoaded;
     }
 
     // Windows endpoints describe the receiver's audio interface, not its radio

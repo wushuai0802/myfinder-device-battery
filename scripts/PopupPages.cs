@@ -5,7 +5,7 @@ using System.Drawing.Drawing2D;
 using AtkBattery;
 
 namespace AtkBatteryTray {
-    internal enum PopupPage { Main, More, Audio, Preferences, Mouse, Headset, Diagnostics, Bindings, PickBinding, ChoosePreference, Devices, Device, ManageDevice, DeviceMissing, TrayIcons, TrayGroup, TrayGroupStyle, TrayRules, TrayMembers, ConfirmTrayDelete, StoppedDevices, ConfirmStopReading }
+    internal enum PopupPage { Main, More, Audio, VolumeMixer, Preferences, Mouse, Headset, Diagnostics, Bindings, PickBinding, ChoosePreference, Devices, Device, ManageDevice, DeviceMissing, TrayIcons, TrayGroup, TrayGroupStyle, TrayRules, TrayMembers, ConfirmTrayDelete, StoppedDevices, ConfirmStopReading }
     internal sealed class PopupControl {
         public int Id;
         public int DpiValue;
@@ -14,8 +14,9 @@ namespace AtkBatteryTray {
         public RectangleF? Viewport;
         public RectangleF VisibleRect {get{if(!Viewport.HasValue)return Rect;var visible=RectangleF.Intersect(Rect,Viewport.Value);return visible.Width>0&&visible.Height>0?visible:RectangleF.Empty;}}
         public string Text,Value,Detail,Icon,EndpointId,DeviceKey,ActionKey,TargetToken,PaletteKey,LayoutKey,AccessibleName;
-        public string GroupKey;
-        public bool Enabled=true,Selected,Toggle,Checked,Information,Slider,Busy,WrapText,Section;
+        public string GroupKey,SessionKey,SessionExePath;
+        public bool Enabled=true,Selected,Toggle,Checked,Information,Slider,Busy,WrapText,Section,SessionMuted;
+        public int SessionVolumePercent=-1;
         public string StableKey {get {
             string action=ActionKey;
             if(action=="tray:rule"||action=="tray:group-style"||action=="family:enable")action+=":"+TargetToken;
@@ -28,6 +29,8 @@ namespace AtkBatteryTray {
         internal PopupPage Page=PopupPage.Main;
         internal string BindingRole="speaker",Notice="";
         internal int Offset,VolumePreview=-1,VisibleChoices=7;
+        internal string SessionVolumePreviewKey;
+        internal int SessionVolumePreviewValue=-1;
         internal int MaximumHeight;
         internal int PreferenceAction=210;
         internal int DeviceScroll;
@@ -37,18 +40,19 @@ namespace AtkBatteryTray {
         internal bool TrayHint;
         readonly Stack<ReturnPoint> history=new Stack<ReturnPoint>();
         sealed class ReturnPoint {internal PopupPage Page;internal int Focus,Offset;internal string FocusKey,AudioDeviceKey,AudioDeviceName;}
-        internal void Reset(){history.Clear();Page=PopupPage.Main;Offset=0;VolumePreview=-1;Notice="";DeviceScroll=0;ReturnedFocusKey=null;AudioDeviceKey=null;AudioDeviceName=null;TrayGroupKey=TrayConfiguration.FirstId;TrayHint=false;}
+        internal void Reset(){history.Clear();Page=PopupPage.Main;Offset=0;VolumePreview=-1;SessionVolumePreviewKey=null;SessionVolumePreviewValue=-1;Notice="";DeviceScroll=0;ReturnedFocusKey=null;AudioDeviceKey=null;AudioDeviceName=null;TrayGroupKey=TrayConfiguration.FirstId;TrayHint=false;}
         internal void Go(PopupPage page,int focus,string stableFocus=null) {
             if(page==Page)return;
-            history.Push(new ReturnPoint {Page=Page,Focus=focus,Offset=Offset,FocusKey=stableFocus,AudioDeviceKey=AudioDeviceKey,AudioDeviceName=AudioDeviceName});Page=page;Offset=0;Notice="";
+            history.Push(new ReturnPoint {Page=Page,Focus=focus,Offset=Offset,FocusKey=stableFocus,AudioDeviceKey=AudioDeviceKey,AudioDeviceName=AudioDeviceName});Page=page;Offset=0;SessionVolumePreviewKey=null;SessionVolumePreviewValue=-1;Notice="";
         }
         internal int Back() {
-            Notice="";VolumePreview=-1;
+            Notice="";VolumePreview=-1;SessionVolumePreviewKey=null;SessionVolumePreviewValue=-1;
             if(history.Count==0){Page=PopupPage.Main;ReturnedFocusKey=null;return 1;}
             var value=history.Pop();Page=value.Page;Offset=value.Offset;ReturnedFocusKey=value.FocusKey;AudioDeviceKey=value.AudioDeviceKey;AudioDeviceName=value.AudioDeviceName;return value.Focus;
         }
     }
     internal static class PopupPages {
+        internal const int VolumeMixerEntryId=242,VolumeMixerRefreshId=243,SessionSliderIdBase=400,SessionMuteIdBase=500;
         internal const int AutoDetectToggleId=265,StoppedDevicesEntryId=266,StopReadingEntryId=267,ConfirmStopReadingId=268,AutoStartToggleId=269,ControlCenterEntryId=208,DesktopPlacementEntryId=209;
         internal static Color Foreground(bool dark){return ThemePalette.Current(dark).Foreground;}
         internal static Color Muted(bool dark){return ThemePalette.Current(dark).Muted;}
@@ -138,6 +142,49 @@ namespace AtkBatteryTray {
                     var showAudioCard=Toggle(252,"在主界面显示耳机卡片",!audioCardHidden);
                     showAudioCard.DeviceKey="native:audio";
                     rows.Add(showAudioCard);
+                }
+            }else if(nav.Page==PopupPage.VolumeMixer) {
+                var master=Row(240,"系统输出音量");
+                master.Slider=true;
+                master.Detail=OutputName(audio);
+                master.Enabled=owner.AudioControlsAvailable&&audio!=null&&audio.OutputVolumePercent.HasValue&&!String.IsNullOrEmpty(audio.VolumeEndpointId);
+                master.Value=master.Enabled?(nav.VolumePreview>=0?nav.VolumePreview:owner.DesiredVolume??audio.OutputVolumePercent.Value)+"%":"不可用";
+                rows.Add(master);
+
+                var sessions=audio!=null&&audio.AppSessions!=null?audio.AppSessions:new AudioAppSession[0];
+                int activeCount=sessions.Length;
+                rows.Add(Section(activeCount>0?"正在发声的应用 ("+activeCount+")":"正在发声的应用"));
+                if(audio==null||!audio.AppSessionsLoaded) {
+                    rows.Add(Info("正在读取正在发声的应用…",null));
+                }else if(activeCount==0) {
+                    var emptyInfo=Info("当前暂无正在发声的应用","播放音频后点右上角刷新即可调节");
+                    emptyInfo.WrapText=true;
+                    rows.Add(emptyInfo);
+                }else {
+                    int limit=Math.Min(activeCount,32);
+                    for(int i=0;i<limit;i++) {
+                        var s=sessions[i];
+                        if(s==null||String.IsNullOrEmpty(s.Key))continue;
+                        int displayVol=nav.SessionVolumePreviewValue>=0&&String.Equals(nav.SessionVolumePreviewKey,s.Key,StringComparison.OrdinalIgnoreCase)
+                            ?nav.SessionVolumePreviewValue
+                            :(owner.DesiredSessionVolume(s.Key)??s.VolumePercent);
+                        bool displayMuted=owner.DesiredSessionMute(s.Key)??s.Muted;
+                        var appRow=new PopupControl {
+                            Id=SessionSliderIdBase+i,
+                            Text=String.IsNullOrWhiteSpace(s.DisplayName)?"未知应用":s.DisplayName,
+                            Value=displayMuted?"已静音":displayVol+"%",
+                            Detail=s.SessionCount>1?"已合并 "+s.SessionCount+" 个音频会话":null,
+                            Slider=true,
+                            Enabled=owner.AudioControlsAvailable&&!String.IsNullOrEmpty(s.EndpointId),
+                            EndpointId=s.EndpointId,
+                            SessionKey=s.Key,
+                            SessionExePath=s.ExecutablePath,
+                            SessionMuted=displayMuted,
+                            SessionVolumePercent=displayVol,
+                            ActionKey="session:volume:"+s.Key
+                        };
+                        rows.Add(appRow);
+                    }
                 }
             }else if(nav.Page==PopupPage.Preferences) {
                 rows.Add(Section("显示"));
@@ -381,9 +428,32 @@ namespace AtkBatteryTray {
                 }else nav.Offset=0;
             }
             float y=PageHeaderHeight;int rowWidth=VisualDesign.PanelWidth-20;
+            var positioned=new List<PopupControl>();
             foreach(var row in rows){float height=RowHeight(row);
-                row.Rect=new RectangleF(10,y,rowWidth,height);y+=height+2;}
+                row.Rect=new RectangleF(10,y,rowWidth,height);y+=height+2;
+                if(row.Id>=SessionSliderIdBase&&row.Id<SessionMuteIdBase&&!String.IsNullOrEmpty(row.SessionKey)) {
+                    int idx=row.Id-SessionSliderIdBase;
+                    positioned.Add(new PopupControl {
+                        Id=SessionMuteIdBase+idx,
+                        Text=row.Text+(row.SessionMuted?"：取消静音":"：静音"),
+                        Rect=AppSessionMuteRect(row.Rect),
+                        Enabled=row.Enabled,
+                        EndpointId=row.EndpointId,
+                        SessionKey=row.SessionKey,
+                        SessionExePath=row.SessionExePath,
+                        SessionMuted=row.SessionMuted,
+                        ActionKey="session:mute:"+row.SessionKey
+                    });
+                }
+                positioned.Add(row);
+            }
+            rows=positioned;
             rows.Insert(0,new PopupControl {Id=6,Text="返回",Rect=new RectangleF(8,VisualDesign.LargeFont?7:5,34,34)});
+            if(nav.Page==PopupPage.VolumeMixer) {
+                rows.Insert(1,new PopupControl {Id=VolumeMixerRefreshId,Text="刷新正在发声的应用",Rect=new RectangleF(VisualDesign.PanelWidth-42,VisualDesign.LargeFont?7:5,34,34),ActionKey="mixer:refresh"});
+            }else if(nav.Page==PopupPage.Audio&&nav.AudioDeviceKey==null) {
+                rows.Insert(1,new PopupControl {Id=VolumeMixerEntryId,Text="应用音量混音器",Rect=new RectangleF(VisualDesign.PanelWidth-42,VisualDesign.LargeFont?7:5,34,34),ActionKey="volume:mixer",Enabled=owner.AudioControlsAvailable});
+            }
             return WithIdentity(rows,nav,owner);
         }
         static float RowHeight(PopupControl row) {
@@ -493,6 +563,7 @@ namespace AtkBatteryTray {
         static void AddMainVolume(List<PopupControl> rows,TrayContext owner,PopupNavigation nav,RectangleF rectangle,bool collapsed) {
             var volume=MainVolume(owner,nav,VisualDesign.VolumeSliderRect(rectangle));
             if(!collapsed)rows.Add(volume);
+            rows.Add(new PopupControl {Id=VolumeMixerEntryId,Text="应用音量混音器",Detail="单独调节正在发声的应用音量",Rect=VisualDesign.VolumeMixerRect(rectangle,collapsed),ActionKey="volume:mixer",Enabled=owner.AudioScopeDeviceId==null&&owner.AudioControlsAvailable});
             rows.Add(new PopupControl {Id=241,Text=collapsed?"展开系统音量":"收起系统音量",Value=collapsed?volume.Value:null,Detail=volume.Detail,Rect=VisualDesign.VolumeToggleRect(rectangle,collapsed),ActionKey=collapsed?"volume:expand":"volume:collapse"});
         }
         static void QualifyAudioCard(List<PopupControl> rows,AudioCardView card) {
@@ -590,10 +661,14 @@ namespace AtkBatteryTray {
             if(nav.Page==PopupPage.ManageDevice)return "显示与排序";
             if(nav.Page==PopupPage.Device)return "设备详情";
             if(nav.Page==PopupPage.ChoosePreference)return nav.PreferenceAction==210?"外观":nav.PreferenceAction==223?"配色":nav.PreferenceAction==229?"布局":nav.PreferenceAction==228?"字号":nav.PreferenceAction==224?"图标样式":nav.PreferenceAction==211?"显示规则":nav.PreferenceAction==213?"提醒阈值":"后台同步间隔";
-            switch(nav.Page){case PopupPage.More:return "更多选项";case PopupPage.Audio:return "音源与麦克风";case PopupPage.Preferences:return "显示与提醒";case PopupPage.Mouse:return "鼠标详情";case PopupPage.Headset:return "耳机详情";case PopupPage.Bindings:return "按钮绑定";case PopupPage.PickBinding:return nav.BindingRole=="speaker"?"选择扬声器":nav.BindingRole=="headset"?"选择耳机":"选择麦克风";default:return "状态与诊断";}
+            switch(nav.Page){case PopupPage.More:return "更多选项";case PopupPage.Audio:return "音源与麦克风";case PopupPage.VolumeMixer:return "应用音量";case PopupPage.Preferences:return "显示与提醒";case PopupPage.Mouse:return "鼠标详情";case PopupPage.Headset:return "耳机详情";case PopupPage.Bindings:return "按钮绑定";case PopupPage.PickBinding:return nav.BindingRole=="speaker"?"选择扬声器":nav.BindingRole=="headset"?"选择耳机":"选择麦克风";default:return "状态与诊断";}
         }
+        internal static RectangleF AppSessionMuteRect(RectangleF row){return new RectangleF(row.X+5,row.Y+(float)Math.Round((row.Height-28)/2f),28,28);}
+        internal static RectangleF AppSessionTrack(RectangleF row){return new RectangleF(row.X+40,row.Y+(VisualDesign.LargeFont?38:34),Math.Max(20f,row.Width-54),VisualDesign.VolumeTrackHeight);}
         internal static RectangleF VolumeTrack(RectangleF row){return row.Height<=VisualDesign.SystemVolumeHeight?VisualDesign.MainVolumeTrack(row):new RectangleF(row.X+17,row.Y+(VisualDesign.LargeFont?38:33),row.Width-34,VisualDesign.VolumeTrackHeight);}
+        internal static RectangleF VolumeTrackFor(PopupControl row){return row!=null&&!String.IsNullOrEmpty(row.SessionKey)?AppSessionTrack(row.Rect):VolumeTrack(row==null?RectangleF.Empty:row.Rect);}
         internal static int VolumeAt(RectangleF row,float x){var track=VolumeTrack(row);return Math.Max(0,Math.Min(100,(int)Math.Round((x-track.Left)/track.Width*100)));}
+        internal static int VolumeAt(PopupControl row,float x){var track=VolumeTrackFor(row);return Math.Max(0,Math.Min(100,(int)Math.Round((x-track.Left)/track.Width*100)));}
         internal static RectangleF ToggleBounds(RectangleF row){return new RectangleF(row.Right-37,row.Y+(float)Math.Round((row.Height-VisualDesign.ToggleHeight)/2),VisualDesign.ToggleWidth,VisualDesign.ToggleHeight);}
         internal static void DrawToggle(Graphics g,RectangleF row,bool isChecked,bool enabled,bool dark,bool warning=false) {
             var palette=ThemePalette.Current(dark);var toggle=ToggleBounds(row);
@@ -643,9 +718,17 @@ namespace AtkBatteryTray {
             bool backActive=hover==6||pressed==6||focus==6;
             int backTop=VisualDesign.LargeFont?7:5;
             InteractionLayout.Paint(g,card,new RectangleF(8,backTop,34,34),6,feedbackState,dark,false,delegate{VisualDesign.DrawSymbol(g,"back",new RectangleF(17,backTop+9,16,16),VisualDesign.HighContrast&&backActive?palette.SelectedForeground:muted);});
-            VisualDesign.DrawLabel(g,Title(nav),new RectangleF(45,VisualDesign.LargeFont?10:9,size.Width-60,VisualDesign.LargeFont?28:26),VisualDesign.HeadingFontSize,true,fg,StringAlignment.Near);
+            bool hasHeaderAction=nav.Page==PopupPage.VolumeMixer||(nav.Page==PopupPage.Audio&&nav.AudioDeviceKey==null);
+            if(hasHeaderAction) {
+                int hdrId=nav.Page==PopupPage.VolumeMixer?VolumeMixerRefreshId:VolumeMixerEntryId;
+                string hdrIcon=nav.Page==PopupPage.VolumeMixer?"refresh":"mixer";
+                var hdrRect=new RectangleF(size.Width-42,backTop,34,34);
+                bool hdrActive=hover==hdrId||pressed==hdrId||focus==hdrId;
+                InteractionLayout.Paint(g,card,hdrRect,hdrId,feedbackState,dark,false,delegate{VisualDesign.DrawSymbol(g,hdrIcon,new RectangleF(hdrRect.X+9,hdrRect.Y+9,16,16),VisualDesign.HighContrast&&hdrActive?palette.SelectedForeground:muted);});
+            }
+            VisualDesign.DrawLabel(g,Title(nav),new RectangleF(45,VisualDesign.LargeFont?10:9,size.Width-(hasHeaderAction?96:60),VisualDesign.LargeFont?28:26),VisualDesign.HeadingFontSize,true,fg,StringAlignment.Near);
             foreach(var row in controls) {
-                if(row.Id==6)continue;
+                if(row.Id==6||row.Id==VolumeMixerRefreshId||(nav.Page==PopupPage.Audio&&row.Id==VolumeMixerEntryId)||(row.Id>=SessionMuteIdBase&&row.Id<SessionMuteIdBase+64))continue;
                 if(row.Section){VisualDesign.DrawLabel(g,row.Text,new RectangleF(row.Rect.X+6,row.Rect.Y+SectionTopGap,row.Rect.Width-12,row.Rect.Height-SectionTopGap),VisualDesign.SubtitleFontSize,false,muted,StringAlignment.Near);continue;}
                 var rect=row.Rect;bool highlighted=row.Id>=0&&(row.Id==hover||row.Id==focus||row.Id==pressed),themeChoice=!String.IsNullOrEmpty(row.PaletteKey);
                 if(!themeChoice&&row.Selected)CompactRenderer.Fill(g,rect,palette.Selected,VisualDesign.SelectionRadius);
@@ -672,11 +755,51 @@ namespace AtkBatteryTray {
                     }
                     x+=38;
                 }
-                if(row.Slider) {
+                if(row.Slider&&!String.IsNullOrEmpty(row.SessionKey)) {
+                    int idx=row.Id-SessionSliderIdBase;
+                    int muteId=SessionMuteIdBase+idx;
+                    bool mutedState=row.SessionMuted;
+                    Color lowRed=ThemePalette.LevelColor(10,dark);
+                    var muteRect=AppSessionMuteRect(rect);
+                    bool muteHot=hover==muteId||pressed==muteId||focus==muteId;
+                    if(!InteractionLayout.Measuring) {
+                        Color tileBg=mutedState
+                            ?(VisualDesign.HighContrast?palette.Selected:Color.FromArgb(dark?48:30,lowRed))
+                            :(muteHot&&!VisualDesign.HighContrast?palette.Interaction(pressed==muteId):Color.FromArgb(dark?24:16,palette.Foreground));
+                        CompactRenderer.Fill(g,muteRect,tileBg,7f);
+                        if(VisualDesign.HighContrast&&muteHot)CompactRenderer.Outline(g,muteRect,blue,1f);
+                        var appIcon=AppSessionIconCache.Get16(row.SessionExePath);
+                        var iconRect=VisualDesign.CenteredRect(muteRect,16,16);
+                        if(appIcon!=null&&!mutedState) {
+                            g.DrawImage(appIcon,iconRect);
+                        }else if(appIcon!=null&&mutedState) {
+                            g.DrawImage(appIcon,iconRect);
+                            using(var wash=new SolidBrush(Color.FromArgb(145,palette.Card)))g.FillRectangle(wash,iconRect);
+                            using(var slashPen=new Pen(lowRed,1.8f) {StartCap=LineCap.Round,EndCap=LineCap.Round})g.DrawLine(slashPen,iconRect.Left+1,iconRect.Top+1,iconRect.Right-1,iconRect.Bottom-1);
+                        }else {
+                            VisualDesign.DrawSymbol(g,mutedState?"speaker-off":"speaker",iconRect,mutedState?lowRed:(row.Enabled?fg:muted));
+                        }
+                    }
+                    int val=Math.Max(0,Math.Min(100,row.SessionVolumePercent>=0?row.SessionVolumePercent:0));
+                    int valueWidth=VisualDesign.LargeFont?52:44,sliderLabelHeight=VisualDesign.LargeFont?24:22;
+                    float titleLeft=rect.X+40;
+                    VisualDesign.DrawLabel(g,row.Text,new RectangleF(titleLeft,rect.Y+4,Math.Max(40,rect.Right-titleLeft-valueWidth-10),sliderLabelHeight),VisualDesign.SubtitleFontSize,true,mutedState?muted:color,StringAlignment.Near);
+                    VisualDesign.DrawLabel(g,mutedState?"已静音":val+"%",new RectangleF(rect.Right-(valueWidth+8),rect.Y+4,valueWidth,sliderLabelHeight),VisualDesign.SubtitleFontSize,mutedState,mutedState?lowRed:detailColor,StringAlignment.Far);
+                    var meter=AppSessionTrack(rect);
+                    Color fillCol=!row.Enabled||mutedState?muted:blue;
+                    CompactRenderer.DrawVolumeTrack(g,meter,dark,mutedState?0f:(val/100f),0,fillCol);
+                    float fill=meter.Width*val/100f;
+                    float diameter=row.Id==hover||row.Id==pressed?14:12;
+                    var knob=new RectangleF(meter.X+fill-diameter/2,meter.Y+meter.Height/2-diameter/2,diameter,diameter);
+                    var ink=knob;ink.Inflate(.5f,.5f);InteractionLayout.Include(ink);
+                    using(var brush=new SolidBrush(mutedState?palette.Card:palette.Knob))g.FillEllipse(brush,knob);
+                    using(var pen=new Pen(fillCol,1.1f))g.DrawEllipse(pen,knob);
+                }else if(row.Slider) {
                     int? actual=owner.Audio==null?null:owner.Audio.OutputVolumePercent;
                     int? value=nav.VolumePreview>=0?(int?)nav.VolumePreview:owner.DesiredVolume??actual;
                     int valueWidth=VisualDesign.LargeFont?48:40,sliderLabelHeight=VisualDesign.LargeFont?26:23;
-                    VisualDesign.DrawLabel(g,nav.VolumePreview>=0||owner.DesiredVolume.HasValue?"系统音量 · 待应用":"系统输出音量",new RectangleF(x,rect.Y+1,rect.Width-65,sliderLabelHeight),VisualDesign.SubtitleFontSize,false,color,StringAlignment.Near);
+                    string masterTitle=nav.VolumePreview>=0||owner.DesiredVolume.HasValue?"系统音量 · 待应用":(nav.Page==PopupPage.VolumeMixer&&!String.IsNullOrEmpty(row.Detail)&&row.Detail!="未检测到系统输出"?"系统音量 · "+row.Detail:"系统输出音量");
+                    VisualDesign.DrawLabel(g,masterTitle,new RectangleF(x,rect.Y+1,rect.Width-65,sliderLabelHeight),VisualDesign.SubtitleFontSize,false,color,StringAlignment.Near);
                     VisualDesign.DrawLabel(g,value.HasValue?value+"%":"--",new RectangleF(rect.Right-(valueWidth+8),rect.Y+1,valueWidth,sliderLabelHeight),VisualDesign.SubtitleFontSize,false,detailColor,StringAlignment.Far);
                     var meter=VolumeTrack(rect);CompactRenderer.DrawVolumeTrack(g,meter,dark,value.GetValueOrDefault()/100f,0,row.Enabled?blue:muted);
                     float fill=value.HasValue?meter.Width*value.Value/100f:0;
@@ -707,15 +830,15 @@ namespace AtkBatteryTray {
                     if(!String.IsNullOrEmpty(row.Value))VisualDesign.DrawLabel(g,row.Value,new RectangleF(x+textWidth,rect.Y,rect.Right-x-textWidth-(row.Information&&row.Text=="适配验证"?10:19),rect.Height),VisualDesign.SubtitleFontSize,false,detailColor,StringAlignment.Far);
                     if(!String.IsNullOrEmpty(row.LayoutKey))PaintLayoutPreview(g,row.LayoutKey,LayoutPreviewRect(rect),dark);
                     if(row.Selected)VisualDesign.DrawSymbol(g,"check",new RectangleF(rect.Right-22,rect.Y+(float)Math.Floor((rect.Height-14)/2),14,14),themeChoice?blue:palette.SelectedForeground);
-                    else if(row.Id==2||row.Id==3||row.Id>=200&&row.Id<=203||row.Id==206||row.Id==207||row.Id==ControlCenterEntryId||row.Id==DesktopPlacementEntryId||row.Id==210||row.Id==211||row.Id==213||row.Id==216||row.Id>=220&&row.Id<=224||row.Id==228||row.Id==229||row.Id>=230&&row.Id<=232||row.Id==StoppedDevicesEntryId||row.Id==StopReadingEntryId||row.Id==7||row.Id==8||row.Id>=1000&&row.ActionKey!="tray:member"&&row.ActionKey!="tray:group-pin"&&row.ActionKey!="family:enable"||row.ActionKey=="tray:group"||row.ActionKey=="tray:rename"||row.ActionKey=="tray:rules"||row.ActionKey=="tray:style"||row.ActionKey=="tray:members")VisualDesign.DrawSymbol(g,row.Id==7?"back":"chevron",new RectangleF(rect.Right-18,rect.Y+(float)Math.Floor((rect.Height-12)/2),12,12),detailColor);
+                    else if(row.Id==2||row.Id==3||row.Id>=200&&row.Id<=203||row.Id==206||row.Id==207||row.Id==VolumeMixerEntryId||row.Id==ControlCenterEntryId||row.Id==DesktopPlacementEntryId||row.Id==210||row.Id==211||row.Id==213||row.Id==216||row.Id>=220&&row.Id<=224||row.Id==228||row.Id==229||row.Id>=230&&row.Id<=232||row.Id==StoppedDevicesEntryId||row.Id==StopReadingEntryId||row.Id==7||row.Id==8||row.Id>=1000&&row.ActionKey!="tray:member"&&row.ActionKey!="tray:group-pin"&&row.ActionKey!="family:enable"||row.ActionKey=="tray:group"||row.ActionKey=="tray:rename"||row.ActionKey=="tray:rules"||row.ActionKey=="tray:style"||row.ActionKey=="tray:members")VisualDesign.DrawSymbol(g,row.Id==7?"back":"chevron",new RectangleF(rect.Right-18,rect.Y+(float)Math.Floor((rect.Height-12)/2),12,12),detailColor);
                 }
                 });
             }
             string notice=nav.Notice;
             var feedback=owner.GetFeedback();bool failure=false;
-            if(String.IsNullOrEmpty(notice)&&nav.Page==PopupPage.Audio&&!String.IsNullOrEmpty(feedback.AudioFailure)){notice=feedback.AudioFailure;failure=true;}
+            if(String.IsNullOrEmpty(notice)&&(nav.Page==PopupPage.Audio||nav.Page==PopupPage.VolumeMixer)&&!String.IsNullOrEmpty(feedback.AudioFailure)){notice=feedback.AudioFailure;failure=true;}
             if(String.IsNullOrEmpty(notice)&&nav.Page==PopupPage.Audio&&feedback.ShowPendingHints&&(!String.IsNullOrEmpty(feedback.PendingOutput)||feedback.MicrophonePending))notice="等待Windows确认…";
-            if(String.IsNullOrEmpty(notice))notice=nav.Page==PopupPage.Bindings||nav.Page==PopupPage.PickBinding?"绑定只改变按钮目标，不切换当前音源":nav.Page==PopupPage.Audio?"静音状态来自Windows麦克风端点":"";
+            if(String.IsNullOrEmpty(notice))notice=nav.Page==PopupPage.Bindings||nav.Page==PopupPage.PickBinding?"绑定只改变按钮目标，不切换当前音源":nav.Page==PopupPage.Audio?"静音状态来自Windows麦克风端点":nav.Page==PopupPage.VolumeMixer?"仅显示正在发声的应用 · 点击图标可快速静音":"";
             VisualDesign.DrawLabel(g,notice,new RectangleF(13,size.Height-(VisualDesign.LargeFont?28:25),size.Width-26,VisualDesign.LargeFont?22:20),VisualDesign.SubtitleFontSize,false,failure?ThemePalette.LevelColor(10,dark):muted,StringAlignment.Near);
         }
     }

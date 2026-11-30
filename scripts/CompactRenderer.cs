@@ -222,9 +222,17 @@ namespace AtkBatteryTray {
                     using(var brush=new SolidBrush(color))for(int i=0;i<3;i++)g.FillEllipse(brush,3+i*6,9,2.2f,2.2f);
                 }else if(name=="refresh") {
                     g.DrawArc(pen,3,3,14,14,35,300);g.DrawLines(pen,new[]{new PointF(17,2),new PointF(17,7),new PointF(12,7)});
-                }else if(name=="speaker") {
+                }else if(name=="speaker"||name=="speaker-off") {
                     g.DrawPolygon(pen,new[]{new PointF(2,7),new PointF(6,7),new PointF(11,3),new PointF(11,17),new PointF(6,13),new PointF(2,13)});
-                    g.DrawArc(pen,9,4,8,12,-65,130);g.DrawArc(pen,10,7,4,6,-70,140);
+                    if(name=="speaker-off"){g.DrawLine(pen,13.5f,7,18.5f,13);g.DrawLine(pen,18.5f,7,13.5f,13);}
+                    else {g.DrawArc(pen,9,4,8,12,-65,130);g.DrawArc(pen,10,7,4,6,-70,140);}
+                }else if(name=="mixer") {
+                    g.DrawLine(pen,4.5f,3,4.5f,17);g.DrawLine(pen,10,3,10,17);g.DrawLine(pen,15.5f,3,15.5f,17);
+                    using(var bg=new SolidBrush(color)){
+                        g.FillEllipse(bg,2.5f,5.5f,4,4);
+                        g.FillEllipse(bg,8f,11.5f,4,4);
+                        g.FillEllipse(bg,13.5f,7.5f,4,4);
+                    }
                 }else if(name=="mic"||name=="mic-off") {
                     using(var shape=VisualDesign.RoundRect(7,2,6,10,3))g.DrawPath(pen,shape);
                     g.DrawArc(pen,4,5,12,11,0,180);g.DrawLine(pen,10,16,10,19);g.DrawLine(pen,6,19,14,19);
@@ -331,11 +339,13 @@ namespace AtkBatteryTray {
             int? value=enabled?(int?)(preview>=0?Math.Max(0,Math.Min(100,preview)):audio.OutputVolumePercent.Value):null;
             var surface=VisualDesign.PanelCardSurface(rect);
             if(drawSurface)DrawPanelSurface(g,surface,dark,null);
+            var mixer=VisualDesign.VolumeMixerRect(rect,collapsed);
+            InteractionLayout.Paint(g,surface,mixer,242,feedback,dark,false,delegate{DrawSymbol(g,"mixer",VisualDesign.VolumeMixerIconRect(rect,collapsed),enabled?Fg(dark):Muted(dark));});
             var toggle=VisualDesign.VolumeToggleRect(rect,collapsed);
             InteractionLayout.Paint(g,surface,toggle,241,feedback,dark,false,delegate{DrawSymbol(g,collapsed?"expand":"collapse",VisualDesign.VolumeChevronRect(rect,collapsed),Fg(dark));});
             if(collapsed) {
                 DrawSymbol(g,"speaker",new RectangleF(rect.X+11,rect.Y+(float)Math.Floor((rect.Height-16)/2),16,16),enabled?Fg(dark):Muted(dark));
-                DrawLabel(g,value.HasValue?value+"%":"音量未确认",new RectangleF(rect.X+36,rect.Y+3,rect.Width-74,rect.Height-6),VisualDesign.SubtitleFontSize,false,enabled?Fg(dark):Muted(dark),StringAlignment.Near);
+                DrawLabel(g,value.HasValue?value+"%":"音量未确认",new RectangleF(rect.X+36,rect.Y+3,rect.Width-102,rect.Height-6),VisualDesign.SubtitleFontSize,false,enabled?Fg(dark):Muted(dark),StringAlignment.Near);
                 return;
             }
             var slider=VisualDesign.VolumeSliderRect(rect);
