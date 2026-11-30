@@ -165,6 +165,52 @@ class AjazzAk980Tests(unittest.TestCase):
             self.assertEqual(p.poll(), [])
         self.assertIn("device asleep/offline; no new reading; connection unknown", p.diagnostics())
 
+    def test_dongle_33b_mi03_with_65b_mi04_sibling_and_no_col_suffix(self):
+        # Real user firmware 0136 layout: MI_03 is 33B (no &colXX), MI_04 is 65B junk.
+        mi03_33 = dongle_entry(
+            path=rb"\\?\hid#vid_0c45&pid_fefe&mi_03#7&370ee378&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+            input_report_length=33,
+            output_report_length=33,
+            input_report_sizes={"0": 33},
+            output_report_sizes={"0": 33},
+        )
+        mi04_65 = dongle_entry(
+            interface_number=4,
+            path=rb"\\?\hid#vid_0c45&pid_fefe&mi_04#7&14fbcb47&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+            input_report_length=65,
+            output_report_length=65,
+            input_report_sizes={"0": 65},
+            output_report_sizes={"0": 65},
+        )
+        inv = [mi04_65, mi03_33]
+        junk32 = bytes([0x0F, 0x01, 0x01, 0x11]) + bytes(28)
+        with fixture([junk32, reply(level=73, work_mode=2, charge=0, length=32)], inv, write_result=33) as bus:
+            statuses = P().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].charging_known),
+                         ("AJAZZ AK980 PRO", 73, False))
+        self.assertEqual(bus.opened, [mi03_33["path"]])
+        self.assertEqual(bus.writes, [A.make_request(33)])
+        self.assertEqual(len(bus.writes[0]), 33)
+        self.assertTrue(all(length == 32 for length, _ in bus.reads))
+
+        # 33B dongle still rejects 0% sleep reply without emitting 0%.
+        p = P()
+        with fixture([reply(level=0, work_mode=2, length=32)], inv, write_result=33) as bus:
+            self.assertEqual(p.poll(), [])
+        self.assertIn("device asleep/offline; no new reading; connection unknown", p.diagnostics())
+
+        # Asymmetric 33/65 on dongle and 33/33 on wired must fail closed.
+        for bad_inv in (
+            [dongle_entry(input_report_length=33, output_report_length=65,
+                          input_report_sizes={"0": 33}, output_report_sizes={"0": 65})],
+            [wired_entry(input_report_length=33, output_report_length=33,
+                         input_report_sizes={"0": 33}, output_report_sizes={"0": 33})],
+        ):
+            with fixture([reply(length=32)], bad_inv, write_result=33) as bus:
+                self.assertEqual(P().poll(), [])
+                self.assertEqual((bus.opened, bus.writes), ([], []))
+
     def test_fail_closed_for_other_fefe_products_duplicates_and_bad_proofs(self):
         inv_x87 = [dongle_entry(product_string="2.4G Dongle")]
         inv_aula = [dongle_entry(product_string="AULA F87ProV2D Dongle")]

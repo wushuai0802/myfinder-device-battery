@@ -290,6 +290,38 @@ class AulaTests(unittest.TestCase):
             self.assertEqual(K.AulaKeyboardProvider().poll(), [])
             self.assertEqual((bus.opened, bus.writes), ([], []))
 
+    def test_sibling_mi04_65b_collection_and_mixed_case_mini60_product(self):
+        # Sonix receivers expose MI_03 (33B) + MI_04 (65B junk) under the same FF60:0061 collection.
+        for prod, expected_name in (
+            (K.PRODUCT, "AULA F87ProV2"),
+            ("MINI 60 HE Pro Dongle", "AULA MINI 60 HE PRO"),
+        ):
+            mi03 = entry(K.AulaKeyboardProvider, product_string=prod, interface_number=3, path=b"receiver-a-mi03")
+            mi04 = entry(
+                K.AulaKeyboardProvider,
+                product_string=prod,
+                interface_number=4,
+                input_report_length=65,
+                output_report_length=65,
+                input_report_sizes={"0": 65},
+                output_report_sizes={"0": 65},
+                path=b"receiver-a-mi04",
+            )
+            with self.subTest(product=prod), fixture(
+                    K.AulaKeyboardProvider, [reply(K.AulaKeyboardProvider, level=83)], [mi04, mi03]) as bus:
+                status, = K.AulaKeyboardProvider().poll()
+                self.assertEqual((status.name, status.level), (expected_name, 83))
+                self.assertEqual(bus.opened, [b"receiver-a-mi03"])
+                self.assertEqual(len(bus.writes), 1)
+        # Mixed product strings across MI_03/MI_04 on the same receiver must still fail closed.
+        mixed = [
+            entry(K.AulaKeyboardProvider, product_string="MINI 60 HE Pro Dongle", interface_number=3, path=b"m3"),
+            entry(K.AulaKeyboardProvider, product_string="2.4G Dongle", interface_number=4, path=b"m4"),
+        ]
+        with fixture(K.AulaKeyboardProvider, [reply(K.AulaKeyboardProvider, level=83)], mixed) as bus:
+            self.assertEqual(K.AulaKeyboardProvider().poll(), [])
+            self.assertEqual((bus.opened, bus.writes), ([], []))
+
 
 if __name__ == "__main__":
     unittest.main()

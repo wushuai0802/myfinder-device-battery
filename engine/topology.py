@@ -426,13 +426,12 @@ def discover(paths, excluded=(), *, full=False):
                     caps_complete = all(info.get(k) is not None
                                         for k in ("input_report_sizes", "output_report_sizes"))
             if caps_complete and attrs.vendor == 0x391D and (caps.page, caps.usage) == (0xFF60, 0x0061):
-                from providers.vgn_v4_keyboard import matches_collection
+                from providers.vgn_v4_keyboard import matches_collection, reports_proven
                 if matches_collection(info):
-                    from battery_hid import byte_report_sizes
-                    sizes = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
-                    info.update(feature_report_length=caps.feature, feature_report_sizes=sizes)
-                    _descriptor_fallback(info, caps, ("feature",))
-                    caps_complete = caps.feature == 521 and info.get("feature_report_sizes") == {"0": 521}
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
             # The two keyboard protocols require proof of report IDs as well as
             # capacity. Inspect only their exact identity/collection; no I/O.
             if caps_complete and attrs.vendor == 0x3837 and (
@@ -937,10 +936,10 @@ def discover(paths, excluded=(), *, full=False):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
                 if (attrs.vendor, attrs.product) == (0x0C45, 0xFEFE) and (
-                        info.get("product_string") == "MINI 60 HE PRO Dongle"
+                        str(info.get("product_string") or "").casefold() == "mini 60 he pro dongle"
                         or (info.get("product_string") == "AJAZZ AK980 PRO 2.4G"
                             and info.get("interface_number") == 3
-                            and caps.input == caps.output == 65)):
+                            and caps.input == caps.output and caps.input in (33, 65))):
                     _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info.get(key) is not None
                                     for key in ("input_report_sizes", "output_report_sizes"))
