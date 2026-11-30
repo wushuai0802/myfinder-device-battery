@@ -137,6 +137,52 @@ class AsusAzothProviderTests(unittest.TestCase):
                 )
                 self.assertTrue(ident.closed and keyboard.closed)
 
+    def test_omni_gearlink_keyboards_use_offset_6_and_unverified_charging(self):
+        cases = (
+            (0x1CEA, "ROG Strix Morph 96 Wireless", 0x1C6B),
+            (0x1E0C, "ROG Strix Morph 96 X Wireless", None),
+            (0x1E5D, "ROG Strix Morph 96 Wireless PBZ", None),
+            (0x1C25, "ROG Azoth X", 0x1D4E),
+            (0x1C12, "ROG Azoth 96 HE", None),
+            (0x1EC3, "ROG Azoth 96 HE", None),
+            (0x1DA0, "ROG Azoth II", 0x1E32),
+            (0x1DA4, "ROG Azoth Extreme Edition 20", None),
+            (0x1C31, "ROG Falcata", None),
+            (0x1DF1, "ROG Falchion Ace 65 HE Wireless", None),
+            (0x1E3D, "ROG Falchion Ace 65 HE Wireless", None),
+            (0x1E3E, "ROG Falchion Ace 65 HE Wireless", None),
+            (0x1E05, "ROG Falchion Ace TKL HE Wireless", None),
+            (0x1E41, "ROG Falchion Ace TKL HE Wireless", None),
+            (0x1E42, "ROG Falchion Ace TKL HE Wireless", None),
+            (0x1D6A, "ASUS TX75 Analog Gaming Keyboard", None),
+        )
+        for model_pid, name, mouse_pid in cases:
+            with self.subTest(model_pid=hex(model_pid), mouse_pid=mouse_pid):
+                paired = (model_pid, mouse_pid) if mouse_pid is not None else (model_pid,)
+                ident = FakeDevice([slots(*paired)])
+                keyboard = FakeDevice([reply(OMNI, 78, 1)])
+                cards, _, _ = run([make(OMNI), identity_port()], [ident, keyboard])
+                self.assertEqual(
+                    [(c.name, c.level, c.charging, c.charging_known) for c in cards],
+                    [(name, 78, False, False)],
+                )
+                self.assertTrue(ident.closed and keyboard.closed)
+
+        # Unverified-charging models keep reading battery even when reply[9] is not 0/1 (e.g. 2).
+        ident = FakeDevice([slots(0x1CEA)])
+        keyboard = FakeDevice([reply(OMNI, 91, 2)])
+        cards, _, _ = run([make(OMNI), identity_port()], [ident, keyboard])
+        self.assertEqual(
+            [(c.name, c.level, c.charging, c.charging_known) for c in cards],
+            [("ROG Strix Morph 96 Wireless", 91, False, False)],
+        )
+        self.assertTrue(ident.closed and keyboard.closed)
+
+        # Model PID and charging-verification sets stay disjoint.
+        self.assertTrue(asus_azoth.KEYBOARDS.keys().isdisjoint(asus_azoth._MOUSE_PIDS))
+        verified_names = {asus_azoth.KEYBOARDS[p] for p in asus_azoth._VERIFIED_CHARGING_PIDS}
+        self.assertTrue(verified_names.isdisjoint(asus_azoth._UNVERIFIED_CHARGING_NAMES))
+
     def test_unproven_identity_or_power_port_sends_nothing(self):
         for ports in ([make(OMNI)], [make(OMNI), identity_port(input_report_proof=None)],
                       [make(OMNI, input_report_sizes={"3":64}), identity_port()],
@@ -148,7 +194,8 @@ class AsusAzothProviderTests(unittest.TestCase):
                 factory.assert_not_called()
 
     def test_unknown_identity_cannot_send_keyboard_battery_request(self):
-        for frame in (slots(), slots(0x1C25), slots(0x1B06, AZOTH), slots(AZOTH, 0xFFFF), []):
+        # 0x1D47 (ProArt KD300, controlUsage=2 on ASUSOMNI) and unknown PIDs stay blocked.
+        for frame in (slots(), slots(0x1D47), slots(0x1CEA, 0x1D47), slots(0x1F99), slots(0x1B06, AZOTH), slots(AZOTH, 0xFFFF), []):
             with self.subTest(frame=frame):
                 ident = FakeDevice([frame])
                 cards, _, factory = run([make(OMNI), identity_port()], [ident])

@@ -15,16 +15,34 @@ KEYBOARDS = {
     0x1B7A: "ROG Strix Scope II 96 RX Wireless",
     0x1B42: "ROG Azoth Extreme",
     0x1CF1: "ROG Azoth Extreme SE",
+    0x1CEA: "ROG Strix Morph 96 Wireless",
+    0x1E0C: "ROG Strix Morph 96 X Wireless",
+    0x1E5D: "ROG Strix Morph 96 Wireless PBZ",
+    0x1C25: "ROG Azoth X",
+    0x1C12: "ROG Azoth 96 HE",
+    0x1EC3: "ROG Azoth 96 HE",
+    0x1DA0: "ROG Azoth II",
+    0x1DA4: "ROG Azoth Extreme Edition 20",
+    0x1C31: "ROG Falcata",
+    0x1DF1: "ROG Falchion Ace 65 HE Wireless",
+    0x1E3D: "ROG Falchion Ace 65 HE Wireless",
+    0x1E3E: "ROG Falchion Ace 65 HE Wireless",
+    0x1E05: "ROG Falchion Ace TKL HE Wireless",
+    0x1E41: "ROG Falchion Ace TKL HE Wireless",
+    0x1E42: "ROG Falchion Ace TKL HE Wireless",
+    0x1D6A: "ASUS TX75 Analog Gaming Keyboard",
 }
-_UNVERIFIED_CHARGING_NAMES = frozenset({
-    KEYBOARDS[0x1AB0],
-    KEYBOARDS[0x1B7A],
-    KEYBOARDS[0x1B42],
-    KEYBOARDS[0x1CF1],
-})
+_VERIFIED_CHARGING_PIDS = frozenset({0x1A85, 0x1B06})
+_UNVERIFIED_CHARGING_NAMES = frozenset(
+    name for pid, name in KEYBOARDS.items() if pid not in _VERIFIED_CHARGING_PIDS
+)
 _PRODUCTS = {0x1A85: "ROG AZOTH", 0x1ACE: "ROG OMNI RECEIVER"}
-_MOUSE_PIDS = {0x1C0E, 0x1A94, 0x1B68, 0x1B69, 0x1B1A, 0x1B18,
-               0x1AD7, 0x1B65, 0x1A68, 0x1A6A, 0x1A72}
+_MOUSE_PIDS = {
+    0x1C0E, 0x1A94, 0x1B68, 0x1B69, 0x1B1A, 0x1B18,
+    0x1AD7, 0x1B65, 0x1A68, 0x1A6A, 0x1A72,
+    0x1C6B, 0x1D4E, 0x1D7C, 0x1DBF, 0x1DC2,
+    0x1DE0, 0x1E32, 0x1E4B, 0x1E4F, 0x1E52,
+}
 
 
 def collection_role(info):
@@ -188,9 +206,14 @@ class AsusAzothProvider(BatteryHidProvider):
         reply = read_echo(dev, request, request[:3] if omni else request[1:3])
         if reply is None:
             return None
+        model_pid = info.get("keyboard_pid", info["product_id"])
         if omni:
-            offset = 11 if info["keyboard_pid"] == 0x1B06 else 6
+            offset = 11 if model_pid == 0x1B06 else 6
             level, charge = reply[offset], reply[9]
         else:
             level, charge = reply[5], reply[8]
-        return (level, bool(charge), "") if 1 <= level <= 100 and charge in (0, 1) else None
+        if not 1 <= level <= 100:
+            return None
+        if model_pid in _VERIFIED_CHARGING_PIDS:
+            return (level, bool(charge), "") if charge in (0, 1) else None
+        return (level, False, "")
