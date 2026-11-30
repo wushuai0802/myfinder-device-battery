@@ -15,11 +15,21 @@ recovered from official web driver `https://ajazz.driveall.cn/custom-keys`,
   proof so ``MI_04`` (65B junk frames) is excluded while duplicate ``MI_03``
   collections still fail closed, and accepts equal descriptor-proven unnumbered
   33-byte (real hardware firmware 0136) or 65-byte input/output reports.
-* Sends one single GET_DEVICE_INFO query (`00 AA 10 30 00 00 00 01 ...` padded
-  to the proven 33 or 65 byte report length) with no retries, verifies echoed
-  ``0x0C45:0x8039`` hardware fingerprint in ``payload[4:8]`` (``raw[12:16]``),
-  checks ``workMode`` (0 wired, 2 wireless) and extracts ``payload[17]``
-  (``raw[25]``, 1..100%). Charging semantics remain unconfirmed (`False`).
+* 65-byte links (wired ``0C45:8039`` and 65B 2.4G ``MI_03``) send one single
+  GET_DEVICE_INFO query (``00 AA 10 30 00 00 00 01 ...`` padded to 65 bytes)
+  with no retries, verify echoed ``0x0C45:0x8039`` hardware fingerprint in
+  ``payload[4:8]`` (``raw[12:16]``), check ``workMode`` (0 wired, 2 wireless),
+  and extract ``payload[17]`` (``raw[25]``, 1..100%).
+* 33-byte 2.4G ``MI_03`` links (real hardware firmware 0136, user-verified 98%
+  on 2026-11-30 matching the TFT screen full-battery icon) first send one
+  documented Sonix 33-byte battery query (``00 20 01 00...00 21``, additive
+  checksum at tail, matching BrimDeck ``SonixQuery.cs`` @ ``f1510d0`` and
+  official Sonix driver ``0x435eb0``), validating ``20 01 00 <1..100> ... <sum>``
+  and treating ``0`` as asleep/echo without retrying; only if no valid Sonix
+  reply arrives (non-Sonix 33B Huafenda firmware) does it fall back once to
+  the official 32-byte Huafenda packet 0 (``00 AA 10 18 00 00 00 00 ...`` from
+  ``layout-classic-CMxiG14P.js`` ``NX``/``PX``). Charging semantics remain
+  unconfirmed (``False``).
 """
 from __future__ import annotations
 
@@ -48,9 +58,14 @@ DONGLE_INTERFACE = 3
 
 REPORT_BYTES = 65
 PAYLOAD_BYTES = 64
-DONGLE_REPORT_BYTES = (33, 65)
+SONIX_REPORT_BYTES = 33
+SONIX_PAYLOAD_BYTES = 32
+DONGLE_REPORT_BYTES = (SONIX_REPORT_BYTES, REPORT_BYTES)
 REQUEST_PREFIX = bytes([0x00, 0xAA, 0x10, 0x30, 0x00, 0x00, 0x00, 0x01])
 REQUEST = REQUEST_PREFIX + bytes(REPORT_BYTES - len(REQUEST_PREFIX))
+HUAFENDA_33B_PREFIX = bytes([0x00, 0xAA, 0x10, 0x18, 0x00, 0x00, 0x00, 0x00])
+HUAFENDA_33B_REQUEST = HUAFENDA_33B_PREFIX + bytes(SONIX_REPORT_BYTES - len(HUAFENDA_33B_PREFIX))
+SONIX_33B_REQUEST = bytes([0x00, 0x20, 0x01] + [0] * 29 + [0x21])
 ECHO_FINGERPRINT = bytes([0x45, 0x0C, 0x39, 0x80])
 
 READ_TIMEOUT_MS = 600
@@ -128,9 +143,39 @@ def is_candidate_info(info):
 
 
 def make_request(report_bytes=REPORT_BYTES):
-    if report_bytes not in DONGLE_REPORT_BYTES:
-        raise ValueError("unsupported AK980 PRO report length")
-    return REQUEST_PREFIX + bytes(report_bytes - len(REQUEST_PREFIX))
+    if report_bytes == REPORT_BYTES:
+        return REQUEST
+    if report_bytes == SONIX_REPORT_BYTES:
+        return HUAFENDA_33B_REQUEST
+    raise ValueError("unsupported AK980 PRO report length")
+
+
+def make_sonix_request():
+    return SONIX_33B_REQUEST
+
+
+def _valid_sonix_frame(raw):
+    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != SONIX_PAYLOAD_BYTES:
+        return False
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return False
+    return (raw[0] == 0x20
+            and raw[1] == 0x01
+            and raw[2] == 0x00
+            and 0 <= raw[3] <= 100
+            and raw[31] == (sum(raw[:31]) & 0xFF))
+
+
+def parse_sonix_reply(reply):
+    """Parse 32-byte unnumbered Sonix 20 01 battery reply (0 = asleep/echo -> None).
+
+    Sonix 20 01 carries only percentage; charging=False is a placeholder paired
+    with provider charging_known=False (not "confirmed not charging").
+    """
+    if not _valid_sonix_frame(reply) or reply[3] == 0:
+        return None
+    return reply[3], False, ""
 
 
 def _valid_header(raw, pid=None, payload_bytes=None):
@@ -238,14 +283,12 @@ class AjazzAk980Provider(BatteryHidProvider):
                 return None
         return info
 
-    def _query(self, dev, info):
-        report_bytes = info["output_report_length"]
+    def _query_huafenda(self, dev, pid, report_bytes):
         payload_bytes = report_bytes - 1
         request = make_request(report_bytes)
         if dev.write(request) != len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None
-        pid = info["product_id"]
         deadline = time.monotonic() + self.read_timeout_ms / 1000
         for _ in range(16):
             remaining = deadline - time.monotonic()
@@ -267,3 +310,45 @@ class AjazzAk980Provider(BatteryHidProvider):
             self._diag.append("rejected battery reply")
         self._diag.append("no valid reply within deadline/read limit; connection unknown")
         return None
+
+    def _query_sonix_33b(self, dev):
+        """Query 33-byte Sonix 20 01 battery channel.
+
+        Returns ("ok", reading), ("asleep", None), ("write_error", None), or ("miss", None).
+        """
+        request = make_sonix_request()
+        if dev.write(request) != len(request):
+            self._diag.append("short/failed battery query write; no retry")
+            return "write_error", None
+        deadline = time.monotonic() + self.read_timeout_ms / 1000
+        for _ in range(16):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            raw = dev.read(SONIX_PAYLOAD_BYTES, max(1, math.ceil(remaining * 1000)))
+            if not raw:
+                break
+            if len(raw) != SONIX_PAYLOAD_BYTES:
+                self._diag.append("rejected input report length")
+                continue
+            if _valid_sonix_frame(raw):
+                if raw[3] == 0:
+                    self._diag.append("device asleep/offline; no new reading; connection unknown")
+                    return "asleep", None
+                parsed = parse_sonix_reply(raw)
+                if parsed is not None:
+                    return "ok", parsed
+            self._diag.append("rejected battery reply")
+        return "miss", None
+
+    def _query(self, dev, info):
+        report_bytes = info["output_report_length"]
+        pid = info["product_id"]
+        if pid == DONGLE_PID and report_bytes == SONIX_REPORT_BYTES:
+            outcome, reading = self._query_sonix_33b(dev)
+            if outcome == "ok":
+                return reading
+            if outcome in ("asleep", "write_error"):
+                return None
+            return self._query_huafenda(dev, pid, report_bytes)
+        return self._query_huafenda(dev, pid, report_bytes)
