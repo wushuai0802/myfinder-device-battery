@@ -68,6 +68,7 @@ BUFFER_SIZE = 56
 BUFFER_SIZE_33 = 26
 BATTERY_LEN = 24
 READ_TIMEOUT_MS = 1000
+DRAIN_TIMEOUT_MS = 1
 MAX_READS = 16
 MAX_DRAIN_READS = 32
 
@@ -293,7 +294,7 @@ class PmoKeyboardProvider(Provider):
             dev = hid.device()
             dev.open_path(path)
             for _ in range(MAX_DRAIN_READS):
-                if not dev.read(payload_bytes, 0):
+                if not dev.read(payload_bytes, DRAIN_TIMEOUT_MS):
                     break
             if self._exchange(dev, CMD_START_COMM, report_bytes=report_bytes) is None:
                 self._diag.append("PMO RDR start-comm no valid reply")

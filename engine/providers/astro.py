@@ -50,6 +50,7 @@ GEN4_CMD_BATTERY = 0x7C
 GEN4_LINKED_BIT = 0x02
 GEN4_PAYLOAD_OFFSET = 3
 GEN4_TIMEOUT_MS = 1000
+GEN4_DRAIN_TIMEOUT_MS = 1
 GEN4_MAX_DRAIN = 16
 
 POLL_ATTEMPTS = 8               # same as HeadsetControl: other frames can arrive first
@@ -196,7 +197,7 @@ class AstroProvider(Provider):
             dev = hid.device()
             dev.open_path(path)
             for _ in range(GEN4_MAX_DRAIN):
-                if not dev.read(FRAME_SIZE, 0):
+                if not dev.read(FRAME_SIZE, GEN4_DRAIN_TIMEOUT_MS):
                     break
             req_status = make_gen4_request(GEN4_CMD_STATUS)
             if dev.write(req_status) != FRAME_SIZE:

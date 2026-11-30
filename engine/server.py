@@ -1006,7 +1006,12 @@ class BatteryEngine:
         health = [dict(value, physicalId=public_id(key.split("|", 1)[1]) if "|" in key else
                        key[len("topology:"):] if key.startswith("topology:device-")
                        and valid_public_target(key[len("topology:"):]) else None)
-                  for key, value in self.health.items()][:128]
+                  for key, value in self.health.items()]
+        # Always place active, device-level and faulted readers ahead of idle
+        # no_devices placeholders so high provider counts never crowd out real
+        # diagnostics at the IPC slice boundary.
+        health.sort(key=lambda item: 1 if item.get("state") == "no_devices" else 0)
+        health = health[:160]
         errors = [h["provider"] + ": " + h["errorCode"] for h in health if h.get("errorCode")]
         # The existing UI renders errorCode in reader health. Project the safe
         # diagnostic only onto outgoing copies, after collecting real errors;

@@ -59,6 +59,8 @@ class FakeBus:
 
             def read(self, size, timeout):
                 if timeout == 0:
+                    raise AssertionError("blocking dev.read(len, 0) forbidden")
+                if timeout == A.GEN4_DRAIN_TIMEOUT_MS:
                     return b""
                 bus.reads.append((size, timeout))
                 return bus.replies.pop(0) if bus.replies else b""
