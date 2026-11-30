@@ -1,43 +1,35 @@
-"""Astro A50 Gen 5 base station (Logitech 046d:0b1c) over USB/HID, without G HUB.
+"""Astro A50 Gen 5 (Logitech 046D:0B1C) and Gen 4 (Astro 9886:002C) over USB/HID.
 
-Protocol from Sapd/HeadsetControl's logitech_astro_a50 device, which was
-reverse-engineered from G HUB captures and verified on the same USB id
-(046d:0b1c) - it is *not* HID++ and not the newer "Centurion" protocol used by
-the A50 X:
-
-  * one vendor HID collection, usage page 0xFF32 / usage 0x0074. It is picked by
-    usage page rather than by its interface number: HeadsetControl names
-    interface 8, and a station here reports exactly that, but the usage page is
-    what identifies the collection and the interface number is not part of the
-    protocol.
-  * frames are 64 bytes, report id 0x02:
-        [0] 0x02   report id
-        [1] 0x0c   constant marker
-        [2] LEN    meaningful bytes that follow = 3 + payload length
-        [3] 0x00
-        [4] CMD
-        [5] HANDLE transaction handle, echoed back (any value works)
-        [6..] payload
-  * battery: CMD 0x06, no payload -> reply 02 0c 06 00 06 00 <level> <level2> <dock>
-        level  = byte 6 (percent)
-        docked = byte 8 != 0, which is how the station reports charging
-
-The station also pushes unsolicited frames of the same shape, so a reply is only
-accepted when it matches our command. A level above 100 is refused rather than
-shown as a made-up number.
+Protocol sources (read-only battery queries only, no settings written):
+  * Gen 5 (046D:0B1C): Sapd/HeadsetControl `logitech_astro_a50.hpp` — vendor collection
+    0xFF32:0x0074, 64-byte Report 0x02, `02 0C 03 00 06 0C` -> reply byte 6 percent,
+    byte 8 docked.
+  * Gen 4 (9886:002C, #1287): Sapd/HeadsetControl `logitech_astro_a50_gen4.hpp` (commands
+    from MIT `eh-fifty`, also corroborated by BrimDeck MIT `AstroA50Gen4.cs`) — strictly
+    gated on resolved `pnp:usb` parent, unique 0xFF32:0x0074 collection, and runtime
+    descriptor proof of bidirectional 64-byte Report 0x02 (`{"2": 64}`). Queries
+    read-only `0x54` (status bit 1 = live headset link, avoiding stale base cache when
+    headset is off), then read-only `0x7C` (bits 0..6 = 1..100%, bit 7 = charging;
+    charging_known stays False pending real-hardware verification).
 """
 from __future__ import annotations
 
+import re
 import time
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 
-import hid
+try:
+    import hid
+except ImportError:              # pragma: no cover
+    hid = None
 
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
 ASTRO_VID = 0x046D
 ASTRO_PID_A50_GEN5 = 0x0B1C
+GEN4_VID = 0x9886
+GEN4_PID_A50 = 0x002C
 USAGE_PAGE = 0xFF32
 USAGE = 0x0074
 
@@ -51,12 +43,22 @@ HANDLE_BATTERY = 0x0C           # an echo token, not a real transaction id
 LEVEL_INDEX = 6
 DOCK_INDEX = 8
 
+# Gen 4 constants (9886:002C)
+GEN4_STATUS_OK = 0x02
+GEN4_CMD_STATUS = 0x54
+GEN4_CMD_BATTERY = 0x7C
+GEN4_LINKED_BIT = 0x02
+GEN4_PAYLOAD_OFFSET = 3
+GEN4_TIMEOUT_MS = 1000
+GEN4_MAX_DRAIN = 16
+
 POLL_ATTEMPTS = 8               # same as HeadsetControl: other frames can arrive first
 READ_TIMEOUT_MS = 300
 FLUSH_TIMEOUT_MS = 30
 
 PIDS = {
-    ASTRO_PID_A50_GEN5: "Astro A50 Gen 5",
+    (0x046D, 0x0B1C): "Astro A50 Gen 5",
+    (0x9886, 0x002C): "Astro A50 Gen 4",
 }
 
 
@@ -66,7 +68,7 @@ def make_request(cmd: int, handle: int, payload: bytes = b"") -> List[int]:
 
 
 def parse_battery(r) -> Optional[int]:
-    """Percent from a battery reply, or None when this is not one."""
+    """Percent from a Gen 5 battery reply, or None when this is not one."""
     if not r or len(r) <= LEVEL_INDEX:
         return None
     if r[0] != REPORT_ID or r[1] != MARKER or r[4] != CMD_BATTERY:
@@ -81,6 +83,67 @@ def parse_dock(r) -> Optional[bool]:
     if r[0] != REPORT_ID or r[1] != MARKER or r[4] != CMD_BATTERY:
         return None
     return r[DOCK_INDEX] != 0
+
+
+def _valid_gen4_parent(physical: object) -> bool:
+    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+        return False
+    return re.fullmatch(
+        r"pnp:usb\\vid_9886&pid_002c(?:&rev_[0-9a-f]{4})?(?:&mi_[0-9a-f]{2})?\\[^\\\s]+",
+        physical,
+        re.I | re.ASCII,
+    ) is not None
+
+
+def gen4_matches_collection(info: dict) -> bool:
+    return (
+        info.get("vendor_id") == GEN4_VID
+        and info.get("product_id") == GEN4_PID_A50
+        and (info.get("usage_page"), info.get("usage")) == (USAGE_PAGE, USAGE)
+    )
+
+
+def gen4_reports_proven(info: dict) -> bool:
+    key = str(REPORT_ID)
+    in_sizes = info.get("input_report_sizes")
+    out_sizes = info.get("output_report_sizes")
+    return (
+        info.get("input_report_length") == FRAME_SIZE
+        and info.get("output_report_length") == FRAME_SIZE
+        and isinstance(in_sizes, dict) and in_sizes.get(key) == FRAME_SIZE
+        and isinstance(out_sizes, dict) and out_sizes.get(key) == FRAME_SIZE
+    )
+
+
+def make_gen4_request(cmd: int) -> bytes:
+    if cmd not in (GEN4_CMD_STATUS, GEN4_CMD_BATTERY):
+        raise ValueError("undocumented Astro A50 Gen 4 command forbidden")
+    buf = bytearray(FRAME_SIZE)
+    buf[0] = REPORT_ID
+    buf[1] = cmd
+    return bytes(buf)
+
+
+def parse_gen4_linked(raw) -> Optional[bool]:
+    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != FRAME_SIZE:
+        return None
+    if raw[0] != REPORT_ID or raw[1] != GEN4_STATUS_OK:
+        return None
+    return bool(raw[GEN4_PAYLOAD_OFFSET] & GEN4_LINKED_BIT)
+
+
+def parse_gen4_battery(raw) -> Optional[Tuple[int, bool]]:
+    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != FRAME_SIZE:
+        return None
+    if raw[0] != REPORT_ID or raw[1] != GEN4_STATUS_OK:
+        return None
+    val = raw[GEN4_PAYLOAD_OFFSET]
+    if type(val) is not int or not 0 <= val <= 255:
+        return None
+    level = val & 0x7F
+    if not 1 <= level <= 100:
+        return None
+    return level, bool(val & 0x80)
 
 
 class AstroProvider(Provider):
@@ -127,34 +190,109 @@ class AstroProvider(Provider):
             except Exception:
                 pass
 
+    def _query_gen4(self, path: bytes) -> Optional[Tuple[int, bool]]:
+        dev = None
+        try:
+            dev = hid.device()
+            dev.open_path(path)
+            for _ in range(GEN4_MAX_DRAIN):
+                if not dev.read(FRAME_SIZE, 0):
+                    break
+            req_status = make_gen4_request(GEN4_CMD_STATUS)
+            if dev.write(req_status) != FRAME_SIZE:
+                self._diag.append("  gen4 status write failed or short")
+                return None
+            raw_status = dev.read(FRAME_SIZE, GEN4_TIMEOUT_MS)
+            linked = parse_gen4_linked(raw_status)
+            if linked is None:
+                self._diag.append("  gen4 status reply missing or invalid")
+                return None
+            if not linked:
+                self._diag.append("  gen4 headset not linked to base station")
+                return None
+            req_bat = make_gen4_request(GEN4_CMD_BATTERY)
+            if dev.write(req_bat) != FRAME_SIZE:
+                self._diag.append("  gen4 battery write failed or short")
+                return None
+            raw_bat = dev.read(FRAME_SIZE, GEN4_TIMEOUT_MS)
+            parsed = parse_gen4_battery(raw_bat)
+            if parsed is None:
+                self._diag.append("  gen4 battery reply invalid")
+            return parsed
+        except (OSError, IOError, ValueError) as e:
+            self._diag.append(f"  gen4 I/O error: {e}")
+            return None
+        finally:
+            if dev is not None:
+                try:
+                    dev.close()
+                except OSError:
+                    self._diag.append("  gen4 HID handle close failed")
+
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
+        if hid is None:
+            return []
+        out: List[DeviceStatus] = []
+
+        # Gen 5 (046D:0B1C)
         try:
-            infos = hidlist.enumerate(ASTRO_VID)
+            gen5_infos = hidlist.enumerate(ASTRO_VID)
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(astro): %s", e)
-            return []
-        out = []
+            gen5_infos = []
         seen = set()
-        for pid in PIDS:
-            mine = [d for d in infos if d["product_id"] == pid and d["path"] not in seen]
-            if not mine:
-                continue
+        mine = [d for d in gen5_infos if d["product_id"] == ASTRO_PID_A50_GEN5 and d["path"] not in seen]
+        if mine:
             d = self._pick(mine)
-            if d is None:
+            if d is not None:
+                seen.add(d["path"])
+                name = PIDS[(ASTRO_VID, ASTRO_PID_A50_GEN5)]
+                self._diag.append(f"[Astro] pid={ASTRO_PID_A50_GEN5:04x} '{name}' "
+                                  f"iface={d.get('interface_number')} "
+                                  f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
+                reply = self._query(d["path"], CMD_BATTERY, HANDLE_BATTERY)
+                level = parse_battery(reply)
+                if level is not None:
+                    charging = parse_dock(reply) or False
+                    out.append(DeviceStatus(f"astro:{ASTRO_PID_A50_GEN5:04x}", name, level, charging, True,
+                                            "astro", kind="headset"))
+
+        # Gen 4 (9886:002C)
+        try:
+            gen4_infos = hidlist.enumerate(GEN4_VID)
+        except OSError:
+            self._diag.append("Astro Gen 4 enumeration failed: nothing sent")
+            gen4_infos = []
+        gen4_groups: Dict[str, List[dict]] = {}
+        for d in gen4_infos:
+            if not gen4_matches_collection(d):
                 continue
-            seen.add(d["path"])
-            name = PIDS[pid]
-            self._diag.append(f"[Astro] pid={pid:04x} '{name}' "
-                              f"iface={d.get('interface_number')} "
-                              f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
-            reply = self._query(d["path"], CMD_BATTERY, HANDLE_BATTERY)
-            level = parse_battery(reply)
-            if level is None:
+            physical = d.get("physical_id")
+            if not _valid_gen4_parent(physical):
+                self._diag.append("Astro Gen 4 USB parent unresolved: nothing sent")
                 continue
-            charging = parse_dock(reply) or False
-            out.append(DeviceStatus(f"astro:{pid:04x}", name, level, charging, True,
-                                    "astro", kind="headset"))
+            gen4_groups.setdefault(physical, []).append(d)
+        for physical, candidates in sorted(gen4_groups.items()):
+            if len(candidates) != 1 or not candidates[0].get("path"):
+                self._diag.append("Astro Gen 4 FF32:0074 collection missing or ambiguous: nothing sent")
+                continue
+            d = candidates[0]
+            if not gen4_reports_proven(d):
+                self._diag.append("Astro Gen 4 FF32:0074 report 0x02/64 unproven: nothing sent")
+                continue
+            name = PIDS[(GEN4_VID, GEN4_PID_A50)]
+            self._diag.append(f"[Astro Gen 4] pid={GEN4_PID_A50:04x} '{name}' "
+                              f"iface={d.get('interface_number')} {USAGE_PAGE:04x}:{USAGE:04x}")
+            reading = self._query_gen4(d["path"])
+            if reading is not None:
+                level, charging = reading
+                out.append(DeviceStatus(
+                    f"astro:{physical}", name, level, charging, True, "astro",
+                    kind="headset", physical_id=physical,
+                    connection_known=True, charging_known=False,
+                    verification_level="C",
+                ))
         return out
 
     def diagnostics(self) -> List[str]:

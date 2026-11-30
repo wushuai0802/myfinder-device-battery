@@ -164,7 +164,7 @@ PROVIDER_VIDS = {
     "logitech": (0x046D,), "steelseries": (0x1038,), "barracuda": (0x1532,),
     "asus": (0x0B05,), "gwolves": (0x33E4,), "lofree": (0x388D,),
     "asus_omni": (0x0B05,), "asus_headset": (0x0B05,),
-    "astro": (0x046D,), "corsair": (0x1B1C,), "lamzu": (0x373E,),
+    "astro": (0x046D, 0x9886), "corsair": (0x1B1C,), "lamzu": (0x373E,),
     "am_infinity": (0x3151,), "steelseries_elite": (0x1038,),
     "logitech_centurion": (0x046D,), "hyperx_cloud3s": (0x03F0,), "nzxt": (0x1E71,),
     "xiaomi_mouse": (0x2717,),
@@ -191,7 +191,7 @@ SYSTEM_PROVIDERS = frozenset({"bluetooth", "xinput"})
 IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
 IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "standard_hid"}) | SYSTEM_PROVIDERS
-NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ikf_headset", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "astro", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980"}
+NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ikf_headset", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "astro", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980"}
 READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "eweadn_x23", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ajazz_aj179_nlp", "ajazz_ak980", "am_infinity_97", "inphic", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_hechi", "atk_hfd_keyboard", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),

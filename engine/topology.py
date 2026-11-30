@@ -465,13 +465,31 @@ def discover(paths, excluded=(), *, full=False):
                     _descriptor_fallback(info, caps, ("input", "output"))
                     caps_complete = reports_proven(info)
             if (caps_complete and attrs.vendor == 0x36B0 and (caps.page, caps.usage) == (0xFF60, 0x0061)
-                    and caps.input == caps.output == 65):
+                    and caps.input == caps.output and caps.input in (33, 65)):
                 from providers.pmo_keyboard import matches_collection, reports_proven
                 if matches_collection(info):
                     from battery_hid import battery_caps
                     info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                     _descriptor_fallback(info, caps, ("input", "output"))
                     caps_complete = reports_proven(info)
+            if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
+                    == (0x046D, 0x0B18, 0xFFA0, 0x0001)
+                    and caps.input == caps.output == 64):
+                from providers.logitech_centurion import g522_matches_collection, g522_reports_proven
+                if g522_matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = g522_reports_proven(info)
+            if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
+                    == (0x9886, 0x002C, 0xFF32, 0x0074)
+                    and caps.input == caps.output == 64):
+                from providers.astro import gen4_matches_collection, gen4_reports_proven
+                if gen4_matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = gen4_reports_proven(info)
             if (caps_complete and attrs.vendor == 0x3654 and attrs.product == 0x6901
                     and (caps.page, caps.usage) == (0xFF02, 0x0002)
                     and caps.input == caps.output == 65):

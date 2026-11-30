@@ -1,17 +1,20 @@
 """PMO / WOB RDR keyboard battery queries from official PMOHub (pmohub.cn).
 
 Protocol derived from official PMOHub web bundle (app/page-a4a04d6657717ec2.js,
-module 79318 RDR protocol, usagePage 0xFF60, usage 0x0061, unnumbered Report ID 0,
-64-byte payload / 65 bytes on Windows including the report-ID slot):
-- 36B0:3002: shared 2.4G receiver (Aurora 80 / PMO P75 / Wave75 / PMO 80, #1197)
+module 79318 RDR protocol, usagePage 0xFF60, usage 0x0061, unnumbered Report ID 0)
+and corroborated by Issue #1288 / #1289 real-hardware 33-byte 2.4G capture (PMO Wave75
+36B0:3002 reading 89%):
+- 36B0:3002: shared 2.4G receiver (Aurora 80 / PMO P75 / Wave75 / PMO 80, #1197 / #1288)
 - 36B0:3004 (Aurora 80 USB), 36B0:302B (PMO P75 USB), 36B0:3009 (Wave75 USB), 36B0:3012 (PMO 80 USB)
 
 Disjoint from rainyrt.py (which uses 257-byte passive reports on 36B0:3071/3075).
 Requires resolved USB parent, unique FF60:0061, and exact bidirectional unnumbered
-65-byte report proof (`{"0": 65}`). On shared receiver 36B0:3002, strictly verifies
-device identity via read-only `CMD_GET_DEVICEINFO` (0x12) `keyboardType` in
-`{101, 102, 103, 151}` before querying `CMD_GET_BATTERY_STATUS` (0x30), and always
-closes the RDR communication session with `CMD_STOP_COMM` (0x11).
+33-byte or 65-byte report proof (`{"0": 33}` or `{"0": 65}`). On shared receiver
+36B0:3002, strictly verifies device identity via read-only `CMD_GET_DEVICEINFO` (0x12)
+matching `keyboardType` in `{101, 102, 103, 151}` — or when `keyboardType == 0`,
+matching the echoed `AA BB <VID LE> <PID LE>` USB ID in `frame[8:14]` against known
+PMO `USB_PIDS` — before querying `CMD_GET_BATTERY_STATUS` (0x30), and always closes
+the RDR communication session with `CMD_STOP_COMM` (0x11).
 """
 from __future__ import annotations
 
@@ -31,6 +34,12 @@ from .base import DeviceStatus, Provider
 
 VID = 0x36B0
 RECEIVER_PID = 0x3002
+USB_PIDS = {
+    0x3004: "PMO Aurora 80",
+    0x302B: "PMO P75",
+    0x3009: "PMO Wave75",
+    0x3012: "PMO 80",
+}
 PIDS = {
     0x3002: "PMO 2.4G Keyboard",
     0x3004: "PMO Aurora 80",
@@ -47,6 +56,7 @@ KEYBOARD_TYPES = {
 COLLECTION = (0xFF60, 0x0061)
 REPORT_ID = 0
 REPORT_BYTES = 65
+SUPPORTED_REPORT_BYTES = (33, 65)
 INPUT_PAYLOAD_BYTES = 64
 RDR_MAGIC = 0xAA
 SUCCESS_FLAG = 0x55
@@ -55,9 +65,11 @@ CMD_STOP_COMM = 0x11
 CMD_GET_DEVICEINFO = 0x12
 CMD_GET_BATTERY_STATUS = 0x30
 BUFFER_SIZE = 56
+BUFFER_SIZE_33 = 26
 BATTERY_LEN = 24
 READ_TIMEOUT_MS = 1000
 MAX_READS = 16
+MAX_DRAIN_READS = 32
 
 
 def _valid_parent(physical: object, pid: int) -> bool:
@@ -78,19 +90,34 @@ def matches_collection(info: dict) -> bool:
     )
 
 
+def proven_report_bytes(info: dict) -> Optional[int]:
+    in_len = info.get("input_report_length")
+    out_len = info.get("output_report_length")
+    if (type(in_len) is not int or type(out_len) is not int
+            or in_len != out_len or in_len not in SUPPORTED_REPORT_BYTES):
+        return None
+    if info.get("input_report_sizes") != {"0": in_len} or info.get("output_report_sizes") != {"0": in_len}:
+        return None
+    return in_len
+
+
 def reports_proven(info: dict) -> bool:
-    return (
-        info.get("input_report_length") == REPORT_BYTES
-        and info.get("output_report_length") == REPORT_BYTES
-        and info.get("input_report_sizes") == {"0": REPORT_BYTES}
-        and info.get("output_report_sizes") == {"0": REPORT_BYTES}
-    )
+    return proven_report_bytes(info) is not None
 
 
-def build_request(cmd: int, offset: int = 0, length: int = BUFFER_SIZE) -> bytes:
+def build_request(
+    cmd: int,
+    offset: int = 0,
+    length: int = BUFFER_SIZE,
+    report_bytes: int = REPORT_BYTES,
+) -> bytes:
     if cmd not in (CMD_START_COMM, CMD_STOP_COMM, CMD_GET_DEVICEINFO, CMD_GET_BATTERY_STATUS):
         raise ValueError("undocumented PMO RDR command forbidden")
-    frame = bytearray(REPORT_BYTES)
+    if report_bytes not in SUPPORTED_REPORT_BYTES:
+        raise ValueError("unsupported PMO RDR report length")
+    if report_bytes == 33 and length > BUFFER_SIZE_33:
+        length = BUFFER_SIZE_33
+    frame = bytearray(report_bytes)
     frame[0] = REPORT_ID
     frame[1] = RDR_MAGIC
     frame[2] = cmd
@@ -100,8 +127,14 @@ def build_request(cmd: int, offset: int = 0, length: int = BUFFER_SIZE) -> bytes
     return bytes(frame)
 
 
-def _valid_rdr_reply(raw: object, cmd: int, offset: int = 0) -> Optional[bytes]:
-    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != INPUT_PAYLOAD_BYTES:
+def _valid_rdr_reply(
+    raw: object,
+    cmd: int,
+    offset: int = 0,
+    payload_bytes: Optional[int] = None,
+) -> Optional[bytes]:
+    expected_lengths = (payload_bytes,) if payload_bytes is not None else (32, 64)
+    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) not in expected_lengths:
         return None
     if not isinstance(raw, (bytes, bytearray)):
         if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
@@ -114,17 +147,27 @@ def _valid_rdr_reply(raw: object, cmd: int, offset: int = 0) -> Optional[bytes]:
     return frame
 
 
-def parse_device_info_model(raw: object) -> Optional[str]:
-    frame = _valid_rdr_reply(raw, CMD_GET_DEVICEINFO, offset=0)
+def parse_device_info_model(raw: object, payload_bytes: Optional[int] = None) -> Optional[str]:
+    frame = _valid_rdr_reply(raw, CMD_GET_DEVICEINFO, offset=0, payload_bytes=payload_bytes)
     if frame is None:
         return None
-    # e = frame[8:8+56]; keyboardType = e[11] -> frame[19]
+    # e = frame[8:]; keyboardType = e[11] -> frame[19].
     kb_type = frame[19]
-    return KEYBOARD_TYPES.get(kb_type)
+    named = KEYBOARD_TYPES.get(kb_type)
+    if named is not None:
+        return named
+    # Some 2.4G firmwares (e.g. #1288 Wave75) leave keyboardType=0 and echo
+    # AA BB <VID LE> <PID LE> at frame[8:14] identifying the paired keyboard.
+    if kb_type == 0 and frame[8:10] == b"\xAA\xBB":
+        echo_vid = int.from_bytes(frame[10:12], "little")
+        echo_pid = int.from_bytes(frame[12:14], "little")
+        if echo_vid == VID:
+            return USB_PIDS.get(echo_pid)
+    return None
 
 
-def parse_battery_reply(raw: object) -> Optional[Tuple[int, bool]]:
-    frame = _valid_rdr_reply(raw, CMD_GET_BATTERY_STATUS, offset=0)
+def parse_battery_reply(raw: object, payload_bytes: Optional[int] = None) -> Optional[Tuple[int, bool]]:
+    frame = _valid_rdr_reply(raw, CMD_GET_BATTERY_STATUS, offset=0, payload_bytes=payload_bytes)
     if frame is None:
         return None
     level = frame[8]
@@ -174,9 +217,10 @@ class PmoKeyboardProvider(Provider):
                 self._diag.append("PMO FF60:0061 collection missing or ambiguous: nothing sent")
                 continue
             info = candidates[0]
-            if not reports_proven(info):
+            report_bytes = proven_report_bytes(info)
+            if report_bytes is None:
                 self._diag.append(
-                    "PMO RDR report 0/65 unproven"
+                    "PMO RDR report 0/(33|65) unproven"
                     + report_proof_summary(info, "input", include_declared=True)
                     + report_proof_summary(info, "output", include_declared=True)
                     + ": nothing sent"
@@ -187,7 +231,7 @@ class PmoKeyboardProvider(Provider):
             if self._models.get(key) is False:
                 self._diag.append("PMO non-matching 36B0:3002 remembered: nothing sent")
                 continue
-            reading = self._query_device(info["path"], pid, key)
+            reading = self._query_device(info["path"], pid, key, report_bytes)
             if reading is None:
                 continue
             name, level, charging = reading
@@ -210,30 +254,48 @@ class PmoKeyboardProvider(Provider):
                 del self._models[cached_key]
         return result
 
-    def _exchange(self, dev, cmd: int, offset: int = 0, length: int = BUFFER_SIZE) -> Optional[bytes]:
-        req = build_request(cmd, offset, length)
-        if dev.write(req) != REPORT_BYTES:
+    def _exchange(
+        self,
+        dev,
+        cmd: int,
+        offset: int = 0,
+        length: int = BUFFER_SIZE,
+        report_bytes: int = REPORT_BYTES,
+    ) -> Optional[bytes]:
+        payload_bytes = report_bytes - 1
+        req = build_request(cmd, offset, length, report_bytes=report_bytes)
+        if dev.write(req) != report_bytes:
             return None
         deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
         for _ in range(MAX_READS):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(INPUT_PAYLOAD_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(payload_bytes, max(1, math.ceil(remaining * 1000)))
             if not raw:
                 break
-            frame = _valid_rdr_reply(raw, cmd, offset)
+            frame = _valid_rdr_reply(raw, cmd, offset, payload_bytes=payload_bytes)
             if frame is not None:
                 return frame
         return None
 
-    def _query_device(self, path, pid: int, key: Tuple[str, object]) -> Optional[Tuple[str, int, bool]]:
+    def _query_device(
+        self,
+        path,
+        pid: int,
+        key: Tuple[str, object],
+        report_bytes: int = REPORT_BYTES,
+    ) -> Optional[Tuple[str, int, bool]]:
         dev = None
         started = False
+        payload_bytes = report_bytes - 1
         try:
             dev = hid.device()
             dev.open_path(path)
-            if self._exchange(dev, CMD_START_COMM) is None:
+            for _ in range(MAX_DRAIN_READS):
+                if not dev.read(payload_bytes, 0):
+                    break
+            if self._exchange(dev, CMD_START_COMM, report_bytes=report_bytes) is None:
                 self._diag.append("PMO RDR start-comm no valid reply")
                 return None
             started = True
@@ -241,14 +303,16 @@ class PmoKeyboardProvider(Provider):
             model_name = self._models.get(key)
             if not isinstance(model_name, str):
                 if pid == RECEIVER_PID:
-                    info_frame = self._exchange(dev, CMD_GET_DEVICEINFO, offset=0, length=BUFFER_SIZE)
+                    info_frame = self._exchange(
+                        dev, CMD_GET_DEVICEINFO, offset=0, length=BUFFER_SIZE, report_bytes=report_bytes
+                    )
                     if info_frame is None:
                         self._diag.append("PMO RDR device-info no reply")
                         return None
-                    identified = parse_device_info_model(info_frame)
+                    identified = parse_device_info_model(info_frame, payload_bytes=payload_bytes)
                     if identified is None:
                         self._models[key] = False
-                        self._diag.append("PMO 36B0:3002 keyboardType not in PMO table")
+                        self._diag.append("PMO 36B0:3002 keyboardType/USB ID not in PMO table")
                         return None
                     model_name = identified
                     self._models[key] = model_name
@@ -256,11 +320,13 @@ class PmoKeyboardProvider(Provider):
                     model_name = PIDS[pid]
                     self._models[key] = model_name
 
-            bat_frame = self._exchange(dev, CMD_GET_BATTERY_STATUS, offset=0, length=BATTERY_LEN)
+            bat_frame = self._exchange(
+                dev, CMD_GET_BATTERY_STATUS, offset=0, length=BATTERY_LEN, report_bytes=report_bytes
+            )
             if bat_frame is None:
                 self._diag.append("PMO RDR battery query no valid reply")
                 return None
-            parsed = parse_battery_reply(bat_frame)
+            parsed = parse_battery_reply(bat_frame, payload_bytes=payload_bytes)
             if parsed is None:
                 self._diag.append("PMO RDR rejected battery reply")
                 return None
@@ -273,7 +339,7 @@ class PmoKeyboardProvider(Provider):
             if dev is not None:
                 if started:
                     try:
-                        dev.write(build_request(CMD_STOP_COMM))
+                        dev.write(build_request(CMD_STOP_COMM, report_bytes=report_bytes))
                     except OSError:
                         self._diag.append("PMO RDR stop-comm write failed")
                 try:
