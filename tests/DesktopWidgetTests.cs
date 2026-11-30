@@ -396,6 +396,8 @@ static class DesktopWidgetTests {
 
             // Repeated data/theme updates must remain healthy
             var form = owner.ActiveDesktopWidget;
+            Check(form.AutoScaleMode == AutoScaleMode.None, "DesktopWidgetForm disables WinForms auto-scaling to avoid double-DPI blur");
+            Check(form.Cursor == Cursors.SizeAll, "collapsed DesktopWidgetForm advertises drag-to-move cursor");
             for (int i = 0; i < 6; i++) form.RenderNow(true);
             Check(!form.IsDisposed && form.LogicalSize.Width > 0 && form.LogicalSize.Height > 0, "repeated LayeredSurface commits succeed cleanly");
 
@@ -413,6 +415,22 @@ static class DesktopWidgetTests {
             form.EvaluateEdgeAutoHideTick(farAway, t0.AddMilliseconds(500));
             Application.DoEvents();
             Check(form.IsAutoHiddenOnEdge && form.LogicalSize.Width == 18 && form.LogicalSize.Height == 72, "cursor watchdog retracts docked widget to edge handle even if WM_MOUSELEAVE is dropped");
+
+            // Right-click menu reset position restores centered free-drag coordinates and clears click-through
+            next = DeviceSettings.Current;
+            next.DesktopWidget.ClickThrough = true;
+            owner.SavePreferences(next);
+            owner.ConfigurationChanged(false);
+            Application.DoEvents();
+            var widgetMenu = (ContextMenuStrip)Field(form, "menu");
+            typeof(ContextMenuStrip).GetMethod("OnOpening", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(widgetMenu, new object[] { new System.ComponentModel.CancelEventArgs() });
+            ToolStripMenuItem resetMenuItem = null;
+            foreach (ToolStripItem item in widgetMenu.Items) if (item.Text == "重置位置（移回屏幕中央）") resetMenuItem = (ToolStripMenuItem)item;
+            Check(resetMenuItem != null, "widget context menu exposes reset-to-center recovery entry");
+            resetMenuItem.PerformClick();
+            Application.DoEvents();
+            var afterReset = DeviceSettings.Current.DesktopWidget;
+            Check(afterReset.DockEdge == "none" && Math.Abs(afterReset.AnchorXRatio - 0.5) < 0.001 && Math.Abs(afterReset.AnchorYRatio - 0.5) < 0.001 && !afterReset.ClickThrough && !form.IsAutoHiddenOnEdge, "reset position restores centered free-drag coordinates and disables click-through");
 
             // Disable widget -> disposes completely
             next = DeviceSettings.Current;
