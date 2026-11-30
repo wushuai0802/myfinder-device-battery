@@ -45,7 +45,7 @@ namespace AtkBatteryTray {
         }
 
         internal static string SymbolForKind(string kind) {
-            if (kind == "mouse" || kind == "headset" || kind == "keyboard" || kind == "gamepad") return kind;
+            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad") return kind;
             return "power";
         }
     }
@@ -2018,11 +2018,16 @@ namespace AtkBatteryTray {
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
             sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
             sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|');
+            if (owner.Audio != null) {
+                sb.Append("aout:").Append(owner.Audio.ActiveOutput ?? "").Append('|').Append(owner.Audio.ConsoleOutputId ?? "").Append('|')
+                  .Append(owner.Audio.SpeakerId ?? "").Append('|').Append(owner.Audio.SpeakerName ?? "").Append('|')
+                  .Append(owner.Audio.HeadsetId ?? "").Append('|').Append(owner.Audio.HeadsetName ?? "").Append('|');
+            }
             if (owner.Audio != null && owner.Audio.Devices != null) {
                 sb.Append("aud:").Append(owner.Audio.Devices.Length).Append(':');
                 foreach (var ad in owner.Audio.Devices) {
                     if (ad == null) continue;
-                    sb.Append(ad.Id ?? "").Append(':').Append(ad.Name ?? "").Append(':').Append(ad.Flow).Append(';');
+                    sb.Append(ad.Id ?? "").Append(':').Append(ad.Name ?? "").Append(':').Append(ad.Flow).Append(':').Append(ad.FormFactor).Append(';');
                 }
             }
             sb.Append(pref.UpdateInstallDirectory ?? "").Append('|').Append(owner.IsStableInstalled).Append('|');
@@ -2591,7 +2596,7 @@ namespace AtkBatteryTray {
             hero.Controls.Add(ring);
 
             var hName = new Label { Text = item.Name, Font = headingFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(116, 12) };
-            string kindCn = item.Kind == "mouse" ? "鼠标" : item.Kind == "headset" ? "耳机" : item.Kind == "keyboard" ? "键盘" : item.Kind == "gamepad" ? "手柄" : "外设";
+            string kindCn = item.Kind == "mouse" ? "鼠标" : item.Kind == "headset" ? "耳机" : item.Kind == "speaker" ? "扬声器" : item.Kind == "keyboard" ? "键盘" : item.Kind == "gamepad" ? "手柄" : "外设";
             var hMeta = new Label { Text = kindCn + " · " + item.Transport, Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = true, Location = new Point(116, 40) };
 
             bool isFresh = item.Battery != null && item.Battery.Fresh;

@@ -497,7 +497,7 @@ namespace AtkBatteryTray {
         }
         static void QualifyAudioCard(List<PopupControl> rows,AudioCardView card) {
             if(card==null)return;
-            foreach(var row in rows)if(row.Id>=100&&row.Id<=102){row.DeviceKey="native:audio";if(row.Id==101){row.Enabled&=card.HasTarget;row.Detail=card.HasTarget?card.Subtitle:"请到音频设置中绑定耳机端点";}}
+            foreach(var row in rows)if(row.Id>=100&&row.Id<=102){row.DeviceKey="native:audio";if(row.Id==101){row.Enabled&=card.HasTarget;row.Detail=card.HasTarget?(card.HeadsetSubtitle??"耳机端点"):"请到音频设置中绑定耳机端点";}}
         }
         static List<PopupControl> BuildWireless(TrayContext owner,WirelessLayout layout,PopupNavigation nav) {
             if(layout.Grid!=null)return BuildGrid(owner,layout,nav);

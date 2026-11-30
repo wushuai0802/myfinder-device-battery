@@ -76,7 +76,7 @@ namespace AtkBatteryTray {
             if(VisualDesign.ShouldShowHeadset(owner.Headset))layout.All.Add(new WirelessCard {Id="native:headset",Name=pref.HeadsetAlias,Kind="headset",Battery=UiState.Headset(owner.Headset,now),NativeHeadset=true});
             else {
                 var audio=UiState.AudioCard(owner.Audio,pref,owner.Headset,owner.WirelessDevices);
-                if(audio!=null)layout.All.Add(new WirelessCard {Id="native:audio",Name="耳机",Kind="headset",Subtitle=audio.Subtitle,AudioOnly=true});
+                if(audio!=null)layout.All.Add(new WirelessCard {Id="native:audio",Name=audio.Title??"耳机",Kind=audio.Kind??"headset",Subtitle=audio.Subtitle,AudioOnly=true});
             }
             var hidden=new HashSet<string>(pref.HiddenDeviceIds,StringComparer.Ordinal);
             if(includeHidden)foreach(string id in pref.HiddenDeviceIds)if(!layout.All.Exists(delegate(WirelessCard card){return card.Id==id;})) {

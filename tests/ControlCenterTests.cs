@@ -187,6 +187,21 @@ static class ControlCenterTests {
             f.Owner.SavePreferences(hidePref);
             f.Owner.ConfigurationChanged(false);
 
+            // Switching active output between speaker and headset updates Control Center native:audio card and symbol
+            Check(ControlCenterTokens.SymbolForKind("speaker") == "speaker", "Control Center maps speaker kind to speaker symbol");
+            f.Owner.Audio.ActiveOutput = "speaker";
+            f.Owner.Audio.ConsoleOutputId = f.Owner.Audio.SpeakerId;
+            form.RefreshData();
+            Application.DoEvents();
+            var speakerAudioItem = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == "native:audio"; });
+            Check(speakerAudioItem != null && speakerAudioItem.Name == "扬声器" && speakerAudioItem.Kind == "speaker" && speakerAudioItem.StateText == (f.Owner.Audio.SpeakerName ?? "扬声器端点"), "switching output to speaker updates Control Center audio card title, icon kind and endpoint text");
+            f.Owner.Audio.ActiveOutput = "headset";
+            f.Owner.Audio.ConsoleOutputId = f.Owner.Audio.HeadsetId;
+            form.RefreshData();
+            Application.DoEvents();
+            var headsetAudioItem = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == "native:audio"; });
+            Check(headsetAudioItem != null && headsetAudioItem.Name == "耳机" && headsetAudioItem.Kind == "headset", "switching output back to headset restores Control Center audio card title and icon kind");
+
             // Switching native mouse DPI stage updates Control Center signature and displayed active stage
             f.Owner.Dpi.ActiveStage = 1;
             form.RefreshData();
