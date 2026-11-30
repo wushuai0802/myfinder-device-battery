@@ -866,6 +866,80 @@ class PulsarTest(unittest.TestCase):
         self.assertEqual([], P.PulsarProvider().poll())
         self.assertEqual([], unproven.written())
 
+    def test_vgn_f1_se_fb50_real_captures_charging_and_strict_gate(self):
+        # #509 user hardware captures on 3554:FB50 ("VGN DragonFly F1 SE"):
+        # discharging 50% (3852 mV), charging 95% (4145 mV), full 100% (4136 mV).
+        cap_50 = list(bytes.fromhex("08 04 00 00 00 02 32 00 0f 0c 00 00 00 00 00 00 fa"))
+        cap_95_chg = [0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 95, 1, 0x10, 0x31, 0, 0, 0, 0, 0, 0]
+        cap_95_chg.append(P.checksum(cap_95_chg))
+        cap_100_full = [0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 100, 0, 0x10, 0x28, 0, 0, 0, 0, 0, 0]
+        cap_100_full.append(P.checksum(cap_100_full))
+        bad_charge = [0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 50, 2, 0x0f, 0x0c, 0, 0, 0, 0, 0, 0]
+        bad_charge.append(P.checksum(bad_charge))
+        zero_unplugged = [0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        zero_unplugged.append(P.checksum(zero_unplugged))
+
+        bad_checksum = list(cap_50)
+        bad_checksum[-1] ^= 0x01
+        wrong_cmd = [0x08, 0x03, 0x00, 0x00, 0x00, 0x02, 50, 0, 0x0f, 0x0c, 0, 0, 0, 0, 0, 0]
+        wrong_cmd.append(P.checksum(wrong_cmd))
+
+        self.assertEqual((50, False), P.parse_fb50_power(cap_50))
+        self.assertEqual((95, True), P.parse_fb50_power(cap_95_chg))
+        self.assertEqual((100, False), P.parse_fb50_power(cap_100_full))
+        self.assertIsNone(P.parse_fb50_power(P.make_request()))
+        self.assertIsNone(P.parse_fb50_power(bad_charge))
+        self.assertIsNone(P.parse_fb50_power(zero_unplugged))
+        self.assertIsNone(P.parse_fb50_power(bad_checksum))
+        self.assertIsNone(P.parse_fb50_power(wrong_cmd))
+
+        for expected_level, expected_chg, frame in (
+            (50, False, cap_50),
+            (95, True, cap_95_chg),
+            (100, False, cap_100_full),
+        ):
+            bus = FakeBus(0x3554, 0xFB50, [frame])
+            for col in bus.cols:
+                col.info.update(
+                    product_string="VGN DragonFly F1 SE",
+                    physical_id=r"pnp:usb\vid_3554&pid_fb50\fixture",
+                    input_report_length=17,
+                    output_report_length=17,
+                    input_report_sizes={"8": 17},
+                    output_report_sizes={"8": 17},
+                )
+            P.hidlist = types.SimpleNamespace(enumerate=bus.enumerate)
+            P.hid = types.SimpleNamespace(device=bus.device_class())
+            provider = P.PulsarProvider()
+            found = provider.poll()
+            self.assertEqual(1, len(found))
+            self.assertEqual(
+                ("VGN DragonFly F1 SE", expected_level, expected_chg, True, True),
+                (found[0].name, found[0].level, found[0].charging, found[0].charging_known, found[0].online),
+            )
+            # Silent sleep keeps last reading greyed out with charging_known=True.
+            kept = provider.poll()
+            self.assertEqual(1, len(kept))
+            self.assertEqual(
+                ("VGN DragonFly F1 SE", expected_level, expected_chg, True, False),
+                (kept[0].name, kept[0].level, kept[0].charging, kept[0].charging_known, kept[0].online),
+            )
+            # Unplugging the receiver clears the cached card.
+            bus.cols.clear()
+            self.assertEqual([], provider.poll())
+
+        # Unproven report lengths must never open or send anything.
+        unproven = FakeBus(0x3554, 0xFB50, [cap_50])
+        for col in unproven.cols:
+            col.info.update(
+                product_string="VGN DragonFly F1 SE",
+                physical_id=r"pnp:usb\vid_3554&pid_fb50\fixture",
+            )
+        P.hidlist = types.SimpleNamespace(enumerate=unproven.enumerate)
+        P.hid = types.SimpleNamespace(device=unproven.device_class())
+        self.assertEqual([], P.PulsarProvider().poll())
+        self.assertEqual([], unproven.written())
+
 
 if __name__ == "__main__":
     unittest.main()

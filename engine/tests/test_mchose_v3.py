@@ -474,12 +474,21 @@ class V3ProtocolTests(unittest.TestCase):
             "MCHOSE A7 V3 Ultra",
             "MCHOSE A7 V3 Ultra+",
             "MCHOSE A7 V3-X",
+            "MCHOSE A7 V3 Magnetic",
+            "MCHOSE K7 V2 Pro",
+            "MCHOSE K7 V2 Pro+",
+            "MCHOSE K7 V2 Ultra",
+            "MCHOSE K7 V2 Ultra+",
+            "MCHOSE K5 Pro",
+            "MCHOSE K5 Ultra",
+            "MCHOSE R7 Ultra",
         ):
             with self.subTest(product_name=product_name):
                 self.assertTrue(M.v3_ultra_windows_report_candidate(
                     dict(info, product_string=product_name)))
         for other in (dict(info, product_string="MCHOSE V7 Pro"),
-                      dict(info, product_string="MCHOSE K7 V2 Ultra+"),
+                      dict(info, product_string="MCHOSE G3 V3"),
+                      dict(info, product_string="MCHOSE Unknown Mouse"),
                       dict(info, product_id=0x1016),
                       dict(info, product_id=0x101D),
                       dict(info, interface_number=1),
@@ -493,6 +502,14 @@ class V3ProtocolTests(unittest.TestCase):
             device, = M.MchoseProvider().poll()
             self.assertEqual((device.name, device.level, device.charging),
                              ("MCHOSE A7 V3 Ultra+", 42, False))
+            self.assertEqual(bus.opened, [b"ultra-ff01"])
+            self.assertEqual(bus.sent, [REQUEST])
+
+        k7_info = dict(info, product_string="MCHOSE K7 V2 Ultra+")
+        with fixture([ULTRA_42], [k7_info]) as bus:
+            device, = M.MchoseProvider().poll()
+            self.assertEqual((device.name, device.level, device.charging),
+                             ("MCHOSE K7 V2 Ultra+", 42, False))
             self.assertEqual(bus.opened, [b"ultra-ff01"])
             self.assertEqual(bus.sent, [REQUEST])
 
