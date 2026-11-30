@@ -72,10 +72,13 @@ class DareuJm24gTests(unittest.TestCase):
         self.assertEqual(self.family.level, "C")
         self.assertEqual(self.family.kind, "mouse")
         self.assertFalse(self.family.probe)
-        self.assertEqual(len(self.family.devices), 1)
-        dev = self.family.devices[0]
-        self.assertEqual((dev.vendor_id, dev.product_id), (0x260D, 0x1156))
-        self.assertEqual(dev.product_string, "2.4G Wireless Receiver")
+        self.assertEqual(len(self.family.devices), 2)
+        by_pid = {d.product_id: d for d in self.family.devices}
+        self.assertEqual(set(by_pid), {0x1156, 0x1175})
+        self.assertEqual((by_pid[0x1156].vendor_id, by_pid[0x1156].product_string),
+                         (0x260D, "2.4G Wireless Receiver"))
+        self.assertEqual((by_pid[0x1175].vendor_id, by_pid[0x1175].name, by_pid[0x1175].product_string),
+                         (0x260D, "Dareu A950 Air", "DAREU Receiver"))
         self.assertEqual(self.family.collections, ((0xFF02, 0x0002),))
         self.assertEqual((self.family.input_report.report_id, self.family.input_report.length), (8, 17))
         self.assertEqual((self.family.output_report.report_id, self.family.output_report.length), (8, 17))
@@ -201,6 +204,35 @@ class DareuJm24gTests(unittest.TestCase):
                 out, _ = self.poll_rows(rows, dev)
                 self.assertEqual(out, [])
                 self.assertEqual(dev.writes, [])
+
+    def test_a950_air_1175_live_capture_and_gates(self):
+        a950 = receiver(
+            product_id=0x1175,
+            product_string="DAREU Receiver",
+            path=b"dareu-1175-ff02",
+            physical_id=r"pnp:usb\vid_260d&pid_1175\6&549c502&0&3",
+        )
+        mouse = dict(a950, usage_page=1, usage=2, path=b"dareu-1175-mouse")
+        captured_gate = list(bytes.fromhex("08030000000101699e4d000000000000f4"))
+        captured_bat = list(bytes.fromhex("0804000000025f00100a000000000000ce"))
+        dev = FakeDevice([captured_gate, captured_bat])
+        with patch.object(families, "families", return_value={self.family.id: self.family}):
+            statuses, _ = poll([mouse, a950], dev)
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].charging, statuses[0].charging_known),
+                         ("Dareu A950 Air", 95, False, True))
+        self.assertEqual(dev.writes, [GATE_REQUEST, BATTERY_REQUEST])
+
+        for bad in (
+            dict(a950, product_string="2.4G Wireless Receiver"),
+            dict(a950, physical_id=r"pnp:usb\vid_260d&pid_1156\6&549c502&0&3"),
+            dict(a950, physical_id="path:unparented"),
+        ):
+            bad_dev = FakeDevice([captured_gate, captured_bat])
+            with patch.object(families, "families", return_value={self.family.id: self.family}):
+                out, _ = poll([mouse, bad], bad_dev)
+            self.assertEqual(out, [])
+            self.assertEqual(bad_dev.writes, [])
 
 
 if __name__ == "__main__":

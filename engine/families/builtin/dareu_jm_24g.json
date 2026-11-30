@@ -11,7 +11,7 @@
     "license": "Proprietary official web driver; protocol facts only; no code redistributed.",
     "file": "js/device/jmdevice.js; products/1156/1156.json; pages/subpage/jm/energy.html",
     "origin": "1156.json SHA256 a672665a188d60fc6c095805b3765676c86c69872e37e0a8f47e17fb31a90357; energy.html SHA256 1cfc577c3706f0138108e733e664d1d294e24d6a2b8df4ed12e1dd569c87adfe",
-    "evidence": "#1092: 260D:1156 \"2.4G Wireless Receiver\" (CM610 V2 MAX / CM610 MAX / A950 LCD). Official 1156.json sets Type=2, FwType=2 (JM); ParseDevices opens FF02:0002 with ReportId=08 (17B). JmHidDevice CheckActive writes 08 03 ... 4A (CompX sum=55), online at raw[6]=01; GetBatteryStatus writes 08 04 ... 49, percent raw[6] 0..100, charging raw[7] in {01,02} per jm/energy.html (00 discharging). Enforce CompX 0x55 sum checksum on gate and reply; no config/mode writes. Grade C."
+    "evidence": "#1092: 260D:1156 (CM610 V2 MAX / CM610 MAX / A950 LCD) and local Windows capture 260D:1175 \"DAREU Receiver\" (Dareu A950 Air, Compx, MI_01 FF02:0002, fixed-usage 17B Report 08: 08 03 online=01, 08 04 100%/4120mV & 95%/4106mV, onboard DPI [400..2000]). JmHidDevice CheckActive 08 03 ... 4A, GetBatteryStatus 08 04 ... 49, CompX sum=55; charging raw[7] in {01,02}, 00 discharging. No config writes. Grade C."
   },
   "devices": [
     {
@@ -19,6 +19,12 @@
       "productId": "1156",
       "name": "Dareu 2.4G 鼠标",
       "productString": "2.4G Wireless Receiver"
+    },
+    {
+      "vendorId": "260D",
+      "productId": "1175",
+      "name": "Dareu A950 Air",
+      "productString": "DAREU Receiver"
     }
   ],
   "collections": [
