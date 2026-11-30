@@ -223,6 +223,28 @@ namespace AtkBatteryTray {
             };
             MouseLeave+=delegate {lastHoverTip=null;hoverAction=-1;hoverStage=-1;hoverRefresh=false;hoverSettings=false;hoverAudio=-1;controlTip.SetToolTip(this,null);Cursor=Cursors.Default;Invalidate();};
             MouseWheel+=delegate(object sender,MouseEventArgs e) {
+                if(navigation.Page==PopupPage.VolumeMixer){
+                    var controls=ControlsForPage();var hit=PopupPages.Hit(controls,PanelPoint(e.Location));
+                    if(hit!=null&&hit.Id>=PopupPages.SessionMuteIdBase&&hit.Id<PopupPages.SessionMuteIdBase+64){
+                        int sliderId=PopupPages.SessionSliderIdBase+(hit.Id-PopupPages.SessionMuteIdBase);
+                        hit=controls.Find(delegate(PopupControl c){return c.Id==sliderId;});
+                    }
+                    if(hit!=null&&hit.Enabled&&hit.Slider){
+                        if(!String.IsNullOrEmpty(hit.SessionKey)){
+                            int cur=hit.SessionVolumePercent>=0?hit.SessionVolumePercent:100;
+                            SetSliderValue(hit,cur+(e.Delta>0?5:-5));
+                            return;
+                        }
+                        if(hit.Id==240&&owner.Audio!=null&&owner.Audio.OutputVolumePercent.HasValue){
+                            int cur=owner.DesiredVolume??owner.Audio.OutputVolumePercent.Value;
+                            SetSliderValue(hit,cur+(e.Delta>0?2:-2));
+                            return;
+                        }
+                    }
+                    bool hasPaging=controls.Exists(delegate(PopupControl c){return c.Id==7||c.Id==8;});
+                    if(hasPaging){navigation.Offset=Math.Max(0,navigation.Offset+(e.Delta<0?1:-1));UpdateLayoutSize();Invalidate();}
+                    return;
+                }
                 if(navigation.Page!=PopupPage.Main){navigation.Offset=Math.Max(0,navigation.Offset+(e.Delta<0?1:-1));UpdateLayoutSize();Invalidate();}
                 else if(MainUsesDeviceLayout){
                     if(VisualDesign.GridLayout){
@@ -327,6 +349,10 @@ namespace AtkBatteryTray {
             if(id==241){CancelPointerInteraction();owner.SetVolumeCollapsed(!DeviceSettings.Current.VolumeCollapsed);return;}
             if(id==PopupPages.VolumeMixerEntryId){Go(PopupPage.VolumeMixer);owner.RefreshAudioSessions();return;}
             if(id==PopupPages.VolumeMixerRefreshId){owner.RefreshAudioSessions();return;}
+            if(id>=PopupPages.SessionSliderIdBase&&id<PopupPages.SessionMuteIdBase&&!String.IsNullOrEmpty(control.SessionKey)){
+                if(VolumeTargetAvailable(control.EndpointId))owner.ToggleAppSessionMute(control.EndpointId,control.SessionKey,!control.SessionMuted);
+                return;
+            }
             if(id>=PopupPages.SessionMuteIdBase&&id<PopupPages.SessionMuteIdBase+64&&!String.IsNullOrEmpty(control.SessionKey)){
                 if(VolumeTargetAvailable(control.EndpointId))owner.ToggleAppSessionMute(control.EndpointId,control.SessionKey,!control.SessionMuted);
                 return;

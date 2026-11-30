@@ -356,6 +356,12 @@ namespace AtkBattery {
                         if (percent.HasValue) {
                             float scalar = Math.Max(0f, Math.Min(1f, percent.Value / 100f));
                             hr = simpleVol.SetMasterVolume(scalar, ref context);
+                            if (hr >= 0 && percent.Value > 0 && !mute.HasValue) {
+                                bool currentlyMuted;
+                                if (simpleVol.GetMute(out currentlyMuted) >= 0 && currentlyMuted) {
+                                    hr = simpleVol.SetMute(false, ref context);
+                                }
+                            }
                         }
                         if (hr >= 0 && mute.HasValue) {
                             hr = simpleVol.SetMute(mute.Value, ref context);

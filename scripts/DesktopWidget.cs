@@ -1291,6 +1291,8 @@ namespace AtkBatteryTray {
         readonly Timer animTimer = new Timer { Interval = 15 };
         readonly Stopwatch animClock = new Stopwatch();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
+        readonly ToolTip widgetTip = new ToolTip { InitialDelay = 350, ReshowDelay = 120, AutoPopDelay = 2500, ShowAlways = true };
+        string lastWidgetTip;
 
         bool expanded, hovered, dragging, dragMoved, disposed;
         bool autoHiddenOnEdge;
@@ -2030,9 +2032,22 @@ namespace AtkBatteryTray {
             SyncHoverWatch();
         }
 
+        void SetWidgetTip(string text) {
+            if (text == lastWidgetTip) return;
+            lastWidgetTip = text;
+            try { widgetTip.SetToolTip(this, text); } catch (Exception) { }
+        }
+
+        void ClearWidgetTip() {
+            if (lastWidgetTip == null) return;
+            lastWidgetTip = null;
+            try { widgetTip.SetToolTip(this, null); } catch (Exception) { }
+        }
+
         protected override void OnMouseLeave(EventArgs e) {
             base.OnMouseLeave(e);
             if (dragging) return;
+            ClearWidgetTip();
             if (!IsPointNearWidget(Cursor.Position, 6)) {
                 hovered = false;
                 hoverHit = DesktopWidgetExpandedHit.Empty;
@@ -2050,6 +2065,7 @@ namespace AtkBatteryTray {
                 return;
             }
             if (e.Button == MouseButtons.Left) {
+                ClearWidgetTip();
                 StopAnimation();
                 dragging = true;
                 dragMoved = false;
@@ -2104,6 +2120,9 @@ namespace AtkBatteryTray {
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioSpeaker && (cachedAudio == null || !cachedAudio.SpeakerAvailable)) interactive = false;
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioHeadset && (cachedAudio == null || !cachedAudio.HeadsetAvailable)) interactive = false;
                     Cursor = interactive ? Cursors.Hand : Cursors.SizeAll;
+                    if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioMixer) SetWidgetTip("应用音量混音器");
+                    else if (nextHit.Kind == DesktopWidgetExpandedHitKind.MicMute) SetWidgetTip(cachedAudio != null && cachedAudio.MicrophoneMuted == true ? "取消麦克风静音" : "麦克风静音");
+                    else ClearWidgetTip();
                     RenderNow(false);
                 }
             }
@@ -2149,6 +2168,7 @@ namespace AtkBatteryTray {
         }
 
         void CollapseExpanded() {
+            ClearWidgetTip();
             expanded = false;
             hoverHit = DesktopWidgetExpandedHit.Empty;
             lastCursorInsideUtc = DateTime.UtcNow;
@@ -2222,6 +2242,7 @@ namespace AtkBatteryTray {
                 hoverWatchTimer.Dispose();
                 animTimer.Dispose();
                 menu.Dispose();
+                widgetTip.Dispose();
                 surface.Dispose();
             }
             base.Dispose(disposing);

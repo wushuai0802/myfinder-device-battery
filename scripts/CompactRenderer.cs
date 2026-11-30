@@ -227,11 +227,11 @@ namespace AtkBatteryTray {
                     if(name=="speaker-off"){g.DrawLine(pen,13.5f,7,18.5f,13);g.DrawLine(pen,18.5f,7,13.5f,13);}
                     else {g.DrawArc(pen,9,4,8,12,-65,130);g.DrawArc(pen,10,7,4,6,-70,140);}
                 }else if(name=="mixer") {
-                    g.DrawLine(pen,4.5f,3,4.5f,17);g.DrawLine(pen,10,3,10,17);g.DrawLine(pen,15.5f,3,15.5f,17);
+                    g.DrawLine(pen,4.5f,4,4.5f,16);g.DrawLine(pen,10,4,10,16);g.DrawLine(pen,15.5f,4,15.5f,16);
                     using(var bg=new SolidBrush(color)){
-                        g.FillEllipse(bg,2.5f,5.5f,4,4);
-                        g.FillEllipse(bg,8f,11.5f,4,4);
-                        g.FillEllipse(bg,13.5f,7.5f,4,4);
+                        g.FillEllipse(bg,2.6f,5.4f,3.8f,3.8f);
+                        g.FillEllipse(bg,8.1f,10.8f,3.8f,3.8f);
+                        g.FillEllipse(bg,13.6f,7.2f,3.8f,3.8f);
                     }
                 }else if(name=="mic"||name=="mic-off") {
                     using(var shape=VisualDesign.RoundRect(7,2,6,10,3))g.DrawPath(pen,shape);

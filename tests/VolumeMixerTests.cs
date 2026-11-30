@@ -227,11 +227,32 @@ static class VolumeMixerTests {
             var mixerControls = PopupPages.Build(ctx, mixerNav, true);
             var neteaseSlider = mixerControls.Find(delegate(PopupControl c) { return c.Slider && c.SessionKey == "exe:c:\\apps\\cloudmusic.exe"; });
             var neteaseMute = mixerControls.Find(delegate(PopupControl c) { return c.ActionKey == "session:mute:exe:c:\\apps\\cloudmusic.exe"; });
+            var chromeSlider = mixerControls.Find(delegate(PopupControl c) { return c.Slider && c.SessionKey == "exe:c:\\apps\\chrome.exe"; });
             Check(neteaseSlider != null && neteaseMute != null, "VolumeMixer builds paired mute button and slider row for each active app");
+            Check(chromeSlider != null && chromeSlider.SessionCount == 3, "merged multi-session app passes SessionCount to UI row for badge rendering");
             Check(PopupPages.Hit(mixerControls, new PointF(neteaseMute.Rect.X + 10f, neteaseMute.Rect.Y + 10f)).Id == neteaseMute.Id,
                 "clicking app icon tile hits mute button before slider");
             Check(PopupPages.Hit(mixerControls, new PointF(neteaseSlider.Rect.Right - 20f, neteaseSlider.Rect.Bottom - 8f)).Id == neteaseSlider.Id,
                 "clicking slider track hits volume slider control");
+
+            // 4b. Dragging a muted app above 0% optimistically unmutes it in UI preview; 0% keeps mute state
+            mixerNav.SessionVolumePreviewKey = "exe:c:\\apps\\discord.exe";
+            mixerNav.SessionVolumePreviewValue = 60;
+            var unmutedPreview = PopupPages.Build(ctx, mixerNav, true).Find(delegate(PopupControl c) { return c.Slider && c.SessionKey == "exe:c:\\apps\\discord.exe"; });
+            Check(unmutedPreview != null && !unmutedPreview.SessionMuted && unmutedPreview.Value == "60%",
+                "dragging a muted app slider above 0% optimistically previews unmuted state");
+            mixerNav.SessionVolumePreviewValue = 0;
+            var zeroPreview = PopupPages.Build(ctx, mixerNav, true).Find(delegate(PopupControl c) { return c.Slider && c.SessionKey == "exe:c:\\apps\\discord.exe"; });
+            Check(zeroPreview != null && zeroPreview.SessionMuted && zeroPreview.Value == "已静音",
+                "dragging a muted app slider to 0% keeps muted indicator");
+            mixerNav.SessionVolumePreviewKey = null;
+            mixerNav.SessionVolumePreviewValue = -1;
+
+            // 4c. SymbolBounds registers exact stroke extents for mixer & speaker-off icons
+            var mixerSym = InteractionLayout.SymbolBounds("mixer", new RectangleF(0, 0, 20, 20));
+            var spkOffSym = InteractionLayout.SymbolBounds("speaker-off", new RectangleF(0, 0, 20, 20));
+            Check(mixerSym.Height < 14.5f && spkOffSym.Width > 17.5f,
+                "InteractionLayout.SymbolBounds provides exact bounds for mixer and speaker-off symbols");
 
             ctx.SelectAppSessionVolume("ep-headset", "exe:c:\\apps\\cloudmusic.exe", 35);
             WaitUntil(delegate { return sessionVolCalls >= 1 && !ctx.IsAudioBusy && ctx.Audio.AppSessions[0].VolumePercent == 35; }, 2000);
@@ -261,7 +282,17 @@ static class VolumeMixerTests {
                 using (var bmp = new Bitmap(sz.Width, sz.Height, PixelFormat.Format32bppArgb))
                 using (var g = Graphics.FromImage(bmp)) {
                     g.Clear(isDark ? Color.FromArgb(14, 17, 23) : Color.FromArgb(236, 240, 246));
-                    PopupPages.Paint(g, ctx, pageNav, pageControls, isDark, PopupPages.SessionSliderIdBase, -1, -1);
+                    InteractionRegion firstRowRegion = null;
+                    InteractionLayout.Observer = delegate(InteractionRegion r) { if (r.Id == PopupPages.SessionSliderIdBase) firstRowRegion = r; };
+                    try {
+                        PopupPages.Paint(g, ctx, pageNav, pageControls, isDark, PopupPages.SessionSliderIdBase, -1, -1);
+                    } finally {
+                        InteractionLayout.Observer = null;
+                    }
+                    var firstRow = pageControls.Find(delegate(PopupControl c) { return c.Id == PopupPages.SessionSliderIdBase; });
+                    var firstMuteRect = PopupPages.AppSessionMuteRect(firstRow.Rect);
+                    Check(firstRowRegion != null && firstRowRegion.Bounds.Left <= firstMuteRect.Left + 0.5f,
+                        "VolumeMixer row hover highlight encompasses left mute icon cleanly (" + themeTag + ")");
                     string file = Path.Combine(shotDir, "mixer-page-" + themeTag + ".png");
                     bmp.Save(file, ImageFormat.Png);
                     Check(File.Exists(file) && new FileInfo(file).Length > 1500, "rendered VolumeMixer page screenshot: " + themeTag);
@@ -282,13 +313,15 @@ static class VolumeMixerTests {
                 }
             }
 
-            // C) Empty active sessions state screenshot (dark)
+            // C) Empty active sessions state screenshot (dark) + LargeFont screenshot + Collapsed main bar screenshot
             var emptyAudio = makeReading(true);
             emptyAudio.AppSessions = new AudioAppSession[0];
             ctx.Audio = emptyAudio;
             var emptyNav = new PopupNavigation();
             emptyNav.Go(PopupPage.VolumeMixer, PopupPages.VolumeMixerEntryId);
             var emptyControls = PopupPages.Build(ctx, emptyNav, true);
+            Check(emptyControls.Exists(delegate(PopupControl c) { return c.ActionKey == "mixer:empty" && c.Information; }),
+                "empty VolumeMixer uses dedicated centered empty-state control");
             Size emptySz = PopupPages.SizeFor(emptyControls);
             using (var bmp = new Bitmap(emptySz.Width, emptySz.Height, PixelFormat.Format32bppArgb))
             using (var g = Graphics.FromImage(bmp)) {
@@ -297,6 +330,40 @@ static class VolumeMixerTests {
                 string file = Path.Combine(shotDir, "mixer-page-empty-dark.png");
                 bmp.Save(file, ImageFormat.Png);
                 Check(File.Exists(file) && new FileInfo(file).Length > 1000, "rendered empty VolumeMixer screenshot");
+            }
+
+            // C2) LargeFont VolumeMixer screenshot (dark) & Collapsed main bar screenshot
+            ctx.Audio = makeReading(true);
+            var savedCfg = DeviceSettings.Current;
+            try {
+                DeviceSettings.UseTransientConfiguration(new AudioBindings { FontSize = "large", VolumeCollapsed = false });
+                var largeNav = new PopupNavigation();
+                largeNav.Go(PopupPage.VolumeMixer, PopupPages.VolumeMixerEntryId);
+                var largeControls = PopupPages.Build(ctx, largeNav, true);
+                Size largeSz = PopupPages.SizeFor(largeControls);
+                Check(largeSz.Width == VisualDesign.PanelWidth && VisualDesign.LargeFont, "LargeFont setting applies to VolumeMixer panel width");
+                using (var bmp = new Bitmap(largeSz.Width, largeSz.Height, PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(bmp)) {
+                    g.Clear(Color.FromArgb(14, 17, 23));
+                    PopupPages.Paint(g, ctx, largeNav, largeControls, true, PopupPages.SessionSliderIdBase, -1, -1);
+                    string file = Path.Combine(shotDir, "mixer-page-large-dark.png");
+                    bmp.Save(file, ImageFormat.Png);
+                    Check(File.Exists(file) && new FileInfo(file).Length > 1500, "rendered LargeFont VolumeMixer screenshot");
+                }
+                DeviceSettings.UseTransientConfiguration(new AudioBindings { FontSize = "normal", VolumeCollapsed = true });
+                var collapsedRect = new RectangleF(0, 0, VisualDesign.PanelWidth, VisualDesign.CurrentSystemVolumeHeight);
+                Check(DeviceSettings.Current.VolumeCollapsed && collapsedRect.Height == 32, "Collapsed main bar uses 32px height");
+                using (var bmp = new Bitmap((int)collapsedRect.Width + 24, (int)collapsedRect.Height + 24, PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(bmp)) {
+                    g.Clear(Color.FromArgb(14, 17, 23));
+                    g.TranslateTransform(12, 12);
+                    CompactRenderer.SystemVolume(g, collapsedRect, ctx.Audio, true, new PanelFeedback { HoverAction = PopupPages.VolumeMixerEntryId }, true);
+                    string file = Path.Combine(shotDir, "mixer-main-bar-collapsed-dark.png");
+                    bmp.Save(file, ImageFormat.Png);
+                    Check(File.Exists(file) && new FileInfo(file).Length > 600, "rendered collapsed main volume bar with mixer hover");
+                }
+            } finally {
+                DeviceSettings.UseTransientConfiguration(savedCfg);
             }
 
             // D) DesktopWidget expanded view showing Speaker + Headset + Mic + Mixer icon bar
