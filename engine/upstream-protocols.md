@@ -4972,3 +4972,15 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
   - Derived from [Sapd/HeadsetControl `logitech_astro_a50_gen4.hpp`](https://github.com/Sapd/HeadsetControl/blob/master/lib/devices/logitech_astro_a50_gen4.hpp) (commands from MIT `eh-fifty`, also corroborated by BrimDeck MIT `AstroA50Gen4.cs`, matching `#1287` `9886:002C "Astro A50" FF32:0074`).
   - Strictly gated on resolved `pnp:usb` parent, unique `FF32:0074` collection, and runtime descriptor proof of bidirectional 64-byte Report ID `0x02` (`{"2": 64}`). Drains stale frames, queries read-only `0x54` (`STATUS_LINKED` bit 1) to avoid stale base-station cache when the headset is off, then queries read-only `0x7C` (`bits 0..6` = `1..100%`, `bit 7` = charging; `charging_known` stays `False` pending real-hardware validation).
 
+
+## ASUS GearLink ROG OMNI Wireless Keyboards (`0B05:1ACE`, `#1310`)
+
+- **Source & Protocol (`engine/providers/asus_azoth.py`, Grade C)**:
+  - Corroborated directly from official ASUS GearLink web bundles (`https://gearlink.asus.com/view/<pid>/manifest.json`, `6862` OMNI `SUPPORT_DEVICES`, and per-model keyboard `fetchPowerInfo()`): every listed wireless keyboard issues `sendCommandWithResponse(18, 1, 0, new Uint8Array(16))` (`02 12 01` on Windows OMNI `MI_02&Col02` `FF00:0001` 64B) and parses WebHID `e[5]` (`reply[6]` with report ID) as battery percentage and `e[8] === 1` (`reply[9]`) as charging.
+  - Added official GearLink OMNI wireless keyboard PIDs (all kept in `_UNVERIFIED_CHARGING_NAMES` -> `charging_known = False` pending real-hardware verification):
+    - `0x1CEA` (`ROG Strix Morph 96 Wireless` / ROG 术士 98, `#1310`), `0x1E0C` (`ROG Strix Morph 96 X Wireless`), `0x1E5D` (`ROG Strix Morph 96 Wireless PBZ`)
+    - `0x1C25` (`ROG Azoth X`), `0x1C12` / `0x1EC3` (`ROG Azoth 96 HE`), `0x1DA0` (`ROG Azoth II`), `0x1DA4` (`ROG Azoth Extreme Edition 20`)
+    - `0x1C31` (`ROG Falcata`), `0x1DF1` / `0x1E3D` / `0x1E3E` (`ROG Falchion Ace 65 HE Wireless`), `0x1E05` / `0x1E41` / `0x1E42` (`ROG Falchion Ace TKL HE Wireless`), `0x1D6A` (`ASUS TX75 Analog Gaming Keyboard`)
+  - `0x1D47` (`PROART KEYBOARD KD300`, `controlUsage = 2` on `ASUSOMNI 0x1D54`) is intentionally excluded from `0B05:1ACE` (`FF00:0001`).
+  - Synced `_MOUSE_PIDS` with the latest GearLink OMNI wireless mouse PIDs (`0x1C6B`, `0x1D4E`, `0x1D7C`, `0x1DBF`, `0x1DC2`, `0x1DE0`, `0x1E32`, `0x1E4B`, `0x1E4F`, `0x1E52`) so keyboards sharing an OMNI receiver with newer ROG mice are not rejected during `01 A0` pair-slot validation (`asus_azoth` never opens or queries the mouse channel). [Issue #1310](https://github.com/wushuai0802/myfinder-device-battery/issues/1310)
+
