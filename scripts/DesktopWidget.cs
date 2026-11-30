@@ -2044,6 +2044,11 @@ namespace AtkBatteryTray {
             try { widgetTip.SetToolTip(this, null); } catch (Exception) { }
         }
 
+        protected override void OnVisibleChanged(EventArgs e) {
+            base.OnVisibleChanged(e);
+            if (!Visible) ClearWidgetTip();
+        }
+
         protected override void OnMouseLeave(EventArgs e) {
             base.OnMouseLeave(e);
             if (dragging) return;

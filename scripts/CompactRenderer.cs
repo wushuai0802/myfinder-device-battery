@@ -105,6 +105,32 @@ namespace AtkBatteryTray {
         internal static Action<string,Graphics,string,RectangleF,Font,Color,StringFormat> TextRasterObserver=null;
         [ThreadStatic] static Bitmap activeClearTypeTarget;
         [ThreadStatic] static Graphics activeClearTypeGraphics;
+        static readonly object clearTypeFontGate=new object();
+        static readonly Dictionary<string,Font> clearTypeFonts=new Dictionary<string,Font>();
+        static CompactRenderer() {
+            AppDomain.CurrentDomain.ProcessExit+=delegate{ClearTypeFontCacheClear();};
+            AppDomain.CurrentDomain.DomainUnload+=delegate{ClearTypeFontCacheClear();};
+        }
+        static void ClearTypeFontCacheClear() {
+            lock(clearTypeFontGate) {
+                foreach(var kv in clearTypeFonts)kv.Value.Dispose();
+                clearTypeFonts.Clear();
+            }
+        }
+        static Font GetClearTypeFont(string family,float scaledPx,bool bold) {
+            string key=family+"|"+scaledPx.ToString("R",CultureInfo.InvariantCulture)+"|"+(bold?"B":"R");
+            lock(clearTypeFontGate) {
+                Font cached;
+                if(clearTypeFonts.TryGetValue(key,out cached))return cached;
+                if(clearTypeFonts.Count>=48) {
+                    foreach(var kv in clearTypeFonts)kv.Value.Dispose();
+                    clearTypeFonts.Clear();
+                }
+                var created=new Font(family,scaledPx,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);
+                clearTypeFonts[key]=created;
+                return created;
+            }
+        }
         sealed class ClearTypeScope:IDisposable {
             readonly Bitmap previousTarget;
             readonly Graphics previousGraphics;
@@ -136,10 +162,9 @@ namespace AtkBatteryTray {
                 float sy=1f;
                 using(var matrix=g.Transform){var m=matrix.Elements;if(m[3]>0)sy=m[3];}
                 float scaledPx=(float)Math.Max(1,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero));
-                using(var font=new Font(family,scaledPx,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel)) {
-                    var sz=TextRenderer.MeasureText(text,font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
-                    return sz.Width/sy;
-                }
+                var font=GetClearTypeFont(family,scaledPx,bold);
+                var sz=TextRenderer.MeasureText(text,font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
+                return sz.Width/sy;
             }
             var ink=InteractionLayout.LabelBounds(g,text,new RectangleF(0,0,2000,40),fontSize,bold,StringAlignment.Near,StringTrimming.None);
             return ink.IsEmpty?0f:ink.Right;
@@ -148,7 +173,9 @@ namespace AtkBatteryTray {
             var target=activeClearTypeTarget;
             if(target==null||!ReferenceEquals(g,activeClearTypeGraphics))return false;
             if(String.IsNullOrEmpty(text)||text.Length>4096||fontSize>16f||color.A!=255)return false;
-            if(target.PixelFormat!=PixelFormat.Format32bppPArgb&&target.PixelFormat!=PixelFormat.Format32bppArgb)return false;
+            if(target.PixelFormat!=PixelFormat.Format32bppPArgb)return false;
+            if(wrap&&(align!=StringAlignment.Near||trimming!=StringTrimming.None))return false;
+            if(!wrap&&trimming!=StringTrimming.EllipsisCharacter&&trimming!=StringTrimming.None)return false;
             if(g.CompositingMode!=CompositingMode.SourceOver||g.PageScale!=1f||(g.PageUnit!=GraphicsUnit.Display&&g.PageUnit!=GraphicsUnit.Pixel))return false;
             if(g.IsClipEmpty)return true;
             float sx,sy,tx,ty;
@@ -193,6 +220,7 @@ namespace AtkBatteryTray {
             } finally {target.UnlockBits(srcData);}
             if(!uniformOpaque||backColor.IsEmpty)return false;
             using(var patch=new Bitmap(clipRect.Width,clipRect.Height,PixelFormat.Format24bppRgb)) {
+                patch.SetResolution(g.DpiX,g.DpiY);
                 float scaledPx=(float)Math.Max(1,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero));
                 var flags=TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
                 if(wrap) {
@@ -204,8 +232,8 @@ namespace AtkBatteryTray {
                     else if(align==StringAlignment.Center)flags|=TextFormatFlags.HorizontalCenter;
                     else flags|=TextFormatFlags.Left;
                 }
-                using(var patchG=Graphics.FromImage(patch))
-                using(var font=new Font(family,scaledPx,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel)) {
+                var font=GetClearTypeFont(family,scaledPx,bold);
+                using(var patchG=Graphics.FromImage(patch)) {
                     patchG.Clear(backColor);
                     var localRect=new Rectangle(pxLeft-clipRect.X,pxTop-clipRect.Y,pxRight-pxLeft,pxBottom-pxTop);
                     TextRenderer.DrawText(patchG,text,font,localRect,color,backColor,flags);
@@ -213,8 +241,11 @@ namespace AtkBatteryTray {
                 var saved=g.Save();
                 try {
                     g.ResetTransform();
+                    g.PageUnit=GraphicsUnit.Pixel;
+                    g.PageScale=1f;
                     g.PixelOffsetMode=PixelOffsetMode.Default;
-                    g.DrawImageUnscaled(patch,clipRect.X,clipRect.Y);
+                    g.InterpolationMode=InterpolationMode.NearestNeighbor;
+                    g.DrawImage(patch,clipRect,0,0,patch.Width,patch.Height,GraphicsUnit.Pixel);
                 } finally {g.Restore(saved);}
             }
             return true;

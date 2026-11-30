@@ -143,7 +143,7 @@ namespace AtkBatteryTray {
             var target = ComputePhysicalSize(logicalSize, scale);
             var bmp = EnsureBuffer(target);
             using (var g = Graphics.FromImage(bmp))
-            using (CompactRenderer.BeginClearTypeSurface(bmp, g)) {
+            using (opacity == 255 ? CompactRenderer.BeginClearTypeSurface(bmp, g) : null) {
                 g.Clear(Color.Transparent);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;

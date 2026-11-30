@@ -268,6 +268,23 @@ static class VolumeMixerTests {
             Check(sessionMuteCalls >= 1 && lastMuteKey == "exe:c:\\apps\\cloudmusic.exe" && lastMuteVal && ctx.Audio.AppSessions[0].Muted,
                 "ToggleAppSessionMute dispatches session-mute command and updates mute state");
 
+            // 4d. Rapid interleaved volume + mute + cross-app commands must queue without overwriting each other
+            int prevVolCalls = sessionVolCalls, prevMuteCalls = sessionMuteCalls;
+            ctx.SelectAppSessionVolume("ep-headset", "exe:c:\\apps\\cloudmusic.exe", 61);
+            ctx.ToggleAppSessionMute("ep-headset", "exe:c:\\apps\\cloudmusic.exe", true);
+            ctx.SelectAppSessionVolume("ep-headset", "exe:c:\\apps\\chrome.exe", 22);
+            WaitUntil(delegate {
+                return !ctx.IsAudioBusy
+                    && sessionVolCalls >= prevVolCalls + 2
+                    && sessionMuteCalls >= prevMuteCalls + 1
+                    && sessionVols["exe:c:\\apps\\cloudmusic.exe"] == 61
+                    && sessionMutes["exe:c:\\apps\\cloudmusic.exe"]
+                    && sessionVols["exe:c:\\apps\\chrome.exe"] == 22;
+            }, 3000);
+            Check(sessionVols["exe:c:\\apps\\cloudmusic.exe"] == 61 && sessionMutes["exe:c:\\apps\\cloudmusic.exe"] && sessionVols["exe:c:\\apps\\chrome.exe"] == 22,
+                "FIFO session command queue preserves interleaved volume, mute, and cross-app commands without dropping writes");
+            sessionVols["exe:c:\\apps\\chrome.exe"] = 48;
+
             // 5. Render dark & light visual verification screenshots!
             string shotDir = Path.Combine(outputDir, "mixer-screenshots");
             Directory.CreateDirectory(shotDir);
@@ -356,13 +373,25 @@ static class VolumeMixerTests {
                 Check(File.Exists(file) && new FileInfo(file).Length > 1000, "rendered empty VolumeMixer screenshot");
             }
 
-            // C1b) Verify translucent surface safely falls back to grayscale AA without turning transparent pixels opaque
+            // C1b) Verify translucent surface safely falls back to grayscale AA without turning transparent pixels opaque,
+            // and mismatched bitmap DPI (144 vs 96) blits 1:1 without overflowing sentinel translucent border.
             using (var transBmp = new Bitmap(160, 40, PixelFormat.Format32bppPArgb))
             using (var transG = Graphics.FromImage(transBmp))
             using (CompactRenderer.BeginClearTypeSurface(transBmp, transG)) {
                 transG.Clear(Color.FromArgb(128, 30, 34, 42));
                 CompactRenderer.DrawLabel(transG, "半透明防彩边测试", new RectangleF(4, 4, 152, 32), 12f, false, Color.White, StringAlignment.Near);
                 Check(transBmp.GetPixel(155, 2).A == 128, "translucent background falls back safely without forcing opaque alpha block");
+            }
+            using (var dpiBmp = new Bitmap(180, 48, PixelFormat.Format32bppPArgb)) {
+                dpiBmp.SetResolution(144f, 144f);
+                using (var dpiG = Graphics.FromImage(dpiBmp))
+                using (CompactRenderer.BeginClearTypeSurface(dpiBmp, dpiG)) {
+                    dpiG.Clear(Color.FromArgb(128, 10, 20, 30));
+                    using (var solid = new SolidBrush(Color.FromArgb(255, 31, 31, 31))) dpiG.FillRectangle(solid, 10, 10, 150, 28);
+                    CompactRenderer.DrawLabel(dpiG, "DPI 1:1 边界防越界", new RectangleF(10, 10, 150, 28), 12f, false, Color.White, StringAlignment.Near);
+                }
+                Check(dpiBmp.GetPixel(9, 12).A == 128 && dpiBmp.GetPixel(161, 12).A == 128 && dpiBmp.GetPixel(20, 20).A == 255,
+                    "ClearType 1:1 pixel blit under mismatched bitmap DPI never overwrites adjacent sentinel pixels");
             }
 
             // C1c) Verify long app name + 2-digit session badge (x12) never overlaps title or percentage
