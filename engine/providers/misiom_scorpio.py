@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 import struct
+import sys
 import uuid
 
 from topology import physical_groups, usb_parent
@@ -25,6 +26,31 @@ _BATTERY_COMMAND = 0x87
 _BUFFER_SIZE = 128
 _BATTERY_REQUEST = struct.pack("<7I", 0x17, 0x43, 0x17, _BATTERY_COMMAND, 0, 0, 1).ljust(
     _BUFFER_SIZE, b"\0")
+_KERNEL32 = None
+
+
+def _get_kernel32():
+    global _KERNEL32
+    if _KERNEL32 is not None:
+        return _KERNEL32
+    if sys.platform != "win32":
+        return None
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+        ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel.CloseHandle.restype = wintypes.BOOL
+    kernel.DeviceIoControl.argtypes = [
+        wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ctypes.c_void_p,
+    ]
+    kernel.DeviceIoControl.restype = wintypes.BOOL
+    _KERNEL32 = kernel
+    return kernel
 
 
 def battery_level(reply):
@@ -35,33 +61,26 @@ def battery_level(reply):
 
 
 def _read_battery(path):
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    open_file = kernel.CreateFileW
-    open_file.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                          ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-    open_file.restype = wintypes.HANDLE
-    close = kernel.CloseHandle
-    close.argtypes = [wintypes.HANDLE]
-    close.restype = wintypes.BOOL
-    query = kernel.DeviceIoControl
-    query.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
-                      ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
-                      ctypes.c_void_p]
-    query.restype = wintypes.BOOL
-
-    handle = open_file(path, 0xC0000000, 3, None, 3, 0, None)
+    kernel = _get_kernel32()
+    if kernel is None:
+        return None
+    handle = kernel.CreateFileW(path, 0xC0000000, 3, None, 3, 0, None)
     if handle in (None, ctypes.c_void_p(-1).value):
         return None
     try:
+        # METHOD_NEITHER IOCTL: copy into a fresh mutable buffer so the driver
+        # can never mutate Python's module-level immutable request bytes.
+        request = ctypes.create_string_buffer(_BATTERY_REQUEST, _BUFFER_SIZE)
         reply = ctypes.create_string_buffer(_BUFFER_SIZE)
         returned = wintypes.DWORD()
-        if query(handle, _USB_CONTROL_IOCTL, _BATTERY_REQUEST, len(_BATTERY_REQUEST),
-                 reply, len(reply), ctypes.byref(returned), None):
+        if kernel.DeviceIoControl(
+                handle, _USB_CONTROL_IOCTL, request, _BUFFER_SIZE,
+                reply, _BUFFER_SIZE, ctypes.byref(returned), None):
             # The driver fills the output buffer even when bytesReturned is zero.
             return battery_level(reply.raw)
         return None
     finally:
-        close(handle)
+        kernel.CloseHandle(handle)
 
 
 def _control_paths(physical_ids):
@@ -70,7 +89,8 @@ def _control_paths(physical_ids):
         if not physical_ids:
             break
         for path in hidlist.windows_interface_paths(guid.bytes_le) or ():
-            if not path.startswith(_USB_PREFIX) or not path.endswith("\\" + reference):
+            lower = path.lower()
+            if not lower.startswith(_USB_PREFIX) or not lower.endswith("\\" + reference):
                 continue
             parent = usb_parent(path)
             if parent in physical_ids:
@@ -88,14 +108,21 @@ class MisiomScorpioProvider(Provider):
             if info.get("product_id") in PIDS
             and (info.get("product_string") or "").strip().casefold() == _PRODUCT
         ]
-        physical_ids = {key for key in physical_groups(devices) if key.startswith("pnp:usb\\")}
+        groups = {
+            key: items for key, items in physical_groups(devices).items()
+            if key.startswith("pnp:usb\\")
+        }
+        if not groups:
+            return []
         results = []
-        for physical_id, paths in _control_paths(physical_ids).items():
+        for physical_id, paths in _control_paths(set(groups)).items():
             if len(paths) != 1:
                 continue
+            pid = groups[physical_id][0]["product_id"]
             level = _read_battery(next(iter(paths)))
             if level is not None:
                 results.append(DeviceStatus(
-                    f"misiom:{physical_id}", PIDS[0x7015], level, source=self.name,
-                    kind="headset", charging_known=False, physical_id=physical_id))
+                    f"misiom:{physical_id}", PIDS[pid], level, source=self.name,
+                    kind="headset", charging_known=False,
+                    physical_id=physical_id, verification_level="C"))
         return results

@@ -29,8 +29,8 @@ def entry(pid=0x3002, physical=r"pnp:usb\vid_36b0&pid_3002\6&pmo&0&1", **changes
     return info
 
 
-def rdr_reply(cmd, payload=b"", offset=0, status=0x55):
-    buf = bytearray(64)
+def rdr_reply(cmd, payload=b"", offset=0, status=0x55, payload_bytes=64):
+    buf = bytearray(payload_bytes)
     buf[0] = 0xAA
     buf[1] = cmd
     buf[2] = offset & 0xFF
@@ -40,8 +40,8 @@ def rdr_reply(cmd, payload=b"", offset=0, status=0x55):
     return bytes(buf)
 
 
-def dev_info_payload(kb_type=101):
-    e = bytearray(56)
+def dev_info_payload(kb_type=101, payload_len=56):
+    e = bytearray(payload_len)
     e[11] = kb_type
     return bytes(e)
 
@@ -67,6 +67,8 @@ class FakeHid:
                 return len(data) if bus.write_result is None else bus.write_result
 
             def read(self, size, timeout):
+                if timeout == 0:
+                    return b""
                 bus.reads.append((self.path, size, timeout))
                 bus.now += (min(bus.read_ms, timeout) if bus.frames else timeout) / 1000
                 value = bus.frames.pop(0) if bus.frames else b""
@@ -140,6 +142,8 @@ class PmoKeyboardTests(unittest.TestCase):
         bad_inventories = [
             [entry(input_report_length=257, output_report_length=257,
                    input_report_sizes={"0": 257}, output_report_sizes={"0": 257})],
+            [entry(input_report_length=33, output_report_length=65,
+                   input_report_sizes={"0": 33}, output_report_sizes={"0": 65})],
             [entry(input_report_sizes=None)],
             [entry(physical="collection:fallback")],
             [entry(path=b"a"), entry(path=b"b")],
@@ -149,6 +153,39 @@ class PmoKeyboardTests(unittest.TestCase):
                 self.assertEqual(P.PmoKeyboardProvider().poll(), [])
                 self.assertEqual(bus.opened, [])
                 self.assertEqual(bus.writes, [])
+
+    def test_wave75_33b_24g_capture_falls_back_to_echoed_vid_pid(self):
+        # Exact #1288/#1289 real-hardware 33B/32B capture: Wave75 36B0:3002 reading 89%.
+        info_33 = entry(
+            input_report_length=33,
+            output_report_length=33,
+            input_report_sizes={"0": 33},
+            output_report_sizes={"0": 33},
+        )
+        start_reply = bytes.fromhex("aa 10 00 00 1a 00 00 55") + bytes(24)
+        devinfo_reply = bytes.fromhex(
+            "aa 12 00 00 1a 00 00 55 aa bb b0 36 09 30 02 01 03 01 00 00"
+        ) + bytes(12)
+        bat_reply = bytes.fromhex("aa 30 00 00 18 00 00 55 59 00") + bytes(22)
+        provider = P.PmoKeyboardProvider()
+        with fixture([start_reply, devinfo_reply, bat_reply], [info_33]) as bus:
+            statuses = provider.poll()
+        self.assertEqual(len(statuses), 1)
+        st = statuses[0]
+        self.assertEqual((st.name, st.level, st.charging, st.kind, st.verification_level),
+                         ("PMO Wave75", 89, False, "keyboard", "C"))
+        self.assertTrue(all(len(pkt) == 33 for _, pkt in bus.writes))
+        self.assertEqual([pkt[2] for _, pkt in bus.writes],
+                         [P.CMD_START_COMM, P.CMD_GET_DEVICEINFO, P.CMD_GET_BATTERY_STATUS, P.CMD_STOP_COMM])
+        self.assertEqual(bus.writes[1][1][5], 0x1A)
+        self.assertEqual(bus.writes[2][1][5], 0x18)
+        self.assertTrue(all(size == 32 for _, size, _ in bus.reads))
+
+        # Unknown VID/PID echo with keyboardType=0 must still reject.
+        unknown_reply = bytes.fromhex(
+            "aa 12 00 00 1a 00 00 55 aa bb b0 36 ff 99 02 01 03 01 00 00"
+        ) + bytes(12)
+        self.assertIsNone(P.parse_device_info_model(unknown_reply, payload_bytes=32))
 
 
 if __name__ == "__main__":

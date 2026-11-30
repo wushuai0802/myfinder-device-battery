@@ -112,6 +112,8 @@ class FakeBus:
                 return self.d.write(data)
 
             def read(self, n, timeout_ms=0):
+                if timeout_ms == 0:
+                    return []
                 return self.d.read(timeout_ms)
 
             def close(self):
@@ -299,6 +301,68 @@ class CenturionTest(unittest.TestCase):
         entries = issue_103_entries(0x0AFB) + [dict(issue_103_entries()[0])]
         self.assertEqual(self.poll(rx, entries), [])
         self.assertEqual(rx.writes, [])
+
+    def test_g522_uses_50_23_prefix_direct_root_lookup_and_disconnect_events(self):
+        prefix = L.G522_PREFIX
+
+        class G522Receiver(Receiver):
+            def write(self, data):
+                data = list(data)
+                self.writes.append(data)
+                p = L.payload_of(data, prefix=prefix)
+                if p[0] == 3 and p[1] == 0x11:
+                    sub = p[4:4 + (p[2] << 8 | p[3])]
+                    self.queue.append(L.frame([3, 0x11], prefix=prefix))
+                    if self.mode == "disconnect":
+                        self.queue.append(L.frame([3, 0x00, 0x00, 0x00], prefix=prefix))
+                        return len(data)
+                    if self.mode == "off":
+                        return len(data)
+                    idx, fn = sub[1], sub[2] & 0xF0
+                    d = self.answer(self.hs, idx, fn, sub[3:])
+                    self.queue.append(L.frame([3, 0x10, 0, 3 + len(d), 0x00, idx, sub[2]] + d, prefix=prefix))
+                else:
+                    d = self.answer(self.RX, p[0], p[1] & 0xF0, p[2:])
+                    self.queue.append(L.frame([p[0], p[1]] + (d or []), prefix=prefix))
+                return len(data)
+
+        g522_entry = {
+            "vendor_id": 0x046D,
+            "product_id": 0x0B18,
+            "interface_number": 3,
+            "usage_page": 0xFFA0,
+            "usage": 0x0001,
+            "path": b"ffa0",
+            "physical_id": r"pnp:usb\vid_046d&pid_0b18\0001",
+            "product_string": "G522 LIGHTSPEED - Wireless Mode",
+            "input_report_length": 64,
+            "output_report_length": 64,
+            "input_report_sizes": {"80": 64},
+            "output_report_sizes": {"80": 64},
+        }
+        rx = G522Receiver(self.clock, level=74, state=1)
+        res = self.poll(rx, [g522_entry])
+        self.assertEqual(len(res), 1)
+        st = res[0]
+        self.assertEqual((st.name, st.level, st.charging, st.charging_known, st.verification_level),
+                         ("Logitech G522 LIGHTSPEED", 74, True, True, "C"))
+        self.assertEqual(len(rx.writes), 3)  # Root->Bridge, Bridge Root->Battery, Battery
+        self.assertTrue(all(tuple(w[:2]) == prefix for w in rx.writes))
+
+        # Disconnect event drops card cleanly.
+        rx.mode = "disconnect"
+        self.assertEqual(self.poll(rx, [g522_entry]), [])
+
+        # Unproven descriptor, unresolved parent, or duplicate collection must never open.
+        for bad in (
+            [dict(g522_entry, input_report_sizes=None)],
+            [dict(g522_entry, output_report_sizes={"81": 64})],
+            [dict(g522_entry, physical_id="collection:unknown")],
+            [g522_entry, dict(g522_entry, path=b"ffa0-dup")],
+        ):
+            rx2 = G522Receiver(self.clock, level=74)
+            self.assertEqual(self.poll(rx2, bad), [])
+            self.assertEqual(rx2.writes, [])
 
 
 if __name__ == "__main__":

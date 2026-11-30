@@ -224,11 +224,15 @@ def build_index(root=None, *, engine_root=None):
                 if module == "pulsar" and table == "NANO_PIDS" and table not in source.values:
                     continue  # Older external snapshots predate the BITMOUSE reader.
                 # Each table has an explicit VID relation, not a cross product.
-                if module in ("mchose_headset", "mchose_by_keyboard", "vgn_beiying", "betop", "hyperx_stinger_core"):
+                if module in ("astro", "mchose_headset", "mchose_by_keyboard", "vgn_beiying", "betop", "hyperx_stinger_core"):
                     for key, value in source.table(table):
                         identity = source.literal(key)
                         # Older snapshots used one VID and integer PID keys.
-                        vid, pid = identity if isinstance(identity, list) else (source.get("VID"), identity)
+                        if isinstance(identity, list):
+                            vid, pid = identity
+                        else:
+                            vid = source.get("ASTRO_VID") if "ASTRO_VID" in source.values else source.get("VID")
+                            pid = identity
                         add(module, vid, pid, source.name(value), default_kind)
                     continue
                 if module == "mchose":

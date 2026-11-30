@@ -1,48 +1,32 @@
-"""Logitech G PRO X 2 LIGHTSPEED headset (046D:0AF7) over its receiver, without G HUB.
+"""Logitech Centurion headsets (G PRO X 2 LIGHTSPEED 046D:0AF7 & G522 LIGHTSPEED 046D:0B18).
 
-This headset does not use HID++ on the receiver's ff43 collection (logitech.py). Sources,
+These headsets do not use HID++ on the receiver's ff43 collection (logitech.py). Sources,
 which agree on everything below except where noted:
   * pwr-Solaar/Solaar at e7304c4: lib/logitech_receiver/base.py (framing),
     device.py (centurion_bridge_request), centurion.py (battery), and
     docs/devices/PRO X 2 LIGHTSPEED 0AF7.text, a dump of a real headset: receiver
     features 0 Root, 1 FeatureSet, 2 0x0100, 3 CentPP bridge, 4 0x010A; headset
     feature 4 = 0x0104 battery.
-  * Sapd/HeadsetControl at 25dadae: lib/devices/logitech_gpro_x2_lightspeed.hpp and
+  * Sapd/HeadsetControl: lib/devices/logitech_gpro_x2_lightspeed.hpp,
+    lib/devices/logitech_g522_lightspeed.hpp, and
     lib/devices/protocols/logitech_centurion_protocol.hpp ("Centurion").
 
-  * the vendor collection usage page 0xFFA0 / usage 0x0001 (interface 3), 64-byte
-    output and input reports with report id 0x51.
-  * a frame: 51 <len> <flags> <payload...>, len = payload length + 1; the payload of a
-    received frame is frame[3 : 2 + len].
-  * a direct request to the receiver: payload <feature index> <function | sw id> <params>,
-    sw id 1, and len counts only these bytes, as in Solaar (HeadsetControl frames a
-    zero-padded 64-byte buffer, len 0x41). The reply echoes the first two bytes; its
-    data is payload[2:]. An error reply is ff <feature index> <function> <code>.
-  * feature discovery on the receiver: Root (index 0) function 0 with the id 0x0001
-    gives the FeatureSet index; FeatureSet function 0 gives the count and function 0x10
-    <n> the id of feature n (data[1:3]). The CenturionBridge (0x0003) is how the
-    headset is reached.
-  * a bridge request: payload <bridge index> 0x11 <size hi> <size lo> <sub-message>,
-    sub-message 00 <feature index> <function | sw id> <params>. The receiver first
-    acknowledges (bridge index, 0x11); the headset's answer is (bridge index, 0x10),
-    then 2 size bytes, 00, the feature index (0xFF = rejected), the echoed function byte,
-    and the data.
-  * the same discovery through the bridge gives the headset's own features. The battery
-    is CenturionBatterySoc (0x0104), function 0: data[0] = percent, data[2] = charging
-    state: 0 discharging, 1 charging, 2 charging over USB, 3 charge complete (Solaar;
-    HeadsetControl names only 1 and 2). 1-3 mean the headset is on the cable.
-  * firmware without 0x0104: HeadsetControl's fixed request 51 08 00 03 1a 00 03 00 04 0a.
-    Up to 4 replies: 51 03 ... is an acknowledgement, 51 05 with byte 6 = 00 means the
-    headset is off, and the battery reply is 51 0b ... with byte 8 = 04: byte 10 percent,
-    byte 12 = 02 charging.
+  * G PRO X 2 LIGHTSPEED (046D:0AF7): vendor collection 0xFFA0:0x0001, 64-byte output and
+    input reports with 1-byte prefix [0x51] (`51 <len> <flags> <payload...>`).
+  * G522 LIGHTSPEED (046D:0B18, #1285/#1286): vendor collection 0xFFA0:0x0001, strictly
+    gated on resolved USB parent, unique FFA0:0001 collection, and runtime descriptor
+    proof of bidirectional 64-byte report ID 0x50 (`{"80": 64}`); uses 2-byte prefix
+    [0x50, 0x23] (`50 23 <len> <flags> <payload...>`) and direct Root.getFeature lookups
+    (0x0003 bridge, 0x0104 CenturionBatterySoc) plus bridge disconnect event detection.
 
-Every request reads: discovery lists features and the battery request reads the level.
-No function that changes a setting is sent. A level above 100 is refused.
+Every request reads: discovery lists/looks up features and the battery request reads the
+level. No function that changes a setting is sent. A level above 100 is refused.
 """
 from __future__ import annotations
 
+import re
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 try:
     import hid
@@ -53,10 +37,17 @@ from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
 LOGITECH_VID = 0x046D
-PIDS = {0x0AF7: "Logitech G PRO X 2 LIGHTSPEED"}
+G522_PID = 0x0B18
+PIDS = {
+    0x0AF7: "Logitech G PRO X 2 LIGHTSPEED",
+    G522_PID: "Logitech G522 LIGHTSPEED",
+}
 USAGE_PAGE, USAGE = 0xFFA0, 0x0001
 
 REPORT_ID = 0x51
+G522_REPORT_ID = 0x50
+DEFAULT_PREFIX = (REPORT_ID,)
+G522_PREFIX = (G522_REPORT_ID, 0x23)
 FRAME_SIZE = 64
 SOFTWARE_ID = 0x01
 BRIDGE_SEND = 0x10               # function of a bridge send and of its message event
@@ -77,31 +68,79 @@ class Offline(Exception):
     """The headset is off or out of range: the receiver answers, the headset does not."""
 
 
-def frame(payload: List[int], flags: int = 0) -> List[int]:
+def _valid_g522_parent(physical: object) -> bool:
+    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+        return False
+    return re.fullmatch(
+        r"pnp:usb\\vid_046d&pid_0b18(?:&rev_[0-9a-f]{4})?(?:&mi_[0-9a-f]{2})?\\[^\\\s]+",
+        physical,
+        re.I | re.ASCII,
+    ) is not None
+
+
+def g522_matches_collection(info: dict) -> bool:
+    return (
+        info.get("vendor_id") == LOGITECH_VID
+        and info.get("product_id") == G522_PID
+        and (info.get("usage_page"), info.get("usage")) == (USAGE_PAGE, USAGE)
+    )
+
+
+def g522_reports_proven(info: dict) -> bool:
+    key = str(G522_REPORT_ID)
+    in_sizes = info.get("input_report_sizes")
+    out_sizes = info.get("output_report_sizes")
+    return (
+        info.get("input_report_length") == FRAME_SIZE
+        and info.get("output_report_length") == FRAME_SIZE
+        and isinstance(in_sizes, dict) and in_sizes.get(key) == FRAME_SIZE
+        and isinstance(out_sizes, dict) and out_sizes.get(key) == FRAME_SIZE
+    )
+
+
+def frame(payload: List[int], flags: int = 0, prefix: Sequence[int] = DEFAULT_PREFIX) -> List[int]:
+    header = len(prefix)
     out = [0] * FRAME_SIZE
-    out[0], out[1], out[2] = REPORT_ID, len(payload) + 1, flags
-    for i, b in enumerate(payload[:FRAME_SIZE - 3]):
-        out[3 + i] = b
+    for i, b in enumerate(prefix):
+        out[i] = b
+    out[header] = len(payload) + 1
+    out[header + 1] = flags
+    for i, b in enumerate(payload[:FRAME_SIZE - header - 2]):
+        out[header + 2 + i] = b
     return out
 
 
-def direct_frame(feature_index: int, function: int, params=()) -> List[int]:
-    return frame([feature_index, (function & 0xF0) | SOFTWARE_ID] + list(params))
+def direct_frame(
+    feature_index: int,
+    function: int,
+    params=(),
+    prefix: Sequence[int] = DEFAULT_PREFIX,
+) -> List[int]:
+    return frame([feature_index, (function & 0xF0) | SOFTWARE_ID] + list(params), prefix=prefix)
 
 
-def bridge_frame(bridge_index: int, sub_index: int, function: int, params=()) -> List[int]:
+def bridge_frame(
+    bridge_index: int,
+    sub_index: int,
+    function: int,
+    params=(),
+    prefix: Sequence[int] = DEFAULT_PREFIX,
+) -> List[int]:
     sub = [0x00, sub_index, (function & 0xF0) | SOFTWARE_ID] + list(params)
-    return frame([bridge_index, BRIDGE_SEND | SOFTWARE_ID, (len(sub) >> 8) & 0x0F,
-                  len(sub) & 0xFF] + sub)
+    return frame(
+        [bridge_index, BRIDGE_SEND | SOFTWARE_ID, (len(sub) >> 8) & 0x0F, len(sub) & 0xFF] + sub,
+        prefix=prefix,
+    )
 
 
-def payload_of(r) -> Optional[List[int]]:
-    if not r or len(r) < 4 or r[0] != REPORT_ID:
+def payload_of(r, prefix: Sequence[int] = DEFAULT_PREFIX) -> Optional[List[int]]:
+    header = len(prefix)
+    if not r or len(r) < header + 3 or tuple(r[:header]) != tuple(prefix):
         return None
-    n = r[1]
-    if n <= 1 or n + 2 > len(r):
+    n = r[header]
+    if n <= 1 or n + header + 1 > len(r):
         return None
-    return list(r[3:2 + n])
+    return list(r[header + 2:header + 1 + n])
 
 
 def parse_battery(data) -> Optional[Tuple[int, bool]]:
@@ -136,12 +175,27 @@ class LogitechCenturionProvider(Provider):
             if r:
                 yield r
 
-    def _direct(self, dev, feature_index: int, function: int, params=()) -> List[int]:
+    def _direct(
+        self,
+        dev,
+        feature_index: int,
+        function: int,
+        params=(),
+        *,
+        prefix: Sequence[int] = DEFAULT_PREFIX,
+        detect_disconnect: bool = False,
+        bridge_index: Optional[int] = None,
+    ) -> List[int]:
         fn_sw = (function & 0xF0) | SOFTWARE_ID
-        self._write(dev, direct_frame(feature_index, function, params))
+        self._write(dev, direct_frame(feature_index, function, params, prefix=prefix))
         for r in self._replies(dev):
-            p = payload_of(r)
+            p = payload_of(r, prefix=prefix)
             if not p or len(p) < 2:
+                continue
+            if (detect_disconnect and bridge_index is not None and len(p) >= 4
+                    and p[0] == bridge_index and p[1] == 0x00 and p[2] == 0x00):
+                if p[3] == 0x00:
+                    raise Offline("bridge reported headset disconnected")
                 continue
             if p[0] == 0xFF and len(p) >= 3 and p[1] == feature_index and p[2] == fn_sw:
                 raise ValueError(f"receiver feature {feature_index:#04x}: error "
@@ -150,13 +204,29 @@ class LogitechCenturionProvider(Provider):
                 return p[2:]
         raise TimeoutError(f"no reply from receiver feature {feature_index:#04x}")
 
-    def _bridge(self, dev, bridge: int, sub_index: int, function: int, params=()) -> List[int]:
+    def _bridge(
+        self,
+        dev,
+        bridge: int,
+        sub_index: int,
+        function: int,
+        params=(),
+        *,
+        prefix: Sequence[int] = DEFAULT_PREFIX,
+        detect_disconnect: bool = False,
+    ) -> List[int]:
         fn_sw = (function & 0xF0) | SOFTWARE_ID
-        self._write(dev, bridge_frame(bridge, sub_index, function, params))
+        self._write(dev, bridge_frame(bridge, sub_index, function, params, prefix=prefix))
         acked = False
         for r in self._replies(dev):
-            p = payload_of(r)
-            if not p or len(p) < 2 or p[0] != bridge or (p[1] >> 4) != (BRIDGE_SEND >> 4):
+            p = payload_of(r, prefix=prefix)
+            if not p or len(p) < 2 or p[0] != bridge:
+                continue
+            if detect_disconnect and len(p) >= 4 and p[1] == 0x00 and p[2] == 0x00:
+                if p[3] == 0x00:
+                    raise Offline("bridge reported headset disconnected")
+                continue
+            if (p[1] >> 4) != (BRIDGE_SEND >> 4):
                 continue
             if (p[1] & 0x0F) == SOFTWARE_ID:
                 acked = True                  # the receiver took the message
@@ -199,6 +269,23 @@ class LogitechCenturionProvider(Provider):
                           + ", ".join(f"{f:04x}@{i}" for f, i in sorted(features.items())))
         return bridge, features
 
+    def _discover_by_id(self, dev, prefix: Sequence[int]) -> Tuple[int, Dict[int, int]]:
+        bridge_ids = [FEATURE_BRIDGE >> 8, FEATURE_BRIDGE & 0xFF]
+        res = self._direct(dev, FEATURE_ROOT, 0x00, bridge_ids, prefix=prefix)
+        if not res or res[0] == 0:
+            raise ValueError("receiver: no Centurion bridge")
+        bridge = res[0]
+        bat_ids = [FEATURE_BATTERY >> 8, FEATURE_BATTERY & 0xFF]
+        bat = self._bridge(
+            dev, bridge, FEATURE_ROOT, 0x00, bat_ids,
+            prefix=prefix, detect_disconnect=True,
+        )
+        if not bat or bat[0] == 0:
+            raise ValueError("headset: no Centurion battery feature 0104")
+        features = {FEATURE_BATTERY: bat[0]}
+        self._diag.append(f"  bridge index {bridge}, battery 0104@{bat[0]}")
+        return bridge, features
+
     def _legacy(self, dev) -> Optional[Tuple[int, bool]]:
         self._write(dev, LEGACY_REQUEST + [0] * (FRAME_SIZE - len(LEGACY_REQUEST)))
         seen = 0
@@ -215,7 +302,9 @@ class LogitechCenturionProvider(Provider):
                 break
         return None
 
-    def _read(self, path: bytes) -> Optional[Tuple[int, bool]]:
+    def _read(self, path: bytes, pid: int = 0x0AF7) -> Optional[Tuple[int, bool]]:
+        is_g522 = pid == G522_PID
+        prefix = G522_PREFIX if is_g522 else DEFAULT_PREFIX
         dev = hid.device()
         try:
             dev.open_path(path)
@@ -223,16 +312,25 @@ class LogitechCenturionProvider(Provider):
             self._diag.append(f"  open: {e}")
             return None
         try:
+            if is_g522:
+                for _ in range(16):
+                    if not dev.read(FRAME_SIZE, 0):
+                        break
             known = self._features.get(path)
             if known is None:
-                known = self._discover(dev)
+                known = self._discover_by_id(dev, prefix) if is_g522 else self._discover(dev)
                 self._features[path] = known
             bridge, features = known
             index = features.get(FEATURE_BATTERY)
             if index is None:
+                if is_g522:
+                    return None
                 self._diag.append("  no battery feature 0104: the fixed legacy request")
                 return self._legacy(dev)
-            data = self._bridge(dev, bridge, index, 0x00)
+            data = self._bridge(
+                dev, bridge, index, 0x00,
+                prefix=prefix, detect_disconnect=is_g522,
+            )
             self._diag.append(f"  battery 0104@{index}: {hexdump(data, 4)}")
             return parse_battery(data)
         finally:
@@ -252,15 +350,24 @@ class LogitechCenturionProvider(Provider):
             log.warning("hid.enumerate(logitech centurion): %s", e)
             return []
         out: List[DeviceStatus] = []
+        g522_groups: Dict[str, List[dict]] = {}
         for d in infos:
-            name = PIDS.get(d["product_id"])
+            pid = d["product_id"]
+            name = PIDS.get(pid)
             if name is None or (d.get("usage_page"), d.get("usage")) != (USAGE_PAGE, USAGE):
                 continue
-            key = f"logitech-centurion:{d['product_id']:04x}"
-            self._diag.append(f"[Logitech] pid={d['product_id']:04x} '{name}' "
+            if pid == G522_PID:
+                physical = d.get("physical_id")
+                if not _valid_g522_parent(physical):
+                    self._diag.append("G522 USB parent unresolved: nothing sent")
+                    continue
+                g522_groups.setdefault(physical, []).append(d)
+                continue
+            key = f"logitech-centurion:{pid:04x}"
+            self._diag.append(f"[Logitech] pid={pid:04x} '{name}' "
                               f"iface={d.get('interface_number')} {USAGE_PAGE:04x}:{USAGE:04x}")
             try:
-                res = self._read(d["path"])
+                res = self._read(d["path"], pid)
             except Offline as e:
                 self._diag.append(f"  {e}")
                 res = None
@@ -273,6 +380,36 @@ class LogitechCenturionProvider(Provider):
                 level, charging = res
                 out.append(DeviceStatus(key, name, level, charging, True, "logitech",
                                         kind="headset"))
+
+        for physical, candidates in sorted(g522_groups.items()):
+            if len(candidates) != 1 or not candidates[0].get("path"):
+                self._diag.append("G522 FFA0:0001 collection missing or ambiguous: nothing sent")
+                continue
+            d = candidates[0]
+            if not g522_reports_proven(d):
+                self._diag.append("G522 FFA0:0001 report 0x50/64 unproven: nothing sent")
+                continue
+            key = f"logitech-centurion:{physical}"
+            name = PIDS[G522_PID]
+            self._diag.append(f"[Logitech] pid={G522_PID:04x} '{name}' "
+                              f"iface={d.get('interface_number')} {USAGE_PAGE:04x}:{USAGE:04x}")
+            try:
+                res = self._read(d["path"], G522_PID)
+            except Offline as e:
+                self._diag.append(f"  {e}")
+                res = None
+            except (TimeoutError, ValueError, OSError, IOError, IndexError) as e:
+                self._diag.append(f"  {e}")
+                self._features.pop(d["path"], None)
+                res = None
+            if res is not None:
+                level, charging = res
+                out.append(DeviceStatus(
+                    key, name, level, charging, True, "logitech",
+                    kind="headset", physical_id=physical,
+                    connection_known=True, charging_known=True,
+                    verification_level="C",
+                ))
         return out
 
     def diagnostics(self) -> List[str]:
