@@ -119,8 +119,13 @@ FB3E_ID = (0x3554, 0xFB3E)
 FB3E_KEY_PREFIX = "pulsar:3554fb3e:"
 FB49_ID = (0x3554, 0xFB49)
 FB49_KEY_PREFIX = "pulsar:3554fb49:"
+FB50_ID = (0x3554, 0xFB50)
+FB50_KEY_PREFIX = "pulsar:3554fb50:"
 F3_MASTERGT_ID = (0x391D, 0x1A1A)
 F3_MASTERGT_KEY_PREFIX = "pulsar:391d1a1a:"
+VGN_F1_STRICT_IDS = frozenset((
+    FB50_ID,  # #509 user hardware capture (50%->95% charging->100% full) + official VGN HUB vgn-f1-pm
+))
 VGN_Y2_STRICT_IDS = frozenset((
     FB49_ID,
     (0x3554, 0xFB4A),
@@ -146,6 +151,7 @@ STRICT_REPORT8_PREFIXES = {
     **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in (VGN_Y2_STRICT_IDS | THUNDEROBOT_STRICT_IDS | AULA_STRICT_IDS)},
     FB3E_ID: FB3E_KEY_PREFIX,
     FB49_ID: FB49_KEY_PREFIX,
+    FB50_ID: FB50_KEY_PREFIX,
     F3_MASTERGT_ID: F3_MASTERGT_KEY_PREFIX,
 }
 _GENERIC_RECEIVER_NAMES = frozenset((
@@ -241,6 +247,7 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xFB49: "VGN DragonFly F2 Ultra+",  # #1217; official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB4A: "VGN UFO Pro",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB4B: "VGN UFO Ultra",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0xFB50: "VGN DragonFly F1 SE",  # #509 user capture (50%->95% chg->100%) + official VGN HUB vgn-f1-pm; C / 用户实机验证
         0xFB52: "VGN Y2 Master",  # #792; official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB54: "VGN Y2 Pro Max",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB58: "VGN Dragonfly 3 Master",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
@@ -996,6 +1003,20 @@ def parse_fb49_power(raw):
     return (parsed[0], False) if parsed is not None else None
 
 
+def parse_fb50_power(raw):
+    """VGN DragonFly F1 SE (3554:FB50, #509) strict CompX reply with verified charging flag."""
+    if (not isinstance(raw, (list, tuple, bytes, bytearray)) or len(raw) != PAYLOAD_LEN
+            or any(type(v) is not int or not 0 <= v <= 255 for v in raw)
+            or list(raw) == make_request()
+            or bytes(raw[2:6]) != b"\0\0\0\x02"
+            or raw[POWER_INDEX] not in (0, 1)):
+        return None
+    parsed = parse_link8k_power(raw)
+    if parsed is None or (parsed[0] == 0 and not parsed[1]):
+        return None
+    return parsed
+
+
 def voltage_mv(r) -> Optional[int]:
     if not r or len(r) < VOLTAGE_SLICE[1]:
         return None
@@ -1192,7 +1213,13 @@ class PulsarProvider(Provider):
                         continue
                     key = STRICT_REPORT8_PREFIXES[(vid, pid)] + d["physical_id"]
                     present.add(key)
-                    if (vid, pid) in VGN_Y2_STRICT_IDS or (vid, pid) in THUNDEROBOT_STRICT_IDS or (vid, pid) in AULA_STRICT_IDS:
+                    if (vid, pid) in VGN_F1_STRICT_IDS:
+                        product_name = str(d.get("product_string") or "").strip()
+                        name = (product_name if product_name
+                                and product_name.casefold() not in _GENERIC_RECEIVER_NAMES
+                                else pids[pid])
+                        parse_reply = parse_fb50_power
+                    elif (vid, pid) in VGN_Y2_STRICT_IDS or (vid, pid) in THUNDEROBOT_STRICT_IDS or (vid, pid) in AULA_STRICT_IDS:
                         product_name = str(d.get("product_string") or "").strip()
                         if (vid, pid) == FB49_ID and product_name:
                             name = product_name
@@ -1276,7 +1303,8 @@ class PulsarProvider(Provider):
                 out.append(DeviceStatus(key, name, level, on_cable, True, "pulsar",
                                         kind="mouse", dpi=dpi, dpi_target=target,
                                         physical_id=d["physical_id"] if strict_r8 else "",
-                                        charging_known=False if strict_r8 else None,
+                                        charging_known=(True if (vid, pid) in VGN_F1_STRICT_IDS
+                                                        else (False if strict_r8 else None)),
                                         model_source="pack" if pack_model else "builtin"))
         # A mouse that stopped answering is not necessarily a mouse that went away
         # (idle it stops answering - see the docstring), so its last reading stays
@@ -1296,7 +1324,8 @@ class PulsarProvider(Provider):
                 out.append(DeviceStatus(key, name, level, charging, False, "pulsar",
                                         kind="mouse", wake_on_input=True,
                                         physical_id=key[len(matched_prefix):] if matched_prefix else "",
-                                        charging_known=False if matched_prefix else None))
+                                        charging_known=(True if matched_prefix == FB50_KEY_PREFIX
+                                                        else (False if matched_prefix else None))))
             else:
                 del self._last[key]
         return out

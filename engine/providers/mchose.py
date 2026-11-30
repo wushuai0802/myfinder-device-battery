@@ -156,6 +156,14 @@ V3_WINDOWS_REPORT_PRODUCTS = frozenset({
     "MCHOSE A7 V3 Ultra",
     "MCHOSE A7 V3 Ultra+",
     "MCHOSE A7 V3-X",
+    "MCHOSE A7 V3 Magnetic",
+    "MCHOSE K7 V2 Pro",
+    "MCHOSE K7 V2 Pro+",
+    "MCHOSE K7 V2 Ultra",
+    "MCHOSE K7 V2 Ultra+",
+    "MCHOSE K5 Pro",
+    "MCHOSE K5 Ultra",
+    "MCHOSE R7 Ultra",
 })
 V3_USAGE = (0xFF01, 0x0001)
 V3_ALTERNATE_USAGE = (0xFF0B, 0x00C4)  # 1018 only; actual #493 placement unknown.
