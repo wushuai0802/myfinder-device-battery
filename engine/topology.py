@@ -1035,6 +1035,17 @@ def discover(paths, excluded=(), *, full=False):
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = (info.get("input_report_sizes") == {"0": 33}
                                  and info.get("output_report_sizes") == {"0": 33})
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
+                        0x260D, 0x1175, 0xFF02, 0x0002)
+                    and info.get("interface_number") == 1
+                    and info.get("product_string") == "DAREU Receiver"
+                    and info.get("manufacturer_string") == "Compx"
+                    and caps.input == caps.output == 17):
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                caps_complete = (info.get("input_report_sizes") == {"8": 17}
+                                 and info.get("output_report_sizes") == {"8": 17})
             if caps_complete and info.get("input_report_sizes") is None:
                 # Architecture v2: a declarative family asks for per-report
                 # proof only on its own identities and vendor-page collections.
