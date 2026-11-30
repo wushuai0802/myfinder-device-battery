@@ -70,7 +70,7 @@ TABLES = {
     "asus_azoth": ("PIDS",), "mchose_g3v2": ("PIDS",),
     "eweadn_x23": ("PIDS",), "eweadn_x87": ("PIDS",),
     "weikav_nut75": ("PIDS",), "veekos_shine60": ("PIDS",),
-    "aula_mouse": ("PIDS",), "aula_keyboard": ("PIDS",),
+    "aula_mouse": ("PIDS",), "aula_keyboard": ("PIDS",), "aula_f87v2c": ("PIDS",),
     "lingbao": ("PIDS",),
     "vgn_beiying": ("PIDS",),
     "vgn_v4_keyboard": ("PIDS",),
@@ -272,7 +272,12 @@ def build_index(root=None, *, engine_root=None):
             # branch of aula_keyboard. Its shared 05AC:024F identity stays out
             # of the generic triage index so other keyboards with that PID are
             # never presented as supported by static enumeration.
-            if module in SINGLE:
+            if module == "aula_f87v2c":
+                # Second receiver (Sonix/HFD dongle) shares this reader but has
+                # its own vendor and product ID, so index it explicitly.
+                vendors[module].add(0x0C45)
+                add(module, 0x0C45, 0xFEFC, "AULA F87 Pro V2 C 2.4G 接收器", "keyboard")
+            elif module in SINGLE:
                 vid = next(iter(vendors[module]))
                 name = (readers[module]["name"] if module == "barracuda" else source.get("NAME"))
                 add(module, vid, source.get("PID"), name, default_kind)
