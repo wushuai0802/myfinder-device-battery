@@ -323,7 +323,7 @@ namespace AtkBatteryTray {
             Color hostBg = Parent != null ? Parent.BackColor : BackColor;
             g.Clear(hostBg);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
             if (variant == ControlCenterButtonVariant.Segment) { PaintSegment(g); return; }
             if (variant == ControlCenterButtonVariant.Quiet) { PaintQuiet(g, hostBg); return; }
@@ -457,7 +457,7 @@ namespace AtkBatteryTray {
             using (var g = Graphics.FromImage(bmp))
             using (var measureFont = new Font("Microsoft YaHei UI", fontPx, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
             using (var sf = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces }) {
-                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 measuredTextWidth = (float)Math.Ceiling(g.MeasureString(Text, measureFont, Int32.MaxValue, sf).Width) + 2f;
             }
             float dotBlock = this.showDot ? 11f : 0f;
@@ -471,7 +471,7 @@ namespace AtkBatteryTray {
             Color hostBg = SurfaceColor.HasValue ? SurfaceColor.Value : (Parent != null ? Parent.BackColor : BackColor);
             g.Clear(hostBg);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
             var rect = new RectangleF(1f, 1f, Width - 2f, Height - 2f);
             Color fill, fg, dotColor;
@@ -856,7 +856,7 @@ namespace AtkBatteryTray {
             var g = e.Graphics;
             g.Clear(palette.RailBackground);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
             // Subtle inset hairline divider (avoids harsh full-bleed seam against fused Win11 titlebar)
             Color seamColor = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 22 : 16, palette.Foreground);
@@ -995,7 +995,7 @@ namespace AtkBatteryTray {
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             Color hostBg = Parent != null ? Parent.BackColor : BackColor;
             DialogPaint.Background(this, e, hostBg);
             float pad = 7f;
@@ -1085,7 +1085,7 @@ namespace AtkBatteryTray {
             var g = e.Graphics;
             g.Clear(BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             var card = new RectangleF(1f, 1f, Width - 2f, Height - 2f);
             Color fill = hovered && !VisualDesign.HighContrast ? hostPalette.RaisedSurface : hostPalette.Card;
             CompactRenderer.Fill(g, card, fill, 8f);
@@ -1166,7 +1166,7 @@ namespace AtkBatteryTray {
             var g = e.Graphics;
             g.Clear(palette.WindowBackground);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
             var card = new RectangleF(1f, 1f, Math.Max(20f, Width - 2f), Math.Max(20f, Height - 2f));
             Color surface = VisualDesign.HighContrast
@@ -1240,9 +1240,9 @@ namespace AtkBatteryTray {
 
             // Subtle micro-pill tag chip
             string tag = String.IsNullOrWhiteSpace(entry.Tag) ? (entry.IsUserCustom ? "自定义 JSON" : "内置皮肤") : entry.Tag;
-            using (var tagFont = new Font("Segoe UI", 10f, FontStyle.Regular, GraphicsUnit.Pixel)) {
+            using (var tagFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel)) {
                 SizeF tagSz = g.MeasureString(tag, tagFont);
-                float chipW = Math.Min(textW, Math.Max(46f, tagSz.Width + 10f));
+                float chipW = Math.Min(textW, Math.Max(48f, tagSz.Width + 10f));
                 var chipRect = new RectangleF(textX, 35f, chipW, 18f);
                 if (!VisualDesign.HighContrast) {
                     CompactRenderer.Fill(g, chipRect, Color.FromArgb(dark ? 20 : 12, palette.Foreground), 5f);
@@ -1251,11 +1251,11 @@ namespace AtkBatteryTray {
                         g.DrawPath(pen, cp);
                     }
                 }
-                CompactRenderer.DrawLabel(g, tag, chipRect, 10f, false, secColor, StringAlignment.Center);
+                CompactRenderer.DrawLabel(g, tag, chipRect, 11f, false, secColor, StringAlignment.Center);
             }
 
             string desc = String.IsNullOrWhiteSpace(entry.Description) ? entry.FileName : entry.Description;
-            using (var descFont = new Font("Segoe UI", 10.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var descFont = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var descBrush = new SolidBrush(secColor))
             using (var sf = new StringFormat(StringFormatFlags.LineLimit) { Trimming = StringTrimming.EllipsisWord }) {
                 g.DrawString(desc, descFont, descBrush, new RectangleF(textX, 58f, textW, Math.Max(30f, Height - 66f)), sf);
@@ -1485,7 +1485,7 @@ namespace AtkBatteryTray {
             var g = e.Graphics;
             g.Clear(palette.WindowBackground);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             var layout = WirelessLayout.Build(owner, 0, Math.Max(220, Height - 24));
             var size = layout.Size;
             float availW = Math.Max(100, Width - 18);
@@ -1544,7 +1544,7 @@ namespace AtkBatteryTray {
             var g = e.Graphics;
             g.Clear(palette.Card);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             var box = new RectangleF(1f, 1f, Width - 2f, Height - 2f);
             using (var clip = VisualDesign.RoundRect(box.X, box.Y, box.Width, box.Height, ControlCenterTokens.RadiusCard)) {
                 var state = g.Save();
@@ -1743,7 +1743,7 @@ namespace AtkBatteryTray {
             Color hostBg = Parent != null ? Parent.BackColor : BackColor;
             g.Clear(hostBg);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             var outer = new RectangleF(1f, 1f, Width - 2f, Height - 2f);
             CompactRenderer.Fill(g, outer, palette.RaisedSurface, 7f);
             using (var path = VisualDesign.RoundRect(outer.X, outer.Y, outer.Width, outer.Height, 7f))
@@ -1888,6 +1888,12 @@ namespace AtkBatteryTray {
             if (IsHandleCreated) ThemedTitleBar.Apply(Handle, dialogTheme, palette.WindowBackground);
         }
 
+        internal static Size ResolveMinimumSize(Rectangle workArea) {
+            int maxW = Math.Max(480, workArea.Width - 24);
+            int maxH = Math.Max(360, workArea.Height - 24);
+            return new Size(Math.Min(860, maxW), Math.Min(580, maxH));
+        }
+
         internal static Rectangle ClampToWorkArea(Rectangle requested, Rectangle workArea, Size minSize) {
             int w = Math.Max(Math.Min(minSize.Width, workArea.Width), Math.Min(requested.Width, workArea.Width));
             int h = Math.Max(Math.Min(minSize.Height, workArea.Height), Math.Min(requested.Height, workArea.Height));
@@ -1905,8 +1911,10 @@ namespace AtkBatteryTray {
                 if (saved != null && saved.HasPosition && saved.Width >= 600 && saved.Height >= 420) {
                     var savedRect = new Rectangle(saved.X, saved.Y, saved.Width, saved.Height);
                     area = Screen.FromRectangle(savedRect).WorkingArea;
+                    MinimumSize = ResolveMinimumSize(area);
                     target = ClampToWorkArea(savedRect, area, MinimumSize);
                 } else {
+                    MinimumSize = ResolveMinimumSize(area);
                     int w = Math.Min(1040, area.Width - 40);
                     int h = Math.Min(680, area.Height - 40);
                     target = ClampToWorkArea(new Rectangle(area.Left + (area.Width - w) / 2, area.Top + (area.Height - h) / 2, w, h), area, MinimumSize);
@@ -1937,7 +1945,13 @@ namespace AtkBatteryTray {
 
         protected override void WndProc(ref Message m) {
             base.WndProc(ref m);
-            if (m.Msg == 0x0232) PersistBounds();
+            if (m.Msg == 0x02E0 && IsHandleCreated) {
+                MinimumSize = ResolveMinimumSize(Screen.FromHandle(Handle).WorkingArea);
+            }
+            if (m.Msg == 0x0232) {
+                if (IsHandleCreated) MinimumSize = ResolveMinimumSize(Screen.FromHandle(Handle).WorkingArea);
+                PersistBounds();
+            }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e) {
@@ -2464,7 +2478,7 @@ namespace AtkBatteryTray {
                 var g = e.Graphics;
                 g.Clear(palette.WindowBackground);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 if (hoveredExp && !VisualDesign.HighContrast) {
                     CompactRenderer.Fill(g, new RectangleF(1f, 2f, hdr.Width - 2f, hdr.Height - 4f), Color.FromArgb(dark ? 12 : 10, palette.Foreground), 6f);
                 }
@@ -2493,7 +2507,7 @@ namespace AtkBatteryTray {
                 var g = e.Graphics;
                 g.Clear(palette.WindowBackground);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 var rect = new RectangleF(1f, 1f, row.Width - 2f, row.Height - 2f);
                 if (isSelected) {
                     CompactRenderer.Fill(g, rect, palette.Card, 6f);
@@ -2541,7 +2555,7 @@ namespace AtkBatteryTray {
                 var g = e.Graphics;
                 g.Clear(palette.WindowBackground);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 var rect = new RectangleF(1f, 1f, row.Width - 2f, row.Height - 2f);
                 if (isSelected) {
                     CompactRenderer.Fill(g, rect, palette.Card, 8f);

@@ -1138,7 +1138,7 @@ namespace AtkBatteryTray {
                     // Inline DPI quick-switch pills for writable mice
                     var dpiRects = i < layout.RowDpiRects.Count ? layout.RowDpiRects[i] : null;
                     if (dpiRects != null && e.DpiStages != null) {
-                        float dpiFont = VisualDesign.LargeFont ? 11f : 10f;
+                        float dpiFont = VisualDesign.LargeFont ? 12f : 11f;
                         int highlightedIdx = e.PendingDpiIndex.HasValue ? e.PendingDpiIndex.Value : e.ActiveDpiIndex;
                         for (int s = 0; s < dpiRects.Length && s < e.DpiStages.Length; s++) {
                             var pr = dpiRects[s];
