@@ -4,7 +4,9 @@
 
 Windows 上的多品牌无线鼠标、耳机与键盘电量卡片，支持 MyDockFinder / MyFinder，也可独立作为系统托盘应用使用。
 
-当前源码版本 **1.4.1**（正式版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装Python、厂商驱动或填写VID/PID。公开可下载版本以 Releases 页面为准，旧版本保留在历史Release中。
+当前源码版本 **1.4.2-beta.1**（测试版；最新正式版为 **1.4.1**），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装Python、厂商驱动或填写VID/PID。公开可下载版本以 Releases 页面为准，旧版本保留在历史Release中。
+
+1.4.2-beta.1 为针对 1.4.1 正式版用户实机反馈的应用音量混音器（Per-App Volume Mixer）定向热修测试版（PR #1343，完整保留全部 91 个内置读取器）：修复中文用户名或中文安装路径下 `AudioBroker` 标准输入管道 GBK/UTF-8 编码不一致导致应用音量滑块弹回 `100%` 的问题；为 `SYSTEM` 权限后台服务进程补齐 WASAPI `IconPath` / `SessionIdentifier` 图标路径回退与同名多进程自动消歧（如独立保留并区分 `网易UU远程` 客户端 `0%` 与 `网易UU远程服务` `100%`）；同时新增混音台打开期间约 2 秒实时刷新发声应用与温和结束提示，不再误锁控件或将报错提示带回主面板底栏。
 
 1.4.1 正式版汇总了 1.4.1-beta.1 至 beta.15 的全部演进及随后合入的跨会话新特性与硬件修复（PR #1333/#1335/#1336/#1339/#1341，内置读取器增至 **91 个**，新增硬件均为 C 级待实机验证）：硬件侧在 beta.1..15 累计覆盖雷柏 VT9 PRO 系列、VGN 蜻蜓 F1 SE / F2 Ultra+ / `vgn_kc2` / `vgn-y2` / V98Pro V4、黑爵 AK980 PRO（含 `fw 0136` 33B Sonix 实机 98%）、狼蛛 F87 Pro V2 C / V3 SE / Sonix `MI_03`、华硕 ROG GearLink OMNI 16 款无线键盘与 ROG Pelta、迈从 K7 Ultra / A5 Ultra / A7 V3 / K7 V2 Ultra+ / K99 V3 / G98 V2、Sony DualSense / DualShock 4 零发送手柄、罗技 G522 LIGHTSPEED、Astro A50 Gen 4、HyperX Cloud Flight / Flight S / Stinger Core、CHERRY MW5500、DARKRIM SHADOW、雷蛇 Barracuda X 2022、iKF-V11 Pro 2.0、觅声天蝎座、达尔优 A950 Air 等大批外设的基础上，再新增达摩鲨 Darmoshark M3 / M3S / N3（`248A:FF30`，#689/#978）、补齐 VGN V98Pro V4 2.4G 直发 64B 优先探测与 `0x66` 回退（#530/#1306/PR #1333）、修复 PMO P75 `kb_type=0x02` 与无线充电误报（#1330）并消除共享 VID:PID 误报「部分读取暂不可用」（#1327）；音频与界面侧全新带来**应用级音量混音器（Per-App Volume Mixer，五大入口全打通）**、**动态扬声器/耳机音源卡片与外置音响优先识别**、**全局鼠标 DPI 切换总开关**、**独立透明桌面皮肤插件 `MyFinderSkinWidget.exe`（v1.1 引擎 + 10 套官方皮肤 + 画廊专页）**、**内置桌面小组件真透明与零锁死穿透**、**全品牌鼠标 DPI 扩展**、**多种数字/组合托盘图标样式与左/右侧边及顶部任务栏适配**、**主程序 `PerMonitorV2` 高 DPI 清单与实底原生 ClearType 亚像素字体渲染**、**主程序与皮肤插件开机自启双开关**及**自定义安装路径跨目录平滑迁移**。完整说明见 [更新日志](CHANGELOG.md)。
 
