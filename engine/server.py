@@ -1093,7 +1093,7 @@ class BatteryEngine:
         self._idle_backoff(reader_key, name, physical, candidate_count, statuses)
         # Passive readers can return history without a new notification.
         # Keep the card, but expose the same idle health as a first silent poll.
-        measured = bool(group) and (name not in ("rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic") or any(
+        measured = bool(group) and (name not in ("rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "eweadn_x23") or any(
             s.online and not s.cached and s.level is not None for s in statuses))
         self.health[reader_key] = {"provider": name, "readerId": public_id(reader_key),
                                    "state": "ok" if measured else "unavailable" if physical and candidate_count > 0 else "unsupported" if physical else "no_devices", "deviceCount": len(group),

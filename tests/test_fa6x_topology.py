@@ -137,7 +137,8 @@ class Fa6xTopologyTests(unittest.TestCase):
 
     def test_incomplete_proof_is_not_cached_and_retries_without_io(self):
         f = self.fixture
-        for pid, collection in F.COLLECTIONS.items():
+        for pid in (0xFA60, 0xFA65):
+            collection = F.COLLECTIONS[pid]
             for defect in ("no_03", "short", "not_bytes", "alias", "partial", "failure"):
                 with self.subTest(pid=pid, defect=defect):
                     f.cache.clear()

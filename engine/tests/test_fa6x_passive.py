@@ -17,10 +17,23 @@ import server
 
 
 def descriptor(pid=0xFA60, physical="usb:a", **changes):
-    page, usage = (0x000A, 0) if pid == 0xFA60 else (0xFF00, 1)
+    page, usage = (0x000A, 0) if pid in (0xFA60, 0xFA2A) else (0xFF00, 1)
     return dict({"vendor_id": 0x1D57, "product_id": pid, "physical_id": physical,
                  "path": physical.encode() + b":input", "usage_page": page, "usage": usage,
                  "input_report_length": 8, "input_report_sizes": {"3": 8}}, **changes)
+
+
+def fa2a_descriptor(physical="usb:fa2a", **changes):
+    base = {
+        "release_number": F.M800_MINI_FA2A_RELEASE,
+        "product_string": F.M800_MINI_FA2A_PRODUCT,
+        "interface_number": F.M800_MINI_FA2A_INTERFACE,
+        "input_report_length": 5,
+        "input_report_sizes": {"0": 5},
+        "input_report_proof": "descriptor",
+    }
+    base.update(changes)
+    return descriptor(0xFA2A, physical, **base)
 
 
 def report(level=73, model=0x78, event=0x40, state=2, report_id=3, length=8):
@@ -233,7 +246,7 @@ class Fa6xPassiveTests(unittest.TestCase):
             self.assertEqual(bus.closed, bus.opened)
 
     def test_sc650_only_fa60_event40_state01_is_accepted(self):
-        for pid in F.PIDS:
+        for pid in (0xFA60, 0xFA65):
             for event in (0, 0x40, 0x41, 0x42, 0xFF):
                 for state in (0, 1, 2, 3, 4, 255):
                     raw = report(49, model=0x8E, event=event, state=state)
@@ -570,7 +583,7 @@ class Fa6xPassiveTests(unittest.TestCase):
         self.assertIsNone(F.parse_battery(report(), 0xFA61))
 
     def test_percent_and_charge_state_never_synthesize_a_measurement(self):
-        for pid in F.PIDS:
+        for pid in (0xFA60, 0xFA65):
             for level in (1, 73, 100):
                 for state in (0, 1, 2, 3, 0x11, 0x1F, 255):
                     with self.subTest(pid=pid, level=level, state=state), \
@@ -731,7 +744,7 @@ class Fa6xPassiveTests(unittest.TestCase):
                        {"usage_page": 0x000B, "usage": 0}, {"usage_page": 0xFF01, "usage": 2},
                        {"usage": 14}, {"physical_id": ""}, {"physical_id": "collection:unresolved"},
                        {"path": b""}]
-            changes += [{"usage_page": 0xFF00, "usage": 1} if pid == 0xFA60
+            changes += [{"usage_page": 0xFF00, "usage": 1} if pid in (0xFA60, 0xFA2A)
                         else {"usage_page": 0x000A, "usage": 0}]
             inventories = [[descriptor(pid, **change)] for change in changes]
             inventories += [[], [descriptor(pid), descriptor(pid, path=b"duplicate")]]
@@ -777,6 +790,74 @@ class Fa6xPassiveTests(unittest.TestCase):
         reader, = [e for e in load_catalog()["readers"] if e["provider"] == "fa6x_passive"]
         self.assertEqual(reader["verificationLevel"], "C")
         self.assertEqual(validate_catalog()["errors"], [])
+
+    def test_delux_m800_mini_fa60_24g_and_fa2a_wired_charging_issue1340(self):
+        # 2.4G 1D57:FA60 unnumbered 5-byte 03 2A 40 01 59 (89%) with exact M800 mini identity.
+        info_24g = descriptor(
+            0xFA60,
+            physical="usb:fa60-m800",
+            release_number=0x1108,
+            product_string="2.4G Wireless Device",
+            input_report_length=5,
+            input_report_sizes={"0": 5},
+            input_report_proof="descriptor",
+        )
+        with fixture([bytes.fromhex("03 2a 40 01 59")], [info_24g]) as (bus, provider):
+            st_24g, = provider.poll()
+            self.assertEqual(
+                (st_24g.name, st_24g.level, st_24g.charging, st_24g.charging_known, st_24g.verification_level),
+                ("Delux M800 mini", 89, False, False, "C"),
+            )
+            self.assertEqual(bus.opened, [info_24g["path"]])
+
+        # Unrelated FA60 identity sending 0x2A still stays neutral-named.
+        info_generic = descriptor(
+            0xFA60,
+            physical="usb:fa60-other",
+            release_number=0x0999,
+            product_string="Other Mouse",
+            input_report_length=5,
+            input_report_sizes={"0": 5},
+            input_report_proof="descriptor",
+        )
+        with fixture([bytes.fromhex("03 2a 40 01 5f")], [info_generic]) as (_, provider):
+            st_generic, = provider.poll()
+            self.assertEqual((st_generic.name, st_generic.level, st_generic.charging_known),
+                             (F.PIDS[0xFA60], 95, False))
+
+        # Wired charging 1D57:FA2A exact 03 2A 40 03 5C (92%, charging=True, charging_known=True).
+        info_wired = fa2a_descriptor()
+        with fixture([bytes.fromhex("03 2a 40 03 5c")], [info_wired]) as (bus, provider):
+            st_wired, = provider.poll()
+            self.assertEqual(
+                (st_wired.name, st_wired.level, st_wired.charging, st_wired.charging_known, st_wired.verification_level),
+                ("Delux M800 mini", 92, True, True, "C"),
+            )
+            self.assertEqual(bus.opened, [info_wired["path"]])
+
+        # Wired FA2A rejects wrong state (0x01), wrong model (0x8E), 0%, 101%, wrong length.
+        for bad in (
+            bytes.fromhex("03 2a 40 01 5c"),
+            bytes.fromhex("03 8e 40 03 5c"),
+            bytes.fromhex("03 2a 40 03 00"),
+            bytes.fromhex("03 2a 40 03 65"),
+            bytes.fromhex("03 2a 40 03 5c 00"),
+        ):
+            self.assertIsNone(F.parse_wired_fa2a_battery(bad))
+
+        # Wired FA2A never opens on wrong identity, caps-only proof, or wrong length.
+        for bad_change in (
+            {"release_number": 0x0105},
+            {"product_string": "Other Gaming Mouse"},
+            {"interface_number": 1},
+            {"input_report_proof": "caps"},
+            {"input_report_sizes": {"3": 5}},
+            {"input_report_length": 8, "input_report_sizes": {"0": 8}},
+        ):
+            with self.subTest(bad_change=bad_change), \
+                    fixture([bytes.fromhex("03 2a 40 03 5c")], [fa2a_descriptor(**bad_change)]) as (bus, provider):
+                self.assertEqual(provider.poll(), [])
+                self.assertEqual(bus.opened, [])
 
 
 if __name__ == "__main__":

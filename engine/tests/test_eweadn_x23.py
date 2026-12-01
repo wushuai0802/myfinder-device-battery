@@ -105,6 +105,16 @@ class X23Tests(unittest.TestCase):
         dev.read.return_value = bytes(31)
         self.assertIsNone(provider._query(dev, row(input_report_sizes={"0": 32})))
 
+    def test_diagnostics_projection_enabled_for_eweadn_x23(self):
+        import diagnostics_projection
+        self.assertIn("eweadn_x23", diagnostics_projection.PROJECTED_DIAGNOSTIC_PROVIDERS)
+        self.assertIn("eweadn_x23", diagnostics_projection.FIXED_FIRST_DIAGNOSTIC_PROVIDERS)
+        health = {"provider": "eweadn_x23", "state": "unavailable", "reason": "no_measurement"}
+        diagnostics_projection.apply_reader_diagnostics(
+            health, "eweadn_x23", False, ["X23 Pro opened; no battery push in initial window"], []
+        )
+        self.assertTrue(health.get("diagnosticSummary"))
+
 
 if __name__ == "__main__":
     unittest.main()

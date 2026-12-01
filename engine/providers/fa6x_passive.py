@@ -19,18 +19,30 @@ from . import hidlist
 from .base import DeviceStatus, Provider
 
 VID = 0x1D57
+M800_MINI_MODEL = 0x2A
+M800_MINI_NAME = "Delux M800 mini"
+M800_MINI_FA60_RELEASE = 0x1108
+M800_MINI_FA60_PRODUCT = "2.4G Wireless Device"
+M800_MINI_FA2A_RELEASE = 0x0104
+M800_MINI_FA2A_PRODUCT = "USB Gaming Mouse"
+M800_MINI_FA2A_INTERFACE = 2
 PIDS = {
+    0xFA2A: M800_MINI_NAME,
     0xFA60: "2.4G 无线鼠标（1D57:FA60）",
     0xFA65: "2.4G 无线鼠标（1D57:FA65）",
 }
-COLLECTIONS = {0xFA60: (0x000A, 0x0000), 0xFA65: (0xFF00, 0x0001)}
+COLLECTIONS = {
+    0xFA2A: (0x000A, 0x0000),
+    0xFA60: (0x000A, 0x0000),
+    0xFA65: (0xFF00, 0x0001),
+}
 # INPHIC web page bundle k=JSON.parse, byte 2501; FA60 8E: #490 user samples.
 # See upstream-protocols.md; the added model has a narrower prefix below.
 MODELS = {
     0xFA60: frozenset((0x07, 0x76, 0x77, 0x78, 0x79, 0x8E, 0xE8)),
     0xFA65: frozenset((0x71, 0x76, 0x77, 0x78, 0x79, 0x90)),
 }
-UNNUMBERED_FA60_MODELS = frozenset((0x8E, 0x95))
+UNNUMBERED_FA60_MODELS = frozenset((M800_MINI_MODEL, 0x8E, 0x95))
 INPUT_ID = 0x03
 READ_WINDOW_MS = 1500
 MAX_READS = 32
@@ -67,9 +79,17 @@ def parse_legacy_battery(raw):
 
 
 def parse_unnumbered_8e_battery(raw):
-    """Exact SC650 (8E) / IN9 PRO (95) frame on the descriptor-proven unnumbered FA60 route."""
+    """Exact SC650 (8E) / IN9 PRO (95) / M800 mini (2A) frame on unnumbered FA60 route."""
     if (len(raw) != 5 or raw[0] != INPUT_ID or raw[1] not in UNNUMBERED_FA60_MODELS
             or (raw[2], raw[3]) != (0x40, 0x01) or not 1 <= raw[4] <= 100):
+        return None
+    return raw[4]
+
+
+def parse_wired_fa2a_battery(raw):
+    """Exact Delux M800 mini wired charging frame (`03 2A 40 03 <pct>`) on 1D57:FA2A (#1340)."""
+    if (len(raw) != 5 or raw[0] != INPUT_ID or raw[1] != M800_MINI_MODEL
+            or (raw[2], raw[3]) != (0x40, 0x03) or not 1 <= raw[4] <= 100):
         return None
     return raw[4]
 
@@ -115,6 +135,20 @@ class Fa6xPassiveProvider(Provider):
                 return None
             info = candidates[0]
         maximum, sizes = info.get("input_report_length"), info.get("input_report_sizes")
+        if info.get("fa6x_variant") != "legacy_in10" and info.get("product_id") == 0xFA2A:
+            if (info.get("release_number") != M800_MINI_FA2A_RELEASE
+                    or info.get("product_string") != M800_MINI_FA2A_PRODUCT
+                    or type(info.get("interface_number")) is not int
+                    or info.get("interface_number") != M800_MINI_FA2A_INTERFACE
+                    or (info.get("usage_page"), info.get("usage")) != (0x000A, 0)):
+                self._diag.append("wired FA2A identity unproven; not opened")
+                return None
+            if (type(maximum) is not int or maximum != 5 or sizes != {"0": 5}
+                    or type(sizes["0"]) is not int
+                    or info.get("input_report_proof") != "descriptor"):
+                self._diag.append("unnumbered FA2A frame proof incomplete; not opened")
+                return None
+            return dict(info, fa6x_variant="wired_fa2a_2a")
         if (info.get("fa6x_variant") != "legacy_in10"
                 and info.get("product_id") == 0xFA60
                 and (info.get("usage_page"), info.get("usage")) == (0x000A, 0)
@@ -164,7 +198,8 @@ class Fa6xPassiveProvider(Provider):
 
     def _receive(self, dev, info, newly_opened):
         """Brief first listen; thereafter drain only, keeping the latest value."""
-        unnumbered = info.get("fa6x_variant") == "unnumbered_8e"
+        variant = info.get("fa6x_variant")
+        unnumbered = variant in ("unnumbered_8e", "wired_fa2a_2a")
         expected_length = 5 if unnumbered else info["input_report_sizes"]["3"]
         deadline = time.monotonic() + READ_WINDOW_MS / 1000
         newest = None
@@ -180,13 +215,18 @@ class Fa6xPassiveProvider(Provider):
                 break
             if len(raw) != expected_length:
                 continue
-            if unnumbered:
+            if variant == "wired_fa2a_2a":
+                parsed = parse_wired_fa2a_battery(raw)
+                if parsed is not None:
+                    newest = (parsed, M800_MINI_MODEL, True, True)
+                continue
+            if variant == "unnumbered_8e":
                 parsed = parse_unnumbered_8e_battery(raw)
             else:
-                parsed = (parse_legacy_battery(raw) if info.get("fa6x_variant") == "legacy_in10"
+                parsed = (parse_legacy_battery(raw) if variant == "legacy_in10"
                           else parse_battery(raw, info["product_id"]))
             if parsed is not None:
-                newest = parsed
+                newest = (parsed, raw[1], False, False)
         if newest is None:
             self._diag.append("no battery notification; no new measurement")
         return newest
@@ -266,12 +306,19 @@ class Fa6xPassiveProvider(Provider):
                     self._diag.append("input read failed; no new measurement")
                     self._release(physical)
             if reading is not None:
+                level, model, charging, charging_known = reading
+                device_name = PIDS[info["product_id"]]
+                if (info["product_id"] == 0xFA60
+                        and model == M800_MINI_MODEL
+                        and info.get("release_number") == M800_MINI_FA60_RELEASE
+                        and info.get("product_string") == M800_MINI_FA60_PRODUCT):
+                    device_name = M800_MINI_NAME
                 received = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
                 status = DeviceStatus(
-                    f"{self.name}:{physical}", PIDS[info["product_id"]],
-                    reading, False, True, self.name, kind="mouse",
+                    f"{self.name}:{physical}", device_name,
+                    level, charging, True, self.name, kind="mouse",
                     physical_id=physical, connection_known=True,
-                    charging_known=False, verification_level="C",
+                    charging_known=charging_known, verification_level="C",
                     measured_at_utc=received, queried_at_utc=received)
                 self._last[physical] = status
                 found.add(physical)
