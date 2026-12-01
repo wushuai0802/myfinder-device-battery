@@ -810,21 +810,25 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = info["input_report_sizes"] == {"0": 257}
             if caps_complete and ((attrs.vendor, attrs.product, caps.page, caps.usage) in (
                     (0x1D57, 0xFA60, 0x000A, 0x0000),
+                    (0x1D57, 0xFA2A, 0x000A, 0x0000),
                     (0x1D57, 0xFA65, 0xFF00, 0x0001))
                     or (attrs.vendor, attrs.product, caps.page, caps.usage) == (
                         0x1D57, 0xFA65, 0x000A, 0x0000) and attrs.release & 0xFF == 0x16):
-                # FA6x is receive-only: prove Input 03 from descriptor metadata.
+                # FA6x is receive-only: prove Input 03 (or unnumbered 0/5 for FA60/FA2A).
                 from battery_hid import byte_report_sizes
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0)
                 if info["input_report_sizes"] is None:
                     _descriptor_fallback(info, caps, ("input",))
                 else:
                     info["input_report_proof"] = "caps"
+                is_fa2a = (attrs.vendor, attrs.product, caps.page, caps.usage) == (
+                    0x1D57, 0xFA2A, 0x000A, 0x0000)
                 caps_complete = bool(
                     info["input_report_sizes"]
-                    and (info["input_report_sizes"].get("3", 0) >= 5
-                         or ((attrs.vendor, attrs.product, caps.page, caps.usage)
-                             == (0x1D57, 0xFA60, 0x000A, 0x0000)
+                    and ((not is_fa2a and info["input_report_sizes"].get("3", 0) >= 5)
+                         or ((attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                             (0x1D57, 0xFA60, 0x000A, 0x0000),
+                             (0x1D57, 0xFA2A, 0x000A, 0x0000))
                              and info["input_report_sizes"] == {"0": 5}
                              and info.get("input_report_proof") == "descriptor")))
             if caps_complete and (attrs.vendor, attrs.product) == (0x260D, 0x1074):

@@ -32,6 +32,9 @@ FA6X_DIAGNOSTICS = {
     "legacy FA65 physical parent unproven; not opened": "legacy FA65 physical parent unproven",
     "legacy FA65 release unproven; not opened": "legacy FA65 release unproven",
     "legacy FA65 collection path unproven; not opened": "legacy FA65 collection path unproven",
+    "unnumbered FA60 frame proof incomplete; not opened": "unnumbered FA60 proof incomplete",
+    "wired FA2A identity unproven; not opened": "wired FA2A identity unproven",
+    "unnumbered FA2A frame proof incomplete; not opened": "unnumbered FA2A proof incomplete",
 }
 CHERRY_DIAGNOSTICS = {
     "report IDs/lengths unknown or incompatible: nothing sent": "report sizes unproven",
@@ -94,13 +97,13 @@ ZHUAUDIO_DIAGNOSTICS = frozenset({
 PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
     "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard",
     "mchose_headset", "atk_headset", "atk_hechi", "atk_hfd_keyboard", "vgn_kc2", "vgn_v4_keyboard", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "am_infinity_97", "mchose",
-    "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "pulsar", "fa6x_passive",
+    "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "pulsar", "fa6x_passive", "eweadn_x23",
     "rainyrt", "inphic", "ajazz_ak980", "aula_f87v2c", "cherry", "cherry_mw5500",
     "hyperx_flight_s", "hyperx_stinger_core", "lingbao", "zhuaudio", "asus_omni", "lunafury",
 })
 
 FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
-    "rapoo", "rapoo_mt560", "rapoo_vt9", "rainyrt", "inphic", "ajazz_ak980", "aula_f87v2c",
+    "rapoo", "rapoo_mt560", "rapoo_vt9", "rainyrt", "inphic", "ajazz_ak980", "aula_f87v2c", "eweadn_x23",
     "moondrop", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core",
     "cherry_mw5500", "lunafury", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
 })
