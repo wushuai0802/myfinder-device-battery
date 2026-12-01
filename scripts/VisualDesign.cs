@@ -100,7 +100,7 @@ namespace AtkBatteryTray {
         internal static RectangleF BatteryPendingRect(float top){var meter=HeaderMeterHitRect(top);return new RectangleF(meter.X,top+(LargeFont?42:36),meter.Width,14);}
         public static Size PanelSize {get{return PanelSizeFor(false);}}
         public static float PanelRadius {get{return 12;}}
-        public static int MouseCardHeight(DpiConfig dpi){return dpi!=null&&dpi.Stages!=null&&dpi.Stages.Count>4?CardHeightExpanded:CardHeightNormal;}
+        public static int MouseCardHeight(DpiConfig dpi){return !DeviceSettings.Current.DpiControlEnabled?GenericCardHeight:dpi!=null&&dpi.Stages!=null&&dpi.Stages.Count>4?CardHeightExpanded:CardHeightNormal;}
         public static bool ShouldShowHeadset(HeadsetReading headset) {
             return headset!=null&&headset.Connected&&(headset.ConnectionVerified||(headset.ReceiverPresent&&headset.ConnectionTimestampUtc!=DateTime.MinValue));
         }

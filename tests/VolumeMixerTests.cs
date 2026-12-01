@@ -481,6 +481,175 @@ static class VolumeMixerTests {
         }
     }
 
+    static void BrokerFailureNoSpinAndCrossSurfaceParity() {
+        DeviceSettings.UseTransientConfiguration(new AudioBindings {
+            Theme = "dark",
+            DpiControlEnabled = true,
+            VolumeCollapsed = false
+        });
+
+        // 1. UNC path icon lookup returns null immediately without SMB network stall
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Check(AppSessionIconCache.Get16(@"\\192.0.2.1\nonexistent_share\app.exe") == null, "UNC path icon lookup is skipped safely");
+        Check(AppSessionIconCache.Get16("//192.0.2.1/nonexistent_share/app.exe") == null, "forward-slash UNC path icon lookup is skipped safely");
+        Check(sw.ElapsedMilliseconds < 250, "UNC icon guard completes without network timeout");
+
+        // 2. Slider hit-zone excludes top-row app title / badge area while accepting slider track band
+        var sampleRow = new RectangleF(10f, 90f, 300f, 54f);
+        var sampleTrack = PopupPages.AppSessionTrack(sampleRow);
+        Check(!PopupPages.IsAppSessionSliderHit(sampleRow, new PointF(sampleRow.X + 72f, sampleRow.Y + 10f)),
+            "clicking app title text above track does not trigger slider jump");
+        Check(PopupPages.IsAppSessionSliderHit(sampleRow, new PointF(sampleTrack.Left + 36f, sampleTrack.Top + 3f)),
+            "clicking slider track band triggers slider interaction");
+
+        // 3. AudioBroker failure while VolumeMixer is open must NOT enter an infinite reconcile spin loop
+        int failingCalls = 0;
+        var failCtx = new TrayContext(
+            false,
+            delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 90, TimestampUtc = DateTime.UtcNow } }; },
+            delegate(int stage) { return null; },
+            delegate { return null; },
+            delegate { return new AudioReading { Error = "read fallback failed", OperationSucceeded = false, TimestampUtc = DateTime.UtcNow }; },
+            false,
+            delegate(string t) { return new AudioReading { Error = "output failed", OperationSucceeded = false, TimestampUtc = DateTime.UtcNow }; },
+            delegate(bool m) { return new AudioReading { Error = "mute failed", OperationSucceeded = false, TimestampUtc = DateTime.UtcNow }; },
+            delegate(string ep, int v) { return new AudioReading { Error = "vol failed", OperationSucceeded = false, TimestampUtc = DateTime.UtcNow }; },
+            null,
+            delegate(AudioCommand cmd) {
+                Interlocked.Increment(ref failingCalls);
+                return new AudioReading {
+                    Error = "broker unavailable",
+                    OperationSucceeded = false,
+                    AppSessionsLoaded = false,
+                    TimestampUtc = DateTime.UtcNow
+                };
+            },
+            null, null, null, null, false);
+        try {
+            failCtx.ShowVolumeMixerFromWidget();
+            WaitUntil(delegate { return failingCalls >= 1 && !failCtx.IsAudioBusy; }, 1500);
+            int afterSettle = failingCalls;
+            var spinDeadline = DateTime.UtcNow.AddMilliseconds(220);
+            while (DateTime.UtcNow < spinDeadline) {
+                Application.DoEvents();
+                Thread.Sleep(15);
+            }
+            Check(failingCalls == afterSettle && failingCalls <= 2,
+                "failed session read with VolumeMixer open settles cleanly without spin loop (calls=" + failingCalls + ")");
+        } finally {
+            failCtx.Dispose();
+        }
+
+        // 4. SelectAudioOutput barrier clears stale pendingSessionOps and reloads new endpoint sessions;
+        //    also verify Tray menu & Control Center AudioBindingsCard expose VolumeMixer entries + DpiControlToggleId coexistence
+        var holdGate = new ManualResetEventSlim(true);
+        string currentEp = "ep-headset";
+        int staleSessionWrites = 0;
+        int speakerSessionReads = 0;
+        Func<bool, AudioReading> buildEpReading = delegate(bool withSessions) {
+            var r = new AudioReading {
+                ActiveOutput = currentEp == "ep-speaker" ? "speaker" : "headset",
+                SpeakerAvailable = true,
+                HeadsetAvailable = true,
+                MicrophoneAvailable = true,
+                MicrophoneMuted = false,
+                SpeakerId = "ep-speaker",
+                HeadsetId = "ep-headset",
+                MicrophoneId = "ep-mic",
+                SpeakerName = "Edifier 桌面音箱",
+                HeadsetName = "ROG Pelta",
+                VolumeEndpointId = currentEp,
+                OutputVolumePercent = 66,
+                OperationSucceeded = true,
+                TimestampUtc = DateTime.UtcNow
+            };
+            if (withSessions) {
+                r.AppSessionsLoaded = true;
+                r.AppSessions = new[] {
+                    new AudioAppSession { Key = "exe:c:\\apps\\spotify.exe", DisplayName = "Spotify", VolumePercent = 80, Active = true, SessionCount = 1, EndpointId = currentEp }
+                };
+            }
+            return r;
+        };
+
+        var barrierCtx = new TrayContext(
+            false,
+            delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 80, TimestampUtc = DateTime.UtcNow } }; },
+            delegate(int stage) { return null; },
+            delegate { return null; },
+            delegate { return buildEpReading(false); },
+            false,
+            delegate(string t) { currentEp = t == "speaker" ? "ep-speaker" : "ep-headset"; return buildEpReading(false); },
+            delegate(bool m) { return buildEpReading(false); },
+            delegate(string ep, int v) { return buildEpReading(false); },
+            null,
+            delegate(AudioCommand cmd) {
+                holdGate.Wait(2000);
+                if (cmd.Operation == "session-volume") {
+                    Interlocked.Increment(ref staleSessionWrites);
+                    return buildEpReading(true);
+                }
+                if (cmd.Operation == "output") {
+                    currentEp = cmd.Target == "speaker" ? "ep-speaker" : "ep-headset";
+                    return buildEpReading(false);
+                }
+                if (cmd.Operation == "read" && cmd.IncludeSessions && currentEp == "ep-speaker") {
+                    Interlocked.Increment(ref speakerSessionReads);
+                }
+                return buildEpReading(cmd.IncludeSessions);
+            },
+            null, null, null, null, false);
+        try {
+            barrierCtx.Audio = buildEpReading(true);
+            barrierCtx.ShowVolumeMixerFromWidget();
+            WaitUntil(delegate { return !barrierCtx.IsAudioBusy; }, 1500);
+
+            // Hold worker in-flight on a refresh, queue a session-volume on ep-headset, then switch output to speaker
+            holdGate.Reset();
+            barrierCtx.RefreshAudioSessions();
+            Thread.Sleep(30);
+            barrierCtx.SelectAppSessionVolume("ep-headset", "exe:c:\\apps\\spotify.exe", 15);
+            barrierCtx.SelectAudioOutput("speaker");
+            holdGate.Set();
+
+            WaitUntil(delegate {
+                return !barrierCtx.IsAudioBusy && currentEp == "ep-speaker" && speakerSessionReads >= 1
+                    && barrierCtx.Audio != null && barrierCtx.Audio.AppSessionsLoaded && barrierCtx.Audio.VolumeEndpointId == "ep-speaker";
+            }, 2500);
+            Check(staleSessionWrites == 0, "SelectAudioOutput barrier drops queued session writes targeting previous output endpoint");
+            Check(speakerSessionReads >= 1 && barrierCtx.Audio.AppSessionsLoaded && barrierCtx.Audio.AppSessions[0].EndpointId == "ep-speaker",
+                "switching output while VolumeMixer is open automatically reloads active sessions for new output");
+
+            // Check Tray context menu shortcut
+            var trayField = typeof(TrayContext).GetField("tray", BindingFlags.NonPublic | BindingFlags.Instance);
+            var notifyIcon = (NotifyIcon)trayField.GetValue(barrierCtx);
+            Check(notifyIcon != null && notifyIcon.ContextMenuStrip != null
+                && notifyIcon.ContextMenuStrip.Items.Find("TrayVolumeMixerMenuItem", false).Length == 1,
+                "System tray right-click menu exposes direct TrayVolumeMixerMenuItem shortcut");
+
+            // Check Preferences page coexistence of DpiControlToggleId (270) and VolumeMixerEntryId (242)
+            var prefNav = new PopupNavigation { VisibleChoices = 20, MaximumHeight = 2000 };
+            prefNav.Go(PopupPage.Preferences, 201);
+            prefNav.Offset = 1;
+            var prefCtrls = PopupPages.Build(barrierCtx, prefNav, true);
+            Check(PopupPages.DpiControlToggleId == 270 && PopupPages.VolumeMixerEntryId == 242
+                && prefCtrls.Exists(delegate(PopupControl c) { return c.Id == PopupPages.DpiControlToggleId; }),
+                "DpiControlToggleId (270) and VolumeMixerEntryId (242) coexist cleanly after branch merge");
+
+            // Check Control Center Settings AudioBindingsCard exposes AudioVolumeMixerRow & AudioOpenVolumeMixerButton
+            using (var cc = new ControlCenterForm(barrierCtx, ControlCenterPage.Settings, null, null)) {
+                cc.Show();
+                Application.DoEvents();
+                Check(cc.Controls.Find("AudioVolumeMixerRow", true).Length == 1
+                    && cc.Controls.Find("AudioOpenVolumeMixerButton", true).Length == 1,
+                    "Control Center Settings AudioBindingsCard exposes Volume Mixer row and open button");
+            }
+        } finally {
+            holdGate.Set();
+            barrierCtx.Dispose();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-mixer-tests");
@@ -493,6 +662,7 @@ static class VolumeMixerTests {
 
         Run("WASAPI active app session aggregation, sanitization, and JSON codec", SessionAggregationAndSanitization);
         Run("VolumeMixer sub-page navigation, mute/volume actions, widget quick entry, and visual screenshots", MixerPopupNavigationDragMuteAndWidgetEntry);
+        Run("AudioBroker failure no-spin guard, output-switch session barrier, and cross-surface parity", BrokerFailureNoSpinAndCrossSurfaceParity);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;

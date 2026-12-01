@@ -575,6 +575,20 @@ namespace MyFinderSkinWidget {
                     float cupH = side * 0.36f;
                     using (var lp = RoundRect(cx - rad - cupW * 0.35f, cy - 0.5f, cupW, cupH, cupW / 2f)) g.FillPath(br, lp);
                     using (var rp = RoundRect(cx + rad - cupW * 0.65f, cy - 0.5f, cupW, cupH, cupW / 2f)) g.FillPath(br, rp);
+                } else if (kind == "speaker") {
+                    PointF[] cone = {
+                        new PointF(cx - side * 0.34f, cy - side * 0.14f),
+                        new PointF(cx - side * 0.16f, cy - side * 0.14f),
+                        new PointF(cx + side * 0.06f, cy - side * 0.34f),
+                        new PointF(cx + side * 0.06f, cy + side * 0.34f),
+                        new PointF(cx - side * 0.16f, cy + side * 0.14f),
+                        new PointF(cx - side * 0.34f, cy + side * 0.14f)
+                    };
+                    g.FillPolygon(br, cone);
+                    float r1 = side * 0.24f;
+                    float r2 = side * 0.4f;
+                    g.DrawArc(pen, cx - r1 * 0.6f, cy - r1, r1 * 2f, r1 * 2f, -45f, 90f);
+                    g.DrawArc(pen, cx - r2 * 0.6f, cy - r2, r2 * 2f, r2 * 2f, -45f, 90f);
                 } else if (kind == "gamepad") {
                     float w = side * 0.92f;
                     float h = side * 0.58f;

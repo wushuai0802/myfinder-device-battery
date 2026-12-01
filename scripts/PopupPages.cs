@@ -53,7 +53,7 @@ namespace AtkBatteryTray {
     }
     internal static class PopupPages {
         internal const int VolumeMixerEntryId=242,VolumeMixerRefreshId=243,SessionSliderIdBase=400,SessionMuteIdBase=500;
-        internal const int AutoDetectToggleId=265,StoppedDevicesEntryId=266,StopReadingEntryId=267,ConfirmStopReadingId=268,AutoStartToggleId=269,ControlCenterEntryId=208,DesktopPlacementEntryId=209;
+        internal const int AutoDetectToggleId=265,StoppedDevicesEntryId=266,StopReadingEntryId=267,ConfirmStopReadingId=268,AutoStartToggleId=269,DpiControlToggleId=270,ControlCenterEntryId=208,DesktopPlacementEntryId=209;
         internal static Color Foreground(bool dark){return ThemePalette.Current(dark).Foreground;}
         internal static Color Muted(bool dark){return ThemePalette.Current(dark).Muted;}
         internal static Color Track(bool dark){return ThemePalette.Current(dark).Track;}
@@ -101,7 +101,7 @@ namespace AtkBatteryTray {
                 var audioCard=VisualDesign.AudioCardFor(owner.Headset,audio);bool secondCard=headset||audioCard!=null;
                 rows.Add(new PopupControl {Id=2,Rect=VisualDesign.MouseNameRect,Text=pref.MouseAlias});
                 if(!VisualDesign.RingLayout)rows.Add(new PopupControl {Id=4,Rect=VisualDesign.MouseMeterRect,Text=UiState.Mouse(owner.Current,owner.LastGood,DateTime.UtcNow).Tooltip+"，点击刷新"});
-                if(owner.Dpi!=null&&owner.Dpi.Stages!=null)for(int i=0;i<owner.Dpi.Stages.Count;i++) {
+                if(pref.DpiControlEnabled&&owner.Dpi!=null&&owner.Dpi.Stages!=null)for(int i=0;i<owner.Dpi.Stages.Count;i++) {
                     var hit=VisualDesign.StageRect(i,owner.Dpi.Stages.Count);
                     rows.Add(new PopupControl {Id=10+i,Rect=hit,Text=owner.Dpi.Stages[i].XDpi+" DPI"});
                 }
@@ -216,6 +216,9 @@ namespace AtkBatteryTray {
                 autoDetect.Enabled=!owner.IsProbeToggleBusy;
                 autoDetect.Busy=owner.IsProbeToggleBusy;
                 rows.Add(autoDetect);
+                var dpiToggle=Toggle(DpiControlToggleId,"鼠标 DPI 切换",pref.DpiControlEnabled);
+                dpiToggle.Detail="关闭后隐藏 DPI 档位条，且不再向鼠标发送任何 DPI 修改指令";
+                rows.Add(dpiToggle);
                 int stoppedCount=owner.StoppedFamilyDeviceCount;
                 if(stoppedCount>0)rows.Add(Row(StoppedDevicesEntryId,"已停止读取的设备",stoppedCount+" 台"));
                 rows.Add(Section("更新"));rows.Add(Toggle(219,"自动检查更新",pref.AutoCheckUpdates));
@@ -312,8 +315,12 @@ namespace AtkBatteryTray {
                 }
             }else if(nav.Page==PopupPage.Mouse) {
                 rows.Add(Row(220,"显示名称",pref.MouseAlias));rows.Add(Info("连接方式","2.4 GHz"));rows.Add(Info("适配验证","本项目已实机验证"));
-                string dpi=owner.Dpi==null||owner.Dpi.Stages==null||owner.Dpi.ActiveStage<0||owner.Dpi.ActiveStage>=owner.Dpi.Stages.Count?"未确认":owner.Dpi.Stages[owner.Dpi.ActiveStage].XDpi+" DPI";
-                rows.Add(Info("当前档位",String.IsNullOrEmpty(owner.DpiError)?dpi:"上次 · "+dpi));
+                if(pref.DpiControlEnabled) {
+                    string dpi=owner.Dpi==null||owner.Dpi.Stages==null||owner.Dpi.ActiveStage<0||owner.Dpi.ActiveStage>=owner.Dpi.Stages.Count?"未确认":owner.Dpi.Stages[owner.Dpi.ActiveStage].XDpi+" DPI";
+                    rows.Add(Info("当前档位",String.IsNullOrEmpty(owner.DpiError)?dpi:"上次 · "+dpi));
+                }else {
+                    rows.Add(Info("DPI 切换","已关闭（可在设置中开启）"));
+                }
                 var value=UiState.Mouse(owner.Current,owner.LastGood,DateTime.UtcNow);rows.Add(Info("电量",value.Percent.HasValue?value.Percent+"%":"未读取"));
                 rows.Add(Info("最近确认",value.TimeText));rows.Add(Toggle(218,"固定为托盘主设备",pref.TrayDeviceId=="native:mouse"));rows.Add(Row(4,"同步鼠标",null,"refresh"));
                 rows.Add(Row(257,"显示与排序",null,"settings"));
@@ -407,11 +414,15 @@ namespace AtkBatteryTray {
                 }
                 else rows.Add(Info("状态","设备已断开"));
                 if(device!=null&&device.Kind=="mouse"&&device.Dpi!=null&&device.Dpi.Supported) {
-                    var dpi=device.Dpi;string failure=owner.WirelessDpiFailure(device.Id,dpi.TargetToken)??dpi.Error;bool fresh=WirelessLayout.DpiFresh(device)&&String.IsNullOrEmpty(failure);
-                    rows.Insert(3,Info(WirelessLayout.DpiLabel(device),dpi.Current.HasValue?(fresh?"":"上次 ")+dpi.Current.Value:"未读取"));
-                    rows.Insert(4,Info("DPI来源",dpi.StageSource=="onboard"?"设备板载档位":dpi.StageSource=="quick"?"快捷值，非板载":"未确认"));
-                    rows.Add(Info("DPI最近确认",dpi.CheckedTime==DateTime.MinValue?"时间未知":BatteryView.FormatTime(dpi.CheckedTime)));
-                    rows.Add(Info("DPI状态",!String.IsNullOrEmpty(failure)?failure:!fresh?"连接或读数待确认":owner.CanSetWirelessDpi(device.Id,dpi.TargetToken)?"可切换":"只读"));
+                    if(pref.DpiControlEnabled) {
+                        var dpi=device.Dpi;string failure=owner.WirelessDpiFailure(device.Id,dpi.TargetToken)??dpi.Error;bool fresh=WirelessLayout.DpiFresh(device)&&String.IsNullOrEmpty(failure);
+                        rows.Insert(3,Info(WirelessLayout.DpiLabel(device),dpi.Current.HasValue?(fresh?"":"上次 ")+dpi.Current.Value:"未读取"));
+                        rows.Insert(4,Info("DPI来源",dpi.StageSource=="onboard"?"设备板载档位":dpi.StageSource=="quick"?"快捷值，非板载":"未确认"));
+                        rows.Add(Info("DPI最近确认",dpi.CheckedTime==DateTime.MinValue?"时间未知":BatteryView.FormatTime(dpi.CheckedTime)));
+                        rows.Add(Info("DPI状态",!String.IsNullOrEmpty(failure)?failure:!fresh?"连接或读数待确认":owner.CanSetWirelessDpi(device.Id,dpi.TargetToken)?"可切换":"只读"));
+                    }else {
+                        rows.Add(Info("DPI 切换","已关闭（可在设置中开启）"));
+                    }
                 }
                 var pin=Toggle(218,"固定为托盘主设备",!String.IsNullOrEmpty(nav.SelectedDeviceKey)&&pref.TrayDeviceId==nav.SelectedDeviceKey);pin.Enabled=device!=null;rows.Add(pin);
                 var sync=Row(251,WirelessLayout.RefreshText(device),null,"refresh");sync.Enabled=device!=null;rows.Add(sync);
@@ -572,7 +583,7 @@ namespace AtkBatteryTray {
         }
         static void QualifyAudioCard(List<PopupControl> rows,AudioCardView card) {
             if(card==null)return;
-            foreach(var row in rows)if(row.Id>=100&&row.Id<=102){row.DeviceKey="native:audio";if(row.Id==101){row.Enabled&=card.HasTarget;row.Detail=card.HasTarget?card.Subtitle:"请到音频设置中绑定耳机端点";}}
+            foreach(var row in rows)if(row.Id>=100&&row.Id<=102){row.DeviceKey="native:audio";if(row.Id==101){row.Enabled&=card.HasTarget;row.Detail=card.HasTarget?(card.HeadsetSubtitle??"耳机端点"):"请到音频设置中绑定耳机端点";}}
         }
         static List<PopupControl> BuildWireless(TrayContext owner,WirelessLayout layout,PopupNavigation nav) {
             if(layout.Grid!=null)return BuildGrid(owner,layout,nav);
@@ -585,7 +596,7 @@ namespace AtkBatteryTray {
                 }else if(card.NativeMouse) {
                     var name=VisualDesign.MouseNameRect;name.Y+=card.Top;var meter=VisualDesign.MouseMeterRect;meter.Y+=card.Top;
                     rows.Add(new PopupControl {Id=2,Text=card.Name,Rect=name,DeviceKey=card.Id});if(!VisualDesign.RingLayout)rows.Add(new PopupControl {Id=4,Text=card.Battery.Tooltip+"，点击刷新",Rect=meter,DeviceKey=card.Id});
-                    if(owner.Dpi!=null)for(int i=0;i<owner.Dpi.Stages.Count;i++){var hit=VisualDesign.StageRect(i,owner.Dpi.Stages.Count);hit.Y+=card.Top;rows.Add(new PopupControl {Id=10+i,Text=owner.Dpi.Stages[i].XDpi+" DPI",Rect=hit,DeviceKey=card.Id});}
+                    if(DeviceSettings.Current.DpiControlEnabled&&owner.Dpi!=null)for(int i=0;i<owner.Dpi.Stages.Count;i++){var hit=VisualDesign.StageRect(i,owner.Dpi.Stages.Count);hit.Y+=card.Top;rows.Add(new PopupControl {Id=10+i,Text=owner.Dpi.Stages[i].XDpi+" DPI",Rect=hit,DeviceKey=card.Id});}
                 }else if(card.NativeHeadset||card.AudioOnly) {
                     float delta=card.Top-VisualDesign.MouseCardHeight(owner.Dpi)-VisualDesign.DeviceGap;
                     var name=VisualDesign.HeadsetNameRectFor(owner.Dpi);name.Y+=delta;var meter=VisualDesign.HeadsetMeterRectFor(owner.Dpi);meter.Y+=delta;
@@ -669,6 +680,7 @@ namespace AtkBatteryTray {
         }
         internal static RectangleF AppSessionMuteRect(RectangleF row){return new RectangleF(row.X+5,row.Y+(float)Math.Round((row.Height-28)/2f),28,28);}
         internal static RectangleF AppSessionTrack(RectangleF row){return new RectangleF(row.X+44,row.Y+(VisualDesign.LargeFont?38:34),Math.Max(20f,row.Width-58),VisualDesign.VolumeTrackHeight);}
+        internal static bool IsAppSessionSliderHit(RectangleF row,PointF point){var track=AppSessionTrack(row);return point.X>=track.Left-8f&&point.X<=track.Right+8f&&point.Y>=row.Y+(VisualDesign.LargeFont?25f:22f);}
         internal static RectangleF VolumeTrack(RectangleF row){return row.Height<=VisualDesign.SystemVolumeHeight?VisualDesign.MainVolumeTrack(row):new RectangleF(row.X+17,row.Y+(VisualDesign.LargeFont?38:33),row.Width-34,VisualDesign.VolumeTrackHeight);}
         internal static RectangleF VolumeTrackFor(PopupControl row){return row!=null&&!String.IsNullOrEmpty(row.SessionKey)?AppSessionTrack(row.Rect):VolumeTrack(row==null?RectangleF.Empty:row.Rect);}
         internal static int VolumeAt(RectangleF row,float x){var track=VolumeTrack(row);return Math.Max(0,Math.Min(100,(int)Math.Round((x-track.Left)/track.Width*100)));}

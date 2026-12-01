@@ -1668,6 +1668,7 @@ namespace AtkBatteryTray {
         internal List<DesktopWidgetEntry> CollectEntries(int maxCount) {
             var list = new List<DesktopWidgetEntry>();
             var layout = WirelessLayout.Build(owner, 0, 100000, false);
+            bool dpiEnabled = DeviceSettings.Current.DpiControlEnabled;
             int threshold = DeviceSettings.Current.WarningThreshold;
             foreach (var card in layout.All) {
                 if (card == null || card.Id == "empty" || card.AudioOnly) continue;
@@ -1683,7 +1684,7 @@ namespace AtkBatteryTray {
                     Low = ThemePalette.IsLow(bv, threshold)
                 };
 
-                if (card.NativeMouse && card.Dpi != null && card.Dpi.Stages != null && card.Dpi.Stages.Count > 0) {
+                if (dpiEnabled && card.NativeMouse && card.Dpi != null && card.Dpi.Stages != null && card.Dpi.Stages.Count > 0) {
                     int stageCount = Math.Min(8, card.Dpi.Stages.Count);
                     var stages = new int[stageCount];
                     for (int s = 0; s < stageCount; s++) stages[s] = card.Dpi.Stages[s].XDpi;
@@ -1697,7 +1698,7 @@ namespace AtkBatteryTray {
                     if (!entry.CanSetDpi && entry.ActiveDpiIndex >= 0) {
                         entry.Subtitle = (entry.Subtitle ?? "") + " · " + stages[entry.ActiveDpiIndex] + " DPI";
                     }
-                } else if (card.Device != null && card.Device.Kind == "mouse" && card.Device.Dpi != null && card.Device.Dpi.Supported) {
+                } else if (dpiEnabled && card.Device != null && card.Device.Kind == "mouse" && card.Device.Dpi != null && card.Device.Dpi.Supported) {
                     var wd = card.Device.Dpi;
                     if (wd.Stages != null && wd.Stages.Length > 0) {
                         int stageCount = Math.Min(8, wd.Stages.Length);
@@ -1968,7 +1969,7 @@ namespace AtkBatteryTray {
             sb.Append(cfg.Style).Append('|').Append(cfg.DockEdge).Append('|').Append(cfg.HiddenStyle).Append('|').Append(cfg.OpacityPercent).Append('|').Append(cfg.BackgroundOpacityPercent).Append('|').Append(cfg.ClickThrough).Append('|').Append(cfg.TransparentTextTone ?? "").Append('|').Append(tempUnlockActive).Append('|').Append(expanded).Append('|').Append(hiddenTab).Append('|').Append(stripMode).Append('|');
             sb.Append((int)hoverHit.Kind).Append(':').Append(hoverHit.RowIndex).Append(':').Append(hoverHit.StageIndex).Append('|').Append(pos.X).Append(',').Append(pos.Y).Append('|').Append(size.Width).Append('x').Append(size.Height).Append('|');
             foreach (var e in cachedEntries) {
-                sb.Append(e.Id).Append(':').Append(e.Name).Append(':').Append(e.Percent).Append(':').Append(e.Fresh).Append(':').Append(e.Charging).Append(':')
+                sb.Append(e.Id).Append(':').Append(e.Name).Append(':').Append(e.Subtitle ?? "").Append(':').Append(e.Percent).Append(':').Append(e.Fresh).Append(':').Append(e.Charging).Append(':')
                   .Append(e.CanSetDpi).Append(':').Append(e.ActiveDpiIndex).Append(':').Append(e.PendingDpiIndex).Append(';');
             }
             if (cachedAudio != null) {

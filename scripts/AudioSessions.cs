@@ -35,24 +35,28 @@ namespace AtkBattery {
 
     // Small bounded in-memory icon cache for UI-thread rendering of active app sessions.
     internal static class AppSessionIconCache {
-        const int MaxEntries = 64;
+        const int MaxEntries = 128;
         static readonly object Gate = new object();
         static readonly Dictionary<string, Bitmap> Cache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
+        static readonly Queue<string> Order = new Queue<string>(MaxEntries);
 
         internal static Bitmap Get16(string executablePath) {
             if (String.IsNullOrWhiteSpace(executablePath)) return null;
             string key = executablePath.Trim();
+            // Never probe UNC/network share paths on the UI paint thread (SMB timeouts can stall rendering).
+            if (key.StartsWith(@"\\", StringComparison.Ordinal) || key.StartsWith("//", StringComparison.Ordinal)) {
+                return null;
+            }
             lock (Gate) {
                 Bitmap existing;
                 if (Cache.TryGetValue(key, out existing)) return existing;
-                if (Cache.Count >= MaxEntries) {
-                    foreach (var kv in Cache) {
-                        if (kv.Value != null) kv.Value.Dispose();
-                    }
-                    Cache.Clear();
+                while (Cache.Count >= MaxEntries && Order.Count > 0) {
+                    string oldest = Order.Dequeue();
+                    Cache.Remove(oldest);
                 }
                 Bitmap loaded = ExtractSafe16(key);
                 Cache[key] = loaded;
+                Order.Enqueue(key);
                 return loaded;
             }
         }

@@ -37,7 +37,9 @@ static class AudioSettingsTests {
         }
         var realtek=Output("realtek",1);realtek.InterfaceName="Realtek(R) Audio";
         endpoints=new List<AudioEndpointInfo> {speaker,headphones,hdmi,spdif,realtek};
-        Check(AudioControl.FindEndpoint(endpoints,"speaker",automatic,"hdmi","spdif",out ambiguous)==realtek&&!ambiguous,"existing Realtek rule keeps priority over the generic fallback");
+        Check(AudioControl.FindEndpoint(endpoints,"speaker",automatic,"hdmi","spdif",out ambiguous)==hdmi&&!ambiguous,"active non-headphone output wins over idle onboard Realtek");
+        Check(AudioControl.FindEndpoint(endpoints,"speaker",automatic,"headphones","spdif",out ambiguous)==spdif&&!ambiguous,"remembered non-headphone output wins over idle onboard Realtek");
+        Check(AudioControl.FindEndpoint(endpoints,"speaker",automatic,"headphones",null,out ambiguous)==realtek&&!ambiguous,"legacy Realtek rule remains tie-breaker when no active or remembered external output exists");
         var explicitBinding=new AudioBindings {SpeakerEndpointId="headphones"};
         Check(AudioControl.FindEndpoint(endpoints,"speaker",explicitBinding,"hdmi","usb",out ambiguous)==headphones&&!ambiguous,"explicit bindings retain the user-selected output regardless of endpoint type");
         explicitBinding.SpeakerEndpointId="unplugged";
@@ -117,7 +119,9 @@ static class AudioSettingsTests {
         bindings.SpeakerEndpointId="receiver";
         Check(memory.FindSpeaker(endpoints,bindings,"receiver",out ambiguous)==receiver&&!ambiguous,"explicit speaker bindings retain priority even when shared with the headset");
         bindings.SpeakerEndpointId=null;receiver.InterfaceName="Realtek(R) Audio";
-        Check(memory.FindSpeaker(endpoints,bindings,"receiver",out ambiguous)==receiver&&!ambiguous,"the legacy Realtek rule retains priority even when bound as the headset");
+        Check(memory.FindSpeaker(endpoints,bindings,"receiver",out ambiguous)==null&&ambiguous,"legacy Realtek bound as headset is excluded from automatic speaker selection");
+        endpoints.RemoveAt(endpoints.Count-1);
+        Check(memory.FindSpeaker(endpoints,bindings,"receiver",out ambiguous)==realSpeaker&&!ambiguous,"with Realtek bound as headset, the remaining unique speaker resolves cleanly");
         bindings.ExplicitAudioBindingsOnly=true;
         Check(memory.FindSpeaker(endpoints,bindings,"receiver",out ambiguous)==null&&!ambiguous,"device-only scopes still require an explicit speaker binding");
         bindings.SpeakerEndpointId="receiver";

@@ -318,6 +318,15 @@ static class DesktopWidgetTests {
                 form.HandleClick(new Point((int)Math.Round((pill.X + pill.Width / 2f) * scale), (int)Math.Round((pill.Y + pill.Height / 2f) * scale)));
                 Check(form.IsExpanded, "clicking DPI pill keeps widget expanded");
 
+                // Disabling DpiControlEnabled hides expanded DPI pills and omits DPI stages
+                var dpiPref = DeviceSettings.Current;
+                dpiPref.DpiControlEnabled = false;
+                DeviceSettings.UseTransientConfiguration(dpiPref);
+                var hiddenDpiEntries = form.CollectEntries(6);
+                Check(hiddenDpiEntries.Count == 1 && !hiddenDpiEntries[0].HasWritableDpi && hiddenDpiEntries[0].DpiStages == null && !(hiddenDpiEntries[0].Subtitle ?? "").Contains("DPI"), "disabling DpiControlEnabled hides DesktopWidget DPI stages and subtitle");
+                dpiPref.DpiControlEnabled = true;
+                DeviceSettings.UseTransientConfiguration(dpiPref);
+
                 // Click Speaker audio pill
                 var spk = liveLayout.AudioSpeakerRect;
                 form.HandleClick(new Point((int)Math.Round((spk.X + spk.Width / 2f) * scale), (int)Math.Round((spk.Y + spk.Height / 2f) * scale)));

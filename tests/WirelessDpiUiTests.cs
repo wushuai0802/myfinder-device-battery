@@ -153,12 +153,51 @@ static class WirelessDpiUiTests {
         VisualDesign.HighContrastOverride=null;gpw.Dpi.StageSource="onboard";gpw.Dpi.Stages=new[]{400,800,1600,3200};layout=WirelessLayout.Build(owner,0,260);
         foreach(bool dark in new[]{false,true})using(var image=Render(owner,layout,dark,1.75f,new PanelFeedback()))image.Save(Path.Combine(output,"onboard-four-1.75"+(dark?"-dark":"-light")+".png"));
     }
+    static void DpiControlToggle(TrayContext owner,string output) {
+        var gpw=Device("a","onboard",new[]{400,800,1600,3200});
+        owner.WirelessDevices=new[]{gpw};
+        var pref=DeviceSettings.Current;
+        Check(pref.DpiControlEnabled,"DPI control is enabled by default");
+        Check(owner.CanSetWirelessDpi(gpw.Id,gpw.Dpi.TargetToken),"wireless DPI is writable while DPI control is enabled");
+        try {
+            pref.DpiControlEnabled=false;DeviceSettings.UseTransientConfiguration(pref);
+            owner.ConfigurationChanged(false);
+            Check(!owner.CanSetWirelessDpi(gpw.Id,gpw.Dpi.TargetToken),"disabling DPI control blocks wireless DPI writes");
+            Check(WirelessLayout.DpiStageCount(gpw)==0,"disabling DPI control hides wireless mouse DPI stage count");
+            Check(VisualDesign.MouseCardHeight(owner.Dpi)==VisualDesign.GenericCardHeight,"disabling DPI control collapses native mouse card to generic height");
+            foreach(string panelLayout in new[]{"bar","ring","grid"}) {
+                pref.PanelLayout=panelLayout;DeviceSettings.UseTransientConfiguration(pref);
+                var layout=WirelessLayout.Build(owner,0,1000);
+                var mouseCard=layout.All.Find(delegate(WirelessCard c){return c.Id==gpw.Id;});
+                Check(mouseCard!=null&&(panelLayout=="grid"||mouseCard.Height==VisualDesign.GenericCardHeight),"disabled DPI collapses wireless mouse card height in "+panelLayout);
+                if(panelLayout=="grid")Check(!layout.Grid.Groups.Exists(delegate(GridControlGroup g){return !g.Audio;}),"disabled DPI removes grid DPI control groups");
+                var rows=PopupPages.Build(owner,new PopupNavigation(),false,layout);
+                Check(!rows.Exists(delegate(PopupControl r){return r.DpiValue>0||(r.Id>=10&&r.Id<18);}),"disabled DPI removes all stage controls in "+panelLayout);
+            }
+            var details=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Device,SelectedDeviceKey=gpw.Id,SelectedDeviceName=gpw.Name,VisibleChoices=20},false);
+            Check(details.Exists(delegate(PopupControl r){return r.Information&&r.Text=="DPI 切换"&&r.Value.Contains("已关闭");}),"device detail page explains DPI control is disabled");
+            var prefRows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=40},false);
+            var toggle=prefRows.Find(delegate(PopupControl r){return r.Id==PopupPages.DpiControlToggleId;});
+            Check(toggle!=null&&toggle.Toggle&&!toggle.Checked,"popup preferences page exposes DPI control toggle reflecting disabled state");
+            Check(owner.DiagnosticSummary().Contains("鼠标DPI控制：已关闭"),"diagnostic summary reports disabled DPI control state");
+            string path=Path.Combine(output,"dpi-toggle-settings.json");
+            DeviceSettings.SaveBindings(path,pref);
+            var loaded=DeviceSettings.LoadBindings(path);
+            Check(!loaded.DpiControlEnabled&&!loaded.Clone().DpiControlEnabled,"disabled DPI control persists across save/load and clone");
+            File.WriteAllText(path,"{\"SchemaVersion\":1}");
+            Check(DeviceSettings.LoadBindings(path).DpiControlEnabled,"legacy settings file missing DpiControlEnabled defaults to enabled");
+        } finally {
+            pref.PanelLayout="bar";pref.DpiControlEnabled=true;DeviceSettings.UseTransientConfiguration(pref);
+            owner.ConfigurationChanged(false);
+        }
+        Check(owner.CanSetWirelessDpi(gpw.Id,gpw.Dpi.TargetToken)&&WirelessLayout.DpiStageCount(gpw)==4,"re-enabling DPI control restores stages and writability");
+    }
     [STAThread] static int Main(string[] args) {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.NonPublic|BindingFlags.Static);object previous=cached.GetValue(null);TrayContext owner=null;
         try {
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();owner=Owner();
             string root=args.Length==0?AppDomain.CurrentDomain.BaseDirectory:Path.GetFullPath(args[0]);string output=Path.Combine(root,"wireless-dpi-ui-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(output);
-            CapabilityAndGeometry(owner);FreshnessAndSource(owner);IdentityAndAccessibility(owner);PendingPresentation(owner,output);Rendering(owner,output);
+            CapabilityAndGeometry(owner);FreshnessAndSource(owner);IdentityAndAccessibility(owner);PendingPresentation(owner,output);Rendering(owner,output);DpiControlToggle(owner,output);
             Console.WriteLine("PASS "+checks+" generic DPI UI checks; isolated fake snapshots, hidden owned accessibility host, no hardware or settings writes");Console.WriteLine("Generic DPI previews: "+output);return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally {VisualDesign.HighContrastOverride=null;if(owner!=null){owner.ExitThread();owner.Dispose();}cached.SetValue(null,previous);}

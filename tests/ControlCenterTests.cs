@@ -187,6 +187,21 @@ static class ControlCenterTests {
             f.Owner.SavePreferences(hidePref);
             f.Owner.ConfigurationChanged(false);
 
+            // Switching active output between speaker and headset updates Control Center native:audio card and symbol
+            Check(ControlCenterTokens.SymbolForKind("speaker") == "speaker", "Control Center maps speaker kind to speaker symbol");
+            f.Owner.Audio.ActiveOutput = "speaker";
+            f.Owner.Audio.ConsoleOutputId = f.Owner.Audio.SpeakerId;
+            form.RefreshData();
+            Application.DoEvents();
+            var speakerAudioItem = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == "native:audio"; });
+            Check(speakerAudioItem != null && speakerAudioItem.Name == "扬声器" && speakerAudioItem.Kind == "speaker" && speakerAudioItem.StateText == (f.Owner.Audio.SpeakerName ?? "扬声器端点"), "switching output to speaker updates Control Center audio card title, icon kind and endpoint text");
+            f.Owner.Audio.ActiveOutput = "headset";
+            f.Owner.Audio.ConsoleOutputId = f.Owner.Audio.HeadsetId;
+            form.RefreshData();
+            Application.DoEvents();
+            var headsetAudioItem = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == "native:audio"; });
+            Check(headsetAudioItem != null && headsetAudioItem.Name == "耳机" && headsetAudioItem.Kind == "headset", "switching output back to headset restores Control Center audio card title and icon kind");
+
             // Switching native mouse DPI stage updates Control Center signature and displayed active stage
             f.Owner.Dpi.ActiveStage = 1;
             form.RefreshData();
@@ -194,6 +209,24 @@ static class ControlCenterTests {
             var updatedItems = form.BuildDeviceItems();
             var mouseAfter = updatedItems.Find(delegate(ControlCenterDeviceItem it) { return it.IsNativeMouse; });
             Check(mouseAfter != null && mouseAfter.ActiveDpiIndex == 1 && mouseAfter.CurrentDpi == 800, "DPI stage change triggers live Control Center refresh");
+
+            // Disabling DPI control toggle hides Control Center DPI stages and blocks native DPI writes
+            var dpiOffPref = DeviceSettings.Current;
+            dpiOffPref.DpiControlEnabled = false;
+            f.Owner.SavePreferences(dpiOffPref);
+            f.Owner.ConfigurationChanged(false);
+            form.RefreshData();
+            Application.DoEvents();
+            var mouseNoDpi = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.IsNativeMouse; });
+            Check(mouseNoDpi != null && mouseNoDpi.DpiStages == null && !mouseNoDpi.HasWritableDpi && !f.Owner.CanSetNativeDpi, "disabling DpiControlEnabled hides Control Center DPI stages and blocks native DPI writes");
+            dpiOffPref = DeviceSettings.Current;
+            dpiOffPref.DpiControlEnabled = true;
+            f.Owner.SavePreferences(dpiOffPref);
+            f.Owner.ConfigurationChanged(false);
+            form.RefreshData();
+            Application.DoEvents();
+            var mouseRestored = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.IsNativeMouse; });
+            Check(mouseRestored != null && mouseRestored.DpiStages != null && mouseRestored.DpiStages.Length > 0, "re-enabling DpiControlEnabled restores Control Center DPI stages");
 
             form.Close();
             Application.DoEvents();
