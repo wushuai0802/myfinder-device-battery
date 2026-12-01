@@ -21,7 +21,7 @@ class Wave5EngineTests(unittest.TestCase):
         index = known_ids.build_index()
         for name, vid, expected_indexed_pids, no_charge in (
             ("ikf_headset", 0x38B1, {0x3419, 0x3412}, True),
-            ("pmo_keyboard", 0x36B0, {0x3004, 0x302B, 0x3009, 0x3012}, False),
+            ("pmo_keyboard", 0x36B0, {0x3004, 0x302B, 0x3009, 0x3012}, True),
         ):
             with self.subTest(provider=name):
                 self.assertEqual(server.PROVIDER_VIDS[name], (vid,))

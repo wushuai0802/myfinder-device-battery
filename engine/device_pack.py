@@ -30,7 +30,7 @@ BRAND_PROVIDERS = frozenset((
     "mchose_by_keyboard",
     "moondrop",
     "misiom_scorpio",
-    "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "mchose_k99v3", "mchose_v9pro2",
+    "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "mchose_k99v3", "mchose_v9pro2",
     "zhuaudio",
     "cherry", "cherry_mw5500",
     "aula_mouse", "aula_keyboard", "aula_f87v2c", "weikav_nut75", "veekos_shine60",
