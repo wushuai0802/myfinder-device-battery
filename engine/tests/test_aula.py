@@ -322,6 +322,25 @@ class AulaTests(unittest.TestCase):
             self.assertEqual(K.AulaKeyboardProvider().poll(), [])
             self.assertEqual((bus.opened, bus.writes), ([], []))
 
+    def test_aula_keyboard_diagnostics_projection_issue1363(self):
+        import diagnostics_projection as dp
+        import server
+        self.assertIn("aula_keyboard", server.READER_DIAGNOSTICS)
+        self.assertIn("aula_keyboard", dp.PROJECTED_DIAGNOSTIC_PROVIDERS)
+        for raw, expected in (
+            ("device asleep/offline; no new reading; connection unknown", "device asleep/offline"),
+            ("no valid reply within deadline/read limit; connection unknown", "no valid battery reply"),
+            ("single unnumbered report 0/33 not proven: nothing sent", "report 0/33 unproven"),
+            ("unverified AULA keyboard interface/product: nothing sent", "AULA interface/product unverified"),
+            ("unverified AULA F108 product: nothing sent", "AULA F108 product unverified"),
+            ("unverified AULA F99 product: nothing sent", "AULA F99 product unverified"),
+        ):
+            with self.subTest(raw=raw):
+                health = {"provider": "aula_keyboard", "state": "unavailable", "reason": "no_measurement"}
+                dp.apply_reader_diagnostics(health, "aula_keyboard", False, [raw], [])
+                self.assertEqual(health.get("diagnosticSummary"), expected)
+                self.assertLessEqual(len(health["diagnosticSummary"]), dp.READER_HEALTH_LIMIT)
+
 
 if __name__ == "__main__":
     unittest.main()

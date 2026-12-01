@@ -50,24 +50,35 @@ try {
 
 function Get-BtConn($roots) {
   $out = @()
-  if ($script:winrtErr) { return $out }
+  if ($script:winrtErr -or -not $roots -or $roots.Count -eq 0) { return $out }
+  $pending = @()
   foreach ($r in $roots) {
-    $conn = $null; $err = $null; $cls = $null
+    $task = $null; $err = $null
     try {
       $addr = [Convert]::ToUInt64($r.mac, 16)
       if ($r.le) { $t = $script:tLE; $op = [Windows.Devices.Bluetooth.BluetoothLEDevice]::FromBluetoothAddressAsync($addr) }
       else       { $t = $script:tClassic; $op = [Windows.Devices.Bluetooth.BluetoothDevice]::FromBluetoothAddressAsync($addr) }
       $task = $script:asTask.MakeGenericMethod($t).Invoke($null, @($op))
-      if ($task.Wait(3000)) {
-        $d = $task.Result
-        if ($d) {
-          $conn = ("$($d.ConnectionStatus)" -eq 'Connected')
-          # device type: Class of Device (classic) or Appearance (LE)
-          try { if ($r.le) { $cls = [int]$d.Appearance.RawValue } else { $cls = [int]$d.ClassOfDevice.RawValue } } catch { }
-          $d.Dispose()
-        }
-      } else { $err = 'timeout' }
     } catch { $err = "$_" }
+    $pending += [pscustomobject]@{ r = $r; task = $task; err = $err }
+  }
+  $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  foreach ($p in $pending) {
+    $r = $p.r; $conn = $null; $err = $p.err; $cls = $null
+    if ($p.task -ne $null -and -not $err) {
+      try {
+        $rem = [Math]::Max(0, 4000 - [int]$sw.ElapsedMilliseconds)
+        if ($p.task.Wait($rem)) {
+          $d = $p.task.Result
+          if ($d) {
+            $conn = ("$($d.ConnectionStatus)" -eq 'Connected')
+            # device type: Class of Device (classic) or Appearance (LE)
+            try { if ($r.le) { $cls = [int]$d.Appearance.RawValue } else { $cls = [int]$d.ClassOfDevice.RawValue } } catch { }
+            $d.Dispose()
+          }
+        } else { $err = 'timeout' }
+      } catch { $err = "$_" }
+    }
     $out += [pscustomobject]@{ addr = $r.mac; conn = $conn; le = $r.le; err = $err; cls = $cls }
   }
   return $out

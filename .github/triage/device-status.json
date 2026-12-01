@@ -326,6 +326,12 @@
       "status": "beta",
       "version": "1.4.2-beta.3",
       "note": "多彩 M800 mini 有线充电被动电量与充电状态读取，待实机核对。"
+    },
+    "373B:1204": {
+      "reports": 2,
+      "status": "beta",
+      "version": "1.4.2-beta.4",
+      "note": "初代 ATK N9 Ultra 2.4G 虚拟串口电量读取（请先关闭 ATK HUB），待实机核对。"
     }
   }
 }

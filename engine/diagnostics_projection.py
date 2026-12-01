@@ -109,7 +109,7 @@ PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
     "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard",
     "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "vgn_kc2", "vgn_v4_keyboard", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "am_infinity_97", "mchose",
     "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "pulsar", "fa6x_passive", "eweadn_x23",
-    "rainyrt", "inphic", "ajazz_ak980", "aula_f87v2c", "cherry", "cherry_mw5500",
+    "rainyrt", "inphic", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "cherry", "cherry_mw5500",
     "hyperx_flight_s", "hyperx_stinger_core", "lingbao", "zhuaudio", "asus_omni", "lunafury",
 })
 
@@ -158,6 +158,13 @@ _BATTERY_HID_RULES = (
     ("no valid reply within deadline/read limit; connection unknown", "no valid battery reply"),
     ("HID handle close failed", "HID handle close failed"),
 )
+
+_AULA_KEYBOARD_RULES = (
+    ("unverified AULA keyboard interface/product: nothing sent", "AULA interface/product unverified"),
+    ("single unnumbered report 0/33 not proven: nothing sent", "report 0/33 unproven"),
+    ("unverified AULA F108 product: nothing sent", "AULA F108 product unverified"),
+    ("unverified AULA F99 product: nothing sent", "AULA F99 product unverified"),
+) + _BATTERY_HID_RULES
 
 _AM_INFINITY_97_RULES = (
     ("target USB parent unresolved; uniqueness unknown: nothing sent", "physical parent unresolved"),
@@ -382,6 +389,10 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
                     break
         elif name in ("atk_headset", "vgn_kc2", "mchose_k99v3") and not measured:
             summary = _match_prefix_rules(diagnostics, _BATTERY_HID_RULES)
+            if summary:
+                health_entry["diagnosticSummary"] = summary
+        elif name == "aula_keyboard" and not measured:
+            summary = _match_prefix_rules(diagnostics, _AULA_KEYBOARD_RULES)
             if summary:
                 health_entry["diagnosticSummary"] = summary
         elif name == "am_infinity_97" and not measured:
