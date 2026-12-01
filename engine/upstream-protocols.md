@@ -5028,3 +5028,14 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
     - Wired charging `1D57:FA2A` (`bcdDevice 0x0104`, product `"USB Gaming Mouse"`, `MI_02&Col03` `000A:0000`, descriptor-proven unnumbered 5-byte input `{"0": 5}`): pushes `03 2A 40 03 5C` (`92%`, 8 pushes in ~16 s while receiver is silent). Strictly gated on exact PID/release/product/interface/descriptor proof and exact `03 2A 40 03 <1..100>` frame, setting `charging=True, charging_known=True` exclusively on this verified wired charging path. Receive-only (`open_path`/`read`/`close` only). [Issue #1340](https://github.com/wushuai0802/myfinder-device-battery/issues/1340)
 - **`eweadn_x23` Health Diagnostic Projection (`#1345`, `engine/diagnostics_projection.py` + `engine/server.py`)**:
   - Added `"eweadn_x23"` to `PROJECTED_DIAGNOSTIC_PROVIDERS`, `FIXED_FIRST_DIAGNOSTIC_PROVIDERS`, and `server.py` passive `measured` check so `eweadn_x23 | unavailable |` reports its concrete safe diagnostic summary instead of blank. [Issue #1345](https://github.com/wushuai0802/myfinder-device-battery/issues/1345)
+
+
+## ATK N9 Ultra Initial (373B:1204) USB CDC Serial Reader
+
+- **Real-Hardware Verification (2026-12-01, Windows 11, `engine/providers/atk_n9_serial.py`, Grade C — user hardware capture)**:
+  - Corroborates the ATK Hub 3.2.31 Web Serial (`9600 8N1`) protocol documented above (`demoMode.store-BX86g6j2.js` `uj` / `model:"n9-pro"`):
+    - PnP enumeration on Windows 11 confirmed `USB\VID_373B&PID_1204&MI_05\7&337A8019&0&0005` exposes a native USB CDC virtual COM port (`COM4`) under the exact composite parent `USB\VID_373B&PID_1204\1120051301090303`.
+    - Live read-only query on `COM4` (`9600 8N1`, ATK HUB closed) returned:
+      - Status (`02 00 04` + 61 zeros): 128 bytes consisting of one unsolicited 64-byte event frame (`04 00 82 00 00 ...`) followed immediately by the 64-byte status reply (`04 00 04 00 01 00 ...` -> connected).
+      - Battery (`02 00 03` + 61 zeros): 64 bytes (`04 00 03 00 32 00 ...` -> `0x32` = `50%`, bit7 = `0`, matching the official ATK HUB screenshot showing `50%`).
+  - Implementation (`atk_n9_serial`) uses System32 Win32 DLLs (`setupapi.dll`, `cfgmgr32.dll`, `advapi32.dll`, `kernel32.dll`, `LOAD_LIBRARY_SEARCH_SYSTEM32`) with zero external dependencies, matches strictly `USB\VID_373B&PID_1204&MI_05` + composite USB parent, skips unsolicited frames by enforcing `04 00 04 00` / `04 00 03 00` headers, sends only read-only status/battery queries (forbidding EQ/mic/effect/surround setters), rejects `0%` / out-of-range values, and keeps `charging_known = False` until plugged-in charging (`bit7=1`) is hardware-verified.
