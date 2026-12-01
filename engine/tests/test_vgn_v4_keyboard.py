@@ -348,21 +348,46 @@ class VgnV4KeyboardTests(unittest.TestCase):
         with fixture(inventory=[entry(0x2A03, rid=9)], bus=bus_timeout):
             self.assertEqual(provider.poll(), [])
         self.assertEqual(provider.diagnostics(), [
-            "VGN V4 direct reply unavailable; trying Wireless8K 0x66",
             "VGN V4 8K frame ACK timeout",
+            "VGN V4 direct 64B probe also returned no reply",
         ])
         self.assertEqual(len(bus_timeout.writes), V.W8K_MAX_FRAME_ATTEMPTS + 1)
         self.assertEqual(bus_timeout.opened, bus_timeout.closed)
+
+        # Verify FIXED_FIRST_DIAGNOSTIC_PROVIDERS projects the actual ACK timeout as errorCode
+        engine = server.BatteryEngine([], include_native=True)
+        self.addCleanup(engine.close)
+        engine._accept("vgn_v4_keyboard|r1", "vgn_v4_keyboard", [], server.utcnow(),
+                       "pnp:usb\\vid_391d&pid_2a03\\1", 1, diagnostics=provider.diagnostics())
+        self.assertEqual(engine._snapshot()["health"][0]["errorCode"], "VGN V4 8K frame ACK timeout")
 
         bus_corrupt = FakeWireless8KBus(rid=9, corrupt_rx_frame=3)
         provider2 = P()
         with fixture(inventory=[entry(0x2A03, rid=9)], bus=bus_corrupt):
             self.assertEqual(provider2.poll(), [])
         self.assertEqual(provider2.diagnostics(), [
-            "VGN V4 direct reply unavailable; trying Wireless8K 0x66",
             "VGN V4 no valid battery reply within deadline",
+            "VGN V4 direct 64B probe also returned no reply",
         ])
         self.assertEqual(bus_corrupt.opened, bus_corrupt.closed)
+
+    def test_direct_probe_short_write_and_asleep_zero_level_fail_closed_without_0x66_spam(self):
+        # 1) Short write on 2.4G direct probe must NOT fall through to 5 Wireless8K 0x66 writes
+        provider_short = P()
+        with fixture(replies=[], inventory=[entry(0x2A03, rid=9)], write_result=12) as bus_short:
+            self.assertEqual(provider_short.poll(), [])
+        self.assertEqual(len(bus_short.writes), 1)
+        self.assertEqual(provider_short.diagnostics(), ["VGN V4 short/failed battery query write"])
+        self.assertEqual(bus_short.opened, bus_short.closed)
+
+        # 2) Valid 0x87 battery reply reporting level == 0 (keyboard asleep) stops immediately without 0x66 spam
+        provider_asleep = P()
+        with fixture(replies=[reply(level=0, flags=0x00, rid=9)], inventory=[entry(0x2A03, rid=9)]) as bus_asleep:
+            self.assertEqual(provider_asleep.poll(), [])
+        self.assertEqual(len(bus_asleep.writes), 1)
+        self.assertEqual(len(bus_asleep.reads), 1)
+        self.assertEqual(provider_asleep.diagnostics(), ["VGN V4 keyboard asleep/offline; no new reading"])
+        self.assertEqual(bus_asleep.opened, bus_asleep.closed)
 
     def test_inbound_checksum_not_strictly_required_matches_sdk_isValidResponse(self):
         raw = bytearray(reply(level=64, flags=0x00, rid=4))

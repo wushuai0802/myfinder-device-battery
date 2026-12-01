@@ -738,32 +738,44 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
         return 0
     module = importlib.import_module("providers." + name)
     inventory = device_pack.select_inventory(name, inventory)
+    pack_matches = {(d.get("vendor_id"), d.get("product_id"))
+                    for d in inventory
+                    if any(e.provider == name and e.match.matches(d) for e in device_pack.entries)}
     if name in ("atk_headset", "delux", "vgn_ry_ms", "ajazz_aj179_nlp"):
-        return len({d.get("product_id") for d in inventory
-                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
+        return len({p for _v, p in pack_matches}
+                   | {d.get("product_id") for d in inventory
+                      if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
     if name == "am_infinity_97":
-        return len({d.get("product_id") for d in inventory
-                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
+        return len({p for _v, p in pack_matches}
+                   | {d.get("product_id") for d in inventory
+                      if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
     if name == "vgn_keyboard_wired":
         # 320F:5055 is shared (Rainy75, WOB): only ATK HUB's listed product names count.
-        return len({d.get("product_id") for d in inventory
-                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
-                    and module.product_allowed(d.get("product_string"))})
-    if name == "ajazz_ak980":
-        return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
-                    if module.is_candidate_info(d)})
-    if name == "aula_f87v2c":
-        return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
-                    if module.is_candidate_info(d)})
-    if name == "darmoshark_m3":
-        return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
-                    if module.is_candidate_info(d)})
-    if name in ("moondrop", "valkyrie", "asus_omni", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "asus_headset", "veekos_shine60",
-                "weikav_nut75", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth", "rainyrt",
+        return len({p for _v, p in pack_matches}
+                   | {d.get("product_id") for d in inventory
+                      if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
+                      and module.product_allowed(d.get("product_string"))})
+    if name in ("ajazz_ak980", "aula_f87v2c", "darmoshark_m3", "aula_keyboard"):
+        return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                                   if module.is_candidate_info(d)})
+    if name == "mchose_glw_keyboard":
+        return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                                   if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
+                                   and d.get("product_string") in module.PRODUCTS})
+    if name in ("mchose_k99v3", "eweadn_x87", "weikav_nut75", "veekos_shine60"):
+        return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                                   if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
+                                   and d.get("product_string") == module.PRODUCT})
+    if name == "mchose_qhw_keyboard":
+        return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                                   if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
+                                   and d.get("product_string") == module.MchoseQhwKeyboardProvider.product})
+    if name in ("moondrop", "valkyrie", "asus_omni", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "asus_headset",
+                "eweadn_x23", "mchose_g3v2", "asus_azoth", "rainyrt",
                 "inphic", "xiaomi_mouse", "lunafury", "rapoo_vt9", "hyperx_cloud_flight", "hyperx_flight_s",
                 "cherry_mw5500", "vgn_kc2", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard"):
-        return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
-                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
+        return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                                   if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
     if name in ("mchose_headset", "mchose_by_keyboard", "vgn_beiying", "betop", "hyperx_stinger_core"):
         return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
                     if (d.get("vendor_id"), d.get("product_id")) in module.PIDS})
@@ -1503,8 +1515,10 @@ class BatteryEngine:
                                 if provider_name != "standard_hid" and not vids.intersection(self._provider_vids(provider_name)):
                                     continue
                                 if (provider_name in ("delux", "vgn_ry_ms", "vgn_kc2", "sony_inzone", "darkrim_headset", "barracuda_x", "asus_headset", "valkyrie",
-                                                      "vgn_keyboard_wired", "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth", "rainyrt", "xiaomi_mouse", "lunafury")
-                                        and not recognized_candidate_count(provider_name, infos)):
+                                                      "vgn_keyboard_wired", "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth",
+                                                      "rainyrt", "xiaomi_mouse", "lunafury", "darmoshark_m3", "ajazz_ak980", "aula_f87v2c", "aula_keyboard",
+                                                      "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard")
+                                        and not recognized_candidate_count(provider_name, infos, self.device_pack)):
                                     continue
                                 matches.append((group_id, infos))
                             if not matches and full_round:
