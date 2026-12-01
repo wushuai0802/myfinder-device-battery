@@ -152,7 +152,16 @@ static class WirelessTests {
             VisualDesign.HighContrastOverride=null;
             var system=Device("4","keyboard",70);system.SourceQuality="system_property";system.QueriedAtUtc=DateTime.UtcNow.ToString("o");
             var systemView=WirelessLayout.View(system);
-            Check(!systemView.Fresh&&systemView.SystemProvided&&systemView.Tooltip.Contains("系统提供")&&WirelessLayout.Subtitle(system,systemView).Contains("最近查询"),"Windows-provided battery is distinguished from a device measurement");
+            Check(systemView.Fresh&&systemView.SystemProvided&&systemView.Tooltip.Contains("系统提供")&&WirelessLayout.Subtitle(system,systemView).Contains("最近查询")&&!new LowBatteryPolicy().Observe("bt",new BatteryView {Percent=10,Fresh=true,SystemProvided=true},true),"connected Windows-provided Bluetooth battery renders colored while preserving system attribution and suppressing OS-cached low-battery alerts");
+            system.Online=false;Check(!WirelessLayout.View(system).Fresh&&WirelessLayout.View(system).SystemProvided,"disconnected Windows-provided battery turns gray immediately");
+            system.Online=true;system.MeasurementState="cached";Check(!WirelessLayout.View(system).Fresh,"cached miss-grace Bluetooth reading does not claim live color");
+            system.MeasurementState="current";
+            var savedCfg=DeviceSettings.Current;
+            try{
+                DeviceSettings.UseTransientConfiguration(new AudioBindings {BackgroundSeconds=60});Check(UiState.FreshWindowSeconds()==150.0,"60s background interval uses 150s freshness window");
+                DeviceSettings.UseTransientConfiguration(new AudioBindings {BackgroundSeconds=120});Check(UiState.FreshWindowSeconds()==270.0,"120s background interval scales freshness window to 270s");
+                DeviceSettings.UseTransientConfiguration(new AudioBindings {BackgroundSeconds=300});Check(UiState.FreshWindowSeconds()==675.0,"300s background interval scales freshness window to 675s");
+            }finally{DeviceSettings.UseTransientConfiguration(savedCfg);}
             system.Charging=true;system.ChargingCheckedAtUtc=DateTime.UtcNow.AddMinutes(-4).ToString("o");
             Check(!WirelessLayout.View(system).Charging,"expired charging evidence cannot revive on a system property query");
             var stale=Device("5","keyboard",33);stale.Fresh=false;stale.ConfirmedAtUtc=null;

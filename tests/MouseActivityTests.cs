@@ -44,9 +44,9 @@ static class MouseActivityTests {
         internal readonly MouseActivityListener Listener;
         internal int Defaults;
         internal readonly MouseActivityDefaultProcedure Default;
-        internal Fixture(bool registered=false,Action<Action> customDispatch=null) {
+        internal Fixture(bool registered=false,Action<Action> customDispatch=null,bool includeKeyboard=false) {
             Default=delegate(ref Message message){Defaults++;message.Result=new IntPtr(123);};
-            Listener=new MouseActivityListener(delegate(MouseActivitySource source){Delivered.Add(source);DeliveredAt.Add(Now);},customDispatch??Ui.Post,Native,delegate{return Now;},Work.Post,registered?new IntPtr(42):IntPtr.Zero);
+            Listener=new MouseActivityListener(delegate(MouseActivitySource source){Delivered.Add(source);DeliveredAt.Add(Now);},customDispatch??Ui.Post,Native,delegate{return Now;},Work.Post,registered?new IntPtr(42):IntPtr.Zero,includeKeyboard);
         }
         internal void Map(long packet,long device,uint type,MouseActivitySource source){Native.Headers[new IntPtr(packet)]=new FakeNative.Header {Type=type,Device=new IntPtr(device)};Native.Sources[new IntPtr(device)]=source;}
         internal void Message(int id,long parameter){var message=System.Windows.Forms.Message.Create(IntPtr.Zero,id,IntPtr.Zero,new IntPtr(parameter));Listener.ProcessWindowMessage(ref message,Default);Check(message.Result==new IntPtr(123),"raw message retains the normal default procedure result");}
@@ -155,8 +155,23 @@ static class MouseActivityTests {
             Check(collections==0&&(allocated<0||allocated<4096),"warm packet handling has no per-packet managed allocation pressure");
         }
     }
+    static void KeyboardHeaderAndSharedReceiverIsolation() {
+        var pair=MouseActivityNative.RegistrationsFor(new IntPtr(42),false);
+        var removePair=MouseActivityNative.RegistrationsFor(new IntPtr(99),true);
+        Check(pair.Length==2&&pair[0].UsagePage==1&&pair[0].Usage==2&&pair[0].Flags==0x2100&&pair[1].UsagePage==1&&pair[1].Usage==6&&pair[1].Flags==0x2100,"production registration covers HID mouse (1:2) and keyboard (1:6) TLCs with InputSink|DeviceNotify only");
+        Check((pair[1].Flags&0x30)==0&&(pair[1].Flags&0x200)==0&&removePair[1].Flags==1&&removePair[1].Target==IntPtr.Zero,"keyboard TLC registration never suppresses legacy key messages or captures input");
+        using(var f=new Fixture(true,null,true)) {
+            // Same composite receiver exposing mouse handle 10 (type=0) and keyboard handle 11 (type=1), plus native ATK macro keyboard handle 12 (type=1)
+            f.Map(1,10,0,Logitech());
+            f.Map(2,11,1,Logitech());
+            f.Map(3,12,1,Atk());
+            f.Packet(1);f.Packet(2);f.Packet(3);f.ResolveAndDeliver();
+            Check(f.Listener.MousePackets==1&&f.Listener.KeyboardPackets==2&&f.Delivered.Count==3,"mouse and keyboard headers on composite receivers both deliver without throttling each other");
+            Check(f.Delivered[0].Kind=="mouse"&&!f.Delivered[0].IsNativeAtk&&f.Delivered[1].Kind=="keyboard"&&!f.Delivered[1].IsNativeAtk&&f.Delivered[2].Kind=="keyboard"&&f.Delivered[2].IsNativeAtk,"composite keyboard header resolves Kind=keyboard while preserving native ATK receiver identity on macro-key interfaces");
+        }
+    }
     [STAThread] static int Main() {
-        try {Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);PhysicalIdentity();NativeContract();CoalescingAndIsolation();EpochAndDisposal();FailureAndBounds();HotPathBenchmark();Console.WriteLine("PASS "+checks+" mouse activity checks; injected raw headers, clock, metadata and dispatcher only, no native input registration or hardware access");return 0;}
+        try {Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);PhysicalIdentity();NativeContract();CoalescingAndIsolation();EpochAndDisposal();FailureAndBounds();KeyboardHeaderAndSharedReceiverIsolation();HotPathBenchmark();Console.WriteLine("PASS "+checks+" mouse activity checks; injected raw headers, clock, metadata and dispatcher only, no native input registration or hardware access");return 0;}
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
 }

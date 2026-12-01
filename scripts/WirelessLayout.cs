@@ -58,20 +58,20 @@ namespace AtkBatteryTray {
         internal bool Paged {get{return Start>0||End<All.Count;}}
         internal Size Size {get{return new Size(VisualDesign.PanelWidth,(int)Footer+VisualDesign.FooterHeight+(ReaderNotice?ReaderNoticeHeight:0));}}
         internal static WirelessLayout Build(TrayContext owner,int offset,int maximumHeight,bool includeHidden=false,int controlOffset=0) {
-            var layout=new WirelessLayout();var pref=DeviceSettings.Current;var now=DateTime.UtcNow;
+            var layout=new WirelessLayout();var pref=DeviceSettings.Current;var now=owner.ClockNow;
             layout.VolumeCollapsed=pref.VolumeCollapsed;string folded=null;
             layout.ReaderNotice=owner.ReaderFailureVisible;
             if(layout.ReaderNotice)maximumHeight-=ReaderNoticeHeight;
             if(owner.NativeMousePresent){
-                var mouse=UiState.Mouse(owner.Current,owner.LastGood,now);
+                var mouse=UiState.Mouse(owner.Current,owner.LastGood,now,owner.NativeMouseLastInputUtc);
                 var twin=WiredTwin(owner.WirelessDevices);BatteryView merged;
-                if(twin!=null&&FoldTwin(mouse,View(twin),out merged))folded=twin.Id;else merged=mouse;
+                if(twin!=null&&FoldTwin(mouse,owner.ViewWirelessDevice(twin,now),out merged))folded=twin.Id;else merged=mouse;
                 layout.All.Add(new WirelessCard {Id="native:mouse",Name=pref.MouseAlias,Kind="mouse",Battery=merged,NativeMouse=true,Dpi=owner.Dpi});
             }
             foreach(var device in owner.WirelessDevices) {
                 if(folded!=null&&device!=null&&device.Id==folded)continue;
                 string alias;string name=pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(device.Id,out alias)?alias:device.Name;
-                layout.All.Add(new WirelessCard {Id=device.Id,Name=name,Kind=device.Kind,Device=device,Battery=View(device)});
+                layout.All.Add(new WirelessCard {Id=device.Id,Name=name,Kind=device.Kind,Device=device,Battery=owner.ViewWirelessDevice(device,now)});
             }
             if(VisualDesign.ShouldShowHeadset(owner.Headset))layout.All.Add(new WirelessCard {Id="native:headset",Name=pref.HeadsetAlias,Kind="headset",Battery=UiState.Headset(owner.Headset,now),NativeHeadset=true});
             else {
@@ -103,10 +103,18 @@ namespace AtkBatteryTray {
             return allHidden?"设备已隐藏，可在设备管理中恢复":owner.GenericScanning?"正在识别设备…":!String.IsNullOrEmpty(owner.GenericError)?"设备读取组件暂不可用":owner.GenericFailureCount>0||!String.IsNullOrEmpty(owner.GenericHealthSummary)?"部分读取器暂不可用":!String.IsNullOrEmpty(owner.GenericIdleSummary)?"设备暂未取得读数":!owner.GenericReady?"设备读取组件尚未就绪":"尚未连接兼容设备";
         }
         internal static BatteryView View(WirelessDevice device) {
+            return View(device,DateTime.UtcNow,false,DateTime.MinValue);
+        }
+        internal static BatteryView View(WirelessDevice device,DateTime now,bool sessionConfirmed,DateTime lastActiveInputUtc) {
+            double window=UiState.FreshWindowSeconds();
             bool system=device.SourceQuality=="system_property";
-            bool fresh=device.Fresh&&device.Online&&device.ConnectionState!="unconfirmed"&&device.ConnectionState!="disconnected"&&!system&&device.MeasurementState!="cached"&&UiState.Recent(device.ConfirmedTime,DateTime.UtcNow,90);
+            bool directFresh=device.Fresh&&device.Online&&device.ConnectionState!="unconfirmed"&&device.ConnectionState!="disconnected"&&!system&&device.MeasurementState!="cached"&&UiState.Recent(device.ConfirmedTime,now,window);
+            bool connectedSystemFresh=system&&device.Percent.HasValue&&device.Online&&device.ConnectionState!="disconnected"&&device.ConnectionState!="unconfirmed"&&device.MeasurementState!="cached"&&(device.QueryTime==DateTime.MinValue||UiState.Recent(device.QueryTime,now,window));
+            bool passiveWindowFresh=!system&&sessionConfirmed&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&UiState.Recent(device.ConfirmedTime,now,window);
+            bool activeInputFresh=!system&&sessionConfirmed&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&(device.Kind=="mouse"||device.Kind=="keyboard")&&UiState.Recent(device.ConfirmedTime,now,UiState.ActiveInputHoldCapSeconds)&&UiState.Recent(lastActiveInputUtc,now,window);
+            bool fresh=directFresh||connectedSystemFresh||passiveWindowFresh||activeInputFresh;
             DateTime chargeTime;bool chargeKnown=DateTime.TryParse(device.ChargingCheckedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out chargeTime);
-            return new BatteryView {Name=device.Name,Percent=device.Percent,Fresh=fresh,Charging=fresh&&device.Charging==true&&chargeKnown&&UiState.Recent(chargeTime.ToUniversalTime(),DateTime.UtcNow,90),ConfirmedAt=device.ConfirmedTime,Approximate=device.Approximate,Unconfirmed=device.Unconfirmed,SystemProvided=system,QueriedAt=device.QueryTime};
+            return new BatteryView {Name=device.Name,Percent=device.Percent,Fresh=fresh,Charging=fresh&&!system&&device.Charging==true&&chargeKnown&&UiState.Recent(chargeTime.ToUniversalTime(),now,window),ConfirmedAt=device.ConfirmedTime,Approximate=device.Approximate,Unconfirmed=device.Unconfirmed,SystemProvided=system,QueriedAt=device.QueryTime};
         }
         internal static string Subtitle(WirelessDevice device,BatteryView value) {
             if(!value.Fresh&&device.ConnectionState=="unconfirmed")return "连接待确认";

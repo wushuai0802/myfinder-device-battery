@@ -160,12 +160,68 @@ static class ActivityRefreshTests {
             }
         }
     }
+    static void PassiveHoldKeyboardRenewalAndIsolation(string root){
+        string folder=MakeWorker(root,"stale");using(var worker=new GenericBatteryWorker(folder,false,2500)){
+            TrayContext context=null;DateTime now=DateTime.UtcNow;
+            try{
+                context=Context(worker,delegate{return new MouseSnapshot {Dpi=NativeDpi(),Battery=new BatteryReading {Percent=88,TimestampUtc=now}};},delegate{return now;});
+                Pump(delegate{return !context.GenericScanning&&!context.IsRefreshing;});
+
+                // 1. Live confirmation recorded in ApplyWireless -> passive drain returning cached/online=false 15s later stays Fresh (colored)!
+                var liveMouse=GenericBatteryWorker.Parse(Frame(10,1,Device(IdA,PhysA,true,"mouse"))).Devices[0];
+                var sharedKb=GenericBatteryWorker.Parse(Frame(10,1,Device(IdB,PhysA,true,"keyboard"))).Devices[0];
+                liveMouse.ConfirmedAtUtc=now.AddSeconds(-15).ToString("o");sharedKb.ConfirmedAtUtc=now.AddSeconds(-15).ToString("o");
+                Call(context,"ApplyWireless",new WirelessSnapshot {Schema=2,Generation=1,Complete=true,Devices=new[]{liveMouse,sharedKb}},true);
+
+                var passiveMouse=GenericBatteryWorker.Parse(Frame(11,1,Device(IdA,PhysA,false,"mouse"))).Devices[0];
+                passiveMouse.Online=false;passiveMouse.Fresh=false;passiveMouse.SourceQuality="cached";passiveMouse.MeasurementState="cached";passiveMouse.ConnectionState="unconfirmed";passiveMouse.ConfirmedAtUtc=now.AddSeconds(-15).ToString("o");
+                var passiveKb=GenericBatteryWorker.Parse(Frame(11,1,Device(IdB,PhysA,false,"keyboard"))).Devices[0];
+                passiveKb.Online=false;passiveKb.Fresh=false;passiveKb.SourceQuality="cached";passiveKb.MeasurementState="cached";passiveKb.ConnectionState="unconfirmed";passiveKb.ConfirmedAtUtc=now.AddSeconds(-15).ToString("o");
+                Call(context,"ApplyWireless",new WirelessSnapshot {Schema=2,Generation=1,Complete=true,Devices=new[]{passiveMouse,passiveKb}},true);
+                Check(context.ViewWirelessDevice(passiveMouse,now).Fresh,"passive mouse stays colored within FreshWindowSeconds even when subsequent drain has no new push packet");
+
+                // 2. Reading is 10 minutes old (>150s): moving ONLY the mouse keeps the mouse colored via activeInputFresh, while the untouched keyboard on the SAME receiver stays gray!
+                passiveMouse.ConfirmedAtUtc=now.AddMinutes(-10).ToString("o");
+                passiveKb.ConfirmedAtUtc=now.AddMinutes(-10).ToString("o");
+                Check(!context.ViewWirelessDevice(passiveMouse,now).Fresh&&!context.ViewWirelessDevice(passiveKb,now).Fresh,"both devices turn gray after 10 minutes with no input");
+                context.HandleMouseActivity(new MouseActivitySource(PhysA,false,0x046D,0xC547,"mouse"));
+                Check(context.ViewWirelessDevice(passiveMouse,now).Fresh&&!context.ViewWirelessDevice(passiveKb,now).Fresh,"active mouse input revives mouse color immediately without falsely coloring an idle keyboard on the same receiver");
+                Pump(delegate{return !context.GenericScanning&&Policy(context).Pending==0;});
+
+                // 3. Typing on the keyboard triggers proactive pre-expiry renewal at 120s (while still Fresh < 150s, before turning gray!)
+                now=now.AddSeconds(6); // clear 5s success cooldown from step 2
+                var freshKb=GenericBatteryWorker.Parse(Frame(12,1,Device(IdB,PhysA,true,"keyboard"))).Devices[0];
+                freshKb.ConfirmedAtUtc=now.AddSeconds(-120).ToString("o");
+                var freshMouse=GenericBatteryWorker.Parse(Frame(12,1,Device(IdA,PhysA,true,"mouse"))).Devices[0];
+                freshMouse.ConfirmedAtUtc=now.AddSeconds(-6).ToString("o");
+                Call(context,"ApplyWireless",new WirelessSnapshot {Schema=2,Generation=1,Complete=true,Devices=new[]{freshMouse,freshKb}},true);
+                Check(context.ViewWirelessDevice(freshKb,now).Fresh,"keyboard at 120s is still visually colored (<150s window)");
+                int beforeKbReq=PhysicalRequests(folder,PhysA);
+                context.HandleMouseActivity(new MouseActivitySource(PhysA,false,0x046D,0xC547,"keyboard"));
+                Pump(delegate{return !context.GenericScanning;});
+                Check(PhysicalRequests(folder,PhysA)==beforeKbReq+1,"keyboard activity at 120s proactively renews battery before 150s expiry so tray never flashes gray");
+
+                // 4. Explicit disconnected state always turns gray immediately even if recently moved
+                freshMouse.Online=false;freshMouse.Fresh=false;freshMouse.ConnectionState="disconnected";
+                Call(context,"ApplyWireless",new WirelessSnapshot {Schema=2,Generation=1,Complete=true,Devices=new[]{freshMouse}},true);
+                Check(!context.ViewWirelessDevice(freshMouse,now).Fresh,"explicitly disconnected device turns gray immediately despite recent input");
+
+                // 5. Cold disk-cache device (never confirmed live in this session) stays gray even on mouse movement
+                var coldDisk=GenericBatteryWorker.Parse(Frame(13,1,Device("device-999999999999999999999999",PhysB,false,"mouse"))).Devices[0];
+                coldDisk.Online=false;coldDisk.Fresh=false;coldDisk.SourceQuality="cached";coldDisk.MeasurementState="cached";coldDisk.ConnectionState="unconfirmed";coldDisk.ConfirmedAtUtc=now.AddMinutes(-20).ToString("o");
+                context.WirelessDevices=new[]{coldDisk};
+                context.HandleMouseActivity(new MouseActivitySource(PhysB,false,0x046D,0xC547,"mouse"));
+                Check(!context.ViewWirelessDevice(coldDisk,now).Fresh,"unconfirmed cold disk-cache entry cannot claim live color before a real session read");
+                Pump(delegate{return !context.GenericScanning;});
+            }finally{if(context!=null)context.ExitThread();}
+        }
+    }
     [STAThread] static int Main(string[] args){
         if(args.Length>0&&args[0]=="-I"){FakeWorker();return 0;}
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.NonPublic|BindingFlags.Static);object previous=cached.GetValue(null);
         try{
             DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=false});string root=Path.Combine(Path.GetFullPath(args.Length>0?args[0]:"tmp"),"activity-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
-            Policy();Transport(root);Controller(root);BoundedFailures(root);DpiBusy(root);
+            Policy();Transport(root);Controller(root);BoundedFailures(root);DpiBusy(root);PassiveHoldKeyboardRenewalAndIsolation(root);
             Console.WriteLine("PASS "+checks+" activity refresh policy/physical IPC/deferred/DPI-safety checks; no live input or HID access");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{cached.SetValue(null,previous);}

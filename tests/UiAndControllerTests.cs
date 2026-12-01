@@ -56,11 +56,13 @@ static class UiAndControllerTests {
             Check(UiState.Tray("mouse",cachedMouse,liveHeadset).Tooltip.Contains("上次"),"combined tooltip retains cached mouse qualifier");
             Check(UiState.Tray("headset",liveMouse,liveHeadset).Battery.Name=="耳机","explicit headset tray source");
             Check(UiState.Tray("lowest",liveMouse,liveHeadset).Battery.Percent==46,"lowest mode chooses the lower confirmed reading");
-            var staleHeadset=UiState.Headset(headset,now.AddSeconds(91));
+            double freshLimit=UiState.FreshWindowSeconds();
+            Check(UiState.Headset(headset,now.AddSeconds(91)).Fresh,"91s reading stays fresh within 150s default background window");
+            var staleHeadset=UiState.Headset(headset,now.AddSeconds(freshLimit+1));
             Check(!staleHeadset.Fresh&&staleHeadset.Key!=liveHeadset.Key,"freshness boundary changes visible cache key without a new packet");
             Check(UiState.Tray("lowest",liveMouse,staleHeadset).Battery.Name=="鼠标","stale headset does not displace a live mouse reading");
             headset.Charging=true;
-            Check(UiState.Headset(headset,now).Charging&&!UiState.Headset(headset,now.AddSeconds(91)).Charging,"expired charging state is removed");headset.Charging=false;
+            Check(UiState.Headset(headset,now).Charging&&!UiState.Headset(headset,now.AddSeconds(freshLimit+1)).Charging,"expired charging state is removed");headset.Charging=false;
             Check(UiState.Tray("mouse",cachedMouse,staleHeadset).Tooltip.Length<=63,"tray tooltip respects Framework length limit");
             Check(UiState.SkipConfirmedStage(Dpi(1),null,1,false,now),"fresh current stage can skip a redundant write");
             Check(!UiState.SkipConfirmedStage(Dpi(1),"timeout",1,false,now),"failed reads never suppress a requested write");

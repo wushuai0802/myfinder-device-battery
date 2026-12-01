@@ -68,7 +68,7 @@ static class NativeIdentityTests {
             var mouse=UiState.Mouse(f.Owner.Current,f.Owner.LastGood,DateTime.UtcNow);
             Check(mouse.Fresh&&UiState.Tray("mouse",mouse,UiState.Headset(null,DateTime.UtcNow)).Battery.Fresh,"the card and tray retain fresh battery evidence after topology changes");
             Check(!f.Owner.CanSetNativeDpi&&!ReadStatus(f.Owner).DpiVerified&&!String.IsNullOrEmpty(f.Owner.DpiError),"topology still invalidates DPI until the receiver is reread");
-            Check(!UiState.Mouse(f.Owner.Current,f.Owner.LastGood,reading.TimestampUtc.AddSeconds(91)).Fresh,"retained battery evidence still expires naturally after ninety seconds");
+            Check(UiState.Mouse(f.Owner.Current,f.Owner.LastGood,reading.TimestampUtc.AddSeconds(91)).Fresh&&!UiState.Mouse(f.Owner.Current,f.Owner.LastGood,reading.TimestampUtc.AddSeconds(UiState.FreshWindowSeconds()+1)).Fresh,"retained battery evidence survives 91s and still expires naturally after FreshWindowSeconds");
             f.ReadGateAt=f.Reads+1;f.Owner.RefreshBattery(false);Pump(delegate{return f.ReadEntered.WaitOne(0);});
             Check(Object.ReferenceEquals(f.Owner.Current,reading)&&!f.Owner.CanSetNativeDpi,"a pending same-receiver reread preserves battery evidence without enabling DPI");
             f.Owner.SelectDpiStage(1);Check(f.Attempts==0&&f.Owner.GetFeedback().PendingStage==-1,"unconfirmed DPI controls cannot queue a write");

@@ -18,7 +18,8 @@ namespace AtkBatteryTray {
         public string Key {get {return Name+"|"+Percent+"|"+Fresh+"|"+Charging+"|"+Approximate+"|"+Unconfirmed+"|"+SystemProvided+"|"+(!Fresh?TimeText:"")+"|"+(SystemProvided?QueryText:"");}}
         public string Tooltip {get {return TooltipFor(Name);}}
         public string TooltipFor(string displayName) {return displayName+" "+(Percent.HasValue?(Approximate?"约":"")+Percent+"%"+(Unconfirmed?"（待确认）":""):"--")+
-            (Percent.HasValue&&!Fresh?SystemProvided?"（系统提供"+(String.IsNullOrEmpty(QueryText)?"":"，最近查询 "+QueryText)+"）":String.IsNullOrEmpty(TimeText)?"（历史读数，时间未知）":"（上次 "+TimeText+"）":Charging?" · 充电中":"");}
+            (Percent.HasValue&&SystemProvided?"（系统提供"+(String.IsNullOrEmpty(QueryText)?"":"，最近查询 "+QueryText)+"）":
+            Percent.HasValue&&!Fresh?String.IsNullOrEmpty(TimeText)?"（历史读数，时间未知）":"（上次 "+TimeText+"）":Charging?" · 充电中":"");}
     }
     public sealed class TrayView {
         public BatteryView Battery;
@@ -92,22 +93,39 @@ namespace AtkBatteryTray {
             if(count>1)return BuildAudioCard(audio,null,"多个耳机端点，请在音频设置中绑定");
             return BuildAudioCard(audio,String.IsNullOrEmpty(bound)?single.Id:null,String.IsNullOrEmpty(bound)?single.Name??"耳机端点":"已绑定耳机未连接，请在音频设置中绑定");
         }
+        public const double ActiveInputHoldCapSeconds = 14400.0;
+        public static double FreshWindowSeconds() {
+            int bg = 60;
+            try { bg = DeviceSettings.Current.BackgroundSeconds; } catch (Exception) { bg = 60; }
+            return Math.Max(150.0, bg * 2.25);
+        }
+        public static double ActivityRenewalSeconds() {
+            double window = FreshWindowSeconds();
+            return Math.Max(45.0, window - 40.0);
+        }
         public static bool Recent(DateTime timestamp,DateTime now,double seconds) {
             return timestamp!=DateTime.MinValue&&timestamp<=now.AddSeconds(5)&&(now-timestamp).TotalSeconds<=seconds;
         }
         public static BatteryView Mouse(BatteryReading current,BatteryReading last,DateTime now) {
+            return Mouse(current,last,now,DateTime.MinValue);
+        }
+        public static BatteryView Mouse(BatteryReading current,BatteryReading last,DateTime now,DateTime lastActiveInputUtc) {
             var value=current??last;
+            double window=FreshWindowSeconds();
+            bool recentRead=current!=null&&Recent(current.TimestampUtc,now,window);
+            bool activeHold=current!=null&&current.Percent>=0&&current.Percent<=100&&Recent(current.TimestampUtc,now,ActiveInputHoldCapSeconds)&&Recent(lastActiveInputUtc,now,window);
             return new BatteryView {Name="鼠标",Percent=value==null?(int?)null:value.Percent,
-                Fresh=current!=null&&Recent(current.TimestampUtc,now,90),
-                Charging=current!=null&&current.Charging&&Recent(current.TimestampUtc,now,90),
+                Fresh=recentRead||activeHold,
+                Charging=current!=null&&current.Charging&&recentRead,
                 ConfirmedAt=value==null?DateTime.MinValue:value.TimestampUtc};
         }
         public static BatteryView Headset(HeadsetReading value,DateTime now) {
             bool connected=value!=null&&value.Connected;
             bool radio=connected&&value.ConnectionVerified;
+            double window=FreshWindowSeconds();
             return new BatteryView {Name="耳机",Percent=connected&&value.Percent.HasValue&&value.Percent>=0&&value.Percent<=100?value.Percent:null,
-                Fresh=radio&&value.Percent.HasValue&&Recent(value.BatteryTimestampUtc,now,90),
-                Charging=radio&&value.Charging==true&&Recent(value.ChargingTimestampUtc,now,90),
+                Fresh=radio&&value.Percent.HasValue&&Recent(value.BatteryTimestampUtc,now,window),
+                Charging=radio&&value.Charging==true&&Recent(value.ChargingTimestampUtc,now,window),
                 ConfirmedAt=connected?value.BatteryTimestampUtc:DateTime.MinValue};
         }
         public static TrayView Tray(string source,BatteryView mouse,BatteryView headset) {
@@ -126,7 +144,7 @@ namespace AtkBatteryTray {
         }
         public static string SyncText(BatteryView reading,DateTime now) {
             if(reading==null||!reading.Percent.HasValue)return "等待设备回读";
-            if(!reading.Fresh||!Recent(reading.ConfirmedAt,now,90))return "上次确认 "+reading.TimeText;
+            if(!reading.Fresh||!Recent(reading.ConfirmedAt,now,ActiveInputHoldCapSeconds))return "上次确认 "+reading.TimeText;
             int seconds=(int)Math.Max(0,(now-reading.ConfirmedAt).TotalSeconds);
             return seconds<5?"刚刚确认":seconds<60?(seconds/5*5)+"秒前确认":(seconds/60)+"分钟前确认";
         }
@@ -155,7 +173,7 @@ namespace AtkBatteryTray {
         public bool IsLatched(string device) {bool value;return notified.TryGetValue(device,out value)&&value;}
         public void Restore(string device,bool value) {notified[device]=value;}
         public bool Observe(string device,BatteryView battery,bool mayNotify,int threshold=20) {
-            if(battery.Unconfirmed||!battery.Fresh||!battery.Percent.HasValue)return false;
+            if(battery.Unconfirmed||battery.SystemProvided||!battery.Fresh||!battery.Percent.HasValue)return false;
             if(battery.Charging||battery.Percent>=30){notified[device]=false;return false;}
             if(battery.Percent>threshold||IsLatched(device)||!mayNotify)return false;
             notified[device]=true;return true;
