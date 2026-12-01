@@ -183,6 +183,17 @@ class DarmosharkM3Tests(unittest.TestCase):
         self.assertEqual(bus4.features, [])
         self.assertEqual(bus4.closed, bus4.opened)
 
+        # Validated 54 E3 status frame with level == 0 (mouse asleep/offline) stops immediately without 2.0s stall
+        asleep_frame = bytes.fromhex("54e3000102000007322e302e397200000000000000") + bytes(12)
+        trailing_frame = bytes.fromhex("54e400000000000000000000000000000000000000") + bytes(12)
+        provider5 = D.DarmosharkM3Provider()
+        with fixture([asleep_frame, trailing_frame], feature_result=1001) as bus5:
+            self.assertEqual(provider5.poll(), [])
+        self.assertEqual(len(bus5.reads), 1)
+        self.assertLess(bus5.now, 0.25)
+        self.assertEqual(provider5.diagnostics(), ["Darmoshark M3 mouse asleep/offline; no new reading"])
+        self.assertEqual(bus5.closed, bus5.opened)
+
     def test_known_ids_and_server_candidate_wiring(self):
         index = known_ids.build_index()
         self.assertNotIn("darmoshark_m3", index["unparsed"])
@@ -192,6 +203,7 @@ class DarmosharkM3Tests(unittest.TestCase):
         ]
         self.assertEqual(len(matches), 1)
         self.assertEqual((matches[0]["vendorId"], matches[0]["productId"]), (0x248A, 0xFF30))
+        self.assertTrue(matches[0].get("requiresModelMatch"))
         self.assertEqual(server.recognized_candidate_count("darmoshark_m3", [entry()]), 1)
         self.assertEqual(
             server.recognized_candidate_count("darmoshark_m3", [entry(manufacturer_string="Other")]),
@@ -199,6 +211,34 @@ class DarmosharkM3Tests(unittest.TestCase):
         )
         self.assertIn("darmoshark_m3", server.NO_CHARGING_EVIDENCE)
         self.assertIn("pmo_keyboard", server.NO_CHARGING_EVIDENCE)
+
+    def test_shared_pid_product_string_gating_prevents_false_sibling_candidates(self):
+        # Issue #1327: MCHOSE K99 V3 2.4G (3837:3033) must match ONLY mchose_k99v3, NOT mchose_glw_keyboard
+        k99_info = {"vendor_id": 0x3837, "product_id": 0x3033, "product_string": "MCHOSE K99 V3 2.4G"}
+        self.assertEqual(server.recognized_candidate_count("mchose_k99v3", [k99_info]), 1)
+        self.assertEqual(server.recognized_candidate_count("mchose_glw_keyboard", [k99_info]), 0)
+
+        g87_info = {"vendor_id": 0x3837, "product_id": 0x3033, "product_string": "MCHOSE G87 V2 2.4G"}
+        self.assertEqual(server.recognized_candidate_count("mchose_glw_keyboard", [g87_info]), 1)
+        self.assertEqual(server.recognized_candidate_count("mchose_k99v3", [g87_info]), 0)
+
+        # Issue #966: AJAZZ AK980 PRO 2.4G (0C45:FEFE) must match ONLY ajazz_ak980, NOT aula_keyboard or eweadn_x87
+        ak980_info = {
+            "vendor_id": 0x0C45, "product_id": 0xFEFE, "product_string": "AJAZZ AK980 PRO 2.4G",
+            "interface_number": 3, "usage_page": 0xFF60, "usage": 0x0061,
+        }
+        self.assertEqual(server.recognized_candidate_count("ajazz_ak980", [ak980_info]), 1)
+        self.assertEqual(server.recognized_candidate_count("aula_keyboard", [ak980_info]), 0)
+        self.assertEqual(server.recognized_candidate_count("eweadn_x87", [ak980_info]), 0)
+
+        aula_f87_info = {"vendor_id": 0x0C45, "product_id": 0xFEFE, "product_string": "AULA F87ProV2D Dongle"}
+        self.assertEqual(server.recognized_candidate_count("aula_keyboard", [aula_f87_info]), 1)
+        self.assertEqual(server.recognized_candidate_count("eweadn_x87", [aula_f87_info]), 0)
+
+        aula_f99_info = {"vendor_id": 0x05AC, "product_id": 0x024F, "product_string": "F99 MAX Dongle"}
+        self.assertEqual(server.recognized_candidate_count("aula_keyboard", [aula_f99_info]), 1)
+        other_05ac_info = {"vendor_id": 0x05AC, "product_id": 0x024F, "product_string": "MCHOSE 2.4G Wireless"}
+        self.assertEqual(server.recognized_candidate_count("aula_keyboard", [other_05ac_info]), 0)
 
 
 if __name__ == "__main__":

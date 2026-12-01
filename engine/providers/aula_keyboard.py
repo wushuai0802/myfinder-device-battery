@@ -43,6 +43,18 @@ F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
 
 
+def is_candidate_info(info):
+    if not isinstance(info, dict):
+        return False
+    vid, pid = info.get("vendor_id"), info.get("product_id")
+    product = info.get("product_string")
+    if vid == VID and pid in PIDS:
+        return isinstance(product, str) and product.casefold() in PRODUCTS_FOLDED
+    if vid == F108_VID and pid == F108_PID:
+        return product in F108_PRODUCTS or product == "F99 MAX Dongle"
+    return False
+
+
 def make_request():
     return [0x00, 0xAA, 0x10, 0x18, 0x00] + [0] * 28
 

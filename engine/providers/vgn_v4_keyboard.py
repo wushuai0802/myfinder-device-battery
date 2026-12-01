@@ -60,6 +60,7 @@ VALID_DATA_MAX = 56
 CMD_BATTERY = 0x87
 BUBBLE_CMDS = frozenset((0xFE, 0x98, 0x94))
 READ_TIMEOUT_MS = 1000
+DIRECT_PROBE_TIMEOUT_MS = 400
 # A 1 ms drain leaves unsolicited FF60:0061 bubble reports queued on some
 # 391D:2A03 receivers; the next read then sees a stale frame instead of the
 # battery reply. 10 ms is enough to empty the queue without a visible delay.
@@ -218,8 +219,8 @@ def w8k_make_ack(report_id: int, header4: bytes) -> bytes:
     return w8k_pad_report(report_id, ack)
 
 
-def parse_reply_body(body: object, report_id: int) -> Optional[Tuple[int, bool]]:
-    """Parse a 63-byte `un` body (or 64-byte `[rid] + body`) battery status reply."""
+def _validated_battery_envelope(body: object, report_id: int) -> Optional[Tuple[int, bool]]:
+    """Validate one 63B `un` body (or 64B `[rid] + body`) battery reply, allowing 0..100."""
     if type(report_id) is not int or not 1 <= report_id <= 255:
         return None
     if not isinstance(body, (bytes, bytearray, list, tuple)):
@@ -246,11 +247,19 @@ def parse_reply_body(body: object, report_id: int) -> Optional[Tuple[int, bool]]
     if not 2 <= data_len <= VALID_DATA_MAX:
         return None
     level = payload[6]
-    if not 1 <= level <= 100:
+    if not 0 <= level <= 100:
         return None
     flags = payload[7]
     charging = bool((flags & 0xF0) >> 4)
     return level, charging
+
+
+def parse_reply_body(body: object, report_id: int) -> Optional[Tuple[int, bool]]:
+    """Parse a 63-byte `un` body (or 64-byte `[rid] + body`) battery status reply."""
+    parsed = _validated_battery_envelope(body, report_id)
+    if parsed is None or parsed[0] == 0:
+        return None
+    return parsed
 
 
 def parse_reply(raw: object, report_id: int) -> Optional[Tuple[int, bool]]:
@@ -342,23 +351,30 @@ class VgnV4KeyboardProvider(Provider):
             raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
             if not raw:
                 break
+            if isinstance(raw, (bytes, bytearray, list, tuple)) and len(raw) == REPORT_BYTES:
+                env = _validated_battery_envelope(raw, report_id)
+                if env is not None and env[0] == 0:
+                    self._diag.append("VGN V4 keyboard asleep/offline; no new reading")
+                    return None
             parsed = parse_reply(raw, report_id)
             if parsed is not None:
                 return parsed
         self._diag.append("VGN V4 no valid battery reply within deadline")
         return None
 
-    def _read_direct(self, dev, report_id: int) -> Optional[Tuple[int, bool]]:
-        """Read one 64-byte `getBatteryStatus` reply without 0x66 framing.
+    def _read_direct(self, dev, report_id: int) -> Tuple[str, Optional[Tuple[int, bool]]]:
+        """Probe one 64-byte `getBatteryStatus` reply before 0x66 framing.
 
         Real `391D:2A03` (V98Pro V4 8K) receivers have been observed answering
-        the inner `un` packet directly. The framed-only path never sees such a
-        reply and leaves the battery card grey even though the device is online.
+        the inner `un` packet directly (#1333). Fail closed on short/failed
+        writes or explicit `level == 0` asleep replies, and fall back briskly
+        when the receiver stays silent or emits a 0x66 frame.
         """
         req = make_request(report_id)
         if dev.write(req) != REPORT_BYTES:
-            return None
-        deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+            self._diag.append("VGN V4 short/failed battery query write")
+            return "write_error", None
+        deadline = time.monotonic() + DIRECT_PROBE_TIMEOUT_MS / 1000.0
         for _ in range(MAX_READS):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -366,10 +382,15 @@ class VgnV4KeyboardProvider(Provider):
             raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
             if not raw:
                 break
-            parsed = parse_reply_body(raw, report_id)
-            if parsed is not None:
-                return parsed
-        return None
+            env = _validated_battery_envelope(raw, report_id)
+            if env is not None:
+                if env[0] == 0:
+                    self._diag.append("VGN V4 keyboard asleep/offline; no new reading")
+                    return "asleep", None
+                return "ok", env
+            if w8k_parse_frame(raw, report_id) is not None:
+                return "fallback_0x66", None
+        return "no_direct_reply", None
 
     def _read_wireless_8k(self, dev, path, report_id: int) -> Optional[Tuple[int, bool]]:
         inner = make_request(report_id)
@@ -470,11 +491,17 @@ class VgnV4KeyboardProvider(Provider):
             dev.open_path(path)
             self._drain(dev)
             if pid in WIRELESS_8K_PIDS:
-                direct = self._read_direct(dev, report_id)
-                if direct is not None:
+                outcome, direct = self._read_direct(dev, report_id)
+                if outcome == "ok":
                     return direct
-                self._diag.append("VGN V4 direct reply unavailable; trying Wireless8K 0x66")
-                return self._read_wireless_8k(dev, path, report_id)
+                if outcome in ("write_error", "asleep"):
+                    return None
+                self._drain(dev)
+                framed = self._read_wireless_8k(dev, path, report_id)
+                if framed is not None:
+                    return framed
+                self._diag.append("VGN V4 direct 64B probe also returned no reply")
+                return None
             return self._read_wired(dev, report_id)
         except (OSError, ValueError):
             self._diag.append("VGN V4 battery I/O failed; connection unknown")

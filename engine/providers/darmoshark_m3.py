@@ -111,8 +111,8 @@ def reports_proven(info: dict) -> bool:
     )
 
 
-def parse_battery_frame(raw: object) -> Optional[int]:
-    """Parse one Interrupt IN 0x54 0xE3 status frame into battery percentage (1..100)."""
+def _validated_status_level(raw: object) -> Optional[int]:
+    """Validate one full-length 0x54 0xE3 status frame and return raw level (0..100)."""
     if not isinstance(raw, (bytes, bytearray, list, tuple)):
         return None
     if not FEATURE_REPORT_BYTES <= len(raw) <= INPUT_REPORT_BYTES:
@@ -124,7 +124,15 @@ def parse_battery_frame(raw: object) -> Optional[int]:
     if frame[0] != INPUT_REPORT_ID or frame[1] != SUBCMD_STATUS:
         return None
     level = frame[5]
-    if not 1 <= level <= 100:
+    if not 0 <= level <= 100:
+        return None
+    return level
+
+
+def parse_battery_frame(raw: object) -> Optional[int]:
+    """Parse one Interrupt IN 0x54 0xE3 status frame into battery percentage (1..100)."""
+    level = _validated_status_level(raw)
+    if level is None or level == 0:
         return None
     return level
 
@@ -215,9 +223,12 @@ class DarmosharkM3Provider(Provider):
                 raw = dev.read(INPUT_REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
                 if not raw:
                     break
-                level = parse_battery_frame(raw)
-                if level is not None:
-                    return level
+                status_level = _validated_status_level(raw)
+                if status_level == 0:
+                    self._diag.append("Darmoshark M3 mouse asleep/offline; no new reading")
+                    return None
+                if status_level is not None:
+                    return status_level
             self._diag.append("Darmoshark M3 no valid 54 E3 reply within deadline")
             return None
         except (OSError, ValueError):
