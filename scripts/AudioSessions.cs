@@ -100,6 +100,13 @@ namespace AtkBattery {
         [DllImport("shlwapi.dll", BestFitMapping = false, CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = false, ThrowOnUnmappableChar = true)]
         static extern int SHLoadIndirectString(string pszSource, StringBuilder pszOutBuf, uint cchOutBuf, IntPtr ppvReserved);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern uint QueryDosDevice(string lpDeviceName, StringBuilder lpTargetPath, int ucchMax);
+
+        static readonly object VolumeMapGate = new object();
+        static Dictionary<string, string> CachedVolumeDeviceMap;
+        static DateTime CachedVolumeDeviceMapUtc = DateTime.MinValue;
+
         [ComImport, Guid("BFA971F1-4D5E-40BB-935E-967039BFBEE4"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
         interface IAudioSessionManager {
             [PreserveSig] int GetAudioSessionControl(ref Guid audioSessionGuid, uint streamFlags, [MarshalAs(UnmanagedType.IUnknown)] out object sessionControl);
@@ -186,8 +193,8 @@ namespace AtkBattery {
                         after.Error = AddError(after.Error, applyError ?? "调整应用音量失败。");
                         after.OperationSucceeded = false;
                     } else if (matched == 0) {
-                        after.Error = AddError(after.Error, "该应用已停止发声，列表已刷新。");
-                        after.OperationSucceeded = false;
+                        after.SessionNotice = "该应用刚停止发声，列表已刷新。";
+                        after.OperationSucceeded = String.IsNullOrEmpty(after.Error);
                     } else {
                         after.OperationSucceeded = String.IsNullOrEmpty(after.Error);
                     }
@@ -218,8 +225,8 @@ namespace AtkBattery {
                         after.Error = AddError(after.Error, applyError ?? "更改应用静音失败。");
                         after.OperationSucceeded = false;
                     } else if (matched == 0) {
-                        after.Error = AddError(after.Error, "该应用已停止发声，列表已刷新。");
-                        after.OperationSucceeded = false;
+                        after.SessionNotice = "该应用刚停止发声，列表已刷新。";
+                        after.OperationSucceeded = String.IsNullOrEmpty(after.Error);
                     } else {
                         after.OperationSucceeded = String.IsNullOrEmpty(after.Error);
                     }
@@ -268,6 +275,8 @@ namespace AtkBattery {
                         if (ctrl2.GetProcessId(out pid) < 0) pid = 0;
                         string rawName;
                         if (ctrl2.GetDisplayName(out rawName) < 0) rawName = null;
+                        string rawIconPath;
+                        if (ctrl2.GetIconPath(out rawIconPath) < 0) rawIconPath = null;
                         string sessionId;
                         if (ctrl2.GetSessionIdentifier(out sessionId) < 0) sessionId = null;
                         Guid grouping;
@@ -277,7 +286,7 @@ namespace AtkBattery {
                         bool muted;
                         if (simpleVol.GetMute(out muted) < 0) muted = false;
 
-                        string exePath = QueryProcessPathSafe(pid);
+                        string exePath = ResolveRuntimeExecutablePath(pid, rawIconPath, sessionId);
                         string fileDesc = ReadFileDescriptionSafe(exePath);
 
                         list.Add(new RawAudioSession {
@@ -347,11 +356,13 @@ namespace AtkBattery {
 
                         uint pid;
                         if (ctrl2.GetProcessId(out pid) < 0) pid = 0;
+                        string rawIconPath;
+                        if (ctrl2.GetIconPath(out rawIconPath) < 0) rawIconPath = null;
                         string sessionId;
                         if (ctrl2.GetSessionIdentifier(out sessionId) < 0) sessionId = null;
                         Guid grouping;
                         if (ctrl2.GetGroupingParam(out grouping) < 0) grouping = Guid.Empty;
-                        string exePath = QueryProcessPathSafe(pid);
+                        string exePath = ResolveRuntimeExecutablePath(pid, rawIconPath, sessionId);
 
                         string key = BuildSessionGroupKey(exePath, grouping, pid, sessionId);
                         if (!String.Equals(key, targetKey, StringComparison.OrdinalIgnoreCase)) continue;
@@ -436,15 +447,159 @@ namespace AtkBattery {
             return pid > 0 ? ("应用 #" + pid) : "未知应用";
         }
 
+        internal static string ExtractExePathFromIconPath(string rawIconPath) {
+            if (String.IsNullOrWhiteSpace(rawIconPath)) return "";
+            string s = rawIconPath.Trim();
+            if (s.Length >= 2 && s[0] == '"' && s[s.Length - 1] == '"') {
+                s = s.Substring(1, s.Length - 2).Trim();
+            }
+            if (s.StartsWith("@", StringComparison.Ordinal)) return "";
+            int comma = s.LastIndexOf(',');
+            if (comma > 0) {
+                string suffix = s.Substring(comma + 1).Trim();
+                bool numericIndex = suffix.Length > 0;
+                for (int i = 0; i < suffix.Length; i++) {
+                    char c = suffix[i];
+                    if (i == 0 && (c == '-' || c == '+') && suffix.Length > 1) continue;
+                    if (!Char.IsDigit(c)) { numericIndex = false; break; }
+                }
+                if (numericIndex) s = s.Substring(0, comma).Trim();
+            }
+            if (s.Length >= 2 && s[0] == '"' && s[s.Length - 1] == '"') {
+                s = s.Substring(1, s.Length - 2).Trim();
+            }
+            if (s.IndexOf('%') >= 0) {
+                try { s = Environment.ExpandEnvironmentVariables(s).Trim(); }
+                catch (ArgumentException ex) { SafeDiagnostic.Transition("audio_sessions", "icon_env_error:" + ex.GetType().Name); }
+            }
+            if (s.StartsWith(@"\\", StringComparison.Ordinal) || s.StartsWith("//", StringComparison.Ordinal)) return "";
+            if (s.Length < 7 || !Char.IsLetter(s[0]) || s[1] != ':' || (s[2] != '\\' && s[2] != '/')) return "";
+            if (!s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) return "";
+            return s.Replace('/', '\\');
+        }
+
+        internal static string ExtractExePathFromSessionIdentifier(string sessionId, IDictionary<string, string> volumeMap) {
+            if (String.IsNullOrWhiteSpace(sessionId)) return "";
+            int pipe = sessionId.IndexOf('|');
+            string body = pipe >= 0 ? sessionId.Substring(pipe + 1) : sessionId;
+            int marker = body.LastIndexOf("%b", StringComparison.OrdinalIgnoreCase);
+            if (marker >= 0) body = body.Substring(0, marker);
+            body = body.Trim().Trim('"');
+            if (body.Length == 0 || body == "#") return "";
+            if (body.Length >= 7 && Char.IsLetter(body[0]) && body[1] == ':' && (body[2] == '\\' || body[2] == '/') && body.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
+                return body.Replace('/', '\\');
+            }
+            if (body.StartsWith(@"\Device\", StringComparison.OrdinalIgnoreCase) && body.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) {
+                int secondSlash = body.IndexOf('\\', 1);
+                int thirdSlash = secondSlash > 0 ? body.IndexOf('\\', secondSlash + 1) : -1;
+                if (thirdSlash > 0 && volumeMap != null) {
+                    string devicePrefix = body.Substring(0, thirdSlash);
+                    string drive;
+                    if (volumeMap.TryGetValue(devicePrefix, out drive) && !String.IsNullOrEmpty(drive)) {
+                        return drive + body.Substring(thirdSlash);
+                    }
+                }
+            }
+            return "";
+        }
+
+        internal static string ResolveSessionExecutablePath(string queriedPath, string rawIconPath, string sessionId, IDictionary<string, string> volumeMap) {
+            if (!String.IsNullOrWhiteSpace(queriedPath)) return queriedPath.Trim();
+            string fromIcon = ExtractExePathFromIconPath(rawIconPath);
+            if (fromIcon.Length > 0) return fromIcon;
+            return ExtractExePathFromSessionIdentifier(sessionId, volumeMap);
+        }
+
+        static Dictionary<string, string> BuildVolumeDeviceMap() {
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var sb = new StringBuilder(520);
+            for (char drive = 'A'; drive <= 'Z'; drive++) {
+                string colon = drive + ":";
+                sb.Length = 0;
+                try {
+                    uint chars = QueryDosDevice(colon, sb, sb.Capacity);
+                    if (chars > 0) {
+                        string target = sb.ToString();
+                        int nul = target.IndexOf('\0');
+                        if (nul >= 0) target = target.Substring(0, nul);
+                        target = target.Trim();
+                        if (target.Length > 0) map[target] = colon;
+                    }
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("audio_sessions", "dos_device_error:" + ex.GetType().Name);
+                }
+            }
+            return map;
+        }
+
+        static string ResolveRuntimeExecutablePath(uint pid, string rawIconPath, string sessionId) {
+            string queried = QueryProcessPathSafe(pid);
+            if (!String.IsNullOrWhiteSpace(queried)) return queried;
+            string fromIcon = ExtractExePathFromIconPath(rawIconPath);
+            if (fromIcon.Length > 0) return fromIcon;
+            if (String.IsNullOrWhiteSpace(sessionId)) return "";
+            if (sessionId.IndexOf(@"\Device\", StringComparison.OrdinalIgnoreCase) < 0) {
+                return ExtractExePathFromSessionIdentifier(sessionId, null);
+            }
+            Dictionary<string, string> map;
+            bool builtNow = false;
+            lock (VolumeMapGate) {
+                if (CachedVolumeDeviceMap == null) {
+                    CachedVolumeDeviceMap = BuildVolumeDeviceMap();
+                    CachedVolumeDeviceMapUtc = DateTime.UtcNow;
+                    builtNow = true;
+                }
+                map = CachedVolumeDeviceMap;
+            }
+            string resolved = ExtractExePathFromSessionIdentifier(sessionId, map);
+            if (resolved.Length == 0 && !builtNow) {
+                Dictionary<string, string> refreshed = null;
+                lock (VolumeMapGate) {
+                    if ((DateTime.UtcNow - CachedVolumeDeviceMapUtc).TotalSeconds >= 15) {
+                        CachedVolumeDeviceMap = BuildVolumeDeviceMap();
+                        CachedVolumeDeviceMapUtc = DateTime.UtcNow;
+                    }
+                    refreshed = CachedVolumeDeviceMap;
+                }
+                if (!Object.ReferenceEquals(refreshed, map)) {
+                    resolved = ExtractExePathFromSessionIdentifier(sessionId, refreshed);
+                }
+            }
+            return resolved;
+        }
+
+        static string ExtractSafeExeStem(string executablePath) {
+            if (String.IsNullOrWhiteSpace(executablePath)) return "";
+            try {
+                return SanitizeSessionName(Path.GetFileNameWithoutExtension(executablePath));
+            } catch (ArgumentException ex) {
+                SafeDiagnostic.Transition("audio_sessions", "exe_stem_error:" + ex.GetType().Name);
+                return "";
+            }
+        }
+
+        static string AppendSessionQualifier(string baseName, string qualifier) {
+            if (String.IsNullOrEmpty(qualifier)) return baseName ?? "";
+            string suffix = " (" + qualifier + ")";
+            if (suffix.Length >= 44) return SanitizeSessionName((baseName ?? "") + suffix);
+            int maxBase = 48 - suffix.Length;
+            string b = baseName ?? "";
+            if (b.Length > maxBase) b = b.Substring(0, maxBase).TrimEnd();
+            return SanitizeSessionName(b + suffix);
+        }
+
         internal static AudioAppSession[] AggregateActiveSessions(IList<RawAudioSession> rawSessions, string endpointId) {
             if (rawSessions == null || rawSessions.Count == 0) return new AudioAppSession[0];
             var map = new Dictionary<string, AudioAppSession>(StringComparer.OrdinalIgnoreCase);
+            var primaryDescByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var primaryPidByKey = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
             var order = new List<AudioAppSession>();
             for (int i = 0; i < rawSessions.Count; i++) {
                 var item = rawSessions[i];
                 if (item == null || !item.Active || item.IsSystemSounds) continue;
                 string key = BuildSessionGroupKey(item.ExecutablePath, item.GroupingParam, item.ProcessId, item.SessionIdentifier);
                 string friendly = ResolveFriendlySessionName(item.RawDisplayName, item.FileDescription, item.ExecutablePath, item.ProcessId);
+                string cleanDesc = SanitizeSessionName(item.FileDescription);
                 AudioAppSession group;
                 if (!map.TryGetValue(key, out group)) {
                     group = new AudioAppSession {
@@ -458,6 +613,8 @@ namespace AtkBattery {
                         EndpointId = endpointId ?? ""
                     };
                     map[key] = group;
+                    primaryDescByKey[key] = cleanDesc;
+                    primaryPidByKey[key] = item.ProcessId;
                     order.Add(group);
                 } else {
                     group.SessionCount++;
@@ -467,13 +624,79 @@ namespace AtkBattery {
                     if (String.IsNullOrEmpty(group.ExecutablePath) && !String.IsNullOrEmpty(item.ExecutablePath)) {
                         group.ExecutablePath = item.ExecutablePath;
                     }
+                    if (cleanDesc.Length > 0 && String.IsNullOrEmpty(primaryDescByKey[key])) {
+                        primaryDescByKey[key] = cleanDesc;
+                    }
+                    if (primaryPidByKey[key] == 0 && item.ProcessId > 0) {
+                        primaryPidByKey[key] = item.ProcessId;
+                    }
                     if (group.DisplayName.StartsWith("应用 #", StringComparison.Ordinal) && !friendly.StartsWith("应用 #", StringComparison.Ordinal)) {
                         group.DisplayName = friendly;
                     }
                 }
             }
+
+            // Disambiguate distinct executables/groups that registered an identical friendly DisplayName
+            // (e.g. GameViewer.exe "网易UU远程" vs GameViewerServer.exe "网易UU远程" with FileDescription "网易UU远程服务").
+            var nameCounts = new Dictionary<string, int>(StringComparer.CurrentCultureIgnoreCase);
+            for (int i = 0; i < order.Count; i++) {
+                string n = order[i].DisplayName ?? "";
+                int c;
+                nameCounts[n] = nameCounts.TryGetValue(n, out c) ? c + 1 : 1;
+            }
+            for (int i = 0; i < order.Count; i++) {
+                var g = order[i];
+                int c;
+                if (nameCounts.TryGetValue(g.DisplayName ?? "", out c) && c > 1) {
+                    string desc;
+                    if (primaryDescByKey.TryGetValue(g.Key, out desc) && desc.Length > 0
+                        && !String.Equals(desc, g.DisplayName, StringComparison.CurrentCultureIgnoreCase)) {
+                        g.DisplayName = desc;
+                    }
+                }
+            }
+            nameCounts.Clear();
+            for (int i = 0; i < order.Count; i++) {
+                string n = order[i].DisplayName ?? "";
+                int c;
+                nameCounts[n] = nameCounts.TryGetValue(n, out c) ? c + 1 : 1;
+            }
+            for (int i = 0; i < order.Count; i++) {
+                var g = order[i];
+                int c;
+                if (nameCounts.TryGetValue(g.DisplayName ?? "", out c) && c > 1) {
+                    string stem = ExtractSafeExeStem(g.ExecutablePath);
+                    uint pid;
+                    primaryPidByKey.TryGetValue(g.Key, out pid);
+                    string qualifier = (stem.Length > 0 && !String.Equals(stem, g.DisplayName, StringComparison.CurrentCultureIgnoreCase))
+                        ? stem
+                        : (pid > 0 ? ("#" + pid) : "");
+                    if (qualifier.Length > 0) {
+                        g.DisplayName = AppendSessionQualifier(g.DisplayName, qualifier);
+                    }
+                }
+            }
+            nameCounts.Clear();
+            for (int i = 0; i < order.Count; i++) {
+                string n = order[i].DisplayName ?? "";
+                int c;
+                nameCounts[n] = nameCounts.TryGetValue(n, out c) ? c + 1 : 1;
+            }
+            for (int i = 0; i < order.Count; i++) {
+                var g = order[i];
+                int c;
+                if (nameCounts.TryGetValue(g.DisplayName ?? "", out c) && c > 1) {
+                    uint pid;
+                    primaryPidByKey.TryGetValue(g.Key, out pid);
+                    if (pid > 0) {
+                        g.DisplayName = AppendSessionQualifier(g.DisplayName, "#" + pid);
+                    }
+                }
+            }
+
             order.Sort(delegate(AudioAppSession a, AudioAppSession b) {
-                return StringComparer.CurrentCultureIgnoreCase.Compare(a.DisplayName ?? "", b.DisplayName ?? "");
+                int cmp = StringComparer.CurrentCultureIgnoreCase.Compare(a.DisplayName ?? "", b.DisplayName ?? "");
+                return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.Key ?? "", b.Key ?? "");
             });
             return order.ToArray();
         }

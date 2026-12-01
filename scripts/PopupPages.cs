@@ -885,6 +885,7 @@ namespace AtkBatteryTray {
             string notice=nav.Notice;
             var feedback=owner.GetFeedback();bool failure=false;
             if(String.IsNullOrEmpty(notice)&&(nav.Page==PopupPage.Audio||nav.Page==PopupPage.VolumeMixer)&&!String.IsNullOrEmpty(feedback.AudioFailure)){notice=feedback.AudioFailure;failure=true;}
+            if(String.IsNullOrEmpty(notice)&&nav.Page==PopupPage.VolumeMixer&&!String.IsNullOrEmpty(feedback.SessionNotice))notice=feedback.SessionNotice;
             if(String.IsNullOrEmpty(notice)&&nav.Page==PopupPage.Audio&&feedback.ShowPendingHints&&(!String.IsNullOrEmpty(feedback.PendingOutput)||feedback.MicrophonePending))notice="等待Windows确认…";
             bool hasMixerSessions=nav.Page==PopupPage.VolumeMixer&&controls.Exists(delegate(PopupControl c){return c.Slider&&!String.IsNullOrEmpty(c.SessionKey);});
             if(String.IsNullOrEmpty(notice))notice=nav.Page==PopupPage.Bindings||nav.Page==PopupPage.PickBinding?"绑定只改变按钮目标，不切换当前音源":nav.Page==PopupPage.Audio?"静音状态来自Windows麦克风端点":nav.Page==PopupPage.VolumeMixer?(hasMixerSessions?"仅显示发声应用 · 点左侧图标静音":""):"";

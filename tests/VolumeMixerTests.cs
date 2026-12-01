@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using AtkBattery;
@@ -650,8 +651,265 @@ static class VolumeMixerTests {
         }
     }
 
+    static void FakeBroker() {
+        using (var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8))
+        using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true }) {
+            string line;
+            while ((line = AppRuntime.ReadLineBounded(input, 131072)) != null) {
+                var command = AudioBrokerClient.Decode<AudioCommand>(line);
+                if (command == null || command.Operation == "exit") break;
+                bool cleanUtf8 = (command.SessionKey ?? "").IndexOf('\uFFFD') < 0 && (command.Endpoint ?? "").IndexOf('\uFFFD') < 0;
+                var reading = new AudioReading {
+                    VolumeEndpointId = command.Endpoint ?? "ep-default",
+                    OutputVolumePercent = command.Percent,
+                    AppSessionsLoaded = command.IncludeSessions,
+                    AppSessions = new[] {
+                        new AudioAppSession {
+                            Key = command.SessionKey ?? "",
+                            DisplayName = command.Operation ?? "",
+                            VolumePercent = command.Percent,
+                            Muted = command.Mute,
+                            Active = true,
+                            SessionCount = 1,
+                            EndpointId = command.Endpoint ?? ""
+                        }
+                    },
+                    OperationSucceeded = cleanUtf8,
+                    Error = cleanUtf8 ? null : ("UTF-8 mojibake detected: " + command.SessionKey),
+                    TimestampUtc = DateTime.UtcNow
+                };
+                output.WriteLine(AudioBrokerClient.Encode(new AudioResponse { Id = command.Id, Reading = reading }));
+            }
+        }
+    }
+
+    static void ChinesePathBrokerEncodingPathFallbackDisambiguationAndLiveRefresh() {
+        // 1. Real child-process --audio-broker UTF-8 StandardInput round-trip (regression for CP936 GBK mojibake on Chinese Windows paths)
+        string chineseSessionKey = @"exe:c:\users\王小明_测试\appdata\local\quark\application\quark.exe";
+        string chineseEndpoint = "ep-扬声器-中文端点";
+        using (var broker = new AudioBrokerClient(Assembly.GetExecutingAssembly().Location, 3000)) {
+            var r1 = broker.Query(new AudioCommand {
+                Operation = "session-volume",
+                Endpoint = chineseEndpoint,
+                SessionKey = chineseSessionKey,
+                Percent = 36,
+                IncludeSessions = true
+            });
+            Check(r1 != null && r1.OperationSucceeded && r1.AppSessions != null && r1.AppSessions.Length == 1
+                && r1.AppSessions[0].Key == chineseSessionKey
+                && r1.VolumeEndpointId == chineseEndpoint
+                && r1.AppSessions[0].VolumePercent == 36,
+                "first broker stdin line preserves non-ASCII Chinese SessionKey without UTF-8 BOM or CP936 mojibake: " + (r1 == null ? "null" : r1.Error));
+
+            var r2 = broker.Query(new AudioCommand {
+                Operation = "session-mute",
+                Endpoint = chineseEndpoint,
+                SessionKey = chineseSessionKey,
+                Mute = true,
+                IncludeSessions = true
+            });
+            Check(r2 != null && r2.OperationSucceeded && r2.AppSessions[0].Key == chineseSessionKey && r2.AppSessions[0].Muted,
+                "subsequent broker stdin commands continue preserving Chinese SessionKey cleanly");
+        }
+
+        // 2. Elevated / NT AUTHORITY\SYSTEM executable path fallback (IconPath + SessionIdentifier HarddiskVolume mapping)
+        Check(AudioControl.ExtractExePathFromIconPath(@"D:\Program Files\Netease\GameViewer\bin\GameViewerServer.exe")
+            == @"D:\Program Files\Netease\GameViewer\bin\GameViewerServer.exe",
+            "plain .exe IconPath resolves directly");
+        Check(AudioControl.ExtractExePathFromIconPath("\"C:\\Program Files\\Apps\\Helper.exe\", -101")
+            == @"C:\Program Files\Apps\Helper.exe",
+            "quoted .exe IconPath with negative resource index strips index and quotes");
+        Check(AudioControl.ExtractExePathFromIconPath("\"C:\\Program Files\\Apps\\Helper.exe,-101\"")
+            == @"C:\Program Files\Apps\Helper.exe",
+            "outer-quoted .exe,-index IconPath strips outer quotes and resource index");
+        Check(AudioControl.ExtractExePathFromIconPath(@"@%SystemRoot%\System32\AudioSrv.Dll,-203") == "",
+            "@indirect dll resource IconPath is rejected as executable path");
+        Check(AudioControl.ExtractExePathFromIconPath(@"C:\Windows\System32\shell32.dll,-50") == "",
+            "non-.exe dll IconPath is rejected");
+        Check(AudioControl.ExtractExePathFromIconPath(@"\\192.0.2.1\share\remote.exe") == "",
+            "UNC IconPath is rejected so icon extraction never blocks on SMB");
+
+        var volMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+            { @"\Device\HarddiskVolume3", "D:" },
+            { @"\Device\HarddiskVolume1", "C:" }
+        };
+        string uuSessionId = @"{0.0.0.00000000}.{25ffd615-3159-4bc5-8cb7-b8401a0b75bf}|\Device\HarddiskVolume3\Program Files\Netease\GameViewer\bin\GameViewerServer.exe%b{00000000-0000-0000-0000-000000000000}";
+        Check(AudioControl.ExtractExePathFromSessionIdentifier(uuSessionId, volMap)
+            == @"D:\Program Files\Netease\GameViewer\bin\GameViewerServer.exe",
+            "WASAPI SessionIdentifier maps \\Device\\HarddiskVolumeN path to drive-letter .exe path");
+        Check(AudioControl.ExtractExePathFromSessionIdentifier(@"{0.0.0.00000000}.{25ffd615-3159-4bc5-8cb7-b8401a0b75bf}|#", volMap) == "",
+            "system-sounds SessionIdentifier (#) resolves to empty path");
+        Check(AudioControl.ResolveSessionExecutablePath("", "", uuSessionId, volMap)
+            == @"D:\Program Files\Netease\GameViewer\bin\GameViewerServer.exe",
+            "ResolveSessionExecutablePath falls back from empty OpenProcess path to SessionIdentifier when IconPath is empty");
+        Check(AudioControl.ResolveSessionExecutablePath(@"C:\Direct\App.exe", @"D:\Other\Icon.exe", uuSessionId, volMap)
+            == @"C:\Direct\App.exe",
+            "ResolveSessionExecutablePath prefers direct OpenProcess path when readable");
+
+        // 3. Plan A: Duplicate DisplayName disambiguation across distinct .exe binaries WITHOUT merging independent volumes!
+        var uuRaw = new List<RawAudioSession> {
+            new RawAudioSession {
+                ProcessId = 27836,
+                ExecutablePath = @"D:\Program Files\Netease\GameViewer\bin\GameViewer.exe",
+                RawDisplayName = "网易UU远程",
+                FileDescription = "网易UU远程",
+                VolumePercent = 0,
+                Muted = false,
+                Active = true
+            },
+            new RawAudioSession {
+                ProcessId = 60968,
+                ExecutablePath = @"D:\Program Files\Netease\GameViewer\bin\GameViewerServer.exe",
+                RawDisplayName = "网易UU远程",
+                FileDescription = "网易UU远程服务",
+                VolumePercent = 100,
+                Muted = false,
+                Active = true
+            }
+        };
+        var uuGrouped = AudioControl.AggregateActiveSessions(uuRaw, "ep-speaker");
+        Check(uuGrouped.Length == 2, "client and service .exe sessions stay independent rows rather than overwriting 0% anti-echo with 100%");
+        var uuClient = Array.Find(uuGrouped, delegate(AudioAppSession s) { return s.DisplayName == "网易UU远程"; });
+        var uuService = Array.Find(uuGrouped, delegate(AudioAppSession s) { return s.DisplayName == "网易UU远程服务"; });
+        Check(uuClient != null && uuClient.VolumePercent == 0 && uuClient.ExecutablePath.EndsWith("GameViewer.exe", StringComparison.OrdinalIgnoreCase)
+            && uuService != null && uuService.VolumePercent == 100 && uuService.ExecutablePath.EndsWith("GameViewerServer.exe", StringComparison.OrdinalIgnoreCase),
+            "colliding RawDisplayName upgrades service row to distinct FileDescription while preserving both executable icons and volumes");
+
+        var sameDescRaw = new List<RawAudioSession> {
+            new RawAudioSession { ProcessId = 501, ExecutablePath = @"C:\Tools\accel.exe", RawDisplayName = "极速加速器", FileDescription = "极速加速器", VolumePercent = 50, Active = true },
+            new RawAudioSession { ProcessId = 502, ExecutablePath = @"C:\Tools\accel_daemon.exe", RawDisplayName = "极速加速器", FileDescription = "极速加速器", VolumePercent = 100, Active = true }
+        };
+        var sameDescGrouped = AudioControl.AggregateActiveSessions(sameDescRaw, "ep-speaker");
+        Check(sameDescGrouped.Length == 2
+            && Array.Exists(sameDescGrouped, delegate(AudioAppSession s) { return s.DisplayName == "极速加速器 (accel)"; })
+            && Array.Exists(sameDescGrouped, delegate(AudioAppSession s) { return s.DisplayName == "极速加速器 (accel_daemon)"; }),
+            "when both RawDisplayName and FileDescription collide across distinct .exe files, executable stem disambiguates cleanly");
+
+        var sameStemDiffDirRaw = new List<RawAudioSession> {
+            new RawAudioSession { ProcessId = 701, ExecutablePath = @"C:\v1\app.exe", RawDisplayName = "超长同名客户端名称测试一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥", FileDescription = "", VolumePercent = 40, Active = true },
+            new RawAudioSession { ProcessId = 702, ExecutablePath = @"D:\v2\app.exe", RawDisplayName = "超长同名客户端名称测试一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥", FileDescription = "", VolumePercent = 80, Active = true }
+        };
+        var sameStemGrouped = AudioControl.AggregateActiveSessions(sameStemDiffDirRaw, "ep-speaker");
+        Check(sameStemGrouped.Length == 2 && sameStemGrouped[0].DisplayName != sameStemGrouped[1].DisplayName
+            && Array.Exists(sameStemGrouped, delegate(AudioAppSession s) { return s.DisplayName.EndsWith("(#701)", StringComparison.Ordinal); })
+            && Array.Exists(sameStemGrouped, delegate(AudioAppSession s) { return s.DisplayName.EndsWith("(#702)", StringComparison.Ordinal); }),
+            "same exe filename in distinct directories with 48-char title falls back to #pid without truncating off qualifier");
+
+        // 4. Soft SessionNotice (matched==0 when app stops mid-action) + Live active-session refresh while VolumeMixer is open
+        int dynamicAppCount = 1;
+        int includeSessionsReadCount = 0;
+        int plainReadCount = 0;
+        Func<bool, AudioReading> buildLive = delegate(bool includeSessions) {
+            var r = new AudioReading {
+                ActiveOutput = "speaker",
+                SpeakerAvailable = true,
+                SpeakerId = "ep-speaker",
+                SpeakerName = "Realtek 扬声器",
+                VolumeEndpointId = "ep-speaker",
+                OutputVolumePercent = 50,
+                OperationSucceeded = true,
+                TimestampUtc = DateTime.UtcNow
+            };
+            if (includeSessions) {
+                r.AppSessionsLoaded = true;
+                var list = new List<AudioAppSession> {
+                    new AudioAppSession { Key = @"exe:c:\apps\quark.exe", DisplayName = "Quark", VolumePercent = 80, Active = true, SessionCount = 1, EndpointId = "ep-speaker" }
+                };
+                if (dynamicAppCount >= 2) {
+                    list.Add(new AudioAppSession { Key = @"exe:c:\apps\wechatappex.exe", DisplayName = "WeChatAppEx", VolumePercent = 100, Active = true, SessionCount = 1, EndpointId = "ep-speaker" });
+                }
+                r.AppSessions = list.ToArray();
+            }
+            return r;
+        };
+
+        var liveCtx = new TrayContext(
+            false,
+            delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 95, TimestampUtc = DateTime.UtcNow } }; },
+            delegate(int stage) { return null; },
+            delegate { return null; },
+            delegate { Interlocked.Increment(ref plainReadCount); return buildLive(false); },
+            false,
+            delegate(string t) { return buildLive(false); },
+            delegate(bool m) { return buildLive(false); },
+            delegate(string ep, int v) { return buildLive(false); },
+            null,
+            delegate(AudioCommand cmd) {
+                if (cmd.Operation == "read") {
+                    if (cmd.IncludeSessions) Interlocked.Increment(ref includeSessionsReadCount);
+                    else Interlocked.Increment(ref plainReadCount);
+                    return buildLive(cmd.IncludeSessions);
+                }
+                if (cmd.Operation == "session-volume" && cmd.SessionKey == @"exe:c:\apps\vanished.exe") {
+                    var after = buildLive(true);
+                    after.SessionNotice = "该应用刚停止发声，列表已刷新。";
+                    after.OperationSucceeded = true;
+                    return after;
+                }
+                return buildLive(cmd.IncludeSessions);
+            },
+            null, null, null, null, false);
+
+        try {
+            liveCtx.Audio = buildLive(false);
+            liveCtx.ShowVolumeMixerFromWidget();
+            WaitUntil(delegate { return !liveCtx.IsAudioBusy && liveCtx.Audio.AppSessionsLoaded && liveCtx.Audio.AppSessions.Length == 1; }, 2000);
+
+            // 4a. App stops right before session-volume: soft SessionNotice appears ONLY on VolumeMixer, AudioBlocked stays false, Main Panel AudioFailure stays null!
+            liveCtx.SelectAppSessionVolume("ep-speaker", @"exe:c:\apps\vanished.exe", 40);
+            WaitUntil(delegate { return !liveCtx.IsAudioBusy && liveCtx.GetFeedback().SessionNotice == "该应用刚停止发声，列表已刷新。"; }, 2000);
+            var fb = liveCtx.GetFeedback();
+            Check(!fb.AudioBlocked && String.IsNullOrEmpty(fb.AudioFailure) && fb.SessionNotice == "该应用刚停止发声，列表已刷新。",
+                "stopped app produces non-blocking SessionNotice without tripping AudioBlocked or leaking red AudioFailure to Main Panel");
+
+            // Render VolumeMixer & Verify footer shows soft SessionNotice (non-error)
+            var mixerNav = new PopupNavigation();
+            mixerNav.Go(PopupPage.VolumeMixer, PopupPages.VolumeMixerEntryId);
+            var mixerCtrls = PopupPages.Build(liveCtx, mixerNav, true);
+            Size mixerSz = PopupPages.SizeFor(mixerCtrls);
+            DrawnLabel softNoticeLbl = null;
+            using (var bmp = new Bitmap(mixerSz.Width, mixerSz.Height, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp)) {
+                CompactRenderer.LabelObserver = delegate(DrawnLabel lbl) {
+                    if (lbl.Text == "该应用刚停止发声，列表已刷新。") softNoticeLbl = lbl;
+                };
+                try {
+                    PopupPages.Paint(g, liveCtx, mixerNav, mixerCtrls, true, -1, -1, -1);
+                } finally {
+                    CompactRenderer.LabelObserver = null;
+                }
+            }
+            Check(softNoticeLbl != null, "VolumeMixer footer displays soft SessionNotice text cleanly");
+
+            // 4b. While VolumeMixer stays open, a second app (WeChatAppEx / QQ音乐小程序) starts playing; RefreshAudioDevices (RequestAudioRead) includes sessions!
+            int beforeInc = includeSessionsReadCount;
+            dynamicAppCount = 2;
+            liveCtx.RefreshAudioDevices();
+            WaitUntil(delegate { return !liveCtx.IsAudioBusy && includeSessionsReadCount > beforeInc && liveCtx.Audio.AppSessions.Length == 2; }, 2000);
+            Check(liveCtx.Audio.AppSessions.Length == 2,
+                "background/forced RequestAudioRead refreshes active sessions automatically while VolumeMixer is open");
+
+            // 4c. Once popup closes / navigates away from VolumeMixer, RequestAudioRead goes back to plain read (IncludeSessions=false)
+            var detailsField = typeof(TrayContext).GetField("details", BindingFlags.NonPublic | BindingFlags.Instance);
+            var detailsForm = (Form)detailsField.GetValue(liveCtx);
+            if (detailsForm != null && !detailsForm.IsDisposed) detailsForm.Hide();
+            var navField = detailsForm.GetType().GetField("navigation", BindingFlags.NonPublic | BindingFlags.Instance);
+            var realNav = (PopupNavigation)navField.GetValue(detailsForm);
+            realNav.Reset();
+            int incBeforeClosed = includeSessionsReadCount;
+            int plainBeforeClosed = plainReadCount;
+            liveCtx.RefreshAudioDevices();
+            WaitUntil(delegate { return !liveCtx.IsAudioBusy && plainReadCount > plainBeforeClosed; }, 2000);
+            Check(includeSessionsReadCount == incBeforeClosed,
+                "once VolumeMixer is closed, RequestAudioRead returns to zero-session-overhead plain audio reads");
+        } finally {
+            liveCtx.Dispose();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "--audio-broker") { FakeBroker(); return 0; }
         outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-mixer-tests");
         Directory.CreateDirectory(outputDir);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
@@ -663,6 +921,7 @@ static class VolumeMixerTests {
         Run("WASAPI active app session aggregation, sanitization, and JSON codec", SessionAggregationAndSanitization);
         Run("VolumeMixer sub-page navigation, mute/volume actions, widget quick entry, and visual screenshots", MixerPopupNavigationDragMuteAndWidgetEntry);
         Run("AudioBroker failure no-spin guard, output-switch session barrier, and cross-surface parity", BrokerFailureNoSpinAndCrossSurfaceParity);
+        Run("Chinese-path AudioBroker UTF-8 stdin, SYSTEM path fallback, Plan A disambiguation, and live refresh", ChinesePathBrokerEncodingPathFallbackDisambiguationAndLiveRefresh);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
