@@ -107,7 +107,7 @@ class PmoKeyboardTests(unittest.TestCase):
         self.assertEqual(len(statuses), 1)
         st = statuses[0]
         self.assertEqual((st.name, st.level, st.charging, st.kind), ("PMO Aurora 80", 76, True, "keyboard"))
-        self.assertTrue(st.charging_known)
+        self.assertFalse(st.charging_known)
         cmds = [w[1][2] for w in bus.writes]
         self.assertEqual(cmds, [P.CMD_START_COMM, P.CMD_GET_DEVICEINFO, P.CMD_GET_BATTERY_STATUS, P.CMD_STOP_COMM])
         self.assertEqual(bus.closed, bus.opened)
@@ -188,6 +188,41 @@ class PmoKeyboardTests(unittest.TestCase):
             "aa 12 00 00 1a 00 00 55 aa bb b0 36 ff 99 02 01 03 01 00 00"
         ) + bytes(12)
         self.assertIsNone(P.parse_device_info_model(unknown_reply, payload_bytes=32))
+
+    def test_p75_33b_24g_capture_keyboard_type_02_echo_fallback_and_charging_unknown(self):
+        # Exact #1330 real-hardware 33B/32B capture: PMO P75 36B0:3002 with
+        # keyboardType=0x02, echoed PID 0x302B, and frame[9]=0x01 while unplugged.
+        info_33 = entry(
+            input_report_length=33,
+            output_report_length=33,
+            input_report_sizes={"0": 33},
+            output_report_sizes={"0": 33},
+        )
+        start_reply = bytes.fromhex("aa 10 00 00 1a 00 00 55") + bytes(24)
+        devinfo_reply = bytes.fromhex(
+            "aa 12 00 00 1a 00 00 55 aa bb b0 36 2b 30 15 01 03 01 00 02 80 01 01 15 5a 09 01 01 04 21 6c 09"
+        )
+        bat_reply = bytes.fromhex("aa 30 00 00 18 00 00 55 64 01") + bytes(22)
+        provider = P.PmoKeyboardProvider()
+        with fixture([start_reply, devinfo_reply, bat_reply], [info_33]) as bus:
+            statuses = provider.poll()
+        self.assertEqual(len(statuses), 1)
+        st = statuses[0]
+        self.assertEqual((st.name, st.level, st.charging, st.charging_known, st.kind, st.verification_level),
+                         ("PMO P75", 100, True, False, "keyboard", "C"))
+        self.assertEqual([pkt[2] for _, pkt in bus.writes],
+                         [P.CMD_START_COMM, P.CMD_GET_DEVICEINFO, P.CMD_GET_BATTERY_STATUS, P.CMD_STOP_COMM])
+        self.assertEqual(provider.diagnostics(), [])
+
+        # keyboardType=0x02 with unknown echoed PID or missing AA BB must still reject.
+        bad_pid = bytes.fromhex(
+            "aa 12 00 00 1a 00 00 55 aa bb b0 36 99 99 15 01 03 01 00 02"
+        ) + bytes(12)
+        bad_magic = bytes.fromhex(
+            "aa 12 00 00 1a 00 00 55 00 00 b0 36 2b 30 15 01 03 01 00 02"
+        ) + bytes(12)
+        self.assertIsNone(P.parse_device_info_model(bad_pid, payload_bytes=32))
+        self.assertIsNone(P.parse_device_info_model(bad_magic, payload_bytes=32))
 
 
 if __name__ == "__main__":

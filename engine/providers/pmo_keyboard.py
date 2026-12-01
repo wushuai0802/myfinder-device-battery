@@ -11,10 +11,12 @@ Disjoint from rainyrt.py (which uses 257-byte passive reports on 36B0:3071/3075)
 Requires resolved USB parent, unique FF60:0061, and exact bidirectional unnumbered
 33-byte or 65-byte report proof (`{"0": 33}` or `{"0": 65}`). On shared receiver
 36B0:3002, strictly verifies device identity via read-only `CMD_GET_DEVICEINFO` (0x12)
-matching `keyboardType` in `{101, 102, 103, 151}` — or when `keyboardType == 0`,
-matching the echoed `AA BB <VID LE> <PID LE>` USB ID in `frame[8:14]` against known
-PMO `USB_PIDS` — before querying `CMD_GET_BATTERY_STATUS` (0x30), and always closes
-the RDR communication session with `CMD_STOP_COMM` (0x11).
+matching `keyboardType` in `{101, 102, 103, 151}` — or falling back to matching the
+echoed `AA BB <VID LE> <PID LE>` USB ID in `frame[8:14]` against known PMO `USB_PIDS`
+(e.g. `#1288` Wave75 `kb_type=0` and `#1330` P75 `kb_type=2`) — before querying
+`CMD_GET_BATTERY_STATUS` (0x30), and always closes the RDR communication session with
+`CMD_STOP_COMM` (0x11). `charging_known` stays `False` because `#1330` real wireless
+P75 hardware returned `frame[9]=0x01` while unplugged at 100%.
 """
 from __future__ import annotations
 
@@ -157,9 +159,10 @@ def parse_device_info_model(raw: object, payload_bytes: Optional[int] = None) ->
     named = KEYBOARD_TYPES.get(kb_type)
     if named is not None:
         return named
-    # Some 2.4G firmwares (e.g. #1288 Wave75) leave keyboardType=0 and echo
-    # AA BB <VID LE> <PID LE> at frame[8:14] identifying the paired keyboard.
-    if kb_type == 0 and frame[8:10] == b"\xAA\xBB":
+    # Some 2.4G firmwares (e.g. #1288 Wave75 with keyboardType=0 and #1330 P75
+    # with keyboardType=2) do not populate the PMOHub 101..151 table, and instead
+    # echo AA BB <VID LE> <PID LE> at frame[8:14] identifying the paired keyboard.
+    if frame[8:10] == b"\xAA\xBB":
         echo_vid = int.from_bytes(frame[10:12], "little")
         echo_pid = int.from_bytes(frame[12:14], "little")
         if echo_vid == VID:
@@ -246,7 +249,7 @@ class PmoKeyboardProvider(Provider):
                 kind="keyboard",
                 physical_id=physical,
                 connection_known=True,
-                charging_known=True,
+                charging_known=False,
                 verification_level="C",
             ))
 

@@ -58,6 +58,7 @@ PROVIDERS = (
     ("sony_gamepad", "SonyGamepadProvider"),
     ("ikf_headset", "IkfHeadsetProvider"),
     ("pmo_keyboard", "PmoKeyboardProvider"),
+    ("darmoshark_m3", "DarmosharkM3Provider"),
     ("darkrim_headset", "DarkrimHeadsetProvider"),
     ("barracuda_x", "BarracudaXProvider"),
     ("zhuaudio", "ZhuAudioProvider"),
@@ -131,6 +132,7 @@ PROVIDER_VIDS = {
     "sony_gamepad": (0x054C,),
     "ikf_headset": (0x38B1,),
     "pmo_keyboard": (0x36B0,),
+    "darmoshark_m3": (0x248A,),
     "darkrim_headset": (0x3654,),
     "barracuda_x": (0x1532,),
     "zhuaudio": (0x3654,),
@@ -193,8 +195,8 @@ SYSTEM_PROVIDERS = frozenset({"bluetooth", "xinput"})
 IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
 IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "standard_hid"}) | SYSTEM_PROVIDERS
-NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ikf_headset", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "astro", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c"}
-READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "eweadn_x23", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ajazz_aj179_nlp", "ajazz_ak980", "aula_f87v2c", "am_infinity_97", "inphic", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_hechi", "atk_hfd_keyboard", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury"}
+NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "astro", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c"}
+READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "eweadn_x23", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ajazz_aj179_nlp", "ajazz_ak980", "aula_f87v2c", "am_infinity_97", "inphic", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_hechi", "atk_hfd_keyboard", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
@@ -751,6 +753,9 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
         return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
                     if module.is_candidate_info(d)})
     if name == "aula_f87v2c":
+        return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                    if module.is_candidate_info(d)})
+    if name == "darmoshark_m3":
         return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
                     if module.is_candidate_info(d)})
     if name in ("moondrop", "valkyrie", "asus_omni", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "asus_headset", "veekos_shine60",

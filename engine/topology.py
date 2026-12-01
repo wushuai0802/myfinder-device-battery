@@ -1060,6 +1060,22 @@ def discover(paths, excluded=(), *, full=False):
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 caps_complete = (info.get("input_report_sizes") == {"8": 17}
                                  and info.get("output_report_sizes") == {"8": 17})
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
+                        0x248A, 0xFF30, 0x008C, 0x0001)
+                    and info.get("interface_number") == 1):
+                from providers.darmoshark_m3 import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import byte_report_sizes
+                    info["input_report_sizes"] = byte_report_sizes(
+                        hid, data, caps, 0, allow_fixed_usage=True)
+                    info.update(
+                        feature_report_length=caps.feature,
+                        feature_report_sizes=byte_report_sizes(
+                            hid, data, caps, 2, allow_fixed_usage=True),
+                    )
+                    _descriptor_fallback(info, caps, ("input", "feature"))
+                    caps_complete = reports_proven(info)
             if caps_complete and info.get("input_report_sizes") is None:
                 # Architecture v2: a declarative family asks for per-report
                 # proof only on its own identities and vendor-page collections.

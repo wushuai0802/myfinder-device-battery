@@ -57,6 +57,7 @@ TABLES = {
     "sony_gamepad": ("PIDS",),
     "ikf_headset": ("PIDS",),
     "pmo_keyboard": ("PIDS",),
+    "darmoshark_m3": ("PIDS",),
     "darkrim_headset": ("PIDS",),
     "barracuda_x": ("PIDS",),
     "zhuaudio": ("PIDS",),
