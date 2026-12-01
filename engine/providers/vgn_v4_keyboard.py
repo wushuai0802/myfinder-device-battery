@@ -15,11 +15,13 @@ Transport and framing:
   `[rid, 0x87, 0x00, 0x00, 0x01, 0x00, 0x00, <56 zeros>, crc]` where
   `crc = (255 - ((rid + sum(body[:62])) % 256)) & 0xFF`.
 - Wired PIDs (`200B`/`200C`/`201C`) send the 64-byte report directly (no write retries).
-- Wireless8K 2.4G receiver PIDs (`2A03`/`2A04`/`2A0A`) wrap the 64-byte `[rid] + body63`
-  inner packet (`gi.doSend`) into the `hi` Wireless8K `0x66` framing layer (`maxByteSize=20`,
-  `validDataSize=14`, 5 frames of 14+14+14+14+8 bytes, 3-bit `syncFlag`, additive
-  checksum `sum(frame) & 0xFF`, padded to 64B Output reports) with per-frame ACK
-  handshake (`length=0`) and multi-frame response reassembly back into the `un` reply.
+- 2.4G receiver PIDs (`2A03`/`2A04`/`2A0A`) first try the same direct 64-byte
+  query/reply; firmware revisions that do not answer it fall back to wrapping
+  the 64-byte `[rid] + body63` inner packet (`gi.doSend`) into the `hi`
+  Wireless8K `0x66` framing layer (`maxByteSize=20`, `validDataSize=14`, 5 frames
+  of 14+14+14+14+8 bytes, 3-bit `syncFlag`, additive checksum `sum(frame) & 0xFF`,
+  padded to 64B Output reports) with per-frame ACK handshake (`length=0`) and
+  multi-frame response reassembly back into the `un` reply.
 - Extracts `level = body[6]` (1..100%) and charging flag `bool((body[7] & 0xF0) >> 4)`
   (kept `charging_known = False` pending `#530` real-hardware verification).
 """
@@ -58,7 +60,10 @@ VALID_DATA_MAX = 56
 CMD_BATTERY = 0x87
 BUBBLE_CMDS = frozenset((0xFE, 0x98, 0x94))
 READ_TIMEOUT_MS = 1000
-DRAIN_TIMEOUT_MS = 1
+# A 1 ms drain leaves unsolicited FF60:0061 bubble reports queued on some
+# 391D:2A03 receivers; the next read then sees a stale frame instead of the
+# battery reply. 10 ms is enough to empty the queue without a visible delay.
+DRAIN_TIMEOUT_MS = 10
 MAX_READS = 16
 MAX_DRAIN_READS = 64
 
@@ -343,6 +348,29 @@ class VgnV4KeyboardProvider(Provider):
         self._diag.append("VGN V4 no valid battery reply within deadline")
         return None
 
+    def _read_direct(self, dev, report_id: int) -> Optional[Tuple[int, bool]]:
+        """Read one 64-byte `getBatteryStatus` reply without 0x66 framing.
+
+        Real `391D:2A03` (V98Pro V4 8K) receivers have been observed answering
+        the inner `un` packet directly. The framed-only path never sees such a
+        reply and leaves the battery card grey even though the device is online.
+        """
+        req = make_request(report_id)
+        if dev.write(req) != REPORT_BYTES:
+            return None
+        deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+        for _ in range(MAX_READS):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            if not raw:
+                break
+            parsed = parse_reply_body(raw, report_id)
+            if parsed is not None:
+                return parsed
+        return None
+
     def _read_wireless_8k(self, dev, path, report_id: int) -> Optional[Tuple[int, bool]]:
         inner = make_request(report_id)
         frames, _ = w8k_split_frames(inner, report_id, start_sync=self._tx_sync.get(path, 0))
@@ -442,6 +470,10 @@ class VgnV4KeyboardProvider(Provider):
             dev.open_path(path)
             self._drain(dev)
             if pid in WIRELESS_8K_PIDS:
+                direct = self._read_direct(dev, report_id)
+                if direct is not None:
+                    return direct
+                self._diag.append("VGN V4 direct reply unavailable; trying Wireless8K 0x66")
                 return self._read_wireless_8k(dev, path, report_id)
             return self._read_wired(dev, report_id)
         except (OSError, ValueError):

@@ -118,6 +118,7 @@ class FakeWireless8KBus:
         self.corrupt_rx_frame = corrupt_rx_frame
         self.drain = list(drain)
         self.opened, self.closed, self.writes, self.reads, self.drains = [], [], [], [], []
+        self.direct_probes = []
         self.received_inners = []
         self.host_acks_received = 0
         self.now = 0.0
@@ -139,6 +140,12 @@ class FakeWireless8KBus:
                 bus.writes.append((self.path, pkt))
                 parsed = V.w8k_parse_frame(pkt, bus.rid)
                 if parsed is None:
+                    # A direct 64-byte getBatteryStatus probe. This emulated dongle
+                    # only speaks the framed 0x66 transport, so accept the write
+                    # and stay silent; the provider must fall back to framing.
+                    if pkt == V.make_request(bus.rid):
+                        bus.direct_probes.append(pkt)
+                        return len(pkt)
                     raise AssertionError(f"host wrote invalid 0x66 frame: {pkt[:12].hex(' ')}")
                 sync_flag, total, current, length, chunk, header4 = parsed
                 if length == 0:
@@ -281,6 +288,19 @@ class VgnV4KeyboardTests(unittest.TestCase):
                 self.assertEqual([length for length, _ in bus.reads], [64, 64])
                 self.assertEqual(bus.opened, bus.closed)
 
+    def test_direct_reply_firmware_skips_0x66_framing(self):
+        # Real 391D:2A03 samples answer the inner getBatteryStatus report directly.
+        # The direct probe must win without any 0x66 frame or ACK handshake.
+        for pid in sorted(V.WIRELESS_8K_PIDS):
+            provider = P()
+            with self.subTest(pid=pid), fixture(
+                    replies=[reply(88, 0x10, rid=9)],
+                    inventory=[entry(pid, rid=9)]) as bus:
+                status, = provider.poll()
+            self.assertEqual((status.level, status.charging), (88, True))
+            self.assertEqual(bus.writes, [(bus.opened[0], V.make_request(9))])
+            self.assertEqual(provider.diagnostics(), [])
+
     def test_wireless8k_24g_pids_use_0x66_framing_and_ack_handshake(self):
         for pid in sorted(V.WIRELESS_8K_PIDS):
             name = V.PIDS[pid]
@@ -297,6 +317,7 @@ class VgnV4KeyboardTests(unittest.TestCase):
                 self.assertEqual(status.verification_level, "C")
                 self.assertEqual(bus.received_inners, [V.make_request(9)])
                 self.assertEqual(bus.host_acks_received, 5)
+                self.assertEqual(bus.direct_probes, [V.make_request(9)])
                 self.assertEqual(bus.opened, bus.closed)
 
     def test_wireless8k_skips_bubble_packet_retries_dropped_ack_and_advances_sync(self):
@@ -307,16 +328,18 @@ class VgnV4KeyboardTests(unittest.TestCase):
         with fixture(inventory=[entry(0x2A03, rid=9)], bus=bus):
             status1, = provider.poll()
         self.assertEqual((status1.level, status1.charging), (63, False))
-        # Frame 2 was retried once -> 6 TX frames + 10 host ACKs (5 for bubble + 5 for real) = 16 writes.
+        # Frame 2 was retried once -> 6 TX frames + 10 host ACKs (5 for bubble + 5 for real)
+        # = 16 writes, plus one direct 64-byte probe before the framed fallback.
         self.assertEqual(bus.host_acks_received, 10)
-        self.assertEqual(len(bus.writes), 16)
+        self.assertEqual(len(bus.writes), 17)
+        self.assertEqual(bus.direct_probes, [V.make_request(9)])
 
         # Second poll advances syncFlag so frame 1 starts at sync=6 instead of repeating 1.
         bus2 = FakeWireless8KBus(rid=9, reply_payloads=[reply_body(62, 0x00, rid=9)])
         with fixture(inventory=[entry(0x2A03, rid=9)], bus=bus2):
             status2, = provider.poll()
         self.assertEqual(status2.level, 62)
-        first_tx_parsed = V.w8k_parse_frame(bus2.writes[0][1], 9)
+        first_tx_parsed = V.w8k_parse_frame(bus2.writes[1][1], 9)
         self.assertEqual(first_tx_parsed[0], 6)
 
     def test_wireless8k_ack_timeout_and_corrupt_rx_checksum_fail_closed(self):
@@ -324,15 +347,21 @@ class VgnV4KeyboardTests(unittest.TestCase):
         provider = P()
         with fixture(inventory=[entry(0x2A03, rid=9)], bus=bus_timeout):
             self.assertEqual(provider.poll(), [])
-        self.assertEqual(provider.diagnostics(), ["VGN V4 8K frame ACK timeout"])
-        self.assertEqual(len(bus_timeout.writes), V.W8K_MAX_FRAME_ATTEMPTS)
+        self.assertEqual(provider.diagnostics(), [
+            "VGN V4 direct reply unavailable; trying Wireless8K 0x66",
+            "VGN V4 8K frame ACK timeout",
+        ])
+        self.assertEqual(len(bus_timeout.writes), V.W8K_MAX_FRAME_ATTEMPTS + 1)
         self.assertEqual(bus_timeout.opened, bus_timeout.closed)
 
         bus_corrupt = FakeWireless8KBus(rid=9, corrupt_rx_frame=3)
         provider2 = P()
         with fixture(inventory=[entry(0x2A03, rid=9)], bus=bus_corrupt):
             self.assertEqual(provider2.poll(), [])
-        self.assertEqual(provider2.diagnostics(), ["VGN V4 no valid battery reply within deadline"])
+        self.assertEqual(provider2.diagnostics(), [
+            "VGN V4 direct reply unavailable; trying Wireless8K 0x66",
+            "VGN V4 no valid battery reply within deadline",
+        ])
         self.assertEqual(bus_corrupt.opened, bus_corrupt.closed)
 
     def test_inbound_checksum_not_strictly_required_matches_sdk_isValidResponse(self):
