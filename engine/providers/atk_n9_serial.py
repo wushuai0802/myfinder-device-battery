@@ -413,21 +413,35 @@ class AtkN9SerialProvider(Provider):
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
+        any_1204_hid = False
+        scoped_physicals: set[str] = set()
+        try:
+            hid_infos = list(hidlist.enumerate(VID))
+        except OSError:
+            hid_infos = []
+        if hid_infos:
+            for info in hid_infos:
+                if info.get("vendor_id") == VID and info.get("product_id") == PID:
+                    any_1204_hid = True
+                    phys = info.get("physical_id")
+                    if isinstance(phys, str) and phys.strip():
+                        scoped_physicals.add(phys.strip().lower())
+            if not any_1204_hid:
+                # Scoped to a sibling 0x373B peripheral (e.g. ATK keyboard/mouse);
+                # never open the N9 COM port or attach a headset card to it.
+                return []
+
         try:
             ports = self._enumerate_ports()
         except OSError:
             self._diag.append("N9 serial port enumeration failed")
             return []
 
+        if scoped_physicals:
+            ports = [(physical, com) for physical, com in ports if physical.lower() in scoped_physicals]
+
         if not ports:
-            try:
-                hid_present = any(
-                    d.get("vendor_id") == VID and d.get("product_id") == PID
-                    for d in hidlist.enumerate(VID)
-                )
-            except OSError:
-                hid_present = False
-            if hid_present:
+            if any_1204_hid:
                 self._diag.append("N9 serial port missing for 373B:1204")
             return []
 
