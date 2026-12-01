@@ -28,7 +28,7 @@ namespace AtkBatteryTray {
         public Color UpdateColor;
     }
     internal sealed class AudioCardView {
-        internal string Subtitle,EndpointId;
+        internal string Title,Kind,Subtitle,EndpointId,HeadsetSubtitle;
         internal bool HasTarget {get{return !String.IsNullOrEmpty(EndpointId);}}
     }
     public sealed class PanelFeedback {
@@ -53,19 +53,44 @@ namespace AtkBatteryTray {
                     String.Equals(endpoint.InterfaceName.Trim(),(device.Name??"").Trim(),StringComparison.OrdinalIgnoreCase))return true;
             return false;
         }
+        static AudioDeviceChoice FindRenderEndpoint(AudioReading audio,string id) {
+            if(audio==null||audio.Devices==null||String.IsNullOrEmpty(id))return null;
+            foreach(var endpoint in audio.Devices)if(endpoint!=null&&endpoint.Flow==0&&AudioControl.SameId(endpoint.Id,id))return endpoint;
+            return null;
+        }
+        static AudioCardView BuildAudioCard(AudioReading audio,string headsetId,string headsetSubtitle) {
+            string title="耳机",kind="headset",subtitle=headsetSubtitle;
+            if(audio!=null) {
+                if(audio.ActiveOutput=="speaker") {
+                    var speaker=FindRenderEndpoint(audio,audio.SpeakerId)??FindRenderEndpoint(audio,audio.ConsoleOutputId);
+                    title="扬声器";kind="speaker";
+                    subtitle=speaker!=null&&!String.IsNullOrWhiteSpace(speaker.Name)?speaker.Name:
+                        !String.IsNullOrWhiteSpace(audio.SpeakerName)?audio.SpeakerName:"扬声器端点";
+                }else if(audio.ActiveOutput!="headset"&&!String.IsNullOrEmpty(headsetId)) {
+                    var active=FindRenderEndpoint(audio,audio.ConsoleOutputId);
+                    bool knownNonHeadphone=active!=null&&active.FormFactor.HasValue&&active.FormFactor.Value>=0&&active.FormFactor.Value<10&&!AudioControl.IsHeadphone(active.FormFactor);
+                    if(knownNonHeadphone&&!AudioControl.SameId(active.Id,headsetId)) {
+                        title=String.IsNullOrEmpty(audio.SpeakerId)||AudioControl.SameId(audio.SpeakerId,active.Id)?"扬声器":"当前音源";
+                        kind="speaker";
+                        subtitle=!String.IsNullOrWhiteSpace(active.Name)?active.Name:"扬声器端点";
+                    }
+                }
+            }
+            return new AudioCardView {Title=title,Kind=kind,Subtitle=subtitle,EndpointId=headsetId,HeadsetSubtitle=headsetSubtitle};
+        }
         internal static AudioCardView AudioCard(AudioReading audio,AudioBindings preferences,HeadsetReading headset=null,IEnumerable<WirelessDevice> wirelessDevices=null) {
             if(audio==null||audio.Devices==null)return null;
             string bound=preferences.HeadsetEndpointId;
             if(!String.IsNullOrEmpty(bound))foreach(var endpoint in audio.Devices)
                 if(endpoint!=null&&endpoint.Flow==0&&AudioControl.SameId(endpoint.Id,bound)) {
                     if(IsDisconnectedWirelessHeadset(endpoint,headset,wirelessDevices))return null;
-                    return new AudioCardView {EndpointId=endpoint.Id,Subtitle=endpoint.Name??"耳机端点"};
+                    return BuildAudioCard(audio,endpoint.Id,endpoint.Name??"耳机端点");
                 }
             AudioDeviceChoice single=null;int count=0;
             foreach(var endpoint in audio.Devices)if(endpoint!=null&&endpoint.Flow==0&&AudioControl.IsHeadphone(endpoint.FormFactor)&&!IsDisconnectedWirelessHeadset(endpoint,headset,wirelessDevices)){single=endpoint;count++;}
             if(count==0)return null;
-            if(count>1)return new AudioCardView {Subtitle="多个耳机端点，请在音频设置中绑定"};
-            return new AudioCardView {EndpointId=String.IsNullOrEmpty(bound)?single.Id:null,Subtitle=String.IsNullOrEmpty(bound)?single.Name??"耳机端点":"已绑定耳机未连接，请在音频设置中绑定"};
+            if(count>1)return BuildAudioCard(audio,null,"多个耳机端点，请在音频设置中绑定");
+            return BuildAudioCard(audio,String.IsNullOrEmpty(bound)?single.Id:null,String.IsNullOrEmpty(bound)?single.Name??"耳机端点":"已绑定耳机未连接，请在音频设置中绑定");
         }
         public static bool Recent(DateTime timestamp,DateTime now,double seconds) {
             return timestamp!=DateTime.MinValue&&timestamp<=now.AddSeconds(5)&&(now-timestamp).TotalSeconds<=seconds;

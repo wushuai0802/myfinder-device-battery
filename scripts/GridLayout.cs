@@ -24,7 +24,7 @@ namespace AtkBatteryTray {
         internal static int TileWidth {get{return (VisualDesign.PanelWidth-8)/2;}}
         internal static int Inset {get{return VisualDesign.LargeFont?12:11;}}
         internal static int TitleHeight {get{return VisualDesign.LargeFont?20:18;}}
-        internal static int DpiCount(WirelessCard card){return card.NativeMouse?card.Dpi==null||card.Dpi.Stages==null?0:Math.Min(8,card.Dpi.Stages.Count):WirelessLayout.DpiStageCount(card.Device);}
+        internal static int DpiCount(WirelessCard card){if(!DeviceSettings.Current.DpiControlEnabled)return 0;return card.NativeMouse?card.Dpi==null||card.Dpi.Stages==null?0:Math.Min(8,card.Dpi.Stages.Count):WirelessLayout.DpiStageCount(card.Device);}
         internal static int DetailAction(WirelessLayout layout,WirelessCard card){return card.NativeMouse?2:card.NativeHeadset?3:card.AudioOnly?200:1000+layout.All.IndexOf(card);}
         internal static void Arrange(WirelessLayout layout,int offset,int maximumHeight,int controlOffset=0) {
             var grid=new GridLayout();layout.Grid=grid;float y=9;
@@ -72,7 +72,7 @@ namespace AtkBatteryTray {
         }
         internal static WirelessLayout Native(BatteryReading current,BatteryReading lastGood,DpiConfig dpi,HeadsetReading headset,AudioReading audio) {
             var audioCard=VisualDesign.AudioCardFor(headset,audio);var layout=Native(VisualDesign.ShouldShowHeadset(headset)||audioCard!=null,dpi);
-            foreach(var card in layout.All){if(card.NativeMouse)card.Battery=UiState.Mouse(current,lastGood,DateTime.UtcNow);else if(card.NativeHeadset){if(audioCard==null)card.Battery=UiState.Headset(headset,DateTime.UtcNow);else{card.Id="native:audio";card.Name="耳机";card.Subtitle=audioCard.Subtitle;card.NativeHeadset=false;card.AudioOnly=true;}}}
+            foreach(var card in layout.All){if(card.NativeMouse)card.Battery=UiState.Mouse(current,lastGood,DateTime.UtcNow);else if(card.NativeHeadset){if(audioCard==null)card.Battery=UiState.Headset(headset,DateTime.UtcNow);else{card.Id="native:audio";card.Name=audioCard.Title??"耳机";card.Kind=audioCard.Kind??"headset";card.Subtitle=audioCard.Subtitle;card.NativeHeadset=false;card.AudioOnly=true;}}}
             return layout;
         }
         internal GridControlGroup Group(WirelessCard card){return Groups.Find(delegate(GridControlGroup group){return group.Card==card&&!group.Audio;});}
@@ -88,7 +88,7 @@ namespace AtkBatteryTray {
         internal static RectangleF Tag(RectangleF tile,string status){float height=VisualDesign.LargeFont?18:16,width=status.Length*(VisualDesign.LargeFont?11:10)+12;return new RectangleF(tile.Right-Inset-width,tile.Y+Inset,width,height);}
         internal static RectangleF Chevron(RectangleF tile,string status){return new RectangleF(String.IsNullOrEmpty(status)?tile.Right-Inset-7:Tag(tile,status).Left-13,tile.Y+Inset+3,7,10);}
         internal static string Status(BatteryView view,bool sleeping){return sleeping?"休眠":view==null?null:view.Fresh&&view.Charging?"充电":ThemePalette.IsLow(view,DeviceSettings.Current.WarningThreshold)?"电量低":view.Percent.HasValue&&!view.Fresh?"上次":null;}
-        internal static string KindName(string kind){return kind=="mouse"?"鼠标":kind=="keyboard"?"键盘":kind=="headset"?"耳机":kind=="gamepad"?"手柄":"设备";}
+        internal static string KindName(string kind){return kind=="mouse"?"鼠标":kind=="keyboard"?"键盘":kind=="headset"?"耳机":kind=="speaker"?"扬声器":kind=="gamepad"?"手柄":"设备";}
         internal static PopupControl Spatial(List<PopupControl> tiles,PopupControl current,int dx,int dy){
             if(tiles.Count==0)return null;if(current==null)return tiles[0];PopupControl best=null;float score=Single.MaxValue;
             float x=current.Rect.X+current.Rect.Width/2,y=current.Rect.Y+current.Rect.Height/2;

@@ -371,16 +371,12 @@ namespace AtkBattery {
                 }
                 return match;
             }
+            if (target == "speaker") {
+                return FindAutomaticSpeaker(endpoints, defaultOutputId, rememberedOutputId, headsetId, out ambiguous);
+            }
             foreach (var endpoint in endpoints) {
                 bool matching;
-                if (target == "speaker") {
-                    bool identity = Exact(endpoint.InterfaceName, SpeakerInterface) ||
-                        (String.IsNullOrEmpty(endpoint.InterfaceName) &&
-                         (Exact(endpoint.Name, "扬声器 (Realtek(R) Audio)") || Exact(endpoint.Name, "Speakers (Realtek(R) Audio)")));
-                    bool speakerType = endpoint.FormFactor.HasValue ? endpoint.FormFactor.Value == 1 :
-                        Exact(endpoint.Name, "扬声器 (Realtek(R) Audio)") || Exact(endpoint.Name, "Speakers (Realtek(R) Audio)");
-                    matching = endpoint.Flow == 0 && identity && speakerType;
-                } else if (target == "headset" || target == "microphone") {
+                if (target == "headset" || target == "microphone") {
                     int flow = target == "headset" ? 0 : 1;
                     matching = endpoint.Flow == flow && IsHyperXEndpoint(endpoint.InterfaceName,endpoint.Name,flow);
                 } else return null;
@@ -394,8 +390,16 @@ namespace AtkBattery {
                 if(endpoint.Flow!=0||!IsHeadphone(endpoint.FormFactor))continue;
                 if(match!=null){ambiguous=true;return null;}match=endpoint;
             }
-            if(match==null&&target=="speaker")return FindAutomaticSpeaker(endpoints,defaultOutputId,rememberedOutputId,headsetId,out ambiguous);
             return match;
+        }
+
+        static bool IsLegacyRealtekSpeaker(AudioEndpointInfo endpoint) {
+            bool identity = Exact(endpoint.InterfaceName, SpeakerInterface) ||
+                (String.IsNullOrEmpty(endpoint.InterfaceName) &&
+                 (Exact(endpoint.Name, "扬声器 (Realtek(R) Audio)") || Exact(endpoint.Name, "Speakers (Realtek(R) Audio)")));
+            bool speakerType = endpoint.FormFactor.HasValue ? endpoint.FormFactor.Value == 1 :
+                Exact(endpoint.Name, "扬声器 (Realtek(R) Audio)") || Exact(endpoint.Name, "Speakers (Realtek(R) Audio)");
+            return endpoint.Flow == 0 && identity && speakerType;
         }
 
         static bool IsKnownNonHeadphoneOutput(AudioEndpointInfo endpoint){
@@ -415,6 +419,13 @@ namespace AtkBattery {
             ambiguous=false;
             var current=KnownNonHeadphoneOutput(endpoints,defaultOutputId,headsetId);if(current!=null)return current;
             var remembered=KnownNonHeadphoneOutput(endpoints,rememberedOutputId,headsetId);if(remembered!=null)return remembered;
+            AudioEndpointInfo realtek=null;
+            foreach(var endpoint in endpoints){
+                if(SameId(endpoint.Id,headsetId)||!IsLegacyRealtekSpeaker(endpoint))continue;
+                if(realtek!=null){ambiguous=true;return null;}
+                realtek=endpoint;
+            }
+            if(realtek!=null)return realtek;
             AudioEndpointInfo speaker=null,other=null;int speakerCount=0,otherCount=0;
             foreach(var endpoint in endpoints){
                 // USB headset receivers can report a non-headphone form factor.
