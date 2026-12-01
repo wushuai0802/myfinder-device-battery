@@ -216,6 +216,94 @@ class AtkN9SerialTests(unittest.TestCase):
         self.assertIn("atk_n9_serial", diagnostics_projection.PROJECTED_DIAGNOSTIC_PROVIDERS)
         self.assertIn("atk_n9_serial", diagnostics_projection.FIXED_FIRST_DIAGNOSTIC_PROVIDERS)
 
+    def test_scoped_poll_ignores_sibling_373b_keyboard_and_isolates_multiple_receivers(self):
+        kbd_physical = r"pnp:usb\vid_373b&pid_11ba\kbd001"
+        n9_a = r"pnp:usb\vid_373b&pid_1204\1120051301090303"
+        n9_b = r"pnp:usb\vid_373b&pid_1204\2220051301090304"
+        inventory = [
+            {"vendor_id": 0x373B, "product_id": 0x11BA, "path": b"\\\\?\\hid#vid_373b&pid_11ba#kbd", "physical_id": kbd_physical},
+            {"vendor_id": 0x373B, "product_id": 0x1204, "path": b"\\\\?\\hid#vid_373b&pid_1204#a", "physical_id": n9_a},
+            {"vendor_id": 0x373B, "product_id": 0x1204, "path": b"\\\\?\\hid#vid_373b&pid_1204#b", "physical_id": n9_b},
+        ]
+        enum_calls = []
+        opened = []
+
+        def enum_ports():
+            enum_calls.append(True)
+            return [(n9_a, "COM4"), (n9_b, "COM5")]
+
+        def open_port(com_name):
+            opened.append(com_name)
+            if com_name == "COM4":
+                return FakeSerialPort([make_frame(0x04, 0x01), make_frame(0x03, 0x32)])
+            if com_name == "COM5":
+                return FakeSerialPort([make_frame(0x04, 0x01), make_frame(0x03, 0x3C)])
+            raise AssertionError(f"unexpected COM port {com_name}")
+
+        provider = N.AtkN9SerialProvider(enumerate_ports=enum_ports, open_port=open_port)
+
+        # Sibling 373B:11BA keyboard poll must never enumerate or open N9 COM ports.
+        self.assertEqual(server.scoped_poll(provider, inventory, kbd_physical), [])
+        self.assertEqual(enum_calls, [])
+        self.assertEqual(opened, [])
+        self.assertEqual(provider.diagnostics(), [])
+
+        # Receiver A poll opens only COM4 (50%), never COM5.
+        statuses_a = server.scoped_poll(provider, inventory, n9_a)
+        self.assertEqual(opened, ["COM4"])
+        self.assertEqual(len(statuses_a), 1)
+        self.assertEqual((statuses_a[0].level, statuses_a[0].physical_id), (50, n9_a))
+
+        # Receiver B poll opens only COM5 (60%), never COM4.
+        statuses_b = server.scoped_poll(provider, inventory, n9_b)
+        self.assertEqual(opened, ["COM4", "COM5"])
+        self.assertEqual(len(statuses_b), 1)
+        self.assertEqual((statuses_b[0].level, statuses_b[0].physical_id), (60, n9_b))
+
+    def test_engine_isolated_poll_only_dispatches_atk_n9_serial_to_373b_1204(self):
+        kbd_physical = r"pnp:usb\vid_373b&pid_11ba\kbd001"
+        n9_physical = r"pnp:usb\vid_373b&pid_1204\1120051301090303"
+        inventory = [
+            {"vendor_id": 0x373B, "product_id": 0x11BA, "path": b"\\\\?\\hid#vid_373b&pid_11ba#kbd",
+             "usage_page": 0xFF60, "usage": 0x0061, "product_string": "RS7 V2 Ultra", "physical_id": kbd_physical},
+            {"vendor_id": 0x373B, "product_id": 0x1204, "path": b"\\\\?\\hid#vid_373b&pid_1204#n9",
+             "usage_page": 0xFF02, "usage": 0x0002, "product_string": "ATK N9 Ultra dongle", "physical_id": n9_physical},
+        ]
+        dispatched = []
+
+        class FakeChild:
+            def __init__(self):
+                self._pending = None
+
+            def start(self, command, budget):
+                action = command["action"]
+                if action == "topology":
+                    self._pending = {"inventory": inventory}
+                elif action == "query":
+                    dispatched.append((command["provider"], command.get("physicalId", "")))
+                    self._pending = {"statuses": [], "checkedAtUtc": server.utcnow(), "candidateCount": 1}
+                else:
+                    self._pending = {}
+
+            def result(self):
+                res = self._pending
+                self._pending = None
+                return res
+
+            def close(self):
+                self._pending = None
+
+        engine = server.BatteryEngine(process_factory=FakeChild)
+        engine.providers = ["atk_n9_serial"]
+        try:
+            with patch.object(engine._hidlist, "interface_paths", return_value=frozenset()):
+                engine.poll(force=True)
+        finally:
+            engine.close()
+
+        n9_dispatched = [item for item in dispatched if item[0] == "atk_n9_serial"]
+        self.assertEqual(n9_dispatched, [("atk_n9_serial", n9_physical)])
+
 
 if __name__ == "__main__":
     unittest.main()
