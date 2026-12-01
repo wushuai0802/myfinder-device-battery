@@ -415,6 +415,22 @@ static class VolumeMixerTests {
                 Check(fallbackDraws == 0 && outerCorner.R == 24 && outerCorner.G == 28 && outerCorner.B == 34 && outerCorner.A == 255,
                     "rounded pill button renders via dominant-color ClearType mask while preserving outer corner pixels");
             }
+            // C1b3) Verify a 1px stripe crossing glyph strokes cleanly falls back to GDI+ (never drops stroke pixels)
+            using (var stripeBmp = new Bitmap(96, 36, PixelFormat.Format32bppPArgb)) {
+                int fallbackDraws = 0;
+                CompactRenderer.TextRasterObserver = delegate { fallbackDraws++; };
+                try {
+                    using (var sg = Graphics.FromImage(stripeBmp))
+                    using (CompactRenderer.BeginClearTypeSurface(stripeBmp, sg)) {
+                        sg.Clear(Color.FromArgb(255, 40, 44, 52));
+                        using (var line = new SolidBrush(Color.FromArgb(255, 80, 120, 180))) sg.FillRectangle(line, 0, 18, 96, 1);
+                        CompactRenderer.DrawLabel(sg, "800", new RectangleF(8, 5, 80, 26), 12f, true, Color.White, StringAlignment.Center);
+                    }
+                } finally {
+                    CompactRenderer.TextRasterObserver = null;
+                }
+                Check(fallbackDraws == 1, "glyph crossing non-dominant 1px stripe falls back to GDI+ without dropping strokes");
+            }
 
             // C1c) Verify long app name + 2-digit session badge (x12) never overlaps title or percentage
             var edgeAudio = makeReading(true);

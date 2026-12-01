@@ -275,12 +275,13 @@ namespace AtkBatteryTray {
                     return true;
                 }
                 var maskedPixels=new byte[strideBytes*clipRect.Height];
-                int glyphPixels=0,offBgPixels=0;
+                int glyphPixels=0;
+                bool touchedNonBg=false;
                 byte db=backColor.B,dg=backColor.G,dr=backColor.R;
                 var pData=patch.LockBits(new Rectangle(0,0,patch.Width,patch.Height),ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);
                 try {
                     var row24=new byte[patch.Width*3];
-                    for(int y=0;y<patch.Height;y++) {
+                    for(int y=0;y<patch.Height&&!touchedNonBg;y++) {
                         Marshal.Copy(IntPtr.Add(pData.Scan0,y*pData.Stride),row24,0,row24.Length);
                         int rowOff=y*strideBytes;
                         for(int x=0,p=0;x<strideBytes;x+=4,p+=3) {
@@ -294,12 +295,13 @@ namespace AtkBatteryTray {
                                 maskedPixels[idx+2]=pr;
                                 maskedPixels[idx+3]=255;
                             } else {
-                                offBgPixels++;
+                                touchedNonBg=true;
+                                break;
                             }
                         }
                     }
                 } finally {patch.UnlockBits(pData);}
-                if(glyphPixels>0&&offBgPixels*100>glyphPixels*15)return false;
+                if(touchedNonBg)return false;
                 if(glyphPixels==0)return true;
                 using(var masked=new Bitmap(clipRect.Width,clipRect.Height,PixelFormat.Format32bppPArgb)) {
                     masked.SetResolution(g.DpiX,g.DpiY);
@@ -382,9 +384,13 @@ namespace AtkBatteryTray {
                 LabelObserver(new DrawnLabel {Text=text??"",Family="Microsoft YaHei UI",LogicalRect=rect,DeviceRect=new RectangleF(rect.X*sx+tx,rect.Y*sy+ty,rect.Width*sx,rect.Height*sy),FontSize=fontSize,Bold=false,Alignment=StringAlignment.Near});
             }
             if(TryPaintClearType(g,text??"","Microsoft YaHei UI",rect,fontSize,false,color,StringAlignment.Near,StringTrimming.None,true))return;
-            var previousOffset=g.PixelOffsetMode;var previousHint=g.TextRenderingHint;
+            var previousOffset=g.PixelOffsetMode;var previousHint=g.TextRenderingHint;int previousContrast=g.TextContrast;
             g.PixelOffsetMode=PixelOffsetMode.Default;
             if(previousHint==TextRenderingHint.SystemDefault)g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
+            if(IsClearTypeActive(g)&&!VisualDesign.HighContrast&&previousContrast==4&&g.TextRenderingHint==TextRenderingHint.AntiAliasGridFit) {
+                float sy=1f;using(var matrix=g.Transform){var m=matrix.Elements;if(m[3]>0)sy=m[3];}
+                if(sy<=1.25f)g.TextContrast=1;
+            }
             try {
                 using(var font=new Font("Microsoft YaHei UI",fontSize,FontStyle.Regular,GraphicsUnit.Pixel))
                 using(var brush=new SolidBrush(color))
@@ -394,7 +400,7 @@ namespace AtkBatteryTray {
                         g.DrawString(text??"",font,brush,rect,format);
                     }
                 }
-            } finally {g.PixelOffsetMode=previousOffset;g.TextRenderingHint=previousHint;}
+            } finally {g.PixelOffsetMode=previousOffset;g.TextRenderingHint=previousHint;g.TextContrast=previousContrast;}
         }
         internal static float BatteryTextSize(Graphics g,string text,float preferredSize,float width){
             var previousOffset=g.PixelOffsetMode;g.PixelOffsetMode=PixelOffsetMode.Default;

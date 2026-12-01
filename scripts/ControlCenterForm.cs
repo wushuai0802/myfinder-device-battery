@@ -1946,10 +1946,20 @@ namespace AtkBatteryTray {
         protected override void WndProc(ref Message m) {
             base.WndProc(ref m);
             if (m.Msg == 0x02E0 && IsHandleCreated) {
-                MinimumSize = ResolveMinimumSize(Screen.FromHandle(Handle).WorkingArea);
+                var area = Screen.FromHandle(Handle).WorkingArea;
+                MinimumSize = ResolveMinimumSize(area);
+                if (WindowState == FormWindowState.Normal && (Width > area.Width || Height > area.Height)) {
+                    Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
+                }
             }
             if (m.Msg == 0x0232) {
-                if (IsHandleCreated) MinimumSize = ResolveMinimumSize(Screen.FromHandle(Handle).WorkingArea);
+                if (IsHandleCreated) {
+                    var area = Screen.FromHandle(Handle).WorkingArea;
+                    MinimumSize = ResolveMinimumSize(area);
+                    if (WindowState == FormWindowState.Normal && (Width > area.Width || Height > area.Height)) {
+                        Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
+                    }
+                }
                 PersistBounds();
             }
         }
