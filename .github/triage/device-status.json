@@ -314,6 +314,18 @@
       "status": "beta",
       "version": "1.4.0-beta.5",
       "note": "西伯利亚 T10 2.4G 修复常量输出门禁，保留旧读法，待实机核对。"
+    },
+    "1D57:FA60": {
+      "reports": 1,
+      "status": "beta",
+      "version": "1.4.2-beta.3",
+      "note": "含多彩 M800 mini 2.4G 无编号 0x2A 被动电量读取，待实机核对。"
+    },
+    "1D57:FA2A": {
+      "reports": 1,
+      "status": "beta",
+      "version": "1.4.2-beta.3",
+      "note": "多彩 M800 mini 有线充电被动电量与充电状态读取，待实机核对。"
     }
   }
 }

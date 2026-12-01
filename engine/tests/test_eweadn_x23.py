@@ -108,12 +108,31 @@ class X23Tests(unittest.TestCase):
     def test_diagnostics_projection_enabled_for_eweadn_x23(self):
         import diagnostics_projection
         self.assertIn("eweadn_x23", diagnostics_projection.PROJECTED_DIAGNOSTIC_PROVIDERS)
-        self.assertIn("eweadn_x23", diagnostics_projection.FIXED_FIRST_DIAGNOSTIC_PROVIDERS)
-        health = {"provider": "eweadn_x23", "state": "unavailable", "reason": "no_measurement"}
-        diagnostics_projection.apply_reader_diagnostics(
-            health, "eweadn_x23", False, ["X23 Pro opened; no battery push in initial window"], []
+        self.assertNotIn("eweadn_x23", diagnostics_projection.FIXED_FIRST_DIAGNOSTIC_PROVIDERS)
+        cases = (
+            ("X23 Pro MI_01 Col04 000A:0000 missing or ambiguous; not opened",
+             "X23 MI_01 Col04 000A:0000 missing/ambiguous"),
+            ("X23 Pro USB parent unproven; not opened",
+             "X23 USB parent unproven"),
+            ("X23 Pro 32-byte input report unproven; proof=caps; declared=in:00/16,out:none; not opened",
+             "in:00 unproven;declared=out:none,in:00/16"),
+            ("X23 Pro opened; no battery push in initial window",
+             "X23 no initial push"),
+            ("X23 Pro opened; no battery push in initial window; proof=caps",
+             "X23 no initial push; proof=caps"),
+            ("X23 Pro opened; no queued battery push; proof=descriptor",
+             "X23 no queued push; proof=descriptor"),
+            ("X23 Pro input read failed; no new measurement; proof=caps",
+             "X23 input read failed; proof=caps"),
         )
-        self.assertTrue(health.get("diagnosticSummary"))
+        for raw, expected in cases:
+            with self.subTest(raw=raw):
+                health = {"provider": "eweadn_x23", "state": "unavailable", "reason": "no_measurement"}
+                diagnostics_projection.apply_reader_diagnostics(health, "eweadn_x23", False, [raw], [])
+                summary = health.get("diagnosticSummary")
+                self.assertEqual(summary, expected)
+                self.assertLessEqual(len(summary), diagnostics_projection.READER_HEALTH_LIMIT)
+                self.assertNotIn("...", summary)
 
 
 if __name__ == "__main__":

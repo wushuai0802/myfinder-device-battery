@@ -261,6 +261,7 @@ def suppress_bluetooth_xinput(devices):
 CHARGING_TWINS = {
     (0x088D, 0x062E): (0x089D, 0x062F),   # EWEADN mouse: cable / receiver
     (0x3554, 0xF58F): (0x373B, 0x1085),   # ATK VXE R1 SE+: cable / receiver (#1090)
+    (0x1D57, 0xFA2A): (0x1D57, 0xFA60),   # Delux M800 mini: cable / receiver (#1340)
 }
 
 
@@ -279,10 +280,16 @@ def fold_charging_twins(devices):
     folded, hidden = {}, set()
     for cable_id, receiver_id in CHARGING_TWINS.items():
         cables = [d for d in devices if model(d) == cable_id]
-        receivers = [d for d in devices if model(d) == receiver_id]
-        if len(cables) != 1 or len(receivers) != 1:
+        if len(cables) != 1:
             continue
-        cable, receiver = cables[0], receivers[0]
+        cable = cables[0]
+        # 1D57:FA60 is a shared receiver PID: only pair a receiver already
+        # identified as the exact same model name ("Delux M800 mini").
+        receivers = [d for d in devices if model(d) == receiver_id
+                     and (cable_id != (0x1D57, 0xFA2A) or d.get("name") == cable.get("name"))]
+        if len(receivers) != 1:
+            continue
+        receiver = receivers[0]
         if (cable.get("kind") != receiver.get("kind") or not cable.get("online")
                 or not cable.get("physicalId") or cable.get("physicalId") == receiver.get("physicalId")
                 or cable.get("charging") is not True or cable.get("measurementState") != "current"
@@ -292,9 +299,11 @@ def fold_charging_twins(devices):
                 and abs(receiver["percent"] - cable["percent"]) > 3):
             continue   # two current, different readings: two devices
         merged = dict(receiver)
-        merged.update({k: cable.get(k) for k in ("percent", "charging", "chargingKnown", "fresh", "approximate",
+        merged.update({k: cable.get(k) for k in ("online", "connectionState", "percent", "charging",
+                                                "chargingKnown", "fresh", "approximate",
                                                 "confirmedAtUtc", "measuredAtUtc", "queriedAtUtc",
-                                                "chargingCheckedAtUtc", "measurementState", "sourceQuality")})
+                                                "chargingCheckedAtUtc", "measurementState", "sourceQuality")
+                       if k in cable})
         merged["chargingTwinId"] = cable["id"]
         folded[receiver["id"]] = merged
         hidden.add(cable["id"])
@@ -776,7 +785,14 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
                 "cherry_mw5500", "vgn_kc2", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard"):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
-    if name in ("mchose_headset", "mchose_by_keyboard", "vgn_beiying", "betop", "hyperx_stinger_core"):
+    if name == "mchose_by_keyboard":
+        return len(pack_matches | {
+            (d.get("vendor_id"), d.get("product_id")) for d in inventory
+            if (d.get("vendor_id"), d.get("product_id")) in module.PIDS
+            and ((d.get("vendor_id"), d.get("product_id")) != (0x05AC, 0x024F)
+                 or d.get("product_string") in module.RECEIVER_NAMES)
+        })
+    if name in ("mchose_headset", "vgn_beiying", "betop", "hyperx_stinger_core"):
         return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
                     if (d.get("vendor_id"), d.get("product_id")) in module.PIDS})
     pids = set()
@@ -1517,7 +1533,7 @@ class BatteryEngine:
                                 if (provider_name in ("delux", "vgn_ry_ms", "vgn_kc2", "sony_inzone", "darkrim_headset", "barracuda_x", "asus_headset", "valkyrie",
                                                       "vgn_keyboard_wired", "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth",
                                                       "rainyrt", "xiaomi_mouse", "lunafury", "darmoshark_m3", "ajazz_ak980", "aula_f87v2c", "aula_keyboard",
-                                                      "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard")
+                                                      "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard")
                                         and not recognized_candidate_count(provider_name, infos, self.device_pack)):
                                     continue
                                 matches.append((group_id, infos))

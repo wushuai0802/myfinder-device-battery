@@ -36,6 +36,17 @@ FA6X_DIAGNOSTICS = {
     "wired FA2A identity unproven; not opened": "wired FA2A identity unproven",
     "unnumbered FA2A frame proof incomplete; not opened": "unnumbered FA2A proof incomplete",
 }
+EWEADN_X23_DIAGNOSTICS = {
+    "X23 Pro MI_01 Col04 000A:0000 missing or ambiguous; not opened": "X23 MI_01 Col04 000A:0000 missing/ambiguous",
+    "X23 Pro USB parent unproven; not opened": "X23 USB parent unproven",
+    "X23 Pro enumeration failed; retaining history": "X23 enumeration failed; retaining history",
+    "X23 Pro HID handle close failed": "X23 HID handle close failed",
+}
+_EWEADN_X23_PROOF_PREFIXES = (
+    ("X23 Pro opened; no battery push in initial window", "X23 no initial push"),
+    ("X23 Pro opened; no queued battery push", "X23 no queued push"),
+    ("X23 Pro input read failed; no new measurement", "X23 input read failed"),
+)
 CHERRY_DIAGNOSTICS = {
     "report IDs/lengths unknown or incompatible: nothing sent": "report sizes unproven",
     "single report 04/64 not proven: nothing sent": "single report 04/64 unproven",
@@ -103,7 +114,7 @@ PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
 })
 
 FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
-    "rapoo", "rapoo_mt560", "rapoo_vt9", "rainyrt", "inphic", "ajazz_ak980", "aula_f87v2c", "eweadn_x23",
+    "rapoo", "rapoo_mt560", "rapoo_vt9", "rainyrt", "inphic", "ajazz_ak980", "aula_f87v2c",
     "moondrop", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core",
     "cherry_mw5500", "lunafury", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
 })
@@ -232,6 +243,37 @@ def fa6x_diagnostic_summary(line):
     return reader_health_summary(line)
 
 
+def eweadn_x23_diagnostic_summary(line):
+    """Accept only fixed X23 Pro reasons and bounded proof/declared suffixes (<= 48 chars)."""
+    if not isinstance(line, str) or len(line) > READER_DIAGNOSTIC_LIMIT:
+        return None
+    if line in EWEADN_X23_DIAGNOSTICS:
+        return EWEADN_X23_DIAGNOSTICS[line]
+    from battery_hid import DESCRIPTOR_FAILURES
+    reasons = "|".join(re.escape(reason) for reason in sorted(DESCRIPTOR_FAILURES | {"unknown"}))
+    proof_re = (r"(?:; proof=(?:caps|descriptor)|; proof=caps\+descriptor failed; descriptor=(?:"
+                + reasons + r"))")
+    for raw_prefix, short_prefix in _EWEADN_X23_PROOF_PREFIXES:
+        if line == raw_prefix:
+            return short_prefix
+        matched = re.fullmatch(re.escape(raw_prefix) + "(" + proof_re + ")", line)
+        if matched is not None:
+            candidate = short_prefix + matched.group(1)
+            return candidate if len(candidate) <= READER_HEALTH_LIMIT else short_prefix
+    entry = r"(?:out|in|feature):(?:[0-9A-F]{2}/[0-9]{1,4}|\+[0-9]{1,3}|none|unknown)"
+    unproven = re.fullmatch(
+        r"X23 Pro 32-byte input report unproven(?:" + proof_re + r")?(?:; declared=("
+        + entry + r"(?:," + entry + r"){0,29}))?; not opened",
+        line,
+    )
+    if unproven is not None:
+        declared = unproven.group(1)
+        if declared:
+            return reader_health_summary("input report 00 length unproven; declared=" + declared)
+        return "X23 32B input report unproven"
+    return None
+
+
 def filter_provider_diagnostics(name, lines):
     """Filter raw diagnostics collected from a provider before returning over IPC."""
     if name == "zhuaudio":
@@ -241,6 +283,8 @@ def filter_provider_diagnostics(name, lines):
                  for reason in CHERRY_DIAGNOSTICS if line == reason or line.startswith(reason + ";")]
     elif name == "fa6x_passive":
         lines = [line for line in lines if fa6x_diagnostic_summary(line) is not None]
+    elif name == "eweadn_x23":
+        lines = [line for line in lines if eweadn_x23_diagnostic_summary(line) is not None]
     elif name == "lingbao":
         lines = [line for line in lines if isinstance(line, str) and line in LINGBAO_DIAGNOSTICS]
     elif name == "asus_omni":
@@ -280,6 +324,10 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
             diagnostics = [line for line in diagnostics if fa6x_diagnostic_summary(line) is not None]
             if not measured and diagnostics:
                 health_entry["diagnosticSummary"] = fa6x_diagnostic_summary(diagnostics[0])
+        elif name == "eweadn_x23":
+            diagnostics = [line for line in diagnostics if eweadn_x23_diagnostic_summary(line) is not None]
+            if not measured and diagnostics:
+                health_entry["diagnosticSummary"] = eweadn_x23_diagnostic_summary(diagnostics[0])
         elif name == "lingbao":
             diagnostics = [line for line in diagnostics if isinstance(line, str) and line in LINGBAO_DIAGNOSTICS]
             for reason, summary in LINGBAO_DIAGNOSTICS.items():

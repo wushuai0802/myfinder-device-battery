@@ -61,6 +61,20 @@ class ChargingTwinTests(unittest.TestCase):
                 shown, hidden = fold_charging_twins(devices)
                 self.assertEqual((len(shown), hidden), (len(devices), []))
 
+        # Delux M800 mini (#1340): silent offline 2.4G receiver (20%) + live wired charging (92%).
+        m800_rx = dev("m800-rx", "usb-fa60", (0x1D57, 0xFA60), 20, charging=False, state="cached",
+                      online=False, connectionState="unconfirmed", name="Delux M800 mini", provider="fa6x_passive")
+        m800_cable = dev("m800-wired", "usb-fa2a", (0x1D57, 0xFA2A), 92, charging=True, state="current",
+                         online=True, connectionState="connected", name="Delux M800 mini", provider="fa6x_passive")
+        other_fa60 = dev("other-fa60", "usb-fa60-b", (0x1D57, 0xFA60), 89, charging=False, state="current",
+                         online=True, connectionState="connected", name="2.4G 无线鼠标（1D57:FA60）", provider="fa6x_passive")
+        shown, hidden = fold_charging_twins([m800_rx, m800_cable, other_fa60])
+        self.assertEqual(
+            [(d["id"], d["percent"], d["charging"], d["online"], d["connectionState"]) for d in shown],
+            [("m800-rx", 92, True, True, "connected"), ("other-fa60", 89, False, True, "connected")],
+        )
+        self.assertEqual(hidden, [{"name": "Delux M800 mini", "kind": "mouse"}])
+
     def test_never_folds_without_proof(self):
         other_mouse = (0x089D, 0x0700)
         cases = {

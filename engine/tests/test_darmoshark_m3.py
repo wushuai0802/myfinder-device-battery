@@ -237,8 +237,12 @@ class DarmosharkM3Tests(unittest.TestCase):
 
         aula_f99_info = {"vendor_id": 0x05AC, "product_id": 0x024F, "product_string": "F99 MAX Dongle"}
         self.assertEqual(server.recognized_candidate_count("aula_keyboard", [aula_f99_info]), 1)
+        self.assertEqual(server.recognized_candidate_count("mchose_by_keyboard", [aula_f99_info]), 0)
         other_05ac_info = {"vendor_id": 0x05AC, "product_id": 0x024F, "product_string": "MCHOSE 2.4G Wireless"}
         self.assertEqual(server.recognized_candidate_count("aula_keyboard", [other_05ac_info]), 0)
+        self.assertEqual(server.recognized_candidate_count("mchose_by_keyboard", [other_05ac_info]), 1)
+        yg98_05ac_info = {"vendor_id": 0x05AC, "product_id": 0x024F, "product_string": "2.4G Keyboard"}
+        self.assertEqual(server.recognized_candidate_count("mchose_by_keyboard", [yg98_05ac_info]), 0)
 
 
 if __name__ == "__main__":
