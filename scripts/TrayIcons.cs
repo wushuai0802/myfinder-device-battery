@@ -15,7 +15,7 @@ namespace AtkBatteryTray {
             bool fixedSelected=selected!=null;
             if(source=="active"){
                 bool current=available.Exists(delegate(WirelessCard card){return card.Battery.Fresh&&card.Battery.Percent.HasValue;});
-                if(selected==null&&activePhysicalId!=null)selected=available.Find(delegate(WirelessCard card){return card.Battery.Percent.HasValue&&(!groupRules||card.Battery.Fresh||!current)&&(activeNative?card.NativeMouse:card.Kind=="mouse"&&card.Device!=null&&card.Device.PhysicalId==activePhysicalId&&card.Device.Online&&card.Device.ConnectionState!="disconnected");});
+                if(selected==null&&activePhysicalId!=null)selected=available.Find(delegate(WirelessCard card){return card.Battery.Percent.HasValue&&(!groupRules||card.Battery.Fresh||!current)&&(activeNative?card.NativeMouse:card.Kind=="mouse"&&card.Device!=null&&card.Device.PhysicalId==activePhysicalId&&(card.Device.Online||card.Battery.Fresh)&&card.Device.ConnectionState!="disconnected");});
                 if(selected!=null)fixedSelected=true;
                 source=groupRules?"lowest":"auto";
             }

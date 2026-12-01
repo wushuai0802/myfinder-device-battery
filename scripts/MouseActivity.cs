@@ -12,19 +12,24 @@ using System.Windows.Forms;
 
 namespace AtkBatteryTray {
     public sealed class MouseActivitySource {
-        readonly string physicalId;
+        readonly string physicalId,kind;
         readonly bool nativeAtk;
         readonly ushort vendorId,productId;
         public string PhysicalId {get{return physicalId;}}
         public bool IsNativeAtk {get{return nativeAtk;}}
         public ushort VendorId {get{return vendorId;}}
         public ushort ProductId {get{return productId;}}
-        internal MouseActivitySource(string physicalId,bool isNativeAtk,ushort vendorId,ushort productId) {
-            if(!Regex.IsMatch(physicalId??"",@"^device-[a-f0-9]{24}$")||vendorId==0||productId==0||isNativeAtk!=(vendorId==0x373b&&productId==0x1278))throw new ArgumentException("Unresolved mouse activity source.");
-            this.physicalId=physicalId;nativeAtk=isNativeAtk;this.vendorId=vendorId;this.productId=productId;
+        public string Kind {get{return kind;}}
+        internal MouseActivitySource(string physicalId,bool isNativeAtk,ushort vendorId,ushort productId,string kind="mouse") {
+            if(!Regex.IsMatch(physicalId??"",@"^device-[a-f0-9]{24}$")||vendorId==0||productId==0||(kind!="mouse"&&kind!="keyboard")||isNativeAtk!=(vendorId==0x373b&&productId==0x1278))throw new ArgumentException("Unresolved mouse activity source.");
+            this.physicalId=physicalId;nativeAtk=isNativeAtk;this.vendorId=vendorId;this.productId=productId;this.kind=kind;
         }
-        internal static MouseActivitySource FromUsbParent(string rawPath,string parentInstance) {
-            if(String.IsNullOrEmpty(rawPath)||String.IsNullOrEmpty(parentInstance)||rawPath.Length>32768||parentInstance.Length>4096)return null;
+        internal MouseActivitySource WithKind(string targetKind) {
+            if(String.IsNullOrEmpty(targetKind)||targetKind==kind)return this;
+            return new MouseActivitySource(physicalId,vendorId==0x373b&&productId==0x1278,vendorId,productId,targetKind);
+        }
+        internal static MouseActivitySource FromUsbParent(string rawPath,string parentInstance,string kind="mouse") {
+            if(String.IsNullOrEmpty(rawPath)||String.IsNullOrEmpty(parentInstance)||rawPath.Length>32768||parentInstance.Length>4096||(kind!="mouse"&&kind!="keyboard"))return null;
             string path=rawPath.ToLowerInvariant(),parent=parentInstance.ToLowerInvariant();
             if(!path.StartsWith(@"\\?\hid#",StringComparison.Ordinal)&&!path.StartsWith(@"\??\hid#",StringComparison.Ordinal))return null;
             if(!parent.StartsWith(@"usb\vid_",StringComparison.Ordinal))return null;
@@ -36,7 +41,7 @@ namespace AtkBatteryTray {
             ushort vendor=UInt16.Parse(usb.Groups[1].Value,NumberStyles.HexNumber,CultureInfo.InvariantCulture),product=UInt16.Parse(usb.Groups[2].Value,NumberStyles.HexNumber,CultureInfo.InvariantCulture);
             if(vendor==0||product==0)return null;
             string id;using(var sha=SHA256.Create())id="device-"+BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes("pnp:"+parent))).Replace("-","").ToLowerInvariant().Substring(0,24);
-            return new MouseActivitySource(id,vendor==0x373b&&product==0x1278,vendor,product);
+            return new MouseActivitySource(id,vendor==0x373b&&product==0x1278,vendor,product,kind);
         }
     }
 
@@ -69,34 +74,37 @@ namespace AtkBatteryTray {
         readonly Dictionary<IntPtr,HandleEntry> handles=new Dictionary<IntPtr,HandleEntry>(MouseHandleComparer.Instance);
         readonly Dictionary<string,PhysicalEntry> physical=new Dictionary<string,PhysicalEntry>(StringComparer.Ordinal);
         readonly Queue<HandleEntry> unresolved=new Queue<HandleEntry>();
+        readonly bool includeKeyboard;
         ActivityWindow window;
         long epoch;
-        long rawInputMessages,mousePackets,headerReadFailures,resolvedSourceCount,unresolvedSourceCount;
+        long rawInputMessages,mousePackets,keyboardPackets,headerReadFailures,resolvedSourceCount,unresolvedSourceCount;
         bool disposed,resolverRunning,registered;
         internal bool Registered {get{lock(gate)return registered&&!disposed;}}
         internal long RawInputMessages {get{return Interlocked.Read(ref rawInputMessages);}}
         internal long MousePackets {get{return Interlocked.Read(ref mousePackets);}}
+        internal long KeyboardPackets {get{return Interlocked.Read(ref keyboardPackets);}}
         internal long HeaderReadFailures {get{return Interlocked.Read(ref headerReadFailures);}}
         internal long ResolvedSourceCount {get{return Interlocked.Read(ref resolvedSourceCount);}}
         internal long UnresolvedSourceCount {get{return Interlocked.Read(ref unresolvedSourceCount);}}
         sealed class HandleEntry {
-            internal readonly IntPtr Handle;internal readonly long Epoch;
+            internal readonly IntPtr Handle;internal readonly long Epoch;internal readonly uint InputType;
             internal MouseActivitySource Source;internal PhysicalEntry Physical;
-            internal HandleEntry(IntPtr handle,long epoch){Handle=handle;Epoch=epoch;}
+            internal HandleEntry(IntPtr handle,long epoch,uint inputType){Handle=handle;Epoch=epoch;InputType=inputType;}
         }
         sealed class PhysicalEntry {
+            internal readonly string GroupKey;
             internal readonly MouseActivitySource Source;internal readonly long Epoch;internal readonly Action Deliver;
             internal bool Pending,HasAttempt;internal long LastAttempt;
-            internal PhysicalEntry(MouseActivityListener owner,MouseActivitySource source,long epoch){Source=source;Epoch=epoch;Deliver=delegate{owner.Deliver(this);};}
+            internal PhysicalEntry(MouseActivityListener owner,string groupKey,MouseActivitySource source,long epoch){GroupKey=groupKey;Source=source;Epoch=epoch;Deliver=delegate{owner.Deliver(this);};}
         }
         static readonly WaitCallback RunWork=delegate(object state){((Action)state)();};
         static void Background(Action action){ThreadPool.QueueUserWorkItem(RunWork,action);}
         static long MonotonicMilliseconds(){return Stopwatch.GetTimestamp()/Math.Max(1,Stopwatch.Frequency/1000);}
-        internal MouseActivityListener(Action<MouseActivitySource> callback,Action<Action> dispatch):this(callback,dispatch,new MouseActivityNative(),MonotonicMilliseconds,Background,true,IntPtr.Zero){}
-        internal MouseActivityListener(Action<MouseActivitySource> callback,Action<Action> dispatch,IMouseActivityNative native,Func<long> clock,Action<Action> queueWork,IntPtr registrationTarget):this(callback,dispatch,native,clock,queueWork,false,registrationTarget){}
-        MouseActivityListener(Action<MouseActivitySource> callback,Action<Action> dispatch,IMouseActivityNative native,Func<long> clock,Action<Action> queueWork,bool createWindow,IntPtr registrationTarget) {
+        internal MouseActivityListener(Action<MouseActivitySource> callback,Action<Action> dispatch):this(callback,dispatch,new MouseActivityNative(true),MonotonicMilliseconds,Background,true,IntPtr.Zero,true){}
+        internal MouseActivityListener(Action<MouseActivitySource> callback,Action<Action> dispatch,IMouseActivityNative native,Func<long> clock,Action<Action> queueWork,IntPtr registrationTarget,bool includeKeyboard=false):this(callback,dispatch,native,clock,queueWork,false,registrationTarget,includeKeyboard){}
+        MouseActivityListener(Action<MouseActivitySource> callback,Action<Action> dispatch,IMouseActivityNative native,Func<long> clock,Action<Action> queueWork,bool createWindow,IntPtr registrationTarget,bool includeKeyboard) {
             if(callback==null||dispatch==null||native==null||clock==null||queueWork==null)throw new ArgumentNullException("Mouse activity dependencies");
-            this.callback=callback;this.dispatch=dispatch;this.native=native;this.clock=clock;this.queueWork=queueWork;resolveLoop=ResolveQueued;
+            this.callback=callback;this.dispatch=dispatch;this.native=native;this.clock=clock;this.queueWork=queueWork;this.includeKeyboard=includeKeyboard;resolveLoop=ResolveQueued;
             try {
                 if(createWindow){window=new ActivityWindow(this);registrationTarget=window.Handle;}
                 if(registrationTarget!=IntPtr.Zero){if(!native.Register(registrationTarget))throw new Win32Exception("Mouse activity registration unavailable.");registered=true;}
@@ -118,16 +126,20 @@ namespace AtkBatteryTray {
                 uint type;IntPtr device;
                 bool valid;try{valid=native.ReadHeader(message.LParam,out type,out device);}catch{Interlocked.Increment(ref headerReadFailures);throw;}
                 if(!valid){Interlocked.Increment(ref headerReadFailures);return;}
-                if(type==0&&device!=IntPtr.Zero){Interlocked.Increment(ref mousePackets);Observe(device);}
+                if(device!=IntPtr.Zero&&(type==0||includeKeyboard&&type==1)){
+                    if(type==0)Interlocked.Increment(ref mousePackets);
+                    else Interlocked.Increment(ref keyboardPackets);
+                    Observe(device,type);
+                }
             }finally {defaultProcedure(ref message);}
         }
-        void Observe(IntPtr device) {
+        void Observe(IntPtr device,uint inputType) {
             Action notification=null;bool startResolver=false;
             lock(gate) {
                 if(disposed)return;HandleEntry entry;
                 if(!handles.TryGetValue(device,out entry)) {
                     if(handles.Count>=MaximumHandles)return;
-                    entry=new HandleEntry(device,epoch);handles.Add(device,entry);unresolved.Enqueue(entry);
+                    entry=new HandleEntry(device,epoch,inputType);handles.Add(device,entry);unresolved.Enqueue(entry);
                     if(!resolverRunning){resolverRunning=true;startResolver=true;}
                 }else if(entry.Physical!=null)notification=Prepare(entry.Physical);
             }
@@ -147,14 +159,16 @@ namespace AtkBatteryTray {
             for(;;) {
                 HandleEntry entry;lock(gate){if(disposed||unresolved.Count==0){resolverRunning=false;return;}entry=unresolved.Dequeue();}
                 MouseActivitySource source=null;try{source=native.Resolve(entry.Handle);}catch(Exception){}
+                if(source!=null)source=source.WithKind(entry.InputType==1?"keyboard":"mouse");
                 if(source==null)Interlocked.Increment(ref unresolvedSourceCount);else Interlocked.Increment(ref resolvedSourceCount);
                 Action notification=null;
                 lock(gate) {
                     HandleEntry current;
                     if(disposed||entry.Epoch!=epoch||!handles.TryGetValue(entry.Handle,out current)||!Object.ReferenceEquals(entry,current))continue;
                     entry.Source=source;if(source==null)continue;
+                    string groupKey=source.PhysicalId+":"+source.Kind;
                     PhysicalEntry group;
-                    if(!physical.TryGetValue(source.PhysicalId,out group)){group=new PhysicalEntry(this,source,epoch);physical.Add(source.PhysicalId,group);}
+                    if(!physical.TryGetValue(groupKey,out group)){group=new PhysicalEntry(this,groupKey,source,epoch);physical.Add(groupKey,group);}
                     else if(group.Source.VendorId!=source.VendorId||group.Source.ProductId!=source.ProductId)continue;
                     entry.Physical=group;notification=Prepare(group);
                 }
@@ -165,7 +179,7 @@ namespace AtkBatteryTray {
             MouseActivitySource source;
             lock(gate) {
                 PhysicalEntry current;
-                if(disposed||entry.Epoch!=epoch||!physical.TryGetValue(entry.Source.PhysicalId,out current)||!Object.ReferenceEquals(entry,current))return;
+                if(disposed||entry.Epoch!=epoch||!physical.TryGetValue(entry.GroupKey,out current)||!Object.ReferenceEquals(entry,current))return;
                 entry.Pending=false;long now=clock();if(now<entry.LastAttempt)return;entry.LastAttempt=now;source=entry.Source;
             }
             callback(source);
@@ -185,7 +199,10 @@ namespace AtkBatteryTray {
         [StructLayout(LayoutKind.Sequential)] struct DeviceInfo {internal int Size;internal Guid Guid;internal uint Instance;internal IntPtr Reserved;}
         static readonly object registrationGate=new object();static MouseActivityNative registrationOwner;
         static readonly uint HeaderSize=(uint)Marshal.SizeOf(typeof(RawHeader));
+        readonly bool includeKeyboard;
+        bool registeredKeyboard;
         IntPtr header=Marshal.AllocHGlobal((int)HeaderSize);
+        internal MouseActivityNative(bool includeKeyboard=false){this.includeKeyboard=includeKeyboard;}
         [DllImport("user32.dll",SetLastError=true)] static extern uint GetRawInputData(IntPtr input,uint command,IntPtr data,ref uint size,uint headerSize);
         [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern uint GetRawInputDeviceInfoW(IntPtr device,uint command,IntPtr data,ref uint size);
         [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern uint GetRawInputDeviceInfoW(IntPtr device,uint command,StringBuilder data,ref uint size);
@@ -198,10 +215,26 @@ namespace AtkBatteryTray {
         [DllImport("cfgmgr32.dll")] static extern uint CM_Get_Parent(out uint parent,uint instance,uint flags);
         [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] static extern uint CM_Get_Device_IDW(uint instance,StringBuilder buffer,uint count,uint flags);
         internal static Registration RegistrationFor(IntPtr target,bool remove){return new Registration {UsagePage=1,Usage=2,Flags=remove?Remove:InputSink|DeviceNotify,Target=remove?IntPtr.Zero:target};}
+        internal static Registration KeyboardRegistrationFor(IntPtr target,bool remove){return new Registration {UsagePage=1,Usage=6,Flags=remove?Remove:InputSink|DeviceNotify,Target=remove?IntPtr.Zero:target};}
+        internal static Registration[] RegistrationsFor(IntPtr target,bool remove){return new[]{RegistrationFor(target,remove),KeyboardRegistrationFor(target,remove)};}
         public bool Register(IntPtr target) {
-            lock(registrationGate){if(registrationOwner!=null||target==IntPtr.Zero)return false;var value=RegistrationFor(target,false);if(!RegisterRawInputDevices(new[]{value},1,(uint)Marshal.SizeOf(typeof(Registration))))return false;registrationOwner=this;return true;}
+            lock(registrationGate){
+                if(registrationOwner!=null||target==IntPtr.Zero)return false;
+                uint sz=(uint)Marshal.SizeOf(typeof(Registration));
+                if(includeKeyboard&&RegisterRawInputDevices(RegistrationsFor(target,false),2,sz)){registeredKeyboard=true;registrationOwner=this;return true;}
+                var value=RegistrationFor(target,false);if(!RegisterRawInputDevices(new[]{value},1,sz))return false;
+                registeredKeyboard=false;registrationOwner=this;return true;
+            }
         }
-        public void Unregister(){lock(registrationGate){if(!Object.ReferenceEquals(registrationOwner,this))return;var value=RegistrationFor(IntPtr.Zero,true);RegisterRawInputDevices(new[]{value},1,(uint)Marshal.SizeOf(typeof(Registration)));registrationOwner=null;}}
+        public void Unregister(){
+            lock(registrationGate){
+                if(!Object.ReferenceEquals(registrationOwner,this))return;
+                uint sz=(uint)Marshal.SizeOf(typeof(Registration));
+                if(registeredKeyboard)RegisterRawInputDevices(RegistrationsFor(IntPtr.Zero,true),2,sz);
+                else{var value=RegistrationFor(IntPtr.Zero,true);RegisterRawInputDevices(new[]{value},1,sz);}
+                registeredKeyboard=false;registrationOwner=null;
+            }
+        }
         public bool ReadHeader(IntPtr input,out uint type,out IntPtr device) {
             type=UInt32.MaxValue;device=IntPtr.Zero;if(header==IntPtr.Zero||input==IntPtr.Zero)return false;
             uint size=HeaderSize;uint copied=GetRawInputData(input,HeaderCommand,header,ref size,HeaderSize);

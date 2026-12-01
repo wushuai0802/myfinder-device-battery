@@ -27,7 +27,7 @@ namespace AtkBatteryTray {
             Source state;sources.TryGetValue(id,out state);
             if(fresh){FreshSkipped++;if(state!=null&&!state.InFlight){state.Pending=false;state.RetryAvailable=false;state.Failures=0;}return false;}
             state=state??Get(id,native);if(state==null)return false;
-            if(state.Unsupported){UnsupportedSkipped++;return false;}
+            if(!native&&state.Unsupported){UnsupportedSkipped++;return false;}
             if(state.Pending||state.InFlight){Coalesced++;return false;}
             if(now<state.Cooldown){CooldownSkipped++;return false;}
             state.Native=native;state.Pending=true;state.Retry=false;state.RetryAvailable=true;state.Due=now;state.Deferred=false;return true;

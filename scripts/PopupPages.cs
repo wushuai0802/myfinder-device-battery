@@ -409,7 +409,7 @@ namespace AtkBatteryTray {
             }else if(nav.Page==PopupPage.Device) {
                 var device=Array.Find(owner.WirelessDevices,delegate(WirelessDevice d){return d.Id==nav.SelectedDeviceKey;});
                 rows.Add(Row(222,"显示名称",nav.SelectedDeviceName));
-                if(device!=null){var reading=WirelessLayout.View(device);rows.Add(Info("类型",device.Kind=="keyboard"?"键盘":device.Kind=="mouse"?"鼠标":device.Kind=="headset"?"耳机":device.Kind=="gamepad"?"手柄":"无线设备"));rows.Add(Info("连接",device.Transport));rows.Add(Info("适配验证",device.FamilyProbe?"自动试读 · 待实机验证":String.IsNullOrEmpty(device.VerificationLabel)?"待型号实测":device.VerificationLabel));rows.Add(Info("电量",device.Percent.HasValue?(device.Approximate?"约":"")+device.Percent+"%"+(device.Unconfirmed?"（待确认）":""):"暂不可读"));rows.Add(Info("数据",reading.SystemProvided?"系统提供":reading.Fresh?device.Approximate?"估算 / 档位":"设备上报":"历史读数"));rows.Add(Info(reading.SystemProvided?"最近查询":"最近确认",reading.SystemProvided?reading.QueryText:reading.TimeText));
+                if(device!=null){var reading=owner.ViewWirelessDevice(device);rows.Add(Info("类型",device.Kind=="keyboard"?"键盘":device.Kind=="mouse"?"鼠标":device.Kind=="headset"?"耳机":device.Kind=="gamepad"?"手柄":"无线设备"));rows.Add(Info("连接",device.Transport));rows.Add(Info("适配验证",device.FamilyProbe?"自动试读 · 待实机验证":String.IsNullOrEmpty(device.VerificationLabel)?"待型号实测":device.VerificationLabel));rows.Add(Info("电量",device.Percent.HasValue?(device.Approximate?"约":"")+device.Percent+"%"+(device.Unconfirmed?"（待确认）":""):"暂不可读"));rows.Add(Info("数据",reading.SystemProvided?"系统提供":reading.Fresh?device.Approximate?"估算 / 档位":"设备上报":"历史读数"));rows.Add(Info(reading.SystemProvided?"最近查询":"最近确认",reading.SystemProvided?reading.QueryText:reading.TimeText));
                     if(device.Unconfirmed){var note=Info("这类接收器的电量字段尚未经过实测确认，读数可能不随电量变化。",null);note.WrapText=true;rows.Add(note);}
                 }
                 else rows.Add(Info("状态","设备已断开"));
@@ -519,11 +519,11 @@ namespace AtkBatteryTray {
             foreach(var row in rows) {
                 if(nav.Page==PopupPage.Main&&(VisualDesign.RingLayout||VisualDesign.GridLayout)){
                     BatteryView battery=null;string subtitle=null;bool sleeping=false;
-                    if(row.Id==2){battery=UiState.Mouse(owner.Current,owner.LastGood,DateTime.UtcNow);subtitle=CompactRenderer.MouseSubtitle(battery,owner.Dpi,owner.DpiError);}
-                    else if(row.Id==3){battery=UiState.Headset(owner.Headset,DateTime.UtcNow);subtitle=CompactRenderer.HeadsetSubtitle(battery);}
+                    if(row.Id==2){battery=UiState.Mouse(owner.Current,owner.LastGood,owner.ClockNow,owner.NativeMouseLastInputUtc);subtitle=CompactRenderer.MouseSubtitle(battery,owner.Dpi,owner.DpiError);}
+                    else if(row.Id==3){battery=UiState.Headset(owner.Headset,owner.ClockNow);subtitle=CompactRenderer.HeadsetSubtitle(battery);}
                     else if(row.Id>=1000&&row.Id<2000&&row.DeviceKey!="empty"){
                         var device=Array.Find(owner.WirelessDevices,delegate(WirelessDevice item){return item.Id==row.DeviceKey;});
-                        if(device!=null){battery=WirelessLayout.View(device);subtitle=WirelessLayout.Subtitle(device,battery);sleeping=CompactRenderer.RingSleeping(device);}
+                        if(device!=null){battery=owner.ViewWirelessDevice(device);subtitle=WirelessLayout.Subtitle(device,battery);sleeping=CompactRenderer.RingSleeping(device);}
                     }
                     if(battery!=null)row.AccessibleName=sleeping?row.Text+"，休眠，打开详情":battery.TooltipFor(row.Text)+"，"+CompactRenderer.RingStatus(battery,subtitle)+"，打开详情";
                     else if(row.Id==200)row.AccessibleName=row.Text+"，"+row.Value;

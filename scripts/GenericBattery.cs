@@ -590,8 +590,9 @@ namespace AtkBattery {
                 if(value.Kind!="mouse"&&value.Kind!="headset"&&value.Kind!="keyboard"&&value.Kind!="gamepad")value.Kind="device";
                 if(value.Percent<0||value.Percent>100)value.Percent=null;
                 DateTime time=value.ConfirmedTime;
+                double freshWindow=AtkBatteryTray.UiState.FreshWindowSeconds();
                 if(time==DateTime.MinValue||time>DateTime.UtcNow.AddSeconds(5)){value.Percent=null;value.Fresh=false;value.ConfirmedAtUtc=null;}
-                if(!value.Online||!value.Percent.HasValue||(DateTime.UtcNow-time).TotalSeconds>90||value.SourceQuality=="system_property"||value.SourceQuality=="cached")value.Fresh=false;
+                if(!value.Online||!value.Percent.HasValue||(DateTime.UtcNow-time).TotalSeconds>freshWindow||value.SourceQuality=="system_property"||value.SourceQuality=="cached")value.Fresh=false;
                 if(!value.Fresh)value.Charging=null;
                 value.SourceQuality=Clean(value.SourceQuality,24,snapshot.Schema==1?"legacy":"unknown");value.MeasurementState=Clean(value.MeasurementState,16,"unknown");value.RefreshScope=value.RefreshScope=="device"?"device":"provider";
                 value.ConnectionState=Clean(value.ConnectionState,24,snapshot.Schema==1&&value.Online?"connected":"unconfirmed");value.VerificationLevel=Clean(value.VerificationLevel,1,"C");value.VerificationLabel=Clean(value.VerificationLabel,64,"协议已接入，待型号实测");
