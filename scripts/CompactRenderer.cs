@@ -198,27 +198,51 @@ namespace AtkBatteryTray {
             if((long)clipRect.Width*clipRect.Height*4>1024*1024)return false;
             g.Flush(FlushIntention.Sync);
             int strideBytes=clipRect.Width*4;
-            var rowBuf=new byte[strideBytes];
+            int totalPixels=clipRect.Width*clipRect.Height;
+            var origPixels=new byte[strideBytes*clipRect.Height];
             Color backColor=Color.Empty;
-            bool uniformOpaque=true;
+            bool allOpaque=true,uniform=true;
+            byte b0=0,g0=0,r0=0;
+            int candRgb=0,candVotes=0;
             var srcData=target.LockBits(clipRect,ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
             try {
-                byte b0=0,g0=0,r0=0;
                 bool hasSample=false;
-                for(int y=0;y<clipRect.Height&&uniformOpaque;y++) {
-                    Marshal.Copy(IntPtr.Add(srcData.Scan0,y*srcData.Stride),rowBuf,0,strideBytes);
+                for(int y=0;y<clipRect.Height&&allOpaque;y++) {
+                    int rowOff=y*strideBytes;
+                    Marshal.Copy(IntPtr.Add(srcData.Scan0,y*srcData.Stride),origPixels,rowOff,strideBytes);
                     if(!hasSample&&strideBytes>=4) {
-                        if(rowBuf[3]!=255){uniformOpaque=false;break;}
-                        b0=rowBuf[0];g0=rowBuf[1];r0=rowBuf[2];
+                        if(origPixels[rowOff+3]!=255){allOpaque=false;break;}
+                        b0=origPixels[rowOff];g0=origPixels[rowOff+1];r0=origPixels[rowOff+2];
                         hasSample=true;
                     }
                     for(int x=0;x<strideBytes;x+=4) {
-                        if(rowBuf[x+3]!=255||rowBuf[x]!=b0||rowBuf[x+1]!=g0||rowBuf[x+2]!=r0){uniformOpaque=false;break;}
+                        int idx=rowOff+x;
+                        if(origPixels[idx+3]!=255){allOpaque=false;break;}
+                        byte b=origPixels[idx],gr=origPixels[idx+1],r=origPixels[idx+2];
+                        int rgb=(r<<16)|(gr<<8)|b;
+                        if(uniform&&(b!=b0||gr!=g0||r!=r0))uniform=false;
+                        if(candVotes==0){candRgb=rgb;candVotes=1;}
+                        else if(rgb==candRgb)candVotes++;
+                        else candVotes--;
                     }
                 }
-                if(uniformOpaque&&hasSample)backColor=Color.FromArgb(255,r0,g0,b0);
+                if(allOpaque&&hasSample) {
+                    if(uniform) {
+                        backColor=Color.FromArgb(255,r0,g0,b0);
+                    } else if(candVotes>0) {
+                        int domCount=0;
+                        byte domB=(byte)(candRgb&0xff),domG=(byte)((candRgb>>8)&0xff),domR=(byte)((candRgb>>16)&0xff);
+                        for(int i=0;i<origPixels.Length;i+=4) {
+                            if(origPixels[i]==domB&&origPixels[i+1]==domG&&origPixels[i+2]==domR)domCount++;
+                        }
+                        if(domCount*100>=totalPixels*55) {
+                            backColor=Color.FromArgb(255,domR,domG,domB);
+                        }
+                    }
+                }
             } finally {target.UnlockBits(srcData);}
-            if(!uniformOpaque||backColor.IsEmpty)return false;
+            if(!allOpaque||backColor.IsEmpty)return false;
+            if(!uniform&&backColor.ToArgb()==color.ToArgb())return false;
             using(var patch=new Bitmap(clipRect.Width,clipRect.Height,PixelFormat.Format24bppRgb)) {
                 patch.SetResolution(g.DpiX,g.DpiY);
                 float scaledPx=(float)Math.Max(1,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero));
@@ -238,15 +262,63 @@ namespace AtkBatteryTray {
                     var localRect=new Rectangle(pxLeft-clipRect.X,pxTop-clipRect.Y,pxRight-pxLeft,pxBottom-pxTop);
                     TextRenderer.DrawText(patchG,text,font,localRect,color,backColor,flags);
                 }
-                var saved=g.Save();
+                if(uniform) {
+                    var saved=g.Save();
+                    try {
+                        g.ResetTransform();
+                        g.PageUnit=GraphicsUnit.Pixel;
+                        g.PageScale=1f;
+                        g.PixelOffsetMode=PixelOffsetMode.Default;
+                        g.InterpolationMode=InterpolationMode.NearestNeighbor;
+                        g.DrawImage(patch,clipRect,0,0,patch.Width,patch.Height,GraphicsUnit.Pixel);
+                    } finally {g.Restore(saved);}
+                    return true;
+                }
+                var maskedPixels=new byte[strideBytes*clipRect.Height];
+                int glyphPixels=0;
+                bool touchedNonBg=false;
+                byte db=backColor.B,dg=backColor.G,dr=backColor.R;
+                var pData=patch.LockBits(new Rectangle(0,0,patch.Width,patch.Height),ImageLockMode.ReadOnly,PixelFormat.Format24bppRgb);
                 try {
-                    g.ResetTransform();
-                    g.PageUnit=GraphicsUnit.Pixel;
-                    g.PageScale=1f;
-                    g.PixelOffsetMode=PixelOffsetMode.Default;
-                    g.InterpolationMode=InterpolationMode.NearestNeighbor;
-                    g.DrawImage(patch,clipRect,0,0,patch.Width,patch.Height,GraphicsUnit.Pixel);
-                } finally {g.Restore(saved);}
+                    var row24=new byte[patch.Width*3];
+                    for(int y=0;y<patch.Height&&!touchedNonBg;y++) {
+                        Marshal.Copy(IntPtr.Add(pData.Scan0,y*pData.Stride),row24,0,row24.Length);
+                        int rowOff=y*strideBytes;
+                        for(int x=0,p=0;x<strideBytes;x+=4,p+=3) {
+                            byte pb=row24[p],pg=row24[p+1],pr=row24[p+2];
+                            if(pb==db&&pg==dg&&pr==dr)continue;
+                            glyphPixels++;
+                            int idx=rowOff+x;
+                            if(origPixels[idx]==db&&origPixels[idx+1]==dg&&origPixels[idx+2]==dr) {
+                                maskedPixels[idx]=pb;
+                                maskedPixels[idx+1]=pg;
+                                maskedPixels[idx+2]=pr;
+                                maskedPixels[idx+3]=255;
+                            } else {
+                                touchedNonBg=true;
+                                break;
+                            }
+                        }
+                    }
+                } finally {patch.UnlockBits(pData);}
+                if(touchedNonBg)return false;
+                if(glyphPixels==0)return true;
+                using(var masked=new Bitmap(clipRect.Width,clipRect.Height,PixelFormat.Format32bppPArgb)) {
+                    masked.SetResolution(g.DpiX,g.DpiY);
+                    var mData=masked.LockBits(new Rectangle(0,0,masked.Width,masked.Height),ImageLockMode.WriteOnly,PixelFormat.Format32bppPArgb);
+                    try {
+                        for(int y=0;y<masked.Height;y++)Marshal.Copy(maskedPixels,y*strideBytes,IntPtr.Add(mData.Scan0,y*mData.Stride),strideBytes);
+                    } finally {masked.UnlockBits(mData);}
+                    var saved=g.Save();
+                    try {
+                        g.ResetTransform();
+                        g.PageUnit=GraphicsUnit.Pixel;
+                        g.PageScale=1f;
+                        g.PixelOffsetMode=PixelOffsetMode.Default;
+                        g.InterpolationMode=InterpolationMode.NearestNeighbor;
+                        g.DrawImage(masked,clipRect,0,0,masked.Width,masked.Height,GraphicsUnit.Pixel);
+                    } finally {g.Restore(saved);}
+                }
             }
             return true;
         }
@@ -286,9 +358,13 @@ namespace AtkBatteryTray {
                 LabelObserver(new DrawnLabel {Text=text??"",Family=family,LogicalRect=rect,DeviceRect=new RectangleF(rect.X*sx+tx,rect.Y*sy+ty,rect.Width*sx,rect.Height*sy),FontSize=fontSize,Bold=bold,Alignment=align});
             }
             if(TryPaintClearType(g,text??"",family,rect,fontSize,bold,color,align,trimming,false))return;
-            var previousOffset=g.PixelOffsetMode;var previousHint=g.TextRenderingHint;
+            var previousOffset=g.PixelOffsetMode;var previousHint=g.TextRenderingHint;int previousContrast=g.TextContrast;
             g.PixelOffsetMode=PixelOffsetMode.Default;
             if(previousHint==TextRenderingHint.SystemDefault)g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
+            if(IsClearTypeActive(g)&&!VisualDesign.HighContrast&&previousContrast==4&&g.TextRenderingHint==TextRenderingHint.AntiAliasGridFit) {
+                float sy=1f;using(var matrix=g.Transform){var m=matrix.Elements;if(m[3]>0)sy=m[3];}
+                if(sy<=1.25f)g.TextContrast=1;
+            }
             try {
             using(var font=new Font(family,fontSize,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
             using(var brush=new SolidBrush(color))
@@ -298,7 +374,7 @@ namespace AtkBatteryTray {
                     g.DrawString(text??"",font,brush,rect,format);
                 }
             }
-            } finally {g.PixelOffsetMode=previousOffset;g.TextRenderingHint=previousHint;}
+            } finally {g.PixelOffsetMode=previousOffset;g.TextRenderingHint=previousHint;g.TextContrast=previousContrast;}
         }
         internal static void DrawWrappedLabel(Graphics g,string text,RectangleF rect,float fontSize,Color color) {
             rect=VisualDesign.SnapTextRect(rect);fontSize=VisualDesign.SnapFontSize(fontSize);
@@ -308,9 +384,13 @@ namespace AtkBatteryTray {
                 LabelObserver(new DrawnLabel {Text=text??"",Family="Microsoft YaHei UI",LogicalRect=rect,DeviceRect=new RectangleF(rect.X*sx+tx,rect.Y*sy+ty,rect.Width*sx,rect.Height*sy),FontSize=fontSize,Bold=false,Alignment=StringAlignment.Near});
             }
             if(TryPaintClearType(g,text??"","Microsoft YaHei UI",rect,fontSize,false,color,StringAlignment.Near,StringTrimming.None,true))return;
-            var previousOffset=g.PixelOffsetMode;var previousHint=g.TextRenderingHint;
+            var previousOffset=g.PixelOffsetMode;var previousHint=g.TextRenderingHint;int previousContrast=g.TextContrast;
             g.PixelOffsetMode=PixelOffsetMode.Default;
             if(previousHint==TextRenderingHint.SystemDefault)g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
+            if(IsClearTypeActive(g)&&!VisualDesign.HighContrast&&previousContrast==4&&g.TextRenderingHint==TextRenderingHint.AntiAliasGridFit) {
+                float sy=1f;using(var matrix=g.Transform){var m=matrix.Elements;if(m[3]>0)sy=m[3];}
+                if(sy<=1.25f)g.TextContrast=1;
+            }
             try {
                 using(var font=new Font("Microsoft YaHei UI",fontSize,FontStyle.Regular,GraphicsUnit.Pixel))
                 using(var brush=new SolidBrush(color))
@@ -320,7 +400,7 @@ namespace AtkBatteryTray {
                         g.DrawString(text??"",font,brush,rect,format);
                     }
                 }
-            } finally {g.PixelOffsetMode=previousOffset;g.TextRenderingHint=previousHint;}
+            } finally {g.PixelOffsetMode=previousOffset;g.TextRenderingHint=previousHint;g.TextContrast=previousContrast;}
         }
         internal static float BatteryTextSize(Graphics g,string text,float preferredSize,float width){
             var previousOffset=g.PixelOffsetMode;g.PixelOffsetMode=PixelOffsetMode.Default;

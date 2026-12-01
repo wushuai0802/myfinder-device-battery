@@ -240,6 +240,11 @@ static class ControlCenterTests {
         var smallArea = new Rectangle(0, 0, 800, 500);
         var smallClamped = ControlCenterForm.ClampToWorkArea(new Rectangle(-50, -50, 1000, 660), smallArea, new Size(820, 560));
         Check(smallArea.Contains(smallClamped) && smallClamped.Width == 800 && smallClamped.Height == 500, "small screen bounds never overflow work area");
+        var lowResMin = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 1092, 560));
+        Check(lowResMin.Width <= 860 && lowResMin.Height <= 536 && lowResMin.Width <= 1092 - 24 && lowResMin.Height <= 560 - 24,
+            "ResolveMinimumSize adapts below 580px on low-resolution 1366x768@125% work areas");
+        var normalMin = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 1920, 1040));
+        Check(normalMin.Width == 860 && normalMin.Height == 580, "ResolveMinimumSize keeps 860x580 default on standard displays");
 
         // Bounds persistence round-trip
         string boundsPath = Path.Combine(output, "cc-bounds.json");

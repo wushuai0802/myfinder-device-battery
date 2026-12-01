@@ -677,7 +677,7 @@ static class ThemedDialogTests {
         control.BackColor=background;
         using(var actual=new Bitmap(control.Width,control.Height))using(var expected=new Bitmap(control.Width,control.Height)){
             using(var g=Graphics.FromImage(actual)){g.Clear(background);Call(control,"OnPaint",new PaintEventArgs(g,new Rectangle(Point.Empty,actual.Size)));}
-            using(var g=Graphics.FromImage(expected)){g.Clear(background);g.ScaleTransform(scale,scale);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;draw(g,new RectangleF(0,0,control.Width/scale,control.Height/scale));}
+            using(var g=Graphics.FromImage(expected)){g.Clear(background);g.ScaleTransform(scale,scale);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;draw(g,new RectangleF(0,0,control.Width/scale,control.Height/scale));}
             if(!SamePixels(actual,expected)){
                 for(int y=0;y<actual.Height;y++)for(int x=0;x<actual.Width;x++)if(actual.GetPixel(x,y)!=expected.GetPixel(x,y))throw new Exception(control.GetType().Name+" "+control.Name+" mismatch at "+scale+" / "+x+","+y+": "+actual.GetPixel(x,y)+" expected "+expected.GetPixel(x,y));
             }

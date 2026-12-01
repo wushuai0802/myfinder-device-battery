@@ -1138,7 +1138,7 @@ namespace AtkBatteryTray {
                     // Inline DPI quick-switch pills for writable mice
                     var dpiRects = i < layout.RowDpiRects.Count ? layout.RowDpiRects[i] : null;
                     if (dpiRects != null && e.DpiStages != null) {
-                        float dpiFont = VisualDesign.LargeFont ? 11f : 10f;
+                        float dpiFont = VisualDesign.LargeFont ? 12f : 11f;
                         int highlightedIdx = e.PendingDpiIndex.HasValue ? e.PendingDpiIndex.Value : e.ActiveDpiIndex;
                         for (int s = 0; s < dpiRects.Length && s < e.DpiStages.Length; s++) {
                             var pr = dpiRects[s];
@@ -1156,7 +1156,9 @@ namespace AtkBatteryTray {
                             CompactRenderer.Fill(g, pr, pillBg, 5.5f);
                             using (var path = VisualDesign.RoundRect(pr.X, pr.Y, pr.Width, pr.Height, 5.5f))
                             using (var pen = new Pen(pillBorder, active ? 1.2f : 1f)) g.DrawPath(pen, path);
-                            CompactRenderer.DrawLabel(g, e.DpiStages[s].ToString(System.Globalization.CultureInfo.InvariantCulture), pr, dpiFont, active, pillFg, StringAlignment.Center);
+                            string dpiText = e.DpiStages[s].ToString(System.Globalization.CultureInfo.InvariantCulture);
+                            float pillFont = (dpiText.Length >= 5 || pr.Width < 46f) ? Math.Max(10f, dpiFont - 1f) : dpiFont;
+                            CompactRenderer.DrawLabel(g, dpiText, pr, pillFont, active, pillFg, StringAlignment.Center);
                         }
                     }
                 }

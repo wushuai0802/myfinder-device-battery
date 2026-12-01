@@ -394,6 +394,43 @@ static class VolumeMixerTests {
                 Check(dpiBmp.GetPixel(9, 12).A == 128 && dpiBmp.GetPixel(161, 12).A == 128 && dpiBmp.GetPixel(20, 20).A == 255,
                     "ClearType 1:1 pixel blit under mismatched bitmap DPI never overwrites adjacent sentinel pixels");
             }
+            // C1b2) Verify dominant-color masked ClearType hits rounded pill buttons (e.g. 96 DPI low-res) without corrupting corner borders
+            using (var pillBmp = new Bitmap(96, 36, PixelFormat.Format32bppPArgb)) {
+                int fallbackDraws = 0;
+                CompactRenderer.TextRasterObserver = delegate { fallbackDraws++; };
+                try {
+                    using (var pillG = Graphics.FromImage(pillBmp))
+                    using (CompactRenderer.BeginClearTypeSurface(pillBmp, pillG)) {
+                        pillG.Clear(Color.FromArgb(255, 24, 28, 34));
+                        var pillRect = new RectangleF(8, 5, 80, 26);
+                        CompactRenderer.Fill(pillG, pillRect, Color.FromArgb(255, 58, 66, 78), 7f);
+                        CompactRenderer.Outline(pillG, pillRect, Color.FromArgb(255, 110, 125, 145), 1f);
+                        CompactRenderer.DrawLabel(pillG, "800", pillRect, 12f, true, Color.White, StringAlignment.Center);
+                    }
+                } finally {
+                    CompactRenderer.TextRasterObserver = null;
+                }
+                // Corner outside rounded pill keeps outer card color (not overwritten by pill fill), and zero GDI+ fallback occurred
+                Color outerCorner = pillBmp.GetPixel(8, 5);
+                Check(fallbackDraws == 0 && outerCorner.R == 24 && outerCorner.G == 28 && outerCorner.B == 34 && outerCorner.A == 255,
+                    "rounded pill button renders via dominant-color ClearType mask while preserving outer corner pixels");
+            }
+            // C1b3) Verify a 1px stripe crossing glyph strokes cleanly falls back to GDI+ (never drops stroke pixels)
+            using (var stripeBmp = new Bitmap(96, 36, PixelFormat.Format32bppPArgb)) {
+                int fallbackDraws = 0;
+                CompactRenderer.TextRasterObserver = delegate { fallbackDraws++; };
+                try {
+                    using (var sg = Graphics.FromImage(stripeBmp))
+                    using (CompactRenderer.BeginClearTypeSurface(stripeBmp, sg)) {
+                        sg.Clear(Color.FromArgb(255, 40, 44, 52));
+                        using (var line = new SolidBrush(Color.FromArgb(255, 80, 120, 180))) sg.FillRectangle(line, 0, 18, 96, 1);
+                        CompactRenderer.DrawLabel(sg, "800", new RectangleF(8, 5, 80, 26), 12f, true, Color.White, StringAlignment.Center);
+                    }
+                } finally {
+                    CompactRenderer.TextRasterObserver = null;
+                }
+                Check(fallbackDraws == 1, "glyph crossing non-dominant 1px stripe falls back to GDI+ without dropping strokes");
+            }
 
             // C1c) Verify long app name + 2-digit session badge (x12) never overlaps title or percentage
             var edgeAudio = makeReading(true);
