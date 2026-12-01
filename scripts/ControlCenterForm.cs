@@ -3859,12 +3859,19 @@ namespace AtkBatteryTray {
             }), true));
             for (int i = genRows.Count - 1; i >= 0; i--) generalCard.Controls.Add(genRows[i]);
 
-            // Group 2: Audio Button Bindings
+            // Group 2: Audio & Volume Mixer
             var audioCard = CreateCard(new Padding(16, 8, 16, 8));
             audioCard.Dock = DockStyle.Top;
             audioCard.Name = "AudioBindingsCard";
             var audioRows = new List<Control>();
-            audioRows.Add(CreateAudioBindingRow("扬声器按钮", "speaker", pref.SpeakerEndpointId, "AudioBindSpeakerRow", "AudioBindSpeakerButton", false));
+            var openMixerBtn = CreateActionButton("打开混音器", delegate {
+                owner.ShowVolumeMixerFromWidget();
+            });
+            openMixerBtn.Name = "AudioOpenVolumeMixerButton";
+            var openMixerRow = CreateSettingRow("应用音量混音器", "单独调节或静音当前输出设备上正在发声的应用", openMixerBtn, false);
+            openMixerRow.Name = "AudioVolumeMixerRow";
+            audioRows.Add(openMixerRow);
+            audioRows.Add(CreateAudioBindingRow("扬声器按钮", "speaker", pref.SpeakerEndpointId, "AudioBindSpeakerRow", "AudioBindSpeakerButton", true));
             audioRows.Add(CreateAudioBindingRow("耳机按钮", "headset", pref.HeadsetEndpointId, "AudioBindHeadsetRow", "AudioBindHeadsetButton", true));
             audioRows.Add(CreateAudioBindingRow("麦克风按钮", "microphone", pref.MicrophoneEndpointId, "AudioBindMicrophoneRow", "AudioBindMicrophoneButton", true));
 

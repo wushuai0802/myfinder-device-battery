@@ -55,7 +55,9 @@ namespace AtkBatteryTray {
             float right=(float)Math.Round(rect.Right,MidpointRounding.AwayFromZero),bottom=(float)Math.Round(rect.Bottom,MidpointRounding.AwayFromZero);
             return new RectangleF(x,y,Math.Max(1,right-x),Math.Max(1,bottom-y));
         }
-        internal static RectangleF VolumeSliderRect(RectangleF card){return new RectangleF(card.X+8,card.Y+8,card.Width-44,card.Height-16);}
+        internal static RectangleF VolumeSliderRect(RectangleF card){return new RectangleF(card.X+8,card.Y+8,card.Width-72,card.Height-16);}
+        internal static RectangleF VolumeMixerRect(RectangleF card,bool collapsed){return new RectangleF(card.Right-60,card.Y+(float)Math.Round((card.Height-24)/2),28,24);}
+        internal static RectangleF VolumeMixerIconRect(RectangleF card,bool collapsed){return CenteredRect(VolumeMixerRect(card,collapsed),14,14);}
         internal static RectangleF VolumeToggleRect(RectangleF card,bool collapsed){return new RectangleF(card.Right-32,card.Y+(float)Math.Round((card.Height-24)/2),28,24);}
         internal static RectangleF VolumeChevronRect(RectangleF card,bool collapsed){return CenteredRect(VolumeToggleRect(card,collapsed),14,14);}
         internal static RectangleF MainVolumeTrack(RectangleF slider){return new RectangleF(slider.X+31,slider.Y+slider.Height/2-2,slider.Width-73,4);}

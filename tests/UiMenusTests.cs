@@ -432,7 +432,7 @@ static class UiMenusTests {
             }
             // Reverse traversal enters the last group from fixed volume, then
             // reveals every earlier group without dropping offscreen targets.
-            Call(f.Popup,"FocusControl",f.Controls().Find(delegate(PopupControl row){return row.Id==(collapsed?241:240);}));
+            Call(f.Popup,"FocusControl",f.Controls().Find(delegate(PopupControl row){return row.Id==(collapsed?PopupPages.VolumeMixerEntryId:240);}));
             for(int i=stages.Count-1;i>=0;i--){f.Key(Keys.Tab|Keys.Shift);var live=PopupPages.FindStable(f.Controls(),(string)Field(f.Popup,"keyboardFocusKey"));Check(live!=null&&live.StableKey==stages[i].StableKey&&live.VisibleRect==live.Rect,"Shift+Tab automatically reveals all groups in reverse order");}
             Set(f.Popup,"keyboardFocus",-1);Set(f.Popup,"keyboardFocusKey",null);
             for(int i=0;i<10;i++)Wheel(f,30,first.Grid.Viewport.Top+20,-120);

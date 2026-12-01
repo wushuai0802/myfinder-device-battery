@@ -5,6 +5,8 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
@@ -101,6 +103,153 @@ namespace AtkBatteryTray {
         internal static Action<string,RectangleF> SymbolObserver=null;
         // Optional offline diagnostics; observe the actual font/format and effective Graphics immediately before DrawString.
         internal static Action<string,Graphics,string,RectangleF,Font,Color,StringFormat> TextRasterObserver=null;
+        [ThreadStatic] static Bitmap activeClearTypeTarget;
+        [ThreadStatic] static Graphics activeClearTypeGraphics;
+        static readonly object clearTypeFontGate=new object();
+        static readonly Dictionary<string,Font> clearTypeFonts=new Dictionary<string,Font>();
+        static CompactRenderer() {
+            AppDomain.CurrentDomain.ProcessExit+=delegate{ClearTypeFontCacheClear();};
+            AppDomain.CurrentDomain.DomainUnload+=delegate{ClearTypeFontCacheClear();};
+        }
+        static void ClearTypeFontCacheClear() {
+            lock(clearTypeFontGate) {
+                foreach(var kv in clearTypeFonts)kv.Value.Dispose();
+                clearTypeFonts.Clear();
+            }
+        }
+        static Font GetClearTypeFont(string family,float scaledPx,bool bold) {
+            string key=family+"|"+scaledPx.ToString("R",CultureInfo.InvariantCulture)+"|"+(bold?"B":"R");
+            lock(clearTypeFontGate) {
+                Font cached;
+                if(clearTypeFonts.TryGetValue(key,out cached))return cached;
+                if(clearTypeFonts.Count>=48) {
+                    foreach(var kv in clearTypeFonts)kv.Value.Dispose();
+                    clearTypeFonts.Clear();
+                }
+                var created=new Font(family,scaledPx,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);
+                clearTypeFonts[key]=created;
+                return created;
+            }
+        }
+        sealed class ClearTypeScope:IDisposable {
+            readonly Bitmap previousTarget;
+            readonly Graphics previousGraphics;
+            bool disposed;
+            internal ClearTypeScope(Bitmap target,Graphics graphics) {
+                previousTarget=activeClearTypeTarget;
+                previousGraphics=activeClearTypeGraphics;
+                activeClearTypeTarget=target;
+                activeClearTypeGraphics=graphics;
+            }
+            public void Dispose() {
+                if(disposed)return;
+                disposed=true;
+                activeClearTypeTarget=previousTarget;
+                activeClearTypeGraphics=previousGraphics;
+            }
+        }
+        internal static IDisposable BeginClearTypeSurface(Bitmap target,Graphics graphics) {
+            return new ClearTypeScope(target,graphics);
+        }
+        internal static bool IsClearTypeActive(Graphics g) {
+            return activeClearTypeTarget!=null&&ReferenceEquals(g,activeClearTypeGraphics);
+        }
+        internal static float MeasureSingleLineWidth(Graphics g,string text,float fontSize,bool bold) {
+            if(String.IsNullOrEmpty(text))return 0f;
+            fontSize=VisualDesign.SnapFontSize(fontSize);
+            string family="Segoe UI";foreach(char c in text)if(c>=0x2e80&&c<=0x9fff){family="Microsoft YaHei UI";break;}
+            if(IsClearTypeActive(g)&&fontSize<=16f) {
+                float sy=1f;
+                using(var matrix=g.Transform){var m=matrix.Elements;if(m[3]>0)sy=m[3];}
+                float scaledPx=(float)Math.Max(1,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero));
+                var font=GetClearTypeFont(family,scaledPx,bold);
+                var sz=TextRenderer.MeasureText(text,font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
+                return sz.Width/sy;
+            }
+            var ink=InteractionLayout.LabelBounds(g,text,new RectangleF(0,0,2000,40),fontSize,bold,StringAlignment.Near,StringTrimming.None);
+            return ink.IsEmpty?0f:ink.Right;
+        }
+        static bool TryPaintClearType(Graphics g,string text,string family,RectangleF rect,float fontSize,bool bold,Color color,StringAlignment align,StringTrimming trimming,bool wrap) {
+            var target=activeClearTypeTarget;
+            if(target==null||!ReferenceEquals(g,activeClearTypeGraphics))return false;
+            if(String.IsNullOrEmpty(text)||text.Length>4096||fontSize>16f||color.A!=255)return false;
+            if(target.PixelFormat!=PixelFormat.Format32bppPArgb)return false;
+            if(wrap&&(align!=StringAlignment.Near||trimming!=StringTrimming.None))return false;
+            if(!wrap&&trimming!=StringTrimming.EllipsisCharacter&&trimming!=StringTrimming.None)return false;
+            if(g.CompositingMode!=CompositingMode.SourceOver||g.PageScale!=1f||(g.PageUnit!=GraphicsUnit.Display&&g.PageUnit!=GraphicsUnit.Pixel))return false;
+            if(g.IsClipEmpty)return true;
+            float sx,sy,tx,ty;
+            using(var matrix=g.Transform){var m=matrix.Elements;sx=m[0];sy=m[3];tx=m[4];ty=m[5];if(m[1]!=0||m[2]!=0||sx<=0||sy<=0||Math.Abs(sx-sy)>0.01f)return false;}
+            int pxLeft=(int)Math.Floor(rect.X*sx+tx);
+            int pxTop=(int)Math.Floor(rect.Y*sy+ty);
+            int pxRight=(int)Math.Ceiling(rect.Right*sx+tx);
+            int pxBottom=(int)Math.Ceiling(rect.Bottom*sy+ty);
+            if(pxRight<=pxLeft||pxBottom<=pxTop)return true;
+            int cl=Math.Max(0,pxLeft),ct=Math.Max(0,pxTop),cr=Math.Min(target.Width,pxRight),cb=Math.Min(target.Height,pxBottom);
+            var cbLogic=g.ClipBounds;
+            if(!cbLogic.IsEmpty&&cbLogic.Width<1000000f&&cbLogic.Height<1000000f) {
+                cl=Math.Max(cl,(int)Math.Floor(cbLogic.Left*sx+tx));
+                ct=Math.Max(ct,(int)Math.Floor(cbLogic.Top*sy+ty));
+                cr=Math.Min(cr,(int)Math.Ceiling(cbLogic.Right*sx+tx));
+                cb=Math.Min(cb,(int)Math.Ceiling(cbLogic.Bottom*sy+ty));
+            }
+            if(cr<=cl||cb<=ct)return true;
+            var clipRect=new Rectangle(cl,ct,cr-cl,cb-ct);
+            if((long)clipRect.Width*clipRect.Height*4>1024*1024)return false;
+            g.Flush(FlushIntention.Sync);
+            int strideBytes=clipRect.Width*4;
+            var rowBuf=new byte[strideBytes];
+            Color backColor=Color.Empty;
+            bool uniformOpaque=true;
+            var srcData=target.LockBits(clipRect,ImageLockMode.ReadOnly,PixelFormat.Format32bppPArgb);
+            try {
+                byte b0=0,g0=0,r0=0;
+                bool hasSample=false;
+                for(int y=0;y<clipRect.Height&&uniformOpaque;y++) {
+                    Marshal.Copy(IntPtr.Add(srcData.Scan0,y*srcData.Stride),rowBuf,0,strideBytes);
+                    if(!hasSample&&strideBytes>=4) {
+                        if(rowBuf[3]!=255){uniformOpaque=false;break;}
+                        b0=rowBuf[0];g0=rowBuf[1];r0=rowBuf[2];
+                        hasSample=true;
+                    }
+                    for(int x=0;x<strideBytes;x+=4) {
+                        if(rowBuf[x+3]!=255||rowBuf[x]!=b0||rowBuf[x+1]!=g0||rowBuf[x+2]!=r0){uniformOpaque=false;break;}
+                    }
+                }
+                if(uniformOpaque&&hasSample)backColor=Color.FromArgb(255,r0,g0,b0);
+            } finally {target.UnlockBits(srcData);}
+            if(!uniformOpaque||backColor.IsEmpty)return false;
+            using(var patch=new Bitmap(clipRect.Width,clipRect.Height,PixelFormat.Format24bppRgb)) {
+                patch.SetResolution(g.DpiX,g.DpiY);
+                float scaledPx=(float)Math.Max(1,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero));
+                var flags=TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding;
+                if(wrap) {
+                    flags|=TextFormatFlags.WordBreak|TextFormatFlags.Left|TextFormatFlags.Top;
+                } else {
+                    flags|=TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter;
+                    if(trimming==StringTrimming.EllipsisCharacter)flags|=TextFormatFlags.EndEllipsis;
+                    if(align==StringAlignment.Far)flags|=TextFormatFlags.Right;
+                    else if(align==StringAlignment.Center)flags|=TextFormatFlags.HorizontalCenter;
+                    else flags|=TextFormatFlags.Left;
+                }
+                var font=GetClearTypeFont(family,scaledPx,bold);
+                using(var patchG=Graphics.FromImage(patch)) {
+                    patchG.Clear(backColor);
+                    var localRect=new Rectangle(pxLeft-clipRect.X,pxTop-clipRect.Y,pxRight-pxLeft,pxBottom-pxTop);
+                    TextRenderer.DrawText(patchG,text,font,localRect,color,backColor,flags);
+                }
+                var saved=g.Save();
+                try {
+                    g.ResetTransform();
+                    g.PageUnit=GraphicsUnit.Pixel;
+                    g.PageScale=1f;
+                    g.PixelOffsetMode=PixelOffsetMode.Default;
+                    g.InterpolationMode=InterpolationMode.NearestNeighbor;
+                    g.DrawImage(patch,clipRect,0,0,patch.Width,patch.Height,GraphicsUnit.Pixel);
+                } finally {g.Restore(saved);}
+            }
+            return true;
+        }
         static Color Fg(bool dark){return PopupPages.Foreground(dark);}
         static Color Muted(bool dark){return PopupPages.Muted(dark);}
         static Color Track(bool dark){return PopupPages.Track(dark);}
@@ -136,6 +285,7 @@ namespace AtkBatteryTray {
                 float sx,sy,tx,ty;using(var matrix=g.Transform){var m=matrix.Elements;sx=m[0];sy=m[3];tx=m[4];ty=m[5];}
                 LabelObserver(new DrawnLabel {Text=text??"",Family=family,LogicalRect=rect,DeviceRect=new RectangleF(rect.X*sx+tx,rect.Y*sy+ty,rect.Width*sx,rect.Height*sy),FontSize=fontSize,Bold=bold,Alignment=align});
             }
+            if(TryPaintClearType(g,text??"",family,rect,fontSize,bold,color,align,trimming,false))return;
             var previousOffset=g.PixelOffsetMode;var previousHint=g.TextRenderingHint;
             g.PixelOffsetMode=PixelOffsetMode.Default;
             if(previousHint==TextRenderingHint.SystemDefault)g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
@@ -157,6 +307,7 @@ namespace AtkBatteryTray {
                 float sx,sy,tx,ty;using(var matrix=g.Transform){var m=matrix.Elements;sx=m[0];sy=m[3];tx=m[4];ty=m[5];}
                 LabelObserver(new DrawnLabel {Text=text??"",Family="Microsoft YaHei UI",LogicalRect=rect,DeviceRect=new RectangleF(rect.X*sx+tx,rect.Y*sy+ty,rect.Width*sx,rect.Height*sy),FontSize=fontSize,Bold=false,Alignment=StringAlignment.Near});
             }
+            if(TryPaintClearType(g,text??"","Microsoft YaHei UI",rect,fontSize,false,color,StringAlignment.Near,StringTrimming.None,true))return;
             var previousOffset=g.PixelOffsetMode;var previousHint=g.TextRenderingHint;
             g.PixelOffsetMode=PixelOffsetMode.Default;
             if(previousHint==TextRenderingHint.SystemDefault)g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
@@ -222,9 +373,17 @@ namespace AtkBatteryTray {
                     using(var brush=new SolidBrush(color))for(int i=0;i<3;i++)g.FillEllipse(brush,3+i*6,9,2.2f,2.2f);
                 }else if(name=="refresh") {
                     g.DrawArc(pen,3,3,14,14,35,300);g.DrawLines(pen,new[]{new PointF(17,2),new PointF(17,7),new PointF(12,7)});
-                }else if(name=="speaker") {
+                }else if(name=="speaker"||name=="speaker-off") {
                     g.DrawPolygon(pen,new[]{new PointF(2,7),new PointF(6,7),new PointF(11,3),new PointF(11,17),new PointF(6,13),new PointF(2,13)});
-                    g.DrawArc(pen,9,4,8,12,-65,130);g.DrawArc(pen,10,7,4,6,-70,140);
+                    if(name=="speaker-off"){g.DrawLine(pen,13.5f,7,18.5f,13);g.DrawLine(pen,18.5f,7,13.5f,13);}
+                    else {g.DrawArc(pen,9,4,8,12,-65,130);g.DrawArc(pen,10,7,4,6,-70,140);}
+                }else if(name=="mixer") {
+                    g.DrawLine(pen,4.5f,4,4.5f,16);g.DrawLine(pen,10,4,10,16);g.DrawLine(pen,15.5f,4,15.5f,16);
+                    using(var bg=new SolidBrush(color)){
+                        g.FillEllipse(bg,2.6f,5.4f,3.8f,3.8f);
+                        g.FillEllipse(bg,8.1f,10.8f,3.8f,3.8f);
+                        g.FillEllipse(bg,13.6f,7.2f,3.8f,3.8f);
+                    }
                 }else if(name=="mic"||name=="mic-off") {
                     using(var shape=VisualDesign.RoundRect(7,2,6,10,3))g.DrawPath(pen,shape);
                     g.DrawArc(pen,4,5,12,11,0,180);g.DrawLine(pen,10,16,10,19);g.DrawLine(pen,6,19,14,19);
@@ -331,11 +490,13 @@ namespace AtkBatteryTray {
             int? value=enabled?(int?)(preview>=0?Math.Max(0,Math.Min(100,preview)):audio.OutputVolumePercent.Value):null;
             var surface=VisualDesign.PanelCardSurface(rect);
             if(drawSurface)DrawPanelSurface(g,surface,dark,null);
+            var mixer=VisualDesign.VolumeMixerRect(rect,collapsed);
+            InteractionLayout.Paint(g,surface,mixer,242,feedback,dark,false,delegate{DrawSymbol(g,"mixer",VisualDesign.VolumeMixerIconRect(rect,collapsed),enabled?Fg(dark):Muted(dark));});
             var toggle=VisualDesign.VolumeToggleRect(rect,collapsed);
             InteractionLayout.Paint(g,surface,toggle,241,feedback,dark,false,delegate{DrawSymbol(g,collapsed?"expand":"collapse",VisualDesign.VolumeChevronRect(rect,collapsed),Fg(dark));});
             if(collapsed) {
                 DrawSymbol(g,"speaker",new RectangleF(rect.X+11,rect.Y+(float)Math.Floor((rect.Height-16)/2),16,16),enabled?Fg(dark):Muted(dark));
-                DrawLabel(g,value.HasValue?value+"%":"音量未确认",new RectangleF(rect.X+36,rect.Y+3,rect.Width-74,rect.Height-6),VisualDesign.SubtitleFontSize,false,enabled?Fg(dark):Muted(dark),StringAlignment.Near);
+                DrawLabel(g,value.HasValue?value+"%":"音量未确认",new RectangleF(rect.X+36,rect.Y+3,rect.Width-102,rect.Height-6),VisualDesign.SubtitleFontSize,false,enabled?Fg(dark):Muted(dark),StringAlignment.Near);
                 return;
             }
             var slider=VisualDesign.VolumeSliderRect(rect);
@@ -556,7 +717,8 @@ namespace AtkBatteryTray {
             float scaleX,scaleY;
             using(var matrix=g.Transform){var transform=matrix.Elements;scaleX=(float)Math.Sqrt(transform[0]*transform[0]+transform[1]*transform[1]);scaleY=(float)Math.Sqrt(transform[2]*transform[2]+transform[3]*transform[3]);}
             if(progress>0)using(var layer=new Bitmap(Math.Max(1,(int)Math.Ceiling(panelWidth*scaleX)),Math.Max(1,(int)Math.Ceiling(headsetHeight*scaleY)),PixelFormat.Format32bppPArgb)) {
-                using(var drawing=Graphics.FromImage(layer)) {
+                using(var drawing=Graphics.FromImage(layer))
+                using(activeClearTypeTarget!=null&&progress>=.999f?BeginClearTypeSurface(layer,drawing):null) {
                     drawing.ScaleTransform(scaleX,scaleY);
                     drawing.Clear(Color.Transparent);drawing.SmoothingMode=SmoothingMode.AntiAlias;drawing.PixelOffsetMode=PixelOffsetMode.HighQuality;drawing.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
                     DrawPanelCard(drawing,0,headsetHeight,dark,audioCard==null?ear:null);

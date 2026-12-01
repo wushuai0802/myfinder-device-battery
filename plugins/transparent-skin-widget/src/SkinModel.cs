@@ -836,8 +836,8 @@ namespace MyFinderSkinWidget {
             string safeName = dev != null ? SkinSecurity.SanitizeUntrustedText(dev.Name ?? "设备", 32) : "";
             string shortName = safeName.Length > 10 ? safeName.Substring(0, 9) + "…" : safeName;
             string kind = dev != null ? (dev.Kind ?? "device").ToLowerInvariant() : "device";
-            string kindLabel = kind == "mouse" ? "鼠标" : kind == "keyboard" ? "键盘" : kind == "headset" ? "耳机" : kind == "gamepad" ? "手柄" : "外设";
-            string kindUpper = kind == "mouse" ? "MOUSE" : kind == "keyboard" ? "KEYBD" : kind == "headset" ? "AUDIO" : kind == "gamepad" ? "PAD" : "DEV";
+            string kindLabel = kind == "mouse" ? "鼠标" : kind == "keyboard" ? "键盘" : kind == "headset" ? "耳机" : kind == "speaker" ? "音箱" : kind == "gamepad" ? "手柄" : "外设";
+            string kindUpper = kind == "mouse" ? "MOUSE" : kind == "keyboard" ? "KEYBD" : (kind == "headset" || kind == "speaker") ? "AUDIO" : kind == "gamepad" ? "PAD" : "DEV";
             string pctNum = (dev != null && dev.Percent.HasValue) ? dev.Percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
             string pctText = (dev != null && dev.Percent.HasValue) ? (dev.Percent.Value.ToString(CultureInfo.InvariantCulture) + "%") : "--";
             string status = dev == null ? "离线" : dev.Charging ? "充电中" : !dev.Online ? "离线" : dev.Low ? "低电量" : "在线";

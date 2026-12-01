@@ -258,7 +258,7 @@ namespace AtkBatteryTray {
     }
 
     internal enum DesktopWidgetExpandedHitKind {
-        None, Header, DeviceRow, DpiStage, AudioSpeaker, AudioHeadset, MicMute, Refresh, ControlCenter
+        None, Header, DeviceRow, DpiStage, AudioSpeaker, AudioHeadset, MicMute, AudioMixer, Refresh, ControlCenter
     }
 
     internal struct DesktopWidgetExpandedHit {
@@ -286,6 +286,7 @@ namespace AtkBatteryTray {
         internal RectangleF AudioSpeakerRect;
         internal RectangleF AudioHeadsetRect;
         internal RectangleF MicMuteRect;
+        internal RectangleF AudioMixerRect;
         internal float FooterDividerY;
         internal RectangleF RefreshRect;
         internal RectangleF ControlCenterRect;
@@ -343,15 +344,20 @@ namespace AtkBatteryTray {
                 layout.AudioBarRect = new RectangleF(10f, y, Math.Max(40f, width - 20f), audioBarH);
                 float btnH = audioBarH - 6f;
                 float btnY = y + 3f;
-                float gap = 6f;
-                float micW = audio.MicrophoneAvailable ? (largeFont ? 38f : 34f) : 0f;
-                float outputsW = Math.Max(40f, layout.AudioBarRect.Width - (micW > 0 ? micW + gap : 0f));
+                float gap = 5f;
+                float micW = audio.MicrophoneAvailable ? (largeFont ? 36f : 32f) : 0f;
+                float mixerW = largeFont ? 34f : 30f;
+                float rightReserve = mixerW + gap + (micW > 0 ? micW + gap : 0f);
+                float outputsW = Math.Max(40f, layout.AudioBarRect.Width - rightReserve);
                 float half = (outputsW - gap) / 2f;
                 layout.AudioSpeakerRect = new RectangleF(layout.AudioBarRect.X, btnY, half, btnH);
                 layout.AudioHeadsetRect = new RectangleF(layout.AudioBarRect.X + half + gap, btnY, half, btnH);
+                float nextX = layout.AudioHeadsetRect.Right + gap;
                 if (micW > 0) {
-                    layout.MicMuteRect = new RectangleF(layout.AudioHeadsetRect.Right + gap, btnY, micW, btnH);
+                    layout.MicMuteRect = new RectangleF(nextX, btnY, micW, btnH);
+                    nextX = layout.MicMuteRect.Right + gap;
                 }
+                layout.AudioMixerRect = new RectangleF(nextX, btnY, mixerW, btnH);
                 y += audioBarH + 4f;
             }
 
@@ -385,6 +391,7 @@ namespace AtkBatteryTray {
                 if (AudioSpeakerRect.Contains(lx, ly)) return new DesktopWidgetExpandedHit { Kind = DesktopWidgetExpandedHitKind.AudioSpeaker, RowIndex = -1, StageIndex = -1 };
                 if (AudioHeadsetRect.Contains(lx, ly)) return new DesktopWidgetExpandedHit { Kind = DesktopWidgetExpandedHitKind.AudioHeadset, RowIndex = -1, StageIndex = -1 };
                 if (!MicMuteRect.IsEmpty && MicMuteRect.Contains(lx, ly)) return new DesktopWidgetExpandedHit { Kind = DesktopWidgetExpandedHitKind.MicMute, RowIndex = -1, StageIndex = -1 };
+                if (!AudioMixerRect.IsEmpty && AudioMixerRect.Contains(lx, ly)) return new DesktopWidgetExpandedHit { Kind = DesktopWidgetExpandedHitKind.AudioMixer, RowIndex = -1, StageIndex = -1 };
             }
             if (ly >= FooterDividerY) {
                 if (lx < LogicalSize.Width / 2f) return new DesktopWidgetExpandedHit { Kind = DesktopWidgetExpandedHitKind.Refresh, RowIndex = -1, StageIndex = -1 };
@@ -1177,6 +1184,16 @@ namespace AtkBatteryTray {
                     using (var pen = new Pen(micBorder, 1f)) g.DrawPath(pen, path);
                     CompactRenderer.DrawLabel(g, muted ? "静" : "麦", layout.MicMuteRect, VisualDesign.LargeFont ? 11.5f : 10.5f, muted, micFg, StringAlignment.Center);
                 }
+                if (!layout.AudioMixerRect.IsEmpty) {
+                    bool mixerHovered = hoverHit.Kind == DesktopWidgetExpandedHitKind.AudioMixer;
+                    Color mixerBg = mixerHovered ? palette.RaisedSurface : palette.Track;
+                    Color mixerBorder = mixerHovered ? palette.Accent : Color.FromArgb(dark ? 65 : 55, palette.Border);
+                    Color mixerFg = mixerHovered ? palette.Foreground : palette.Muted;
+                    CompactRenderer.Fill(g, layout.AudioMixerRect, mixerBg, 6f);
+                    using (var path = VisualDesign.RoundRect(layout.AudioMixerRect.X, layout.AudioMixerRect.Y, layout.AudioMixerRect.Width, layout.AudioMixerRect.Height, 6f))
+                    using (var pen = new Pen(mixerBorder, 1f)) g.DrawPath(pen, path);
+                    CompactRenderer.DrawSymbol(g, "mixer", VisualDesign.CenteredRect(layout.AudioMixerRect, 13f, 13f), mixerFg);
+                }
             }
 
             float footY = layout.FooterDividerY;
@@ -1274,6 +1291,8 @@ namespace AtkBatteryTray {
         readonly Timer animTimer = new Timer { Interval = 15 };
         readonly Stopwatch animClock = new Stopwatch();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
+        readonly ToolTip widgetTip = new ToolTip { InitialDelay = 350, ReshowDelay = 120, AutoPopDelay = 2500, ShowAlways = true };
+        string lastWidgetTip;
 
         bool expanded, hovered, dragging, dragMoved, disposed;
         bool autoHiddenOnEdge;
@@ -1504,7 +1523,16 @@ namespace AtkBatteryTray {
                         micItem.Click += delegate { owner.ToggleMicrophoneMute(); RenderNow(false); };
                         audioMenu.DropDownItems.Add(micItem);
                     }
+                    if (audioMenu.DropDownItems.Count > 0) audioMenu.DropDownItems.Add(new ToolStripSeparator());
+                    var mixerMenuItem = new ToolStripMenuItem("应用音量混音器...");
+                    mixerMenuItem.Click += delegate { owner.ShowVolumeMixerFromWidget(); };
+                    audioMenu.DropDownItems.Add(mixerMenuItem);
                     menu.Items.Add(audioMenu);
+                    addedQuickSection = true;
+                } else {
+                    var mixerTopItem = new ToolStripMenuItem("应用音量混音器...");
+                    mixerTopItem.Click += delegate { owner.ShowVolumeMixerFromWidget(); };
+                    menu.Items.Add(mixerTopItem);
                     addedQuickSection = true;
                 }
 
@@ -2005,9 +2033,27 @@ namespace AtkBatteryTray {
             SyncHoverWatch();
         }
 
+        void SetWidgetTip(string text) {
+            if (text == lastWidgetTip) return;
+            try { widgetTip.SetToolTip(this, text); lastWidgetTip = text; }
+            catch (Exception) { lastWidgetTip = null; }
+        }
+
+        void ClearWidgetTip() {
+            if (lastWidgetTip == null) return;
+            try { widgetTip.SetToolTip(this, null); lastWidgetTip = null; }
+            catch (Exception) { lastWidgetTip = null; }
+        }
+
+        protected override void OnVisibleChanged(EventArgs e) {
+            base.OnVisibleChanged(e);
+            if (!Visible) ClearWidgetTip();
+        }
+
         protected override void OnMouseLeave(EventArgs e) {
             base.OnMouseLeave(e);
             if (dragging) return;
+            ClearWidgetTip();
             if (!IsPointNearWidget(Cursor.Position, 6)) {
                 hovered = false;
                 hoverHit = DesktopWidgetExpandedHit.Empty;
@@ -2025,6 +2071,7 @@ namespace AtkBatteryTray {
                 return;
             }
             if (e.Button == MouseButtons.Left) {
+                ClearWidgetTip();
                 StopAnimation();
                 dragging = true;
                 dragMoved = false;
@@ -2079,6 +2126,9 @@ namespace AtkBatteryTray {
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioSpeaker && (cachedAudio == null || !cachedAudio.SpeakerAvailable)) interactive = false;
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioHeadset && (cachedAudio == null || !cachedAudio.HeadsetAvailable)) interactive = false;
                     Cursor = interactive ? Cursors.Hand : Cursors.SizeAll;
+                    if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioMixer) SetWidgetTip("应用音量混音器");
+                    else if (nextHit.Kind == DesktopWidgetExpandedHitKind.MicMute) SetWidgetTip(cachedAudio != null && cachedAudio.MicrophoneMuted == true ? "取消麦克风静音" : "麦克风静音");
+                    else ClearWidgetTip();
                     RenderNow(false);
                 }
             }
@@ -2124,6 +2174,7 @@ namespace AtkBatteryTray {
         }
 
         void CollapseExpanded() {
+            ClearWidgetTip();
             expanded = false;
             hoverHit = DesktopWidgetExpandedHit.Empty;
             lastCursorInsideUtc = DateTime.UtcNow;
@@ -2168,6 +2219,10 @@ namespace AtkBatteryTray {
                         RenderNow(true);
                     }
                     return;
+                case DesktopWidgetExpandedHitKind.AudioMixer:
+                    CollapseExpanded();
+                    owner.ShowVolumeMixerFromWidget();
+                    return;
                 case DesktopWidgetExpandedHitKind.Refresh:
                     owner.RefreshBattery(true);
                     return;
@@ -2193,6 +2248,7 @@ namespace AtkBatteryTray {
                 hoverWatchTimer.Dispose();
                 animTimer.Dispose();
                 menu.Dispose();
+                widgetTip.Dispose();
                 surface.Dispose();
             }
             base.Dispose(disposing);
