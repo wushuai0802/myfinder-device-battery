@@ -121,17 +121,10 @@ class HyperXCloudFlightProvider(Provider):
             return []
         try:
             infos = []
-            seen_paths = set()
             for vendor_id in (VID, HP_VID):
                 for info in hidlist.enumerate(vendor_id):
-                    if info.get("vendor_id") != vendor_id:
-                        continue
-                    path = info.get("path")
-                    if path is not None and path in seen_paths:
-                        continue
-                    if path is not None:
-                        seen_paths.add(path)
-                    infos.append(info)
+                    if info.get("vendor_id") == vendor_id:
+                        infos.append(info)
         except OSError:
             self._diag.append("Cloud Flight enumeration failed: nothing sent")
             return []
