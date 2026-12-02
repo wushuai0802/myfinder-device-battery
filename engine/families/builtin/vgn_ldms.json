@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "id": "vgn_ldms",
+  "name": "VGN Dragonfly F1 V2 Extreme / Falcon 3 Extreme",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; VGN Web Driver (ldMs)",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (VGN web driver class Wr ldMs); MyFinder user diagnostics #191 (391D:1A29 Falcon 3 Extreme+) and #912 (391D:1A2A Falcon 3 Extreme) showing unique FFA0:0002.",
+    "evidence": "391D:101B/1A18/102E/1A2A/1037/1A29 FFA0:0002 numbered report A0 (33B in/out): read-only query A0 02 25 returns A0 02 25 <percent@3> (1..100). Charging unknown; Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "391D", "productId": "101B", "name": "VGN Dragonfly F1 V2 Extreme"},
+    {"vendorId": "391D", "productId": "1A18", "name": "VGN Dragonfly F1 V2 Extreme"},
+    {"vendorId": "391D", "productId": "102E", "name": "VGN Falcon 3 Extreme"},
+    {"vendorId": "391D", "productId": "1A2A", "name": "VGN Falcon 3 Extreme"},
+    {"vendorId": "391D", "productId": "1037", "name": "VGN Falcon 3 Extreme+"},
+    {"vendorId": "391D", "productId": "1A29", "name": "VGN Falcon 3 Extreme+"}
+  ],
+  "collections": [{"usagePage": "FFA0", "usage": "0002"}],
+  "reports": {
+    "input": {"id": "A0", "length": 33},
+    "output": {"id": "A0", "length": 33}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "A0 02 25",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 33,
+        "match": [
+          {"at": 0, "eq": "A0"},
+          {"at": 1, "eq": "02"},
+          {"at": 2, "eq": "25"}
+        ],
+        "percent": {"at": 3, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

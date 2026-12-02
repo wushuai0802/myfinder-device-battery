@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "id": "redragon_m690_pro",
+  "name": "Redragon M690 PRO Wireless Mouse",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "battery-hub; OpenMouse redragon; BrimDeck",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (OpenMouse redragon verified on firmware 2.95/2.97); MyFinder user diagnostic #311 (258A:002F).",
+    "evidence": "258A:002F interface 1 FF00:0001 Feature report 05 (8B): read-only gate 05 80 checks byte[2]==01 (00=offline), then read-only query 05 90 returns 05 90 11 <percent@3> (1..100). Strict Feature 05 8B proof ensures sibling 258A:002F devices without this report are untouched. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "258A", "productId": "002F", "name": "Redragon M690 PRO"}
+  ],
+  "collections": [{"usagePage": "FF00", "usage": "0001"}],
+  "interface": 1,
+  "reports": {
+    "feature": {"id": "05", "length": 8}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-feature",
+      "transport": "feature",
+      "gate": {
+        "request": "05 80",
+        "length": 8,
+        "match": [
+          {"at": 0, "eq": "05"},
+          {"at": 1, "eq": "80"}
+        ],
+        "online": {"at": 2, "eq": "01"},
+        "offline": {"at": 2, "eq": "00"}
+      },
+      "request": "05 90",
+      "waitMs": 30,
+      "maxReads": 3,
+      "reply": {
+        "length": 8,
+        "match": [
+          {"at": 0, "eq": "05"},
+          {"at": 1, "eq": "90"},
+          {"at": 2, "eq": "11"}
+        ],
+        "percent": {"at": 3, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

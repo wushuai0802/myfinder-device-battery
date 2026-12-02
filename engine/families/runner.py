@@ -156,7 +156,7 @@ def _exchange(dev, family: Family, read: Read, request: bytes, accept, clock):
         if dev.write(list(padded)) != len(padded):
             return None, False
         return _read_inputs(dev, family, read, clock, padded, accept), True
-    if read.transport not in ("feature", "feature_read") or family.feature_report is None:
+    if read.transport not in ("feature", "featureGet") or family.feature_report is None:
         return None, False
     length = family.feature_report.length
     padded = bytearray(_padded(request, length))

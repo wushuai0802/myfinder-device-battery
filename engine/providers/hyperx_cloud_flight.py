@@ -19,7 +19,13 @@ from . import hidlist
 from .base import DeviceStatus, Provider
 
 VID = 0x0951
-PIDS = {0x16C4: "HyperX Cloud Flight Wireless", 0x1723: "HyperX Cloud Flight Wireless"}
+HP_VID = 0x03F0
+PIDS = {
+    (VID, 0x16C4): "HyperX Cloud Flight Wireless",
+    (VID, 0x1723): "HyperX Cloud Flight Wireless",
+    (VID, 0x1749): "HyperX Cloud Flight Wireless",
+    (HP_VID, 0x0E90): "HyperX Cloud Flight Wireless",
+}
 USAGE = 0x0303
 USAGE_PAGES = {0xFF53, 0xFF90}
 REQUEST = [0x21, 0xFF, 0x05] + [0x00] * 17
@@ -114,12 +120,23 @@ class HyperXCloudFlightProvider(Provider):
         if hid is None:
             return []
         try:
-            infos = hidlist.enumerate(VID)
+            infos = []
+            seen_paths = set()
+            for vendor_id in (VID, HP_VID):
+                for info in hidlist.enumerate(vendor_id):
+                    if info.get("vendor_id") != vendor_id:
+                        continue
+                    path = info.get("path")
+                    if path is not None and path in seen_paths:
+                        continue
+                    if path is not None:
+                        seen_paths.add(path)
+                    infos.append(info)
         except OSError:
             self._diag.append("Cloud Flight enumeration failed: nothing sent")
             return []
         matching = [info for info in infos
-                    if info.get("vendor_id") == VID and info.get("product_id") in PIDS]
+                    if (info.get("vendor_id"), info.get("product_id")) in PIDS]
         if any(not isinstance(info.get("physical_id"), str)
                or not info["physical_id"]
                or info["physical_id"].startswith("collection:")
@@ -138,7 +155,8 @@ class HyperXCloudFlightProvider(Provider):
             if parsed is None:
                 continue
             level, charging = parsed
-            out.append(DeviceStatus(f"{self.name}:{physical}", PIDS[info["product_id"]], level, charging, True,
+            name = PIDS[(info["vendor_id"], info["product_id"])]
+            out.append(DeviceStatus(f"{self.name}:{physical}", name, level, charging, True,
                                     self.name,
                                     approx="voltage estimate",
                                     kind="headset", charging_known=True,

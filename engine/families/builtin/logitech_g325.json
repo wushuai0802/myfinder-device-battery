@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "id": "logitech_g325",
+  "name": "Logitech G325 LIGHTSPEED",
+  "kind": "headset",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; HeadsetControl #581; HaloBattery #232",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (HeadsetControl #581 owner capture against G HUB + HaloBattery #232).",
+    "evidence": "046D:0B21 interface 3 FFA0:0001 report 50 (64B in/out): read-only Centurion query 50 23 0B 00 03 1A 00 03 00 07 0A returns 50 23 0B .. [5]=10 .. [9]=07 .. percent@12 (1..100), charging@13==02. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "046D", "productId": "0B21", "name": "Logitech G325 LIGHTSPEED"}
+  ],
+  "collections": [{"usagePage": "FFA0", "usage": "0001"}],
+  "interface": 3,
+  "reports": {
+    "input": {"id": "50", "length": 64},
+    "output": {"id": "50", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "50 23 0B 00 03 1A 00 03 00 07 0A",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "50"},
+          {"at": 1, "eq": "23"},
+          {"at": 2, "eq": "0B"},
+          {"at": 5, "eq": "10"},
+          {"at": 9, "eq": "07"}
+        ],
+        "percent": {"at": 12, "min": 1, "max": 100},
+        "charging": {"at": 13, "eq": "02"}
+      }
+    }
+  ]
+}

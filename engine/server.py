@@ -90,6 +90,7 @@ PROVIDERS = (
     ("hyperx_cloud_flight", "HyperXCloudFlightProvider"),
     ("hyperx_flight_s", "HyperXFlightSProvider"),
     ("hyperx_stinger_core", "HyperXStingerCoreProvider"),
+    ("hecate_g5max", "HecateG5MaxProvider"),
     ("cherry_mw5500", "CherryMW5500Provider"),
     ("hyperx", "HyperXProvider"), ("keychron", "KeychronProvider"),
     ("pulsar", "PulsarProvider"), ("jbl", "JblProvider"),
@@ -158,7 +159,8 @@ PROVIDER_VIDS = {
     "mchose_v9pro2": (0x3837,),
     "mchose_by_keyboard": (0x05AC, 0x3554, 0x41E4),
     "hyperx_cloud3": (0x03F0,), "hyperx": (0x03F0,), "keychron": (0x3434,),
-    "hyperx_cloud_flight": (0x0951,),
+    "hyperx_cloud_flight": (0x0951, 0x03F0),
+    "hecate_g5max": (0x35BB,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710, 0x391D), "jbl": (0x0ECB,),
     "dareu": (0x260D,),
     "delux": (0x3554,),
@@ -198,7 +200,7 @@ IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
 IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "standard_hid"}) | SYSTEM_PROVIDERS
 NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "astro", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c"}
-READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "eweadn_x23", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "am_infinity_97", "inphic", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury"}
+READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "eweadn_x23", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "am_infinity_97", "inphic", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
@@ -787,7 +789,7 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
                                    if module.matches_collection(d)})
     if name in ("moondrop", "valkyrie", "asus_omni", "sony_inzone", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "asus_headset",
                 "eweadn_x23", "mchose_g3v2", "asus_azoth", "rainyrt",
-                "inphic", "xiaomi_mouse", "lunafury", "rapoo_vt9", "hyperx_cloud_flight", "hyperx_flight_s",
+                "inphic", "xiaomi_mouse", "lunafury", "rapoo_vt9", "hyperx_flight_s", "hecate_g5max",
                 "cherry_mw5500", "vgn_kc2", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial"):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
@@ -798,7 +800,7 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
             and ((d.get("vendor_id"), d.get("product_id")) != (0x05AC, 0x024F)
                  or d.get("product_string") in module.RECEIVER_NAMES)
         })
-    if name in ("mchose_headset", "vgn_beiying", "betop", "hyperx_stinger_core"):
+    if name in ("mchose_headset", "vgn_beiying", "betop", "hyperx_stinger_core", "hyperx_cloud_flight"):
         return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
                     if (d.get("vendor_id"), d.get("product_id")) in module.PIDS})
     pids = set()
@@ -1553,7 +1555,7 @@ class BatteryEngine:
                                 if (provider_name in ("delux", "vgn_ry_ms", "vgn_kc2", "sony_inzone", "sony_gamepad", "darkrim_headset", "barracuda_x", "asus_headset", "valkyrie",
                                                       "vgn_keyboard_wired", "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth",
                                                       "rainyrt", "xiaomi_mouse", "lunafury", "darmoshark_m3", "ajazz_ak980", "aula_f87v2c", "aula_keyboard",
-                                                      "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard", "atk_n9_serial")
+                                                      "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard", "atk_n9_serial", "hecate_g5max")
                                         and not recognized_candidate_count(provider_name, infos, self.device_pack)):
                                     continue
                                 matches.append((group_id, infos))

@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "id": "razer_blackshark_v3x",
+  "name": "Razer BlackShark V3 X HyperSpeed",
+  "kind": "headset",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; blackshark-linux; HaloBattery #280",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (HaloBattery blackshark_v3x.py #280 hardware-verified + blackshark-linux PROTOCOL.md).",
+    "evidence": "1532:057D/057C FF82:0001 Feature report 07 (64B): read-only query 07 00 03 00 00 00 02 07 80 .. 85 00 (XOR 3..61 in byte 62), 50ms settle, reply 07 02 03 .. [7]=07 [8]=80 percent@10 (1..100, 00/FF asleep). Charging omitted to keep single-query read-only traffic; Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "1532", "productId": "057D", "name": "Razer BlackShark V3 X HyperSpeed"},
+    {"vendorId": "1532", "productId": "057C", "name": "Razer BlackShark V3 X HyperSpeed"}
+  ],
+  "collections": [{"usagePage": "FF82", "usage": "0001"}],
+  "reports": {
+    "feature": {"id": "07", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-feature",
+      "transport": "feature",
+      "request": "07 00 03 00 00 00 02 07 80 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 85 00",
+      "waitMs": 50,
+      "maxReads": 4,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "07"},
+          {"at": 1, "eq": "02"},
+          {"at": 2, "eq": "03"},
+          {"at": 7, "eq": "07"},
+          {"at": 8, "eq": "80"}
+        ],
+        "checksum": {"xor": [3, 63], "equals": "00"},
+        "asleep": [{"at": 10, "eq": "00"}, {"at": 10, "eq": "FF"}],
+        "percent": {"at": 10, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

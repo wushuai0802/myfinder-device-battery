@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "id": "asus_rog_keyboard",
+  "name": "ASUS ROG Claymore II / Azoth / Strix Scope Wireless",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; G-Helper (AsusKeyboard.cs); HaloBattery",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (seerge/g-helper ClaymoreII/Azoth/StrixScope + HaloBattery hardware-verified on Azoth/Azoth X); MyFinder user diagnostic #1386 (0B05:1B3F ROG AZOTH EXTREME, FF00:0001).",
+    "evidence": "FF00:0001 unnumbered 65B in/out: read-only output 00 12 01 ONLY (never sends setting commands). Reply 64B 12 01 .. percent@5 (1..100, 00/FF asleep), charging@8==01. 0B05:1A85 stays in asus_azoth. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "0B05", "productId": "196B", "name": "ROG Claymore II"},
+    {"vendorId": "0B05", "productId": "1A83", "name": "ROG Azoth"},
+    {"vendorId": "0B05", "productId": "1C24", "name": "ROG Azoth X"},
+    {"vendorId": "0B05", "productId": "1C25", "name": "ROG Azoth X"},
+    {"vendorId": "0B05", "productId": "1B3F", "name": "ROG Azoth Extreme"},
+    {"vendorId": "0B05", "productId": "1CEF", "name": "ROG Azoth Extreme SE"},
+    {"vendorId": "0B05", "productId": "1AAE", "name": "ROG Strix Scope II 96 Wireless"},
+    {"vendorId": "0B05", "productId": "1B78", "name": "ROG Strix Scope II 96 RX Wireless"},
+    {"vendorId": "0B05", "productId": "1A07", "name": "ROG Strix Scope RX TKL Wireless"}
+  ],
+  "collections": [{"usagePage": "FF00", "usage": "0001"}],
+  "reports": {
+    "input": {"id": "00", "length": 65},
+    "output": {"id": "00", "length": 65}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "00 12 01",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "12"},
+          {"at": 1, "eq": "01"}
+        ],
+        "asleep": [{"at": 5, "eq": "00"}, {"at": 5, "eq": "FF"}],
+        "percent": {"at": 5, "min": 1, "max": 100},
+        "charging": {"at": 8, "eq": "01"}
+      }
+    }
+  ]
+}
