@@ -470,74 +470,64 @@ class MchoseDpiTests(unittest.TestCase):
         row.update(overrides)
         return row
 
-    def test_v2_wireless_and_wired_poll_and_set_device_dpi(self):
-        for pid, is_wired, expected_initial in ((0x100B, False, 1600), (0x4019, True, 800)):
-            with self.subTest(pid=hex(pid)):
-                entry = self._v2_entry(pid=pid)
+    def test_v2_wireless_and_wired_are_strictly_battery_only(self):
+        for vid, pid in ((0x3837, 0x100B), (0x3837, 0x4019), (0x5253, 0x1020), (0x5253, 0x0020)):
+            with self.subTest(vid=hex(vid), pid=hex(pid)):
+                entry = self._v2_entry(vendor_id=vid, pid=pid)
                 fake = FakeMchoseV2Device(stages=(400, 800, 1600, 3200), wired_active=1, wireless_active=2)
                 with patch.object(M.time, "sleep", lambda *_: None), \
                      patch.object(M.hid, "device", side_effect=lambda: fake), \
-                     patch.object(M.hidlist, "enumerate", side_effect=lambda vid: [entry] if vid == 0x3837 else []):
-                    statuses = M.MchoseProvider().poll()
+                     patch.object(M.hidlist, "enumerate", side_effect=lambda v: [entry] if v == vid else []):
+                    statuses = M.MchoseProvider(running=lambda *_: False).poll()
                     self.assertEqual(len(statuses), 1)
                     st = statuses[0]
                     self.assertEqual(st.level, 85)
-                    self.assertIsNotNone(st.dpi)
-                    self.assertTrue(st.dpi["canSet"])
-                    self.assertEqual(st.dpi["current"], expected_initial)
-                    self.assertEqual(st.dpi["stages"], [400, 800, 1600, 3200])
-                    self.assertEqual(st.dpi["stageSource"], "onboard")
-                    token = st.dpi["targetToken"]
-                    self.assertEqual(len(token), 64)
+                    self.assertIsNone(st.dpi)
+                    self.assertIsNone(st.dpi_target)
+                    self.assertFalse(fake.wrote_57)
+                    self.assertTrue(fake.sent_features)
+                    self.assertTrue(all(f[0] == M.SHORT_REPORT and f[1] == (M.CMD_STATUS ^ 0xFF) for f in fake.sent_features))
 
-                    res = M.MchoseProvider().set_device_dpi([entry], st.dpi_target, 3200, expected_initial, token)
-                    self.assertTrue(res["success"])
-                    self.assertFalse(res["outcomeUnknown"])
-                    self.assertIsNone(res["error"])
-                    self.assertEqual(res["confirmedDpi"], 3200)
-                    self.assertEqual(res["dpi"]["current"], 3200)
-                    self.assertEqual(res["dpi"]["targetToken"], token)
-                    self.assertEqual(fake.wired_active if is_wired else fake.wireless_active, 3)
-
-    def test_v2_pre_write_refusals_and_post_write_unknown_outcomes(self):
-        entry = self._v2_entry()
+    def test_v2_dpi_capture_and_writes_are_disabled_for_safety(self):
+        entry = self._v2_entry(vendor_id=0x5253, pid=0x1020)
         fake = FakeMchoseV2Device(stages=(400, 800, 1600, 3200), wireless_active=2)
+        forged_target = {
+            "provider": "mchose",
+            "protocol": "v2",
+            "vendor_id": 0x5253,
+            "product_id": 0x1020,
+            "physical_id": entry["physical_id"],
+            "path": entry["path"],
+            "serial_number": "",
+            "stages": [[400, 400], [800, 800], [1600, 1600], [3200, 3200]],
+        }
+        token = M._dpi_token(forged_target)
         with patch.object(M.time, "sleep", lambda *_: None), \
              patch.object(M.hid, "device", side_effect=lambda: fake):
-            dpi, target = M._capture_dpi(entry)
-            token = dpi["targetToken"]
-
-            self.assertEqual(M.set_device_dpi([entry], {"provider": "other"}, 800, 1600, token)["error"], "dpi_invalid_target")
-            self.assertEqual(M.set_device_dpi([entry], target, 800, 1600, "0" * 64)["error"], "dpi_stale_target")
-            self.assertEqual(M.set_device_dpi([entry], target, True, 1600, token)["error"], "dpi_invalid_value")
-            self.assertEqual(M.set_device_dpi([entry], target, 1200, 1600, token)["error"], "dpi_unsupported_value")
-            self.assertEqual(M.set_device_dpi([], target, 800, 1600, token)["error"], "dpi_target_changed")
-            self.assertEqual(M.set_device_dpi([entry], target, 800, 400, token)["error"], "dpi_current_changed")
+            self.assertEqual(M._capture_dpi(entry), (None, None))
+            res = M.set_device_dpi([entry], forged_target, 800, 1600, token)
+            self.assertFalse(res["success"])
+            self.assertFalse(res["outcomeUnknown"])
+            self.assertEqual(res["error"], "dpi_target_changed")
+            self.assertEqual(fake.sent_features, [])
             self.assertFalse(fake.wrote_57)
 
-            # Duplicate stages mark canSet=False
-            dup_fake = FakeMchoseV2Device(stages=(800, 800, 1600), wireless_active=0)
-            with patch.object(M.hid, "device", side_effect=lambda: dup_fake):
-                dup_dpi, dup_target = M._capture_dpi(entry)
-                self.assertFalse(dup_dpi["canSet"])
-                self.assertIsNone(dup_target)
-                self.assertEqual(dup_dpi["error"], "dpi_ambiguous_stages")
-
-            # Short write -> outcomeUnknown=True
-            short_fake = FakeMchoseV2Device(stages=(400, 800, 1600, 3200), wireless_active=2, short_write=True)
-            with patch.object(M.hid, "device", side_effect=lambda: short_fake):
-                res = M.set_device_dpi([entry], target, 800, 1600, token)
-                self.assertFalse(res["success"])
-                self.assertTrue(res["outcomeUnknown"])
-                self.assertEqual(res["error"], "dpi_readback_unconfirmed")
-
-            # Readback mismatch -> outcomeUnknown=True
-            ign_fake = FakeMchoseV2Device(stages=(400, 800, 1600, 3200), wireless_active=2, ignore_write=True)
-            with patch.object(M.hid, "device", side_effect=lambda: ign_fake):
-                res = M.set_device_dpi([entry], target, 800, 1600, token)
-                self.assertFalse(res["success"])
-                self.assertTrue(res["outcomeUnknown"])
-                self.assertEqual(res["error"], "dpi_readback_mismatch")
+    def test_a5_gen1_respects_read_dpi_disabled(self):
+        entry = self._a5_entry()
+        fake = FakeCompXDevice(stages=(400, 800, 1600, 3200), active=1, profile=2, level=66, charging=1)
+        with patch.object(M.time, "sleep", lambda *_: None), \
+             patch.object(M.hid, "device", side_effect=lambda: fake), \
+             patch.object(M.hidlist, "enumerate", side_effect=lambda vid: [entry] if vid == 0x2023 else []):
+            provider = M.MchoseProvider(running=lambda *_: False)
+            provider._read_dpi_enabled = False
+            statuses = provider.poll()
+            self.assertEqual(len(statuses), 1)
+            self.assertEqual((statuses[0].level, statuses[0].charging), (66, True))
+            self.assertIsNone(statuses[0].dpi)
+            self.assertIsNone(statuses[0].dpi_target)
+            # Only the single battery feature request (0x00, 0x83) was sent; zero DPI page/profile reads.
+            self.assertEqual(len(fake.sent_features), 1)
+            self.assertEqual((fake.sent_features[0][5], fake.sent_features[0][6]), (M.A5_PAGE, M.A5_CMD_BATTERY))
 
     def test_a5_gen1_poll_and_set_device_dpi(self):
         entry = self._a5_entry()

@@ -1299,7 +1299,9 @@ class PulsarProvider(Provider):
                 pack = self._device_pack
                 pack_model = bool(pack and pack.loaded and any(
                     entry.provider == self.name and entry.match.matches(d) for entry in pack.entries))
-                dpi, target = (None, None) if pack_model or link8k or strict_r8 else _capture_dpi(d, self._dpi_cache)
+                dpi, target = ((None, None)
+                           if pack_model or link8k or strict_r8 or not getattr(self, "_read_dpi_enabled", True)
+                           else _capture_dpi(d, self._dpi_cache))
                 out.append(DeviceStatus(key, name, level, on_cable, True, "pulsar",
                                         kind="mouse", dpi=dpi, dpi_target=target,
                                         physical_id=d["physical_id"] if strict_r8 else "",

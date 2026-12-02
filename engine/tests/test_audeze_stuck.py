@@ -157,6 +157,16 @@ class ZeroAtPowerOnTests(unittest.TestCase):
         self.dongle.level = 55
         self.assertEqual([s.level for s in self.p.poll()], [55])
 
+    def test_non_ff13_vendor_collection_is_never_opened(self):
+        self.infos = [{"product_id": 0x4B18, "serial_number": "0000000000000000", "path": PATH,
+                       "usage_page": 0xFF00, "usage": 0x0001, "interface_number": 0,
+                       "product_string": "Audeze Maxwell HID"}]
+        opened = []
+        with mock.patch.object(audeze.hid, "device", side_effect=lambda: opened.append(1) or self.dongle):
+            res = self.p.poll()
+        self.assertEqual(opened, [])
+        self.assertEqual([(s.level, s.online) for s in res], [(None, True)])
+
 
 if __name__ == "__main__":
     unittest.main()

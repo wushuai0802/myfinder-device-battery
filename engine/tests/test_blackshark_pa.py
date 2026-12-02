@@ -120,6 +120,35 @@ class PollPaTest(unittest.TestCase):
         res, level, _ = p._poll_pa(("k",), [a, b])
         self.assertEqual((res, level), (razer.STATUS_OK, 78))
 
+    def test_blackshark_v3_and_unknown_headsets_never_fallback_to_pa_probe(self):
+        from unittest.mock import patch
+
+        pa_calls = []
+
+        def fake_pa(*args, **kwargs):
+            pa_calls.append(args)
+            return (razer.STATUS_OK, 50, False)
+
+        entries = [
+            {"vendor_id": 0x1532, "product_id": 0x0A55, "interface_number": 5,
+             "usage_page": 0xFF14, "usage": 1, "path": b"bsv3-xbox",
+             "product_string": "Razer BlackShark V3 Pro Xbox", "serial_number": "SN1"},
+            {"vendor_id": 0x1532, "product_id": 0x0576, "interface_number": 3,
+             "usage_page": 0xFF14, "usage": 1, "path": b"bsv3-pc",
+             "product_string": "Razer BlackShark V3 Pro", "serial_number": "SN2"},
+            {"vendor_id": 0x1532, "product_id": 0x05FE, "interface_number": 3,
+             "usage_page": 0xFF14, "usage": 1, "path": b"bs-future",
+             "product_string": "Razer BlackShark Future Headset", "serial_number": "SN3"},
+        ]
+        p = razer.RazerProvider()
+        with patch.object(razer.hidlist, "enumerate", return_value=entries), \
+             patch.object(p, "_poll_pa", side_effect=fake_pa), \
+             patch.object(p, "_poll_group", return_value=(razer.STATUS_TIMEOUT, None, None, None)), \
+             patch.object(razer.razer_v4, "poll_devices", return_value=[]):
+            out = p.poll()
+        self.assertEqual(out, [])
+        self.assertEqual(pa_calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

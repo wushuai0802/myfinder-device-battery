@@ -203,7 +203,7 @@ DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
     "razer": (0x1532,),
-    "mchose": (0x5253, 0x3837, 0x2023),
+    "mchose": (0x2023,),
     "asus": (0x0B05,),
     "wlmouse": (0x36A7,),
     "lamzu": (0x373E,),
@@ -691,6 +691,7 @@ def reader_child():
                     instances[key] = (provider_class(name)(device_pack=device_pack) if name in ("razer", "pulsar")
                                       else provider_class(name)())
                 provider = instances[key]
+                provider._read_dpi_enabled = command.get("readDpi") is not False
                 if name == "families":
                     if isinstance(command.get("familyMemory"), dict):
                         provider.memory.restore(command["familyMemory"])
@@ -857,6 +858,7 @@ class BatteryEngine:
         # The manager never reads devices; each child command carries the flag
         # (see _reader_command), so this process-wide switch stays untouched here.
         self.probe_families = bool(probe_families)
+        self.read_dpi = True
         self.family_memory = {}
         self._family_user_disabled = {}   # memory key -> user's choice; outranks child snapshots
         self._family_units = {}   # public device id -> (family id, memory unit)
@@ -911,6 +913,7 @@ class BatteryEngine:
         # Carry the immutable startup snapshot, including after child restarts.
         command = dict(command, devicePack=self.device_pack.document) if self.device_pack.loaded else dict(command)
         command["probeFamilies"] = self.probe_families
+        command["readDpi"] = self.read_dpi
         if command.get("provider") == "families":
             command["familyMemory"] = self.family_memory
         return command
@@ -1095,7 +1098,9 @@ class BatteryEngine:
             if previous is None and status.legacy_key:
                 previous = self.previous.get(public_id(status.legacy_key))
             group[key] = normalise(status, previous, now)
-            if group[key].get("dpi", {}) and group[key]["dpi"].get("canSet") and isinstance(getattr(status, "dpi_target", None), dict):
+            if not self.read_dpi:
+                group[key]["dpi"] = None
+            elif group[key].get("dpi", {}) and group[key]["dpi"].get("canSet") and isinstance(getattr(status, "dpi_target", None), dict):
                 self.dpi_targets[key] = dict(status.dpi_target)
             self.provider_by_id[key] = name
             source = getattr(status, "model_source", "") or ""
@@ -1258,7 +1263,7 @@ class BatteryEngine:
         target = self.dpi_targets.get(device_id)
         physical = self.physical_by_id.get(device_id)
         provider = self.provider_by_id.get(device_id)
-        if (self._direct or self.package_smoke or provider not in DPI_PROVIDERS
+        if (self._direct or self.package_smoke or not self.read_dpi or provider not in DPI_PROVIDERS
                 or device.get("modelSource") == "pack"
                 or provider in ("pulsar", "families") and dpi.get("stageSource") != "onboard"
                 or not physical or not target or not device.get("online")
@@ -1311,7 +1316,16 @@ class BatteryEngine:
             return finish("outcome_unknown", unknown=True)
 
     def poll(self, force=False, device_id=None, request_id=0, generation=0, progress=None, park_empty_readers=False,
-             physical_id=None, wait_bluetooth=False):
+             physical_id=None, wait_bluetooth=False, read_dpi=None):
+        if read_dpi is not None:
+            self.read_dpi = bool(read_dpi)
+        if not self.read_dpi:
+            self.dpi_targets.clear()
+            for group in self.by_provider.values():
+                for item in group.values():
+                    item["dpi"] = None
+            for item in self.previous.values():
+                item["dpi"] = None
         self._collect_bluetooth()
         if (not valid_public_target(device_id) or not valid_public_target(physical_id)
                 or device_id is not None and physical_id is not None
@@ -1328,6 +1342,7 @@ class BatteryEngine:
                     if self.device_pack.loaded:
                         self._hidlist.enumerate = lambda vid=0: self.device_pack.select_inventory(provider.name, original(vid))
                     try:
+                        provider._read_dpi_enabled = self.read_dpi
                         if provider.name == "families":
                             provider._force_poll = bool(force)
                         statuses = provider.poll()
@@ -1709,10 +1724,12 @@ def main():
                     result = engine.set_dpi(target, command.get("dpi"), command.get("targetToken"),
                                             command.get("expectedDpi"), request_id, generation)
                 else:
+                    raw_read_dpi = command.get("readDpi")
                     result = engine.poll(force=command.get("force") is True, device_id=target,
                                          request_id=request_id, generation=generation, progress=emit,
                                          park_empty_readers=command.get("parkEmptyReaders") is True, physical_id=physical,
-                                         wait_bluetooth=command.get("parkEmptyReaders") is True)
+                                         wait_bluetooth=command.get("parkEmptyReaders") is True,
+                                         read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None)
                 emit(result)
             except Exception:
                 print(json.dumps({"schema": 2, "requestId": 0, "generation": 0, "complete": True,

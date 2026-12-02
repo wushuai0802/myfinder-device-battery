@@ -421,19 +421,31 @@ class AsusProvider(Provider):
             log.warning("hid.enumerate(asus): %s", e)
             return []
 
+        candidates = [
+            d for d in infos
+            if d["product_id"] in KNOWN
+            and d.get("interface_number") == INTERFACE
+            and (d.get("usage_page") or 0) >= 0xFF00
+            and d.get("output_report_length") in (None, PACKET_LENGTH)
+            and d.get("input_report_length") in (None, PACKET_LENGTH)
+        ]
+        # Prefer the documented ROG vendor collection (0xFF01:0x0001) first and
+        # stop after the first valid reply per physical device so sibling vendor pages are not sprayed.
+        candidates.sort(key=lambda d: ((d.get("usage_page"), d.get("usage")) != (0xFF01, 1),))
+        answered_devices = set()
         found: Dict[str, Tuple[Reading, dict]] = {}
-        for d in infos:
+        for d in candidates:
             pid = d["product_id"]
-            if pid not in KNOWN:
+            dev_key = (pid, d.get("physical_id") or d.get("serial_number") or "")
+            if dev_key in answered_devices:
                 continue
-            if d.get("interface_number") != INTERFACE or d.get("usage_page", 0) < 0xFF00:
-                continue                                 # only the vendor collection
             name, scale = KNOWN[pid]
             self._diag.append(f"[ASUS] {name} pid={pid:04x} usage="
                               f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
             res = self._read(d["path"], scale)
             if res is None:
                 continue
+            answered_devices.add(dev_key)
             self._diag.append(f"  -> {res[2] or str(res[0]) + '%'}{' charging' if res[1] else ''}")
             # the same mouse on the cable and on the receiver: keep the charging reading
             if name not in found or (res[1] and not found[name][0][1]):
@@ -442,7 +454,8 @@ class AsusProvider(Provider):
         out: List[DeviceStatus] = []
         for name, ((level, charging, text), winning_info) in found.items():
             key = "asus:" + name.lower().replace(" ", "-")
-            dpi, dpi_target = _capture_dpi(winning_info)
+            dpi, dpi_target = (_capture_dpi(winning_info) if getattr(self, "_read_dpi_enabled", True)
+                               else (None, None))
             out.append(DeviceStatus(key, name, level, charging, True, "asus", text, kind="mouse",
                                     dpi=dpi, dpi_target=dpi_target))
         return out

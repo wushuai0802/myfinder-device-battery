@@ -166,7 +166,8 @@ class FamiliesProvider(Provider):
                 self._diag.append(f"{family.id}.{name}: {outcome.kind}" + (f" ({outcome.note})" if outcome.note else ""))
                 if outcome.kind == "reading":
                     stamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-                    dpi, dpi_target = self._read_dpi(dev, family, info, unit)
+                    dpi, dpi_target = (self._read_dpi(dev, family, info, unit)
+                                       if getattr(self, "_read_dpi_enabled", True) else (None, None))
                     status = DeviceStatus(
                         f"{NAME}:{family.id}:{physical}",
                         ((info.get("product_string") or "").strip() or device.name) if family.prefer_product_name else device.name, outcome.level, outcome.charging, True, NAME,

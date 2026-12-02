@@ -459,6 +459,8 @@ class RazerProvider(Provider):
     def _read_dpi(self, dev, path: bytes, tid: int) -> None:
         """Best effort, on the handle that just answered the battery query. Whatever happens
         here, the battery card is unaffected."""
+        if not getattr(self, "_read_dpi_enabled", True):
+            return
         info = self._dpi_infos.get(path)
         if not _dpi_eligible(info, self._dpi_pids):
             return
@@ -579,7 +581,9 @@ class RazerProvider(Provider):
                 self._clear_foreign(gkey)
 
         out = blackshark_hyperspeed.poll_devices(hyperspeed_infos)
-        out.extend(razer_v4.poll_devices(viper_infos, build_request))
+        out.extend(razer_v4.poll_devices(
+            viper_infos, build_request, read_dpi=getattr(self, "_read_dpi_enabled", True)
+        ))
         for (pid, serial), ifaces in groups.items():
             pack_entry = self._pack_entries.get(pid)
             name, pref_tid = self._known.get(pid, (None, None))
@@ -601,10 +605,10 @@ class RazerProvider(Provider):
                 # providers/barracuda.py reads.
                 self._diag.append("  skipped: read by the barracuda provider (own PA protocol)")
                 continue
-            if pid in (0x0577, 0x0A55):
-                # BlackShark V3 Pro (PC 0577 / Xbox 0A55) uses its own throttled
-                # FF14:0001 declarative family; never probe it with legacy Feature/PA frames.
-                self._diag.append("  skipped: read by families BlackShark V3 Pro reader")
+            if pid in (0x0576, 0x0577, 0x0579, 0x057A, 0x0A4E, 0x0A55):
+                # BlackShark V3 / V3 Pro (PC / Xbox, dongle & USB-C) use their own
+                # FF14:0001 protocol; never probe them with legacy Feature/PA frames.
+                self._diag.append("  skipped: read by families BlackShark V3 reader")
                 continue
             is_headset = (pack_entry.kind == "headset" if pack_entry
                           else pid in blackshark.PA_PIDS or "blackshark" in name.lower())
@@ -623,11 +627,8 @@ class RazerProvider(Provider):
                 if st is None:
                     st = self._poll_group((pid, serial), ifaces, pref_tid)
             else:
+                # Never fall back to PA remote-mode activation for unknown PIDs.
                 st = self._poll_group((pid, serial), ifaces, pref_tid)
-                if is_headset and (st is None or st[0] != STATUS_OK):
-                    pa = self._poll_pa((pid, serial), ifaces)
-                    if pa is not None and (st is None or pa[0] == STATUS_OK):
-                        st = pa
             if st is None or st[0] != STATUS_OK:
                 self._public_errors.update(self._read_errors or {"no_reply"})
                 # failed poll: the details go to the log once, when the device stops

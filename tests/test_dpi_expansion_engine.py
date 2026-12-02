@@ -20,7 +20,7 @@ class DpiExpansionServerTests(unittest.TestCase):
             "logitech": (0x046D,),
             "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
             "razer": (0x1532,),
-            "mchose": (0x5253, 0x3837, 0x2023),
+            "mchose": (0x2023,),
             "asus": (0x0B05,),
             "wlmouse": (0x36A7,),
             "lamzu": (0x373E,),
@@ -86,7 +86,7 @@ class DpiExpansionServerTests(unittest.TestCase):
         token = "b" * 64
         for provider, vid, pid in (
             ("razer", 0x1532, 0x00C1),
-            ("mchose", 0x5253, 0x1011),
+            ("mchose", 0x2023, 0xF013),
             ("families", 0x260D, 0x1156),
         ):
             with self.subTest(provider=provider):
