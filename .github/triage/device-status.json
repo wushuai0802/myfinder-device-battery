@@ -332,6 +332,12 @@
       "status": "beta",
       "version": "1.4.2-beta.4",
       "note": "初代 ATK N9 Ultra 2.4G 虚拟串口电量读取（请先关闭 ATK HUB），待实机核对。"
+    },
+    "1532:0A55": {
+      "reports": 1,
+      "status": "beta",
+      "version": "1.4.2-beta.5",
+      "note": "雷蛇旋风黑鲨 V3 专业版 Xbox 2.4G 接收器电量读取，待实机核对。"
     }
   }
 }
