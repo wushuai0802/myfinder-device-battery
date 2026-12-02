@@ -229,7 +229,7 @@ namespace AtkBatteryTray {
         internal void UnregisterAll() {
             if (boundHwnd != IntPtr.Zero) {
                 foreach (int id in registeredIds) {
-                    try { DoUnregister(boundHwnd, id); } catch (Exception) { }
+                    try { DoUnregister(boundHwnd, id); } catch (Exception) { /* window handle may already be destroyed */ }
                 }
             }
             registeredIds.Clear();

@@ -37,7 +37,12 @@ namespace AtkBatteryTray {
     internal static class DialogDpi {
         // Reflection keeps the Graphics fallback usable on Frameworks before 4.7.
         static readonly System.Reflection.PropertyInfo deviceDpi=typeof(Control).GetProperty("DeviceDpi");
-        internal static Func<Control,int> DeviceDpiReader=delegate(Control control){return deviceDpi==null?0:(int)deviceDpi.GetValue(control,null);};
+        internal static int DefaultDeviceDpi(Control control){
+            int native=NativeDisplay.DpiForControl(control);
+            if(native>0)return native;
+            return deviceDpi==null?0:(int)deviceDpi.GetValue(control,null);
+        }
+        internal static Func<Control,int> DeviceDpiReader=DefaultDeviceDpi;
         internal static float Scale(Control control){
             // Children may still have their old DPI during layout or reparenting.
             Control window=control.FindForm()??control;
@@ -212,7 +217,7 @@ namespace AtkBatteryTray {
 
     internal class ThemedDialog:Form {
         internal readonly DialogTheme Theme;
-        readonly Font bodyFont,titleFont,descriptionFont,cardTitleFont;
+        Font bodyFont,titleFont,descriptionFont,cardTitleFont;
         Icon ownedWindowIcon;
         // Tests supply physical pixel work areas, independent of the host monitor.
         internal static Func<Control,Rectangle> WorkingAreaProvider=delegate(Control control){
@@ -221,7 +226,8 @@ namespace AtkBatteryTray {
         };
         TableLayoutPanel content,frame;Panel viewport;Control buttons;
         Func<int,int> minimumContentHeight,preferredContentHeight;
-        Size preferredClientSize;Rectangle lastWorkArea;bool fitting,layingOut,loaded,scaling,movingOrSizing;
+        Size preferredClientSize,baseLogicalClientSize;Rectangle lastWorkArea;bool fitting,layingOut,loaded,scaling,movingOrSizing;
+        float appliedDpiScale=1f,appliedFontScale=1f;
         internal ThemedDialog():this(Style.Dark){}
         internal ThemedDialog(bool dark){
             Theme=new DialogTheme(dark);
@@ -242,7 +248,7 @@ namespace AtkBatteryTray {
             var accept=AcceptButton;var cancel=CancelButton;var active=ActiveControl;
             content=body;buttons=buttonBar;minimumContentHeight=minimum;preferredContentHeight=preferred;
             if(VisualDesign.LargeFont)ClientSize=new Size((int)Math.Round(ClientSize.Width*VisualDesign.DialogScale),(int)Math.Round(ClientSize.Height*VisualDesign.DialogScale));
-            preferredClientSize=ClientSize;StartPosition=FormStartPosition.Manual;
+            preferredClientSize=ClientSize;baseLogicalClientSize=ClientSize;StartPosition=FormStartPosition.Manual;
             content.Controls.Remove(buttons);content.RowStyles.RemoveAt(content.RowStyles.Count-1);content.RowCount--;
             Controls.Remove(content);content.Dock=DockStyle.None;content.Anchor=AnchorStyles.Top|AnchorStyles.Left;
             viewport=new Panel {Name="DialogContentViewport",Dock=DockStyle.Fill,Margin=Padding.Empty};
@@ -294,7 +300,37 @@ namespace AtkBatteryTray {
                 }
             }finally{layingOut=false;}
         }
-        protected override void OnLoad(EventArgs e){loaded=true;FitToWorkingArea(true);base.OnLoad(e);}
+        static void ReplaceDialogFonts(Control root,Font oldBody,Font newBody,Font oldTitle,Font newTitle,Font oldCard,Font newCard,Font oldDesc,Font newDesc){
+            if(ReferenceEquals(root.Font,oldBody))root.Font=newBody;
+            else if(ReferenceEquals(root.Font,oldTitle))root.Font=newTitle;
+            else if(ReferenceEquals(root.Font,oldCard))root.Font=newCard;
+            else if(ReferenceEquals(root.Font,oldDesc))root.Font=newDesc;
+            foreach(Control child in root.Controls)ReplaceDialogFonts(child,oldBody,newBody,oldTitle,newTitle,oldCard,newCard,oldDesc,newDesc);
+        }
+        internal void ApplyDpiScale(float targetScale){
+            targetScale=Math.Max(1f,targetScale);
+            bool needFonts=Math.Abs(targetScale-appliedFontScale)>=0.01f;
+            bool needScale=Math.Abs(targetScale-appliedDpiScale)>=0.01f;
+            if(!needFonts&&!needScale)return;
+            if(needFonts){
+                var oldBody=bodyFont;var oldTitle=titleFont;var oldCard=cardTitleFont;var oldDesc=descriptionFont;
+                bodyFont=new Font("Microsoft YaHei UI",VisualDesign.BodyFontSize*targetScale,FontStyle.Regular,GraphicsUnit.Pixel);
+                titleFont=new Font("Microsoft YaHei UI",VisualDesign.DialogTitleFontSize*targetScale,FontStyle.Bold,GraphicsUnit.Pixel);
+                cardTitleFont=new Font("Microsoft YaHei UI",VisualDesign.DeviceNameFontSize*targetScale,FontStyle.Bold,GraphicsUnit.Pixel);
+                descriptionFont=new Font("Microsoft YaHei UI",VisualDesign.SubtitleFontSize*targetScale,FontStyle.Regular,GraphicsUnit.Pixel);
+                ReplaceDialogFonts(this,oldBody,bodyFont,oldTitle,titleFont,oldCard,cardTitleFont,oldDesc,descriptionFont);
+                appliedFontScale=targetScale;
+                if(oldBody!=null)oldBody.Dispose();
+                if(oldTitle!=null)oldTitle.Dispose();
+                if(oldCard!=null)oldCard.Dispose();
+                if(oldDesc!=null)oldDesc.Dispose();
+            }
+            if(needScale){
+                float ratio=targetScale/appliedDpiScale;
+                Scale(new SizeF(ratio,ratio));
+            }
+        }
+        protected override void OnLoad(EventArgs e){loaded=true;ApplyDpiScale(DialogDpi.Scale(this));FitToWorkingArea(true);base.OnLoad(e);}
         protected override void OnShown(EventArgs e){
             base.OnShown(e);LayoutClientArea();DialogVisibility.EnsureShown(this);
             ClearInitialReadOnlySelection(this);
@@ -316,7 +352,11 @@ namespace AtkBatteryTray {
             bool wasScaling=scaling;scaling=true;
             try{
                 base.ScaleControl(factor,specified);
-                preferredClientSize=new Size((int)Math.Round(preferredClientSize.Width*factor.Width),(int)Math.Round(preferredClientSize.Height*factor.Height));
+                if(factor.Width>0)appliedDpiScale*=factor.Width;
+                if(baseLogicalClientSize.Width>0&&baseLogicalClientSize.Height>0)
+                    preferredClientSize=new Size((int)Math.Round(baseLogicalClientSize.Width*appliedDpiScale),(int)Math.Round(baseLogicalClientSize.Height*appliedDpiScale));
+                else
+                    preferredClientSize=new Size((int)Math.Round(preferredClientSize.Width*factor.Width),(int)Math.Round(preferredClientSize.Height*factor.Height));
             }finally{scaling=wasScaling;}
         }
         void ConstrainNativeBounds(){
@@ -338,7 +378,12 @@ namespace AtkBatteryTray {
             // completed position to the destination work area.
             if(message.Msg==0x0232){movingOrSizing=false;ConstrainNativeBounds();} // WM_EXITSIZEMOVE
             // WM_DPICHANGED also covers Framework configurations without automatic DPI events.
-            if(message.Msg==0x02E0&&loaded)FitToWorkingArea(true);
+            if(message.Msg==0x02E0&&loaded){
+                int msgDpi=(int)(message.WParam.ToInt64()&0xFFFF);
+                float nextScale=(DialogDpi.DeviceDpiReader==DialogDpi.DefaultDeviceDpi&&msgDpi>=96)?(msgDpi/96f):DialogDpi.Scale(this);
+                ApplyDpiScale(nextScale);
+                FitToWorkingArea(true);
+            }
             // Run after WinForms has consumed both WM_MOVE and WM_SIZE, rather
             // than correcting an intermediate ClientSizeChanged notification.
             if(message.Msg==0x0047)ConstrainNativeBounds(); // WM_WINDOWPOSCHANGED

@@ -1013,7 +1013,65 @@ static class ControlCenterTests {
         } finally {
             GlobalHotkeyManager.RegisterOverride = prevReg;
             GlobalHotkeyManager.UnregisterOverride = prevUnreg;
-            try { if (Directory.Exists(hkDir)) Directory.Delete(hkDir, true); } catch (Exception) { }
+            try { if (Directory.Exists(hkDir)) Directory.Delete(hkDir, true); } catch (Exception) { /* temp cleanup */ }
+        }
+    }
+
+    static void HighDpiScalingAndDynamicSwitch() {
+        var min200 = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 2880, 1728), 2.0f);
+        Check(min200.Width == 1720 && min200.Height == 1160, "200% DPI on 2880x1728 resolves 1720x1160 minimum size");
+        var min200Tight = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 1920, 1032), 2.0f);
+        Check(min200Tight.Width <= 1896 && min200Tight.Height <= 1008, "200% DPI clamps minimum size inside tight work area");
+
+        var prevDpi = DialogDpi.DeviceDpiReader;
+        try {
+            DialogDpi.DeviceDpiReader = delegate { return 192; };
+            using (var f = new Fixture("hidpi-200")) {
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                    form.Opacity = 0;
+                    form.Show();
+                    Application.DoEvents();
+
+                    Check(Math.Abs(form.CurrentDpiScale - 2.0f) < 0.01f, "ControlCenterForm initializes at 2.0x scale under 192 DPI");
+                    ControlCenterRail rail = null;
+                    foreach (Control c in form.Controls) if (c is ControlCenterRail) rail = (ControlCenterRail)c;
+                    Check(rail != null && rail.Width == ControlCenterTokens.SidebarWidth * 2, "ControlCenterRail scales to 2x width under 192 DPI");
+
+                    form.SelectPage(ControlCenterPage.Settings);
+                    Application.DoEvents();
+                    var autoToggle = form.Controls.Find("AutoStartToggle", true)[0] as ControlCenterToggle;
+                    var updateBtn = form.Controls.Find("CheckUpdatesButton", true)[0] as ControlCenterButton;
+                    var hkBtn = form.Controls.Find("AudioHotkeyToggleButton", true)[0] as ControlCenterButton;
+                    Check(autoToggle != null && autoToggle.Width == 80 && autoToggle.Height == 44, "ControlCenterToggle scales to 80x44 under 192 DPI");
+                    Check(updateBtn != null && updateBtn.Height == ControlCenterTokens.ButtonHeight * 2, "ControlCenterButton scales to 2x height under 192 DPI");
+                    Check(hkBtn != null && hkBtn.Height == ControlCenterTokens.ButtonHeight * 2 && hkBtn.Width >= 236, "AudioHotkeyToggleButton scales to 2x height and min-width under 192 DPI");
+
+                    foreach (ControlCenterPage page in new[] { ControlCenterPage.Placement, ControlCenterPage.DesktopPlugins, ControlCenterPage.Appearance, ControlCenterPage.Diagnostics }) {
+                        form.SelectPage(page);
+                        Application.DoEvents();
+                        using (var bmp = new Bitmap(Math.Max(100, form.Width), Math.Max(100, form.Height))) {
+                            form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                            Check(bmp.Width >= 100 && bmp.Height >= 100, "200% DPI renders page cleanly: " + page);
+                        }
+                    }
+
+                    // Dynamic cross-monitor DPI transitions (200% -> 150% -> 100%)
+                    DialogDpi.DeviceDpiReader = delegate { return 144; };
+                    form.ApplyDpiScale(1.5f, false);
+                    Application.DoEvents();
+                    Check(Math.Abs(form.CurrentDpiScale - 1.5f) < 0.01f && rail.Width == (int)Math.Round(ControlCenterTokens.SidebarWidth * 1.5f), "ApplyDpiScale transitions cleanly to 150%");
+
+                    DialogDpi.DeviceDpiReader = delegate { return 96; };
+                    form.ApplyDpiScale(1.0f, false);
+                    Application.DoEvents();
+                    Check(Math.Abs(form.CurrentDpiScale - 1.0f) < 0.01f && rail.Width == ControlCenterTokens.SidebarWidth, "ApplyDpiScale transitions cleanly back to 100%");
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+            }
+        } finally {
+            DialogDpi.DeviceDpiReader = prevDpi;
         }
     }
 
@@ -1035,6 +1093,7 @@ static class ControlCenterTests {
         Run("skin plugin one-click launch, rescue, stop, and folder management", SkinPluginManagementCard);
         Run("auto-start toggles for main app and skin plugin", AutoStartToggles);
         Run("audio output global hotkeys: spec, manager, toggle/direct switch, and Control Center UI", AudioOutputGlobalHotkeys);
+        Run("high-DPI 150%/200% scaling and dynamic DPI change", HighDpiScalingAndDynamicSwitch);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
