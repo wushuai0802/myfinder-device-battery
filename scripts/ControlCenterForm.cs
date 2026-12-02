@@ -1977,6 +1977,7 @@ namespace AtkBatteryTray {
 
             ApplyChromeColors();
             RebuildCurrentPage();
+            Deactivate += delegate { if (capturingHotkeySlot != null) StopHotkeyCapture(true); };
         }
 
         float ResolveInitialDpiScale() {
@@ -1992,6 +1993,8 @@ namespace AtkBatteryTray {
         internal string SelectedDeviceKey { get { return selectedDeviceKey; } }
         internal Func<string, string> BrowseInstallDirectory { get; set; }
         readonly ToolTip installTip = new ToolTip();
+        string capturingHotkeySlot;
+        ControlCenterButton capturingHotkeyButton;
 
         void LoadTheme() {
             dark = Style.Dark;
@@ -2092,6 +2095,7 @@ namespace AtkBatteryTray {
         internal void ApplyDpiScale(float nextScale, bool rescaleBounds) {
             nextScale = Math.Max(1f, nextScale);
             if (Math.Abs(nextScale - uiScale) < 0.01f) return;
+            StopHotkeyCapture(false);
             float ratio = nextScale / uiScale;
             uiScale = nextScale;
             Font[] oldFonts = RebuildFonts();
@@ -2170,13 +2174,25 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e) {
+            StopHotkeyCapture(false);
             PersistBounds();
             closing = true;
             noticeTimer.Stop();
             base.OnFormClosing(e);
         }
 
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData) {
+            if (capturingHotkeySlot != null) {
+                return HandleHotkeyCaptureKey(keyData, NativeDisplay.IsWinKeyPressed());
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
         protected override void OnKeyDown(KeyEventArgs e) {
+            if (capturingHotkeySlot != null) {
+                e.Handled = true;
+                return;
+            }
             if (e.KeyCode == Keys.Escape) {
                 e.Handled = true;
                 Close();
@@ -2186,6 +2202,7 @@ namespace AtkBatteryTray {
         }
 
         internal void SelectPage(ControlCenterPage page) {
+            StopHotkeyCapture(false);
             currentPage = page;
             rail.SelectedPage = page;
             RebuildCurrentPage(true);
@@ -2200,7 +2217,7 @@ namespace AtkBatteryTray {
                 return;
             }
             if (rebuilding) return;
-            if (ActiveControl is TextBox) {
+            if (ActiveControl is TextBox || capturingHotkeySlot != null) {
                 deferredDataRefresh = true;
                 return;
             }
@@ -2218,6 +2235,7 @@ namespace AtkBatteryTray {
                 return;
             }
             if (rebuilding) return;
+            StopHotkeyCapture(false);
             LoadTheme();
             Font[] oldFonts = RebuildFonts();
             try {
@@ -2251,6 +2269,14 @@ namespace AtkBatteryTray {
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
             sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
             sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|');
+            if (pref.AudioHotkeys != null) {
+                sb.Append("hk:").Append(pref.AudioHotkeys.ToggleOutput ?? "").Append('|')
+                  .Append(pref.AudioHotkeys.SwitchSpeaker ?? "").Append('|')
+                  .Append(pref.AudioHotkeys.SwitchHeadset ?? "").Append('|')
+                  .Append(owner.AudioHotkeyError("toggle") ?? "").Append('|')
+                  .Append(owner.AudioHotkeyError("speaker") ?? "").Append('|')
+                  .Append(owner.AudioHotkeyError("headset") ?? "").Append('|');
+            }
             if (owner.Audio != null) {
                 sb.Append("aout:").Append(owner.Audio.ActiveOutput ?? "").Append('|').Append(owner.Audio.ConsoleOutputId ?? "").Append('|')
                   .Append(owner.Audio.SpeakerId ?? "").Append('|').Append(owner.Audio.SpeakerName ?? "").Append('|')
@@ -4141,6 +4167,10 @@ namespace AtkBatteryTray {
             audioRows.Add(CreateAudioBindingRow("扬声器按钮", "speaker", pref.SpeakerEndpointId, "AudioBindSpeakerRow", "AudioBindSpeakerButton", true));
             audioRows.Add(CreateAudioBindingRow("耳机按钮", "headset", pref.HeadsetEndpointId, "AudioBindHeadsetRow", "AudioBindHeadsetButton", true));
             audioRows.Add(CreateAudioBindingRow("麦克风按钮", "microphone", pref.MicrophoneEndpointId, "AudioBindMicrophoneRow", "AudioBindMicrophoneButton", true));
+            var hotkeys = pref.AudioHotkeys ?? new AudioHotkeySettings();
+            audioRows.Add(CreateAudioHotkeyRow("切换扬声器 / 耳机快捷键", "在扬声器与耳机之间来回切换默认音频输出", "toggle", hotkeys.ToggleOutput, "AudioHotkeyToggleRow", "AudioHotkeyToggleButton", true));
+            audioRows.Add(CreateAudioHotkeyRow("切换至扬声器快捷键", "单独一键将默认音频输出切换至扬声器", "speaker", hotkeys.SwitchSpeaker, "AudioHotkeySpeakerRow", "AudioHotkeySpeakerButton", true));
+            audioRows.Add(CreateAudioHotkeyRow("切换至耳机快捷键", "单独一键将默认音频输出切换至耳机", "headset", hotkeys.SwitchHeadset, "AudioHotkeyHeadsetRow", "AudioHotkeyHeadsetButton", true));
 
             var audioActBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
             var refreshAudioBtn = CreateActionButton("刷新列表", delegate {
@@ -4377,8 +4407,137 @@ namespace AtkBatteryTray {
             return row;
         }
 
+        void BeginHotkeyCapture(string slot, ControlCenterButton btn) {
+            if (capturingHotkeySlot == slot) {
+                StopHotkeyCapture(true);
+                return;
+            }
+            StopHotkeyCapture(false);
+            capturingHotkeySlot = slot;
+            capturingHotkeyButton = btn;
+            owner.SetAudioHotkeysSuspended(true);
+            if (btn != null && !btn.IsDisposed) {
+                btn.Text = "按下快捷键…";
+                btn.AccessibleName = "按下快捷键，按 Esc 取消";
+                btn.Focus();
+                btn.Invalidate();
+            }
+            ShowNotice("请按下全局快捷键组合（如 Ctrl+Alt+S 或 F9；Esc 取消，Backspace 清除）");
+        }
+
+        void StopHotkeyCapture(bool restoreUi) {
+            string prevSlot = capturingHotkeySlot;
+            var prevBtn = capturingHotkeyButton;
+            capturingHotkeySlot = null;
+            capturingHotkeyButton = null;
+            if (prevSlot != null) {
+                owner.SetAudioHotkeysSuspended(false);
+                if (restoreUi && prevBtn != null && !prevBtn.IsDisposed) {
+                    var hk = DeviceSettings.Current.AudioHotkeys ?? new AudioHotkeySettings();
+                    string current = hk.ForSlot(prevSlot);
+                    prevBtn.Text = String.IsNullOrEmpty(current) ? "未设置" : current;
+                    prevBtn.AccessibleName = prevBtn.Text;
+                    prevBtn.Invalidate();
+                }
+                if (deferredDataRefresh && !closing && !IsDisposed) RefreshData();
+            }
+        }
+
+        internal bool HandleHotkeyCaptureKey(Keys keyData, bool winDown) {
+            string slot = capturingHotkeySlot;
+            if (slot == null) return false;
+            Keys keyCode = keyData & Keys.KeyCode;
+            if (keyCode == Keys.Escape) {
+                StopHotkeyCapture(true);
+                ShowNotice("已取消快捷键录制");
+                return true;
+            }
+            bool noMods = (keyData & (Keys.Control | Keys.Alt | Keys.Shift)) == Keys.None && !winDown;
+            if (noMods && (keyCode == Keys.Back || keyCode == Keys.Delete)) {
+                StopHotkeyCapture(false);
+                SaveAudioHotkey(slot, null);
+                return true;
+            }
+            if (GlobalHotkeySpec.IsModifierOnly(keyCode)) {
+                return true;
+            }
+            ParsedHotkey parsed;
+            string err;
+            if (!GlobalHotkeySpec.TryFromKeyEvent(keyData, winDown, out parsed, out err)) {
+                ShowNotice(err);
+                return true;
+            }
+            var cur = DeviceSettings.Current.AudioHotkeys ?? new AudioHotkeySettings();
+            foreach (string other in new[] { "toggle", "speaker", "headset" }) {
+                if (other == slot) continue;
+                string existing = cur.ForSlot(other);
+                if (!String.IsNullOrEmpty(existing) && String.Equals(existing, parsed.Canonical, StringComparison.OrdinalIgnoreCase)) {
+                    ShowNotice("快捷键 " + parsed.Canonical + " 已用于另一项音源切换，请更换组合");
+                    return true;
+                }
+            }
+            StopHotkeyCapture(false);
+            SaveAudioHotkey(slot, parsed.Canonical);
+            return true;
+        }
+
+        void SaveAudioHotkey(string slot, string canonical) {
+            UpdatePreference(delegate(AudioBindings p) {
+                if (p.AudioHotkeys == null) p.AudioHotkeys = new AudioHotkeySettings();
+                p.AudioHotkeys.SetSlot(slot, canonical);
+            });
+            if (String.IsNullOrEmpty(canonical)) {
+                ShowNotice("已清除该项音源切换快捷键");
+            } else {
+                string regErr = owner.AudioHotkeyError(slot);
+                ShowNotice(String.IsNullOrEmpty(regErr)
+                    ? "已设置全局快捷键：" + canonical
+                    : "已保存 " + canonical + "，但" + regErr);
+            }
+        }
+
+        Control CreateAudioHotkeyRow(string title, string defaultDesc, string slot, string currentKey, string rowName, string btnName, bool topBorder) {
+            string regErr = owner.AudioHotkeyError(slot);
+            string subtitle = !String.IsNullOrEmpty(regErr)
+                ? "注册失败：" + regErr + " · 点击右侧重新录入"
+                : !String.IsNullOrEmpty(currentKey)
+                    ? defaultDesc + "（当前：" + currentKey + "）"
+                    : defaultDesc + " · 点击右侧录入";
+
+            var box = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
+            ControlCenterButton captureBtn = null;
+            string btnLabel = String.IsNullOrEmpty(currentKey) ? "未设置" : currentKey;
+            captureBtn = new ControlCenterButton(btnLabel, palette, dark, subFont, String.IsNullOrEmpty(currentKey) ? ControlCenterButtonVariant.Secondary : ControlCenterButtonVariant.Primary, null, uiScale);
+            captureBtn.Name = btnName;
+            captureBtn.Width = Math.Max(S(118), captureBtn.Width);
+            captureBtn.Margin = new Padding(0, 0, String.IsNullOrEmpty(currentKey) ? 0 : S(6), 0);
+            captureBtn.Click += delegate { BeginHotkeyCapture(slot, captureBtn); };
+            captureBtn.LostFocus += delegate {
+                if (capturingHotkeySlot == slot) StopHotkeyCapture(true);
+            };
+            box.Controls.Add(captureBtn);
+
+            if (!String.IsNullOrEmpty(currentKey)) {
+                var clearBtn = CreateActionButton("清除", delegate {
+                    StopHotkeyCapture(false);
+                    SaveAudioHotkey(slot, null);
+                });
+                clearBtn.Name = btnName + "Clear";
+                clearBtn.Margin = Padding.Empty;
+                box.Controls.Add(clearBtn);
+            }
+            box.PerformLayout();
+            var sz = box.GetPreferredSize(Size.Empty);
+            box.Size = new Size(Math.Max(S(120), sz.Width + S(4)), Math.Max(S(ControlCenterTokens.ButtonHeight), sz.Height));
+
+            var row = CreateSettingRow(title, subtitle, box, topBorder);
+            row.Name = rowName;
+            return row;
+        }
+
         protected override void Dispose(bool disposing) {
             if (disposing) {
+                StopHotkeyCapture(false);
                 noticeTimer.Dispose();
                 ClearPickerMenu();
                 pickerMenu.Dispose();

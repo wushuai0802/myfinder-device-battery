@@ -834,6 +834,189 @@ static class ControlCenterTests {
         }
     }
 
+    static void AudioOutputGlobalHotkeys() {
+        // 1. Parser & safety guardrails
+        ParsedHotkey parsed;
+        string err;
+        Check(GlobalHotkeySpec.TryParse("ctrl+alt+s", out parsed) && parsed.Canonical == "Ctrl+Alt+S" && parsed.Modifiers == (GlobalHotkeySpec.ModControl | GlobalHotkeySpec.ModAlt) && parsed.VirtualKey == (uint)Keys.S,
+            "GlobalHotkeySpec normalizes Ctrl+Alt+S");
+        Check(GlobalHotkeySpec.TryParse("f9", out parsed) && parsed.Canonical == "F9" && parsed.Modifiers == 0 && parsed.VirtualKey == (uint)Keys.F9,
+            "GlobalHotkeySpec allows bare function key F9");
+        Check(GlobalHotkeySpec.TryParse("Ctrl+Num+", out parsed) && parsed.Canonical == "Ctrl+Num+",
+            "GlobalHotkeySpec supports Ctrl+Num+");
+        Check(!GlobalHotkeySpec.TryBuild(0, Keys.A, out parsed, out err), "bare letter A is rejected");
+        Check(!GlobalHotkeySpec.TryBuild(GlobalHotkeySpec.ModShift, Keys.A, out parsed, out err), "Shift+A alone is rejected");
+        Check(!GlobalHotkeySpec.TryBuild(GlobalHotkeySpec.ModAlt, Keys.F4, out parsed, out err), "reserved Alt+F4 is rejected");
+        Check(!GlobalHotkeySpec.TryBuild(GlobalHotkeySpec.ModControl | GlobalHotkeySpec.ModAlt, Keys.Delete, out parsed, out err), "reserved Ctrl+Alt+Delete is rejected");
+        Check(!GlobalHotkeySpec.TryBuild(GlobalHotkeySpec.ModWin, Keys.L, out parsed, out err), "reserved Win+L is rejected");
+        Check(!GlobalHotkeySpec.TryBuild(GlobalHotkeySpec.ModWin | GlobalHotkeySpec.ModShift, Keys.S, out parsed, out err), "reserved Win+Shift+S is rejected");
+        Check(!GlobalHotkeySpec.TryBuild(0, Keys.F12, out parsed, out err), "debugger-reserved F12 is rejected");
+        Check(!GlobalHotkeySpec.TryBuild(GlobalHotkeySpec.ModControl, Keys.F12, out parsed, out err), "debugger-reserved Ctrl+F12 is rejected");
+        Check(!GlobalHotkeySpec.TryBuild(0, Keys.Escape, out parsed, out err), "Escape is rejected");
+
+        // 2. Settings round-trip, deduplication, and malformed JSON resilience
+        string hkDir = Path.Combine(output, "audio-hotkeys-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(hkDir);
+        string hkFile = Path.Combine(hkDir, "audio-settings.json");
+        var cfg = new AudioBindings();
+        cfg.AudioHotkeys.ToggleOutput = "ctrl+alt+s";
+        cfg.AudioHotkeys.SwitchSpeaker = "Ctrl+Alt+S"; // duplicate of toggle -> cleared by Normalize
+        cfg.AudioHotkeys.SwitchHeadset = "f10";
+        DeviceSettings.SaveBindings(hkFile, cfg);
+        var loaded = DeviceSettings.LoadBindings(hkFile);
+        Check(loaded.AudioHotkeys != null && loaded.AudioHotkeys.ToggleOutput == "Ctrl+Alt+S" && loaded.AudioHotkeys.SwitchSpeaker == null && loaded.AudioHotkeys.SwitchHeadset == "F10",
+            "AudioHotkeys round-trips normalized values and deduplicates conflicting slots");
+
+        string badFile = Path.Combine(hkDir, "audio-settings-bad.json");
+        File.WriteAllText(badFile, "{\"SchemaVersion\":1,\"Theme\":\"dark\",\"AudioHotkeys\":123}", System.Text.Encoding.UTF8);
+        var recovered = DeviceSettings.LoadBindings(badFile);
+        Check(recovered.Theme == "dark" && recovered.AudioHotkeys != null && recovered.AudioHotkeys.ToggleOutput == null,
+            "malformed AudioHotkeys JSON node does not discard other settings");
+
+        // 3. GlobalHotkeyManager registration, MOD_NOREPEAT, conflict reporting, suspend/resume & dispose
+        var regCalls = new List<string>();
+        var unregCalls = new List<int>();
+        var prevReg = GlobalHotkeyManager.RegisterOverride;
+        var prevUnreg = GlobalHotkeyManager.UnregisterOverride;
+        try {
+            GlobalHotkeyManager.RegisterOverride = delegate(IntPtr h, int id, uint mods, uint vk) {
+                regCalls.Add(id + ":" + mods + ":" + vk);
+                if (id == GlobalHotkeyManager.IdSwitchSpeaker) return false; // simulate occupied by another app
+                return true;
+            };
+            GlobalHotkeyManager.UnregisterOverride = delegate(IntPtr h, int id) {
+                unregCalls.Add(id);
+                return true;
+            };
+            using (var mgr = new GlobalHotkeyManager()) {
+                var s = new AudioHotkeySettings { ToggleOutput = "Ctrl+Alt+S", SwitchSpeaker = "F9", SwitchHeadset = "F10" };
+                mgr.Apply(new IntPtr(1234), s);
+                Check(mgr.IsRegistered(GlobalHotkeyManager.IdToggleOutput) && !mgr.IsRegistered(GlobalHotkeyManager.IdSwitchSpeaker) && mgr.IsRegistered(GlobalHotkeyManager.IdSwitchHeadset),
+                    "GlobalHotkeyManager registers available hotkeys and isolates occupied slot");
+                Check(!String.IsNullOrEmpty(mgr.ErrorFor("speaker")) && mgr.ErrorFor("toggle") == null && mgr.ErrorFor("headset") == null,
+                    "GlobalHotkeyManager reports conflict error for occupied slot only");
+                Check(regCalls.Exists(delegate(string r) { return r.StartsWith(GlobalHotkeyManager.IdToggleOutput + ":" + ((GlobalHotkeySpec.ModControl | GlobalHotkeySpec.ModAlt | GlobalHotkeySpec.ModNoRepeat)) + ":"); }),
+                    "GlobalHotkeyManager always passes MOD_NOREPEAT");
+                mgr.SetSuspended(true);
+                Check(!mgr.IsRegistered(GlobalHotkeyManager.IdToggleOutput) && unregCalls.Contains(GlobalHotkeyManager.IdToggleOutput),
+                    "SetSuspended(true) unregisters active hotkeys during capture");
+                mgr.SetSuspended(false);
+                Check(mgr.IsRegistered(GlobalHotkeyManager.IdToggleOutput) && mgr.IsRegistered(GlobalHotkeyManager.IdSwitchHeadset),
+                    "SetSuspended(false) restores hotkeys after capture");
+            }
+            Check(unregCalls.Contains(GlobalHotkeyManager.IdSwitchHeadset), "Dispose unregisters active hotkeys");
+
+            // 4. TrayContext ToggleAudioOutput & HandleAudioHotkey dispatch
+            var switchedTargets = new List<string>();
+            string currentOut = "speaker";
+            Func<AudioReading> makeAudio = delegate {
+                return new AudioReading {
+                    ActiveOutput = currentOut,
+                    SpeakerAvailable = true,
+                    HeadsetAvailable = true,
+                    MicrophoneAvailable = true,
+                    SpeakerId = "ep-spk",
+                    HeadsetId = "ep-hs",
+                    MicrophoneId = "ep-mic",
+                    SpeakerName = "桌面扬声器",
+                    HeadsetName = "无线耳机",
+                    OperationSucceeded = true,
+                    TimestampUtc = DateTime.UtcNow
+                };
+            };
+            using (var ctx = new TrayContext(
+                false,
+                delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 90, TimestampUtc = DateTime.UtcNow } }; },
+                delegate(int st) { return SampleDpi(); },
+                delegate { return new HeadsetReading { Connected = true, ConnectionVerified = true, Percent = 75, TimestampUtc = DateTime.UtcNow, ConnectionTimestampUtc = DateTime.UtcNow }; },
+                makeAudio,
+                false,
+                delegate(string ep) {
+                    string t = ep == "ep-hs" ? "headset" : "speaker";
+                    switchedTargets.Add(t);
+                    currentOut = t;
+                    return makeAudio();
+                },
+                null, null, null,
+                delegate(AudioCommand cmd) {
+                    if (cmd.Operation == "output") {
+                        string t = cmd.Target ?? (cmd.Endpoint == "ep-hs" ? "headset" : "speaker");
+                        switchedTargets.Add(t);
+                        currentOut = t;
+                    }
+                    return makeAudio();
+                })) {
+                // Verify cold-start hotkey press when Audio == null triggers a read and executes once audio arrives
+                ctx.Audio = null;
+                ctx.HandleAudioHotkey(GlobalHotkeyManager.IdToggleOutput);
+                var deadline = DateTime.UtcNow.AddSeconds(2);
+                while (switchedTargets.Count < 1 && DateTime.UtcNow < deadline) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
+                Check(switchedTargets.Count >= 1 && switchedTargets[0] == "headset", "cold-start toggle hotkey queues read and switches speaker -> headset");
+
+                ctx.HandleAudioHotkey(GlobalHotkeyManager.IdToggleOutput);
+                deadline = DateTime.UtcNow.AddSeconds(2);
+                while (switchedTargets.Count < 2 && DateTime.UtcNow < deadline) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
+                Check(switchedTargets.Count >= 2 && switchedTargets[1] == "speaker", "toggle hotkey switches headset -> speaker");
+
+                ctx.HandleAudioHotkey(GlobalHotkeyManager.IdSwitchHeadset);
+                deadline = DateTime.UtcNow.AddSeconds(2);
+                while (switchedTargets.Count < 3 && DateTime.UtcNow < deadline) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
+                Check(switchedTargets.Count >= 3 && switchedTargets[2] == "headset", "direct headset hotkey selects headset");
+
+                ctx.HandleAudioHotkey(GlobalHotkeyManager.IdSwitchSpeaker);
+                deadline = DateTime.UtcNow.AddSeconds(2);
+                while (switchedTargets.Count < 4 && DateTime.UtcNow < deadline) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
+                Check(switchedTargets.Count >= 4 && switchedTargets[3] == "speaker", "direct speaker hotkey selects speaker");
+            }
+
+            // 5. Control Center Settings page UI capture, duplicate guard, Esc non-close, and clear
+            using (var f = new Fixture("audio-hotkeys-ui"))
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Settings, delegate { }, delegate { })) {
+                form.Opacity = 0;
+                form.Show();
+                Application.DoEvents();
+
+                var toggleBtn = form.Controls.Find("AudioHotkeyToggleButton", true)[0] as ControlCenterButton;
+                Check(toggleBtn != null && toggleBtn.Text == "未设置", "AudioHotkeyToggleButton starts unset");
+                toggleBtn.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(toggleBtn, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(toggleBtn.Text == "按下快捷键…", "clicking hotkey button enters capture mode");
+                Check(form.HandleHotkeyCaptureKey(Keys.Control | Keys.Alt | Keys.S, false), "capturing Ctrl+Alt+S succeeds");
+                Application.DoEvents();
+                Check(DeviceSettings.Current.AudioHotkeys.ToggleOutput == "Ctrl+Alt+S", "captured toggle hotkey persists in settings");
+
+                var spkBtn = form.Controls.Find("AudioHotkeySpeakerButton", true)[0] as ControlCenterButton;
+                spkBtn.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(spkBtn, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(form.HandleHotkeyCaptureKey(Keys.Control | Keys.Alt | Keys.S, false), "duplicate hotkey is intercepted");
+                Check(DeviceSettings.Current.AudioHotkeys.SwitchSpeaker == null, "duplicate hotkey does not overwrite speaker slot");
+                Check(form.HandleHotkeyCaptureKey(Keys.F9, false), "valid non-duplicate F9 binds speaker slot");
+                Application.DoEvents();
+                Check(DeviceSettings.Current.AudioHotkeys.SwitchSpeaker == "F9", "F9 persisted to SwitchSpeaker");
+
+                var hsBtn = form.Controls.Find("AudioHotkeyHeadsetButton", true)[0] as ControlCenterButton;
+                hsBtn.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(hsBtn, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(form.HandleHotkeyCaptureKey(Keys.Escape, false), "Esc cancels hotkey capture");
+                Application.DoEvents();
+                Check(!form.IsDisposed && form.Visible && DeviceSettings.Current.AudioHotkeys.SwitchHeadset == null, "Esc cancels capture without closing Control Center");
+
+                var clearToggle = form.Controls.Find("AudioHotkeyToggleButtonClear", true)[0] as ControlCenterButton;
+                Check(clearToggle != null, "clear button appears when toggle hotkey is set");
+                clearToggle.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(clearToggle, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(DeviceSettings.Current.AudioHotkeys.ToggleOutput == null, "clear button removes toggle hotkey");
+
+                form.Close();
+                Application.DoEvents();
+            }
+        } finally {
+            GlobalHotkeyManager.RegisterOverride = prevReg;
+            GlobalHotkeyManager.UnregisterOverride = prevUnreg;
+            try { if (Directory.Exists(hkDir)) Directory.Delete(hkDir, true); } catch (Exception) { /* temp cleanup */ }
+        }
+    }
+
     static void HighDpiScalingAndDynamicSwitch() {
         var min200 = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 2880, 1728), 2.0f);
         Check(min200.Width == 1720 && min200.Height == 1160, "200% DPI on 2880x1728 resolves 1720x1160 minimum size");
@@ -858,8 +1041,10 @@ static class ControlCenterTests {
                     Application.DoEvents();
                     var autoToggle = form.Controls.Find("AutoStartToggle", true)[0] as ControlCenterToggle;
                     var updateBtn = form.Controls.Find("CheckUpdatesButton", true)[0] as ControlCenterButton;
+                    var hkBtn = form.Controls.Find("AudioHotkeyToggleButton", true)[0] as ControlCenterButton;
                     Check(autoToggle != null && autoToggle.Width == 80 && autoToggle.Height == 44, "ControlCenterToggle scales to 80x44 under 192 DPI");
                     Check(updateBtn != null && updateBtn.Height == ControlCenterTokens.ButtonHeight * 2, "ControlCenterButton scales to 2x height under 192 DPI");
+                    Check(hkBtn != null && hkBtn.Height == ControlCenterTokens.ButtonHeight * 2 && hkBtn.Width >= 236, "AudioHotkeyToggleButton scales to 2x height and min-width under 192 DPI");
 
                     foreach (ControlCenterPage page in new[] { ControlCenterPage.Placement, ControlCenterPage.DesktopPlugins, ControlCenterPage.Appearance, ControlCenterPage.Diagnostics }) {
                         form.SelectPage(page);
@@ -907,6 +1092,7 @@ static class ControlCenterTests {
         Run("high contrast rendering", HighContrastRendering);
         Run("skin plugin one-click launch, rescue, stop, and folder management", SkinPluginManagementCard);
         Run("auto-start toggles for main app and skin plugin", AutoStartToggles);
+        Run("audio output global hotkeys: spec, manager, toggle/direct switch, and Control Center UI", AudioOutputGlobalHotkeys);
         Run("high-DPI 150%/200% scaling and dynamic DPI change", HighDpiScalingAndDynamicSwitch);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
