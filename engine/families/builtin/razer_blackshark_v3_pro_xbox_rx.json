@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "id": "razer_blackshark_v3_pro_xbox_rx",
+  "name": "Razer BlackShark V3 Pro Xbox 2.4G Receiver",
+  "kind": "headset",
+  "verificationLevel": "C",
+  "source": {
+    "project": "iiKovu/blackctl; RiskRunner0/blackshark-linux",
+    "url": "https://github.com/iiKovu/blackctl/blob/9bfc05f9b8f7bd1db8f69b6649a406302c7f52da/kernel/blackctl.c",
+    "revision": "9bfc05f9b8f7bd1db8f69b6649a406302c7f52da",
+    "license": "GPL-2.0-or-later (blackctl); MIT/Apache-2.0 (blackshark-linux); independently restated protocol facts, no third-party code copied",
+    "origin": "iiKovu/blackctl@9bfc05f9 (1532:0a55 hardware-tested Xbox edition); RiskRunner0/blackshark-linux@a340f6de (fe619574 adds 1532:0a55 on interface 5); user #1366 Windows 11 diagnostics (1532:0A55 BlackShark V3 Pro Xbox HID, FF14:0001).",
+    "evidence": "1532:0A55 MI_05 FF14:0001 report 02 in/out 64B. Tries bounded passive listen first; if silent, sends one read-only 0x21 query (02 00 60 .. 04 .. 80 21 .. C7 00), throttled to >=60s per receiver to protect wireless audio. Xbox reply uses data[1]==0x02 and data[6]>=0x04 (payload size data[6]-3) rather than PC data[12], XOR 0..62 ==0, percent at byte 13 (0..100, 0xFF asleep/off). No charging inference; C candidate pending Windows verification."
+  },
+  "devices": [
+    {"vendorId": "1532", "productId": "0A55", "name": "Razer BlackShark V3 Pro Xbox 2.4G Receiver"}
+  ],
+  "interface": 5,
+  "collections": [{"usagePage": "FF14", "usage": "0001"}],
+  "reports": {
+    "input": {"id": "02", "length": 64},
+    "output": {"id": "02", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-listen",
+      "transport": "listen",
+      "timeoutMs": 200,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "02"},
+          {"at": 1, "eq": "02"},
+          {"at": 2, "eq": "60"},
+          {"at": 10, "eq": "21"}
+        ],
+        "spans": [{"at": 6, "count": 1, "min": "04", "max": "34"}],
+        "checksum": {"xor": [0, 63], "equals": "00"},
+        "asleep": [{"at": 13, "eq": "FF"}],
+        "percent": {"at": 13, "min": 0, "max": 100}
+      }
+    },
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "02 00 60 00 00 00 04 00 00 80 21 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 C7 00",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "02"},
+          {"at": 1, "eq": "02"},
+          {"at": 2, "eq": "60"},
+          {"at": 9, "eq": "80"},
+          {"at": 10, "eq": "21"}
+        ],
+        "spans": [{"at": 6, "count": 1, "min": "04", "max": "34"}],
+        "checksum": {"xor": [0, 63], "equals": "00"},
+        "asleep": [{"at": 13, "eq": "FF"}],
+        "percent": {"at": 13, "min": 0, "max": 100}
+      }
+    }
+  ]
+}

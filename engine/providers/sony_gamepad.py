@@ -59,7 +59,7 @@ def _transport_from_info(info: dict) -> Optional[str]:
     physical = info.get("physical_id")
     if not isinstance(pid, int) or pid not in PIDS:
         return None
-    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+    if not isinstance(physical, str) or not physical:
         return None
     if re.fullmatch(
         rf"pnp:usb\\vid_054c&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\s]+",
@@ -69,6 +69,14 @@ def _transport_from_info(info: dict) -> Optional[str]:
         return "usb"
     if re.fullmatch(r"pnp:bthenum\\[^\\\s]+\\[^\\\s]+", physical, re.I | re.ASCII):
         return "bluetooth"
+    if re.fullmatch(
+        rf"collection:\\\\\?\\hid#(?:\{{00001124-0000-1000-8000-00805f9b34fb\}}|bthenum)_?[^\\\s]*vid&[0-9a-f]{{4}}054c_pid&{pid:04x}(?:[#&_][^\\\s]*)?",
+        physical,
+        re.I | re.ASCII,
+    ):
+        return "bluetooth"
+    if physical.casefold().startswith("collection:"):
+        return None
     path = info.get("path")
     if isinstance(path, bytes):
         path_text = path.decode("utf-8", errors="ignore")

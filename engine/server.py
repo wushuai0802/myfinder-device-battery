@@ -781,7 +781,10 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
                                    and d.get("product_string") == module.MchoseQhwKeyboardProvider.product})
-    if name in ("moondrop", "valkyrie", "asus_omni", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "asus_headset",
+    if name == "sony_gamepad":
+        return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                                   if module.matches_collection(d)})
+    if name in ("moondrop", "valkyrie", "asus_omni", "sony_inzone", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "asus_headset",
                 "eweadn_x23", "mchose_g3v2", "asus_azoth", "rainyrt",
                 "inphic", "xiaomi_mouse", "lunafury", "rapoo_vt9", "hyperx_cloud_flight", "hyperx_flight_s",
                 "cherry_mw5500", "vgn_kc2", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial"):
@@ -1532,7 +1535,7 @@ class BatteryEngine:
                                 vids = {d.get("vendor_id") for d in infos}
                                 if provider_name != "standard_hid" and not vids.intersection(self._provider_vids(provider_name)):
                                     continue
-                                if (provider_name in ("delux", "vgn_ry_ms", "vgn_kc2", "sony_inzone", "darkrim_headset", "barracuda_x", "asus_headset", "valkyrie",
+                                if (provider_name in ("delux", "vgn_ry_ms", "vgn_kc2", "sony_inzone", "sony_gamepad", "darkrim_headset", "barracuda_x", "asus_headset", "valkyrie",
                                                       "vgn_keyboard_wired", "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth",
                                                       "rainyrt", "xiaomi_mouse", "lunafury", "darmoshark_m3", "ajazz_ak980", "aula_f87v2c", "aula_keyboard",
                                                       "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard", "atk_n9_serial")

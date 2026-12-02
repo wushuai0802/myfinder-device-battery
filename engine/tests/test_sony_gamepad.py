@@ -196,6 +196,65 @@ class SonyGamepadTests(unittest.TestCase):
                 self.assertEqual(S.SonyGamepadProvider().poll(), [])
                 self.assertEqual(bus.opened, [])
 
+    def test_windows_bt_collection_fallback_and_non_gamepad_candidate_gating(self):
+        import server
+
+        bt_path = (
+            r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}"
+            r"_vid&0002054c_pid&0ce6#8&1234abcd&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        )
+        bt_entry = entry(
+            0x0CE6,
+            "bluetooth",
+            path=bt_path.encode("utf-8"),
+            physical_id="collection:" + bt_path.lower(),
+        )
+        with fixture([ds_bt_frame(cap=6, state=0)], [bt_entry]) as bus:
+            statuses = S.SonyGamepadProvider().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].level, statuses[0].charging, statuses[0].via), (65, False, "bluetooth"))
+        self.assertEqual(bus.closed, bus.opened)
+
+        # Non-gamepad 054C collection (e.g. consumer/audio or unparsed usage 0:0)
+        # must not count as a sony_gamepad candidate or trigger unavailable health.
+        non_gamepad = entry(0x0CE6, "usb", usage_page=0x000C, usage=0x0001)
+        self.assertEqual(server.recognized_candidate_count("sony_gamepad", [non_gamepad]), 0)
+        self.assertEqual(server.recognized_candidate_count("sony_gamepad", [entry(0x0CE6, "usb")]), 1)
+
+        dispatched = []
+
+        class FakeChild:
+            def __init__(self):
+                self._pending = None
+
+            def start(self, command, budget):
+                action = command["action"]
+                if action == "topology":
+                    self._pending = {"inventory": [non_gamepad]}
+                elif action == "query":
+                    dispatched.append((command["provider"], command.get("physicalId", "")))
+                    self._pending = {"statuses": [], "checkedAtUtc": server.utcnow(), "candidateCount": 0}
+                else:
+                    self._pending = {}
+
+            def result(self):
+                res = self._pending
+                self._pending = None
+                return res
+
+            def close(self):
+                self._pending = None
+
+        engine = server.BatteryEngine(process_factory=FakeChild)
+        engine.providers = ["sony_gamepad"]
+        try:
+            with patch.object(engine._hidlist, "interface_paths", return_value=frozenset()):
+                engine.poll(force=True)
+        finally:
+            engine.close()
+
+        self.assertEqual([d for d in dispatched if d[0] == "sony_gamepad"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
