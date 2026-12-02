@@ -174,7 +174,8 @@ namespace AtkBatteryTray {
         public void Restore(string device,bool value) {notified[device]=value;}
         public bool Observe(string device,BatteryView battery,bool mayNotify,int threshold=20) {
             if(battery.Unconfirmed||battery.SystemProvided||!battery.Fresh||!battery.Percent.HasValue)return false;
-            if(battery.Charging||battery.Percent>=30){notified[device]=false;return false;}
+            int resetAt=Math.Max(30,threshold+5);
+            if(battery.Charging||battery.Percent>=resetAt){notified[device]=false;return false;}
             if(battery.Percent>threshold||IsLatched(device)||!mayNotify)return false;
             notified[device]=true;return true;
         }

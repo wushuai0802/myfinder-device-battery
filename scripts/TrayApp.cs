@@ -1081,6 +1081,18 @@ namespace AtkBatteryTray {
         internal bool UpdateAvailable {get{return updates!=null&&updates.Available;}}
         internal string UpdateVersion {get{return updates==null?null:updates.Version;}}
         internal BatteryHistoryStore BatteryHistory {get{return batteryHistory;}}
+        internal void MuteDeviceNotifications(string deviceKey,TimeSpan? duration){muteTracker.Mute(deviceKey,duration,activityClock());if(controlCenter!=null)controlCenter.NotifyDataChanged();}
+        internal void UnmuteDeviceNotifications(string deviceKey){muteTracker.Unmute(deviceKey);if(controlCenter!=null)controlCenter.NotifyDataChanged();}
+        internal bool IsDeviceMuted(string deviceKey){return muteTracker.IsMuted(deviceKey,activityClock());}
+        internal string DeviceMuteLabel(string deviceKey){return muteTracker.StatusLabel(deviceKey,activityClock());}
+        internal string MuteStateSignature(){return muteTracker.Signature(activityClock());}
+        internal string EstimatedRemainingText(string deviceKey,BatteryView view,bool compact) {
+            if(String.IsNullOrEmpty(deviceKey)||view==null||!view.Fresh||view.Charging||!view.Percent.HasValue)return null;
+            var pts=batteryHistory.SnapshotAll(deviceKey);
+            var sum=BatteryEstimator.Summarize(pts,view.Percent,false);
+            if(!sum.EstimatedHoursLeft.HasValue)return null;
+            return compact?BatteryEstimator.FormatShortRemaining(sum.EstimatedHoursLeft.Value):BatteryEstimator.FormatDurationRemaining(sum.EstimatedHoursLeft.Value);
+        }
         internal string CurrentInstallDirectory {
             get {
                 if(updates!=null)return updates.CurrentInstallDirectory;
@@ -1124,6 +1136,7 @@ namespace AtkBatteryTray {
         readonly LowBatteryPolicy lowBattery=new LowBatteryPolicy();
         readonly BatteryHistoryStore batteryHistory=new BatteryHistoryStore();
         readonly ChargeStateNotifier chargeNotifier=new ChargeStateNotifier();
+        readonly NotificationMuteTracker muteTracker=new NotificationMuteTracker();
         readonly bool persistStatus,persistWirelessCache;
         readonly FamilyMemoryStore familyMemory;
         readonly string wirelessCachePath,batteryHistoryPath;
@@ -1574,6 +1587,10 @@ namespace AtkBatteryTray {
             Color background=TrayGlyph.UpdateBadgeBackground(preferences.TrayIconStyle,shown.Percent,dark,shown.Percent.HasValue&&!shown.Fresh,Style.TaskbarDark);
             UpdateDotColor=UpdateBadge.ColorFor(ThemePalette.Current(dark).Accent,background,Style.TaskbarDark);
             presentation.UpdateColor=UpdateDotColor;presentation.UpdateBadge=updates!=null&&updates.BadgeVisible;
+            string trayEtaKey=preferences.TrayDeviceId;
+            if(String.IsNullOrEmpty(trayEtaKey))trayEtaKey=preferences.TraySource=="headset"?"native:headset":"native:mouse";
+            string trayEta=EstimatedRemainingText(trayEtaKey,shown,true);
+            if(!String.IsNullOrEmpty(trayEta))presentation.Tooltip=BatteryEstimator.AppendTooltipEta(presentation.Tooltip,trayEta);
             presentation.Tooltip=UpdateBadge.Tooltip(presentation.Tooltip,updates==null?null:updates.Version);
             bool showTray=TrayVisibilityPolicy.ShouldShowTrayIcon(preferences,TaskbarOverlayStatusCode);
             trayIcons.SetAllUserVisible(showTray);
@@ -1662,11 +1679,12 @@ namespace AtkBatteryTray {
         void EvaluateLowBattery(BatteryView mouse,BatteryView headset) {
             bool oldMouse=lowBattery.IsLatched("mouse"),oldHeadset=lowBattery.IsLatched("headset");
             bool allowed=NativeDisplay.MayNotify();var messages=new List<string>();
-            int threshold=DeviceSettings.Current.WarningThreshold;
-            if(lowBattery.Observe("mouse",mouse,allowed,threshold))messages.Add("鼠标剩余 "+mouse.Percent+"%");
-            if(lowBattery.Observe("headset",headset,allowed,threshold))messages.Add("耳机剩余 "+headset.Percent+"%");
+            var pref=DeviceSettings.Current;
+            DateTime nowUtc=activityClock();
+            if(lowBattery.Observe("mouse",mouse,allowed&&!muteTracker.IsMuted("native:mouse",nowUtc),pref.EffectiveWarningThreshold("native:mouse")))messages.Add("鼠标剩余 "+mouse.Percent+"%");
+            if(lowBattery.Observe("headset",headset,allowed&&!muteTracker.IsMuted("native:headset",nowUtc),pref.EffectiveWarningThreshold("native:headset")))messages.Add("耳机剩余 "+headset.Percent+"%");
             bool changed=false;
-            foreach(var device in WirelessDevices){bool before=lowBattery.IsLatched(device.Id);var view=ViewWirelessDevice(device);if(lowBattery.Observe(device.Id,view,allowed,threshold)){string name;var pref=DeviceSettings.Current;if(!pref.DeviceAliases.TryGetValue(device.Id,out name))name=device.Name;messages.Add(name+"剩余 "+(device.Approximate?"约":"")+device.Percent+"%");}changed|=before!=lowBattery.IsLatched(device.Id);}
+            foreach(var device in WirelessDevices){bool before=lowBattery.IsLatched(device.Id);var view=ViewWirelessDevice(device);if(lowBattery.Observe(device.Id,view,allowed&&!muteTracker.IsMuted(device.Id,nowUtc),pref.EffectiveWarningThreshold(device.Id))){string name;if(!pref.DeviceAliases.TryGetValue(device.Id,out name))name=device.Name;messages.Add(name+"剩余 "+(device.Approximate?"约":"")+device.Percent+"%");}changed|=before!=lowBattery.IsLatched(device.Id);}
             if(oldMouse!=lowBattery.IsLatched("mouse")||oldHeadset!=lowBattery.IsLatched("headset")||changed)try {
                 Directory.CreateDirectory(DeviceSettings.DataDirectory);
                 var saved=new StringBuilder("mouse="+(lowBattery.IsLatched("mouse")?1:0)+"\nheadset="+(lowBattery.IsLatched("headset")?1:0));
@@ -1699,11 +1717,13 @@ namespace AtkBatteryTray {
         }
         void EvaluateChargeNotifications(BatteryView mouse,BatteryView headset,AudioBindings preferences) {
             bool allowed=NativeDisplay.MayNotify();
+            DateTime nowUtc=activityClock();
             var started=new List<string>();
             var full=new List<string>();
             Action<string,string,BatteryView> check=delegate(string key,string label,BatteryView view) {
                 if(view==null)return;
-                var alert=chargeNotifier.Observe(key,view.Fresh,view.Percent,view.Charging,allowed,preferences.ChargingNotifications,preferences.FullChargeNotifications);
+                bool devAllowed=allowed&&!muteTracker.IsMuted(key,nowUtc);
+                var alert=chargeNotifier.Observe(key,view.Fresh,view.Percent,view.Charging,devAllowed,preferences.ChargingNotifications,preferences.FullChargeNotifications);
                 if(alert==ChargeAlertKind.StartedCharging)started.Add(label+" ("+view.Percent+"%)");
                 else if(alert==ChargeAlertKind.FullyCharged)full.Add(label);
             };

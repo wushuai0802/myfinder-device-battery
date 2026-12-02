@@ -189,10 +189,13 @@ namespace AtkBattery {
         [DataMember(Order=41)] public string DeviceSortMode = "manual";
         [DataMember(Order=42, EmitDefaultValue=false)] public bool ChargingNotifications;
         [DataMember(Order=43, EmitDefaultValue=false)] public bool FullChargeNotifications;
+        [DataMember(Order=44)] public string DevicesViewMode = "split";
+        [DataMember(Order=45, EmitDefaultValue=false)] public Dictionary<string,int> DeviceWarningThresholds = new Dictionary<string,int>();
         [OnDeserializing] void Defaults(StreamingContext context) {
-            Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;DeviceSortMode="manual";
+            Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;DeviceSortMode="manual";DevicesViewMode="split";
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
+            DeviceWarningThresholds=new Dictionary<string,int>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
             TrayGroups=new List<TrayGroup>();TrayIconStyle="number";
             DesktopWidget=new DesktopWidgetSettings();
@@ -224,8 +227,15 @@ namespace AtkBattery {
             copy.DeviceSortMode=DeviceSortMode;
             copy.ChargingNotifications=ChargingNotifications;
             copy.FullChargeNotifications=FullChargeNotifications;
+            copy.DevicesViewMode=DevicesViewMode;
+            copy.DeviceWarningThresholds=DeviceWarningThresholds==null?new Dictionary<string,int>():new Dictionary<string,int>(DeviceWarningThresholds);
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
+        }
+        public int EffectiveWarningThreshold(string deviceKey) {
+            int val;
+            if(!String.IsNullOrEmpty(deviceKey)&&DeviceWarningThresholds!=null&&DeviceWarningThresholds.TryGetValue(deviceKey,out val)&&(val==10||val==15||val==20||val==30))return val;
+            return WarningThreshold;
         }
         public string EndpointFor(string role) {
             if(role=="speaker")return SpeakerEndpointId;
@@ -355,6 +365,13 @@ namespace AtkBattery {
             if(settings.AudioHotkeys==null)settings.AudioHotkeys=new AudioHotkeySettings();
             settings.AudioHotkeys.Normalize();
             if(settings.DeviceSortMode!="manual"&&settings.DeviceSortMode!="urgent")settings.DeviceSortMode="manual";
+            if(settings.DevicesViewMode!="split"&&settings.DevicesViewMode!="overview")settings.DevicesViewMode="split";
+            if(settings.DeviceWarningThresholds==null)settings.DeviceWarningThresholds=new Dictionary<string,int>();
+            if(settings.DeviceWarningThresholds.Count>128)throw new InvalidDataException("Too many device warning thresholds");
+            foreach(var id in new List<string>(settings.DeviceWarningThresholds.Keys)) {
+                int v=settings.DeviceWarningThresholds[id];
+                if(String.IsNullOrWhiteSpace(id)||id.Length>64||(v!=10&&v!=15&&v!=20&&v!=30))settings.DeviceWarningThresholds.Remove(id);
+            }
             if(settings.HideTrayIcon&&!AtkBatteryTray.TrayVisibilityPolicy.HasAlternativeSurface(settings))settings.HideTrayIcon=false;
             settings.UpdateInstallDirectory=String.IsNullOrWhiteSpace(settings.UpdateInstallDirectory)?null:settings.UpdateInstallDirectory.Trim();
             if(settings.UpdateInstallDirectory!=null) {
@@ -404,6 +421,8 @@ namespace AtkBattery {
                 while(document.DocumentElement["DeviceSortMode"]!=null&&document.DocumentElement["DeviceSortMode"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceSortMode"]);
                 while(document.DocumentElement["ChargingNotifications"]!=null&&document.DocumentElement["ChargingNotifications"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["ChargingNotifications"]);
                 while(document.DocumentElement["FullChargeNotifications"]!=null&&document.DocumentElement["FullChargeNotifications"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["FullChargeNotifications"]);
+                while(document.DocumentElement["DevicesViewMode"]!=null&&document.DocumentElement["DevicesViewMode"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["DevicesViewMode"]);
+                while(document.DocumentElement["DeviceWarningThresholds"]!=null&&document.DocumentElement["DeviceWarningThresholds"].GetAttribute("type")!="array"&&document.DocumentElement["DeviceWarningThresholds"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceWarningThresholds"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;

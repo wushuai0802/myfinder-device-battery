@@ -271,6 +271,24 @@ namespace AtkBattery {
             return remHours > 0 ? String.Format("约剩 {0} 天 {1} 小时", days, remHours) : String.Format("约剩 {0} 天", days);
         }
 
+        public static string FormatShortRemaining(double hours) {
+            if (Double.IsNaN(hours) || Double.IsInfinity(hours) || hours <= 0) return null;
+            int totalMinutes = Math.Max(1, (int)Math.Round(hours * 60.0));
+            if (totalMinutes < 60) return "约剩" + totalMinutes + "分";
+            int totalHours = totalMinutes / 60;
+            if (totalHours < 24) return "约剩" + totalHours + "h";
+            int days = totalHours / 24;
+            int remHours = totalHours % 24;
+            return remHours > 0 ? String.Format("约剩{0}天{1}h", days, remHours) : String.Format("约剩{0}天", days);
+        }
+
+        public static string AppendTooltipEta(string tooltip, string shortEta) {
+            if (String.IsNullOrEmpty(tooltip) || String.IsNullOrEmpty(shortEta)) return tooltip;
+            string suffix = " · " + shortEta;
+            if (tooltip.Length + suffix.Length > 63) return tooltip;
+            return tooltip + suffix;
+        }
+
         public static string FormatTimeAgo(DateTime utc, DateTime nowUtc) {
             if (utc == DateTime.MinValue) return null;
             DateTime norm = utc.Kind == DateTimeKind.Utc ? utc : utc.ToUniversalTime();
@@ -335,6 +353,64 @@ namespace AtkBattery {
 
         public void Reset() {
             tracked.Clear();
+        }
+    }
+
+    // Session-only temporary notification mute tracker (1 hour or until exit).
+    public sealed class NotificationMuteTracker {
+        readonly object gate = new object();
+        readonly Dictionary<string, DateTime> mutedUntilUtc = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+
+        public void Mute(string deviceKey, TimeSpan? duration, DateTime nowUtc) {
+            if (String.IsNullOrWhiteSpace(deviceKey)) return;
+            DateTime norm = nowUtc.Kind == DateTimeKind.Utc ? nowUtc : nowUtc.ToUniversalTime();
+            DateTime until = duration.HasValue ? norm.Add(duration.Value) : DateTime.MaxValue;
+            lock (gate) mutedUntilUtc[deviceKey] = until;
+        }
+
+        public void Unmute(string deviceKey) {
+            if (String.IsNullOrWhiteSpace(deviceKey)) return;
+            lock (gate) mutedUntilUtc.Remove(deviceKey);
+        }
+
+        public bool IsMuted(string deviceKey, DateTime nowUtc) {
+            if (String.IsNullOrWhiteSpace(deviceKey)) return false;
+            DateTime norm = nowUtc.Kind == DateTimeKind.Utc ? nowUtc : nowUtc.ToUniversalTime();
+            lock (gate) {
+                DateTime until;
+                if (!mutedUntilUtc.TryGetValue(deviceKey, out until)) return false;
+                if (until != DateTime.MaxValue && norm >= until) {
+                    mutedUntilUtc.Remove(deviceKey);
+                    return false;
+                }
+                return true;
+            }
+        }
+
+        public string StatusLabel(string deviceKey, DateTime nowUtc) {
+            if (String.IsNullOrWhiteSpace(deviceKey)) return null;
+            DateTime norm = nowUtc.Kind == DateTimeKind.Utc ? nowUtc : nowUtc.ToUniversalTime();
+            lock (gate) {
+                DateTime until;
+                if (!mutedUntilUtc.TryGetValue(deviceKey, out until)) return null;
+                if (until == DateTime.MaxValue) return "本次会话已静音";
+                if (norm >= until) { mutedUntilUtc.Remove(deviceKey); return null; }
+                int mins = Math.Max(1, (int)Math.Ceiling((until - norm).TotalMinutes));
+                return "静音中（剩 " + mins + " 分钟）";
+            }
+        }
+
+        public string Signature(DateTime nowUtc) {
+            var sb = new StringBuilder();
+            DateTime norm = nowUtc.Kind == DateTimeKind.Utc ? nowUtc : nowUtc.ToUniversalTime();
+            lock (gate) {
+                foreach (var pair in mutedUntilUtc) {
+                    if (pair.Value == DateTime.MaxValue || norm < pair.Value) {
+                        sb.Append(pair.Key).Append(':').Append(pair.Value == DateTime.MaxValue ? "S" : "T").Append(';');
+                    }
+                }
+            }
+            return sb.ToString();
         }
     }
 }

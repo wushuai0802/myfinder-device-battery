@@ -263,23 +263,32 @@ namespace AtkBatteryTray {
                 CompactRenderer.Fill(g, rect, fill, ControlCenterTokens.RadiusCard);
 
                 if (!VisualDesign.HighContrast && AccentBorderColor.HasValue) {
-                    using (var rimPen = new Pen(Color.FromArgb(dark ? 56 : 40, AccentBorderColor.Value), 1f)) {
+                    using (var rimPen = new Pen(Color.FromArgb(dark ? 68 : 48, AccentBorderColor.Value), 1f)) {
                         g.DrawLine(rimPen, rect.Left + ControlCenterTokens.RadiusCard, rect.Top + 1f, rect.Right - ControlCenterTokens.RadiusCard, rect.Top + 1f);
                     }
                 } else if (!VisualDesign.HighContrast && dark) {
-                    using (var rimPen = new Pen(Color.FromArgb(18, 255, 255, 255), 1f)) {
+                    using (var rimPen = new Pen(Color.FromArgb(22, 255, 255, 255), 1f)) {
                         g.DrawLine(rimPen, rect.Left + ControlCenterTokens.RadiusCard, rect.Top + 1f, rect.Right - ControlCenterTokens.RadiusCard, rect.Top + 1f);
                     }
                 }
 
-                Color border = VisualDesign.HighContrast
-                    ? palette.Foreground
-                    : (AccentBorderColor.HasValue
-                        ? Color.FromArgb(dark ? 138 : 155, AccentBorderColor.Value)
-                        : Color.FromArgb(dark ? 185 : 140, palette.Border));
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, ControlCenterTokens.RadiusCard))
-                using (var pen = new Pen(border, 1f)) {
-                    g.DrawPath(pen, path);
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, ControlCenterTokens.RadiusCard)) {
+                    if (VisualDesign.HighContrast || rect.Height < 8f) {
+                        Color solid = VisualDesign.HighContrast ? palette.Foreground : palette.Border;
+                        using (var pen = new Pen(solid, 1f)) g.DrawPath(pen, path);
+                    } else {
+                        Color baseBorder = AccentBorderColor.HasValue ? AccentBorderColor.Value : palette.Border;
+                        Color topBorder = AccentBorderColor.HasValue
+                            ? Color.FromArgb(dark ? 172 : 182, baseBorder)
+                            : (dark ? ThemePalette.Blend(baseBorder, Color.White, 34) : Color.FromArgb(165, baseBorder));
+                        Color botBorder = AccentBorderColor.HasValue
+                            ? Color.FromArgb(dark ? 102 : 118, baseBorder)
+                            : Color.FromArgb(dark ? 155 : 120, baseBorder);
+                        using (var grad = new LinearGradientBrush(rect, topBorder, botBorder, LinearGradientMode.Vertical))
+                        using (var pen = new Pen(grad, 1f)) {
+                            g.DrawPath(pen, path);
+                        }
+                    }
                 }
             } finally { g.Restore(st); }
         }
@@ -1063,6 +1072,7 @@ namespace AtkBatteryTray {
         int? percent;
         bool fresh;
         bool charging;
+        int warningThreshold = 20;
         readonly float dpi;
 
         internal ControlCenterHeroRing(ThemePalette palette, bool dark, float dpi = 1f) {
@@ -1075,12 +1085,13 @@ namespace AtkBatteryTray {
             BackColor = palette.Card;
         }
 
-        internal void UpdateValue(ThemePalette next, bool isDark, int? pct, bool isFresh, bool isCharging = false) {
+        internal void UpdateValue(ThemePalette next, bool isDark, int? pct, bool isFresh, bool isCharging = false, int threshold = 20) {
             palette = next;
             dark = isDark;
             percent = pct;
             fresh = isFresh;
             charging = isCharging && isFresh;
+            warningThreshold = Math.Max(5, Math.Min(50, threshold));
             BackColor = palette.Card;
             Invalidate();
         }
@@ -1101,6 +1112,16 @@ namespace AtkBatteryTray {
                 using (var trackPen = new Pen(VisualDesign.HighContrast ? palette.Foreground : palette.Track, VisualDesign.HighContrast ? 2f : 6f)) {
                     g.DrawEllipse(trackPen, ring);
                 }
+                // Static low-battery threshold tick mark on the track (zero timer overhead).
+                if (!VisualDesign.HighContrast && warningThreshold > 0 && warningThreshold < 100) {
+                    double rad = (-90.0 + 360.0 * warningThreshold / 100.0) * Math.PI / 180.0;
+                    float rcx = ring.X + ring.Width / 2f, rcy = ring.Y + ring.Height / 2f, radR = ring.Width / 2f;
+                    float cos = (float)Math.Cos(rad), sin = (float)Math.Sin(rad);
+                    Color tickCol = Color.FromArgb(dark ? 150 : 140, ThemePalette.LevelColor(10, dark));
+                    using (var tickPen = new Pen(tickCol, 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                        g.DrawLine(tickPen, rcx + cos * (radR - 4.2f), rcy + sin * (radR - 4.2f), rcx + cos * (radR + 4.2f), rcy + sin * (radR + 4.2f));
+                    }
+                }
                 Color accent = percent.HasValue && fresh
                     ? (charging ? ThemePalette.LevelColor(100, dark) : ThemePalette.LevelColor(percent, dark))
                     : palette.Muted;
@@ -1115,31 +1136,35 @@ namespace AtkBatteryTray {
                 string text = percent.HasValue ? percent.Value.ToString() : "—";
                 float digitSize = percent.HasValue ? (charging ? (VisualDesign.LargeFont ? 22f : 20.5f) : (VisualDesign.LargeFont ? 25f : 23f)) : 18f;
                 using (var font = new Font("Segoe UI", digitSize, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var pctFont = new Font("Segoe UI", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var pctFont = new Font("Segoe UI", Math.Max(10.5f, digitSize * 0.48f), FontStyle.Regular, GraphicsUnit.Pixel))
                 using (var brush = new SolidBrush(percent.HasValue ? (fresh ? accent : palette.Muted) : palette.Muted))
-                using (var mutedBrush = new SolidBrush(charging ? accent : palette.Muted)) {
-                    var numSize = g.MeasureString(text, font);
+                using (var mutedBrush = new SolidBrush(charging ? accent : palette.Muted))
+                using (var fmt = StringFormat.GenericTypographic) {
+                    var numSize = g.MeasureString(text, font, 200, fmt);
                     if (percent.HasValue) {
-                        var unitSize = g.MeasureString("%", pctFont);
+                        var unitSize = g.MeasureString("%", pctFont, 60, fmt);
                         float boltW = charging ? 11f : 0f;
-                        float totalW = boltW + numSize.Width + unitSize.Width - 6f;
+                        float totalW = boltW + numSize.Width + 1.5f + unitSize.Width;
                         float x = (lw - totalW) / 2f;
                         float y = (lh - numSize.Height) / 2f;
                         if (charging) {
                             CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(x - 1f, (lh - 12f) / 2f, 11f, 12f), accent);
                             x += boltW;
                         }
-                        g.DrawString(text, font, brush, x, y);
-                        g.DrawString("%", pctFont, mutedBrush, x + numSize.Width - 6f, y + numSize.Height - unitSize.Height - 4f);
+                        // Baseline-align "%" with main digits using exact FontFamily ascent metrics.
+                        float numAscent = font.Size * font.FontFamily.GetCellAscent(font.Style) / font.FontFamily.GetEmHeight(font.Style);
+                        float pctAscent = pctFont.Size * pctFont.FontFamily.GetCellAscent(pctFont.Style) / pctFont.FontFamily.GetEmHeight(pctFont.Style);
+                        g.DrawString(text, font, brush, x, y, fmt);
+                        g.DrawString("%", pctFont, mutedBrush, x + numSize.Width + 1.5f, y + (numAscent - pctAscent), fmt);
                     } else {
-                        g.DrawString(text, font, brush, (lw - numSize.Width) / 2f, (lh - numSize.Height) / 2f);
+                        g.DrawString(text, font, brush, (lw - numSize.Width) / 2f, (lh - numSize.Height) / 2f, fmt);
                     }
                 }
             } finally { g.Restore(st); }
         }
     }
 
-    // Interactive GDI+ 24h / 7d battery trend sparkline chart with hover crosshair and tooltip pill.
+    // Interactive GDI+ 24h / 7d battery trend sparkline chart with charging bands, threshold reference, gap breaks & hover tooltip.
     internal sealed class ControlCenterBatteryChart : Control {
         readonly ThemePalette palette;
         readonly bool dark;
@@ -1148,9 +1173,10 @@ namespace AtkBatteryTray {
         readonly long windowMs;
         readonly long nowMs;
         readonly Color lineColor;
+        readonly int warningThreshold;
         int hoverIndex = -1;
 
-        internal ControlCenterBatteryChart(ThemePalette palette, bool dark, float dpi, List<BatteryHistoryPoint> points, long windowMs, DateTime nowUtc, Color lineColor) {
+        internal ControlCenterBatteryChart(ThemePalette palette, bool dark, float dpi, List<BatteryHistoryPoint> points, long windowMs, DateTime nowUtc, Color lineColor, int warningThreshold = 20) {
             this.palette = palette;
             this.dark = dark;
             this.dpi = Math.Max(1f, dpi);
@@ -1158,6 +1184,7 @@ namespace AtkBatteryTray {
             this.windowMs = Math.Max(3600000L, windowMs);
             this.nowMs = BatteryHistoryStore.ToUnixMs(nowUtc);
             this.lineColor = lineColor;
+            this.warningThreshold = Math.Max(5, Math.Min(50, warningThreshold));
             Height = ControlCenterTokens.Px(124, this.dpi);
             BackColor = palette.Card;
             Name = "DeviceBatteryHistoryChart";
@@ -1246,26 +1273,80 @@ namespace AtkBatteryTray {
 
                 var coords = ComputePlotPoints(plot);
                 Color stroke = VisualDesign.HighContrast ? palette.Foreground : lineColor;
+                Color chargeCol = ThemePalette.LevelColor(100, dark);
+                long gapBreakMs = windowMs > 30L * 3600 * 1000 ? 8L * 3600 * 1000 : 4L * 3600 * 1000;
 
-                // Soft vertical gradient area fill beneath the curve
+                // 1. Translucent emerald vertical bands for charging intervals
                 if (!VisualDesign.HighContrast) {
-                    using (var area = new GraphicsPath()) {
-                        area.AddLines(coords);
-                        area.AddLine(coords[coords.Length - 1].X, plot.Bottom, coords[0].X, plot.Bottom);
-                        area.CloseFigure();
-                        using (var grad = new LinearGradientBrush(new RectangleF(plot.Left, plot.Top, plot.Width, Math.Max(4f, plot.Height + 2f)),
-                            Color.FromArgb(dark ? 66 : 48, stroke), Color.FromArgb(0, stroke), LinearGradientMode.Vertical)) {
-                            g.FillPath(grad, area);
+                    using (var bandBrush = new SolidBrush(Color.FromArgb(dark ? 24 : 18, chargeCol))) {
+                        int runStart = -1;
+                        for (int i = 0; i <= points.Count; i++) {
+                            bool isCh = i < points.Count && points[i].Charging && (i == 0 || points[i].TimestampMs - points[i - 1].TimestampMs <= gapBreakMs);
+                            if (isCh) {
+                                if (runStart < 0) runStart = i;
+                            } else if (runStart >= 0) {
+                                int runEnd = i - 1;
+                                float bx = Math.Max(plot.Left, coords[runStart].X - 2f);
+                                float bw = Math.Max(4f, coords[runEnd].X - coords[runStart].X + 4f);
+                                g.FillRectangle(bandBrush, bx, plot.Top, Math.Min(bw, plot.Right - bx), plot.Height);
+                                runStart = -1;
+                            }
                         }
                     }
                 }
 
-                using (var linePen = new Pen(stroke, 2f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                    g.DrawLines(linePen, coords);
+                // 2. Low-battery warning threshold horizontal reference line + tag
+                if (warningThreshold > 0 && warningThreshold < 100) {
+                    float ty = plot.Top + (1f - warningThreshold / 100f) * plot.Height;
+                    Color warnCol = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 145 : 155, ThemePalette.LevelColor(10, dark));
+                    using (var warnPen = new Pen(warnCol, 1f) { DashStyle = DashStyle.Dash }) {
+                        g.DrawLine(warnPen, plot.Left, ty, plot.Right, ty);
+                    }
+                    CompactRenderer.DrawLabel(g, warningThreshold + "%", new RectangleF(plot.Right - 30f, ty - 13f, 28f, 12f), 8.5f, true, warnCol, StringAlignment.Far);
+                }
+
+                // 3. Segment polyline by offline/sleep gaps (solid + gradient fill for continuous spans, faint dashed bridge across gaps)
+                var segments = new List<List<PointF>>();
+                var curSeg = new List<PointF> { coords[0] };
+                for (int i = 1; i < coords.Length; i++) {
+                    if (points[i].TimestampMs - points[i - 1].TimestampMs > gapBreakMs) {
+                        segments.Add(curSeg);
+                        curSeg = new List<PointF> { coords[i] };
+                    } else {
+                        curSeg.Add(coords[i]);
+                    }
+                }
+                segments.Add(curSeg);
+
+                using (var linePen = new Pen(stroke, 2f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                using (var gapPen = new Pen(VisualDesign.HighContrast ? palette.Border : Color.FromArgb(dark ? 88 : 96, muted), 1.2f) { DashStyle = DashStyle.Dash }) {
+                    for (int s = 0; s < segments.Count; s++) {
+                        var seg = segments[s];
+                        if (s > 0) {
+                            var prevSeg = segments[s - 1];
+                            g.DrawLine(gapPen, prevSeg[prevSeg.Count - 1], seg[0]);
+                        }
+                        if (seg.Count >= 2) {
+                            var arr = seg.ToArray();
+                            if (!VisualDesign.HighContrast) {
+                                using (var area = new GraphicsPath()) {
+                                    area.AddLines(arr);
+                                    area.AddLine(arr[arr.Length - 1].X, plot.Bottom, arr[0].X, plot.Bottom);
+                                    area.CloseFigure();
+                                    using (var grad = new LinearGradientBrush(new RectangleF(plot.Left, plot.Top, plot.Width, Math.Max(4f, plot.Height + 2f)),
+                                        Color.FromArgb(dark ? 66 : 48, stroke), Color.FromArgb(0, stroke), LinearGradientMode.Vertical)) {
+                                        g.FillPath(grad, area);
+                                    }
+                                }
+                            }
+                            g.DrawLines(linePen, arr);
+                        } else if (seg.Count == 1) {
+                            using (var dot = new SolidBrush(stroke)) g.FillEllipse(dot, seg[0].X - 2.5f, seg[0].Y - 2.5f, 5f, 5f);
+                        }
+                    }
                 }
 
                 // Highlight charging points with small emerald dots
-                Color chargeCol = ThemePalette.LevelColor(100, dark);
                 using (var cb = new SolidBrush(chargeCol)) {
                     int step = Math.Max(1, coords.Length / 28);
                     for (int i = 0; i < coords.Length; i += step) {
@@ -1302,6 +1383,305 @@ namespace AtkBatteryTray {
                     using (var tp = VisualDesign.RoundRect(tipRect.X, tipRect.Y, tipRect.Width, tipRect.Height, 6f))
                     using (var border = new Pen(VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Border, 1f)) g.DrawPath(border, tp);
                     CompactRenderer.DrawLabel(g, tip, tipRect, 10.5f, true, VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground, StringAlignment.Center);
+                }
+            } finally { g.Restore(st); }
+        }
+    }
+
+    // Multi-device overview grid card (MyFinder 5-theme native, Hero Ring + DPI chip + 24h mini sparkline + quick menu).
+    internal sealed class ControlCenterOverviewCard : Control {
+        readonly ControlCenterDeviceItem item;
+        readonly ThemePalette palette;
+        readonly bool dark;
+        readonly float dpi;
+        readonly int warningThreshold;
+        readonly string etaText;
+        readonly string muteLabel;
+        readonly List<BatteryHistoryPoint> sparkPoints;
+        readonly long nowMs;
+        readonly Action<ControlCenterDeviceItem> onOpenDetail;
+        readonly Action<ControlCenterDeviceItem, Control, Point> onContextMenu;
+        bool hovered, hoveredMenu;
+
+        internal ControlCenterOverviewCard(
+            ControlCenterDeviceItem item,
+            ThemePalette palette,
+            bool dark,
+            float dpi,
+            int warningThreshold,
+            string etaText,
+            string muteLabel,
+            List<BatteryHistoryPoint> sparkPoints,
+            DateTime nowUtc,
+            Action<ControlCenterDeviceItem> onOpenDetail,
+            Action<ControlCenterDeviceItem, Control, Point> onContextMenu) {
+            this.item = item;
+            this.palette = palette;
+            this.dark = dark;
+            this.dpi = Math.Max(1f, dpi);
+            this.warningThreshold = Math.Max(5, Math.Min(50, warningThreshold));
+            this.etaText = etaText;
+            this.muteLabel = muteLabel;
+            this.sparkPoints = sparkPoints ?? new List<BatteryHistoryPoint>();
+            this.nowMs = BatteryHistoryStore.ToUnixMs(nowUtc);
+            this.onOpenDetail = onOpenDetail;
+            this.onContextMenu = onContextMenu;
+            Name = "OverviewCard-" + item.Key;
+            Size = ControlCenterTokens.Sz(216, 222, this.dpi);
+            Margin = ControlCenterTokens.Pad(0, 0, 12, 12, this.dpi);
+            Cursor = Cursors.Hand;
+            BackColor = palette.WindowBackground;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        RectangleF MenuButtonRect(float lw) {
+            return new RectangleF(lw - 34f, 8f, 26f, 26f);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e) {
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            var pt = new PointF(e.X / scale, e.Y / scale);
+            bool nextMenu = MenuButtonRect(Width / scale).Contains(pt);
+            if (!hovered || nextMenu != hoveredMenu) {
+                hovered = true;
+                hoveredMenu = nextMenu;
+                Invalidate();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) {
+            if (hovered || hoveredMenu) { hovered = false; hoveredMenu = false; Invalidate(); }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) {
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            var pt = new PointF(e.X / scale, e.Y / scale);
+            if (e.Button == MouseButtons.Right) {
+                if (onContextMenu != null) onContextMenu(item, this, e.Location);
+            } else if (e.Button == MouseButtons.Left) {
+                if (MenuButtonRect(Width / scale).Contains(pt)) {
+                    if (onContextMenu != null) onContextMenu(item, this, new Point(e.X, e.Y + 4));
+                } else if (onOpenDetail != null) {
+                    onOpenDetail(item);
+                }
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            var g = e.Graphics;
+            Color outerBg = Parent != null ? Parent.BackColor : palette.WindowBackground;
+            g.Clear(outerBg);
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            var st = g.Save();
+            g.ScaleTransform(scale, scale);
+            try {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                float lw = Width / scale, lh = Height / scale;
+                var rect = new RectangleF(1f, 1f, Math.Max(20f, lw - 2f), Math.Max(20f, lh - 2f));
+                bool isFresh = item.Battery != null && item.Battery.Fresh;
+                bool isCharging = isFresh && item.Battery.Charging;
+                bool isOffline = item.Battery != null && !isFresh && item.Battery.Percent.HasValue;
+                Color chargeCol = ThemePalette.LevelColor(100, dark);
+                Color secondary = ControlCenterTokens.SecondaryText(palette, dark);
+
+                // Card surface + top-lit gradient border (emerald glow when charging)
+                Color fill = VisualDesign.HighContrast
+                    ? SystemColors.Window
+                    : (hovered ? ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 14 : 8) : palette.Card);
+                if (isCharging && !VisualDesign.HighContrast) {
+                    fill = ThemePalette.Blend(fill, chargeCol, dark ? 14 : 9);
+                }
+                CompactRenderer.Fill(g, rect, fill, 12f);
+                if (!VisualDesign.HighContrast) {
+                    Color rim = isCharging ? Color.FromArgb(dark ? 68 : 46, chargeCol) : Color.FromArgb(dark ? 22 : 12, Color.White);
+                    using (var rimPen = new Pen(rim, 1f)) g.DrawLine(rimPen, rect.Left + 12f, rect.Top + 1f, rect.Right - 12f, rect.Top + 1f);
+                }
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 12f)) {
+                    if (VisualDesign.HighContrast) {
+                        using (var pen = new Pen(palette.Foreground, 1f)) g.DrawPath(pen, path);
+                    } else {
+                        Color baseB = isCharging ? chargeCol : palette.Border;
+                        Color topB = isCharging ? Color.FromArgb(dark ? 170 : 180, baseB) : (dark ? ThemePalette.Blend(baseB, Color.White, 34) : Color.FromArgb(165, baseB));
+                        Color botB = isCharging ? Color.FromArgb(dark ? 98 : 112, baseB) : Color.FromArgb(dark ? 150 : 118, baseB);
+                        using (var grad = new LinearGradientBrush(rect, topB, botB, LinearGradientMode.Vertical))
+                        using (var pen = new Pen(grad, 1f)) g.DrawPath(pen, path);
+                    }
+                }
+
+                // Top-right "⋯" quick menu trigger
+                var menuR = MenuButtonRect(lw);
+                if (hoveredMenu && !VisualDesign.HighContrast) {
+                    CompactRenderer.Fill(g, menuR, Color.FromArgb(dark ? 22 : 16, palette.Foreground), 6f);
+                }
+                Color menuFg = hoveredMenu ? palette.Foreground : Color.FromArgb(hovered ? 210 : 120, secondary);
+                CompactRenderer.DrawSymbol(g, "more", new RectangleF(menuR.X + 6f, menuR.Y + 6f, 14f, 14f), menuFg);
+
+                // Centered Hero Ring (88x88)
+                float ringSize = 88f;
+                var ringBox = new RectangleF((lw - ringSize) / 2f, 14f, ringSize, ringSize);
+                var ring = new RectangleF(ringBox.X + 7f, ringBox.Y + 7f, ringSize - 14f, ringSize - 14f);
+                using (var trackPen = new Pen(VisualDesign.HighContrast ? palette.Foreground : palette.Track, VisualDesign.HighContrast ? 2f : 5.6f)) {
+                    g.DrawEllipse(trackPen, ring);
+                }
+                if (!VisualDesign.HighContrast && warningThreshold > 0 && warningThreshold < 100) {
+                    double rad = (-90.0 + 360.0 * warningThreshold / 100.0) * Math.PI / 180.0;
+                    float rcx = ring.X + ring.Width / 2f, rcy = ring.Y + ring.Height / 2f, radR = ring.Width / 2f;
+                    float cos = (float)Math.Cos(rad), sin = (float)Math.Sin(rad);
+                    using (var tickPen = new Pen(Color.FromArgb(dark ? 145 : 135, ThemePalette.LevelColor(10, dark)), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                        g.DrawLine(tickPen, rcx + cos * (radR - 3.8f), rcy + sin * (radR - 3.8f), rcx + cos * (radR + 3.8f), rcy + sin * (radR + 3.8f));
+                    }
+                }
+                int? pct = item.Battery != null ? item.Battery.Percent : (int?)null;
+                Color accent = pct.HasValue && isFresh ? (isCharging ? chargeCol : ThemePalette.LevelColor(pct, dark)) : palette.Muted;
+                if (pct.HasValue) {
+                    float sweep = 360f * Math.Max(0, Math.Min(100, pct.Value)) / 100f;
+                    if (sweep > 0.5f) {
+                        using (var arcPen = new Pen(accent, 6.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawArc(arcPen, ring, -90f, sweep);
+                    }
+                }
+                string pctTxt = pct.HasValue ? pct.Value.ToString() : "—";
+                float dSize = pct.HasValue ? (isCharging ? 19.5f : 22.5f) : 17f;
+                using (var font = new Font("Segoe UI", dSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var pctFont = new Font("Segoe UI", Math.Max(10f, dSize * 0.48f), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var brush = new SolidBrush(pct.HasValue ? (isFresh ? accent : palette.Muted) : palette.Muted))
+                using (var uBrush = new SolidBrush(isCharging ? accent : palette.Muted))
+                using (var fmt = StringFormat.GenericTypographic) {
+                    var numSz = g.MeasureString(pctTxt, font, 160, fmt);
+                    if (pct.HasValue) {
+                        var unitSz = g.MeasureString("%", pctFont, 50, fmt);
+                        float boltW = isCharging ? 10.5f : 0f;
+                        float totalW = boltW + numSz.Width + 1.5f + unitSz.Width;
+                        float x = ringBox.X + (ringSize - totalW) / 2f;
+                        float y = ringBox.Y + (ringSize - numSz.Height) / 2f;
+                        if (isCharging) {
+                            CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(x - 1f, ringBox.Y + (ringSize - 11.5f) / 2f, 10.5f, 11.5f), accent);
+                            x += boltW;
+                        }
+                        float numAsc = font.Size * font.FontFamily.GetCellAscent(font.Style) / font.FontFamily.GetEmHeight(font.Style);
+                        float pctAsc = pctFont.Size * pctFont.FontFamily.GetCellAscent(pctFont.Style) / pctFont.FontFamily.GetEmHeight(pctFont.Style);
+                        g.DrawString(pctTxt, font, brush, x, y, fmt);
+                        g.DrawString("%", pctFont, uBrush, x + numSz.Width + 1.5f, y + (numAsc - pctAsc), fmt);
+                    } else {
+                        g.DrawString(pctTxt, font, brush, ringBox.X + (ringSize - numSz.Width) / 2f, ringBox.Y + (ringSize - numSz.Height) / 2f, fmt);
+                    }
+                }
+
+                // Centered Icon badge + Device Name (measured precisely so short and long names stay optically centered)
+                float titleY = 109f;
+                float iconBoxSize = 24f;
+                float maxNameW = Math.Max(60f, lw - 52f);
+                float measuredNameW;
+                using (var nf = new Font("Segoe UI", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var nfmt = StringFormat.GenericTypographic) {
+                    measuredNameW = Math.Min(maxNameW, Math.Max(32f, g.MeasureString(item.Name ?? "", nf, (int)maxNameW, nfmt).Width + 4f));
+                }
+                float rowW = iconBoxSize + 7f + measuredNameW;
+                float rowX = Math.Max(12f, (lw - rowW) / 2f);
+                var iconBox = new RectangleF(rowX, titleY, iconBoxSize, iconBoxSize);
+                Color tileFill = isCharging && !VisualDesign.HighContrast ? ThemePalette.Blend(palette.RaisedSurface, chargeCol, dark ? 28 : 18) : palette.RaisedSurface;
+                CompactRenderer.Fill(g, iconBox, tileFill, 6f);
+                if (!VisualDesign.HighContrast) {
+                    using (var tp = VisualDesign.RoundRect(iconBox.X, iconBox.Y, iconBox.Width, iconBox.Height, 6f))
+                    using (var tpen = new Pen(isCharging ? Color.FromArgb(dark ? 95 : 110, chargeCol) : Color.FromArgb(dark ? 45 : 35, palette.Border), 1f)) g.DrawPath(tpen, tp);
+                }
+                Color symCol = isCharging ? chargeCol : (isFresh && ThemePalette.IsLow(item.Battery, warningThreshold) ? ThemePalette.LevelColor(10, dark) : (isOffline ? Color.FromArgb(160, secondary) : palette.Foreground));
+                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4.5f, iconBox.Y + 4.5f, 15f, 15f), symCol);
+                CompactRenderer.DrawLabel(g, item.Name, new RectangleF(iconBox.Right + 7f, titleY + 1f, Math.Max(40f, lw - iconBox.Right - 14f), 22f), 13.5f, true, isOffline ? secondary : palette.Foreground, StringAlignment.Near);
+
+                // Status pill / offline recency + MyFinder DPI badge
+                float metaY = 139f;
+                if (isCharging) {
+                    string pillText = "⚡ 充电中";
+                    float pw = 66f;
+                    var pr = new RectangleF((lw - pw) / 2f, metaY, pw, 20f);
+                    CompactRenderer.Fill(g, pr, Color.FromArgb(dark ? 42 : 30, chargeCol), 10f);
+                    CompactRenderer.DrawLabel(g, pillText, pr, 11f, true, chargeCol, StringAlignment.Center);
+                } else {
+                    string statusLine;
+                    if (isOffline) {
+                        string ago = BatteryEstimator.FormatTimeAgo(item.LastReadingUtc, DateTime.UtcNow);
+                        string offBase = item.Kind == "headset" ? "已关机" : "休眠或已关机";
+                        statusLine = !String.IsNullOrEmpty(ago) ? offBase + " · " + ago : offBase;
+                    } else {
+                        statusLine = item.StateText ?? item.Transport;
+                    }
+                    CompactRenderer.DrawLabel(g, statusLine, new RectangleF(12f, metaY, lw - 24f, 18f), 11.5f, false, secondary, StringAlignment.Center);
+                }
+
+                // Secondary line: ETA / DPI / Mute state
+                string sub2 = null;
+                if (!String.IsNullOrEmpty(muteLabel)) sub2 = muteLabel;
+                else if (!isCharging && !String.IsNullOrEmpty(etaText)) sub2 = etaText + (item.CurrentDpi.HasValue ? " · " + item.CurrentDpi.Value + " DPI" : "");
+                else if (item.CurrentDpi.HasValue) sub2 = item.CurrentDpi.Value + " DPI · " + item.Transport;
+                else if (isFresh) sub2 = item.Transport;
+                if (!String.IsNullOrEmpty(sub2)) {
+                    CompactRenderer.DrawLabel(g, sub2, new RectangleF(12f, 162f, lw - 24f, 16f), 10.5f, false, Color.FromArgb(dark ? 170 : 185, secondary), StringAlignment.Center);
+                }
+
+                // Bottom 24h mini sparkline with subtle area fill & dashed sleep-gap bridges
+                var sparkR = new RectangleF(14f, lh - 36f, lw - 28f, 24f);
+                Color sparkCol = VisualDesign.HighContrast ? palette.Foreground : (isCharging ? chargeCol : (isFresh && pct.HasValue ? ThemePalette.LevelColor(pct, dark) : palette.Muted));
+                if (sparkPoints.Count >= 2 && sparkR.Width > 20f && sparkR.Height > 8f) {
+                    long winMs = 24L * 3600 * 1000;
+                    long startMs = nowMs - winMs;
+                    if (sparkPoints[0].TimestampMs > startMs) startMs = sparkPoints[0].TimestampMs;
+                    long endMs = Math.Max(nowMs, sparkPoints[sparkPoints.Count - 1].TimestampMs);
+                    long denom = Math.Max(60000L, endMs - startMs);
+                    var pts = new PointF[sparkPoints.Count];
+                    for (int i = 0; i < sparkPoints.Count; i++) {
+                        float fx = Math.Max(0f, Math.Min(1f, (float)((sparkPoints[i].TimestampMs - startMs) / (double)denom)));
+                        float fy = 1f - Math.Max(0, Math.Min(100, sparkPoints[i].Percent)) / 100f;
+                        pts[i] = new PointF(sparkR.Left + fx * sparkR.Width, sparkR.Top + 2f + fy * (sparkR.Height - 4f));
+                    }
+                    const long SparkGapMs = 4L * 3600 * 1000;
+                    var segs = new List<List<PointF>>();
+                    var cur = new List<PointF> { pts[0] };
+                    for (int i = 1; i < pts.Length; i++) {
+                        if (sparkPoints[i].TimestampMs - sparkPoints[i - 1].TimestampMs > SparkGapMs) {
+                            segs.Add(cur);
+                            cur = new List<PointF> { pts[i] };
+                        } else {
+                            cur.Add(pts[i]);
+                        }
+                    }
+                    segs.Add(cur);
+                    using (var spPen = new Pen(Color.FromArgb(isOffline ? 120 : 225, sparkCol), 1.8f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    using (var gapPen = new Pen(Color.FromArgb(dark ? 82 : 88, secondary), 1.1f) { DashStyle = DashStyle.Dash }) {
+                        for (int s = 0; s < segs.Count; s++) {
+                            var seg = segs[s];
+                            if (s > 0) {
+                                var prev = segs[s - 1];
+                                g.DrawLine(gapPen, prev[prev.Count - 1], seg[0]);
+                            }
+                            if (seg.Count >= 2) {
+                                var arr = seg.ToArray();
+                                if (!VisualDesign.HighContrast) {
+                                    using (var area = new GraphicsPath()) {
+                                        area.AddLines(arr);
+                                        area.AddLine(arr[arr.Length - 1].X, sparkR.Bottom, arr[0].X, sparkR.Bottom);
+                                        area.CloseFigure();
+                                        using (var grad = new LinearGradientBrush(sparkR, Color.FromArgb(dark ? 44 : 32, sparkCol), Color.FromArgb(0, sparkCol), LinearGradientMode.Vertical)) {
+                                            g.FillPath(grad, area);
+                                        }
+                                    }
+                                }
+                                g.DrawLines(spPen, arr);
+                            } else if (seg.Count == 1) {
+                                using (var dot = new SolidBrush(Color.FromArgb(isOffline ? 120 : 225, sparkCol))) {
+                                    g.FillEllipse(dot, seg[0].X - 2f, seg[0].Y - 2f, 4f, 4f);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    using (var basePen = new Pen(Color.FromArgb(dark ? 55 : 48, sparkCol), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                        float yLine = sparkR.Bottom - 5f;
+                        g.DrawLine(basePen, sparkR.Left, yLine, sparkR.Right, yLine);
+                    }
                 }
             } finally { g.Restore(st); }
         }
@@ -2463,7 +2843,13 @@ namespace AtkBatteryTray {
                     sb.Append(';');
                 }
             }
-            sb.Append(pref.LowBatteryNotifications).Append('|').Append(pref.WarningThreshold).Append('|').Append(pref.ChargingNotifications).Append('|').Append(pref.FullChargeNotifications).Append('|').Append(pref.DeviceSortMode ?? "manual").Append('|').Append(pref.BackgroundSeconds).Append('|');
+            sb.Append(pref.LowBatteryNotifications).Append('|').Append(pref.WarningThreshold).Append('|').Append(pref.ChargingNotifications).Append('|').Append(pref.FullChargeNotifications).Append('|').Append(pref.DeviceSortMode ?? "manual").Append('|').Append(pref.DevicesViewMode ?? "split").Append('|');
+            if (pref.DeviceWarningThresholds != null && pref.DeviceWarningThresholds.Count > 0) {
+                var thKeys = new List<string>(pref.DeviceWarningThresholds.Keys);
+                thKeys.Sort(StringComparer.OrdinalIgnoreCase);
+                foreach (string tk in thKeys) sb.Append("th:").Append(tk).Append('=').Append(pref.DeviceWarningThresholds[tk]).Append(';');
+            }
+            sb.Append('|').Append(owner.MuteStateSignature()).Append('|').Append(pref.BackgroundSeconds).Append('|');
             sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.DpiControlEnabled).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
@@ -2951,6 +3337,7 @@ namespace AtkBatteryTray {
         Control BuildDevicesPage() {
             var pref = DeviceSettings.Current;
             bool urgentSort = pref.DeviceSortMode == "urgent";
+            bool overviewMode = pref.DevicesViewMode == "overview";
             var headerTools = new FlowLayoutPanel {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -2960,6 +3347,11 @@ namespace AtkBatteryTray {
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
+            var viewSeg = CreateSegmentedChoices(new[] { "分栏详情", "总览卡片" }, overviewMode ? 1 : 0, delegate(int idx) {
+                UpdatePreference(delegate(AudioBindings p) { p.DevicesViewMode = idx == 1 ? "overview" : "split"; });
+            });
+            viewSeg.Name = "DeviceViewModeSegments";
+            viewSeg.Margin = Sp(0, 1, 8, 0);
             var sortSeg = CreateSegmentedChoices(new[] { "手动顺序", "最紧急优先" }, urgentSort ? 1 : 0, delegate(int idx) {
                 UpdatePreference(delegate(AudioBindings p) { p.DeviceSortMode = idx == 1 ? "urgent" : "manual"; });
             });
@@ -2970,10 +3362,11 @@ namespace AtkBatteryTray {
                 ShowNotice("正在刷新全部设备电量…");
             }, false, false, "refresh");
             refreshBtn.Margin = Padding.Empty;
+            headerTools.Controls.Add(viewSeg);
             headerTools.Controls.Add(sortSeg);
             headerTools.Controls.Add(refreshBtn);
 
-            var root = CreatePageRoot("设备", "查看无线外设实时电量、续航趋势，管理显示名称、板载 DPI 与托盘固定", headerTools);
+            var root = CreatePageRoot("设备", "查看电量与续航趋势，右键设备卡片可快捷静音或复制摘要", headerTools);
 
             var items = BuildDeviceItems();
             if (items.Count == 0) {
@@ -2995,6 +3388,72 @@ namespace AtkBatteryTray {
                 selectedDeviceKey = items[0].Key;
             }
             var selected = items.Find(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; });
+            var supported = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.Supported; });
+            if (urgentSort && supported.Count > 1) supported = SortDevicesByUrgency(supported);
+            var audioCards = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.IsAudioOnly; });
+            var noBat = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !it.IsAudioOnly; });
+
+            if (overviewMode) {
+                var overviewWrap = new FlowLayoutPanel {
+                    Name = "DevicesOverviewGrid",
+                    Dock = DockStyle.Top,
+                    AutoSize = false,
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = true,
+                    BackColor = palette.WindowBackground,
+                    Padding = Sp(0, 4, 0, 8),
+                    Margin = Padding.Empty
+                };
+                DateTime nowUtc = DateTime.UtcNow;
+                foreach (var it in supported) {
+                    var spark = owner.BatteryHistory != null ? owner.BatteryHistory.Snapshot(it.Key, 24L * 3600 * 1000, nowUtc) : new List<BatteryHistoryPoint>();
+                    string eta = owner.EstimatedRemainingText(it.Key, it.Battery, false);
+                    string muteLbl = owner.DeviceMuteLabel(it.Key);
+                    int devThresh = pref.EffectiveWarningThreshold(it.Key);
+                    var cardCtrl = new ControlCenterOverviewCard(it, palette, dark, uiScale, devThresh, eta, muteLbl, spark, nowUtc,
+                        delegate(ControlCenterDeviceItem clicked) {
+                            selectedDeviceKey = clicked.Key;
+                            UpdatePreference(delegate(AudioBindings p) { p.DevicesViewMode = "split"; });
+                        },
+                        ShowDeviceContextMenu);
+                    overviewWrap.Controls.Add(cardCtrl);
+                }
+                bool inOverviewLayout = false;
+                Action layoutOverview = delegate {
+                    if (inOverviewLayout || overviewWrap.IsDisposed || root.IsDisposed) return;
+                    inOverviewLayout = true;
+                    try {
+                        int availW = overviewWrap.ClientSize.Width > 0
+                            ? overviewWrap.ClientSize.Width
+                            : Math.Max(S(240), root.ClientSize.Width - root.Padding.Horizontal);
+                        int innerW = Math.Max(S(220), availW - overviewWrap.Padding.Horizontal);
+                        int stepW = S(216) + S(12);
+                        int cols = Math.Max(1, innerW / Math.Max(1, stepW));
+                        int rowsCount = Math.Max(1, (supported.Count + cols - 1) / cols);
+                        int stepH = S(222) + S(12);
+                        int desiredH = overviewWrap.Padding.Vertical + rowsCount * stepH + S(4);
+                        if (overviewWrap.Height != desiredH) overviewWrap.Height = desiredH;
+                    } finally {
+                        inOverviewLayout = false;
+                    }
+                };
+                overviewWrap.SizeChanged += delegate { layoutOverview(); };
+                root.Resize += delegate { layoutOverview(); };
+                root.Controls.Add(overviewWrap);
+                root.Controls.SetChildIndex(overviewWrap, 0);
+                layoutOverview();
+                if (audioCards.Count > 0 || noBat.Count > 0) {
+                    var extraCard = CreateCard(new Padding(14, 10, 14, 10));
+                    extraCard.Dock = DockStyle.Top;
+                    var extraFlow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, BackColor = palette.Card };
+                    foreach (var it in audioCards) extraFlow.Controls.Add(CreateCompactNoBatteryItem(it, false));
+                    foreach (var it in noBat) extraFlow.Controls.Add(CreateCompactNoBatteryItem(it, false));
+                    extraCard.Controls.Add(extraFlow);
+                    root.Controls.Add(extraCard);
+                    root.Controls.SetChildIndex(extraCard, 0);
+                }
+                return root;
+            }
 
             var split = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = palette.WindowBackground, Margin = Padding.Empty };
             split.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(296)));
@@ -3002,10 +3461,6 @@ namespace AtkBatteryTray {
             split.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var left = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, BackColor = palette.WindowBackground, Padding = Sp(0, 0, 14, 0) };
-            var supported = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.Supported; });
-            if (urgentSort && supported.Count > 1) supported = SortDevicesByUrgency(supported);
-            var audioCards = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.IsAudioOnly; });
-            var noBat = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !it.IsAudioOnly; });
 
             if (supported.Count > 0) {
                 string groupTitle = (urgentSort ? "按紧急度排序" : "在线 / 已识别设备") + " (" + supported.Count + ")";
@@ -3182,16 +3637,19 @@ namespace AtkBatteryTray {
                     }
                     Color symColor = isCharging
                         ? chargeCol
-                        : (isFresh && ThemePalette.IsLow(item.Battery, DeviceSettings.Current.WarningThreshold)
+                        : (isFresh && ThemePalette.IsLow(item.Battery, DeviceSettings.Current.EffectiveWarningThreshold(item.Key))
                             ? ThemePalette.LevelColor(10, dark)
                             : (isOffline ? Color.FromArgb(165, secondary) : (isSelected ? palette.Foreground : ThemePalette.Blend(secondary, palette.Foreground, 110))));
                     CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor);
 
                     Color nameCol = isOffline && !isSelected ? ThemePalette.Blend(palette.Foreground, secondary, 130) : palette.Foreground;
                     CompactRenderer.DrawLabel(g, item.Name, new RectangleF(58, 12, 130, 20), 13.5f, true, nameCol, StringAlignment.Near);
+                    string muteLbl = owner.DeviceMuteLabel(item.Key);
                     string subText;
                     Color subCol = secondary;
-                    if (item.Hidden) {
+                    if (!String.IsNullOrEmpty(muteLbl)) {
+                        subText = "已静音 · " + item.Transport;
+                    } else if (item.Hidden) {
                         subText = "已隐藏 · " + item.Transport;
                     } else if (isCharging) {
                         subText = "充电中 · " + item.Transport;
@@ -3222,8 +3680,10 @@ namespace AtkBatteryTray {
                     }
                 } finally { g.Restore(st); }
             };
-            row.Click += delegate {
-                if (selectedDeviceKey != item.Key) {
+            row.MouseUp += delegate(object sender, MouseEventArgs e) {
+                if (e.Button == MouseButtons.Right) {
+                    ShowDeviceContextMenu(item, row, e.Location);
+                } else if (e.Button == MouseButtons.Left && selectedDeviceKey != item.Key) {
                     selectedDeviceKey = item.Key;
                     RebuildCurrentPage();
                 }
@@ -3231,11 +3691,84 @@ namespace AtkBatteryTray {
             return row;
         }
 
+        void ShowDeviceContextMenu(ControlCenterDeviceItem item, Control anchor, Point location) {
+            if (item == null || anchor == null || anchor.IsDisposed) return;
+            var oldItems = new ToolStripItem[pickerMenu.Items.Count];
+            pickerMenu.Items.CopyTo(oldItems, 0);
+            pickerMenu.Items.Clear();
+            foreach (var old in oldItems) old.Dispose();
+
+            var copyItem = new ToolStripMenuItem("复制设备信息");
+            copyItem.Click += delegate {
+                string pctStr = item.Battery != null && item.Battery.Percent.HasValue ? item.Battery.Percent.Value + "%" : "无读数";
+                string etaStr = owner.EstimatedRemainingText(item.Key, item.Battery, false);
+                string summary = item.Name + " | " + item.Transport + " | " + pctStr + " | " + (item.StateText ?? "") + (String.IsNullOrEmpty(etaStr) ? "" : " | " + etaStr);
+                if (copyText != null) copyText(summary);
+                ShowNotice("已复制设备信息");
+            };
+            pickerMenu.Items.Add(copyItem);
+
+            if (item.Capability == DeviceBatteryCapability.Supported) {
+                pickerMenu.Items.Add(new ToolStripSeparator());
+                string muteLbl = owner.DeviceMuteLabel(item.Key);
+                if (!String.IsNullOrEmpty(muteLbl)) {
+                    var unmuteItem = new ToolStripMenuItem("取消静音提醒（" + muteLbl + "）");
+                    unmuteItem.Click += delegate {
+                        owner.UnmuteDeviceNotifications(item.Key);
+                        ShowNotice("已恢复「" + item.Name + "」的电量提醒");
+                        RebuildCurrentPage();
+                    };
+                    pickerMenu.Items.Add(unmuteItem);
+                } else {
+                    var mute1h = new ToolStripMenuItem("静音提醒 1 小时");
+                    mute1h.Click += delegate {
+                        owner.MuteDeviceNotifications(item.Key, TimeSpan.FromHours(1));
+                        ShowNotice("已静音「" + item.Name + "」提醒 1 小时");
+                        RebuildCurrentPage();
+                    };
+                    var muteSess = new ToolStripMenuItem("本次会话静音提醒");
+                    muteSess.Click += delegate {
+                        owner.MuteDeviceNotifications(item.Key, null);
+                        ShowNotice("本次运行期间不再提醒「" + item.Name + "」");
+                        RebuildCurrentPage();
+                    };
+                    pickerMenu.Items.Add(mute1h);
+                    pickerMenu.Items.Add(muteSess);
+                }
+            }
+
+            if (item.CanPinTray || item.CanHide) pickerMenu.Items.Add(new ToolStripSeparator());
+            if (item.CanPinTray) {
+                var pinItem = new ToolStripMenuItem(item.PinnedTray ? "取消固定为托盘图标" : "设为托盘主图标");
+                pinItem.Click += delegate {
+                    UpdatePreference(delegate(AudioBindings p) { p.TrayDeviceId = item.PinnedTray ? null : item.Key; });
+                    ShowNotice(item.PinnedTray ? "已恢复自动选择托盘图标" : "已将「" + item.Name + "」设为托盘主图标");
+                };
+                pickerMenu.Items.Add(pinItem);
+            }
+            if (item.CanHide) {
+                var hideItem = new ToolStripMenuItem(item.Hidden ? "恢复在主面板显示" : "在主面板隐藏");
+                hideItem.Click += delegate {
+                    UpdatePreference(delegate(AudioBindings p) {
+                        if (item.Hidden) p.HiddenDeviceIds.Remove(item.Key);
+                        else if (!p.HiddenDeviceIds.Contains(item.Key)) p.HiddenDeviceIds.Add(item.Key);
+                    });
+                    ShowNotice(item.Hidden ? "已恢复显示「" + item.Name + "」" : "已在主面板隐藏「" + item.Name + "」");
+                };
+                pickerMenu.Items.Add(hideItem);
+            }
+
+            ThemedContextMenu.Apply(pickerMenu);
+            pickerMenu.Show(anchor, location);
+        }
+
         Control BuildDeviceDetailCard(ControlCenterDeviceItem item) {
             var card = CreateCard(new Padding(16, 16, 16, 14));
+            var pref = DeviceSettings.Current;
+            int effectiveThresh = pref.EffectiveWarningThreshold(item.Key);
             bool isFresh = item.Battery != null && item.Battery.Fresh;
             bool isCharging = isFresh && item.Battery.Charging;
-            bool isLow = isFresh && !isCharging && ThemePalette.IsLow(item.Battery, DeviceSettings.Current.WarningThreshold);
+            bool isLow = isFresh && !isCharging && ThemePalette.IsLow(item.Battery, effectiveThresh);
             if (isCharging) card.AccentBorderColor = ThemePalette.LevelColor(100, dark);
 
             var allHistory = owner.BatteryHistory != null ? owner.BatteryHistory.SnapshotAll(item.Key) : new List<BatteryHistoryPoint>();
@@ -3244,7 +3777,7 @@ namespace AtkBatteryTray {
 
             var hero = new Panel { Dock = DockStyle.Top, Height = S(116), BackColor = palette.Card, Padding = Sp(8, 4, 8, 8) };
             var ring = new ControlCenterHeroRing(palette, dark, uiScale) { Location = new Point(S(8), S(6)) };
-            ring.UpdateValue(palette, dark, item.Battery != null ? item.Battery.Percent : (int?)null, isFresh, isCharging);
+            ring.UpdateValue(palette, dark, item.Battery != null ? item.Battery.Percent : (int?)null, isFresh, isCharging, effectiveThresh);
             hero.Controls.Add(ring);
 
             var hName = new Label { Text = item.Name, Font = headingFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(S(118), S(10)) };
@@ -3296,7 +3829,7 @@ namespace AtkBatteryTray {
 
             var rows = new List<Control>();
             if (item.Capability == DeviceBatteryCapability.Supported) {
-                rows.Add(CreateBatteryHistorySection(item, estimate));
+                rows.Add(CreateBatteryHistorySection(item, estimate, effectiveThresh));
             }
             if (item.CanRename) {
                 var input = new ControlCenterTextBox(item.Name, palette, dark, subFont, 196, uiScale);
@@ -3399,6 +3932,42 @@ namespace AtkBatteryTray {
                 rows.Add(CreateSettingRow("固定为托盘图标", "主托盘图标始终显示这台设备的电量", pinToggle, true));
             }
 
+            if (item.Capability == DeviceBatteryCapability.Supported) {
+                int overrideVal = 0;
+                bool hasOverride = pref.DeviceWarningThresholds != null && pref.DeviceWarningThresholds.TryGetValue(item.Key, out overrideVal);
+                int thSel = !hasOverride ? 0 : (overrideVal == 10 ? 1 : overrideVal == 15 ? 2 : overrideVal == 20 ? 3 : 4);
+                var devThSeg = CreateSegmentedChoices(new[] { "跟随全局", "10%", "15%", "20%", "30%" }, thSel, delegate(int idx) {
+                    UpdatePreference(delegate(AudioBindings p) {
+                        if (p.DeviceWarningThresholds == null) p.DeviceWarningThresholds = new Dictionary<string, int>();
+                        if (idx == 0) p.DeviceWarningThresholds.Remove(item.Key);
+                        else p.DeviceWarningThresholds[item.Key] = idx == 1 ? 10 : idx == 2 ? 15 : idx == 3 ? 20 : 30;
+                    });
+                });
+                devThSeg.Name = "DeviceThresholdSegments";
+                rows.Add(CreateSettingRow("低电量提醒阈值", hasOverride ? "已为该设备单独设定阈值" : "当前跟随全局设置（" + pref.WarningThreshold + "%）", devThSeg, true));
+
+                string muteLbl = owner.DeviceMuteLabel(item.Key);
+                Control muteCtrl;
+                if (!String.IsNullOrEmpty(muteLbl)) {
+                    var unmuteBtn = CreateActionButton("取消静音", delegate {
+                        owner.UnmuteDeviceNotifications(item.Key);
+                        ShowNotice("已恢复「" + item.Name + "」的电量提醒");
+                        RebuildCurrentPage();
+                    });
+                    unmuteBtn.Name = "DeviceMuteButton";
+                    muteCtrl = unmuteBtn;
+                } else {
+                    var muteBtn = CreateActionButton("静音 1 小时", delegate {
+                        owner.MuteDeviceNotifications(item.Key, TimeSpan.FromHours(1));
+                        ShowNotice("已静音「" + item.Name + "」提醒 1 小时");
+                        RebuildCurrentPage();
+                    });
+                    muteBtn.Name = "DeviceMuteButton";
+                    muteCtrl = muteBtn;
+                }
+                rows.Add(CreateSettingRow("临时静音提醒", !String.IsNullOrEmpty(muteLbl) ? muteLbl : "暂时屏蔽该设备的低电量与充电通知（右键卡片也可切换）", muteCtrl, true));
+            }
+
             var verBadge = new ControlCenterBadge(item.VerificationText, palette, dark, subFont, item.VerificationText.Contains("A 级") ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, true, uiScale);
             rows.Add(CreateSettingRow("适配验证", "设备电量协议的实机校验等级", verBadge, true));
 
@@ -3418,7 +3987,7 @@ namespace AtkBatteryTray {
             return card;
         }
 
-        Control CreateBatteryHistorySection(ControlCenterDeviceItem item, BatteryEstimateSummary estimate) {
+        Control CreateBatteryHistorySection(ControlCenterDeviceItem item, BatteryEstimateSummary estimate, int warningThreshold) {
             float secScale = uiScale;
             var section = new Panel {
                 Name = "DeviceBatteryHistorySection",
@@ -3463,7 +4032,7 @@ namespace AtkBatteryTray {
             Color lineCol = isCharging
                 ? ThemePalette.LevelColor(100, dark)
                 : (item.Battery != null && item.Battery.Fresh && item.Battery.Percent.HasValue ? ThemePalette.LevelColor(item.Battery.Percent, dark) : palette.Accent);
-            var chart = new ControlCenterBatteryChart(palette, dark, uiScale, pts, windowMs, nowUtc, lineCol) { Dock = DockStyle.Top };
+            var chart = new ControlCenterBatteryChart(palette, dark, uiScale, pts, windowMs, nowUtc, lineCol, warningThreshold) { Dock = DockStyle.Top };
 
             string remVal = isCharging ? "充电中" : (estimate.EstimatedHoursLeft.HasValue ? BatteryEstimator.FormatDurationRemaining(estimate.EstimatedHoursLeft.Value) : "积累中");
             string rateVal = estimate.DrainRatePerHour.HasValue ? BatteryEstimator.FormatDrainRate(estimate.DrainRatePerHour) : "积累中";

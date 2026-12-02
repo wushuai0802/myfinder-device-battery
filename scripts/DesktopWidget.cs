@@ -1671,15 +1671,19 @@ namespace AtkBatteryTray {
             var list = new List<DesktopWidgetEntry>();
             var layout = WirelessLayout.Build(owner, 0, 100000, false);
             bool dpiEnabled = DeviceSettings.Current.DpiControlEnabled;
-            int threshold = DeviceSettings.Current.WarningThreshold;
+            var pref = DeviceSettings.Current;
             foreach (var card in layout.All) {
                 if (card == null || card.Id == "empty" || card.AudioOnly) continue;
                 var bv = card.Battery;
+                int threshold = pref.EffectiveWarningThreshold(card.Id);
+                string baseSub = card.Device != null ? WirelessLayout.Subtitle(card.Device, bv) : (bv != null && bv.Fresh ? "2.4 GHz · 在线" : "暂未取得读数");
+                string eta = owner.EstimatedRemainingText(card.Id, bv, true);
+                if (!String.IsNullOrEmpty(eta)) baseSub = String.IsNullOrEmpty(baseSub) ? eta : baseSub + " · " + eta;
                 var entry = new DesktopWidgetEntry {
                     Id = card.Id,
                     Name = card.Name,
                     Kind = card.Kind ?? "device",
-                    Subtitle = card.Device != null ? WirelessLayout.Subtitle(card.Device, bv) : (bv != null && bv.Fresh ? "2.4 GHz · 在线" : "暂未取得读数"),
+                    Subtitle = baseSub,
                     Percent = bv != null ? bv.Percent : (int?)null,
                     Fresh = bv != null && bv.Fresh,
                     Charging = bv != null && bv.Charging,

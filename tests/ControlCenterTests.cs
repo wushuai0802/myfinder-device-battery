@@ -1104,7 +1104,28 @@ static class ControlCenterTests {
         Check(summary.EstimatedHoursLeft.HasValue && Math.Abs(summary.EstimatedHoursLeft.Value - 20.0) < 0.5, "BatteryEstimator estimates 20h remaining at 50%");
         Check(BatteryEstimator.FormatDurationRemaining(20.0) == "约剩 20 小时", "FormatDurationRemaining formats hours cleanly");
         Check(BatteryEstimator.FormatDurationRemaining(40.0) == "约剩 1 天 16 小时", "FormatDurationRemaining formats days+hours cleanly");
+        Check(BatteryEstimator.FormatShortRemaining(40.0) == "约剩1天16h", "FormatShortRemaining formats compact ETA cleanly");
+        Check(BatteryEstimator.AppendTooltipEta("鼠标 64%", "约剩7h") == "鼠标 64% · 约剩7h", "AppendTooltipEta appends compact ETA when within 63-char limit");
+        string longTip = new string('A', 60);
+        Check(BatteryEstimator.AppendTooltipEta(longTip, "约剩7h") == longTip, "AppendTooltipEta preserves original tooltip without exceeding 63-char NotifyIcon limit");
         Check(BatteryEstimator.FormatTimeAgo(t0, t0.AddMinutes(18)) == "18 分钟前", "FormatTimeAgo formats minutes cleanly");
+
+        // 2b. NotificationMuteTracker (1h mute, expiry, session mute, unmute)
+        var mute = new NotificationMuteTracker();
+        Check(!mute.IsMuted("dev-a", t0), "device starts unmuted");
+        mute.Mute("dev-a", TimeSpan.FromHours(1), t0);
+        Check(mute.IsMuted("dev-a", t0.AddMinutes(30)) && mute.StatusLabel("dev-a", t0.AddMinutes(30)).Contains("30 分钟"), "1h mute stays active with remaining minute label");
+        Check(!mute.IsMuted("dev-a", t0.AddMinutes(61)), "1h mute expires automatically");
+        mute.Mute("dev-a", null, t0);
+        Check(mute.IsMuted("dev-a", t0.AddDays(5)) && mute.StatusLabel("dev-a", t0) == "本次会话已静音", "session mute stays active until unmute");
+        mute.Unmute("dev-a");
+        Check(!mute.IsMuted("dev-a", t0), "Unmute clears session mute");
+
+        // 2c. LowBatteryPolicy hysteresis with per-device 30% threshold override
+        var lowPol = new LowBatteryPolicy();
+        Check(lowPol.Observe("dev-30", new BatteryView { Percent = 30, Fresh = true }, true, 30), "30% per-device threshold triggers at 30%");
+        Check(!lowPol.Observe("dev-30", new BatteryView { Percent = 29, Fresh = true }, true, 30), "30% threshold stays latched below 35%");
+        Check(!lowPol.Observe("dev-30", new BatteryView { Percent = 35, Fresh = true }, true, 30) && !lowPol.IsLatched("dev-30"), "30% threshold resets latch at 35%");
 
         // 3. ChargeStateNotifier transition-only seeding and latching
         var notifier = new ChargeStateNotifier();
@@ -1118,14 +1139,15 @@ static class ControlCenterTests {
         string prefDir = Path.Combine(output, "hub-polish-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(prefDir);
         string prefPath = Path.Combine(prefDir, "settings.json");
-        var cfg = new AudioBindings { DeviceSortMode = "urgent", ChargingNotifications = true, FullChargeNotifications = true };
+        var cfg = new AudioBindings { DeviceSortMode = "urgent", DevicesViewMode = "overview", ChargingNotifications = true, FullChargeNotifications = true };
+        cfg.DeviceWarningThresholds["dev-a"] = 30;
         DeviceSettings.SaveBindings(prefPath, cfg);
         var loaded = DeviceSettings.LoadBindings(prefPath);
-        Check(loaded.DeviceSortMode == "urgent" && loaded.ChargingNotifications && loaded.FullChargeNotifications, "new sort/notification settings survive JSON round-trip");
+        Check(loaded.DeviceSortMode == "urgent" && loaded.DevicesViewMode == "overview" && loaded.ChargingNotifications && loaded.FullChargeNotifications && loaded.EffectiveWarningThreshold("dev-a") == 30 && loaded.EffectiveWarningThreshold("dev-b") == 20, "new sort/view/threshold/notification settings survive JSON round-trip");
         string badPath = Path.Combine(prefDir, "bad.json");
-        File.WriteAllText(badPath, "{\"SchemaVersion\":1,\"Theme\":\"dark\",\"DeviceSortMode\":999,\"ChargingNotifications\":\"yes\",\"FullChargeNotifications\":42}");
+        File.WriteAllText(badPath, "{\"SchemaVersion\":1,\"Theme\":\"dark\",\"DeviceSortMode\":999,\"DevicesViewMode\":123,\"ChargingNotifications\":\"yes\",\"FullChargeNotifications\":42,\"DeviceWarningThresholds\":99}");
         var recovered = DeviceSettings.LoadBindings(badPath);
-        Check(recovered.Theme == "dark" && recovered.DeviceSortMode == "manual" && !recovered.ChargingNotifications && !recovered.FullChargeNotifications, "malformed new settings degrade cleanly without losing theme");
+        Check(recovered.Theme == "dark" && recovered.DeviceSortMode == "manual" && recovered.DevicesViewMode == "split" && !recovered.ChargingNotifications && !recovered.FullChargeNotifications, "malformed new settings degrade cleanly without losing theme");
 
         // 5. Urgency sort ordering: draining lowest -> charging -> offline
         var sortInput = new List<ControlCenterDeviceItem> {
@@ -1151,13 +1173,33 @@ static class ControlCenterTests {
                 form.Show();
                 Application.DoEvents();
 
+                Check(form.Controls.Find("DeviceViewModeSegments", true).Length == 1, "Devices page exposes split/overview view mode switch");
                 Check(form.Controls.Find("DeviceSortModeSegments", true).Length == 1, "Devices page exposes sort mode segmented control");
                 Check(form.Controls.Find("DeviceChargingBadge", true).Length == 1, "charging device detail card renders emerald charging badge");
                 Check(form.Controls.Find("DeviceBatteryHistoryChart", true).Length == 1, "Devices page renders interactive battery history chart");
+                Check(form.Controls.Find("DeviceThresholdSegments", true).Length == 1, "device detail card exposes per-device low-battery threshold override");
+                Check(form.Controls.Find("DeviceMuteButton", true).Length == 1, "device detail card exposes temporary mute action");
                 using (var bmp = new Bitmap(Math.Max(200, form.Width), Math.Max(200, form.Height))) {
                     form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
-                    Check(bmp.Width >= 200 && bmp.Height >= 200, "Devices page with charging glow + history chart paints cleanly");
+                    Check(bmp.Width >= 200 && bmp.Height >= 200, "Devices split view with charging glow + history chart paints cleanly");
                 }
+
+                // Switch to Overview grid view and verify overview cards paint cleanly
+                var ovPref = DeviceSettings.Current;
+                ovPref.DevicesViewMode = "overview";
+                f.Owner.SavePreferences(ovPref);
+                form.SelectPage(ControlCenterPage.Appearance);
+                form.SelectPage(ControlCenterPage.Devices);
+                Application.DoEvents();
+                Check(form.Controls.Find("DevicesOverviewGrid", true).Length == 1, "Devices overview mode renders responsive card grid");
+                Check(form.Controls.Find("OverviewCard-native:mouse", true).Length == 1, "overview grid renders native mouse card");
+                using (var bmp = new Bitmap(Math.Max(200, form.Width), Math.Max(200, form.Height))) {
+                    form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                    Check(bmp.Width >= 200 && bmp.Height >= 200, "Devices overview grid paints cleanly");
+                }
+                var spPref = DeviceSettings.Current;
+                spPref.DevicesViewMode = "split";
+                f.Owner.SavePreferences(spPref);
 
                 form.SelectPage(ControlCenterPage.Reminders);
                 Application.DoEvents();
