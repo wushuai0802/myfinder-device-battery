@@ -12,6 +12,8 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
         [DllImport("shcore.dll")] static extern int SetProcessDpiAwareness(int awareness);
         [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(NativePoint point,uint flags);
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
+        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
         [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor,int kind,out uint x,out uint y);
         [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -24,9 +26,44 @@ namespace AtkBatteryTray {
             try{if(SetProcessDpiAwareness(2)==0)return;}catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
             SetProcessDPIAware();
         }
+        public static int DpiAt(Point point) {
+            try {uint x,y;if(GetDpiForMonitor(MonitorFromPoint(new NativePoint(point),2),0,out x,out y)==0&&x>=96)return (int)x;}
+            catch(DllNotFoundException){return 0;}catch(EntryPointNotFoundException){return 0;}
+            return 0;
+        }
+        public static int DpiForWindow(IntPtr hwnd) {
+            if(hwnd==IntPtr.Zero)return 0;
+            uint dpi=0;
+            try {dpi=GetDpiForWindow(hwnd);}
+            catch(DllNotFoundException){dpi=0;}catch(EntryPointNotFoundException){dpi=0;}
+            if(dpi>=96)return (int)dpi;
+            try {uint x,y;if(GetDpiForMonitor(MonitorFromWindow(hwnd,2),0,out x,out y)==0&&x>=96)return (int)x;}
+            catch(DllNotFoundException){return 0;}catch(EntryPointNotFoundException){return 0;}
+            return 0;
+        }
+        public static int DpiForControl(Control control) {
+            if(control!=null&&!control.IsDisposed) {
+                Control top=control;
+                for(Control cur=control;cur!=null;cur=cur.Parent) {
+                    if(cur.IsDisposed)continue;
+                    top=cur;
+                    if(cur.IsHandleCreated) {
+                        int hwndDpi=DpiForWindow(cur.Handle);
+                        if(hwndDpi>=96)return hwndDpi;
+                    }
+                }
+                var form=top as Form;
+                if(form!=null&&!form.IsDisposed&&form.Owner!=null&&!form.Owner.IsDisposed&&form.Owner.IsHandleCreated) {
+                    int ownerDpi=DpiForWindow(form.Owner.Handle);
+                    if(ownerDpi>=96)return ownerDpi;
+                }
+            }
+            int cursorDpi=DpiAt(Cursor.Position);
+            if(cursorDpi>=96)return cursorDpi;
+            return 0;
+        }
         public static float ScaleAt(Point point) {
-            try {uint x,y;if(GetDpiForMonitor(MonitorFromPoint(new NativePoint(point),2),0,out x,out y)==0)return Math.Max(1f,x/96f);}
-            catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+            int dpi=DpiAt(point);if(dpi>=96)return dpi/96f;
             using(var graphics=Graphics.FromHwnd(IntPtr.Zero))return Math.Max(1f,graphics.DpiX/96f);
         }
         public static bool MayNotify() {

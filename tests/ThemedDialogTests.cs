@@ -179,7 +179,7 @@ static class ThemedDialogTests {
         using(var font=new Font(sample.Name,sample.Points,FontStyle.Regular,GraphicsUnit.Point))
         foreach(var kind in new[]{ThemedButtonKind.Primary,ThemedButtonKind.Secondary,ThemedButtonKind.Text})
         using(var button=new ThemedButton(theme,kind) {Font=font,Text="Button"}){
-            int dpi=button.DeviceDpi,expected=(int)Math.Round(30*dpi/96f),actual=button.GetPreferredSize(Size.Empty).Height;
+            int dpi=DialogDpi.DefaultDeviceDpi(button),expected=(int)Math.Round(30*dpi/96f),actual=button.GetPreferredSize(Size.Empty).Height;
             Check(actual==expected,sample.Name+" "+sample.Points+"pt "+kind+" at "+dpi+" DPI: expected height "+expected+", actual "+actual);
         }
     }
@@ -222,7 +222,7 @@ static class ThemedDialogTests {
         var previous=DialogDpi.DeviceDpiReader;
         try{using(var form=new Form {AutoScaleMode=AutoScaleMode.None})using(var panel=new Panel())using(var button=new ThemedButton(new DialogTheme(false))){
             form.Controls.Add(panel);panel.Controls.Add(button);
-            Check(DialogDpi.Scale(button)==form.DeviceDpi/96f,"native lookup uses the window DeviceDpi");
+            Check(DialogDpi.Scale(button)==DialogDpi.DefaultDeviceDpi(form)/96f,"native lookup uses the window DeviceDpi");
             DialogDpi.DeviceDpiReader=delegate(Control control){return control==form?144:96;};
             Check(button.GetPreferredSize(Size.Empty).Height==45,"window DPI wins over a child's stale DPI");
             panel.Controls.Remove(button);
@@ -1203,6 +1203,30 @@ static class Host {
     static void Fatal(object error){
         try{Console.Error.WriteLine(error);Console.Error.Flush();}finally{Environment.Exit(1);}
     }
+    static void AutoPerMonitorDpiScaling(){
+        SelectTheme("graphite",false);
+        WithDpi(192,delegate{WithWorkArea(new Rectangle(0,0,2880,1728),delegate{
+            using(var feedback=new FeedbackForm(Report(),false,false,delegate{},delegate{},FeedbackRelay.Url)){
+                Show(feedback);
+                var preferred=(Size)typeof(ThemedDialog).GetField("preferredClientSize",Members).GetValue(feedback);
+                int maxClientH=SystemInformation.MaxWindowTrackSize.Height-(feedback.Height-feedback.ClientSize.Height);
+                Check(preferred.Width>=1000&&preferred.Height>=1000,"FeedbackForm scales preferred client size at 192 DPI without manual Scale(): "+preferred);
+                Check(feedback.ClientSize.Width>=1000&&feedback.ClientSize.Height>=Math.Min(1100,maxClientH-4),"FeedbackForm auto-scales client size at 192 DPI without manual Scale(): "+feedback.ClientSize);
+                Check(feedback.Font.Size>=24f,"FeedbackForm auto-scales body font at 192 DPI: "+feedback.Font.Size);
+                Check(Find<TextBox>(feedback,"Description").Height>=3*feedback.Font.Height,"FeedbackForm keeps readable three-line description at 192 DPI");
+                var submit=(Control)feedback.AcceptButton;
+                Check(submit!=null&&submit.Height==60,"FeedbackForm submit button scales to 60px at 192 DPI: "+(submit==null?0:submit.Height));
+                Fits(feedback,new Rectangle(0,0,2880,1728),"auto-scaled FeedbackForm at 200%");
+            }
+            using(var msg=ThemedMessage.Create("测试提示","这是高分屏自动缩放验证消息。",MessageBoxButtons.OKCancel)){
+                Show(msg);
+                Check(msg.ClientSize.Width>=800&&msg.Font.Size>=24f,"ThemedMessage auto-scales client and font at 192 DPI");
+                var ok=(Control)msg.AcceptButton;
+                Check(ok!=null&&ok.Height==60,"ThemedMessage primary button scales to 60px at 192 DPI");
+                Fits(msg,new Rectangle(0,0,2880,1728),"auto-scaled ThemedMessage at 200%");
+            }
+        });});
+    }
     [STAThread] static int Main(string[] args){
         // Install both handlers before initialization, including --render. Exiting here
         // prevents WinForms/Windows Error Reporting from leaving an unattended error box.
@@ -1253,6 +1277,7 @@ static class Host {
             foreach(string kind in new[]{"feedback","diagnostic","update","message","alias"})Run("actual client size: "+kind,delegate{ActualClientSizeLayout(kind);});
             if(args.Length==1&&args[0]=="--client-only")return failures==0?0:1;
             Run("injected work areas",InjectedWorkAreas);Run("monitor and DPI changes",WorkAreaAndDpiChanges);
+            Run("automatic PerMonitorV2 DPI scaling without manual Scale()",AutoPerMonitorDpiScaling);
             if(args.Length==1&&args[0]=="--fit-only")return failures==0?0:1;
             Run("shared controls and flat regions",SharedPanelGeometry);Run("unified surface and rounded native chrome",DialogBackground);Run("accessible segments and switch",SegmentsAndSwitch);Run("content-sized release notes",AdaptiveReleaseNotes);Run("shared button, switch and progress painting",SharedControlPainting);Run("region spacing and panel typography",CardsAndTypography);Run("native high contrast controls",SystemControlsInHighContrast);
             if(args.Length==1&&args[0]=="--soft-only")return failures==0?0:1;
