@@ -306,7 +306,7 @@ namespace AtkBatteryTray {
             this.labelFont = font;
             this.dpi = Math.Max(1f, dpi);
             TabStop = true;
-            Cursor = Cursors.Hand;
+            Cursor = NativeDisplay.HandCursor;
             AccessibleName = Text;
             AccessibleRole = AccessibleRole.PushButton;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -686,7 +686,7 @@ namespace AtkBatteryTray {
             this.dark = dark;
             this.dpi = Math.Max(1f, dpi);
             TabStop = true;
-            Cursor = Cursors.Hand;
+            Cursor = NativeDisplay.HandCursor;
             AccessibleRole = AccessibleRole.CheckButton;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
@@ -899,7 +899,7 @@ namespace AtkBatteryTray {
             int next = HitIndex(e.Location);
             if (next != hovered) {
                 hovered = next;
-                Cursor = hovered >= 0 ? Cursors.Hand : Cursors.Default;
+                Cursor = hovered >= 0 ? NativeDisplay.HandCursor : Cursors.Default;
                 Invalidate();
             }
             base.OnMouseMove(e);
@@ -1139,7 +1139,7 @@ namespace AtkBatteryTray {
             this.dark = dark;
             this.dpi = Math.Max(1f, dpi);
             TabStop = true;
-            Cursor = Cursors.Hand;
+            Cursor = NativeDisplay.HandCursor;
             AccessibleName = styleName + "配色";
             AccessibleRole = AccessibleRole.RadioButton;
             Size = ControlCenterTokens.Sz(92, 76, this.dpi);
@@ -1233,7 +1233,7 @@ namespace AtkBatteryTray {
             this.pluginRunning = pluginRunning;
             this.dpi = Math.Max(1f, dpi);
             TabStop = true;
-            Cursor = Cursors.Hand;
+            Cursor = NativeDisplay.HandCursor;
             AccessibleName = (entry.DisplayName ?? entry.FileName) + "桌面插件皮肤";
             AccessibleRole = AccessibleRole.RadioButton;
             Name = "SkinGalleryCard_" + Path.GetFileNameWithoutExtension(entry.FileName ?? "skin");
@@ -1776,7 +1776,7 @@ namespace AtkBatteryTray {
             this.rects = new RectangleF[labels.Length];
             this.naturalWidths = new float[labels.Length];
             TabStop = true;
-            Cursor = Cursors.Hand;
+            Cursor = NativeDisplay.HandCursor;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
             BackColor = palette.Card;
@@ -2723,7 +2723,7 @@ namespace AtkBatteryTray {
                 Height = S(32),
                 BackColor = palette.WindowBackground,
                 Margin = Sp(0, 10, 0, 2),
-                Cursor = Cursors.Hand
+                Cursor = NativeDisplay.HandCursor
             };
             hdr.MouseEnter += delegate { hoveredExp = true; hdr.Invalidate(); };
             hdr.MouseLeave += delegate { hoveredExp = false; hdr.Invalidate(); };
@@ -2758,7 +2758,7 @@ namespace AtkBatteryTray {
                 Height = S(34),
                 BackColor = palette.WindowBackground,
                 Margin = Sp(0, 0, 0, 2),
-                Cursor = Cursors.Hand
+                Cursor = NativeDisplay.HandCursor
             };
             row.MouseEnter += delegate { hoveredRow = true; row.Invalidate(); };
             row.MouseLeave += delegate { hoveredRow = false; row.Invalidate(); };
@@ -2812,7 +2812,7 @@ namespace AtkBatteryTray {
                 Height = S(60),
                 BackColor = palette.WindowBackground,
                 Margin = Sp(0, 0, 0, 4),
-                Cursor = Cursors.Hand
+                Cursor = NativeDisplay.HandCursor
             };
             row.MouseEnter += delegate { hoveredRow = true; row.Invalidate(); };
             row.MouseLeave += delegate { hoveredRow = false; row.Invalidate(); };
@@ -3891,7 +3891,7 @@ namespace AtkBatteryTray {
                 Dock = DockStyle.Fill,
                 Margin = Sp(mode == 0 ? 0 : 6, 0, mode == 2 ? 0 : 6, 0),
                 BackColor = palette.WindowBackground,
-                Cursor = Cursors.Hand
+                Cursor = NativeDisplay.HandCursor
             };
             card.MouseEnter += delegate { hoveredCard = true; card.Invalidate(); };
             card.MouseLeave += delegate { hoveredCard = false; card.Invalidate(); };
@@ -3914,9 +3914,9 @@ namespace AtkBatteryTray {
                     using (var pen = new Pen(active ? palette.Foreground : palette.Border, active ? 1.5f : 1f)) g.DrawPath(pen, p);
                 } finally { g.Restore(st); }
             };
-            var lblT = new Label { Text = title, Font = boldFont, ForeColor = palette.Foreground, BackColor = Color.Transparent, AutoSize = true, Location = new Point(S(16), S(14)), Cursor = Cursors.Hand };
-            var lblD = new Label { Text = desc, Font = subFont, ForeColor = secondary, BackColor = Color.Transparent, MaximumSize = Sz(216, 42), AutoSize = true, Location = new Point(S(16), S(38)), Cursor = Cursors.Hand };
-            var badge = new ControlCenterBadge(tag, palette, dark, subFont, tone, false, true, uiScale) { Location = new Point(S(16), S(86)), Cursor = Cursors.Hand, SurfaceColor = palette.Card };
+            var lblT = new Label { Text = title, Font = boldFont, ForeColor = palette.Foreground, BackColor = Color.Transparent, AutoSize = true, Location = new Point(S(16), S(14)), Cursor = NativeDisplay.HandCursor };
+            var lblD = new Label { Text = desc, Font = subFont, ForeColor = secondary, BackColor = Color.Transparent, MaximumSize = Sz(216, 42), AutoSize = true, Location = new Point(S(16), S(38)), Cursor = NativeDisplay.HandCursor };
+            var badge = new ControlCenterBadge(tag, palette, dark, subFont, tone, false, true, uiScale) { Location = new Point(S(16), S(86)), Cursor = NativeDisplay.HandCursor, SurfaceColor = palette.Card };
             card.MouseEnter += delegate { badge.SurfaceColor = !active && !VisualDesign.HighContrast ? palette.RaisedSurface : palette.Card; badge.Invalidate(); };
             card.MouseLeave += delegate { badge.SurfaceColor = palette.Card; badge.Invalidate(); };
             EventHandler click = delegate {

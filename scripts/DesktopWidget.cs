@@ -2127,7 +2127,7 @@ namespace AtkBatteryTray {
                     bool interactive = nextHit.Kind != DesktopWidgetExpandedHitKind.None;
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioSpeaker && (cachedAudio == null || !cachedAudio.SpeakerAvailable)) interactive = false;
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioHeadset && (cachedAudio == null || !cachedAudio.HeadsetAvailable)) interactive = false;
-                    Cursor = interactive ? Cursors.Hand : Cursors.SizeAll;
+                    Cursor = interactive ? NativeDisplay.HandCursor : Cursors.SizeAll;
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioMixer) SetWidgetTip("应用音量混音器");
                     else if (nextHit.Kind == DesktopWidgetExpandedHitKind.MicMute) SetWidgetTip(cachedAudio != null && cachedAudio.MicrophoneMuted == true ? "取消麦克风静音" : "麦克风静音");
                     else ClearWidgetTip();

@@ -224,7 +224,7 @@ namespace AtkBatteryTray {
                     hoverAction=next;hoverStage=next>=10&&next<18?next-10:-1;hoverAudio=next>=100&&next<=102?next-100:-1;hoverRefresh=next==0;hoverSettings=next==1;
                     lastHoverTip=tip;controlTip.SetToolTip(this,tip);Invalidate();
                 }
-                Cursor=target==null?Cursors.Default:Cursors.Hand;
+                Cursor=target==null?Cursors.Default:NativeDisplay.HandCursor;
             };
             MouseLeave+=delegate {lastHoverTip=null;hoverAction=-1;hoverStage=-1;hoverRefresh=false;hoverSettings=false;hoverAudio=-1;controlTip.SetToolTip(this,null);Cursor=Cursors.Default;Invalidate();};
             MouseWheel+=delegate(object sender,MouseEventArgs e) {

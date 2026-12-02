@@ -892,7 +892,7 @@ namespace AtkBatteryTray {
             TopMost = true;
             Text = "MyFinder 任务栏电量";
             AccessibleName = Text;
-            Cursor = Cursors.Hand;
+            Cursor = NativeDisplay.HandCursor;
 
             BuildContextMenu();
             watchTimer.Tick += delegate { EvaluateAndRender(); };

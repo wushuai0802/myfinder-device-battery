@@ -186,7 +186,7 @@ namespace AtkBatteryTray {
             remaining=Caption("",false,true);remaining.Name="SupplementRemaining";contentLayout.Controls.Add(remaining,0,2);content.Controls.Add(contentLayout);layout.Controls.Add(content,0,0);
             var diagnosticCard=new ThemedSection(Theme) {Dock=DockStyle.Fill,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink};var row=new FlowLayoutPanel {Dock=DockStyle.Top,AutoSize=true,WrapContents=true,Margin=Padding.Empty};
             diagnostics=new ThemedSwitch(Theme) {Name="IncludeDiagnostics",Text="附带诊断信息（推荐）",Checked=true,Margin=new Padding(0,0,12,0)};
-            preview=new LinkLabel {Name="ViewDiagnostics",Text="查看内容",AutoSize=true,LinkColor=Theme.Accent,BackColor=Theme.Card,Margin=new Padding(0,4,0,3)};
+            preview=new ThemedLinkLabel {Name="ViewDiagnostics",Text="查看内容",AutoSize=true,LinkColor=Theme.Accent,BackColor=Theme.Card,Margin=new Padding(0,4,0,3)};
             preview.LinkClicked+=delegate{var record=replies.Store.Find(number);string text=record!=null&&record.Pending!=null?record.Pending.Diagnostics??"未附带诊断信息。":report.FullText;using(var dialog=FeedbackForm.CreateDiagnosticsDialog(Theme.Dark,text))dialog.ShowDialog(this);};
             row.Controls.AddRange(new Control[]{diagnostics,preview});diagnosticCard.Controls.Add(row);layout.Controls.Add(diagnosticCard,0,1);
             imageStrip=new FeedbackImageStrip(Theme) {Font=remaining.Font};

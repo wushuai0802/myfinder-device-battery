@@ -1017,7 +1017,15 @@ static class ControlCenterTests {
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
+
     static void HighDpiScalingAndDynamicSwitch() {
+        IntPtr sysHand = LoadCursor(IntPtr.Zero, (IntPtr)32649);
+        Check(NativeDisplay.HandCursor != null && sysHand != IntPtr.Zero && NativeDisplay.HandCursor.Handle == sysHand, "NativeDisplay.HandCursor uses shared Win32 IDC_HAND handle for Per-Monitor DPI scaling");
+        var ownHandleField = typeof(Cursor).GetField("ownHandle", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (ownHandleField != null) Check(!(bool)ownHandleField.GetValue(NativeDisplay.HandCursor), "NativeDisplay.HandCursor does not own shared Win32 cursor handle");
+
         var min200 = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 2880, 1728), 2.0f);
         Check(min200.Width == 1720 && min200.Height == 1160, "200% DPI on 2880x1728 resolves 1720x1160 minimum size");
         var min200Tight = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 1920, 1032), 2.0f);
@@ -1045,6 +1053,23 @@ static class ControlCenterTests {
                     Check(autoToggle != null && autoToggle.Width == 80 && autoToggle.Height == 44, "ControlCenterToggle scales to 80x44 under 192 DPI");
                     Check(updateBtn != null && updateBtn.Height == ControlCenterTokens.ButtonHeight * 2, "ControlCenterButton scales to 2x height under 192 DPI");
                     Check(hkBtn != null && hkBtn.Height == ControlCenterTokens.ButtonHeight * 2 && hkBtn.Width >= 236, "AudioHotkeyToggleButton scales to 2x height and min-width under 192 DPI");
+                    Check(autoToggle.Cursor == NativeDisplay.HandCursor && updateBtn.Cursor == NativeDisplay.HandCursor && hkBtn.Cursor == NativeDisplay.HandCursor, "Control Center interactive controls use NativeDisplay.HandCursor instead of unscaled Cursors.Hand");
+                    var railMouseMove = typeof(Control).GetMethod("OnMouseMove", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var railMouseLeave = typeof(Control).GetMethod("OnMouseLeave", BindingFlags.Instance | BindingFlags.NonPublic);
+                    railMouseMove.Invoke(rail, new object[] { new MouseEventArgs(MouseButtons.None, 0, rail.Width / 2, 160, 0) });
+                    Check(rail.Cursor == NativeDisplay.HandCursor, "ControlCenterRail hover uses NativeDisplay.HandCursor");
+                    railMouseLeave.Invoke(rail, new object[] { EventArgs.Empty });
+                    Check(rail.Cursor == Cursors.Default, "ControlCenterRail mouse leave restores Cursors.Default");
+                    using (var link = new ThemedLinkLabel { Text = "查看内容", Size = new Size(120, 30) }) {
+                        Check(link is LinkLabel, "ThemedLinkLabel inherits LinkLabel");
+                        var overrideProp = typeof(LinkLabel).GetProperty("OverrideCursor", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (overrideProp != null) {
+                            overrideProp.SetValue(link, Cursors.Hand, null);
+                            typeof(Control).GetMethod("OnMouseMove", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(link, new object[] { new MouseEventArgs(MouseButtons.None, 0, 10, 10, 0) });
+                            var cur = (Cursor)overrideProp.GetValue(link, null);
+                            Check(cur == null || cur == NativeDisplay.HandCursor, "ThemedLinkLabel never leaves legacy Cursors.Hand active");
+                        }
+                    }
 
                     foreach (ControlCenterPage page in new[] { ControlCenterPage.Placement, ControlCenterPage.DesktopPlugins, ControlCenterPage.Appearance, ControlCenterPage.Diagnostics }) {
                         form.SelectPage(page);

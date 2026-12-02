@@ -258,7 +258,7 @@ namespace AtkBatteryTray {
         readonly Action<string> copy,open;readonly Func<string,bool> confirm;
         readonly Action<long> openHistory;long? requestedHistory;
         readonly ThemedSegments categories,comparison;
-        readonly TextBox description=new TextBox();readonly CheckBox diagnostics;readonly LinkLabel preview=new LinkLabel();
+        readonly TextBox description=new TextBox();readonly CheckBox diagnostics;readonly LinkLabel preview=new ThemedLinkLabel();
         readonly FeedbackImageStrip imageStrip;
         readonly TextBox difference = new TextBox { Name="BatteryComparisonDifference", AccessibleName="相差百分比", MaxLength=3, TextAlign=HorizontalAlignment.Right };
         readonly Label remaining=new Label(),status=new Label();

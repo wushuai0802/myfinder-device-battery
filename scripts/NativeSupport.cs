@@ -21,6 +21,28 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out NativeRect rect);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] static extern short GetKeyState(int key);
+        [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr hInstance,IntPtr lpCursorName);
+        static readonly object handCursorGate=new object();
+        static IntPtr cachedHandHandle;
+        static Cursor cachedHandCursor;
+        public static Cursor HandCursor {
+            get {
+                // .NET Framework 4.x Cursors.Hand loads an unscaled 32x32 legacy hand.cur resource
+                // that renders at half size under Per-Monitor V2 200% DPI. Resolve the shared Win32
+                // IDC_HAND (32649) handle on read (re-wrapping only if SPI_SETCURSORS replaces it)
+                // so DWM scales the cursor to the monitor DPI and live pointer size/theme settings.
+                IntPtr handle=IntPtr.Zero;
+                try{handle=LoadCursor(IntPtr.Zero,(IntPtr)32649);}
+                catch(Exception){handle=IntPtr.Zero;}
+                if(handle==IntPtr.Zero)return Cursors.Hand;
+                lock(handCursorGate){
+                    if(cachedHandCursor!=null&&cachedHandHandle==handle)return cachedHandCursor;
+                    cachedHandHandle=handle;
+                    cachedHandCursor=new Cursor(handle);
+                    return cachedHandCursor;
+                }
+            }
+        }
         internal static bool IsLeftButtonPressed(){return (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped?2:1)&0x8000)!=0;}
         internal static bool IsWinKeyPressed(){return (GetKeyState(0x5B)&0x8000)!=0||(GetKeyState(0x5C)&0x8000)!=0;}
         public static void EnableDpiAwareness() {
