@@ -657,6 +657,33 @@ class RazerDpiTests(unittest.TestCase):
         self.assertEqual(unconfirmed["error"], "dpi_readback_unconfirmed")
         self.assertEqual(len(mouse.writes), 1)
 
+    def test_read_dpi_disabled_skips_dpi_queries_classic_and_v4(self):
+        # Classic Viper V3 Pro: only battery (07:80) and charging (07:84) are queried, zero 04:85/04:86 DPI frames.
+        c_info = classic_info()
+        c_mouse = ClassicDpiMouse()
+        self._bind([c_info], {c_info["path"]: c_mouse})
+        provider = R.RazerProvider()
+        provider._read_dpi_enabled = False
+        c_card, = provider.poll()
+        self.assertEqual(c_card.level, 80)
+        self.assertIsNone(c_card.dpi)
+        self.assertIsNone(c_card.dpi_target)
+        self.assertTrue(c_mouse.requests)
+        self.assertTrue(all(req[6] != 0x04 for req in c_mouse.requests))
+
+        # Viper V4 Pro: battery read succeeds, zero DPI reads when _read_dpi_enabled is False.
+        v_info = v4_info(pid=0x00E6)
+        v_mouse = V4DpiMouse(stages=(400, 800, 1600, 3200), active=2)
+        self._bind([v_info], {v_info["path"]: v_mouse})
+        provider2 = R.RazerProvider()
+        provider2._read_dpi_enabled = False
+        v_card, = provider2.poll()
+        self.assertEqual(v_card.level, 72)
+        self.assertIsNone(v_card.dpi)
+        self.assertIsNone(v_card.dpi_target)
+        self.assertTrue(v_mouse.requests)
+        self.assertTrue(all(req[6] != 0x04 for req in v_mouse.requests))
+
 
 if __name__ == "__main__":
     unittest.main()

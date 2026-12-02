@@ -386,7 +386,8 @@ class GWolvesProvider(Provider):
                 break
         if reading is not None:
             self._model_last[model] = (reading[0], reading[1], time.time())
-            dpi, dpi_target = _capture_dpi(winning_info)
+            dpi, dpi_target = (_capture_dpi(winning_info)
+                               if getattr(self, "_read_dpi_enabled", True) else (None, None))
             return DeviceStatus(key, name, reading[0], reading[1], True, "gwolves", kind="mouse",
                                 dpi=dpi, dpi_target=dpi_target)
         last = self._model_last.get(model)

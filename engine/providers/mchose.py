@@ -91,8 +91,11 @@ from typing import Dict, List, Optional, Tuple
 import hid
 
 from battery_hid import report_proof_summary
+from families import processes
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
+
+MCHOSE_STAND_ASIDE_PROCESSES = ("m hub.exe", "mhub.exe", "mchose hub.exe")
 
 # 0x5253 is the family measured here and keeps the plain icon key; 0x3837 is the newer
 # MCHOSE vendor id the reference driver treats identically (issue #4's A7 V2 Ultra).
@@ -218,10 +221,9 @@ LONG_LEN = 64
 CMD_STATUS = 0x06
 CMD_BOND = 0x03
 
-# The status read is documented on the short report and was also captured there on the M7
-# Ultra, so it is tried first (cheaper: 21 bytes on the wire instead of 65); the long
-# report is the channel this provider polled on before, kept as the fallback.
-CHANNELS = ((SHORT_REPORT, SHORT_LEN), (LONG_REPORT, LONG_LEN))
+# Official M HUB (mouseDeviceReadOrder) and mchose-linux only send command 0x06 on
+# the 20-byte short feature report 0x11. Never fall back to undocumented 0x12 0x06.
+CHANNELS = ((SHORT_REPORT, SHORT_LEN),)
 
 # Re-ask rather than re-read (see the module docstring): the real answer normally arrives
 # on the second exchange. An awake mouse answers within a couple of exchanges; a sleeping
@@ -531,7 +533,7 @@ V2_DPI_STEP = 50
 V2_POLL_DELAY_S = 0.09
 V2_WRITE_SETTLE_S = 0.4
 V2_WIRED_PIDS = frozenset({
-    0x0031, 0x00B0, 0x1011, 0x4015, 0x4018, 0x4019, 0x4021, 0x4022, 0x4023,
+    0x0020, 0x0030, 0x0031, 0x00B0, 0x1011, 0x4015, 0x4018, 0x4019, 0x4021, 0x4022, 0x4023,
 })
 
 A5_CMD_ACTIVE_PROFILE = 0x85
@@ -580,24 +582,12 @@ def _dpi_view(target: dict, active: int, error: Optional[str] = None) -> dict:
 
 
 def _v2_dpi_eligible(info: dict) -> bool:
-    if not isinstance(info, dict):
-        return False
-    vid, pid = info.get("vendor_id"), info.get("product_id")
-    if not (vid == MEASURED_VID or (vid == 0x3837 and pid in LEGACY_3837_PIDS)):
-        return False
-    if (info.get("usage_page"), info.get("usage")) != (CONFIG_PAGE, 1):
-        return False
-    if not (isinstance(info.get("physical_id"), str) and bool(info["physical_id"])):
-        return False
-    if info.get("modelSource", info.get("model_source")) == "pack":
-        return False
-    feat_len = info.get("feature_report_length")
-    if feat_len not in (None, V2_CONFIG_REPORT_LEN):
-        return False
-    sizes = info.get("feature_report_sizes")
-    if sizes is not None and (not isinstance(sizes, dict) or sizes.get("18") != V2_CONFIG_REPORT_LEN):
-        return False
-    return bool(info.get("path"))
+    # Disabled for safety: MCHOSE V2 (0x5253 / 0x3837 RealTek) uses a single shared
+    # 0xFF01 feature buffer where 0x12 0x67 full-config polling collides with M HUB
+    # (which auto-fires 0x11 0x0B factory reset on a torn left-button read) and
+    # 0x12 0x57 rewrites the entire 63-byte config blob (buttons/macros/rate/LOD).
+    # Keep MCHOSE V2 strictly battery-only (0x11 0x06 on FF01:0001).
+    return False
 
 
 def _a5_dpi_eligible(info: dict) -> bool:
@@ -869,7 +859,7 @@ class MchoseProvider(Provider):
     def set_device_dpi(self, inventory, target, value, expected_dpi, target_token):
         return set_device_dpi(inventory, target, value, expected_dpi, target_token)
 
-    def __init__(self):
+    def __init__(self, running=processes.running):
         self._diag: List[str] = []
         self._v3_diag: List[str] = []
         self._a5v2_diag: List[str] = []
@@ -877,6 +867,8 @@ class MchoseProvider(Provider):
         self._last: Dict[str, Tuple[int, bool, float]] = {}
         self._names: Dict[str, str] = {}
         self._models: Dict[str, int] = {}
+        self._running = running
+        self._read_dpi_enabled = True
 
     def _read_collection(self, path: bytes) -> Optional[Tuple[int, int, int, int]]:
         dev = hid.device()
@@ -1436,11 +1428,17 @@ class MchoseProvider(Provider):
                 identity = (A5_ULTRA_VID, A5_ULTRA_PID)
             groups.setdefault(identity, []).append(d)
 
+        mhub_running = bool(self._running(MCHOSE_STAND_ASIDE_PROCESSES))
         found: Dict[str, List[Tuple[int, bool, int, int, Optional[dict]]]] = {}   # key -> readings
         for (vid, pid), ifaces in groups.items():
             if (vid, pid) == (A5V2_VID, A5V2_PID):
                 key = device_key(A5V2_VID, A5V2_PID)
                 self._names[key] = A5V2_NAME
+                if mhub_running:
+                    message = "M HUB running; stepping aside"
+                    self._diag.append(message)
+                    self._a5v2_diag.append(message)
+                    continue
                 info = self._pick_a5v2(ifaces)
                 got = self._read_a5v2(info) if info is not None else None
                 if got is not None:
@@ -1449,6 +1447,11 @@ class MchoseProvider(Provider):
             if (vid, pid) == (K7_ULTRA_VID, K7_ULTRA_PID):
                 key = device_key(K7_ULTRA_VID, K7_ULTRA_PID)
                 self._names[key] = K7_ULTRA_NAME
+                if mhub_running:
+                    message = "M HUB running; stepping aside"
+                    self._diag.append(message)
+                    self._a5v2_diag.append(message)
+                    continue
                 picked = self._pick_k7_ultra(ifaces)
                 got = self._read_k7_ultra(*picked) if picked is not None else None
                 if got is not None:
@@ -1457,6 +1460,11 @@ class MchoseProvider(Provider):
             if (vid, pid) == (A5_ULTRA_VID, A5_ULTRA_PID):
                 key = device_key(A5_ULTRA_VID, A5_ULTRA_PID)
                 self._names[key] = A5_ULTRA_NAME
+                if mhub_running:
+                    message = "M HUB running; stepping aside"
+                    self._diag.append(message)
+                    self._a5v2_diag.append(message)
+                    continue
                 picked = self._pick_a5_ultra(ifaces)
                 got = self._read_a5_ultra(*picked) if picked is not None else None
                 if got is not None:
@@ -1536,8 +1544,14 @@ class MchoseProvider(Provider):
                 # (the G7's rule; review by @ahmedkhursheed23).
                 cols = [d for d in cols if (d.get("usage_page") or 0) == A5_USAGE_PAGE]
             else:
-                # the configuration collection first; 0xFF0B is dead on the M7 Ultra
-                cols.sort(key=lambda d: (d.get("usage_page") != CONFIG_PAGE, d.get("usage") != 1))
+                if mhub_running:
+                    message = "M HUB running; stepping aside"
+                    self._diag.append(message)
+                    self._legacy_diag.append(message)
+                    continue
+                # Strict FF01:0001 config collection only; never fall through to
+                # 0xFF0B:0x0104 (Microsoft CFU firmware update interface).
+                cols = [d for d in cols if (d.get("usage_page"), d.get("usage")) == (CONFIG_PAGE, 1)]
             if not cols:
                 self._diag.append(f"[MCHOSE] vid={vid:04x} pid={pid:04x} product='{product}': "
                                   "no vendor collection")
@@ -1576,7 +1590,8 @@ class MchoseProvider(Provider):
                                   + (f" model=0x{model:04x}" if model else "")
                                   + f": {level}%{' (charging)' if charge else ''}")
             self._last[key] = (level, charge, time.time())
-            dpi, dpi_target = _capture_dpi(winning_info)
+            dpi, dpi_target = (_capture_dpi(winning_info) if getattr(self, "_read_dpi_enabled", True)
+                               else (None, None))
             out.append(DeviceStatus(key, self._display_name(key), level, charge, True,
                                     "mchose", kind="mouse", dpi=dpi, dpi_target=dpi_target))
 

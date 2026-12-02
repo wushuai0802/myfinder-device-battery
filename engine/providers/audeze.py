@@ -434,8 +434,7 @@ class AudezeProvider(Provider):
             # its consumer-control and telephony collections, which answer nothing, cost
             # about 2.6 s per poll and are not meant to receive it.
             cands = ([d for d in ifaces if is_vendor_interface(d)]
-                     or [d for d in ifaces if d.get("usage_page") == VENDOR_USAGE_PAGE]
-                     or [d for d in ifaces if (d.get("usage_page") or 0) >= 0xFF00])
+                     or [d for d in ifaces if d.get("usage_page") == VENDOR_USAGE_PAGE])
             if not cands:
                 self._diag.append("    no vendor collection on this device "
                                   "(not writing to the standard collections)")

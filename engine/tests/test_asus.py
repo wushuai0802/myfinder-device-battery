@@ -199,6 +199,19 @@ class PollTest(ProviderTest):
         self.assertEqual(self.poll(e, {b"if0-ff01": mouse}), [])
         self.assertEqual(mouse.opened, 0)
 
+    def test_prefers_ff01_usage1_and_stops_on_first_reply_and_skips_wrong_length(self):
+        other_vendor = dict(issue_81_entries()[0], usage_page=0xFF02, usage=1, path=b"if0-ff02")
+        bad_len = dict(issue_81_entries()[0], usage_page=0xFF01, usage=1, path=b"if0-badlen",
+                       output_report_length=32, input_report_length=32)
+        good = dict(issue_81_entries()[0], usage_page=0xFF01, usage=1, path=b"if0-ff01",
+                    output_report_length=65, input_report_length=65)
+        mice = {b"if0-ff02": FakeMouse(level=10), b"if0-badlen": FakeMouse(level=20), b"if0-ff01": FakeMouse(level=73)}
+        res = self.poll([other_vendor, bad_len, good], mice)
+        self.assertEqual([r.level for r in res], [73])
+        self.assertEqual(mice[b"if0-ff01"].opened, 1)
+        self.assertEqual(mice[b"if0-ff02"].opened, 0)
+        self.assertEqual(mice[b"if0-badlen"].opened, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

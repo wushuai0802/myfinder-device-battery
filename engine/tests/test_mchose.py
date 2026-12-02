@@ -204,6 +204,37 @@ class PollTest(unittest.TestCase):
         self.assertEqual([(s.level, s.charging, s.source) for s in out],
                          [(41, False, "mchose")])
 
+    def test_v2_never_touches_cfu_collection_or_long_report_fallback(self):
+        # M7 receiver (5253:1020) exposes both FF01:0001 (config) and FF0B:0104 (Microsoft CFU).
+        # Even when FF01:0001 stays silent, neither FF0B:0104 nor report 0x12 may ever be sent.
+        cfu = {"vendor_id": 0x5253, "product_id": 0x1020, "path": b"m7-cfu",
+               "interface_number": 3, "usage_page": 0xFF0B, "usage": 0x0104,
+               "product_string": "MCHOSE M7"}
+        cfg = {"vendor_id": 0x5253, "product_id": 0x1020, "path": b"m7-ff01",
+               "interface_number": 2, "usage_page": 0xFF01, "usage": 1,
+               "product_string": "MCHOSE M7"}
+        fake = FakeMchose()
+        out, _ = self.poll(fake, [cfu, cfg])
+        self.assertEqual(out, [])
+        self.assertTrue(fake.sent)
+        self.assertEqual({p for p, _ in fake.sent}, {b"m7-ff01"})
+        self.assertTrue(all(frame[0] == M.SHORT_REPORT for _, frame in fake.sent))
+
+    def test_v2_steps_aside_when_mhub_is_running(self):
+        cfg = {"vendor_id": 0x5253, "product_id": 0x1020, "path": b"m7-ff01",
+               "interface_number": 2, "usage_page": 0xFF01, "usage": 1,
+               "product_string": "MCHOSE M7"}
+        fake = FakeMchose()
+        M.hid = types.SimpleNamespace(device=lambda: fake)
+        M.hidlist = types.SimpleNamespace(
+            enumerate=lambda vid=0: [cfg] if vid == 0x5253 else [])
+        provider = M.MchoseProvider(running=lambda names: "m hub.exe" in names)
+        self.assertEqual(provider.poll(), [])
+        self.assertIsNone(fake.path)
+        self.assertEqual(fake.sent, [])
+        self.assertIn("M HUB running; stepping aside", provider.diagnostics())
+        self.assertIn("M HUB running; stepping aside", provider.reader_diagnostics())
+
 
 if __name__ == "__main__":
     unittest.main()

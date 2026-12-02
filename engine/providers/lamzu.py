@@ -182,7 +182,8 @@ class LamzuProvider(Provider):
         if readings:
             batt, chg = readings[0]
             self._last = (batt, chg, time.time())
-            dpi, dpi_target = _capture_dpi(winning_info)
+            dpi, dpi_target = (_capture_dpi(winning_info)
+                               if getattr(self, "_read_dpi_enabled", True) else (None, None))
             return [DeviceStatus(key, NAME, batt, chg, True, "lamzu", kind="mouse",
                                  dpi=dpi, dpi_target=dpi_target)]
         if self._last and time.time() - self._last[2] < ASLEEP_KEEP:

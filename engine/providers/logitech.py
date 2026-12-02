@@ -817,7 +817,7 @@ class LogitechProvider(Provider):
                     self._last.pop(old, None)
                 self._slot_key[slot] = key
                 dpi, target = None, None
-                if kind == "mouse" and _dpi_slot_allowed(pid, idx):
+                if getattr(self, "_read_dpi_enabled", True) and kind == "mouse" and _dpi_slot_allowed(pid, idx):
                     dpi, target = _capture_dpi(ch, pid, idx, instance, paths, name, kind, unit, identity_live,
                                                _OnboardCache(self._onboard, slot))
                 return DeviceStatus(key, name, level, chg, True, "logitech", approx=approx,

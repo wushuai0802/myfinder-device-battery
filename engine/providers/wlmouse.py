@@ -500,7 +500,8 @@ class WLmouseProvider(Provider):
             self._silent = 0
             self._silent_sig = None
             self._skip = 0
-            dpi, dpi_target = _capture_dpi(self._winning_info.get(pid))
+            dpi, dpi_target = (_capture_dpi(self._winning_info.get(pid))
+                               if getattr(self, "_read_dpi_enabled", True) else (None, None))
             return [DeviceStatus(key, name, batt, chg, True, "wlmouse", dpi=dpi, dpi_target=dpi_target)]
 
         # The receiver is silent. It cannot tell a switched-off mouse from one that

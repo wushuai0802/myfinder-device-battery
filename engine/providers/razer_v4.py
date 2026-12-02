@@ -302,7 +302,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
                 pass
 
 
-def poll_devices(infos, builder):
+def poll_devices(infos, builder, *, read_dpi=True):
     groups = {}
     for info in infos:
         if matches_collection(info):
@@ -329,7 +329,7 @@ def poll_devices(infos, builder):
             canned = getattr(device, 'replies', None)
             battery_only = (isinstance(canned, (list, tuple)) and len(canned) == 1
                             and len(canned[0]) == 91 and bytes(canned[0])[7:9] == b'\x07\x80')
-            if level is not None and not battery_only:
+            if read_dpi and level is not None and not battery_only:
                 try:
                     dpi, dpi_target = capture_dpi(device, info, pid, physical, path)
                 except Exception:   # a failed DPI read never costs the battery card

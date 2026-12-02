@@ -1382,5 +1382,92 @@ class CompatibilityCatalogTests(unittest.TestCase):
         self.assertIn("BEGIN GENERATED COMPATIBILITY CATALOG", table)
 
 
+class ReadDpiGateTests(unittest.TestCase):
+    def test_reader_command_and_direct_poll_propagate_read_dpi_false(self):
+        seen_flags = []
+
+        class FakeDpiProvider:
+            name = "asus"
+            _read_dpi_enabled = True
+
+            def poll(self):
+                seen_flags.append(self._read_dpi_enabled)
+                dpi = ({"supported": True, "canSet": True, "current": 1600, "stages": [800, 1600]}
+                       if self._read_dpi_enabled else None)
+                return [DeviceStatus("asus:1", "ROG Mouse", 77, source="asus", kind="mouse", dpi=dpi)]
+
+            def diagnostics(self):
+                return []
+
+        engine = server.BatteryEngine(providers=[FakeDpiProvider()])
+        engine.read_dpi = False
+        self.assertFalse(engine._reader_command({"action": "poll"})["readDpi"])
+        engine.read_dpi = True
+        self.assertTrue(engine._reader_command({"action": "poll"})["readDpi"])
+
+        # First poll with read_dpi=True populates dpi; second with read_dpi=False suppresses and clears it.
+        snap_on = engine.poll(force=True, read_dpi=True)
+        self.assertEqual(seen_flags[-1], True)
+        self.assertEqual(snap_on["devices"][0]["dpi"]["current"], 1600)
+
+        snap_off = engine.poll(force=True, read_dpi=False)
+        self.assertEqual(seen_flags[-1], False)
+        self.assertIsNone(snap_off["devices"][0]["dpi"])
+
+        # set_dpi is blocked while read_dpi is False.
+        res = engine.set_dpi(snap_off["devices"][0]["id"], 800, "a" * 64, 1600)
+        self.assertFalse(res["dpiResult"]["success"])
+        self.assertEqual(res["dpiResult"]["error"], "stale_target")
+
+    def test_main_forwards_read_dpi_flag_from_poll_command(self):
+        captured = []
+
+        class StubEngine:
+            def poll(self, **kwargs):
+                captured.append(kwargs)
+                return {"schema": 2, "devices": [], "errors": [], "complete": True}
+
+            def close(self):
+                pass
+
+        lines = (
+            json.dumps({"command": "poll", "force": True, "readDpi": False, "requestId": 1, "generation": 1}) + "\n"
+            + json.dumps({"command": "poll", "force": True, "requestId": 2, "generation": 1}) + "\n"
+            + json.dumps({"command": "poll", "force": True, "readDpi": True, "requestId": 3, "generation": 1}) + "\n"
+        )
+        with patch("server.BatteryEngine", return_value=StubEngine()), \
+             patch("server.sys.argv", ["server.py"]), \
+             patch("server.sys.stdin", io.StringIO(lines)), \
+             patch("server.sys.stdout", new_callable=io.StringIO):
+            server.main()
+        self.assertEqual([c["read_dpi"] for c in captured], [False, None, True])
+
+    def test_reader_child_applies_read_dpi_flag_before_poll(self):
+        seen = []
+
+        class FakeProvider:
+            name = "asus"
+            _read_dpi_enabled = True
+
+            def poll(self):
+                seen.append(self._read_dpi_enabled)
+                return []
+
+            def diagnostics(self):
+                return []
+
+        cmds = (
+            json.dumps({"action": "query", "sequence": 1, "provider": "asus", "inventory": [], "readDpi": False}) + "\n"
+            + json.dumps({"action": "query", "sequence": 2, "provider": "asus", "inventory": [], "readDpi": True}) + "\n"
+        )
+        import types
+        incoming = types.SimpleNamespace(buffer=io.BytesIO(cmds.encode()))
+        with patch("server.provider_class", return_value=FakeProvider), \
+             patch.object(server.sys, "stdin", incoming), \
+             patch.object(server.sys, "stdout", new_callable=io.StringIO):
+            server.reader_child()
+        self.assertEqual(seen, [False, True])
+
+
 if __name__ == "__main__":
     unittest.main()
