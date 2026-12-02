@@ -5063,3 +5063,5 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
   - `razer.py`: skipped all BlackShark V3 PIDs (`0576/0577/0579/057A/0A4E/0A55`) and removed blind `_poll_pa` remote-mode fallback on unknown non-`PA_PIDS` headsets.
   - `asus.py`: restricted interface-0 vendor collections to matching report lengths (`None` or `65`), prioritized `(0xFF01, 1)` first, and stopped after the first valid reply per PID.
   - `audeze.py`: removed the arbitrary third `usage_page >= 0xFF00` fallback so only `is_vendor_interface(d)` or `usage_page == 0xFF13` is probed.
+- **`eweadn_x23` (`04F3:026F`) Proof & Diagnostic Truncation Fix (`#1379`/`#1345`, `engine/topology.py`, `engine/diagnostics_projection.py`)**:
+  - Enabled `allow_fixed_usage=True` on `04F3:026F` `MI_01&Col04` (`000A:0000`) inside `topology.py` and allowed descriptor inspection regardless of `caps.input` while keeping `eweadn_x23.report_id()` strictly enforcing 32-byte passive input only; updated `eweadn_x23_diagnostic_summary()` to surface `in:` declarations or the full `X23 desc: <reason>` without being truncated behind `out:unknown`.
