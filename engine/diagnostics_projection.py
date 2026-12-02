@@ -269,14 +269,25 @@ def eweadn_x23_diagnostic_summary(line):
             return candidate if len(candidate) <= READER_HEALTH_LIMIT else short_prefix
     entry = r"(?:out|in|feature):(?:[0-9A-F]{2}/[0-9]{1,4}|\+[0-9]{1,3}|none|unknown)"
     unproven = re.fullmatch(
-        r"X23 Pro 32-byte input report unproven(?:" + proof_re + r")?(?:; declared=("
+        r"X23 Pro 32-byte input report unproven(" + proof_re + r")?(?:; declared=("
         + entry + r"(?:," + entry + r"){0,29}))?; not opened",
         line,
     )
     if unproven is not None:
-        declared = unproven.group(1)
+        proof_part, declared = unproven.group(1) or "", unproven.group(2) or ""
         if declared:
-            return reader_health_summary("input report 00 length unproven; declared=" + declared)
+            in_items = [item for item in declared.split(",") if item.startswith("in:")]
+            if in_items and in_items != ["in:unknown"]:
+                prefix = "X23 "
+                for count in range(len(in_items), 0, -1):
+                    cand = prefix + ",".join(in_items[:count])
+                    if len(cand) <= READER_HEALTH_LIMIT:
+                        return cand
+        desc_match = re.search(r"descriptor=([^;]+)$", proof_part)
+        if desc_match:
+            cand = "X23 desc: " + desc_match.group(1)
+            if len(cand) <= READER_HEALTH_LIMIT:
+                return cand
         return "X23 32B input report unproven"
     return None
 
