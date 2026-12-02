@@ -356,12 +356,25 @@ def discover(paths, excluded=(), *, full=False):
                     _descriptor_fallback(info, caps, ("input", "output"))
                     caps_complete = reports_proven(info)
             if caps_complete and attrs.vendor == 0x054C and (caps.page, caps.usage) == (0x0001, 0x0005):
-                from providers.sony_gamepad import matches_collection, reports_proven
+                from providers.sony_gamepad import (
+                    BT_REPORT_BYTES,
+                    DS4_BT_REPORT_ID,
+                    DS_BT_REPORT_ID,
+                    DUALSENSE_PIDS,
+                    USB_REPORT_BYTES,
+                    USB_REPORT_ID,
+                    matches_collection,
+                )
                 if matches_collection(info):
                     from battery_hid import byte_report_sizes
                     info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                     _descriptor_fallback(info, caps, ("input",))
-                    caps_complete = reports_proven(info)
+                    sizes = info.get("input_report_sizes")
+                    bt_rid = str(DS_BT_REPORT_ID if attrs.product in DUALSENSE_PIDS else DS4_BT_REPORT_ID)
+                    caps_complete = isinstance(sizes, dict) and (
+                        (sizes.get(str(USB_REPORT_ID)) == USB_REPORT_BYTES and caps.input >= USB_REPORT_BYTES)
+                        or (sizes.get(bt_rid) == BT_REPORT_BYTES and caps.input >= BT_REPORT_BYTES)
+                    )
             if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
                     0x7768, 0x642E, 0xFFB2, 0x0001):
                 from providers.ajazz_aj179_nlp import matches_collection

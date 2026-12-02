@@ -420,5 +420,127 @@ class ChecksumCompatibilityTests(unittest.TestCase):
         self.assertEqual(runner.parse(reply, battery_frame()[:62]).kind, "rejected")
 
 
+XBOX_FAMILY_ID = "razer_blackshark_v3_pro_xbox_rx"
+XBOX_DOCUMENT = json.loads(
+    (Path(families.__file__).with_name("builtin") / (XBOX_FAMILY_ID + ".json"))
+    .read_text(encoding="utf-8")
+)
+
+
+def xbox_battery_frame(percent=78, data_size=5, sub=0, cmd_id=0, status_flag=0x80):
+    data = [0] * 64
+    data[:3] = [0x02, 0x02, 0x60]
+    data[6] = data_size
+    data[9] = status_flag
+    data[10:14] = [0x21, sub, cmd_id, percent]
+    return seal(data)
+
+
+def xbox_receiver(**changes):
+    row = collection(
+        vendor_id=0x1532,
+        product_id=0x0A55,
+        product_string="BlackShark V3 Pro Xbox HID",
+        usage_page=0xFF14,
+        usage=1,
+        interface_number=5,
+        path=b"blackshark-v3-pro-xbox-mi_05-ff14",
+        physical_id=r"pnp:usb\vid_1532&pid_0a55\receiver",
+        input_report_length=64,
+        output_report_length=64,
+        input_report_sizes={"2": 64},
+        output_report_sizes={"2": 64},
+    )
+    row.update(changes)
+    return row
+
+
+class BlackSharkXboxTests(unittest.TestCase):
+    def setUp(self):
+        self.family = spec.parse_family(copy.deepcopy(XBOX_DOCUMENT))
+
+    def test_registered_xbox_identity_and_reply_layout(self):
+        self.assertIn(XBOX_FAMILY_ID, families.load())
+        self.assertEqual(
+            [(d.vendor_id, d.product_id) for d in self.family.devices],
+            [(0x1532, 0x0A55)],
+        )
+        self.assertEqual(self.family.interface, 5)
+        self.assertEqual(self.family.collections, ((0xFF14, 1),))
+        self.assertEqual([r.name for r in self.family.reads], ["battery-listen", "battery-query"])
+        self.assertEqual(self.family.reads[1].request, QUERY_REQUEST)
+        self.assertEqual(
+            provider_module._ACTIVE_COOLDOWN_SECONDS.get((XBOX_FAMILY_ID, "battery-query")),
+            60.0,
+        )
+
+        # Xbox replies put payload size in data[6] (>=4) and may echo data[11]/data[12] as 0x00.
+        for sub, cmd_id, size in ((0x00, 0x00, 4), (0x01, 0x00, 5), (0x01, 0x01, 5)):
+            with self.subTest(sub=sub, cmd_id=cmd_id, size=size):
+                parsed = runner.parse(
+                    self.family.reads[1].reply,
+                    xbox_battery_frame(percent=84, data_size=size, sub=sub, cmd_id=cmd_id),
+                )
+                self.assertEqual(parsed.kind, "reading")
+                self.assertEqual(parsed.level, 84)
+                self.assertFalse(parsed.charging_known)
+
+        # 0xFF marks headset asleep / unlinked; data[6] < 4 or bad CRC rejected.
+        self.assertEqual(
+            runner.parse(self.family.reads[1].reply, xbox_battery_frame(percent=0xFF)).kind,
+            "asleep",
+        )
+        self.assertEqual(
+            runner.parse(self.family.reads[1].reply, xbox_battery_frame(data_size=3)).kind,
+            "rejected",
+        )
+        bad_crc = xbox_battery_frame(percent=50)
+        bad_crc[62] ^= 1
+        self.assertEqual(runner.parse(self.family.reads[1].reply, bad_crc).kind, "rejected")
+
+    def test_xbox_query_throttled_and_legacy_razer_skips_v3_pro_pids(self):
+        now = [100.0]
+        device = ObservedDevice([xbox_battery_frame(percent=76)])
+        provider = provider_module.FamiliesProvider(clock=lambda: now[0])
+        readings, _ = poll([xbox_receiver()], device, provider=provider)
+        self.assertEqual(len(readings), 1)
+        self.assertEqual((readings[0].level, readings[0].verification_level), (76, "C"))
+        self.assertEqual(device.writes, [])
+
+        # Silent listen triggers one throttled active query; second poll within 60s sends nothing.
+        device_q = ObservedDevice([b"", xbox_battery_frame(percent=68)])
+        provider_q = provider_module.FamiliesProvider(clock=lambda: now[0])
+        r1, _ = poll([xbox_receiver()], device_q, provider=provider_q)
+        self.assertEqual([r.level for r in r1], [68])
+        self.assertEqual(len(device_q.writes), 1)
+        self.assertEqual(device_q.writes[0], QUERY_REQUEST)
+
+        now[0] += 10.0
+        device_q2 = ObservedDevice([])
+        r2, _ = poll([xbox_receiver()], device_q2, provider=provider_q)
+        self.assertEqual([r.level for r in r2], [68])
+        self.assertEqual(device_q2.writes, [])
+
+        # Legacy razer provider must skip both 0577 and 0A55 without opening any HID path.
+        from unittest.mock import patch
+        from providers import razer as razer_mod
+
+        class ForbidOpen:
+            def device(self):
+                raise AssertionError("legacy razer provider must not open BlackShark V3 Pro")
+
+        infos = [
+            {"vendor_id": 0x1532, "product_id": 0x0577, "product_string": "BlackShark V3 Pro HID",
+             "serial_number": "s1", "path": b"p1", "usage_page": 0xFF14, "usage": 1},
+            {"vendor_id": 0x1532, "product_id": 0x0A55, "product_string": "BlackShark V3 Pro Xbox HID",
+             "serial_number": "s2", "path": b"p2", "usage_page": 0xFF14, "usage": 1},
+        ]
+        with patch.object(razer_mod, "hid", ForbidOpen()), \
+                patch.object(razer_mod.hidlist, "enumerate", return_value=infos):
+            rp = razer_mod.RazerProvider()
+            self.assertEqual(rp.poll(), [])
+            self.assertEqual(rp.failure_code(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

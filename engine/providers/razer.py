@@ -601,6 +601,11 @@ class RazerProvider(Provider):
                 # providers/barracuda.py reads.
                 self._diag.append("  skipped: read by the barracuda provider (own PA protocol)")
                 continue
+            if pid in (0x0577, 0x0A55):
+                # BlackShark V3 Pro (PC 0577 / Xbox 0A55) uses its own throttled
+                # FF14:0001 declarative family; never probe it with legacy Feature/PA frames.
+                self._diag.append("  skipped: read by families BlackShark V3 Pro reader")
+                continue
             is_headset = (pack_entry.kind == "headset" if pack_entry
                           else pid in blackshark.PA_PIDS or "blackshark" in name.lower())
             self._read_errors = set()
