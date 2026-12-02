@@ -4615,7 +4615,7 @@ This candidate covers the wired keyboard only; VGN HUB lists `320F:5088` as the 
 
 ## Valkyrie VK wireless mice (374A)
 
-Grade C candidate for [#1093](https://github.com/wushuai0802/myfinder-device-battery/issues/1093) (VK M2 `374A:A305`) and its siblings, from static analysis of the official `ValkyrieVK1.0.4.5.exe`: its `config.xml` PID table and the `DeviceDriver.exe` disassembly. No vendor binary or script was executed, and no hardware or network was accessed.
+Grade C for [#1093](https://github.com/wushuai0802/myfinder-device-battery/issues/1093) (VK M2 `374A:A305`) and its siblings. The identities, collections and request come from static analysis of the official `ValkyrieVK1.0.4.5.exe` (`config.xml` PID table and the `DeviceDriver.exe` disassembly). The reply shape was then measured on real hardware: `VK M2 Pro` (`374A:A308`, 2.4 GHz receiver, firmware `v111`, product string `VK M2 Pro`, manufacturer string `Gaming Mouse 8K`, official Valkyrie VK 1.0.4.5 installed and running), which answers every poll with the same 16-byte battery frame. Thirteen consecutive polls over 11 seconds (root enumerated HID inventory, one `SET_FEATURE` + one `GET_FEATURE` each) returned `03 50 00 0b 02 01 e4 21 07 02 30 75 04 a5 5a 00` unchanged, and the reading kept working after the official `DeviceDriver.exe` was closed, so the vendor application is not needed to initialise or serve the answer.
 
 Exact identities (`config.xml`, no wildcards, VID `374A`): `A301` / `A302` M1 PRO (USB / 2.4G), `A304` / `A305` M2, `A307` / `A308` M2 Pro, `A312` / `A313` M3, `A315` / `A316` M3 PRO, `A324` / `A325` / `A327` M5 PRO (`A325` and `A327` are both 2.4G). The Rongyuan family receivers on `374A` (`A205`, `A311`, `A329`, ...) and VK keyboards are different identities and stay with their own readers.
 
@@ -4623,9 +4623,23 @@ Collections: `DeviceDriver.exe` (`0x4538ad`, `0x4539c7`) accepts `FF00:0001` or 
 
 Request (`0x4542e3..0x454303`, `0x454790..0x4547b1`): one `SET_FEATURE` of `03 22 50 00 02 4F 81` plus 57 zeros, where byte 1 is `(0x50 + 0x00 + 0x02 + 0x4F + 0x81) & 0xFF = 0x22`. After 100 ms, one `GET_FEATURE(03, 64)`. There is no retry.
 
-Reply (`0x454887`, `0x454892`, `GetMouseData` `0x4103ac..0x410438`): 64 integer bytes 0..255, byte 0 `03`, byte 2 `00` (ACK, EC_SUCCESS), byte 4 `02`, not an echo of the request. Byte 6 low seven bits are the percentage, bit 7 is charging. Percentages above 100 and `0%` while not charging (the offline/sleep placeholder) never produce a reading. No reply checksum is established, so none is imposed.
+Reply: **the firmware answers with 16 bytes, not 64**; the earlier 64-byte reading of the disassembly was wrong and is corrected here. The frame is a 5-byte header plus an 11-byte payload:
 
-Never sent: configuration, DPI, lighting, macro, pairing, reset and firmware commands. Silence or an invalid reply keeps the engine's unconfirmed history behaviour. Cards are marked C and unconfirmed. Real replies, descriptors, charging transitions, sleep behaviour and coexistence with the official driver are unverified.
+```
+03 50 00 0b 02 01 e4 21 07 02 30 75 04 a5 5a 00
+|  |  |  |  |  |  |
+|  |  |  |  |  |  `- bytes 5..15: payload; byte 6 bit7 charging, low 7 bits percent (0x64 = 100%)
+|  |  |  |  |  `---- byte 5: block index (0x01 in every battery answer)
+|  |  |  |  `------- byte 4: data block 02 = battery (block 01 carries DPI/other state)
+|  |  |  `---------- byte 3: payload byte count, always length - 5 (0x0B)
+|  |  `------------- byte 2: ACK 00 (EC_SUCCESS); non-zero = refused, e.g. cold device
+|  `---------------- byte 1: command echo 50 (GetMouseData)
+`------------------- byte 0: report ID 03
+```
+
+`GET_FEATURE(03, 64)` still returns the short report as-is (hidapi hands back 16 bytes), so the reader sends and reads the proven 64-byte report length but validates the 16-byte frame. Two short status frames are also seen and are **not** readings: `03 50 02 00 0f` (command refused while the device is cold) and `03 00 02 00 0f` (idle register left after a completed exchange). Byte 6 low seven bits are the percentage, bit 7 is charging; percentages above 100 and `0%` while not charging (the offline/sleep placeholder) never produce a reading. No reply checksum is established, so none is imposed. A 64-byte frame with a consistent header (`payload byte count == length - 5`) is still accepted for the other, as yet unmeasured, PIDs.
+
+Never sent: configuration, DPI, lighting, macro, pairing, reset and firmware commands. Silence or an invalid reply keeps the engine's unconfirmed history behaviour. Cards are marked C and unconfirmed. Measured on hardware: the frame shape and length, the battery block, the percentage/charging bit and the two status frames, on `374A:A308` only. Still unverified: every other PID in the table (same protocol family, unmeasured), the `0%` placeholder wording, charging transitions, sleep/wake beyond the cold-start status frame, the meaning of payload bytes other than byte 6, and coexistence with the official driver while it is actually open (closing it was tested instead).
 
 ### ATK 8K dongle-M1 (373B:12F5)
 

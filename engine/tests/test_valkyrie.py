@@ -41,7 +41,9 @@ def entry(**changes):
 
 
 def reply(level=73, charging=False):
-    return [3, 0x7F, 0, 9, 2, 0x4F, level | (0x80 if charging else 0)] + [0] * 57
+    # Captured from VK M2 Pro (374A:A308, 2.4G): 5 byte header + 11 byte payload.
+    return [3, 0x50, 0, 11, 2, 0x01, level | (0x80 if charging else 0),
+            0x21, 0x07, 0x02, 0x30, 0x75, 0x04, 0xA5, 0x5A, 0x00]
 
 
 @contextmanager
@@ -110,15 +112,18 @@ class ProtocolTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(V.parse_reply(frame), expected)
 
-    def test_checksum_byte_and_unproven_bytes_are_not_validated(self):
-        for index, value in ((1, 0), (1, 0xFF), (3, 0), (3, 0xFF), (5, 0), (7, 0xFF), (63, 0xFF)):
+    def test_payload_bytes_are_not_validated(self):
+        # Payload bytes other than byte 6 are opaque: no checksum or block field is proven.
+        for index, value in ((5, 0), (5, 0xFF), (7, 0), (9, 0xFF), (10, 0xAA), (15, 0xFF)):
             frame = reply()
             frame[index] = value
             with self.subTest(index=index, value=value):
                 self.assertEqual(V.parse_reply(frame), (73, False, ""))
 
     def test_header_rejections(self):
-        for index, values in ((0, (0, 1, 2, 4, 0xFF)), (2, (1, 2, 0xFF)), (4, (0, 1, 3, 0xFF))):
+        for index, values in ((0, (0, 1, 2, 4, 0xFF)), (1, (0, 0x22, 0x4F, 0xFF)),
+                              (2, (1, 2, 0xFF)), (3, (0, 10, 12, 59, 0xFF)),
+                              (4, (0, 1, 3, 0xFF))):
             for value in values:
                 frame = reply()
                 frame[index] = value
@@ -155,7 +160,7 @@ class ProtocolTests(unittest.TestCase):
                 with self.subTest(frame=repr(frame)[:40]):
                     self.assertIsNone(V.parse_reply(frame))
         for index, value in ((0, True), (2, False), (4, 2.0), (6, True), (9, -1), (9, 256), (9, "0"),
-                             (63, 300), (10, None)):
+                             (15, 300), (10, None)):
             frame = reply()
             frame[index] = value
             with self.subTest(index=index, value=value):
@@ -174,15 +179,33 @@ class ProtocolTests(unittest.TestCase):
         frame[10] = False
         self.assertIsNone(V.parse_reply(frame))
 
+    def test_documented_64_byte_family_shape_still_parses(self):
+        # The official-driver analysis described 64 bytes; the live device answers 16.
+        frame = reply() + [0] * 48
+        frame[3] = 59
+        self.assertEqual(V.parse_reply(frame), (73, False, ""))
+        frame[3] = 11
+        self.assertIsNone(V.parse_reply(frame))
+
+    def test_status_frame_is_never_a_reading(self):
+        for status in ([3, 0x50, 2, 0, 0x0F], [3, 0x00, 2, 0, 0x0F], [3, 0x00, 1]):
+            with self.subTest(status=status):
+                self.assertIsNone(V.parse_reply(status))
+                self.assertTrue(V._status_frame(status))
+        self.assertFalse(V._status_frame(reply()))
+
     def test_static_constants(self):
         tree = ast.parse(Path(V.__file__).read_text(encoding="utf-8"))
         literals = {n.targets[0].id: ast.literal_eval(n.value) for n in tree.body
                     if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
-                    and n.targets[0].id in ("VID", "PIDS", "COLLECTIONS", "REPORT_ID", "REPORT_BYTES")}
+                    and n.targets[0].id in ("VID", "PIDS", "COLLECTIONS", "REPORT_ID", "REPORT_BYTES",
+                                            "HEADER_BYTES", "REPLY_BYTES", "COMMAND_ECHO", "BATTERY_BLOCK")}
         self.assertEqual(literals["VID"], 0x374A)
         self.assertEqual(literals["PIDS"], PIDS)
         self.assertEqual(literals["COLLECTIONS"], {(0xFF00, 1), (0xFF06, 1)})
         self.assertEqual((literals["REPORT_ID"], literals["REPORT_BYTES"]), (3, 64))
+        self.assertEqual((literals["HEADER_BYTES"], literals["REPLY_BYTES"]), (5, 16))
+        self.assertEqual((literals["COMMAND_ECHO"], literals["BATTERY_BLOCK"]), (0x50, 2))
         self.assertEqual((P.name, P.kind, P.charging_known, P.verification_level, P.unconfirmed),
                          ("valkyrie", "mouse", True, "C", True))
         self.assertEqual(len(PIDS), 13)
