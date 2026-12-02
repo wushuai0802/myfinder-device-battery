@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "id": "delux_m800_pro",
+  "name": "Delux M800 Pro Wireless Mouse",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; OpenMouse kmart",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (OpenMouse kmart + fuyue521 misc_mice.cpp, hardware-confirmed on 248A:5B2F); MyFinder user diagnostics #76/#146/#318/#404/#432 (248A:5B2F FF00:0001).",
+    "evidence": "248A:5B2F/5B2E FF00:0001 Feature report 0C (33B): read-only query 0C 01 20 00 <seq> with monotonic sequence byte at offset 4, 50ms settle, reply 0C .. 20 .. level@18 (1..100), charging state@19 (1=charging). Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "248A", "productId": "5B2F", "name": "Delux M800 Pro"},
+    {"vendorId": "248A", "productId": "5B2E", "name": "Delux M800 Pro"}
+  ],
+  "collections": [{"usagePage": "FF00", "usage": "0001"}],
+  "reports": {
+    "feature": {"id": "0C", "length": 33}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-feature",
+      "transport": "feature",
+      "request": "0C 01 20 00 01",
+      "waitMs": 50,
+      "sequenceAt": 4,
+      "maxReads": 4,
+      "reply": {
+        "length": 33,
+        "match": [
+          {"at": 0, "eq": "0C"},
+          {"at": 2, "eq": "20"}
+        ],
+        "percent": {"at": 18, "min": 1, "max": 100},
+        "charging": {"at": 19, "eq": "01"}
+      }
+    }
+  ]
+}

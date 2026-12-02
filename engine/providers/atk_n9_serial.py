@@ -30,7 +30,12 @@ from .base import DeviceStatus, Provider
 
 VID = 0x373B
 PID = 0x1204
-PIDS = {PID: "ATK N9 Ultra"}
+PIDS = {
+    0x1204: "ATK N9 Ultra",
+    0x1203: "ATK N9 Ultra",
+    0x11CB: "ATK N9 Pro",
+    0x11CA: "ATK N9 Pro",
+}
 
 FRAME_BYTES = 64
 CMD_AUTH = 0x00
@@ -47,11 +52,11 @@ MAX_READ_CHUNKS = 16
 MAX_BUFFER_BYTES = 1024
 
 MI05_ID_RE = re.compile(
-    r"USB\\VID_373B&PID_1204(?:&REV_[0-9A-F]{4})?&MI_05\\[^\\\s]+",
+    r"USB\\VID_373B&PID_(1204|1203|11CB|11CA)(?:&REV_[0-9A-F]{4})?&MI_05\\[^\\\s]+",
     re.I | re.ASCII,
 )
 PARENT_ID_RE = re.compile(
-    r"USB\\VID_373B&PID_1204(?:&REV_[0-9A-F]{4})?\\[^\\\s]+",
+    r"USB\\VID_373B&PID_(1204|1203|11CB|11CA)(?:&REV_[0-9A-F]{4})?\\[^\\\s]+",
     re.I | re.ASCII,
 )
 COM_NAME_RE = re.compile(r"COM[1-9]\d{0,2}", re.I | re.ASCII)
@@ -196,8 +201,11 @@ def normalize_port_entry(device_id: object, parent_id: object, port_name: object
     dev_s = device_id.strip()
     par_s = parent_id.strip()
     com_s = port_name.strip().upper()
-    if (MI05_ID_RE.fullmatch(dev_s) is None
-            or PARENT_ID_RE.fullmatch(par_s) is None
+    m_dev = MI05_ID_RE.fullmatch(dev_s)
+    m_par = PARENT_ID_RE.fullmatch(par_s)
+    if (m_dev is None
+            or m_par is None
+            or m_dev.group(1).upper() != m_par.group(1).upper()
             or COM_NAME_RE.fullmatch(com_s) is None):
         return None
     return f"pnp:{par_s.lower()}", com_s
@@ -414,6 +422,7 @@ class AtkN9SerialProvider(Provider):
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
         any_1204_hid = False
+        matched_pids: set[int] = set()
         scoped_physicals: set[str] = set()
         try:
             hid_infos = list(hidlist.enumerate(VID))
@@ -421,8 +430,10 @@ class AtkN9SerialProvider(Provider):
             hid_infos = []
         if hid_infos:
             for info in hid_infos:
-                if info.get("vendor_id") == VID and info.get("product_id") == PID:
+                pid_val = info.get("product_id")
+                if info.get("vendor_id") == VID and pid_val in PIDS:
                     any_1204_hid = True
+                    matched_pids.add(int(pid_val))
                     phys = info.get("physical_id")
                     if isinstance(phys, str) and phys.strip():
                         scoped_physicals.add(phys.strip().lower())
@@ -442,7 +453,8 @@ class AtkN9SerialProvider(Provider):
 
         if not ports:
             if any_1204_hid:
-                self._diag.append("N9 serial port missing for 373B:1204")
+                first_pid = sorted(matched_pids)[0] if matched_pids else PID
+                self._diag.append(f"N9 serial port missing for 373B:{first_pid:04X}")
             return []
 
         grouped: dict[str, List[str]] = {}
@@ -459,9 +471,11 @@ class AtkN9SerialProvider(Provider):
             if reading is None:
                 continue
             level, charging = reading
+            pid_match = re.search(r"pid_([0-9a-f]{4})", physical, re.I)
+            dev_pid = int(pid_match.group(1), 16) if pid_match else PID
             result.append(DeviceStatus(
                 f"{self.name}:{physical}",
-                PIDS[PID],
+                PIDS.get(dev_pid, PIDS[PID]),
                 level=level,
                 charging=charging,
                 online=True,

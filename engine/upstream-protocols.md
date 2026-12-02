@@ -5065,3 +5065,16 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
   - `audeze.py`: removed the arbitrary third `usage_page >= 0xFF00` fallback so only `is_vendor_interface(d)` or `usage_page == 0xFF13` is probed.
 - **`eweadn_x23` (`04F3:026F`) Proof & Diagnostic Truncation Fix (`#1379`/`#1345`, `engine/topology.py`, `engine/diagnostics_projection.py`)**:
   - Enabled `allow_fixed_usage=True` on `04F3:026F` `MI_01&Col04` (`000A:0000`) inside `topology.py` and allowed descriptor inspection regardless of `caps.input` while keeping `eweadn_x23.report_id()` strictly enforcing 32-byte passive input only; updated `eweadn_x23_diagnostic_summary()` to surface `in:` declarations or the full `X23 desc: <reason>` without being truncated behind `out:unknown`.
+
+
+## Batch 12-02 Clean-Room Upstream Absorption (`battery-hub/battery-hub@577c5991`, MIT)
+
+Independently restated protocol facts from MIT-licensed `battery-hub/battery-hub@577c5991101add85d162b24fa1b899510589fc6e` (no third-party code copied; all readers strictly gated by exact VID:PID + runtime Windows HID descriptor/caps proof; all Grade C pending MyFinder user validation):
+
+- **Delux M800 Pro (`248A:5B2F`/`5B2E`, `#76/#146/#318/#404/#432`..., `engine/families/builtin/delux_m800_pro.json`)**: `FF00:0001` Feature report `0C` (33B), read-only `0C 01 20 00 <seq>` with optional monotonic `sequenceAt: 4` and `waitMs: 50` settle in `families/runner.py`, parsing `level@18` (`1..100`) and `charging@19 == 1`.
+- **1EA7 2.4G Wireless Mouse (`1EA7:0066`/`0064`, `#224/#299/#620/#732/#787/#816/#1198/#1211`, `engine/families/builtin/raigor_1ea7.json`)**: `FFB5:0001` report `B5` (8B in/out); runs passive 250 ms `listen` first for unsolicited heartbeat `B5 67 .. <percent@7>`, falling back to read-only `B5 05` register read (`B5 05 94 .. <percent@6>`).
+- **CROCIRIS X7 (`36F9:AA20`, `#285/#314/#469`, `engine/families/builtin/crociris_x7.json`)**: `FF0A:0001` unnumbered 64B payload (`65B` Windows in/out), read-only `00 AA 12 00 00`, reply `55 12 <len> 00 <charging> <percent> <full> <link>` (`link & 0x0F == 1`).
+- **Ninjutso Sora V3 (`093A:EB02`/`E010`, `#298/#573`, `engine/families/builtin/ninjutso_sora_v3.json`)**: unique `FF01:0001` collection proving Feature report `06` (16B), read-only `06 12 00 00 01` with `waitMs: 30`, parsing `percent@8` (`1..100`, charging unknown).
+- **Razer BlackShark V3 PC lineup (`1532:0576`/`0579`/`057A`, `#198`, `engine/families/builtin/razer_blackshark_v3.json`)**: `FF14:0001` report `02` (64B in/out), 200 ms passive listen first + `>=60s` throttled read-only `0x21` query (`XOR(0..62)==0`, `00`/`FF` asleep, `percent@13`).
+- **HyperX Cloud Core Wireless (`0951:173F`/`1740`, `#164/#182`, `engine/providers/hyperx_stinger_core.py` + `engine/topology.py`)**: `FF00:0001` proven Feature `0xFF` (`32..128`B), read-only Avnera `BATTERY_PREFIX`, parsing `FF 12 .. FE` little-endian mV at `[11:13]` (`0` = offline; charging unknown).
+- **ATK N9 Pro (`373B:11CB`/`11CA`) & N9 Ultra wired (`373B:1203`) (`engine/providers/atk_n9_serial.py` + `engine/providers/pulsar.py`)**: extends the hardware-verified (`50%` & `#1401` `80%`) read-only 9600/8N1 `MI_05` CDC serial reader with same-PID parent validation and `pulsar.ATK_HEADSET_PIDS` exclusion.

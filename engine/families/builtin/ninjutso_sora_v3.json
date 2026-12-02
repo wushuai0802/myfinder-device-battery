@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "id": "ninjutso_sora_v3",
+  "name": "Ninjutso Sora V3 Wireless Mouse",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; OpenMouse ninjutso",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (OpenMouse ninjutso codec; HaloBattery verified against NinjaForce on wireless & cable); MyFinder user diagnostics #298/#573 (093A:EB02 FF01:0001).",
+    "evidence": "093A:EB02/E010 unique FF01:0001 collection proving Feature report 06 (16B): read-only query 06 12 00 00 01, 30ms settle, reply 06 12 .. percent@8 (1..100). Charging omitted to keep single-query read-only traffic; Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "093A", "productId": "EB02", "name": "Ninjutso Sora V3"},
+    {"vendorId": "093A", "productId": "E010", "name": "Ninjutso Sora V3"}
+  ],
+  "collections": [{"usagePage": "FF01", "usage": "0001"}],
+  "reports": {
+    "feature": {"id": "06", "length": 16}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-feature",
+      "transport": "feature",
+      "request": "06 12 00 00 01",
+      "waitMs": 30,
+      "maxReads": 4,
+      "reply": {
+        "length": 16,
+        "match": [
+          {"at": 0, "eq": "06"},
+          {"at": 1, "eq": "12"}
+        ],
+        "percent": {"at": 8, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

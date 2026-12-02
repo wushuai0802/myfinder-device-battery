@@ -11,6 +11,7 @@ without the ID byte; feature reports always start with their report ID.
 from __future__ import annotations
 
 import math
+import threading
 import time
 from dataclasses import dataclass
 from functools import reduce
@@ -135,17 +136,53 @@ def _read_inputs(dev, family: Family, read: Read, clock, request: bytes, accept)
     return last
 
 
+_feature_seq_lock = threading.Lock()
+_feature_seq = 0
+
+
+def _next_feature_seq() -> int:
+    global _feature_seq
+    with _feature_seq_lock:
+        _feature_seq = (_feature_seq % 255) + 1
+        return _feature_seq
+
+
 def _exchange(dev, family: Family, read: Read, request: bytes, accept, clock):
     """Send one request on the read's transport; returns (result, sent_ok)."""
     if read.transport == "output":
+        if family.output_report is None:
+            return None, False
         padded = _padded(request, family.output_report.length)
         if dev.write(list(padded)) != len(padded):
             return None, False
         return _read_inputs(dev, family, read, clock, padded, accept), True
+    if read.transport not in ("feature", "feature_read") or family.feature_report is None:
+        return None, False
     length = family.feature_report.length
-    padded = _padded(request, length)
+    padded = bytearray(_padded(request, length))
+    seq_at = getattr(read, "sequence_at", None)
+    if read.transport == "feature" and seq_at is not None and 1 <= seq_at < len(padded):
+        padded[seq_at] = _next_feature_seq()
+    sent_bytes = bytes(padded)
     if read.transport == "feature" and dev.send_feature_report(list(padded)) != len(padded):
         return None, False
+    wait_ms = getattr(read, "wait_ms", 0) if read.transport == "feature" else 0
+    if wait_ms > 0:
+        attempts = min(max(1, read.max_reads), 4)
+        last = None
+        for _ in range(attempts):
+            time.sleep(wait_ms / 1000.0)
+            raw = dev.get_feature_report(request[0], length)
+            if not raw:
+                continue
+            raw_bytes = bytes(raw)
+            if raw_bytes == sent_bytes:
+                continue
+            result, final = accept(raw_bytes)
+            if final:
+                return result, True
+            last = result
+        return last, True
     raw = dev.get_feature_report(request[0], length)
     if not raw:
         return None, True

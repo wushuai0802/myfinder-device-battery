@@ -175,6 +175,8 @@ class Read:
     max_reads: int
     reply: Reply
     gate: Optional[Gate] = None
+    wait_ms: int = 0
+    sequence_at: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -358,18 +360,22 @@ def _gate(obj, where, transport, reports):
 
 
 def _read(obj, where, reports):
-    _fields(obj, ("name", "transport", "reply"), ("request", "timeoutMs", "maxReads", "gate"), where)
+    _fields(obj, ("name", "transport", "reply"), ("request", "timeoutMs", "maxReads", "gate", "waitMs", "sequenceAt"), where)
     transport = obj["transport"]
     _check(transport in TRANSPORTS, f"{where}.transport: one of {TRANSPORTS}")
     request = _hex_bytes(obj["request"], where + ".request") if "request" in obj else b""
+    wait_ms = 0
+    sequence_at = None
     if transport == "listen":
         _check(not request, f"{where}: listen sends nothing")
         _check(reports["input"] is not None, f"{where}: listen needs an input report")
+        _check("waitMs" not in obj and "sequenceAt" not in obj, f"{where}: waitMs/sequenceAt only for feature")
     elif transport == "output":
         out = reports["output"]
         _check(out is not None and reports["input"] is not None, f"{where}: output needs input and output reports")
         _check(request and request[0] == out.report_id and len(request) <= out.length,
                f"{where}: request must start with the output report ID and fit its length")
+        _check("waitMs" not in obj and "sequenceAt" not in obj, f"{where}: waitMs/sequenceAt only for feature")
     else:
         feat = reports["feature"]
         _check(feat is not None, f"{where}: feature transports need a feature report")
@@ -377,6 +383,12 @@ def _read(obj, where, reports):
                f"{where}: request must start with the feature report ID and fit its length")
         if transport == "featureGet":
             _check(len(request) == 1, f"{where}: featureGet request is only the report ID")
+            _check("waitMs" not in obj and "sequenceAt" not in obj, f"{where}: waitMs/sequenceAt only for feature")
+        else:
+            if "waitMs" in obj:
+                wait_ms = _int(obj["waitMs"], 0, 200, where + ".waitMs")
+            if "sequenceAt" in obj:
+                sequence_at = _int(obj["sequenceAt"], 1, feat.length - 1, where + ".sequenceAt")
     gate = None
     if "gate" in obj:
         _check(transport in ("output", "feature"), f"{where}.gate: only for output or feature reads")
@@ -386,7 +398,8 @@ def _read(obj, where, reports):
         transport=transport, request=request,
         timeout_ms=_int(obj.get("timeoutMs", 1000), 50, MAX_TIMEOUT_MS, where + ".timeoutMs"),
         max_reads=_int(obj.get("maxReads", 32), 1, MAX_READS, where + ".maxReads"),
-        reply=_reply(obj["reply"], where + ".reply"), gate=gate)
+        reply=_reply(obj["reply"], where + ".reply"), gate=gate,
+        wait_ms=wait_ms, sequence_at=sequence_at)
 
 
 MAX_DPI_STAGES = 8
