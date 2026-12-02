@@ -16,6 +16,7 @@ Windows 10/11 only; on by default (toggle in the tray menu).
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import queue
 import os
@@ -24,21 +25,190 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .base import DeviceStatus, Provider, log
 
 K_BAT = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2"
 K_CONN = "{83DA6326-97A6-4088-9453-A1923F573B29} 15"
+_BT_PREFIXES = ("BTHENUM\\", "BTHLE\\", "BTHLEDEVICE\\")
+_ROOT_MAC_RE = re.compile(r"^(BTHENUM|BTHLE)\\DEV_([0-9A-F]{12})(?![0-9A-F])", re.I)
 
-PS_COMMON = r"""
+_LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
+_CM_GETIDLIST_FILTER_PRESENT = 0x00000100
+_CM_LOCATE_DEVNODE_NORMAL = 0x00000000
+_CR_SUCCESS = 0
+_CR_BUFFER_SMALL = 0x0000001A
+_DEVPROP_TYPE_BYTE = 0x00000003
+_DEVPROP_TYPE_BOOLEAN = 0x00000011
+_DEVPROP_TYPE_STRING = 0x00000012
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _DEVPROPKEY(ctypes.Structure):
+    _fields_ = [
+        ("fmtid", _GUID),
+        ("pid", ctypes.c_uint32),
+    ]
+
+
+def _make_devpropkey(d1: int, d2: int, d3: int, d4: Tuple[int, ...], pid: int) -> _DEVPROPKEY:
+    return _DEVPROPKEY(_GUID(d1, d2, d3, (ctypes.c_ubyte * 8)(*d4)), pid)
+
+
+_KEY_BATTERY = _make_devpropkey(0x104EA319, 0x6EE2, 0x4701, (0xBD, 0x47, 0x8D, 0xDB, 0xF4, 0x25, 0xBB, 0xE5), 2)
+_KEY_CONNECTED = _make_devpropkey(0x83DA6326, 0x97A6, 0x4088, (0x94, 0x53, 0xA1, 0x92, 0x3F, 0x57, 0x3B, 0x29), 15)
+_KEY_NAME = _make_devpropkey(0xB725F130, 0x47EF, 0x101A, (0xA5, 0xF1, 0x02, 0x60, 0x8C, 0x9E, 0xEB, 0xAC), 10)
+
+
+def _decode_devprop(prop_type: int, raw: bytes):
+    if not raw:
+        return None
+    if prop_type == _DEVPROP_TYPE_BYTE:
+        return int(raw[0])
+    if prop_type == _DEVPROP_TYPE_BOOLEAN:
+        return raw[0] != 0
+    if prop_type == _DEVPROP_TYPE_STRING:
+        return raw.decode("utf-16-le", errors="replace").rstrip("\x00")
+    return None
+
+
+def _read_devprop(cfgmgr, devinst: int, key: _DEVPROPKEY):
+    prop_type = ctypes.c_uint32(0)
+    size = ctypes.c_uint32(256)
+    buf = ctypes.create_string_buffer(size.value)
+    cr = cfgmgr.CM_Get_DevNode_PropertyW(
+        devinst, ctypes.byref(key), ctypes.byref(prop_type), buf, ctypes.byref(size), 0
+    )
+    if cr == _CR_BUFFER_SMALL and 0 < size.value <= 8192:
+        buf = ctypes.create_string_buffer(size.value)
+        cr = cfgmgr.CM_Get_DevNode_PropertyW(
+            devinst, ctypes.byref(key), ctypes.byref(prop_type), buf, ctypes.byref(size), 0
+        )
+    if cr != _CR_SUCCESS or size.value == 0:
+        return None
+    return _decode_devprop(prop_type.value, buf.raw[:size.value])
+
+
+_CFGMGR_CACHE: Dict[str, object] = {}
+
+
+def _load_cfgmgr32(dll_path: str):
+    cached = _CFGMGR_CACHE.get(dll_path)
+    if cached is not None:
+        return cached
+    cfgmgr = ctypes.WinDLL(dll_path, winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
+    cfgmgr.CM_Get_Device_ID_List_SizeW.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_wchar_p, ctypes.c_uint32]
+    cfgmgr.CM_Get_Device_ID_List_SizeW.restype = ctypes.c_uint32
+    cfgmgr.CM_Get_Device_ID_ListW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32]
+    cfgmgr.CM_Get_Device_ID_ListW.restype = ctypes.c_uint32
+    cfgmgr.CM_Locate_DevNodeW.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_wchar_p, ctypes.c_uint32]
+    cfgmgr.CM_Locate_DevNodeW.restype = ctypes.c_uint32
+    cfgmgr.CM_Get_DevNode_Status.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32, ctypes.c_uint32]
+    cfgmgr.CM_Get_DevNode_Status.restype = ctypes.c_uint32
+    cfgmgr.CM_Get_DevNode_PropertyW.argtypes = [
+        ctypes.c_uint32, ctypes.POINTER(_DEVPROPKEY), ctypes.POINTER(ctypes.c_uint32),
+        ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32,
+    ]
+    cfgmgr.CM_Get_DevNode_PropertyW.restype = ctypes.c_uint32
+    _CFGMGR_CACHE[dll_path] = cfgmgr
+    return cfgmgr
+
+
+def _read_pnp_cfgmgr32(system_root: str) -> Optional[dict]:
+    """Read present Bluetooth PnP nodes and properties directly via cfgmgr32.dll (~3 ms).
+
+    Returns None when not on Windows or cfgmgr32.dll cannot be loaded/queried,
+    so callers cleanly fall back to PowerShell.
+    """
+    if os.name != "nt" or not hasattr(ctypes, "WinDLL"):
+        return None
+    dll_path = os.path.join(system_root, "System32", "cfgmgr32.dll")
+    if not os.path.isfile(dll_path):
+        return None
+    try:
+        cfgmgr = _load_cfgmgr32(dll_path)
+        raw_text = None
+        for _ in range(3):
+            length = ctypes.c_uint32(0)
+            if cfgmgr.CM_Get_Device_ID_List_SizeW(ctypes.byref(length), None, _CM_GETIDLIST_FILTER_PRESENT) != _CR_SUCCESS:
+                return None
+            if length.value <= 1:
+                return {"devs": [], "props": [], "roots": []}
+            buf = ctypes.create_unicode_buffer(length.value)
+            cr = cfgmgr.CM_Get_Device_ID_ListW(None, buf, length.value, _CM_GETIDLIST_FILTER_PRESENT)
+            if cr == _CR_SUCCESS:
+                raw_text = ctypes.wstring_at(buf, length.value)
+                break
+            if cr != _CR_BUFFER_SMALL:
+                return None
+        if raw_text is None:
+            return None
+    except OSError:
+        return None
+
+    devs: List[dict] = []
+    props: List[dict] = []
+    bat_macs: set[str] = set()
+    root_pairs: List[Tuple[bool, str]] = []
+    seen_roots: set[Tuple[bool, str]] = set()
+
+    for inst_id in raw_text.split("\x00"):
+        if not inst_id:
+            continue
+        upper = inst_id.upper()
+        if not upper.startswith(_BT_PREFIXES):
+            continue
+        devinst = ctypes.c_uint32(0)
+        if cfgmgr.CM_Locate_DevNodeW(ctypes.byref(devinst), inst_id, _CM_LOCATE_DEVNODE_NORMAL) != _CR_SUCCESS:
+            continue
+        status_flags = ctypes.c_uint32(0)
+        problem = ctypes.c_uint32(0)
+        ok_status = "Error"
+        if cfgmgr.CM_Get_DevNode_Status(ctypes.byref(status_flags), ctypes.byref(problem), devinst.value, 0) == _CR_SUCCESS:
+            if problem.value == 0:
+                ok_status = "OK"
+        name = _read_devprop(cfgmgr, devinst.value, _KEY_NAME)
+        devs.append({"id": inst_id, "name": name if isinstance(name, str) else "", "status": ok_status})
+
+        bat = _read_devprop(cfgmgr, devinst.value, _KEY_BATTERY)
+        if isinstance(bat, int) and not isinstance(bat, bool):
+            props.append({"id": inst_id, "key": K_BAT, "data": bat})
+            mac = mac_of(inst_id)
+            if mac:
+                bat_macs.add(mac)
+        conn = _read_devprop(cfgmgr, devinst.value, _KEY_CONNECTED)
+        if isinstance(conn, bool):
+            props.append({"id": inst_id, "key": K_CONN, "data": conn})
+
+        m = _ROOT_MAC_RE.match(upper)
+        if m:
+            pair = (m.group(1) == "BTHLE", m.group(2))
+            if pair not in seen_roots:
+                seen_roots.add(pair)
+                root_pairs.append(pair)
+
+    roots = [{"le": le, "mac": mac, "hasBat": mac in bat_macs} for le, mac in root_pairs]
+    return {"devs": devs, "props": props, "roots": roots}
+
+
+PS_WINRT_COMMON = r"""
 $ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
-# --- WinRT setup: reliable "connected right now", same as Windows Settings ---
+# --- WinRT setup: reliable "connected right now" + read-only BLE GATT 0x180F fallback ---
 # A direct query by MAC (FromBluetoothAddressAsync) does not scan the air, so it
 # is fast. Enumerating with FindAllAsync triggered a scan and exceeded 15 s.
 $script:winrtErr = $null
+$script:gattErr = $null
 try {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $script:asTask = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
@@ -48,7 +218,67 @@ try {
   $script:tLE = [Windows.Devices.Bluetooth.BluetoothLEDevice, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
 } catch { $script:winrtErr = "$_" }
 
-function Get-BtConn($roots) {
+try {
+  $script:tGattServices = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattDeviceServicesResult, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+  $script:tGattChars = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicsResult, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+  $script:tGattRead = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattReadResult, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+  $null = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattServiceUuids, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+  $null = [Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicUuids, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+  $null = [Windows.Devices.Bluetooth.BluetoothCacheMode, Windows.Devices.Bluetooth, ContentType = WindowsRuntime]
+  $null = [Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType = WindowsRuntime]
+} catch { $script:gattErr = "$_" }
+
+function Await-WinRt($op, $type, [int]$timeoutMs) {
+  if ($timeoutMs -le 0 -or -not $op) { return $null }
+  try {
+    $task = $script:asTask.MakeGenericMethod($type).Invoke($null, @($op))
+    if ($task.Wait($timeoutMs)) { return $task.Result }
+  } catch { return $null }
+  try { $op.Cancel() } catch { }
+  return $null
+}
+
+function Read-BleGattBattery($leDev, $budgetSw, [int]$budgetMs) {
+  if ($script:gattErr -or -not $leDev) { return $null }
+  $rem = $budgetMs - [int]$budgetSw.ElapsedMilliseconds
+  if ($rem -le 100) { return $null }
+  $svcs = @()
+  $found = $null
+  try {
+    $svcsRes = Await-WinRt ($leDev.GetGattServicesForUuidAsync([Windows.Devices.Bluetooth.GenericAttributeProfile.GattServiceUuids]::Battery, [Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) $script:tGattServices ([Math]::Min(2000, $rem))
+    if (-not $svcsRes -or "$($svcsRes.Status)" -ne 'Success') { return $null }
+    $svcs = @($svcsRes.Services)
+    foreach ($svc in $svcs) {
+      $rem = $budgetMs - [int]$budgetSw.ElapsedMilliseconds
+      if ($rem -le 100) { break }
+      $charsRes = Await-WinRt ($svc.GetCharacteristicsForUuidAsync([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicUuids]::BatteryLevel, [Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) $script:tGattChars ([Math]::Min(1500, $rem))
+      if (-not $charsRes -or "$($charsRes.Status)" -ne 'Success') { continue }
+      foreach ($ch in $charsRes.Characteristics) {
+        $rem = $budgetMs - [int]$budgetSw.ElapsedMilliseconds
+        if ($rem -le 100) { break }
+        $valRes = Await-WinRt ($ch.ReadValueAsync([Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) $script:tGattRead ([Math]::Min(1500, $rem))
+        if (-not $valRes -or "$($valRes.Status)" -ne 'Success' -or -not $valRes.Value -or $valRes.Value.Length -lt 1) { continue }
+        $reader = $null
+        try {
+          $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($valRes.Value)
+          $lvl = [int]$reader.ReadByte()
+          if ($lvl -ge 0 -and $lvl -le 100) { $found = $lvl; break }
+        } finally {
+          if ($reader) { try { $reader.Dispose() } catch { } }
+        }
+      }
+      if ($null -ne $found) { break }
+    }
+  } catch { }
+  finally {
+    foreach ($svc in $svcs) {
+      if ($svc) { try { $svc.Dispose() } catch { } }
+    }
+  }
+  return $found
+}
+
+function Get-BtConn($roots, [bool]$allowGatt = $false) {
   $out = @()
   if ($script:winrtErr -or -not $roots -or $roots.Count -eq 0) { return $out }
   $pending = @()
@@ -63,9 +293,11 @@ function Get-BtConn($roots) {
     $pending += [pscustomobject]@{ r = $r; task = $task; err = $err }
   }
   $sw = [System.Diagnostics.Stopwatch]::StartNew()
+  $gattSw = [System.Diagnostics.Stopwatch]::StartNew()
   foreach ($p in $pending) {
-    $r = $p.r; $conn = $null; $err = $p.err; $cls = $null
+    $r = $p.r; $conn = $null; $err = $p.err; $cls = $null; $gatt = $null
     if ($p.task -ne $null -and -not $err) {
+      $d = $null
       try {
         $rem = [Math]::Max(0, 4000 - [int]$sw.ElapsedMilliseconds)
         if ($p.task.Wait($rem)) {
@@ -74,30 +306,57 @@ function Get-BtConn($roots) {
             $conn = ("$($d.ConnectionStatus)" -eq 'Connected')
             # device type: Class of Device (classic) or Appearance (LE)
             try { if ($r.le) { $cls = [int]$d.Appearance.RawValue } else { $cls = [int]$d.ClassOfDevice.RawValue } } catch { }
-            $d.Dispose()
+            # Only read BLE GATT Battery Service 0x180F when already Connected and Windows PnP lacks battery.
+            if ($allowGatt -and $r.le -and $conn -and (-not $r.hasBat)) {
+              $gatt = Read-BleGattBattery $d $gattSw 4500
+            }
           }
         } else { $err = 'timeout' }
       } catch { $err = "$_" }
+      finally {
+        if ($d) { try { $d.Dispose() } catch { } }
+      }
     }
-    $out += [pscustomobject]@{ addr = $r.mac; conn = $conn; le = $r.le; err = $err; cls = $cls }
+    $out += [pscustomobject]@{ addr = $r.mac; conn = $conn; le = $r.le; err = $err; cls = $cls; gatt = $gatt }
   }
   return $out
 }
+"""
 
+PS_WINRT_ONLY = PS_WINRT_COMMON + r"""
+$rawRoots = $env:MYFINDER_BT_ROOTS
+$roots = @()
+if ($rawRoots) {
+  $parsed = ConvertFrom-Json $rawRoots
+  if ($null -ne $parsed) { $roots = @($parsed) }
+}
+$aep = @(Get-BtConn $roots $true)
+ConvertTo-Json -InputObject ([pscustomobject]@{ aep = $aep; aep_error = $script:winrtErr }) -Compress -Depth 5
+"""
+
+PS_COMMON = PS_WINRT_COMMON + r"""
 function Get-BtSnapshot {
   # --- PnP: battery level (and the fallback connection flag) ---
   $devs = @(Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^(BTHENUM|BTHLE|BTHLEDEVICE)\\' })
   $props = @()
+  $batMacs = New-Object 'System.Collections.Generic.HashSet[string]'
   if ($devs.Count -gt 0) {
     $props = @(Get-PnpDeviceProperty -InstanceId $devs.InstanceId -KeyName '%BAT%', '%CONN%' |
                Where-Object { $_.Data -ne $null } |
-               ForEach-Object { [pscustomobject]@{ id = $_.InstanceId; key = $_.KeyName; data = $_.Data } })
+               ForEach-Object {
+                 if ($_.KeyName -eq '%BAT%') {
+                   if ($_.InstanceId -match 'DEV_([0-9A-F]{12})') { [void]$batMacs.Add($Matches[1].ToUpperInvariant()) }
+                   elseif ($_.InstanceId -match '([0-9A-F]{12})') { [void]$batMacs.Add($Matches[1].ToUpperInvariant()) }
+                 }
+                 [pscustomobject]@{ id = $_.InstanceId; key = $_.KeyName; data = $_.Data }
+               })
   }
   $list = @($devs | ForEach-Object { [pscustomobject]@{ id = $_.InstanceId; name = $_.FriendlyName; status = "$($_.Status)" } })
   $roots = @($devs | Where-Object { $_.InstanceId -match '^(BTHENUM|BTHLE)\\DEV_([0-9A-F]{12})' } |
              ForEach-Object { $null = $_.InstanceId -match '^(BTHENUM|BTHLE)\\DEV_([0-9A-F]{12})'
-                              [pscustomobject]@{ le = ($Matches[1] -eq 'BTHLE'); mac = $Matches[2] } })
-  $aep = @(Get-BtConn $roots)
+                              $mac = $Matches[2].ToUpperInvariant()
+                              [pscustomobject]@{ le = ($Matches[1] -eq 'BTHLE'); mac = $mac; hasBat = $batMacs.Contains($mac) } })
+  $aep = @(Get-BtConn $roots $true)
   return [pscustomobject]@{ devs = $list; props = $props; aep = $aep; aep_error = $script:winrtErr; roots = $roots }
 }
 
@@ -126,7 +385,7 @@ while ($true) {
   Start-Sleep -Milliseconds 2000
   $now = Get-Date
   if ($roots.Count -gt 0 -and -not $script:winrtErr) {
-    $key = Get-ConnKey (Get-BtConn $roots)
+    $key = Get-ConnKey (Get-BtConn $roots $false)
     if ($key -ne $prev) {
       $prev = $key; $queue.Clear()
       foreach ($s in 0, 3, 8, 15) { $queue.Add($now.AddSeconds($s)) }
@@ -228,7 +487,7 @@ def group_devices(data: dict, diag: List[str],
     by_mac: Dict[str, dict] = {}
 
     def slot(mac):
-        return by_mac.setdefault(mac, {"level": None, "pnp_conn": None, "aep_conn": None,
+        return by_mac.setdefault(mac, {"level": None, "gatt_level": None, "pnp_conn": None, "aep_conn": None,
                                        "name": None, "root_name": None, "aep_name": None,
                                        "status_ok": False, "aep_err": False,
                                        "kind": "", "audio": False})
@@ -279,13 +538,23 @@ def group_devices(data: dict, diag: List[str],
             g["aep_conn"] = bool(g["aep_conn"]) or b
         g["aep_name"] = g["aep_name"] or a.get("name")
         g["kind"] = g["kind"] or kind_from_class(a.get("cls"), bool(_as_bool(a.get("le"))))
+        raw_gatt = a.get("gatt")
+        if (not isinstance(raw_gatt, bool)
+                and isinstance(raw_gatt, (int, float))
+                and 0 <= raw_gatt <= 100
+                and int(raw_gatt) == raw_gatt):
+            g["gatt_level"] = int(raw_gatt)
 
     out: List[DeviceStatus] = []
     for mac, g in by_mac.items():
-        # battery: fresh value, otherwise the last known one (Windows sometimes omits it)
-        level, cached = g["level"], False
+        # battery: fresh PnP value first, else read-only BLE GATT 0x180F fallback, else last known cached
+        level, cached, via = g["level"], False, ""
         if level is not None:
             last_levels[mac] = level
+        elif g["gatt_level"] is not None:
+            level = g["gatt_level"]
+            last_levels[mac] = level
+            via = "BLE GATT 0x180F"
         elif mac in last_levels:
             level, cached = last_levels[mac], True
         if level is None:
@@ -302,12 +571,13 @@ def group_devices(data: dict, diag: List[str],
         else:
             shown, src = g["status_ok"], "status"
         kind = g["kind"] or ("headset" if g["audio"] else "")
-        diag.append(f"[Bluetooth] {name} ({mac}): {level}%{' (cached)' if cached else ''} "
+        diag.append(f"[Bluetooth] {name} ({mac}): {level}%{' (cached)' if cached else ''}"
+                    f"{' [BLE GATT 0x180F]' if via else ''} "
                     f"connected: WinRT={g['aep_conn']} PnP={g['pnp_conn']} "
                     f"-> {'shown' if shown else 'hidden'} [{src}], kind: {kind or 'unknown'}")
         if shown:
             out.append(DeviceStatus(f"bt:{mac}", name, level, False, True, "bluetooth", kind=kind,
-                                    cached=cached, source_quality="system_property",
+                                    via=via, cached=cached, source_quality="system_property",
                                     connection_known=g["aep_conn"] is not None or g["pnp_conn"] is not None,
                                     charging_known=False))
     if not by_mac:
@@ -339,11 +609,47 @@ class BluetoothProvider(Provider):
         self._observed_at: Dict[str, str] = {}      # property query time, NOT device measurement time
 
     def _query(self) -> Optional[str]:
-        """Raw JSON from PowerShell, or None on failure."""
+        """Raw JSON snapshot via fast cfgmgr32 + slim WinRT, falling back to full PowerShell."""
         try:
+            ps_exe = powershell_path()
+            system_root = os.environ.get("SystemRoot", "")
+            pnp = _read_pnp_cfgmgr32(system_root)
+            if pnp is not None:
+                roots = pnp["roots"]
+                if not roots and not pnp["props"]:
+                    self._diag.append("[Bluetooth] cfgmgr32: 0 Bluetooth devices (PowerShell skipped)")
+                    return json.dumps({
+                        "devs": pnp["devs"], "props": pnp["props"],
+                        "aep": [], "aep_error": None, "roots": [],
+                    })
+                flags = 0x08000000  # CREATE_NO_WINDOW
+                env = dict(os.environ)
+                env["MYFINDER_BT_ROOTS"] = json.dumps(roots)
+                proc = subprocess.run(
+                    [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                     "-Command", PS_WINRT_ONLY],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True, timeout=60, creationflags=flags, env=env)
+                raw = proc.stdout.decode("utf-8", errors="replace").strip().lstrip("\ufeff")
+                err = proc.stderr.decode("utf-8", errors="replace").strip()
+                if err:
+                    self._diag.append(f"[Bluetooth] stderr: {err[:300]}")
+                if proc.returncode != 0:
+                    self._diag.append(f"[Bluetooth] PowerShell exited with code {proc.returncode}")
+                    return None
+                winrt = json.loads(raw) if raw else {}
+                self._diag.append(f"[Bluetooth] cfgmgr32 ({len(pnp['devs'])} nodes) + slim WinRT: {len(raw)} bytes")
+                return json.dumps({
+                    "devs": pnp["devs"],
+                    "props": pnp["props"],
+                    "aep": winrt.get("aep", []),
+                    "aep_error": winrt.get("aep_error"),
+                    "roots": roots,
+                })
+
             flags = 0x08000000  # CREATE_NO_WINDOW
             proc = subprocess.run(
-                [powershell_path(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                  "-Command", PS_SCRIPT],
                 stdin=subprocess.DEVNULL,       # pythonw has no console: pass an explicit empty stdin
                 capture_output=True, timeout=60, creationflags=flags)

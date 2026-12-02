@@ -1,0 +1,132 @@
+"""Offline unit tests for Bluetooth cfgmgr32.dll fast path and BLE GATT 0x180F fallback."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from providers import bluetooth as bt
+
+
+class BluetoothBleGattAndCfgmgrTests(unittest.TestCase):
+    def test_ble_gatt_fallback_rescues_connected_le_device_missing_pnp_battery(self):
+        snap = {
+            "devs": [
+                {"id": r"BTHLE\DEV_AABBCCDDEEFF\8&1234&0&AABBCCDDEEFF", "name": "BLE Mouse", "status": "OK"},
+            ],
+            "props": [],
+            "aep": [
+                {"addr": "AABBCCDDEEFF", "conn": True, "le": True, "err": None, "cls": 0x03C2, "gatt": 73},
+            ],
+            "aep_error": None,
+        }
+        diag = []
+        last_levels = {}
+        out = bt.group_devices(snap, diag, last_levels)
+        self.assertEqual(len(out), 1)
+        self.assertEqual((out[0].name, out[0].level, out[0].kind, out[0].via), ("BLE Mouse", 73, "mouse", "BLE GATT 0x180F"))
+        self.assertFalse(out[0].cached)
+        self.assertFalse(out[0].charging_known)
+        self.assertEqual(last_levels["AABBCCDDEEFF"], 73)
+        self.assertTrue(any("[BLE GATT 0x180F]" in line for line in diag))
+
+        # Subsequent snapshot without GATT reading uses cached last level
+        snap2 = {
+            "devs": snap["devs"],
+            "props": [],
+            "aep": [{"addr": "AABBCCDDEEFF", "conn": True, "le": True, "err": None, "cls": 0x03C2, "gatt": None}],
+            "aep_error": None,
+        }
+        out2 = bt.group_devices(snap2, [], last_levels)
+        self.assertEqual(len(out2), 1)
+        self.assertEqual((out2[0].level, out2[0].cached, out2[0].via), (73, True, ""))
+
+    def test_pnp_battery_takes_precedence_over_gatt_and_disconnected_is_hidden(self):
+        snap = {
+            "devs": [
+                {"id": r"BTHLE\DEV_112233445566\8&1", "name": "Dual Reported", "status": "OK"},
+                {"id": r"BTHLE\DEV_665544332211\8&2", "name": "Sleeping BLE", "status": "OK"},
+            ],
+            "props": [
+                {"id": r"BTHLE\DEV_112233445566\8&1", "key": bt.K_BAT, "data": 88},
+            ],
+            "aep": [
+                {"addr": "112233445566", "conn": True, "le": True, "err": None, "cls": 0x03C1, "gatt": 40},
+                {"addr": "665544332211", "conn": False, "le": True, "err": None, "cls": 0x03C2, "gatt": 90},
+            ],
+            "aep_error": None,
+        }
+        out = bt.group_devices(snap, [], {})
+        self.assertEqual(len(out), 1)
+        self.assertEqual((out[0].key, out[0].level, out[0].via), ("bt:112233445566", 88, ""))
+
+    def test_invalid_gatt_values_are_rejected(self):
+        for bad in (-1, 101, True, False, "50", 12.5):
+            snap = {
+                "devs": [{"id": r"BTHLE\DEV_AABBCCDDEEFF\8&1", "name": "Bad BLE", "status": "OK"}],
+                "props": [],
+                "aep": [{"addr": "AABBCCDDEEFF", "conn": True, "le": True, "err": None, "cls": 0x03C2, "gatt": bad}],
+            }
+            self.assertEqual(bt.group_devices(snap, [], {}), [], f"bad={bad!r}")
+
+    def test_decode_devprop_byte_boolean_and_utf16_string(self):
+        self.assertEqual(bt._decode_devprop(bt._DEVPROP_TYPE_BYTE, bytes([87])), 87)
+        self.assertIs(bt._decode_devprop(bt._DEVPROP_TYPE_BOOLEAN, bytes([0xFF])), True)
+        self.assertIs(bt._decode_devprop(bt._DEVPROP_TYPE_BOOLEAN, bytes([0x00])), False)
+        self.assertEqual(bt._decode_devprop(bt._DEVPROP_TYPE_STRING, "MX Master\x00".encode("utf-16-le")), "MX Master")
+        self.assertIsNone(bt._decode_devprop(999, b"\x01"))
+
+    def test_query_cfgmgr32_skips_powershell_when_no_bt_devices(self):
+        provider = bt.BluetoothProvider()
+        empty_pnp = {"devs": [], "props": [], "roots": []}
+        with patch.dict(os.environ, {"SystemRoot": r"C:\Windows"}, clear=True), \
+             patch.object(bt, "_read_pnp_cfgmgr32", return_value=empty_pnp), \
+             patch("providers.bluetooth.subprocess.run") as run_mock:
+            raw = provider._query()
+        run_mock.assert_not_called()
+        data = json.loads(raw)
+        self.assertEqual(data["devs"], [])
+        self.assertEqual(data["aep"], [])
+
+    def test_query_cfgmgr32_uses_slim_winrt_only_and_merges_aep(self):
+        provider = bt.BluetoothProvider()
+        pnp = {
+            "devs": [{"id": r"BTHLE\DEV_AABBCCDDEEFF\8&1", "name": "BLE Mouse", "status": "OK"}],
+            "props": [],
+            "roots": [{"le": True, "mac": "AABBCCDDEEFF", "hasBat": False}],
+        }
+        winrt_stdout = json.dumps({
+            "aep": [{"addr": "AABBCCDDEEFF", "conn": True, "le": True, "err": None, "cls": 0x03C2, "gatt": 64}],
+            "aep_error": None,
+        }).encode("utf-8")
+        proc = subprocess.CompletedProcess([], 0, stdout=winrt_stdout, stderr=b"")
+        with patch.dict(os.environ, {"SystemRoot": r"C:\Windows"}, clear=True), \
+             patch.object(bt, "_read_pnp_cfgmgr32", return_value=pnp), \
+             patch("providers.bluetooth.subprocess.run", return_value=proc) as run_mock:
+            raw = provider._query()
+        run_mock.assert_called_once()
+        cmd = run_mock.call_args[0][0]
+        self.assertIn(bt.PS_WINRT_ONLY, cmd)
+        self.assertNotIn("Get-PnpDevice", bt.PS_WINRT_ONLY)
+        env = run_mock.call_args[1]["env"]
+        self.assertEqual(json.loads(env["MYFINDER_BT_ROOTS"]), pnp["roots"])
+        merged = json.loads(raw)
+        out = bt.group_devices(merged, [], {})
+        self.assertEqual(len(out), 1)
+        self.assertEqual((out[0].level, out[0].via), (64, "BLE GATT 0x180F"))
+
+    def test_watcher_heartbeat_disables_gatt_while_snapshot_enables_it(self):
+        self.assertIn("Get-BtConn $roots $false", bt.WATCH_SCRIPT)
+        self.assertIn("Get-BtConn $roots $true", bt.PS_COMMON)
+        self.assertIn("if ($allowGatt -and $r.le -and $conn -and (-not $r.hasBat))", bt.PS_WINRT_COMMON)
+        self.assertIn("GattServiceUuids]::Battery", bt.PS_WINRT_COMMON)
+        self.assertIn("GattCharacteristicUuids]::BatteryLevel", bt.PS_WINRT_COMMON)
+
+
+if __name__ == "__main__":
+    unittest.main()
