@@ -95,20 +95,20 @@ namespace AtkBatteryTray {
             using(var pen=new Pen(color,2.0f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
             using(var fill=new SolidBrush(color)){
                 if(kind=="mouse"){
-                    using(var body=VisualDesign.RoundRect(11.4f,1.0f,9.2f,11.6f,4.4f))g.DrawPath(pen,body);
-                    g.DrawLine(pen,16.0f,3.2f,16.0f,6.4f);
+                    using(var body=VisualDesign.RoundRect(11.4f,1.0f,9.2f,11.6f,4.6f))g.DrawPath(pen,body);
+                    g.DrawLine(pen,16.0f,3.4f,16.0f,6.2f);
                 }else if(kind=="headset"){
-                    g.DrawArc(pen,9.2f,1.3f,13.6f,11.4f,180,180);
-                    using(var left=VisualDesign.RoundRect(8.2f,6.2f,3.6f,6.0f,1.6f))g.FillPath(fill,left);
-                    using(var right=VisualDesign.RoundRect(20.2f,6.2f,3.6f,6.0f,1.6f))g.FillPath(fill,right);
+                    g.DrawArc(pen,9.2f,1.2f,13.6f,11.2f,180,180);
+                    using(var left=VisualDesign.RoundRect(8.4f,6.2f,3.4f,6.0f,1.4f))g.FillPath(fill,left);
+                    using(var right=VisualDesign.RoundRect(20.2f,6.2f,3.4f,6.0f,1.4f))g.FillPath(fill,right);
                 }else if(kind=="keyboard"){
                     using(var body=VisualDesign.RoundRect(6.2f,2.0f,19.6f,9.8f,2.2f))g.DrawPath(pen,body);
                     g.FillEllipse(fill,9.2f,4.4f,2.0f,2.0f);g.FillEllipse(fill,13.2f,4.4f,2.0f,2.0f);g.FillEllipse(fill,17.2f,4.4f,2.0f,2.0f);g.FillEllipse(fill,21.2f,4.4f,2.0f,2.0f);
                     g.DrawLine(pen,10.6f,9.1f,21.4f,9.1f);
                 }else if(kind=="gamepad"){
-                    using(var body=VisualDesign.RoundRect(6.8f,2.0f,18.4f,9.6f,4.4f))g.DrawPath(pen,body);
+                    using(var body=VisualDesign.RoundRect(6.8f,2.0f,18.4f,9.6f,4.8f))g.DrawPath(pen,body);
                     g.DrawLine(pen,9.6f,6.8f,13.4f,6.8f);g.DrawLine(pen,11.5f,4.9f,11.5f,8.7f);
-                    g.FillEllipse(fill,18.0f,4.8f,2.1f,2.1f);g.FillEllipse(fill,20.4f,6.9f,2.1f,2.1f);
+                    g.FillEllipse(fill,19.8f,4.4f,2.2f,2.2f);g.FillEllipse(fill,17.4f,7.1f,2.2f,2.2f);
                 }else{
                     using(var body=VisualDesign.RoundRect(9.8f,1.6f,12.4f,10.4f,2.6f))g.DrawPath(pen,body);
                     g.DrawLine(pen,13.0f,5.0f,19.0f,5.0f);

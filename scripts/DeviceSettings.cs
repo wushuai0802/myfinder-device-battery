@@ -186,6 +186,8 @@ namespace AtkBattery {
         [DataMember(Order=38, EmitDefaultValue=false)] public bool SkinPluginAutoStart;
         [DataMember(Order=39)] public bool DpiControlEnabled = true;
         [DataMember(Order=40, EmitDefaultValue=false)] public AudioHotkeySettings AudioHotkeys = new AudioHotkeySettings();
+        [DataMember(Order=41, EmitDefaultValue=false)] public Dictionary<string,int> DeviceWarningThresholds = new Dictionary<string,int>();
+        [DataMember(Order=42, EmitDefaultValue=false)] public bool FullChargeNotifications;
         [OnDeserializing] void Defaults(StreamingContext context) {
             Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
@@ -196,6 +198,7 @@ namespace AtkBattery {
             LocalApi=new LocalApiSettings();
             TaskbarOverlay=new TaskbarOverlaySettings();
             AudioHotkeys=new AudioHotkeySettings();
+            DeviceWarningThresholds=new Dictionary<string,int>();
         }
 
         public AudioBindings Clone() {
@@ -218,8 +221,44 @@ namespace AtkBattery {
             copy.SkinPluginAutoStart=SkinPluginAutoStart;
             copy.DpiControlEnabled=DpiControlEnabled;
             copy.AudioHotkeys=AudioHotkeys==null?new AudioHotkeySettings():AudioHotkeys.Clone();
+            copy.DeviceWarningThresholds=DeviceWarningThresholds==null?new Dictionary<string,int>():new Dictionary<string,int>(DeviceWarningThresholds);
+            copy.FullChargeNotifications=FullChargeNotifications;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
+        }
+        static string NormalizeDeviceThresholdKey(string deviceKey) {
+            if(String.IsNullOrWhiteSpace(deviceKey))return null;
+            string trimmed=deviceKey.Trim();
+            if(trimmed=="mouse")return "native:mouse";
+            if(trimmed=="headset")return "native:headset";
+            return trimmed;
+        }
+        public static bool IsValidCustomWarningThreshold(int value) {
+            return value==10||value==15||value==20||value==30;
+        }
+        public int? CustomWarningThreshold(string deviceKey) {
+            if(DeviceWarningThresholds==null||DeviceWarningThresholds.Count==0)return null;
+            string normalized=NormalizeDeviceThresholdKey(deviceKey);
+            int value;
+            if(normalized!=null&&DeviceWarningThresholds.TryGetValue(normalized,out value)&&IsValidCustomWarningThreshold(value))return value;
+            if(!String.IsNullOrWhiteSpace(deviceKey)&&DeviceWarningThresholds.TryGetValue(deviceKey.Trim(),out value)&&IsValidCustomWarningThreshold(value))return value;
+            return null;
+        }
+        public int EffectiveWarningThreshold(string deviceKey) {
+            int? custom=CustomWarningThreshold(deviceKey);
+            return custom.HasValue?custom.Value:WarningThreshold;
+        }
+        public void SetDeviceWarningThreshold(string deviceKey,int? threshold) {
+            string normalized=NormalizeDeviceThresholdKey(deviceKey);
+            if(normalized==null)return;
+            if(DeviceWarningThresholds==null)DeviceWarningThresholds=new Dictionary<string,int>();
+            if(!threshold.HasValue||threshold.Value<=0) {
+                DeviceWarningThresholds.Remove(normalized);
+                if(deviceKey!=null)DeviceWarningThresholds.Remove(deviceKey.Trim());
+                return;
+            }
+            if(!IsValidCustomWarningThreshold(threshold.Value))throw new InvalidDataException("Invalid device warning threshold");
+            DeviceWarningThresholds[normalized]=threshold.Value;
         }
         public string EndpointFor(string role) {
             if(role=="speaker")return SpeakerEndpointId;
@@ -348,6 +387,16 @@ namespace AtkBattery {
             settings.TaskbarOverlay.Normalize();
             if(settings.AudioHotkeys==null)settings.AudioHotkeys=new AudioHotkeySettings();
             settings.AudioHotkeys.Normalize();
+            if(settings.DeviceWarningThresholds==null)settings.DeviceWarningThresholds=new Dictionary<string,int>();
+            if(settings.DeviceWarningThresholds.Count>128)throw new InvalidDataException("Too many device warning thresholds");
+            var normalizedThresholds=new Dictionary<string,int>(StringComparer.Ordinal);
+            foreach(var pair in settings.DeviceWarningThresholds) {
+                ValidateDeviceId(pair.Key);
+                if(!AudioBindings.IsValidCustomWarningThreshold(pair.Value))throw new InvalidDataException("Invalid device warning threshold");
+                string k=pair.Key=="mouse"?"native:mouse":pair.Key=="headset"?"native:headset":pair.Key;
+                normalizedThresholds[k]=pair.Value;
+            }
+            settings.DeviceWarningThresholds=normalizedThresholds;
             if(settings.HideTrayIcon&&!AtkBatteryTray.TrayVisibilityPolicy.HasAlternativeSurface(settings))settings.HideTrayIcon=false;
             settings.UpdateInstallDirectory=String.IsNullOrWhiteSpace(settings.UpdateInstallDirectory)?null:settings.UpdateInstallDirectory.Trim();
             if(settings.UpdateInstallDirectory!=null) {

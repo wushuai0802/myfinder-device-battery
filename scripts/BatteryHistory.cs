@@ -1,0 +1,406 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Text;
+using System.Threading;
+using System.Xml;
+
+namespace AtkBatteryTray {
+    [DataContract]
+    public sealed class BatteryHistoryPoint {
+        [DataMember(Order = 0, Name = "t")] public long TimestampMs;
+        [DataMember(Order = 1, Name = "c")] public int Percent;
+        [DataMember(Order = 2, Name = "ch", EmitDefaultValue = false)] public bool Charging;
+
+        public DateTime UtcTime {
+            get { return BatteryHistoryStore.FromUnixMs(TimestampMs); }
+        }
+
+        public BatteryHistoryPoint Clone() {
+            return new BatteryHistoryPoint { TimestampMs = TimestampMs, Percent = Percent, Charging = Charging };
+        }
+    }
+
+    [DataContract]
+    internal sealed class BatteryHistorySeries {
+        [DataMember(Order = 0, Name = "id")] public string DeviceId;
+        [DataMember(Order = 1, Name = "points")] public List<BatteryHistoryPoint> Points = new List<BatteryHistoryPoint>();
+    }
+
+    [DataContract]
+    internal sealed class BatteryHistoryEnvelope {
+        [DataMember(Order = 0, Name = "schema")] public int SchemaVersion = 1;
+        [DataMember(Order = 1, Name = "devices")] public List<BatteryHistorySeries> Devices = new List<BatteryHistorySeries>();
+    }
+
+    public sealed class BatteryRuntimeSummary {
+        public double? DrainPerHour;
+        public double? EstimatedHoursLeft;
+        public DateTime? LastChargedUtc;
+        public int SampleCount;
+        public bool IsCharging;
+        public int? CurrentPercent;
+    }
+
+    public sealed class BatteryHistoryStore {
+        internal const long MaxAgeMs = 7L * 24 * 60 * 60 * 1000;
+        internal const long MinHeartbeatMs = 20L * 60 * 1000;
+        internal const int MaxPointsPerDevice = 300;
+        internal const int MaxDevices = 64;
+        internal const int MaxFileBytes = 512 * 1024;
+        static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        readonly object gate = new object();
+        readonly Dictionary<string, List<BatteryHistoryPoint>> series = new Dictionary<string, List<BatteryHistoryPoint>>(StringComparer.Ordinal);
+        int version;
+        bool dirty;
+
+        public int Version {
+            get { return Interlocked.CompareExchange(ref version, 0, 0); }
+        }
+
+        public bool IsDirty {
+            get { lock (gate) { return dirty; } }
+        }
+
+        public static long ToUnixMs(DateTime utc) {
+            if (utc.Kind == DateTimeKind.Local) utc = utc.ToUniversalTime();
+            return (long)Math.Round((utc - UnixEpoch).TotalMilliseconds);
+        }
+
+        public static DateTime FromUnixMs(long ms) {
+            return UnixEpoch.AddMilliseconds(ms);
+        }
+
+        public static string NormalizeKey(string deviceId) {
+            if (String.IsNullOrWhiteSpace(deviceId)) return null;
+            string trimmed = deviceId.Trim();
+            if (trimmed == "mouse") return "native:mouse";
+            if (trimmed == "headset") return "native:headset";
+            if (trimmed.Length > 64) return null;
+            foreach (char c in trimmed) {
+                if (Char.IsControl(c)) return null;
+            }
+            return trimmed;
+        }
+
+        public bool Record(string deviceId, int percent, bool charging, DateTime utcNow) {
+            string key = NormalizeKey(deviceId);
+            if (key == null || percent < 0 || percent > 100) return false;
+            long nowMs = ToUnixMs(utcNow);
+            if (nowMs <= 0) return false;
+
+            lock (gate) {
+                List<BatteryHistoryPoint> list;
+                if (!series.TryGetValue(key, out list)) {
+                    if (series.Count >= MaxDevices) EvictOldestSeriesLocked();
+                    list = new List<BatteryHistoryPoint>();
+                    series[key] = list;
+                }
+                if (list.Count > 0) {
+                    var last = list[list.Count - 1];
+                    if (nowMs < last.TimestampMs) return false;
+                    if (last.Percent == percent && last.Charging == charging && (nowMs - last.TimestampMs) < MinHeartbeatMs) {
+                        return false;
+                    }
+                }
+                list.Add(new BatteryHistoryPoint { TimestampMs = nowMs, Percent = percent, Charging = charging });
+                PruneSeriesLocked(list, nowMs);
+                dirty = true;
+                Interlocked.Increment(ref version);
+                return true;
+            }
+        }
+
+        public List<BatteryHistoryPoint> Snapshot(string deviceId, DateTime utcNow, int windowHours = 0) {
+            string key = NormalizeKey(deviceId);
+            var result = new List<BatteryHistoryPoint>();
+            if (key == null) return result;
+            long nowMs = ToUnixMs(utcNow);
+            long minMs = windowHours > 0
+                ? nowMs - (long)windowHours * 3600L * 1000L
+                : nowMs - MaxAgeMs;
+
+            lock (gate) {
+                List<BatteryHistoryPoint> list;
+                if (!series.TryGetValue(key, out list) || list.Count == 0) return result;
+                for (int i = 0; i < list.Count; i++) {
+                    var pt = list[i];
+                    if (pt.TimestampMs >= minMs && pt.TimestampMs <= nowMs + 60000L) {
+                        result.Add(pt.Clone());
+                    }
+                }
+                // Include the last point just before the window start as an anchor so 24h lines extend cleanly to the left edge.
+                if (windowHours > 0 && result.Count > 0) {
+                    BatteryHistoryPoint anchor = null;
+                    for (int i = list.Count - 1; i >= 0; i--) {
+                        if (list[i].TimestampMs < minMs && list[i].TimestampMs >= nowMs - MaxAgeMs) {
+                            anchor = list[i];
+                            break;
+                        }
+                    }
+                    if (anchor != null && (minMs - anchor.TimestampMs) <= 24L * 3600L * 1000L) {
+                        result.Insert(0, anchor.Clone());
+                    }
+                }
+            }
+            return result;
+        }
+
+        public void Clear() {
+            lock (gate) {
+                series.Clear();
+                dirty = false;
+                Interlocked.Increment(ref version);
+            }
+        }
+
+        public void MarkSaved(int savedVersion) {
+            lock (gate) {
+                if (Interlocked.CompareExchange(ref version, 0, 0) == savedVersion) dirty = false;
+            }
+        }
+
+        public string EncodeJson(DateTime utcNow) {
+            long nowMs = ToUnixMs(utcNow);
+            var env = new BatteryHistoryEnvelope { SchemaVersion = 1 };
+            lock (gate) {
+                var emptyKeys = new List<string>();
+                foreach (var pair in series) {
+                    PruneSeriesLocked(pair.Value, nowMs);
+                    if (pair.Value.Count == 0) {
+                        emptyKeys.Add(pair.Key);
+                        continue;
+                    }
+                    var copy = new BatteryHistorySeries { DeviceId = pair.Key };
+                    for (int i = 0; i < pair.Value.Count; i++) copy.Points.Add(pair.Value[i].Clone());
+                    env.Devices.Add(copy);
+                }
+                for (int i = 0; i < emptyKeys.Count; i++) series.Remove(emptyKeys[i]);
+            }
+            using (var ms = new MemoryStream()) {
+                var serializer = new DataContractJsonSerializer(typeof(BatteryHistoryEnvelope));
+                serializer.WriteObject(ms, env);
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+
+        public bool LoadFromFile(string path, DateTime utcNow) {
+            if (String.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            try {
+                var info = new FileInfo(path);
+                if (info.Length <= 0 || info.Length > MaxFileBytes) return false;
+                string raw = File.ReadAllText(path, Encoding.UTF8);
+                return LoadJson(raw, utcNow);
+            } catch (IOException) {
+                return false;
+            } catch (UnauthorizedAccessException) {
+                return false;
+            }
+        }
+
+        public bool LoadJson(string json, DateTime utcNow) {
+            if (String.IsNullOrWhiteSpace(json) || json.Length > MaxFileBytes) return false;
+            long nowMs = ToUnixMs(utcNow);
+            BatteryHistoryEnvelope env;
+            try {
+                byte[] bytes = Encoding.UTF8.GetBytes(json);
+                using (var ms = new MemoryStream(bytes, false)) {
+                    var serializer = new DataContractJsonSerializer(typeof(BatteryHistoryEnvelope));
+                    env = serializer.ReadObject(ms) as BatteryHistoryEnvelope;
+                }
+            } catch (SerializationException) {
+                return false;
+            } catch (XmlException) {
+                return false;
+            } catch (ArgumentException) {
+                return false;
+            }
+            if (env == null || env.SchemaVersion != 1 || env.Devices == null) return false;
+
+            lock (gate) {
+                series.Clear();
+                for (int d = 0; d < env.Devices.Count && series.Count < MaxDevices; d++) {
+                    var item = env.Devices[d];
+                    if (item == null || item.Points == null) continue;
+                    string key = NormalizeKey(item.DeviceId);
+                    if (key == null) continue;
+                    var clean = new List<BatteryHistoryPoint>();
+                    long lastTs = 0;
+                    for (int i = 0; i < item.Points.Count; i++) {
+                        var pt = item.Points[i];
+                        if (pt == null || pt.Percent < 0 || pt.Percent > 100) continue;
+                        if (pt.TimestampMs <= 0 || pt.TimestampMs > nowMs + 60000L) continue;
+                        if (pt.TimestampMs < nowMs - MaxAgeMs) continue;
+                        if (pt.TimestampMs < lastTs) continue;
+                        lastTs = pt.TimestampMs;
+                        clean.Add(new BatteryHistoryPoint { TimestampMs = pt.TimestampMs, Percent = pt.Percent, Charging = pt.Charging });
+                    }
+                    PruneSeriesLocked(clean, nowMs);
+                    if (clean.Count > 0) series[key] = clean;
+                }
+                dirty = false;
+                Interlocked.Increment(ref version);
+            }
+            return true;
+        }
+
+        static void PruneSeriesLocked(List<BatteryHistoryPoint> list, long nowMs) {
+            long cutoff = nowMs - MaxAgeMs;
+            int drop = 0;
+            while (drop < list.Count && list[drop].TimestampMs < cutoff) drop++;
+            if (drop > 0) list.RemoveRange(0, drop);
+            if (list.Count > MaxPointsPerDevice) {
+                list.RemoveRange(0, list.Count - MaxPointsPerDevice);
+            }
+        }
+
+        void EvictOldestSeriesLocked() {
+            string oldestKey = null;
+            long oldestTs = long.MaxValue;
+            foreach (var pair in series) {
+                long ts = pair.Value.Count > 0 ? pair.Value[pair.Value.Count - 1].TimestampMs : 0;
+                if (ts < oldestTs) {
+                    oldestTs = ts;
+                    oldestKey = pair.Key;
+                }
+            }
+            if (oldestKey != null) series.Remove(oldestKey);
+        }
+    }
+
+    public static class BatteryEstimate {
+        // Tolerates up to +15% upward bounce on coarse 10%-step sensors while splitting genuine unnoticed charges.
+        public const int WobbleTolerance = 15;
+        public const double MaxGapHours = 72.0;
+        public const double MinDropPercent = 2.0;
+        public const double MinDurationHours = 0.25;
+        public const double MaxEstimatedHours = 60.0 * 24.0;
+
+        public static double? DrainRatePerHour(IList<BatteryHistoryPoint> points) {
+            if (points == null || points.Count < 2) return null;
+
+            double totalDrop = 0.0;
+            double totalHours = 0.0;
+            BatteryHistoryPoint runStart = null;
+            BatteryHistoryPoint runEnd = null;
+
+            for (int i = 0; i < points.Count; i++) {
+                var cur = points[i];
+                if (cur == null) continue;
+                if (cur.Charging) {
+                    AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours);
+                    runStart = null;
+                    runEnd = null;
+                    continue;
+                }
+                if (runStart == null) {
+                    runStart = cur;
+                    runEnd = cur;
+                    continue;
+                }
+                double gapHours = (cur.TimestampMs - runEnd.TimestampMs) / 3600000.0;
+                if (gapHours < 0 || gapHours > MaxGapHours || (cur.Percent - runEnd.Percent) > WobbleTolerance) {
+                    AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours);
+                    runStart = cur;
+                    runEnd = cur;
+                    continue;
+                }
+                runEnd = cur;
+            }
+            AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours);
+
+            if (totalDrop < MinDropPercent || totalHours < MinDurationHours) return null;
+            double rate = totalDrop / totalHours;
+            if (rate <= 0.001 || rate > 200.0) return null;
+            return rate;
+        }
+
+        static void AccumulateRun(BatteryHistoryPoint start, BatteryHistoryPoint end, ref double totalDrop, ref double totalHours) {
+            if (start == null || end == null || end.TimestampMs <= start.TimestampMs) return;
+            double drop = start.Percent - end.Percent;
+            double hours = (end.TimestampMs - start.TimestampMs) / 3600000.0;
+            if (drop > 0 && hours > 0) {
+                totalDrop += drop;
+                totalHours += hours;
+            }
+        }
+
+        public static DateTime? LastChargedUtc(IList<BatteryHistoryPoint> points) {
+            if (points == null || points.Count == 0) return null;
+            for (int i = points.Count - 1; i >= 0; i--) {
+                var cur = points[i];
+                if (cur == null) continue;
+                if (cur.Charging) return cur.UtcTime;
+                if (i > 0 && points[i - 1] != null && (cur.Percent - points[i - 1].Percent) > WobbleTolerance) {
+                    return cur.UtcTime;
+                }
+            }
+            return null;
+        }
+
+        public static BatteryRuntimeSummary Summarize(IList<BatteryHistoryPoint> points, int? currentPercent, bool isCharging) {
+            var summary = new BatteryRuntimeSummary {
+                SampleCount = points == null ? 0 : points.Count,
+                IsCharging = isCharging,
+                CurrentPercent = currentPercent,
+                LastChargedUtc = LastChargedUtc(points)
+            };
+            double? rate = DrainRatePerHour(points);
+            summary.DrainPerHour = rate;
+            if (!isCharging && currentPercent.HasValue && currentPercent.Value > 0 && rate.HasValue && rate.Value > 0.001) {
+                double est = currentPercent.Value / rate.Value;
+                if (est > 0 && est <= MaxEstimatedHours) summary.EstimatedHoursLeft = est;
+            }
+            return summary;
+        }
+
+        public static string FormatRemaining(double? hours, bool charging, int? percent) {
+            if (charging) return percent.HasValue && percent.Value >= 100 ? "已充满" : "正在充电";
+            if (!hours.HasValue) return "样本积累中";
+            if (hours.Value < 1.0) {
+                int mins = Math.Max(1, (int)Math.Round(hours.Value * 60.0));
+                return "约 " + mins + " 分钟";
+            }
+            if (hours.Value < 24.0) {
+                int hrs = Math.Max(1, (int)Math.Round(hours.Value));
+                return "约 " + hrs + " 小时";
+            }
+            int days = (int)Math.Floor(hours.Value / 24.0);
+            int remHours = (int)Math.Round(hours.Value - days * 24.0);
+            if (remHours >= 24) { days++; remHours = 0; }
+            return remHours > 0 ? ("约 " + days + " 天 " + remHours + " 小时") : ("约 " + days + " 天");
+        }
+
+        public static string FormatShortRemaining(double? hours, bool charging, int? percent) {
+            if (charging) return percent.HasValue && percent.Value >= 100 ? "已充满" : "充电中";
+            if (!hours.HasValue) return null;
+            if (hours.Value < 1.0) return "约" + Math.Max(1, (int)Math.Round(hours.Value * 60.0)) + "分";
+            if (hours.Value < 24.0) return "约" + Math.Max(1, (int)Math.Round(hours.Value)) + "小时";
+            int days = (int)Math.Floor(hours.Value / 24.0);
+            int remHours = (int)Math.Round(hours.Value - days * 24.0);
+            if (remHours >= 24) { days++; remHours = 0; }
+            return remHours > 0 ? ("约" + days + "天" + remHours + "小时") : ("约" + days + "天");
+        }
+
+        public static string FormatDrainRate(double? drainPerHour) {
+            if (!drainPerHour.HasValue) return "样本积累中";
+            if (drainPerHour.Value >= 1.5) {
+                return drainPerHour.Value.ToString("0.0", CultureInfo.InvariantCulture) + "% / 小时";
+            }
+            return (drainPerHour.Value * 24.0).ToString("0.0", CultureInfo.InvariantCulture) + "% / 天";
+        }
+
+        public static string FormatLastCharged(DateTime? lastChargedUtc, DateTime utcNow) {
+            if (!lastChargedUtc.HasValue) return "近 7 天无记录";
+            TimeSpan span = utcNow - lastChargedUtc.Value;
+            if (span.TotalMinutes < 5) return "刚刚";
+            if (span.TotalHours < 1) return Math.Max(1, (int)Math.Round(span.TotalMinutes)) + " 分钟前";
+            if (span.TotalHours < 24) return Math.Max(1, (int)Math.Round(span.TotalHours)) + " 小时前";
+            return Math.Max(1, (int)Math.Floor(span.TotalDays)) + " 天前";
+        }
+    }
+}

@@ -1120,9 +1120,12 @@ namespace AtkBatteryTray {
         readonly System.Windows.Forms.Timer expiryTimer=new System.Windows.Forms.Timer(),audioDebounce=new System.Windows.Forms.Timer(),operationTimer=new System.Windows.Forms.Timer();
         readonly SnapshotWriter fileWriter=new SnapshotWriter();
         readonly LowBatteryPolicy lowBattery=new LowBatteryPolicy();
+        readonly FullChargePolicy fullCharge=new FullChargePolicy();
+        readonly BatteryHistoryStore batteryHistory=new BatteryHistoryStore();
         readonly bool persistStatus,persistWirelessCache;
         readonly FamilyMemoryStore familyMemory;
         readonly string wirelessCachePath;
+        readonly string batteryHistoryPath;
         GenericBatteryWorker genericWorker;
         int genericBusy,familyEpoch;
         bool probeToggleBusy,familyOpBusy;
@@ -1334,6 +1337,7 @@ namespace AtkBatteryTray {
             persistWirelessCache=diagnostics||dataDirectory!=null;
             familyMemory=familyMemoryStore??(diagnostics?new FamilyMemoryStore():new FamilyMemoryStore((string)null));
             wirelessCachePath=Path.Combine(dataDirectory??DeviceSettings.DataDirectory,"wireless-cache.json");
+            batteryHistoryPath=Path.Combine(dataDirectory??DeviceSettings.DataDirectory,"battery-history.json");
             readSnapshot=read;selectStage=select;readHeadset=headsetReader;readAudio=audioReader;writeOutput=outputWriter;writeMute=muteWriter;writeVolume=volumeWriter;
             writeAudioCommand=audioCommandRunner;
             writeNativeDpi=nativeDpiWriter;
@@ -1387,7 +1391,10 @@ namespace AtkBatteryTray {
             ConfigureTrayIcon(tray,menu);
             trayIcons=new TrayIconSet(new NativeTrayIcon(tray,diagnostics),delegate(string id){var extra=new NotifyIcon();ConfigureTrayIcon(extra,menu);return new NativeTrayIcon(extra,diagnostics);});
             if(diagnostics&&DeviceSettings.Current.RememberReadings)ReadingCache.Load(Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),out LastGood,out lastKnownHeadset);
-            if((diagnostics||dataDirectory!=null)&&DeviceSettings.Current.RememberReadings)foreach(var device in ReadingCache.LoadWireless(wirelessCachePath))wirelessCache[device.Id]=device;
+            if((diagnostics||dataDirectory!=null)&&DeviceSettings.Current.RememberReadings){
+                foreach(var device in ReadingCache.LoadWireless(wirelessCachePath))wirelessCache[device.Id]=device;
+                batteryHistory.LoadFromFile(batteryHistoryPath,activityClock());
+            }
             UpdateIcon();
             if(desktopWidget!=null)desktopWidget.ApplySettings();
             if(localApi!=null)localApi.ApplySettings();
@@ -1585,12 +1592,14 @@ namespace AtkBatteryTray {
                     trayIcons.For(group.Id).Update(TraySelection.Present(members,selected,group.Name),TrayConfiguration.EffectiveGroupTrayIconStyle(preferences,group),dark,size);
                 }
             }
+            RecordBatteryHistory(mouse,headset,now);
             if(details!=null&&!details.IsDisposed)details.SyncDevices();
             if(controlCenter!=null)controlCenter.NotifyDataChanged();
             if(desktopWidget!=null)desktopWidget.NotifyDataChanged();
             if(localApi!=null)localApi.NotifyDataChanged();
             if(taskbarOverlay!=null)taskbarOverlay.NotifyDataChanged();
             if(persistStatus&&preferences.LowBatteryNotifications)EvaluateLowBattery(mouse,headset);
+            if(persistStatus&&preferences.FullChargeNotifications)EvaluateFullCharge(mouse,headset,now);
             ScheduleExpiry();
             SaveStatus();
         }
@@ -1651,14 +1660,29 @@ namespace AtkBatteryTray {
             }
             return fallback;
         }
+        internal BatteryHistoryStore BatteryHistory {get{return batteryHistory;}}
+        internal int BatteryHistoryVersion {get{return batteryHistory.Version;}}
+        internal List<BatteryHistoryPoint> GetDeviceHistory(string deviceId,int windowHours=0){return batteryHistory.Snapshot(deviceId,activityClock(),windowHours);}
+        void RecordBatteryHistory(BatteryView mouse,BatteryView headset,DateTime now) {
+            if(clearingHistory)return;
+            if(mouse!=null&&mouse.Fresh&&mouse.Percent.HasValue&&!mouse.Unconfirmed)batteryHistory.Record("native:mouse",mouse.Percent.Value,mouse.Charging,now);
+            if(headset!=null&&headset.Fresh&&headset.Percent.HasValue&&!headset.Unconfirmed)batteryHistory.Record("native:headset",headset.Percent.Value,headset.Charging,now);
+            var list=WirelessDevices;
+            for(int i=0;i<list.Length;i++) {
+                var device=list[i];
+                if(device==null||!device.Online)continue;
+                var view=ViewWirelessDevice(device,now);
+                if(view.Fresh&&view.Percent.HasValue&&!view.Unconfirmed)batteryHistory.Record(device.Id,view.Percent.Value,view.Charging,now);
+            }
+        }
         void EvaluateLowBattery(BatteryView mouse,BatteryView headset) {
             bool oldMouse=lowBattery.IsLatched("mouse"),oldHeadset=lowBattery.IsLatched("headset");
             bool allowed=NativeDisplay.MayNotify();var messages=new List<string>();
-            int threshold=DeviceSettings.Current.WarningThreshold;
-            if(lowBattery.Observe("mouse",mouse,allowed,threshold))messages.Add("鼠标剩余 "+mouse.Percent+"%");
-            if(lowBattery.Observe("headset",headset,allowed,threshold))messages.Add("耳机剩余 "+headset.Percent+"%");
+            var pref=DeviceSettings.Current;
+            if(lowBattery.Observe("mouse",mouse,allowed,pref.EffectiveWarningThreshold("native:mouse")))messages.Add("鼠标剩余 "+mouse.Percent+"%");
+            if(lowBattery.Observe("headset",headset,allowed,pref.EffectiveWarningThreshold("native:headset")))messages.Add("耳机剩余 "+headset.Percent+"%");
             bool changed=false;
-            foreach(var device in WirelessDevices){bool before=lowBattery.IsLatched(device.Id);var view=ViewWirelessDevice(device);if(lowBattery.Observe(device.Id,view,allowed,threshold)){string name;var pref=DeviceSettings.Current;if(!pref.DeviceAliases.TryGetValue(device.Id,out name))name=device.Name;messages.Add(name+"剩余 "+(device.Approximate?"约":"")+device.Percent+"%");}changed|=before!=lowBattery.IsLatched(device.Id);}
+            foreach(var device in WirelessDevices){bool before=lowBattery.IsLatched(device.Id);var view=ViewWirelessDevice(device);if(lowBattery.Observe(device.Id,view,allowed,pref.EffectiveWarningThreshold(device.Id))){string name;if(!pref.DeviceAliases.TryGetValue(device.Id,out name))name=device.Name;messages.Add(name+"剩余 "+(device.Approximate?"约":"")+device.Percent+"%");}changed|=before!=lowBattery.IsLatched(device.Id);}
             if(oldMouse!=lowBattery.IsLatched("mouse")||oldHeadset!=lowBattery.IsLatched("headset")||changed)try {
                 Directory.CreateDirectory(DeviceSettings.DataDirectory);
                 var saved=new StringBuilder("mouse="+(lowBattery.IsLatched("mouse")?1:0)+"\nheadset="+(lowBattery.IsLatched("headset")?1:0));
@@ -1667,10 +1691,31 @@ namespace AtkBatteryTray {
             }catch(IOException){}catch(UnauthorizedAccessException){}
             if(messages.Count>0){string text=String.Join(" · ",messages.ToArray());if(text.Length>240)text=text.Substring(0,237)+"…";balloonRoute.Set(TrayBalloonKind.LowBattery);ShowBalloonIfTrayVisible(5000,"外设电量较低",text,ToolTipIcon.Warning);}
         }
+        void EvaluateFullCharge(BatteryView mouse,BatteryView headset,DateTime now) {
+            bool allowed=NativeDisplay.MayNotify();var messages=new List<string>();
+            var pref=DeviceSettings.Current;
+            if(fullCharge.Observe("native:mouse",mouse,allowed,now))messages.Add((String.IsNullOrWhiteSpace(pref.MouseAlias)?"鼠标":pref.MouseAlias)+" 已充满 100%");
+            if(fullCharge.Observe("native:headset",headset,allowed,now))messages.Add((String.IsNullOrWhiteSpace(pref.HeadsetAlias)?"耳机":pref.HeadsetAlias)+" 已充满 100%");
+            foreach(var device in WirelessDevices) {
+                var view=ViewWirelessDevice(device,now);
+                if(fullCharge.Observe(device.Id,view,allowed,now)) {
+                    string name;if(!pref.DeviceAliases.TryGetValue(device.Id,out name))name=device.Name;
+                    messages.Add(name+" 已充满 100%");
+                }
+            }
+            if(messages.Count>0){string text=String.Join(" · ",messages.ToArray());if(text.Length>240)text=text.Substring(0,237)+"…";balloonRoute.Set(TrayBalloonKind.LowBattery);ShowBalloonIfTrayVisible(5000,"外设已充满电",text,ToolTipIcon.Info);}
+        }
         void SaveStatus() {
             if(!persistStatus)return;
             try {
-                if(!clearingHistory&&DeviceSettings.Current.RememberReadings)fileWriter.Enqueue(Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),ReadingCache.EncodeNative(Current??LastGood,Headset??lastKnownHeadset));
+                if(!clearingHistory&&DeviceSettings.Current.RememberReadings) {
+                    fileWriter.Enqueue(Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),ReadingCache.EncodeNative(Current??LastGood,Headset??lastKnownHeadset));
+                    if(batteryHistory.IsDirty) {
+                        int histVer=batteryHistory.Version;
+                        fileWriter.Enqueue(batteryHistoryPath,batteryHistory.EncodeJson(activityClock()));
+                        batteryHistory.MarkSaved(histVer);
+                    }
+                }
                 fileWriter.Enqueue(Path.Combine(DeviceSettings.DataDirectory,"status.json"),BuildStatusJson());
             } catch(IOException) {}catch(UnauthorizedAccessException){}
         }
@@ -2052,10 +2097,10 @@ namespace AtkBatteryTray {
         public bool IsDeviceRefreshing(string id){if(genericBusy==0)return false;if(genericPhysicalTarget!=null){var device=FindWirelessDpiDevice(id);return device!=null&&device.PhysicalId==genericPhysicalTarget;}return genericTarget==null||genericTarget==id;}
         public void ClearReadingHistory(){
             double clearWindow=UiState.FreshWindowSeconds();
-            if(clearingHistory)return;clearingHistory=true;Interlocked.Increment(ref historyGeneration);BlockWirelessDpi();wirelessCache.Clear();sessionConfirmedDevices.Clear();activeInputUtc.Clear();nativeMouseInputUtc=DateTime.MinValue;if(Current==null||!UiState.Recent(Current.TimestampUtc,DateTime.UtcNow,clearWindow)){Current=null;LastGood=null;}else LastGood=Current;lastKnownHeadset=null;
+            if(clearingHistory)return;clearingHistory=true;Interlocked.Increment(ref historyGeneration);BlockWirelessDpi();wirelessCache.Clear();batteryHistory.Clear();fullCharge.Clear();sessionConfirmedDevices.Clear();activeInputUtc.Clear();nativeMouseInputUtc=DateTime.MinValue;if(Current==null||!UiState.Recent(Current.TimestampUtc,DateTime.UtcNow,clearWindow)){Current=null;LastGood=null;}else LastGood=Current;lastKnownHeadset=null;
             foreach(var device in WirelessDevices)if(!device.Fresh){device.Percent=null;device.ConfirmedAtUtc=null;device.Charging=null;device.SourceQuality="unknown";}
             if(Headset!=null&&!UiState.Recent(Headset.BatteryTimestampUtc,DateTime.UtcNow,clearWindow))Headset.Percent=null;
-            ThreadPool.QueueUserWorkItem(delegate{bool ok=fileWriter.Flush(5000);if(ok)foreach(string path in new[]{Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),wirelessCachePath}){try{fileWriter.Forget(path);if(File.Exists(path))File.Delete(path);}catch(IOException){ok=false;}catch(UnauthorizedAccessException){ok=false;}catch(InvalidOperationException){ok=false;}}
+            ThreadPool.QueueUserWorkItem(delegate{bool ok=fileWriter.Flush(5000);if(ok)foreach(string path in new[]{Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),wirelessCachePath,batteryHistoryPath}){try{fileWriter.Forget(path);if(File.Exists(path))File.Delete(path);}catch(IOException){ok=false;}catch(UnauthorizedAccessException){ok=false;}catch(InvalidOperationException){ok=false;}}
                 if(genericWorker!=null)genericWorker.Reset();if(!disposed)try{dispatch.BeginInvoke((MethodInvoker)delegate{clearingHistory=false;genericQueued=false;genericQueuedTarget=null;if(details!=null&&!details.IsDisposed)details.Notice(ok?"历史读数已清除":"本地缓存仍被占用，请稍后重试");RefreshBattery(false);});}catch(InvalidOperationException){}});UpdateIcon();
         }
         public string DiagnosticSummary() {
