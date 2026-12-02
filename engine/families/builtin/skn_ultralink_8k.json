@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "id": "skn_ultralink_8k",
+  "name": "SKN / VGN Keychron-Platform 8K Wireless Mouse",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; keychron-battery-dkms; VGN Web Driver",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (keychron-battery-dkms + HaloBattery #373 M6 8K hardware-verified + VGN vgn-kc2 web driver); MyFinder user diagnostics #577/#634/#691/#710/#712/#765/#828/#912/#1177/#1319 (362D:D028 FFC1:0001).",
+    "evidence": "FFC1:0001 numbered 64B reports (Output B3, Input B4): read-only query B3 06 returns B4 06 .. byte[20] carrying percent in bits 0..6 (1..100, 0=asleep) and charging in bit 7. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "362D", "productId": "D028", "name": "SKN Ultra-Link 8K"},
+    {"vendorId": "391D", "productId": "1023", "name": "VGN Dragonfly 3 Turbo"},
+    {"vendorId": "391D", "productId": "1024", "name": "VGN Dragonfly 3 Turbo+"},
+    {"vendorId": "391D", "productId": "1025", "name": "VGN Dragonfly F1 V5 Turbo"},
+    {"vendorId": "391D", "productId": "1026", "name": "VGN Dragonfly F1 V5 Turbo+"},
+    {"vendorId": "391D", "productId": "103C", "name": "VGN Dragonfly 3 MINI Turbo"},
+    {"vendorId": "391D", "productId": "103D", "name": "VGN Dragonfly 3 MINI Turbo+"},
+    {"vendorId": "391D", "productId": "1042", "name": "VGN Dragonfly F1 V5 Air Turbo"},
+    {"vendorId": "391D", "productId": "1043", "name": "VGN Dragonfly F1 V5 Air Turbo+"},
+    {"vendorId": "391D", "productId": "1045", "name": "VGN Dragonfly 3 RT+"}
+  ],
+  "collections": [{"usagePage": "FFC1", "usage": "0001"}],
+  "reports": {
+    "input": {"id": "B4", "length": 64},
+    "output": {"id": "B3", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "B3 06",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "B4"},
+          {"at": 1, "eq": "06"}
+        ],
+        "asleep": [
+          {"at": 20, "mask": "7F", "eq": "00"}
+        ],
+        "percent": {"at": 20, "mask": "7F", "min": 1, "max": 100},
+        "charging": {"at": 20, "mask": "80", "eq": "80"}
+      }
+    }
+  ]
+}

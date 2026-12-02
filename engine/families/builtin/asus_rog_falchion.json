@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "id": "asus_rog_falchion",
+  "name": "ASUS ROG Falchion Wireless Keyboard",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; G-Helper; HaloBattery",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (G-Helper + HaloBattery hardware-verified on Falchion RX LP).",
+    "evidence": "0B05:193C/193E/1B04 FF00:0001 unnumbered 65B in/out: read-only output 00 12 01 ONLY. Reply 64B 12 01 .. percent@10 (1..100, 00/FF asleep), charging@8==01. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "0B05", "productId": "193C", "name": "ROG Falchion"},
+    {"vendorId": "0B05", "productId": "193E", "name": "ROG Falchion"},
+    {"vendorId": "0B05", "productId": "1B04", "name": "ROG Falchion RX Low Profile"}
+  ],
+  "collections": [{"usagePage": "FF00", "usage": "0001"}],
+  "reports": {
+    "input": {"id": "00", "length": 65},
+    "output": {"id": "00", "length": 65}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "00 12 01",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "12"},
+          {"at": 1, "eq": "01"}
+        ],
+        "asleep": [{"at": 10, "eq": "00"}, {"at": 10, "eq": "FF"}],
+        "percent": {"at": 10, "min": 1, "max": 100},
+        "charging": {"at": 8, "eq": "01"}
+      }
+    }
+  ]
+}

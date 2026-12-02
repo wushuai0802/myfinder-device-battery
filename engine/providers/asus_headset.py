@@ -34,6 +34,8 @@ VID = 0x0B05
 PIDS = {
     0x1AFA: "ROG Delta II",
     0x1B84: "ROG Pelta",
+    0x1D41: "ROG Delta II KJP",
+    0x1AD3: "ROG Cetra SpeedNova",
 }
 COLLECTION = (0xFF00, 0x0001)
 REPORT_ID = 0xCC

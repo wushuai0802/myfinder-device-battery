@@ -1,0 +1,72 @@
+{
+  "schema": 1,
+  "id": "razer_blackshark_v2_hs_rx",
+  "name": "Razer Kraken V4 / Barracuda X Chroma Receiver",
+  "kind": "headset",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; OpenRGB MR 3042; blackshark-battery",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (Kraken V4 / Barracuda X Chroma dongle hardware-checked); MyFinder user diagnostic #575 (1532:056C Razer Kraken V4 - Chat, FF14:0001).",
+    "evidence": "1532:056C/0574 FF14:0001 report 02 in/out 64B. Passive 200ms listen first; if silent, one read-only 0x21 query (domain 0x80) throttled >=60s per device. Reply 02 .. (byte[2]&E0==60) .. 80 21 (01|02) 01 <percent>, XOR 0..62 ==0, percent 1..100 (00/FF asleep). Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "1532", "productId": "056C", "name": "Razer Kraken V4"},
+    {"vendorId": "1532", "productId": "0574", "name": "Razer Barracuda X Chroma"}
+  ],
+  "collections": [{"usagePage": "FF14", "usage": "0001"}],
+  "reports": {
+    "input": {"id": "02", "length": 64},
+    "output": {"id": "02", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-listen",
+      "transport": "listen",
+      "timeoutMs": 200,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "02"},
+          {"at": 2, "mask": "E0", "eq": "60"},
+          {"at": 9, "eq": "80"},
+          {"at": 10, "eq": "21"},
+          {"at": 12, "eq": "01"}
+        ],
+        "checksum": {"xor": [0, 63], "equals": "00"},
+        "asleep": [{"at": 13, "eq": "FF"}, {"at": 13, "eq": "00"}],
+        "variants": [
+          {"when": [{"at": 11, "eq": "01"}], "percent": {"at": 13, "min": 1, "max": 100}},
+          {"when": [{"at": 11, "eq": "02"}], "percent": {"at": 13, "min": 1, "max": 100}}
+        ]
+      }
+    },
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "02 00 60 00 00 00 04 00 00 80 21 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 C7 00",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "02"},
+          {"at": 2, "mask": "E0", "eq": "60"},
+          {"at": 9, "eq": "80"},
+          {"at": 10, "eq": "21"},
+          {"at": 12, "eq": "01"}
+        ],
+        "checksum": {"xor": [0, 63], "equals": "00"},
+        "asleep": [{"at": 13, "eq": "FF"}, {"at": 13, "eq": "00"}],
+        "variants": [
+          {"when": [{"at": 11, "eq": "01"}], "percent": {"at": 13, "min": 1, "max": 100}},
+          {"when": [{"at": 11, "eq": "02"}], "percent": {"at": 13, "min": 1, "max": 100}}
+        ]
+      }
+    }
+  ]
+}

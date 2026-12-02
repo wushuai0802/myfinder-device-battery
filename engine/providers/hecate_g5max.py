@@ -1,0 +1,224 @@
+"""Edifier HECATE G5 Max wireless / dock / v2 / wired headset battery reader (Grade C).
+
+Protocol facts restated cleanly from official HECATE 1.2.0 app
+(Connecter_G5Max::TryHandleDeviceParam, corroborated via battery-hub@577c5991 MIT;
+no third-party code copied) and MyFinder user diagnostics #201/#211/#221/#892/#896/
+#1077/#1108/#1181/#1188/#1359/#1400:
+- Wireless receivers/docks expose 3-5 FF02:0002 collections; only the exact device
+  control collection declares Report ID 0xD0 (208) on both input (>=8B) and output
+  (>=5B). Wired cables declare Report ID 0xE0 (224).
+- Sends one read-only battery query `[report, 0x35, 0xBB, 0x01, 0x00]` zero-padded
+  to the runtime descriptor-proven output report length.
+- NEVER sends the separate `ED 01` LED-channel wake packet (upstream documented
+  audio crackle when sent repeatedly).
+- Reply layout: `[report, 0x35, 0xBB, payload_len (>=3), 0x00, linked, level_raw, charge_raw]`.
+  For wireless `0xD0`, `linked != 1` indicates headset off/disconnected.
+  `level = level_raw % 101` (accepting 1..100); when `payload_len >= 4`,
+  `charging = (charge_raw % 3 == 1)` (0=discharging, 1=charging, 2=full).
+"""
+from __future__ import annotations
+
+import time
+from typing import Dict, List, Optional, Tuple
+
+try:
+    import hid
+except ImportError:  # pragma: no cover
+    hid = None
+
+from . import hidlist
+from .base import DeviceStatus, Provider
+
+VID = 0x35BB
+WIRELESS_PIDS = frozenset({0xA00B, 0xA228, 0xA23F})
+WIRED_PIDS = frozenset({0xA211, 0xA229, 0xA23E})
+PIDS: Dict[int, str] = {
+    0xA00B: "HECATE G5 Max",
+    0xA228: "HECATE G5 Max 底座版",
+    0xA23F: "HECATE G5 Max V2",
+    0xA211: "HECATE G5 Max",
+    0xA229: "HECATE G5 Max 底座版",
+    0xA23E: "HECATE G5 Max V2",
+}
+
+COLLECTION = (0xFF02, 0x0002)
+REPORT_WIRELESS = 0xD0
+REPORT_WIRED = 0xE0
+MIN_OUTPUT_BYTES = 5
+MIN_INPUT_BYTES = 8
+MAX_REPORT_BYTES = 512
+READ_TIMEOUT_MS = 400
+MAX_READS = 8
+
+
+def report_id_for_pid(pid: int) -> Optional[int]:
+    if pid in WIRELESS_PIDS:
+        return REPORT_WIRELESS
+    if pid in WIRED_PIDS:
+        return REPORT_WIRED
+    return None
+
+
+def make_request(report_id: int, out_length: int) -> List[int]:
+    if report_id not in (REPORT_WIRELESS, REPORT_WIRED):
+        raise ValueError("unexpected HECATE report ID")
+    if type(out_length) is not int or not MIN_OUTPUT_BYTES <= out_length <= MAX_REPORT_BYTES:
+        raise ValueError("unproven HECATE output report length")
+    return [report_id, 0x35, 0xBB, 0x01, 0x00] + [0] * (out_length - MIN_OUTPUT_BYTES)
+
+
+def parse_reply(raw: object, report_id: int, expected_length: int) -> Optional[Tuple[Optional[int], bool, bool]]:
+    """Parse one HECATE reply.
+
+    Returns:
+      - (level, charging, charging_known) for a valid battery reading
+      - (None, False, False) when wireless receiver explicitly reports headset off
+      - None for unrelated / echoed / malformed frames
+    """
+    if (not isinstance(raw, (bytes, bytearray, list, tuple))
+            or len(raw) < MIN_INPUT_BYTES
+            or len(raw) != expected_length
+            or any(type(b) is not int or not 0 <= b <= 255 for b in raw)):
+        return None
+    if raw[0] != report_id or raw[1] != 0x35 or raw[2] != 0xBB:
+        return None
+    payload_len = raw[3]
+    if payload_len < 3 or raw[4] != 0x00:
+        return None
+    if report_id == REPORT_WIRELESS and raw[5] != 1:
+        return None, False, False
+    level = raw[6]
+    if not 1 <= level <= 100:
+        return None
+    if payload_len >= 4 and raw[7] in (0, 1, 2):
+        return level, (raw[7] == 1), True
+    return level, False, False
+
+
+def _proven_lengths(info: dict, report_id: int) -> Optional[Tuple[int, int]]:
+    in_sizes = info.get("input_report_sizes")
+    out_sizes = info.get("output_report_sizes")
+    key = str(report_id)
+    if not isinstance(in_sizes, dict) or not isinstance(out_sizes, dict):
+        return None
+    in_len = in_sizes.get(key)
+    out_len = out_sizes.get(key)
+    if (type(in_len) is not int or not MIN_INPUT_BYTES <= in_len <= MAX_REPORT_BYTES
+            or type(out_len) is not int or not MIN_OUTPUT_BYTES <= out_len <= MAX_REPORT_BYTES):
+        return None
+    return in_len, out_len
+
+
+class HecateG5MaxProvider(Provider):
+    name = "hecate_g5max"
+
+    def __init__(self):
+        self._diag: List[str] = []
+
+    def _pick(self, mine: List[dict], report_id: int) -> Optional[Tuple[dict, int, int]]:
+        matched = []
+        for info in mine:
+            if (info.get("usage_page"), info.get("usage")) != COLLECTION:
+                continue
+            path = info.get("path")
+            if not isinstance(path, (bytes, str)) or not path:
+                continue
+            lengths = _proven_lengths(info, report_id)
+            if lengths is not None:
+                matched.append((info, lengths[0], lengths[1]))
+        if len(matched) != 1:
+            self._diag.append("HECATE G5 Max report 0x%02X collection missing or ambiguous" % report_id)
+            return None
+        return matched[0]
+
+    def _query(self, info: dict, report_id: int, in_len: int, out_len: int) -> Optional[Tuple[int, bool, bool]]:
+        dev = hid.device()
+        try:
+            dev.open_path(info["path"])
+            req = make_request(report_id, out_len)
+            if dev.write(req) != len(req):
+                self._diag.append("HECATE G5 Max battery query write short/failed")
+                return None
+            deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+            for _ in range(MAX_READS):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                raw = dev.read(in_len, max(1, int(remaining * 1000)))
+                if not raw:
+                    break
+                parsed = parse_reply(raw, report_id, in_len)
+                if parsed is not None:
+                    if parsed[0] is None:
+                        return None
+                    return parsed
+            self._diag.append("HECATE G5 Max no valid battery reply within timeout")
+            return None
+        except (OSError, ValueError):
+            self._diag.append("HECATE G5 Max HID I/O failed")
+            return None
+        finally:
+            try:
+                dev.close()
+            except OSError:
+                self._diag.append("HECATE G5 Max HID handle close failed")
+
+    def poll(self) -> List[DeviceStatus]:
+        self._diag = []
+        if hid is None:
+            return []
+        try:
+            infos = hidlist.enumerate(VID)
+        except OSError:
+            self._diag.append("HECATE G5 Max enumeration failed")
+            return []
+        matching = [
+            info for info in infos
+            if info.get("vendor_id") == VID and info.get("product_id") in PIDS
+        ]
+        if not matching:
+            return []
+        if any(
+            not isinstance(info.get("physical_id"), str)
+            or not info["physical_id"]
+            or info["physical_id"].startswith("collection:")
+            for info in matching
+        ):
+            self._diag.append("HECATE G5 Max physical parent unresolved")
+            return []
+
+        groups: Dict[str, List[dict]] = {}
+        for info in matching:
+            groups.setdefault(info["physical_id"], []).append(info)
+
+        out: List[DeviceStatus] = []
+        for physical, mine in sorted(groups.items()):
+            pid = mine[0]["product_id"]
+            report_id = report_id_for_pid(pid)
+            if report_id is None:
+                continue
+            picked = self._pick(mine, report_id)
+            if picked is None:
+                continue
+            info, in_len, out_len = picked
+            reading = self._query(info, report_id, in_len, out_len)
+            if reading is None:
+                continue
+            level, charging, charging_known = reading
+            out.append(DeviceStatus(
+                f"{self.name}:{physical}",
+                PIDS[pid],
+                level=level,
+                charging=charging,
+                online=True,
+                source=self.name,
+                kind="headset",
+                physical_id=physical,
+                connection_known=True,
+                charging_known=charging_known,
+                verification_level="C",
+            ))
+        return out
+
+    def diagnostics(self) -> List[str]:
+        return list(self._diag)

@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "id": "waizowl_ogm_8k",
+  "name": "Waizowl OGM 8K / Darmoshark N5 Receiver",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "battery-hub; HaloBattery #430",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (HaloBattery #430 1915:0723 63% hardware-verified + Waizowl OGM 8K 1915:0728); MyFinder user diagnostics #438/#819 (1915:0723 1K NRF Receiver, FF0A:0001).",
+    "evidence": "1915:0723/0728 FF0A:0001 unnumbered 65B in/out (64B payload): read-only output 00 41 00 81 01 .. DE (sum 0..63 & FF == A1), reply (byte[0]&3F==01, byte[3]==01, sum 0..63 & FF == A1), percent at byte 11 when bytes 6..7 == 15 19 else byte 6 (1..100). Charging unknown; Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "1915", "productId": "0723", "name": "Darmoshark N5 / NRF 鼠标"},
+    {"vendorId": "1915", "productId": "0728", "name": "Waizowl OGM 8K"}
+  ],
+  "collections": [{"usagePage": "FF0A", "usage": "0001"}],
+  "reports": {
+    "input": {"id": "00", "length": 65},
+    "output": {"id": "00", "length": 65}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "00 41 00 81 01 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 DE",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "mask": "3F", "eq": "01"},
+          {"at": 3, "eq": "01"}
+        ],
+        "checksum": {"sum": [0, 64], "equals": "A1"},
+        "variants": [
+          {
+            "when": [{"at": 6, "eq": "15"}, {"at": 7, "eq": "19"}],
+            "percent": {"at": 11, "min": 1, "max": 100}
+          },
+          {
+            "when": [],
+            "percent": {"at": 6, "min": 1, "max": 100}
+          }
+        ]
+      }
+    }
+  ]
+}
