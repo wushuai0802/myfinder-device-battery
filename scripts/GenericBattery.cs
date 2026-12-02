@@ -63,7 +63,12 @@ namespace AtkBattery {
             if(truncated)text.Append("\r\n\r\n已截断");return text.ToString();
         }
         internal string FullText {get{return Render(devices.Count,suppressed.Count,unadapted.Count,health.Count,false);}}
-        internal static string EncodeUrl(string title,string diagnostics){return IssueBase+"&title="+Uri.EscapeDataString(title)+"&diagnostics="+Uri.EscapeDataString(diagnostics);}
+        internal static string EncodeUrlWithPrefix(string prefix,string title,string diagnostics){
+            // EscapeDataString never shrinks input and throws UriFormatException above ~32766 chars.
+            if(prefix.Length+title.Length+diagnostics.Length>UrlLimit)return new string('x',UrlLimit+1);
+            return prefix+Uri.EscapeDataString(title)+"&diagnostics="+Uri.EscapeDataString(diagnostics);
+        }
+        internal static string EncodeUrl(string title,string diagnostics){return EncodeUrlWithPrefix(IssueBase+"&title=",title,diagnostics);}
         internal string IssueUrl {get{
             int dc=devices.Count,sc=suppressed.Count,uc=unadapted.Count,hc=health.Count;bool truncated=false;
             while(true){
@@ -74,6 +79,12 @@ namespace AtkBattery {
             }
         }}
         internal FeedbackBrowserSubmission BrowserSubmission(string category,string description,bool includeDiagnostics){
+            return BuildBrowserSubmission(IssueBase+"&title=",true,category,description,includeDiagnostics);
+        }
+        internal FeedbackBrowserSubmission WebSubmission(string category,string description,bool includeDiagnostics){
+            return BuildBrowserSubmission(FeedbackRelay.WebPortalUrl+"/#title=",false,category,description,includeDiagnostics);
+        }
+        FeedbackBrowserSubmission BuildBrowserSubmission(string urlPrefix,bool requiresAccount,string category,string description,bool includeDiagnostics){
             if(!FeedbackInput.Valid(category,description))throw new ArgumentException("Invalid feedback input.");
             description=description.Trim();string prefix="类型："+FeedbackInput.CategoryLabel(category)+"\r\n描述：\r\n";
             string full=prefix+description+(includeDiagnostics?"\r\n\r\n"+FullText:"");
@@ -81,8 +92,8 @@ namespace AtkBattery {
             while(true){
                 string tail=includeDiagnostics?"\r\n\r\n"+Render(dc,sc,uc,hc,truncated):"";
                 string marker=truncated?"\r\n[已截断；完整内容已复制]":"";
-                string url=EncodeUrl(Title,prefix+description+tail+marker);
-                if(url.Length<=UrlLimit)return new FeedbackBrowserSubmission(full,url);
+                string url=EncodeUrlWithPrefix(urlPrefix,Title,prefix+description+tail+marker);
+                if(url.Length<=UrlLimit)return new FeedbackBrowserSubmission(full,url,requiresAccount);
                 truncated=true;
                 if(includeDiagnostics&&(hc>0||uc>0||sc>0||dc>0)){
                     if(hc>0)hc=0;else if(uc>0)uc--;else if(sc>0)sc--;else dc--;
@@ -92,8 +103,8 @@ namespace AtkBattery {
                     tail=includeDiagnostics?"\r\n\r\n"+Render(dc,sc,uc,hc,true):"";
                     marker="\r\n[已截断；完整内容已复制]";
                     int low=0,high=description.Length;
-                    while(low<high){int mid=(low+high+1)/2;if(EncodeUrl(Title,prefix+FeedbackInput.Prefix(description,mid)+tail+marker).Length<=UrlLimit)low=mid;else high=mid-1;}
-                    return new FeedbackBrowserSubmission(full,EncodeUrl(Title,prefix+FeedbackInput.Prefix(description,low)+tail+marker));
+                    while(low<high){int mid=(low+high+1)/2;if(EncodeUrlWithPrefix(urlPrefix,Title,prefix+FeedbackInput.Prefix(description,mid)+tail+marker).Length<=UrlLimit)low=mid;else high=mid-1;}
+                    return new FeedbackBrowserSubmission(full,EncodeUrlWithPrefix(urlPrefix,Title,prefix+FeedbackInput.Prefix(description,low)+tail+marker),requiresAccount);
                 }
             }
         }

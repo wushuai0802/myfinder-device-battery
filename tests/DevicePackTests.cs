@@ -38,7 +38,7 @@ internal static class DevicePackTests {
         http.Add(source+"device-pack-v1-latest.json",Bytes(Pointer(version,raw,hash)));http.Add(source+name,raw);http.Add(source+name+".sig",sig??Sign(raw,key));
     }
     static DevicePackManager Manager(string root,Http http,Activation activation,IDictionary<string,string> keys){return DevicePackManager.ForTests(root,http,activation.Run,Now,keys);}
-    static void BothPointers(Http http,long version,byte[] raw){foreach(string source in new[]{DevicePackTrust.CloudflareMirror,DevicePackTrust.Mirror,DevicePackTrust.GitHub})http.Add(source+"device-pack-v1-latest.json",Bytes(Pointer(version,raw)));}
+    static void BothPointers(Http http,long version,byte[] raw){foreach(string source in DevicePackTrust.Sources)http.Add(source+"device-pack-v1-latest.json",Bytes(Pointer(version,raw)));}
     [DataContract] sealed class Corpus {[DataMember(Name="cases")] public Case[] Cases {get;set;}}
     [DataContract] sealed class Case {[DataMember(Name="name")] public string Name {get;set;}[DataMember(Name="json")] public string Json {get;set;}[DataMember(Name="loaded")] public bool Loaded {get;set;}}
     static void Contract(string source){
@@ -70,9 +70,9 @@ internal static class DevicePackTests {
     static void Diagnostics(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
         foreach(int status in new[]{404,403,429,500}){
             var http=new Http();var activation=new Activation();string directory=Path.Combine(root,"diagnostic-http-"+status);var manager=Manager(directory,http,activation,keys);
-            foreach(string source in new[]{DevicePackTrust.CloudflareMirror,DevicePackTrust.Mirror,DevicePackTrust.GitHub})http.Add(source+"device-pack-v1-latest.json",Bytes("private server response"),status);
+            foreach(string source in DevicePackTrust.Sources)http.Add(source+"device-pack-v1-latest.json",Bytes("private server response"),status);
             manager.Check(false,Now,CancellationToken.None);var state=manager.StateForTests;
-            Check(http.Requests.Count==3&&activation.Trials==0&&state.LastRejection==null&&!manager.Diagnostic.Contains("上次拒绝"),"HTTP "+status+" is not a validation rejection");
+            Check(http.Requests.Count==DevicePackTrust.Sources.Length&&activation.Trials==0&&state.LastRejection==null&&!manager.Diagnostic.Contains("上次拒绝"),"HTTP "+status+" is not a validation rejection");
             if(status==404)Check(state.Result=="pack_not_found"&&state.LastFailure==null&&state.LastSuccessUtc==DateTime.MinValue&&manager.Diagnostic.Contains("结果：远端暂无数据包")&&!manager.Diagnostic.Contains("pack_http_404")&&!manager.Diagnostic.Contains("上次失败"),"missing pointer is an unpublished pack, without claiming a successful check");
             else Check(state.LastFailure=="pack_http_"+status&&manager.Diagnostic.Contains("上次失败：pack_http_"+status),"other HTTP failures retain their safe code and failure label");
             var reload=Manager(directory,new Http(),new Activation(),keys);Check(reload.Diagnostic==manager.Diagnostic,"diagnostic classification survives restart for "+status);
@@ -81,7 +81,7 @@ internal static class DevicePackTests {
         }
         {
             var http=new Http();var manager=Manager(Path.Combine(root,"diagnostic-asset-404"),http,new Activation(),keys);
-            foreach(string source in new[]{DevicePackTrust.CloudflareMirror,DevicePackTrust.Mirror,DevicePackTrust.GitHub}){
+            foreach(string source in DevicePackTrust.Sources){
                 http.Add(source+"device-pack-v1-latest.json",Bytes(Pointer(1,Bytes(Pack(1)))));http.Add(source+"device-pack-v1-1.json",new byte[0],404);
             }
             manager.Check(false,Now,CancellationToken.None);
@@ -89,7 +89,7 @@ internal static class DevicePackTests {
         }
         foreach(string raw in new[]{"private_exception_text",@"C:\private\pack.json","https://private.invalid/secret"}){
             var http=new Http();var manager=Manager(Path.Combine(root,"diagnostic-private-"+Guid.NewGuid().ToString("N")),http,new Activation(),keys);
-            foreach(string source in new[]{DevicePackTrust.CloudflareMirror,DevicePackTrust.Mirror,DevicePackTrust.GitHub})http.Add(source+"device-pack-v1-latest.json",delegate{throw new IOException(raw);});
+            foreach(string source in DevicePackTrust.Sources)http.Add(source+"device-pack-v1-latest.json",delegate{throw new IOException(raw);});
             manager.Check(false,Now,CancellationToken.None);
             Check(manager.StateForTests.LastFailure=="pack_check_failed"&&!manager.Diagnostic.Contains(raw),"exception text is reduced to a fixed safe code");
         }
@@ -102,11 +102,11 @@ internal static class DevicePackTests {
         {
             var http=new Http();var manager=Manager(Path.Combine(root,"diagnostic-signature"),http,new Activation(),keys);
             using(var wrong=new RSACryptoServiceProvider(2048)){
-                wrong.PersistKeyInCsp=false;foreach(string source in new[]{DevicePackTrust.CloudflareMirror,DevicePackTrust.Mirror,DevicePackTrust.GitHub})Feed(http,key,1,source,sig:Sign(Bytes(Pack(1)),wrong));
+                wrong.PersistKeyInCsp=false;foreach(string source in DevicePackTrust.Sources)Feed(http,key,1,source,sig:Sign(Bytes(Pack(1)),wrong));
                 manager.Check(false,Now,CancellationToken.None);
             }
             Check(manager.StateForTests.LastRejection=="pack_signature_invalid"&&manager.Diagnostic.Contains("上次拒绝：pack_signature_invalid"),"invalid signature still records a real rejection");
-            foreach(string source in new[]{DevicePackTrust.CloudflareMirror,DevicePackTrust.Mirror,DevicePackTrust.GitHub})http.Add(source+"device-pack-v1-latest.json",new byte[0],404);
+            foreach(string source in DevicePackTrust.Sources)http.Add(source+"device-pack-v1-latest.json",new byte[0],404);
             manager.Check(false,Now.AddMinutes(1),CancellationToken.None);
             Check(manager.StateForTests.LastRejection=="pack_signature_invalid"&&manager.Diagnostic.Contains("远端暂无数据包"),"later missing pointer does not erase a historical validation rejection");
         }
@@ -139,7 +139,7 @@ internal static class DevicePackTests {
             if(failure=="size")raw=new byte[262145];if(failure=="sig_size")sig=new byte[4097];if(failure=="digest")hash=new string('0',64);
             if(failure=="revision")raw=Bytes(Pack(1).Replace("\"entries\":[]","\"entries\":[{\"provider\":\"razer\",\"profile\":\"hyperspeed-mouse-1f\",\"profileRev\":2,\"match\":{\"vendorId\":\"1532\",\"productId\":\"FE01\"},\"name\":\"Mouse\",\"kind\":\"mouse\"}]"));
             using(var wrong=new RSACryptoServiceProvider(2048)){wrong.PersistKeyInCsp=false;if(failure=="signature")sig=Sign(raw,wrong);
-                foreach(string source in new[]{DevicePackTrust.CloudflareMirror,DevicePackTrust.Mirror,DevicePackTrust.GitHub})Feed(http,key,1,source,raw,sig??(raw.Length>262144?new byte[1]:Sign(raw,key)),hash);
+                foreach(string source in DevicePackTrust.Sources)Feed(http,key,1,source,raw,sig??(raw.Length>262144?new byte[1]:Sign(raw,key)),hash);
                 manager.Check(false,Now,CancellationToken.None);
             }
             Check(activation.Trials==0&&manager.StateForTests.HighestAcceptedVersion==0&&manager.StateForTests.Current==null,"reject before engine: "+failure);
@@ -152,8 +152,8 @@ internal static class DevicePackTests {
         }
         http=new Http();activation=new Activation();manager=Manager(Path.Combine(root,"fallback"),http,activation,keys);Feed(http,key,1,DevicePackTrust.GitHub);manager.Check(false,Now,CancellationToken.None);
         string pointerName="device-pack-v1-latest.json";
-        Check(manager.StateForTests.Current.Source=="github"&&http.Requests.Take(3).Select(uri=>uri.AbsoluteUri).SequenceEqual(new[]{
-            DevicePackTrust.CloudflareMirror+pointerName,DevicePackTrust.Mirror+pointerName,DevicePackTrust.GitHub+pointerName}),"both mirror failures fall back to GitHub in exact order");
+        Check(manager.StateForTests.Current.Source=="github"&&http.Requests.Take(DevicePackTrust.Sources.Length).Select(uri=>uri.AbsoluteUri).SequenceEqual(
+            DevicePackTrust.Sources.Select(s=>s+pointerName)),"all mirror failures fall back to GitHub in exact order");
         http=new Http();activation=new Activation();directory=Path.Combine(root,"repair");manager=Manager(directory,http,activation,keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);
         File.Delete(Path.Combine(directory,"current","device-pack-v1-1.json"));Feed(http,key,1);manager.Check(false,Now.AddMinutes(1),CancellationToken.None);Check(activation.Commits==2&&manager.StateForTests.Current.Version==1,"equal version repairs missing current file");
         File.WriteAllText(Path.Combine(directory,"state.json"),"broken");manager=Manager(directory,new Http(),new Activation(),keys);Check(manager.OpenForStart()==null&&manager.Diagnostic.Contains("pack_state_invalid"),"corrupt state fails closed instead of resetting rollback floor");
@@ -325,7 +325,7 @@ internal static class DevicePackTests {
     }
     static void MirrorFailover(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
         const string name="device-pack-v1-latest.json";
-        string cloud=DevicePackTrust.CloudflareMirror,deno=DevicePackTrust.Mirror;
+        string cloud=DevicePackTrust.CloudflareMirror,pages=DevicePackTrust.PagesMirror,denoCustom=DevicePackTrust.DenoCustomMirror,deno=DevicePackTrust.Mirror;
         var http=new Http();
         var manager=Manager(Path.Combine(root,"cloudflare-source"),http,new Activation(),keys);
         Feed(http,key,1);
@@ -333,6 +333,16 @@ internal static class DevicePackTests {
         Check(http.Requests.Count==3&&http.Requests.All(uri=>uri.AbsoluteUri.StartsWith(cloud,StringComparison.Ordinal))&&
             manager.StateForTests.Current.Source=="mirror"&&manager.StateForTests.Current.MirrorSource=="cloudflare"&&
             manager.Diagnostic.Contains("来源：Cloudflare"),"Cloudflare serves the complete signed pair and records its origin");
+        {
+            http=new Http();
+            http.Add(cloud+name,delegate{throw new IOException("nxdomain");});
+            Feed(http,key,1,pages);
+            var pagesManager=Manager(Path.Combine(root,"pages-failover"),http,new Activation(),keys);
+            pagesManager.Check(false,Now,CancellationToken.None);
+            Check(http.Requests.Count==4&&http.Requests[0].AbsoluteUri==cloud+name&&http.Requests[1].AbsoluteUri==pages+name&&
+                pagesManager.StateForTests.Current.MirrorSource=="cloudflare"&&pagesManager.Diagnostic.Contains("来源：Cloudflare"),
+                "Pages mirror seamlessly takes over as Cloudflare origin when primary custom domain is unavailable");
+        }
         foreach(string failure in new[]{"429","503","connect","deadline","signature"}){
             string path=Path.Combine(root,"cloudflare-fails-"+failure);
             http=new Http();
@@ -352,13 +362,15 @@ internal static class DevicePackTests {
             }else{
                 http.Add(cloud+name,new byte[0],Int32.Parse(failure));
             }
+            http.Add(pages+name,delegate{throw new IOException("offline fixture");});
+            http.Add(denoCustom+name,delegate{throw new IOException("offline fixture");});
             Feed(http,key,1,deno);
             var watch=Stopwatch.StartNew();
             manager.Check(false,Now,CancellationToken.None);
-            int denoIndex=failure=="signature"?3:1;
+            int denoIndex=(failure=="signature"?3:1)+2;
             Check(http.Requests.Count==denoIndex+3&&http.Requests[0].AbsoluteUri==cloud+name&&
                 http.Requests[denoIndex].AbsoluteUri==deno+name&&activation.Commits==1&&
-                manager.Diagnostic.Contains("来源：Deno"),"Cloudflare "+failure+" tries the complete Deno mirror before GitHub");
+                manager.Diagnostic.Contains("来源：Deno"),"Cloudflare "+failure+" tries Pages and Deno mirrors before GitHub");
             if(failure=="deadline")Check(deadlineSeen&&watch.Elapsed.TotalSeconds>=4&&watch.Elapsed.TotalSeconds<10,"Cloudflare attempt has a five-second deadline");
             if(failure=="signature")Check(manager.StateForTests.LastRejection=="pack_signature_invalid"&&
                 manager.StateForTests.Current.MirrorSource==null,"invalid Cloudflare signature cannot activate");

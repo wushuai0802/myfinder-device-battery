@@ -178,7 +178,7 @@ namespace AtkBattery {
                         token.ThrowIfCancellationRequested();
                         using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)){
                             timeout.CancelAfter(timeoutMilliseconds);
-                            using(var response=http.Post(new Uri(FeedbackRelay.Endpoint(relay).AbsoluteUri+"/replies"),body,timeout.Token)){
+                            using(var response=FeedbackRelay.PostWithFailover(relay,"/replies",false,body,http,timeout.Token)){
                                 token.ThrowIfCancellationRequested();
                                 retry=FeedbackProtocol.RetryAt(response.RetryAfter,clock());
                                 pause=response.Status==429||response.Status==503;
@@ -243,8 +243,8 @@ namespace AtkBattery {
                     token.ThrowIfCancellationRequested();
                     using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)){
                         timeout.CancelAfter(effectiveTimeout);
-                        var targetUri=new Uri(FeedbackRelay.Endpoint(relay).AbsoluteUri+(hasImages?"/supplement/with-images":"/supplement"));
-                        using(var response=http.Post(targetUri,body,timeout.Token)){
+                        string subPath=hasImages?"/supplement/with-images":"/supplement";
+                        using(var response=FeedbackRelay.PostWithFailover(relay,subPath,hasImages,body,http,timeout.Token)){
                             var retry=FeedbackProtocol.RetryAt(response.RetryAfter,clock());
                             if((response.Status==429||response.Status==503)&&!retry.HasValue)retry=clock().AddMinutes(15);
                             result=new SupplementResult(SupplementKind.Unknown,retry);

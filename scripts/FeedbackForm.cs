@@ -13,11 +13,45 @@ using AtkBattery;
 
 namespace AtkBattery {
     internal static class FeedbackRelay {
-        internal const string Url="https://myfinder-feedback-relay.wushuai591459380.workers.dev";
+        internal const string Url="https://fb.ugnas.cc";
+        internal const string PagesUrl="https://myfinder-fb.pages.dev";
+        internal const string BackupUrl="https://fb2.ugnas.cc";
+        internal const string WebPortalUrl=Url;
+        internal const int FastConnectTimeoutMs=4500;
+        static readonly string[] TextRoutes={Url,PagesUrl,BackupUrl};
+        static readonly string[] ImageRoutes={Url,PagesUrl};
         internal static void ValidateUri(Uri uri){
             if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.UserInfo.Length!=0||uri.Query.Length!=0||uri.Fragment.Length!=0)throw new ArgumentException("Invalid feedback relay URL.");
         }
         internal static Uri Endpoint(string address){var uri=new Uri(address.TrimEnd('/')+"/feedback",UriKind.Absolute);ValidateUri(uri);return uri;}
+        static bool IsAllowedSubPath(string subPath){
+            return subPath==""||subPath=="/with-images"||subPath=="/replies"||subPath=="/supplement"||subPath=="/supplement/with-images";
+        }
+        internal static bool IsShippedRelay(string address){
+            return !String.IsNullOrEmpty(address)&&String.Equals(address.TrimEnd('/'),Url,StringComparison.OrdinalIgnoreCase);
+        }
+        internal static string[] Routes(string address,bool hasImages){
+            if(IsShippedRelay(address))return (string[])(hasImages?ImageRoutes:TextRoutes).Clone();
+            return new[]{address};
+        }
+        internal static UpdateResponse PostWithFailover(string address,string subPath,bool hasImages,byte[] body,IFeedbackTransport http,CancellationToken cancel){
+            if(!IsAllowedSubPath(subPath))throw new ArgumentException("Invalid feedback sub-path.");
+            bool requiresImages=hasImages||subPath.EndsWith("/with-images",StringComparison.Ordinal);
+            var routes=Routes(address,requiresImages);
+            var fast=http as IConnectTimeoutFeedbackTransport;
+            FeedbackNotSentException lastError=null;
+            for(int i=0;i<routes.Length;i++){
+                bool hasFallback=i+1<routes.Length;
+                var target=new Uri(Endpoint(routes[i]).AbsoluteUri+subPath,UriKind.Absolute);
+                try{
+                    return fast!=null?fast.Post(target,body,hasFallback?FastConnectTimeoutMs:0,cancel):http.Post(target,body,cancel);
+                }catch(FeedbackNotSentException error){
+                    lastError=error;
+                    if(cancel.IsCancellationRequested||!hasFallback)throw;
+                }
+            }
+            throw lastError??new FeedbackNotSentException(new IOException("No feedback route available."));
+        }
     }
     internal static class FeedbackInput {
         static readonly string[] categories={"device","battery","ui","other"};
@@ -75,35 +109,61 @@ namespace AtkBattery {
         }
     }
     internal interface IFeedbackTransport {UpdateResponse Post(Uri uri,byte[] body,CancellationToken token);}
+    internal interface IConnectTimeoutFeedbackTransport:IFeedbackTransport {UpdateResponse Post(Uri uri,byte[] body,int connectTimeoutMilliseconds,CancellationToken token);}
     internal sealed class FeedbackNotSentException:IOException {
         internal FeedbackNotSentException(Exception error):base("Feedback request was not sent.",error){}
     }
-    internal sealed class FeedbackHttp:IFeedbackTransport {
+    internal sealed class FeedbackHttp:IConnectTimeoutFeedbackTransport {
         internal static HttpWebRequest CreateRequest(Uri uri){
             FeedbackRelay.ValidateUri(uri);
-            ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-            ServicePointManager.CheckCertificateRevocationList=true;
+            UpdateHttp.ConfigureTls();
             var request=(HttpWebRequest)WebRequest.Create(uri);
             request.Method="POST";request.ContentType="application/json";request.UserAgent="MyFinderDeviceBattery/"+AppRuntime.Version;
             request.AllowAutoRedirect=false;request.Timeout=20000;request.ReadWriteTimeout=20000;
             request.UseDefaultCredentials=false;request.Credentials=null;request.PreAuthenticate=false;request.AutomaticDecompression=DecompressionMethods.None;
             request.ServicePoint.Expect100Continue=false;return request;
         }
-        public UpdateResponse Post(Uri uri,byte[] body,CancellationToken token){
-            bool sending=false;CancellationTokenRegistration registration=default(CancellationTokenRegistration);
+        public UpdateResponse Post(Uri uri,byte[] body,CancellationToken token){return Post(uri,body,0,token);}
+        public UpdateResponse Post(Uri uri,byte[] body,int connectTimeoutMilliseconds,CancellationToken token){
+            var request=CreateRequest(uri);
+            if(uri.AbsolutePath.EndsWith("/with-images",StringComparison.Ordinal)){
+                request.Timeout=45000;request.ReadWriteTimeout=45000;
+            }
+            request.ContentLength=body.Length;
+            bool sending=false;HttpWebResponse response=null;
+            CancellationTokenRegistration registration=default(CancellationTokenRegistration);
             try{
-                var request=CreateRequest(uri);
-                if(uri.AbsolutePath.EndsWith("/with-images",StringComparison.Ordinal)){
-                    request.Timeout=45000;request.ReadWriteTimeout=45000;
-                }
-                request.ContentLength=body.Length;
                 // Keep cancellation registered through response reads, not just through GetResponse.
                 registration=token.Register(request.Abort);
-                token.ThrowIfCancellationRequested();using(var stream=request.GetRequestStream()){sending=true;stream.Write(body,0,body.Length);}
-                token.ThrowIfCancellationRequested();HttpWebResponse response;
+                token.ThrowIfCancellationRequested();
+                Stream stream;
+                if(connectTimeoutMilliseconds>0){
+                    var asyncConnect=request.BeginGetRequestStream(null,null);
+                    int signaled=WaitHandle.WaitAny(new[]{asyncConnect.AsyncWaitHandle,token.WaitHandle},connectTimeoutMilliseconds);
+                    if(signaled!=0){
+                        request.Abort();
+                        ThreadPool.QueueUserWorkItem(delegate{try{using(request.EndGetRequestStream(asyncConnect)){}}catch{}});
+                        token.ThrowIfCancellationRequested();
+                        throw new WebException("Feedback relay connect timed out.",WebExceptionStatus.Timeout);
+                    }
+                    stream=request.EndGetRequestStream(asyncConnect);
+                }else{
+                    stream=request.GetRequestStream();
+                }
+                using(stream){
+                    token.ThrowIfCancellationRequested();
+                    sending=true;
+                    stream.Write(body,0,body.Length);
+                }
+                token.ThrowIfCancellationRequested();
                 try{response=(HttpWebResponse)request.GetResponse();}catch(WebException error){response=error.Response as HttpWebResponse;if(response==null)throw;}
                 return new UpdateResponse((int)response.StatusCode,response.GetResponseStream(),response.ContentLength,null,response.Headers["Retry-After"],delegate{response.Dispose();registration.Dispose();});
-            }catch(Exception error){registration.Dispose();if(!sending)throw new FeedbackNotSentException(error);throw;}
+            }catch(Exception error){
+                if(response!=null)try{response.Dispose();}catch{}
+                registration.Dispose();
+                if(!sending)throw new FeedbackNotSentException(error);
+                throw;
+            }
         }
     }
     internal sealed class FeedbackSession {
@@ -144,9 +204,9 @@ namespace AtkBattery {
             try{
                 string key=FeedbackProtocol.NewKey();
                 creation=store.BeginCreation(category,description,key,clock());
-                var baseEndpoint=FeedbackRelay.Endpoint(relay);
-                var endpoint=hasImages?new Uri(baseEndpoint.AbsoluteUri+"/with-images",UriKind.Absolute):baseEndpoint;
-                bool production=relay==FeedbackRelay.Url;
+                FeedbackRelay.Endpoint(relay);
+                string subPath=hasImages?"/with-images":"";
+                bool production=FeedbackRelay.IsShippedRelay(relay);
                 int effectiveTimeout=hasImages&&timeoutMilliseconds==20000?45000:timeoutMilliseconds;
                 using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)){
                     timeout.CancelAfter(effectiveTimeout);
@@ -157,7 +217,7 @@ namespace AtkBattery {
                         var payload=FeedbackPayload.Create(category,description,diagnostics,attempt==0?key:null,images);
                         cancel.ThrowIfCancellationRequested();
                         mayHaveCreated=true;
-                        using(var response=http.Post(endpoint,payload,cancel)){
+                        using(var response=FeedbackRelay.PostWithFailover(relay,subPath,hasImages,payload,http,cancel)){
                             int status=response.Status;
                             if(status==400||status==413||(hasImages&&status==404)||!production&&(status==429||status==503))mayHaveCreated=false;
                             if(status>=500&&status<600)failure=FeedbackFailure.Service;
@@ -214,9 +274,10 @@ namespace AtkBattery {
     }
     internal sealed class FeedbackBrowserSubmission {
         internal readonly string Text,Url;
-        internal FeedbackBrowserSubmission(string text,string url){Text=text;Url=url;}
+        readonly bool requiresAccount;
+        internal FeedbackBrowserSubmission(string text,string url,bool requiresGitHubAccount=true){Text=text;Url=url;requiresAccount=requiresGitHubAccount;}
         internal string Open(Action<string> copy,Action<string> open){
-            const string review="提交前可检查内容；提交需要 GitHub 账号。";bool copied=false;
+            string review=requiresAccount?"提交前可检查内容；提交需要 GitHub 账号。":"提交前可检查内容；网页端免 GitHub 账号。";bool copied=false;
             try{copy(Text);copied=true;}catch(Exception){}
             try{open(Url);return (copied?"完整报告已复制。":"剪贴板不可用，请检查浏览器预填内容。")+review;}
             catch(Exception){return (copied?"无法打开浏览器，完整报告已复制。":"无法打开浏览器或复制报告，请稍后重试。")+review;}
@@ -633,14 +694,17 @@ namespace AtkBatteryTray {
                     if(result.Failure==FeedbackFailure.Connection)reason="连不上反馈服务";
                     else if(result.Failure==FeedbackFailure.Disabled)reason="反馈服务已停用";
                     else if(result.Failure==FeedbackFailure.Service)reason="反馈服务暂时不可用";
-                    SetStatus("提交失败："+reason+"。可以改用浏览器提交，或复制报告发到群里。");
+                    SetStatus("提交失败："+reason+"。可点「改用浏览器提交」（免账号），或走群公告收集表。");
                 }
             }
             UpdateValidation();
         }
         void OpenBrowser(){
             if(busy||!InputValid)return;
-            string msg=report.BrowserSubmission(SelectedCategory,SubmittedDescription,diagnostics.Checked).Open(copy,open);
+            var submission=String.IsNullOrEmpty(relay)
+                ?report.BrowserSubmission(SelectedCategory,SubmittedDescription,diagnostics.Checked)
+                :report.WebSubmission(SelectedCategory,SubmittedDescription,diagnostics.Checked);
+            string msg=submission.Open(copy,open);
             if(imageStrip.ImageCount>0)msg+="（浏览器提交需手动粘贴或上传图片）";
             SetStatus(msg);
         }

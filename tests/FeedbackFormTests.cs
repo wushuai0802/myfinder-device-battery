@@ -16,9 +16,9 @@ static class FeedbackFormTests {
     const string Relay="https://feedback.invalid/service";
     const string Issue="https://github.com/wushuai0802/myfinder-device-battery/issues/42";
     const string Submitted="已提交，编号 #42。";
-    const string GenericFailure="提交失败：暂时无法提交。可以改用浏览器提交，或复制报告发到群里。";
-    const string ConnectionFailure="提交失败：连不上反馈服务。可以改用浏览器提交，或复制报告发到群里。";
-    const string ServiceFailure="提交失败：反馈服务暂时不可用。可以改用浏览器提交，或复制报告发到群里。";
+    const string GenericFailure="提交失败：暂时无法提交。可点「改用浏览器提交」（免账号），或走群公告收集表。";
+    const string ConnectionFailure="提交失败：连不上反馈服务。可点「改用浏览器提交」（免账号），或走群公告收集表。";
+    const string ServiceFailure="提交失败：反馈服务暂时不可用。可点「改用浏览器提交」（免账号），或走群公告收集表。";
     const string RateLimit="提交太频繁，请过一会儿再试。";
     static int checks,failures;
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr insertAfter,int x,int y,int width,int height,uint flags);
@@ -45,14 +45,40 @@ static class FeedbackFormTests {
     static void RelayConfiguration(){
         var uri=new Uri(FeedbackRelay.Url,UriKind.Absolute);
         Check(uri.Scheme==Uri.UriSchemeHttps,"shipped relay uses HTTPS");
-        Check(uri.Host=="myfinder-feedback-relay.wushuai591459380.workers.dev","shipped relay uses the deployed host");
-        Check(FeedbackRelay.Url=="https://myfinder-feedback-relay.wushuai591459380.workers.dev","shipped relay is the exact base URL without a trailing slash");
+        Check(uri.Host=="fb.ugnas.cc","shipped relay uses the primary custom domain");
+        Check(FeedbackRelay.Url=="https://fb.ugnas.cc","shipped relay is the exact base URL without a trailing slash");
+        Check(FeedbackRelay.PagesUrl=="https://myfinder-fb.pages.dev"&&FeedbackRelay.BackupUrl=="https://fb2.ugnas.cc","shipped relay includes Pages and heterogeneous Deno backup");
+        Check(String.Join(",",FeedbackRelay.Routes(FeedbackRelay.Url,false))=="https://fb.ugnas.cc,https://myfinder-fb.pages.dev,https://fb2.ugnas.cc","text routes try primary, Pages, then Deno backup");
+        Check(String.Join(",",FeedbackRelay.Routes(FeedbackRelay.Url,true))=="https://fb.ugnas.cc,https://myfinder-fb.pages.dev","image routes only target R2-backed Cloudflare gateways");
         Check(FeedbackRelay.Endpoint(FeedbackRelay.Url).AbsoluteUri==FeedbackRelay.Url+"/feedback","shipped relay builds the feedback endpoint");
         var http=new FakeHttp();using(var form=Form(http,null)){
             Show(form);var submit=Find<Button>(form,"SubmitFeedback");
             Check(submit.Text=="提交"&&Find<Label>(form,"FeedbackNotice").Text.Contains("公开显示在 GitHub"),"default form offers in-app submission with the public issue notice");
             submit.PerformClick();Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==Submitted;});
-            Check(http.Calls==1&&http.Uri.AbsoluteUri==FeedbackRelay.Url+"/feedback","default form sends once to the shipped endpoint through fake HTTP");form.Close();
+            Check(http.Calls==1&&http.Uri.AbsoluteUri==FeedbackRelay.Url+"/feedback","default form sends once to the shipped primary endpoint when healthy");form.Close();
+        }
+        var seen=new List<string>();
+        var failover=new FakeHttp {Reply=delegate{
+            seen.Add(http.Uri==null?"":seen.Count.ToString());
+            return Success();
+        }};
+        seen.Clear();
+        var routeHttp=new RouteFakeHttp(delegate(Uri target){
+            seen.Add(target.AbsoluteUri);
+            if(seen.Count<3)throw new FeedbackNotSentException(new WebException("blocked",WebExceptionStatus.ConnectFailure));
+            return Success();
+        });
+        var routed=new FeedbackClient(FeedbackRelay.Url,routeHttp,new FeedbackSession()).Submit("device","valid description",null,CancellationToken.None);
+        Check(routed.Kind==FeedbackResultKind.Success&&String.Join(",",seen.ToArray())=="https://fb.ugnas.cc/feedback,https://myfinder-fb.pages.dev/feedback,https://fb2.ugnas.cc/feedback",
+            "pre-send connection blocks fail over across primary, Pages, and Deno backup without duplicating issues");
+    }
+    sealed class RouteFakeHttp:IConnectTimeoutFeedbackTransport {
+        readonly Func<Uri,UpdateResponse> handler;
+        internal RouteFakeHttp(Func<Uri,UpdateResponse> reply){handler=reply;}
+        public UpdateResponse Post(Uri uri,byte[] body,CancellationToken token){return handler(uri);}
+        public UpdateResponse Post(Uri uri,byte[] body,int connectTimeoutMilliseconds,CancellationToken token){
+            Check(uri.Host=="fb2.ugnas.cc"?connectTimeoutMilliseconds==0:connectTimeoutMilliseconds==FeedbackRelay.FastConnectTimeoutMs,"fast connect timeout applied only when fallback route exists");
+            return handler(uri);
         }
     }
     static void Validation(){
@@ -113,7 +139,7 @@ static class FeedbackFormTests {
         Check(!request.AllowAutoRedirect&&request.Timeout==20000&&request.ReadWriteTimeout==20000,"no redirects and bounded I/O");
         Check(!request.UseDefaultCredentials&&request.Credentials==null&&!request.PreAuthenticate&&request.CookieContainer==null,"no account, cookies or default credentials");
         foreach(string header in request.Headers.AllKeys)Check(header=="Content-Type"||header=="User-Agent","no extra application header: "+header);
-        Check(ServicePointManager.SecurityProtocol==SecurityProtocolType.Tls12,"TLS 1.2 minimum");request.Abort();
+        Check((ServicePointManager.SecurityProtocol&SecurityProtocolType.Tls12)==SecurityProtocolType.Tls12&&!ServicePointManager.CheckCertificateRevocationList,"TLS 1.2+ enabled without blocking overseas CRL stalls");request.Abort();
         bool rejected=false;try{FeedbackHttp.CreateRequest(new Uri("http://feedback.invalid/feedback"));}catch(ArgumentException){rejected=true;}Check(rejected,"HTTP also rejected by concrete transport before I/O");
     }
     static void Failures(){
@@ -188,7 +214,7 @@ static class FeedbackFormTests {
         using(var form=Form(http,Relay,delegate(string value){copied=value;},delegate(string value){opened=value;})){
             Show(form);Find<Button>(form,"SubmitFeedback").PerformClick();Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==ServiceFailure;});
             var fallback=Find<Button>(form,"BrowserFallback");Check(fallback.Visible&&fallback.Text=="改用浏览器提交"&&Find<TextBox>(form,"Description").Enabled,"failure offers browser and restores inputs");
-            fallback.PerformClick();Check(http.Calls==1&&copied.Contains("设备连接后没有显示电量")&&Decode(opened).Contains("设备连接后没有显示电量"),"explicit fallback copies and opens without a second POST");form.Close();
+            fallback.PerformClick();Check(http.Calls==1&&opened.StartsWith(FeedbackRelay.WebPortalUrl+"/#title=",StringComparison.Ordinal)&&Find<Label>(form,"FeedbackStatus").Text.Contains("免 GitHub 账号")&&copied.Contains("设备连接后没有显示电量")&&Decode(opened).Contains("设备连接后没有显示电量"),"explicit fallback copies and opens Mainland web portal without a second POST");form.Close();
         }
         http=new FakeHttp {Reply=delegate{return Response(429);}};using(var form=Form(http)){
             Show(form);Find<Button>(form,"SubmitFeedback").PerformClick();Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==RateLimit;});Check(Find<Button>(form,"BrowserFallback").Visible&&Find<Button>(form,"CopyFeedbackReport").Visible,"429 uses its specific message and offers both fallbacks");form.Close();

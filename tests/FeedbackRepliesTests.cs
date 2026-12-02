@@ -41,7 +41,12 @@ static class FeedbackRepliesTests {
         return new FeedbackReplies(store,http,null,delegate{return Start;},delegate{return 0.5;},delegate{return true;},timeout);
     }
     static void CheckDirectEndpoint(Http http,string path){
-        Check(http.Uris.Count==1&&http.Uris[0].AbsoluteUri==FeedbackRelay.Url+path,"single Cloudflare request for "+path);
+        Check(http.Uris.Count==1&&http.Uris[0].AbsoluteUri==FeedbackRelay.Url+path,"single primary request for "+path);
+    }
+    static void CheckFailoverEndpoints(Http http,string path){
+        string[] expected=FeedbackRelay.Routes(FeedbackRelay.Url,false);
+        Check(http.Uris.Count==expected.Length,"all failover routes attempted for "+path);
+        for(int i=0;i<expected.Length;i++)Check(http.Uris[i].AbsoluteUri==expected[i]+path,"failover route "+i+" for "+path);
     }
     static FeedbackReport Report(){return new FeedbackReport("fixture-version","fixture-windows",new[]{new WirelessDevice {Name="fixture-mouse",Kind="mouse",Percent=62}},new SuppressedDevice[0],new UnadaptedDevice[0],new ReaderHealth[0],new string[0]);}
     static Dictionary<string,object> Fields(byte[] bytes){return UpdateJson.Read<Dictionary<string,object>>(bytes,true);}
@@ -133,10 +138,21 @@ static class FeedbackRepliesTests {
                 return failure=="429"?Response(429,"{\"error\":\"rate_limited\"}"):Response(503,"{\"error\":\"disabled\"}");
             };
             var result=new FeedbackClient(FeedbackRelay.Url,http,new FeedbackSession(),35,store).Submit("other","valid description",null,CancellationToken.None);
-            CheckDirectEndpoint(http,"/feedback");
+            if(failure=="connect")CheckFailoverEndpoints(http,"/feedback");
+            else CheckDirectEndpoint(http,"/feedback");
             Check(result.Kind==(failure=="429"?FeedbackResultKind.RateLimited:FeedbackResultKind.Unavailable)&&store.Snapshot().Records.Count==0,
                 "confirmed pre-write rejection or pre-send failure clears the placeholder: "+failure);
             if(failure=="disabled")Check(result.Failure==FeedbackFailure.Disabled,"explicit relay disable is distinct from a temporary outage");
+        }
+        {
+            var store=Store();var http=new Http();
+            http.Reply=delegate(Uri uri,byte[] body,CancellationToken token){
+                if(uri.Host=="fb.ugnas.cc")throw new FeedbackNotSentException(new WebException("nxdomain",WebExceptionStatus.NameResolutionFailure));
+                return Created();
+            };
+            var recovered=new FeedbackClient(FeedbackRelay.Url,http,new FeedbackSession(),20000,store).Submit("other","valid description",null,CancellationToken.None);
+            Check(recovered.Kind==FeedbackResultKind.Success&&http.Uris.Count==2&&http.Uris[1].AbsoluteUri==FeedbackRelay.PagesUrl+"/feedback"&&store.Find(42)!=null,
+                "primary DNS/connect failure recovers seamlessly on Pages gateway");
         }
         foreach(string failure in new[]{"500","503","429","sent-timeout","invalid-receipt"}){
             var store=Store();
@@ -175,8 +191,19 @@ static class FeedbackRepliesTests {
                 return Response(Int32.Parse(failure),"{\"error\":\"unavailable\"}","3600");
             };
             ShippedService(store,http,35).Poll(false,null,CancellationToken.None);
-            CheckDirectEndpoint(http,"/feedback/replies");
+            if(failure=="connect")CheckFailoverEndpoints(http,"/feedback/replies");
+            else CheckDirectEndpoint(http,"/feedback/replies");
             Check(store.Find(42).Failures==1&&store.Find(42).Comments.Count==0,"single failed poll preserves records and backs off: "+failure);
+        }
+        {
+            var store=Store(Record());
+            var http=new Http {Reply=delegate(Uri uri,byte[] body,CancellationToken token){
+                if(uri.Host!="fb2.ugnas.cc")throw new FeedbackNotSentException(new WebException("blocked",WebExceptionStatus.ConnectFailure));
+                return Replies(Item(42,Comment("77")));
+            }};
+            ShippedService(store,http).Poll(false,null,CancellationToken.None);
+            CheckFailoverEndpoints(http,"/feedback/replies");
+            Check(store.Find(42).Failures==0&&store.Find(42).Comments.Count==1,"poll recovers on backup route after pre-send connect failures");
         }
         {
             var store=Store(Record());

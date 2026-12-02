@@ -35,11 +35,18 @@ namespace AtkBattery {
             for(int i=0;i<trimmed.Length;i++){char c=trimmed[i];if(c<0x21||c>0x7E)return false;}
             return true;
         }
+        internal static void ConfigureTls(){
+            try{ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12|(SecurityProtocolType)12288;}
+            catch(NotSupportedException){ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;}
+            catch(ArgumentException){ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;}
+            // Both app updates and device packs verify offline RSA-2048 signatures before activation;
+            // disabling blocking CRL fetches prevents 15s overseas OCSP/CRL stalls in Mainland China
+            // and avoids process-wide ServicePointManager races with FeedbackHttp.
+            ServicePointManager.CheckCertificateRevocationList=false;
+        }
         public UpdateResponse Get(Uri uri,CancellationToken token){return Get(uri,null,false,token);}
         public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){
-            // Framework 4.7.2 is the application's existing minimum. Restrict this client to TLS 1.2.
-            ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-            ServicePointManager.CheckCertificateRevocationList=true;
+            ConfigureTls();
             var request=(HttpWebRequest)WebRequest.Create(uri);request.Method="GET";request.UserAgent=userAgent;
             request.AllowAutoRedirect=false;request.Timeout=timeout;request.ReadWriteTimeout=timeout;request.UseDefaultCredentials=false;request.Credentials=null;
             request.AutomaticDecompression=acceptCompressed?(DecompressionMethods.GZip|DecompressionMethods.Deflate):DecompressionMethods.None;

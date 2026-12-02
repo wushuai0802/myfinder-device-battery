@@ -199,14 +199,14 @@ namespace AtkBattery {
                 lock(gate){if(!valid||automatic&&!AutomaticCheckDue(now))return;
                     state.LastCheckUtc=now;state.Result="pack_checking";Save();}
                 byte[] raw=null,sig=null;string lastError="pack_check_failed";
-                foreach(string source in new[]{DevicePackTrust.CloudflareMirror,DevicePackTrust.Mirror,DevicePackTrust.GitHub}){
+                foreach(string source in DevicePackTrust.Sources){
                     token.ThrowIfCancellationRequested();
                     bool pointerFetched=false;
                     try{
-                        bool cloudflare=source==DevicePackTrust.CloudflareMirror,github=source==DevicePackTrust.GitHub;
+                        bool cloudflare=DevicePackTrust.IsCloudflare(source),github=source==DevicePackTrust.GitHub;
                         lock(gate)state.LastSource=cloudflare?"cloudflare":github?"github":"mirror";
                         using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token)){
-                            if(cloudflare)deadline.CancelAfter(5000);
+                            if(!github)deadline.CancelAfter(5000);
                             var sourceToken=deadline.Token;
                             var pointer=DevicePackPointer.Parse(DevicePackNetwork.Fetch(http,source,"device-pack-v1-latest.json",4096,sourceToken));
                             pointerFetched=true;
