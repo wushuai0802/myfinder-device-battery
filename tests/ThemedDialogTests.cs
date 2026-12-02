@@ -1208,8 +1208,12 @@ static class Host {
         WithDpi(192,delegate{WithWorkArea(new Rectangle(0,0,2880,1728),delegate{
             using(var feedback=new FeedbackForm(Report(),false,false,delegate{},delegate{},FeedbackRelay.Url)){
                 Show(feedback);
-                Check(feedback.ClientSize.Width>=1000&&feedback.ClientSize.Height>=1100,"FeedbackForm auto-scales client size at 192 DPI without manual Scale(): "+feedback.ClientSize);
+                var preferred=(Size)typeof(ThemedDialog).GetField("preferredClientSize",Members).GetValue(feedback);
+                int maxClientH=SystemInformation.MaxWindowTrackSize.Height-(feedback.Height-feedback.ClientSize.Height);
+                Check(preferred.Width>=1000&&preferred.Height>=1000,"FeedbackForm scales preferred client size at 192 DPI without manual Scale(): "+preferred);
+                Check(feedback.ClientSize.Width>=1000&&feedback.ClientSize.Height>=Math.Min(1100,maxClientH-4),"FeedbackForm auto-scales client size at 192 DPI without manual Scale(): "+feedback.ClientSize);
                 Check(feedback.Font.Size>=24f,"FeedbackForm auto-scales body font at 192 DPI: "+feedback.Font.Size);
+                Check(Find<TextBox>(feedback,"Description").Height>=3*feedback.Font.Height,"FeedbackForm keeps readable three-line description at 192 DPI");
                 var submit=(Control)feedback.AcceptButton;
                 Check(submit!=null&&submit.Height==60,"FeedbackForm submit button scales to 60px at 192 DPI: "+(submit==null?0:submit.Height));
                 Fits(feedback,new Rectangle(0,0,2880,1728),"auto-scaled FeedbackForm at 200%");

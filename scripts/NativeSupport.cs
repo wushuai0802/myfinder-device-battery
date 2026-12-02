@@ -28,15 +28,17 @@ namespace AtkBatteryTray {
         }
         public static int DpiAt(Point point) {
             try {uint x,y;if(GetDpiForMonitor(MonitorFromPoint(new NativePoint(point),2),0,out x,out y)==0&&x>=96)return (int)x;}
-            catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+            catch(DllNotFoundException){return 0;}catch(EntryPointNotFoundException){return 0;}
             return 0;
         }
         public static int DpiForWindow(IntPtr hwnd) {
             if(hwnd==IntPtr.Zero)return 0;
-            try {uint dpi=GetDpiForWindow(hwnd);if(dpi>=96)return (int)dpi;}
-            catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+            uint dpi=0;
+            try {dpi=GetDpiForWindow(hwnd);}
+            catch(DllNotFoundException){dpi=0;}catch(EntryPointNotFoundException){dpi=0;}
+            if(dpi>=96)return (int)dpi;
             try {uint x,y;if(GetDpiForMonitor(MonitorFromWindow(hwnd,2),0,out x,out y)==0&&x>=96)return (int)x;}
-            catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+            catch(DllNotFoundException){return 0;}catch(EntryPointNotFoundException){return 0;}
             return 0;
         }
         public static int DpiForControl(Control control) {
