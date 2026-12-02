@@ -336,6 +336,36 @@ static class TrayGroupsTests {
                 Check(badgeCharge.Width==size&&minimalCharge.Width==size,"charging + update badge variants render cleanly at "+size+"px");
             }
         }
+        // #1368: 16x16 (100% DPI) numeric tray styles use pixel-aligned native glyphs with zero subpixel smear and clean inter-digit gap.
+        using(var min64=TrayGlyph.RenderStyle("minimal",64,false,true,false,16,"mouse"))
+        using(var num64=TrayGlyph.RenderStyle("number",64,false,true,false,16,"mouse"))
+        using(var bdg64=TrayGlyph.RenderStyle("badge",64,false,true,false,16,"mouse"))
+        using(var dev64=TrayGlyph.RenderStyle("device_number",64,false,true,false,16,"mouse")){
+            int minBlurry=0,minSolid=0,minGapPixels=0,numGapDark=0,numLeftDark=0,numRightDark=0,bdgGapWhite=0,devGapWhite=0,devSolidWhite=0;
+            for(int y=0;y<16;y++)for(int x=0;x<16;x++){
+                Color mp=min64.GetPixel(x,y);
+                if(mp.A>0&&mp.A<255)minBlurry++;
+                if(mp.A==255)minSolid++;
+                if((x==7||x==8)&&mp.A>0)minGapPixels++;
+                Color np=num64.GetPixel(x,y);
+                bool darkDigit=np.A==255&&np.R<30&&np.G<30&&np.B<30;
+                if((x==7||x==8)&&darkDigit)numGapDark++;
+                if(x>=2&&x<=6&&darkDigit)numLeftDark++;
+                if(x>=9&&x<=13&&darkDigit)numRightDark++;
+                Color bp=bdg64.GetPixel(x,y);
+                if((x==7||x==8)&&bp.A==255&&bp.R==255&&bp.G==255&&bp.B==255)bdgGapWhite++;
+                Color dp=dev64.GetPixel(x,y);
+                if(y>=8){
+                    bool whiteDigit=dp.A==255&&dp.R==255&&dp.G==255&&dp.B==255;
+                    if(whiteDigit)devSolidWhite++;
+                    if((x==7||x==8)&&whiteDigit)devGapWhite++;
+                }
+            }
+            Check(minBlurry==0&&minSolid>=40&&minGapPixels==0,"16px minimal '64' renders crisp full-alpha pixels with clean 2px inter-digit gap (#1368)");
+            Check(numLeftDark>=14&&numRightDark>=14&&numGapDark==0,"16px number '64' keeps crisp separated digits inside circle (#1368)");
+            Check(bdgGapWhite==0,"16px badge '64' preserves clean 2px inter-digit gap (#1368)");
+            Check(devSolidWhite>=18&&devGapWhite==0,"16px device_number '64' renders crisp separated digits in pill (#1368)");
+        }
         using(var f=new Fixture()){
             f.Page(PopupPage.TrayIcons);
             f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==224;}));

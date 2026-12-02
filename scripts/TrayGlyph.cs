@@ -78,12 +78,19 @@ namespace AtkBatteryTray {
                         using(var fillBrush=new SolidBrush(pillFill))g.FillPath(fillBrush,pill);
                         using(var edge=new Pen(VisualDesign.HighContrast?SystemColors.WindowText:Color.FromArgb(48,Color.White),0.75f))g.DrawPath(edge,pill);
                     }
-                    DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",false,digitFg,Color.Transparent,13.6f,12.0f,24.8f,26.2f,22.8f,16.0f);
+                    bool usePixelDigits=size==16||size==20;
+                    if(!usePixelDigits)DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",false,digitFg,Color.Transparent,13.6f,12.0f,24.8f,26.2f,22.8f,16.0f);
                 }
                 var result=new Bitmap(size,size,PixelFormat.Format32bppPArgb);
                 using(var g=Graphics.FromImage(result))using(var attributes=new ImageAttributes()){
                     g.CompositingMode=CompositingMode.SourceCopy;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
                     attributes.SetWrapMode(WrapMode.TileFlipXY);g.DrawImage(large,new Rectangle(0,0,size,size),0,0,canvas,canvas,GraphicsUnit.Pixel,attributes);
+                }
+                if(size==16||size==20){
+                    Color digitFg=VisualDesign.HighContrast?SystemColors.WindowText:Color.White;
+                    string text=percent.HasValue?Math.Max(0,Math.Min(100,percent.Value)).ToString():"--";
+                    if(size==16)DrawPixelDigits(result,text,digitFg,PixelFont4x5,4,5,9,2,1,size,false,false);
+                    else DrawPixelDigits(result,text,digitFg,PixelFont5x7,5,7,11,2,1,size,false,false);
                 }
                 result.SetPixel(0,0,Color.Transparent);result.SetPixel(size-1,0,Color.Transparent);
                 result.SetPixel(0,size-1,Color.Transparent);result.SetPixel(size-1,size-1,Color.Transparent);
@@ -128,9 +135,11 @@ namespace AtkBatteryTray {
                         using(var badge=new SolidBrush(fill))g.FillPath(badge,shape);
                         using(var edge=new Pen(VisualDesign.HighContrast?SystemColors.WindowText:Color.FromArgb(46,Color.White),0.85f))g.DrawPath(edge,shape);
                     }
-                    if(updateBadge.HasValue)g.TranslateTransform(0,32f/size);
-                    DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",charge,fg,Color.Transparent,18.2f,16.4f,24.6f,23.2f);
-                    if(updateBadge.HasValue)g.TranslateTransform(0,-32f/size);
+                    if(size>16){
+                        if(updateBadge.HasValue)g.TranslateTransform(0,32f/size);
+                        DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",charge,fg,Color.Transparent,18.2f,16.4f,24.6f,23.2f);
+                        if(updateBadge.HasValue)g.TranslateTransform(0,-32f/size);
+                    }
                     if(charge){
                         if(updateBadge.HasValue)g.TranslateTransform(-23.5f,0);
                         using(var marker=new SolidBrush(VisualDesign.HighContrast?SystemColors.Window:Color.FromArgb(20,26,34)))g.FillEllipse(marker,24.6f,1.6f,6.6f,9.4f);
@@ -142,6 +151,11 @@ namespace AtkBatteryTray {
                 using(var g=Graphics.FromImage(result))using(var attributes=new ImageAttributes()){
                     g.CompositingMode=CompositingMode.SourceCopy;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
                     attributes.SetWrapMode(WrapMode.TileFlipXY);g.DrawImage(large,new Rectangle(0,0,size,size),0,0,canvas,canvas,GraphicsUnit.Pixel,attributes);
+                }
+                if(size==16){
+                    Color fg=VisualDesign.HighContrast?SystemColors.WindowText:Color.White;
+                    string text=percent.HasValue?percent.Value.ToString():"--";
+                    DrawPixelDigits(result,text,fg,PixelFont5x8,5,8,updateBadge.HasValue?5:4,charge?1:2,1,size,charge,updateBadge.HasValue);
                 }
                 result.SetPixel(0,0,Color.Transparent);result.SetPixel(size-1,0,Color.Transparent);
                 result.SetPixel(0,size-1,Color.Transparent);result.SetPixel(size-1,size-1,Color.Transparent);
@@ -157,9 +171,11 @@ namespace AtkBatteryTray {
                     g.Clear(Color.Transparent);g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
                     g.ScaleTransform(canvas/32f,canvas/32f);
                     Color fg=VisualDesign.HighContrast?SystemColors.WindowText:LevelColor(stale?(int?)null:percent,effectiveDark);
-                    if(updateBadge.HasValue)g.TranslateTransform(0,32f/size);
-                    DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",charge,fg,Color.Transparent,22.4f,18.6f,28.8f,27.8f);
-                    if(updateBadge.HasValue)g.TranslateTransform(0,-32f/size);
+                    if(size>16){
+                        if(updateBadge.HasValue)g.TranslateTransform(0,32f/size);
+                        DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",charge,fg,Color.Transparent,22.4f,18.6f,28.8f,27.8f);
+                        if(updateBadge.HasValue)g.TranslateTransform(0,-32f/size);
+                    }
                     if(charge){
                         if(updateBadge.HasValue)g.TranslateTransform(-23.5f,0);
                         Color boltColor=VisualDesign.HighContrast?SystemColors.WindowText:(effectiveDark?Color.White:Color.FromArgb(24,30,38));
@@ -171,6 +187,12 @@ namespace AtkBatteryTray {
                 using(var g=Graphics.FromImage(result))using(var attributes=new ImageAttributes()){
                     g.CompositingMode=CompositingMode.SourceCopy;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
                     attributes.SetWrapMode(WrapMode.TileFlipXY);g.DrawImage(large,new Rectangle(0,0,size,size),0,0,canvas,canvas,GraphicsUnit.Pixel,attributes);
+                }
+                if(size==16){
+                    Color fg=VisualDesign.HighContrast?SystemColors.WindowText:LevelColor(stale?(int?)null:percent,effectiveDark);
+                    string text=percent.HasValue?percent.Value.ToString():"--";
+                    if(charge)DrawPixelDigits(result,text,fg,PixelFont5x8,5,8,updateBadge.HasValue?6:5,1,1,size,true,updateBadge.HasValue);
+                    else DrawPixelDigits(result,text,fg,PixelFont6x10,6,10,updateBadge.HasValue?4:3,2,1,size,false,updateBadge.HasValue);
                 }
                 result.SetPixel(0,0,Color.Transparent);result.SetPixel(size-1,0,Color.Transparent);
                 result.SetPixel(0,size-1,Color.Transparent);result.SetPixel(size-1,size-1,Color.Transparent);
@@ -193,11 +215,13 @@ namespace AtkBatteryTray {
                     using(var badge=new SolidBrush(fill))g.FillEllipse(badge,badgeRect);
                     using(var edge=new Pen(VisualDesign.HighContrast?SystemColors.WindowText:Color.FromArgb(65,Color.White),.8f))g.DrawEllipse(edge,badgeRect);
                     // Leave a full native pixel between the digit tops and the dot.
-                    if(updateBadge.HasValue)g.TranslateTransform(0,32f/size);
-                    // Omit "~" prefix on the tiny 16-32px tray badge so approximate readings keep full two-digit
-                    // legibility and never resemble a minus sign ("-"); tooltip and panel still disclose approximation.
-                    DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",charge,fg,halo);
-                    if(updateBadge.HasValue)g.TranslateTransform(0,-32f/size);
+                    if(size>16){
+                        if(updateBadge.HasValue)g.TranslateTransform(0,32f/size);
+                        // Omit "~" prefix on the tiny 16-32px tray badge so approximate readings keep full two-digit
+                        // legibility and never resemble a minus sign ("-"); tooltip and panel still disclose approximation.
+                        DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",charge,fg,halo);
+                        if(updateBadge.HasValue)g.TranslateTransform(0,-32f/size);
+                    }
                     if(charge) {
                         if(updateBadge.HasValue)g.TranslateTransform(-24,0);
                         using(var marker=new SolidBrush(Color.FromArgb(12,17,21)))g.FillEllipse(marker,25f,1.2f,6.4f,9.6f);
@@ -209,6 +233,11 @@ namespace AtkBatteryTray {
                 using(var g=Graphics.FromImage(result)) {
                     g.CompositingMode=CompositingMode.SourceCopy;g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.PixelOffsetMode=PixelOffsetMode.HighQuality;
                     using(var attributes=new ImageAttributes()){attributes.SetWrapMode(WrapMode.TileFlipXY);g.DrawImage(large,new Rectangle(0,0,size,size),0,0,canvas,canvas,GraphicsUnit.Pixel,attributes);}
+                }
+                if(size==16){
+                    Color fg=VisualDesign.HighContrast?SystemColors.WindowText:percent.HasValue?Color.FromArgb(12,17,21):Color.White;
+                    string text=percent.HasValue?percent.Value.ToString():"--";
+                    DrawPixelDigits(result,text,fg,PixelFont5x8,5,8,updateBadge.HasValue?5:4,charge?1:2,1,size,charge,updateBadge.HasValue);
                 }
                 result.SetPixel(0,0,Color.Transparent);result.SetPixel(size-1,0,Color.Transparent);
                 result.SetPixel(0,size-1,Color.Transparent);result.SetPixel(size-1,size-1,Color.Transparent);
@@ -284,6 +313,119 @@ namespace AtkBatteryTray {
                     matrix.Translate(cx,centerY);matrix.Scale(sx,sy);matrix.Translate(-bounds.X-bounds.Width/2f,-bounds.Y-bounds.Height/2f);path.Transform(matrix);
                 }
                 using(var brush=new SolidBrush(fg))g.FillPath(brush,path);
+            }
+        }
+        // Pixel-aligned native-resolution glyph bitmaps for 16px (100% DPI) tray icons
+        // and compact device_number pills, eliminating 4x bicubic subpixel blur & stroke collapse.
+        static readonly string[][] PixelFont6x10={
+            new[]{".####.","##..##","##..##","##..##","##..##","##..##","##..##","##..##","##..##",".####."},
+            new[]{"..###.",".####.","##.##.","...##.","...##.","...##.","...##.","...##.","...##.","...##."},
+            new[]{".####.","##..##","....##","....##","...##.","..##..",".##...","##....","##....","######"},
+            new[]{".####.","##..##","....##","....##","..###.","....##","....##","....##","##..##",".####."},
+            new[]{"...##.","..###.",".##.##","##..##","##..##","##..##","######","....##","....##","....##"},
+            new[]{"######","##....","##....","#####.","....##","....##","....##","....##","##..##",".####."},
+            new[]{"..####",".##...","##....","##....","#####.","##..##","##..##","##..##","##..##",".####."},
+            new[]{"######","....##","....##","...##.","...##.","..##..","..##..",".##...",".##...",".##..."},
+            new[]{".####.","##..##","##..##","##..##",".####.","##..##","##..##","##..##","##..##",".####."},
+            new[]{".####.","##..##","##..##","##..##",".#####","....##","....##","....##","...##.","####.."}
+        };
+        static readonly string[][] PixelFont5x8={
+            new[]{".###.","#...#","#...#","#...#","#...#","#...#","#...#",".###."},
+            new[]{"..#..",".##..","..#..","..#..","..#..","..#..","..#..",".###."},
+            new[]{".###.","#...#","....#","...#.","..#..",".#...","#....","#####"},
+            new[]{".###.","#...#","....#","..##.","....#","....#","#...#",".###."},
+            new[]{"...#.","..##.",".#.#.","#..#.","#####","...#.","...#.","...#."},
+            new[]{"#####","#....","#....","####.","....#","....#","#...#",".###."},
+            new[]{"..##.",".#...","#....","####.","#...#","#...#","#...#",".###."},
+            new[]{"#####","....#","...#.","...#.","..#..","..#..",".#...",".#..."},
+            new[]{".###.","#...#","#...#",".###.","#...#","#...#","#...#",".###."},
+            new[]{".###.","#...#","#...#",".####","....#","....#","...#.",".##.."}
+        };
+        static readonly string[][] PixelFont5x7={
+            new[]{".###.","#...#","#...#","#...#","#...#","#...#",".###."},
+            new[]{"..#..",".##..","..#..","..#..","..#..","..#..",".###."},
+            new[]{".###.","#...#","....#","..##.",".#...","#....","#####"},
+            new[]{".###.","#...#","....#","..##.","....#","#...#",".###."},
+            new[]{"...#.","..##.",".#.#.","#..#.","#####","...#.","...#."},
+            new[]{"#####","#....","####.","....#","....#","#...#",".###."},
+            new[]{"..##.",".#...","####.","#...#","#...#","#...#",".###."},
+            new[]{"#####","....#","...#.","..#..","..#..",".#...",".#..."},
+            new[]{".###.","#...#","#...#",".###.","#...#","#...#",".###."},
+            new[]{".###.","#...#","#...#",".####","....#","...#.",".##.."}
+        };
+        static readonly string[][] PixelFont4x5={
+            new[]{".##.","#..#","#..#","#..#",".##."},
+            new[]{"..#.",".##.","..#.","..#.",".###"},
+            new[]{"###.","...#",".##.","#...","####"},
+            new[]{"###.","...#",".##.","...#","###."},
+            new[]{"#..#","#..#","####","...#","...#"},
+            new[]{"####","#...","###.","...#","###."},
+            new[]{".###","#...","###.","#..#",".##."},
+            new[]{"####","...#","..#.",".#..",".#.."},
+            new[]{".##.","#..#",".##.","#..#",".##."},
+            new[]{".##.","#..#",".###","...#","##.."}
+        };
+        static readonly string[] NarrowOne10={".#","##",".#",".#",".#",".#",".#",".#",".#",".#"};
+        static readonly string[] NarrowZero10={".##.","#..#","#..#","#..#","#..#","#..#","#..#","#..#","#..#",".##."};
+        static readonly string[] NarrowOne8={".#","##",".#",".#",".#",".#",".#",".#"};
+        static readonly string[] NarrowZero8={".##.","#..#","#..#","#..#","#..#","#..#","#..#",".##."};
+        static readonly string[] NarrowOne7={".#","##",".#",".#",".#",".#",".#"};
+        static readonly string[] NarrowZero7={".##.","#..#","#..#","#..#","#..#","#..#",".##."};
+        static readonly string[] NarrowOne5={".#","##",".#",".#",".#"};
+        static readonly string[] NarrowZero5={".##.","#..#","#..#","#..#",".##."};
+        static void StampMask(Bitmap bitmap,string[] mask,int x0,int y0,Color color){
+            for(int r=0;r<mask.Length;r++){
+                int py=y0+r;if(py<0||py>=bitmap.Height)continue;
+                string row=mask[r];
+                for(int c=0;c<row.Length;c++){
+                    if(row[c]!='#')continue;
+                    int px=x0+c;if(px<0||px>=bitmap.Width)continue;
+                    bitmap.SetPixel(px,py,color);
+                }
+            }
+        }
+        static void DrawPixelDigits(Bitmap bitmap,string text,Color color,string[][] font,int glyphWidth,int glyphHeight,int y0,int twoDigitGap,int threeDigitGap,int size,bool charge,bool hasUpdateBadge){
+            if(text=="--"){
+                int dashW=glyphWidth>=6?5:(glyphWidth>=5?4:4);
+                int dashH=glyphHeight>=8?2:1;
+                int gap=2;
+                int total=dashW*2+gap;
+                int startX=(size-total)/2;
+                int dashY=y0+(glyphHeight-dashH)/2;
+                for(int dy=0;dy<dashH;dy++){
+                    for(int dx=0;dx<dashW;dx++){
+                        int lx=startX+dx,rx=startX+dashW+gap+dx,py=dashY+dy;
+                        if(py>=0&&py<bitmap.Height){
+                            if(lx>=0&&lx<bitmap.Width)bitmap.SetPixel(lx,py,color);
+                            if(rx>=0&&rx<bitmap.Width)bitmap.SetPixel(rx,py,color);
+                        }
+                    }
+                }
+                return;
+            }
+            if(text=="100"){
+                // Compact 3-digit layout ("100"): 2px "1" + 1px + 4px "0" + 1px + 4px "0" = 12px wide.
+                string[] one=glyphHeight>=10?NarrowOne10:(glyphHeight>=8?NarrowOne8:(glyphHeight>=7?NarrowOne7:NarrowOne5));
+                string[] zero=glyphHeight>=10?NarrowZero10:(glyphHeight>=8?NarrowZero8:(glyphHeight>=7?NarrowZero7:NarrowZero5));
+                int total=2+threeDigitGap+4+threeDigitGap+4;
+                int x=(size-total)/2;
+                if(charge&&!hasUpdateBadge)x=Math.Max(1,x-1);
+                StampMask(bitmap,one,x,y0,color);
+                StampMask(bitmap,zero,x+2+threeDigitGap,y0,color);
+                StampMask(bitmap,zero,x+2+threeDigitGap+4+threeDigitGap,y0,color);
+                return;
+            }
+            int gapPx=text.Length==2?twoDigitGap:0;
+            int width=text.Length*glyphWidth+(text.Length-1)*gapPx;
+            int start=(size-width)/2;
+            if(charge){
+                if(!hasUpdateBadge)start=Math.Max(1,start-1);
+                else start=Math.Min(size-width-1,start+1);
+            }
+            for(int i=0;i<text.Length;i++){
+                char ch=text[i];
+                if(ch<'0'||ch>'9')continue;
+                StampMask(bitmap,font[ch-'0'],start+i*(glyphWidth+gapPx),y0,color);
             }
         }
     }
