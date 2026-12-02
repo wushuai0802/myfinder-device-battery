@@ -18,7 +18,9 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out NativeRect rect);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")] static extern short GetKeyState(int key);
         internal static bool IsLeftButtonPressed(){return (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped?2:1)&0x8000)!=0;}
+        internal static bool IsWinKeyPressed(){return (GetKeyState(0x5B)&0x8000)!=0||(GetKeyState(0x5C)&0x8000)!=0;}
         public static void EnableDpiAwareness() {
             try{if(SetProcessDpiAwarenessContext(new IntPtr(-4)))return;}catch(EntryPointNotFoundException){}
             try{if(SetProcessDpiAwareness(2)==0)return;}catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
@@ -45,15 +47,21 @@ namespace AtkBatteryTray {
         readonly Action appearance;readonly Action<bool> session;
         readonly Action taskbarCreated;
         readonly Action sessionEnding;readonly Action<bool> endSession;
+        readonly Action<int> hotKey;
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int RegisterWindowMessage(string message);
         internal static readonly int TaskbarCreated=RegisterWindowMessage("TaskbarCreated");
         [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(IntPtr hwnd,int flags);
         [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
-        public DeviceEventsWindow(Action callback,Action appearanceChanged=null,Action<bool> sessionChanged=null,Action trayRecreated=null,Action onSessionEnding=null,Action<bool> onEndSession=null) {
-            changed=callback;appearance=appearanceChanged;session=sessionChanged;taskbarCreated=trayRecreated;sessionEnding=onSessionEnding;endSession=onEndSession;CreateHandle(new CreateParams {Caption="MyFinder Device Battery Events"});
+        public DeviceEventsWindow(Action callback,Action appearanceChanged=null,Action<bool> sessionChanged=null,Action trayRecreated=null,Action onSessionEnding=null,Action<bool> onEndSession=null,Action<int> onHotKey=null) {
+            changed=callback;appearance=appearanceChanged;session=sessionChanged;taskbarCreated=trayRecreated;sessionEnding=onSessionEnding;endSession=onEndSession;hotKey=onHotKey;CreateHandle(new CreateParams {Caption="MyFinder Device Battery Events"});
             if(session!=null)try{WTSRegisterSessionNotification(Handle,0);}catch(DllNotFoundException){}
         }
         protected override void WndProc(ref Message message) {
+            if(message.Msg==0x0312&&hotKey!=null){
+                hotKey(message.WParam.ToInt32());
+                message.Result=IntPtr.Zero;
+                return;
+            }
             if(message.Msg==0x0011){
                 if(sessionEnding!=null)sessionEnding();
                 message.Result=new IntPtr(1);

@@ -110,6 +110,40 @@ namespace AtkBattery {
         }
     }
     [DataContract]
+    public sealed class AudioHotkeySettings {
+        [DataMember(Order=0, EmitDefaultValue=false)] public string ToggleOutput;
+        [DataMember(Order=1, EmitDefaultValue=false)] public string SwitchSpeaker;
+        [DataMember(Order=2, EmitDefaultValue=false)] public string SwitchHeadset;
+        public AudioHotkeySettings Clone() {
+            return new AudioHotkeySettings {
+                ToggleOutput = ToggleOutput,
+                SwitchSpeaker = SwitchSpeaker,
+                SwitchHeadset = SwitchHeadset
+            };
+        }
+        public string ForSlot(string slot) {
+            if(slot=="toggle")return ToggleOutput;
+            if(slot=="speaker")return SwitchSpeaker;
+            if(slot=="headset")return SwitchHeadset;
+            throw new ArgumentException("Unknown audio hotkey slot", "slot");
+        }
+        public void SetSlot(string slot, string value) {
+            string normalized = String.IsNullOrWhiteSpace(value) ? null : AtkBatteryTray.GlobalHotkeySpec.Normalize(value);
+            if(slot=="toggle")ToggleOutput=normalized;
+            else if(slot=="speaker")SwitchSpeaker=normalized;
+            else if(slot=="headset")SwitchHeadset=normalized;
+            else throw new ArgumentException("Unknown audio hotkey slot", "slot");
+        }
+        public void Normalize() {
+            ToggleOutput = AtkBatteryTray.GlobalHotkeySpec.Normalize(ToggleOutput);
+            SwitchSpeaker = AtkBatteryTray.GlobalHotkeySpec.Normalize(SwitchSpeaker);
+            SwitchHeadset = AtkBatteryTray.GlobalHotkeySpec.Normalize(SwitchHeadset);
+            if(SwitchSpeaker!=null&&String.Equals(SwitchSpeaker,ToggleOutput,StringComparison.OrdinalIgnoreCase))SwitchSpeaker=null;
+            if(SwitchHeadset!=null&&(String.Equals(SwitchHeadset,ToggleOutput,StringComparison.OrdinalIgnoreCase)||String.Equals(SwitchHeadset,SwitchSpeaker,StringComparison.OrdinalIgnoreCase)))SwitchHeadset=null;
+        }
+    }
+
+    [DataContract]
     public sealed class AudioBindings {
         [DataMember(Order=0)] public int SchemaVersion = 1;
         [DataMember(Order=1, EmitDefaultValue=false)] public string SpeakerEndpointId;
@@ -151,6 +185,7 @@ namespace AtkBattery {
         [DataMember(Order=37, EmitDefaultValue=false)] public string UpdateInstallDirectory;
         [DataMember(Order=38, EmitDefaultValue=false)] public bool SkinPluginAutoStart;
         [DataMember(Order=39)] public bool DpiControlEnabled = true;
+        [DataMember(Order=40, EmitDefaultValue=false)] public AudioHotkeySettings AudioHotkeys = new AudioHotkeySettings();
         [OnDeserializing] void Defaults(StreamingContext context) {
             Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
@@ -160,6 +195,7 @@ namespace AtkBattery {
             DesktopWidget=new DesktopWidgetSettings();
             LocalApi=new LocalApiSettings();
             TaskbarOverlay=new TaskbarOverlaySettings();
+            AudioHotkeys=new AudioHotkeySettings();
         }
 
         public AudioBindings Clone() {
@@ -181,6 +217,7 @@ namespace AtkBattery {
             copy.UpdateInstallDirectory=UpdateInstallDirectory;
             copy.SkinPluginAutoStart=SkinPluginAutoStart;
             copy.DpiControlEnabled=DpiControlEnabled;
+            copy.AudioHotkeys=AudioHotkeys==null?new AudioHotkeySettings():AudioHotkeys.Clone();
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -309,6 +346,8 @@ namespace AtkBattery {
             foreach(var pair in settings.AudioDeviceBindings){ValidateDeviceId(pair.Key);if(pair.Value==null)throw new InvalidDataException("Invalid device audio bindings");foreach(string role in new[]{"speaker","headset","microphone"})pair.Value.SetEndpoint(role,pair.Value.EndpointFor(role));}
             if(settings.TaskbarOverlay==null)settings.TaskbarOverlay=new TaskbarOverlaySettings();
             settings.TaskbarOverlay.Normalize();
+            if(settings.AudioHotkeys==null)settings.AudioHotkeys=new AudioHotkeySettings();
+            settings.AudioHotkeys.Normalize();
             if(settings.HideTrayIcon&&!AtkBatteryTray.TrayVisibilityPolicy.HasAlternativeSurface(settings))settings.HideTrayIcon=false;
             settings.UpdateInstallDirectory=String.IsNullOrWhiteSpace(settings.UpdateInstallDirectory)?null:settings.UpdateInstallDirectory.Trim();
             if(settings.UpdateInstallDirectory!=null) {
@@ -354,6 +393,7 @@ namespace AtkBattery {
                 while(document.DocumentElement["AutoDetectMoreDevices"]!=null&&document.DocumentElement["AutoDetectMoreDevices"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["AutoDetectMoreDevices"]);
                 while(document.DocumentElement["HideTrayIcon"]!=null&&document.DocumentElement["HideTrayIcon"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideTrayIcon"]);
                 while(document.DocumentElement["UpdateInstallDirectory"]!=null&&document.DocumentElement["UpdateInstallDirectory"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["UpdateInstallDirectory"]);
+                while(document.DocumentElement["AudioHotkeys"]!=null&&document.DocumentElement["AudioHotkeys"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["AudioHotkeys"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;
