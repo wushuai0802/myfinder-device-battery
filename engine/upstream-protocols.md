@@ -5092,4 +5092,8 @@ Independently restated protocol facts from `battery-hub/battery-hub@577c5991101a
 - **Redragon M690 PRO (`258A:002F`, `#311`, `redragon_m690_pro.json`)**: `interface 1` `FF00:0001` Feature `05` 8B with `05 80` online gate before `05 90`.
 - **Logitech G325 LIGHTSPEED (`046D:0B21`, `logitech_g325.json`)**: `interface 3` `FFA0:0001` report `50` 64B Centurion query.
 - **HyperX Cloud Flight PS / HP (`0951:1749`, `03F0:0E90`, `engine/providers/hyperx_cloud_flight.py` + `engine/topology.py`)**: extends existing proven `FF53/FF90:0303` 20B report-33 reader.
+- **Bluetooth BLE GATT `0x180F` Read-Only Fallback & `cfgmgr32.dll` PnP Fast Path (`engine/providers/bluetooth.py`)**:
+  - In-process `cfgmgr32.dll` (`LOAD_LIBRARY_SEARCH_SYSTEM32`, `CM_Get_Device_ID_ListW` + `CM_Locate_DevNodeW` + `CM_Get_DevNode_PropertyW`) enumerates present Bluetooth PnP nodes and properties in ~3 ms without loading PowerShell `PnpDevice`/WMI/CIM modules, skipping `powershell.exe` entirely on hosts with zero Bluetooth devices and running a slim WinRT-only query when Bluetooth roots exist.
+  - Adds read-only WinRT BLE GATT Battery Service (`0x180F` / `0x2A19` `BatteryLevel`) fallback strictly for already-`Connected` `BTHLE` devices missing `DEVPKEY_Bluetooth_Battery`, bounded by a 4.5 s total budget and excluded from the 2-second watcher heartbeat so sleeping devices are never woken.
+
 
