@@ -1075,6 +1075,108 @@ static class ControlCenterTests {
         }
     }
 
+    static void BatteryDashboardAndHistoryPolish() {
+        // 1. BatteryHistoryStore recording, heartbeat dedup, pruning, and JSON round-trip
+        var store = new BatteryHistoryStore();
+        DateTime t0 = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc);
+        Check(store.Record("dev-a", 90, false, t0), "first history point records");
+        Check(!store.Record("dev-a", 90, false, t0.AddMinutes(5)), "identical point within 20min heartbeat is skipped");
+        Check(store.Record("dev-a", 90, false, t0.AddMinutes(25)), "identical point after 20min heartbeat records");
+        Check(store.Record("dev-a", 85, false, t0.AddHours(1)), "changed percent records immediately");
+        Check(store.Record("dev-a", 75, false, t0.AddHours(3)), "subsequent discharge point records");
+        Check(store.Record("dev-a", 95, true, t0.AddHours(4)), "charging transition records");
+        string json = store.EncodeJson();
+        var reloaded = new BatteryHistoryStore();
+        reloaded.LoadJson(json, t0.AddHours(5));
+        var pts = reloaded.SnapshotAll("dev-a");
+        Check(pts.Count == 5 && pts[0].Percent == 90 && pts[4].Charging, "BatteryHistoryStore round-trips JSON cleanly");
+
+        // 2. BatteryEstimator drain rate, step-wobble cancellation, and remaining time
+        var wobble = new List<BatteryHistoryPoint> {
+            new BatteryHistoryPoint { TimestampMs = BatteryHistoryStore.ToUnixMs(t0), Percent = 80, Charging = false },
+            new BatteryHistoryPoint { TimestampMs = BatteryHistoryStore.ToUnixMs(t0.AddHours(1)), Percent = 70, Charging = false },
+            new BatteryHistoryPoint { TimestampMs = BatteryHistoryStore.ToUnixMs(t0.AddHours(2)), Percent = 80, Charging = false }, // 10% step wobble cancels prior drop
+            new BatteryHistoryPoint { TimestampMs = BatteryHistoryStore.ToUnixMs(t0.AddHours(4)), Percent = 70, Charging = false }  // net 10% drop over 4h = 2.5%/h
+        };
+        double? rate = BatteryEstimator.DrainRatePerHour(wobble);
+        Check(rate.HasValue && Math.Abs(rate.Value - 2.5) < 0.05, "BatteryEstimator cancels 10% step wobble to compute accurate 2.5%/h rate");
+        var summary = BatteryEstimator.Summarize(wobble, 50, false);
+        Check(summary.EstimatedHoursLeft.HasValue && Math.Abs(summary.EstimatedHoursLeft.Value - 20.0) < 0.5, "BatteryEstimator estimates 20h remaining at 50%");
+        Check(BatteryEstimator.FormatDurationRemaining(20.0) == "约剩 20 小时", "FormatDurationRemaining formats hours cleanly");
+        Check(BatteryEstimator.FormatDurationRemaining(40.0) == "约剩 1 天 16 小时", "FormatDurationRemaining formats days+hours cleanly");
+        Check(BatteryEstimator.FormatTimeAgo(t0, t0.AddMinutes(18)) == "18 分钟前", "FormatTimeAgo formats minutes cleanly");
+
+        // 3. ChargeStateNotifier transition-only seeding and latching
+        var notifier = new ChargeStateNotifier();
+        Check(notifier.Observe("dev-a", true, 50, false, true, true, true) == ChargeAlertKind.None, "initial observe seeds silently");
+        Check(notifier.Observe("dev-a", true, 52, true, true, true, true) == ChargeAlertKind.StartedCharging, "not-charging -> charging triggers StartedCharging once");
+        Check(notifier.Observe("dev-a", true, 80, true, true, true, true) == ChargeAlertKind.None, "continued charging does not re-trigger");
+        Check(notifier.Observe("dev-a", true, 100, true, true, true, true) == ChargeAlertKind.FullyCharged, "reaching 100% while charging triggers FullyCharged once");
+        Check(notifier.Observe("dev-a", true, 100, true, true, true, true) == ChargeAlertKind.None, "staying at 100% stays latched");
+
+        // 4. DeviceSettings persistence + malformed JSON resilience for new preferences
+        string prefDir = Path.Combine(output, "hub-polish-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(prefDir);
+        string prefPath = Path.Combine(prefDir, "settings.json");
+        var cfg = new AudioBindings { DeviceSortMode = "urgent", ChargingNotifications = true, FullChargeNotifications = true };
+        DeviceSettings.SaveBindings(prefPath, cfg);
+        var loaded = DeviceSettings.LoadBindings(prefPath);
+        Check(loaded.DeviceSortMode == "urgent" && loaded.ChargingNotifications && loaded.FullChargeNotifications, "new sort/notification settings survive JSON round-trip");
+        string badPath = Path.Combine(prefDir, "bad.json");
+        File.WriteAllText(badPath, "{\"SchemaVersion\":1,\"Theme\":\"dark\",\"DeviceSortMode\":999,\"ChargingNotifications\":\"yes\",\"FullChargeNotifications\":42}");
+        var recovered = DeviceSettings.LoadBindings(badPath);
+        Check(recovered.Theme == "dark" && recovered.DeviceSortMode == "manual" && !recovered.ChargingNotifications && !recovered.FullChargeNotifications, "malformed new settings degrade cleanly without losing theme");
+
+        // 5. Urgency sort ordering: draining lowest -> charging -> offline
+        var sortInput = new List<ControlCenterDeviceItem> {
+            new ControlCenterDeviceItem { Key = "offline", Battery = new BatteryView { Percent = 10, Fresh = false } },
+            new ControlCenterDeviceItem { Key = "charging-20", Battery = new BatteryView { Percent = 20, Fresh = true, Charging = true } },
+            new ControlCenterDeviceItem { Key = "drain-80", Battery = new BatteryView { Percent = 80, Fresh = true, Charging = false } },
+            new ControlCenterDeviceItem { Key = "drain-15", Battery = new BatteryView { Percent = 15, Fresh = true, Charging = false } }
+        };
+        var sorted = ControlCenterForm.SortDevicesByUrgency(sortInput);
+        Check(sorted[0].Key == "drain-15" && sorted[1].Key == "drain-80" && sorted[2].Key == "charging-20" && sorted[3].Key == "offline",
+            "SortDevicesByUrgency orders draining lowest first, then charging, then offline");
+
+        // 6. Control Center UI: charging badge, history chart rendering, sort toggle, and Reminders parent-child dimming
+        using (var f = new Fixture("hub-ui")) {
+            DateTime now = DateTime.UtcNow;
+            f.Owner.Current = new BatteryReading { Percent = 67, Charging = true, TimestampUtc = now };
+            f.Owner.BatteryHistory.Record("native:mouse", 88, false, now.AddHours(-6));
+            f.Owner.BatteryHistory.Record("native:mouse", 76, false, now.AddHours(-3));
+            f.Owner.BatteryHistory.Record("native:mouse", 62, false, now.AddHours(-1));
+            f.Owner.BatteryHistory.Record("native:mouse", 67, true, now);
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                form.Opacity = 0;
+                form.Show();
+                Application.DoEvents();
+
+                Check(form.Controls.Find("DeviceSortModeSegments", true).Length == 1, "Devices page exposes sort mode segmented control");
+                Check(form.Controls.Find("DeviceChargingBadge", true).Length == 1, "charging device detail card renders emerald charging badge");
+                Check(form.Controls.Find("DeviceBatteryHistoryChart", true).Length == 1, "Devices page renders interactive battery history chart");
+                using (var bmp = new Bitmap(Math.Max(200, form.Width), Math.Max(200, form.Height))) {
+                    form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                    Check(bmp.Width >= 200 && bmp.Height >= 200, "Devices page with charging glow + history chart paints cleanly");
+                }
+
+                form.SelectPage(ControlCenterPage.Reminders);
+                Application.DoEvents();
+                var lowToggle = form.Controls.Find("LowBatteryNotifyToggle", true)[0] as ControlCenterToggle;
+                var fullToggle = form.Controls.Find("FullChargeNotifyToggle", true)[0] as ControlCenterToggle;
+                var chargeToggle = form.Controls.Find("ChargingNotifyToggle", true)[0] as ControlCenterToggle;
+                var threshSeg = form.Controls.Find("WarningThresholdSegments", true)[0];
+                Check(lowToggle != null && fullToggle != null && chargeToggle != null && threshSeg != null, "Reminders page renders all 3 notification toggles and threshold segments");
+                Check(threshSeg.Enabled == lowToggle.Checked, "threshold segments follow LowBatteryNotifyToggle enabled state");
+                lowToggle.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(lowToggle, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(threshSeg.Enabled == lowToggle.Checked, "toggling LowBatteryNotifyToggle updates threshold enabled state in place");
+
+                form.Close();
+                Application.DoEvents();
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -1094,6 +1196,7 @@ static class ControlCenterTests {
         Run("auto-start toggles for main app and skin plugin", AutoStartToggles);
         Run("audio output global hotkeys: spec, manager, toggle/direct switch, and Control Center UI", AudioOutputGlobalHotkeys);
         Run("high-DPI 150%/200% scaling and dynamic DPI change", HighDpiScalingAndDynamicSwitch);
+        Run("battery history estimator, charge notifier, urgency sort, and dashboard polish", BatteryDashboardAndHistoryPolish);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

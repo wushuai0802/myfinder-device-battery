@@ -186,8 +186,11 @@ namespace AtkBattery {
         [DataMember(Order=38, EmitDefaultValue=false)] public bool SkinPluginAutoStart;
         [DataMember(Order=39)] public bool DpiControlEnabled = true;
         [DataMember(Order=40, EmitDefaultValue=false)] public AudioHotkeySettings AudioHotkeys = new AudioHotkeySettings();
+        [DataMember(Order=41)] public string DeviceSortMode = "manual";
+        [DataMember(Order=42, EmitDefaultValue=false)] public bool ChargingNotifications;
+        [DataMember(Order=43, EmitDefaultValue=false)] public bool FullChargeNotifications;
         [OnDeserializing] void Defaults(StreamingContext context) {
-            Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;
+            Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;DeviceSortMode="manual";
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -218,6 +221,9 @@ namespace AtkBattery {
             copy.SkinPluginAutoStart=SkinPluginAutoStart;
             copy.DpiControlEnabled=DpiControlEnabled;
             copy.AudioHotkeys=AudioHotkeys==null?new AudioHotkeySettings():AudioHotkeys.Clone();
+            copy.DeviceSortMode=DeviceSortMode;
+            copy.ChargingNotifications=ChargingNotifications;
+            copy.FullChargeNotifications=FullChargeNotifications;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -348,6 +354,7 @@ namespace AtkBattery {
             settings.TaskbarOverlay.Normalize();
             if(settings.AudioHotkeys==null)settings.AudioHotkeys=new AudioHotkeySettings();
             settings.AudioHotkeys.Normalize();
+            if(settings.DeviceSortMode!="manual"&&settings.DeviceSortMode!="urgent")settings.DeviceSortMode="manual";
             if(settings.HideTrayIcon&&!AtkBatteryTray.TrayVisibilityPolicy.HasAlternativeSurface(settings))settings.HideTrayIcon=false;
             settings.UpdateInstallDirectory=String.IsNullOrWhiteSpace(settings.UpdateInstallDirectory)?null:settings.UpdateInstallDirectory.Trim();
             if(settings.UpdateInstallDirectory!=null) {
@@ -394,6 +401,9 @@ namespace AtkBattery {
                 while(document.DocumentElement["HideTrayIcon"]!=null&&document.DocumentElement["HideTrayIcon"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideTrayIcon"]);
                 while(document.DocumentElement["UpdateInstallDirectory"]!=null&&document.DocumentElement["UpdateInstallDirectory"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["UpdateInstallDirectory"]);
                 while(document.DocumentElement["AudioHotkeys"]!=null&&document.DocumentElement["AudioHotkeys"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["AudioHotkeys"]);
+                while(document.DocumentElement["DeviceSortMode"]!=null&&document.DocumentElement["DeviceSortMode"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceSortMode"]);
+                while(document.DocumentElement["ChargingNotifications"]!=null&&document.DocumentElement["ChargingNotifications"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["ChargingNotifications"]);
+                while(document.DocumentElement["FullChargeNotifications"]!=null&&document.DocumentElement["FullChargeNotifications"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["FullChargeNotifications"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;
