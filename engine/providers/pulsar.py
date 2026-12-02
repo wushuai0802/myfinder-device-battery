@@ -158,7 +158,7 @@ _GENERIC_RECEIVER_NAMES = frozenset((
     "vgn usb receiver", "2.4g wireless receiver", "2.4g wireless 8k receiver", "wireless receiver",
 ))
 # Exact N9 identities use serial/Bolutek, never the broad ATK mouse fallback.
-ATK_HEADSET_PIDS = {0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6}
+ATK_HEADSET_PIDS = {0x11CA, 0x11CB, 0x1203, 0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6}
 # Dedicated ATK HECHI mouse (FFA0:0002) and HFD keyboard (FF60:0061) PIDs
 # must never enter the broad CompX FF02:0002 fallback.
 ATK_DEDICATED_PIDS = {0x111F, 0x1147, 0x1148, 0x114E, 0x1196}

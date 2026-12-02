@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "id": "crociris_x7",
+  "name": "CROCIRIS X7 8K 2.4G Receiver",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; TaskbarVitals",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (TaskbarVitals crociris.cpp from official WebHID hub, 97% hardware-verified); MyFinder user diagnostics #285/#314/#469 (36F9:AA20 X7 Receiver 8K, FF0A:0001).",
+    "evidence": "36F9:AA20 FF0A:0001 unnumbered 64B payload (65B Windows in/out): read-only output 00 AA 12 00 00, reply 55 12 <len> 00 <charging> <percent> <full> <link>. Link low nibble 1=linked, 0 or percent 0=asleep, percent 1..100 at byte 5, charging at byte 4. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "36F9", "productId": "AA20", "name": "CROCIRIS X7"}
+  ],
+  "collections": [{"usagePage": "FF0A", "usage": "0001"}],
+  "reports": {
+    "input": {"id": "00", "length": 65},
+    "output": {"id": "00", "length": 65}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "00 AA 12 00 00",
+      "timeoutMs": 400,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "55"},
+          {"at": 1, "eq": "12"}
+        ],
+        "asleep": [
+          {"at": 7, "mask": "0F", "eq": "00"},
+          {"at": 5, "eq": "00"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 7, "mask": "0F", "eq": "01"}],
+            "percent": {"at": 5, "min": 1, "max": 100},
+            "charging": {"at": 4, "eq": "01"}
+          }
+        ]
+      }
+    }
+  ]
+}

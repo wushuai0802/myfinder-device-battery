@@ -29,7 +29,10 @@ class HyperXStingerCoreEngineTests(unittest.TestCase):
             for row in index["devices"]
             if row["provider"] == "hyperx_stinger_core"
         }
-        self.assertEqual(indexed, {(0x03F0, 0x0A8E), (0x03F0, 0x0A93), (0x0951, 0x170B)})
+        self.assertEqual(
+            indexed,
+            {(0x03F0, 0x0A8E), (0x03F0, 0x0A93), (0x0951, 0x170B), (0x0951, 0x173F), (0x0951, 0x1740)},
+        )
 
     def test_server_catalog_includes_stinger_core_and_vgn_ry_ms_wired(self):
         index = known_ids.build_index()

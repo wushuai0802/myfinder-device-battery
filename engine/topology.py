@@ -419,7 +419,8 @@ def discover(paths, excluded=(), *, full=False):
                     caps_complete = caps.feature == 65 and info.get("feature_report_sizes") == {"0": 65}
             if (caps_complete
                     and (attrs.vendor, attrs.product) in (
-                        (0x03F0, 0x0A8E), (0x03F0, 0x0A93), (0x0951, 0x170B))
+                        (0x03F0, 0x0A8E), (0x03F0, 0x0A93), (0x0951, 0x170B),
+                        (0x0951, 0x173F), (0x0951, 0x1740))
                     and (caps.page, caps.usage) == (0xFF00, 0x0001)):
                 from battery_hid import byte_report_sizes
                 sizes = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)

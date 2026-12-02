@@ -32,13 +32,18 @@ PIDS = {
     (HP_VID, 0x0A8E): "HyperX Cloud Stinger Core Wireless DTS",
     (HP_VID, 0x0A93): "HyperX Cloud Stinger Core Wireless DTS",
     (KINGSTON_VID, 0x170B): "HyperX Cloud Stinger Core Wireless DTS",
+    (KINGSTON_VID, 0x173F): "HyperX Cloud Core Wireless",
+    (KINGSTON_VID, 0x1740): "HyperX Cloud Core Wireless",
 }
+CLOUD_CORE_PIDS = frozenset({0x173F, 0x1740})
 COLLECTION = (0xFF00, 0x0001)
 REPORT_ID = 0xFF
 MIN_FEATURE_LEN = 32
 MAX_FEATURE_LEN = 128
 
 POLL_WAIT_S = 0.02
+CLOUD_CORE_WAIT_S = 0.015
+CLOUD_CORE_MAX_READS = 4
 HP_MAX_READS = 10
 KINGSTON_MAX_READS = 1
 
@@ -162,6 +167,29 @@ def parse_battery_reply(
     return level, charging, f"about {level}%"
 
 
+def parse_cloud_core_reply(
+    raw: object,
+    expected_length: int,
+) -> Optional[Tuple[Optional[int], bool, str]]:
+    """Parse Kingston Cloud Core Wireless (0951:173F/1740) Avnera voltage reply.
+
+    Returns (level, False, approx), or (None, False, "offline") on mv==0, or None if not a reply.
+    """
+    if not _valid_bytes(raw, expected_length):
+        return None
+    if raw[0] != REPORT_ID or raw[1] != 0x12 or raw[3] != 0xFE:
+        return None
+    if bytes(raw[:len(BATTERY_PREFIX)]) == BATTERY_PREFIX:
+        return None
+    mv = int.from_bytes(bytes((raw[11], raw[12])), "little")
+    if mv == 0:
+        return None, False, "offline"
+    if not MIN_VALID_MV <= mv <= MAX_VALID_MV:
+        return None
+    level = voltage_to_percent(mv, DISCHARGING_MV)
+    return level, False, f"about {level}%"
+
+
 class HyperXStingerCoreProvider(Provider):
     name = "hyperx_stinger_core"
     collection = COLLECTION
@@ -202,7 +230,29 @@ class HyperXStingerCoreProvider(Provider):
 
     def _query(self, dev, info: dict) -> Optional[Tuple[int, bool, str]]:
         vid = info["vendor_id"]
+        pid = info["product_id"]
         feat_len = info["feature_report_length"]
+        if vid == KINGSTON_VID and pid in CLOUD_CORE_PIDS:
+            batt_req = make_request(BATTERY_PREFIX, feat_len)
+            if dev.send_feature_report(batt_req) != len(batt_req):
+                self._diag.append("Stinger Core battery query write short/failed; no retry")
+                return None
+            saw_offline = False
+            for _ in range(CLOUD_CORE_MAX_READS):
+                time.sleep(CLOUD_CORE_WAIT_S)
+                raw = dev.get_feature_report(REPORT_ID, feat_len)
+                parsed = parse_cloud_core_reply(raw, feat_len)
+                if parsed is not None:
+                    if parsed[0] is None:
+                        saw_offline = True
+                        continue
+                    return parsed
+            if saw_offline:
+                self._diag.append("Stinger Core headset disconnected/off; no battery query sent")
+            else:
+                self._diag.append("Stinger Core no valid battery reply within read budget")
+            return None
+
         is_hp = vid == HP_VID
         max_reads = HP_MAX_READS if is_hp else KINGSTON_MAX_READS
 
@@ -290,7 +340,7 @@ class HyperXStingerCoreProvider(Provider):
                         kind="headset",
                         physical_id=physical,
                         connection_known=True,
-                        charging_known=True,
+                        charging_known=not (vid == KINGSTON_VID and pid in CLOUD_CORE_PIDS),
                         verification_level="C",
                     ))
             except (OSError, ValueError):

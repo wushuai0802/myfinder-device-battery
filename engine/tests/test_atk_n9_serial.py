@@ -202,8 +202,11 @@ class AtkN9SerialTests(unittest.TestCase):
         index = known_ids.build_index()
         self.assertNotIn("atk_n9_serial", index["unparsed"])
         rows = [r for r in index["devices"] if r["provider"] == "atk_n9_serial"]
-        self.assertEqual(len(rows), 1)
-        self.assertEqual((rows[0]["vendorId"], rows[0]["productId"], rows[0]["kind"]), (0x373B, 0x1204, "headset"))
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(
+            {(r["vendorId"], r["productId"], r["kind"]) for r in rows},
+            {(0x373B, pid, "headset") for pid in (0x1204, 0x1203, 0x11CB, 0x11CA)},
+        )
         self.assertEqual(
             server.recognized_candidate_count("atk_n9_serial", [{"vendor_id": 0x373B, "product_id": 0x1204}]),
             1,

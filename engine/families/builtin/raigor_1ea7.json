@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "id": "raigor_1ea7",
+  "name": "1EA7 2.4G Wireless Mouse",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "battery-hub; TaskbarVitals",
+    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (TaskbarVitals raigor.cpp, hardware-checked on 1EA7:0066, 0064 listed); MyFinder user diagnostics #224/#299/#620/#732/#787/#816/#1198/#1211 (FFB5:0001).",
+    "evidence": "1EA7:0066/0064 FFB5:0001 report B5 (8B in/out). Passive listen first for unsolicited heartbeat B5 67 .. .. .. .. <state> <percent>; if quiet, read-only B5 05 register dump returning B5 05 94 04 .. <percent@6> (1..100). Charging unknown; Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "1EA7", "productId": "0066", "name": "2.4G 无线鼠标（1EA7）"},
+    {"vendorId": "1EA7", "productId": "0064", "name": "2.4G 无线鼠标（1EA7）"}
+  ],
+  "collections": [{"usagePage": "FFB5", "usage": "0001"}],
+  "reports": {
+    "input": {"id": "B5", "length": 8},
+    "output": {"id": "B5", "length": 8}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "heartbeat-listen",
+      "transport": "listen",
+      "timeoutMs": 250,
+      "maxReads": 8,
+      "reply": {
+        "length": 8,
+        "match": [
+          {"at": 0, "eq": "B5"},
+          {"at": 1, "eq": "67"}
+        ],
+        "percent": {"at": 7, "min": 1, "max": 100}
+      }
+    },
+    {
+      "name": "register-query",
+      "transport": "output",
+      "request": "B5 05 00 00 00 00 00 00",
+      "timeoutMs": 400,
+      "maxReads": 16,
+      "reply": {
+        "length": 8,
+        "match": [
+          {"at": 0, "eq": "B5"}
+        ],
+        "variants": [
+          {
+            "when": [
+              {"at": 1, "eq": "05"},
+              {"at": 2, "eq": "94"}
+            ],
+            "percent": {"at": 6, "min": 1, "max": 100}
+          },
+          {
+            "when": [
+              {"at": 1, "eq": "67"}
+            ],
+            "percent": {"at": 7, "min": 1, "max": 100}
+          }
+        ]
+      }
+    }
+  ]
+}

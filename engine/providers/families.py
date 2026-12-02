@@ -30,6 +30,7 @@ DPI_MAX_FAILURES = 3   # consecutive failed DPI reads before DPI is left alone f
 _ACTIVE_COOLDOWN_SECONDS = {
     ("razer_blackshark_v3_pro_rx", "battery-query"): 60.0,
     ("razer_blackshark_v3_pro_xbox_rx", "battery-query"): 60.0,
+    ("razer_blackshark_v3", "battery-query"): 60.0,
 }
 _FORCE_UNLOCK_MIN_SECONDS = 30.0
 
