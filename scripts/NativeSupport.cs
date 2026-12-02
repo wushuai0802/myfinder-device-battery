@@ -21,6 +21,27 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out NativeRect rect);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] static extern short GetKeyState(int key);
+        [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr instance,IntPtr name);
+        [DllImport("user32.dll")] static extern IntPtr SetCursor(IntPtr handle);
+        static readonly Cursor systemHandCursor=LoadSystemHandCursor();
+        static Cursor LoadSystemHandCursor() {
+            try {
+                // .NET Framework 4.x Cursors.Hand loads an embedded 32x32 1-bit hand.cur that does not scale on HiDPI;
+                // IDC_HAND (32649) returns the shared OS cursor scaled by Windows per-monitor DPI & pointer size.
+                // Cursor(IntPtr) is non-owning in .NET Framework (ownHandle=false) and never calls DestroyCursor.
+                IntPtr handle=LoadCursor(IntPtr.Zero,new IntPtr(32649));
+                if(handle!=IntPtr.Zero)return new Cursor(handle);
+            } catch(DllNotFoundException){} catch(EntryPointNotFoundException){}
+            return Cursors.Hand;
+        }
+        internal static Cursor HandCursor {get{return systemHandCursor;}}
+        internal static bool SetSystemHandCursor() {
+            try {
+                IntPtr handle=LoadCursor(IntPtr.Zero,new IntPtr(32649));
+                if(handle!=IntPtr.Zero){SetCursor(handle);return true;}
+            } catch(DllNotFoundException){} catch(EntryPointNotFoundException){}
+            return false;
+        }
         internal static bool IsLeftButtonPressed(){return (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped?2:1)&0x8000)!=0;}
         internal static bool IsWinKeyPressed(){return (GetKeyState(0x5B)&0x8000)!=0||(GetKeyState(0x5C)&0x8000)!=0;}
         public static void EnableDpiAwareness() {
@@ -128,5 +149,14 @@ namespace AtkBatteryTray {
             registration=ThreadPool.RegisterWaitForSingleObject(signal,delegate {callback();},null,Timeout.Infinite,false);
         }
         public void Dispose(){if(registration!=null)registration.Unregister(null);signal.Dispose();}
+    }
+    internal sealed class NativeLinkLabel:LinkLabel {
+        protected override void WndProc(ref Message m) {
+            if(m.Msg==0x0020&&OverrideCursor!=null&&OverrideCursor.Handle==Cursors.Hand.Handle&&NativeDisplay.SetSystemHandCursor()){
+                m.Result=new IntPtr(1);
+                return;
+            }
+            base.WndProc(ref m);
+        }
     }
 }

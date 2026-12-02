@@ -4,12 +4,14 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using AtkBattery;
 using AtkBatteryTray;
 
 static class ControlCenterTests {
+    [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr instance, IntPtr name);
     const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     static int checks, failures;
     static string output;
@@ -1018,6 +1020,9 @@ static class ControlCenterTests {
     }
 
     static void HighDpiScalingAndDynamicSwitch() {
+        IntPtr osHand = LoadCursor(IntPtr.Zero, new IntPtr(32649));
+        Check(osHand != IntPtr.Zero && NativeDisplay.HandCursor != null && NativeDisplay.HandCursor.Handle == osHand,
+            "NativeDisplay.HandCursor uses the OS DPI-aware IDC_HAND handle instead of legacy 1-bit WinForms Cursors.Hand");
         var min200 = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 2880, 1728), 2.0f);
         Check(min200.Width == 1720 && min200.Height == 1160, "200% DPI on 2880x1728 resolves 1720x1160 minimum size");
         var min200Tight = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 1920, 1032), 2.0f);
@@ -1043,6 +1048,8 @@ static class ControlCenterTests {
                     var updateBtn = form.Controls.Find("CheckUpdatesButton", true)[0] as ControlCenterButton;
                     var hkBtn = form.Controls.Find("AudioHotkeyToggleButton", true)[0] as ControlCenterButton;
                     Check(autoToggle != null && autoToggle.Width == 80 && autoToggle.Height == 44, "ControlCenterToggle scales to 80x44 under 192 DPI");
+                    Check(autoToggle.Cursor == NativeDisplay.HandCursor && updateBtn.Cursor == NativeDisplay.HandCursor && hkBtn.Cursor == NativeDisplay.HandCursor,
+                        "interactive Control Center controls use OS DPI-aware NativeDisplay.HandCursor");
                     Check(updateBtn != null && updateBtn.Height == ControlCenterTokens.ButtonHeight * 2, "ControlCenterButton scales to 2x height under 192 DPI");
                     Check(hkBtn != null && hkBtn.Height == ControlCenterTokens.ButtonHeight * 2 && hkBtn.Width >= 236, "AudioHotkeyToggleButton scales to 2x height and min-width under 192 DPI");
 

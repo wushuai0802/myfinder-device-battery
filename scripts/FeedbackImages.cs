@@ -585,7 +585,7 @@ namespace AtkBatteryTray {
             int t,idx;HitTestPoint(e.Location,out t,out idx);
             if(t!=hoverTarget||idx!=hoverIndex){
                 hoverTarget=t;hoverIndex=idx;
-                Cursor=t!=0?Cursors.Hand:Cursors.Default;
+                Cursor=t!=0?NativeDisplay.HandCursor:Cursors.Default;
                 Invalidate();
             }
         }
