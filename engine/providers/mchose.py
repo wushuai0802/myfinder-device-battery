@@ -138,12 +138,32 @@ A5_ULTRA_REPLY_HEADERS = (0x0001, A5_ULTRA_VID)
 V3_VID, V3_PID = 0x3837, 0x1018
 V7_VID, V7_PID = 0x3837, 0x101D
 V7_NAME = "MCHOSE V7 Pro"
-# M HUB maps 16446 (wired) and 4125 (receiver) to V7 Pro. Only the receiver is enabled.
+# M HUB newMouseFilters (Report 0x4D 64B readDeviceInfo 0x0900):
+# A5 V3 / A7 V3 / K5 Ultra (#1587/#1588) / K7 V2 / R7 Ultra / V7 Pro / G3 V3.
 V3_PIDS = {
     0x1018: "MCHOSE A7 V3 Pro (V3 8K 接收器)",
     0x1014: "MCHOSE A7 V3 Ultra+",  # Fallback; #276 verified this model, not every 1014.
     0x1016: "MCHOSE V3 1K 接收器",
+    0x101C: "MCHOSE V3 鼠标接收器",
     0x101D: "MCHOSE V7 Pro",
+    0x4026: "MCHOSE V3 鼠标",
+    0x4027: "MCHOSE V3 鼠标",
+    0x4028: "MCHOSE V3 鼠标",
+    0x4029: "MCHOSE V3 鼠标",
+    0x402A: "MCHOSE V3 鼠标",
+    0x4030: "MCHOSE V3 鼠标",
+    0x4031: "MCHOSE V3 鼠标",
+    0x4032: "MCHOSE V3 鼠标",
+    0x4033: "MCHOSE V3 鼠标",
+    0x4034: "MCHOSE V3 鼠标",
+    0x4035: "MCHOSE V3 鼠标",
+    0x4037: "MCHOSE V3 鼠标",
+    0x4038: "MCHOSE K5 Ultra",
+    0x403A: "MCHOSE V3 鼠标",
+    0x403B: "MCHOSE V3 鼠标",
+    0x403D: "MCHOSE V3 鼠标",
+    0x403E: "MCHOSE V3 鼠标",
+    0x4041: "MCHOSE V3 鼠标",
 }
 # The Ultra+ may enumerate with the 1014 receiver PID instead of the 1018 one and
 # then reconstructs the same 4D/64 Windows descriptor as its 1018 sibling: two
@@ -1535,7 +1555,7 @@ class MchoseProvider(Provider):
                 self._note_v3(f"[MCHOSE] 3837:{pid:04x} V3 power reader (C / 待实机验证)")
                 self._names[key] = next(((d.get("product_string") or "").strip()
                                          for d in ifaces if (d.get("product_string") or "").strip()),
-                                       V3_PIDS[pid] if pid in (0x1014, 0x1016) else "MCHOSE V3 8K 接收器")
+                                        "MCHOSE V3 8K 接收器" if pid == V3_PID else V3_PIDS.get(pid, "MCHOSE V3 8K 接收器"))
                 info = self._pick_v3(ifaces)
                 if info is None:
                     self._last.pop(key, None)

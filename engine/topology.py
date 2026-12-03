@@ -10,6 +10,8 @@ from __future__ import annotations
 import ctypes as c
 import os
 import re
+import threading
+import time
 
 
 class _Guid(c.Structure):
@@ -112,6 +114,106 @@ class _Attributes(c.Structure):
 
 
 _descriptor_cache = {}
+
+# Per-path Win32 HID probe circuit breaker: a single stalled USB device (e.g.
+# 36B0:3002 taking 3 x 5 s = 15 s per interface on HidD_Get*String) must never
+# exhaust the 6 s topology budget and starve all other HID devices on the PC.
+PATH_PROBE_TIMEOUT_S = 0.8
+STRING_SHORTCIRCUIT_S = 0.4
+STALL_COOLDOWN_S = 300.0
+_MAX_INFLIGHT_STALL_THREADS = 4
+_stalled_devices: dict[tuple[int, int], float] = {}
+_stalled_threads: list[threading.Thread] = []
+_VID_PID_RE = re.compile(r"vid[_&]([0-9a-f]{4,8}).*?pid[_&]([0-9a-f]{4})", re.I)
+
+
+def _path_vid_pid(path: str):
+    match = _VID_PID_RE.search(path)
+    if not match:
+        return None
+    return int(match[1][-4:], 16), int(match[2], 16)
+
+
+def _active_stalled_pairs(now=None) -> set[tuple[int, int]]:
+    current = time.monotonic() if now is None else now
+    expired = [pair for pair, until in _stalled_devices.items() if current >= until]
+    for pair in expired:
+        _stalled_devices.pop(pair, None)
+    return set(_stalled_devices)
+
+
+def stalled_device_ids(now=None) -> list[str]:
+    """Return active quarantined VID:PID tags (e.g. '36B0:3002'), sorted."""
+    return [f"{vid:04X}:{pid:04X}" for vid, pid in sorted(_active_stalled_pairs(now))]
+
+
+def mark_stalled_devices(ids, *, now=None, cooldown: float = STALL_COOLDOWN_S) -> None:
+    """Seed per-VID:PID stall cooldowns (e.g. carried over after child restart)."""
+    current = time.monotonic() if now is None else now
+    until = current + cooldown
+    for item in ids or ():
+        if isinstance(item, tuple) and len(item) == 2 and all(type(x) is int for x in item):
+            _stalled_devices[(item[0] & 0xFFFF, item[1] & 0xFFFF)] = max(_stalled_devices.get((item[0] & 0xFFFF, item[1] & 0xFFFF), 0.0), until)
+        elif isinstance(item, str):
+            m = re.fullmatch(r"([0-9a-f]{4}):([0-9a-f]{4})", item.strip(), re.I)
+            if m:
+                pair = (int(m[1], 16), int(m[2], 16))
+                _stalled_devices[pair] = max(_stalled_devices.get(pair, 0.0), until)
+
+
+def clear_stalled_devices() -> None:
+    _stalled_devices.clear()
+
+
+def prune_absent_stalled(paths) -> None:
+    """Drop stalled VID:PID entries whose paths are no longer present (unplug/replug recovery)."""
+    if paths is None or not _stalled_devices:
+        return
+    present_pairs = {vp for p in paths if (vp := _path_vid_pid(p)) is not None}
+    for pair in list(_stalled_devices):
+        if pair not in present_pairs:
+            _stalled_devices.pop(pair, None)
+
+
+def _run_bounded_probe(probe_fn, timeout_s: float = PATH_PROBE_TIMEOUT_S, on_abandon=None):
+    """Run one Win32 path probe in a bounded daemon thread; return (completed, value, error).
+
+    If the probe outlives timeout_s, `abandoned` is set under a lock so that when
+    the blocked OS call eventually returns, `on_abandon(value)` frees any handles.
+    """
+    _stalled_threads[:] = [t for t in _stalled_threads if t.is_alive()]
+    if len(_stalled_threads) >= _MAX_INFLIGHT_STALL_THREADS:
+        raise OSError("topology_probe_pool_saturated")
+    lock = threading.Lock()
+    state = {"done": False, "abandoned": False, "value": None, "error": None}
+
+    def worker():
+        val = None
+        err = None
+        try:
+            val = probe_fn()
+        except BaseException as exc:  # pragma: no cover - surfaced to caller
+            err = exc
+        release_later = False
+        with lock:
+            state["done"] = True
+            if state["abandoned"]:
+                release_later = True
+            else:
+                state["value"] = val
+                state["error"] = err
+        if release_later and on_abandon is not None and val is not None:
+            on_abandon(val)
+
+    thread = threading.Thread(target=worker, daemon=True, name="hid-topology-probe")
+    thread.start()
+    thread.join(timeout=timeout_s)
+    with lock:
+        if not state["done"]:
+            state["abandoned"] = True
+            _stalled_threads.append(thread)
+            return False, None, None
+        return True, state["value"], state["error"]
 _descriptor_paths = None
 
 
@@ -294,8 +396,11 @@ def discover(paths, excluded=(), *, full=False):
         getattr(hid, getter).restype = c.c_ubyte
     inventory = []
     for path in selected_paths:
-        match = re.search(r"vid[_&]([0-9a-f]{4,8}).*?pid[_&]([0-9a-f]{4})", path, re.I)
-        if match and (int(match[1][-4:], 16), int(match[2], 16)) in excluded:
+        vp = _path_vid_pid(path)
+        if vp is not None and vp in excluded:
+            _descriptor_cache.pop(path, None)
+            continue
+        if vp is not None and vp in _active_stalled_pairs():
             _descriptor_cache.pop(path, None)
             continue
         if (not full or _a5v2_path_identity(path) == (0x3837, 0x100C)
@@ -311,32 +416,81 @@ def discover(paths, excluded=(), *, full=False):
                 continue
             inventory.append(dict(cached))
             continue
-        handle = kernel.CreateFileW(path, 0, 3, None, 3, 0, None)
-        if handle in (None, c.c_void_p(-1).value):
+
+        def _probe_current_path(target_path=path):
+            handle = kernel.CreateFileW(target_path, 0, 3, None, 3, 0, None)
+            if handle in (None, c.c_void_p(-1).value):
+                return None, False
+            data = c.c_void_p()
+            string_stalled = False
+            try:
+                attrs = _Attributes()
+                attrs.size = c.sizeof(attrs)
+                if not hid.HidD_GetAttributes(handle, c.byref(attrs)) or (attrs.vendor, attrs.product) in excluded:
+                    return None, False
+                iface = re.search(r"&mi_([0-9a-f]{2})", target_path, re.I)
+                info = {"path": target_path.encode("utf-8"), "vendor_id": attrs.vendor,
+                        "product_id": attrs.product, "release_number": attrs.release,
+                        "interface_number": int(iface[1], 16) if iface else -1,
+                        "usage_page": 0, "usage": 0}
+                caps_complete = False
+                if hid.HidD_GetPreparsedData(handle, c.byref(data)):
+                    caps = Caps()
+                    if hid.HidP_GetCaps(data, c.byref(caps)) == 0x00110000:
+                        info.update(usage_page=caps.page, usage=caps.usage,
+                                    input_report_length=caps.input, output_report_length=caps.output)
+                        caps_complete = True
+                for field, getter in (("product_string", "HidD_GetProductString"),
+                                      ("manufacturer_string", "HidD_GetManufacturerString"),
+                                      ("serial_number", "HidD_GetSerialNumberString")):
+                    if string_stalled:
+                        info[field] = ""
+                        continue
+                    t0 = time.monotonic()
+                    value = c.create_unicode_buffer(256)
+                    ok = bool(getattr(hid, getter)(handle, value, c.sizeof(value)))
+                    info[field] = value.value if ok else ""
+                    if not ok and time.monotonic() - t0 >= STRING_SHORTCIRCUIT_S:
+                        string_stalled = True
+                return (info, caps_complete, attrs, caps if caps_complete else None, handle, data), string_stalled
+            except (OSError, ValueError):
+                if data.value:
+                    hid.HidD_FreePreparsedData(data)
+                kernel.CloseHandle(handle)
+                if _a5v2_path_identity(target_path) != (0x3837, 0x100C):
+                    raise
+                return None, False
+            except BaseException:
+                if data.value:
+                    hid.HidD_FreePreparsedData(data)
+                kernel.CloseHandle(handle)
+                raise
+
+        def _release_abandoned(result_pair):
+            abandoned_payload = result_pair[0] if isinstance(result_pair, tuple) and result_pair else None
+            if abandoned_payload is not None:
+                _info, _cc, _attrs, _caps, ab_handle, ab_data = abandoned_payload
+                if ab_data.value:
+                    hid.HidD_FreePreparsedData(ab_data)
+                kernel.CloseHandle(ab_handle)
+
+        completed, probe_result, probe_error = _run_bounded_probe(
+            _probe_current_path, on_abandon=_release_abandoned
+        )
+        if not completed:
+            if vp is not None:
+                mark_stalled_devices((vp,))
+            _descriptor_cache.pop(path, None)
             continue
-        data = c.c_void_p()
+        if probe_error is not None:
+            raise probe_error
+        payload, string_stalled = probe_result
+        if string_stalled and vp is not None:
+            mark_stalled_devices((vp,))
+        if payload is None:
+            continue
+        info, caps_complete, attrs, caps, handle, data = payload
         try:
-            attrs = _Attributes()
-            attrs.size = c.sizeof(attrs)
-            if not hid.HidD_GetAttributes(handle, c.byref(attrs)) or (attrs.vendor, attrs.product) in excluded:
-                continue
-            iface = re.search(r"&mi_([0-9a-f]{2})", path, re.I)
-            info = {"path": path.encode("utf-8"), "vendor_id": attrs.vendor,
-                    "product_id": attrs.product, "release_number": attrs.release,
-                    "interface_number": int(iface[1], 16) if iface else -1,
-                    "usage_page": 0, "usage": 0}
-            caps_complete = False
-            if hid.HidD_GetPreparsedData(handle, c.byref(data)):
-                caps = Caps()
-                if hid.HidP_GetCaps(data, c.byref(caps)) == 0x00110000:
-                    info.update(usage_page=caps.page, usage=caps.usage,
-                                input_report_length=caps.input, output_report_length=caps.output)
-                    caps_complete = True
-            for field, getter in (("product_string", "HidD_GetProductString"),
-                                  ("manufacturer_string", "HidD_GetManufacturerString"),
-                                  ("serial_number", "HidD_GetSerialNumberString")):
-                value = c.create_unicode_buffer(256)
-                info[field] = value.value if getattr(hid, getter)(handle, value, c.sizeof(value)) else ""
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
                     == (0x3837, 0x100C, 0xFF01, 0x0001)
                     and info["product_string"].strip() == "MCHOSE A5 V2 Ultra"):
@@ -612,6 +766,11 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3837, 0x1018, 0xFF0B, 0x00C4),
                     (0x3837, 0x1014, 0xFF01, 0x0001),
                     (0x3837, 0x1016, 0xFF01, 0x0001),
+                    *((0x3837, pid, page, usage)
+                      for pid in (0x101C, 0x4026, 0x4027, 0x4028, 0x4029, 0x402A, 0x4030, 0x4031,
+                                  0x4032, 0x4033, 0x4034, 0x4035, 0x4037, 0x4038, 0x403A, 0x403B,
+                                  0x403D, 0x403E, 0x4041)
+                      for page, usage in ((0xFF01, 0x0001), (0xFF0B, 0x00C4))),
                     (0x373B, 0x11DC, 0xFF05, 0x0001),
                     (0x373B, 0x1216, 0xFF05, 0x0001),
                     (0x373B, 0x12F5, 0xFF05, 0x0001),
@@ -656,6 +815,10 @@ def discover(paths, excluded=(), *, full=False):
                         (0x35D8, 0x0133), (0x3837, 0x1018), (0x3837, 0x101D),
                         (0x3837, 0x1014),
                         (0x3837, 0x1016),
+                        *((0x3837, pid) for pid in (
+                            0x101C, 0x4026, 0x4027, 0x4028, 0x4029, 0x402A, 0x4030, 0x4031,
+                            0x4032, 0x4033, 0x4034, 0x4035, 0x4037, 0x4038, 0x403A, 0x403B,
+                            0x403D, 0x403E, 0x4041)),
                         (0x373B, 0x11DC), (0x373B, 0x1216), (0x373B, 0x12F5),
                         (0x41E4, 0x2001), (0x41E4, 0x2004), (0x3554, 0xFA09), (0x3554, 0xFB26),
                         (0x3554, 0xFB3E), (0x3554, 0xFB49),
@@ -1218,6 +1381,65 @@ def discover(paths, excluded=(), *, full=False):
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and info.get("feature_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                        (0x260D, 0x1131, 0x000C, 0x0001),
+                        (0x260D, 0x0037, 0x000C, 0x0001))
+                    and caps.feature == 65):
+                # Dareu HS/TG dongles (A980/A980Pro 260D:1131 & A98 260D:0037, #1420):
+                # prove 65B Feature report 0x0A / 0x00 on 000C:0001.
+                from battery_hid import byte_report_sizes
+                sizes = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                info.update(feature_report_length=caps.feature, feature_report_sizes=sizes)
+                if sizes:
+                    info["feature_report_proof"] = "caps"
+                else:
+                    _descriptor_fallback(info, caps, ("feature",))
+                caps_complete = info.get("feature_report_sizes") is not None
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x260D, 0x2033, 0x008C, 0x0001)
+                    and caps.input == 64):
+                # Dareu EH925 Ultra headset (260D:2033, #1420): prove passive Input 02/64B.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                if info.get("input_report_sizes") is None:
+                    _descriptor_fallback(info, caps, ("input",))
+                caps_complete = info.get("input_report_sizes") is not None
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                        (0x372E, 0x106C, 0xFF60, 0x0061),
+                        (0x372E, 0x10B0, 0xFF60, 0x0061))
+                    and caps.input == caps.output == 20):
+                # EWEADN X98 Pro 2.4G 8K receiver: prove 20B bidirectional Report 0x09.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                        (0x37D7, 0x2401, 0xFFA0, 0x0001),
+                        (0x37D7, 0x2502, 0xFFA0, 0x0001))
+                    and 32 <= caps.input <= 65 and 32 <= caps.output <= 65):
+                # Flydigi Vader 4/5 Pro (2401, #1596) & APEX 6 (2502): prove unnumbered FFA0:0001.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x2DC8, 0x310B, 0xFF7A, 0x0001)
+                    and caps.input >= 24 and caps.output >= 8):
+                # 8BitDo Ultimate 2 2.4G dongle (310B): prove Output 0x81 and Input 0x02.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and info.get("input_report_length") is None
+                    and attrs.vendor == 0x2DC8
+                    and attrs.product in (0x6012, 0x6011, 0x202F)
+                    and (caps.page, caps.usage) in ((0x0001, 0x0005), (0x0001, 0x0004))
+                    and caps.input >= 15):
+                # 8BitDo Ultimate 2/3 D-Input passive gamepad: expose HidP InputReportByteLength.
+                info["input_report_length"] = caps.input
             if (caps_complete and info.get("feature_report_length") is None
                     and (caps.page, caps.usage) == (0xFF01, 0x0001)
                     and (attrs.vendor == 0x5253

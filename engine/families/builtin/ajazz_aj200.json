@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "id": "ajazz_aj200",
+  "name": "AJAZZ AJ200 / AJ200P (NL AI)",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; OpenMouse mouse-protocol; Wireless-Device-Battery-Monitor",
+    "url": "https://github.com/battery-hub/battery-hub/blob/aa5a0840/src/main/hid/drivers/table.js",
+    "revision": "aa5a0840",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@aa5a0840 table.js (OpenMouse docs/ajazz-aj200p.md checked on 363C:ED1C, Wireless-Device-Battery-Monitor ajazz_aj200p.rs, same 0B 13 HECHI layout).",
+    "evidence": "363C:ED00..FC26 FFA0:0002 numbered 64B Report 0B: read-only output 0B 13 00 returns 0A/0B 13 <len>=18 00 ... charging@17, percent@18 (1..100), receiverFlag@20 (1=receiver wireless). Grade C pending MyFinder user validation."
+  },
+  "devices": [
+    {"vendorId": "363C", "productId": "ED00", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "ED05", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "ED08", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "ED0A", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "ED0C", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "ED1C", "name": "AJAZZ AJ200P"},
+    {"vendorId": "363C", "productId": "ED1E", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "ED26", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "FC08", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "FC0A", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "FC0C", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "FC1C", "name": "AJAZZ AJ200P"},
+    {"vendorId": "363C", "productId": "FC1E", "name": "AJAZZ AJ200"},
+    {"vendorId": "363C", "productId": "FC26", "name": "AJAZZ AJ200"}
+  ],
+  "collections": [{"usagePage": "FFA0", "usage": "0002"}],
+  "reports": {
+    "input": {"id": "0B", "length": 64},
+    "output": {"id": "0B", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "0B 13 00",
+      "timeoutMs": 500,
+      "maxReads": 12,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "mask": "FE", "eq": "0A"},
+          {"at": 1, "eq": "13"},
+          {"at": 3, "eq": "00"}
+        ],
+        "asleep": [
+          {"at": 18, "eq": "00"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 20, "eq": "01"}],
+            "percent": {"at": 18, "min": 1, "max": 100}
+          },
+          {
+            "when": [{"at": 20, "eq": "00"}],
+            "percent": {"at": 18, "min": 1, "max": 100},
+            "charging": {"at": 17, "eq": "01"}
+          }
+        ]
+      }
+    }
+  ]
+}

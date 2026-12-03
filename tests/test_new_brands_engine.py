@@ -29,9 +29,9 @@ class NewBrandsBridgeTests(unittest.TestCase):
                 self.assertEqual(server.PROVIDER_VIDS[factory.name], (factory.vid,))
                 self.assertEqual(verification_for(factory.name)[0], "C")
                 self.assertNotIn(factory.name, index["unparsed"])
-                row, = [r for r in index["devices"] if r["provider"] == factory.name]
-                self.assertEqual((row["vendorId"], row["productId"], row["kind"]),
-                                 (factory.vid, next(iter(factory.pids)), factory.kind))
+                rows = [r for r in index["devices"] if r["provider"] == factory.name]
+                self.assertEqual({(r["vendorId"], r["productId"], r["kind"]) for r in rows},
+                                 {(factory.vid, pid, factory.kind) for pid in factory.pids})
 
     def test_public_approximation_charging_and_verification(self):
         for module, factory in CASES:
