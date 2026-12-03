@@ -43,8 +43,6 @@ static class CardsFeedbackTests {
         string sleeping=idle>0&&failures==0?idle+" 台设备暂未取得读数":null;
         Check(owner.GenericFailureCount==failures&&owner.GenericIdleCount==idle,"idle and failed readers are counted separately");
         Check(owner.GenericHealthSummary==failed&&owner.GenericIdleSummary==sleeping,"only failures populate reader health and take precedence over idle");
-        var rows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Diagnostics,VisibleChoices=100},false);
-        Check(rows.Exists(delegate(PopupControl row){return row.Text=="读取器健康"&&row.Value==(failed??sleeping);})==(failed!=null||sleeping!=null),"status page shows failure first, otherwise idle");
         Check(owner.DiagnosticSummary().Contains("\r\n读取健康："+(failed??sleeping??"正常")+"\r\n"),"diagnostic health text distinguishes idle from failure");
         Check(owner.BuildStatusJson().Contains("\"readerHealth\":\""+(failed??"")+"\",\"readerFailures\":"+failures+",\"readerIdle\":"+idle+","),"status JSON keeps reader health/failures separate from idle");
         string reason=failed!=null?"部分读取器暂不可用":sleeping!=null?"设备暂未取得读数":"尚未连接兼容设备";
@@ -107,14 +105,14 @@ static class CardsFeedbackTests {
                     Check(banner!=null&&banner.Enabled&&!banner.Information,layoutName+" exposes the health text as an action");
                     var clicked=PopupPages.Hit(controls,new PointF(banner.Rect.X+2,banner.Rect.Y+2));
                     Call(window,"PerformAction",clicked);
-                    Check(navigation.Page==PopupPage.Diagnostics,layoutName+" health text opens diagnostics on click");
-                    Call(window,"Back");
+                    Check(owner.ActiveControlCenter!=null&&owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Diagnostics,layoutName+" health text opens Control Center diagnostics on click");
+                    owner.ActiveControlCenter.Close();
                     controls=(List<PopupControl>)Call(window,"ControlsForPage");
                     banner=controls.Find(delegate(PopupControl control){return control.Text==owner.GenericHealthSummary;});
                     Call(window,"FocusControl",banner);
                     Call(window,"ProcessCmdKey",new System.Windows.Forms.Message(),System.Windows.Forms.Keys.Enter);
-                    Check(navigation.Page==PopupPage.Diagnostics,layoutName+" keyboard action opens diagnostics");
-                    Call(window,"Back");
+                    Check(owner.ActiveControlCenter!=null&&owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Diagnostics,layoutName+" keyboard action opens Control Center diagnostics");
+                    owner.ActiveControlCenter.Close();
                     controls=(List<PopupControl>)Call(window,"ControlsForPage");
                     Check(controls.Exists(delegate(PopupControl control){return control.Id==0&&control.Text=="立即同步全部设备";}),layoutName+" retains refresh action 0");
                 }
@@ -167,11 +165,9 @@ static class CardsFeedbackTests {
             Check(!owner.BuildStatusJson().Contains("Old Mouse")&&!owner.BuildStatusJson().Contains("suppressed"),"suppression stays out of status.json");
             var policy=new LowBatteryPolicy();int alerts=0;for(int i=0;i<2;i++)foreach(var d in owner.WirelessDevices)if(policy.Observe(d.Id,WirelessLayout.View(d),true))alerts++;
             Check(alerts==1&&!policy.IsLatched(B),"only visible current card alerts once");
-            var rows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Diagnostics,VisibleChoices=100},false);
-            int copy=rows.FindIndex(delegate(PopupControl row){return row.Id==250;});
-            Check(copy>=0&&rows[copy+1].Text=="反馈问题","feedback form immediately follows copy diagnostics");
-            var page=new PopupNavigation {Page=PopupPage.Diagnostics,Offset=100};rows=PopupPages.Build(owner,page,false);
-            Check(rows.Exists(delegate(PopupControl row){return row.Id==258;}),"feedback is reachable on final diagnostics page");
+            var rows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.More,VisibleChoices=100},false);
+            Check(rows.Exists(delegate(PopupControl row){return row.Id==202&&row.Text=="诊断与反馈";}),"slim popup More menu routes diagnostics & feedback to Control Center");
+            var page=new PopupNavigation {Page=PopupPage.More};rows=PopupPages.Build(owner,page,false);
             if(args.Length>0){var size=PopupPages.SizeFor(rows);using(var bitmap=new Bitmap(size.Width,size.Height))using(var graphics=Graphics.FromImage(bitmap)){PopupPages.Paint(graphics,owner,page,rows,false,-1,-1,-1);bitmap.Save(Path.Combine(Path.GetFullPath(args[0]),"feedback-page.png"));}}
             var report=owner.CreateFeedbackReport();string full=report.FullText;
             Check(full.Contains("Raw 中文 & # Mouse")&&full.Contains(AppRuntime.Version)&&full.Contains("Windows"),"raw name and versions are included");

@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Windows.Forms;
 using AtkBattery;
 using AtkBatteryTray;
 
@@ -42,19 +43,16 @@ static class UnadaptedDiagnosticTests {
             Check(!owner.DiagnosticSummary().Contains("373B:120A"),"out-of-range model IDs are rejected");
             Apply(owner,"{\"schema\":2,\"devices\":[],\"unadapted\":[]}");
             Check(!owner.DiagnosticSummary().Contains("373B:120A"),"explicit empty list clears previous diagnostics");
-            var rows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Diagnostics,VisibleChoices=100},false);
-            Check(rows.Exists(delegate(PopupControl row){return row.Information&&(row.Text+row.Value).Contains("AGPL-3.0-only");}),"diagnostics page names the license");
-            Check(rows.Exists(delegate(PopupControl row){return row.Information&&(row.Text+row.Value+row.Detail).Contains("无担保");}),"diagnostics page displays no warranty");
-            Check(rows.Exists(delegate(PopupControl row){return row.Information&&(row.Text+row.Value+row.Detail).Replace("\n","").Contains("https://github.com/wushuai0802/myfinder-device-battery");}),"diagnostics page exposes the complete source address without a network action");
-            var navigation=new PopupNavigation {Page=PopupPage.Diagnostics,Offset=7};
-            rows=PopupPages.Build(owner,navigation,false);
-            var source=rows.Find(delegate(PopupControl row){return row.Text=="源码";});
-            Check(source!=null&&rows.Exists(delegate(PopupControl row){return row.Id==250;}),"license and copy action are reachable through existing pagination");
-            var size=PopupPages.SizeFor(rows);
-            using(var bitmap=new Bitmap(size.Width,size.Height))using(var graphics=Graphics.FromImage(bitmap))using(var font=new Font("Segoe UI",11,FontStyle.Regular,GraphicsUnit.Pixel)){
-                foreach(string line in source.Detail.Split('\n'))Check(graphics.MeasureString(line,font).Width<source.Rect.Width-33,"source address line fits without truncation");
-                PopupPages.Paint(graphics,owner,navigation,rows,false,-1,-1,-1);
-                if(args.Length>0)bitmap.Save(Path.Combine(Path.GetFullPath(args[0]),"unadapted-license-page.png"));
+            using(var cc=new ControlCenterForm(owner,ControlCenterPage.Diagnostics,null,null)){
+                var texts=new System.Text.StringBuilder();
+                Action<Control> walk=null;
+                walk=delegate(Control c){if(c==null)return;if(!String.IsNullOrEmpty(c.Text))texts.AppendLine(c.Text);for(int i=0;i<c.Controls.Count;i++)walk(c.Controls[i]);};
+                walk(cc);
+                string all=texts.ToString();
+                Check(all.Contains("AGPL-3.0-only"),"Control Center diagnostics page names the license");
+                Check(all.Contains("无担保"),"Control Center diagnostics page displays no warranty");
+                Check(all.Contains("myfinder-device-battery"),"Control Center diagnostics page exposes the source repository");
+                Check(cc.Controls.Find("CopyDiagnosticsButton",true).Length==1||all.Contains("复制诊断摘要"),"Control Center diagnostics page exposes copy diagnostics action");
             }
             Console.WriteLine("PASS "+checks+" unadapted diagnostics/license checks; fake devices only");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}

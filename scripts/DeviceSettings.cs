@@ -207,12 +207,15 @@ namespace AtkBattery {
         [DataMember(Order=50)] public string BatterySemanticColorMode = "neutral";
         [DataMember(Order=51)] public bool EnableMicroAnimations = true;
         [DataMember(Order=52, EmitDefaultValue=false)] public List<string> KnownAdaptedDeviceIds = new List<string>();
+        [DataMember(Order=53)] public bool PausePollingInFullscreen = true;
+        [DataMember(Order=54, EmitDefaultValue=false)] public bool OnboardingDismissed;
         // Legacy omitted-field migration contract: old JSON files written before TraySource="active",
         // VolumeCollapsed=true, and LowBatteryNotifications=true existed preserve their prior defaults.
         [OnDeserializing] void Defaults(StreamingContext context) {
             Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";LowBatteryNotifications=false;VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;
             CriticalThreshold=10;CriticalBatteryNotifications=true;DevicesOverviewLayout="grid";DeviceSortMode="manual";
             TaskbarOverlayStyle="native";BatterySemanticColorMode="neutral";EnableMicroAnimations=true;
+            PausePollingInFullscreen=true;OnboardingDismissed=false;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -257,8 +260,23 @@ namespace AtkBattery {
             copy.BatterySemanticColorMode=BatterySemanticColorMode;
             copy.EnableMicroAnimations=EnableMicroAnimations;
             copy.KnownAdaptedDeviceIds=KnownAdaptedDeviceIds==null?new List<string>():new List<string>(KnownAdaptedDeviceIds);
+            copy.PausePollingInFullscreen=PausePollingInFullscreen;
+            copy.OnboardingDismissed=OnboardingDismissed;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
+        }
+        public void SetAudioDeviceEndpoint(string deviceId,string role,string id) {
+            if(String.IsNullOrWhiteSpace(deviceId))throw new ArgumentException("Invalid device identifier","deviceId");
+            if(AudioDeviceBindings==null)AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
+            AudioEndpointBindings entry;
+            if(!AudioDeviceBindings.TryGetValue(deviceId,out entry)||entry==null){
+                entry=new AudioEndpointBindings();
+                AudioDeviceBindings[deviceId]=entry;
+            }
+            entry.SetEndpoint(role,id);
+            if(String.IsNullOrEmpty(entry.SpeakerEndpointId)&&String.IsNullOrEmpty(entry.HeadsetEndpointId)&&String.IsNullOrEmpty(entry.MicrophoneEndpointId)){
+                AudioDeviceBindings.Remove(deviceId);
+            }
         }
         public static string NormalizeDevicePreferenceKey(string deviceKey) {
             if(String.IsNullOrWhiteSpace(deviceKey))return null;

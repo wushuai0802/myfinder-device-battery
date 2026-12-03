@@ -71,24 +71,26 @@ static class PopupStateRegressionTests {
     }
     static void InputModeAndTooltips() {
         using(var fixture=new Fixture()) {
-            fixture.Page(PopupPage.Main);var name=fixture.Control(2);fixture.Mouse("OnMouseMove",fixture.At(name,.5f));
-            Check(!String.IsNullOrEmpty((string)Field(fixture.Popup,"lastHoverTip")),"mouse hover starts a contextual tooltip");
-            fixture.Click(2);Check(fixture.Navigation.Page==PopupPage.Mouse&&(string)Field(fixture.Popup,"lastHoverTip")==null,"pointer navigation dismisses the previous tooltip immediately");
+            fixture.Page(PopupPage.Main);var moreBtn=fixture.Control(1);fixture.Mouse("OnMouseMove",fixture.At(moreBtn,.5f));
+            fixture.Click(1);Check(fixture.Navigation.Page==PopupPage.More&&(string)Field(fixture.Popup,"lastHoverTip")==null,"pointer navigation dismisses the previous tooltip immediately");
             fixture.Click(6);var feedback=(PanelFeedback)Call(fixture.Popup,"Feedback");
-            Check(fixture.Navigation.Page==PopupPage.Main&&feedback.KeyboardFocus==-1&&!(bool)Field(fixture.Popup,"keyboardFocusVisible"),"returning with the mouse does not leave a keyboard focus outline on the name or card");
+            Check(fixture.Navigation.Page==PopupPage.Main&&feedback.KeyboardFocus==-1&&!(bool)Field(fixture.Popup,"keyboardFocusVisible"),"returning with the mouse does not leave a keyboard focus outline on the button or card");
             var message=Message.Create(IntPtr.Zero,0,IntPtr.Zero,IntPtr.Zero);
-            Call(fixture.Popup,"FocusControl",fixture.Control(2));Call(fixture.Popup,"ProcessCmdKey",message,Keys.Enter);
-            Check(fixture.Navigation.Page==PopupPage.Mouse,"keyboard activation opens the same device detail");
+            Call(fixture.Popup,"FocusControl",fixture.Control(1));Call(fixture.Popup,"ProcessCmdKey",message,Keys.Enter);
+            Check(fixture.Navigation.Page==PopupPage.More,"keyboard activation opens More page");
             Call(fixture.Popup,"ProcessCmdKey",message,Keys.Escape);feedback=(PanelFeedback)Call(fixture.Popup,"Feedback");
-            Check(fixture.Navigation.Page==PopupPage.Main&&feedback.KeyboardFocus==2&&(bool)Field(fixture.Popup,"keyboardFocusVisible"),"keyboard return retains a visible focus on its originating control");
-            fixture.Click(2);fixture.Click(6);fixture.Mouse("OnMouseMove",fixture.At(fixture.Control(2),.5f));
+            Check(fixture.Navigation.Page==PopupPage.Main&&feedback.KeyboardFocus==1&&(bool)Field(fixture.Popup,"keyboardFocusVisible"),"keyboard return retains a visible focus on its originating control");
+            fixture.Click(2);
+            Check(fixture.Owner.ActiveControlCenter!=null&&fixture.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices&&fixture.Owner.ActiveControlCenter.SelectedDeviceKey=="native:mouse","clicking native mouse opens Control Center Devices with mouse selected");
+            fixture.Owner.ActiveControlCenter.Close();
+            fixture.Mouse("OnMouseMove",fixture.At(fixture.Control(2),.5f));
             var handle=fixture.Popup.Handle;
             var tree=(AccessibleObject)Call(fixture.Popup,"CreateAccessibilityInstance");var rows=fixture.Controls();int index=rows.FindIndex(delegate(PopupControl row){return row.Id==2;});
             tree.GetChild(index).Select(AccessibleSelection.TakeFocus);feedback=(PanelFeedback)Call(fixture.Popup,"Feedback");
             Check(feedback.KeyboardFocus==2&&(string)Field(fixture.Popup,"lastHoverTip")==null,"assistive focus restores the visible keyboard cue and hides obsolete pointer help");
             Check(fixture.VolumeWrites==0,"focus and tooltip navigation performs no audio write");
         }
-        // Grid layout regression: clicking a card and returning via mouse Back must not turn on the blue keyboard focus ring.
+        // Grid layout regression: clicking More and returning via mouse Back must not turn on the blue keyboard focus ring.
         var previousSettings=DeviceSettings.Current.Clone();
         try {
             using(var fixture=new Fixture()) {
@@ -96,20 +98,19 @@ static class PopupStateRegressionTests {
                 fixture.Page(PopupPage.Main);
                 var tile=fixture.Controls().Find(delegate(PopupControl c){return c.DeviceKey=="native:mouse"&&(c.Id==2||c.Id>=1000&&c.Id<2000);});
                 Check(tile!=null,"grid fixture exposes native mouse tile");
-                fixture.Mouse("OnMouseMove",fixture.At(tile,.5f));
-                fixture.Click(tile.Id);
-                Check(fixture.Navigation.Page!=PopupPage.Main,"mouse click on grid tile opens detail page");
+                fixture.Click(1);
+                Check(fixture.Navigation.Page==PopupPage.More,"mouse click on More opens secondary page in grid layout");
                 fixture.Click(6);
                 fixture.Mouse("OnMouseMove",fixture.At(tile,.5f));
                 var feedback=(PanelFeedback)Call(fixture.Popup,"Feedback");
                 Check(fixture.Navigation.Page==PopupPage.Main&&feedback.KeyboardFocus==-1&&!(bool)Field(fixture.Popup,"keyboardFocusVisible")&&(int)Field(fixture.Popup,"keyboardFocus")==-1&&Field(fixture.Popup,"keyboardFocusKey")==null,
                     "returning with the mouse in grid layout leaves no keyboard focus ring on the device card");
                 var message=Message.Create(IntPtr.Zero,0,IntPtr.Zero,IntPtr.Zero);
-                Call(fixture.Popup,"FocusControl",tile);Call(fixture.Popup,"ProcessCmdKey",message,Keys.Enter);
-                Check(fixture.Navigation.Page!=PopupPage.Main,"keyboard Enter on grid tile opens detail page");
+                Call(fixture.Popup,"FocusControl",fixture.Control(1));Call(fixture.Popup,"ProcessCmdKey",message,Keys.Enter);
+                Check(fixture.Navigation.Page==PopupPage.More,"keyboard Enter on More opens secondary page");
                 Call(fixture.Popup,"ProcessCmdKey",message,Keys.Escape);feedback=(PanelFeedback)Call(fixture.Popup,"Feedback");
-                Check(fixture.Navigation.Page==PopupPage.Main&&(bool)Field(fixture.Popup,"keyboardFocusVisible")&&(string)Field(fixture.Popup,"keyboardFocusKey")==tile.StableKey&&feedback.KeyboardFocus==tile.Id,
-                    "keyboard Escape return in grid layout still restores visible keyboard focus on the originating tile");
+                Check(fixture.Navigation.Page==PopupPage.Main&&(bool)Field(fixture.Popup,"keyboardFocusVisible")&&feedback.KeyboardFocus==1,
+                    "keyboard Escape return in grid layout still restores visible keyboard focus on the originating control");
             }
         } finally {
             DeviceSettings.UseTransientConfiguration(previousSettings);
@@ -160,37 +161,28 @@ static class PopupStateRegressionTests {
             Check(Present(owner,"lowest").Battery.Name==b.Name,"clearing the pin excludes the hidden lower-battery device from automatic selection");
             pref.TrayDeviceId=c.Id;DeviceSettings.UseTransientConfiguration(pref);owner.ConfigurationChanged(false);
             Check(Present(owner,"auto").Battery.Name==c.Name,"pinning the hidden device again restores it to first-group selection");
-            var nav=new PopupNavigation {Page=PopupPage.Devices,VisibleChoices=2};var before=PopupPages.Build(owner,nav,false);var target=before.Find(delegate(PopupControl row){return row.DeviceKey==a.Id&&row.ActionKey=="manage";});
-            DeviceSettings.MoveDevice(pref,a.Id,0,new[]{c.Id,a.Id,b.Id});DeviceSettings.UseTransientConfiguration(pref);var after=PopupPages.Build(owner,nav,false);var same=PopupPages.FindStable(after,target.StableKey);
-            Check(same!=null&&same.Id!=target.Id&&PopupPages.SameAction(target,same),"management focus and action identity follow a device when its numeric row changes");
-            Check(PopupPages.ReconcileFocus(after,target.StableKey,1)==same,"keyboard focus follows the reordered management device");
+            DeviceSettings.MoveDevice(pref,a.Id,0,new[]{c.Id,a.Id,b.Id});DeviceSettings.UseTransientConfiguration(pref);
+            Check(pref.DeviceOrder[0]==a.Id,"moving upward or to top preserves every device identity");
             DeviceSettings.MoveDevice(pref,a.Id,1,new[]{a.Id,c.Id,b.Id});Check(pref.DeviceOrder[1]==a.Id,"one-step downward ordering updates the intended stable device");
-            DeviceSettings.MoveDevice(pref,a.Id,0,new[]{c.Id,a.Id,b.Id});Check(pref.DeviceOrder[0]==a.Id,"moving upward or to top preserves every device identity");
+            DeviceSettings.MoveDevice(pref,a.Id,0,new[]{c.Id,a.Id,b.Id});Check(pref.DeviceOrder[0]==a.Id,"moving upward or to top again preserves every device identity");
             DeviceSettings.SetDeviceHidden(pref,c.Id,false);DeviceSettings.UseTransientConfiguration(pref);Check(WirelessLayout.Build(owner,0,1000).All.Exists(delegate(WirelessCard card){return card.Id==c.Id;}),"restoring visibility returns the original device to the primary layout");
             DeviceSettings.SetDeviceHidden(pref,"offline-hidden",true);DeviceSettings.UseTransientConfiguration(pref);managed=WirelessLayout.Build(owner,0,1000,true);
             Check(managed.All.Exists(delegate(WirelessCard card){return card.Id=="offline-hidden"&&card.Hidden;}),"a hidden device remains restorable while disconnected and absent from discovery");
-            var options=new PopupNavigation {Page=PopupPage.ManageDevice,SelectedDeviceKey="offline-hidden",SelectedDeviceName="隐藏设备",VisibleChoices=2};
-            var optionRows=PopupPages.Build(owner,options,false);var show=optionRows.Find(delegate(PopupControl row){return row.Id==252;});
-            Check(show!=null&&show.Enabled&&!show.Checked&&show.DeviceKey=="offline-hidden","hidden offline devices expose a stable enabled restore toggle on the first management page");
-            Check(PopupPages.SizeFor(optionRows).Width==260&&PopupPages.SizeFor(optionRows).Height<260,"management remains paginated and 260 pixels wide in a small work area");
         }
     }
     static void DeviceAudioNavigation() {
         using(var fixture=new Fixture()) {
             fixture.Owner.NativeMousePresent=false;fixture.Owner.GenericReady=true;var headset=Device("generic-headset","Generic headset",80);headset.Kind="headset";fixture.Owner.WirelessDevices=new[]{headset};
-            fixture.Navigation.SelectedDeviceKey=headset.Id;fixture.Navigation.SelectedDeviceName=headset.Name;fixture.Page(PopupPage.Device);fixture.FindPageWith(200);fixture.Click(200);
-            Check(fixture.Navigation.Page==PopupPage.Audio&&fixture.Navigation.AudioDeviceKey==headset.Id&&fixture.Owner.AudioScopeDeviceId==headset.Id&&!fixture.Owner.AudioControlsAvailable,"generic headset entry switches scope and disables stale global controls immediately");
-            Check(!fixture.Controls().Exists(delegate(PopupControl row){return row.Id==252&&row.DeviceKey=="native:audio";}),"scoped wireless headset audio page never shows global native:audio hide toggle");
-            Check(fixture.Control(100).DeviceKey==headset.Id&&!fixture.Control(100).Selected&&!fixture.Control(100).Enabled,"unconfirmed scoped audio rows cannot appear as selected global outputs");
-            Pump(delegate{return !fixture.Owner.IsAudioBusy&&fixture.Owner.AudioControlsAvailable;});fixture.Popup.ShowPreferences();
-            Check(fixture.Owner.AudioScopeDeviceId==null,"temporarily leaving audio for preferences returns controls to global scope");fixture.Click(6);
-            Check(fixture.Navigation.Page==PopupPage.Audio&&fixture.Navigation.AudioDeviceKey==headset.Id&&fixture.Owner.AudioScopeDeviceId==headset.Id,"return navigation restores the original explicit device audio scope");
-            Pump(delegate{return !fixture.Owner.IsAudioBusy&&fixture.Owner.AudioControlsAvailable;});fixture.Click(203);
-            Check(fixture.Navigation.Page==PopupPage.Bindings&&fixture.Control(231).Value=="未绑定","the device binding page starts explicitly unbound");
-            fixture.Click(231);Check(fixture.Navigation.Page==PopupPage.PickBinding&&fixture.Control(300).Text=="未绑定"&&fixture.Control(300).DeviceKey==headset.Id,"the per-device picker exposes an explicit empty binding with scoped action identity");
-            fixture.Click(6);Check(fixture.Owner.AudioScopeDeviceId==headset.Id,"returning from picker retains the original device scope");fixture.Click(6);fixture.Click(6);
-            Check(fixture.Navigation.Page==PopupPage.Device&&fixture.Navigation.AudioDeviceKey==null&&fixture.Owner.AudioScopeDeviceId==null,"leaving the audio page group returns control to global scope");
-            Pump(delegate{return !fixture.Owner.IsAudioBusy;});Check(fixture.VolumeWrites==0,"scoped navigation performs no physical audio write or settings save");
+            // Verify Control Center Settings exposes per-headset audio binding scope (1:1 parity after PopupPage de-nesting)
+            using(var cc=new ControlCenterForm(fixture.Owner,ControlCenterPage.Settings,null,null)){
+                Check(cc.Controls.Find("AudioBindScopeRow",true).Length==1,"Control Center Settings exposes per-headset AudioBindScopeRow when wireless headset is present");
+            }
+            // Clicking "更换按钮绑定" on PopupPage.Audio opens Control Center Settings
+            fixture.Page(PopupPage.Audio);
+            fixture.Click(203);
+            Check(fixture.Owner.ActiveControlCenter!=null&&fixture.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Settings,"PopupPage.Audio binding button routes to Control Center Settings");
+            fixture.Owner.ActiveControlCenter.Close();
+            Check(fixture.VolumeWrites==0,"audio navigation performs no physical audio write or settings save");
         }
         // #1141: Global Audio page allows hiding/restoring the 3.5mm wired headset (native:audio) card directly (transient settings only)
         var wiredAudio=Audio();
@@ -270,7 +262,8 @@ static class PopupStateRegressionTests {
             fixture.BeginVolume();fixture.Popup.Capture=false;
             fixture.CheckCancelled("capture loss atomically clears drag, preview, endpoint and pressed target");
             fixture.Click(203);
-            Check(fixture.Navigation.Page==PopupPage.Bindings&&fixture.VolumeWrites==0,"next button click after capture loss reaches bindings without a volume write");
+            Check(fixture.Owner.ActiveControlCenter!=null&&fixture.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Settings&&fixture.VolumeWrites==0,"next button click after capture loss reaches Control Center Settings without a volume write");
+            fixture.Owner.ActiveControlCenter.Close();
 
             fixture.BeginVolume();var slider=fixture.Control(240);var release=fixture.At(slider,.8f);
             fixture.Mouse("OnMouseMove",release);int expected=fixture.Navigation.VolumePreview;
@@ -301,22 +294,22 @@ static class PopupStateRegressionTests {
     }
     static void PinRendering() {
         using(var fixture=new Fixture()) {
-            fixture.Page(PopupPage.Mouse);var rows=fixture.Controls();var pin=fixture.Control(218);
+            fixture.Page(PopupPage.Audio);var rows=fixture.Controls();var mic=fixture.Control(102);
             var handle=fixture.Popup.Handle;
             var tree=(AccessibleObject)Call(fixture.Popup,"CreateAccessibilityInstance");
-            var child=tree.GetChild(rows.FindIndex(delegate(PopupControl row){return row.StableKey==pin.StableKey;}));
+            var child=tree.GetChild(rows.FindIndex(delegate(PopupControl row){return row.StableKey==mic.StableKey;}));
             child.Select(AccessibleSelection.TakeFocus);
-            Check((child.State&AccessibleStates.Checked)==0,"accessible pin begins unchecked");
+            Check((child.State&AccessibleStates.Checked)==0,"accessible mic toggle begins unchecked");
             Check((bool)Call(fixture.Popup,"RenderLayeredFrame"),"hidden owned popup publishes its initial frame");
             string before=(string)Field(fixture.Popup,"lastPresentedKey");
-            var pref=DeviceSettings.Current;pref.TrayDeviceId="native:mouse";DeviceSettings.UseTransientConfiguration(pref);
+            var mutedAudio=Audio();mutedAudio.MicrophoneMuted=true;fixture.Owner.Audio=mutedAudio;
             fixture.Owner.ConfigurationChanged(false);
-            Check(fixture.Control(218).Checked&&(child.State&AccessibleStates.Checked)!=0,"pin state updates while accessible focus stays on the same action");
-            Check((bool)Call(fixture.Popup,"RenderLayeredFrame")&&(string)Field(fixture.Popup,"lastPresentedKey")!=before,"changing only the saved pin invalidates the layered frame cache");
-            Check((int)Field(fixture.Popup,"keyboardFocus")==218&&(int)Field(fixture.Popup,"pressedAction")==-1,"pin refresh does not rely on pointer feedback or a focus change");
-            string pinned=(string)Field(fixture.Popup,"lastPresentedKey");pref.TrayDeviceId=null;DeviceSettings.UseTransientConfiguration(pref);
+            Check(fixture.Control(102).Checked&&(child.State&AccessibleStates.Checked)!=0,"toggle state updates while accessible focus stays on the same action");
+            Check((bool)Call(fixture.Popup,"RenderLayeredFrame")&&(string)Field(fixture.Popup,"lastPresentedKey")!=before,"changing only the toggle state invalidates the layered frame cache");
+            Check((int)Field(fixture.Popup,"keyboardFocus")==102&&(int)Field(fixture.Popup,"pressedAction")==-1,"toggle refresh does not rely on pointer feedback or a focus change");
+            string mutedKey=(string)Field(fixture.Popup,"lastPresentedKey");fixture.Owner.Audio=Audio();
             fixture.Owner.ConfigurationChanged(false);Call(fixture.Popup,"RenderLayeredFrame");
-            Check(!fixture.Control(218).Checked&&(child.State&AccessibleStates.Checked)==0&&(string)Field(fixture.Popup,"lastPresentedKey")!=pinned,"unpinning refreshes the same focused control immediately");
+            Check(!fixture.Control(102).Checked&&(child.State&AccessibleStates.Checked)==0&&(string)Field(fixture.Popup,"lastPresentedKey")!=mutedKey,"unmuting refreshes the same focused control immediately");
         }
     }
     static TrayView Present(TrayContext owner,string source){return (TrayView)Call(owner,"WirelessTray",source);}

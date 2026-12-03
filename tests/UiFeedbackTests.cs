@@ -74,7 +74,7 @@ static class UiFeedbackTests {
             f.Owner.WirelessDevices=new[]{a,b};f.Now=f.Now.AddSeconds(3);f.Activity(PhysA);a.Percent=null;Call(f.Owner,"UpdateIcon");Check((string)Field(f.Owner,"trayDeviceKey")==B,"active mouse without battery falls back to auto");a.Percent=71;
             Set(f.Owner,"sessionLocked",true);f.Now=f.Now.AddSeconds(3);f.Activity(PhysA);Check((string)Field(f.Owner,"trayDeviceKey")==B,"lock prevents activity-driven tray updates");Set(f.Owner,"sessionLocked",false);
             f.Owner.Current=new BatteryReading {Percent=80,TimestampUtc=DateTime.UtcNow};f.Activity(PhysA,true);Check((string)Field(f.Owner,"trayDeviceKey")=="native:mouse","exact native ATK activity maps to its card");
-            var rows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.ChoosePreference,PreferenceAction=211,VisibleChoices=20},false);Check(rows.Exists(delegate(PopupControl c){return c.Text=="当前使用的设备"&&c.Detail.Contains("USB");}),"popup describes the USB-only active source");
+            var moreRows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.More,VisibleChoices=20},false);Check(moreRows.Exists(delegate(PopupControl c){return c.Id==PopupPages.ControlCenterEntryId;}),"slim popup routes tray source management through Control Center");
         }
     }
     static void VolumeLayouts(){

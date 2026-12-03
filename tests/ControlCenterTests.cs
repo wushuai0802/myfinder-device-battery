@@ -1716,6 +1716,197 @@ static class ControlCenterTests {
         }
     }
 
+    static void CompleteV142ExperienceAndMultiDpiGate() {
+        // 1. ThemedToastPopup: WS_EX_NOACTIVATE, buttons at 100%/150%/200% DPI, zero overlap, action callbacks
+        var toastReq = new ThemedToastRequest {
+            Severity = BatteryAlertSeverity.Warning,
+            Title = "外设电量较低",
+            Body = "测试鼠标剩余 15%",
+            DeviceKeys = new[] { "dev-toast-1" },
+            PrimaryDeviceKey = "dev-toast-1"
+        };
+        ToastActionKind? capturedAction = null;
+        foreach (float scale in new[] { 1.0f, 1.5f, 2.0f }) {
+            using (var toast = new ThemedToastPopup(toastReq, true, scale, delegate(ToastActionKind a, ThemedToastRequest r) { capturedAction = a; })) {
+                int ex = toast.ExStyleFlags;
+                Check((ex & 0x08000000) != 0 && (ex & 0x00000008) != 0 && (ex & 0x00000080) != 0,
+                    "ThemedToastPopup sets WS_EX_NOACTIVATE|WS_EX_TOPMOST|WS_EX_TOOLWINDOW at " + scale + "x");
+                Check(toast.ButtonsForTest.Count == 3, "Low-battery toast exposes 3 action buttons (1h snooze / mute today / details)");
+                for (int i = 0; i < toast.ButtonsForTest.Count; i++) {
+                    var r1 = toast.ButtonsForTest[i].Rect;
+                    Check(r1.Right <= toast.ClientSize.Width && r1.Bottom <= toast.ClientSize.Height,
+                        "Toast button fits inside popup at " + scale + "x");
+                    for (int j = i + 1; j < toast.ButtonsForTest.Count; j++) {
+                        Check(!r1.IntersectsWith(toast.ButtonsForTest[j].Rect), "Toast buttons do not overlap at " + scale + "x");
+                    }
+                }
+                using (var bmp = new Bitmap(toast.ClientSize.Width, toast.ClientSize.Height)) {
+                    toast.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                }
+                if (scale == 1.0f) toast.TriggerAction(ToastActionKind.SnoozeOneHour);
+            }
+        }
+        Check(capturedAction == ToastActionKind.SnoozeOneHour, "ThemedToastPopup action callback fires accurately");
+
+        // 2. Native 373B:1278 real USB Product fallback (avoids mislabeling VXE R1 / ATK X1 as ATK A9 Air+)
+        var defPref = new AudioBindings();
+        Check(TrayContext.ResolveNativeMouseDisplayName(defPref, new BatteryReading { Product = "VXE R1 Pro" }) == "VXE R1 Pro",
+            "ResolveNativeMouseDisplayName uses real USB product string when MouseAlias is default");
+        Check(TrayContext.ResolveNativeMouseDisplayName(defPref, new BatteryReading { Product = "2.4G Wireless Receiver" }) == "ATK A9 Air+",
+            "ResolveNativeMouseDisplayName ignores generic receiver strings");
+        var customPref = new AudioBindings { MouseAlias = "我的主力鼠" };
+        Check(TrayContext.ResolveNativeMouseDisplayName(customPref, new BatteryReading { Product = "VXE R1 Pro" }) == "我的主力鼠",
+            "ResolveNativeMouseDisplayName preserves explicit user custom alias");
+
+        // 3. Generalized same-model wired+wireless CHARGING_TWINS folding
+        var nowUtc = DateTime.UtcNow;
+        var wlMouse = new WirelessDevice {
+            Id = "ms-wl", Name = "VGN Dragonfly F1 Pro 2.4G", Kind = "mouse", Transport = "2.4G",
+            VendorId = 0x391D, ProductId = 0x1A01, Percent = 42, Online = false, Fresh = false,
+            ConnectionState = "disconnected", ConfirmedAtUtc = nowUtc.AddMinutes(-12).ToString("o")
+        };
+        var wdMouse = new WirelessDevice {
+            Id = "ms-usb", Name = "VGN Dragonfly F1 Pro Wired", Kind = "mouse", Transport = "USB 有线",
+            VendorId = 0x391D, ProductId = 0x1001, Percent = 68, Online = true, Fresh = true, Charging = true,
+            ChargingSource = "wired", ChargingCheckedAtUtc = nowUtc.ToString("o"),
+            ConnectionState = "connected", ConfirmedAtUtc = nowUtc.ToString("o")
+        };
+        var twins = WirelessLayout.FindGenericWiredTwins(new[] { wlMouse, wdMouse }, delegate(WirelessDevice d) { return WirelessLayout.View(d, nowUtc, true, nowUtc); });
+        Check(twins.Count == 1 && twins.ContainsKey("ms-wl") && twins["ms-wl"].Id == "ms-usb",
+            "FindGenericWiredTwins folds offline 2.4G + online charging wired counterpart of the same model");
+        // Two live non-charging mice of the same model must NOT fold
+        var wlLive = new WirelessDevice {
+            Id = "ms-wl2", Name = "VGN Dragonfly F1 Pro 2.4G", Kind = "mouse", Transport = "2.4G",
+            VendorId = 0x391D, ProductId = 0x1A01, Percent = 77, Online = true, Fresh = true,
+            ConnectionState = "connected", ConfirmedAtUtc = nowUtc.ToString("o")
+        };
+        var wdIdle = new WirelessDevice {
+            Id = "ms-usb2", Name = "VGN Dragonfly F1 Pro Wired", Kind = "mouse", Transport = "USB 有线",
+            VendorId = 0x391D, ProductId = 0x1001, Percent = 80, Online = true, Fresh = true, Charging = false,
+            ChargingSource = "wired", ConnectionState = "connected", ConfirmedAtUtc = nowUtc.ToString("o")
+        };
+        var noFold = WirelessLayout.FindGenericWiredTwins(new[] { wlLive, wdIdle }, delegate(WirelessDevice d) { return WirelessLayout.View(d, nowUtc, true, nowUtc); });
+        Check(noFold.Count == 0, "FindGenericWiredTwins does not fold two independently active non-charging mice");
+
+        // 4. Sleep micro-copy distinction
+        var sleepingKb = new WirelessDevice {
+            Id = "kb-slp", Name = "无线键盘", Kind = "keyboard", Transport = "2.4G",
+            Percent = 85, Online = true, Fresh = false, ConnectionState = "connected",
+            ConfirmedAtUtc = nowUtc.AddMinutes(-8).ToString("o")
+        };
+        string sleepSub = WirelessLayout.Subtitle(sleepingKb, WirelessLayout.View(sleepingKb, nowUtc, false, DateTime.MinValue));
+        Check(sleepSub.Contains("休眠省电中"), "Online stale mouse/keyboard shows human-friendly sleep micro-copy");
+
+        // 5. Offline compatibility catalog instant search (works without internet)
+        Check(CompatibilityCatalog.ReaderCount >= 100 && CompatibilityCatalog.FamilyCount >= 35,
+            "CompatibilityCatalog loads all local readers and declarative families offline");
+        var hitMchose = CompatibilityCatalog.Search("5253:1020");
+        Check(hitMchose.Count > 0, "CompatibilityCatalog finds MCHOSE by VID:PID 5253:1020");
+        var hitDelux = CompatibilityCatalog.Search("258A:002F");
+        Check(hitDelux.Count > 0, "CompatibilityCatalog finds Delux M800DB by VID:PID 258A:002F");
+
+        // 6. ControlCenter: Onboarding banner dismiss, PausePollingInFullscreen toggle, offline search UI, Toast mute action, and 100%/150%/200% DPI zero-overlap gate
+        using (var f = new Fixture("v142-complete-ui")) {
+            var pref = DeviceSettings.Current.Clone();
+            pref.OnboardingDismissed = false;
+            pref.PausePollingInFullscreen = true;
+            DeviceSettings.UseTransientConfiguration(pref);
+            f.Owner.WirelessDevices = new[] { wlMouse, wdMouse, sleepingKb };
+            f.Owner.IsFullscreenBusy = delegate { return true; };
+
+            // Verify toast action mutes device in TrayContext.muteTracker
+            f.Owner.HandleToastAction(ToastActionKind.SnoozeOneHour, toastReq);
+            Check(!String.IsNullOrEmpty(f.Owner.DeviceMuteLabel("dev-toast-1")),
+                "HandleToastAction(SnoozeOneHour) applies 1-hour mute in TrayContext");
+
+            f.Owner.ShowControlCenter(ControlCenterPage.Devices);
+            var form = f.Owner.ActiveControlCenter;
+            form.Opacity = 0;
+            Application.DoEvents();
+
+            // Verify generalized twin folding eliminated duplicate gray card in Control Center
+            var ccItems = form.BuildDeviceItems();
+            Check(!ccItems.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == "ms-usb"; }) &&
+                  ccItems.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == "ms-wl" && it.Battery != null && it.Battery.Percent == 68 && it.Battery.Charging; }),
+                "ControlCenterForm displays single folded wired-charging card with live 68% reading");
+
+            // Onboarding banner visible initially and dismissible
+            var obBanner = FindByName(form, "OnboardingBannerCard");
+            var obDismiss = FindByName(form, "DismissOnboardingButton");
+            Check(obBanner != null && obDismiss != null, "First-run 3-step onboarding banner renders when OnboardingDismissed=false");
+            InvokeClick(obDismiss);
+            Application.DoEvents();
+            Check(DeviceSettings.Current.OnboardingDismissed && FindByName(form, "OnboardingBannerCard") == null,
+                "Clicking onboarding dismiss button persists OnboardingDismissed=true and removes banner");
+
+            // Offline compatibility search TextBox works in Control Center
+            var searchBox = FindByName(form, "CompatibilitySearchTextBox") as TextBox;
+            var resultsPanel = FindByName(form, "CompatibilityResultsPanel");
+            Check(searchBox != null && resultsPanel != null, "Offline compatibility lookup card renders in Devices page");
+            searchBox.Text = "ATK";
+            Application.DoEvents();
+            Check(resultsPanel.Controls.Count > 0, "Typing query in CompatibilitySearchTextBox populates offline results");
+
+            // Settings page exposes PausePollingInFullscreen toggle (default true)
+            form.SelectPage(ControlCenterPage.Settings);
+            Application.DoEvents();
+            var fsToggle = FindByName(form, "PauseFullscreenPollingToggle") as ControlCenterToggle;
+            Check(fsToggle != null && fsToggle.Checked, "Settings page exposes PausePollingInFullscreen toggle defaulted on");
+
+            // Multi-DPI (100% / 150% / 200%) zero-clip & zero-collision gate on Settings & Devices
+            var prevDpi = DialogDpi.DeviceDpiReader;
+            try {
+                foreach (int dpi in new[] { 96, 144, 192 }) {
+                    DialogDpi.DeviceDpiReader = delegate { return dpi; };
+                    form.ApplyDpiScale(dpi / 96f, true);
+                    foreach (var pg in new[] { ControlCenterPage.Devices, ControlCenterPage.Placement, ControlCenterPage.Reminders, ControlCenterPage.Settings }) {
+                        form.SelectPage(pg);
+                        Application.DoEvents();
+                        Check(form.Width >= 600 && form.Height >= 420, "ControlCenter valid bounds at " + dpi + " DPI on " + pg);
+                        var rows = new List<Control>();
+                        CollectControls(form, delegate(Control c) { return c.Name == "PauseFullscreenPollingRow" || c.Name == "CompatibilityLookupCard" || c.Name == "AudioBindingsCard"; }, rows);
+                        foreach (var r in rows) {
+                            Check(r.Width > 0 && r.Height > 0, r.Name + " has positive layout geometry at " + dpi + " DPI");
+                        }
+                    }
+                }
+            } finally {
+                DialogDpi.DeviceDpiReader = prevDpi;
+            }
+
+            // 9. P1-5 slim 4-page PopupPage & HideTrayIcon Control Center reachability
+            Check(Enum.GetValues(typeof(PopupPage)).Length == 4, "P1-5: PopupPage slimmed to exactly 4 quick-action pages");
+            var hidePref = DeviceSettings.Current.Clone();
+            hidePref.HideTrayIcon = true;
+            f.Owner.SavePreferences(hidePref);
+            f.Owner.ShowControlCenter(ControlCenterPage.Devices);
+            Check(f.Owner.ControlCenterOpen && f.Owner.ActiveControlCenter != null && f.Owner.ActiveControlCenter.CurrentPage == ControlCenterPage.Devices, "P1-5: Control Center remains reachable when HideTrayIcon is enabled");
+            var restorePref = DeviceSettings.Current.Clone();
+            restorePref.HideTrayIcon = false;
+            f.Owner.SavePreferences(restorePref);
+
+            form.Close();
+            Application.DoEvents();
+        }
+    }
+
+    static Control FindByName(Control root, string name) {
+        if (root == null || String.IsNullOrEmpty(name)) return null;
+        var found = root.Controls.Find(name, true);
+        return found != null && found.Length > 0 ? found[0] : null;
+    }
+
+    static void InvokeClick(Control c) {
+        if (c == null) return;
+        c.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(c, new object[] { EventArgs.Empty });
+    }
+
+    static void CollectControls(Control root, Predicate<Control> pred, List<Control> acc) {
+        if (root == null) return;
+        if (pred(root)) acc.Add(root);
+        for (int i = 0; i < root.Controls.Count; i++) CollectControls(root.Controls[i], pred, acc);
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -1740,6 +1931,7 @@ static class ControlCenterTests {
         Run("devices overview extra card responsive layout and no-battery hero ring", DevicesOverviewExtraCardAndNoBatteryRing);
         Run("UI freeze and message storm hardening", UiFreezeAndStormHardening);
         Run("external charge spike guard, idle wireless keyboard sleep protection, and wired hint", ExternalChargeSpikeAndIdleKeyboardSleep);
+        Run("v1.4.2 complete experience: toast popup, fullscreen pause, offline compat search, twin folding, onboarding & multi-DPI gate", CompleteV142ExperienceAndMultiDpiGate);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

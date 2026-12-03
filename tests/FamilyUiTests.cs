@@ -239,61 +239,30 @@ static class FamilyUiTests {
     }
 
     static void UiEndToEnd(string root){
-        // 1. Preferences: wrapped toggle geometry (normal & large), save failure rollback, worker failure fallback, successful restart
+        // 1. AutoDetectMoreDevices toggle: restart worker with --probe-families off and handle unavailable engine gracefully
         using(var h=new UiHarness(root,"ok")){
-            foreach(string font in new[]{"normal","large"}){
-                var p=DeviceSettings.Current;p.FontSize=font;DeviceSettings.UseTransientConfiguration(p);
-                h.Page(PopupPage.Preferences);
-                var nav=new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=100};
-                var allRows=PopupPages.Build(h.Owner,nav,false);
-                var auto=allRows.Find(delegate(PopupControl r){return r.Id==PopupPages.AutoDetectToggleId;});
-                Check(auto!=null&&auto.Toggle&&auto.Checked&&!String.IsNullOrEmpty(auto.Detail),"auto detect toggle present with wrapped detail");
-                Check(!allRows.Exists(delegate(PopupControl r){return r.Id==PopupPages.StoppedDevicesEntryId;}),"stopped devices entry hidden when 0 stopped");
-                int titleH=VisualDesign.LargeFont?24:22;
-                float textW=Math.Max(40,auto.Rect.Right-43-(auto.Rect.X+6));
-                var titleRect=new RectangleF(auto.Rect.X+6,auto.Rect.Y+4,textW,titleH);
-                var detailRect=new RectangleF(auto.Rect.X+6,auto.Rect.Y+4+titleH,textW,auto.Rect.Bottom-4-(auto.Rect.Y+4+titleH));
-                var toggleRect=PopupPages.ToggleBounds(auto.Rect);
-                Check(!titleRect.IntersectsWith(detailRect)&&!titleRect.IntersectsWith(toggleRect)&&!detailRect.IntersectsWith(toggleRect),"toggle title, detail, and switch rectangles are strictly disjoint in "+font);
-                Check(auto.Rect.Height>titleH+16&&toggleRect.Right<=auto.Rect.Right,"wrapped toggle height accommodates multi-line detail in "+font);
-                using(var bmp=new Bitmap(VisualDesign.PanelWidth,PopupPages.SizeFor(allRows).Height))using(var g=Graphics.FromImage(bmp))PopupPages.Paint(g,h.Owner,nav,allRows,false,-1,-1,-1);
-            }
-            var norm=DeviceSettings.Current;norm.FontSize="normal";DeviceSettings.UseTransientConfiguration(norm);
-
-            // Navigate to page containing AutoDetectToggleId on bounded height
-            h.Nav.MaximumHeight=360;h.Page(PopupPage.Preferences);
-            for(int guard=0;guard<10&&h.ById(PopupPages.AutoDetectToggleId)==null;guard++){
-                var next=h.ById(8);if(next==null)break;h.Activate(next);
-            }
-            var toggle=h.ById(PopupPages.AutoDetectToggleId);
-            Check(toggle!=null,"auto detect toggle reachable in bounded Preferences");
-
-            // Save failure rolls back setting and does not restart worker
-            h.FailSaves=true;
-            h.Activate(toggle);
-            Check(DeviceSettings.Current.AutoDetectMoreDevices&&h.Nav.Notice=="设置未保存"&&!h.Owner.IsProbeToggleBusy,"save failure rolls back setting and shows 设置未保存");
-            h.FailSaves=false;
-
-            // Successful save + restart
-            h.Activate(h.ById(PopupPages.AutoDetectToggleId));
-            Check(!DeviceSettings.Current.AutoDetectMoreDevices&&h.Saves==1,"save persisted immediately");
-            Pump(delegate{return !h.Owner.IsProbeToggleBusy&&!h.Owner.GenericScanning;});
+            var nextPref=DeviceSettings.Current.Clone();nextPref.AutoDetectMoreDevices=false;
+            h.Owner.SavePreferences(nextPref);
+            bool restartDone=false,restartOk=false;string restartNotice=null;
+            h.Owner.RestartGenericForProbeFamilies(false,delegate(bool ok,string msg){restartDone=true;restartOk=ok;restartNotice=msg;});
+            Pump(delegate{return restartDone&&!h.Owner.IsProbeToggleBusy&&!h.Owner.GenericScanning;});
+            Check(restartOk&&!DeviceSettings.Current.AutoDetectMoreDevices&&h.Saves==1,"save persisted and worker restarted cleanly");
             Check(h.Owner.WirelessDevices.Length==2,"after restart poll returns 2 devices");
             string[] argsLog=File.ReadAllLines(Path.Combine(h.WorkerDir,"args.log"));
             Check(argsLog[argsLog.Length-1].Contains("--probe-families off"),"worker restarted with --probe-families off");
         }
 
-        // Engine unavailable during toggle preserves user intent and displays notice
+        // Engine unavailable during toggle preserves user intent and returns ready notice
         using(var h=new UiHarness(root,"restart-fail")){
-            h.Page(PopupPage.Preferences);
-            var autoToggle=h.FindById(PopupPages.AutoDetectToggleId);
-            Check(autoToggle!=null,"auto detect toggle reachable in Preferences");
-            h.Activate(autoToggle);
-            Pump(delegate{return !h.Owner.IsProbeToggleBusy;});
-            Check(!DeviceSettings.Current.AutoDetectMoreDevices&&h.Nav.Notice=="已保存，读取组件暂未就绪","failed restart keeps saved setting and shows ready notice (auto="+DeviceSettings.Current.AutoDetectMoreDevices+", notice="+h.Nav.Notice+", saves="+h.Saves+", disposed="+h.Popup.IsDisposed+")");
+            var nextPref=DeviceSettings.Current.Clone();nextPref.AutoDetectMoreDevices=false;
+            h.Owner.SavePreferences(nextPref);
+            bool restartDone=false,restartOk=true;string restartNotice=null;
+            h.Owner.RestartGenericForProbeFamilies(false,delegate(bool ok,string msg){restartDone=true;restartOk=ok;restartNotice=msg;});
+            Pump(delegate{return restartDone&&!h.Owner.IsProbeToggleBusy;});
+            Check(!restartOk&&!DeviceSettings.Current.AutoDetectMoreDevices&&restartNotice=="已保存，读取组件暂未就绪","failed restart keeps saved setting and returns ready notice (notice="+restartNotice+")");
         }
 
-        // 2. Device Details, ConfirmStopReading, multi-layout cleanup, cache cleanup, unknown_device, StoppedDevices pagination & recovery
+        // 2. Card click -> Control Center Devices, StopFamilyDevice, multi-layout cleanup, cache cleanup, StoppedFamilyDevices & EnableFamilyDevice
         using(var h=new UiHarness(root,"two-devices")){
             h.Owner.RefreshWireless();
             Pump(delegate{return !h.Owner.GenericScanning&&h.Owner.WirelessDevices.Length==2;});
@@ -305,53 +274,34 @@ static class FamilyUiTests {
             // Pin device A to tray so we verify no NullReferenceException after stopping it
             var pref=DeviceSettings.Current;pref.TrayDeviceId=IdA;DeviceSettings.UseTransientConfiguration(pref);
 
-            // Open device A (familyProbe=true, canDisable=true)
-            h.Nav.SelectedDeviceKey=IdA;h.Nav.SelectedDeviceName="ATK 烈空 X1";h.Page(PopupPage.Device);
-            Check(h.Controls().Exists(delegate(PopupControl r){return r.Information&&r.Text=="适配验证"&&r.Value=="自动试读 · 待实机验证";}),"familyProbe=true shows expected verification label");
-            var stopEntry=h.FindById(PopupPages.StopReadingEntryId);
-            Check(stopEntry!=null&&stopEntry.Text=="停止读取","canDisable=true shows 停止读取");
-
-            // Non-disableable device hides 停止读取
-            h.Nav.SelectedDeviceKey=IdB;h.Nav.SelectedDeviceName="普通精确设备";h.Page(PopupPage.Device);
-            Check(h.Controls().Exists(delegate(PopupControl r){return r.Information&&r.Text=="适配验证"&&r.Value=="协议已接入，待型号实测";}),"familyProbe=false keeps VerificationLabel");
-            Check(h.FindById(PopupPages.StopReadingEntryId)==null,"canDisable=false hides 停止读取");
-
-            // ConfirmStopReading for device A from Main -> Device -> ConfirmStopReading
+            // Clicking card A on Main routes directly to Control Center Devices page
             h.Nav.Reset();h.Page(PopupPage.Main);
             h.Activate(h.Controls().Find(delegate(PopupControl r){return r.DeviceKey==IdA&&r.Id>=1000&&r.Id<2000;}));
-            Check(h.Nav.Page==PopupPage.Device,"clicking card opens Device page");
-            h.Activate(h.FindById(PopupPages.StopReadingEntryId));
-            Check(h.Nav.Page==PopupPage.ConfirmStopReading,"clicking 停止读取 opens ConfirmStopReading");
-            Check(h.Controls().Exists(delegate(PopupControl r){return r.Information&&r.Text.Contains("隐藏")&&r.Text.Contains("停止读取");}),"confirm page explains hide vs stop reading");
+            Check(h.Owner.ControlCenterOpen&&h.Owner.ActiveControlCenter!=null&&h.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices,"clicking card on Main opens Control Center Devices page");
+            if(h.Owner.ActiveControlCenter!=null&&!h.Owner.ActiveControlCenter.IsDisposed)h.Owner.ActiveControlCenter.Close();
 
-            h.Activate(h.ById(PopupPages.ConfirmStopReadingId));
-            Pump(delegate{return !h.Owner.IsFamilyOpBusy;});
+            // Stop device A via TrayContext.StopFamilyDevice
+            bool stopDone=false,stopOk=false;string stopMsg=null;
+            h.Owner.StopFamilyDevice(IdA,"ATK 烈空 X1",delegate(bool ok,string msg){stopDone=true;stopOk=ok;stopMsg=msg;});
+            Pump(delegate{return stopDone&&!h.Owner.IsFamilyOpBusy;});
             writer.GetType().GetMethod("Flush",Private).Invoke(writer,new object[]{5000});
-            Check(h.Nav.Page==PopupPage.Main,"after stopping from Main, returns to Main");
+            Check(stopOk,"stopping family device A succeeds: "+stopMsg);
             Check(h.Owner.WirelessDevices.Length==1&&h.Owner.WirelessDevices[0].Id==IdB,"device A removed immediately from WirelessDevices while device B stays");
             Check(!File.ReadAllText(cachePath).Contains(IdA),"device A removed from wireless-cache.json");
-            Check(h.Store.StoppedCount==1&&h.Store.GetStoppedDevices()[0].DisplayName=="ATK 烈空 X1","display name persisted in family-memory.json");
+            Check(h.Store.StoppedCount==1&&h.Owner.StoppedFamilyDevices.Count==1&&h.Owner.StoppedFamilyDevices[0].DisplayName=="ATK 烈空 X1","display name persisted in family-memory.json");
             foreach(string layout in new[]{"ring","bar","grid"}){
                 var lp=DeviceSettings.Current;lp.PanelLayout=layout;DeviceSettings.UseTransientConfiguration(lp);
                 var wl=WirelessLayout.Build(h.Owner,0,520);
                 Check(!wl.All.Exists(delegate(WirelessCard c){return c.Id==IdA;})&&wl.All.Exists(delegate(WirelessCard c){return c.Id==IdB;}),"device A absent and B present in "+layout+" layout");
             }
 
-            // StoppedDevices entry visible in Preferences ("1 台") and opens StoppedDevices
-            h.Page(PopupPage.Preferences);
-            var stoppedEntry=h.FindById(PopupPages.StoppedDevicesEntryId);
-            Check(stoppedEntry!=null&&stoppedEntry.Value=="1 台","Preferences shows 1 台 stopped device");
-            h.Activate(stoppedEntry);
-            Check(h.Nav.Page==PopupPage.StoppedDevices,"opens StoppedDevices page");
-            var rowA=h.Controls().Find(delegate(PopupControl r){return r.ActionKey=="family:enable";});
-            Check(rowA!=null&&rowA.Text=="ATK 烈空 X1"&&rowA.Value=="恢复读取","StoppedDevices row displays device name and 恢复读取");
-
-            // Click 恢复读取 -> returns to Preferences with notice and NO immediate poll
+            // Enable device A via TrayContext.EnableFamilyDevice -> NO immediate extra poll
             int reqBeforeEnable=File.ReadAllLines(Path.Combine(h.WorkerDir,"requests.log")).Length;
-            h.Activate(rowA);
-            Pump(delegate{return !h.Owner.IsFamilyOpBusy;});
-            Check(h.Nav.Page==PopupPage.Preferences&&h.Nav.Notice=="已恢复，下一轮读取时生效","removing last stopped item auto-returns to Preferences with notice");
-            Check(h.Store.StoppedCount==0&&h.ById(PopupPages.StoppedDevicesEntryId)==null,"entry hidden again when count returns to 0");
+            bool enableDone=false,enableOk=false,enableEmpty=false;string enableMsg=null;
+            h.Owner.EnableFamilyDevice(h.Owner.StoppedFamilyDevices[0].MemoryKey,delegate(bool ok,string msg,bool empty){enableDone=true;enableOk=ok;enableMsg=msg;enableEmpty=empty;});
+            Pump(delegate{return enableDone&&!h.Owner.IsFamilyOpBusy;});
+            Check(enableOk&&enableEmpty&&enableMsg=="已恢复，下一轮读取时生效","enabling last stopped item reports restored notice and empty=true");
+            Check(h.Store.StoppedCount==0&&h.Owner.StoppedFamilyDevices.Count==0,"stopped count returns to 0");
             string[] reqAfterEnable=File.ReadAllLines(Path.Combine(h.WorkerDir,"requests.log"));
             Check(reqAfterEnable.Length==reqBeforeEnable+1&&reqAfterEnable[reqAfterEnable.Length-1].Contains("\"op\":\"enable\""),"enable does not trigger an extra immediate poll");
         }
@@ -360,13 +310,13 @@ static class FamilyUiTests {
         using(var h=new UiHarness(root,"unknown-disable")){
             h.Owner.RefreshWireless();
             Pump(delegate{return !h.Owner.GenericScanning&&h.Owner.WirelessDevices.Length==1;});
-            h.Nav.SelectedDeviceKey=IdA;h.Nav.SelectedDeviceName="XIBERIA T10";h.Page(PopupPage.ConfirmStopReading);
-            h.Activate(h.ById(PopupPages.ConfirmStopReadingId));
-            Pump(delegate{return !h.Owner.IsFamilyOpBusy;});
-            Check(h.Nav.Page==PopupPage.ConfirmStopReading&&h.Nav.Notice=="设备已断开，请重新连接后再试"&&h.Store.StoppedCount==0,"unknown_device keeps confirm page and store unchanged");
+            bool stopDone=false,stopOk=true;string stopMsg=null;
+            h.Owner.StopFamilyDevice(IdA,"XIBERIA T10",delegate(bool ok,string msg){stopDone=true;stopOk=ok;stopMsg=msg;});
+            Pump(delegate{return stopDone&&!h.Owner.IsFamilyOpBusy;});
+            Check(!stopOk&&stopMsg=="设备已断开，请重新连接后再试"&&h.Store.StoppedCount==0,"unknown_device keeps store unchanged and returns disconnect message");
         }
 
-        // 4. StoppedDevices multi-page removal & failure retry
+        // 4. Multi-device stopped removal keeps remaining items intact
         using(var h=new UiHarness(root,"ok")){
             var mem=new StringBuilder("{");
             for(int i=0;i<10;i++){
@@ -376,30 +326,22 @@ static class FamilyUiTests {
             mem.Append('}');
             h.Store.MergeFromSnapshot(mem.ToString());
             h.Worker.RestartForProbeFamilies(true);
-            h.Page(PopupPage.StoppedDevices);
-            int perPage=h.Controls().FindAll(delegate(PopupControl r){return r.ActionKey=="family:enable";}).Count;
-            var next=h.ById(8);Check(next!=null,"StoppedDevices paginates when > VisibleChoices");
-            for(int guard=0;guard<20&&h.ById(8)!=null;guard++)h.Activate(h.ById(8));
-            Check(h.ById(8)==null,"reached last page of StoppedDevices");
-            int beforeOffset=h.Nav.Offset;
-            Check(beforeOffset==10-perPage,"last page reaches end of 10 stopped items");
-            var lastRow=h.Controls().Find(delegate(PopupControl r){return r.ActionKey=="family:enable";});
-            h.Activate(lastRow);
-            Pump(delegate{return !h.Owner.IsFamilyOpBusy;});
-            Check(h.Nav.Page==PopupPage.StoppedDevices&&h.Store.StoppedCount==9&&h.Nav.Offset==Math.Max(0,9-perPage),"removing item on last page recalculates offset and stays on StoppedDevices");
+            var stopped=h.Owner.StoppedFamilyDevices;
+            Check(stopped.Count==10,"all 10 stopped devices are listed");
+            bool enableDone=false,enableOk=false,enableEmpty=true;
+            h.Owner.EnableFamilyDevice(stopped[9].MemoryKey,delegate(bool ok,string msg,bool empty){enableDone=true;enableOk=ok;enableEmpty=empty;});
+            Pump(delegate{return enableDone&&!h.Owner.IsFamilyOpBusy;});
+            Check(enableOk&&!enableEmpty&&h.Store.StoppedCount==9,"removing one of 10 stopped items leaves 9 intact");
         }
 
         // 5. enable failure keeps row and allows retry
         using(var h=new UiHarness(root,"enable-fail")){
             h.Store.RecordDisable("{\""+KeyA+"\":{\"working\":\"bat\",\"rounds\":1,\"retired\":[],\"disabled\":true,\"silentPolls\":0}}",KeyA,"可重试设备");
-            h.Page(PopupPage.StoppedDevices);
-            var row=h.Controls().Find(delegate(PopupControl r){return r.ActionKey=="family:enable";});
-            Check(row!=null,"stopped row shown before retry");
-            h.Activate(row);
-            Pump(delegate{return !h.Owner.IsFamilyOpBusy;});
-            Check(h.Nav.Page==PopupPage.StoppedDevices&&h.Store.StoppedCount==1&&h.Nav.Notice=="等待读取组件响应超时，请稍后重试","failed enable keeps row and shows error notice");
-            var retryRow=h.Controls().Find(delegate(PopupControl r){return r.ActionKey=="family:enable";});
-            Check(retryRow!=null&&retryRow.Enabled,"row remains enabled for retry after failure");
+            bool enableDone=false,enableOk=true;string enableMsg=null;
+            h.Owner.EnableFamilyDevice(KeyA,delegate(bool ok,string msg,bool empty){enableDone=true;enableOk=ok;enableMsg=msg;});
+            Pump(delegate{return enableDone&&!h.Owner.IsFamilyOpBusy;});
+            Check(!enableOk&&h.Store.StoppedCount==1&&enableMsg=="等待读取组件响应超时，请稍后重试","failed enable keeps stopped record and reports timeout notice");
+            Check(h.Owner.StoppedFamilyDevices.Count==1,"stopped device remains available for retry after failure");
         }
     }
 
@@ -421,8 +363,6 @@ static class FamilyUiTests {
                 });
                 var store=new FamilyMemoryStore(Path.Combine(temp,spec.File+".json"));
                 store.RecordDisable("{\""+KeyA+"\":{\"working\":\"bat\",\"rounds\":1,\"retired\":[],\"disabled\":true,\"silentPolls\":0}}",KeyA,"XIBERIA T10");
-                store.RecordDisable(null,KeyB,"超长名称的未知型号无线三模游戏鼠标 Pro Max Ultra 2026");
-                store.RecordDisable(null,KeyC,"");
                 using(var owner=new TrayContext(false,delegate{return new MouseSnapshot();},delegate{return null;},null,null,false,null,null,null,delegate{return false;},null,null,null,null,DeviceSettings.UseTransientConfiguration,false,store,temp)){
                     owner.NativeMousePresent=false;
                     owner.GenericReady=true;
@@ -436,12 +376,8 @@ static class FamilyUiTests {
                     };
                     bool dark=spec.Theme=="dark";
                     var panels=new List<Bitmap>();
-                    var titles=new[]{"设置 · 设备识别","设备详情","停读确认","已停读设备列表"};
-                    var navPrefs=new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=7,Offset=10};
-                    var navDev=new PopupNavigation {Page=PopupPage.Device,SelectedDeviceKey=IdA,SelectedDeviceName="ATK 烈空 X1 Ultra",VisibleChoices=20};
-                    var navConfirm=new PopupNavigation {Page=PopupPage.ConfirmStopReading,SelectedDeviceKey=IdA,SelectedDeviceName="ATK 烈空 X1 Ultra",VisibleChoices=7};
-                    var navStopped=new PopupNavigation {Page=PopupPage.StoppedDevices,VisibleChoices=7};
-                    var navs=new[]{navPrefs,navDev,navConfirm,navStopped};
+                    var titles=new[]{"更多选项","音源与麦克风"};
+                    var navs=new[]{new PopupNavigation {Page=PopupPage.More,VisibleChoices=7},new PopupNavigation {Page=PopupPage.Audio,VisibleChoices=7}};
                     for(int i=0;i<navs.Length;i++)panels.Add(RenderPopupBitmap(owner,navs[i],dark));
 
                     int pad=24,gap=20,labelH=36;
@@ -487,8 +423,6 @@ static class FamilyUiTests {
             formNav.Offset=nav.Offset;
             formNav.VisibleChoices=nav.VisibleChoices;
             formNav.MaximumHeight=nav.MaximumHeight;
-            formNav.SelectedDeviceKey=nav.SelectedDeviceKey;
-            formNav.SelectedDeviceName=nav.SelectedDeviceName;
             formNav.Notice=nav.Notice;
             var bmp=new Bitmap(logical.Width*scale,logical.Height*scale,PixelFormat.Format32bppPArgb);
             using(var g=Graphics.FromImage(bmp)){

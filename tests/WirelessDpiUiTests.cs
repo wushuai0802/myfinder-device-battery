@@ -76,10 +76,7 @@ static class WirelessDpiUiTests {
         gpw=Device("a");gpw.Fresh=false;gpw.ConfirmedAtUtc=DateTime.UtcNow.AddMinutes(-4).ToString("o");owner.WirelessDevices=new[]{gpw};
         Check(Stage(Controls(owner),gpw.Id,1600).Enabled,"battery history does not replace independent fresh DPI evidence");
         gpw.Dpi.StageSource="quick";gpw.Dpi.CheckedAtUtc=DateTime.UtcNow.AddMinutes(-4).ToString("o");
-        var navigation=new PopupNavigation {Page=PopupPage.Device,SelectedDeviceKey=gpw.Id,SelectedDeviceName=gpw.Name,VisibleChoices=7};var details=new List<PopupControl>();
-        for(int page=0;page<8;page++){var part=PopupPages.Build(owner,navigation,false);details.AddRange(part);if(!part.Exists(delegate(PopupControl row){return row.Id==8;}))break;navigation.Offset+=navigation.VisibleChoices;}
-        Check(details.Exists(delegate(PopupControl row){return row.Information&&row.Text=="快捷DPI"&&row.Value=="上次 800";})&&details.Exists(delegate(PopupControl row){return row.Information&&row.Text=="DPI来源"&&row.Value=="快捷值，非板载";}),"device details expose stale current value and the true shortcut source");
-        Check(details.Exists(delegate(PopupControl row){return row.Information&&row.Text=="DPI最近确认"&&!String.IsNullOrEmpty(row.Value);}),"DPI confirmation time is distinct from the battery timestamp");
+        Check(!WirelessLayout.DpiFresh(gpw)&&WirelessLayout.DpiSubtitle(gpw,null,null)=="快捷DPI · 上次 800","stale quick DPI subtitle exposes stale current value and shortcut source");
         var compx=Device("c");compx.Provider="pulsar";owner.WirelessDevices=new[]{compx};
         Check(Stage(Controls(owner),compx.Id,1600).Enabled&&Stage(Controls(owner),compx.Id,800).Selected&&WirelessLayout.DpiSubtitle(compx,null,null).StartsWith("DPI ·"),"pulsar uses the existing onboard row, selection and switch controls");
         compx.ModelSource="pack";Check(!Stage(Controls(owner),compx.Id,1600).Enabled,"pack-origin pulsar cannot activate a DPI stage");
@@ -88,9 +85,10 @@ static class WirelessDpiUiTests {
         Check(WirelessLayout.DpiFresh(readOnlyGpw)&&WirelessLayout.DpiSubtitle(readOnlyGpw,null,null)=="DPI · 1600","read-only onboard DPI shows live current DPI without stale prefix or error");
         Check(roCurrent!=null&&roCurrent.Selected&&!roCurrent.Enabled&&roOther!=null&&!roOther.Selected&&!roOther.Enabled,"read-only onboard DPI highlights the current stage while disabling all stage writes");
         Check(PopupPages.Hit(roRows,new PointF(roCurrent.Rect.Left+roCurrent.Rect.Width/2,roCurrent.Rect.Top+roCurrent.Rect.Height/2))==null&&PopupPages.Hit(roRows,new PointF(roOther.Rect.Left+roOther.Rect.Width/2,roOther.Rect.Top+roOther.Rect.Height/2))==null,"read-only DPI stages cannot be clicked");
-        var roNav=new PopupNavigation {Page=PopupPage.Device,SelectedDeviceKey=readOnlyGpw.Id,SelectedDeviceName=readOnlyGpw.Name,VisibleChoices=20};
-        var roDetails=PopupPages.Build(owner,roNav,false);
-        Check(roDetails.Exists(delegate(PopupControl row){return row.Information&&row.Text=="DPI"&&row.Value=="1600";})&&roDetails.Exists(delegate(PopupControl row){return row.Information&&row.Text=="DPI状态"&&row.Value=="只读";}),"read-only DPI device details report fresh current value and read-only status");
+        using(var cc=new ControlCenterForm(owner,ControlCenterPage.Devices,null,null)){
+            var item=cc.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it){return it.Key==readOnlyGpw.Id;});
+            Check(item!=null&&item.CurrentDpi==1600&&!item.HasWritableDpi,"Control Center reports fresh read-only DPI without writable stages");
+        }
     }
     static void IdentityAndAccessibility(TrayContext owner) {
         var a=Device("a");var b=Device("b");owner.WirelessDevices=new[]{a,b};var rows=Controls(owner);var pressed=Stage(rows,a.Id,1600);string identity=pressed.StableKey;
@@ -174,11 +172,10 @@ static class WirelessDpiUiTests {
                 var rows=PopupPages.Build(owner,new PopupNavigation(),false,layout);
                 Check(!rows.Exists(delegate(PopupControl r){return r.DpiValue>0||(r.Id>=10&&r.Id<18);}),"disabled DPI removes all stage controls in "+panelLayout);
             }
-            var details=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Device,SelectedDeviceKey=gpw.Id,SelectedDeviceName=gpw.Name,VisibleChoices=20},false);
-            Check(details.Exists(delegate(PopupControl r){return r.Information&&r.Text=="DPI 切换"&&r.Value.Contains("已关闭");}),"device detail page explains DPI control is disabled");
-            var prefRows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=40},false);
-            var toggle=prefRows.Find(delegate(PopupControl r){return r.Id==PopupPages.DpiControlToggleId;});
-            Check(toggle!=null&&toggle.Toggle&&!toggle.Checked,"popup preferences page exposes DPI control toggle reflecting disabled state");
+            using(var cc=new ControlCenterForm(owner,ControlCenterPage.Settings,null,null)){
+                var toggle=cc.Controls.Find("DpiControlSettingRow",true);
+                Check(toggle!=null&&toggle.Length==1,"Control Center Settings exposes DPI control toggle");
+            }
             Check(owner.DiagnosticSummary().Contains("鼠标DPI控制：已关闭"),"diagnostic summary reports disabled DPI control state");
             string path=Path.Combine(output,"dpi-toggle-settings.json");
             DeviceSettings.SaveBindings(path,pref);

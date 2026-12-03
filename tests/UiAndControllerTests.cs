@@ -162,16 +162,17 @@ static class UiAndControllerTests {
                     foreach(var control in controls)Check(control.Rect.Left>=0&&control.Rect.Right<=logical.Width&&control.Rect.Bottom<=logical.Height,"secondary page bounds "+page);
                     using(var image=new Bitmap(logical.Width*2,logical.Height*2))using(var graphics=Graphics.FromImage(image)){graphics.Clear(Color.Transparent);graphics.ScaleTransform(2,2);PopupPages.Paint(graphics,context,navigation,controls,false,-1,-1,-1);image.Save(Path.Combine(output,"page-"+page+".png"));}
                 }
-                navigation.Page=PopupPage.Preferences;navigation.VisibleChoices=3;navigation.MaximumHeight=259;navigation.Offset=0;
-                var compactPreferences=PopupPages.Build(context,navigation,true);
-                Check(compactPreferences.Exists(delegate(PopupControl row){return row.Id==8;})&&PopupPages.SizeFor(compactPreferences).Height<260,"secondary preferences paginate in a small high-DPI work area");
-                bool clearHistoryReachable=false;
-                for(int p=0;p<20;p++){
-                    compactPreferences=PopupPages.Build(context,navigation,true);
-                    if(compactPreferences.Exists(delegate(PopupControl row){return row.Id==217;})&&compactPreferences.Exists(delegate(PopupControl row){return row.Id==7;})){clearHistoryReachable=true;break;}
-                    var next=compactPreferences.Find(delegate(PopupControl row){return row.Id==8;});if(next==null)break;navigation.Offset=next.PageOffset;
+                Check(Enum.GetValues(typeof(PopupPage)).Length<=6,"tray popup stays slim (<=6 pure quick-action pages)");
+                navigation.Page=PopupPage.More;navigation.VisibleChoices=3;navigation.MaximumHeight=220;navigation.Offset=0;
+                var compactMore=PopupPages.Build(context,navigation,true);
+                Check(compactMore.Exists(delegate(PopupControl row){return row.Id==8;})&&PopupPages.SizeFor(compactMore).Height<=220,"secondary more page paginates in a small high-DPI work area");
+                bool exitReachable=false;
+                for(int p=0;p<10;p++){
+                    compactMore=PopupPages.Build(context,navigation,true);
+                    if(compactMore.Exists(delegate(PopupControl row){return row.Id==204;})&&compactMore.Exists(delegate(PopupControl row){return row.Id==7;})){exitReachable=true;break;}
+                    var next=compactMore.Find(delegate(PopupControl row){return row.Id==8;});if(next==null)break;navigation.Offset=next.PageOffset;
                 }
-                Check(clearHistoryReachable,"clear-history remains reachable on the last preferences page");
+                Check(exitReachable,"exit remains reachable on the last paginated more page");
                 navigation.VisibleChoices=7;navigation.MaximumHeight=0;navigation.Offset=0;
                 navigation.Page=PopupPage.Main;
                 var mainControls=PopupPages.Build(context,navigation,true);

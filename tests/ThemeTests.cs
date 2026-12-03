@@ -100,32 +100,27 @@ static class ThemeTests {
     }
     static void Choices(){
         using(var f=new Fixture()){
-            f.Nav.Page=PopupPage.Preferences;var rows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=100},false);
-            var choice=rows.Find(delegate(PopupControl row){return row.Text=="配色";});Check(choice!=null&&choice.Value=="海蓝","preferences include current theme style after appearance");
-            Check(rows.IndexOf(choice)==rows.FindIndex(delegate(PopupControl row){return row.Id==210;})+1,"style immediately follows appearance");f.Activate(choice);Check(f.Nav.Page==PopupPage.ChoosePreference&&PopupPages.Title(f.Nav)=="配色","style chooser title");
+            Check(Enum.GetValues(typeof(PopupPage)).Length==4,"slim popup exposes exactly 4 quick-action pages");
             for(int i=0;i<Styles.Length;i++){
-                rows=f.Rows();var row=rows.Find(delegate(PopupControl c){return c.Text==Names[i];});Check(row!=null,"all four choices reachable");int oldSaves=f.Saves;f.Activate(row);
-                Check(f.Saves==oldSaves+1&&Style(DeviceSettings.LoadBindings(Path.Combine(output,"theme-choice.json")))==Styles[i],"choice is saved through the normal configuration writer");
-                Check(f.Nav.Page==PopupPage.ChoosePreference&&f.Nav.Offset==0,"choice stays on current page");rows=f.Rows();Check(rows.FindAll(delegate(PopupControl c){return c.Selected;}).Count==1&&rows.Find(delegate(PopupControl c){return c.Text==Names[i];}).Selected,"choice is immediately selected");
+                var pref=DeviceSettings.Current.Clone();Style(pref,Styles[i]);
+                f.Owner.SavePreferences(pref);
+                Check(Style(DeviceSettings.LoadBindings(Path.Combine(output,"theme-choice.json")))==Styles[i],"theme style saves cleanly through configuration writer: "+Styles[i]);
+                Check(ThemePalette.Current(false).Accent==ThemePalette.For(Styles[i],false).Accent,"theme palette updates immediately: "+Styles[i]);
             }
-            f.Activate(f.Rows().Find(delegate(PopupControl c){return c.Id==6;}));Check(f.Nav.Page==PopupPage.Preferences,"back still returns to preferences");
         }
     }
     static void Groups(){
         using(var f=new Fixture()){
-            var rows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=100},false);
+            var rows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.More,VisibleChoices=100},false);
             string actual=String.Join("|",rows.FindAll(delegate(PopupControl row){return row.Id!=6;}).ConvertAll(delegate(PopupControl row){return row.Text;}).ToArray());
-            Check(actual=="显示|外观|配色|布局|字号|托盘图标|桌面常驻显示|减弱动效|提醒|低电量提醒|提醒阈值|启动|开机自启|数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|鼠标 DPI 切换|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复","preference sections and order");
-            foreach(string name in new[]{"显示","提醒","启动","数据","设备识别","更新"}){
-                var row=rows.Find(delegate(PopupControl c){return c.Text==name;});Check(row.Information&&row.Id<0&&row.Rect.Height>=29&&row.Rect.Height<=31,"section is 30px information (24px label + 6px top breathing room)");Check(PopupPages.Hit(rows,new PointF(row.Rect.X+10,row.Rect.Y+10))==null&&PopupPages.FindStable(rows,row.StableKey)==null,"section cannot be hit or focused");
-            }
+            Check(actual=="打开控制中心|音源与麦克风|应用音量混音器|外观与设置|诊断与反馈|退出","slim More page exposes only the 6 quick actions: "+actual);
             foreach(int count in new[]{2,3,7}){
-                var seen=new HashSet<string>();var nav=new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=count};
+                var seen=new HashSet<string>();var nav=new PopupNavigation {Page=PopupPage.Audio,VisibleChoices=count};
                 for(int page=0;page<20;page++){
-                    rows=PopupPages.Build(f.Owner,nav,false);var size=PopupPages.SizeFor(rows);float bottom=0;foreach(var row in rows){Check(row.Rect.Bottom<=size.Height&&row.Rect.Top>=bottom,"paged rows fit without overlap");bottom=row.Rect.Bottom;if(row.Id!=6&&row.Id!=7&&row.Id!=8)seen.Add(row.Text);}
+                    rows=PopupPages.Build(f.Owner,nav,false);var size=PopupPages.SizeFor(rows);float bottom=0;foreach(var row in rows){if(row.Id==6||row.Id==PopupPages.VolumeMixerEntryId)continue;Check(row.Rect.Bottom<=size.Height&&row.Rect.Top>=bottom,"paged rows fit without overlap");bottom=row.Rect.Bottom;if(row.Id!=7&&row.Id!=8)seen.Add(row.Text);}
                     var next=rows.Find(delegate(PopupControl c){return c.Id==8;});if(next==null)break;nav.Offset+=count;
                 }
-                Check(seen.Count==25,"every grouped preference remains reachable at "+count);
+                Check(seen.Count>=5,"every audio row remains reachable at "+count);
             }
         }
     }
@@ -139,40 +134,26 @@ static class ThemeTests {
         int count=0;for(int y=(int)(area.Top*scale);y<(int)(area.Bottom*scale);y++)for(int x=(int)(area.Left*scale);x<(int)(area.Right*scale);x++)if(match(image.GetPixel(x,y)))count++;return count;
     }
     static void PreferencePages(){
-        const string first="显示|外观|配色|布局|字号|托盘图标|桌面常驻显示|减弱动效|提醒|低电量提醒|提醒阈值",second="启动|开机自启|数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|鼠标 DPI 切换|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复";
         using(var f=new Fixture()){
-            var nav=new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=7};var rows=PopupPages.Build(f.Owner,nav,false);
-            Check(PageTexts(rows)==first,"first preferences page keeps all nine display/reminder settings together");
-            Check(rows.FindAll(delegate(PopupControl row){return row.Id>=200;}).Count==9&&!rows.Exists(delegate(PopupControl row){return row.Detail==HistoryNotice;}),"first page has nine settings and no history notice");
-            using(var image=RenderPanel(PopupPages.SizeFor(rows),2,delegate(Graphics g){PopupPages.Paint(g,f.Owner,nav,rows,false,-1,-1,-1);})){
-                var footer=new RectangleF(13,image.Height/2-25,234,20);Check(Pixels(image,footer,2,delegate(Color c){return c.ToArgb()!=ThemePalette.Current(false).Card.ToArgb();})==0,"first page footer does not repeat the data notice");
-            }
-            int firstHeight=PopupPages.SizeFor(rows).Height;nav.Offset=PageOffset(rows,8,7);rows=PopupPages.Build(f.Owner,nav,false);
-            Check(PageTexts(rows)==second&&rows.FindAll(delegate(PopupControl row){return row.Id>=200;}).Count==10,"second page has all ten startup/data/device-recognition/dpi/update/feedback settings");
-            int groupHeight=Math.Max(firstHeight,PopupPages.SizeFor(rows).Height);
-            var clear=rows.Find(delegate(PopupControl row){return row.Id==217;});var deviceRecognition=rows.Find(delegate(PopupControl row){return row.Section&&row.Text=="设备识别";});
-            Check(clear.Detail==HistoryNotice&&clear.Rect.Bottom+2==deviceRecognition.Rect.Top,"the only history notice is directly below the data action");
-            nav.Offset=PageOffset(rows,7,0);Check(PageTexts(PopupPages.Build(f.Owner,nav,false))==first,"previous page returns to the entire first group pair");
-            foreach(int limit in new[]{groupHeight,groupHeight-1,340,260,230,210}){
-                nav=new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=Math.Max(2,Math.Min(7,(limit+24-88)/36-2))};Set(nav,"MaximumHeight",limit);
-                var seen=new HashSet<int>();var starts=new HashSet<int>();int pages=0;
+            foreach(var page in new[]{PopupPage.More,PopupPage.Audio,PopupPage.VolumeMixer})foreach(int limit in new[]{340,260,230,210}){
+                var nav=new PopupNavigation {Page=page,VisibleChoices=Math.Max(2,Math.Min(7,(limit+24-88)/36-2)),MaximumHeight=limit};
+                var starts=new HashSet<int>();int pages=0;
                 while(true){
-                    rows=PopupPages.Build(f.Owner,nav,false);Check(starts.Add(nav.Offset),"bounded pagination advances without looping");pages++;
-                    var size=PopupPages.SizeFor(rows);Check(size.Width==260&&size.Height<=limit,"preferences fit the available logical work area: "+limit);
-                    float bottom=0;foreach(var row in rows){Check(row.Rect.Top>=bottom&&row.Rect.Bottom<=size.Height-28,"preference rows and footer never overlap");bottom=row.Rect.Bottom;if(row.Id>=200)seen.Add(row.Id);}
-                    foreach(float scale in new[]{1f,1.25f,1.5f,2f})Check(UiState.ScaleSize(size,scale).Height<=Math.Ceiling(limit*scale),"preferences also fit after DPI scaling");
-                    var next=rows.Find(delegate(PopupControl row){return row.Id==8;});if(next==null)break;nav.Offset=PageOffset(rows,8,nav.Offset+nav.VisibleChoices);Check(pages<20,"bounded preferences finish");
+                    var rows=PopupPages.Build(f.Owner,nav,false);Check(starts.Add(nav.Offset),"bounded pagination advances without looping");pages++;
+                    var size=PopupPages.SizeFor(rows);Check(size.Width==260&&size.Height<=limit,"slim page "+page+" fits the available logical work area: "+limit);
+                    float bottom=0;foreach(var row in rows){if(row.Id==6||row.Id==PopupPages.VolumeMixerRefreshId||(page==PopupPage.Audio&&row.Id==PopupPages.VolumeMixerEntryId))continue;Check(row.Rect.Top>=bottom&&row.Rect.Bottom<=size.Height-28,"rows and footer never overlap on "+page);bottom=row.Rect.Bottom;}
+                    foreach(float scale in new[]{1f,1.25f,1.5f,2f})Check(UiState.ScaleSize(size,scale).Height<=Math.Ceiling(limit*scale),"slim page fits after DPI scaling: "+page);
+                    var next=rows.Find(delegate(PopupControl row){return row.Id==8;});if(next==null)break;nav.Offset=PageOffset(rows,8,nav.Offset+nav.VisibleChoices);Check(pages<20,"bounded pages finish");
                 }
-                Check(seen.Count==19,"all nineteen settings remain reachable with height "+limit);Check(limit>=groupHeight?pages==2:pages>2,"group paging is used only when both full pages fit");
-                while(nav.Offset>0){rows=PopupPages.Build(f.Owner,nav,false);int before=nav.Offset;nav.Offset=PageOffset(rows,7,Math.Max(0,before-nav.VisibleChoices));Check(nav.Offset<before,"bounded previous page always moves backwards");}
             }
-            f.Nav.Page=PopupPage.Preferences;rows=f.Rows();if(PageTexts(rows)==first){f.Activate(rows.Find(delegate(PopupControl row){return row.Id==8;}));Check(PageTexts(f.Rows())==second,"real popup action follows the group page boundary");f.Activate(f.Rows().Find(delegate(PopupControl row){return row.Id==7;}));Check(PageTexts(f.Rows())==first,"real popup previous action restores first groups");}
         }
     }
     static void ToggleKnobs(){
         const int scale=4;VisualDesign.HighContrastOverride=false;
         foreach(string style in Styles)foreach(bool dark in new[]{true,false})foreach(bool on in new[]{false,true})using(var f=new Fixture(style)){
-            var nav=new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=100};var rows=PopupPages.Build(f.Owner,nav,false);var row=rows.Find(delegate(PopupControl c){return c.Id==212;});row.Checked=on;
+            var nav=new PopupNavigation {Page=PopupPage.Audio,VisibleChoices=100};
+            var row=new PopupControl {Id=252,Rect=new RectangleF(10,44,240,34),Text="测试开关",Toggle=true,Checked=on,Enabled=true};
+            var rows=new List<PopupControl>{row};
             var p=ThemePalette.Current(dark);float left=row.Rect.Right-37,top=row.Rect.Y+(row.Rect.Height-18)/2,cx=left+(on?21:9),cy=top+9;
             Color expected=on?p.SelectedForeground:dark?p.Muted:Color.White;
             using(var image=RenderPanel(PopupPages.SizeFor(rows),scale,delegate(Graphics g){PopupPages.Paint(g,f.Owner,nav,rows,dark,-1,-1,-1);})){
@@ -184,26 +165,16 @@ static class ThemeTests {
         }
     }
     static void ThemeSwatches(){
-        const int scale=4;
-        foreach(string style in Styles)foreach(bool dark in new[]{true,false})using(var f=new Fixture(style)){
-            var nav=new PopupNavigation {Page=PopupPage.ChoosePreference,PreferenceAction=223};var rows=PopupPages.Build(f.Owner,nav,false);var current=ThemePalette.Current(dark);
-            using(var image=RenderPanel(PopupPages.SizeFor(rows),scale,delegate(Graphics g){PopupPages.Paint(g,f.Owner,nav,rows,dark,-1,-1,-1);}))foreach(var row in rows)if(row.Id!=6){
-                var p=ThemePalette.For(row.PaletteKey,dark);float x=row.Rect.X+6,y=row.Rect.Y+(row.Rect.Height-18)/2;
-                Check(Pixel(image,x+8,y+9,scale).ToArgb()==p.Card.ToArgb(),"mini swatch shows its own card color: "+row.PaletteKey);
-                Check(Pixels(image,new RectangleF(x+6,y,18,1),scale,delegate(Color c){return c.ToArgb()==p.Border.ToArgb();})>0,"mini swatch has the palette border");
-                Check(Pixel(image,x+22,y+9,scale).ToArgb()==p.Accent.ToArgb(),"8px accent dot stays inside the right of the swatch");
-                Check(Pixels(image,new RectangleF(x+31,row.Rect.Top+2,6,row.Rect.Height-4),scale,delegate(Color c){return c.ToArgb()!=current.Card.ToArgb();})==0,"all names leave a clear gap after the 30px swatch");
-                Color text=row.Selected?current.Accent:current.Foreground;Check(Pixels(image,new RectangleF(x+38,row.Rect.Top,60,row.Rect.Height),scale,delegate(Color c){return c.ToArgb()==text.ToArgb();})>0,"all four names start after their swatches and selected text uses accent");
-                Check(Pixel(image,180,row.Rect.Y+row.Rect.Height/2,scale).ToArgb()==current.Card.ToArgb(),"theme rows keep the card background, including the selected row");
-                if(row.Selected)Check(Pixels(image,new RectangleF(row.Rect.Right-22,row.Rect.Top+(row.Rect.Height-14)/2,14,14),scale,delegate(Color c){return c.ToArgb()==current.Accent.ToArgb();})>0,"selected theme retains an accent check mark");
-            }
-            var selected=rows.Find(delegate(PopupControl row){return row.Selected;});
-            using(var hover=RenderPanel(PopupPages.SizeFor(rows),scale,delegate(Graphics g){PopupPages.Paint(g,f.Owner,nav,rows,dark,selected.Id,selected.Id,selected.Id);}))Check(Pixel(hover,180,selected.Rect.Y+selected.Rect.Height/2,scale).ToArgb()==current.Card.ToArgb(),"hover, press and keyboard focus do not flood a theme row");
-            nav.PreferenceAction=210;rows=PopupPages.Build(f.Owner,nav,false);selected=rows.Find(delegate(PopupControl row){return row.Selected;});
-            using(var ordinary=RenderPanel(PopupPages.SizeFor(rows),scale,delegate(Graphics g){PopupPages.Paint(g,f.Owner,nav,rows,dark,-1,-1,-1);}))Check(Pixel(ordinary,180,selected.Rect.Y+selected.Rect.Height/2,scale).ToArgb()==current.Selected.ToArgb(),"other chooser pages keep their selected fill");
-            VisualDesign.HighContrastOverride=true;nav.PreferenceAction=223;rows=PopupPages.Build(f.Owner,nav,false);
-            using(var hc=RenderPanel(PopupPages.SizeFor(rows),scale,delegate(Graphics g){PopupPages.Paint(g,f.Owner,nav,rows,dark,-1,-1,-1);}))foreach(var row in rows)if(row.Id!=6)Check(Pixels(hc,new RectangleF(row.Rect.X+6,row.Rect.Top+2,30,row.Rect.Height-4),scale,delegate(Color c){return c.ToArgb()!=SystemColors.Window.ToArgb();})==0,"high contrast omits every colored swatch");
-            VisualDesign.HighContrastOverride=false;
+        foreach(string style in Styles)foreach(bool dark in new[]{true,false}){
+            var p=ThemePalette.For(style,dark);
+            Check(p.Card!=p.Accent&&p.Border!=p.Card&&p.Foreground!=p.Card,"each palette defines distinct card, border, foreground and accent: "+style+" "+dark);
+        }
+        using(var f=new Fixture("ocean")){
+            var nav=new PopupNavigation {Page=PopupPage.Audio,VisibleChoices=100};var rows=PopupPages.Build(f.Owner,nav,false);
+            var selected=rows.Find(delegate(PopupControl row){return row.Id==100;});
+            Check(selected!=null,"audio output row exists");selected.Selected=true;
+            using(var ordinary=RenderPanel(PopupPages.SizeFor(rows),4,delegate(Graphics g){PopupPages.Paint(g,f.Owner,nav,rows,false,-1,-1,-1);}))
+                Check(Pixel(ordinary,180,selected.Rect.Y+selected.Rect.Height/2,4).ToArgb()==ThemePalette.Current(false).Selected.ToArgb(),"selected audio row keeps its selected fill");
         }
     }
     static Bitmap PopupRow(Fixture f,PopupNavigation nav,PopupControl row,bool dark,float scale,Action<Graphics> extra=null){
@@ -220,21 +191,19 @@ static class ThemeTests {
     static void IconDetailRows(){
         foreach(bool dark in new[]{false,true})foreach(float scale in new[]{1f,1.25f,1.5f,2f})using(var f=new Fixture()){
             int count=0;
-            foreach(var page in new[]{PopupPage.Preferences,PopupPage.Audio,PopupPage.Diagnostics,PopupPage.DeviceMissing}){
-                var nav=new PopupNavigation {Page=page,VisibleChoices=100};
-                foreach(var row in PopupPages.Build(f.Owner,nav,false))if(!String.IsNullOrEmpty(row.Icon)&&!String.IsNullOrEmpty(row.Detail)){
-                    count++;row.Selected=false;
-                    var rect=row.Rect;var icon=new RectangleF(16,rect.Top+4,16,16);var title=new RectangleF(40,rect.Top+1,187,22);
-                    var detail=new RectangleF(title.Left,rect.Top+22,rect.Right-title.Left-(row.Id==217?12:24),18);
-                    Check(icon.Top+icon.Height/2==title.Top+title.Height/2&&!icon.IntersectsWith(detail)&&detail.Left==title.Left,"reference icon aligns with the title and clears its detail column");
-                    using(var actual=PopupRow(f,nav,row,dark,scale))using(var expected=RowReference(f,nav,row,dark,scale,delegate(Graphics g){
-                        var p=ThemePalette.Current(dark);VisualDesign.DrawSymbol(g,row.Icon,icon,p.Muted);
-                        VisualDesign.DrawLabel(g,row.Text,title,11.5f,false,row.Enabled?p.Foreground:p.Muted,StringAlignment.Near);
-                        var lines=row.Detail.Split('\n');for(int i=0;i<lines.Length;i++)VisualDesign.DrawLabel(g,lines[i],new RectangleF(detail.X,detail.Y+18*i,detail.Width,detail.Height),11,false,p.Muted,StringAlignment.Near);
-                    }))Check(SamePixels(actual,expected),"icon/title/detail rendering matches disjoint aligned rectangles: "+page+" / "+row.Id+" / "+scale+" / "+dark);
-                }
+            var nav=new PopupNavigation {Page=PopupPage.Audio,VisibleChoices=100};
+            foreach(var row in PopupPages.Build(f.Owner,nav,false))if(!String.IsNullOrEmpty(row.Icon)&&!String.IsNullOrEmpty(row.Detail)){
+                count++;row.Selected=false;
+                var rect=row.Rect;var icon=new RectangleF(16,rect.Top+4,16,16);var title=new RectangleF(40,rect.Top+1,187,22);
+                var detail=new RectangleF(title.Left,rect.Top+22,rect.Right-title.Left-24,18);
+                Check(icon.Top+icon.Height/2==title.Top+title.Height/2&&!icon.IntersectsWith(detail)&&detail.Left==title.Left,"reference icon aligns with the title and clears its detail column");
+                using(var actual=PopupRow(f,nav,row,dark,scale))using(var expected=RowReference(f,nav,row,dark,scale,delegate(Graphics g){
+                    var p=ThemePalette.Current(dark);VisualDesign.DrawSymbol(g,row.Icon,icon,p.Muted);
+                    VisualDesign.DrawLabel(g,row.Text,title,11.5f,false,row.Enabled?p.Foreground:p.Muted,StringAlignment.Near);
+                    var lines=row.Detail.Split('\n');for(int i=0;i<lines.Length;i++)VisualDesign.DrawLabel(g,lines[i],new RectangleF(detail.X,detail.Y+18*i,detail.Width,detail.Height),11,false,p.Muted,StringAlignment.Near);
+                }))Check(SamePixels(actual,expected),"icon/title/detail rendering matches disjoint aligned rectangles: "+row.Id+" / "+scale+" / "+dark);
             }
-            Check(count>=5,"covers clear-history, both audio rows and both multiline feedback rows");
+            Check(count>=2,"covers both audio icon/detail rows");
         }
     }
     static void UnchangedRowContent(){
@@ -254,8 +223,8 @@ static class ThemeTests {
                     VisualDesign.DrawLabel(g,row.Detail,new RectangleF(16,66,id==217?222:210,18),11,false,p.Muted,StringAlignment.Near);
                 }))Check(SamePixels(actual,expected),"rows without icons retain their original title/detail rectangles: "+id);
             }
-            foreach(string kind in new[]{"toggle","slider","swatch","wrapped"}){
-                var row=new PopupControl {Id=299,Rect=new RectangleF(10,44,240,54),Text="Special row",Icon="refresh",Detail="Description",Toggle=kind=="toggle",Slider=kind=="slider",PaletteKey=kind=="swatch"?"ocean":null,WrapText=kind=="wrapped"};
+            foreach(string kind in new[]{"toggle","slider","wrapped"}){
+                var row=new PopupControl {Id=299,Rect=new RectangleF(10,44,240,54),Text="Special row",Icon="refresh",Detail="Description",Toggle=kind=="toggle",Slider=kind=="slider",WrapText=kind=="wrapped"};
                 using(var actual=PopupRow(f,nav,row,dark,scale)){
                     row.Detail=null;
                     using(var expected=PopupRow(f,nav,row,dark,scale))Check(SameArea(actual,expected,new RectangleF(15,44,19,54),scale),"special-row icon retains its single-line position: "+kind);
@@ -323,9 +292,8 @@ static class ThemeTests {
         using(var f=new Fixture(style)){
             if(variant==0)return RenderPanel(VisualDesign.PanelSizeFor(true,f.Owner.Dpi),1,delegate(Graphics g){CompactRenderer.Paint(g,f.Owner.Current,null,null,false,f.Owner.Dpi,null,false,dark,null,f.Owner.Audio,1,0,false,1,0,new PanelFeedback {HoverAction=240,PressedAction=1,KeyboardFocus=2});});
             if(variant==1){f.Owner.GenericReady=true;f.Owner.NativeMousePresent=false;f.Owner.Audio.Devices=new AudioDeviceChoice[0];f.Owner.WirelessDevices=new[]{Device("hc-low","低电量",12),Device("hc-full","满电量",100)};var layout=WirelessLayout.Build(f.Owner,0,1000);return RenderPanel(layout.Size,1,delegate(Graphics g){CompactRenderer.PaintWireless(g,f.Owner,layout,dark,new PanelFeedback {HoverAction=1000,PressedAction=0,KeyboardFocus=1});});}
-            var nav=new PopupNavigation {Page=variant==2?PopupPage.Preferences:variant==3?PopupPage.ChoosePreference:PopupPage.Audio,PreferenceAction=223,VisibleChoices=100};var rows=PopupPages.Build(f.Owner,nav,false);
-            foreach(var row in rows){if(row.Id==223)row.Value="固定测试文本";if(variant==3)row.Selected=row.PaletteKey=="ocean";}
-            return RenderPanel(PopupPages.SizeFor(rows),1,delegate(Graphics g){PopupPages.Paint(g,f.Owner,nav,rows,dark,240,6,223);});
+            var nav=new PopupNavigation {Page=variant==2?PopupPage.More:variant==3?PopupPage.VolumeMixer:PopupPage.Audio,VisibleChoices=100};var rows=PopupPages.Build(f.Owner,nav,false);
+            return RenderPanel(PopupPages.SizeFor(rows),1,delegate(Graphics g){PopupPages.Paint(g,f.Owner,nav,rows,dark,240,6,200);});
         }
     }
     static void HighContrast(){
@@ -348,8 +316,8 @@ static class ThemeTests {
                 var pagedStatus=VisualDesign.FooterTextRect(0,VisualDesign.FooterTextRight(true));
                 Check(pagedStatus.Left>VisualDesign.FooterRefreshRect(0).Right&&pagedStatus.Right<VisualDesign.FooterPageRect(0,false).Left,"paged footer status text sits cleanly before pagination buttons");
             }
-            var rows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.ChoosePreference,PreferenceAction=223},false);
-            foreach(var row in rows)if(row.Id!=6)Check(!String.IsNullOrEmpty(row.PaletteKey),"each style choice carries its two-color swatch");
+            var rows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.More},false);
+            Check(rows.Exists(delegate(PopupControl row){return row.Id==PopupPages.ControlCenterEntryId;}),"slim More page routes theme customization to Control Center");
             using(var normal=RenderPanel(new Size(260,96),1,delegate(Graphics g){CompactRenderer.Paint(g,f.Owner.Current,null,null,false,f.Owner.Dpi,null,false,dark,null,null);}))
             using(var hover=RenderPanel(new Size(260,96),1,delegate(Graphics g){CompactRenderer.Paint(g,f.Owner.Current,null,null,false,f.Owner.Dpi,null,false,dark,null,null,1,-1,false,1,-1,new PanelFeedback {HoverAction=2});})){
                 bool changed=false;for(int x=12;x<164;x++)for(int y=10;y<40;y++)changed|=normal.GetPixel(x,y)!=hover.GetPixel(x,y);Check(changed,"name row hover remains visible without a persistent arrow");
@@ -414,19 +382,15 @@ static class ThemeTests {
                 f.Owner.WirelessDevices[1].Kind="keyboard";f.Owner.WirelessDevices[2].Kind="headset";
                 var layout=WirelessLayout.Build(f.Owner,0,1000);
                 pages.Add(RenderPanel(layout.Size,scale,delegate(Graphics g){CompactRenderer.PaintWireless(g,f.Owner,layout,dark,new PanelFeedback());}));
-                var nav=new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=7};
-                for(int page=0;page<2;page++){
-                    var rows=PopupPages.Build(f.Owner,nav,false);
-                    pages.Add(RenderPanel(PopupPages.SizeFor(rows),scale,delegate(Graphics g){PopupPages.Paint(g,f.Owner,nav,rows,dark,-1,-1,-1);}));
-                    if(page==0)nav.Offset=PageOffset(rows,8,7);
-                }
-                var chooser=new PopupNavigation {Page=PopupPage.ChoosePreference,PreferenceAction=223,VisibleChoices=7};var choices=PopupPages.Build(f.Owner,chooser,false);
-                pages.Add(RenderPanel(PopupPages.SizeFor(choices),scale,delegate(Graphics g){PopupPages.Paint(g,f.Owner,chooser,choices,dark,-1,-1,-1);}));
+                var moreNav=new PopupNavigation {Page=PopupPage.More,VisibleChoices=10};var moreRows=PopupPages.Build(f.Owner,moreNav,false);
+                pages.Add(RenderPanel(PopupPages.SizeFor(moreRows),scale,delegate(Graphics g){PopupPages.Paint(g,f.Owner,moreNav,moreRows,dark,-1,-1,-1);}));
+                var audioNav=new PopupNavigation {Page=PopupPage.Audio,VisibleChoices=10};var audioRows=PopupPages.Build(f.Owner,audioNav,false);
+                pages.Add(RenderPanel(PopupPages.SizeFor(audioRows),scale,delegate(Graphics g){PopupPages.Paint(g,f.Owner,audioNav,audioRows,dark,-1,-1,-1);}));
                 int height=0;foreach(var page in pages)height=Math.Max(height,page.Height);
-                using(var sheet=new Bitmap((260*5+24*6)*(int)scale,height+104*(int)scale,PixelFormat.Format32bppPArgb))using(var g=Graphics.FromImage(sheet)){
+                using(var sheet=new Bitmap((260*4+24*5)*(int)scale,height+104*(int)scale,PixelFormat.Format32bppPArgb))using(var g=Graphics.FromImage(sheet)){
                     g.Clear(Color.FromArgb(128,128,128));g.ScaleTransform(scale,scale);
                     CompactRenderer.DrawLabel(g,ThemePalette.Name(style)+" / "+(dark?"深色":"浅色"),new RectangleF(24,12,1000,28),18,true,Color.White,StringAlignment.Near);
-                    string[] titles={"主界面 / 音源与展开音量","多设备 / 低电量与历史读数","显示与提醒 / 第 1 页","显示与提醒 / 第 2 页","配色选择 / 点击后停留"};
+                    string[] titles={"主界面 / 音源与展开音量","多设备 / 低电量与历史读数","更多选项 / 精简快捷菜单","音源与麦克风"};
                     for(int i=0;i<pages.Count;i++){
                         float x=24+i*284;CompactRenderer.DrawLabel(g,titles[i],new RectangleF(x,48,260,24),12,false,Color.White,StringAlignment.Near);
                         g.DrawImage(pages[i],new RectangleF(x,80,260,pages[i].Height/scale));

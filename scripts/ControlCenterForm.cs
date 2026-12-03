@@ -2986,6 +2986,12 @@ namespace AtkBatteryTray {
         ControlCenterButton capturingHotkeyButton;
         bool historyShowWeek;
         bool updateBannerDismissed;
+        string compatibilitySearchQuery = "";
+        string audioBindingScopeKey;
+
+        internal void SelectDeviceKey(string key) {
+            if (!String.IsNullOrEmpty(key)) selectedDeviceKey = key;
+        }
 
         void LoadTheme() {
             dark = Style.Dark;
@@ -3345,6 +3351,7 @@ namespace AtkBatteryTray {
                 sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|');
             }
             sb.Append(pref.TaskbarOverlayStyle ?? "").Append('|').Append(pref.BatterySemanticColorMode ?? "").Append('|').Append(pref.EnableMicroAnimations).Append('|');
+            sb.Append(pref.PausePollingInFullscreen).Append('|').Append(pref.OnboardingDismissed).Append('|').Append(audioBindingScopeKey ?? "").Append('|');
             sb.Append(owner.TaskbarOverlayStatusCode).Append('|').Append(owner.TaskbarOverlayStatusMessage ?? "").Append('|').Append(owner.TaskbarOverlayDiagnostic ?? "").Append('|');
             sb.Append(owner.StoppedFamilyDeviceCount).Append('|').Append(owner.IsProbeToggleBusy).Append('|').Append(owner.IsFamilyOpBusy).Append('|');
             sb.Append(owner.GenericReady).Append('|').Append(owner.GenericError ?? "").Append('|').Append(owner.GenericHealthSummary ?? "").Append('|');
@@ -3472,6 +3479,9 @@ namespace AtkBatteryTray {
                     item.VerificationText = dev.FamilyProbe ? "自动识别（实验），待确认" :
                         dev.VerificationLevel == "A" ? "本项目已实机验证（A 级）" :
                         dev.VerificationLevel == "B" ? "多方验证（B 级）" : "C 级，待实机验证";
+                    if (card.Battery != null && card.Battery.Approximate && !card.Battery.ExternalChargeSpike) {
+                        item.VerificationText += " · 硬件按档位/电压估算";
+                    }
                     item.CanStopFamily = dev.CanDisable;
                     if (pref.DpiControlEnabled && dev.Dpi != null && dev.Dpi.Supported && dev.Dpi.Stages != null && dev.Dpi.Stages.Length > 0) {
                         item.DpiStages = dev.Dpi.Stages;
@@ -3870,6 +3880,15 @@ namespace AtkBatteryTray {
 
             var root = CreatePageRoot("设备", "查看外设电量、续航趋势与快捷设置", refreshBtn);
 
+            if (!pref.OnboardingDismissed) {
+                var onboardingCard = BuildOnboardingBanner();
+                root.Controls.Add(onboardingCard);
+                root.Controls.SetChildIndex(onboardingCard, 0);
+                var obSpacer = CreateSpacer(12);
+                root.Controls.Add(obSpacer);
+                root.Controls.SetChildIndex(obSpacer, 0);
+            }
+
             var items = BuildDeviceItems();
             if (items.Count == 0) {
                 var emptyCard = CreateCard(new Padding(24));
@@ -3883,6 +3902,7 @@ namespace AtkBatteryTray {
                 });
                 root.Controls.Add(emptyCard);
                 root.Controls.SetChildIndex(emptyCard, 0);
+                AppendCompatibilityLookupSection(root, new List<ControlCenterDeviceItem>());
                 return root;
             }
 
@@ -4141,6 +4161,7 @@ namespace AtkBatteryTray {
                     root.Controls.SetChildIndex(extraCard, 0);
                     layoutExtra();
                 }
+                AppendCompatibilityLookupSection(root, noBat);
                 return root;
             }
 
@@ -4184,7 +4205,246 @@ namespace AtkBatteryTray {
             split.Controls.Add(right, 1, 0);
             root.Controls.Add(split);
             root.Controls.SetChildIndex(split, 0);
+            AppendCompatibilityLookupSection(root, noBat);
             return root;
+        }
+
+        Control BuildOnboardingBanner() {
+            var card = CreateCard(new Padding(16, 14, 16, 14));
+            card.Name = "OnboardingBannerCard";
+            card.Dock = DockStyle.Top;
+
+            var header = new Panel { Dock = DockStyle.Top, Height = S(32), BackColor = palette.Card, Margin = Padding.Empty };
+            var title = new Label {
+                Text = "欢迎使用 MyFinder 电量管家 · 3 步快速上手",
+                Font = boldFont,
+                ForeColor = palette.Foreground,
+                BackColor = palette.Card,
+                AutoSize = true,
+                Location = new Point(0, S(4))
+            };
+            var dismissBtn = CreateActionButton("知道了", delegate {
+                UpdatePreference(delegate(AudioBindings p) { p.OnboardingDismissed = true; });
+                ShowNotice("已收起新手引导，可随时在左侧各标签页调整体验");
+            });
+            dismissBtn.Name = "DismissOnboardingButton";
+            header.Controls.Add(title);
+            header.Controls.Add(dismissBtn);
+            Action layoutHdr = delegate {
+                int cw = header.ClientSize.Width;
+                if (cw <= 0) return;
+                dismissBtn.Location = new Point(Math.Max(S(160), cw - dismissBtn.Width), Math.Max(0, (header.Height - dismissBtn.Height) / 2));
+                title.MaximumSize = new Size(Math.Max(S(120), dismissBtn.Left - S(12)), S(24));
+            };
+            header.Resize += delegate { layoutHdr(); };
+            layoutHdr();
+
+            var stepsFlow = new FlowLayoutPanel {
+                Name = "OnboardingStepsFlow",
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = true,
+                BackColor = palette.Card,
+                Padding = Sp(0, 8, 0, 2),
+                Margin = Padding.Empty
+            };
+            var step1 = new Label {
+                Text = "① 连接接收器/蓝牙即可自动查看实时电量与休眠状态",
+                Font = subFont,
+                ForeColor = secondary,
+                BackColor = palette.Card,
+                AutoSize = true,
+                Margin = Sp(0, 4, 16, 4)
+            };
+            var step2Btn = CreateActionButton("② 开启任务栏/桌面常驻", delegate { SelectPage(ControlCenterPage.Placement); });
+            step2Btn.Name = "OnboardingPlacementButton";
+            step2Btn.Margin = Sp(0, 0, 8, 4);
+            var step3Btn = CreateActionButton("③ 自定义低电/充满提醒", delegate { SelectPage(ControlCenterPage.Reminders); });
+            step3Btn.Name = "OnboardingNotificationsButton";
+            step3Btn.Margin = Sp(0, 0, 0, 4);
+            stepsFlow.Controls.Add(step1);
+            stepsFlow.Controls.Add(step2Btn);
+            stepsFlow.Controls.Add(step3Btn);
+
+            card.Controls.Add(stepsFlow);
+            card.Controls.Add(header);
+            return card;
+        }
+
+        void AppendCompatibilityLookupSection(Control root, List<ControlCenterDeviceItem> noBatItems) {
+            var spacer = CreateSpacer(12);
+            root.Controls.Add(spacer);
+            root.Controls.SetChildIndex(spacer, 0);
+            var lookupCard = BuildCompatibilityLookupCard(noBatItems);
+            root.Controls.Add(lookupCard);
+            root.Controls.SetChildIndex(lookupCard, 0);
+        }
+
+        Control BuildCompatibilityLookupCard(List<ControlCenterDeviceItem> noBatItems) {
+            var card = CreateCard(new Padding(16, 14, 16, 14));
+            card.Name = "CompatibilityLookupCard";
+            card.Dock = DockStyle.Top;
+
+            int readerCount = CompatibilityCatalog.ReaderCount;
+            int familyCount = CompatibilityCatalog.FamilyCount;
+
+            var header = new Panel { Dock = DockStyle.Top, Height = S(34), BackColor = palette.Card, Margin = Padding.Empty };
+            var title = new Label {
+                Text = "离线硬件兼容表秒搜",
+                Font = boldFont,
+                ForeColor = palette.Foreground,
+                BackColor = palette.Card,
+                AutoSize = true,
+                Location = new Point(0, S(5))
+            };
+            var badge = new Label {
+                Text = readerCount > 0
+                    ? ("已内置 " + readerCount + " 个读取器 · " + familyCount + " 个方案族（断网可用）")
+                    : "本地兼容表",
+                Font = subFont,
+                ForeColor = secondary,
+                BackColor = palette.Card,
+                AutoSize = true
+            };
+            var reqBtn = CreateActionButton("申请新设备适配", delegate {
+                Action<string> copyText = delegate(string text) { Clipboard.SetText(text); };
+                Action<string> openLink = delegate(string url) { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); };
+                owner.OpenFeedbackFromHost(this, true, copyText, openLink);
+            }, false, false, "info");
+            reqBtn.Name = "RequestDeviceSupportButton";
+            header.Controls.Add(title);
+            header.Controls.Add(badge);
+            header.Controls.Add(reqBtn);
+            Action layoutHdr = delegate {
+                int cw = header.ClientSize.Width;
+                if (cw <= 0) return;
+                reqBtn.Location = new Point(Math.Max(S(180), cw - reqBtn.Width), Math.Max(0, (header.Height - reqBtn.Height) / 2));
+                badge.Location = new Point(title.Right + S(10), S(7));
+                badge.Visible = badge.Right + S(10) < reqBtn.Left;
+            };
+            header.Resize += delegate { layoutHdr(); };
+            layoutHdr();
+
+            var searchWrap = new Panel { Dock = DockStyle.Top, Height = S(38), BackColor = palette.Card, Padding = Sp(0, 6, 0, 4) };
+            var searchBox = new TextBox {
+                Name = "CompatibilitySearchTextBox",
+                Text = compatibilitySearchQuery ?? "",
+                Font = bodyFont,
+                BackColor = palette.WindowBackground,
+                ForeColor = palette.Foreground,
+                BorderStyle = BorderStyle.FixedSingle,
+                Dock = DockStyle.Fill
+            };
+            searchWrap.Controls.Add(searchBox);
+
+            var hintLbl = new Label {
+                Text = "输入品牌、型号或 VID:PID（如 迈从、ATK、罗技、M7 Ultra、258A:002F）即时检索",
+                Font = subFont,
+                ForeColor = secondary,
+                BackColor = palette.Card,
+                Dock = DockStyle.Top,
+                Height = S(22),
+                AutoEllipsis = true
+            };
+
+            var resultsPanel = new FlowLayoutPanel {
+                Name = "CompatibilityResultsPanel",
+                Dock = DockStyle.Top,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = palette.Card,
+                Padding = Sp(0, 4, 0, 2),
+                Margin = Padding.Empty
+            };
+
+            Action<string> renderResults = delegate(string q) {
+                compatibilitySearchQuery = q ?? "";
+                resultsPanel.SuspendLayout();
+                try {
+                    while (resultsPanel.Controls.Count > 0) {
+                        var old = resultsPanel.Controls[0];
+                        resultsPanel.Controls.RemoveAt(0);
+                        old.Dispose();
+                    }
+                    string trimmed = compatibilitySearchQuery.Trim();
+                    if (trimmed.Length == 0) {
+                        if (noBatItems != null && noBatItems.Count > 0) {
+                            var unadaptedNote = new Label {
+                                Text = "当前检测到 " + noBatItems.Count + " 台未读到电量的本机外设，点右上角「申请新设备适配」可自动附带脱敏 VID:PID 申请支持。",
+                                Font = subFont,
+                                ForeColor = secondary,
+                                BackColor = palette.Card,
+                                AutoSize = true,
+                                MaximumSize = new Size(Math.Max(S(260), card.ClientSize.Width - S(40)), S(44)),
+                                Margin = Sp(0, 2, 0, 2)
+                            };
+                            resultsPanel.Controls.Add(unadaptedNote);
+                        }
+                        return;
+                    }
+                    var matches = CompatibilityCatalog.Search(trimmed, 8);
+                    if (matches.Count == 0) {
+                        var noneLbl = new Label {
+                            Name = "CompatibilityNoMatchLabel",
+                            Text = "本地兼容表暂未收录「" + trimmed + "」—— 点击右上角「申请新设备适配」即可一键提交型号与脱敏 HID 信息。",
+                            Font = subFont,
+                            ForeColor = secondary,
+                            BackColor = palette.Card,
+                            AutoSize = true,
+                            MaximumSize = new Size(Math.Max(S(260), card.ClientSize.Width - S(40)), S(48)),
+                            Margin = Sp(0, 4, 0, 4)
+                        };
+                        resultsPanel.Controls.Add(noneLbl);
+                        return;
+                    }
+                    int rowW = Math.Max(S(260), card.ClientSize.Width - S(36));
+                    for (int i = 0; i < matches.Count; i++) {
+                        var m = matches[i];
+                        string subLine = m.Kind + " · " + m.TransportSummary + " · " + m.VerificationText +
+                            (!String.IsNullOrEmpty(m.MatchSummary) ? " · " + (m.MatchSummary.Length > 48 ? m.MatchSummary.Substring(0, 48) + "…" : m.MatchSummary) : "");
+                        var itemPanel = new Panel {
+                            Width = rowW,
+                            Height = S(44),
+                            BackColor = palette.Card,
+                            Margin = Sp(0, 2, 0, 2)
+                        };
+                        itemPanel.Controls.Add(new Label {
+                            Text = m.Name,
+                            Font = bodyFont,
+                            ForeColor = palette.Foreground,
+                            BackColor = palette.Card,
+                            AutoEllipsis = true,
+                            Location = new Point(S(2), S(2)),
+                            Size = new Size(rowW - S(8), S(20))
+                        });
+                        itemPanel.Controls.Add(new Label {
+                            Text = subLine,
+                            Font = subFont,
+                            ForeColor = secondary,
+                            BackColor = palette.Card,
+                            AutoEllipsis = true,
+                            Location = new Point(S(2), S(22)),
+                            Size = new Size(rowW - S(8), S(18))
+                        });
+                        resultsPanel.Controls.Add(itemPanel);
+                    }
+                } finally {
+                    resultsPanel.ResumeLayout(true);
+                }
+            };
+
+            searchBox.TextChanged += delegate { renderResults(searchBox.Text); };
+            searchBox.Leave += delegate { if (deferredDataRefresh) RefreshData(); };
+            renderResults(searchBox.Text);
+
+            card.Controls.Add(resultsPanel);
+            card.Controls.Add(hintLbl);
+            card.Controls.Add(searchWrap);
+            card.Controls.Add(header);
+            return card;
         }
 
         Control CreateNoBatteryExpander(int count, bool expanded) {
@@ -6285,6 +6545,17 @@ namespace AtkBatteryTray {
                 }
             }
 
+            var pauseFullscreenToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.PausePollingInFullscreen };
+            pauseFullscreenToggle.Name = "PauseFullscreenPollingToggle";
+            pauseFullscreenToggle.Toggled += delegate {
+                bool next = pauseFullscreenToggle.Checked;
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PausePollingInFullscreen = next; });
+                ShowNotice(next ? "已开启全屏游戏暂停主动轮询（退回桌面自动刷新）" : "已关闭全屏暂停轮询");
+            };
+            var pauseFullscreenRow = CreateSettingRow("全屏游戏时暂停主动轮询", "全屏独占或无边框游戏期间暂停主动 HID 发包查询，避免高回报率鼠标微顿卡，退回桌面自动刷新", pauseFullscreenToggle, true);
+            pauseFullscreenRow.Name = "PauseFullscreenPollingRow";
+            genRows.Add(pauseFullscreenRow);
+
             int bgIdx = pref.BackgroundSeconds == 60 ? 0 : pref.BackgroundSeconds == 120 ? 1 : 2;
             genRows.Add(CreateSettingRow("后台同步间隔", "托盘面板收起时的后台轮询频率", CreateSegmentedChoices(new[] { "1 分钟", "2 分钟", "5 分钟" }, bgIdx, delegate(int idx) {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BackgroundSeconds = idx == 0 ? 60 : idx == 1 ? 120 : 300; });
@@ -6314,9 +6585,45 @@ namespace AtkBatteryTray {
             var openMixerRow = CreateSettingRow("应用音量混音器", "单独调节或静音当前输出设备上正在发声的应用", openMixerBtn, false);
             openMixerRow.Name = "AudioVolumeMixerRow";
             audioRows.Add(openMixerRow);
-            audioRows.Add(CreateAudioBindingRow("扬声器按钮", "speaker", pref.SpeakerEndpointId, "AudioBindSpeakerRow", "AudioBindSpeakerButton", true));
-            audioRows.Add(CreateAudioBindingRow("耳机按钮", "headset", pref.HeadsetEndpointId, "AudioBindHeadsetRow", "AudioBindHeadsetButton", true));
-            audioRows.Add(CreateAudioBindingRow("麦克风按钮", "microphone", pref.MicrophoneEndpointId, "AudioBindMicrophoneRow", "AudioBindMicrophoneButton", true));
+
+            var scopeKeys = new List<string> { null };
+            var scopeLabels = new List<string> { "全局默认" };
+            if (owner.WirelessDevices != null) {
+                for (int i = 0; i < owner.WirelessDevices.Length; i++) {
+                    var wd = owner.WirelessDevices[i];
+                    if (wd != null && wd.Kind == "headset" && !String.IsNullOrEmpty(wd.Id) && !scopeKeys.Contains(wd.Id)) {
+                        scopeKeys.Add(wd.Id);
+                        string alias;
+                        string dn = pref.DeviceAliases != null && pref.DeviceAliases.TryGetValue(wd.Id, out alias) && !String.IsNullOrWhiteSpace(alias) ? alias : wd.Name;
+                        scopeLabels.Add(String.IsNullOrWhiteSpace(dn) ? wd.Id : dn);
+                    }
+                }
+            }
+            if (pref.AudioDeviceBindings != null) {
+                foreach (var kv in pref.AudioDeviceBindings) {
+                    if (!String.IsNullOrEmpty(kv.Key) && !scopeKeys.Contains(kv.Key)) {
+                        scopeKeys.Add(kv.Key);
+                        string alias;
+                        string dn = pref.DeviceAliases != null && pref.DeviceAliases.TryGetValue(kv.Key, out alias) && !String.IsNullOrWhiteSpace(alias) ? alias : kv.Key;
+                        scopeLabels.Add(dn);
+                    }
+                }
+            }
+            int activeScopeIdx = scopeKeys.IndexOf(audioBindingScopeKey);
+            if (activeScopeIdx < 0) { audioBindingScopeKey = null; activeScopeIdx = 0; }
+            if (scopeKeys.Count > 1) {
+                var scopeSeg = CreateSegmentedChoices(scopeLabels.ToArray(), activeScopeIdx, delegate(int idx) {
+                    audioBindingScopeKey = idx >= 0 && idx < scopeKeys.Count ? scopeKeys[idx] : null;
+                    RebuildCurrentPage(true);
+                });
+                var scopeRow = CreateSettingRow("端点绑定作用域", "可为特定无线耳机配置独立的扬声器 / 耳机 / 麦克风按钮绑定", scopeSeg, true);
+                scopeRow.Name = "AudioBindScopeRow";
+                audioRows.Add(scopeRow);
+            }
+            var scopedAudioPref = audioBindingScopeKey == null ? pref : DeviceSettings.ForAudioDevice(audioBindingScopeKey);
+            audioRows.Add(CreateAudioBindingRow("扬声器按钮", "speaker", scopedAudioPref.SpeakerEndpointId, "AudioBindSpeakerRow", "AudioBindSpeakerButton", true, audioBindingScopeKey));
+            audioRows.Add(CreateAudioBindingRow("耳机按钮", "headset", scopedAudioPref.HeadsetEndpointId, "AudioBindHeadsetRow", "AudioBindHeadsetButton", true, audioBindingScopeKey));
+            audioRows.Add(CreateAudioBindingRow("麦克风按钮", "microphone", scopedAudioPref.MicrophoneEndpointId, "AudioBindMicrophoneRow", "AudioBindMicrophoneButton", true, audioBindingScopeKey));
             var hotkeys = pref.AudioHotkeys ?? new AudioHotkeySettings();
             audioRows.Add(CreateAudioHotkeyRow("切换扬声器 / 耳机快捷键", "在扬声器与耳机之间来回切换默认音频输出", "toggle", hotkeys.ToggleOutput, "AudioHotkeyToggleRow", "AudioHotkeyToggleButton", true));
             audioRows.Add(CreateAudioHotkeyRow("切换至扬声器快捷键", "单独一键将默认音频输出切换至扬声器", "speaker", hotkeys.SwitchSpeaker, "AudioHotkeySpeakerRow", "AudioHotkeySpeakerButton", true));
@@ -6329,13 +6636,18 @@ namespace AtkBatteryTray {
             }, false, false, "refresh");
             refreshAudioBtn.Name = "AudioRefreshButton";
             refreshAudioBtn.Margin = Sp(0, 0, 8, 0);
-            var resetAudioBtn = CreateActionButton("恢复自动识别", delegate {
+            var resetAudioBtn = CreateActionButton(audioBindingScopeKey == null ? "恢复自动识别" : "清除此耳机绑定", delegate {
+                string scope = audioBindingScopeKey;
                 UpdatePreference(delegate(AudioBindings p) {
-                    p.SpeakerEndpointId = null;
-                    p.HeadsetEndpointId = null;
-                    p.MicrophoneEndpointId = null;
+                    if (String.IsNullOrEmpty(scope)) {
+                        p.SpeakerEndpointId = null;
+                        p.HeadsetEndpointId = null;
+                        p.MicrophoneEndpointId = null;
+                    } else if (p.AudioDeviceBindings != null) {
+                        p.AudioDeviceBindings.Remove(scope);
+                    }
                 }, true);
-                ShowNotice("已恢复默认音源自动识别");
+                ShowNotice(String.IsNullOrEmpty(scope) ? "已恢复默认音源自动识别" : "已清除该耳机的独立端点绑定");
             });
             resetAudioBtn.Name = "AudioResetBindingsButton";
             resetAudioBtn.Margin = Padding.Empty;
@@ -6507,19 +6819,23 @@ namespace AtkBatteryTray {
             return root;
         }
 
-        Control CreateAudioBindingRow(string title, string role, string selectedId, string rowName, string btnName, bool topBorder) {
+        Control CreateAudioBindingRow(string title, string role, string selectedId, string rowName, string btnName, bool topBorder, string scopeDeviceKey = null) {
+            string defaultLabel = String.IsNullOrEmpty(scopeDeviceKey) ? "自动识别（默认）" : "未绑定";
             string currentText = String.IsNullOrEmpty(selectedId)
-                ? "当前：自动识别（默认）"
+                ? "当前：" + defaultLabel
                 : "当前绑定：" + UiState.EndpointName(owner.Audio, selectedId);
             ControlCenterButton pickBtn = null;
             pickBtn = CreateActionButton("选择设备", delegate {
                 ClearPickerMenu();
-                var latestPref = DeviceSettings.Current;
+                var latestPref = String.IsNullOrEmpty(scopeDeviceKey) ? DeviceSettings.Current : DeviceSettings.ForAudioDevice(scopeDeviceKey);
                 string latestSelected = latestPref.EndpointFor(role);
-                var autoItem = new ToolStripMenuItem("自动识别（默认）") { Checked = String.IsNullOrEmpty(latestSelected) };
+                var autoItem = new ToolStripMenuItem(defaultLabel) { Checked = String.IsNullOrEmpty(latestSelected) };
                 autoItem.Click += delegate {
-                    UpdatePreference(delegate(AudioBindings p) { p.SetEndpoint(role, null); }, true);
-                    ShowNotice("已将" + title + "恢复为自动识别");
+                    UpdatePreference(delegate(AudioBindings p) {
+                        if (String.IsNullOrEmpty(scopeDeviceKey)) p.SetEndpoint(role, null);
+                        else p.SetAudioDeviceEndpoint(scopeDeviceKey, role, null);
+                    }, true);
+                    ShowNotice("已将" + title + (String.IsNullOrEmpty(scopeDeviceKey) ? "恢复为自动识别" : "清除独立绑定"));
                 };
                 pickerMenu.Items.Add(autoItem);
                 pickerMenu.Items.Add(new ToolStripSeparator());
@@ -6534,7 +6850,10 @@ namespace AtkBatteryTray {
                         bool isSel = AudioControl.SameId(devId, latestSelected);
                         var item = new ToolStripMenuItem(label.Replace("&", "&&")) { Checked = isSel };
                         item.Click += delegate {
-                            UpdatePreference(delegate(AudioBindings p) { p.SetEndpoint(role, devId); }, true);
+                            UpdatePreference(delegate(AudioBindings p) {
+                                if (String.IsNullOrEmpty(scopeDeviceKey)) p.SetEndpoint(role, devId);
+                                else p.SetAudioDeviceEndpoint(scopeDeviceKey, role, devId);
+                            }, true);
                             ShowNotice(title + "已绑定至「" + label + "」");
                         };
                         pickerMenu.Items.Add(item);
