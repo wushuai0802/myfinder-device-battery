@@ -608,19 +608,24 @@ class TriageTests(unittest.TestCase):
 
     def test_real_issue_fixtures_ignore_cards_and_noise(self):
         known = known_ids.build_index()
-        for number, unknown_id, ignored_ids, card_ids in (
-            (29, "25A7:FA70", ("00FF:BACC", "06CB:CE7D"), ("A8A5:2255",)),
-            (30, "19F5:3247", ("04F3:31C0",), ("373B:1031", "046D:C547")),
+        for number, unknown_id, expected_label, ignored_ids, card_ids in (
+            (29, "25A7:FA70", "triage:new-vendor", ("00FF:BACC", "06CB:CE7D"), ("A8A5:2255",)),
+            # NuPhy IO (nuphy_io) now reads other 19F5 keyboards, so 19F5 is a supported
+            # vendor and the unlisted 3247 is a pack candidate rather than a new vendor.
+            (30, "19F5:3247", "triage:pack-candidate", ("04F3:31C0",), ("373B:1031", "046D:C547")),
         ):
             with self.subTest(issue=number):
                 body = (ROOT / f"tests/fixtures/issue{number}-body.txt").read_text(encoding="utf-8")
                 result = triage.decide(issue(body, labels=("triage:supported", "in-app-feedback")), known)
                 # A working card makes a support hit ambiguous; classify the other device.
-                self.assertEqual(result["label"], "triage:new-vendor")
+                self.assertEqual(result["label"], expected_label)
                 self.assertEqual(result["reply"], triage.MARKER + "\n" + triage.UNSUPPORTED)
-                self.assertIn(unknown_id, result["reason"])
                 self.assertEqual(result["remove_labels"], ["triage:supported"])
                 classification, ignored = result["reason"].split(" 已忽略", 1)
+                if expected_label == "triage:pack-candidate":
+                    self.assertIn("已支持厂商的未知产品 ID", classification)
+                else:
+                    self.assertIn(unknown_id, result["reason"])
                 for device_id in ignored_ids:
                     self.assertNotIn(device_id, classification)
                     self.assertIn(device_id, ignored)
