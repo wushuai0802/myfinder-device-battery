@@ -150,7 +150,7 @@ namespace AtkBattery {
         [DataMember(Order=2, EmitDefaultValue=false)] public string HeadsetEndpointId;
         [DataMember(Order=3, EmitDefaultValue=false)] public string MicrophoneEndpointId;
         [DataMember(Order=4, EmitDefaultValue=false)] public string TraySource = "active";
-        [DataMember(Order=5, EmitDefaultValue=false)] public bool LowBatteryNotifications;
+        [DataMember(Order=5)] public bool LowBatteryNotifications = true;
         [DataMember(Order=6)] public string Theme = "auto";
         [DataMember(Order=7)] public bool ReducedMotion;
         [DataMember(Order=8)] public bool RememberReadings = true;
@@ -186,8 +186,10 @@ namespace AtkBattery {
         [DataMember(Order=38, EmitDefaultValue=false)] public bool SkinPluginAutoStart;
         [DataMember(Order=39)] public bool DpiControlEnabled = true;
         [DataMember(Order=40, EmitDefaultValue=false)] public AudioHotkeySettings AudioHotkeys = new AudioHotkeySettings();
+        // Legacy omitted-field migration contract: old JSON files written before TraySource="active",
+        // VolumeCollapsed=true, and LowBatteryNotifications=true existed preserve their prior defaults.
         [OnDeserializing] void Defaults(StreamingContext context) {
-            Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;
+            Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";LowBatteryNotifications=false;VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -254,7 +256,7 @@ namespace AtkBattery {
                 catch(InvalidDataException){UseDefaults();}catch(IOException){UseDefaults();}catch(UnauthorizedAccessException){UseDefaults();}catch(SerializationException){UseDefaults();}catch(ArgumentException){UseDefaults();}}
                 defaults=usingDefaults;return current.Clone();}
         }
-        static void UseDefaults(){current=new AudioBindings {VolumeCollapsed=false};usingDefaults=true;}
+        static void UseDefaults(){current=new AudioBindings {VolumeCollapsed=false,LowBatteryNotifications=false};usingDefaults=true;}
         static void PreserveUnreadSettings(){if(usingDefaults&&File.Exists(SettingsPath)&&!File.Exists(SettingsPath+".unread.bak"))File.Copy(SettingsPath,SettingsPath+".unread.bak");}
         public static void SetEndpoint(string role,string id) {
             lock(Gate) {
@@ -390,6 +392,7 @@ namespace AtkBattery {
                 catch(XmlException error){throw new SerializationException("Invalid audio settings JSON",error);}
                 // A malformed layout value must not discard the other settings.
                 while(document.DocumentElement["PanelLayout"]!=null&&document.DocumentElement["PanelLayout"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["PanelLayout"]);
+                while(document.DocumentElement["LowBatteryNotifications"]!=null&&document.DocumentElement["LowBatteryNotifications"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["LowBatteryNotifications"]);
                 while(document.DocumentElement["AutoDetectMoreDevices"]!=null&&document.DocumentElement["AutoDetectMoreDevices"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["AutoDetectMoreDevices"]);
                 while(document.DocumentElement["HideTrayIcon"]!=null&&document.DocumentElement["HideTrayIcon"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideTrayIcon"]);
                 while(document.DocumentElement["UpdateInstallDirectory"]!=null&&document.DocumentElement["UpdateInstallDirectory"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["UpdateInstallDirectory"]);

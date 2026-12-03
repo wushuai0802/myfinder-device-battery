@@ -30,7 +30,12 @@ REPO = "wushuai0802/myfinder-device-battery"
 MAINTAINER = "wushuai0802"
 BOT = "github-actions[bot]"
 DAILY_CAP = 200
-FEEDBACK_PROBE_URL = "https://myfinder-feedback-relay.wushuai591459380.workers.dev/feedback/supplement"
+FEEDBACK_PROBE_ROUTES = (
+    ("primary", "https://fb.ugnas.cc/feedback/supplement"),
+    ("pages", "https://myfinder-fb.pages.dev/feedback/supplement"),
+    ("backup", "https://fb2.ugnas.cc/feedback/supplement"),
+)
+FEEDBACK_PROBE_URL = FEEDBACK_PROBE_ROUTES[0][1]
 FEEDBACK_PROBE_ISSUE = 999999
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 NOISE = re.compile(r"HIDI2C|VHF|LED|Touch|Controller|ITE Device|Virtual|OrayVHID|Tecent", re.I)
@@ -69,9 +74,7 @@ class NoProbeRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def probe_feedback_relay(opener=None):
-    """Test the relay's GitHub read path with a missing issue and an ephemeral key."""
-    opener = opener or urllib.request.build_opener(NoProbeRedirect())
+def _probe_single_route(opener, name, url):
     payload = {
         "schema": 1,
         "number": FEEDBACK_PROBE_ISSUE,
@@ -79,10 +82,10 @@ def probe_feedback_relay(opener=None):
         "requestId": str(uuid.uuid4()),
         "description": "relay token probe",
         "diagnostics": None,
-        "appVersion": "1.3.11",
+        "appVersion": "1.4.2",
     }
     request = urllib.request.Request(
-        FEEDBACK_PROBE_URL, data=json.dumps(payload).encode("utf-8"),
+        url, data=json.dumps(payload).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
             "User-Agent": "MyFinderDeviceBattery-RelayHealth/1",
@@ -103,13 +106,56 @@ def probe_feedback_relay(opener=None):
         error_code = reason if reason in allowed_errors else "unexpected_response"
     except (OSError, ValueError, UnicodeError):
         error_code = "network_or_invalid_response"
-    return {"ok": status == 403 and error_code == "denied", "status": status, "error": error_code}
+    return {
+        "name": name,
+        "url": url,
+        "ok": status == 403 and error_code == "denied",
+        "status": status,
+        "error": error_code,
+    }
+
+
+def probe_feedback_relay(opener=None, routes=FEEDBACK_PROBE_ROUTES):
+    """Test all shipped relay routes' GitHub read path with a missing issue and ephemeral keys."""
+    routes = tuple(routes or ())
+    if not routes:
+        return {
+            "ok": False,
+            "degraded": False,
+            "status": None,
+            "error": "no_routes_configured",
+            "routes": [],
+        }
+    opener = opener or urllib.request.build_opener(NoProbeRedirect())
+    route_results = [_probe_single_route(opener, name, url) for name, url in routes]
+    primary = route_results[0]
+    ok = primary["ok"]
+    degraded = ok and any(not item["ok"] for item in route_results[1:])
+    return {
+        "ok": ok,
+        "degraded": degraded,
+        "status": primary["status"],
+        "error": primary["error"],
+        "routes": route_results,
+    }
+
+
+def _format_route_status(item):
+    if item["ok"]:
+        return f"{item['name']} 403 denied"
+    return f"{item['name']} HTTP {item['status'] or '无响应'} {item['error']}"
 
 
 def feedback_relay_summary(result):
+    routes = result.get("routes") or []
     if result["ok"]:
-        return "反馈中转可读取 GitHub（403 denied）。创建权限需用测试反馈回执验证。"
-    return f"[告警] 反馈中转异常（HTTP {result['status'] or '无响应'}，{result['error']}）"
+        healthy = "、".join(_format_route_status(r) for r in routes if r["ok"])
+        failing = "、".join(_format_route_status(r) for r in routes if not r["ok"])
+        if failing:
+            return f"反馈中转主线可读取 GitHub（{healthy}；[降级] {failing}）。创建权限需用测试反馈回执验证。"
+        return f"反馈中转三线均可读取 GitHub（{healthy or '403 denied'}）。创建权限需用测试反馈回执验证。"
+    detail = "、".join(_format_route_status(r) for r in routes) or f"HTTP {result['status'] or '无响应'}，{result['error']}"
+    return f"[告警] 反馈中转异常（{detail}）"
 
 
 def gh(path, paginate=False):
@@ -209,7 +255,8 @@ def priority_items(new_issues, user_comments, supplements, counts_path):
         if any(t in n["title"] for t in ("界面或操作", "其他：")) and not n["unknown"]:
             add("程序问题", n["number"], n["title"])
     try:
-        counts = json.load(open(counts_path, encoding="utf-8"))
+        with open(counts_path, encoding="utf-8") as fh:
+            counts = json.load(fh)
     except (OSError, ValueError):
         counts = {}
     for n in new_issues:
@@ -226,7 +273,8 @@ def priority_items(new_issues, user_comments, supplements, counts_path):
                 entry["flagged"] = True
                 add("高频未支持 ID", n["number"], f"{u['id']} \"{u['name']}\" 已在 {len(entry['issues'])} 条 issue 出现："
                     + "、".join(f"#{x}" for x in entry["issues"][-8:]))
-    json.dump(counts, open(counts_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+    with open(counts_path, "w", encoding="utf-8") as fh:
+        json.dump(counts, fh, ensure_ascii=False, indent=1)
     return items
 
 
@@ -252,7 +300,8 @@ def main():
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     since = a.since
     if not since and os.path.exists(mark):
-        since = json.load(open(mark, encoding="utf-8")).get("since")
+        with open(mark, encoding="utf-8") as fh:
+            since = json.load(fh).get("since")
     since = since or (now - dt.timedelta(hours=24)).isoformat().replace("+00:00", "Z")
     repo = a.repo
     known = known_ids()
@@ -315,10 +364,13 @@ def main():
 
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     for name, content in ((f"digest-{stamp}.md", md), ("latest.md", md)):
-        open(os.path.join(a.dir, name), "w", encoding="utf-8").write(content)
+        with open(os.path.join(a.dir, name), "w", encoding="utf-8") as fh:
+            fh.write(content)
     for name in (f"digest-{stamp}.json", "latest.json"):
-        json.dump(digest, open(os.path.join(a.dir, name), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    json.dump({"since": digest["generatedAt"]}, open(mark, "w", encoding="utf-8"))
+        with open(os.path.join(a.dir, name), "w", encoding="utf-8") as fh:
+            json.dump(digest, fh, ensure_ascii=False, indent=1)
+    with open(mark, "w", encoding="utf-8") as fh:
+        json.dump({"since": digest["generatedAt"]}, fh)
     print(f"digest {stamp}: {len(new_issues)} issues, {len(user_comments)} comments, "
           f"{len(supplements)} supplements, priority {len(priority)} -> {a.dir}")
 

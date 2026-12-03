@@ -139,7 +139,7 @@ static class AudioSettingsTests {
             string path=Path.Combine(root,"audio-settings.json");
             var defaults=DeviceSettings.LoadBindings(path);
             Check(defaults.EndpointFor("speaker")==null&&defaults.EndpointFor("headset")==null&&defaults.EndpointFor("microphone")==null,"missing file uses automatic bindings");
-            Check(defaults.TraySource=="active"&&!defaults.LowBatteryNotifications,"new installations follow active USB mice with automatic battery fallback");
+            Check(defaults.TraySource=="active"&&defaults.LowBatteryNotifications&&defaults.IncludeBetaUpdates,"new installations follow active USB mice, enable low-battery notifications, and include beta updates by default");
             Check(defaults.Theme=="auto"&&defaults.RememberReadings&&defaults.WarningThreshold==20&&defaults.BackgroundSeconds==60,"display preferences have conservative defaults");
             var settings=new AudioBindings();
             settings.SetEndpoint("speaker","{render}.USB-\u626c\u58f0\u5668");
@@ -149,6 +149,12 @@ static class AudioSettingsTests {
             DeviceSettings.SaveBindings(path,settings);
             var loaded=DeviceSettings.LoadBindings(path);
             Check(loaded.TraySource=="lowest"&&loaded.LowBatteryNotifications,"tray and notification preferences roundtrip with audio bindings");
+            loaded.LowBatteryNotifications=false;
+            DeviceSettings.SaveBindings(path,loaded);
+            var disabledNotify=DeviceSettings.LoadBindings(path);
+            Check(!disabledNotify.LowBatteryNotifications&&File.ReadAllText(path).Contains("\"LowBatteryNotifications\":false"),"explicitly disabling low-battery notifications persists false in JSON");
+            loaded.LowBatteryNotifications=true;
+            DeviceSettings.SaveBindings(path,loaded);
             foreach(string role in new[]{"speaker","headset","microphone"})Check(loaded.EndpointFor(role)==settings.EndpointFor(role),"roundtrip "+role);
             var mapped=loaded.Clone();const string mappedId="device-000000000000000000000001";
             mapped.AudioDeviceBindings[mappedId]=new AudioEndpointBindings {HeadsetEndpointId="mapped-render",MicrophoneEndpointId="mapped-capture"};
@@ -210,6 +216,9 @@ static class AudioSettingsTests {
             File.WriteAllText(path,"{\"SchemaVersion\":1,\"SpeakerEndpointId\":\"legacy\"}");
             loaded=DeviceSettings.LoadBindings(path);
             Check(loaded.TraySource=="mouse"&&!loaded.LowBatteryNotifications&&loaded.SpeakerEndpointId=="legacy","old settings migrate without losing endpoint bindings");
+            File.WriteAllText(path,"{\"SchemaVersion\":1,\"SpeakerEndpointId\":\"legacy\",\"LowBatteryNotifications\":\"bad\"}");
+            var strippedMalformed=DeviceSettings.LoadBindings(path);
+            Check(!strippedMalformed.LowBatteryNotifications&&strippedMalformed.SpeakerEndpointId=="legacy","malformed LowBatteryNotifications node falls back safely to false without discarding other bindings");
             Check(loaded.Theme=="auto"&&loaded.RememberReadings&&loaded.WarningThreshold==20&&loaded.MouseAlias=="ATK A9 Air+","missing new properties migrate without losing defaults");
             loaded.Theme="dark";loaded.RememberReadings=false;loaded.ReducedMotion=true;loaded.WarningThreshold=15;loaded.BackgroundSeconds=120;loaded.MouseAlias="办公鼠标";
             DeviceSettings.SaveBindings(path,loaded);loaded=DeviceSettings.LoadBindings(path);
