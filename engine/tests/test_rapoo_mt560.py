@@ -108,7 +108,7 @@ class RapooMT560Tests(unittest.TestCase):
             {"path": b"no-hid-identity"},
             {"physical_id": "collection:unresolved"},
             {"path": None},
-            {"usage": 2},
+            {"usage": 3},
             {"vendor_id": 0x25A7, "product_id": 0x2410},
             {"vendor_id": 0x25A7},
             {"product_id": 0x2410},

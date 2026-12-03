@@ -5118,5 +5118,19 @@ Clean-room restatements of three real-hardware-verified protocols contributed vi
 - **LANGTU M8LED PRO Mouse (`B6A4:40C1`, `engine/providers/langtu_m8led.py` + `engine/topology.py`)**: derived from official web driver (`device.yxt-tech.com`) and real-hardware verified at `75%`; exact `FF01:0001` Feature report `0x06` (41B) proof, seed `GetFeature(0x06, 41)` sync read, one read-only `SetFeature` (`byte[3]=0x81`, rolling `byte[4]=seq`), 300ms settle, `GetFeature` decoding `byte[10] & 0x7F` (`1..100`, `0`=asleep, charging unknown).
 - **BETOP Kunpeng 20 EB (`20BC:5191`, `engine/providers/betop.py`)**: real-hardware verified at `69%` matching gamepad screen in plain `02 15` mode while online. `20DD:5191` is explicitly excluded (no reply and receiver fault on write), and `20BC:5191` enforces a read-only `XInputGetState` online gate before opening/writing so zero bytes are ever sent while the gamepad is powered off.
 
+## Batch 12-03 Morning Triage Devices (LEOBOG GM3, Rapoo MT760/MT560, MCHOSE V2 & 248A:5B2F Naming)
+
+- **LEOBOG GM3 / AULA SC380 Pro (`258A:0138`, `#1476/#1477/#963`, `engine/providers/leobog_gm3.py` + `engine/topology.py`)**:
+  - Real-hardware capture on LEOBOG GM3 (`258A:0138`, `"Gaming MS "`, SINOWEALTH `bcdDevice 0x0214`, `MI_01 Col07 FF02:0002`, Feature Report `0x09` = `520B` [ID + `519B`]) confirmed 3 read-only commands: `05 01` (len 6) → model signature `04 00 00 00 00 22`; `07 00` (len 1) → `01` linked; `09 01` (len 1) → `0x41` (`65%`). OpenMouse `aula/index.ts` documents the identical read-only protocol for AULA SC380 Pro with signature `04 00 00 00 00 2E`.
+  - Enforces strict `product_string.strip() == "Gaming MS"` (isolating MCHOSE G3 `#1398` `"Wireless Mouse"` with zero bytes sent), `MI_01` + `FF02:0002` + Feature `0x09` `520B` descriptor proof, 180 ms open settle, signature allowlist gate, link-state gate, and read-only commands `05/07/09` only (never `04` write or `44` settings). Charging unknown; Grade C.
+- **Rapoo MT760 (`24AE:1870`, `#1463`) & MT560 (`24AE:1872`, `#1371`) (`engine/providers/rapoo_mt560.py` + `engine/topology.py`)**:
+  - `#1463` real-hardware zero-write passive capture on MT760 (`24AE:1870`) `MI_01 FF00:0002` recorded 7-byte Input `0xBB`: `BB B0 01 40 06 01 58` → `88%` not charging (matching RapooOfficeDev 1.2.1).
+  - `#1371` hardware diagnostics on MT560 (`24AE:1872`) showed `FF00:000E` declaring only `BA/32` while `FF00:0002` exists on the same receiver; `rapoo_mt560.py` now proves all allowed passive collections (`FF00:0002` for `1870`; `FF00:000E` / `FF00:0002` for `1872`) and opens only the unique collection proven to carry Input `0xBB` (`>= 7B`), strictly rejecting unproven or ambiguous siblings with zero writes. Grade C.
+- **MCHOSE V2 (`5253:*` / `3837:LEGACY`, `#1453/#1449`, `engine/providers/mchose.py` + `engine/topology.py`)**:
+  - After PR `#1393` removed the undocumented `0x12 0x06` fallback for safety, `_read_collection` still hardcoded a 21-byte buffer for `0x11 0x06`. On Windows `FF01:0001` collections declaring both 21B report `0x11` and 65B report `0x12`, `HidP_GetCaps().FeatureReportByteLength == 65` causes `HidD_GetFeature(0x11, 21)` to fail with `OSError`.
+  - Keeps strictly `0x11 0x06` only (never re-enabling `0x12 0x06` or `FF0B:0104`), exposes `feature_report_length` from `topology.py`, and aligns the `0x11` buffer to `21` or `65` bytes (zero-padded after the 20 inverted logical payload bytes, matching `make_a5v2_request`).
+- **Shared OEM `248A:5B2F`/`5B2E` Neutral Naming (`#1465`, `engine/families/builtin/delux_m800_pro.json`)**:
+  - `#1465` confirmed Inphic IN9 2.4G (`248A:5B2F`, `"Wireless-Receiver"`) reads `86%` via `delux_m800_pro.json` alongside Delux M800 Pro, AULA SC580, Machenike M7 Pro, and Ajazz AJ159. Updated `devices[].name` from hardcoded `"Delux M800 Pro"` to neutral `"2.4G 无线鼠标（248A）"`.
+
 
 

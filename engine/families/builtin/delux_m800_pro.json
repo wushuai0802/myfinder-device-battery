@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "delux_m800_pro",
-  "name": "Delux M800 Pro Wireless Mouse",
+  "name": "248A 2.4G Wireless Mouse (Delux M800 Pro / Inphic IN9)",
   "kind": "mouse",
   "verificationLevel": "C",
   "source": {
@@ -9,12 +9,12 @@
     "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
     "revision": "577c5991101add85d162b24fa1b899510589fc6e",
     "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
-    "origin": "battery-hub@577c5991 (OpenMouse kmart + fuyue521 misc_mice.cpp, hardware-confirmed on 248A:5B2F); MyFinder user diagnostics #76/#146/#318/#404/#432 (248A:5B2F FF00:0001).",
-    "evidence": "248A:5B2F/5B2E FF00:0001 Feature report 0C (33B): read-only query 0C 01 20 00 <seq> with monotonic sequence byte at offset 4, 50ms settle, reply 0C .. 20 .. level@18 (1..100), charging state@19 (1=charging). Grade C pending MyFinder validation."
+    "origin": "battery-hub@577c5991 (OpenMouse kmart + fuyue521 misc_mice.cpp, hardware-confirmed on 248A:5B2F); MyFinder user diagnostics #76/#146/#318/#404/#432/#507/#1465 (248A:5B2F FF00:0001, shared OEM receiver across Delux M800 Pro, Inphic IN9 [86% confirmed #1465], AULA SC580, Machenike M7 Pro).",
+    "evidence": "248A:5B2F/5B2E FF00:0001 Feature report 0C (33B): read-only query 0C 01 20 00 <seq> with monotonic sequence byte at offset 4, 50ms settle, reply 0C .. 20 .. level@18 (1..100), charging state@19 (1=charging). Neutral display name avoids mislabeling shared OEM mice as Delux M800 Pro (#1465). Grade C pending broader validation."
   },
   "devices": [
-    {"vendorId": "248A", "productId": "5B2F", "name": "Delux M800 Pro"},
-    {"vendorId": "248A", "productId": "5B2E", "name": "Delux M800 Pro"}
+    {"vendorId": "248A", "productId": "5B2F", "name": "2.4G 无线鼠标（248A）"},
+    {"vendorId": "248A", "productId": "5B2E", "name": "2.4G 无线鼠标（248A）"}
   ],
   "collections": [{"usagePage": "FF00", "usage": "0001"}],
   "reports": {
