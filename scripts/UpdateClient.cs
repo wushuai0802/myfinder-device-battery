@@ -495,11 +495,13 @@ namespace AtkBattery {
     }
     internal sealed class PreparedUpdate {
         internal string WorkDirectory,PackageDirectory,InstallDirectory,Version;
+        internal bool PortableInstall;
     }
     internal sealed class UpdateDownload {
         readonly IUpdateTransport transport;readonly IUpdateInstaller installer;readonly string current,installDirectory;
         internal readonly string UpdatesDirectory;
         internal bool? AllowBeta;
+        internal bool AllowPortableInstall;
         internal UpdateDownload(IUpdateTransport http,IUpdateInstaller runner,string version,string target,string updatesDirectory){transport=http;installer=runner;current=version;installDirectory=target;UpdatesDirectory=Path.GetFullPath(updatesDirectory);}
         internal void Install(UpdateRelease release,CancellationToken token,Action<long,long> progress,Action commit=null){InstallSigned(release,token,progress,UpdateTrust.PublicKeyXml,commit);}
 #if UPDATE_TESTS
@@ -530,7 +532,12 @@ namespace AtkBattery {
             }
         }
         void InstallSigned(UpdateRelease release,CancellationToken token,Action<long,long> progress,string key,Action commit){
-            token.ThrowIfCancellationRequested();if(!installer.IsStable(token))throw new InvalidOperationException("Portable copies cannot be updated in place.");
+            token.ThrowIfCancellationRequested();
+            bool portableInstall=false;
+            if(!installer.IsStable(token)){
+                if(!AllowPortableInstall)throw new InvalidOperationException("Portable copies cannot be updated in place.");
+                portableInstall=true;
+            }
             string version=release.Version;var targetVersion=UpdateVersion.Parse(version);var installedVersion=UpdateVersion.Parse(current);
             if(targetVersion.CompareTo(installedVersion)<=0||!(AllowBeta??installedVersion.IsBeta)&&(release.Prerelease||targetVersion.IsBeta))throw new InvalidDataException("Update downgrade or channel mismatch refused.");
             var assets=UpdateCatalog.ValidateAssets(release,version);
@@ -543,11 +550,11 @@ namespace AtkBattery {
                 UpdatePackageVerifier.VerifySignature(sums,sig,key);string name=UpdateTrust.ZipName(version);UpdatePackageVerifier.ExpectedHash(sums,name);
                 string zip=Path.Combine(work,name);using(var output=new FileStream(zip,FileMode.CreateNew,FileAccess.Write,FileShare.None))UpdateNetwork.Download(transport,new Uri(assets[name].Url),output,UpdateTrust.MaxDownloadBytes,token,progress);
                 string package=Path.Combine(work,"package");UpdatePackageVerifier.VerifyAndExtract(zip,sums,sig,key,package,version,token);
-                token.ThrowIfCancellationRequested();if(!installer.IsStable(token))throw new InvalidOperationException("The installation changed during download.");
+                token.ThrowIfCancellationRequested();if(!portableInstall&&!installer.IsStable(token))throw new InvalidOperationException("The installation changed during download.");
                 // Retain signed input for an independent recheck by the helper after this process exits.
                 File.WriteAllBytes(Path.Combine(work,"SHA256SUMS.txt"),sums);File.WriteAllBytes(Path.Combine(work,"SHA256SUMS.txt.sig"),sig);
                 if(commit!=null)commit();token.ThrowIfCancellationRequested();
-                installer.Start(new PreparedUpdate {WorkDirectory=work,PackageDirectory=package,InstallDirectory=installDirectory,Version=version});handedOff=true;
+                installer.Start(new PreparedUpdate {WorkDirectory=work,PackageDirectory=package,InstallDirectory=installDirectory,Version=version,PortableInstall=portableInstall});handedOff=true;
             }finally{if(!handedOff){UpdatePaths.DeleteTree(work);if(Directory.Exists(versionDirectory)&&Directory.GetFileSystemEntries(versionDirectory).Length==0)Directory.Delete(versionDirectory);}}
         }
         internal static void CleanStale(string updatesDirectory,DateTime now){

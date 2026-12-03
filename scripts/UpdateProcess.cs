@@ -57,6 +57,41 @@ namespace AtkBattery {
             }
         }
         static readonly string[] HelperScriptNames={"Apply-Update.ps1","Update.Common.ps1","Install.Common.ps1","Manifest.Common.ps1"};
+        internal bool CanInstallPortable {
+            get {
+                try {
+                    if(String.IsNullOrWhiteSpace(root)||!File.Exists(executable))return false;
+                    foreach(string name in HelperScriptNames){
+                        string path=Path.Combine(root,"scripts",name);
+                        if(!File.Exists(path))return false;
+                        UpdatePaths.NoLinks(path);
+                    }
+                    return true;
+                }catch(Exception ex){
+                    SafeDiagnostic.Transition("updates","portable_install_probe_failed:"+ex.GetType().Name);
+                    return false;
+                }
+            }
+        }
+        internal string DefaultPortableInstallTarget(){
+            try {
+                string receipt=Path.Combine(dataDirectory,"install.json");
+                if(File.Exists(receipt)){
+                    UpdatePaths.NoLinks(receipt);
+                    var properties=UpdateJson.Read<Dictionary<string,object>>(UpdateJson.ReadBytes(receipt,2097152),true);
+                    string location=null;
+                    foreach(var property in properties)if(property.Key.Equals("InstallDirectory",StringComparison.OrdinalIgnoreCase)){location=property.Value as string;break;}
+                    string normalized,unusedErr;
+                    if(!String.IsNullOrWhiteSpace(location)&&!UpdateInstallPaths.IsSameDirectory(location,root)
+                        &&UpdateInstallPaths.TryValidateTarget(location,root,dataDirectory,out normalized,out unusedErr,false)){
+                        return normalized;
+                    }
+                }
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("updates","portable_default_target_receipt_skip:"+ex.GetType().Name);
+            }
+            return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"Programs\MyFinderDeviceBattery");
+        }
         internal static void VerifyInstalledHelperScripts(string installRoot,string scriptsDirectory=null){
             string manifestPath=Path.Combine(installRoot,"package-manifest.json");
             if(!File.Exists(manifestPath))return;
@@ -86,7 +121,9 @@ namespace AtkBattery {
             Directory.CreateDirectory(directory,security);
         }
         public void Start(PreparedUpdate update){
+            if(update.PortableInstall&&String.IsNullOrWhiteSpace(update.InstallDirectory))throw new InvalidDataException("Portable update installation requires an explicit target directory.");
             string target=String.IsNullOrWhiteSpace(update.InstallDirectory)?root:UpdateInstallPaths.ValidateTargetOrThrow(update.InstallDirectory,root,dataDirectory,true);
+            if(update.PortableInstall&&UpdateInstallPaths.IsSameDirectory(target,root))throw new InvalidDataException("Portable copies cannot be updated in place.");
             UpdatePaths.NoLinks(update.WorkDirectory);
             string helper=Path.Combine(update.WorkDirectory,"helper");
             CreateProtectedDirectory(helper);
@@ -99,7 +136,14 @@ namespace AtkBattery {
             VerifyInstalledHelperScripts(root,helper);
             using(var parent=Process.GetCurrentProcess()){
                 var args=new List<string>{"-ExecutablePath",executable,"-DataDirectory",dataDirectory,"-Version",update.Version,"-WorkDirectory",update.WorkDirectory,"-ParentId",parent.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),"-ParentStartUtc",parent.StartTime.ToUniversalTime().ToString("o")};
-                if(!UpdateInstallPaths.IsSameDirectory(target,root)){args.Add("-TargetInstallDirectory");args.Add(target);}
+                if(update.PortableInstall){
+                    args.Add("-PortableInstall");
+                    args.Add("-TargetInstallDirectory");
+                    args.Add(target);
+                }else if(!UpdateInstallPaths.IsSameDirectory(target,root)){
+                    args.Add("-TargetInstallDirectory");
+                    args.Add(target);
+                }
                 var info=HelperStartInfo(Path.Combine(helper,"Apply-Update.ps1"),args);
                 using(var process=Process.Start(info)){if(process==null)throw new IOException("Update helper could not start.");}
             }

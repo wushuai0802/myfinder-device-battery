@@ -19,21 +19,25 @@ namespace AtkBatteryTray {
         readonly ThemedSection versionCard,locationCard;readonly Label title,current,next,locationTitle,locationPath;readonly FlowLayoutPanel versions;
         readonly ToolTip tips=new ToolTip();
         readonly string currentInstallDirectory,defaultStatusText;
+        readonly bool isStableInstall,portableInstallMode;
         readonly Func<string,string> pickDirectory;
         readonly Func<string,string> validateDirectory;
         bool downloading,handedOff,progressShown;
         internal string SelectedInstallDirectory {get;private set;}
         internal event Action InstallRequested,SkipRequested,CancelRequested;
         internal event Action<string> InstallDirectoryChanged;
-        internal UpdateDialog(UpdateRelease release,bool stable):this(release,stable,false,null,null,null,null){}
-        internal UpdateDialog(UpdateRelease release,bool stable,bool cached):this(release,stable,cached,null,null,null,null){}
-        internal UpdateDialog(UpdateRelease release,bool stable,bool cached,string currentInstallDir,string targetInstallDir,Func<string,string> directoryPicker,Func<string,string> directoryValidator){
+        internal UpdateDialog(UpdateRelease release,bool stable):this(release,stable,false,null,null,null,null,false){}
+        internal UpdateDialog(UpdateRelease release,bool stable,bool cached):this(release,stable,cached,null,null,null,null,false){}
+        internal UpdateDialog(UpdateRelease release,bool stable,bool cached,string currentInstallDir,string targetInstallDir,Func<string,string> directoryPicker,Func<string,string> directoryValidator,bool allowPortableInstall=false){
             Version=release.Version;
+            isStableInstall=stable;
+            portableInstallMode=!stable&&allowPortableInstall;
             currentInstallDirectory=currentInstallDir;
             SelectedInstallDirectory=!String.IsNullOrWhiteSpace(targetInstallDir)?targetInstallDir:currentInstallDir;
             pickDirectory=directoryPicker;
             validateDirectory=directoryValidator;
-            bool showLocation=stable&&!String.IsNullOrWhiteSpace(currentInstallDir);
+            bool canInstall=stable||portableInstallMode;
+            bool showLocation=canInstall&&!String.IsNullOrWhiteSpace(SelectedInstallDirectory);
             Text="MyFinder 设备电量 · 软件更新";StartPosition=FormStartPosition.CenterScreen;ShowInTaskbar=true;
             FormBorderStyle=FormBorderStyle.Sizable;
             ClientSize=new Size(480,showLocation?460:404);
@@ -70,13 +74,13 @@ namespace AtkBatteryTray {
             }
             var notes=new ThemedReleaseNotes(Theme) {Name="ReleaseNotes",AccessibleName="发布说明",Text=Notes(release.Body),TabStop=true,Dock=DockStyle.Fill};
             var section=new ThemedTextBox(Theme,notes) {Name="ReleaseNotesCard",Dock=DockStyle.Fill};layout.Controls.Add(section,0,rowIndex++);
-            defaultStatusText=cached?"这是已缓存的官方发布版本；下载时仍会重新校验签名和附件。":stable&&beta?"测试版含待实机验证的功能，不想试用可跳过此版本。":stable?"点击更新后下载，签名与文件校验通过后安装。":"绿色模式：请打开发布页面下载安装。";
+            defaultStatusText=cached?"这是已缓存的官方发布版本；下载时仍会重新校验签名和附件。":portableInstallMode?"绿色模式：将验签下载并安装到上方目录后重启（不强制开启自启，原解压目录不会删除）。":stable&&beta?"测试版含待实机验证的功能，不想试用可跳过此版本。":stable?"点击更新后下载，签名与文件校验通过后安装。":"绿色模式：请打开发布页面下载安装。";
             status=Caption(ReadyStatusText(),false,true);
             status.Name="UpdateStatus";status.AutoSize=false;status.AutoEllipsis=true;status.Dock=DockStyle.Fill;status.Margin=Padding.Empty;
             statusArea=new ThemedSection(Theme) {Name="UpdateStatusCard",Dock=DockStyle.Fill};
             progress=new ThemedProgress(Theme) {Name="UpdateProgress",Dock=DockStyle.Bottom,Visible=false};
             statusArea.Controls.Add(status);statusArea.Controls.Add(progress);layout.Controls.Add(statusArea,0,rowIndex++);
-            install=new ThemedButton(Theme,ThemedButtonKind.Primary) {Name="InstallUpdate",Text=stable?"更新并重启":"打开发布页面",AutoSize=true,TabIndex=1};
+            install=new ThemedButton(Theme,ThemedButtonKind.Primary) {Name="InstallUpdate",Text=stable?"更新并重启":portableInstallMode?"下载并安装":"打开发布页面",AutoSize=true,TabIndex=1};
             skip=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="SkipUpdate",Text="跳过此版本",AutoSize=true,Margin=Padding.Empty,TabIndex=3};
             cancel=new ThemedButton(Theme,ThemedButtonKind.Secondary) {Name="LaterUpdate",Text="稍后",AutoSize=true,TabIndex=2};
             var buttons=new TableLayoutPanel {Dock=DockStyle.Fill,AutoSize=true,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
@@ -93,11 +97,11 @@ namespace AtkBatteryTray {
             cancel.Click+=delegate{if(downloading){if(CancelRequested!=null)CancelRequested();status.Text="正在取消…";FocusAction(null);cancel.Enabled=false;}else Close();};
             FormClosing+=delegate(object sender,FormClosingEventArgs e){if(downloading&&!handedOff){e.Cancel=true;if(CancelRequested!=null)CancelRequested();status.Text="正在取消…";}};
         }
-        bool IsMigratingLocation(){return !String.IsNullOrWhiteSpace(currentInstallDirectory)&&!String.IsNullOrWhiteSpace(SelectedInstallDirectory)&&!UpdateInstallPaths.IsSameDirectory(currentInstallDirectory,SelectedInstallDirectory);}
+        bool IsMigratingLocation(){return isStableInstall&&!String.IsNullOrWhiteSpace(currentInstallDirectory)&&!String.IsNullOrWhiteSpace(SelectedInstallDirectory)&&!UpdateInstallPaths.IsSameDirectory(currentInstallDirectory,SelectedInstallDirectory);}
         string ReadyStatusText(){return IsMigratingLocation()?"更新并重启后将迁移至所选目录，并清理旧目录程序文件。":defaultStatusText;}
         void RefreshLocationUi(){
             if(locationPath==null)return;
-            locationTitle.Text=IsMigratingLocation()?"安装位置（更新后迁移至此目录）":"安装位置";
+            locationTitle.Text=portableInstallMode?"安装位置（安装后支持一键更新，不强制自启）":IsMigratingLocation()?"安装位置（更新后迁移至此目录）":"安装位置";
             locationPath.Text=SelectedInstallDirectory??"";
             tips.SetToolTip(locationPath,SelectedInstallDirectory??"");
         }
@@ -162,7 +166,7 @@ namespace AtkBatteryTray {
             progress.Indeterminate=total<=0;progress.Value=percent;
         }
         internal void Finished(string text){downloading=false;handedOff=false;status.Text=text;status.ForeColor=text.StartsWith("已取消",StringComparison.Ordinal)||text.StartsWith("下载仍在本地等待",StringComparison.Ordinal)?Theme.Muted:Theme.Error;install.Enabled=true;skip.Enabled=true;cancel.Enabled=true;if(changeLocation!=null)changeLocation.Enabled=true;progress.Indeterminate=false;progress.Value=0;ShowProgress(false);FocusAction(install);}
-        internal void Handoff(){handedOff=true;FocusAction(null);cancel.Enabled=false;if(changeLocation!=null)changeLocation.Enabled=false;ShowProgress(true);progress.Indeterminate=false;progress.Value=100;status.ForeColor=Theme.Muted;status.Text=IsMigratingLocation()?"签名与文件校验通过，正在退出并迁移安装…":"签名与文件校验通过，正在退出并安装…";}
+        internal void Handoff(){handedOff=true;FocusAction(null);cancel.Enabled=false;if(changeLocation!=null)changeLocation.Enabled=false;ShowProgress(true);progress.Indeterminate=false;progress.Value=100;status.ForeColor=Theme.Muted;status.Text=portableInstallMode?"签名与文件校验通过，正在退出并安装到所选目录…":IsMigratingLocation()?"签名与文件校验通过，正在退出并迁移安装…":"签名与文件校验通过，正在退出并安装…";}
         internal void Shutdown(){handedOff=true;downloading=false;Close();}
         protected override void Dispose(bool disposing){if(disposing)tips.Dispose();base.Dispose(disposing);}
     }
@@ -187,7 +191,16 @@ namespace AtkBatteryTray {
         internal string CurrentInstallDirectory {get{return installer.InstallDirectory;}}
         internal bool IsStableInstalledQuick {get{return UpdateProcess.HasMatchingStableReceipt(executable,data);}}
         internal bool TryValidateInstallDirectory(string candidate,out string normalized,out string error){
-            return UpdateInstallPaths.TryValidateTarget(candidate,installer.InstallDirectory,data,out normalized,out error,true);
+            return TryValidateInstallDirectory(candidate,out normalized,out error,false);
+        }
+        internal bool TryValidateInstallDirectory(string candidate,out string normalized,out string error,bool portableInstall){
+            if(!UpdateInstallPaths.TryValidateTarget(candidate,installer.InstallDirectory,data,out normalized,out error,true))return false;
+            if(portableInstall&&UpdateInstallPaths.IsSameDirectory(normalized,installer.InstallDirectory)){
+                normalized=null;
+                error="绿色模式不能原地覆盖当前解压目录，请选择其他空目录（如默认固定目录）。";
+                return false;
+            }
+            return true;
         }
         static bool CatalogWaitCode(string code){return code=="update_waiting_catalog"||code=="update_http_403"||code=="update_http_429";}
         internal string Status {get{return StatusAt(DateTime.UtcNow);}}
@@ -262,36 +275,37 @@ namespace AtkBatteryTray {
                 Post(delegate{
                     if(dialog!=null&&!dialog.IsDisposed){DialogVisibility.RestoreAndActivate(dialog);Viewed(dialog,userInitiated);return;}
                     if(available==null||available.Version!=release.Version)return;
-                    string initialTarget=installer.InstallDirectory;
-                    if(installed){
+                    bool canPortable=!installed&&installer.CanInstallPortable;
+                    string initialTarget=installed?installer.InstallDirectory:(canPortable?installer.DefaultPortableInstallTarget():null);
+                    if(installed||canPortable){
                         string savedTarget=DeviceSettings.Current.UpdateInstallDirectory;
                         if(!String.IsNullOrWhiteSpace(savedTarget)){
                             string validTarget,unusedError;
-                            if(UpdateInstallPaths.IsSameDirectory(savedTarget,installer.InstallDirectory)){
-                                try{var clean=DeviceSettings.Current;clean.UpdateInstallDirectory=null;DeviceSettings.SaveConfigurationIfLoaded(clean);}catch(Exception){}
-                            }else if(UpdateInstallPaths.TryValidateTarget(savedTarget,installer.InstallDirectory,data,out validTarget,out unusedError,false)){
+                            if(installed&&UpdateInstallPaths.IsSameDirectory(savedTarget,installer.InstallDirectory)){
+                                try{var clean=DeviceSettings.Current;clean.UpdateInstallDirectory=null;DeviceSettings.SaveConfigurationIfLoaded(clean);}catch(Exception ex){SafeDiagnostic.Transition("updates","update_dir_reset_failed:"+ex.GetType().Name);}
+                            }else if(UpdateInstallPaths.TryValidateTarget(savedTarget,installer.InstallDirectory,data,out validTarget,out unusedError,false)&&(!canPortable||!UpdateInstallPaths.IsSameDirectory(validTarget,installer.InstallDirectory))){
                                 initialTarget=validTarget;
                             }
                         }
                     }
-                    var form=new UpdateDialog(release,installed,availableCached,installed?installer.InstallDirectory:null,installed?initialTarget:null,null,delegate(string candidate){
+                    var form=new UpdateDialog(release,installed,availableCached,installed?installer.InstallDirectory:null,(installed||canPortable)?initialTarget:null,null,delegate(string candidate){
                         string normalized,err;
-                        return TryValidateInstallDirectory(candidate,out normalized,out err)?null:err;
-                    });dialog=form;
+                        return TryValidateInstallDirectory(candidate,out normalized,out err,canPortable)?null:err;
+                    },canPortable);dialog=form;
                     form.InstallDirectoryChanged+=delegate(string nextDir){
                         try{
                             var next=DeviceSettings.Current;
-                            next.UpdateInstallDirectory=UpdateInstallPaths.IsSameDirectory(nextDir,installer.InstallDirectory)?null:nextDir;
+                            next.UpdateInstallDirectory=(installed&&UpdateInstallPaths.IsSameDirectory(nextDir,installer.InstallDirectory))?null:nextDir;
                             DeviceSettings.SaveConfiguration(next);
                             changed();
-                        }catch(Exception){}
+                        }catch(Exception ex){SafeDiagnostic.Transition("updates","update_dir_save_failed:"+ex.GetType().Name);}
                     };
                     form.SkipRequested+=delegate{
                         ThreadPool.QueueUserWorkItem(delegate{try{checker.Skip(release.Version);Post(delegate{if(available!=null&&available.Version==release.Version)available=null;status="已跳过 "+release.Version;changed();form.Close();});}catch(Exception){Post(delegate{form.Finished("无法保存跳过记录，请稍后再试。");});}});
                     };
                     form.InstallRequested+=delegate{
-                        if(!installed){try{Process.Start(new ProcessStartInfo(release.PageUrl) {UseShellExecute=true});form.Close();}catch(Exception){form.Finished("无法打开发布页面，请稍后再试。");}return;}
-                        BeginInstall(release,form);
+                        if(!installed&&!canPortable){try{Process.Start(new ProcessStartInfo(release.PageUrl) {UseShellExecute=true});form.Close();}catch(Exception){form.Finished("无法打开发布页面，请稍后再试。");}return;}
+                        BeginInstall(release,form,canPortable);
                     };
                     form.CancelRequested+=delegate{lock(gate){if(downloadCancel!=null&&!downloadCommitted)downloadCancel.Cancel();}};
                     form.Show();Viewed(form,userInitiated);
@@ -351,15 +365,16 @@ namespace AtkBatteryTray {
             if(error is UnauthorizedAccessException||cause is UnauthorizedAccessException)return FileFailure(0x80070005);
             return FileFailure(unchecked((uint)error.HResult))??FileFailure(unchecked((uint)cause.HResult))??SafeDiagnostic.Clean(error.Message);
         }
-        void BeginInstall(UpdateRelease release,UpdateDialog form){
+        void BeginInstall(UpdateRelease release,UpdateDialog form,bool portableInstall=false){
             if(Interlocked.CompareExchange(ref installing,1,0)!=0)return;
-            string requestedTarget=String.IsNullOrWhiteSpace(form.SelectedInstallDirectory)?installer.InstallDirectory:form.SelectedInstallDirectory;
+            string requestedTarget=String.IsNullOrWhiteSpace(form.SelectedInstallDirectory)?(portableInstall?installer.DefaultPortableInstallTarget():installer.InstallDirectory):form.SelectedInstallDirectory;
             var cancellation=new CancellationTokenSource();lock(gate){downloadCancel=cancellation;downloadCommitted=false;}form.Downloading();
             ThreadPool.QueueUserWorkItem(delegate{
                 try{
                     cancellation.Token.ThrowIfCancellationRequested();DateTime checkTime=DateTime.UtcNow;var wait=checker.Backoff(UpdateBackoffScope.Asset,checkTime);if(wait.Waiting(checkTime)){Post(delegate{if(!form.IsDisposed)form.Finished(DownloadWait(wait,DateTime.UtcNow));});return;}
-                    string targetDirectory=UpdateInstallPaths.ValidateTargetOrThrow(requestedTarget,installer.InstallDirectory,data,true);
-                    var download=new UpdateDownload(http,installer,AppRuntime.Version,targetDirectory,Path.Combine(data,"updates")) {AllowBeta=IncludeBetaPreference()};
+                    string targetDirectory,targetErr;
+                    if(!TryValidateInstallDirectory(requestedTarget,out targetDirectory,out targetErr,portableInstall))throw new InvalidDataException(targetErr);
+                    var download=new UpdateDownload(http,installer,AppRuntime.Version,targetDirectory,Path.Combine(data,"updates")) {AllowBeta=IncludeBetaPreference(),AllowPortableInstall=portableInstall};
                     long lastProgress=0;
                     download.Install(release,cancellation.Token,delegate(long bytes,long total){long now=Stopwatch.GetTimestamp();if(now-lastProgress<Stopwatch.Frequency/5&&bytes!=total)return;lastProgress=now;Post(delegate{if(!form.IsDisposed)form.Progress(bytes,total);});},delegate{
                         if(disposed)throw new OperationCanceledException();

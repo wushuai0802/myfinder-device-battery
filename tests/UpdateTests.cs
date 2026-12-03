@@ -70,9 +70,10 @@ static class UpdateTests {
     }
     sealed class Installer:IUpdateInstaller {
         internal bool Stable=true;internal int Starts;
+        internal bool LastPortableInstall;
         internal string Root,Package;
         public bool IsStable(CancellationToken token){return Stable;}
-        public void Start(PreparedUpdate update){Starts++;Root=update.InstallDirectory;Package=update.PackageDirectory;}
+        public void Start(PreparedUpdate update){Starts++;LastPortableInstall=update.PortableInstall;Root=update.InstallDirectory;Package=update.PackageDirectory;}
     }
     static void CatalogConnectionRecovery(string root,DateTime now){
         string path=Path.Combine(root,"connection-retry.json");
@@ -379,6 +380,19 @@ static class UpdateTests {
         using(var portableDialog=new UpdateDialog(Release("1.4.2"),false,false,current,current,null,null)){
             Check(portableDialog.Controls.Find("InstallLocationCard",true).Length==0,"portable update dialog keeps zero-intrusion layout without install location card");
         }
+        using(var portableInstallDialog=new UpdateDialog(Release("1.4.2"),false,false,null,freshCustom,delegate{return emptyCustom;},delegate(string c){string n,e;return UpdateInstallPaths.TryValidateTarget(c,current,data,out n,out e,true)?null:e;},true)){
+            var pLocCard=portableInstallDialog.Controls.Find("InstallLocationCard",true).SingleOrDefault();
+            var pInstallBtn=portableInstallDialog.Controls.Find("InstallUpdate",true).SingleOrDefault() as Button;
+            var pStatusLbl=portableInstallDialog.Controls.Find("UpdateStatus",true).SingleOrDefault() as Label;
+            var pChangeBtn=portableInstallDialog.Controls.Find("ChangeInstallLocation",true).SingleOrDefault() as Button;
+            Check(pLocCard!=null&&pInstallBtn!=null&&pInstallBtn.Text=="下载并安装"&&pStatusLbl!=null&&pStatusLbl.Text.Contains("不强制开启自启"),"portable install dialog exposes fixed target card and download-and-install action");
+            portableInstallDialog.Opacity=0;portableInstallDialog.ShowInTaskbar=false;portableInstallDialog.Show();Application.DoEvents();
+            pChangeBtn.PerformClick();Application.DoEvents();
+            Check(portableInstallDialog.SelectedInstallDirectory==emptyCustom,"portable install dialog allows changing target directory");
+            portableInstallDialog.Handoff();Application.DoEvents();
+            Check(pStatusLbl.Text.Contains("安装到所选目录"),"portable handoff message names target directory install");
+            portableInstallDialog.Close();
+        }
 
         string prefFile=Path.Combine(root,"pref-custom-path.json");
         var bindings=new AudioBindings {UpdateInstallDirectory=freshCustom};
@@ -612,6 +626,12 @@ static class UpdateTests {
                 }
                 http=new Http();var portable=new Installer {Stable=false};var portablePipe=new UpdateDownload(http,portable,"1.3.4",installRoot,Path.Combine(root,"portable"));
                 Reject(()=>portablePipe.InstallForTests(release,CancellationToken.None,null,key.ToXmlString(false)),"portable does not install");Check(portable.Starts==0&&http.Requests.Count==0,"portable has no download/helper");
+                http=new Http();Signed(http,key,zip,"1.3.6");var portableAllowed=new Installer {Stable=false};var portableTargetRoot=Path.Combine(root,"中文 便携转固定");
+                var portableAllowedPipe=new UpdateDownload(http,portableAllowed,"1.3.4",portableTargetRoot,Path.Combine(root,"portable-allowed")) {AllowPortableInstall=true};
+                portableAllowedPipe.InstallForTests(release,CancellationToken.None,null,key.ToXmlString(false));
+                Check(portableAllowed.Starts==1&&portableAllowed.LastPortableInstall&&portableAllowed.Root==portableTargetRoot&&Directory.Exists(portableAllowed.Package),"portable copy with AllowPortableInstall verifies signed update and hands off to separate target");
+                var portableProcess=new UpdateProcess(Path.Combine(installRoot,"outputs","AtkMouseBattery.exe"),Path.Combine(root,"portable-proc-data"));
+                Reject(()=>portableProcess.Start(new PreparedUpdate {WorkDirectory=Path.Combine(root,"w"),PackageDirectory=Path.Combine(root,"p"),InstallDirectory=installRoot,Version="1.3.6",PortableInstall=true}),"UpdateProcess refuses portable in-place target equal to current portable root");
                 http=new Http();Signed(http,key,zip,"1.3.6");var good=new Installer();var goodPipe=new UpdateDownload(http,good,"1.3.4",installRoot,Path.Combine(root,"good"));
                 goodPipe.InstallForTests(release,CancellationToken.None,null,key.ToXmlString(false));Check(good.Starts==1&&good.Root==installRoot&&Directory.Exists(good.Package),"verified stable update passes exact Unicode directory");
                 http=new Http();Signed(http,key,zip,"1.3.6");var production=new Installer();var productionPipe=new UpdateDownload(http,production,"1.3.4",installRoot,Path.Combine(root,"production-key"));
