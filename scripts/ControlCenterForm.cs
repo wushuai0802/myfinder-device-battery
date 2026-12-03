@@ -2879,11 +2879,13 @@ namespace AtkBatteryTray {
         readonly Timer noticeTimer = new Timer { Interval = 3600 };
         readonly ContextMenuStrip pickerMenu = new ContextMenuStrip();
         readonly Timer skinStateTimer = new Timer { Interval = 650 };
+        readonly Timer deferredRefreshTimer = new Timer { Interval = 120 };
         readonly bool ownsWindowIcon;
         readonly Icon windowIcon;
 
         internal Func<string> ChooseAdaptationExportPath { get; set; }
         internal Func<System.Diagnostics.ProcessStartInfo, bool> AdaptationExportRunner { get; set; }
+        internal Func<bool> PointerPressedReader { get; set; }
 
         ThemePalette palette;
         DialogTheme dialogTheme;
@@ -2893,7 +2895,7 @@ namespace AtkBatteryTray {
         int selectedPlacementCard;
         int selectedPlacementPreset = -1;
         bool showNoBatteryDevices;
-        bool loadingBounds, closing, rebuilding, deferredDataRefresh;
+        bool loadingBounds, closing, rebuilding, deferredDataRefresh, inSizeMove;
         string lastDataSignature;
 
         Font titleFont, headingFont, bodyFont, subFont, boldFont, subBoldFont;
@@ -2944,6 +2946,15 @@ namespace AtkBatteryTray {
             skinStateTimer.Tick += delegate {
                 skinStateTimer.Stop();
                 if (!IsDisposed && (currentPage == ControlCenterPage.DesktopPlugins || currentPage == ControlCenterPage.Settings)) RebuildCurrentPage();
+            };
+            deferredRefreshTimer.Tick += delegate {
+                if (IsDisposed || Disposing || closing || !deferredDataRefresh) {
+                    deferredRefreshTimer.Stop();
+                    return;
+                }
+                if (ShouldDeferDataRefresh()) return;
+                deferredRefreshTimer.Stop();
+                RefreshData();
             };
 
             pageHost = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = Sp(30, 22, 30, 24) };
@@ -3139,7 +3150,18 @@ namespace AtkBatteryTray {
                     Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
                 }
             }
+            if (m.Msg == 0x001F && inSizeMove) { // WM_CANCELMODE
+                inSizeMove = false;
+                if (deferredDataRefresh && !ShouldDeferDataRefresh()) {
+                    deferredRefreshTimer.Stop();
+                    RefreshData();
+                }
+            }
+            if (m.Msg == 0x0231) {
+                inSizeMove = true;
+            }
             if (m.Msg == 0x0232) {
+                inSizeMove = false;
                 if (IsHandleCreated) {
                     float actual = Math.Max(1f, DialogDpi.Scale(this));
                     if (Math.Abs(actual - uiScale) >= 0.01f) ApplyDpiScale(actual, true);
@@ -3150,6 +3172,10 @@ namespace AtkBatteryTray {
                     }
                 }
                 PersistBounds();
+                if (deferredDataRefresh && !ShouldDeferDataRefresh()) {
+                    deferredRefreshTimer.Stop();
+                    RefreshData();
+                }
             }
         }
 
@@ -3157,7 +3183,9 @@ namespace AtkBatteryTray {
             StopHotkeyCapture(false);
             PersistBounds();
             closing = true;
+            inSizeMove = false;
             noticeTimer.Stop();
+            deferredRefreshTimer.Stop();
             base.OnFormClosing(e);
         }
 
@@ -3188,6 +3216,17 @@ namespace AtkBatteryTray {
             RebuildCurrentPage(true);
         }
 
+        bool IsPointerButtonHeld() {
+            if (PointerPressedReader != null) return PointerPressedReader();
+            return Visible && IsHandleCreated && ContainsFocus && ((Control.MouseButtons & MouseButtons.Left) != 0);
+        }
+
+        bool ShouldDeferDataRefresh() {
+            return inSizeMove || ActiveControl is TextBox || capturingHotkeySlot != null || IsPointerButtonHeld();
+        }
+
+        internal bool HasDeferredDataRefresh { get { return deferredDataRefresh; } }
+
         internal void RefreshData() {
             if (IsDisposed || Disposing || closing) return;
             if (InvokeRequired) {
@@ -3197,12 +3236,18 @@ namespace AtkBatteryTray {
                 return;
             }
             if (rebuilding) return;
-            if (ActiveControl is TextBox || capturingHotkeySlot != null) {
+            if (ShouldDeferDataRefresh()) {
                 deferredDataRefresh = true;
+                // Only poll for pointer/size-move release; TextBox and hotkey capture flush on their own exit events.
+                bool needsReleasePoll = (IsPointerButtonHeld() || inSizeMove) && !(ActiveControl is TextBox) && capturingHotkeySlot == null;
+                if (needsReleasePoll && !deferredRefreshTimer.Enabled) deferredRefreshTimer.Start();
                 return;
             }
             string sig = ComputeDataSignature();
-            if (sig == lastDataSignature) return;
+            if (sig == lastDataSignature) {
+                deferredDataRefresh = false;
+                return;
+            }
             RebuildCurrentPage();
         }
 
@@ -3290,7 +3335,11 @@ namespace AtkBatteryTray {
                 sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|').Append(w.SurfaceMode ?? "").Append('|');
             }
             sb.Append(pref.LocalApi != null && pref.LocalApi.Enabled).Append('|').Append(owner.LocalApiRunning).Append('|').Append(owner.LocalApiPort).Append('|');
-            sb.Append(SkinPluginLauncher.IsRunning()).Append('|').Append(SkinPluginLauncher.ReadOptionsSignature()).Append('|');
+            if (currentPage == ControlCenterPage.DesktopPlugins) {
+                sb.Append(SkinPluginLauncher.IsRunning()).Append('|').Append(SkinPluginLauncher.ReadOptionsSignature()).Append('|');
+            } else if (currentPage == ControlCenterPage.Settings) {
+                sb.Append(SkinPluginLauncher.IsRunning()).Append('|');
+            }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
                 sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|');
@@ -3317,6 +3366,10 @@ namespace AtkBatteryTray {
                 foreach (string oid in pref.DeviceOrder) sb.Append("ord:").Append(oid).Append(';');
             }
             return sb.ToString();
+        }
+
+        internal void ShowExternalNotice(string text) {
+            ShowNotice(text);
         }
 
         void ShowNotice(string text) {
@@ -3452,31 +3505,37 @@ namespace AtkBatteryTray {
             bool lockRedraw = pageHost.IsHandleCreated && pageHost.Visible;
             if (lockRedraw) SendMessage(pageHost.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
             pageHost.SuspendLayout();
+            bool layoutResumed = false;
             try {
-                while (pageHost.Controls.Count > 0) {
-                    var old = pageHost.Controls[0];
-                    pageHost.Controls.RemoveAt(0);
-                    old.Dispose();
+                try {
+                    while (pageHost.Controls.Count > 0) {
+                        var old = pageHost.Controls[0];
+                        pageHost.Controls.RemoveAt(0);
+                        old.Dispose();
+                    }
+                    Control content;
+                    if (currentPage == ControlCenterPage.Devices) content = BuildDevicesPage();
+                    else if (currentPage == ControlCenterPage.Appearance) content = BuildAppearancePage();
+                    else if (currentPage == ControlCenterPage.Placement) content = BuildPlacementPage();
+                    else if (currentPage == ControlCenterPage.DesktopPlugins) content = BuildDesktopPluginsPage();
+                    else if (currentPage == ControlCenterPage.Reminders) content = BuildRemindersPage();
+                    else if (currentPage == ControlCenterPage.Diagnostics) content = BuildDiagnosticsPage();
+                    else content = BuildSettingsPage();
+                    content.Dock = DockStyle.Top;
+                    pageHost.Controls.Add(content);
+                } finally {
+                    pageHost.ResumeLayout(true);
+                    layoutResumed = true;
+                    if (resetScroll) {
+                        pageHost.AutoScrollPosition = Point.Empty;
+                    } else if (savedScroll.X != 0 || savedScroll.Y != 0) {
+                        pageHost.AutoScrollPosition = new Point(-savedScroll.X, -savedScroll.Y);
+                    }
                 }
-                Control content;
-                if (currentPage == ControlCenterPage.Devices) content = BuildDevicesPage();
-                else if (currentPage == ControlCenterPage.Appearance) content = BuildAppearancePage();
-                else if (currentPage == ControlCenterPage.Placement) content = BuildPlacementPage();
-                else if (currentPage == ControlCenterPage.DesktopPlugins) content = BuildDesktopPluginsPage();
-                else if (currentPage == ControlCenterPage.Reminders) content = BuildRemindersPage();
-                else if (currentPage == ControlCenterPage.Diagnostics) content = BuildDiagnosticsPage();
-                else content = BuildSettingsPage();
-                content.Dock = DockStyle.Top;
-                pageHost.Controls.Add(content);
             } finally {
-                pageHost.ResumeLayout(true);
-                if (resetScroll) {
-                    pageHost.AutoScrollPosition = Point.Empty;
-                } else if (savedScroll.X != 0 || savedScroll.Y != 0) {
-                    pageHost.AutoScrollPosition = new Point(-savedScroll.X, -savedScroll.Y);
-                }
+                if (!layoutResumed && !pageHost.IsDisposed) pageHost.ResumeLayout(false);
                 rebuilding = false;
-                if (lockRedraw && !pageHost.IsDisposed) {
+                if (lockRedraw && !pageHost.IsDisposed && pageHost.IsHandleCreated) {
                     SendMessage(pageHost.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
                     RedrawWindow(pageHost.Handle, IntPtr.Zero, IntPtr.Zero, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
                 }
@@ -6614,6 +6673,8 @@ namespace AtkBatteryTray {
                 pickerMenu.Dispose();
                 skinStateTimer.Stop();
                 skinStateTimer.Dispose();
+                deferredRefreshTimer.Stop();
+                deferredRefreshTimer.Dispose();
                 installTip.Dispose();
                 if (titleFont != null) titleFont.Dispose();
                 if (headingFont != null) headingFont.Dispose();

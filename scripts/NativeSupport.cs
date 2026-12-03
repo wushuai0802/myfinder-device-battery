@@ -207,6 +207,19 @@ namespace AtkBatteryTray {
                 }
             }
         }
+        const int WM_SETTINGCHANGE = 0x001A;
+        const int WM_THEMECHANGED = 0x031A;
+        const long SPI_SETNONCLIENTMETRICS = 0x002A;
+        const long SPI_SETHIGHCONTRAST = 0x0043;
+        internal static bool IsAppearanceSettingChange(IntPtr wParam,string area) {
+            if(String.Equals(area,"ImmersiveColorSet",StringComparison.OrdinalIgnoreCase))return true;
+            if(String.Equals(area,"WindowsThemeElement",StringComparison.OrdinalIgnoreCase))return true;
+            if(String.Equals(area,"VisualEffects",StringComparison.OrdinalIgnoreCase))return true;
+            if(String.Equals(area,"Accessibility",StringComparison.OrdinalIgnoreCase))return true;
+            if(String.Equals(area,"WindowMetrics",StringComparison.OrdinalIgnoreCase))return true;
+            long spi=wParam.ToInt64();
+            return spi==SPI_SETHIGHCONTRAST||spi==SPI_SETNONCLIENTMETRICS;
+        }
         protected override void WndProc(ref Message message) {
             if(message.Msg==0x0312&&hotKey!=null){
                 hotKey(message.WParam.ToInt32());
@@ -230,7 +243,15 @@ namespace AtkBatteryTray {
             }else if(HotplugDebouncePolicy.IsPowerResume(message.Msg,value)){
                 if(changed!=null)changed();
             }
-            if((message.Msg==0x001A||message.Msg==BackdropColorSampler.WmDwmColorizationColorChanged||message.Msg==BackdropColorSampler.WmThemeChanged)&&appearance!=null)appearance();
+            if(message.Msg==WM_SETTINGCHANGE&&appearance!=null){
+                string area=null;
+                if(message.LParam!=IntPtr.Zero){
+                    try{area=Marshal.PtrToStringUni(message.LParam);}
+                    catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("appearance_events","setting_change_lparam:"+ex.GetType().Name);}
+                }
+                if(IsAppearanceSettingChange(message.WParam,area))appearance();
+            }
+            if((message.Msg==WM_THEMECHANGED||message.Msg==BackdropColorSampler.WmDwmColorizationColorChanged)&&appearance!=null)appearance();
             if(message.Msg==0x02B1&&session!=null&&(value==7||value==8))session(value==7);
             if(message.Msg==TaskbarCreated&&taskbarCreated!=null)taskbarCreated();
             base.WndProc(ref message);
