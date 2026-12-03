@@ -152,7 +152,8 @@ class VgnDragonfly3MasterWiredTests(unittest.TestCase):
             statuses = pulsar.PulsarProvider().poll()
         self.assertEqual(len(statuses), 1)
         self.assertEqual(statuses[0].level, 77)
-        self.assertIs(statuses[0].charging_known, False)
+        self.assertIs(statuses[0].charging, True)
+        self.assertIs(statuses[0].charging_known, True)
         self.assertEqual(len(fake.writes), 1)
 
         unproven = dict(row, output_report_sizes={})

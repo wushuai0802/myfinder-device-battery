@@ -257,7 +257,7 @@ class AstroProvider(Provider):
                 if level is not None:
                     charging = parse_dock(reply) or False
                     out.append(DeviceStatus(f"astro:{ASTRO_PID_A50_GEN5:04x}", name, level, charging, True,
-                                            "astro", kind="headset"))
+                                            "astro", kind="headset", charging_known=True))
 
         # Gen 4 (9886:002C)
         try:

@@ -200,6 +200,41 @@ def _read_pnp_cfgmgr32(system_root: str) -> Optional[dict]:
     return {"devs": devs, "props": props, "roots": roots}
 
 
+def fast_pnp_connection_state(system_root: Optional[str] = None) -> Optional[dict]:
+    """Lightweight cfgmgr32-only (~3 ms) Bluetooth presence and PnP link snapshot.
+
+    Never spawns PowerShell or WinRT. Returns None when cfgmgr32.dll is
+    unavailable (non-Windows or DLL error), so callers never false-evict.
+    """
+    root = system_root if system_root is not None else os.environ.get("SystemRoot", "")
+    pnp = _read_pnp_cfgmgr32(root)
+    if pnp is None:
+        return None
+    present_macs: set[str] = set()
+    status_ok_macs: set[str] = set()
+    conn_by_mac: Dict[str, bool] = {}
+    for d in pnp.get("devs", ()):
+        mac = mac_of(d.get("id"))
+        if not mac:
+            continue
+        present_macs.add(mac)
+        if str(d.get("status", "")).upper() == "OK":
+            status_ok_macs.add(mac)
+    for p in pnp.get("props", ()):
+        mac = mac_of(p.get("id"))
+        if not mac:
+            continue
+        if (p.get("key") or "").upper() == K_CONN.upper():
+            b = _as_bool(p.get("data"))
+            if b is not None:
+                conn_by_mac[mac] = bool(conn_by_mac.get(mac, False)) or b
+    return {
+        "present_macs": present_macs,
+        "status_ok_macs": status_ok_macs,
+        "conn": conn_by_mac,
+    }
+
+
 PS_WINRT_COMMON = r"""
 $ErrorActionPreference = 'SilentlyContinue'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
