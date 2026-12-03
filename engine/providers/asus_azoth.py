@@ -7,7 +7,7 @@ import battery_hid
 from battery_hid import BatteryHidProvider
 
 VID = 0x0B05
-PIDS = {0x1A85: "ROG Azoth", 0x1ACE: "ROG OMNI 接收器（键盘）"}
+PIDS = {0x1A85: "ROG Azoth", 0x1ACE: "ROG OMNI 接收器（键盘）", 0x1AD0: "ROG SPEEDNOVA 8K 接收器（键盘）"}
 KEYBOARDS = {
     0x1A85: "ROG Azoth",
     0x1B06: "ROG Falchion RX Low Profile",
@@ -36,7 +36,7 @@ _VERIFIED_CHARGING_PIDS = frozenset({0x1A85, 0x1B06})
 _UNVERIFIED_CHARGING_NAMES = frozenset(
     name for pid, name in KEYBOARDS.items() if pid not in _VERIFIED_CHARGING_PIDS
 )
-_PRODUCTS = {0x1A85: "ROG AZOTH", 0x1ACE: "ROG OMNI RECEIVER"}
+_PRODUCTS = {0x1A85: "ROG AZOTH", 0x1ACE: "ROG OMNI RECEIVER", 0x1AD0: "ROG SPEEDNOVA 8K RECEIVER"}
 _MOUSE_PIDS = {
     0x1C0E, 0x1A94, 0x1B68, 0x1B69, 0x1B1A, 0x1B18,
     0x1AD7, 0x1B65, 0x1A68, 0x1A6A, 0x1A72,
@@ -201,7 +201,7 @@ class AsusAzothProvider(BatteryHidProvider):
         ]
 
     def _query(self, dev, info):
-        omni = info["product_id"] == 0x1ACE
+        omni = info["product_id"] in (0x1ACE, 0x1AD0)
         request = (b"\x02\x12\x01" if omni else b"\x00\x12\x01").ljust(64 if omni else 65, b"\0")
         reply = read_echo(dev, request, request[:3] if omni else request[1:3])
         if reply is None:

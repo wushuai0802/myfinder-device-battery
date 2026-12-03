@@ -81,7 +81,8 @@
     {
       "vendorId": "3151",
       "productId": "5045",
-      "name": "2.4G 接收器"
+      "name": "2.4G 无线鼠标",
+      "kind": "mouse"
     },
     {
       "vendorId": "3151",

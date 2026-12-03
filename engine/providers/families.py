@@ -174,7 +174,7 @@ class FamiliesProvider(Provider):
                     status = DeviceStatus(
                         f"{NAME}:{family.id}:{physical}",
                         ((info.get("product_string") or "").strip() or device.name) if family.prefer_product_name else device.name, outcome.level, outcome.charging, True, NAME,
-                        kind=family.kind, physical_id=physical, connection_known=True,
+                        kind=device.kind or family.kind, physical_id=physical, connection_known=True,
                         charging_known=outcome.charging_known, verification_level=family.level,
                         model_source="family:" + family.id, dpi=dpi, dpi_target=dpi_target,
                         family_probe=probed, measured_at_utc=stamp, queried_at_utc=stamp)

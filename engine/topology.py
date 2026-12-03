@@ -543,7 +543,7 @@ def discover(paths, excluded=(), *, full=False):
                             feature_report_sizes=byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True))
                 caps_complete = (caps.feature == 33 and info["feature_report_sizes"] == {"15": 33})
             if (caps_complete and attrs.vendor == 0x0B05 and
-                    (attrs.product, caps.input, caps.output) in ((0x1A85, 65, 65), (0x1ACE, 64, 64))):
+                    (attrs.product, caps.input, caps.output) in ((0x1A85, 65, 65), (0x1ACE, 64, 64), (0x1AD0, 64, 64))):
                 from providers.asus_azoth import collection_role
                 if collection_role(info) is not None:
                     from battery_hid import battery_caps
@@ -1218,10 +1218,20 @@ def discover(paths, excluded=(), *, full=False):
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and info.get("feature_report_length") is None
+                    and (caps.page, caps.usage) == (0xFF01, 0x0001)
+                    and (attrs.vendor == 0x5253
+                         or (attrs.vendor == 0x3837 and attrs.product in (
+                             0x100A, 0x100B, 0x1020, 0x4015, 0x4018, 0x4019, 0x4021, 0x4022, 0x4023)))
+                    and caps.feature in (21, 65)):
+                # MCHOSE V2 RealTek FF01:0001: expose HidP FeatureReportByteLength
+                # (21B or 65B) with zero extra handle opens so mchose.py addresses
+                # Report 0x11 with the exact Windows buffer length (#1453/#1449).
+                info["feature_report_length"] = caps.feature
             if caps_complete and info.get("input_report_sizes") is None:
                 # Architecture v2: a declarative family asks for per-report
                 # proof only on its own identities and vendor-page collections.
-                from families import wants_caps
+                from families import listed_fallback_directions, wants_caps
                 if wants_caps(attrs.vendor, attrs.product, caps.page, caps.usage):
                     # Read-only HidP caps for every direction a family may declare;
                     # the family itself decides which ones must be proven.
@@ -1229,29 +1239,29 @@ def discover(paths, excluded=(), *, full=False):
                     info.update(battery_caps(hid, data, caps))
                     info.update(feature_report_length=caps.feature,
                                 feature_report_sizes=byte_report_sizes(hid, data, caps, 2))
-                    if (((attrs.vendor, attrs.product, caps.page, caps.usage)
-                            in (
-                                (0x362D, 0xD028, 0xFFC1, 0x0001),
-                                (0x1395, 0x0303, 0xFFFF, 0x0001),
-                                (0x1395, 0x0101, 0xFFFF, 0x0001),
-                                (0x38EE, 0x0024, 0xFF1C, 0x0092),
-                                (0x38EE, 0x000F, 0xFF1C, 0x0092),
-                                (0x046A, 0x0144, 0xFF1C, 0x0092),
-                                (0x046A, 0x00EA, 0xFF1C, 0x0092),
-                                (0x046A, 0x00E3, 0xFF1C, 0x0092),
-                            )
-                            and caps.input > 0 and caps.output > 0
-                            and (info.get("input_report_sizes") is None
-                                 or info.get("output_report_sizes") is None))):
-                        _descriptor_fallback(info, caps, ("input", "output"))
-                    elif ((attrs.vendor, attrs.product, caps.page, caps.usage)
-                            in (
-                                (0x054C, 0x0D5E, 0xFF01, 0x0020),
-                                (0x12BA, 0x0035, 0xFF01, 0x0020),
-                                (0x12BA, 0x0050, 0xFF01, 0x0020),
-                            )
-                            and caps.input > 0 and info.get("input_report_sizes") is None):
-                        _descriptor_fallback(info, caps, ("input",))
+                    fallback_dirs = listed_fallback_directions(
+                        attrs.vendor, attrs.product, caps.page, caps.usage)
+                    if fallback_dirs:
+                        # Retry read-only HidP fixed-usage caps first, then fall back
+                        # strictly to raw Report Descriptor parsing for missing directions
+                        # declared by this exact listed family (#1508/#1579).
+                        if (("input" in fallback_dirs and caps.input > 0 and info.get("input_report_sizes") is None)
+                                or ("output" in fallback_dirs and caps.output > 0 and info.get("output_report_sizes") is None)):
+                            fixed = battery_caps(hid, data, caps, allow_fixed_usage=True)
+                            for dkey in ("input_report_sizes", "output_report_sizes"):
+                                if info.get(dkey) is None and fixed.get(dkey) is not None:
+                                    info[dkey] = fixed[dkey]
+                        if "feature" in fallback_dirs and caps.feature > 0 and info.get("feature_report_sizes") is None:
+                            fixed_feat = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                            if fixed_feat is not None:
+                                info["feature_report_sizes"] = fixed_feat
+                        cap_lengths = {"input": caps.input, "output": caps.output, "feature": caps.feature}
+                        missing_dirs = tuple(
+                            d for d in fallback_dirs
+                            if cap_lengths[d] > 0 and info.get(d + "_report_sizes") is None
+                        )
+                        if missing_dirs:
+                            _descriptor_fallback(info, caps, missing_dirs)
                     if (caps.output > 0 and caps.ob == 0 and caps.ov == 0
                             and info.get("output_report_sizes") is None):
                         info["output_constant_only"] = True

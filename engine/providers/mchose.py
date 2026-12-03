@@ -906,9 +906,13 @@ class MchoseProvider(Provider):
                 io_error = False
                 for attempt in range(ATTEMPTS):
                     try:
-                        dev.send_feature_report(req)
+                        written = dev.send_feature_report(req)
                     except (OSError, ValueError) as e:
                         self._diag.append(f"    send on report {SHORT_REPORT:#04x} ({buf_len}B): {e}")
+                        io_error = True
+                        break
+                    if type(written) is int and written < 0:
+                        self._diag.append(f"    send on report {SHORT_REPORT:#04x} ({buf_len}B): returned {written}")
                         io_error = True
                         break
                     time.sleep(ATTEMPT_GAP)
@@ -917,6 +921,9 @@ class MchoseProvider(Provider):
                     except (OSError, ValueError):
                         io_error = True
                         continue                  # the receiver answers with "read error"
+                    if not resp:
+                        io_error = True
+                        continue
                     got = parse_status(resp)      # until it has the value from the mouse
                     if got:
                         self._diag.append(f"    answered on report {SHORT_REPORT:#04x} ({buf_len}B), attempt "
