@@ -72,7 +72,7 @@ namespace AtkBatteryTray {
                 return vertical ? new Size(18, 72) : new Size(72, 18);
             }
             string s = NormalizeStyle(style);
-            int count = Math.Max(1, Math.Min(4, deviceCount));
+            int count = Math.Max(1, Math.Min(DesktopWidgetSettings.MaxAllowedDevices, deviceCount));
             if (s == "rings") {
                 int cell = largeFont ? 46 : 40;
                 int pad = 8;
@@ -1778,7 +1778,7 @@ namespace AtkBatteryTray {
 
         void ComputeTargetState(out DesktopWidgetSettings cfg, out bool dark, out ThemePalette palette, out bool hiddenTab, out bool stripMode, out Rectangle workArea, out Size targetLogical, out Point targetPos, out byte targetAlpha) {
             cfg = DeviceSettings.Current.DesktopWidget;
-            int maxDev = expanded ? 6 : Math.Max(1, Math.Min(4, cfg.MaxDevices));
+            int maxDev = expanded ? DesktopWidgetSettings.MaxAllowedDevices : Math.Max(1, Math.Min(DesktopWidgetSettings.MaxAllowedDevices, cfg.MaxDevices));
             cachedEntries = CollectEntries(maxDev);
             cachedAudio = CollectAudioState();
 
@@ -1916,7 +1916,7 @@ namespace AtkBatteryTray {
                 return;
             }
             if (animating) {
-                int maxDev = expanded ? 6 : Math.Max(1, Math.Min(4, cfg.MaxDevices));
+                int maxDev = expanded ? DesktopWidgetSettings.MaxAllowedDevices : Math.Max(1, Math.Min(DesktopWidgetSettings.MaxAllowedDevices, cfg.MaxDevices));
                 cachedEntries = CollectEntries(maxDev);
                 cachedAudio = CollectAudioState();
                 return;

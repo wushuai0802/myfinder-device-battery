@@ -1339,9 +1339,13 @@ static class ControlCenterTests {
                         typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(card1[0], new object[] { EventArgs.Empty });
                         Application.DoEvents();
                         Check((int)Field(form, "selectedPlacementCard") == 1, "Clicking PlacementOptionCard-1 switches active placement tab to DesktopWidget");
+                        var dwMax = form.Controls.Find("DesktopWidgetMaxDevicesSegments", true);
+                        Check(dwMax.Length == 1 && dwMax[0].Width > 0 && dwMax[0].Right <= dwMax[0].Parent.ClientSize.Width, "DesktopWidget exposes 1-6 MaxDevices segmented control without clipping");
                         typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(card2[0], new object[] { EventArgs.Empty });
                         Application.DoEvents();
                         Check((int)Field(form, "selectedPlacementCard") == 2, "Clicking PlacementOptionCard-2 switches active placement tab to TaskbarOverlay");
+                        var tbMax = form.Controls.Find("TaskbarOverlayMaxDevicesSegments", true);
+                        Check(tbMax.Length == 1 && tbMax[0].Width > 0 && tbMax[0].Right <= tbMax[0].Parent.ClientSize.Width, "TaskbarOverlay exposes 1-6 MaxDevices segmented control without clipping");
                     }
 
                     form.Close();

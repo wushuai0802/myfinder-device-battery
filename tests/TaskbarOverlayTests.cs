@@ -99,8 +99,19 @@ static class TaskbarOverlayTests {
 
         var cfg = new TaskbarOverlaySettings { Enabled = true, ShowIcons = false, MaxDevices = 99, OffsetX = -9999 };
         cfg.Normalize();
-        Check(cfg.MaxDevices == 3, "MaxDevices clamped upper to 3");
+        Check(cfg.MaxDevices == 6, "MaxDevices clamped upper to 6");
         Check(cfg.OffsetX == -1200, "OffsetX clamped lower to -1200");
+
+        cfg.MaxDevices = 6;
+        cfg.Normalize();
+        Check(cfg.MaxDevices == 6, "MaxDevices=6 is preserved without clamping back to 3");
+        string sixPath = Path.Combine(output, "taskbar-max6-roundtrip.json");
+        var sixBindings = new AudioBindings();
+        sixBindings.TaskbarOverlay.Enabled = true;
+        sixBindings.TaskbarOverlay.MaxDevices = 6;
+        DeviceSettings.SaveBindings(sixPath, sixBindings);
+        var loadedSix = DeviceSettings.LoadBindings(sixPath);
+        Check(loadedSix.TaskbarOverlay.MaxDevices == 6, "TaskbarOverlay.MaxDevices=6 survives SaveBindings/LoadBindings round-trip");
 
         cfg.MaxDevices = 0;
         cfg.OffsetX = 9999;
@@ -625,6 +636,58 @@ static class TaskbarOverlayTests {
         }
     }
 
+    static void SixDeviceCapacityAndSpaceStepDown() {
+        var six = new List<TaskbarOverlayRenderer.Item>();
+        for (int i = 0; i < 6; i++) {
+            six.Add(new TaskbarOverlayRenderer.Item {
+                Id = "dev-" + i,
+                Name = "Device " + (i + 1),
+                Kind = i % 3 == 0 ? "mouse" : (i % 3 == 1 ? "keyboard" : "headset"),
+                Percent = 100 - i * 12,
+                Fresh = true,
+                Charging = i == 0
+            });
+        }
+        Size sz6Icons = TaskbarOverlayRenderer.ComputeLogicalSize(six, true);
+        Size sz6Nums = TaskbarOverlayRenderer.ComputeLogicalSize(six, false);
+        Check(sz6Icons.Width == 442 && sz6Icons.Height == 28, "6-device horizontal overlay with icons measures 442x28");
+        Check(sz6Nums.Width == 322 && sz6Nums.Height == 28, "6-device horizontal overlay numbers-only measures 322x28");
+        var darkPal = ThemePalette.For("graphite", true);
+        using (var bmp = LayeredSurface.RenderToBitmap(sz6Icons, 1f, delegate(Graphics g, SizeF s) { TaskbarOverlayRenderer.Paint(g, s, six, true, darkPal, true); })) {
+            Check(bmp.Width == 442 && bmp.Height == 28 && bmp.GetPixel(bmp.Width - 20, bmp.Height / 2).A > 0, "6-device taskbar overlay renders full width cleanly");
+        }
+
+        // Standard 1920x1080 taskbar fits all 6 devices without step-down
+        var wideSnap = MakeValidBottomBar();
+        List<TaskbarOverlayRenderer.Item> fittedWide;
+        Size logWide, physWide;
+        var wideRes = TaskbarOverlayEvaluator.EvaluateFittingItems(wideSnap, six, true, false, 48f, 1f, 0, out fittedWide, out logWide, out physWide);
+        Check(wideRes.CanDisplay && fittedWide.Count == 6 && !wideRes.StatusMessage.Contains("自动展示前"),
+            "1920px horizontal taskbar displays all 6 devices when configured");
+
+        // Tight horizontal taskbar (e.g. narrow screen / wide tray area) steps down gracefully instead of hiding entirely
+        var tightSnap = MakeValidBottomBar();
+        tightSnap.TaskbarRect = new Rectangle(0, 1032, 960, 48);
+        tightSnap.TrayNotifyRect = new Rectangle(620, 1032, 340, 48);
+        tightSnap.PrimaryMonitorBounds = new Rectangle(0, 0, 960, 1080);
+        List<TaskbarOverlayRenderer.Item> fittedTight;
+        Size logTight, physTight;
+        var tightRes = TaskbarOverlayEvaluator.EvaluateFittingItems(tightSnap, six, true, false, 48f, 1f, 0, out fittedTight, out logTight, out physTight);
+        Check(tightRes.CanDisplay && fittedTight.Count >= 1 && fittedTight.Count < 6 && tightRes.StatusMessage.Contains("自动展示前"),
+            "Narrow horizontal taskbar steps down gracefully from 6 items to " + fittedTight.Count + " instead of disappearing");
+
+        // Impossibly cramped taskbar still fails safely with insufficient_space
+        var tinySnap = MakeValidBottomBar();
+        tinySnap.TaskbarRect = new Rectangle(0, 1032, 400, 48);
+        tinySnap.TrayNotifyRect = new Rectangle(210, 1032, 190, 48);
+        tinySnap.PrimaryMonitorBounds = new Rectangle(0, 0, 400, 1080);
+        List<TaskbarOverlayRenderer.Item> fittedTiny;
+        Size logTiny, physTiny;
+        var tinyRes = TaskbarOverlayEvaluator.EvaluateFittingItems(tinySnap, six, true, false, 48f, 1f, 0, out fittedTiny, out logTiny, out physTiny);
+        Check(!tinyRes.CanDisplay && tinyRes.StatusCode == "insufficient_space" && fittedTiny.Count == 1,
+            "Taskbar unable to fit even 1 item still degrades with insufficient_space");
+    }
+
     static void RenderShowcasePng() {
         var items = new List<TaskbarOverlayRenderer.Item> {
             new TaskbarOverlayRenderer.Item { Id = "m1", Name = "ATK A9 Air+", Kind = "mouse", Percent = 84, Fresh = true },
@@ -690,6 +753,7 @@ static class TaskbarOverlayTests {
         Run("Taskbar overlay recovery policy state machine", RecoveryPolicyStateMachine);
         Run("Taskbar overlay controller lifecycle and recovery", LiveControllerLifecycleAndDegradation);
         Run("Taskbar overlay auto-recovery and diagnostics exposure", ControllerRecoveryAndDiagnosticsExposure);
+        Run("Taskbar overlay 6-device capacity and narrow-space step-down", SixDeviceCapacityAndSpaceStepDown);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

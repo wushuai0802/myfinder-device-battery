@@ -40,6 +40,7 @@ namespace AtkBattery {
         [DataMember(Order=5)] public string FullscreenPolicy = "hide";
         [DataMember(Order=6)] public bool CompactOnMaximized = true;
         [DataMember(Order=7)] public int OpacityPercent = 96;
+        internal const int MaxAllowedDevices = 6;
         [DataMember(Order=8)] public int MaxDevices = 3;
         [DataMember(Order=9)] public double AnchorXRatio = 0.96;
         [DataMember(Order=10)] public double AnchorYRatio = 0.08;
@@ -60,7 +61,7 @@ namespace AtkBattery {
             OpacityPercent=Math.Max(70,Math.Min(100,OpacityPercent==0?96:OpacityPercent));
             BackgroundOpacityPercent=Math.Max(0,Math.Min(100,BackgroundOpacityPercent));
             TransparentTextTone=AtkBatteryTray.DesktopWidgetGeometry.NormalizeTextTone(TransparentTextTone);
-            MaxDevices=Math.Max(1,Math.Min(4,MaxDevices==0?3:MaxDevices));
+            MaxDevices=Math.Max(1,Math.Min(MaxAllowedDevices,MaxDevices==0?3:MaxDevices));
             if(Double.IsNaN(AnchorXRatio)||Double.IsInfinity(AnchorXRatio))AnchorXRatio=0.96;
             if(Double.IsNaN(AnchorYRatio)||Double.IsInfinity(AnchorYRatio))AnchorYRatio=0.08;
             AnchorXRatio=Math.Max(0.0,Math.Min(1.0,AnchorXRatio));
@@ -81,6 +82,7 @@ namespace AtkBattery {
     public sealed class TaskbarOverlaySettings {
         [DataMember(Order=0, EmitDefaultValue=false)] public bool Enabled;
         [DataMember(Order=1)] public bool ShowIcons = true;
+        internal const int MaxAllowedDevices = 6;
         [DataMember(Order=2)] public int MaxDevices = 3;
         [DataMember(Order=3, EmitDefaultValue=false)] public int OffsetX;
         [OnDeserializing] void Defaults(StreamingContext context) {
@@ -88,7 +90,7 @@ namespace AtkBattery {
         }
         public TaskbarOverlaySettings Clone(){return (TaskbarOverlaySettings)MemberwiseClone();}
         internal void Normalize() {
-            MaxDevices=Math.Max(1,Math.Min(3,MaxDevices));
+            MaxDevices=Math.Max(1,Math.Min(MaxAllowedDevices,MaxDevices));
             OffsetX=Math.Max(-1200,Math.Min(0,OffsetX));
         }
     }
