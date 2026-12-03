@@ -43,6 +43,7 @@ from diagnostics_projection import (
 PROVIDERS = (
     ("asus_azoth", "AsusAzothProvider"), ("mchose_g3v2", "MchoseG3V2Provider"),
     ("eweadn_x23", "EweadnX23Provider"), ("eweadn_x87", "EweadnX87Provider"),
+    ("eweadn_x98_8k", "EweadnX98Provider"),
     ("weikav_nut75", "Nut75Provider"), ("veekos_shine60", "Shine60Provider"),
     ("aula_mouse", "AulaMouseProvider"), ("aula_keyboard", "AulaKeyboardProvider"),
     ("aula_f87v2c", "AulaF87V2CProvider"),
@@ -98,6 +99,8 @@ PROVIDERS = (
     ("hyperx", "HyperXProvider"), ("keychron", "KeychronProvider"),
     ("pulsar", "PulsarProvider"), ("jbl", "JblProvider"),
     ("dareu", "DareuProvider"),
+    ("dareu_hs", "DareuHsProvider"),
+    ("dareu_headset", "DareuHeadsetProvider"),
     ("delux", "DeluxProvider"),
     ("rapoo", "RapooProvider"),
     ("rapoo_mt560", "RapooMT560Provider"),
@@ -120,6 +123,7 @@ PROVIDERS = (
     ("atk_holtek", "AtkHoltekProvider"),
     ("logitech_f2", "LogitechF2Provider"),
     ("nintendo_switch", "NintendoSwitchProvider"),
+    ("eightbitdo", "EightBitDoProvider"),
     ("bluetooth", "BluetoothProvider"),
     ("xinput", "XInputProvider"),
     ("families", "FamiliesProvider"),
@@ -127,6 +131,7 @@ PROVIDERS = (
 PROVIDER_VIDS = {
     "asus_azoth": (0x0B05,), "mchose_g3v2": (0x3837,),
     "eweadn_x23": (0x04F3,), "eweadn_x87": (0x0C45,),
+    "eweadn_x98_8k": (0x372E,),
     "weikav_nut75": (0x0C45,), "veekos_shine60": (0x3151,),
     "aula_mouse": (0x320F,), "aula_keyboard": (0x0C45, 0x05AC),
     "aula_f87v2c": (0x38A6, 0x0C45),
@@ -174,6 +179,8 @@ PROVIDER_VIDS = {
     "aula_sc360se": (0x249A, 0x248A),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710, 0x391D), "jbl": (0x0ECB,),
     "dareu": (0x260D,),
+    "dareu_hs": (0x260D,),
+    "dareu_headset": (0x260D,),
     "delux": (0x3554,),
     "rapoo": (0x24AE,),
     "rapoo_mt560": (0x24AE,),
@@ -193,6 +200,7 @@ PROVIDER_VIDS = {
     "atk_holtek": (0x373B,),
     "logitech_f2": (0x046D, 0x9886),
     "nintendo_switch": (0x057E,),
+    "eightbitdo": (0x2DC8,),
 }
 # Architecture v2: declarative families (engine/families) declare their own vendors.
 from families import vendor_ids as _family_vendor_ids  # noqa: E402
@@ -207,15 +215,16 @@ BLUETOOTH_EMPTY_POLL_THRESHOLD = 3
 BLUETOOTH_POLL_SECONDS = 60
 BLUETOOTH_EMPTY_POLL_SECONDS = 300
 SYSTEM_PROVIDERS = frozenset({"bluetooth", "xinput"})
-GAMEPAD_PROVIDERS = frozenset({"flydigi", "betop", "sony_gamepad", "nintendo_switch", "bluetooth", "xinput"})
+GAMEPAD_PROVIDERS = frozenset({"flydigi", "betop", "sony_gamepad", "nintendo_switch", "eightbitdo", "bluetooth", "xinput"})
 # Providers whose per-physical query is gated by recognized_candidate_count()
 # so unrecognised PIDs under a shared vendor ID never spawn empty queries.
 CANDIDATE_GATED_PROVIDERS = frozenset({
     "delux", "vgn_ry_ms", "vgn_kc2", "sony_inzone", "sony_gamepad", "darkrim_headset", "barracuda_x", "asus_headset", "valkyrie",
-    "vgn_keyboard_wired", "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth",
+    "vgn_keyboard_wired", "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "eweadn_x98_8k", "mchose_g3v2", "asus_azoth",
     "rainyrt", "xiaomi_mouse", "lunafury", "darmoshark_m3", "ajazz_ak980", "aula_f87v2c", "aula_keyboard",
     "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard", "atk_n9_serial", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
+    "dareu_hs", "dareu_headset", "eightbitdo",
 })
 # Automatic polls of a device-scoped reader that keeps finding its device but no
 # reading (asleep, off, out of range) back off: 60, 120, then 300 seconds, so an
@@ -224,9 +233,9 @@ CANDIDATE_GATED_PROVIDERS = frozenset({
 # Passive and system readers send nothing or run their own schedule.
 IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
-IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "standard_hid"}) | SYSTEM_PROVIDERS
-NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3"}
-READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "eweadn_x23", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "am_infinity_97", "inphic", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "nuphy_io", "logitech_f2", "nintendo_switch"}
+IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "dareu_headset", "standard_hid"}) | SYSTEM_PROVIDERS
+NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3", "dareu_hs", "dareu_headset"}
+READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "am_infinity_97", "inphic", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
@@ -699,8 +708,13 @@ def reader_child():
                 response = {"providerCount": len(PROVIDERS) + 1,
                             "importedProviderCount": imported, "devices": []}
             elif action == "topology":
+                import topology as _topo
                 current = command.get("paths")
                 physical = command.get("physicalId")
+                stalled_skip = command.get("stalledSkip")
+                if isinstance(stalled_skip, list) and stalled_skip:
+                    _topo.mark_stalled_devices(stalled_skip)
+                _topo.prune_absent_stalled(current)
                 if physical is not None:
                     if not valid_public_target(physical):
                         raise ValueError("invalid physical target")
@@ -710,7 +724,7 @@ def reader_child():
                     # or evict another receiver's provider/identity instance.
                     instances = {k: v for k, v in instances.items()
                                  if k[0] in SYSTEM_PROVIDERS or public_id(k[1]) != physical or k[1] in present}
-                    response = {"inventory": selected}
+                    response = {"inventory": selected, "stalledDevices": _topo.stalled_device_ids()}
                 else:
                     # Retry inaccessible descriptors at a bounded rate. Ordinary
                     # polls share one topology and do not enumerate repeatedly.
@@ -719,7 +733,7 @@ def reader_child():
                         topology_paths, topology_at = current, time.monotonic()
                     present = {d["physical_id"] for d in inventory}
                     instances = {k: v for k, v in instances.items() if k[1] in present or k[0] in SYSTEM_PROVIDERS}
-                    response = {"inventory": inventory}
+                    response = {"inventory": inventory, "stalledDevices": _topo.stalled_device_ids()}
             elif action == "query":
                 name, physical = command["provider"], command.get("physicalId", "")
                 key = (name, physical)
@@ -834,10 +848,11 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if module.matches_collection(d)})
     if name in ("moondrop", "valkyrie", "asus_omni", "sony_inzone", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "asus_headset",
-                "eweadn_x23", "mchose_g3v2", "asus_azoth", "rainyrt",
+                "eweadn_x23", "eweadn_x98_8k", "mchose_g3v2", "asus_azoth", "rainyrt",
                 "inphic", "xiaomi_mouse", "lunafury", "rapoo_vt9", "hyperx_flight_s", "hecate_g5max", "langtu_m8led",
                 "cherry_mw5500", "vgn_kc2", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial",
-                "vaxee", "nuphy_io", "atk_holtek", "nintendo_switch"):
+                "vaxee", "nuphy_io", "atk_holtek", "nintendo_switch",
+                "dareu_hs", "dareu_headset", "eightbitdo"):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
     if name == "mchose_by_keyboard":
@@ -929,6 +944,7 @@ class BatteryEngine:
         self.dpi_targets = {}
         self.provider_by_id = {}
         self._bt_mac_by_id = {}
+        self._stalled_topology = {}
         self.errors = []
         self._affinity = {}
         self._deferred = set()
@@ -1172,7 +1188,7 @@ class BatteryEngine:
         self._idle_backoff(reader_key, name, physical, candidate_count, statuses)
         # Passive readers can return history without a new notification.
         # Keep the card, but expose the same idle health as a first silent poll.
-        measured = bool(group) and (name not in ("rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "eweadn_x23") or any(
+        measured = bool(group) and (name not in ("rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "eweadn_x23", "dareu_headset") or any(
             s.online and not s.cached and s.level is not None for s in statuses))
         self.health[reader_key] = {"provider": name, "readerId": public_id(reader_key),
                                    "state": "ok" if measured else "unavailable" if physical and candidate_count > 0 else "unsupported" if physical else "no_devices", "deviceCount": len(group),
@@ -1443,6 +1459,12 @@ class BatteryEngine:
         if paths != self._bluetooth_paths:
             self._bluetooth_paths = paths
             self._bluetooth_empty_polls = 0
+            if paths is not None and self._stalled_topology:
+                for tag in list(self._stalled_topology):
+                    vid_s, _, pid_s = tag.partition(":")
+                    token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
+                    if not any(token in p for p in paths):
+                        self._stalled_topology.pop(tag, None)
         if physical_id is None:
             self.native_mouse = False if self.package_smoke else None if paths is None else any("vid_373b&pid_1278" in p for p in paths)
         deadline = time.monotonic() + MAX_ROUND_SECONDS
@@ -1475,6 +1497,10 @@ class BatteryEngine:
         else:
             if not device_id or target_name not in SYSTEM_PROVIDERS:
                 command = {"action": "topology", "paths": sorted(paths) if paths is not None else None}
+                now_mono = time.monotonic()
+                active_stalled = sorted(tag for tag, until in self._stalled_topology.items() if now_mono < until)
+                if active_stalled:
+                    command["stalledSkip"] = active_stalled
                 if physical_id is not None:
                     command["physicalId"] = physical_id
                 pending.append(("topology", "topology", "", command, 6))
@@ -1558,6 +1584,15 @@ class BatteryEngine:
                         inventory = result.get("inventory", [])
                         if not isinstance(inventory, list) or len(inventory) > 512:
                             raise IsolationError("invalid_response")
+                        stalled = result.get("stalledDevices") or []
+                        if isinstance(stalled, list):
+                            until = time.monotonic() + 300.0
+                            for tag in stalled:
+                                if isinstance(tag, str) and re.fullmatch(r"[0-9A-F]{4}:[0-9A-F]{4}", tag):
+                                    vid_s, _, pid_s = tag.partition(":")
+                                    token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
+                                    if paths is None or any(token in p for p in paths):
+                                        self._stalled_topology[tag] = until
                         inventory = [d for d in inventory if (d.get("vendor_id"), d.get("product_id")) not in NATIVE]
                         if full_round:
                             full_inventory = inventory
@@ -1755,6 +1790,12 @@ class BatteryEngine:
         if paths != self._bluetooth_paths:
             self._bluetooth_paths = paths
             self._bluetooth_empty_polls = 0
+            if paths is not None and self._stalled_topology:
+                for tag in list(self._stalled_topology):
+                    vid_s, _, pid_s = tag.partition(":")
+                    token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
+                    if not any(token in p for p in paths):
+                        self._stalled_topology.pop(tag, None)
         self.native_mouse = any("vid_373b&pid_1278" in p for p in paths)
         free_slots = [idx for idx in range(len(self.children)) if idx != self._bluetooth_slot]
         if not free_slots:
@@ -1763,10 +1804,24 @@ class BatteryEngine:
             return snap
         slot = free_slots[0]
         try:
-            topology = self._single_reader(slot, {"action": "topology", "paths": sorted(paths) if paths is not None else None}, 6)
+            topo_cmd = {"action": "topology", "paths": sorted(paths) if paths is not None else None}
+            now_mono = time.monotonic()
+            active_stalled = sorted(tag for tag, until in self._stalled_topology.items() if now_mono < until)
+            if active_stalled:
+                topo_cmd["stalledSkip"] = active_stalled
+            topology = self._single_reader(slot, topo_cmd, 6)
             inventory = topology.get("inventory", [])
             if not isinstance(inventory, list) or len(inventory) > 512:
                 raise IsolationError("invalid_response")
+            stalled = topology.get("stalledDevices") or []
+            if isinstance(stalled, list):
+                until = time.monotonic() + 300.0
+                for tag in stalled:
+                    if isinstance(tag, str) and re.fullmatch(r"[0-9A-F]{4}:[0-9A-F]{4}", tag):
+                        vid_s, _, pid_s = tag.partition(":")
+                        token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
+                        if any(token in p for p in paths):
+                            self._stalled_topology[tag] = until
         except Exception:
             self._failure("topology", "topology", "read_failed")
             snap = self._snapshot(request_id, generation)

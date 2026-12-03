@@ -53,6 +53,7 @@ PASSIVE_READ_ONLY_PROVIDERS: FrozenSet[str] = frozenset({
     "jbl",
     "eweadn_x23",
     "sony_gamepad",
+    "dareu_headset",
     "standard_hid",
     "bluetooth",
     "xinput",
@@ -246,9 +247,76 @@ def _nintendo_switch_write_validator(frame: bytes) -> Optional[str]:
 
 _VAXEE_FORBID_WRITE = _forbid_output_write("VAXEE")
 _ATK_HOLTEK_FORBID_WRITE = _forbid_output_write("ATK Holtek")
+_DAREU_HS_FORBID_WRITE = _forbid_output_write("Dareu HS/TG")
 _NUPHY_FORBID_FEATURE = _forbid_feature_write("NuPhy IO")
 _LOGITECH_F2_FORBID_FEATURE = _forbid_feature_write("Logitech F2")
 _SWITCH_FORBID_FEATURE = _forbid_feature_write("Nintendo Switch")
+_X98_FORBID_FEATURE = _forbid_feature_write("EWEADN X98 Pro")
+_EIGHTBITDO_FORBID_FEATURE = _forbid_feature_write("8BitDo")
+_FLYDIGI_FORBID_FEATURE = _forbid_feature_write("Flydigi")
+
+
+def _dareu_hs_feature_validator(frame: bytes) -> Optional[str]:
+    if (len(frame) != 65 or frame[0] not in (0x00, 0x0A)
+            or frame[1:5] != b"\x10\x03\x07\x80" or any(frame[5:])):
+        return "Dareu HS/TG non-readonly feature command forbidden (allowlist: 65B [00|0A] 10 03 07 80 00...)"
+    return None
+
+
+def _build_x98_allowed_data_frames() -> FrozenSet[bytes]:
+    body = bytearray(63)
+    body[0] = 0x87
+    body[3] = 0x01
+    body[62] = (255 - (sum(body[:62]) & 0xFF)) & 0xFF
+    chunks = [bytes(body[i:i + 14]) for i in range(0, 63, 14)]
+    allowed = set()
+    for start_sync in range(8):
+        sync = start_sync
+        for index, chunk in enumerate(chunks, 1):
+            sync = (sync + 1) & 0x07
+            b1 = (len(chunks) & 0x7F) | ((sync & 0x04) << 5)
+            b2 = (index & 0x7F) | ((sync & 0x02) << 6)
+            b3 = (len(chunk) & 0x7F) | ((sync & 0x01) << 7)
+            raw = bytes((0x66, b1, b2, b3)) + chunk
+            raw += bytes((sum(raw) & 0xFF,))
+            allowed.add(bytes((0x09,)) + raw + bytes(20 - 1 - len(raw)))
+    return frozenset(allowed)
+
+
+_X98_ALLOWED_DATA_FRAMES = _build_x98_allowed_data_frames()
+
+
+def _eweadn_x98_write_validator(frame: bytes) -> Optional[str]:
+    if len(frame) != 20 or frame[0] != 0x09 or frame[1] != 0x66:
+        return "EWEADN X98 non-readonly command forbidden (allowlist: 20B 09 66 battery/ACK)"
+    if frame in _X98_ALLOWED_DATA_FRAMES:
+        return None
+    # Allow Wireless8K ACK frame: [09, 66, total, cur, len|0x80, sum(1..4), 00*14]
+    if ((frame[4] & 0x80) != 0 and (frame[4] & 0x7F) <= 14
+            and 1 <= (frame[2] & 0x7F) <= 8 and 1 <= (frame[3] & 0x7F) <= 8
+            and frame[5] == (sum(frame[1:5]) & 0xFF) and not any(frame[6:])):
+        return None
+    return "EWEADN X98 non-readonly command forbidden (allowlist: 20B 09 66 battery/ACK)"
+
+
+def _eightbitdo_write_validator(frame: bytes) -> Optional[str]:
+    if not 8 <= len(frame) <= 64 or frame[:2] != b"\x81\x04":
+        return "8BitDo non-readonly command forbidden (allowlist: 81 04 00 01 / 81 04 21 01 00 00 06)"
+    if frame[:4] == b"\x81\x04\x00\x01" and not any(frame[4:]):
+        return None
+    if frame[:7] == b"\x81\x04\x21\x01\x00\x00\x06" and not any(frame[7:]):
+        return None
+    return "8BitDo non-readonly command forbidden (allowlist: 81 04 00 01 / 81 04 21 01 00 00 06)"
+
+
+def _flydigi_write_validator(frame: bytes) -> Optional[str]:
+    if (not 32 <= len(frame) <= 65
+            or frame[0] not in (0x00, 0x03)
+            or frame[1:5] != b"\x5a\xa5\x01\x02"
+            or frame[5] not in (0x00, 0x03)
+            or any(frame[6:])):
+        return "Flydigi non-readonly command forbidden (allowlist: GET_INFO 5A A5 01 02 03|00)"
+    return None
 
 
 def policy_for(
@@ -361,6 +429,46 @@ def policy_for(
             allow_any_path=allow_any,
             write_validator=_nintendo_switch_write_validator,
             feature_validator=_SWITCH_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "dareu_hs":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_DAREU_HS_FORBID_WRITE,
+            feature_validator=_dareu_hs_feature_validator,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "eweadn_x98_8k":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_eweadn_x98_write_validator,
+            feature_validator=_X98_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "eightbitdo":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_eightbitdo_write_validator,
+            feature_validator=_EIGHTBITDO_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "flydigi":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_flydigi_write_validator,
+            feature_validator=_FLYDIGI_FORBID_FEATURE,
             max_writes_per_scope=max_writes_per_scope,
         )
     known = _known_registered_providers()

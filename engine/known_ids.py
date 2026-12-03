@@ -74,7 +74,7 @@ TABLES = {
     "leobog_gm3": ("PIDS",),
     "aula_sc360se": ("PIDS",),
     "asus_azoth": ("PIDS",), "mchose_g3v2": ("PIDS",),
-    "eweadn_x23": ("PIDS",), "eweadn_x87": ("PIDS",),
+    "eweadn_x23": ("PIDS",), "eweadn_x87": ("PIDS",), "eweadn_x98_8k": ("PIDS",),
     "weikav_nut75": ("PIDS",), "veekos_shine60": ("PIDS",),
     "aula_mouse": ("PIDS",), "aula_keyboard": ("PIDS",), "aula_f87v2c": ("PIDS",),
     "lingbao": ("PIDS",),
@@ -85,7 +85,7 @@ TABLES = {
     "rapoo_vt9": ("PIDS",),
     "fa6x_passive": ("PIDS",),
     "rainyrt": ("PIDS",),
-    "dareu": ("PIDS",), "delux": ("PIDS",), "vgn_ry_ms": ("PIDS",), "vgn_kc2": ("PIDS",),
+    "dareu": ("PIDS",), "dareu_hs": ("PIDS",), "dareu_headset": ("PIDS",), "delux": ("PIDS",), "vgn_ry_ms": ("PIDS",), "vgn_kc2": ("PIDS",),
     "vgn_dragonfly3": ("PIDS",), "ninjutso_legacy": ("PIDS",),
     "steelseries": ("MODELS", "MOUSE_MODELS", "CLASSIC_MODELS"),
     "steelseries_elite": ("PIDS",), "wlmouse": ("KNOWN",), "razer": ("KNOWN",),
@@ -96,6 +96,7 @@ TABLES = {
     "atk_holtek": ("PIDS",),
     "logitech_f2": ("PIDS",),
     "nintendo_switch": ("PIDS",),
+    "eightbitdo": ("PIDS",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2", "barracuda"}
 # Receiver IDs shared by unrelated device models.
@@ -204,7 +205,7 @@ def build_index(root=None, *, engine_root=None):
                         # (as for F99 MAX): a product-string gate is not visible there.
                         if (device.vendor_id, device.product_id) in SHARED_UNINDEXED:
                             continue
-                        add(module, device.vendor_id, device.product_id, device.name, family.kind)
+                        add(module, device.vendor_id, device.product_id, device.name, device.kind or family.kind)
             except (OSError, ValueError):
                 unparsed.add(module)
             continue
@@ -269,6 +270,8 @@ def build_index(root=None, *, engine_root=None):
                     kind = default_kind
                     if module == "lamzu":
                         name = source.get("NAME")  # PIDS values describe transport.
+                    elif module == "dareu_hs":
+                        kind = "keyboard" if pid == 0x0037 else "mouse"
                     elif module == "steelseries":
                         kind = "mouse" if table == "MOUSE_MODELS" else "headset"
                     elif module == "corsair":

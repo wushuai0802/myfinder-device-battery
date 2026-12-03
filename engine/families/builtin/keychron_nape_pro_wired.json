@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "id": "keychron_nape_pro_wired",
+  "name": "Keychron Nape Pro (Wired USB)",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; nvalis/nape_pro; KeychronNapeBatteryWidget",
+    "url": "https://github.com/battery-hub/battery-hub/blob/aa5a0840/src/main/hid/drivers/table.js",
+    "revision": "aa5a0840",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@aa5a0840 table.js (nvalis/nape_pro docs/protocol-reference.md, wired 3434:0440).",
+    "evidence": "3434:0440 FF60:0061 unnumbered 33B in/out (32B payload): read-only output 00 A7 31 returns A7 31 <percent@2 1..100> <charging@3 == 01>. Grade C pending MyFinder user validation."
+  },
+  "devices": [
+    {"vendorId": "3434", "productId": "0440", "name": "Keychron Nape Pro"}
+  ],
+  "collections": [{"usagePage": "FF60", "usage": "0061"}],
+  "reports": {
+    "input": {"id": "00", "length": 33},
+    "output": {"id": "00", "length": 33}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "00 A7 31",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 32,
+        "match": [
+          {"at": 0, "eq": "A7"},
+          {"at": 1, "eq": "31"}
+        ],
+        "asleep": [
+          {"at": 2, "eq": "00"}
+        ],
+        "percent": {"at": 2, "min": 1, "max": 100},
+        "charging": {"at": 3, "eq": "01"}
+      }
+    }
+  ]
+}
