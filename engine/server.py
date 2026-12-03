@@ -605,20 +605,27 @@ def provider_class(name):
 
 def scoped_poll(provider, inventory, physical_id, device_pack=EMPTY_PACK):
     """Restrict the existing protocol to one physical receiver; retain slots."""
+    from hid_guard import guard_hid_context
     from providers import hidlist
     original, paths = hidlist.enumerate, hidlist.interface_paths
+    provider_name = getattr(provider, "name", "")
     selected = [d for d in inventory if d.get("physical_id") == physical_id
                 and (d.get("vendor_id"), d.get("product_id")) not in NATIVE]
-    selected = device_pack.select_inventory(getattr(provider, "name", ""), selected)
+    selected = device_pack.select_inventory(provider_name, selected)
     if device_pack.loaded and not selected:
         return []
+    allowed_paths = frozenset(
+        (d["path"].decode("utf-8", "replace") if isinstance(d["path"], bytes) else d["path"]).lower()
+        for d in selected if d.get("path")
+    )
     hidlist.enumerate = lambda vid=0: [d for d in selected if not vid or d.get("vendor_id") == vid]
-    hidlist.interface_paths = lambda: frozenset((d["path"].decode("utf-8", "replace") if isinstance(d["path"], bytes) else d["path"]).lower() for d in selected)
+    hidlist.interface_paths = lambda: allowed_paths
     try:
         result = []
         misses = getattr(provider, "_misses", {})
-        statuses = provider.poll()
-        scope = "provider" if getattr(provider, "name", "") in ("logitech", "standard_hid") or len(statuses) > 1 else "device"
+        with guard_hid_context(provider_name, allowed_paths=allowed_paths):
+            statuses = provider.poll()
+        scope = "provider" if provider_name in ("logitech", "standard_hid") or len(statuses) > 1 else "device"
         for status in statuses:
             result.append(replace(status, key=status.key + ":instance:" + physical_id,
                                   physical_id=physical_id, legacy_key=status.key,
@@ -738,8 +745,14 @@ def reader_child():
                         e.provider == name and any(e.match.matches(d) for d in selected)
                         for e in device_pack.entries)):
                     raise ValueError("pack writes forbidden")
-                response = set_device_dpi(selected, command.get("target"), command.get("dpi"),
-                                          command.get("expectedDpi"), command.get("targetToken"))
+                from hid_guard import guard_hid_context
+                dpi_paths = frozenset(
+                    (d["path"].decode("utf-8", "replace") if isinstance(d["path"], bytes) else d["path"]).lower()
+                    for d in selected if d.get("path")
+                )
+                with guard_hid_context(name, allowed_paths=dpi_paths, allow_dpi_write=True):
+                    response = set_device_dpi(selected, command.get("target"), command.get("dpi"),
+                                              command.get("expectedDpi"), command.get("targetToken"))
             else:
                 raise ValueError("invalid action")
             response["sequence"] = sequence

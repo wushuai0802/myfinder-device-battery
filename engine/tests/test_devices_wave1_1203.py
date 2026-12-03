@@ -19,6 +19,7 @@ Covers:
 """
 from __future__ import annotations
 
+import sys
 import types
 import unittest
 from unittest.mock import patch
@@ -76,7 +77,7 @@ class AulaSc360SeTests(unittest.TestCase):
         fake_hidlist = types.SimpleNamespace(
             enumerate=lambda vid=0: [d for d in inventory if not vid or d.get("vendor_id") == vid]
         )
-        with patch.object(sc, "hid", fake_hid), patch.object(sc, "hidlist", fake_hidlist):
+        with patch.dict(sys.modules, {"hid": fake_hid}), patch.object(sc, "hid", fake_hid), patch.object(sc, "hidlist", fake_hidlist):
             provider = sc.AulaSc360SeProvider(running=lambda names: running)
             statuses = provider.poll()
             return statuses, provider.diagnostics(), dev
