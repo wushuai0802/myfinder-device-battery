@@ -245,6 +245,20 @@ def make_request(cmd: int, report: int = LONG_REPORT, length: int = 64) -> bytes
     return bytes([report]) + _invert(body)
 
 
+def make_short_status_request(buffer_len: int = SHORT_LEN + 1) -> bytes:
+    """Report 0x11 status query (20 inverted payload bytes + zero buffer padding).
+
+    On Windows collections that also declare 65-byte report 0x12, HidP exposes
+    FeatureReportByteLength == 65 and HidD_SetFeature/HidD_GetFeature require a
+    65-byte buffer even when addressing 21-byte report 0x11 (#1453/#1449).
+    """
+    if buffer_len not in (SHORT_LEN + 1, LONG_LEN + 1):
+        raise ValueError("unsupported MCHOSE V2 feature buffer length")
+    return make_request(CMD_STATUS, report=SHORT_REPORT, length=SHORT_LEN) + b"\x00" * (
+        buffer_len - (SHORT_LEN + 1)
+    )
+
+
 def parse_status(resp) -> Optional[Tuple[int, int, int, int]]:
     """(level, charging, model, flags) from a status reply, or None if it is not one.
 
@@ -869,6 +883,7 @@ class MchoseProvider(Provider):
         self._models: Dict[str, int] = {}
         self._running = running
         self._read_dpi_enabled = True
+        self._active_feature_len: Optional[int] = None
 
     def _read_collection(self, path: bytes) -> Optional[Tuple[int, int, int, int]]:
         dev = hid.device()
@@ -878,27 +893,38 @@ class MchoseProvider(Provider):
             self._diag.append(f"    open: {e}")
             return None
         try:
-            for report, length in CHANNELS:
-                # re-ask before every read (see the module docstring): one request
-                # followed by repeated reads only ever returns the request itself.
-                req = make_request(CMD_STATUS, report=report, length=length)
+            feat_len = self._active_feature_len
+            if type(feat_len) is int and feat_len in (SHORT_LEN + 1, LONG_LEN + 1):
+                buffer_lengths = (feat_len,)
+            else:
+                buffer_lengths = (SHORT_LEN + 1, LONG_LEN + 1)
+            for idx, buf_len in enumerate(buffer_lengths):
+                # Official M HUB and mchose-linux only send command 0x06 on short
+                # report 0x11. When the collection also declares 65B report 0x12,
+                # Windows HidD_SetFeature/HidD_GetFeature require a 65B buffer.
+                req = make_short_status_request(buf_len)
+                io_error = False
                 for attempt in range(ATTEMPTS):
                     try:
                         dev.send_feature_report(req)
                     except (OSError, ValueError) as e:
-                        self._diag.append(f"    send on report {report:#04x}: {e}")
+                        self._diag.append(f"    send on report {SHORT_REPORT:#04x} ({buf_len}B): {e}")
+                        io_error = True
                         break
                     time.sleep(ATTEMPT_GAP)
                     try:
-                        resp = dev.get_feature_report(report, length + 1)
+                        resp = dev.get_feature_report(SHORT_REPORT, buf_len)
                     except (OSError, ValueError):
+                        io_error = True
                         continue                  # the receiver answers with "read error"
                     got = parse_status(resp)      # until it has the value from the mouse
                     if got:
-                        self._diag.append(f"    answered on report {report:#04x}, attempt "
+                        self._diag.append(f"    answered on report {SHORT_REPORT:#04x} ({buf_len}B), attempt "
                                           f"{attempt + 1}: {hexdump(resp, 16)}")
                         return got
-                self._diag.append(f"    no fresh reply to 0x06 on report {report:#04x}")
+                self._diag.append(f"    no fresh reply to 0x06 on report {SHORT_REPORT:#04x} ({buf_len}B)")
+                if idx == 0 and not io_error:
+                    break
             return None
         finally:
             try:
@@ -1570,7 +1596,11 @@ class MchoseProvider(Provider):
                     if got_a5:
                         found.setdefault(key, []).append((got_a5[0], got_a5[1], pid, 0, d))
                 else:
-                    got = self._read_collection(d["path"])
+                    self._active_feature_len = d.get("feature_report_length")
+                    try:
+                        got = self._read_collection(d["path"])
+                    finally:
+                        self._active_feature_len = None
                     if got:
                         self._models[key] = got[2]
                         found.setdefault(key, []).append((got[0], bool(got[1]), pid, got[2], d))

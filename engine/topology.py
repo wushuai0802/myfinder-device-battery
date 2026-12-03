@@ -741,13 +741,16 @@ def discover(paths, excluded=(), *, full=False):
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))
                 caps_complete = bool(info["input_report_sizes"] and "7" in info["input_report_sizes"])
-            if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
-                    0x24AE, 0x1872, 0xFF00, 0x000E):
-                # MT560 passive input only; prove BB on this exact collection.
+            if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                    (0x24AE, 0x1870, 0xFF00, 0x0002),
+                    (0x24AE, 0x1872, 0xFF00, 0x000E),
+                    (0x24AE, 0x1872, 0xFF00, 0x0002)):
+                # MT760 (1870 FF00:0002) and MT560 (1872 FF00:000E/0002) passive input only;
+                # prove exact per-report input sizes so only the unique BB collection opens.
                 from battery_hid import byte_report_sizes
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))
-                caps_complete = bool(info["input_report_sizes"] and "187" in info["input_report_sizes"])
+                caps_complete = bool(info["input_report_sizes"])
             if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1221, 0x1205, 0x4405):
                 # Rapoo VT9 PRO read-only status (Feature 0x2A on FF0B:0104)
                 # and passive fallback (Input 0xBB on FF00:000E); zero writes.
@@ -1042,6 +1045,30 @@ def discover(paths, excluded=(), *, full=False):
                     info.update(battery_caps(hid, data, caps))
                     caps_complete = all(info.get(key) is not None
                                         for key in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete
+                    and (caps.page, caps.usage) == (0xFF01, 0x0001)
+                    and (attrs.vendor == 0x5253
+                         or (attrs.vendor == 0x3837
+                             and attrs.product in (0x100A, 0x100B, 0x1020, 0x4015, 0x4018, 0x4019, 0x4021, 0x4022, 0x4023)))
+                    and caps.feature in (21, 65)):
+                # MCHOSE V2 FF01:0001 may declare both 21B report 0x11 and 65B report 0x12;
+                # expose FeatureReportByteLength so 0x11 reads match Windows buffer sizing (#1453).
+                info["feature_report_length"] = caps.feature
+            if (caps_complete
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
+                        0x258A, 0x0138, 0xFF02, 0x0002)
+                    and info.get("interface_number") == 1
+                    and (info.get("product_string") or "").strip() == "Gaming MS"):
+                # LEOBOG GM3 / AULA SC380 Pro (258A:0138 "Gaming MS"): prove Feature 0x09 (520B).
+                from battery_hid import byte_report_sizes
+                sizes = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                info.update(feature_report_length=caps.feature, feature_report_sizes=sizes)
+                _descriptor_fallback(info, caps, ("feature",))
+                sizes = info.get("feature_report_sizes")
+                caps_complete = bool(
+                    isinstance(sizes, dict) and sizes
+                    and sizes.get("9") == 520
+                    and caps.feature == 520)
             if (caps_complete
                     and ((attrs.vendor, attrs.product, caps.page, caps.usage) == (
                              0x3837, 0x1001, 0xFF01, 0x0001)
