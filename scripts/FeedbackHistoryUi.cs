@@ -12,6 +12,7 @@ namespace AtkBatteryTray {
         const string EmptyText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里，可以在网页查看。";
         const string IssuesUrl="https://github.com/wushuai0802/myfinder-device-battery/issues?q=is%3Aissue%20label%3Ain-app-feedback";
         readonly RecordList records;readonly TextBox comments=new TextBox();readonly Label status,emptyRecords,warning;readonly ThemedSection listCard;
+        readonly ToolTip recordTip=new ToolTip();
         readonly ThemedButton refresh,web,supplement,delete;CancellationTokenSource pending;bool busy,loading;
         readonly object reloadGate=new object();bool watching,reloadRequested,reloadQueued;int reloadGeneration;
         internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null):base(dark){
@@ -25,9 +26,10 @@ namespace AtkBatteryTray {
             notice.Name="FeedbackHistoryNotice";notice.Dock=DockStyle.Fill;notice.Margin=new Padding(0,0,0,12);layout.Controls.Add(notice,0,1);
             warning=Caption(replies.Store.LoadWarning);warning.Name="FeedbackHistoryWarning";warning.Dock=DockStyle.Fill;
             warning.Margin=new Padding(0,0,0,12);warning.Visible=warning.Text.Length>0;layout.Controls.Add(warning,0,2);
-            listCard=new ThemedSection(Theme) {Dock=DockStyle.Fill};records=new RecordList(Theme);
-            records.Name="FeedbackRecords";records.AccessibleName="我的反馈列表";records.Dock=DockStyle.Fill;records.IntegralHeight=false;records.HorizontalScrollbar=true;
+            listCard=new ThemedSection(Theme) {Dock=DockStyle.Fill};records=new RecordList(Theme,recordTip);
+            records.Name="FeedbackRecords";records.AccessibleName="我的反馈列表";records.Dock=DockStyle.Fill;records.IntegralHeight=false;records.HorizontalScrollbar=false;
             records.BackColor=Theme.Card;records.ForeColor=Theme.Foreground;records.BorderStyle=BorderStyle.None;records.DisplayMember="Text";
+            DialogScrollbars.Track(records,Theme);
             records.SelectedIndexChanged+=delegate{if(!loading)SelectRecord();};listCard.Controls.Add(records);
             emptyRecords=Caption(EmptyText,false,true);emptyRecords.Name="FeedbackHistoryEmpty";emptyRecords.Dock=DockStyle.Fill;emptyRecords.TextAlign=ContentAlignment.MiddleLeft;
             listCard.Controls.Add(emptyRecords);layout.Controls.Add(listCard,0,3);
@@ -106,7 +108,11 @@ namespace AtkBatteryTray {
         }
         sealed class RecordList:ListBox {
             readonly DialogTheme theme;
-            internal RecordList(DialogTheme theme){this.theme=theme;DrawMode=DrawMode.OwnerDrawFixed;}
+            readonly ToolTip tip;
+            int hoverIndex=-1;
+            internal string ActiveHoverTooltip {get;private set;}
+            internal RecordList(DialogTheme theme,ToolTip tip){this.theme=theme;this.tip=tip;DrawMode=DrawMode.OwnerDrawFixed;}
+            int TextAvailableWidth(){return Math.Max(1,ClientSize.Width-(int)Math.Round(28*DialogDpi.Scale(this)));}
             protected override void OnDrawItem(DrawItemEventArgs e){
                 using(var brush=new SolidBrush(theme.Card))e.Graphics.FillRectangle(brush,e.Bounds);
                 if(e.Index<0||e.Index>=Items.Count)return;
@@ -116,10 +122,46 @@ namespace AtkBatteryTray {
                 if(selected)CompactRenderer.Fill(e.Graphics,row,theme.HighContrast?theme.Selected:theme.Interaction(theme.Card,false),VisualDesign.SelectionRadius*scale);
                 var entry=(Entry)Items[e.Index];
                 if(entry.Record.Unread>0)using(var brush=new SolidBrush(theme.Accent))e.Graphics.FillEllipse(brush,e.Bounds.X+8*scale,e.Bounds.Y+(e.Bounds.Height-5*scale)/2,5*scale,5*scale);
-                var text=new Rectangle(e.Bounds.X+(int)Math.Round(20*scale),e.Bounds.Y,Math.Max(1,Math.Max(e.Bounds.Width,HorizontalExtent)-(int)Math.Round(28*scale)),e.Bounds.Height);
-                TextRenderer.DrawText(e.Graphics,GetItemText(Items[e.Index]),Font,text,selected&&theme.HighContrast?theme.SelectedForeground:theme.Foreground,TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
+                var text=new Rectangle(e.Bounds.X+(int)Math.Round(20*scale),e.Bounds.Y,Math.Max(1,e.Bounds.Width-(int)Math.Round(28*scale)),e.Bounds.Height);
+                TextRenderer.DrawText(e.Graphics,GetItemText(Items[e.Index]),Font,text,selected&&theme.HighContrast?theme.SelectedForeground:theme.Foreground,TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
                 if(Focused&&ShowFocusCues&&(e.State&DrawItemState.Focus)!=0)CompactRenderer.FocusRing(e.Graphics,row,theme.Accent,VisualDesign.SelectionRadius*scale,scale);
                 e.Graphics.Restore(state);
+            }
+            internal void UpdateHoverAt(Point location){
+                int idx=IndexFromPoint(location);
+                if(idx<0||idx>=Items.Count)idx=-1;
+                Cursor=idx>=0?NativeCursors.Hand:Cursors.Default;
+                if(idx==hoverIndex)return;
+                hoverIndex=idx;
+                string nextTip=null;
+                if(idx>=0){
+                    string full=GetItemText(Items[idx]);
+                    int measured=TextRenderer.MeasureText(full,Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding).Width;
+                    if(measured>TextAvailableWidth())nextTip=full;
+                }
+                ActiveHoverTooltip=nextTip;
+                if(tip!=null&&!IsDisposed)tip.SetToolTip(this,nextTip);
+            }
+            internal void ClearHover(){
+                bool had=hoverIndex!=-1||ActiveHoverTooltip!=null;
+                hoverIndex=-1;
+                ActiveHoverTooltip=null;
+                Cursor=Cursors.Default;
+                if(had&&tip!=null&&!IsDisposed)tip.SetToolTip(this,null);
+            }
+            void RefreshHoverFromCursor(){
+                if(!IsHandleCreated||IsDisposed)return;
+                var pt=PointToClient(Cursor.Position);
+                if(ClientRectangle.Contains(pt))UpdateHoverAt(pt);
+                else ClearHover();
+            }
+            protected override void OnMouseMove(MouseEventArgs e){UpdateHoverAt(e.Location);base.OnMouseMove(e);}
+            protected override void OnMouseLeave(EventArgs e){ClearHover();base.OnMouseLeave(e);}
+            protected override void OnSizeChanged(EventArgs e){ClearHover();base.OnSizeChanged(e);}
+            protected override void OnFontChanged(EventArgs e){ClearHover();base.OnFontChanged(e);}
+            protected override void WndProc(ref Message m){
+                base.WndProc(ref m);
+                if(m.Msg==0x0115||m.Msg==0x020A)RefreshHoverFromCursor();
             }
             protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
             protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
@@ -127,18 +169,16 @@ namespace AtkBatteryTray {
         }
         void SizeRecords(){
             records.ItemHeight=(int)Math.Ceiling(records.Font.Height*1.8);
-            int extent=0;foreach(var item in records.Items)extent=Math.Max(extent,TextRenderer.MeasureText(records.GetItemText(item),records.Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding).Width);
-            records.HorizontalExtent=extent+(int)Math.Round(28*DialogDpi.Scale(records));
+            records.HorizontalExtent=0;
             int height=Math.Max(2,Math.Min(6,records.Items.Count))*records.ItemHeight;
             if(records.Items.Count==0)height=Math.Max(height,emptyRecords.GetPreferredSize(new Size(Math.Max(1,records.ClientSize.Width),0)).Height);
-            if(records.HorizontalExtent>records.ClientSize.Width)height+=SystemInformation.HorizontalScrollBarHeight;
             listCard.Height=height+listCard.Padding.Vertical;
         }
         ThemedButton Button(string name,string text,Action action,ThemedButtonKind kind=ThemedButtonKind.Secondary){var button=new ThemedButton(Theme,kind) {Name=name,Text=text,AutoSize=true};button.Click+=delegate{action();};return button;}
         FeedbackRecord Selected {get{var entry=records.SelectedItem as Entry;return entry==null?null:replies.Store.Find(entry.Record.Number);}}
         internal void Reload(long selected=0){
             var current=Selected;if(selected==0&&current!=null)selected=current.Number;
-            loading=true;records.BeginUpdate();records.Items.Clear();
+            loading=true;records.ClearHover();records.BeginUpdate();records.Items.Clear();
             var saved=replies.Store.Snapshot().Records;saved.Sort(delegate(FeedbackRecord a,FeedbackRecord b){return b.CreatedAt.CompareTo(a.CreatedAt);});
             int index=-1;foreach(var record in saved)if(record.Number>0){if(record.Number==selected)index=records.Items.Count;records.Items.Add(new Entry {Record=record});}
             records.SelectedIndex=index>=0?index:records.Items.Count>0?0:-1;records.EndUpdate();loading=false;
@@ -167,7 +207,7 @@ namespace AtkBatteryTray {
             });
         }
         void CancelPending(){if(pending!=null)try{pending.Cancel();}catch(ObjectDisposedException){}}
-        protected override void Dispose(bool disposing){if(disposing){StopWatching();CancelPending();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing){StopWatching();CancelPending();}base.Dispose(disposing);if(disposing)recordTip.Dispose();}
     }
     internal sealed class FeedbackSupplementDialog:ThemedDialog {
         readonly FeedbackReplies replies;readonly long number;readonly FeedbackReport report;
