@@ -36,7 +36,7 @@ namespace AtkBatteryTray {
                 if(selected==null)tooltip=groupName+"：没有已连接的设备";
                 else {
                     string name=String.IsNullOrWhiteSpace(selected.Name)?"无线设备":selected.Name;
-                    string prefix=groupName+"：",suffix=" "+(battery.Percent.HasValue?(battery.Approximate?"约":"")+battery.Percent+"%":"--")+(battery.Percent.HasValue&&!battery.Fresh?"（历史读数）":battery.Charging?" · 充电中":"");
+                    string prefix=groupName+"：",suffix=" "+(battery.Percent.HasValue?(battery.Approximate?"约":"")+battery.Percent+"%":"--")+(battery.Percent.HasValue&&!battery.Fresh?"（历史读数）":battery.Charging?" · "+battery.ChargingLabel:"");
                     int budget=63-prefix.Length-suffix.Length;
                     tooltip=budget>0?prefix+Fit(name,budget)+suffix:Fit(prefix+name+suffix,63);
                 }

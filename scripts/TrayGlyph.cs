@@ -53,7 +53,7 @@ namespace AtkBatteryTray {
                     // Left column: tall device silhouette (with charging bolt cleanly above it, never touching digits or top-right update dot)
                     DrawSideDeviceSymbol(g,kind,symbol,0.4f,charge?7.2f:2.8f,11.2f,charge?22.4f:26.4f);
                     if(charge){
-                        Color boltCol=VisualDesign.HighContrast?SystemColors.WindowText:(percent.HasValue&&!stale?levelCol:gray);
+                        Color boltCol=VisualDesign.HighContrast?SystemColors.WindowText:(percent.HasValue&&!stale?LevelColor(100,effectiveDark):gray);
                         PointF[] bolt={new PointF(6.8f,0.6f),new PointF(3.5f,4.9f),new PointF(5.7f,4.9f),new PointF(4.8f,8.6f),new PointF(8.5f,3.8f),new PointF(6.3f,3.8f)};
                         using(var brush=new SolidBrush(boltCol))g.FillPolygon(brush,bolt);
                     }

@@ -164,6 +164,8 @@ namespace AtkBattery {
         [DataMember(Name="kind")] public string Kind;
         [DataMember(Name="percent")] public int? Percent;
         [DataMember(Name="charging")] public bool? Charging;
+        [DataMember(Name="chargingTwinId",EmitDefaultValue=false)] public string ChargingTwinId;
+        [DataMember(Name="chargingSource",EmitDefaultValue=false)] public string ChargingSource;
         [DataMember(Name="online")] public bool Online;
         [DataMember(Name="fresh")] public bool Fresh;
         [DataMember(Name="approximate")] public bool Approximate;
@@ -189,7 +191,7 @@ namespace AtkBattery {
         public DateTime QueryTime {get{DateTime value;return DateTime.TryParse(QueriedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out value)?value.ToUniversalTime():DateTime.MinValue;}}
         internal bool SameCacheIdentity(WirelessDevice other){return other!=null&&Id==other.Id&&Kind==other.Kind&&Provider==other.Provider;}
         internal WirelessDevice BatteryCacheCopy(){var copy=(WirelessDevice)MemberwiseClone();copy.Dpi=null;return copy;}
-        public string Key {get{return Id+"|"+PhysicalId+"|"+Name+"|"+Percent+"|"+Charging+"|"+Online+"|"+Fresh+"|"+Approximate+"|"+Unconfirmed+"|"+ConfirmedAtUtc+"|"+SourceQuality+"|"+QueriedAtUtc+"|"+FamilyProbe+"|"+CanDisable+"|"+(Dpi==null?"":Dpi.Key);}}
+        public string Key {get{return Id+"|"+PhysicalId+"|"+Name+"|"+Percent+"|"+Charging+"|"+ChargingTwinId+"|"+ChargingSource+"|"+Online+"|"+Fresh+"|"+Approximate+"|"+Unconfirmed+"|"+ConfirmedAtUtc+"|"+SourceQuality+"|"+QueriedAtUtc+"|"+FamilyProbe+"|"+CanDisable+"|"+(Dpi==null?"":Dpi.Key);}}
     }
     [DataContract] public sealed class ReaderHealth {
         [DataMember(Name="physicalId",EmitDefaultValue=false)] public string PhysicalId;
@@ -254,6 +256,8 @@ namespace AtkBattery {
         [DataMember(Name="checkedAtUtc")] public string CheckedAtUtc;
         [DataMember(Name="dpiResult",EmitDefaultValue=false)] public WirelessDpiResult DpiResult;
         [DataMember(Name="probeFamilies",EmitDefaultValue=false)] public bool? ProbeFamilies;
+        [DataMember(Name="supportsHotplugSync",EmitDefaultValue=false)] public bool SupportsHotplugSync;
+        [DataMember(Name="capabilities",EmitDefaultValue=false)] public string[] Capabilities;
         public string FamilyMemoryJson;
     }
     internal sealed class FamilyMemoryResult {
@@ -327,7 +331,7 @@ namespace AtkBattery {
         Process process;
         ProcessStdoutPump stdoutPump;
         IntPtr job;
-        bool disposed,quarantined;
+        bool disposed,quarantined,hotplugSyncSupported;
         volatile bool shuttingDown;
         DevicePackManager packManager;
         FamilyMemoryStore familyMemory;
@@ -380,6 +384,7 @@ namespace AtkBattery {
             else{Stop();throw new IOException("Reader process lifetime protection failed.");}
             stdoutPump=new ProcessStdoutPump(process.StandardOutput);
             generation++;
+            hotplugSyncSupported=false;
             if(lease!=null){
                 try{var ready=ReadyCore(process,loadedPackVersion,20000,CancellationToken.None);packManager.SetLoaded(loadedPackVersion,ready.DevicePack.Disabled==null?0:ready.DevicePack.Disabled.Length);}
                 catch(Exception){long rejected=loadedPackVersion;if(!Stop())throw new IOException("pack_engine_stop_failed");if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");packManager.StartupRejected(rejected);continue;}
@@ -519,6 +524,39 @@ namespace AtkBattery {
             if(String.IsNullOrEmpty(value))return null;
             return Regex.IsMatch(value,@"\A[a-z0-9_]{1,48}\z")?value:"unknown_error";
         }
+        internal static bool SnapshotAdvertisesHotplugSync(WirelessSnapshot snapshot){
+            if(snapshot==null)return false;
+            if(snapshot.SupportsHotplugSync)return true;
+            if(snapshot.Capabilities!=null){
+                foreach(string cap in snapshot.Capabilities){
+                    if(String.Equals(cap,"hotplug_sync",StringComparison.Ordinal))return true;
+                }
+            }
+            return false;
+        }
+        internal bool HotplugSyncSupported {get{lock(lifecycle)return hotplugSyncSupported;}}
+        internal WirelessSnapshot HotplugSync(Action<WirelessSnapshot> progress=null,bool parkEmptyReaders=false) {lock(query){
+            try {
+                if(ShuttingDown)return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};
+                var child=Start();
+                int currentGeneration;bool useHotplug;
+                lock(lifecycle){currentGeneration=generation;useHotplug=hotplugSyncSupported;}
+                long request=Interlocked.Increment(ref sequence);
+                bool readDpi=DeviceSettings.Current.DpiControlEnabled;
+                if(!useHotplug){
+                    child.StandardInput.WriteLine("{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":true,\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+"}");child.StandardInput.Flush();
+                }else{
+                    child.StandardInput.WriteLine("{\"command\":\"hotplug_sync\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+"}");child.StandardInput.Flush();
+                }
+                var result=Receive(child,request,currentGeneration,progress,null);
+                if(!String.IsNullOrEmpty(result.Error)){
+                    if(useHotplug){lock(lifecycle)hotplugSyncSupported=false;}
+                    ReportPackFailure();
+                }
+                return result;
+            }catch(OperationCanceledException){Stop();return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};}
+            catch(Exception){Stop();if(!ShuttingDown)ReportPackFailure();return new WirelessSnapshot {Error="设备读取组件暂不可用，保留最近数据。"};}
+        }}
         internal WirelessSnapshot Poll(bool force=false,string deviceId=null,Action<WirelessSnapshot> progress=null,bool parkEmptyReaders=false,string physicalId=null) {lock(query){
             try {
                 if(ShuttingDown)return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};
@@ -583,6 +621,7 @@ namespace AtkBattery {
         }
         void RememberDpi(WirelessSnapshot snapshot,Process child,int currentGeneration){lock(lifecycle){
             dpiLeases.Clear();if(disposed||process!=child||generation!=currentGeneration||snapshot.Schema!=2)return;
+            if(SnapshotAdvertisesHotplugSync(snapshot))hotplugSyncSupported=true;
             foreach(var device in snapshot.Devices??new WirelessDevice[0])if(device.Dpi!=null&&device.Dpi.CanWrite(device,device.Dpi.TargetToken))dpiLeases[device.Id]=new DpiLease {Token=device.Dpi.TargetToken,Provider=device.Provider,Current=device.Dpi.Current.Value,Stages=(int[])device.Dpi.Stages.Clone(),Checked=device.Dpi.CheckedTime,Generation=currentGeneration};
         }}
         static WirelessSnapshot DpiFailure(WirelessDpiResult write,string message,bool unknown){return new WirelessSnapshot {Schema=2,Complete=true,Error=message,DpiResult=new WirelessDpiResult {DeviceId=write.DeviceId,TargetToken=write.TargetToken,RequestedDpi=write.RequestedDpi,Success=false,OutcomeUnknown=unknown,Error=message,CheckedAtUtc=DateTime.UtcNow.ToString("o")}};}
@@ -609,7 +648,11 @@ namespace AtkBattery {
                 double freshWindow=AtkBatteryTray.UiState.FreshWindowSeconds();
                 if(time==DateTime.MinValue||time>DateTime.UtcNow.AddSeconds(5)){value.Percent=null;value.Fresh=false;value.ConfirmedAtUtc=null;}
                 if(!value.Online||!value.Percent.HasValue||(DateTime.UtcNow-time).TotalSeconds>freshWindow||value.SourceQuality=="system_property"||value.SourceQuality=="cached")value.Fresh=false;
-                if(!value.Fresh)value.Charging=null;
+                if(!value.Fresh){value.Charging=null;value.ChargingTwinId=null;value.ChargingSource=null;}
+                else {
+                    if(!Regex.IsMatch(value.ChargingTwinId??"",@"^device-[a-f0-9]{24}$"))value.ChargingTwinId=null;
+                    if(value.ChargingSource!="wired_twin"&&value.ChargingSource!="wired"&&value.ChargingSource!="wireless")value.ChargingSource=null;
+                }
                 value.SourceQuality=Clean(value.SourceQuality,24,snapshot.Schema==1?"legacy":"unknown");value.MeasurementState=Clean(value.MeasurementState,16,"unknown");value.RefreshScope=value.RefreshScope=="device"?"device":"provider";
                 value.ConnectionState=Clean(value.ConnectionState,24,snapshot.Schema==1&&value.Online?"connected":"unconfirmed");value.VerificationLevel=Clean(value.VerificationLevel,1,"C");value.VerificationLabel=Clean(value.VerificationLabel,64,"协议已接入，待型号实测");
                 if(value.Dpi!=null){
@@ -673,6 +716,7 @@ namespace AtkBattery {
         }
         bool Stop() {lock(lifecycle){
             dpiLeases.Clear();
+            hotplugSyncSupported=false;
             var pump=stdoutPump;stdoutPump=null;
             if(process!=null){try{process.StandardInput.Close();}catch(InvalidOperationException){}catch(IOException){} }
             if(job!=IntPtr.Zero){CloseHandle(job);job=IntPtr.Zero;}

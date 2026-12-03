@@ -593,10 +593,17 @@ namespace AtkBatteryTray {
             internal int? Percent;
             internal bool Fresh;
             internal bool Charging;
+            internal bool WiredCharging;
             internal bool Low;
         }
 
         internal static List<Item> CollectItems(TrayContext owner, int maxDevices) {
+            var pref = DeviceSettings.Current;
+            bool hideOffline = pref == null || pref.TaskbarOverlay == null || pref.TaskbarOverlay.HideOfflineDevices;
+            return CollectItems(owner, maxDevices, hideOffline);
+        }
+
+        internal static List<Item> CollectItems(TrayContext owner, int maxDevices, bool hideOfflineDevices) {
             var list = new List<Item>();
             if (owner == null) return list;
             int limit = Math.Max(1, Math.Min(TaskbarOverlaySettings.MaxAllowedDevices, maxDevices));
@@ -605,13 +612,16 @@ namespace AtkBatteryTray {
             foreach (var card in layout.All) {
                 if (card == null || card.Id == "empty" || card.AudioOnly) continue;
                 var bv = card.Battery;
+                bool fresh = bv != null && bv.Fresh;
+                if (hideOfflineDevices && !fresh) continue;
                 list.Add(new Item {
                     Id = card.Id,
                     Name = card.Name ?? "设备",
                     Kind = card.Kind ?? "device",
                     Percent = bv != null ? bv.Percent : (int?)null,
-                    Fresh = bv != null && bv.Fresh,
-                    Charging = bv != null && bv.Charging,
+                    Fresh = fresh,
+                    Charging = fresh && bv.Charging,
+                    WiredCharging = fresh && bv.Charging && bv.WiredCharging,
                     Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id))
                 });
                 if (list.Count >= limit) break;
@@ -672,14 +682,14 @@ namespace AtkBatteryTray {
                 for (int i = 0; i < items.Count; i++) {
                     var it = items[i];
                     bool charging = it.Fresh && it.Charging;
-                    Color fg = it.Percent.HasValue
-                        ? (it.Fresh ? (charging ? palette.Charging : ThemePalette.LevelColor(it.Percent, dark)) : palette.Muted)
-                        : palette.Muted;
+                    Color fg = charging
+                        ? palette.Charging
+                        : (it.Percent.HasValue ? (it.Fresh ? ThemePalette.LevelColor(it.Percent, dark) : palette.Muted) : palette.Muted);
                     if (VisualDesign.HighContrast) fg = SystemColors.WindowText;
 
                     float textTop = y;
                     if (showIcons) {
-                        Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (it.Low ? fg : charging ? palette.Charging : palette.Foreground);
+                        Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (charging ? palette.Charging : (it.Low ? fg : palette.Foreground));
                         float iconSize = size.Width < 40f ? 11.5f : 13f;
                         float iconX = (size.Width - iconSize) / 2f;
                         CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg);
@@ -692,7 +702,7 @@ namespace AtkBatteryTray {
                     }
 
                     string pct = it.Percent.HasValue ? (it.Percent.Value + "%") : "--";
-                    if (!showIcons && charging && it.Percent.HasValue) {
+                    if (!showIcons && charging) {
                         CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(2f, textTop + 4f, 7.5f, 7.5f), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
                         CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, size.Width - 10f, 16f), fontSize, true, fg, StringAlignment.Center);
                     } else {
@@ -724,23 +734,23 @@ namespace AtkBatteryTray {
             for (int i = 0; i < items.Count; i++) {
                 var it = items[i];
                 bool charging = it.Fresh && it.Charging;
-                Color fg = it.Percent.HasValue
-                    ? (it.Fresh ? (charging ? palette.Charging : ThemePalette.LevelColor(it.Percent, dark)) : palette.Muted)
-                    : palette.Muted;
+                Color fg = charging
+                    ? palette.Charging
+                    : (it.Percent.HasValue ? (it.Fresh ? ThemePalette.LevelColor(it.Percent, dark) : palette.Muted) : palette.Muted);
                 if (VisualDesign.HighContrast) fg = SystemColors.WindowText;
 
                 float textX = x;
                 float textW = itemW;
                 if (showIcons) {
                     // Frameless Fluent line icon with breathing room before the percentage.
-                    Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (it.Low ? fg : charging ? palette.Charging : palette.Foreground);
+                    Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (charging ? palette.Charging : (it.Low ? fg : palette.Foreground));
                     CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg);
                     textX = x + 21f;
                     textW = itemW - 21f;
                 }
 
                 string pct = it.Percent.HasValue ? (it.Percent.Value + "%") : "--";
-                if (charging && it.Percent.HasValue) {
+                if (charging) {
                     float boltSize = 8.5f;
                     float boltX = showIcons ? (textX - 1f) : (textX + 1f);
                     CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(boltX, 6.5f, boltSize, boltSize), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
@@ -1042,6 +1052,13 @@ namespace AtkBatteryTray {
                     p.TaskbarOverlay.ShowIcons = !p.TaskbarOverlay.ShowIcons;
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { }
                 };
+                var toggleHideOffline = new ToolStripMenuItem("仅显示在线设备") { Checked = pref.TaskbarOverlay == null || pref.TaskbarOverlay.HideOfflineDevices };
+                toggleHideOffline.Click += delegate {
+                    if (owner == null) return;
+                    var p = DeviceSettings.Current;
+                    p.TaskbarOverlay.HideOfflineDevices = !p.TaskbarOverlay.HideOfflineDevices;
+                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { SafeDiagnostic.Transition("taskbar_overlay", "save_hide_offline_failed"); }
+                };
                 var toggleTray = new ToolStripMenuItem("显示托盘图标") { Checked = !pref.HideTrayIcon };
                 toggleTray.Click += delegate {
                     if (owner == null) return;
@@ -1065,6 +1082,7 @@ namespace AtkBatteryTray {
                 contextMenu.Items.Add(nudgeLeft);
                 contextMenu.Items.Add(resetOffset);
                 contextMenu.Items.Add(toggleIcons);
+                contextMenu.Items.Add(toggleHideOffline);
                 contextMenu.Items.Add(toggleTray);
                 contextMenu.Items.Add(disableItem);
                 contextMenu.Items.Add(new ToolStripSeparator());
@@ -1230,7 +1248,7 @@ namespace AtkBatteryTray {
             if (list != null) {
                 for (int i = 0; i < list.Count; i++) {
                     var it = list[i];
-                    sb.Append(it.Kind).Append(':').Append(it.Percent.HasValue ? it.Percent.Value.ToString() : "-").Append(':').Append(it.Fresh).Append(':').Append(it.Charging).Append(';');
+                    sb.Append(it.Id ?? "").Append(':').Append(it.Kind).Append(':').Append(it.Percent.HasValue ? it.Percent.Value.ToString() : "-").Append(':').Append(it.Fresh).Append(':').Append(it.Charging).Append(';');
                 }
             }
             return sb.ToString();
@@ -1251,7 +1269,7 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             var cfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
             cfg.Normalize();
-            var collected = TaskbarOverlayRenderer.CollectItems(owner, cfg.MaxDevices);
+            var collected = TaskbarOverlayRenderer.CollectItems(owner, cfg.MaxDevices, cfg.HideOfflineDevices);
 
             TaskbarEnvironmentSnapshot snap = probeFunc();
             dpiScale = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);

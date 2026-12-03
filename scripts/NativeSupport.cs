@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -96,20 +97,115 @@ namespace AtkBatteryTray {
             return !(rect.Left<=bounds.Left&&rect.Top<=bounds.Top&&rect.Right>=bounds.Right&&rect.Bottom>=bounds.Bottom);
         }
     }
+    // Pure deterministic classifier and 350ms burst coalescer for WM_DEVICECHANGE hotplug events.
+    internal sealed class HotplugDebouncePolicy {
+        internal const int DefaultDebounceMs = 350;
+        internal const int WmDeviceChange = 0x0219;
+        internal const int WmPowerBroadcast = 0x0218;
+        internal const int DbtDevNodesChanged = 0x0007;
+        internal const int DbtDeviceArrival = 0x8000;
+        internal const int DbtDeviceRemoveComplete = 0x8004;
+
+        readonly int debounceMs;
+        bool pending;
+        DateTime lastEventUtc;
+        int coalescedCount;
+
+        internal HotplugDebouncePolicy(int debounceMs = DefaultDebounceMs) {
+            this.debounceMs = Math.Max(50, debounceMs);
+        }
+
+        internal int DebounceMs { get { return debounceMs; } }
+        internal bool Pending { get { return pending; } }
+        internal int CoalescedCount { get { return coalescedCount; } }
+
+        internal static bool IsHotplugDeviceChange(int msg, long wParam) {
+            return msg == WmDeviceChange && (wParam == DbtDevNodesChanged || wParam == DbtDeviceArrival || wParam == DbtDeviceRemoveComplete);
+        }
+
+        internal static bool IsPowerResume(int msg, long wParam) {
+            return msg == WmPowerBroadcast && (wParam == 7 || wParam == 18);
+        }
+
+        internal void Observe(DateTime nowUtc) {
+            if (pending) coalescedCount++;
+            pending = true;
+            lastEventUtc = nowUtc;
+        }
+
+        internal bool IsDue(DateTime nowUtc) {
+            return pending && (nowUtc - lastEventUtc).TotalMilliseconds >= debounceMs;
+        }
+
+        internal bool TryConsume(DateTime nowUtc) {
+            if (!IsDue(nowUtc)) return false;
+            pending = false;
+            return true;
+        }
+
+        internal void Reset() {
+            pending = false;
+            lastEventUtc = DateTime.MinValue;
+        }
+    }
     // A hidden broadcast window, not a polling service or input hook.
     internal sealed class DeviceEventsWindow:NativeWindow,IDisposable {
+        const int DBT_DEVTYP_DEVICEINTERFACE = 5;
+        const uint DEVICE_NOTIFY_WINDOW_HANDLE = 0x00000000;
+        static readonly Guid[] HotplugInterfaceGuids = {
+            new Guid("4D1E55B2-F16F-11CF-88CB-001111000030"), // GUID_DEVINTERFACE_HID
+            new Guid("A5DCBF10-6530-11D2-901F-00C04FB951ED"), // GUID_DEVINTERFACE_USB_DEVICE
+            new Guid("0850302A-B344-4FDA-9BE9-90576B8D46F0"), // GUID_BTHPORT_DEVICE_INTERFACE
+            new Guid("00F40965-E89D-4487-9890-87C3ABB211F4"), // GUID_DEVINTERFACE_BLUETOOTH_DEVICE
+            new Guid("781AEE18-7733-4CE4-ADD0-91F41C67B592")  // GUID_BLUETOOTHLE_DEVICE_INTERFACE
+        };
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct DEV_BROADCAST_DEVICEINTERFACE {
+            internal int dbcc_size;
+            internal int dbcc_devicetype;
+            internal int dbcc_reserved;
+            internal Guid dbcc_classguid;
+            internal short dbcc_name;
+        }
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr RegisterDeviceNotification(IntPtr hRecipient, ref DEV_BROADCAST_DEVICEINTERFACE notificationFilter, uint flags);
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool UnregisterDeviceNotification(IntPtr handle);
         readonly Action changed;
+        readonly Action hotplug;
         readonly Action appearance;readonly Action<bool> session;
         readonly Action taskbarCreated;
         readonly Action sessionEnding;readonly Action<bool> endSession;
         readonly Action<int> hotKey;
+        readonly List<IntPtr> deviceNotifications = new List<IntPtr>();
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int RegisterWindowMessage(string message);
         internal static readonly int TaskbarCreated=RegisterWindowMessage("TaskbarCreated");
         [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(IntPtr hwnd,int flags);
         [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
-        public DeviceEventsWindow(Action callback,Action appearanceChanged=null,Action<bool> sessionChanged=null,Action trayRecreated=null,Action onSessionEnding=null,Action<bool> onEndSession=null,Action<int> onHotKey=null) {
-            changed=callback;appearance=appearanceChanged;session=sessionChanged;taskbarCreated=trayRecreated;sessionEnding=onSessionEnding;endSession=onEndSession;hotKey=onHotKey;CreateHandle(new CreateParams {Caption="MyFinder Device Battery Events"});
-            if(session!=null)try{WTSRegisterSessionNotification(Handle,0);}catch(DllNotFoundException){}
+        internal int RegisteredDeviceNotificationCount { get { return deviceNotifications.Count; } }
+        public DeviceEventsWindow(Action callback,Action appearanceChanged=null,Action<bool> sessionChanged=null,Action trayRecreated=null,Action onSessionEnding=null,Action<bool> onEndSession=null,Action<int> onHotKey=null,Action onHotplug=null) {
+            changed=callback;hotplug=onHotplug;appearance=appearanceChanged;session=sessionChanged;taskbarCreated=trayRecreated;sessionEnding=onSessionEnding;endSession=onEndSession;hotKey=onHotKey;CreateHandle(new CreateParams {Caption="MyFinder Device Battery Events"});
+            if(session!=null)try{WTSRegisterSessionNotification(Handle,0);}catch(DllNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}
+            RegisterHotplugInterfaces();
+        }
+        void RegisterHotplugInterfaces() {
+            if(Handle==IntPtr.Zero)return;
+            int size=Marshal.SizeOf(typeof(DEV_BROADCAST_DEVICEINTERFACE));
+            foreach(Guid guid in HotplugInterfaceGuids) {
+                var filter=new DEV_BROADCAST_DEVICEINTERFACE {
+                    dbcc_size=size,
+                    dbcc_devicetype=DBT_DEVTYP_DEVICEINTERFACE,
+                    dbcc_classguid=guid
+                };
+                try {
+                    IntPtr token=RegisterDeviceNotification(Handle,ref filter,DEVICE_NOTIFY_WINDOW_HANDLE);
+                    if(token!=IntPtr.Zero)deviceNotifications.Add(token);
+                } catch(DllNotFoundException) {
+                    break;
+                } catch(EntryPointNotFoundException) {
+                    break;
+                }
+            }
         }
         protected override void WndProc(ref Message message) {
             if(message.Msg==0x0312&&hotKey!=null){
@@ -127,15 +223,28 @@ namespace AtkBatteryTray {
                 message.Result=IntPtr.Zero;
                 return;
             }
-            int value=message.WParam.ToInt32();
-            if(message.Msg==0x219&&(value==7||value==0x8000||value==0x8004)||
-                message.Msg==0x218&&(value==7||value==18))changed();
+            long value=message.WParam.ToInt64();
+            if(HotplugDebouncePolicy.IsHotplugDeviceChange(message.Msg,value)){
+                if(hotplug!=null)hotplug();
+                else if(changed!=null)changed();
+            }else if(HotplugDebouncePolicy.IsPowerResume(message.Msg,value)){
+                if(changed!=null)changed();
+            }
             if(message.Msg==0x001A&&appearance!=null)appearance();
             if(message.Msg==0x02B1&&session!=null&&(value==7||value==8))session(value==7);
             if(message.Msg==TaskbarCreated&&taskbarCreated!=null)taskbarCreated();
             base.WndProc(ref message);
         }
-        public void Dispose(){if(session!=null)try{WTSUnRegisterSessionNotification(Handle);}catch(DllNotFoundException){}DestroyHandle();}
+        public void Dispose(){
+            for(int i=0;i<deviceNotifications.Count;i++){
+                IntPtr token=deviceNotifications[i];
+                if(token==IntPtr.Zero)continue;
+                try{UnregisterDeviceNotification(token);}catch(DllNotFoundException){break;}catch(EntryPointNotFoundException){break;}
+            }
+            deviceNotifications.Clear();
+            if(session!=null&&Handle!=IntPtr.Zero)try{WTSUnRegisterSessionNotification(Handle);}catch(DllNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}
+            if(Handle!=IntPtr.Zero)DestroyHandle();
+        }
     }
     internal sealed class ShowPanelSignal:IDisposable {
         readonly EventWaitHandle signal;

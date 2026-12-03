@@ -530,7 +530,7 @@ namespace AtkBatteryTray {
             if(VisualDesign.HighContrast) {
                 using(var path=VisualDesign.RoundRect(track.X+.5f,track.Y+.5f,track.Width-1,track.Height-1,VisualDesign.BatteryBarRadius))using(var pen=new Pen(Fg(dark),1))g.DrawPath(pen,path);
             }else Fill(g,track,Track(dark),VisualDesign.BatteryBarRadius);
-            if(fill.Width>0)Fill(g,fill,view.Fresh?ThemePalette.LevelColor(view.Percent,dark):Muted(dark),VisualDesign.BatteryBarRadius);
+            if(fill.Width>0)Fill(g,fill,view.Fresh?(view.Charging?ThemePalette.Current(dark).Charging:ThemePalette.LevelColor(view.Percent,dark)):Muted(dark),VisualDesign.BatteryBarRadius);
         }
         static void Header(Graphics g,string name,string subtitle,string icon,float top,float height,bool dark,PanelFeedback feedback,int action,bool audioOnly=false) {
             InteractionLayout.Paint(g,VisualDesign.PanelCardRect(top,height),audioOnly?VisualDesign.AudioHeaderHitRect(top):VisualDesign.HeaderNameHitRect(top),action,feedback,dark,false,delegate{
@@ -611,7 +611,7 @@ namespace AtkBatteryTray {
         internal static string RingStatus(BatteryView view,string subtitle) {
             if(view!=null&&view.Unconfirmed)return "待确认"+(String.IsNullOrEmpty(subtitle)?"":" · "+subtitle);
             if(view==null||!view.Fresh||!view.Percent.HasValue)return subtitle??"电量未读取";
-            string state=view.Charging?"充电中":ThemePalette.IsLow(view,DeviceSettings.Current.WarningThreshold)?"电量低":null;
+            string state=view.Charging?view.ChargingLabel:ThemePalette.IsLow(view,DeviceSettings.Current.WarningThreshold)?"电量低":null;
             return state==null?subtitle:!String.IsNullOrEmpty(subtitle)&&subtitle.Contains(state)?subtitle:state+(String.IsNullOrEmpty(subtitle)?"":" · "+subtitle);
         }
         // The current provider contract has no distinct per-device sleep flag.
@@ -649,7 +649,7 @@ namespace AtkBatteryTray {
             var palette=ThemePalette.Current(dark);var outer=VisualDesign.BatteryRingRect(top);float width=VisualDesign.BatteryRingWidth;var circle=outer;circle.Inflate(-width/2,-width/2);
             using(var pen=new Pen(VisualDesign.HighContrast?SystemColors.WindowText:palette.Track,VisualDesign.HighContrast?1:width))g.DrawEllipse(pen,circle);
             bool reading=view!=null&&view.Percent.HasValue&&!sleeping;float percent=(reading?Math.Max(0,Math.Min(100,view.Percent.Value)):0)*VisualDesign.BatteryFillProgress(batteryProgress);
-            Color ink=VisualDesign.HighContrast?SystemColors.Highlight:view!=null&&view.Fresh?ThemePalette.LevelColor(view.Percent,dark):palette.Muted;
+            Color ink=VisualDesign.HighContrast?SystemColors.Highlight:view!=null&&view.Fresh?(view.Charging?palette.Charging:ThemePalette.LevelColor(view.Percent,dark)):palette.Muted;
             if(percent==100){using(var pen=new Pen(ink,width))g.DrawEllipse(pen,circle);}
             else if(percent>0&&percent<=3){using(var brush=new SolidBrush(ink))g.FillEllipse(brush,outer.X+outer.Width/2-width/2,outer.Y,width,width);}
             else if(percent>3)using(var pen=new Pen(ink,width) {StartCap=LineCap.Round,EndCap=LineCap.Round})g.DrawArc(pen,circle,-90,percent*3.6f);
@@ -741,10 +741,21 @@ namespace AtkBatteryTray {
                     var subRect=GridLayout.WideSubtitle(tile,number.Left-6);
                     if(subRect.Width>20)DrawLabel(g,sub,subRect,VisualDesign.LargeFont?12:11,false,Muted(dark),StringAlignment.Near);
                 }
-                if(!String.IsNullOrEmpty(status)){var tag=GridLayout.Tag(tile,status);Color ink=status=="充电"?palette.Charging:status=="电量低"?ThemePalette.LevelColor(0,dark):Muted(dark);Fill(g,tag,palette.StatusFill(ink),tag.Height/2);DrawLabel(g,status,tag,VisualDesign.LargeFont?11:10,false,ink,StringAlignment.Center);}
+                if(!String.IsNullOrEmpty(status)){
+                    var tag=GridLayout.Tag(tile,status);
+                    bool chargingTag=status=="充电"||status=="插线充";
+                    Color ink=chargingTag?palette.Charging:status=="电量低"?ThemePalette.LevelColor(0,dark):Muted(dark);
+                    Fill(g,tag,palette.StatusFill(ink),tag.Height/2);
+                    if(chargingTag){
+                        DrawSymbol(g,"bolt",new RectangleF(tag.X+5f,tag.Y+(tag.Height-9f)/2f,8f,9f),ink);
+                        DrawLabel(g,status,new RectangleF(tag.X+12f,tag.Y,Math.Max(10f,tag.Width-15f),tag.Height),VisualDesign.LargeFont?11:10,false,ink,StringAlignment.Center);
+                    }else{
+                        DrawLabel(g,status,tag,VisualDesign.LargeFont?11:10,false,ink,StringAlignment.Center);
+                    }
+                }
                 if(reveal)DrawSymbol(g,"chevron",GridLayout.Chevron(tile,status),Muted(dark));
                 var bar=GridLayout.Bar(tile);if(VisualDesign.HighContrast){using(var path=VisualDesign.RoundRect(bar.X+.5f,bar.Y+.5f,bar.Width-1,bar.Height-1,2))using(var pen=new Pen(Fg(dark),1))g.DrawPath(pen,path);}else Fill(g,bar,Track(dark),2);
-                if(!sleeping&&view!=null&&view.Percent.HasValue){bar.Width*=Math.Max(0,Math.Min(100,view.Percent.Value))/100f*VisualDesign.BatteryFillProgress(batteryProgress);if(bar.Width>0)Fill(g,bar,view.Fresh?ThemePalette.LevelColor(view.Percent,dark):Muted(dark),2);}
+                if(!sleeping&&view!=null&&view.Percent.HasValue){bar.Width*=Math.Max(0,Math.Min(100,view.Percent.Value))/100f*VisualDesign.BatteryFillProgress(batteryProgress);if(bar.Width>0)Fill(g,bar,view.Fresh?(view.Charging?palette.Charging:ThemePalette.LevelColor(view.Percent,dark)):Muted(dark),2);}
             },false,1,2,focus);
         }
         static void PaintGridContent(Graphics g,WirelessLayout layout,DpiConfig dpi,AudioReading audio,AudioCardView audioCard,bool dark,PanelFeedback feedback,TrayContext owner=null,float batteryProgress=1) {

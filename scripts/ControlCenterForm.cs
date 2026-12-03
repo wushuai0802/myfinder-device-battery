@@ -1617,8 +1617,9 @@ namespace AtkBatteryTray {
                 // Status pill / offline recency + MyFinder DPI badge
                 float metaY = 139f;
                 if (isCharging) {
-                    string pillText = "⚡ 充电中";
-                    float pw = 66f;
+                    bool wiredChg = item.Battery.WiredCharging;
+                    string pillText = wiredChg ? "⚡ 已插线充电" : "⚡ 充电中";
+                    float pw = wiredChg ? 86f : 66f;
                     var pr = new RectangleF((lw - pw) / 2f, metaY, pw, 20f);
                     CompactRenderer.Fill(g, pr, Color.FromArgb(dark ? 42 : 30, chargeCol), 10f);
                     CompactRenderer.DrawLabel(g, pillText, pr, 11f, true, chargeCol, StringAlignment.Center);
@@ -2915,7 +2916,7 @@ namespace AtkBatteryTray {
             sb.Append(SkinPluginLauncher.IsRunning()).Append('|').Append(SkinPluginLauncher.ReadOptionsSignature()).Append('|');
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|');
             }
             sb.Append(owner.TaskbarOverlayStatusCode).Append('|').Append(owner.TaskbarOverlayStatusMessage ?? "").Append('|').Append(owner.TaskbarOverlayDiagnostic ?? "").Append('|');
             sb.Append(owner.StoppedFamilyDeviceCount).Append('|').Append(owner.IsProbeToggleBusy).Append('|').Append(owner.IsFamilyOpBusy).Append('|');
@@ -2982,7 +2983,7 @@ namespace AtkBatteryTray {
                     var reading = owner.Current ?? owner.LastGood;
                     if (reading != null) item.LastReadingUtc = reading.TimestampUtc;
                     item.StateText = card.Battery != null && card.Battery.Fresh
-                        ? (card.Battery.Charging ? "充电中 · " + card.Battery.TimeText : "在线 · " + card.Battery.TimeText)
+                        ? (card.Battery.Charging ? card.Battery.ChargingLabel + " · " + card.Battery.TimeText : "在线 · " + card.Battery.TimeText)
                         : FormatOfflineState("mouse", item.LastReadingUtc, "暂未取得读数");
                     item.VerificationText = "本项目已实机验证（A 级）";
                     if (pref.DpiControlEnabled && owner.Dpi != null && owner.Dpi.Stages != null && owner.Dpi.Stages.Count > 0) {
@@ -3921,7 +3922,7 @@ namespace AtkBatteryTray {
                     } else if (item.Hidden) {
                         subText = "已隐藏 · " + item.Transport;
                     } else if (isCharging) {
-                        subText = "充电中 · " + item.Transport;
+                        subText = item.Battery.ChargingLabel + " · " + item.Transport;
                         subCol = chargeCol;
                     } else if (isOffline) {
                         string ago = BatteryEstimate.FormatTimeAgo(item.LastReadingUtc, DateTime.UtcNow);
@@ -4076,7 +4077,7 @@ namespace AtkBatteryTray {
                 Padding = Padding.Empty
             };
             if (isCharging) {
-                var chargeBadge = new ControlCenterBadge("⚡ 充电中", palette, dark, subFont, ControlCenterBadgeTone.Positive, false, false, uiScale) {
+                var chargeBadge = new ControlCenterBadge("⚡ " + item.Battery.ChargingLabel, palette, dark, subFont, ControlCenterBadgeTone.Positive, false, false, uiScale) {
                     Name = "DeviceChargingBadge",
                     Margin = Sp(0, 0, 6, 0),
                     SurfaceColor = palette.Card
@@ -4086,9 +4087,11 @@ namespace AtkBatteryTray {
             string stateLabel = item.StateText ?? "";
             if (isCharging && stateLabel.StartsWith("充电中 · ")) {
                 stateLabel = "更新于 " + stateLabel.Substring("充电中 · ".Length);
+            } else if (isCharging && stateLabel.StartsWith("已插线充电 · ")) {
+                stateLabel = "更新于 " + stateLabel.Substring("已插线充电 · ".Length);
             }
             var badgeTone = isCharging ? ControlCenterBadgeTone.Muted : (isLow ? ControlCenterBadgeTone.Accent : isFresh ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted);
-            if (!isCharging || (!String.IsNullOrEmpty(stateLabel) && stateLabel != "充电中")) {
+            if (!isCharging || (!String.IsNullOrEmpty(stateLabel) && stateLabel != "充电中" && stateLabel != "已插线充电")) {
                 var stateBadge = new ControlCenterBadge(stateLabel, palette, dark, subFont, badgeTone, false, true, uiScale) {
                     Margin = Sp(0, 0, 6, 0),
                     SurfaceColor = palette.Card
@@ -4637,6 +4640,12 @@ namespace AtkBatteryTray {
                 });
                 tbMaxSeg.Name = "TaskbarOverlayMaxDevicesSegments";
                 rows.Add(CreateSettingRow("最多显示设备数", "默认 3 台，可按外设数量调整至 1–6 台；空间不足时自动缩减显示", tbMaxSeg, true));
+
+                var tbHideOffline = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayHideOfflineToggle", Checked = tb.HideOfflineDevices };
+                tbHideOffline.Toggled += delegate {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.HideOfflineDevices = tbHideOffline.Checked; });
+                };
+                rows.Add(CreateSettingRow("仅显示在线设备", "外设断开或休眠后立即从任务栏隐藏，避免残留历史电量；重新连接后自动恢复", tbHideOffline, true));
 
                 rows.Add(CreateSettingRow("位置偏移微调", "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调", CreateTaskbarOffsetStepper(tb.OffsetX), true, false, 300));
 
