@@ -69,9 +69,9 @@
     },
     {
       "type": "text",
-      "x": 84,
+      "x": 78,
       "y": 5,
-      "width": 40,
+      "width": 34,
       "height": 24,
       "text": "{percentText}",
       "fontFamily": "Segoe UI",
@@ -82,6 +82,18 @@
       "colorStops": [
         { "at": 15, "color": "#FCA5A5FF" }
       ]
+    },
+    {
+      "type": "icon",
+      "icon": "bolt",
+      "x": 114,
+      "y": 11,
+      "width": 12,
+      "height": 12,
+      "color": "#38BDF8FF",
+      "haloColor": "#0A0E16D0",
+      "haloWidth": 0.8,
+      "visibleWhen": "charging"
     }
   ]
 }

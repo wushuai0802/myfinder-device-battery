@@ -123,6 +123,7 @@ STRING_SHORTCIRCUIT_S = 0.4
 STALL_COOLDOWN_S = 300.0
 _MAX_INFLIGHT_STALL_THREADS = 4
 _stalled_devices: dict[tuple[int, int], float] = {}
+_stalled_paths: dict[str, float] = {}
 _stalled_threads: list[threading.Thread] = []
 _VID_PID_RE = re.compile(r"vid[_&]([0-9a-f]{4,8}).*?pid[_&]([0-9a-f]{4})", re.I)
 
@@ -142,20 +143,48 @@ def _active_stalled_pairs(now=None) -> set[tuple[int, int]]:
     return set(_stalled_devices)
 
 
+def _active_stalled_paths(now=None) -> set[str]:
+    current = time.monotonic() if now is None else now
+    expired = [p for p, until in _stalled_paths.items() if current >= until]
+    for p in expired:
+        _stalled_paths.pop(p, None)
+    return set(_stalled_paths)
+
+
 def stalled_device_ids(now=None) -> list[str]:
-    """Return active quarantined VID:PID tags (e.g. '36B0:3002'), sorted."""
-    return [f"{vid:04X}:{pid:04X}" for vid, pid in sorted(_active_stalled_pairs(now))]
+    """Return active quarantined string-stall VID:PID tags and open_caps path tags, sorted."""
+    vid_tags = [f"{vid:04X}:{pid:04X}" for vid, pid in sorted(_active_stalled_pairs(now))]
+    path_tags = [f"path:{p}" for p in sorted(_active_stalled_paths(now))]
+    return vid_tags + path_tags
+
+
+def mark_stalled_paths(paths, *, now=None, cooldown: float = STALL_COOLDOWN_S) -> None:
+    """Quarantine exact collection paths whose open/caps call stalled (>0.8s)."""
+    current = time.monotonic() if now is None else now
+    until = current + cooldown
+    for p in paths or ():
+        if isinstance(p, str):
+            norm = p.strip().lower()
+            if norm:
+                _stalled_paths[norm] = max(_stalled_paths.get(norm, 0.0), until)
 
 
 def mark_stalled_devices(ids, *, now=None, cooldown: float = STALL_COOLDOWN_S) -> None:
-    """Seed per-VID:PID stall cooldowns (e.g. carried over after child restart)."""
+    """Seed string-stall VID:PID cooldowns and/or 'path:<norm>' open_caps cooldowns."""
     current = time.monotonic() if now is None else now
     until = current + cooldown
     for item in ids or ():
         if isinstance(item, tuple) and len(item) == 2 and all(type(x) is int for x in item):
-            _stalled_devices[(item[0] & 0xFFFF, item[1] & 0xFFFF)] = max(_stalled_devices.get((item[0] & 0xFFFF, item[1] & 0xFFFF), 0.0), until)
+            pair = (item[0] & 0xFFFF, item[1] & 0xFFFF)
+            _stalled_devices[pair] = max(_stalled_devices.get(pair, 0.0), until)
         elif isinstance(item, str):
-            m = re.fullmatch(r"([0-9a-f]{4}):([0-9a-f]{4})", item.strip(), re.I)
+            text = item.strip()
+            if text.lower().startswith("path:"):
+                norm = text[5:].strip().lower()
+                if norm:
+                    _stalled_paths[norm] = max(_stalled_paths.get(norm, 0.0), until)
+                continue
+            m = re.fullmatch(r"([0-9a-f]{4}):([0-9a-f]{4})", text, re.I)
             if m:
                 pair = (int(m[1], 16), int(m[2], 16))
                 _stalled_devices[pair] = max(_stalled_devices.get(pair, 0.0), until)
@@ -163,16 +192,23 @@ def mark_stalled_devices(ids, *, now=None, cooldown: float = STALL_COOLDOWN_S) -
 
 def clear_stalled_devices() -> None:
     _stalled_devices.clear()
+    _stalled_paths.clear()
 
 
 def prune_absent_stalled(paths) -> None:
-    """Drop stalled VID:PID entries whose paths are no longer present (unplug/replug recovery)."""
-    if paths is None or not _stalled_devices:
+    """Drop stalled VID:PID and path entries whose interfaces are no longer present."""
+    if paths is None:
         return
-    present_pairs = {vp for p in paths if (vp := _path_vid_pid(p)) is not None}
-    for pair in list(_stalled_devices):
-        if pair not in present_pairs:
-            _stalled_devices.pop(pair, None)
+    if _stalled_devices:
+        present_pairs = {vp for p in paths if (vp := _path_vid_pid(p)) is not None}
+        for pair in list(_stalled_devices):
+            if pair not in present_pairs:
+                _stalled_devices.pop(pair, None)
+    if _stalled_paths:
+        present_norm = {p.strip().lower() for p in paths if isinstance(p, str)}
+        for norm in list(_stalled_paths):
+            if norm not in present_norm:
+                _stalled_paths.pop(norm, None)
 
 
 def _run_bounded_probe(probe_fn, timeout_s: float = PATH_PROBE_TIMEOUT_S, on_abandon=None):
@@ -400,7 +436,8 @@ def discover(paths, excluded=(), *, full=False):
         if vp is not None and vp in excluded:
             _descriptor_cache.pop(path, None)
             continue
-        if vp is not None and vp in _active_stalled_pairs():
+        norm_path = path.strip().lower()
+        if norm_path in _active_stalled_paths():
             _descriptor_cache.pop(path, None)
             continue
         if (not full or _a5v2_path_identity(path) == (0x3837, 0x100C)
@@ -417,17 +454,24 @@ def discover(paths, excluded=(), *, full=False):
             inventory.append(dict(cached))
             continue
 
-        def _probe_current_path(target_path=path):
+        skip_strings_initial = vp is not None and vp in _active_stalled_pairs()
+        probe_meta = {"stage": "open_caps", "vp": vp}
+
+        def _probe_current_path(target_path=path, skip_strings=skip_strings_initial, meta=probe_meta):
             handle = kernel.CreateFileW(target_path, 0, 3, None, 3, 0, None)
             if handle in (None, c.c_void_p(-1).value):
                 return None, False
             data = c.c_void_p()
-            string_stalled = False
+            string_stalled = bool(skip_strings)
             try:
                 attrs = _Attributes()
                 attrs.size = c.sizeof(attrs)
                 if not hid.HidD_GetAttributes(handle, c.byref(attrs)) or (attrs.vendor, attrs.product) in excluded:
+                    kernel.CloseHandle(handle)
                     return None, False
+                meta["vp"] = (attrs.vendor, attrs.product)
+                if not string_stalled and (attrs.vendor, attrs.product) in _active_stalled_pairs():
+                    string_stalled = True
                 iface = re.search(r"&mi_([0-9a-f]{2})", target_path, re.I)
                 info = {"path": target_path.encode("utf-8"), "vendor_id": attrs.vendor,
                         "product_id": attrs.product, "release_number": attrs.release,
@@ -440,6 +484,7 @@ def discover(paths, excluded=(), *, full=False):
                         info.update(usage_page=caps.page, usage=caps.usage,
                                     input_report_length=caps.input, output_report_length=caps.output)
                         caps_complete = True
+                meta["stage"] = "strings"
                 for field, getter in (("product_string", "HidD_GetProductString"),
                                       ("manufacturer_string", "HidD_GetManufacturerString"),
                                       ("serial_number", "HidD_GetSerialNumberString")):
@@ -474,19 +519,31 @@ def discover(paths, excluded=(), *, full=False):
                     hid.HidD_FreePreparsedData(ab_data)
                 kernel.CloseHandle(ab_handle)
 
-        completed, probe_result, probe_error = _run_bounded_probe(
-            _probe_current_path, on_abandon=_release_abandoned
-        )
+        try:
+            completed, probe_result, probe_error = _run_bounded_probe(
+                _probe_current_path, on_abandon=_release_abandoned
+            )
+        except OSError as exc:
+            if str(exc) == "topology_probe_pool_saturated":
+                # Keep already-cached and already-probed healthy devices online;
+                # skip uncached probes until inflight stalled threads drain.
+                continue
+            raise
         if not completed:
-            if vp is not None:
-                mark_stalled_devices((vp,))
+            eff_vp = probe_meta.get("vp") or vp
+            if probe_meta.get("stage") == "strings" and eff_vp is not None:
+                mark_stalled_devices((eff_vp,))
+            else:
+                mark_stalled_paths((norm_path,))
             _descriptor_cache.pop(path, None)
             continue
         if probe_error is not None:
             raise probe_error
         payload, string_stalled = probe_result
-        if string_stalled and vp is not None:
-            mark_stalled_devices((vp,))
+        if string_stalled and not skip_strings_initial:
+            eff_vp = (payload[0]["vendor_id"], payload[0]["product_id"]) if payload is not None else vp
+            if eff_vp is not None:
+                mark_stalled_devices((eff_vp,))
         if payload is None:
             continue
         info, caps_complete, attrs, caps, handle, data = payload

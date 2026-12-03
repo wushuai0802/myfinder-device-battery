@@ -1617,6 +1617,105 @@ static class ControlCenterTests {
         }
     }
 
+    static void ExternalChargeSpikeAndIdleKeyboardSleep() {
+        // 1. C# ExternalChargeSpikeGuard for native 2.4G mouse
+        var guard = new ExternalChargeSpikeGuard();
+        var t0 = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        bool spiked;
+        int p0 = guard.Observe(52, t0, out spiked);
+        Check(p0 == 52 && !spiked, "ExternalChargeSpikeGuard accepts initial credible baseline");
+        int p1 = guard.Observe(100, true, t0.AddSeconds(25), out spiked);
+        Check(p1 == 52 && spiked && guard.IsSpikeActive, "ExternalChargeSpikeGuard holds baseline on impossible 52%->100% external charger jump");
+        int p1b = guard.Observe(100, true, t0.AddMinutes(50), out spiked);
+        Check(p1b == 52 && spiked && guard.IsSpikeActive, "ExternalChargeSpikeGuard keeps holding while charging=true persists");
+        int p2 = guard.Observe(61, false, t0.AddMinutes(51), out spiked);
+        Check(p2 == 61 && !spiked && !guard.IsSpikeActive, "ExternalChargeSpikeGuard clears immediately once voltage drops after unplugging");
+
+        // 2. FullChargePolicy ignores spiked readings
+        var fullPolicy = new FullChargePolicy();
+        var lowView = new BatteryView { Name = "鼠标", Percent = 52, Fresh = true, Charging = false };
+        Check(!fullPolicy.Observe("dev-a", lowView, true, t0), "FullChargePolicy initializes below 100%");
+        var spikedFull = new BatteryView { Name = "鼠标", Percent = 100, Fresh = true, Charging = true, ExternalChargeSpike = true };
+        Check(!fullPolicy.Observe("dev-a", spikedFull, true, t0.AddSeconds(30)), "FullChargePolicy suppresses false full notification during ExternalChargeSpike");
+
+        // 3. CollectIdleKeyboardPhysicalIds protects idle wireless keyboards while keeping active/charging/mouse/BT polling intact
+        string idleKbPid = "device-111111111111111111111111";
+        string activeKbPid = "device-222222222222222222222222";
+        string chargingKbPid = "device-333333333333333333333333";
+        string mousePid = "device-444444444444444444444444";
+        string btKbPid = "device-555555555555555555555555";
+        var now = t0.AddMinutes(5);
+        var devs = new[] {
+            new WirelessDevice { Id = "kb-idle", Kind = "keyboard", PhysicalId = idleKbPid, Percent = 80, ConfirmedAtUtc = now.AddSeconds(-45).ToString("o"), SourceQuality = "device_reply", Charging = false },
+            new WirelessDevice { Id = "kb-active", Kind = "keyboard", PhysicalId = activeKbPid, Percent = 80, ConfirmedAtUtc = now.AddSeconds(-45).ToString("o"), SourceQuality = "device_reply", Charging = false },
+            new WirelessDevice { Id = "kb-chg", Kind = "keyboard", PhysicalId = chargingKbPid, Percent = 80, ConfirmedAtUtc = now.AddSeconds(-45).ToString("o"), SourceQuality = "device_reply", Charging = true },
+            new WirelessDevice { Id = "ms-idle", Kind = "mouse", PhysicalId = mousePid, Percent = 75, ConfirmedAtUtc = now.AddSeconds(-45).ToString("o"), SourceQuality = "device_reply", Charging = false },
+            new WirelessDevice { Id = "kb-bt", Kind = "keyboard", PhysicalId = btKbPid, Percent = 90, ConfirmedAtUtc = now.AddSeconds(-45).ToString("o"), SourceQuality = "system_property", Charging = false }
+        };
+        var skip = TrayContext.CollectIdleKeyboardPhysicalIds(devs, delegate(string pid) {
+            if (pid == activeKbPid) return now.AddSeconds(-5);
+            if (pid == idleKbPid) return now.AddSeconds(-20);
+            return DateTime.MinValue;
+        }, now.AddSeconds(-5), now);
+        Check(skip != null && skip.Length == 1 && skip[0] == idleKbPid,
+            "CollectIdleKeyboardPhysicalIds skips idle non-charging 2.4G keyboard after 15s even when another keyboard is typing");
+
+        // Combo receiver shared by keyboard + mouse (e.g. Logitech Unifying/Bolt or Razer HyperSpeed) must NEVER be skipped
+        string comboPid = "device-666666666666666666666666";
+        var comboDevs = new[] {
+            new WirelessDevice { Id = "combo-kb", Kind = "keyboard", PhysicalId = comboPid, Percent = 80, ConfirmedAtUtc = now.AddSeconds(-45).ToString("o"), SourceQuality = "device_reply", Charging = false },
+            new WirelessDevice { Id = "combo-ms", Kind = "mouse", PhysicalId = comboPid, Percent = 65, ConfirmedAtUtc = now.AddSeconds(-10).ToString("o"), SourceQuality = "device_reply", Charging = false }
+        };
+        var skipCombo = TrayContext.CollectIdleKeyboardPhysicalIds(comboDevs, delegate(string pid) {
+            return now.AddSeconds(-120);
+        }, now.AddSeconds(-120), now);
+        Check(skipCombo == null, "CollectIdleKeyboardPhysicalIds never skips combo receiver shared with non-keyboard mouse/headset");
+
+        // Max skip TTL (30 min): stale keyboard eventually probes once to detect silent power-off
+        var staleKb = new[] {
+            new WirelessDevice { Id = "kb-stale", Kind = "keyboard", PhysicalId = idleKbPid, Percent = 80, ConfirmedAtUtc = now.AddMinutes(-31).ToString("o"), SourceQuality = "device_reply", Charging = false }
+        };
+        var skipStale = TrayContext.CollectIdleKeyboardPhysicalIds(staleKb, null, DateTime.MinValue, now);
+        Check(skipStale == null, "CollectIdleKeyboardPhysicalIds probes once after 30-min max skip TTL");
+
+        // 4. ControlCenterForm surfaces external-charge spike state and same-vendor unadapted wired cable hint
+        using (var f = new Fixture("spike-and-wired-hint")) {
+            f.Owner.WirelessDevices = new[] {
+                new WirelessDevice {
+                    Id = "dev-spike", Name = "测试无线鼠", Kind = "mouse", Provider = "families", Transport = "USB / 2.4G",
+                    Percent = 59, Online = true, Fresh = true, Approximate = true, ExternalChargeSpike = true,
+                    ConnectionState = "connected", MeasurementState = "current", SourceQuality = "device_reply",
+                    ConfirmedAtUtc = DateTime.UtcNow.ToString("o"), VendorId = 0x258A, ProductId = 0x002F
+                },
+                new WirelessDevice {
+                    Id = "dev-offline-wired", Name = "某无线鼠标", Kind = "mouse", Provider = "pulsar", Transport = "USB / 2.4G",
+                    Percent = 66, Online = false, Fresh = false,
+                    ConnectionState = "disconnected", MeasurementState = "cached", SourceQuality = "device_reply",
+                    ConfirmedAtUtc = DateTime.UtcNow.AddMinutes(-10).ToString("o"), VendorId = 0x3554, ProductId = 0xFA01
+                }
+            };
+            var unadaptedField = typeof(TrayContext).GetField("unadaptedDevices", BindingFlags.Instance | BindingFlags.NonPublic);
+            unadaptedField.SetValue(f.Owner, new[] {
+                new UnadaptedDevice { VendorId = 0x3554, ProductId = 0xFA01, Product = "Same PID Receiver" },
+                new UnadaptedDevice { VendorId = 0x3554, ProductId = 0xFA09, Product = "2.4G Wireless Receiver" },
+                new UnadaptedDevice { VendorId = 0x3554, ProductId = 0xFA02, Product = "Wired Gaming Mouse" }
+            });
+            f.Owner.ShowControlCenter(ControlCenterPage.Devices);
+            var form = f.Owner.ActiveControlCenter;
+            form.Opacity = 0;
+            Application.DoEvents();
+            var items = form.BuildDeviceItems();
+            var spikeItem = items.Find(delegate(ControlCenterDeviceItem it) { return it.Key == "dev-spike"; });
+            var wiredHintItem = items.Find(delegate(ControlCenterDeviceItem it) { return it.Key == "dev-offline-wired"; });
+            Check(spikeItem != null && spikeItem.StateText.Contains("外接充电中") && spikeItem.StateText.Contains("电压虚高"),
+                "ControlCenterForm shows clear external-charge voltage-spike guidance");
+            Check(wiredHintItem != null && wiredHintItem.StateText.Contains("3554:FA02") && wiredHintItem.StateText.Contains("暂未适配有线协议"),
+                "ControlCenterForm hints same-vendor unadapted wired cable when wireless mouse goes offline");
+            form.Close();
+            Application.DoEvents();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -1640,6 +1739,7 @@ static class ControlCenterTests {
         Run("beta.8 hotfix: mute row centering, centered placement cards, top-bar menu clamp, and settings persistence", Beta8HotfixLayoutMenuAndSettingsPersistence);
         Run("devices overview extra card responsive layout and no-battery hero ring", DevicesOverviewExtraCardAndNoBatteryRing);
         Run("UI freeze and message storm hardening", UiFreezeAndStormHardening);
+        Run("external charge spike guard, idle wireless keyboard sleep protection, and wired hint", ExternalChargeSpikeAndIdleKeyboardSleep);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

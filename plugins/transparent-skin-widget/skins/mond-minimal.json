@@ -65,6 +65,18 @@
       "lowColor": "#FDA4AFFF"
     },
     {
+      "type": "icon",
+      "icon": "bolt",
+      "x": 90,
+      "y": 4,
+      "width": 13,
+      "height": 13,
+      "color": "#7DD3FCFF",
+      "haloColor": "#000000A6",
+      "haloWidth": 0.8,
+      "visibleWhen": "charging"
+    },
+    {
       "type": "text",
       "x": 2,
       "y": 48,
