@@ -3084,20 +3084,35 @@ namespace AtkBatteryTray {
 
         Panel CreatePageRoot(string title, string subtitle = null, Control headerRight = null) {
             var root = new Panel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = palette.WindowBackground };
-            int headH = S(String.IsNullOrEmpty(subtitle) ? 54 : 72);
+            int headH = S(String.IsNullOrEmpty(subtitle) ? 54 : 68);
             var head = new Panel { Dock = DockStyle.Top, Height = headH, BackColor = palette.WindowBackground };
             var lbl = new Label { Text = title, Font = titleFont, ForeColor = palette.Foreground, BackColor = palette.WindowBackground, AutoSize = true, Location = new Point(0, S(2)) };
             head.Controls.Add(lbl);
+            Label sub = null;
             if (!String.IsNullOrEmpty(subtitle)) {
-                var sub = new Label { Text = subtitle, Font = subFont, ForeColor = secondary, BackColor = palette.WindowBackground, AutoSize = true, Location = new Point(S(1), S(34)) };
+                sub = new Label { Text = subtitle, Font = subFont, ForeColor = secondary, BackColor = palette.WindowBackground, AutoSize = true, AutoEllipsis = true, Location = new Point(S(1), S(34)) };
                 head.Controls.Add(sub);
             }
             if (headerRight != null) {
                 headerRight.Anchor = AnchorStyles.Top | AnchorStyles.Right;
                 head.Controls.Add(headerRight);
-                Action place = delegate { headerRight.Location = new Point(Math.Max(0, head.ClientSize.Width - headerRight.Width), S(6)); };
+                Action place = delegate {
+                    int cw = head.ClientSize.Width;
+                    if (cw <= 0) return;
+                    int rx = Math.Max(0, cw - headerRight.Width);
+                    headerRight.Location = new Point(rx, S(6));
+                    if (sub != null) {
+                        sub.MaximumSize = new Size(Math.Max(S(140), rx - S(16)), S(22));
+                    }
+                };
                 head.Resize += delegate { place(); };
                 place();
+            } else if (sub != null) {
+                Action clampSub = delegate {
+                    if (head.ClientSize.Width > S(80)) sub.MaximumSize = new Size(head.ClientSize.Width - S(4), S(24));
+                };
+                head.Resize += delegate { clampSub(); };
+                clampSub();
             }
             root.Controls.Add(head);
             if (owner.UpdateAvailable && !updateBannerDismissed) {
@@ -3267,9 +3282,14 @@ namespace AtkBatteryTray {
                         else if (rightControl.Width != initialRightW) rightControl.Width = initialRightW;
                         if (row.Height != singleRowH) row.Height = singleRowH;
                         titleLbl.Location = new Point(S(10), S(String.IsNullOrEmpty(subtitle) ? 17 : 11));
-                        int rx = Math.Max(S(160), cw - rightControl.Width - S(10));
+                        int minRx = Math.Min(S(160), minTextPx + S(18));
+                        int rx = Math.Max(minRx, cw - rightControl.Width - S(10));
+                        if (segs != null && rx + rightControl.Width > cw - S(10)) {
+                            segs.FitMaxWidth(Math.Max(S(100), cw - rx - S(10)));
+                            rx = Math.Max(minRx, cw - rightControl.Width - S(10));
+                        }
                         rightControl.Location = new Point(rx, (row.Height - rightControl.Height) / 2);
-                        int maxTextW = Math.Max(S(110), rx - S(22));
+                        int maxTextW = Math.Max(S(92), rx - S(18));
                         titleLbl.MaximumSize = new Size(maxTextW, S(24));
                         if (subLbl != null) {
                             subLbl.Location = new Point(S(10), S(34));
@@ -3338,35 +3358,12 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             bool urgentSort = pref.DeviceSortMode == "urgent";
             bool overviewMode = pref.DevicesViewMode == "overview";
-            var headerTools = new FlowLayoutPanel {
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                FlowDirection = FlowDirection.LeftToRight,
-                WrapContents = false,
-                BackColor = palette.WindowBackground,
-                Margin = Padding.Empty,
-                Padding = Padding.Empty
-            };
-            var viewSeg = CreateSegmentedChoices(new[] { "分栏详情", "总览卡片" }, overviewMode ? 1 : 0, delegate(int idx) {
-                UpdatePreference(delegate(AudioBindings p) { p.DevicesViewMode = idx == 1 ? "overview" : "split"; });
-            });
-            viewSeg.Name = "DeviceViewModeSegments";
-            viewSeg.Margin = Sp(0, 1, 8, 0);
-            var sortSeg = CreateSegmentedChoices(new[] { "手动顺序", "最紧急优先" }, urgentSort ? 1 : 0, delegate(int idx) {
-                UpdatePreference(delegate(AudioBindings p) { p.DeviceSortMode = idx == 1 ? "urgent" : "manual"; });
-            });
-            sortSeg.Name = "DeviceSortModeSegments";
-            sortSeg.Margin = Sp(0, 1, 8, 0);
             var refreshBtn = CreateActionButton("刷新电量", delegate {
                 owner.RefreshBattery(true);
                 ShowNotice("正在刷新全部设备电量…");
             }, false, false, "refresh");
-            refreshBtn.Margin = Padding.Empty;
-            headerTools.Controls.Add(viewSeg);
-            headerTools.Controls.Add(sortSeg);
-            headerTools.Controls.Add(refreshBtn);
 
-            var root = CreatePageRoot("设备", "查看电量与续航趋势，右键设备卡片可快捷静音或复制摘要", headerTools);
+            var root = CreatePageRoot("设备", "查看外设电量、续航趋势与快捷设置", refreshBtn);
 
             var items = BuildDeviceItems();
             if (items.Count == 0) {
@@ -3393,6 +3390,65 @@ namespace AtkBatteryTray {
             var audioCards = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.IsAudioOnly; });
             var noBat = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !it.IsAudioOnly; });
 
+            // Dedicated toolbar row cleanly separated from the page header (zero overlap at any width or DPI)
+            int chargingCount = 0, lowCount = 0, onlineCount = 0;
+            foreach (var it in supported) {
+                if (it.Battery != null && it.Battery.Fresh) {
+                    onlineCount++;
+                    if (it.Battery.Charging) chargingCount++;
+                    else if (ThemePalette.IsLow(it.Battery, pref.EffectiveWarningThreshold(it.Key))) lowCount++;
+                }
+            }
+            var summaryParts = new List<string> { supported.Count + " 台设备" };
+            if (chargingCount > 0) summaryParts.Add(chargingCount + " 台充电中");
+            if (lowCount > 0) summaryParts.Add(lowCount + " 台低电量");
+            else if (onlineCount > 0 && onlineCount < supported.Count) summaryParts.Add(onlineCount + " 台在线");
+
+            var toolbar = new Panel {
+                Name = "DevicesToolbar",
+                Dock = DockStyle.Top,
+                Height = S(42),
+                BackColor = palette.WindowBackground,
+                Padding = Sp(0, 0, 0, 10)
+            };
+            var viewSeg = CreateSegmentedChoices(new[] { "分栏详情", "总览卡片" }, overviewMode ? 1 : 0, delegate(int idx) {
+                UpdatePreference(delegate(AudioBindings p) { p.DevicesViewMode = idx == 1 ? "overview" : "split"; });
+            });
+            viewSeg.Name = "DeviceViewModeSegments";
+            viewSeg.Location = new Point(0, S(1));
+
+            var sortSeg = CreateSegmentedChoices(new[] { "手动顺序", "最紧急优先" }, urgentSort ? 1 : 0, delegate(int idx) {
+                UpdatePreference(delegate(AudioBindings p) { p.DeviceSortMode = idx == 1 ? "urgent" : "manual"; });
+            });
+            sortSeg.Name = "DeviceSortModeSegments";
+            sortSeg.Location = new Point(viewSeg.Right + S(10), S(1));
+
+            var summaryLbl = new Label {
+                Name = "DevicesSummaryLabel",
+                Text = String.Join(" · ", summaryParts.ToArray()),
+                Font = subFont,
+                ForeColor = lowCount > 0 ? ThemePalette.LevelColor(10, dark) : secondary,
+                BackColor = palette.WindowBackground,
+                AutoSize = true,
+                TextAlign = ContentAlignment.MiddleRight
+            };
+            toolbar.Controls.Add(viewSeg);
+            toolbar.Controls.Add(sortSeg);
+            toolbar.Controls.Add(summaryLbl);
+            Action layoutToolbar = delegate {
+                int cw = toolbar.ClientSize.Width;
+                if (cw <= 0) return;
+                sortSeg.Location = new Point(viewSeg.Right + S(10), S(1));
+                int leftEnd = sortSeg.Right + S(14);
+                bool fitsRight = cw - leftEnd >= summaryLbl.Width;
+                summaryLbl.Visible = fitsRight;
+                if (fitsRight) summaryLbl.Location = new Point(cw - summaryLbl.Width, S(7));
+            };
+            toolbar.Resize += delegate { layoutToolbar(); };
+            root.Controls.Add(toolbar);
+            root.Controls.SetChildIndex(toolbar, 0);
+            layoutToolbar();
+
             if (overviewMode) {
                 var overviewWrap = new FlowLayoutPanel {
                     Name = "DevicesOverviewGrid",
@@ -3401,9 +3457,10 @@ namespace AtkBatteryTray {
                     FlowDirection = FlowDirection.LeftToRight,
                     WrapContents = true,
                     BackColor = palette.WindowBackground,
-                    Padding = Sp(0, 4, 0, 8),
+                    Padding = Sp(0, 2, 0, 8),
                     Margin = Padding.Empty
                 };
+                var cards = new List<ControlCenterOverviewCard>();
                 DateTime nowUtc = DateTime.UtcNow;
                 foreach (var it in supported) {
                     var spark = owner.BatteryHistory != null ? owner.BatteryHistory.Snapshot(it.Key, 24L * 3600 * 1000, nowUtc) : new List<BatteryHistoryPoint>();
@@ -3416,6 +3473,7 @@ namespace AtkBatteryTray {
                             UpdatePreference(delegate(AudioBindings p) { p.DevicesViewMode = "split"; });
                         },
                         ShowDeviceContextMenu);
+                    cards.Add(cardCtrl);
                     overviewWrap.Controls.Add(cardCtrl);
                 }
                 bool inOverviewLayout = false;
@@ -3426,12 +3484,26 @@ namespace AtkBatteryTray {
                         int availW = overviewWrap.ClientSize.Width > 0
                             ? overviewWrap.ClientSize.Width
                             : Math.Max(S(240), root.ClientSize.Width - root.Padding.Horizontal);
-                        int innerW = Math.Max(S(220), availW - overviewWrap.Padding.Horizontal);
-                        int stepW = S(216) + S(12);
-                        int cols = Math.Max(1, innerW / Math.Max(1, stepW));
-                        int rowsCount = Math.Max(1, (supported.Count + cols - 1) / cols);
-                        int stepH = S(222) + S(12);
-                        int desiredH = overviewWrap.Padding.Vertical + rowsCount * stepH + S(4);
+                        int innerW = Math.Max(S(210), availW - overviewWrap.Padding.Horizontal);
+                        int gap = S(12);
+                        int minCardW = S(210);
+                        int cols = Math.Max(1, Math.Min(4, (innerW + gap) / Math.Max(1, minCardW + gap)));
+                        int cardW = Math.Max(minCardW, (innerW - (cols - 1) * gap) / cols);
+                        int cardH = S(222);
+                        overviewWrap.SuspendLayout();
+                        try {
+                            for (int i = 0; i < cards.Count; i++) {
+                                bool lastInRow = (i % cols) == (cols - 1);
+                                var desiredSize = new Size(cardW, cardH);
+                                if (cards[i].Size != desiredSize) cards[i].Size = desiredSize;
+                                var desiredMargin = new Padding(0, 0, lastInRow ? 0 : gap, gap);
+                                if (cards[i].Margin != desiredMargin) cards[i].Margin = desiredMargin;
+                            }
+                        } finally {
+                            overviewWrap.ResumeLayout(true);
+                        }
+                        int rowsCount = Math.Max(1, (cards.Count + cols - 1) / cols);
+                        int desiredH = overviewWrap.Padding.Vertical + rowsCount * (cardH + gap) + S(2);
                         if (overviewWrap.Height != desiredH) overviewWrap.Height = desiredH;
                     } finally {
                         inOverviewLayout = false;
@@ -3456,11 +3528,11 @@ namespace AtkBatteryTray {
             }
 
             var split = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = palette.WindowBackground, Margin = Padding.Empty };
-            split.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(296)));
+            split.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(300)));
             split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             split.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var left = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, BackColor = palette.WindowBackground, Padding = Sp(0, 0, 14, 0) };
+            var left = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, BackColor = palette.WindowBackground, Padding = Sp(0, 0, 12, 0) };
 
             if (supported.Count > 0) {
                 string groupTitle = (urgentSort ? "按紧急度排序" : "在线 / 已识别设备") + " (" + supported.Count + ")";
@@ -3478,6 +3550,15 @@ namespace AtkBatteryTray {
                     foreach (var it in noBat) left.Controls.Add(CreateCompactNoBatteryItem(it, it.Key == selected.Key));
                 }
             }
+            left.Controls.Add(new Label {
+                Text = "右键设备行可快捷静音、固定托盘或复制摘要",
+                Font = subFont,
+                ForeColor = Color.FromArgb(dark ? 145 : 165, secondary),
+                BackColor = palette.WindowBackground,
+                AutoSize = true,
+                MaximumSize = new Size(S(284), S(40)),
+                Margin = Sp(6, 10, 0, 4)
+            });
 
             var right = BuildDeviceDetailCard(selected);
             right.Dock = DockStyle.Top;
@@ -3493,7 +3574,7 @@ namespace AtkBatteryTray {
             bool hoveredExp = false;
             float rowScale = uiScale;
             var hdr = new Panel {
-                Width = S(278),
+                Width = S(286),
                 Height = S(32),
                 BackColor = palette.WindowBackground,
                 Margin = Sp(0, 10, 0, 2),
@@ -3586,7 +3667,7 @@ namespace AtkBatteryTray {
             bool isOffline = item.Battery != null && !isFresh && item.Battery.Percent.HasValue;
             Color chargeCol = ThemePalette.LevelColor(100, dark);
             var row = new Panel {
-                Width = S(278),
+                Width = S(286),
                 Height = S(64),
                 BackColor = palette.WindowBackground,
                 Margin = Sp(0, 0, 0, 5),
@@ -3643,7 +3724,7 @@ namespace AtkBatteryTray {
                     CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor);
 
                     Color nameCol = isOffline && !isSelected ? ThemePalette.Blend(palette.Foreground, secondary, 130) : palette.Foreground;
-                    CompactRenderer.DrawLabel(g, item.Name, new RectangleF(58, 12, 130, 20), 13.5f, true, nameCol, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, item.Name, new RectangleF(58, 12, 148, 20), 13.5f, true, nameCol, StringAlignment.Near);
                     string muteLbl = owner.DeviceMuteLabel(item.Key);
                     string subText;
                     Color subCol = secondary;
@@ -3661,22 +3742,24 @@ namespace AtkBatteryTray {
                     } else {
                         subText = item.Transport;
                     }
-                    CompactRenderer.DrawLabel(g, subText, new RectangleF(58, 34, 134, 18), 11.5f, isCharging, subCol, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, subText, new RectangleF(58, 34, 148, 18), 11.5f, isCharging, subCol, StringAlignment.Near);
 
                     if (item.Capability == DeviceBatteryCapability.NoBatteryPlaceholder) {
-                        CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(192, 21, 76, 20), 12f, false, secondary, StringAlignment.Far);
+                        CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(206, 21, 68, 20), 12f, false, secondary, StringAlignment.Far);
                     } else if (item.Battery != null && item.Battery.Percent.HasValue) {
                         Color level = isCharging ? chargeCol : (isFresh ? ThemePalette.LevelColor(item.Battery.Percent, dark) : secondary);
+                        string pctStr = item.Battery.Percent.Value + "%";
                         if (isCharging) {
-                            CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(204, 16, 10, 11), chargeCol);
+                            float pctW = pctStr.Length >= 4 ? 42f : (pctStr.Length == 3 ? 34f : 26f);
+                            CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(274f - pctW - 11f, 16f, 10f, 11f), chargeCol);
                         }
-                        CompactRenderer.DrawLabel(g, item.Battery.Percent.Value + "%", new RectangleF(204, 11, 62, 22), 16f, true, level, StringAlignment.Far);
-                        var bar = new RectangleF(206, 40, 60, 3.5f);
+                        CompactRenderer.DrawLabel(g, pctStr, new RectangleF(214, 11, 60, 22), 16f, true, level, StringAlignment.Far);
+                        var bar = new RectangleF(214, 40, 60, 3.5f);
                         CompactRenderer.Fill(g, bar, palette.Track, 1.75f);
                         float fw = bar.Width * Math.Max(0, Math.Min(100, item.Battery.Percent.Value)) / 100f;
                         if (fw > 0) CompactRenderer.Fill(g, new RectangleF(bar.X, bar.Y, fw, bar.Height), level, 1.75f);
                     } else {
-                        CompactRenderer.DrawLabel(g, "—", new RectangleF(196, 19, 70, 22), 16f, false, secondary, StringAlignment.Far);
+                        CompactRenderer.DrawLabel(g, "—", new RectangleF(206, 19, 68, 22), 16f, false, secondary, StringAlignment.Far);
                     }
                 } finally { g.Restore(st); }
             };
@@ -3823,16 +3906,35 @@ namespace AtkBatteryTray {
                 badgeRow.Controls.Add(remBadge);
             }
 
+            var heroMoreBtn = CreateActionButton("", delegate {
+                ShowDeviceContextMenu(item, hero, new Point(Math.Max(0, hero.ClientSize.Width - S(160)), S(42)));
+            }, false, false, "more");
+            heroMoreBtn.Name = "DeviceHeroActionsButton";
+            heroMoreBtn.Size = ControlCenterTokens.Sz(32, 28, uiScale);
+            heroMoreBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             hero.Controls.Add(hName);
             hero.Controls.Add(hMeta);
             hero.Controls.Add(badgeRow);
+            hero.Controls.Add(heroMoreBtn);
+            Action layoutHero = delegate {
+                int cw = hero.ClientSize.Width;
+                if (cw <= 0) return;
+                int bx = Math.Max(S(160), cw - heroMoreBtn.Width - S(4));
+                heroMoreBtn.Location = new Point(bx, S(10));
+                int maxHeaderW = Math.Max(S(110), bx - S(124));
+                hName.MaximumSize = new Size(maxHeaderW, S(28));
+                hMeta.MaximumSize = new Size(maxHeaderW, S(20));
+                badgeRow.MaximumSize = new Size(Math.Max(S(140), cw - S(124)), S(48));
+            };
+            hero.Resize += delegate { layoutHero(); };
+            layoutHero();
 
             var rows = new List<Control>();
             if (item.Capability == DeviceBatteryCapability.Supported) {
                 rows.Add(CreateBatteryHistorySection(item, estimate, effectiveThresh));
             }
             if (item.CanRename) {
-                var input = new ControlCenterTextBox(item.Name, palette, dark, subFont, 196, uiScale);
+                var input = new ControlCenterTextBox(item.Name, palette, dark, subFont, 176, uiScale);
                 input.Committed += delegate {
                     if (rebuilding || closing || IsDisposed) return;
                     string trimmed = (input.ValueText ?? "").Trim();
@@ -3848,7 +3950,7 @@ namespace AtkBatteryTray {
                     });
                     ShowNotice("显示名称已保存");
                 };
-                rows.Add(CreateSettingRow("显示名称", "留空恢复默认名，回车或失焦保存", input, true));
+                rows.Add(CreateSettingRow("显示名称", "留空恢复默认名", input, true, false, 110));
             }
 
             if (item.DpiStages != null && item.DpiStages.Length > 0) {
@@ -3865,7 +3967,7 @@ namespace AtkBatteryTray {
                     else owner.SelectWirelessDpi(item.Key, item.DpiTargetToken, item.DpiStages[idx]);
                     ShowNotice("已请求切换 DPI 至 " + item.DpiStages[idx]);
                 });
-                rows.Add(CreateSettingRow("DPI 档位", item.HasWritableDpi ? "设备板载档位，点击即时切换" : "当前仅支持读取 DPI", dpiCtrl, true));
+                rows.Add(CreateSettingRow("DPI 档位", item.HasWritableDpi ? "点击切换板载档位" : "当前仅支持读取 DPI", dpiCtrl, true, false, 96));
             }
 
             if (item.CanHide) {
@@ -3944,7 +4046,7 @@ namespace AtkBatteryTray {
                     });
                 });
                 devThSeg.Name = "DeviceThresholdSegments";
-                rows.Add(CreateSettingRow("低电量提醒阈值", hasOverride ? "已为该设备单独设定阈值" : "当前跟随全局设置（" + pref.WarningThreshold + "%）", devThSeg, true));
+                rows.Add(CreateSettingRow("低电量提醒阈值", hasOverride ? "已单独覆盖阈值" : "跟随全局（" + pref.WarningThreshold + "%）", devThSeg, true, false, 110));
 
                 string muteLbl = owner.DeviceMuteLabel(item.Key);
                 Control muteCtrl;
@@ -4984,7 +5086,7 @@ namespace AtkBatteryTray {
 
         // ==================== PAGE 4: REMINDERS ====================
         Control BuildRemindersPage() {
-            var root = CreatePageRoot("提醒", "配置低电量、开始充电与充满电系统通知，以及全设备统一的低电量阈值");
+            var root = CreatePageRoot("提醒", "配置低电量、开始充电与充满电系统通知，以及全局默认阈值（单设备可在设备页单独覆盖）");
             var pref = DeviceSettings.Current;
             var card = CreateCard(new Padding(16, 8, 16, 8));
             card.Dock = DockStyle.Top;
