@@ -364,7 +364,7 @@ namespace AtkBatteryTray {
                     download.Install(release,cancellation.Token,delegate(long bytes,long total){long now=Stopwatch.GetTimestamp();if(now-lastProgress<Stopwatch.Frequency/5&&bytes!=total)return;lastProgress=now;Post(delegate{if(!form.IsDisposed)form.Progress(bytes,total);});},delegate{
                         if(disposed)throw new OperationCanceledException();
                         // Finish cancellation on the UI thread before starting the auxiliary process.
-                        dispatch.Invoke((MethodInvoker)delegate{lock(gate){cancellation.Token.ThrowIfCancellationRequested();if(disposed||form.IsDisposed)throw new OperationCanceledException();downloadCommitted=true;form.Handoff();}});
+                        dispatch.Invoke((MethodInvoker)delegate{lock(gate){cancellation.Token.ThrowIfCancellationRequested();if(disposed||form.IsDisposed)throw new OperationCanceledException();downloadCommitted=true;form.Handoff();}try{DeviceSettings.FlushLoadedConfiguration();}catch(Exception){SafeDiagnostic.Transition("updates","pre_update_settings_flush_failed");}});
                     });
                     checker.Complete(UpdateBackoffScope.Asset);
                     installer.RequestExit();

@@ -9,6 +9,15 @@ foreach($hostName in @('powershell.exe','pwsh.exe')){
 }
 if(-not $OutputDirectory){$OutputDirectory=Join-Path $root 'tmp\tests'}
 New-Item -ItemType Directory -Path $OutputDirectory -Force|Out-Null
+$isolatedAppData=Join-Path $OutputDirectory 'isolated-appdata'
+$isolatedSkinAppData=Join-Path $OutputDirectory 'isolated-skin-appdata'
+New-Item -ItemType Directory -Path $isolatedAppData -Force|Out-Null
+New-Item -ItemType Directory -Path $isolatedSkinAppData -Force|Out-Null
+$previousMyFinderDataDir=$env:MYFINDER_DATA_DIR
+$previousMyFinderSkinDataDir=$env:MYFINDER_SKIN_DATA_DIR
+$env:MYFINDER_DATA_DIR=$isolatedAppData
+$env:MYFINDER_SKIN_DATA_DIR=$isolatedSkinAppData
+try {
 $compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 . (Join-Path $root 'scripts\Manifest.Common.ps1')
 $testRelease=Read-DeviceBatteryRelease $root
@@ -16,6 +25,7 @@ $testMetadata=Join-Path $OutputDirectory 'AssemblyInfo.tests.cs'
 [IO.File]::WriteAllText($testMetadata,('[assembly:System.Reflection.AssemblyInformationalVersion("'+$testRelease.version+'")]'),(New-Object Text.UTF8Encoding($false)))
 $appSources=@(Get-ChildItem -LiteralPath (Join-Path $root 'scripts') -Filter '*.cs' -File | Where-Object {$_.Name -notin @('Probe.cs','Tests.cs','AssemblyInfo.cs')} | Sort-Object Name | ForEach-Object {$_.FullName})
 $appSources+=$testMetadata
+$appSources+='/define:MYFINDER_TESTS'
 $appSources+=@('/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 $appSources+=('/resource:'+(Join-Path $root 'engine\device_pack_schema.json')+',DevicePackSchema')
 $packTest=Join-Path $OutputDirectory 'DevicePackTests.exe'
@@ -91,4 +101,8 @@ if($LASTEXITCODE -ne 0){throw 'Windows PowerShell runtime sampler tests failed.'
 if(Get-Command pwsh.exe -ErrorAction SilentlyContinue){
     & pwsh.exe -NoProfile -File $samplerTests -OutputDirectory (Join-Path $OutputDirectory 'runtime-sampler')
     if($LASTEXITCODE -ne 0){throw 'PowerShell 7 runtime sampler tests failed.'}
+}
+} finally {
+    $env:MYFINDER_DATA_DIR=$previousMyFinderDataDir
+    $env:MYFINDER_SKIN_DATA_DIR=$previousMyFinderSkinDataDir
 }

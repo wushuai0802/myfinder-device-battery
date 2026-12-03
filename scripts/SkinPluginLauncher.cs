@@ -115,7 +115,20 @@ namespace AtkBatteryTray {
         }
 
         internal static string DefaultUserRoot {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderSkinWidget"); }
+            get {
+#if MYFINDER_TESTS
+                string custom = Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
+                if (!String.IsNullOrWhiteSpace(custom)) {
+                    string trimmed = custom.Trim();
+                    if (trimmed.IndexOfAny(Path.GetInvalidPathChars()) < 0) {
+                        try {
+                            if (Path.IsPathRooted(trimmed)) return Path.GetFullPath(trimmed);
+                        } catch (Exception ex) { SafeDiagnostic.Transition("skin_plugin", "invalid_data_dir:" + ex.GetType().Name); }
+                    }
+                }
+#endif
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderSkinWidget");
+            }
         }
 
         internal static string UserSkinsDirectory {

@@ -193,10 +193,33 @@ static class UiFeedbackTests {
         }
     }
     static void AmbiguousSpeakerHint(){
-        using(var f=new Fixture()){
-            f.Owner.Audio.SpeakerAvailable=false;f.Owner.Audio.SpeakerId=null;f.Owner.Audio.SpeakerName=null;
-            var speaker=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.Audio},false).Find(delegate(PopupControl c){return c.Id==100;});
+        using(var f=new Fixture(null,delegate{
+            var reading=Audio();
+            reading.OperationSucceeded=true;
+            reading.SpeakerAvailable=false;
+            reading.SpeakerId=null;
+            reading.SpeakerName=null;
+            reading.ActiveOutput="headset";
+            reading.ConsoleOutputId="headphones";
+            reading.MultimediaOutputId="headphones";
+            reading.VolumeEndpointId="headphones";
+            reading.OutputVolumePercent=100;
+            reading.Error="扬声器端点不唯一，请到音频设置中绑定。";
+            return reading;
+        })){
+            Check(f.Owner.AudioControlsAvailable&&String.IsNullOrEmpty(f.Owner.GetFeedback().AudioFailure),"ambiguous speaker hint does not trigger red audio reconcile lock or disable controls");
+            var page=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.Audio},false);
+            var speaker=page.Find(delegate(PopupControl c){return c.Id==100;});
+            var headset=page.Find(delegate(PopupControl c){return c.Id==101;});
+            var mic=page.Find(delegate(PopupControl c){return c.Id==102;});
+            var volume=page.Find(delegate(PopupControl c){return c.Id==240;});
             Check(!speaker.Enabled&&speaker.Detail!=null&&speaker.Detail.Contains("音频设置")&&speaker.Detail.Contains("绑定"),"unresolved speaker details explain how to bind an endpoint");
+            Check(headset!=null&&headset.Enabled&&mic!=null&&mic.Enabled&&volume!=null&&volume.Enabled,"headset, microphone and output volume remain interactive when only speaker is unbound");
+        }
+        using(var f=new Fixture(null,delegate{
+            return new AudioReading {OperationSucceeded=false,Error="打开音频接口失败 (0x80070490)",TimestampUtc=DateTime.UtcNow};
+        })){
+            Check(!f.Owner.AudioControlsAvailable&&f.Owner.GetFeedback().AudioFailure=="音频状态未确认，控制暂时停用","genuine WASAPI read failure still locks unconfirmed audio controls");
         }
     }
     static void AudioCards(){

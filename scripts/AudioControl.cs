@@ -31,6 +31,7 @@ namespace AtkBattery {
         public string CommunicationsOutputId;
         public bool OutputRolesDiffer;
         public bool OperationSucceeded;
+        internal bool HasOperationalError { get; set; }
         public bool OutcomeUnknown;
         public int? OutputVolumePercent;
         public string VolumeEndpointId;
@@ -96,7 +97,9 @@ namespace AtkBattery {
             return OnAudioThread(delegate {
                 using (var session = new AudioSession()) {
                     var result = ReadCore(session);
-                    result.OperationSucceeded = String.IsNullOrEmpty(result.Error);
+                    // Role-selection ambiguity notes (e.g. multiple unbound speakers/HDMI outputs)
+                    // are diagnostic hints for status.json, not WASAPI read failures.
+                    result.OperationSucceeded = !result.HasOperationalError;
                     return result;
                 }
             });
@@ -340,7 +343,7 @@ namespace AtkBattery {
                     bool mute;
                     Check(((IAudioEndpointVolume)volumeObject).GetMute(out mute), "读取麦克风静音状态");
                     result.MicrophoneMuted = mute;
-                } catch (Exception ex) { result.Error = AddError(result.Error, Describe(ex)); }
+                } catch (Exception ex) { result.MicrophoneMuted = null; result.Error = AddError(result.Error, Describe(ex)); }
                 finally { ReleaseCom(volumeObject); ReleaseCom(device); }
             }
             return result;

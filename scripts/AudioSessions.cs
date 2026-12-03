@@ -165,7 +165,7 @@ namespace AtkBattery {
                 using (var session = new AudioSession()) {
                     var result = ReadCore(session);
                     PopulateActiveSessions(session, result);
-                    result.OperationSucceeded = String.IsNullOrEmpty(result.Error);
+                    result.OperationSucceeded = !result.HasOperationalError;
                     return result;
                 }
             });
@@ -194,9 +194,9 @@ namespace AtkBattery {
                         after.OperationSucceeded = false;
                     } else if (matched == 0) {
                         after.SessionNotice = "该应用刚停止发声，列表已刷新。";
-                        after.OperationSucceeded = String.IsNullOrEmpty(after.Error);
+                        after.OperationSucceeded = !after.HasOperationalError;
                     } else {
-                        after.OperationSucceeded = String.IsNullOrEmpty(after.Error);
+                        after.OperationSucceeded = !after.HasOperationalError;
                     }
                     return after;
                 }
@@ -226,9 +226,9 @@ namespace AtkBattery {
                         after.OperationSucceeded = false;
                     } else if (matched == 0) {
                         after.SessionNotice = "该应用刚停止发声，列表已刷新。";
-                        after.OperationSucceeded = String.IsNullOrEmpty(after.Error);
+                        after.OperationSucceeded = !after.HasOperationalError;
                     } else {
-                        after.OperationSucceeded = String.IsNullOrEmpty(after.Error);
+                        after.OperationSucceeded = !after.HasOperationalError;
                     }
                     return after;
                 }

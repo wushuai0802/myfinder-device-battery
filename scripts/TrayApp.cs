@@ -2575,6 +2575,7 @@ namespace AtkBatteryTray {
             refresh.Start();
         }
         protected override void ExitThreadCore() {
+            if(persistStatus&&!systemShuttingDown){try{DeviceSettings.FlushLoadedConfiguration();}catch(Exception){SafeDiagnostic.Transition("settings","exit_flush_failed");}}
             if(sessionEndingHandler!=null){try{Microsoft.Win32.SystemEvents.SessionEnding-=sessionEndingHandler;}catch(Exception){}sessionEndingHandler=null;}
             if(updates!=null)updates.Dispose();
             if(feedbackChecks!=null)feedbackChecks.Dispose();if(feedbackDialog!=null&&!feedbackDialog.IsDisposed)feedbackDialog.Close();

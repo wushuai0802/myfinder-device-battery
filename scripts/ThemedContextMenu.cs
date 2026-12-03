@@ -14,8 +14,33 @@ namespace AtkBatteryTray {
         static Font normalMenuFont;
         static Font largeMenuFont;
 
+        static readonly IntPtr HwndTopMost = new IntPtr(-1);
+        const uint SwpNoSize = 0x0001;
+        const uint SwpNoMove = 0x0002;
+        const uint SwpNoActivate = 0x0010;
+        const uint SwpNoOwnerZOrder = 0x0200;
+        const uint GaRoot = 2;
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct NativeRect { public int Left, Top, Right, Bottom; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct NativePoint { public int X, Y; }
+
         [DllImport("dwmapi.dll", PreserveSig = true)]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+        [DllImport("user32.dll")]
+        static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr WindowFromPoint(NativePoint point);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+        [DllImport("user32.dll")]
+        static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
 
         static Font MenuFontFor(bool large) {
             if (large) {
@@ -44,9 +69,88 @@ namespace AtkBatteryTray {
             menu.Renderer = SharedRenderer;
             menu.Opening -= HandleSubMenuOpening;
             menu.Opening += HandleSubMenuOpening;
+            menu.Opened -= HandleTopLevelMenuOpened;
+            menu.Opened += HandleTopLevelMenuOpened;
             menu.HandleCreated -= HandleSubMenuHandleCreated;
             menu.HandleCreated += HandleSubMenuHandleCreated;
             SyncMenuTheme(menu);
+        }
+
+        internal static Point ComputeSafeTopLevelLocation(
+            Rectangle menuBounds,
+            Point cursorPos,
+            Rectangle screenBounds,
+            Rectangle workArea,
+            Rectangle? detectedTopBar,
+            bool openedNearCursor) {
+            int minX = workArea.Left + 2;
+            int maxX = Math.Max(minX, workArea.Right - menuBounds.Width - 2);
+            int targetX = Math.Max(minX, Math.Min(menuBounds.Left, maxX));
+
+            int hardTop = workArea.Top + 2;
+            int minY = hardTop;
+            if (detectedTopBar.HasValue) {
+                Rectangle bar = detectedTopBar.Value;
+                if (bar.Height > 0 && bar.Height <= 96 && bar.Width >= screenBounds.Width / 2 && Math.Abs(bar.Top - screenBounds.Top) <= 8) {
+                    minY = Math.Max(minY, bar.Bottom + 4);
+                }
+            }
+            if (openedNearCursor && cursorPos.Y >= screenBounds.Top && cursorPos.Y - screenBounds.Top <= 48 && menuBounds.Top <= cursorPos.Y + 2) {
+                // Top-edge docks/Finder bars (e.g. MyDockFinder) may not shrink WorkingArea.Top;
+                // ensure a menu opened from a top-strip icon starts below the icon strip.
+                minY = Math.Max(minY, cursorPos.Y + 16);
+            }
+            int fitBottomMaxY = Math.Max(hardTop, workArea.Bottom - menuBounds.Height - 4);
+            int effectiveMinY = Math.Min(minY, fitBottomMaxY);
+            int targetY = Math.Max(effectiveMinY, Math.Min(menuBounds.Top, fitBottomMaxY));
+            return new Point(targetX, targetY);
+        }
+
+        static Rectangle? TryDetectTopBarBounds(IntPtr menuHwnd, Point cursorPos, Rectangle screenBounds) {
+            if (cursorPos.Y < screenBounds.Top || cursorPos.Y - screenBounds.Top > 96) return null;
+            int probeX = Math.Max(screenBounds.Left + 4, Math.Min(cursorPos.X, screenBounds.Right - 4));
+            foreach (int probeY in new[] { screenBounds.Top + 2, cursorPos.Y }) {
+                try {
+                    IntPtr hit = WindowFromPoint(new NativePoint { X = probeX, Y = probeY });
+                    if (hit == IntPtr.Zero) continue;
+                    IntPtr root = GetAncestor(hit, GaRoot);
+                    if (root == IntPtr.Zero) root = hit;
+                    if (root == menuHwnd) continue;
+                    NativeRect nr;
+                    if (!GetWindowRect(root, out nr)) continue;
+                    var rect = new Rectangle(nr.Left, nr.Top, nr.Right - nr.Left, nr.Bottom - nr.Top);
+                    if (rect.Height > 0 && rect.Height <= 96 && rect.Width >= screenBounds.Width / 2 && Math.Abs(rect.Top - screenBounds.Top) <= 8) {
+                        return rect;
+                    }
+                } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "topbar_probe:" + ex.GetType().Name); }
+            }
+            return null;
+        }
+
+        static void HandleTopLevelMenuOpened(object sender, EventArgs e) {
+            var menu = sender as ContextMenuStrip;
+            if (menu == null || menu.IsDisposed || !menu.IsHandleCreated) return;
+            try {
+                Point cursor = Cursor.Position;
+                Rectangle menuBounds = menu.Bounds;
+                bool nearCursor = Math.Abs(menuBounds.Top - cursor.Y) <= 56 &&
+                    cursor.X >= menuBounds.Left - 64 && cursor.X <= menuBounds.Right + 64;
+                Point anchor = nearCursor ? cursor : menuBounds.Location;
+                Screen screen = Screen.FromPoint(anchor);
+                Rectangle workArea = TrayPanelPlacement.WorkingArea(screen);
+                Rectangle? topBar = nearCursor ? TryDetectTopBarBounds(menu.Handle, cursor, screen.Bounds) : null;
+                Point safe = ComputeSafeTopLevelLocation(menuBounds, cursor, screen.Bounds, workArea, topBar, nearCursor);
+                uint flags = SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder;
+                if (safe.X == menuBounds.Left && safe.Y == menuBounds.Top) flags |= SwpNoMove;
+                SetWindowPos(menu.Handle, HwndTopMost, safe.X, safe.Y, 0, 0, flags);
+                menu.BeginInvoke((MethodInvoker)delegate {
+                    if (!menu.IsDisposed && menu.Visible && menu.IsHandleCreated) {
+                        try {
+                            SetWindowPos(menu.Handle, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder);
+                        } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "topmost_reassert:" + ex.GetType().Name); }
+                    }
+                });
+            } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "opened_clamp:" + ex.GetType().Name); }
         }
 
         static void ApplyWin11Corners(IntPtr hwnd) {

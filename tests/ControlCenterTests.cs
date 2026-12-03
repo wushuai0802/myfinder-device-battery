@@ -1197,6 +1197,162 @@ static class ControlCenterTests {
         }
     }
 
+    static void Beta8HotfixLayoutMenuAndSettingsPersistence() {
+        // 1. Settings persistence guard: UseTransientConfiguration never leaks via SaveConfigurationIfLoaded;
+        //    DataDirectoryOverride + FlushLoadedConfiguration persists in-memory settings across self-update handoff;
+        //    LoadBindings recovers duplicate device IDs and malformed sub-objects without wiping SpeakerEndpointId/Theme.
+        string sandboxDir = Path.Combine(output, "beta8-settings-sandbox-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(sandboxDir);
+        string prevOverride = DeviceSettings.DataDirectoryOverride;
+        try {
+            DeviceSettings.DataDirectoryOverride = sandboxDir;
+            var realCfg = new AudioBindings {
+                Theme = "dark",
+                ThemeStyle = "ocean",
+                SpeakerEndpointId = "{render}.real-speaker",
+                HeadsetEndpointId = "{render}.real-headset",
+                SkinPluginAutoStart = true
+            };
+            realCfg.TaskbarOverlay.Enabled = true;
+            DeviceSettings.SaveConfiguration(realCfg);
+            Check(!DeviceSettings.UsingTransientConfiguration && File.Exists(DeviceSettings.SettingsPath), "SaveConfiguration writes to isolated DataDirectoryOverride");
+
+            // Simulate external deletion/staleness before self-update handoff, then FlushLoadedConfiguration restores it
+            File.Delete(DeviceSettings.SettingsPath);
+            Check(DeviceSettings.FlushLoadedConfiguration() && File.Exists(DeviceSettings.SettingsPath), "FlushLoadedConfiguration re-persists live in-memory settings before update exit");
+            var flushed = DeviceSettings.LoadBindings(DeviceSettings.SettingsPath);
+            Check(flushed.SpeakerEndpointId == "{render}.real-speaker" && flushed.TaskbarOverlay.Enabled && flushed.SkinPluginAutoStart && flushed.Theme == "dark",
+                "Flushed configuration retains SpeakerEndpointId, TaskbarOverlay.Enabled, SkinPluginAutoStart, and Theme");
+
+            // Transient configuration must never overwrite disk via SaveConfigurationIfLoaded
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { Theme = "light", SpeakerEndpointId = null });
+            Check(DeviceSettings.UsingTransientConfiguration, "UseTransientConfiguration sets UsingTransientConfiguration");
+            Check(!DeviceSettings.SaveConfigurationIfLoaded(new AudioBindings { Theme = "light" }) && !DeviceSettings.FlushLoadedConfiguration(),
+                "SaveConfigurationIfLoaded and FlushLoadedConfiguration refuse to clobber disk while transient");
+            var preservedOnDisk = DeviceSettings.LoadBindings(DeviceSettings.SettingsPath);
+            Check(preservedOnDisk.SpeakerEndpointId == "{render}.real-speaker" && preservedOnDisk.TaskbarOverlay.Enabled,
+                "Disk audio-settings.json remains untouched after transient test mutations");
+
+            // LoadBindings resilience against duplicate HiddenDeviceIds/DeviceOrder and malformed sub-object JSON
+            string resilientFile = Path.Combine(sandboxDir, "resilient-settings.json");
+            File.WriteAllText(resilientFile,
+                "{\"SchemaVersion\":1,\"Theme\":\"dark\",\"SpeakerEndpointId\":\"{render}.spk\",\"HiddenDeviceIds\":[\"dev-a\",\"dev-a\",\"\"],\"DeviceOrder\":[\"dev-b\",\"dev-b\"],\"TaskbarOverlay\":\"corrupt\",\"DesktopWidget\":123}",
+                System.Text.Encoding.UTF8);
+            var resilientLoaded = DeviceSettings.LoadBindings(resilientFile);
+            Check(resilientLoaded.Theme == "dark" && resilientLoaded.SpeakerEndpointId == "{render}.spk" &&
+                  resilientLoaded.HiddenDeviceIds.Count == 1 && resilientLoaded.DeviceOrder.Count == 1 &&
+                  resilientLoaded.TaskbarOverlay != null && resilientLoaded.DesktopWidget != null,
+                "LoadBindings deduplicates device lists and strips malformed sub-objects without resetting user settings");
+        } finally {
+            DeviceSettings.DataDirectoryOverride = prevOverride;
+        }
+
+        // 2. Top-bar / MyDockFinder menu anti-occlusion clamping
+        Rectangle screen = new Rectangle(0, 0, 2560, 1440);
+        Rectangle workFull = new Rectangle(0, 0, 2560, 1400);
+        Rectangle myDockTopBar = new Rectangle(0, 0, 2560, 30);
+        Point safeWithBar = ThemedContextMenu.ComputeSafeTopLevelLocation(
+            new Rectangle(1760, 17, 196, 310),
+            new Point(1842, 17),
+            screen,
+            workFull,
+            myDockTopBar,
+            true);
+        Check(safeWithBar.Y >= 34 && safeWithBar.X == 1760, "Top-bar detection shifts tray context menu below 30px MyDockFinder bar");
+
+        Point safeFallback = ThemedContextMenu.ComputeSafeTopLevelLocation(
+            new Rectangle(1760, 17, 196, 310),
+            new Point(1842, 17),
+            screen,
+            workFull,
+            null,
+            true);
+        Check(safeFallback.Y >= 33, "Cursor top-strip fallback prevents menu occlusion even when layered top bar is click-through");
+
+        Point programmatic = ThemedContextMenu.ComputeSafeTopLevelLocation(
+            new Rectangle(80, 80, 196, 310),
+            new Point(1842, 17),
+            screen,
+            workFull,
+            myDockTopBar,
+            false);
+        Check(programmatic.X == 80 && programmatic.Y == 80, "Programmatic menu location away from top bar is preserved");
+
+        Point tallOnShortScreen = ThemedContextMenu.ComputeSafeTopLevelLocation(
+            new Rectangle(500, 10, 196, 380),
+            new Point(520, 10),
+            new Rectangle(0, 0, 1280, 420),
+            new Rectangle(0, 0, 1280, 400),
+            new Rectangle(0, 0, 1280, 48),
+            true);
+        Check(tallOnShortScreen.Y >= 2 && tallOnShortScreen.Y + 380 <= 398, "Tall menu on short workArea never overflows below workArea.Bottom");
+
+        // 3. Mute buttons non-clipping & Placement 3 cards centered custom-paint at 100% and 200% DPI + visual screenshots
+        string shotDir = Path.Combine(output, "screenshots");
+        Directory.CreateDirectory(shotDir);
+        var prevDpi = DialogDpi.DeviceDpiReader;
+        try {
+            foreach (int dpi in new[] { 96, 192 }) {
+                DialogDpi.DeviceDpiReader = delegate { return dpi; };
+                using (var f = new Fixture("ocean", "light"))
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                    form.Opacity = 0;
+                    form.Size = dpi == 192 ? new Size(1840, 1360) : new Size(980, 760);
+                    form.Show();
+                    Application.DoEvents();
+
+                    var mute1h = form.Controls.Find("DeviceMuteButton", true)[0];
+                    var mutePerm = form.Controls.Find("DevicePermanentMuteButton", true)[0];
+                    var muteFlow = mute1h.Parent;
+                    var muteRow = muteFlow != null ? muteFlow.Parent : null;
+                    Check(muteFlow != null && muteRow != null, "Device mute buttons sit inside flow container and setting row at DPI " + dpi);
+                    Check(muteFlow.Top >= 4 && muteFlow.Bottom <= muteRow.ClientSize.Height,
+                        "Device mute button container is vertically centered without negative Top or bottom clipping at DPI " + dpi +
+                        " (Top=" + muteFlow.Top + ", Bottom=" + muteFlow.Bottom + ", RowH=" + muteRow.ClientSize.Height + ")");
+                    Check(mute1h.Height >= (dpi == 192 ? 56 : 28) && mutePerm.Right <= muteFlow.ClientSize.Width + 2 && mute1h.Top == mutePerm.Top,
+                        "Both mute buttons fit horizontally/vertically with identical Top baseline inside muteFlow at DPI " + dpi);
+
+                    if (dpi == 96) {
+                        var detailCard = muteRow.Parent;
+                        if (detailCard != null && detailCard.Width > 0 && detailCard.Height > 0) {
+                            using (var bmp = new Bitmap(detailCard.Width, detailCard.Height)) {
+                                detailCard.DrawToBitmap(bmp, new Rectangle(0, 0, detailCard.Width, detailCard.Height));
+                                bmp.Save(Path.Combine(shotDir, "cc-beta8-devices-mute-light.png"), ImageFormat.Png);
+                            }
+                        }
+                    }
+
+                    form.SelectPage(ControlCenterPage.Placement);
+                    Application.DoEvents();
+                    var card0 = form.Controls.Find("PlacementOptionCard-0", true);
+                    var card1 = form.Controls.Find("PlacementOptionCard-1", true);
+                    var card2 = form.Controls.Find("PlacementOptionCard-2", true);
+                    Check(card0.Length == 1 && card1.Length == 1 && card2.Length == 1, "Placement page renders all 3 custom-painted PlacementOptionCard controls at DPI " + dpi);
+                    Check(card0[0].Cursor == NativeDisplay.HandCursor && card0[0].AccessibleRole == AccessibleRole.RadioButton,
+                        "PlacementOptionCard uses NativeDisplay.HandCursor and RadioButton accessible role");
+
+                    if (dpi == 96) {
+                        using (var bmp = new Bitmap(form.Width, form.Height)) {
+                            form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                            bmp.Save(Path.Combine(shotDir, "cc-beta8-placement-light.png"), ImageFormat.Png);
+                        }
+                        typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(card1[0], new object[] { EventArgs.Empty });
+                        Application.DoEvents();
+                        Check((int)Field(form, "selectedPlacementCard") == 1, "Clicking PlacementOptionCard-1 switches active placement tab to DesktopWidget");
+                        typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(card2[0], new object[] { EventArgs.Empty });
+                        Application.DoEvents();
+                        Check((int)Field(form, "selectedPlacementCard") == 2, "Clicking PlacementOptionCard-2 switches active placement tab to TaskbarOverlay");
+                    }
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+            }
+        } finally {
+            DialogDpi.DeviceDpiReader = prevDpi;
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -1217,6 +1373,7 @@ static class ControlCenterTests {
         Run("audio output global hotkeys: spec, manager, toggle/direct switch, and Control Center UI", AudioOutputGlobalHotkeys);
         Run("high-DPI 150%/200% scaling and dynamic DPI change", HighDpiScalingAndDynamicSwitch);
         Run("converged dashboard dual-view, dual-level reminders, and anti-black-corner polish", ConvergedDashboardDualViewAndPolish);
+        Run("beta.8 hotfix: mute row centering, centered placement cards, top-bar menu clamp, and settings persistence", Beta8HotfixLayoutMenuAndSettingsPersistence);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

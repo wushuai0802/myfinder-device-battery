@@ -3276,48 +3276,68 @@ namespace AtkBatteryTray {
             if (rightControl != null) {
                 row.Controls.Add(rightControl);
                 var segs = rightControl as ControlCenterSegments;
-                int initialRightW = rightControl.Width;
+                bool isAutoFlow = rightControl is FlowLayoutPanel && rightControl.AutoSize;
+                if (isAutoFlow) rightControl.PerformLayout();
+                Size initialPref = isAutoFlow ? rightControl.GetPreferredSize(Size.Empty) : rightControl.Size;
+                int initialRightW = initialPref.Width > 0 ? initialPref.Width : rightControl.Width;
+                if (isAutoFlow && initialPref.Width > 0 && initialPref.Height > 0) rightControl.Size = initialPref;
                 int minTextPx = S(minTextWidth);
+                bool inPosition = false;
                 Action position = delegate {
+                    if (inPosition) return;
                     int cw = row.ClientSize.Width;
                     if (cw <= 0) return;
-                    int naturalW = segs != null ? segs.NaturalWidth : initialRightW;
-                    bool shouldStack = preferStacked || (cw - naturalW - S(28) < minTextPx && naturalW > S(130));
-                    if (shouldStack) {
-                        int maxW = Math.Max(S(120), cw - S(20));
-                        if (segs != null) segs.FitMaxWidth(maxW);
-                        else rightControl.Width = Math.Min(initialRightW, maxW);
-                        int ctrlTop = S(String.IsNullOrEmpty(subtitle) ? 40 : 58);
-                        int desiredH = ctrlTop + rightControl.Height + S(12);
-                        if (row.Height != desiredH) row.Height = desiredH;
-                        titleLbl.Location = new Point(S(10), S(10));
-                        titleLbl.MaximumSize = new Size(maxW, S(24));
-                        if (subLbl != null) {
-                            subLbl.Location = new Point(S(10), S(32));
-                            subLbl.MaximumSize = new Size(maxW, S(20));
+                    inPosition = true;
+                    try {
+                        if (isAutoFlow) rightControl.PerformLayout();
+                        Size curPref = isAutoFlow ? rightControl.GetPreferredSize(Size.Empty) : rightControl.Size;
+                        int autoW = curPref.Width > 0 ? curPref.Width : initialRightW;
+                        int autoH = curPref.Height > 0 ? curPref.Height : rightControl.Height;
+                        int naturalW = segs != null ? segs.NaturalWidth : (isAutoFlow ? autoW : initialRightW);
+                        bool shouldStack = preferStacked || (cw - naturalW - S(28) < minTextPx && naturalW > S(130));
+                        if (shouldStack) {
+                            int maxW = Math.Max(S(120), cw - S(20));
+                            if (segs != null) segs.FitMaxWidth(maxW);
+                            else if (isAutoFlow) rightControl.Size = new Size(Math.Min(autoW, maxW), autoH);
+                            else rightControl.Width = Math.Min(initialRightW, maxW);
+                            int ctrlTop = S(String.IsNullOrEmpty(subtitle) ? 40 : 58);
+                            int desiredH = ctrlTop + rightControl.Height + S(12);
+                            if (row.Height != desiredH) row.Height = desiredH;
+                            titleLbl.Location = new Point(S(10), S(10));
+                            titleLbl.MaximumSize = new Size(maxW, S(24));
+                            if (subLbl != null) {
+                                subLbl.Location = new Point(S(10), S(32));
+                                subLbl.MaximumSize = new Size(maxW, S(20));
+                            }
+                            rightControl.Location = new Point(S(10), ctrlTop);
+                        } else {
+                            if (segs != null) segs.FitMaxWidth(naturalW);
+                            else if (isAutoFlow) { if (rightControl.Width != autoW || rightControl.Height != autoH) rightControl.Size = new Size(autoW, autoH); }
+                            else if (rightControl.Width != initialRightW) rightControl.Width = initialRightW;
+                            int targetRowH = Math.Max(singleRowH, rightControl.Height + S(12));
+                            if (row.Height != targetRowH) row.Height = targetRowH;
+                            titleLbl.Location = new Point(S(10), S(String.IsNullOrEmpty(subtitle) ? 17 : 11));
+                            int minRx = Math.Min(S(160), minTextPx + S(18));
+                            int rx = Math.Max(minRx, cw - rightControl.Width - S(10));
+                            if (segs != null && rx + rightControl.Width > cw - S(10)) {
+                                segs.FitMaxWidth(Math.Max(S(100), cw - rx - S(10)));
+                                rx = Math.Max(minRx, cw - rightControl.Width - S(10));
+                            }
+                            int ry = Math.Max(S(4), (row.Height - rightControl.Height) / 2);
+                            rightControl.Location = new Point(rx, ry);
+                            int maxTextW = Math.Max(S(92), rx - S(18));
+                            titleLbl.MaximumSize = new Size(maxTextW, S(24));
+                            if (subLbl != null) {
+                                subLbl.Location = new Point(S(10), S(34));
+                                subLbl.MaximumSize = new Size(maxTextW, S(20));
+                            }
                         }
-                        rightControl.Location = new Point(S(10), ctrlTop);
-                    } else {
-                        if (segs != null) segs.FitMaxWidth(naturalW);
-                        else if (rightControl.Width != initialRightW) rightControl.Width = initialRightW;
-                        if (row.Height != singleRowH) row.Height = singleRowH;
-                        titleLbl.Location = new Point(S(10), S(String.IsNullOrEmpty(subtitle) ? 17 : 11));
-                        int minRx = Math.Min(S(160), minTextPx + S(18));
-                        int rx = Math.Max(minRx, cw - rightControl.Width - S(10));
-                        if (segs != null && rx + rightControl.Width > cw - S(10)) {
-                            segs.FitMaxWidth(Math.Max(S(100), cw - rx - S(10)));
-                            rx = Math.Max(minRx, cw - rightControl.Width - S(10));
-                        }
-                        rightControl.Location = new Point(rx, (row.Height - rightControl.Height) / 2);
-                        int maxTextW = Math.Max(S(92), rx - S(18));
-                        titleLbl.MaximumSize = new Size(maxTextW, S(24));
-                        if (subLbl != null) {
-                            subLbl.Location = new Point(S(10), S(34));
-                            subLbl.MaximumSize = new Size(maxTextW, S(20));
-                        }
+                    } finally {
+                        inPosition = false;
                     }
                 };
                 row.Resize += delegate { position(); };
+                rightControl.SizeChanged += delegate { position(); };
                 position();
             }
             return row;
@@ -4096,7 +4116,7 @@ namespace AtkBatteryTray {
                     unmuteBtn.Name = "DeviceMuteButton";
                     muteCtrl = unmuteBtn;
                 } else {
-                    var muteBtns = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
+                    var muteBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
                     var mute1hBtn = CreateActionButton("静音 1 小时", delegate {
                         owner.MuteDeviceNotifications(item.Key, TimeSpan.FromHours(1));
                         ShowNotice("已静音「" + item.Name + "」提醒 1 小时");
@@ -4109,6 +4129,7 @@ namespace AtkBatteryTray {
                         ShowNotice("已永久静音「" + item.Name + "」的电量提醒");
                     });
                     mutePermBtn.Name = "DevicePermanentMuteButton";
+                    mutePermBtn.Margin = Padding.Empty;
                     muteBtns.Controls.Add(mute1hBtn);
                     muteBtns.Controls.Add(mutePermBtn);
                     muteCtrl = muteBtns;
@@ -4294,7 +4315,7 @@ namespace AtkBatteryTray {
             var root = CreatePageRoot("显示位置", "选择在系统托盘、桌面悬浮胶囊或任务栏旁查看外设电量", pluginsJumpBtn);
             var pref = DeviceSettings.Current;
 
-            var cardsGrid = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, RowCount = 1, Height = S(124), BackColor = palette.WindowBackground, Margin = Sp(0, 0, 0, 14) };
+            var cardsGrid = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, RowCount = 1, Height = S(128), BackColor = palette.WindowBackground, Margin = Sp(0, 0, 0, 14) };
             cardsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
             cardsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
             cardsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34f));
@@ -4303,10 +4324,10 @@ namespace AtkBatteryTray {
             bool trayFallbackVisible = trayHidden && TrayVisibilityPolicy.ShouldShowTrayIcon(pref, owner.TaskbarOverlayStatusCode);
             string trayTag = !trayHidden ? "已启用" : (trayFallbackVisible ? "临时恢复" : "已隐藏");
             var trayTone = !trayHidden ? ControlCenterBadgeTone.Positive : (trayFallbackVisible ? ControlCenterBadgeTone.Accent : ControlCenterBadgeTone.Muted);
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(0, "托盘图标", "通知区域显示电量数字，点击打开主面板", trayTag, trayTone), 0, 0);
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(1, "桌面小组件", "悬浮电量胶囊、全壁纸贴边隐藏与全屏防打扰", pref.DesktopWidget.Enabled ? "已启用" : "未启用", pref.DesktopWidget.Enabled ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted), 1, 0);
+            cardsGrid.Controls.Add(CreatePlacementOptionCard(0, "托盘图标", "通知区显示电量，点击打开主面板", trayTag, trayTone), 0, 0);
+            cardsGrid.Controls.Add(CreatePlacementOptionCard(1, "桌面小组件", "悬浮电量胶囊，支持贴边与防打扰", pref.DesktopWidget.Enabled ? "已启用" : "未启用", pref.DesktopWidget.Enabled ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted), 1, 0);
             bool tbOn = pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled;
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(2, "任务栏电量", "在任务栏通知区旁以无焦点层直接显示电量（支持顶/底/侧边）", tbOn ? "已启用 · 实验" : "未启用 · 实验", tbOn ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Accent), 2, 0);
+            cardsGrid.Controls.Add(CreatePlacementOptionCard(2, "任务栏电量", "任务栏旁直接显示（顶/底/侧边）", tbOn ? "已启用 · 实验" : "未启用 · 实验", tbOn ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Accent), 2, 0);
 
             var detailCard = CreateCard(new Padding(16, 14, 16, 16));
             detailCard.Dock = DockStyle.Top;
@@ -5078,47 +5099,188 @@ namespace AtkBatteryTray {
             return panel;
         }
 
-        Control CreatePlacementOptionCard(int mode, string title, string desc, string tag, ControlCenterBadgeTone tone) {
-            bool active = selectedPlacementCard == mode;
-            bool hoveredCard = false;
-            float cardScale = uiScale;
-            var card = new Panel {
-                Dock = DockStyle.Fill,
-                Margin = Sp(mode == 0 ? 0 : 6, 0, mode == 2 ? 0 : 6, 0),
-                BackColor = palette.WindowBackground,
-                Cursor = NativeCursors.Hand
-            };
-            card.MouseEnter += delegate { hoveredCard = true; card.Invalidate(); };
-            card.MouseLeave += delegate { hoveredCard = false; card.Invalidate(); };
-            card.Paint += delegate(object sender, PaintEventArgs e) {
+        sealed class PlacementOptionCard : Control {
+            readonly ThemePalette palette;
+            readonly bool dark;
+            readonly bool active;
+            readonly string title;
+            readonly string desc;
+            readonly string tag;
+            readonly ControlCenterBadgeTone tone;
+            readonly Font titleFont;
+            readonly Font descFont;
+            readonly Font tagBoldFont;
+            readonly Color secondaryColor;
+            readonly float cardScale;
+            bool hovered;
+
+            internal PlacementOptionCard(
+                int mode,
+                string cardTitle,
+                string cardDesc,
+                string cardTag,
+                ControlCenterBadgeTone badgeTone,
+                bool isActive,
+                ThemePalette pal,
+                bool isDark,
+                Font boldF,
+                Font subF,
+                Font subBoldF,
+                Color secColor,
+                float scale) {
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.UserPaint | ControlStyles.Selectable, true);
+                Name = "PlacementOptionCard-" + mode;
+                Dock = DockStyle.Fill;
+                BackColor = pal.WindowBackground;
+                Cursor = NativeCursors.Hand;
+                TabStop = true;
+                AccessibleRole = AccessibleRole.RadioButton;
+                AccessibleName = cardTitle + "（" + cardTag + "）";
+                AccessibleDescription = cardDesc;
+                palette = pal;
+                dark = isDark;
+                active = isActive;
+                title = cardTitle ?? "";
+                desc = cardDesc ?? "";
+                tag = cardTag ?? "";
+                tone = badgeTone;
+                titleFont = boldF;
+                descFont = subF;
+                tagBoldFont = subBoldF;
+                secondaryColor = secColor;
+                cardScale = scale > 0.1f ? scale : 1f;
+            }
+
+            protected override void OnMouseEnter(EventArgs e) {
+                base.OnMouseEnter(e);
+                hovered = true;
+                Invalidate();
+            }
+
+            protected override void OnMouseLeave(EventArgs e) {
+                base.OnMouseLeave(e);
+                hovered = false;
+                Invalidate();
+            }
+
+            protected override void OnKeyDown(KeyEventArgs e) {
+                base.OnKeyDown(e);
+                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) {
+                    e.Handled = true;
+                    OnClick(EventArgs.Empty);
+                }
+            }
+
+            protected override void OnPaint(PaintEventArgs e) {
                 var g = e.Graphics;
                 g.Clear(palette.WindowBackground);
+                float scale = ControlCenterTokens.ScaleFor(this, cardScale);
+                Color cardFill = hovered && !active && !VisualDesign.HighContrast ? palette.RaisedSurface : palette.Card;
+
                 var st = g.Save();
-                g.ScaleTransform(cardScale, cardScale);
+                g.ScaleTransform(scale, scale);
                 try {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    float lw = card.Width / cardScale, lh = card.Height / cardScale;
+                    float lw = Math.Max(20f, Width / scale);
+                    float lh = Math.Max(20f, Height / scale);
                     var r = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                    Color fill = hoveredCard && !active && !VisualDesign.HighContrast ? palette.RaisedSurface : palette.Card;
-                    CompactRenderer.Fill(g, r, fill, ControlCenterTokens.RadiusCard);
+                    CompactRenderer.Fill(g, r, cardFill, ControlCenterTokens.RadiusCard);
                     if (!VisualDesign.HighContrast && dark && active) {
                         using (var rim = new Pen(Color.FromArgb(24, 255, 255, 255), 1f)) g.DrawLine(rim, r.Left + 10, r.Top + 1, r.Right - 10, r.Top + 1);
                     }
                     using (var p = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, ControlCenterTokens.RadiusCard))
                     using (var pen = new Pen(active ? palette.Foreground : palette.Border, active ? 1.5f : 1f)) g.DrawPath(pen, p);
-                } finally { g.Restore(st); }
+                } finally {
+                    g.Restore(st);
+                }
+
+                int cw = ClientSize.Width;
+                int ch = ClientSize.Height;
+                int padX = Math.Max(8, (int)Math.Round(10f * scale));
+                int innerW = Math.Max(48, cw - padX * 2);
+
+                const TextFormatFlags titleFlags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+                const TextFormatFlags descFlags = TextFormatFlags.HorizontalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix;
+                const TextFormatFlags pillTextFlags = TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+
+                Size titleSz = TextRenderer.MeasureText(g, title, titleFont, new Size(innerW, (int)Math.Round(28f * scale)), titleFlags);
+                Size descSz = TextRenderer.MeasureText(g, desc, descFont, new Size(innerW, (int)Math.Round(44f * scale)), descFlags);
+
+                Color pillFill, pillFg, dotColor;
+                if (VisualDesign.HighContrast) {
+                    pillFill = SystemColors.Window;
+                    pillFg = SystemColors.WindowText;
+                    dotColor = SystemColors.Highlight;
+                } else if (tone == ControlCenterBadgeTone.Positive) {
+                    dotColor = ThemePalette.LevelColor(90, dark);
+                    pillFill = Color.FromArgb(dark ? 38 : 26, dotColor);
+                    pillFg = dark ? Color.FromArgb(148, 232, 184) : Color.FromArgb(20, 118, 68);
+                } else if (tone == ControlCenterBadgeTone.Accent) {
+                    dotColor = ThemePalette.LevelColor(40, dark);
+                    pillFill = Color.FromArgb(dark ? 34 : 24, dotColor);
+                    pillFg = dark ? Color.FromArgb(245, 206, 128) : Color.FromArgb(148, 92, 12);
+                } else {
+                    dotColor = palette.Muted;
+                    pillFill = hovered && !active ? palette.Card : palette.RaisedSurface;
+                    pillFg = secondaryColor;
+                }
+
+                Font pillFont = tone != ControlCenterBadgeTone.Muted ? tagBoldFont : descFont;
+                Size tagSz = TextRenderer.MeasureText(g, tag, pillFont, new Size(innerW, (int)Math.Round(24f * scale)), pillTextFlags);
+                bool showDot = !VisualDesign.HighContrast && tone != ControlCenterBadgeTone.Muted;
+                int dotPx = Math.Max(4, (int)Math.Round(6f * scale));
+                int dotGap = Math.Max(3, (int)Math.Round(4f * scale));
+                int pillPadX = Math.Max(8, (int)Math.Round(10f * scale));
+                int pillH = Math.Max(tagSz.Height + (int)Math.Round(4f * scale), (int)Math.Round(22f * scale));
+                int pillContentW = (showDot ? dotPx + dotGap : 0) + tagSz.Width;
+                int pillW = Math.Min(innerW, pillContentW + pillPadX * 2);
+
+                int gap1 = Math.Max(3, (int)Math.Round(6f * scale));
+                int gap2 = Math.Max(6, (int)Math.Round(10f * scale));
+                int totalH = titleSz.Height + gap1 + descSz.Height + gap2 + pillH;
+                int topY = Math.Max((int)Math.Round(8f * scale), (ch - totalH) / 2);
+
+                Color titleColor = VisualDesign.HighContrast ? SystemColors.WindowText : palette.Foreground;
+                Color descColor = VisualDesign.HighContrast ? SystemColors.WindowText : secondaryColor;
+
+                TextRenderer.DrawText(g, title, titleFont, new Rectangle(padX, topY, innerW, titleSz.Height + 2), titleColor, titleFlags);
+                int descY = topY + titleSz.Height + gap1;
+                TextRenderer.DrawText(g, desc, descFont, new Rectangle(padX, descY, innerW, descSz.Height + 2), descColor, descFlags);
+
+                int pillX = (cw - pillW) / 2;
+                int pillY = descY + descSz.Height + gap2;
+                var prevSmooth = g.SmoothingMode;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                try {
+                    var pillRect = new RectangleF(pillX, pillY, pillW, pillH);
+                    CompactRenderer.Fill(g, pillRect, pillFill, pillH / 2f);
+                    if (VisualDesign.HighContrast) {
+                        using (var hp = VisualDesign.RoundRect(pillRect.X, pillRect.Y, pillRect.Width, pillRect.Height, pillH / 2f))
+                        using (var hpen = new Pen(SystemColors.WindowText, 1f)) g.DrawPath(hpen, hp);
+                    }
+                    int contentStartX = pillX + Math.Max(4, (pillW - pillContentW) / 2);
+                    if (showDot) {
+                        using (var db = new SolidBrush(dotColor)) {
+                            g.FillEllipse(db, contentStartX, pillY + (pillH - dotPx) / 2f, dotPx, dotPx);
+                        }
+                        contentStartX += dotPx + dotGap;
+                    }
+                    TextRenderer.DrawText(g, tag, pillFont, new Rectangle(contentStartX - 1, pillY, tagSz.Width + 4, pillH), pillFg, pillTextFlags);
+                } finally {
+                    g.SmoothingMode = prevSmooth;
+                }
+            }
+        }
+
+        Control CreatePlacementOptionCard(int mode, string title, string desc, string tag, ControlCenterBadgeTone tone) {
+            bool active = selectedPlacementCard == mode;
+            var card = new PlacementOptionCard(mode, title, desc, tag, tone, active, palette, dark, boldFont, subFont, subBoldFont, secondary, uiScale) {
+                Margin = Sp(mode == 0 ? 0 : 6, 0, mode == 2 ? 0 : 6, 0)
             };
-            var lblT = new Label { Text = title, Font = boldFont, ForeColor = palette.Foreground, BackColor = Color.Transparent, AutoSize = true, Location = new Point(S(16), S(14)), Cursor = NativeCursors.Hand };
-            var lblD = new Label { Text = desc, Font = subFont, ForeColor = secondary, BackColor = Color.Transparent, MaximumSize = Sz(216, 42), AutoSize = true, Location = new Point(S(16), S(38)), Cursor = NativeCursors.Hand };
-            var badge = new ControlCenterBadge(tag, palette, dark, subFont, tone, false, true, uiScale) { Location = new Point(S(16), S(86)), Cursor = NativeCursors.Hand, SurfaceColor = palette.Card };
-            card.MouseEnter += delegate { badge.SurfaceColor = !active && !VisualDesign.HighContrast ? palette.RaisedSurface : palette.Card; badge.Invalidate(); };
-            card.MouseLeave += delegate { badge.SurfaceColor = palette.Card; badge.Invalidate(); };
-            EventHandler click = delegate {
+            card.Click += delegate {
                 if (selectedPlacementCard != mode) { selectedPlacementCard = mode; RebuildCurrentPage(); }
             };
-            card.Click += click; lblT.Click += click; lblD.Click += click; badge.Click += click;
-            card.Controls.Add(lblT); card.Controls.Add(lblD); card.Controls.Add(badge);
             return card;
         }
 
