@@ -1008,6 +1008,7 @@ namespace AtkBatteryTray {
                 contextMenu.Items.Add(disableItem);
                 contextMenu.Items.Add(new ToolStripSeparator());
                 contextMenu.Items.Add(exitItem);
+                ThemedContextMenu.SyncMenuTheme(contextMenu);
                 e.Cancel = false;
             };
         }

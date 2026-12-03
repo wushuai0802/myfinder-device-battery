@@ -410,6 +410,71 @@ static class SkinWidgetTests {
         try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch (IOException ex) { Console.Error.WriteLine("ipc temp cleanup: " + ex.Message); }
     }
 
+    static void ThemedPluginContextMenuRender() {
+        var prevDark = PluginContextMenu.DarkOverrideForTest;
+        var prevStyle = PluginContextMenu.StyleOverrideForTest;
+        try {
+            PluginContextMenu.StyleOverrideForTest = "graphite";
+            using (var menu = new ContextMenuStrip()) {
+                PluginContextMenu.Apply(menu);
+                var skinsSub = new ToolStripMenuItem("切换透明皮肤");
+                skinsSub.DropDownItems.Add(new ToolStripMenuItem("bento-glass") { Checked = true });
+                skinsSub.DropDownItems.Add(new ToolStripMenuItem("daylight-glass"));
+                skinsSub.DropDownItems.Add(new ToolStripMenuItem("mond-minimal"));
+                menu.Items.Add(skinsSub);
+                menu.Items.Add(new ToolStripMenuItem("重新加载皮肤"));
+                menu.Items.Add(new ToolStripMenuItem("打开自定义皮肤目录"));
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(new ToolStripMenuItem("锁定位置（鼠标穿透）") { Checked = true });
+                menu.Items.Add(new ToolStripMenuItem("总在最前"));
+                menu.Items.Add(new ToolStripMenuItem("归位并解锁"));
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(new ToolStripMenuItem("重连 MyFinder 本机接口"));
+                menu.Items.Add(new ToolStripMenuItem("退出透明皮肤插件"));
+
+                PluginContextMenu.DarkOverrideForTest = true;
+                PluginContextMenu.SyncMenuTheme(menu);
+                var subDrop = skinsSub.DropDown as ToolStripDropDownMenu;
+                Check(!menu.ShowImageMargin && menu.ShowCheckMargin, "root menu hides legacy image gutter and enables check margin");
+                Check(subDrop != null && !subDrop.ShowImageMargin && subDrop.ShowCheckMargin && ReferenceEquals(subDrop.Renderer, menu.Renderer),
+                    "submenu shares Fluent renderer without legacy image gutter");
+
+                menu.Show(new Point(-3000, -3000));
+                Application.DoEvents();
+                Bitmap darkShot = new Bitmap(Math.Max(1, menu.Width), Math.Max(1, menu.Height));
+                menu.DrawToBitmap(darkShot, new Rectangle(0, 0, menu.Width, menu.Height));
+                menu.Close();
+
+                PluginContextMenu.DarkOverrideForTest = false;
+                PluginContextMenu.SyncMenuTheme(menu);
+                menu.Show(new Point(-3000, -3000));
+                Application.DoEvents();
+                Bitmap lightShot = new Bitmap(Math.Max(1, menu.Width), Math.Max(1, menu.Height));
+                menu.DrawToBitmap(lightShot, new Rectangle(0, 0, menu.Width, menu.Height));
+                menu.Close();
+
+                int gap = 24, pad = 20;
+                int cw = pad * 2 + darkShot.Width + gap + lightShot.Width;
+                int ch = pad * 2 + Math.Max(darkShot.Height, lightShot.Height);
+                string outFile = Path.Combine(outputDir, "plugin-context-menu-dark-light.png");
+                using (var sheet = new Bitmap(cw, ch))
+                using (var g = Graphics.FromImage(sheet)) {
+                    using (var lb = new SolidBrush(Color.FromArgb(24, 26, 30))) g.FillRectangle(lb, 0, 0, cw / 2, ch);
+                    using (var rb = new SolidBrush(Color.FromArgb(238, 241, 246))) g.FillRectangle(rb, cw / 2, 0, cw - cw / 2, ch);
+                    g.DrawImageUnscaled(darkShot, pad, pad);
+                    g.DrawImageUnscaled(lightShot, pad + darkShot.Width + gap, pad);
+                    sheet.Save(outFile, ImageFormat.Png);
+                }
+                darkShot.Dispose();
+                lightShot.Dispose();
+                Check(File.Exists(outFile) && new FileInfo(outFile).Length > 1024, "rendered plugin Fluent context menu dark/light showcase");
+            }
+        } finally {
+            PluginContextMenu.DarkOverrideForTest = prevDark;
+            PluginContextMenu.StyleOverrideForTest = prevStyle;
+        }
+    }
+
     static void VisualShowcaseAndColdStartRender() {
         int rc = Program.RenderPreviewSheet(skinsDir, outputDir);
         string sheetFile = Path.Combine(outputDir, "phase2-skins-wallpapers-showcase.png");
@@ -470,6 +535,7 @@ static class SkinWidgetTests {
         Run("GetExtendedTcpTable PID port guard and live chunked SSE + 401 rotation", LoopbackPortGuardAndLiveSse);
         Run("LayeredSkinWindow click-through, Ctrl+LeftAlt unlock, WM_CANCELMODE, atomic settings", LayeredWindowClickThroughAndSettings);
         Run("named EventWaitHandle IPC reload, rescue, and graceful exit", NamedEventIpcReloadRescueExit);
+        Run("PluginContextMenu Fluent dark/light styling and submenu sync", ThemedPluginContextMenuRender);
         Run("multi-wallpaper 4-skin & cold-start/offline visual showcase", VisualShowcaseAndColdStartRender);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

@@ -487,6 +487,7 @@ namespace MyFinderSkinWidget {
         }
 
         void BuildContextMenu() {
+            PluginContextMenu.Apply(menu);
             menu.Opening += delegate {
                 menu.Items.Clear();
 
@@ -575,6 +576,7 @@ namespace MyFinderSkinWidget {
                 var exitItem = new ToolStripMenuItem("退出透明皮肤插件");
                 exitItem.Click += delegate { ExitThread(); };
                 menu.Items.Add(exitItem);
+                PluginContextMenu.SyncMenuTheme(menu);
             };
         }
 
