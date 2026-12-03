@@ -716,7 +716,7 @@ namespace AtkBatteryTray {
             int line=TextRenderer.MeasureText("A",Font,new Size(Int32.MaxValue,Int32.MaxValue),flags).Height;
             return Math.Max(1,(int)Math.Ceiling(size.Height/(double)Math.Max(1,line)));
         }
-        internal int PreferredNotesHeight(int width){return Math.Max(2,Math.Min(8,LineCountFor(width)))*LineHeight+4;}
+        internal int PreferredNotesHeight(int width){return Math.Max(2,Math.Min(14,LineCountFor(width)))*LineHeight+4;}
         void FormatLines(){
             if(!IsHandleCreated||theme.HighContrast)return;
             int start=SelectionStart,length=SelectionLength;SelectAll();

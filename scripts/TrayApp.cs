@@ -1254,6 +1254,7 @@ namespace AtkBatteryTray {
         string pendingAudioOutput;
         int pendingAudioHotkeyId;
         DateTime pendingAudioHotkeyAtUtc;
+        DateTime lastAudioHotkeyNoticeUtc=DateTime.MinValue;
         bool? pendingMicrophoneMute;
         bool? microphoneTargetInFlight;
         int? pendingVolume,volumeTargetInFlight;
@@ -2318,31 +2319,75 @@ namespace AtkBatteryTray {
         }
         public bool ToggleAudioOutput() {
             if(disposed||systemShuttingDown||audioNeedsReconcile||Audio==null)return false;
+            bool spk=Audio.SpeakerAvailable&&!String.IsNullOrEmpty(Audio.SpeakerId);
+            bool hst=Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId);
+            if(spk&&hst&&AudioControl.SameId(Audio.SpeakerId,Audio.HeadsetId))return false;
             string current=pendingAudioOutput??audioTargetInFlight??Audio.ActiveOutput;
             string next=null;
             if(current=="speaker") {
-                if(Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId))next="headset";
-                else if(Audio.SpeakerAvailable&&!String.IsNullOrEmpty(Audio.SpeakerId))next="speaker";
+                if(hst)next="headset";
             } else if(current=="headset") {
-                if(Audio.SpeakerAvailable&&!String.IsNullOrEmpty(Audio.SpeakerId))next="speaker";
-                else if(Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId))next="headset";
+                if(spk)next="speaker";
             } else {
-                if(Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId))next="headset";
-                else if(Audio.SpeakerAvailable&&!String.IsNullOrEmpty(Audio.SpeakerId))next="speaker";
+                if(hst)next="headset";
+                else if(spk)next="speaker";
             }
             if(next==null)return false;
             SelectAudioOutput(next);
             return true;
         }
+        bool CanDispatchAudioHotkey(int id) {
+            if(Audio==null||audioNeedsReconcile)return false;
+            bool spk=Audio.SpeakerAvailable&&!String.IsNullOrEmpty(Audio.SpeakerId);
+            bool hst=Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId);
+            if(id==GlobalHotkeyManager.IdToggleOutput) {
+                if(spk&&hst&&AudioControl.SameId(Audio.SpeakerId,Audio.HeadsetId))return false;
+                string current=pendingAudioOutput??audioTargetInFlight??Audio.ActiveOutput;
+                if(current=="speaker")return hst;
+                if(current=="headset")return spk;
+                return hst||spk;
+            }
+            if(id==GlobalHotkeyManager.IdSwitchSpeaker)return spk;
+            if(id==GlobalHotkeyManager.IdSwitchHeadset)return hst;
+            return false;
+        }
+        internal string AudioHotkeyReadinessWarning(string slot) {
+            if(Audio==null)return null;
+            bool spk=Audio.SpeakerAvailable&&!String.IsNullOrEmpty(Audio.SpeakerId);
+            bool hst=Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId);
+            if(slot=="toggle") {
+                if(!spk&&!hst)return "尚未绑定扬声器与耳机端点，请先在上方手动绑定";
+                if(!spk)return "未识别唯一扬声器端点，请先在上方「扬声器按钮」手动绑定";
+                if(!hst)return "未识别唯一耳机端点，请先在上方「耳机按钮」手动绑定";
+                if(AudioControl.SameId(Audio.SpeakerId,Audio.HeadsetId))return "扬声器与耳机绑定了同一音频设备，请分别绑定不同输出端点";
+                return null;
+            }
+            if(slot=="speaker"&&!spk)return "未识别唯一扬声器端点，请先在上方「扬声器按钮」手动绑定";
+            if(slot=="headset"&&!hst)return "未识别唯一耳机端点，请先在上方「耳机按钮」手动绑定";
+            return null;
+        }
+        void NotifyAudioHotkeyUnavailable(int id) {
+            string slot=id==GlobalHotkeyManager.IdSwitchSpeaker?"speaker":id==GlobalHotkeyManager.IdSwitchHeadset?"headset":"toggle";
+            string reason=AudioHotkeyReadinessWarning(slot)??"当前音频端点不可用，请先在控制中心「设置 → 音频设备」中检查绑定";
+            audioActionFailure=reason;
+            audioFailureAt=DateTime.UtcNow;
+            if(persistStatus&&(DateTime.UtcNow-lastAudioHotkeyNoticeUtc).TotalSeconds>=3.0) {
+                lastAudioHotkeyNoticeUtc=DateTime.UtcNow;
+                balloonRoute.Set(TrayBalloonKind.LowBattery);
+                ShowBalloonIfTrayVisible(4500,"无法切换默认音频输出",reason,ToolTipIcon.Info);
+            }
+        }
         void DispatchAudioHotkey(int id) {
-            if(id==GlobalHotkeyManager.IdToggleOutput)ToggleAudioOutput();
-            else if(id==GlobalHotkeyManager.IdSwitchSpeaker)SelectAudioOutput("speaker");
-            else if(id==GlobalHotkeyManager.IdSwitchHeadset)SelectAudioOutput("headset");
+            bool dispatched=false;
+            if(id==GlobalHotkeyManager.IdToggleOutput)dispatched=ToggleAudioOutput();
+            else if(id==GlobalHotkeyManager.IdSwitchSpeaker){if(CanDispatchAudioHotkey(id)){SelectAudioOutput("speaker");dispatched=true;}}
+            else if(id==GlobalHotkeyManager.IdSwitchHeadset){if(CanDispatchAudioHotkey(id)){SelectAudioOutput("headset");dispatched=true;}}
+            if(!dispatched)NotifyAudioHotkeyUnavailable(id);
             if(desktopWidget!=null)desktopWidget.NotifyDataChanged();
         }
         internal void HandleAudioHotkey(int id) {
             if(disposed||systemShuttingDown||sessionLocked)return;
-            if(Audio==null||audioNeedsReconcile) {
+            if(Audio==null||audioNeedsReconcile||(!CanDispatchAudioHotkey(id)&&(DateTime.UtcNow-audioCheckedUtc).TotalSeconds>2.0)) {
                 pendingAudioHotkeyId=id;
                 pendingAudioHotkeyAtUtc=DateTime.UtcNow;
                 RequestAudioRead(true);

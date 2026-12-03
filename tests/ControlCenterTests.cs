@@ -967,6 +967,30 @@ static class ControlCenterTests {
                 deadline = DateTime.UtcNow.AddSeconds(2);
                 while (switchedTargets.Count < 4 && DateTime.UtcNow < deadline) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
                 Check(switchedTargets.Count >= 4 && switchedTargets[3] == "speaker", "direct speaker hotkey selects speaker");
+
+                // Wait for the prior async audio switch to settle before injecting single-endpoint state
+                deadline = DateTime.UtcNow.AddSeconds(2);
+                while (ctx.IsAudioBusy && DateTime.UtcNow < deadline) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
+                // #1437: when only one endpoint is available/bound, ToggleAudioOutput refuses silent self-switch and surfaces actionable guidance
+                ctx.Audio = new AudioReading {
+                    OperationSucceeded = true,
+                    ActiveOutput = "headset",
+                    SpeakerAvailable = false,
+                    SpeakerId = null,
+                    HeadsetAvailable = true,
+                    HeadsetId = "ep-hs",
+                    HeadsetName = "MCHOSE V9 PRO",
+                    ConsoleOutputId = "ep-hs",
+                    TimestampUtc = DateTime.UtcNow
+                };
+                Check(!ctx.ToggleAudioOutput(), "ToggleAudioOutput refuses silent no-op when alternate endpoint is unavailable (#1437)");
+                string readinessWarn = ctx.AudioHotkeyReadinessWarning("toggle");
+                Check(!String.IsNullOrEmpty(readinessWarn) && readinessWarn.Contains("扬声器"), "AudioHotkeyReadinessWarning surfaces missing speaker binding clearly (#1437)");
+                Check(String.IsNullOrEmpty(ctx.AudioHotkeyReadinessWarning("headset")), "AudioHotkeyReadinessWarning is clear for bound headset slot");
+                ctx.Audio.SpeakerAvailable = true;
+                ctx.Audio.SpeakerId = "ep-hs";
+                Check(!ctx.ToggleAudioOutput(), "ToggleAudioOutput refuses toggle when speaker and headset bind the same endpoint (#1437)");
+                Check((ctx.AudioHotkeyReadinessWarning("toggle") ?? "").Contains("同一音频设备"), "AudioHotkeyReadinessWarning flags duplicate speaker/headset endpoint binding");
             }
 
             // 5. Control Center Settings page UI capture, duplicate guard, Esc non-close, and clear

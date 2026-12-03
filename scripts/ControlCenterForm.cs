@@ -2889,6 +2889,7 @@ namespace AtkBatteryTray {
             }
             if (owner.Audio != null) {
                 sb.Append("aout:").Append(owner.Audio.ActiveOutput ?? "").Append('|').Append(owner.Audio.ConsoleOutputId ?? "").Append('|')
+                  .Append(owner.Audio.SpeakerAvailable).Append('|').Append(owner.Audio.HeadsetAvailable).Append('|')
                   .Append(owner.Audio.SpeakerId ?? "").Append('|').Append(owner.Audio.SpeakerName ?? "").Append('|')
                   .Append(owner.Audio.HeadsetId ?? "").Append('|').Append(owner.Audio.HeadsetName ?? "").Append('|');
             }
@@ -5740,19 +5741,25 @@ namespace AtkBatteryTray {
                 ShowNotice("已清除该项音源切换快捷键");
             } else {
                 string regErr = owner.AudioHotkeyError(slot);
-                ShowNotice(String.IsNullOrEmpty(regErr)
-                    ? "已设置全局快捷键：" + canonical
-                    : "已保存 " + canonical + "，但" + regErr);
+                string bindWarn = String.IsNullOrEmpty(regErr) ? owner.AudioHotkeyReadinessWarning(slot) : null;
+                ShowNotice(!String.IsNullOrEmpty(regErr)
+                    ? "已保存 " + canonical + "，但" + regErr
+                    : !String.IsNullOrEmpty(bindWarn)
+                        ? "已设置全局快捷键：" + canonical + "（" + bindWarn + "）"
+                        : "已设置全局快捷键：" + canonical);
             }
         }
 
         Control CreateAudioHotkeyRow(string title, string defaultDesc, string slot, string currentKey, string rowName, string btnName, bool topBorder) {
             string regErr = owner.AudioHotkeyError(slot);
+            string bindWarn = !String.IsNullOrEmpty(currentKey) && String.IsNullOrEmpty(regErr) ? owner.AudioHotkeyReadinessWarning(slot) : null;
             string subtitle = !String.IsNullOrEmpty(regErr)
                 ? "注册失败：" + regErr + " · 点击右侧重新录入"
-                : !String.IsNullOrEmpty(currentKey)
-                    ? defaultDesc + "（当前：" + currentKey + "）"
-                    : defaultDesc + " · 点击右侧录入";
+                : !String.IsNullOrEmpty(bindWarn)
+                    ? "当前：" + currentKey + " · 注意：" + bindWarn
+                    : !String.IsNullOrEmpty(currentKey)
+                        ? defaultDesc + "（当前：" + currentKey + "）"
+                        : defaultDesc + " · 点击右侧录入";
 
             var box = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
             ControlCenterButton captureBtn = null;

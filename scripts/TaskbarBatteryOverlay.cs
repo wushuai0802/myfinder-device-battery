@@ -29,6 +29,7 @@ namespace AtkBatteryTray {
         internal int NotificationState; // SHQueryUserNotificationState: 2=BUSY, 3=D3D_FULLSCREEN, 4=PRESENTATION, 5=ACCEPTS
         internal bool SelfBehindTaskbar; // True when selfHandle sits below Shell_TrayWnd in EnumWindows top-to-bottom Z-order
         internal bool SelfCloaked; // True when DWMWA_CLOAKED reports non-zero on selfHandle
+        internal bool ShellFlyoutActive; // True when a transient Windows shell flyout (Quick Settings WiFi/Volume, Start, Overflow) owns foreground
         internal List<Rectangle> OccupiedRects;
     }
 
@@ -124,7 +125,9 @@ namespace AtkBatteryTray {
         static readonly HashSet<string> ShellWindowClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
             "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW",
             "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
-            "Windows.UI.Core.CoreWindow"
+            "Windows.UI.Core.CoreWindow", "ControlCenterWindow",
+            "XamlExplorerHostIslandWindow", "Shell_InputSwitchTopLevelWindow",
+            "Shell_InputSwitchDismissOverlayWindow", "MultitaskingViewFrame"
         };
 
         static readonly HashSet<string> ExplorerNativeChildClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
@@ -377,6 +380,7 @@ namespace AtkBatteryTray {
             snap.TaskbarCoveredByFullscreen = coveredByFullscreen;
             snap.SelfBehindTaskbar = selfBehindTaskbar;
             snap.SelfCloaked = selfHandle != IntPtr.Zero && IsWindowCloaked(selfHandle);
+            snap.ShellFlyoutActive = DesktopDisplayWatch.IsShellFlyoutForeground();
 
             return snap;
         }
@@ -887,6 +891,7 @@ namespace AtkBatteryTray {
         bool evaluating;
         int lastCommitError;
         int zPromoteCount;
+        int zBounceCount;
         IntPtr lastCommittedHandle;
         string lastRenderKey;
         bool pointerDown, dragging;
@@ -930,6 +935,7 @@ namespace AtkBatteryTray {
         internal bool OverlayVisible { get { return overlayVisible; } }
         internal int LastCommitError { get { return lastCommitError; } }
         internal int ZPromoteCount { get { return zPromoteCount; } }
+        internal int ZBounceCount { get { return zBounceCount; } }
         internal IntPtr LastCommittedHandle { get { return lastCommittedHandle; } }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -1139,13 +1145,16 @@ namespace AtkBatteryTray {
             return ok;
         }
 
-        void PromoteAboveTaskbar(bool bounce) {
+        void PromoteAboveTaskbar(bool bounce, bool countPromotion = false) {
             if (!IsHandleCreated || IsDisposed) return;
             uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
             if (bounce) {
-                // Re-inserting through NOTOPMOST -> TOPMOST reliably lifts an already-topmost
-                // overlay back above Shell_TrayWnd on Win11 without activating it.
+                // Fallback only when a direct HWND_TOPMOST lift did not clear occlusion:
+                // re-inserting through NOTOPMOST -> TOPMOST lifts above Shell_TrayWnd without activating.
                 SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                zBounceCount++;
+                zPromoteCount++;
+            } else if (countPromotion) {
                 zPromoteCount++;
             }
             SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, flags);
@@ -1260,9 +1269,18 @@ namespace AtkBatteryTray {
                 return;
             }
 
+            bool shellFlyoutActive = snap != null && snap.ShellFlyoutActive;
             bool behindTaskbar = overlayVisible && snap != null && snap.SelfBehindTaskbar;
             bool forceZBounce = !overlayVisible || (lastPlacement != null && lastPlacement.StatusCode == "dwm_cloaked");
+            bool gentleLiftOnly = false;
             if (behindTaskbar) {
+                if (shellFlyoutActive) {
+                    // Win11 temporarily elevates Shell_TrayWnd while Quick Settings (WiFi/Volume),
+                    // Start, or tray overflow flyouts are open. Pause occlusion counting so we never
+                    // burn recreate budget or permanently hide; lift back smoothly once the flyout closes.
+                    UpdatePlacement(placement);
+                    return;
+                }
                 var zAction = recoveryPolicy.ObserveVisibility(true, true);
                 if (zAction == TaskbarOverlayRecoveryAction.RecreateHandle && recreateRequested != null) {
                     SafeDiagnostic.Transition("taskbar_overlay", "recreate_zorder_occluded#" + recoveryPolicy.RecreateCount);
@@ -1278,8 +1296,14 @@ namespace AtkBatteryTray {
                     });
                     return;
                 }
-                forceZBounce = true;
-                lastRenderKey = null;
+                if (recoveryPolicy.ConsecutiveBehindTaskbar <= 1) {
+                    // First tick behind taskbar (e.g. user hovered/clicked a taskbar app icon):
+                    // lift gently with HWND_TOPMOST only (no NOTOPMOST bounce, no redundant repaint) to prevent blink.
+                    gentleLiftOnly = true;
+                } else {
+                    forceZBounce = true;
+                    lastRenderKey = null;
+                }
             } else if (overlayVisible) {
                 recoveryPolicy.ObserveVisibility(true, false);
             }
@@ -1291,9 +1315,13 @@ namespace AtkBatteryTray {
 
             IntPtr currentHandle = IsHandleCreated ? Handle : IntPtr.Zero;
             bool nativeVisible = currentHandle != IntPtr.Zero && IsWindowVisible(currentHandle);
-            if (!behindTaskbar && !forceZBounce && overlayVisible && Visible && nativeVisible &&
+            if (!forceZBounce && overlayVisible && Visible && nativeVisible &&
                 currentHandle == lastCommittedHandle && renderKey == lastRenderKey) {
-                recoveryPolicy.RecordHealthyFrame();
+                if (gentleLiftOnly) {
+                    PromoteAboveTaskbar(false, true);
+                } else {
+                    recoveryPolicy.RecordHealthyFrame();
+                }
                 UpdatePlacement(placement);
                 return;
             }
@@ -1329,7 +1357,7 @@ namespace AtkBatteryTray {
             lastCommitError = 0;
             recoveryPolicy.ObserveCommitResult(true, 0);
             if (!IsWindowVisible(commitHandle)) ShowWindow(commitHandle, SW_SHOWNOACTIVATE);
-            PromoteAboveTaskbar(forceZBounce);
+            PromoteAboveTaskbar(forceZBounce, gentleLiftOnly);
             overlayVisible = true;
             lastCommittedHandle = commitHandle;
             lastRenderKey = renderKey;
