@@ -78,6 +78,9 @@ class VaxeeProvider(Provider):
     def __init__(self):
         self._diag: List[str] = []
 
+    def diagnostics(self) -> List[str]:
+        return list(self._diag)
+
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         candidates = [
             d for d in infos

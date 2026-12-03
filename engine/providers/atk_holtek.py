@@ -87,6 +87,9 @@ class AtkHoltekProvider(Provider):
     def __init__(self):
         self._diag: List[str] = []
 
+    def diagnostics(self) -> List[str]:
+        return list(self._diag)
+
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         candidates = [
             d for d in infos
@@ -95,7 +98,7 @@ class AtkHoltekProvider(Provider):
             and (d.get("usage_page"), d.get("usage")) == COLLECTION
         ]
         if len(candidates) != 1:
-            self._diag.append("ATK Holtek FF10:0001 collection missing or ambiguous: nothing sent")
+            self._diag.append("ATK Holtek FF10:0001 missing or ambiguous: nothing sent")
             return None
         info = candidates[0]
         path = info.get("path")

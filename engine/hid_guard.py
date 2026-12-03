@@ -173,6 +173,84 @@ def _aula_sc360se_write_validator(frame: bytes) -> Optional[str]:
     return None
 
 
+_LOGITECH_F2_HEADER = bytes((
+    0xF2, 0x01, 0x05, 0x1E, 0xFA, 0x82, 0x40, 0xCE,
+    0x00, 0x00, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00,
+))
+
+
+def _forbid_output_write(label: str) -> FrameCheck:
+    msg = f"{label} Output write() forbidden; provider uses Feature report only"
+    return lambda _frame: msg
+
+
+def _forbid_feature_write(label: str) -> FrameCheck:
+    msg = f"{label} send_feature_report() forbidden; provider uses Output report only"
+    return lambda _frame: msg
+
+
+def _vaxee_feature_validator(frame: bytes) -> Optional[str]:
+    if (len(frame) != 64 or frame[0] != 0x0E or frame[1] != 0xA5
+            or frame[2] not in (0x0B, 0x10) or frame[3:5] != b"\x01\x01" or any(frame[5:])):
+        return "VAXEE non-readonly feature command forbidden (allowlist: 64B 0E A5 0B|10 01 01 00...)"
+    return None
+
+
+_NUPHY_BATTERY_OFFSETS: FrozenSet[int] = frozenset(mode * 64 + 32 for mode in range(8))
+
+
+def _nuphy_io_write_validator(frame: bytes) -> Optional[str]:
+    if len(frame) != 65 or frame[0] != 0x00 or frame[1] != 0x55:
+        return "NuPhy IO non-readonly command forbidden (allowlist: 65B GetMode 0x04 / GetFunc 0x05)"
+    if frame[2] == 0x04:
+        if frame[3:9] == b"\x00\x10\x10\x00\x00\x00" and not any(frame[9:]):
+            return None
+    elif frame[2] == 0x05:
+        lo, hi = frame[6], frame[7]
+        offset = lo | (hi << 8)
+        if (offset in _NUPHY_BATTERY_OFFSETS
+                and frame[3] == 0x00 and frame[5] == 0x01 and frame[8] == 0x00
+                and frame[4] == ((1 + lo + hi) & 0xFF) and not any(frame[9:])):
+            return None
+    return "NuPhy IO non-readonly command forbidden (allowlist: 65B GetMode 0x04 / GetFunc 0x05)"
+
+
+def _atk_holtek_feature_validator(frame: bytes) -> Optional[str]:
+    if len(frame) != 9 or frame[0] != 0x00 or frame[1] != 0x82 or any(frame[2:]):
+        return "ATK Holtek non-readonly feature command forbidden (allowlist: 9B 00 82 00...)"
+    return None
+
+
+def _logitech_f2_write_validator(frame: bytes) -> Optional[str]:
+    if (not 24 <= len(frame) <= 512
+            or frame[:16] != _LOGITECH_F2_HEADER
+            or frame[17] != 0x0B):
+        return "Logitech F2 non-readonly HID++ command forbidden (allowlist: fn 0 sw 0x0B)"
+    idx = frame[16]
+    if idx == 0x00 and frame[18:20] == b"\x01\x04" and not any(frame[20:]):
+        return None
+    if 0x01 <= idx <= 0xFE and not any(frame[18:]):
+        return None
+    return "Logitech F2 non-readonly HID++ command forbidden (allowlist: root 0x0104 or battery fn 0)"
+
+
+def _nintendo_switch_write_validator(frame: bytes) -> Optional[str]:
+    if (not 11 <= len(frame) <= 512
+            or frame[0] != 0x01
+            or frame[1] > 0x0F
+            or frame[2:11] != b"\x00\x01\x40\x40\x00\x01\x40\x40\x02"
+            or any(frame[11:])):
+        return "Nintendo Switch non-readonly output report forbidden (allowlist: neutral no-rumble subcmd 0x02)"
+    return None
+
+
+_VAXEE_FORBID_WRITE = _forbid_output_write("VAXEE")
+_ATK_HOLTEK_FORBID_WRITE = _forbid_output_write("ATK Holtek")
+_NUPHY_FORBID_FEATURE = _forbid_feature_write("NuPhy IO")
+_LOGITECH_F2_FORBID_FEATURE = _forbid_feature_write("Logitech F2")
+_SWITCH_FORBID_FEATURE = _forbid_feature_write("Nintendo Switch")
+
+
 def policy_for(
     provider: str,
     *,
@@ -233,6 +311,56 @@ def policy_for(
             allowed_paths=paths,
             allow_any_path=allow_any,
             write_validator=_aula_sc360se_write_validator,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "vaxee":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_VAXEE_FORBID_WRITE,
+            feature_validator=_vaxee_feature_validator,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "nuphy_io":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_nuphy_io_write_validator,
+            feature_validator=_NUPHY_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "atk_holtek":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_ATK_HOLTEK_FORBID_WRITE,
+            feature_validator=_atk_holtek_feature_validator,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "logitech_f2":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_logitech_f2_write_validator,
+            feature_validator=_LOGITECH_F2_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "nintendo_switch":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_nintendo_switch_write_validator,
+            feature_validator=_SWITCH_FORBID_FEATURE,
             max_writes_per_scope=max_writes_per_scope,
         )
     known = _known_registered_providers()

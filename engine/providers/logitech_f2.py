@@ -100,6 +100,9 @@ class LogitechF2Provider(Provider):
     def __init__(self):
         self._diag: List[str] = []
 
+    def diagnostics(self) -> List[str]:
+        return list(self._diag)
+
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         candidates = [
             d for d in infos
@@ -107,7 +110,7 @@ class LogitechF2Provider(Provider):
             and (d.get("usage_page"), d.get("usage")) == COLLECTION
         ]
         if len(candidates) != 1:
-            self._diag.append("Logitech F2 FF03:0001 collection missing or ambiguous: nothing sent")
+            self._diag.append("Logitech F2 FF03:0001 missing or ambiguous: nothing sent")
             return None
         info = candidates[0]
         path = info.get("path")
@@ -165,7 +168,7 @@ class LogitechF2Provider(Provider):
         try:
             dev.open_path(info["path"])
             feat = self._call(dev, length, 0x00, 0, (0x01, 0x04))
-            if feat is None or feat[0] != "data" or not feat[1] or feat[1][0] == 0:
+            if feat is None or feat[0] != "data" or not feat[1] or not 1 <= feat[1][0] <= 0xFE:
                 self._diag.append("Logitech F2 root getFeature(0x0104) unavailable")
                 return None
             batt_idx = feat[1][0]

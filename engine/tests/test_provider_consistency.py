@@ -48,6 +48,19 @@ class ProviderConsistencyTests(unittest.TestCase):
             f"Unknown providers in DPI_PROVIDERS: {set(server.DPI_PROVIDERS) - all_names}",
         )
 
+    def test_every_reader_diagnostics_provider_implements_diagnostics_hook(self):
+        import importlib
+        from providers.base import Provider
+        missing = []
+        for mod_name, cls_name in server.PROVIDERS:
+            if mod_name not in server.READER_DIAGNOSTICS:
+                continue
+            mod = importlib.import_module(f"providers.{mod_name}")
+            cls = getattr(mod, cls_name)
+            if cls.diagnostics is Provider.diagnostics and not callable(getattr(cls, "reader_diagnostics", None)):
+                missing.append(mod_name)
+        self.assertEqual(missing, [], f"Providers in READER_DIAGNOSTICS without diagnostics() override: {missing}")
+
     def test_builtin_family_ids_are_unique(self):
         builtin_dir = ENGINE_DIR / "families" / "builtin"
         seen = set()

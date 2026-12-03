@@ -111,12 +111,14 @@ PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
     "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "pulsar", "fa6x_passive", "eweadn_x23",
     "rainyrt", "inphic", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "cherry", "cherry_mw5500",
     "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se", "lingbao", "zhuaudio", "asus_omni", "lunafury",
+    "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
 })
 
 FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
     "rapoo", "rapoo_mt560", "rapoo_vt9", "rainyrt", "inphic", "ajazz_ak980", "aula_f87v2c",
     "moondrop", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se",
     "cherry_mw5500", "lunafury", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
+    "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
 })
 
 _MCHOSE_HEADSET_REASONS = (
@@ -225,7 +227,10 @@ def reader_health_summary(value):
             if len(summary) <= READER_HEALTH_LIMIT:
                 return summary
     # Retain whole reason clauses, never half a word or report declaration.
-    clauses = text.split("; ")
+    trimmed = text[:-len(": nothing sent")].rstrip() if text.endswith(": nothing sent") else text
+    if trimmed and len(trimmed) <= READER_HEALTH_LIMIT:
+        return trimmed
+    clauses = [c for c in trimmed.split("; ") if c]
     for count in range(len(clauses), 0, -1):
         summary = "; ".join(clauses[:count] + (["..."] if count < len(clauses) else []))
         if len(summary) <= READER_HEALTH_LIMIT:

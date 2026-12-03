@@ -109,6 +109,9 @@ class NuPhyIoProvider(Provider):
     def __init__(self):
         self._diag: List[str] = []
 
+    def diagnostics(self) -> List[str]:
+        return list(self._diag)
+
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         candidates = [
             d for d in infos
@@ -117,7 +120,7 @@ class NuPhyIoProvider(Provider):
             and (d.get("usage_page"), d.get("usage")) == COLLECTION
         ]
         if len(candidates) != 1:
-            self._diag.append("NuPhy IO 0001:0000 collection missing or ambiguous: nothing sent")
+            self._diag.append("NuPhy IO 0001:0000 collection missing/ambiguous: nothing sent")
             return None
         info = candidates[0]
         path = info.get("path")

@@ -354,6 +354,112 @@ class GuardedHidDeviceTests(unittest.TestCase):
         mod.check_provider_zero_timeout_reads("d.read(64, 0)\nd.read(64, timeout_ms=0)\nd.read(64, 5)\n", Path("a.py"), z_errs)
         self.assertEqual(len(z_errs), 2)
 
+    def test_wave2_providers_enforce_strict_frame_and_direction_allowlists(self):
+        from providers import atk_holtek, logitech_f2, nintendo_switch, nuphy_io, vaxee
+        import diagnostics_projection as dp
+
+        # 1. VAXEE: feature 0x0E 0xA5 0x0B/0x10 (64B) only; write() forbidden
+        vx_raw = FakeRawHid()
+        vx_dev = HG.GuardedHidDevice(vx_raw, HG.policy_for("vaxee", allowed_paths=HG.UNRESTRICTED_PATHS))
+        self.assertEqual(vx_dev.send_feature_report(vaxee.make_request(0x0B)), 64)
+        self.assertEqual(vx_dev.send_feature_report(vaxee.make_request(0x10)), 64)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            vx_dev.write(vaxee.make_request(0x0B))
+        with self.assertRaises(HG.HidWriteBlockedError):
+            vx_dev.send_feature_report([0x0E, 0xA5, 0x05, 0x01, 0x01] + [0x00] * 59)
+
+        # 2. NuPhy IO: 65B GetMode (0x04) & GetFunc (0x05) only; send_feature_report() forbidden
+        np_raw = FakeRawHid()
+        np_dev = HG.GuardedHidDevice(np_raw, HG.policy_for("nuphy_io", allowed_paths=HG.UNRESTRICTED_PATHS))
+        self.assertEqual(np_dev.write(nuphy_io.make_mode_request()), 65)
+        self.assertEqual(np_dev.write(nuphy_io.make_func_request(0x00A0)), 65)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            np_dev.send_feature_report(nuphy_io.make_mode_request())
+        with self.assertRaises(HG.HidWriteBlockedError):
+            np_dev.write([0x00, 0x55, 0x06, 0x00, 0x01, 0x01] + [0x00] * 59)
+        bad_np = nuphy_io.make_func_request(0x00A0)
+        bad_np[4] ^= 0xFF
+        with self.assertRaises(HG.HidWriteBlockedError):
+            np_dev.write(bad_np)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            np_dev.write(nuphy_io.make_func_request(0x1234))  # non-battery offset blocked
+        self.assertEqual(np_dev.write(nuphy_io.make_func_request(7 * 64 + 32)), 65)  # hi>0 valid mode 7
+
+        # 3. ATK Holtek: 9B Feature 0x00 0x82 only; write() forbidden
+        hk_raw = FakeRawHid()
+        hk_dev = HG.GuardedHidDevice(hk_raw, HG.policy_for("atk_holtek", allowed_paths=HG.UNRESTRICTED_PATHS))
+        self.assertEqual(hk_dev.send_feature_report(atk_holtek.make_request()), 9)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            hk_dev.write(atk_holtek.make_request())
+        with self.assertRaises(HG.HidWriteBlockedError):
+            hk_dev.send_feature_report([0x00, 0x02] + [0x00] * 7)
+
+        # 4. Logitech F2: Root getFeature(0x0104) & Battery fn 0 only; send_feature_report() forbidden
+        f2_raw = FakeRawHid()
+        f2_dev = HG.GuardedHidDevice(f2_raw, HG.policy_for("logitech_f2", allowed_paths=HG.UNRESTRICTED_PATHS))
+        self.assertEqual(f2_dev.write(logitech_f2.make_request(0x00, 0, (0x01, 0x04))), 271)
+        self.assertEqual(f2_dev.write(logitech_f2.make_request(0x09, 0)), 271)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            f2_dev.send_feature_report(logitech_f2.make_request(0x00, 0, (0x01, 0x04)))
+        with self.assertRaises(HG.HidWriteBlockedError):
+            f2_dev.write(logitech_f2.make_request(0x09, 1))
+        with self.assertRaises(HG.HidWriteBlockedError):
+            f2_dev.write(logitech_f2.make_request(0xFF, 0))
+        with self.assertRaises(HG.HidWriteBlockedError):
+            f2_dev.write(logitech_f2.make_request(0x00, 0, (0x1E, 0x00)))
+
+        # 5. Nintendo Switch: neutral no-rumble subcmd 0x02 only; send_feature_report() forbidden
+        sw_raw = FakeRawHid()
+        sw_dev = HG.GuardedHidDevice(sw_raw, HG.policy_for("nintendo_switch", allowed_paths=HG.UNRESTRICTED_PATHS))
+        self.assertEqual(sw_dev.write(nintendo_switch.make_request(3, 49)), 49)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            sw_dev.send_feature_report(nintendo_switch.make_request(3, 49))
+        bad_sw = nintendo_switch.make_request(3, 49)
+        bad_sw[10] = 0x30  # set player LEDs subcommand must be blocked
+        with self.assertRaises(HG.HidWriteBlockedError):
+            sw_dev.write(bad_sw)
+        bad_seq = nintendo_switch.make_request(3, 49)
+        bad_seq[1] = 0x10  # seq > 0x0F must be blocked
+        with self.assertRaises(HG.HidWriteBlockedError):
+            sw_dev.write(bad_seq)
+
+        self.assertEqual(dp.reader_health_summary("x" * 40 + ": nothing sent"), "x" * 40)
+        self.assertEqual(
+            dp.reader_health_summary(" " * 40 + ": nothing sent"),
+            "reader unavailable; details in engine JSON",
+        )
+
+        # 6. Diagnostics projection round-trip & <=48-char summary bound (never bare '...')
+        for mod_obj, cls in (
+            (vaxee, vaxee.VaxeeProvider),
+            (nuphy_io, nuphy_io.NuPhyIoProvider),
+            (atk_holtek, atk_holtek.AtkHoltekProvider),
+            (logitech_f2, logitech_f2.LogitechF2Provider),
+            (nintendo_switch, nintendo_switch.NintendoSwitchProvider),
+        ):
+            p = cls()
+            self.assertIn(p.name, dp.PROJECTED_DIAGNOSTIC_PROVIDERS)
+            self.assertIn(p.name, dp.FIXED_FIRST_DIAGNOSTIC_PROVIDERS)
+            vid = 0x046D if p.name == "logitech_f2" else getattr(p, "vid")
+            pid = 0x0AD8 if p.name == "logitech_f2" else next(iter(p.pids))
+            unproven = [{
+                "vendor_id": vid,
+                "product_id": pid,
+                "usage_page": 0xFFFF,
+                "usage": 0xFFFF,
+                "path": b"\\\\?\\hid#unproven",
+                "physical_id": f"pnp:usb\\vid_{vid:04x}&pid_{pid:04x}\\s01",
+            }]
+            with patch.object(mod_obj.hidlist, "enumerate", return_value=unproven):
+                self.assertEqual(p.poll(), [])
+            lines = p.diagnostics()
+            self.assertTrue(lines, f"{p.name} returned empty diagnostics()")
+            entry: dict = {}
+            dp.apply_reader_diagnostics(entry, p.name, False, lines, [])
+            summary = entry.get("diagnosticSummary", "")
+            self.assertTrue(summary and summary != "...", f"Bad summary for {p.name}: {summary!r}")
+            self.assertLessEqual(len(summary), dp.READER_HEALTH_LIMIT)
+
 
 if __name__ == "__main__":
     unittest.main()

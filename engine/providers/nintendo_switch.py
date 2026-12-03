@@ -71,6 +71,9 @@ class NintendoSwitchProvider(Provider):
         self._diag: List[str] = []
         self._seq = 0
 
+    def diagnostics(self) -> List[str]:
+        return list(self._diag)
+
     def _pick(self, infos: List[dict]) -> Optional[Tuple[dict, int, int]]:
         candidates = [
             d for d in infos
@@ -79,7 +82,7 @@ class NintendoSwitchProvider(Provider):
             and (d.get("usage_page"), d.get("usage")) in COLLECTIONS
         ]
         if len(candidates) != 1:
-            self._diag.append("Nintendo Switch gamepad collection missing or ambiguous: nothing sent")
+            self._diag.append("Nintendo Switch collection missing/ambiguous: nothing sent")
             return None
         info = candidates[0]
         path = info.get("path")
