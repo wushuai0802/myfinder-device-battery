@@ -1874,6 +1874,17 @@ static class ControlCenterTests {
                 DialogDpi.DeviceDpiReader = prevDpi;
             }
 
+            // 9. P1-5 slim 4-page PopupPage & HideTrayIcon Control Center reachability
+            Check(Enum.GetValues(typeof(PopupPage)).Length == 4, "P1-5: PopupPage slimmed to exactly 4 quick-action pages");
+            var hidePref = DeviceSettings.Current.Clone();
+            hidePref.HideTrayIcon = true;
+            f.Owner.SavePreferences(hidePref);
+            f.Owner.ShowControlCenter(ControlCenterPage.Devices);
+            Check(f.Owner.ControlCenterOpen && f.Owner.ActiveControlCenter != null && f.Owner.ActiveControlCenter.CurrentPage == ControlCenterPage.Devices, "P1-5: Control Center remains reachable when HideTrayIcon is enabled");
+            var restorePref = DeviceSettings.Current.Clone();
+            restorePref.HideTrayIcon = false;
+            f.Owner.SavePreferences(restorePref);
+
             form.Close();
             Application.DoEvents();
         }

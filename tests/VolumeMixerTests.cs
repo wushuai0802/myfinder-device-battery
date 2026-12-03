@@ -665,22 +665,22 @@ static class VolumeMixerTests {
                 && notifyIcon.ContextMenuStrip.Items.Find("TrayVolumeMixerMenuItem", false).Length == 1,
                 "System tray right-click menu exposes direct TrayVolumeMixerMenuItem shortcut");
 
-            // Check Preferences page coexistence of DpiControlToggleId (270) and VolumeMixerEntryId (242)
-            var prefNav = new PopupNavigation { VisibleChoices = 20, MaximumHeight = 2000 };
-            prefNav.Go(PopupPage.Preferences, 201);
-            prefNav.Offset = 1;
-            var prefCtrls = PopupPages.Build(barrierCtx, prefNav, true);
-            Check(PopupPages.DpiControlToggleId == 270 && PopupPages.VolumeMixerEntryId == 242
-                && prefCtrls.Exists(delegate(PopupControl c) { return c.Id == PopupPages.DpiControlToggleId; }),
-                "DpiControlToggleId (270) and VolumeMixerEntryId (242) coexist cleanly after branch merge");
+            // Check More page exposes VolumeMixerEntryId (242) and Control Center Settings exposes DpiControlSettingRow
+            var moreNav = new PopupNavigation { VisibleChoices = 20, MaximumHeight = 2000 };
+            moreNav.Go(PopupPage.More, 1);
+            var moreCtrls = PopupPages.Build(barrierCtx, moreNav, true);
+            Check(PopupPages.VolumeMixerEntryId == 242
+                && moreCtrls.Exists(delegate(PopupControl c) { return c.Id == PopupPages.VolumeMixerEntryId; }),
+                "More page exposes direct VolumeMixerEntryId (242) shortcut");
 
-            // Check Control Center Settings AudioBindingsCard exposes AudioVolumeMixerRow & AudioOpenVolumeMixerButton
+            // Check Control Center Settings AudioBindingsCard exposes AudioVolumeMixerRow, AudioOpenVolumeMixerButton & DpiControlSettingRow
             using (var cc = new ControlCenterForm(barrierCtx, ControlCenterPage.Settings, null, null)) {
                 cc.Show();
                 Application.DoEvents();
                 Check(cc.Controls.Find("AudioVolumeMixerRow", true).Length == 1
-                    && cc.Controls.Find("AudioOpenVolumeMixerButton", true).Length == 1,
-                    "Control Center Settings AudioBindingsCard exposes Volume Mixer row and open button");
+                    && cc.Controls.Find("AudioOpenVolumeMixerButton", true).Length == 1
+                    && cc.Controls.Find("DpiControlSettingRow", true).Length == 1,
+                    "Control Center Settings exposes Volume Mixer row, open button, and DPI control toggle");
             }
         } finally {
             holdGate.Set();

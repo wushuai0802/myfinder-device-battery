@@ -72,8 +72,8 @@ static class HoverTests {
         scenes.Add(new Scene {Name="多设备 / 翻页",Size=layout.Size,Offset=delegate(int id){return NativeOffset(layout,id);},Paint=delegate(Graphics g,PanelFeedback f,bool dark){CompactRenderer.PaintWireless(g,owner,layout,dark,f);}});
         var all=WirelessLayout.Build(owner,0,1000);
         scenes.Add(new Scene {Name="多设备 / 全部",Size=all.Size,Offset=delegate(int id){return NativeOffset(all,id);},Paint=delegate(Graphics g,PanelFeedback f,bool dark){CompactRenderer.PaintWireless(g,owner,all,dark,f);}});
-        foreach(var page in new[]{PopupPage.More,PopupPage.Audio,PopupPage.Preferences,PopupPage.ChoosePreference,PopupPage.PickBinding}){
-            var nav=new PopupNavigation {Page=page,PreferenceAction=223,VisibleChoices=100};var rows=PopupPages.Build(owner,nav,false);
+        foreach(var page in new[]{PopupPage.More,PopupPage.Audio,PopupPage.VolumeMixer}){
+            var nav=new PopupNavigation {Page=page,VisibleChoices=100};var rows=PopupPages.Build(owner,nav,false);
             scenes.Add(new Scene {Name=PopupPages.Title(nav),Size=PopupPages.SizeFor(rows),Paint=delegate(Graphics g,PanelFeedback f,bool dark){PopupPages.Paint(g,owner,nav,rows,dark,f.HoverAction,f.PressedAction,f.KeyboardFocus);}});
         }
         for(int kind=0;kind<5;kind++){

@@ -83,10 +83,10 @@ static class AdaptationEvidenceTests {
             DeviceSettings.UseTransientConfiguration(new AudioBindings { RememberReadings = false, ReducedMotion = true });
             using (var owner = new TrayContext(false, delegate(bool readBattery) { return new MouseSnapshot(); },
                 delegate(int dpi) { throw new InvalidOperationException(); })) {
-                var rows = PopupPages.Build(owner, new PopupNavigation { Page = PopupPage.Diagnostics, VisibleChoices = 100 }, false);
-                int row = rows.FindIndex(item => item.Id == AdaptationEvidence.ActionId);
-                Check(row > 0 && rows[row - 1].Id == 262 && rows[row].Text == "导出适配资料" &&
-                    rows[row].Enabled && !rows[row].Information, "The export action is available on the diagnostics page.");
+                using (var cc = new ControlCenterForm(owner, ControlCenterPage.Diagnostics, null, null)) {
+                    var exportBtns = cc.Controls.Find("ExportAdaptationEvidenceButton", true);
+                    Check(exportBtns != null && exportBtns.Length == 1 && exportBtns[0].Enabled, "The export action is available on the Control Center diagnostics page.");
+                }
             }
             Console.WriteLine("PASS " + checks + " adaptation export checks; fake paths and menu only");
             return 0;

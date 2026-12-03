@@ -134,14 +134,12 @@ internal static class RenderPromoAssets {
         Require(ThemePalette.IsLow(lowLayout.Cards[0].Battery,20),"12% must be below the demo warning threshold.");
         Panel("main-low","单张鼠标卡片 12%，低于 20% 阈值的红色提示",palette,dark,new Size(260,lowLayout.Cards[0].Height),
             delegate(Graphics g){CompactRenderer.PaintWireless(g,low,lowLayout,dark,new PanelFeedback());});
-        Page(owner,new PopupNavigation {Page=PopupPage.ChoosePreference,PreferenceAction=223},"theme-picker","配色选择页，当前配色打勾",palette,dark);
-        Page(owner,new PopupNavigation {Page=PopupPage.TrayIcons},"tray-icons-page","托盘图标页：托盘图标 1、键盘、耳机，共三个分组",palette,dark);
+        Page(owner,new PopupNavigation {Page=PopupPage.More},"more-menu","精简更多菜单，统一入口直达控制中心",palette,dark);
+        Page(owner,new PopupNavigation {Page=PopupPage.Audio},"audio-page","音源与麦克风快捷页",palette,dark);
     }
     static void Page(TrayContext owner,PopupNavigation nav,string name,string content,string palette,bool dark){
         var rows=PopupPages.Build(owner,nav,false);
-        if(name=="theme-picker")Require(rows.FindAll(delegate(PopupControl row){return row.Selected;}).Count==1&&
-            rows.Exists(delegate(PopupControl row){return row.Selected&&row.PaletteKey==palette;}),"Current palette must be checked.");
-        else Require(rows.FindAll(delegate(PopupControl row){return row.ActionKey=="tray:group";}).Count==3,"Expected three tray groups.");
+        Require(rows.Count>=3,"Expected slim popup rows for "+name);
         Panel(name,content,palette,dark,PopupPages.SizeFor(rows),delegate(Graphics g){PopupPages.Paint(g,owner,nav,rows,dark,-1,-1,-1);});
     }
 

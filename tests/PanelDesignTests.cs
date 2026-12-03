@@ -371,7 +371,7 @@ static class PanelDesignTests {
                     if(!sleeping&&percent.HasValue){var percentLabel=labels.Find(delegate(DrawnLabel label){return label.Text=="%";});var percentInk=InteractionLayout.LabelBounds(g,"%",percentLabel.LogicalRect,percentLabel.FontSize,true,StringAlignment.Near,StringTrimming.None);Check(percentInk.Right<=tile.Right-GridLayout.Inset+1&&Math.Abs(ink.Bottom-percentInk.Bottom)<=2,"grid percent stays inside and shares the number baseline");}
                 }
                 Check(chevrons.Count==1&&chevrons[0]==GridLayout.Chevron(tile,status),"only the hovered tile reveals its shared 7x10 detail arrow");
-                var rows=PopupPages.Build(owner,new PopupNavigation(),false,layout);var control=rows.Find(delegate(PopupControl c){return c.DeviceKey==device.Id&&c.Id==1000;});var tree=new PopupAccessibility(host,delegate{return rows;},delegate{return -1;},null,delegate{return scale;},null,null);string name=tree.GetChild(rows.IndexOf(control)).Name;Check(name.Contains("键盘")&&name.Contains(device.Name)&&name.Contains("打开详情")&&(sleeping?name.Contains("休眠")&&!name.Contains("85%"):name.Contains(percent.HasValue?percent+"%":"--")),"accessible tile includes type, device, reading/state and direct detail action");
+                var rows=PopupPages.Build(owner,new PopupNavigation(),false,layout);var control=rows.Find(delegate(PopupControl c){return c.DeviceKey==device.Id&&c.Id==1000;});var tree=new PopupAccessibility(host,delegate{return rows;},delegate{return -1;},null,delegate{return scale;},null,null);string name=tree.GetChild(rows.IndexOf(control)).Name;Check(name.Contains("键盘")&&name.Contains(device.Name)&&name.Contains("在控制中心查看详情")&&(sleeping?name.Contains("休眠")&&!name.Contains("85%"):name.Contains(percent.HasValue?percent+"%":"--")),"accessible tile includes type, device, reading/state and direct detail action");
             }
         }}
     }
@@ -548,7 +548,7 @@ static class PanelDesignTests {
                     try{using(var image=Render(owner,true,false,new PanelFeedback {HoverAction=1000},scale)){} }finally{CompactRenderer.LabelObserver=null;CompactRenderer.SymbolObserver=null;}
                     var rows=PopupPages.Build(owner,new PopupNavigation(),false);var row=rows.Find(delegate(PopupControl item){return item.Id==1000;});var tree=new PopupAccessibility(host,delegate{return rows;},delegate{return -1;},null,delegate{return 1f;},null,null);string name=tree.GetChild(rows.IndexOf(row)).Name;
                     string expectedState=sleeping?"休眠":!percent.HasValue?"--":fresh&&percent==100?"充电中":!fresh?"待确认":fresh&&percent<20?"电量低":"%";
-                    Check(name.Contains(device.Name)&&name.Contains("打开详情")&&name.Contains(expectedState),"ring spoken name includes battery state: "+name);
+                    Check(name.Contains(device.Name)&&name.Contains("在控制中心查看详情")&&name.Contains(expectedState),"ring spoken name includes battery state: "+name);
                     string text=sleeping?"休眠":percent.HasValue?(percent==100?"≈":"")+percent.Value:"--";var number=labels.Find(delegate(DrawnLabel label){return label.Text==text;});Check(number!=null,"ring number or placeholder is visible");
                     using(var bitmap=new Bitmap(1,1))using(var g=Graphics.FromImage(bitmap)){
                         g.ScaleTransform(scale,scale);var ink=InteractionLayout.LabelBounds(g,text,number.LogicalRect,number.FontSize,true,StringAlignment.Far,StringTrimming.None);Check(ink.Right<=VisualDesign.PanelWidth-12+.01f,"ring text stays inside the right padding");
@@ -725,7 +725,7 @@ static class PanelDesignTests {
     static void RenderLayoutChoices(string directory,bool fullMatrix){
         foreach(string style in fullMatrix?ThemePalette.Keys:new[]{"ocean"})foreach(string font in new[]{"normal","large"})foreach(bool dark in new[]{false,true})foreach(bool contrast in new[]{false,true}){
             Mode(font,style,false,"ring");VisualDesign.HighContrastOverride=contrast;using(var fixture=new Fixture()){
-                var nav=new PopupNavigation {Page=PopupPage.ChoosePreference,PreferenceAction=229};var rows=PopupPages.Build(fixture.Owner,nav,true);var size=UiState.ScaleSize(PopupPages.SizeFor(rows),2);
+                var nav=new PopupNavigation {Page=PopupPage.More};var rows=PopupPages.Build(fixture.Owner,nav,true);var size=UiState.ScaleSize(PopupPages.SizeFor(rows),2);
                 string path=Path.Combine(directory,"layout-chooser-"+style+"-"+(dark?"dark":"light")+"-"+font+"-"+(contrast?"high-contrast":"standard")+".png");
                 using(var image=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppPArgb))using(var g=Graphics.FromImage(image)){g.ScaleTransform(2,2);PopupPages.Paint(g,fixture.Owner,nav,rows,dark,-1,-1,-1);image.Save(path,ImageFormat.Png);}Console.WriteLine(path);
             }

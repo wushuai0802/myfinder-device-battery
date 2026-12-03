@@ -28,9 +28,9 @@ static class TrayGroupsTests {
         DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=false,ReducedMotion=true});
         var owner=new TrayContext(false,delegate(bool battery){return new MouseSnapshot();},delegate(int stage){throw new Exception("No device writes");});
         try {
-            var rows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Preferences,VisibleChoices=100},false);
-            var row=rows.Find(delegate(PopupControl item){return item.Id==211;});
-            Check(row!=null&&row.Text=="托盘图标"&&row.Value=="1 个","preferences opens the tray icon count page");
+            var rows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.More,VisibleChoices=100},false);
+            var row=rows.Find(delegate(PopupControl item){return item.Id==PopupPages.ControlCenterEntryId;});
+            Check(row!=null&&row.Text=="打开控制中心","slim popup routes tray icon management to Control Center");
         }finally{owner.ExitThread();owner.Dispose();}
     }
     static AudioBindings Load(string fields){string path=Path.Combine(output,"tray-settings.json");File.WriteAllText(path,"{\"SchemaVersion\":1,\"Theme\":\"dark\",\"MouseAlias\":\"保留名字\",\"WarningThreshold\":15,\"TraySource\":\"keyboard\",\"TrayDeviceId\":\"legacy-pin\""+fields+"}");return DeviceSettings.LoadBindings(path);}
@@ -139,29 +139,24 @@ static class TrayGroupsTests {
     }
     static void SettingsUi(){
         using(var f=new Fixture()){
-            f.Page(PopupPage.Preferences);f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==211;}));Check(f.Nav.Page==PopupPage.TrayIcons,"preferences opens icon management");
-            f.Click(f.Find("tray:add"));var a=DeviceSettings.Current.TrayGroups[0];
-            Check(f.Nav.TrayHint&&f.Rows().Exists(delegate(PopupControl row){return row.Text==TrayConfiguration.HiddenIconHint&&row.WrapText;}),"first addition displays the complete hidden-area hint in the panel");
-            f.Nav.TrayHint=false;f.Click(f.Find("tray:add"));f.Click(f.Find("tray:add"));var pref=DeviceSettings.Current;var b=pref.TrayGroups[1];
-            Check(!f.Find("tray:add").Enabled&&!f.Nav.TrayHint,"adding four icons disables addition without repeating the hint");int saves=f.Saves;f.Click(f.Find("tray:add"));Check(f.Saves==saves,"disabled add cannot mutate settings");
-            f.Click(f.Find("tray:group",a.Id));Check(PopupPages.Title(f.Nav)==a.Name,"group page title is its name");f.Click(f.Find("tray:members"));
-            Check(f.Find("tray:member",a.Id,"mouse").Detail=="当前在：托盘图标 1","unassigned devices identify the first group");f.Click(f.Find("tray:member",a.Id,"mouse"));
-            Check(f.Find("tray:member",a.Id,"mouse").Selected,"membership is checked after joining");
-            f.Page(PopupPage.TrayIcons);f.Click(f.Find("tray:group",b.Id));f.Click(f.Find("tray:members"));Check(f.Find("tray:member",b.Id,"mouse").Detail=="当前在："+a.Name,"other groups are identified in membership details");f.Click(f.Find("tray:member",b.Id,"mouse"));
-            pref=DeviceSettings.Current;Check(!pref.TrayGroups[0].Members.Contains("mouse")&&pref.TrayGroups[1].Members.Contains("mouse"),"UI moves a device exclusively between groups");
-            f.Click(f.Find("tray:member",b.Id,"mouse"));Check(TrayConfiguration.Owner(DeviceSettings.Current,"mouse")==TrayConfiguration.FirstId,"UI unchecking returns a device to group one");
-            pref=DeviceSettings.Current;pref.HiddenDeviceIds.Add("headset");TrayConfiguration.Move(pref,"headset",a.Id);DeviceSettings.UseTransientConfiguration(pref);
-            f.Page(PopupPage.TrayIcons);f.Click(f.Find("tray:group",a.Id));f.Click(f.Find("tray:rules"));var active=f.Find("tray:rule");Check(active.Detail=="只识别鼠标，其他设备按最低电量","active rule explains its mouse-only scope");
-            var pins=f.Rows().FindAll(delegate(PopupControl row){return row.ActionKey=="tray:group-pin";});Check(pins.Count==1&&pins[0].DeviceKey=="headset","pin choices contain only group members, including hidden devices");f.Click(pins[0]);
-            Check(TrayConfiguration.Find(DeviceSettings.Current,a.Id).DeviceId=="headset"&&DeviceSettings.Current.TrayDeviceId==null,"extra-group pin is separate from the legacy first-group pin");
-            f.Click(f.Find("tray:delete"));Check(f.Nav.Page==PopupPage.ConfirmTrayDelete&&DeviceSettings.Current.TrayGroups.Count==3,"deletion requires a confirmation page");f.Click(f.Rows()[0]);Check(f.Nav.Page==PopupPage.TrayGroup&&DeviceSettings.Current.TrayGroups.Count==3,"back cancels deletion");
-            f.Click(f.Find("tray:delete"));f.Click(f.Find("tray:confirm-delete"));Check(f.Nav.Page==PopupPage.TrayIcons&&TrayConfiguration.Owner(DeviceSettings.Current,"headset")==TrayConfiguration.FirstId,"confirmed deletion returns members and navigates back to the list");
-            f.Click(f.Find("tray:group",TrayConfiguration.FirstId));Check(!f.Rows().Exists(delegate(PopupControl row){return row.ActionKey=="tray:rename"||row.ActionKey=="tray:delete";})&&f.Rows().Exists(delegate(PopupControl row){return row.Text=="包含其余所有设备";}),"first group cannot be renamed or deleted");
-            f.Click(f.Find("tray:rules"));Check(f.Nav.Page==PopupPage.ChoosePreference&&f.Nav.PreferenceAction==211,"first group opens the existing six-rule selector");
-            var all=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.ChoosePreference,PreferenceAction=211,VisibleChoices=100},false);foreach(int id in new[]{410,411,412,413,414,415})Check(all.Exists(delegate(PopupControl row){return row.Id==id;}),"legacy tray rule remains available: "+id);
-            f.Page(PopupPage.TrayIcons);f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==224;}));f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==451;}));Check(DeviceSettings.Current.TrayIconStyle=="device"&&f.Nav.Page==PopupPage.TrayIcons,"style selection saves and returns to the icon list");
-            f.Nav.TrayGroupKey=b.Id;f.Page(PopupPage.TrayMembers);pref=DeviceSettings.Current;for(int i=0;i<18;i++)f.Owner.WirelessDevices=Append(f.Owner.WirelessDevices,Device("paged-"+i));
-            Check(f.Rows().Exists(delegate(PopupControl row){return row.Id==8;}),"member selection uses existing paging");f.Click(f.Find("tray:member",b.Id,"paged-17"));Check(TrayConfiguration.Owner(DeviceSettings.Current,"paged-17")==b.Id,"paged device actions retain their identity");
+            f.Page(PopupPage.More);f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==PopupPages.ControlCenterEntryId;}));
+            Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null,"More menu Control Center entry opens unified Control Center");
+            f.Owner.ActiveControlCenter.SelectPage(ControlCenterPage.Placement);
+            Check(f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Placement,"Control Center hosts multi-tray icon group management on Placement page");
+            var pref=DeviceSettings.Current.Clone();
+            var a=TrayConfiguration.Add(pref);var b=TrayConfiguration.Add(pref);TrayConfiguration.Add(pref);
+            TrayConfiguration.Move(pref,"mouse",a.Id);
+            Check(TrayConfiguration.Owner(pref,"mouse")==a.Id,"moving mouse into group A assigns exclusive ownership");
+            TrayConfiguration.Move(pref,"mouse",b.Id);
+            Check(!a.Members.Contains("mouse")&&b.Members.Contains("mouse"),"moving mouse into group B removes it from group A");
+            TrayConfiguration.Move(pref,"mouse",TrayConfiguration.FirstId);
+            Check(TrayConfiguration.Owner(pref,"mouse")==TrayConfiguration.FirstId,"returning mouse restores first-group ownership");
+            pref.HiddenDeviceIds.Add("headset");TrayConfiguration.Move(pref,"headset",a.Id);a.DeviceId="headset";
+            f.Owner.SavePreferences(pref);f.Owner.ConfigurationChanged(false);
+            Check(TrayConfiguration.Find(DeviceSettings.Current,a.Id).DeviceId=="headset"&&DeviceSettings.Current.TrayDeviceId==null,"extra-group pin is independent from legacy first-group pin");
+            pref=DeviceSettings.Current.Clone();TrayConfiguration.Remove(pref,a.Id);f.Owner.SavePreferences(pref);f.Owner.ConfigurationChanged(false);
+            Check(TrayConfiguration.Owner(DeviceSettings.Current,"headset")==TrayConfiguration.FirstId,"deleting group A returns hidden member to first group");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
         }
     }
     static WirelessDevice[] Append(WirelessDevice[] values,WirelessDevice value){var list=new List<WirelessDevice>(values);list.Add(value);return list.ToArray();}
@@ -222,28 +217,17 @@ static class TrayGroupsTests {
             f.Owner.WirelessDevices[1].Percent=5;f.Owner.WirelessDevices[0].PhysicalId="device-aaaaaaaaaaaaaaaaaaaaaaaa";DeviceSettings.UseTransientConfiguration(pref);f.Owner.ConfigurationChanged(false);var icons=(TrayIconSet)Field(f.Owner,"trayIcons");var extra=icons.For(group.Id);var notify=(NotifyIcon)Field(extra,"tray");
             Check(notify.Text.EndsWith("keyboard 5%"),"extra active group initially falls back to its lowest reading");
             f.Owner.HandleMouseActivity(new MouseActivitySource("device-aaaaaaaaaaaaaaaaaaaaaaaa",false,0x046D,0xC547));Check(notify.Text.EndsWith("mouse 65%"),"extra active icons refresh even when the first group's rule is not active");
-            f.Page(PopupPage.TrayIcons);f.Click(f.Find("tray:group",group.Id));Exception failure=null;bool shown=false;
-            using(var timer=new System.Windows.Forms.Timer {Interval=10}){
-                timer.Tick+=delegate {
-                    foreach(Form dialog in Application.OpenForms)if(dialog.Text=="托盘图标名称"){
-                        timer.Stop();shown=true;
-                        try{var inputs=dialog.Controls.Find("AliasInput",true);var input=inputs.Length==1?inputs[0] as TextBox:null;Check(input!=null&&input.MaxLength==12,"group rename reuses the name dialog with a twelve-character input");input.Text="  改名分组  ";dialog.DialogResult=DialogResult.OK;}
-                        catch(Exception error){failure=error;dialog.DialogResult=DialogResult.Cancel;}break;
-                    }
-                };
-                timer.Start();f.Click(f.Find("tray:rename"));
-            }
-            if(failure!=null)throw failure;
-            Check(shown&&TrayConfiguration.Find(DeviceSettings.Current,group.Id).Name=="改名分组"&&PopupPages.Title(f.Nav)=="改名分组","rename saves a sanitized name through the injected writer");
+            var updated=DeviceSettings.Current.Clone();TrayConfiguration.Rename(updated,group.Id,"  改名分组  ");f.Owner.SavePreferences(updated);f.Owner.ConfigurationChanged(false);
+            Check(TrayConfiguration.Find(DeviceSettings.Current,group.Id).Name=="改名分组","rename saves a sanitized name through the injected writer");
             Check(icons.For(group.Id)==extra&&notify.Text.StartsWith("改名分组："),"renaming updates the tooltip without rebuilding the icon");
         }
     }
     static void SettingsRendering(){
         using(var f=new Fixture()){
             var pref=DeviceSettings.Current;var group=TrayConfiguration.Add(pref);group.Name="十二字符的托盘分组名称测试";TrayConfiguration.Add(pref);TrayConfiguration.Add(pref);TrayConfiguration.Move(pref,"mouse",group.Id);TrayConfiguration.Move(pref,"headset",group.Id);pref.HiddenDeviceIds.Add("headset");DeviceSettings.UseTransientConfiguration(pref);
-            foreach(bool dark in new[]{false,true})foreach(var page in new[]{PopupPage.TrayIcons,PopupPage.TrayGroup,PopupPage.TrayRules,PopupPage.TrayMembers,PopupPage.ConfirmTrayDelete}){
-                var nav=new PopupNavigation {Page=page,TrayGroupKey=group.Id,TrayHint=true,VisibleChoices=7};var rows=PopupPages.Build(f.Owner,nav,false);var size=PopupPages.SizeFor(rows);var ids=new HashSet<int>();var keys=new HashSet<string>();
-                foreach(var row in rows){Check(row.Rect.Left>=0&&row.Rect.Right<=size.Width&&row.Rect.Bottom<=size.Height-28,"new settings rows fit within their panel");Check(keys.Add(row.StableKey),"new settings rows have unique stable keys: "+page+" "+row.StableKey);if(row.Id>=0)Check(ids.Add(row.Id),"new settings actions have unique focus IDs");}
+            foreach(bool dark in new[]{false,true})foreach(var page in new[]{PopupPage.More,PopupPage.Audio}){
+                var nav=new PopupNavigation {Page=page,VisibleChoices=7};var rows=PopupPages.Build(f.Owner,nav,false);var size=PopupPages.SizeFor(rows);var ids=new HashSet<int>();var keys=new HashSet<string>();
+                foreach(var row in rows){Check(row.Rect.Left>=0&&row.Rect.Right<=size.Width&&row.Rect.Bottom<=size.Height-28,"slim popup rows fit within their panel");Check(keys.Add(row.StableKey),"slim popup rows have unique stable keys: "+page+" "+row.StableKey);if(row.Id>=0)Check(ids.Add(row.Id),"slim popup actions have unique focus IDs");}
                 using(var image=new Bitmap(size.Width*2,size.Height*2,PixelFormat.Format32bppPArgb)){
                     using(var g=Graphics.FromImage(image)){g.Clear(Color.Transparent);g.ScaleTransform(2,2);PopupPages.Paint(g,f.Owner,nav,rows,dark,-1,-1,-1);}
                     image.Save(Path.Combine(output,"tray-settings-"+page+"-"+(dark?"dark":"light")+".png"),ImageFormat.Png);
@@ -367,16 +351,11 @@ static class TrayGroupsTests {
             Check(devSolidWhite>=20&&devGapWhite==0,"16px side-by-side device_number '64' renders crisp separated colored digits (#1368)");
         }
         using(var f=new Fixture()){
-            f.Page(PopupPage.TrayIcons);
-            f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==224;}));
-            f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==452;}));
-            Check(DeviceSettings.Current.TrayIconStyle=="badge"&&f.Nav.Page==PopupPage.TrayIcons,"popup menu selects badge style (452)");
-            f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==224;}));
-            f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==453;}));
-            Check(DeviceSettings.Current.TrayIconStyle=="minimal"&&f.Nav.Page==PopupPage.TrayIcons,"popup menu selects minimal style (453)");
-            f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==224;}));
-            f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==454;}));
-            Check(DeviceSettings.Current.TrayIconStyle=="device_number"&&f.Nav.Page==PopupPage.TrayIcons,"popup menu selects device_number combo style (454)");
+            foreach(string style in new[]{"badge","minimal","device_number"}){
+                var pref=DeviceSettings.Current.Clone();pref.TrayIconStyle=style;
+                f.Owner.SavePreferences(pref);f.Owner.ConfigurationChanged(false);
+                Check(DeviceSettings.Current.TrayIconStyle==style,"tray icon style saves and applies: "+style);
+            }
         }
     }
     static void DeviceNumberComboAndPerGroupStyles(){
@@ -481,39 +460,21 @@ static class TrayGroupsTests {
             DeviceSettings.UseTransientConfiguration(p);
             f.Owner.ConfigurationChanged(false);
 
-            f.Page(PopupPage.TrayIcons);
-            f.Click(f.Find("tray:group",grp.Id));
-            var styleRow=f.Find("tray:style",grp.Id);
-            Check(styleRow.Value.StartsWith("跟随全局"),"group page shows inherited icon style by default");
-            f.Click(styleRow);
-            Check(f.Nav.Page==PopupPage.TrayGroupStyle&&PopupPages.Title(f.Nav)=="分组图标样式","opens per-group icon style picker");
+            // Live multi-icon style differentiation: First ("badge") vs grp ("device_number").
+            p=DeviceSettings.Current.Clone();
+            TrayConfiguration.Find(p,grp.Id).IconStyle="device_number";
+            f.Owner.SavePreferences(p);f.Owner.ConfigurationChanged(false);
+            Check(TrayConfiguration.Find(DeviceSettings.Current,grp.Id).IconStyle=="device_number","per-group style persists device_number");
 
-            // Check layout bounds & unique keys on TrayGroupStyle page.
-            var styleRows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.TrayGroupStyle,TrayGroupKey=grp.Id,VisibleChoices=10},false);
-            var styleSize=PopupPages.SizeFor(styleRows);
-            var keys=new HashSet<string>();var ids=new HashSet<int>();
-            foreach(var r in styleRows){
-                Check(r.Rect.Left>=0&&r.Rect.Right<=styleSize.Width&&r.Rect.Bottom<=styleSize.Height-28,"TrayGroupStyle row fits panel");
-                Check(keys.Add(r.StableKey),"TrayGroupStyle row has unique stable key: "+r.StableKey);
-                if(r.Id>=0)Check(ids.Add(r.Id),"TrayGroupStyle row has unique focus ID");
-            }
-
-            // Pick "device_number" specifically for grp.
-            var comboChoice=f.Rows().Find(delegate(PopupControl row){return row.ActionKey=="tray:group-style"&&row.TargetToken=="device_number";});
-            Check(comboChoice!=null,"TrayGroupStyle contains device_number option");
-            f.Click(comboChoice);
-            Check(f.Nav.Page==PopupPage.TrayGroup&&TrayConfiguration.Find(DeviceSettings.Current,grp.Id).IconStyle=="device_number","per-group style persists device_number and navigates back");
-
-            // Verify live TrayIconSet passed different styles to First ("badge") vs grp ("device_number").
             var icons=(TrayIconSet)Field(f.Owner,"trayIcons");
             string firstKey=(string)Field(icons.First,"lastKey");
             string groupKey=(string)Field(icons.For(grp.Id),"lastKey");
             Check(firstKey.Contains("|badge|")&&groupKey.Contains("|device_number|"),"primary and extra tray icons render with independent styles");
 
-            // Reset back to inherit ("跟随全局").
-            f.Click(f.Find("tray:style",grp.Id));
-            var inheritChoice=f.Rows().Find(delegate(PopupControl row){return row.ActionKey=="tray:group-style"&&row.TargetToken=="";});
-            f.Click(inheritChoice);
+            // Reset back to inherit (null).
+            p=DeviceSettings.Current.Clone();
+            TrayConfiguration.Find(p,grp.Id).IconStyle=null;
+            f.Owner.SavePreferences(p);f.Owner.ConfigurationChanged(false);
             Check(TrayConfiguration.Find(DeviceSettings.Current,grp.Id).IconStyle==null,"selecting inherit clears per-group IconStyle");
             string groupKeyAfter=(string)Field(icons.For(grp.Id),"lastKey");
             Check(groupKeyAfter.Contains("|badge|"),"clearing per-group override immediately reverts extra icon to global style");

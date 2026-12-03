@@ -22,6 +22,10 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out NativeRect rect);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        const int GwlStyle = -16;
+        const int WsCaption = 0x00C00000;
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] static extern short GetKeyState(int key);
         [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr hInstance,IntPtr lpCursorName);
@@ -101,6 +105,7 @@ namespace AtkBatteryTray {
                     string name=cls.ToString();
                     if(name=="Progman"||name=="WorkerW"||name=="Shell_TrayWnd"||name=="Shell_SecondaryTrayWnd")return false;
                 }
+                if(IsZoomed(window)&&(GetWindowLong(window,GwlStyle)&WsCaption)==WsCaption)return false;
             }catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("fullscreen_probe",ex.GetType().Name);}
             NativeRect rect;if(!GetWindowRect(window,out rect))return false;
             var bounds=Screen.FromHandle(window).Bounds;

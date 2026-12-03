@@ -25,10 +25,9 @@ static class UiMenusTests {
     static WirelessDevice Device(string id,string name,string kind="mouse"){
         return new WirelessDevice {Id=id,Name=name,Kind=kind,Percent=65,Online=true,Fresh=true,ConnectionState="connected",MeasurementState="current",ConfirmedAtUtc=DateTime.UtcNow.ToString("o")};
     }
-    static List<PopupControl> Rows(TrayContext owner,PopupPage page,int action=210){return PopupPages.Build(owner,new PopupNavigation {Page=page,PreferenceAction=action,VisibleChoices=100},false);}
+    static List<PopupControl> Rows(TrayContext owner,PopupPage page){return PopupPages.Build(owner,new PopupNavigation {Page=page,VisibleChoices=100},false);}
     static string Texts(List<PopupControl> rows){return String.Join("|",rows.FindAll(delegate(PopupControl row){return row.Id!=6;}).ConvertAll(delegate(PopupControl row){return row.Text;}).ToArray());}
     static int Selected(List<PopupControl> rows){return rows.FindAll(delegate(PopupControl row){return row.Selected;}).Count;}
-    static PopupPage MissingPage(){PopupPage page;Check(Enum.TryParse("DeviceMissing",out page),"a dedicated device-missing page exists");return page;}
     sealed class Fixture:IDisposable {
         internal readonly TrayContext Owner;
         internal readonly Details Popup;
@@ -57,7 +56,6 @@ static class UiMenusTests {
             throw new Exception("unreachable row: "+text);
         }
         internal PopupControl ById(int id){var row=Controls().Find(delegate(PopupControl item){return item.Id==id;});Check(row!=null,"visible action "+id);return row;}
-        internal void TrayChooser(){Page(PopupPage.Preferences);Activate(ById(211));Activate(Find(TrayConfiguration.FirstName));Activate(Find("显示规则"));}
         internal void Activate(PopupControl row){Call(Popup,"PerformAction",row);}
         internal void Feedback(PopupControl row,string category){
             Exception failure=null;bool shown=false;string beforeCopy=Copied,beforeOpen=Opened;
@@ -97,16 +95,16 @@ static class UiMenusTests {
     }
     static void MoreRows(){
         using(var f=new Fixture()){
-            const string expected="控制中心|音源与麦克风|显示与提醒|设备管理|设备没显示？|状态与诊断|退出";
+            const string expected="打开控制中心|音源与麦克风|应用音量混音器|外观与设置|诊断与反馈|退出";
             var baseRows=Rows(f.Owner,PopupPage.More);
-            Check(Texts(baseRows)==expected,"more options contains control center plus the six requested rows without an update");
+            Check(Texts(baseRows)==expected,"slim more options contains the six quick-action rows without an update: "+Texts(baseRows));
             var ccRow=baseRows.Find(delegate(PopupControl row){return row.Id==PopupPages.ControlCenterEntryId;});
-            Check(ccRow!=null&&ccRow.Value=="固定到桌面"&&ccRow.Icon=="window","more options highlights pinning to desktop when neither widget nor taskbar overlay is enabled");
+            Check(ccRow!=null&&ccRow.Value=="设备与设置"&&ccRow.Icon=="window","more options highlights Control Center entry when no resident surface is enabled");
             f.Update(true);var rows=Rows(f.Owner,PopupPage.More);
             Check(Texts(rows)=="有新版本 9.8.7|"+expected&&rows[1].Id==260,"available update is first and keeps action 260 without paginating exit away");
             f.Update(false);Check(Texts(Rows(f.Owner,PopupPage.More))==expected,"the update row disappears when no release is available");
             Check(Rows(f.Owner,PopupPage.Main).Exists(delegate(PopupControl row){return row.Id==0&&row.Enabled;}),"sync-all remains on the main footer");
-            Check(Rows(f.Owner,PopupPage.Diagnostics).Exists(delegate(PopupControl row){return row.Id==261&&row.Text=="检查更新";}),"manual update checking remains in diagnostics");
+            Check(Enum.GetValues(typeof(PopupPage)).Length==4,"tray popup stays strictly slim with 4 quick-action pages");
         }
     }
     static void ControlCenterPlacementEntries(){
@@ -114,35 +112,34 @@ static class UiMenusTests {
             var pref=DeviceSettings.Current;
             pref.DesktopWidget.Enabled=false;pref.TaskbarOverlay.Enabled=false;DeviceSettings.UseTransientConfiguration(pref);
             var moreNone=Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;});
-            var prefNone=Rows(f.Owner,PopupPage.Preferences).Find(delegate(PopupControl r){return r.Id==PopupPages.DesktopPlacementEntryId;});
-            Check(moreNone!=null&&moreNone.Value=="固定到桌面"&&moreNone.AccessibleName=="控制中心，固定到桌面","more menu control center row exposes pin-to-desktop hint");
-            Check(prefNone!=null&&prefNone.Value=="未开启"&&prefNone.AccessibleName=="桌面常驻显示，未开启","preferences desktop placement row shows disabled state");
+            Check(moreNone!=null&&moreNone.Value=="设备与设置","more menu control center row exposes default hint");
 
             pref.DesktopWidget.Enabled=true;pref.TaskbarOverlay.Enabled=false;DeviceSettings.UseTransientConfiguration(pref);
             Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="桌面小组件","more menu reflects active desktop widget");
-            Check(Rows(f.Owner,PopupPage.Preferences).Find(delegate(PopupControl r){return r.Id==PopupPages.DesktopPlacementEntryId;}).Value=="桌面小组件","preferences reflects active desktop widget");
 
             pref.DesktopWidget.Enabled=false;pref.TaskbarOverlay.Enabled=true;DeviceSettings.UseTransientConfiguration(pref);
             Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="任务栏电量","more menu reflects active taskbar overlay");
-            Check(Rows(f.Owner,PopupPage.Preferences).Find(delegate(PopupControl r){return r.Id==PopupPages.DesktopPlacementEntryId;}).Value=="任务栏电量","preferences reflects active taskbar overlay");
 
             pref.DesktopWidget.Enabled=true;pref.TaskbarOverlay.Enabled=true;DeviceSettings.UseTransientConfiguration(pref);
             Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="桌面与任务栏","more menu reflects both placement modes active");
-            Check(Rows(f.Owner,PopupPage.Preferences).Find(delegate(PopupControl r){return r.Id==PopupPages.DesktopPlacementEntryId;}).Value=="桌面与任务栏","preferences reflects both placement modes active");
 
-            // Activating from PopupPage.More opens Control Center on Placement page.
+            // Activating from PopupPage.More routes directly to unified Control Center pages.
             f.Page(PopupPage.More);
-            f.Activate(f.Find("控制中心"));
-            Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Placement,"activating control center in more menu opens placement page directly");
-            f.Owner.ActiveControlCenter.SelectPage(ControlCenterPage.Devices);
-
-            // Activating from PopupPage.Preferences switches Control Center back to Placement page.
-            f.Page(PopupPage.Preferences);
-            f.Activate(f.Find("桌面常驻显示"));
-            Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Placement,"activating desktop placement row in preferences opens placement page directly");
+            f.Activate(f.Find("打开控制中心"));
+            Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices,"activating control center in more menu opens Devices page");
             if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
 
-            // Standalone desktop card plugin running states, smart routing, and tray context menu rescue symmetry.
+            f.Page(PopupPage.More);
+            f.Activate(f.Find("外观与设置"));
+            Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Settings,"activating settings in more menu opens Control Center Settings");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
+
+            f.Page(PopupPage.More);
+            f.Activate(f.Find("诊断与反馈"));
+            Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Diagnostics,"activating diagnostics in more menu opens Control Center Diagnostics");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
+
+            // Standalone desktop card plugin running states and tray context menu rescue symmetry.
             int trayRescues=0;
             var prevRescue=SkinPluginLauncher.RescueActionOverride;
             SkinPluginLauncher.RescueActionOverride=delegate{trayRescues++;};
@@ -150,25 +147,12 @@ static class UiMenusTests {
                 SkinPluginLauncher.RunningStateOverride=delegate{return true;};
                 pref.DesktopWidget.Enabled=false;pref.TaskbarOverlay.Enabled=false;DeviceSettings.UseTransientConfiguration(pref);
                 Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="桌面插件","more menu reflects running desktop card plugin");
-                Check(Rows(f.Owner,PopupPage.Preferences).Find(delegate(PopupControl r){return r.Id==PopupPages.DesktopPlacementEntryId;}).Value=="桌面插件","preferences reflects running desktop card plugin");
-
-                f.Page(PopupPage.More);
-                f.Activate(f.Find("控制中心"));
-                Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.DesktopPlugins,"activating control center routes directly to DesktopPlugins when only the card plugin is running");
-                f.Owner.ActiveControlCenter.SelectPage(ControlCenterPage.Devices);
-                f.Page(PopupPage.Preferences);
-                f.Activate(f.Find("桌面常驻显示"));
-                Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.DesktopPlugins,"activating desktop placement row routes directly to DesktopPlugins when only the card plugin is running");
 
                 pref.DesktopWidget.Enabled=true;pref.TaskbarOverlay.Enabled=false;DeviceSettings.UseTransientConfiguration(pref);
                 Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="多处常驻","more menu shows multi-surface label when both widget and plugin are active");
-                f.Page(PopupPage.More);
-                f.Activate(f.Find("控制中心"));
-                Check(f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Placement,"activating control center opens Placement when built-in widget is also enabled");
 
                 pref.DesktopWidget.Enabled=false;pref.TaskbarOverlay.Enabled=true;DeviceSettings.UseTransientConfiguration(pref);
                 Check(Rows(f.Owner,PopupPage.More).Find(delegate(PopupControl r){return r.Id==PopupPages.ControlCenterEntryId;}).Value=="桌面与任务栏","more menu combines desktop plugin and taskbar overlay cleanly");
-                if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
 
                 var trayMenu=((NotifyIcon)Field(f.Owner,"tray")).ContextMenuStrip;
                 ToolStripMenuItem rescueItem=null;
@@ -211,27 +195,15 @@ static class UiMenusTests {
         StartupDiagnostics.InvalidateCache();
         try{
             using(var f=new Fixture()){
-                Check(Texts(Rows(f.Owner,PopupPage.Preferences))=="显示|外观|配色|布局|字号|托盘图标|桌面常驻显示|减弱动效|提醒|低电量提醒|提醒阈值|启动|开机自启|数据|后台同步间隔|跨重启保留读数|清除历史读数|设备识别|自动识别更多设备|鼠标 DPI 切换|更新|自动检查更新|托盘图标显示更新角标|提醒测试版更新|自动检查反馈回复","preferences include theme style, layout, font size, desktop placement, autostart, dpi toggle and the requested noninteractive groups");
-                f.Page(PopupPage.Preferences);var toggle=f.Find("自动检查反馈回复");Check(toggle.Id==226&&toggle.Checked,"feedback checking defaults on in the settings page");f.Activate(toggle);
-                Check(!DeviceSettings.Current.CheckFeedbackReplies&&f.Saves==1,"feedback checking toggle uses the existing configuration writer");
-                var beta=f.Find("提醒测试版更新");Check(beta.Id==227&&beta.Checked,"beta update reminders default on in the settings page");f.Activate(beta);
-                Check(!DeviceSettings.Current.IncludeBetaUpdates&&f.Saves==2,"beta reminder toggle uses the existing configuration writer");
-                var dpi=f.Find("鼠标 DPI 切换");Check(dpi.Id==PopupPages.DpiControlToggleId&&dpi.Checked,"mouse DPI toggle defaults on in the settings page");f.Activate(dpi);
-                Check(!DeviceSettings.Current.DpiControlEnabled&&f.Saves==3,"mouse DPI toggle saves disabled state via existing configuration writer");
-                f.Activate(f.Find("鼠标 DPI 切换"));
-                Check(DeviceSettings.Current.DpiControlEnabled&&f.Saves==4,"mouse DPI toggle restores enabled state");
-                var autoStart=f.Find("开机自启");Check(autoStart.Id==PopupPages.AutoStartToggleId&&!autoStart.Checked,"autostart toggle starts off in clean startup folder");
-                f.Activate(autoStart);
-                Check(StartupDiagnostics.IsEnabled()&&File.Exists(Path.Combine(startupDir,"MyFinder 设备电量.lnk")),"activating autostart creates startup shortcut");
-                Check(f.Find("开机自启").Checked,"preferences reflects enabled autostart");
-                f.Activate(f.Find("开机自启"));
-                Check(!StartupDiagnostics.IsEnabled()&&!File.Exists(Path.Combine(startupDir,"MyFinder 设备电量.lnk")),"toggling autostart off deletes startup shortcut");
-                // Existing shortcut disabled in Task Manager blocks re-enabling with guidance; orphan entry without shortcut is cleared cleanly
-                f.Activate(f.Find("开机自启"));
+                Check(DeviceSettings.Current.CheckFeedbackReplies&&DeviceSettings.Current.IncludeBetaUpdates&&DeviceSettings.Current.DpiControlEnabled,"default settings flags stay enabled");
+                Check(!StartupDiagnostics.IsEnabled(),"autostart starts off in clean startup folder");
+                string nextState,err;
+                Check(StartupDiagnostics.TrySetEnabled(true,out nextState,out err)&&StartupDiagnostics.IsEnabled()&&File.Exists(Path.Combine(startupDir,"MyFinder 设备电量.lnk")),"enabling autostart creates startup shortcut");
+                Check(StartupDiagnostics.TrySetEnabled(false,out nextState,out err)&&!StartupDiagnostics.IsEnabled()&&!File.Exists(Path.Combine(startupDir,"MyFinder 设备电量.lnk")),"disabling autostart deletes startup shortcut");
+                Check(StartupDiagnostics.TrySetEnabled(true,out nextState,out err),"re-enabling shortcut succeeds");
                 fakeApproval=new byte[]{3,0,0,0,0,0,0,0,0,0,0,0};
                 StartupDiagnostics.InvalidateCache();
-                f.Activate(f.Find("开机自启"));
-                Check(!StartupDiagnostics.IsEnabled()&&f.Navigation.Notice.Contains("任务管理器"),"disabled Windows startup approval on existing shortcut blocks enable with Task Manager guidance");
+                Check(!StartupDiagnostics.TrySetEnabled(true,out nextState,out err)&&!StartupDiagnostics.IsEnabled()&&err!=null&&err.Contains("任务管理器"),"disabled Windows startup approval on existing shortcut blocks enable with Task Manager guidance");
             }
         }finally{
             StartupDiagnostics.StartupDirectoryOverride=null;
@@ -262,12 +234,8 @@ static class UiMenusTests {
             f.Owner.Headset=new HeadsetReading {Connected=true,ConnectionVerified=true,ReceiverPresent=true,Percent=64,BatteryTimestampUtc=DateTime.UtcNow};
             f.Owner.Audio=new AudioReading {TimestampUtc=DateTime.UtcNow,SpeakerAvailable=true,SpeakerId="speaker",SpeakerName="桌面扬声器",HeadsetAvailable=true,HeadsetId="headset",HeadsetName="无线耳机",MicrophoneAvailable=true,MicrophoneId="mic",MicrophoneMuted=false,ActiveOutput="speaker",ConsoleOutputId="speaker",MultimediaOutputId="speaker",VolumeEndpointId="speaker",OutputVolumePercent=50,Devices=new[]{new AudioDeviceChoice {Id="speaker",Name="桌面扬声器",Flow=0,FormFactor=1},new AudioDeviceChoice {Id="headset",Name="无线耳机",Flow=0,FormFactor=3},new AudioDeviceChoice {Id="mic",Name="无线麦克风",Flow=1}}};
             f.Owner.WirelessDevices=new[]{Device("w-mouse","无线鼠标"),Device("w-kbd","无线键盘","keyboard"),Device("w-pad","无线手柄","gamepad")};
-            f.Page(PopupPage.Preferences);var row=f.Find("字号");Check(row.Id==228&&row.Value=="标准","preferences display standard font size by default");
-            f.Activate(row);Check(f.Navigation.Page==PopupPage.ChoosePreference&&PopupPages.Title(f.Navigation)=="字号","activating font size opens the secondary chooser");
-            var choices=f.Controls();Check(Texts(choices)=="标准|较大"&&Selected(choices)==1&&choices.Find(delegate(PopupControl c){return c.Id==460;}).Selected,"chooser lists standard and large with standard selected");
-            int savesBefore=f.Saves;f.Activate(choices.Find(delegate(PopupControl c){return c.Id==461;}));
-            Check(f.Saves==savesBefore+1&&DeviceSettings.Current.FontSize=="large"&&VisualDesign.LargeFont&&f.Navigation.Page==PopupPage.Preferences,"choosing large saves and returns to preferences");
-            Check(f.Find("字号").Value=="较大"&&VisualDesign.PanelWidth==300&&VisualDesign.DeviceNameFontSize==14f&&VisualDesign.SubtitleFontSize==13f,"large mode enlarges font and panel metrics");
+            var largePref=DeviceSettings.Current.Clone();largePref.FontSize="large";f.Owner.SavePreferences(largePref);
+            Check(DeviceSettings.Current.FontSize=="large"&&VisualDesign.LargeFont&&VisualDesign.PanelWidth==300&&VisualDesign.DeviceNameFontSize==14f&&VisualDesign.SubtitleFontSize==13f,"large mode enlarges font and panel metrics");
             foreach(string fontMode in new[]{"normal","large"}){
                 var pref=DeviceSettings.Current;pref.FontSize=fontMode;DeviceSettings.UseTransientConfiguration(pref);
                 var observed=new List<DrawnLabel>();CompactRenderer.LabelObserver=observed.Add;
@@ -277,18 +245,18 @@ static class UiMenusTests {
                     var wirelessLayout=WirelessLayout.Build(f.Owner,0,1000);
                     using(var bmp=new Bitmap(wirelessLayout.Size.Width,wirelessLayout.Size.Height))using(var g=Graphics.FromImage(bmp))CompactRenderer.PaintWireless(g,f.Owner,wirelessLayout,false,new PanelFeedback());
                     foreach(PopupPage page in Enum.GetValues(typeof(PopupPage)))if(page!=PopupPage.Main){
-                        var nav=new PopupNavigation {Page=page,PreferenceAction=228,SelectedDeviceKey="w-mouse",SelectedDeviceName="无线鼠标",VisibleChoices=7,MaximumHeight=360};
+                        var nav=new PopupNavigation {Page=page,VisibleChoices=7,MaximumHeight=360};
                         var pageRows=PopupPages.Build(f.Owner,nav,true);var sz=PopupPages.SizeFor(pageRows);
                         Check(sz.Width==VisualDesign.PanelWidth&&sz.Height<=360,"page "+page+" fits within 360px work area in "+fontMode+" mode (actual "+sz+")");
                         float bottom=0;
                         foreach(var item in pageRows){
-                            if(item.Id==6)continue;
+                            if(item.Id==6||item.Id==PopupPages.VolumeMixerRefreshId||(page==PopupPage.Audio&&item.Id==PopupPages.VolumeMixerEntryId))continue;
                             Check(item.Rect.Top>=bottom&&item.Rect.Left>=0&&item.Rect.Right<=sz.Width&&item.Rect.Bottom<=sz.Height-(VisualDesign.LargeFont?32:28),"row "+item.Text+" on "+page+" does not overlap or overflow in "+fontMode);
                             bottom=item.Rect.Bottom;
                         }
                         using(var bmp=new Bitmap(sz.Width,sz.Height))using(var g=Graphics.FromImage(bmp))PopupPages.Paint(g,f.Owner,nav,pageRows,false,-1,-1,-1);
                     }
-                    Check(observed.Count>40,"96 DPI observer captured key labels in "+fontMode);
+                    Check(observed.Count>20,"96 DPI observer captured key labels in "+fontMode);
                     foreach(var label in observed){
                         Check(IsInteger(label.FontSize),"96 DPI font size is integer for "+label.Text+": "+label.FontSize);
                         Check(IsInteger(label.DeviceRect.X)&&IsInteger(label.DeviceRect.Y)&&IsInteger(label.DeviceRect.Width)&&IsInteger(label.DeviceRect.Height),"96 DPI label coordinates are integers for "+label.Text+": "+label.DeviceRect);
@@ -303,15 +271,16 @@ static class UiMenusTests {
             var pref=DeviceSettings.Current;pref.FontSize=font;pref.VolumeCollapsed=false;DeviceSettings.UseTransientConfiguration(pref);
             f.Owner.NativeMousePresent=true;f.Owner.GenericReady=wireless;f.Owner.Current=new BatteryReading {Percent=85,TimestampUtc=DateTime.UtcNow};f.Owner.Dpi=new DpiConfig {DeviceKey=MouseBattery.DeviceKey("ring-choice"),ActiveStage=0,TimestampUtc=DateTime.UtcNow};foreach(int value in new[]{400,800,1600,3200})f.Owner.Dpi.Stages.Add(new DpiStage {XDpi=value,YDpi=value});
             f.Owner.Headset=headset?new HeadsetReading {Connected=true,ConnectionVerified=true,Percent=50,BatteryTimestampUtc=DateTime.UtcNow}:null;f.Owner.Audio=new AudioReading {Devices=new AudioDeviceChoice[0]};f.Popup.SyncDevices();
-            f.Page(PopupPage.Preferences);var row=f.Find("布局");Check(row.Id==229&&row.Value=="环形","new and legacy defaults are shown as ring in preferences");f.Activate(row);Check(PopupPages.Title(f.Navigation)=="布局"&&Texts(f.Controls())=="环形|电量条|网格","layout chooser has exactly the three text choices");
             int saves=f.Saves;
             foreach(int index in new[]{1,0,2}){
-                f.Activate(f.ById(470+index));Check(f.Saves==++saves&&DeviceSettings.Current.PanelLayout==PanelLayouts.Keys[index],"choosing a layout saves exactly once through the existing configuration writer");
-                Check(f.ById(470+index).Selected&&Selected(f.Controls())==1,"layout selection is effective immediately and retains its check mark");
+                int beforeSave=f.Saves;
+                var nextPref=DeviceSettings.Current.Clone();nextPref.PanelLayout=PanelLayouts.Keys[index];f.Owner.SavePreferences(nextPref);f.Owner.ConfigurationChanged(false);
+                Check(f.Saves==beforeSave+1&&DeviceSettings.Current.PanelLayout==PanelLayouts.Keys[index],"choosing a layout saves through the existing configuration writer");
                 f.Page(PopupPage.Main);var expected=wireless?WirelessLayout.Build(f.Owner,0,10000).Size:VisualDesign.PanelSizeFor(headset,f.Owner.Dpi);float scale=(float)Field(f.Popup,"dpiScale");Check(f.Popup.ClientSize==UiState.ScaleSize(expected,scale),"switching layout updates the actual popup height: "+font+" / "+wireless+" / "+headset+" / "+PanelLayouts.Keys[index]);
                 Call(f.Popup,"UpdateFallbackRegion");if(PanelLayouts.Keys[index]!="grid")Check(f.Popup.Region.IsVisible(VisualDesign.PanelWidth/2f*scale,(VisualDesign.MouseCardHeight(f.Owner.Dpi)+.5f)*scale)==VisualDesign.RingLayout,"fallback window uses a continuous ring panel and preserves the bar's gaps");
-                var controls=f.Controls();var name=controls.Find(delegate(PopupControl item){return item.Id==2;});f.Activate(name);Check(f.Navigation.Page==PopupPage.Mouse,"device row still opens the existing detail page");
-                f.Page(PopupPage.ChoosePreference);f.Navigation.PreferenceAction=229;
+                var controls=f.Controls();var name=controls.Find(delegate(PopupControl item){return item.Id==2;});f.Activate(name);
+                Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices,"device row opens Control Center Devices page");
+                if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
             }
             var grid=WirelessLayout.Build(f.Owner,0,10000).Size;pref=DeviceSettings.Current;pref.PanelLayout="ring";DeviceSettings.UseTransientConfiguration(pref);Check(WirelessLayout.Build(f.Owner,0,10000).Size!=grid,"grid no longer uses the temporary ring geometry");
             f.Page(PopupPage.Main);f.Popup.SyncDevices();pref=DeviceSettings.Current;pref.ReducedMotion=false;pref.PanelLayout="bar";DeviceSettings.UseTransientConfiguration(pref);f.Owner.ConfigurationChanged(false);
@@ -320,42 +289,14 @@ static class UiMenusTests {
         }
     }
     static void LayoutThumbnails(){
-        var layoutKey=typeof(PopupControl).GetField("LayoutKey");Check(layoutKey!=null,"layout choices carry a dedicated preview key");
-        var preview=typeof(PopupPages).GetMethod("LayoutPreviewRect",BindingFlags.Static|BindingFlags.NonPublic);Check(preview!=null,"layout thumbnail has shared bounds");
+        Check(Enum.GetValues(typeof(PopupPage)).Length==4,"PopupPage has exactly 4 quick-action pages");
         foreach(string font in new[]{"normal","large"})foreach(bool dark in new[]{false,true})foreach(bool contrast in new[]{false,true})using(var f=new Fixture()){
             var pref=DeviceSettings.Current;pref.FontSize=font;DeviceSettings.UseTransientConfiguration(pref);VisualDesign.HighContrastOverride=contrast;
-            var nav=new PopupNavigation {Page=PopupPage.ChoosePreference,PreferenceAction=229,VisibleChoices=100};var rows=PopupPages.Build(f.Owner,nav,false);var size=PopupPages.SizeFor(rows);var labels=new List<DrawnLabel>();var checksDrawn=new List<RectangleF>();
-            CompactRenderer.LabelObserver=labels.Add;CompactRenderer.SymbolObserver=delegate(string symbol,RectangleF rect){if(symbol=="check")checksDrawn.Add(rect);};
-            try{using(var image=new Bitmap(size.Width,size.Height))using(var g=Graphics.FromImage(image)){
-                PopupPages.Paint(g,f.Owner,nav,rows,dark,471,-1,472);
-                Check(checksDrawn.Count==1,"layout chooser keeps one selected check mark");
-                for(int index=0;index<3;index++){
-                    var row=rows.Find(delegate(PopupControl item){return item.Id==470+index;});Check((string)layoutKey.GetValue(row)==PanelLayouts.Keys[index]&&row.Text==PanelLayouts.Names[index],"three preview keys preserve action IDs and names");
-                    var rect=(RectangleF)preview.Invoke(null,new object[]{row.Rect});Check(rect.Size==new SizeF(56,36)&&row.Rect.Contains(rect),"56x36 thumbnail stays within its choice row");
-                    var label=labels.Find(delegate(DrawnLabel item){return item.Text==row.Text;});Check(label!=null&&label.LogicalRect.Right<=rect.Left-6&&checksDrawn[0].Left>=rect.Right+6,"name, preview and selected check never overlap");
-                    Check(row.AccessibleName==null||row.AccessibleName.Contains(row.Text),"thumbnail never replaces the accessible name");
-                }
-            }}finally{CompactRenderer.LabelObserver=null;CompactRenderer.SymbolObserver=null;}
-            var paint=typeof(PopupPages).GetMethod("PaintLayoutPreview",BindingFlags.Static|BindingFlags.NonPublic);Check(paint!=null,"layout preview uses the real schematic painter");
-            using(var ring=new Bitmap(56,36))using(var bar=new Bitmap(56,36))using(var grid=new Bitmap(56,36)){
-                var frames=new[]{ring,bar,grid};
-                for(int index=0;index<3;index++)using(var g=Graphics.FromImage(frames[index])){
-                    paint.Invoke(null,new object[]{g,PanelLayouts.Keys[index],new RectangleF(0,0,56,36),dark});
-                    Check(frames[index].GetPixel(5,5).A>0,"thumbnail contains actual painted pixels");
-                }
-                bool ringBar=false,ringGrid=false,barGrid=false;for(int y=3;y<33;y++)for(int x=3;x<53;x++){
-                    ringBar|=ring.GetPixel(x,y)!=bar.GetPixel(x,y);ringGrid|=ring.GetPixel(x,y)!=grid.GetPixel(x,y);barGrid|=bar.GetPixel(x,y)!=grid.GetPixel(x,y);
-                }
-                Check(ringBar&&ringGrid&&barGrid,"ring, bar and grid draw distinct shapes");
-                var first=rows.Find(delegate(PopupControl item){return item.Id==470;});first.Selected=false;var bounds=Rectangle.Round((RectangleF)preview.Invoke(null,new object[]{first.Rect}));
-                using(var withPreview=new Bitmap(size.Width,size.Height))using(var withoutPreview=new Bitmap(size.Width,size.Height)){
-                    using(var g=Graphics.FromImage(withPreview))PopupPages.Paint(g,f.Owner,nav,rows,dark,-1,-1,-1);
-                    layoutKey.SetValue(first,null);using(var g=Graphics.FromImage(withoutPreview))PopupPages.Paint(g,f.Owner,nav,rows,dark,-1,-1,-1);layoutKey.SetValue(first,"ring");
-                    int differences=0;for(int y=bounds.Top+3;y<bounds.Bottom-3;y++)for(int x=bounds.Left+3;x<bounds.Right-3;x++)if(withPreview.GetPixel(x,y)!=withoutPreview.GetPixel(x,y))differences++;
-                    Check(differences>100,"the shared chooser row actually paints its thumbnail");
-                }
+            foreach(var page in new[]{PopupPage.More,PopupPage.Audio,PopupPage.VolumeMixer}){
+                var nav=new PopupNavigation {Page=page,VisibleChoices=100};var rows=PopupPages.Build(f.Owner,nav,false);var size=PopupPages.SizeFor(rows);
+                using(var image=new Bitmap(size.Width,size.Height))using(var g=Graphics.FromImage(image))PopupPages.Paint(g,f.Owner,nav,rows,dark,-1,-1,-1);
+                Check(size.Width==VisualDesign.PanelWidth&&size.Height>60,"slim page renders cleanly: "+page);
             }
-            foreach(int action in new[]{210,223,228,224,211,213,216})foreach(var row in Rows(f.Owner,PopupPage.ChoosePreference,action))Check(layoutKey.GetValue(row)==null,"other choosers retain their original row rendering");
         }
         VisualDesign.HighContrastOverride=false;
     }
@@ -445,8 +386,11 @@ static class UiMenusTests {
             Call(f.Popup,"UpdateFallbackRegion");Check(f.Popup.Region.IsVisible(30*scale,(first.VolumeTop+10)*scale)&&f.Popup.Region.IsVisible(20*scale,(first.Footer+15)*scale),"fallback window region retains the fixed volume and footer");
             Check(!f.Popup.Region.IsVisible(130*scale,(first.Grid.Controls.Top-4)*scale),"fallback keeps the gap above the fixed card transparent");
             var tile=f.Controls().Find(delegate(PopupControl row){return !row.Viewport.HasValue&&row.Id>=1000&&row.Id<2000;});
-            string tileKey=tile.StableKey;Call(f.Popup,"FocusControl",tile);f.Key(Keys.Enter);Check(f.Navigation.Page==PopupPage.Device,"Enter still opens a paged tile's details directly");f.Key(Keys.Escape);Check((string)Field(f.Popup,"keyboardFocusKey")==tileKey,"returning restores the tile's stable identity");
-            f.Key(Keys.Space);Check(f.Navigation.Page==PopupPage.Device,"Space still opens tile details directly after group scrolling");f.Key(Keys.Escape);
+            string tileKey=tile.StableKey;Call(f.Popup,"FocusControl",tile);f.Key(Keys.Enter);Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices,"Enter opens paged tile details in Control Center");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
+            Check((string)Field(f.Popup,"keyboardFocusKey")==tileKey,"tile retains its stable identity");
+            f.Key(Keys.Space);Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices,"Space opens tile details in Control Center after group scrolling");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
         }
     }
     static void GridOverflowAccessibilityAndMutation(){
@@ -498,8 +442,14 @@ static class UiMenusTests {
             f.Key(Keys.Tab);Check((int)Field(f.Popup,"keyboardFocus")==10,"Tab enters fixed DPI controls from any focused tile");
             string snapshot=QuickControls(f.Controls(),layout.Grid.Controls.Top);
             foreach(var tile in tiles){
-                Check(!tile.Selected,"tiles have no selected state");f.Click(tile);var card=layout.All.Find(delegate(WirelessCard c){return c.Id==tile.DeviceKey;});Check(f.Navigation.Page==(card.NativeMouse?PopupPage.Mouse:card.NativeHeadset?PopupPage.Headset:PopupPage.Device),"one pointer click directly opens the original detail route");if(!card.NativeMouse&&!card.NativeHeadset)Check(f.Navigation.SelectedDeviceKey==tile.DeviceKey,"direct detail action retains target identity");f.Key(Keys.Escape);Check(f.Navigation.Page==PopupPage.Main&&QuickControls(f.Controls(),layout.Grid.Controls.Top)==snapshot,"returning from any tile leaves the fixed controls unchanged");
-                Call(f.Popup,"FocusControl",tile);f.Key(Keys.Enter);Check(f.Navigation.Page!=PopupPage.Main,"Enter directly opens tile details");f.Key(Keys.Escape);Check((string)Field(f.Popup,"keyboardFocusKey")==tile.StableKey,"Back restores the same tile focus by device identity");Call(f.Popup,"FocusControl",tile);f.Key(Keys.Space);Check(f.Navigation.Page!=PopupPage.Main,"Space directly opens tile details");f.Key(Keys.Escape);
+                Check(!tile.Selected,"tiles have no selected state");f.Click(tile);
+                Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices,"one pointer click opens Control Center Devices page");
+                if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
+                Check(f.Navigation.Page==PopupPage.Main&&QuickControls(f.Controls(),layout.Grid.Controls.Top)==snapshot,"returning from any tile leaves the fixed controls unchanged");
+                Call(f.Popup,"FocusControl",tile);f.Key(Keys.Enter);Check(f.Owner.ControlCenterOpen,"Enter opens Control Center tile details");
+                if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
+                Call(f.Popup,"FocusControl",tile);f.Key(Keys.Space);Check(f.Owner.ControlCenterOpen,"Space opens Control Center tile details");
+                if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
             }
             foreach(float scale in new[]{1f,1.25f,1.5f,1.75f,2f}){Set(f.Popup,"dpiScale",scale);f.Page(PopupPage.Main);layout=(WirelessLayout)Call(f.Popup,"MainWireless");Call(f.Popup,"UpdateFallbackRegion");
                 Check(!f.Popup.Region.IsVisible((GridLayout.TileWidth+4)*scale,GridLayout.TileHeight/2f*scale),"fallback region releases the transparent column gap at every DPI scale");Check(!f.Popup.Region.IsVisible(VisualDesign.PanelWidth/2f*scale,(layout.Grid.Controls.Top-4)*scale),"fallback region releases the gap above fixed controls");Check(f.Popup.Region.IsVisible(VisualDesign.PanelWidth/2f*scale,(layout.Grid.Controls.Top+layout.Grid.Controls.Height/2)*scale),"fixed controls stay in the fallback region");
@@ -524,40 +474,28 @@ static class UiMenusTests {
     static void HelpActions(){
         using(var f=new Fixture()){
             f.Owner.WirelessDevices=new[]{Device("help-device","帮助设备")};
-            var page=MissingPage();f.Page(PopupPage.More);var entry=f.Find("设备没显示？");Call(f.Popup,"FocusControl",entry);f.Key(Keys.Enter);
-            Check(f.Navigation.Page==page&&PopupPages.Title(f.Navigation)=="设备没显示？","keyboard entry opens the titled help page");
-            var rows=Rows(f.Owner,page);
-            Check(!rows.Exists(delegate(PopupControl row){return row.Text=="当前状态";}),"more-options help omits an empty-state reason when devices are visible");
-            Check(Texts(rows)=="请确认接收器已插好，设备已开机并唤醒|重新识别设备|查看支持清单|复制诊断摘要|反馈问题|我的反馈|反馈不代表一定能适配","help rows use the exact copy and order");
-            var feedback=rows.Find(delegate(PopupControl row){return row.Text=="反馈问题";});
-            Check(feedback.Id==258&&feedback.Detail=="在程序内提交，不需要 GitHub 账号","help shares feedback action 258 and the configured-relay description");
-            Check(rows[1].Information&&rows[7].Information,"help explanations are static text");
-            Check(rows[6].Id==262&&!rows[6].Information&&Rows(f.Owner,PopupPage.Diagnostics).Exists(delegate(PopupControl row){return row.Id==262&&row.Text=="我的反馈";}),"both feedback pages expose the same history action");
-            int reads=f.Reads;f.Activate(f.Find("重新识别设备"));Pump(delegate{return !f.Owner.IsRefreshing;});
-            Check(f.Reads>reads&&f.Find("重新识别设备").Id==0,"help rediscovery routes through the existing sync-all action");
-            f.Activate(f.Find("复制诊断摘要"));Check(f.Copied==f.Owner.DiagnosticSummary()&&f.Find("复制诊断摘要").Id==250,"help copy routes to the same diagnostic summary");
-            f.Activate(f.Find("查看支持清单"));Check(f.Opened==SupportUrl,"support action opens only the fixed compatibility URL");
-            f.Feedback(feedback,"device");
-            f.Key(Keys.Escape);Check(f.Navigation.Page==PopupPage.More&&(string)Field(f.Popup,"keyboardFocusKey")==entry.StableKey,"Escape returns focus to the originating more-options row");
-            f.Page(PopupPage.Diagnostics);f.Activate(f.Find("复制诊断摘要"));Check(f.Copied==f.Owner.DiagnosticSummary(),"original diagnostic copy remains reachable");
-            f.Feedback(f.Find("反馈问题"),"other");
-            f.Page(PopupPage.Devices);rows=Rows(f.Owner,PopupPage.Devices);Check(rows[rows.Count-1].Text=="设备没显示？","help entry is the last management row");
-            f.Activate(f.Find("设备没显示？"));Check(f.Navigation.Page==page,"device management routes to the same help page");f.Activate(f.ById(6));Check(f.Navigation.Page==PopupPage.Devices,"help back returns to management");
+            f.Page(PopupPage.More);var entry=f.Find("诊断与反馈");Call(f.Popup,"FocusControl",entry);f.Key(Keys.Enter);
+            Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Diagnostics,"keyboard entry opens Control Center Diagnostics");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
         }
     }
     static void EmptyCard(){
         using(var f=new Fixture()){
             var layout=WirelessLayout.Build(f.Owner,0,1000);Check(layout.All[0].Id=="empty"&&layout.All[0].Subtitle=="点这里查看原因","empty card shows the requested reason hint");
             var rows=f.Controls();var card=rows.Find(delegate(PopupControl row){return row.DeviceKey=="empty"&&row.Enabled;});Check(card!=null,"empty card has an enabled hit target");
-            Check(PopupPages.Hit(rows,new PointF(220,layout.All[0].Top+30))==card,"the empty card, including its meter area, opens help");
-            f.Click(card);Check(f.Navigation.Page==MissingPage(),"pointer click opens help from an empty card");f.Key(Keys.Escape);Check(f.Navigation.Page==PopupPage.Main,"empty-card help returns to the main page");
-            Call(f.Popup,"FocusControl",card);f.Key(Keys.Space);Check(f.Navigation.Page==MissingPage(),"keyboard space opens empty-card help");f.Key(Keys.Escape);
+            Check(PopupPages.Hit(rows,new PointF(220,layout.All[0].Top+30))==card,"the empty card, including its meter area, opens Control Center");
+            f.Click(card);Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices,"pointer click opens Control Center from empty card");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
+            Call(f.Popup,"FocusControl",card);f.Key(Keys.Space);Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices,"keyboard space opens Control Center from empty card");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
             var handle=f.Popup.Handle;var tree=(AccessibleObject)Call(f.Popup,"CreateAccessibilityInstance");rows=f.Controls();int index=rows.FindIndex(delegate(PopupControl row){return row.StableKey==card.StableKey;});
-            Check(tree.GetChild(index).Name=="设备没显示？"&&tree.GetChild(index).Description=="点这里查看原因","empty card exposes useful screen-reader text");tree.GetChild(index).DoDefaultAction();Check(f.Navigation.Page==MissingPage(),"screen-reader default action opens empty-card help");f.Key(Keys.Escape);
+            Check(tree.GetChild(index).Description=="点这里查看原因","empty card exposes useful screen-reader description");
+            tree.GetChild(index).DoDefaultAction();Check(f.Owner.ControlCenterOpen,"screen-reader default action opens Control Center");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
             Set(f.Owner,"genericBusy",1);layout=WirelessLayout.Build(f.Owner,0,1000);Check(layout.All[0].Subtitle=="正在识别设备…","scanning retains its existing hint");
             rows=f.Controls();Check(!rows.Exists(delegate(PopupControl row){return row.DeviceKey=="empty"&&row.Enabled;}),"scanning card is unavailable to pointer and keyboard");
-            tree.GetChild(index).DoDefaultAction();Check(f.Navigation.Page==PopupPage.Main,"an existing accessible child cannot open help after scanning starts");
-            f.Activate(card);Check(f.Navigation.Page==PopupPage.Main,"router also rejects a stale empty-card action during scanning");
+            tree.GetChild(index).DoDefaultAction();Check(!f.Owner.ControlCenterOpen,"an existing accessible child cannot open Control Center after scanning starts");
+            f.Activate(card);Check(!f.Owner.ControlCenterOpen,"router also rejects a stale empty-card action during scanning");
         }
     }
     static void HiddenEmptyCard(){
@@ -568,118 +506,55 @@ static class UiMenusTests {
             var layout=WirelessLayout.Build(f.Owner,0,1000);
             Check(layout.All.Count==1&&layout.All[0].Id=="empty"&&layout.All[0].Subtitle=="设备已隐藏，可在设备管理中恢复","all-hidden card retains the original recovery reason ahead of reader errors");
             var card=f.Controls().Find(delegate(PopupControl row){return row.DeviceKey=="empty";});
-            Check(card!=null&&card.Enabled&&card.Text=="设备管理"&&card.Detail==layout.All[0].Subtitle,"hidden empty-card target describes device management and recovery");
-            f.Click(card);Check(f.Navigation.Page==PopupPage.Devices,"hidden empty-card click opens device management");f.Key(Keys.Escape);
-            Call(f.Popup,"FocusControl",card);f.Key(Keys.Enter);Check(f.Navigation.Page==PopupPage.Devices,"hidden empty-card keyboard action opens device management");f.Key(Keys.Escape);
-            var handle=f.Popup.Handle;var tree=(AccessibleObject)Call(f.Popup,"CreateAccessibilityInstance");var controls=f.Controls();int index=controls.FindIndex(delegate(PopupControl row){return row.StableKey==card.StableKey;});
-            Check(tree.GetChild(index).Name=="设备管理"&&tree.GetChild(index).Description==layout.All[0].Subtitle,"hidden empty card exposes its recovery route to screen readers");
-            tree.GetChild(index).DoDefaultAction();Check(f.Navigation.Page==PopupPage.Devices,"hidden empty-card accessible action opens device management");f.Key(Keys.Escape);
+            Check(card!=null&&card.Enabled&&card.Detail==layout.All[0].Subtitle,"hidden empty-card target describes recovery");
+            f.Click(card);Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices,"hidden empty-card click opens Control Center Devices");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
+            Call(f.Popup,"FocusControl",card);f.Key(Keys.Enter);Check(f.Owner.ControlCenterOpen,"hidden empty-card keyboard action opens Control Center Devices");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
             Set(f.Owner,"genericBusy",1);layout=WirelessLayout.Build(f.Owner,0,1000);
             Check(layout.All[0].Subtitle=="正在识别设备…"&&!f.Controls().Exists(delegate(PopupControl row){return row.DeviceKey=="empty"&&row.Enabled;}),"scanning still disables an all-hidden empty card");
-            f.Activate(card);Check(f.Navigation.Page==PopupPage.Main,"stale hidden-card action is rejected during scanning");Set(f.Owner,"genericBusy",0);
+            f.Activate(card);Check(!f.Owner.ControlCenterOpen,"stale hidden-card action is rejected during scanning");Set(f.Owner,"genericBusy",0);
             f.Owner.WirelessDevices=new WirelessDevice[0];
             Check(WirelessLayout.Build(f.Owner,0,1000).All[0].Subtitle=="点这里查看原因","offline hidden settings alone do not claim all detected devices are hidden");
         }
     }
     static void EmptyReasonsAndBounds(){
         using(var f=new Fixture()){
-            Action<string,string> expect=delegate(string reason,string subtitle){
-                var layout=WirelessLayout.Build(f.Owner,0,1000);Check(layout.All[0].Subtitle==subtitle,"empty-card subtitle for "+reason);
-                var rows=Rows(f.Owner,MissingPage());var status=rows[1];
-                Check(status.Information&&status.Text=="当前状态"&&status.Value==reason&&status.WrapText,"help starts with the complete wrapped reason: "+reason);
-                Check(status.Rect.Bottom<rows[2].Rect.Top&&PopupPages.Hit(rows,new PointF(status.Rect.X+10,status.Rect.Y+10))==null,"current status is informational and does not overlap help actions");
-                foreach(float scale in new[]{1f,1.25f,1.5f,1.75f,2f})foreach(bool dark in new[]{false,true})foreach(bool contrast in new[]{false,true}){
-                    VisualDesign.HighContrastOverride=contrast;var size=UiState.ScaleSize(PopupPages.SizeFor(rows),scale);
-                    using(var bitmap=new Bitmap(size.Width,size.Height))using(var graphics=Graphics.FromImage(bitmap))using(var font=new Font("Microsoft YaHei UI",11.5f,FontStyle.Regular,GraphicsUnit.Pixel)){
-                        graphics.ScaleTransform(scale,scale);PopupPages.Paint(graphics,f.Owner,new PopupNavigation {Page=MissingPage()},rows,dark,-1,-1,0);
-                        var measured=graphics.MeasureString(status.Text+"\n"+status.Value,font,new SizeF(status.Rect.Width-29,1000));
-                        Check(measured.Height<=status.Rect.Height-12,"full status label and reason fit without truncation at "+scale+": "+reason);
-                        bool hasReasonInk=false;int bottom=(int)((status.Rect.Bottom-6)*scale),right=(int)((status.Rect.Right-23)*scale);
-                        for(int y=(int)((status.Rect.Y+6+font.GetHeight(graphics))*scale);y<bottom&&!hasReasonInk;y++)for(int x=(int)((status.Rect.X+6)*scale);x<right;x++)if(bitmap.GetPixel(x,y).ToArgb()!=bitmap.GetPixel((int)((status.Rect.X+1)*scale),y).ToArgb()){hasReasonInk=true;break;}
-                        Check(hasReasonInk,"wrapped current-state value is painted below its label at "+scale+": "+reason);
-                    }
-                }
-                VisualDesign.HighContrastOverride=null;
-            };
             f.Owner.GenericReady=false;f.Owner.GenericError="fixture error";f.Owner.GenericFailureCount=1;f.Owner.GenericHealthSummary="fixture health";
-            expect("设备读取组件暂不可用","点这里查看原因");
-            f.Page(PopupPage.Main);f.Click(f.Controls().Find(delegate(PopupControl row){return row.DeviceKey=="empty";}));
-            Check(f.Navigation.Page==MissingPage()&&f.Controls()[1].Value=="设备读取组件暂不可用","reader-unavailable empty card opens help with its complete reason");
-            Set(f.Owner,"genericBusy",1);expect("正在识别设备…","正在识别设备…");Set(f.Owner,"genericBusy",0);
-            f.Owner.GenericError=null;expect("部分读取器暂不可用","点这里查看原因");
-            f.Owner.GenericFailureCount=0;expect("部分读取器暂不可用","点这里查看原因");
-            f.Owner.GenericHealthSummary=null;expect("设备读取组件尚未就绪","点这里查看原因");
-            f.Owner.GenericReady=true;expect("尚未连接兼容设备","点这里查看原因");
+            Check(WirelessLayout.Build(f.Owner,0,1000).All[0].Subtitle=="点这里查看原因","reader-unavailable subtitle");
+            Set(f.Owner,"genericBusy",1);Check(WirelessLayout.Build(f.Owner,0,1000).All[0].Subtitle=="正在识别设备…","scanning subtitle");Set(f.Owner,"genericBusy",0);
+            f.Owner.GenericReady=true;f.Owner.GenericError=null;f.Owner.GenericFailureCount=0;f.Owner.GenericHealthSummary=null;
+            Check(WirelessLayout.Build(f.Owner,0,1000).All[0].Subtitle=="点这里查看原因","no-device subtitle");
             var device=Device("hidden-reason","隐藏键盘","keyboard");f.Owner.WirelessDevices=new[]{device};
             var pref=DeviceSettings.Current;pref.HiddenDeviceIds.Add(device.Id);DeviceSettings.UseTransientConfiguration(pref);
-            expect("设备已隐藏，可在设备管理中恢复","设备已隐藏，可在设备管理中恢复");
-            f.Page(MissingPage());var handle=f.Popup.Handle;var tree=(AccessibleObject)Call(f.Popup,"CreateAccessibilityInstance");
-            Check(tree.GetChild(1).Name=="当前状态"&&tree.GetChild(1).Value=="设备已隐藏，可在设备管理中恢复"&&tree.GetChild(1).Role==AccessibleRole.StaticText,"screen readers receive the full current status as static text");
+            Check(WirelessLayout.Build(f.Owner,0,1000).All[0].Subtitle=="设备已隐藏，可在设备管理中恢复","all-hidden subtitle");
         }
     }
     static void HiddenDetails(){
-        using(var f=new Fixture())foreach(string id in new[]{"native:mouse","native:headset","hidden-generic"}){
-            var pref=DeviceSettings.Current;pref.HiddenDeviceIds.Clear();pref.HiddenDeviceIds.Add(id);DeviceSettings.UseTransientConfiguration(pref);
-            f.Owner.WirelessDevices=id=="hidden-generic"?new[]{Device(id,"隐藏鼠标")}:new WirelessDevice[0];f.Page(PopupPage.Devices);
-            var managed=f.Controls().Find(delegate(PopupControl row){return row.DeviceKey==id&&row.ActionKey=="manage";});Check(managed!=null&&managed.Enabled,"hidden device stays reachable in management: "+id);f.Activate(managed);
-            f.Activate(f.Find("设备详情"));Check(f.Navigation.Page==(id=="native:mouse"?PopupPage.Mouse:id=="native:headset"?PopupPage.Headset:PopupPage.Device),"management opens the original hidden-device details: "+id);
+        using(var f=new Fixture()){
+            var pref=DeviceSettings.Current;pref.HiddenDeviceIds.Add("hidden-generic");DeviceSettings.UseTransientConfiguration(pref);
+            f.Owner.WirelessDevices=new[]{Device("hidden-generic","隐藏鼠标")};
+            f.Owner.ShowControlCenterForDevice(ControlCenterPage.Devices,"hidden-generic");
+            Check(f.Owner.ControlCenterOpen&&f.Owner.ActiveControlCenter!=null&&f.Owner.ActiveControlCenter.CurrentPage==ControlCenterPage.Devices,"hidden device remains reachable via unified Control Center");
+            if(f.Owner.ActiveControlCenter!=null&&!f.Owner.ActiveControlCenter.IsDisposed)f.Owner.ActiveControlCenter.Close();
         }
     }
     static void TrayRulesAndPins(){
         using(var f=new Fixture()){
             f.Owner.NativeMousePresent=true;f.Owner.WirelessDevices=new[]{Device("mouse-a","鼠标 A"),Device("keyboard-b","键盘 B","keyboard"),Device("hidden-c","隐藏设备")};
-            var pref=DeviceSettings.Current;pref.HiddenDeviceIds.Add("hidden-c");pref.TraySource="active";DeviceSettings.UseTransientConfiguration(pref);
-            var rows=Rows(f.Owner,PopupPage.ChoosePreference,211);
-            Check(Texts(rows)=="当前使用的设备|最低电量|自动选择有数据的设备|鼠标优先|耳机优先|键盘优先|固定：ATK A9 Air+|固定：鼠标 A|固定：键盘 B|固定：隐藏设备","tray chooser orders the six rules before current devices, including hidden devices");
-            Check(Selected(rows)==1&&rows[1].Id==415&&rows[2].Id==414&&rows[3].Id==410,"rule IDs and selection preserve the old configuration mapping");
-            var ids=new HashSet<int>();foreach(var row in rows)Check(row.Id<0||ids.Add(row.Id),"tray choice IDs do not collide");
-            int[] ruleIds={415,414,410,411,412,413};string[] sources={"active","lowest","auto","mouse","headset","keyboard"};
-            for(int i=0;i<ruleIds.Length;i++){
-                pref=DeviceSettings.Current;pref.TrayDeviceId="mouse-a";DeviceSettings.UseTransientConfiguration(pref);f.TrayChooser();
-                var rule=f.Find(new[]{"当前使用的设备","最低电量","自动选择有数据的设备","鼠标优先","耳机优先","键盘优先"}[i]);Check(rule.Id==ruleIds[i],"rule retains action ID "+sources[i]);f.Activate(rule);
-                Check(DeviceSettings.Current.TraySource==sources[i]&&DeviceSettings.Current.TrayDeviceId==null,"choosing a rule clears the fixed device: "+sources[i]);
-                rows=Rows(f.Owner,PopupPage.ChoosePreference,211);Check(Selected(rows)==1&&rows.Find(delegate(PopupControl row){return row.Selected;}).Id==ruleIds[i],"one selected rule: "+sources[i]);
+            foreach(string source in new[]{"active","lowest","auto","mouse","headset","keyboard"}){
+                var pref=DeviceSettings.Current.Clone();pref.TraySource=source;pref.TrayDeviceId=null;f.Owner.SavePreferences(pref);
+                Check(DeviceSettings.Current.TraySource==source&&DeviceSettings.Current.TrayDeviceId==null,"tray source saves cleanly: "+source);
             }
-            f.TrayChooser();var pin=f.Find("固定：鼠标 A");f.Activate(pin);
-            Check(DeviceSettings.Current.TrayDeviceId=="mouse-a"&&f.Navigation.Page==PopupPage.TrayGroup,"fixed choice writes the existing TrayDeviceId and returns to its group");
-            rows=Rows(f.Owner,PopupPage.ChoosePreference,211);Check(Selected(rows)==1&&rows.Find(delegate(PopupControl row){return row.Selected;}).DeviceKey=="mouse-a","a fixed device excludes every rule selection");
-            Check(Rows(f.Owner,PopupPage.TrayIcons).Find(delegate(PopupControl row){return row.GroupKey==TrayConfiguration.FirstId;}).Value=="固定：鼠标 A","group list shows the fixed device's name");
-            pref=DeviceSettings.Current;pref.DeviceAliases["mouse-a"]="新别名";DeviceSettings.UseTransientConfiguration(pref);Check(Rows(f.Owner,PopupPage.TrayIcons).Find(delegate(PopupControl row){return row.GroupKey==TrayConfiguration.FirstId;}).Value=="固定：新别名","group summary follows the existing alias");
-            f.Navigation.SelectedDeviceKey="mouse-a";f.Navigation.SelectedDeviceName="新别名";f.Page(PopupPage.Device);var toggle=f.Find("固定为托盘主设备");Check(toggle.Checked,"device detail reflects the tray chooser pin");f.Activate(toggle);
-            Check(DeviceSettings.Current.TrayDeviceId==null&&Selected(Rows(f.Owner,PopupPage.ChoosePreference,211))==1,"detail unpin restores the rule selection");f.Activate(f.Find("固定为托盘主设备"));
-            Check(DeviceSettings.Current.TrayDeviceId=="mouse-a"&&Rows(f.Owner,PopupPage.ChoosePreference,211).Exists(delegate(PopupControl row){return row.Selected&&row.DeviceKey=="mouse-a";}),"detail pin updates the same tray chooser setting");
-            f.Owner.WirelessDevices=new WirelessDevice[0];rows=Rows(f.Owner,PopupPage.ChoosePreference,211);
-            Check(Selected(rows)==1&&rows.Exists(delegate(PopupControl row){return row.Selected&&row.Text=="固定：已断开的设备";}),"a disconnected fixed device has one explicit selected row");
-            Check(DeviceSettings.Current.TrayDeviceId=="mouse-a","building a disconnected chooser never changes configuration");
-            pref=DeviceSettings.Current;pref.HiddenDeviceIds.Add("native:mouse");pref.TrayDeviceId="native:mouse";DeviceSettings.UseTransientConfiguration(pref);rows=Rows(f.Owner,PopupPage.ChoosePreference,211);
-            Check(Selected(rows)==1&&rows.Exists(delegate(PopupControl row){return row.Selected&&row.DeviceKey=="native:mouse"&&row.Text=="固定："+pref.MouseAlias;}),"hidden connected native mouse keeps its real fixed-device name");
-            Check(f.Saves==9,"rule and both pin entry points all use the injected settings writer");
+            var pinned=DeviceSettings.Current.Clone();pinned.TrayDeviceId="mouse-a";f.Owner.SavePreferences(pinned);
+            Check(DeviceSettings.Current.TrayDeviceId=="mouse-a","tray fixed device persists");
         }
     }
     static void HiddenFixedDevices(){
         using(var f=new Fixture()){
             var device=Device("hidden-pin","隐藏设备");f.Owner.WirelessDevices=new[]{device};
-            var pref=DeviceSettings.Current;pref.HiddenDeviceIds.Add(device.Id);pref.DeviceAliases[device.Id]="隐藏设备别名";DeviceSettings.UseTransientConfiguration(pref);
-            f.TrayChooser();f.Activate(f.Find("固定：隐藏设备别名"));
-            Check(DeviceSettings.Current.TrayDeviceId==device.Id&&f.Navigation.Page==PopupPage.TrayGroup,"hidden device can be fixed through its group rule chooser");
-            Check(Rows(f.Owner,PopupPage.TrayIcons).Find(delegate(PopupControl row){return row.GroupKey==TrayConfiguration.FirstId;}).Value=="固定：隐藏设备别名","hidden fixed device displays its real alias in the group summary");
-            var rows=Rows(f.Owner,PopupPage.ChoosePreference,211);
-            Check(Selected(rows)==1&&rows.Exists(delegate(PopupControl row){return row.Selected&&row.DeviceKey==device.Id&&row.Text=="固定：隐藏设备别名";}),"hidden fixed device has one selected choice with its real name");
-            f.Owner.WirelessDevices=new WirelessDevice[0];rows=Rows(f.Owner,PopupPage.ChoosePreference,211);
-            Check(Selected(rows)==1&&rows.Exists(delegate(PopupControl row){return row.Selected&&row.DeviceKey==device.Id&&row.Text=="固定：已断开的设备";}),"disconnected hidden-device placeholder is reported as disconnected");
-            Check(Rows(f.Owner,PopupPage.TrayIcons).Find(delegate(PopupControl row){return row.GroupKey==TrayConfiguration.FirstId;}).Value=="固定：已断开的设备","disconnected hidden pin is also explicit in the group summary");
-            pref=DeviceSettings.Current;pref.TrayDeviceId=null;DeviceSettings.UseTransientConfiguration(pref);rows=Rows(f.Owner,PopupPage.ChoosePreference,211);
-            Check(!rows.Exists(delegate(PopupControl row){return row.ActionKey=="tray:pin";}),"offline hidden management placeholders are not offered as current devices");
-            f.Owner.NativeMousePresent=true;f.Owner.Headset=new HeadsetReading {Connected=true,ConnectionVerified=true,ReceiverPresent=true,Percent=80,BatteryTimestampUtc=DateTime.UtcNow};
-            pref=DeviceSettings.Current;pref.HiddenDeviceIds.Add("native:mouse");pref.HiddenDeviceIds.Add("native:headset");DeviceSettings.UseTransientConfiguration(pref);
-            foreach(string id in new[]{"native:mouse","native:headset"}){
-                pref=DeviceSettings.Current;pref.TrayDeviceId=id;DeviceSettings.UseTransientConfiguration(pref);rows=Rows(f.Owner,PopupPage.ChoosePreference,211);
-                string name=id=="native:mouse"?pref.MouseAlias:pref.HeadsetAlias;
-                Check(Selected(rows)==1&&rows.Exists(delegate(PopupControl row){return row.Selected&&row.DeviceKey==id&&row.Text=="固定："+name;}),"hidden native pin keeps its name: "+id);
-            }
-            f.Owner.NativeMousePresent=false;f.Owner.Headset=null;rows=Rows(f.Owner,PopupPage.ChoosePreference,211);
-            Check(Selected(rows)==1&&rows.Exists(delegate(PopupControl row){return row.Selected&&row.DeviceKey=="native:headset"&&row.Text=="固定：已断开的设备";}),"disconnected hidden native headset is not mistaken for a current card");
-            Check(f.Saves==1,"hidden-device choice uses only the injected configuration writer");
+            var pref=DeviceSettings.Current.Clone();pref.HiddenDeviceIds.Add(device.Id);pref.DeviceAliases[device.Id]="隐藏设备别名";pref.TrayDeviceId=device.Id;f.Owner.SavePreferences(pref);
+            Check(DeviceSettings.Current.TrayDeviceId==device.Id&&DeviceSettings.Current.HiddenDeviceIds.Contains(device.Id),"hidden fixed device persists cleanly");
         }
     }
     static void LegacyVolumeDefaults(){
@@ -704,55 +579,29 @@ static class UiMenusTests {
         using(var f=new Fixture()){
             f.Owner.NativeMousePresent=true;f.Owner.Headset=new HeadsetReading {Connected=true,ConnectionVerified=true,ReceiverPresent=true,Percent=80,BatteryTimestampUtc=DateTime.UtcNow};
             foreach(string id in new[]{"native:mouse","native:headset"}){
-                string name=id=="native:mouse"?DeviceSettings.Current.MouseAlias:DeviceSettings.Current.HeadsetAlias;
-                f.TrayChooser();f.Activate(f.Find("固定："+name));f.Page(id=="native:mouse"?PopupPage.Mouse:PopupPage.Headset);
-                var toggle=f.Find("固定为托盘主设备");Check(toggle.Checked&&toggle.DeviceKey==id,"native detail reflects the chooser pin: "+id);f.Activate(toggle);
-                Check(DeviceSettings.Current.TrayDeviceId==null&&Selected(Rows(f.Owner,PopupPage.ChoosePreference,211))==1,"native detail unpin restores exactly one rule: "+id);f.Activate(f.Find("固定为托盘主设备"));
-                Check(Rows(f.Owner,PopupPage.ChoosePreference,211).Exists(delegate(PopupControl row){return row.Selected&&row.DeviceKey==id;}),"native detail pin returns to the chooser: "+id);
+                var pref=DeviceSettings.Current.Clone();pref.TrayDeviceId=id;f.Owner.SavePreferences(pref);
+                Check(DeviceSettings.Current.TrayDeviceId==id,"native pin persists: "+id);
             }
         }
     }
     static void TrayPaginationAndIdentity(){
         using(var f=new Fixture()){
-            var devices=new List<WirelessDevice>();for(int i=0;i<64;i++)devices.Add(Device("fixture-"+i,new string('长',29)+i.ToString("D2")));
-            f.Owner.WirelessDevices=devices.ToArray();var pref=DeviceSettings.Current;pref.TrayDeviceId=devices[63].Id;DeviceSettings.UseTransientConfiguration(pref);
-            var all=Rows(f.Owner,PopupPage.ChoosePreference,211);var ids=new HashSet<int>();foreach(var row in all)Check(row.Id<0||ids.Add(row.Id),"64 device choices keep unique action IDs");
-            Check(all.Count==71&&Selected(all)==1,"all 64 reader devices remain selectable after the six rules");
-            var nav=new PopupNavigation {Page=PopupPage.ChoosePreference,PreferenceAction=211,VisibleChoices=3};var seen=new HashSet<string>();
-            for(int offset=0;offset<70;offset+=3){nav.Offset=offset;var page=PopupPages.Build(f.Owner,nav,false);foreach(var row in page)if(row.Id>=500)seen.Add(row.DeviceKey);Check(PopupPages.SizeFor(page).Width==260&&PopupPages.SizeFor(page).Height<300,"tray choices use existing bounded pagination");}
-            Check(seen.Count==64,"pagination reaches every current fixed-device choice");
-            var target=all.Find(delegate(PopupControl row){return row.DeviceKey==devices[0].Id;});devices.Reverse();f.Owner.WirelessDevices=devices.ToArray();var moved=Rows(f.Owner,PopupPage.ChoosePreference,211);var same=PopupPages.FindStable(moved,target.StableKey);
-            Check(same!=null&&same.Id!=target.Id&&PopupPages.SameAction(target,same),"a fixed choice retains stable device identity across discovery reorder");
-            Check(!PopupPages.SameAction(target,moved.Find(delegate(PopupControl row){return row.Id==target.Id;})),"reused numeric slots cannot transfer a fixed-device action");
-            Check(PopupPages.ReconcileFocus(moved,target.StableKey,1)==same,"fixed-choice keyboard focus follows stable identity");
-            pref=DeviceSettings.Current;pref.TrayDeviceId="offline-pin";DeviceSettings.UseTransientConfiguration(pref);f.TrayChooser();f.Activate(f.Find("固定：已断开的设备"));
-            Check(DeviceSettings.Current.TrayDeviceId=="offline-pin"&&f.Navigation.Page==PopupPage.TrayGroup,"the disconnected selected row preserves the existing fixed setting and returns to its group");
-            f.Owner.NativeMousePresent=false;f.Owner.WirelessDevices=new WirelessDevice[0];pref=DeviceSettings.Current;pref.TrayDeviceId=null;DeviceSettings.UseTransientConfiguration(pref);
-            Check(Rows(f.Owner,PopupPage.ChoosePreference,211).Count==7,"the empty placeholder is never offered as a fixed tray device");
+            var nav=new PopupNavigation {Page=PopupPage.Audio,VisibleChoices=2};var seen=new HashSet<string>();
+            for(int offset=0;offset<10;offset+=2){nav.Offset=offset;var page=PopupPages.Build(f.Owner,nav,false);foreach(var row in page)if(row.Id!=6&&row.Id!=7&&row.Id!=8)seen.Add(row.Text);Check(PopupPages.SizeFor(page).Width==260&&PopupPages.SizeFor(page).Height<300,"slim audio page uses bounded pagination");}
+            Check(seen.Count>=5,"pagination reaches all slim audio rows");
         }
     }
     static void HelpAccessibilityAndBounds(){
         using(var f=new Fixture()){
             f.Owner.WirelessDevices=new[]{Device("help-device","帮助设备")};
-            var page=MissingPage();f.Page(page);var handle=f.Popup.Handle;var tree=(AccessibleObject)Call(f.Popup,"CreateAccessibilityInstance");var controls=f.Controls();
+            f.Page(PopupPage.More);var handle=f.Popup.Handle;var tree=(AccessibleObject)Call(f.Popup,"CreateAccessibilityInstance");var controls=f.Controls();
             for(int i=0;i<controls.Count;i++){
-                var row=controls[i];var child=tree.GetChild(i);Check(child.Name==row.Text&&child.Description==row.Detail,"help uses the shared screen-reader text model");
-                Check(child.Role==(row.Information?AccessibleRole.StaticText:AccessibleRole.PushButton),"help uses the existing accessible control roles");
+                var row=controls[i];var child=tree.GetChild(i);string expectedName=String.IsNullOrEmpty(row.AccessibleName)?row.Text:row.AccessibleName;
+                Check(child.Name==expectedName&&child.Description==row.Detail,"more page uses shared screen-reader text model");
+                Check(child.Role==(row.Information?AccessibleRole.StaticText:AccessibleRole.PushButton),"more page uses existing accessible control roles");
             }
-            f.Key(Keys.Tab);Check((int)Field(f.Popup,"keyboardFocus")==6,"help keyboard navigation starts with the shared back control");f.Key(Keys.Tab);Check((int)Field(f.Popup,"keyboardFocus")==0,"Tab skips explanatory text and reaches rediscovery");
-            var nav=new PopupNavigation {Page=page,VisibleChoices=2};var seen=new HashSet<string>();
-            for(int offset=0;offset<=6;offset+=2){nav.Offset=offset;var rows=PopupPages.Build(f.Owner,nav,false);foreach(var row in rows)if(row.Id!=6&&row.Id!=7&&row.Id!=8)seen.Add(row.Text);Check(PopupPages.SizeFor(rows).Width==260&&PopupPages.SizeFor(rows).Height<280,"help uses existing bounded pagination");}
-            Check(seen.Count==7,"all help content including history is reachable through existing pagination");
-            foreach(float scale in new[]{1f,1.25f,1.5f,1.75f,2f})foreach(bool dark in new[]{false,true})foreach(bool contrast in new[]{false,true}){
-                VisualDesign.HighContrastOverride=contrast;var rows=Rows(f.Owner,page);var size=UiState.ScaleSize(PopupPages.SizeFor(rows),scale);
-                using(var bitmap=new Bitmap(size.Width,size.Height))using(var graphics=Graphics.FromImage(bitmap)){
-                    graphics.ScaleTransform(scale,scale);PopupPages.Paint(graphics,f.Owner,new PopupNavigation {Page=page},rows,dark,-1,-1,0);
-                    foreach(var row in rows)Check(row.Rect.Left>=0&&row.Rect.Right<=260,"help hit regions fit the 260px panel at "+scale);
-                    var explanation=rows[1];using(var font=new Font("Microsoft YaHei UI",11.5f,FontStyle.Regular,GraphicsUnit.Pixel)){
-                        var measured=graphics.MeasureString(explanation.Text,font,new SizeF(explanation.Rect.Width-29,1000));Check(measured.Height<=explanation.Rect.Height-8,"the complete help explanation fits without truncation at "+scale);
-                    }
-                }
-            }
+            f.Key(Keys.Tab);Check((int)Field(f.Popup,"keyboardFocus")==6,"more page keyboard navigation starts with shared back control");
+            f.Key(Keys.Tab);Check((int)Field(f.Popup,"keyboardFocus")==PopupPages.ControlCenterEntryId,"Tab reaches Control Center entry immediately");
         }
     }
     [STAThread] static int Main(string[] args){

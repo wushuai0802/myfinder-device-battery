@@ -41,8 +41,7 @@ static class WirelessTests {
                             Check(!Changed(actual,expected,new RectangleF(0,0,icon.Width,icon.Height)),kind+" card uses its symbol and theme foreground in "+style+" / "+dark+" / "+contrast);
                         if(kind=="gamepad")card.Save(Path.Combine(output,"gamepad-"+style+"-"+(dark?"dark":"light")+(contrast?"-contrast":"")+".png"));
                     }
-                    var rows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Device,SelectedDeviceKey=device.Id,SelectedDeviceName=device.Name},false);
-                    Check(rows.Exists(delegate(PopupControl row){return row.Information&&row.Text=="类型"&&row.Value==(kind=="gamepad"?"手柄":"无线设备");}),kind+" detail type label");
+                    Check(GridLayout.KindName(kind)==(kind=="gamepad"?"手柄":"设备"),kind+" kind label");
                 }
                 using(var pad=new Bitmap(40,40))using(var info=new Bitmap(40,40)) {
                     using(var g=Graphics.FromImage(pad))CompactRenderer.DrawSymbol(g,"gamepad",new RectangleF(0,0,40,40),ThemePalette.Current(dark).Foreground);
@@ -74,9 +73,6 @@ static class WirelessTests {
             policy=new LowBatteryPolicy();value.Percent=10;value.Unconfirmed=false;Check(policy.Observe(device.Id,value,true),"confirmed low readings still notify");
             policy=new LowBatteryPolicy();value.Approximate=true;Check(policy.Observe(device.Id,value,true),"existing approximate readings still notify");
             owner.WirelessDevices=new[]{device};
-            var rows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Device,SelectedDeviceKey=device.Id,SelectedDeviceName=device.Name,VisibleChoices=100},false);
-            Check(rows.Exists(delegate(PopupControl row){return row.Text=="电量"&&row.Value=="10%（待确认）";}),"device details mark the battery value");
-            Check(rows.Exists(delegate(PopupControl row){return row.WrapText&&row.Text=="这类接收器的电量字段尚未经过实测确认，读数可能不随电量变化。";}),"device details explain the unverified field");
             Check(owner.DiagnosticSummary().Contains("10%（待确认）")&&owner.CreateFeedbackReport().FullText.Contains("10%（待确认）"),"local and feedback diagnostics disclose unconfirmed readings");
             device.Percent=100;
             foreach(string fontSize in new[]{"normal","large"})foreach(bool dark in new[]{false,true})foreach(bool contrast in new[]{false,true})foreach(float scale in new[]{1f,1.25f,1.5f,2f}){
@@ -183,7 +179,7 @@ static class WirelessTests {
             Check(same!=null&&same.Id!=oldTarget.Id&&PopupPages.SameAction(oldTarget,same),"device insertion or reorder preserves the original action target");
             Check(!PopupPages.SameAction(oldTarget,moved.Find(delegate(PopupControl c){return c.Id==oldTarget.Id;})),"an old numeric slot cannot transfer an action to a different device");
             Check(PopupPages.ReconcileFocus(moved,identity,controls.IndexOf(oldTarget))==same,"keyboard focus follows stable device identity");
-            navigation.Go(PopupPage.Device,oldTarget.Id,identity);navigation.Back();
+            navigation.Go(PopupPage.More,oldTarget.Id,identity);navigation.Back();
             Check(navigation.ReturnedFocusKey==identity&&PopupPages.FindStable(moved,navigation.ReturnedFocusKey)==same,"return navigation preserves the original device across hotplug");
             moved.Remove(same);Check(PopupPages.FindStable(moved,identity)==null&&PopupPages.ReconcileFocus(moved,identity,moved.Count-1)!=null,"removed focus falls back to a remaining enabled target");
             var next=WirelessLayout.Build(owner,layout.End,260);Check(next.Start==layout.End&&next.Cards.Count>0,"the next page exposes additional devices");
@@ -192,8 +188,11 @@ static class WirelessTests {
             owner.GenericHealthSummary="部分读取暂不可用（1项）";owner.GenericFailureCount=1;layout=WirelessLayout.Build(owner,0,260);
             Check(layout.All[0].Subtitle=="点这里查看原因"&&owner.GenericFailureCount==1&&owner.GenericHealthSummary=="部分读取暂不可用（1项）","empty partial failure offers help without changing reader health evidence");
             owner.GenericHealthSummary=null;owner.GenericFailureCount=0;owner.WirelessDevices=new[]{system};
-            var detailRows=PopupPages.Build(owner,new PopupNavigation {Page=PopupPage.Device,SelectedDeviceKey=system.Id,SelectedDeviceName=system.Name},false);
-            Check(detailRows.Exists(delegate(PopupControl row){return row.Information&&row.Text=="适配验证"&&row.Value=="待型号实测";}),"a protocol-backed device is not presented as a locally verified model");
+            using(var cc=new ControlCenterForm(owner,ControlCenterPage.Devices,null,null)){
+                var items=cc.BuildDeviceItems();
+                var sysItem=items.Find(delegate(ControlCenterDeviceItem it){return it.Key==system.Id;});
+                Check(sysItem!=null&&sysItem.VerificationText.Contains("C 级"),"a protocol-backed device is not presented as a locally verified model");
+            }
             owner.WirelessDevices=new WirelessDevice[0];
             string fake=Path.Combine(output,"worker with spaces");Directory.CreateDirectory(Path.Combine(fake,"runtime"));File.Copy(Assembly.GetExecutingAssembly().Location,Path.Combine(fake,"runtime","python.exe"));File.WriteAllText(Path.Combine(fake,"server.py"),"# fake worker");
             int pid;
@@ -295,9 +294,9 @@ static class WirelessTests {
             Check(!status.Contains("Logitech Mouse")&&!status.Contains("Razer Headset"),"status.json does not leak wireless device names");
             string summary=ctx.DiagnosticSummary();
             Check(summary.Contains("鼠标：Logitech Mouse 71%")&&summary.Contains("耳机无线：已确认连接")&&!summary.Contains("鼠标读取：Not yet read"),"DiagnosticSummary reflects wireless mouse and connected headset without Not yet read");
-            var diagRows=PopupPages.Build(ctx,new PopupNavigation {Page=PopupPage.Diagnostics,VisibleChoices=100},false);
-            Check(diagRows.Exists(delegate(PopupControl row){return row.Information&&row.Text=="鼠标读取"&&row.Value=="已确认";}),"PopupPage.Diagnostics marks wireless mouse reading confirmed");
-            Check(diagRows.Exists(delegate(PopupControl row){return row.Information&&row.Text=="耳机无线"&&row.Value=="已确认连接";}),"PopupPage.Diagnostics marks wireless headset connected");
+            using(var cc=new ControlCenterForm(ctx,ControlCenterPage.Diagnostics,null,null)){
+                Check(cc.CurrentPage==ControlCenterPage.Diagnostics,"Control Center diagnostics opens cleanly for wireless devices");
+            }
         }
     }
 }

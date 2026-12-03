@@ -509,10 +509,8 @@ static class TaskbarOverlayTests {
             owner.NativeMousePresent = true;
             owner.GenericReady = true;
 
-            // Default disabled: PopupPage.Diagnostics omits taskbar overlay row so existing layouts stay unchanged
-            var navDiag = new PopupNavigation { Page = PopupPage.Diagnostics, VisibleChoices = 30 };
-            var rowsDisabled = PopupPages.Build(owner, navDiag, false);
-            Check(!rowsDisabled.Exists(delegate(PopupControl c) { return c.Text == "任务栏浮层"; }), "PopupPage.Diagnostics omits taskbar overlay row when disabled");
+            // Default disabled: taskbar overlay status stays disabled until opted in
+            Check(owner.TaskbarOverlayStatusCode == "disabled", "TaskbarOverlayStatusCode is disabled when feature is off");
 
             // 1. Commit failure -> bounded auto-recreate -> automatic recovery + managed Visible sync
             var next = DeviceSettings.Current;
@@ -619,11 +617,9 @@ static class TaskbarOverlayTests {
                 Check(ctrl.StatusCode == "ready" && ctrl.ActiveForm.OverlayVisible, "overlay remains healthy after post-update recreate");
             }
 
-            // 4. Diagnostics exposure across DiagnosticSummary, PopupPage.Diagnostics, and ControlCenterForm
+            // 4. Diagnostics exposure across DiagnosticSummary and ControlCenterForm
             string summary = owner.DiagnosticSummary();
             Check(summary.Contains("任务栏浮层："), "DiagnosticSummary includes taskbar overlay line when enabled");
-            var rowsEnabled = PopupPages.Build(owner, navDiag, false);
-            Check(rowsEnabled.Exists(delegate(PopupControl c) { return c.Text == "任务栏浮层"; }), "PopupPage.Diagnostics surfaces taskbar overlay status when enabled");
 
             using (var cc = new ControlCenterForm(owner, ControlCenterPage.Diagnostics, delegate { }, delegate { })) {
                 bool foundStatus = false;

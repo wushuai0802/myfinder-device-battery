@@ -291,7 +291,7 @@ namespace AtkBatteryTray {
             if(VolumeTargetAvailable(audio.VolumeEndpointId))owner.SelectOutputVolume(audio.VolumeEndpointId,clamped);
         }
         void SyncAudioScope() {
-            bool audioPage=navigation.Page==PopupPage.Audio||navigation.Page==PopupPage.Bindings||navigation.Page==PopupPage.PickBinding;
+            bool audioPage=navigation.Page==PopupPage.Audio;
             if(!audioPage){navigation.AudioDeviceKey=null;navigation.AudioDeviceName=null;}
             owner.SetAudioScope(audioPage?navigation.AudioDeviceKey:null);
         }
@@ -344,7 +344,11 @@ namespace AtkBatteryTray {
         void Go(PopupPage page) {
             pageStartHeight=targetSize.Height;string stable=keyboardFocusKey;int focus=keyboardFocus>=0?keyboardFocus:hoverAction;if(stable==null){var hovered=ControlsForPage().Find(delegate(PopupControl c){return c.Id==focus;});if(hovered!=null)stable=hovered.StableKey;}navigation.Go(page,focus,stable);SyncAudioScope();keyboardFocus=-1;keyboardFocusKey=null;StartPageMotion();
         }
-        public void ShowPreferences(){Go(PopupPage.Preferences);}
+        void OpenControlCenterAndClose(ControlCenterPage page,string deviceKey=null) {
+            if(!disposingPopup&&!Disposing&&!IsDisposed&&Visible)CloseAnimated();
+            owner.ShowControlCenterForDevice(page,deviceKey);
+        }
+        public void ShowPreferences(){OpenControlCenterAndClose(ControlCenterPage.Settings);}
         public void ShowVolumeMixer(){Go(PopupPage.VolumeMixer);owner.RefreshAudioSessions();}
         internal bool IsVolumeMixerOpen {get{return !IsDisposed&&navigation.Page==PopupPage.VolumeMixer;}}
         internal bool IsDraggingSessionVolume {get{return !IsDisposed&&draggingSessionVolume;}}
@@ -356,7 +360,7 @@ namespace AtkBatteryTray {
             if(control==null||!control.Enabled||control.Information)return;
             HidePointerTip();
             int id=control.Id;
-            if(control.DeviceKey=="empty"){if(!owner.GenericScanning)Go(WirelessLayout.Build(owner,0,100000).AllHidden?PopupPage.Devices:PopupPage.DeviceMissing);return;}
+            if(control.DeviceKey=="empty"){if(!owner.GenericScanning)OpenControlCenterAndClose(ControlCenterPage.Devices);return;}
             if(id==241){CancelPointerInteraction();owner.SetVolumeCollapsed(!DeviceSettings.Current.VolumeCollapsed);return;}
             if(id==PopupPages.VolumeMixerEntryId){Go(PopupPage.VolumeMixer);owner.RefreshAudioSessions();return;}
             if(id==PopupPages.VolumeMixerRefreshId){owner.RefreshAudioSessions();return;}
@@ -371,9 +375,7 @@ namespace AtkBatteryTray {
             if(id==902||id==903){var layout=MainWireless();navigation.DeviceScroll=id==902?Math.Max(0,layout.Start-(layout.Grid==null?layout.Cards.Count:layout.Grid.VisibleRows*2)):layout.End;UpdateLayoutSize();Invalidate();return;}
             if(id>=1000&&id<3000) {
                 if(id>=2000){owner.RefreshWireless(control.DeviceKey);return;}
-                if(navigation.Page==PopupPage.Devices){navigation.SelectedDeviceKey=control.DeviceKey;navigation.SelectedDeviceName=control.Text;Go(PopupPage.ManageDevice);return;}
-                if(control.DeviceKey=="native:mouse"){Go(PopupPage.Mouse);return;}if(control.DeviceKey=="native:headset"){Go(PopupPage.Headset);return;}
-                navigation.SelectedDeviceKey=control.DeviceKey;navigation.SelectedDeviceName=control.Text;Go(PopupPage.Device);return;
+                OpenControlCenterAndClose(ControlCenterPage.Devices,control.DeviceKey);return;
             }
             if(id==0||id==4||id==5){owner.RefreshDevice(id==4?"mouse":id==5?"headset":"all");return;}
             if(id==1){Go(PopupPage.More);return;}if(id==6){Back();return;}
@@ -381,163 +383,42 @@ namespace AtkBatteryTray {
             if(id>=3000&&control.DpiValue>0){owner.SelectWirelessDpi(control.DeviceKey,control.TargetToken,control.DpiValue);SchedulePendingHint();return;}
             if(id==100||id==101){owner.SelectAudioOutput(id==100?"speaker":"headset");SchedulePendingHint();return;}
             if(id==102){owner.ToggleMicrophoneMute();SchedulePendingHint();return;}
-            if(id==2){Go(PopupPage.Mouse);return;}if(id==3){Go(PopupPage.Headset);return;}
-            if(id==200){bool scoped=navigation.Page==PopupPage.Device;navigation.AudioDeviceKey=scoped?navigation.SelectedDeviceKey:null;navigation.AudioDeviceName=scoped?navigation.SelectedDeviceName:null;Go(PopupPage.Audio);owner.RefreshAudioDevices();return;}if(id==201){Go(PopupPage.Preferences);return;}
+            if(id==2){OpenControlCenterAndClose(ControlCenterPage.Devices,"native:mouse");return;}
+            if(id==3){OpenControlCenterAndClose(ControlCenterPage.Devices,"native:headset");return;}
+            if(id==200){navigation.AudioDeviceKey=null;navigation.AudioDeviceName=null;Go(PopupPage.Audio);owner.RefreshAudioDevices();return;}
+            if(id==201||id==203){OpenControlCenterAndClose(ControlCenterPage.Settings);return;}
             if(id==PopupPages.DismissReaderNotice){owner.DismissReaderFailure();SyncDevices();return;}
-            if(id==202){Go(PopupPage.Diagnostics);return;}if(id==203){Go(PopupPage.Bindings);return;}if(id==204){owner.ExitThread();return;}
+            if(id==202){OpenControlCenterAndClose(ControlCenterPage.Diagnostics);return;}
+            if(id==204){owner.ExitThread();return;}
             if(id==260){owner.OpenUpdate();return;}if(id==261){owner.CheckUpdates();return;}
-            if(id==206){Go(PopupPage.Devices);return;}if(id==251){owner.RefreshWireless(navigation.SelectedDeviceKey);return;}
-            if(id==PopupPages.StoppedDevicesEntryId){Go(PopupPage.StoppedDevices);return;}
-            if(id==PopupPages.StopReadingEntryId){Go(PopupPage.ConfirmStopReading);return;}
-            if(id==207){Go(PopupPage.DeviceMissing);return;}
+            if(id==206||id==207){OpenControlCenterAndClose(ControlCenterPage.Devices);return;}
             if(id==PopupPages.ControlCenterEntryId||id==PopupPages.DesktopPlacementEntryId){
                 var pref=DeviceSettings.Current;
                 bool onlySkinPlugin=(pref==null||pref.DesktopWidget==null||!pref.DesktopWidget.Enabled)&&(pref==null||pref.TaskbarOverlay==null||!pref.TaskbarOverlay.Enabled)&&SkinPluginLauncher.IsRunning();
-                if(!disposingPopup&&!Disposing&&!IsDisposed&&Visible)CloseAnimated();
-                owner.ShowControlCenter(onlySkinPlugin?ControlCenterPage.DesktopPlugins:ControlCenterPage.Placement);
+                OpenControlCenterAndClose(id==PopupPages.DesktopPlacementEntryId?(onlySkinPlugin?ControlCenterPage.DesktopPlugins:ControlCenterPage.Placement):ControlCenterPage.Devices);
                 return;
             }
             if(id==205){owner.RefreshAudioDevices();return;}
-            if(id==257){navigation.SelectedDeviceKey=control.DeviceKey;var cards=WirelessLayout.Build(owner,0,100000,true).All;var card=cards.Find(delegate(WirelessCard item){return item.Id==control.DeviceKey;});navigation.SelectedDeviceName=card==null?control.Text:card.Name;Go(PopupPage.ManageDevice);return;}
-            if(id==256){if(control.DeviceKey=="native:mouse")Go(PopupPage.Mouse);else if(control.DeviceKey=="native:headset")Go(PopupPage.Headset);else if(control.DeviceKey=="native:audio"){navigation.AudioDeviceKey=null;navigation.AudioDeviceName=null;Go(PopupPage.Audio);}else Go(PopupPage.Device);return;}
             try {
                 var pref=DeviceSettings.Current;
-                if(id==PopupPages.AutoDetectToggleId){
-                    if(owner.IsProbeToggleBusy)return;
-                    bool next=!pref.AutoDetectMoreDevices;
-                    pref.AutoDetectMoreDevices=next;
-                    try{owner.SavePreferences(pref);}
-                    catch(Exception){pref.AutoDetectMoreDevices=!next;navigation.Notice="设置未保存";UpdateLayoutSize();Invalidate();return;}
-                    owner.ConfigurationChanged(false);
-                    navigation.Notice="正在重启读取组件…";
-                    UpdateLayoutSize();Invalidate();
-                    owner.RestartGenericForProbeFamilies(next,delegate(bool ok,string notice){
-                        if(IsDisposed)return;
-                        if(!ok)navigation.Notice=notice??"已保存，读取组件暂未就绪";
-                        else if(navigation.Notice=="正在重启读取组件…")navigation.Notice="";
-                        SyncDevices();
-                    });
-                    return;
-                }
-                if(id==PopupPages.ConfirmStopReadingId){
-                    if(owner.IsFamilyOpBusy||String.IsNullOrEmpty(control.DeviceKey))return;
-                    string deviceId=control.DeviceKey;
-                    string displayName=navigation.SelectedDeviceName;
-                    navigation.Notice="正在停止读取…";
-                    UpdateLayoutSize();Invalidate();
-                    owner.StopFamilyDevice(deviceId,displayName,delegate(bool ok,string message){
-                        if(IsDisposed)return;
-                        if(ok){
-                            if(navigation.Page==PopupPage.ConfirmStopReading){
-                                Back();Back();
-                                if(navigation.Page==PopupPage.ManageDevice)Back();
-                            }
-                            if(navigation.Page==PopupPage.Main){
-                                updatedNotice=message;updatedNoticeTimer.Stop();updatedNoticeTimer.Start();
-                            }else navigation.Notice=message;
-                        }else navigation.Notice=message;
-                        SyncDevices();
-                    });
-                    return;
-                }
-                if(control.ActionKey=="family:enable"){
-                    if(owner.IsFamilyOpBusy||String.IsNullOrEmpty(control.TargetToken))return;
-                    string memoryKey=control.TargetToken;
-                    navigation.Notice="正在恢复读取…";
-                    UpdateLayoutSize();Invalidate();
-                    owner.EnableFamilyDevice(memoryKey,delegate(bool ok,string message,bool empty){
-                        if(IsDisposed)return;
-                        if(ok&&empty&&navigation.Page==PopupPage.StoppedDevices)Back();
-                        navigation.Notice=message;
-                        SyncDevices();
-                    });
-                    return;
-                }
-                if(control.ActionKey=="tray:pin"&&navigation.Page==PopupPage.ChoosePreference&&navigation.PreferenceAction==211) {
-                    pref.TrayDeviceId=control.DeviceKey;owner.SavePreferences(pref);owner.ConfigurationChanged(false);Back();return;
-                }
-                if(control.ActionKey!=null&&control.ActionKey.StartsWith("tray:",StringComparison.Ordinal)){PerformTrayAction(control,pref);return;}
-                if(id==211){Go(PopupPage.TrayIcons);return;}
-                if(id==210||id==213||id==216||id==223||id==224||id==228||id==229){navigation.PreferenceAction=id;Go(PopupPage.ChoosePreference);return;}
-                if(id>=470&&id<=472&&navigation.Page==PopupPage.ChoosePreference&&navigation.PreferenceAction==229){
-                    pref.PanelLayout=PanelLayouts.Keys[id-470];navigation.DeviceScroll=0;owner.SavePreferences(pref);owner.ConfigurationChanged(false);UpdateLayoutSize();Invalidate();return;
-                }
-                if((id==460||id==461)&&navigation.Page==PopupPage.ChoosePreference&&navigation.PreferenceAction==228){pref.FontSize=id==461?"large":"normal";owner.SavePreferences(pref);owner.ConfigurationChanged(false);Back();return;}
-                if(id>=450&&id<=454&&navigation.Page==PopupPage.ChoosePreference&&navigation.PreferenceAction==224){string[] styleOrder={"number","device","badge","minimal","device_number"};pref.TrayIconStyle=styleOrder[id-450];owner.SavePreferences(pref);owner.ConfigurationChanged(false);Back();return;}
-                if(id>=440&&id<440+ThemePalette.Keys.Length&&navigation.Page==PopupPage.ChoosePreference&&navigation.PreferenceAction==223) {
-                    pref.ThemeStyle=ThemePalette.Keys[id-440];owner.SavePreferences(pref);owner.ConfigurationChanged(false);UpdateLayoutSize();Invalidate();return;
-                }
-                if(id>=400&&id<=432) {
-                    if(id<=402)pref.Theme=id==400?"auto":id==401?"light":"dark";
-                    else if(id>=410&&id<=415){pref.TraySource=id==410?"auto":id==411?"mouse":id==412?"headset":id==413?"keyboard":id==414?"lowest":"active";pref.TrayDeviceId=null;}
-                    else if(id>=420&&id<=422)pref.WarningThreshold=id==420?10:id==421?15:20;
-                    else if(id>=430)pref.BackgroundSeconds=id==430?60:id==431?120:300;else return;
-                    owner.SavePreferences(pref);owner.ConfigurationChanged(false);Back();return;
-                }
-                else if(id==212)pref.LowBatteryNotifications=!pref.LowBatteryNotifications;
-                else if(id==214)pref.RememberReadings=!pref.RememberReadings;
-                else if(id==215)pref.ReducedMotion=!pref.ReducedMotion;
-                else if(id==219)pref.AutoCheckUpdates=!pref.AutoCheckUpdates;
-                else if(id==225)pref.ShowUpdateBadge=!pref.ShowUpdateBadge;
-                else if(id==226)pref.CheckFeedbackReplies=!pref.CheckFeedbackReplies;
-                else if(id==227)pref.IncludeBetaUpdates=!pref.IncludeBetaUpdates;
-                else if(id==PopupPages.DpiControlToggleId)pref.DpiControlEnabled=!pref.DpiControlEnabled;
-                else if(id==PopupPages.AutoStartToggleId){StartupDiagnostics.InvalidateCache();string st,msg;StartupDiagnostics.TrySetEnabled(!StartupDiagnostics.IsEnabled(),out st,out msg);navigation.Notice=msg;owner.ConfigurationChanged(false);UpdateLayoutSize();Invalidate();return;}
-                else if(id==217){owner.ClearReadingHistory();navigation.Notice="正在清除历史读数…";Invalidate();return;}
-                else if(id==218){pref.TrayDeviceId=pref.TrayDeviceId==control.DeviceKey?null:control.DeviceKey;}
-                else if(id>=252&&id<=255) {
+                if(id==252){
                     navigation.DeviceScroll=0;
-                    if(id==252)DeviceSettings.SetDeviceHidden(pref,control.DeviceKey,!pref.HiddenDeviceIds.Contains(control.DeviceKey));
-                    else {
-                        var cards=WirelessLayout.Build(owner,0,100000,true).All;var order=new List<string>();foreach(var card in cards)if(card.Id!="empty")order.Add(card.Id);
-                        int index=order.IndexOf(control.DeviceKey);if(index<0)return;DeviceSettings.MoveDevice(pref,control.DeviceKey,id==253?0:index+(id==254?-1:1),order);
-                    }
+                    DeviceSettings.SetDeviceHidden(pref,control.DeviceKey,!pref.HiddenDeviceIds.Contains(control.DeviceKey));
                 }
-                else if(id==220||id==221||id==222){EditAlias(id==220,id==222?navigation.SelectedDeviceKey:null);return;}
-                else if(id>=230&&id<=232){navigation.BindingRole=id==230?"speaker":id==231?"headset":"microphone";Go(PopupPage.PickBinding);return;}
-                else if(id==233){DeviceSettings.ResetAudioForDevice(navigation.AudioDeviceKey);owner.ConfigurationChanged();navigation.Notice=navigation.AudioDeviceKey==null?"已恢复自动识别":"已清除此设备的音频绑定";Invalidate();return;}
                 else if(id==7||id==8){navigation.Offset=control.PageOffset>=0?control.PageOffset:Math.Max(0,navigation.Offset+(id==7?-navigation.VisibleChoices:navigation.VisibleChoices));UpdateLayoutSize();Invalidate();return;}
-                else if(id>=300){DeviceSettings.SetEndpointForDevice(navigation.AudioDeviceKey,navigation.BindingRole,control.EndpointId);owner.ConfigurationChanged();Back();navigation.Notice="绑定已保存，当前音源未更改";Invalidate();return;}
                 else if(id==250){copyText(owner.DiagnosticSummary());navigation.Notice="已复制诊断摘要（不含序列号和路径）";Invalidate();return;}
                 else if(id==AdaptationEvidence.ActionId){ExportAdaptationEvidence();return;}
                 else if(id==258){ShowFeedback();return;}
                 else if(id==262){ShowMyFeedback();return;}
-                else if(id==259){openLink("https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md");return;}
                 else return;
                 owner.SavePreferences(pref);owner.ConfigurationChanged(false);UpdateLayoutSize();Invalidate();
             }catch(Exception error){navigation.Notice="未保存："+error.Message;Invalidate();}
-        }
-        void PerformTrayAction(PopupControl control,AudioBindings pref){
-            string action=control.ActionKey;
-            if(action=="tray:group"){navigation.TrayGroupKey=control.GroupKey;Go(PopupPage.TrayGroup);return;}
-            if(action=="tray:rules"){
-                if(navigation.TrayGroupKey==TrayConfiguration.FirstId){navigation.PreferenceAction=211;Go(PopupPage.ChoosePreference);}else Go(PopupPage.TrayRules);return;
-            }
-            if(action=="tray:style"){Go(PopupPage.TrayGroupStyle);return;}
-            if(action=="tray:members"){Go(PopupPage.TrayMembers);return;}
-            if(action=="tray:delete"){Go(PopupPage.ConfirmTrayDelete);return;}
-            if(action=="tray:rename"){EditAlias(false,null,control.GroupKey);UpdateLayoutSize();Invalidate();return;}
-            bool hint=false,back=false,deleted=false;
-            if(action=="tray:add"){TrayConfiguration.Add(pref);hint=!pref.TrayGroupHintShown;pref.TrayGroupHintShown=true;}
-            else if(action=="tray:confirm-delete"){TrayConfiguration.Remove(pref,control.GroupKey);deleted=true;}
-            else {
-                var group=TrayConfiguration.Find(pref,control.GroupKey);if(group==null)throw new InvalidOperationException("分组不存在");
-                if(action=="tray:member")TrayConfiguration.Move(pref,control.DeviceKey,group.Members.Contains(control.DeviceKey)?TrayConfiguration.FirstId:group.Id);
-                else if(action=="tray:rule"){group.Source=control.TargetToken=="active"?"active":"lowest";group.DeviceId=null;back=true;}
-                else if(action=="tray:group-pin"&&group.Members.Contains(control.DeviceKey)){group.DeviceId=control.DeviceKey;back=true;}
-                else if(action=="tray:group-style"){group.IconStyle=TrayConfiguration.NormalizeGroupTrayIconStyle(control.TargetToken);back=true;}
-                else return;
-            }
-            owner.SavePreferences(pref);owner.ConfigurationChanged(false);
-            if(hint)navigation.TrayHint=true;
-            if(deleted){Back();Back();navigation.TrayGroupKey=TrayConfiguration.FirstId;}else if(back)Back();
-            UpdateLayoutSize();Invalidate();
         }
         void SchedulePendingHint(){feedbackTimer.Stop();feedbackTimer.Start();}
         internal void Notice(string text){navigation.Notice=text;Invalidate();}
         internal void NoticeUpdated(){updatedNotice="已更新到 "+AppRuntime.Version;updatedNoticeTimer.Stop();updatedNoticeTimer.Start();Invalidate();}
         void ShowFeedback(){
-            using(var dialog=new FeedbackForm(owner.CreateFeedbackReport(),navigation.Page==PopupPage.DeviceMissing,Style.Dark,copyText,openLink,feedbackReplies:owner.FeedbackReplies,openMyFeedback:owner.OpenMyFeedback)){
+            using(var dialog=new FeedbackForm(owner.CreateFeedbackReport(),false,Style.Dark,copyText,openLink,feedbackReplies:owner.FeedbackReplies,openMyFeedback:owner.OpenMyFeedback)){
                 feedbackDialog=dialog;feedbackModal=true;ignoreDeactivate=true;CancelDeferredDeactivation();
                 try{dialog.ShowDialog(this);}finally{feedbackModal=false;ignoreDeactivate=false;}
                 feedbackDialog=null;
@@ -575,9 +456,9 @@ namespace AtkBatteryTray {
         }
         void EditAlias(bool mouse,string deviceKey=null,string groupKey=null) {
             var pref=DeviceSettings.Current;
-            using(var dialog=new ThemedAliasDialog(groupKey!=null?"托盘图标名称":deviceKey!=null?"设备显示名称":mouse?"鼠标显示名称":"耳机显示名称",groupKey!=null?TrayConfiguration.Name(pref,groupKey):deviceKey!=null?navigation.SelectedDeviceName:mouse?pref.MouseAlias:pref.HeadsetAlias,groupKey!=null?12:32)) {
+            using(var dialog=new ThemedAliasDialog(groupKey!=null?"托盘图标名称":deviceKey!=null?"设备显示名称":mouse?"鼠标显示名称":"耳机显示名称",groupKey!=null?TrayConfiguration.Name(pref,groupKey):deviceKey!=null?(pref.DeviceAliases.ContainsKey(deviceKey)?pref.DeviceAliases[deviceKey]:"无线设备"):mouse?pref.MouseAlias:pref.HeadsetAlias,groupKey!=null?12:32)) {
                 var input=dialog.Input;ignoreDeactivate=true;
-                try {if(dialog.ShowDialog(this)==DialogResult.OK){pref=DeviceSettings.Current;if(groupKey!=null){TrayConfiguration.Rename(pref,groupKey,input.Text);owner.SavePreferences(pref);}else {if(deviceKey!=null){pref.DeviceAliases[deviceKey]=input.Text;navigation.SelectedDeviceName=input.Text;}else if(mouse)pref.MouseAlias=input.Text;else pref.HeadsetAlias=input.Text;DeviceSettings.SaveConfiguration(pref);}owner.ConfigurationChanged(false);}}
+                try {if(dialog.ShowDialog(this)==DialogResult.OK){pref=DeviceSettings.Current;if(groupKey!=null){TrayConfiguration.Rename(pref,groupKey,input.Text);owner.SavePreferences(pref);}else {if(deviceKey!=null)pref.DeviceAliases[deviceKey]=input.Text;else if(mouse)pref.MouseAlias=input.Text;else pref.HeadsetAlias=input.Text;DeviceSettings.SaveConfiguration(pref);}owner.ConfigurationChanged(false);}}
                 finally{ignoreDeactivate=false;}
             }
         }
@@ -874,7 +755,7 @@ namespace AtkBatteryTray {
             visible.Append('|').Append(gridControlScroll);
             visible.Append('|').Append(preferences.AutoCheckUpdates).Append('|').Append(preferences.ShowUpdateBadge).Append('|').Append(preferences.IncludeBetaUpdates).Append('|').Append(owner.UpdateStatus).Append('|').Append(owner.UpdateDotColor.ToArgb()).Append('|').Append(preferences.CheckFeedbackReplies).Append('|').Append(owner.FeedbackReplies.Store.Unread);
             visible.Append('|').Append(preferences.AutoDetectMoreDevices).Append('|').Append(preferences.DpiControlEnabled).Append('|').Append(owner.IsProbeToggleBusy).Append('|').Append(owner.IsFamilyOpBusy).Append('|').Append(owner.StoppedFamilyDeviceCount).Append('|').Append(owner.EnablingFamilyKey).Append('|').Append(updatedNotice);
-            visible.Append('|').Append(preferences.TrayIconStyle).Append('|').Append(navigation.TrayGroupKey).Append('|').Append(navigation.TrayHint);
+            visible.Append('|').Append(preferences.TrayIconStyle);
             foreach(var group in preferences.TrayGroups){visible.Append('|').Append(group.Id).Append('|').Append(group.Name).Append('|').Append(group.Source).Append('|').Append(group.DeviceId).Append('|').Append(group.IconStyle??"");foreach(string id in group.Members)visible.Append('|').Append(id);}
             if(owner.Audio!=null)visible.Append('|').Append(owner.Audio.OutputVolumePercent).Append('|').Append(owner.Audio.VolumeEndpointId);
             if(navigation.Page==PopupPage.VolumeMixer&&owner.Audio!=null) {
@@ -883,7 +764,7 @@ namespace AtkBatteryTray {
             }
             if(owner.Audio!=null&&owner.Audio.Devices!=null)foreach(var device in owner.Audio.Devices)visible.Append('|').Append(device.Id).Append('|').Append(device.Name).Append('|').Append(device.FormFactor);
             visible.Append('|').Append(owner.DesiredVolume).Append('|').Append(hoverAction).Append('|').Append(pressedAction);
-            visible.Append('|').Append(owner.NativeMousePresent).Append('|').Append(owner.GenericReady).Append('|').Append(owner.GenericScanning).Append('|').Append(navigation.DeviceScroll).Append('|').Append(navigation.SelectedDeviceKey).Append('|').Append(navigation.SelectedDeviceName);
+            visible.Append('|').Append(owner.NativeMousePresent).Append('|').Append(owner.GenericReady).Append('|').Append(owner.GenericScanning).Append('|').Append(navigation.DeviceScroll);
             visible.Append('|').Append(owner.WirelessDpiPresentationKey);
             foreach(var device in owner.WirelessDevices){visible.Append('|').Append(device.Key).Append(':').Append(owner.ViewWirelessDevice(device,now).Key);string alias;if(preferences.DeviceAliases.TryGetValue(device.Id,out alias))visible.Append('|').Append(alias);}
             foreach(string id in preferences.HiddenDeviceIds)visible.Append("|hidden:").Append(id);
@@ -891,7 +772,6 @@ namespace AtkBatteryTray {
             var layeredMouse=UiState.Mouse(owner.Current,owner.LastGood,now,owner.NativeMouseLastInputUtc);
             visible.Append('|').Append(layeredMouse.Key).Append('|').Append(UiState.Headset(displayHeadset,now).Key);
             visible.Append('|').Append(UiState.SyncText(layeredMouse,now)).Append('|').Append(owner.NativeDpiToken);
-            if(navigation.Page==PopupPage.Diagnostics)visible.Append('|').Append(owner.StorageHealthText).Append('|').Append(owner.TaskbarOverlayStatusCode).Append('|').Append(owner.TaskbarOverlayStatusMessage);
             if(displayAudio!=null)visible.Append('|').Append(displayAudio.MicrophoneAvailable);
             string key=visible.ToString();
             if(key==lastPresentedKey)return true;
@@ -957,6 +837,14 @@ namespace AtkBatteryTray {
         readonly TaskbarBatteryOverlayController taskbarOverlay;
         internal UnadaptedDevice[] UnadaptedDevicesSnapshot {get{return unadaptedDevices??new UnadaptedDevice[0];}}
         public void ShowControlCenter(ControlCenterPage page=ControlCenterPage.Devices){if(!disposed&&controlCenter!=null)controlCenter.Show(page);}
+        public void ShowControlCenterForDevice(ControlCenterPage page,string deviceKey=null){
+            if(disposed||controlCenter==null)return;
+            controlCenter.Show(page);
+            if(!String.IsNullOrEmpty(deviceKey)&&controlCenter.ActiveForm!=null&&!controlCenter.ActiveForm.IsDisposed){
+                controlCenter.ActiveForm.SelectDeviceKey(deviceKey);
+                controlCenter.ActiveForm.SelectPage(page);
+            }
+        }
         internal bool ControlCenterOpen {get{return controlCenter!=null&&controlCenter.IsOpen;}}
         internal ControlCenterForm ActiveControlCenter {get{return controlCenter==null?null:controlCenter.ActiveForm;}}
         internal bool DesktopWidgetRunning {get{return desktopWidget!=null&&desktopWidget.IsRunning;}}

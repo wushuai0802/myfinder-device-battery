@@ -191,12 +191,17 @@ static class UpdateBadgeTests {
             Check(!f.Updates.BadgeVisible&&!f.Rows(PopupPage.More).Exists(r=>r.Id==260),"skip removes tray badge and panel entry");
         }
         using(var f=new Fixture()){
-            var rows=f.Rows(PopupPage.Preferences);int auto=rows.FindIndex(r=>r.Id==219);Check(rows[auto+1].Id==225&&rows[auto+1].Checked,"badge switch immediately follows auto checks");
-            Call(f.Popup,"PerformAction",rows[auto+1]);Check(f.Saves==1&&!f.Updates.BadgeVisible&&f.Updates.Available,"badge switch saves and clears only dot");
-            Call(f.Popup,"PerformAction",rows[auto+1]);Check(f.Updates.BadgeVisible,"reenabling badge setting restores it");
-            Call(f.Popup,"PerformAction",rows[auto]);Check(!f.Updates.BadgeVisible&&f.Updates.Available,"automatic-check switch suppresses dot");
+            var p=DeviceSettings.Current.Clone();
+            Check(p.ShowUpdateBadge&&p.AutoCheckUpdates,"badge and auto-check settings default on");
+            p.ShowUpdateBadge=false;f.Owner.SavePreferences(p);f.Owner.ConfigurationChanged(false);
+            Check(f.Saves==1&&!f.Updates.BadgeVisible&&f.Updates.Available,"disabling badge setting clears only dot");
+            p.ShowUpdateBadge=true;f.Owner.SavePreferences(p);f.Owner.ConfigurationChanged(false);
+            Check(f.Updates.BadgeVisible,"reenabling badge setting restores it");
+            p.AutoCheckUpdates=false;f.Owner.SavePreferences(p);f.Owner.ConfigurationChanged(false);
+            Check(!f.Updates.BadgeVisible&&f.Updates.Available,"disabling automatic checks suppresses dot");
             f.Updates.Check(false);f.Seen();Check(f.Transport.Requests==2,"manual check still fetches while automatic checks are disabled");
-            Call(f.Popup,"PerformAction",rows[auto]);Check(f.Updates.BadgeVisible,"reenabling automatic checks restores viewed update badge");
+            p.AutoCheckUpdates=true;f.Owner.SavePreferences(p);f.Owner.ConfigurationChanged(false);
+            Check(f.Updates.BadgeVisible,"reenabling automatic checks restores viewed update badge");
         }
     }
     static Rectangle PixelBounds(Bitmap bitmap,Color? color){
