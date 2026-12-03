@@ -214,6 +214,7 @@ namespace MyFinderSkinWidget {
 
             apiClient = new LocalApiClient(sessionFilePath);
             apiClient.SnapshotReceived += OnSnapshotReceived;
+            apiClient.MicroEventReceived += OnMicroEventReceived;
             apiClient.StateChanged += OnConnectionStateChanged;
             apiClient.Start();
         }
@@ -434,6 +435,18 @@ namespace MyFinderSkinWidget {
                     statusHint = "已连接";
                     UpdateTrayTooltip();
                     PushViewState();
+                });
+            } catch (InvalidOperationException) {
+                // Window already closing
+            }
+        }
+
+        void OnMicroEventReceived(ApiMicroEvent ev) {
+            if (ev == null || disposed || window == null || window.IsDisposed || !window.IsHandleCreated) return;
+            try {
+                window.BeginInvoke((MethodInvoker)delegate {
+                    if (disposed || window == null || window.IsDisposed) return;
+                    window.ApplyMicroEvent(ev);
                 });
             } catch (InvalidOperationException) {
                 // Window already closing

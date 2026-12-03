@@ -29,11 +29,54 @@ namespace MyFinderSkinWidget {
     }
 
     [DataContract]
+    internal sealed class ApiVisualPreferences {
+        [DataMember(Name = "style")] public string Style = "native";
+        [DataMember(Name = "semanticColorMode")] public string SemanticColorMode = "neutral";
+        [DataMember(Name = "enableMicroAnimations")] public bool EnableMicroAnimations = true;
+        [DataMember(Name = "taskbarSurfaceMode")] public string TaskbarSurfaceMode = "auto";
+        [DataMember(Name = "widgetSurfaceMode")] public string WidgetSurfaceMode = "auto";
+
+        [OnDeserializing]
+        void OnDeserializing(StreamingContext context) {
+            Style = "native";
+            SemanticColorMode = "neutral";
+            EnableMicroAnimations = true;
+            TaskbarSurfaceMode = "auto";
+            WidgetSurfaceMode = "auto";
+        }
+
+        [OnDeserialized]
+        void OnDeserialized(StreamingContext context) {
+            Normalize();
+        }
+
+        internal void Normalize() {
+            Style = String.IsNullOrWhiteSpace(Style) ? "native" : Style.Trim().ToLowerInvariant();
+            SemanticColorMode = SkinColorParser.NormalizeSemanticColorMode(SemanticColorMode);
+            TaskbarSurfaceMode = String.IsNullOrWhiteSpace(TaskbarSurfaceMode) ? "auto" : TaskbarSurfaceMode.Trim().ToLowerInvariant();
+            WidgetSurfaceMode = String.IsNullOrWhiteSpace(WidgetSurfaceMode) ? "auto" : WidgetSurfaceMode.Trim().ToLowerInvariant();
+        }
+    }
+
+    [DataContract]
+    internal sealed class ApiMicroEvent {
+        [DataMember(Name = "schema")] public int Schema;
+        [DataMember(Name = "type")] public string Type;
+        [DataMember(Name = "deviceId")] public string DeviceId;
+        [DataMember(Name = "name")] public string Name;
+        [DataMember(Name = "kind")] public string Kind;
+        [DataMember(Name = "percent")] public int? Percent;
+        [DataMember(Name = "charging")] public bool Charging;
+        [DataMember(Name = "timestampUtc")] public string TimestampUtc;
+    }
+
+    [DataContract]
     internal sealed class ApiSnapshot {
         [DataMember(Name = "schema")] public int Schema;
         [DataMember(Name = "generatedAtUtc")] public string GeneratedAtUtc;
         [DataMember(Name = "appVersion")] public string AppVersion;
         [DataMember(Name = "deviceCount")] public int DeviceCount;
+        [DataMember(Name = "visualPreferences")] public ApiVisualPreferences VisualPreferences;
         [DataMember(Name = "devices")] public List<ApiDeviceSnapshot> Devices;
     }
 
@@ -236,6 +279,12 @@ namespace MyFinderSkinWidget {
                 return false;
             }
             return false;
+        }
+
+        internal static string NormalizeSemanticColorMode(string raw) {
+            if (String.Equals(raw, "tricolor", StringComparison.OrdinalIgnoreCase)) return "tricolor";
+            if (String.Equals(raw, "mono", StringComparison.OrdinalIgnoreCase)) return "mono";
+            return "neutral";
         }
 
         internal static bool IsSemanticToken(string raw) {

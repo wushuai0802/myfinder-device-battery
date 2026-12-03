@@ -276,6 +276,8 @@ namespace MyFinderSkinWidget {
 
         readonly DibLayeredSurface surface = new DibLayeredSurface();
         readonly Timer unlockWatchTimer = new Timer { Interval = 50 };
+        readonly Timer animTimer = new Timer { Interval = 16 };
+        readonly SkinAnimationController animController = new SkinAnimationController();
         readonly ContextMenuStrip contextMenu;
 
         LoadedSkin currentSkin;
@@ -313,6 +315,8 @@ namespace MyFinderSkinWidget {
         internal bool IsClickThroughActive { get { return effectiveClickThrough; } }
         internal bool IsTempUnlocked { get { return tempUnlockActive; } }
         internal Rectangle CurrentPhysicalBounds { get { return currentPhysicalBounds; } }
+        internal bool HasActiveAnimations { get { return animController.HasActiveAnimations; } }
+        internal bool IsAnimationTimerEnabled { get { return animTimer.Enabled; } }
 
         internal LayeredSkinWindow(ContextMenuStrip sharedMenu, bool clickThrough, bool topMost, double xRatio, double yRatio, string monitorName, int opacityPercent) {
             contextMenu = sharedMenu;
@@ -330,6 +334,9 @@ namespace MyFinderSkinWidget {
 
             unlockWatchTimer.Tick += delegate {
                 EvaluateTempUnlockTick(IsCtrlLeftAltHeld() && IsCursorNearWindow(Cursor.Position, 10));
+            };
+            animTimer.Tick += delegate {
+                StepAnimations(DateTime.UtcNow);
             };
             if (contextMenu != null) {
                 contextMenu.Closed += delegate {
@@ -371,13 +378,78 @@ namespace MyFinderSkinWidget {
             SyncWatchTimer();
         }
 
+        protected override void OnVisibleChanged(EventArgs e) {
+            base.OnVisibleChanged(e);
+            SyncAnimationTimer();
+        }
+
+        internal bool IsMicroAnimationsEnabled() {
+            if (currentSnapshot != null && currentSnapshot.VisualPreferences != null) {
+                return currentSnapshot.VisualPreferences.EnableMicroAnimations;
+            }
+            return true;
+        }
+
         internal void ApplyViewState(LoadedSkin skin, ApiSnapshot snapshot, ApiConnectionState state, string hint, string errorText) {
+            ApplyViewState(skin, snapshot, state, hint, errorText, DateTime.UtcNow);
+        }
+
+        internal void ApplyViewState(LoadedSkin skin, ApiSnapshot snapshot, ApiConnectionState state, string hint, string errorText, DateTime nowUtc) {
             currentSkin = skin;
             currentSnapshot = snapshot;
             connectionState = state;
             statusHint = hint ?? "";
             reloadError = errorText ?? "";
+            animController.SyncSnapshot(snapshot, nowUtc, IsMicroAnimationsEnabled());
+            SyncAnimationTimer();
             RenderNow();
+        }
+
+        internal void ApplyMicroEvent(ApiMicroEvent ev) {
+            ApplyMicroEvent(ev, DateTime.UtcNow);
+        }
+
+        internal void ApplyMicroEvent(ApiMicroEvent ev, DateTime nowUtc) {
+            if (disposed || IsDisposed || ev == null) return;
+            if (!IsMicroAnimationsEnabled()) {
+                animController.Clear();
+                SyncAnimationTimer();
+                return;
+            }
+            if (animController.TriggerFromEvent(ev, nowUtc)) {
+                SyncAnimationTimer();
+                RenderNow();
+            }
+        }
+
+        internal void StepAnimations(DateTime nowUtc) {
+            if (disposed || IsDisposed) {
+                if (animTimer.Enabled) animTimer.Stop();
+                return;
+            }
+            if (!IsMicroAnimationsEnabled()) {
+                animController.Clear();
+                if (animTimer.Enabled) animTimer.Stop();
+                RenderNow();
+                return;
+            }
+            bool active = animController.Step(nowUtc);
+            SyncAnimationTimer();
+            RenderNow();
+            if (!active && animTimer.Enabled) animTimer.Stop();
+        }
+
+        void SyncAnimationTimer() {
+            if (disposed || IsDisposed) {
+                if (animTimer.Enabled) animTimer.Stop();
+                return;
+            }
+            bool shouldRun = Visible && IsMicroAnimationsEnabled() && animController.HasActiveAnimations;
+            if (shouldRun) {
+                if (!animTimer.Enabled) animTimer.Start();
+            } else {
+                if (animTimer.Enabled) animTimer.Stop();
+            }
         }
 
         internal void ApplyWindowOptions(bool clickThrough, bool topMost, int opacityPercent) {
@@ -475,8 +547,9 @@ namespace MyFinderSkinWidget {
             }
 
             bool ctForPaint = configuredClickThrough && !tempUnlockActive && !dragging;
+            var animFrame = IsMicroAnimationsEnabled() ? animController.CaptureFrame() : null;
             surface.Commit(Handle, physPos, logicalSize, currentDpiScale, masterAlpha, delegate(Graphics g, SizeF sz) {
-                SkinRenderer.Paint(g, sz, currentSkin, currentSnapshot, connectionState, statusHint, ctForPaint, tempUnlockActive, reloadError);
+                SkinRenderer.Paint(g, sz, currentSkin, currentSnapshot, connectionState, statusHint, ctForPaint, tempUnlockActive, reloadError, animFrame);
             });
             currentPhysicalBounds = new Rectangle(physPos, physSize);
         }
@@ -638,6 +711,9 @@ namespace MyFinderSkinWidget {
                 wtsRegistered = false;
             }
             if (disposing) {
+                animTimer.Stop();
+                animTimer.Dispose();
+                animController.Clear();
                 unlockWatchTimer.Stop();
                 unlockWatchTimer.Dispose();
                 surface.Dispose();

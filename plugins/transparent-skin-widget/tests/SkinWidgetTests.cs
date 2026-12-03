@@ -579,6 +579,325 @@ static class SkinWidgetTests {
         rack.Dispose();
     }
 
+    static void VisualPreferencesAndMicroEventSse() {
+        // 1. visualPreferences full, omitted enableMicroAnimations, and legacy snapshot backward compatibility
+        string fullJson = "{\"schema\":1,\"generatedAtUtc\":\"2026-12-03T18:00:00Z\",\"appVersion\":\"1.4.2\",\"deviceCount\":1,"
+            + "\"visualPreferences\":{\"style\":\"matrix\",\"semanticColorMode\":\"tricolor\",\"enableMicroAnimations\":false,\"taskbarSurfaceMode\":\"acrylic\",\"widgetSurfaceMode\":\"solid\"},"
+            + "\"devices\":[{\"id\":\"m1\",\"name\":\"ATK\",\"kind\":\"mouse\",\"capability\":\"battery\",\"percent\":75,\"fresh\":true,\"online\":true}]}";
+        ApiSnapshot fullSnap;
+        Check(LocalApiClient.TryParseSnapshot(fullJson, out fullSnap) && fullSnap.VisualPreferences != null, "parses snapshot with full visualPreferences");
+        Check(fullSnap.VisualPreferences.Style == "matrix"
+            && fullSnap.VisualPreferences.SemanticColorMode == "tricolor"
+            && !fullSnap.VisualPreferences.EnableMicroAnimations
+            && fullSnap.VisualPreferences.TaskbarSurfaceMode == "acrylic"
+            && fullSnap.VisualPreferences.WidgetSurfaceMode == "solid",
+            "visualPreferences preserves all 5 fields accurately");
+
+        string partialPrefsJson = "{\"schema\":1,\"deviceCount\":0,\"visualPreferences\":{\"style\":\"ring\",\"semanticColorMode\":\"MONO\"},\"devices\":[]}";
+        ApiSnapshot partialSnap;
+        Check(LocalApiClient.TryParseSnapshot(partialPrefsJson, out partialSnap) && partialSnap.VisualPreferences != null, "parses snapshot with partial visualPreferences");
+        Check(partialSnap.VisualPreferences.EnableMicroAnimations
+            && partialSnap.VisualPreferences.Style == "ring"
+            && partialSnap.VisualPreferences.SemanticColorMode == "mono",
+            "omitted enableMicroAnimations defaults to true and semanticColorMode normalizes case");
+
+        string legacyJson = "{\"schema\":1,\"deviceCount\":0,\"devices\":[]}";
+        ApiSnapshot legacySnap;
+        Check(LocalApiClient.TryParseSnapshot(legacyJson, out legacySnap) && legacySnap.VisualPreferences != null, "legacy snapshot without visualPreferences parses cleanly");
+        Check(legacySnap.VisualPreferences.EnableMicroAnimations
+            && legacySnap.VisualPreferences.SemanticColorMode == "neutral"
+            && legacySnap.VisualPreferences.Style == "native",
+            "legacy snapshot without visualPreferences initializes safe defaults");
+
+        // 2. TryParseMicroEvent unit checks
+        ApiMicroEvent badEv;
+        Check(!LocalApiClient.TryParseMicroEvent("{\"schema\":1}", out badEv), "TryParseMicroEvent rejects missing type");
+        Check(!LocalApiClient.TryParseMicroEvent("{broken", out badEv), "TryParseMicroEvent rejects malformed JSON");
+
+        // 3. Live loopback SSE stream delivering snapshot + all 5 micro_event types
+        string token = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789";
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start(4);
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        int myPid = Process.GetCurrentProcess().Id;
+        string[] expectedTypes = { "charging_started", "battery_full", "device_connected", "device_disconnected", "first_adapted" };
+        try {
+            string sessionPath = Path.Combine(outputDir, "micro-event-session.json");
+            WriteSession(sessionPath, port, myPid, token);
+            var stopServer = new volatile_bool();
+            var serverThread = new Thread((ThreadStart)delegate {
+                while (!stopServer.Value) {
+                    if (!listener.Pending()) { Thread.Sleep(15); continue; }
+                    using (var client = listener.AcceptTcpClient())
+                    using (var stream = client.GetStream()) {
+                        stream.ReadTimeout = 3000;
+                        byte[] buf = new byte[4096];
+                        int n = stream.Read(buf, 0, buf.Length);
+                        string req = Encoding.ASCII.GetString(buf, 0, Math.Max(0, n));
+                        if (req.IndexOf("Authorization: Bearer " + token, StringComparison.Ordinal) < 0) continue;
+
+                        byte[] hdr = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-store\r\n\r\n");
+                        stream.Write(hdr, 0, hdr.Length);
+
+                        var sb = new StringBuilder();
+                        sb.Append("event: snapshot\ndata: ").Append(fullJson).Append("\n\n");
+                        for (int i = 0; i < expectedTypes.Length; i++) {
+                            string t = expectedTypes[i];
+                            bool chg = t == "charging_started" || t == "battery_full";
+                            int pct = t == "battery_full" ? 100 : 64;
+                            sb.Append("event: micro_event\ndata: {\"schema\":1,\"type\":\"")
+                                .Append(t).Append("\",\"deviceId\":\"dev-").Append(i)
+                                .Append("\",\"name\":\"Mouse ").Append(i)
+                                .Append("\",\"kind\":\"mouse\",\"percent\":").Append(pct)
+                                .Append(",\"charging\":").Append(chg ? "true" : "false")
+                                .Append(",\"timestampUtc\":\"2026-12-03T18:00:00Z\"}\n\n");
+                        }
+                        byte[] payload = Encoding.UTF8.GetBytes(sb.ToString());
+                        stream.Write(payload, 0, payload.Length);
+                        stream.Flush();
+
+                        DateTime holdUntil = DateTime.UtcNow.AddSeconds(3);
+                        while (!stopServer.Value && DateTime.UtcNow < holdUntil) Thread.Sleep(25);
+                    }
+                }
+            }) { IsBackground = true };
+            serverThread.Start();
+
+            var receivedEvents = new List<ApiMicroEvent>();
+            var allEventsDone = new ManualResetEventSlim(false);
+            using (var client = new LocalApiClient(sessionPath)) {
+                client.MicroEventReceived += delegate(ApiMicroEvent ev) {
+                    lock (receivedEvents) {
+                        receivedEvents.Add(ev);
+                        if (receivedEvents.Count >= expectedTypes.Length) allEventsDone.Set();
+                    }
+                };
+                client.Start();
+                Check(allEventsDone.Wait(4000), "LocalApiClient parses and dispatches all 5 SSE micro_event frames");
+            }
+            stopServer.Value = true;
+            serverThread.Join(1000);
+
+            Check(receivedEvents.Count == expectedTypes.Length, "received exact count of 5 micro_event frames");
+            for (int i = 0; i < expectedTypes.Length; i++) {
+                var ev = receivedEvents[i];
+                Check(ev.Schema == 1 && ev.Type == expectedTypes[i] && ev.DeviceId == ("dev-" + i) && ev.Kind == "mouse" && !String.IsNullOrEmpty(ev.TimestampUtc),
+                    "SSE micro_event[" + i + "] (" + expectedTypes[i] + ") fields match FormatMicroEventJson schema");
+            }
+        } finally {
+            listener.Stop();
+        }
+    }
+
+    static Color SampleDominantPixel(Bitmap bmp, Rectangle area) {
+        int bestScore = -1;
+        Color best = Color.Empty;
+        int x0 = Math.Max(0, area.Left);
+        int y0 = Math.Max(0, area.Top);
+        int x1 = Math.Min(bmp.Width - 1, area.Right);
+        int y1 = Math.Min(bmp.Height - 1, area.Bottom);
+        for (int y = y0; y <= y1; y++) {
+            for (int x = x0; x <= x1; x++) {
+                Color p = bmp.GetPixel(x, y);
+                int chroma = Math.Max(p.R, Math.Max(p.G, p.B)) - Math.Min(p.R, Math.Min(p.G, p.B));
+                int score = p.A * 2 + chroma * 3 + (p.R + p.G + p.B) / 4;
+                if (p.A > 180 && score > bestScore) {
+                    bestScore = score;
+                    best = p;
+                }
+            }
+        }
+        return best;
+    }
+
+    static void SemanticColorModeDifferentiation() {
+        LoadedSkin vbars;
+        string err;
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "vertical-bars-card.json"), out vbars, out err), "load vertical-bars-card for semantic color test");
+        try {
+            // Device 0: 80% normal, Device 1: 30% warning, Device 2: 12% low, Device 3: 55% charging
+            Func<string, ApiSnapshot> makeSnap = delegate(string mode) {
+                return new ApiSnapshot {
+                    Schema = 1,
+                    DeviceCount = 4,
+                    VisualPreferences = new ApiVisualPreferences {
+                        Style = "native",
+                        SemanticColorMode = mode,
+                        EnableMicroAnimations = false
+                    },
+                    Devices = new List<ApiDeviceSnapshot> {
+                        new ApiDeviceSnapshot { Id = "d0", Name = "M0", Kind = "mouse", Capability = "battery", Percent = 80, Fresh = true, Online = true },
+                        new ApiDeviceSnapshot { Id = "d1", Name = "M1", Kind = "mouse", Capability = "battery", Percent = 30, Fresh = true, Online = true },
+                        new ApiDeviceSnapshot { Id = "d2", Name = "M2", Kind = "mouse", Capability = "battery", Percent = 12, Fresh = true, Low = true, Online = true },
+                        new ApiDeviceSnapshot { Id = "d3", Name = "M3", Kind = "mouse", Capability = "battery", Percent = 55, Fresh = true, Charging = true, Online = true }
+                    }
+                };
+            };
+
+            // vertical-bars-card layout: pad=12, itemH=34, gap=8 -> device i starts at y = 12 + i * 42; bar at y+23..y+30, x=12..224; percent text at x=168..224, y..y+18
+            Func<int, Rectangle> barRect = delegate(int idx) { return new Rectangle(16, 12 + idx * 42 + 24, 24, 5); };
+            Func<int, Rectangle> textRect = delegate(int idx) { return new Rectangle(178, 12 + idx * 42 + 2, 46, 14); };
+
+            var snapTri = makeSnap("tricolor");
+            var snapNeu = makeSnap("neutral");
+            var snapMono = makeSnap("mono");
+            Size lsz = SkinRenderer.ComputeLogicalSize(vbars.Document, snapTri, ApiConnectionState.Connected);
+
+            using (var bmpTri = DibLayeredSurface.RenderToBitmap(lsz, 1.0f, delegate(Graphics g, SizeF sz) {
+                SkinRenderer.Paint(g, sz, vbars, snapTri, ApiConnectionState.Connected, "", false, false, "");
+            }))
+            using (var bmpNeu = DibLayeredSurface.RenderToBitmap(lsz, 1.0f, delegate(Graphics g, SizeF sz) {
+                SkinRenderer.Paint(g, sz, vbars, snapNeu, ApiConnectionState.Connected, "", false, false, "");
+            }))
+            using (var bmpMono = DibLayeredSurface.RenderToBitmap(lsz, 1.0f, delegate(Graphics g, SizeF sz) {
+                SkinRenderer.Paint(g, sz, vbars, snapMono, ApiConnectionState.Connected, "", false, false, "");
+            })) {
+                // Tricolor: 80% green, 30% amber, 12% red on BOTH bar and text
+                Color triBar80 = bmpTri.GetPixel(barRect(0).X + 4, barRect(0).Y + 2);
+                Color triBar30 = bmpTri.GetPixel(barRect(1).X + 4, barRect(1).Y + 2);
+                Color triBar12 = bmpTri.GetPixel(barRect(2).X + 4, barRect(2).Y + 2);
+                Color triTxt80 = SampleDominantPixel(bmpTri, textRect(0));
+                Color triTxt30 = SampleDominantPixel(bmpTri, textRect(1));
+                Check(triBar80.G > triBar80.R + 40 && triBar80.G > triBar80.B, "tricolor 80% bar is healthy green");
+                Check(triBar30.R > triBar30.G + 30 && triBar30.G > triBar30.B + 40, "tricolor 30% bar is warning amber");
+                Check(triBar12.R > triBar12.G + 60 && triBar12.R > triBar12.B + 60, "tricolor 12% bar is critical red");
+                Check(triTxt80.G > triTxt80.R + 30, "tricolor 80% battery text is healthy green");
+                Check(triTxt30.R > triTxt30.G + 20 && triTxt30.G > triTxt30.B + 30, "tricolor 30% battery text is warning amber");
+
+                // Neutral: 80% & 30% neutral foreground (balanced R/G/B), 12% red, 55% charging emerald green
+                Color neuBar80 = bmpNeu.GetPixel(barRect(0).X + 4, barRect(0).Y + 2);
+                Color neuBar30 = bmpNeu.GetPixel(barRect(1).X + 4, barRect(1).Y + 2);
+                Color neuBar12 = bmpNeu.GetPixel(barRect(2).X + 4, barRect(2).Y + 2);
+                Color neuBarChg = bmpNeu.GetPixel(barRect(3).X + 4, barRect(3).Y + 2);
+                Color neuTxt80 = SampleDominantPixel(bmpNeu, textRect(0));
+                Check(Math.Abs(neuBar80.R - neuBar80.G) < 25 && Math.Abs(neuBar30.R - neuBar30.G) < 25, "neutral 80%/30% bar stays neutral without green/amber tint");
+                Check(Math.Abs(neuTxt80.R - neuTxt80.G) < 20 && neuTxt80.R > 200, "neutral 80% battery text keeps skin foreground white");
+                Check(neuBar12.R > neuBar12.G + 60, "neutral 12% bar highlights low red");
+                Check(neuBarChg.G > neuBarChg.R + 40, "neutral charging bar highlights emerald green");
+
+                // Mono: even 12% low and 55% charging stay pure monochrome skin foreground
+                Color monoBar12 = bmpMono.GetPixel(barRect(2).X + 4, barRect(2).Y + 2);
+                Color monoBarChg = bmpMono.GetPixel(barRect(3).X + 4, barRect(3).Y + 2);
+                Color monoTxt12 = SampleDominantPixel(bmpMono, textRect(2));
+                Check(Math.Abs(monoBar12.R - monoBar12.G) < 15 && Math.Abs(monoBar12.G - monoBar12.B) < 15 && monoBar12.R > 200, "mono 12% bar stays monochrome foreground");
+                Check(Math.Abs(monoBarChg.R - monoBarChg.G) < 15 && Math.Abs(monoBarChg.G - monoBarChg.B) < 15 && monoBarChg.R > 200, "mono charging bar stays monochrome foreground");
+                Check(Math.Abs(monoTxt12.R - monoTxt12.G) < 15 && monoTxt12.R > 200, "mono 12% text stays monochrome foreground");
+            }
+        } finally {
+            vbars.Dispose();
+        }
+    }
+
+    static void FiniteMicroAnimationsAndIdleZeroCpuTimer() {
+        LoadedSkin bento;
+        string err;
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "bento-glass.json"), out bento, out err), "load bento-glass for micro-animation tests");
+
+        Func<bool, bool, int, ApiSnapshot> buildSnap = delegate(bool animEnabled, bool charging, int pct) {
+            return new ApiSnapshot {
+                Schema = 1,
+                DeviceCount = 1,
+                VisualPreferences = new ApiVisualPreferences {
+                    Style = "native",
+                    SemanticColorMode = "neutral",
+                    EnableMicroAnimations = animEnabled
+                },
+                Devices = new List<ApiDeviceSnapshot> {
+                    new ApiDeviceSnapshot { Id = "m1", Name = "ATK A9", Kind = "mouse", Capability = "battery", Percent = pct, Fresh = true, Charging = charging, Online = true }
+                }
+            };
+        };
+
+        try {
+            using (var menu = new ContextMenuStrip())
+            using (var win = new LayeredSkinWindow(menu, false, false, 0.5, 0.5, "", 100)) {
+                win.Show();
+                DateTime t0 = new DateTime(2026, 12, 3, 18, 0, 0, DateTimeKind.Utc);
+                win.ApplyViewState(bento, buildSnap(true, false, 70), ApiConnectionState.Connected, "", "", t0);
+                Application.DoEvents();
+                Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "idle initial snapshot has HasActiveAnimations=false and stopped timer");
+
+                // Verify all 5 micro_event finite durations & automatic timer stop
+                var cases = new[] {
+                    new { Type = "charging_started", MidMs = 450, EndMs = 920 },
+                    new { Type = "battery_full", MidMs = 550, EndMs = 1120 },
+                    new { Type = "device_connected", MidMs = 180, EndMs = 370 },
+                    new { Type = "device_disconnected", MidMs = 180, EndMs = 370 },
+                    new { Type = "first_adapted", MidMs = 650, EndMs = 1320 }
+                };
+                for (int i = 0; i < cases.Length; i++) {
+                    var c = cases[i];
+                    DateTime ts = t0.AddSeconds(i * 10);
+                    win.ApplyMicroEvent(new ApiMicroEvent {
+                        Schema = 1, Type = c.Type, DeviceId = "m1", Name = "ATK A9", Kind = "mouse", Percent = 80, Charging = c.Type == "charging_started"
+                    }, ts);
+                    Check(win.HasActiveAnimations && win.IsAnimationTimerEnabled, c.Type + " activates animation and starts 16ms timer");
+
+                    win.StepAnimations(ts.AddMilliseconds(c.MidMs));
+                    Check(win.HasActiveAnimations && win.IsAnimationTimerEnabled, c.Type + " stays active mid-duration (" + c.MidMs + "ms)");
+
+                    win.StepAnimations(ts.AddMilliseconds(c.EndMs));
+                    Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, c.Type + " converges after " + c.EndMs + "ms with HasActiveAnimations=false and timer stopped");
+                }
+
+                // Verify first_adapted sky-blue (#7DD3FC) border renders while active and disappears once settled
+                var ctrl = new SkinAnimationController();
+                DateTime tf = t0.AddSeconds(100);
+                ctrl.TriggerFromEvent(new ApiMicroEvent { Schema = 1, Type = "first_adapted", DeviceId = "m1", Kind = "mouse", Percent = 70 }, tf);
+                ctrl.Step(tf.AddMilliseconds(500));
+                var activeFrame = ctrl.CaptureFrame();
+                Size bsz = SkinRenderer.ComputeLogicalSize(bento.Document, buildSnap(true, false, 70), ApiConnectionState.Connected);
+                // bento-glass tile 0 is at x=14..156, y=48..168
+                using (var activeBmp = DibLayeredSurface.RenderToBitmap(bsz, 1.0f, delegate(Graphics g, SizeF sz) {
+                    SkinRenderer.Paint(g, sz, bento, buildSnap(true, false, 70), ApiConnectionState.Connected, "", false, false, "", activeFrame);
+                }))
+                using (var settledBmp = DibLayeredSurface.RenderToBitmap(bsz, 1.0f, delegate(Graphics g, SizeF sz) {
+                    SkinRenderer.Paint(g, sz, bento, buildSnap(true, false, 70), ApiConnectionState.Connected, "", false, false, "", null);
+                })) {
+                    Color borderActive = activeBmp.GetPixel(80, 48);
+                    Color borderSettled = settledBmp.GetPixel(80, 48);
+                    Check(borderActive.B > borderActive.R + 60 && borderActive.B != borderSettled.B, "first_adapted draws sky-blue (#7DD3FC) highlight border while active");
+                }
+
+                // Snapshot state transitions: charging=false -> true triggers finite animation, repeated charging=true does not re-trigger
+                DateTime tSnap = t0.AddSeconds(200);
+                win.ApplyViewState(bento, buildSnap(true, false, 95), ApiConnectionState.Connected, "", "", tSnap);
+                Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "baseline non-charging snapshot stays idle");
+
+                win.ApplyViewState(bento, buildSnap(true, true, 95), ApiConnectionState.Connected, "", "", tSnap.AddMilliseconds(100));
+                Check(win.HasActiveAnimations && win.IsAnimationTimerEnabled, "snapshot transition to charging=true starts finite charging animation");
+                win.StepAnimations(tSnap.AddMilliseconds(1050));
+                Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "snapshot charging animation converges and stops timer");
+
+                win.ApplyViewState(bento, buildSnap(true, true, 96), ApiConnectionState.Connected, "", "", tSnap.AddMilliseconds(1100));
+                Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "subsequent snapshot while still charging does not re-trigger");
+
+                win.ApplyViewState(bento, buildSnap(true, true, 100), ApiConnectionState.Connected, "", "", tSnap.AddMilliseconds(1200));
+                Check(win.HasActiveAnimations && win.IsAnimationTimerEnabled, "snapshot transition to 100% starts finite battery_full animation");
+                win.StepAnimations(tSnap.AddMilliseconds(2350));
+                Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "snapshot battery_full animation converges and stops timer");
+
+                // Window Hide() immediately stops timer even if animation is in flight
+                win.ApplyMicroEvent(new ApiMicroEvent { Schema = 1, Type = "first_adapted", DeviceId = "m1" }, tSnap.AddSeconds(10));
+                Check(win.IsAnimationTimerEnabled, "timer running before Hide()");
+                win.Hide();
+                Check(!win.IsAnimationTimerEnabled, "Hide() immediately stops animation timer");
+                win.Show();
+
+                // enableMicroAnimations == false cancels active animation & blocks new animations
+                win.ApplyViewState(bento, buildSnap(false, false, 70), ApiConnectionState.Connected, "", "", tSnap.AddSeconds(20));
+                Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "switching enableMicroAnimations=false immediately clears active animations and stops timer");
+
+                win.ApplyMicroEvent(new ApiMicroEvent { Schema = 1, Type = "charging_started", DeviceId = "m1" }, tSnap.AddSeconds(21));
+                win.ApplyMicroEvent(new ApiMicroEvent { Schema = 1, Type = "first_adapted", DeviceId = "m1" }, tSnap.AddSeconds(22));
+                win.ApplyViewState(bento, buildSnap(false, true, 100), ApiConnectionState.Connected, "", "", tSnap.AddSeconds(23));
+                Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "enableMicroAnimations=false prevents starting animations on micro_event or snapshot transitions");
+            }
+        } finally {
+            bento.Dispose();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-skin-widget-tests");
@@ -593,6 +912,9 @@ static class SkinWidgetTests {
         Run("named EventWaitHandle IPC reload, rescue, and graceful exit", NamedEventIpcReloadRescueExit);
         Run("PluginContextMenu Fluent dark/light styling and submenu sync", ThemedPluginContextMenuRender);
         Run("multi-wallpaper 4-skin & cold-start/offline visual showcase", VisualShowcaseAndColdStartRender);
+        Run("visualPreferences DTO and live SSE micro_event parsing", VisualPreferencesAndMicroEventSse);
+        Run("semanticColorMode (neutral / tricolor / mono) bar & text differentiation", SemanticColorModeDifferentiation);
+        Run("finite-duration micro-animations and 0% idle CPU timer stop", FiniteMicroAnimationsAndIdleZeroCpuTimer);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
