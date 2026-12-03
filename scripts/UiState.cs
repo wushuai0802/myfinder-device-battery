@@ -169,14 +169,74 @@ namespace AtkBatteryTray {
         }
     }
     public sealed class LowBatteryPolicy {
+        public const int RecoveryHysteresis = 5;
         readonly Dictionary<string,bool> notified=new Dictionary<string,bool>();
         public bool IsLatched(string device) {bool value;return notified.TryGetValue(device,out value)&&value;}
         public void Restore(string device,bool value) {notified[device]=value;}
         public bool Observe(string device,BatteryView battery,bool mayNotify,int threshold=20) {
             if(battery.Unconfirmed||battery.SystemProvided||!battery.Fresh||!battery.Percent.HasValue)return false;
-            if(battery.Charging||battery.Percent>=30){notified[device]=false;return false;}
+            int resetAt=Math.Min(100,threshold+RecoveryHysteresis);
+            if(battery.Charging||battery.Percent>=resetAt){notified[device]=false;return false;}
             if(battery.Percent>threshold||IsLatched(device)||!mayNotify)return false;
             notified[device]=true;return true;
         }
+    }
+    public sealed class FullChargePolicy {
+        public const int ResetPercent = 95;
+        public const double QuietPeriodMinutes = 5.0;
+        sealed class Entry {
+            public bool Initialized;
+            public bool SeenBelowFull;
+            public bool WasCharging;
+            public bool NotifiedFull;
+            public DateTime? LastNotifiedUtc;
+        }
+        readonly Dictionary<string,Entry> entries=new Dictionary<string,Entry>(StringComparer.Ordinal);
+        public bool Observe(string device,BatteryView battery,bool mayNotify,DateTime utcNow) {
+            if(String.IsNullOrEmpty(device)||battery==null||battery.Unconfirmed||battery.SystemProvided||!battery.Fresh||!battery.Percent.HasValue)return false;
+            Entry state;
+            if(!entries.TryGetValue(device,out state)) {
+                state=new Entry();
+                entries[device]=state;
+            }
+            int pct=battery.Percent.Value;
+            bool chg=battery.Charging;
+            if(!state.Initialized) {
+                state.Initialized=true;
+                state.WasCharging=chg;
+                if(pct>=100) {
+                    state.NotifiedFull=true;
+                    state.SeenBelowFull=false;
+                } else {
+                    state.NotifiedFull=false;
+                    state.SeenBelowFull=true;
+                }
+                return false;
+            }
+            if(pct<=ResetPercent) {
+                state.NotifiedFull=false;
+                state.SeenBelowFull=true;
+            } else if(pct<100) {
+                state.SeenBelowFull=true;
+            }
+            bool trigger=false;
+            bool deferredByQuietUi=false;
+            if(pct>=100&&(chg||state.WasCharging)&&state.SeenBelowFull&&!state.NotifiedFull) {
+                bool quiet=state.LastNotifiedUtc.HasValue&&(utcNow-state.LastNotifiedUtc.Value).TotalMinutes<QuietPeriodMinutes;
+                if(!quiet) {
+                    if(mayNotify) {
+                        state.NotifiedFull=true;
+                        state.SeenBelowFull=false;
+                        state.LastNotifiedUtc=utcNow;
+                        trigger=true;
+                    } else {
+                        deferredByQuietUi=true;
+                    }
+                }
+            }
+            if(!deferredByQuietUi)state.WasCharging=chg;
+            return trigger;
+        }
+        public void Clear() { entries.Clear(); }
     }
 }

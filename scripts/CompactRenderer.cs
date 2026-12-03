@@ -419,44 +419,45 @@ namespace AtkBatteryTray {
             if(InteractionLayout.Measuring){InteractionLayout.Include(InteractionLayout.SymbolBounds(name,rect));return;}
             if(SymbolObserver!=null)SymbolObserver(name,rect);
             var state=g.Save();g.TranslateTransform(rect.X,rect.Y);g.ScaleTransform(rect.Width/20,rect.Height/20);
-            using(var pen=new Pen(color,1.6f) {StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}) {
+            using(var pen=new Pen(color,1.5f) {StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}) {
                 if(name=="mouse") {
-                    using(var shape=VisualDesign.RoundRect(4,1.5f,12,17,5.5f))g.DrawPath(pen,shape);
-                    g.DrawLine(pen,10,4.5f,10,8);g.DrawLine(pen,10,11,10,14);
+                    using(var shape=VisualDesign.RoundRect(4.8f,2f,10.4f,16f,5.2f))g.DrawPath(pen,shape);
+                    g.DrawLine(pen,10f,5.3f,10f,8.7f);
                 }else if(name=="headset") {
-                    g.DrawArc(pen,3,2,14,14,180,180);
-                    using(var left=VisualDesign.RoundRect(2.5f,9,4,8,1.5f))g.DrawPath(pen,left);
-                    using(var right=VisualDesign.RoundRect(13.5f,9,4,8,1.5f))g.DrawPath(pen,right);
+                    g.DrawArc(pen,2.75f,2.5f,14.5f,14.5f,180,180);
+                    g.DrawLine(pen,2.75f,9.75f,2.75f,11.6f);
+                    g.DrawLine(pen,17.25f,9.75f,17.25f,11.6f);
+                    using(var left=VisualDesign.RoundRect(2.75f,10.5f,3.65f,6.2f,1.4f))g.DrawPath(pen,left);
+                    using(var right=VisualDesign.RoundRect(13.6f,10.5f,3.65f,6.2f,1.4f))g.DrawPath(pen,right);
                 }else if(name=="keyboard") {
-                    using(var shape=VisualDesign.RoundRect(1,4,18,13,2.5f))g.DrawPath(pen,shape);
-                    for(int row=0;row<2;row++)for(int column=0;column<4;column++)g.DrawLine(pen,4+column*4,7+row*3,4.5f+column*4,7+row*3);
-                    g.DrawLine(pen,6,13,14,13);
-                }else if(name=="gamepad") {
-                    using(var shape=new GraphicsPath()) {
-                        shape.AddBezier(6,5,3.5f,5,3,7,2.5f,9);
-                        shape.AddBezier(2.5f,9,1,14,1.5f,16,3.5f,16);
-                        shape.AddBezier(3.5f,16,5,16,6,13,7.5f,13);
-                        shape.AddLine(7.5f,13,12.5f,13);
-                        shape.AddBezier(12.5f,13,14,13,15,16,16.5f,16);
-                        shape.AddBezier(16.5f,16,18.5f,16,19,14,17.5f,9);
-                        shape.AddBezier(17.5f,9,17,7,16.5f,5,14,5);
-                        shape.AddBezier(14,5,11,5.8f,9,5.8f,6,5);
-                        shape.CloseFigure();g.DrawPath(pen,shape);
+                    using(var shape=VisualDesign.RoundRect(2f,4.5f,16f,11f,2f))g.DrawPath(pen,shape);
+                    using(var dot=new SolidBrush(color)) {
+                        float[] topX=new[]{5.4f,8.45f,11.55f,14.6f};
+                        for(int i=0;i<topX.Length;i++)g.FillEllipse(dot,topX[i]-0.75f,7.55f-0.75f,1.5f,1.5f);
+                        float[] midX=new[]{6.9f,10f,13.1f};
+                        for(int i=0;i<midX.Length;i++)g.FillEllipse(dot,midX[i]-0.75f,10.05f-0.75f,1.5f,1.5f);
                     }
-                    g.DrawLine(pen,4.5f,9,8.5f,9);g.DrawLine(pen,6.5f,7,6.5f,11);
-                    g.DrawEllipse(pen,12,9,1.4f,1.4f);g.DrawEllipse(pen,14.5f,7,1.4f,1.4f);
+                    g.DrawLine(pen,5.8f,12.65f,14.2f,12.65f);
+                }else if(name=="gamepad") {
+                    using(var shape=VisualDesign.RoundRect(2.2f,4.7f,15.6f,10.6f,5.3f))g.DrawPath(pen,shape);
+                    g.DrawLine(pen,5.0f,10.0f,8.4f,10.0f);
+                    g.DrawLine(pen,6.7f,8.3f,6.7f,11.7f);
+                    using(var dot=new SolidBrush(color)) {
+                        g.FillEllipse(dot,13.0f,7.55f,1.9f,1.9f);
+                        g.FillEllipse(dot,11.0f,10.15f,1.9f,1.9f);
+                    }
                 }else if(name=="chevron"||name=="back") {
-                    g.DrawLines(pen,name=="back"?new[]{new PointF(12,4),new PointF(6,10),new PointF(12,16)}:new[]{new PointF(7,4),new PointF(13,10),new PointF(7,16)});
+                    g.DrawLines(pen,name=="back"?new[]{new PointF(12,4.5f),new PointF(6.5f,10),new PointF(12,15.5f)}:new[]{new PointF(7.5f,4.5f),new PointF(13,10),new PointF(7.5f,15.5f)});
                 }else if(name=="collapse"||name=="expand") {
-                    g.DrawLines(pen,name=="collapse"?new[]{new PointF(4,12),new PointF(10,6),new PointF(16,12)}:new[]{new PointF(4,7),new PointF(10,13),new PointF(16,7)});
+                    g.DrawLines(pen,name=="collapse"?new[]{new PointF(4.5f,12),new PointF(10,6.5f),new PointF(15.5f,12)}:new[]{new PointF(4.5f,7.5f),new PointF(10,13),new PointF(15.5f,7.5f)});
                 }else if(name=="more") {
-                    using(var brush=new SolidBrush(color))for(int i=0;i<3;i++)g.FillEllipse(brush,3+i*6,9,2.2f,2.2f);
+                    using(var brush=new SolidBrush(color))for(int i=0;i<3;i++)g.FillEllipse(brush,3.5f+i*5.5f,9,2.1f,2.1f);
                 }else if(name=="refresh") {
-                    g.DrawArc(pen,3,3,14,14,35,300);g.DrawLines(pen,new[]{new PointF(17,2),new PointF(17,7),new PointF(12,7)});
+                    g.DrawArc(pen,3.5f,3.5f,13,13,40,290);g.DrawLines(pen,new[]{new PointF(16.2f,3.2f),new PointF(16.2f,7.2f),new PointF(12.2f,7.2f)});
                 }else if(name=="speaker"||name=="speaker-off") {
-                    g.DrawPolygon(pen,new[]{new PointF(2,7),new PointF(6,7),new PointF(11,3),new PointF(11,17),new PointF(6,13),new PointF(2,13)});
-                    if(name=="speaker-off"){g.DrawLine(pen,13.5f,7,18.5f,13);g.DrawLine(pen,18.5f,7,13.5f,13);}
-                    else {g.DrawArc(pen,9,4,8,12,-65,130);g.DrawArc(pen,10,7,4,6,-70,140);}
+                    g.DrawPolygon(pen,new[]{new PointF(2.4f,7.3f),new PointF(5.9f,7.3f),new PointF(10.5f,3.5f),new PointF(10.5f,16.5f),new PointF(5.9f,12.7f),new PointF(2.4f,12.7f)});
+                    if(name=="speaker-off"){g.DrawLine(pen,13.4f,7.4f,17.8f,12.6f);g.DrawLine(pen,17.8f,7.4f,13.4f,12.6f);}
+                    else {g.DrawArc(pen,10.6f,6.9f,3.4f,6.2f,-62,124);g.DrawArc(pen,10.9f,4.5f,5.9f,11.0f,-62,124);}
                 }else if(name=="mixer") {
                     g.DrawLine(pen,4.5f,4,4.5f,16);g.DrawLine(pen,10,4,10,16);g.DrawLine(pen,15.5f,4,15.5f,16);
                     using(var bg=new SolidBrush(color)){
@@ -465,21 +466,30 @@ namespace AtkBatteryTray {
                         g.FillEllipse(bg,13.6f,7.2f,3.8f,3.8f);
                     }
                 }else if(name=="mic"||name=="mic-off") {
-                    using(var shape=VisualDesign.RoundRect(7,2,6,10,3))g.DrawPath(pen,shape);
-                    g.DrawArc(pen,4,5,12,11,0,180);g.DrawLine(pen,10,16,10,19);g.DrawLine(pen,6,19,14,19);
-                    if(name=="mic-off")g.DrawLine(pen,2,2,18,18);
+                    using(var shape=VisualDesign.RoundRect(7.3f,2.2f,5.4f,9.4f,2.7f))g.DrawPath(pen,shape);
+                    g.DrawArc(pen,4.7f,5.2f,10.6f,9.6f,0,180);g.DrawLine(pen,10,14.8f,10,18f);g.DrawLine(pen,7f,18f,13f,18f);
+                    if(name=="mic-off")g.DrawLine(pen,2.5f,2.5f,17.5f,17.5f);
                 }else if(name=="settings") {
-                    g.DrawLine(pen,2,5,18,5);g.DrawLine(pen,2,10,18,10);g.DrawLine(pen,2,15,18,15);
-                    g.DrawEllipse(pen,6,3,4,4);g.DrawEllipse(pen,12,8,4,4);g.DrawEllipse(pen,4,13,4,4);
+                    var pts=new PointF[16];
+                    for(int i=0;i<16;i++) {
+                        double a=(i*22.5-90)*Math.PI/180.0;
+                        float r=(i%2==0)?6.75f:5.15f;
+                        pts[i]=new PointF(10f+(float)(Math.Cos(a)*r),10f+(float)(Math.Sin(a)*r));
+                    }
+                    g.DrawPolygon(pen,pts);
+                    g.DrawEllipse(pen,7.55f,7.55f,4.9f,4.9f);
                 }else if(name=="window") {
-                    using(var shape=VisualDesign.RoundRect(2,3,16,14,2.5f))g.DrawPath(pen,shape);
-                    g.DrawLine(pen,2,7.5f,18,7.5f);
-                    using(var pill=VisualDesign.RoundRect(5.5f,10.5f,6.5f,3.5f,1.5f))g.DrawPath(pen,pill);
+                    using(var shape=VisualDesign.RoundRect(2.2f,3.2f,15.6f,13.6f,2.4f))g.DrawPath(pen,shape);
+                    g.DrawLine(pen,2.2f,7.4f,17.8f,7.4f);
+                    using(var pill=VisualDesign.RoundRect(5.4f,10.4f,6.8f,3.4f,1.5f))g.DrawPath(pen,pill);
                 }else if(name=="power") {
-                    g.DrawArc(pen,3,3,14,14,-50,280);g.DrawLine(pen,10,1,10,9);
-                }else if(name=="check")g.DrawLines(pen,new[]{new PointF(3,10),new PointF(8,15),new PointF(17,5)});
-                else if(name=="bolt")g.DrawPolygon(pen,new[]{new PointF(12,1),new PointF(5,11),new PointF(10,11),new PointF(8,19),new PointF(15,8),new PointF(10,8)});
-                else {g.DrawEllipse(pen,2,2,16,16);g.DrawLine(pen,10,9,10,14);g.DrawEllipse(pen,9.5f,5.5f,1,1);}
+                    g.DrawArc(pen,3.3f,3.5f,13.4f,13.4f,-52,284);g.DrawLine(pen,10,1.8f,10,9.2f);
+                }else if(name=="check")g.DrawLines(pen,new[]{new PointF(3.2f,10.2f),new PointF(7.8f,14.8f),new PointF(16.8f,5.4f)});
+                else if(name=="bolt") {
+                    using(var fill=new SolidBrush(color)) {
+                        g.FillPolygon(fill,new[]{new PointF(11.6f,1.8f),new PointF(5.5f,10.8f),new PointF(9.6f,10.8f),new PointF(8.4f,18.2f),new PointF(14.5f,9.1f),new PointF(10.4f,9.1f)});
+                    }
+                }else {g.DrawEllipse(pen,2.4f,2.4f,15.2f,15.2f);g.DrawLine(pen,10,9.2f,10,13.8f);using(var dot=new SolidBrush(color))g.FillEllipse(dot,9.2f,5.6f,1.6f,1.6f);}
             }
             g.Restore(state);
         }

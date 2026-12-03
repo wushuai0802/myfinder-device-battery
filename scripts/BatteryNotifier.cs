@@ -1,0 +1,136 @@
+using System;
+using System.Collections.Generic;
+using AtkBattery;
+
+namespace AtkBatteryTray {
+    public enum BatteryAlertSeverity {
+        None = 0,
+        Warning = 1,
+        Critical = 2,
+        FullCharge = 3,
+        StartedCharging = 4
+    }
+
+    public sealed class BatteryAlertBatch {
+        public readonly List<string> CriticalMessages = new List<string>();
+        public readonly List<string> WarningMessages = new List<string>();
+        public readonly List<string> FullChargeMessages = new List<string>();
+        public readonly List<string> ChargingStartedMessages = new List<string>();
+        public bool LowBatteryLatchChanged;
+    }
+
+    // Unified dual-level notification engine combining:
+    // - Per-device persistent mute (MutedNotificationDeviceIds) + temporary session mute (NotificationMuteTracker)
+    // - Per-device custom warning threshold (DeviceThresholds) + global WarningThreshold
+    // - Dual-level CriticalThreshold + CriticalBatteryNotifications (independent latch + +5% hysteresis)
+    // - FullChargePolicy (startup silence, 95% reset, 5-min anti-bounce)
+    // - Transition-only StartedCharging alert
+    public sealed class BatteryNotifier {
+        readonly LowBatteryPolicy warningPolicy;
+        readonly LowBatteryPolicy criticalPolicy = new LowBatteryPolicy();
+        readonly FullChargePolicy fullChargePolicy = new FullChargePolicy();
+        readonly Dictionary<string, bool> lastChargingState = new Dictionary<string, bool>(StringComparer.Ordinal);
+
+        public BatteryNotifier(LowBatteryPolicy sharedWarningPolicy) {
+            warningPolicy = sharedWarningPolicy ?? new LowBatteryPolicy();
+        }
+
+        public LowBatteryPolicy WarningPolicy { get { return warningPolicy; } }
+        public LowBatteryPolicy CriticalPolicy { get { return criticalPolicy; } }
+        public FullChargePolicy FullCharge { get { return fullChargePolicy; } }
+
+        public bool IsMuted(string deviceKey, AudioBindings pref, NotificationMuteTracker tempMute, DateTime utcNow) {
+            if (pref != null && pref.IsDeviceNotificationMuted(deviceKey)) return true;
+            if (tempMute != null && tempMute.IsMuted(deviceKey, utcNow)) return true;
+            return false;
+        }
+
+        public BatteryAlertSeverity ObserveDevice(
+            string latchKey,
+            string preferenceKey,
+            string displayLabel,
+            BatteryView view,
+            bool systemMayNotify,
+            AudioBindings pref,
+            NotificationMuteTracker tempMute,
+            DateTime utcNow,
+            BatteryAlertBatch batch) {
+            if (String.IsNullOrEmpty(latchKey) || view == null || pref == null) return BatteryAlertSeverity.None;
+            string prefKey = String.IsNullOrEmpty(preferenceKey) ? latchKey : preferenceKey;
+            bool muted = IsMuted(prefKey, pref, tempMute, utcNow);
+            bool allowed = systemMayNotify && !muted;
+
+            bool beforeWarn = warningPolicy.IsLatched(latchKey);
+            int warnThresh = pref.EffectiveWarningThreshold(prefKey);
+            bool critEnabled = pref.LowBatteryNotifications && pref.CriticalBatteryNotifications;
+            int critThresh = pref.EffectiveCriticalThreshold(prefKey);
+
+            // Always evaluate both warning and critical latches so rearming on recharge stays consistent.
+            bool critFired = criticalPolicy.Observe(latchKey, view, allowed && critEnabled, critThresh);
+            bool warnFired = warningPolicy.Observe(latchKey, view, allowed && pref.LowBatteryNotifications, warnThresh);
+            if (batch != null && beforeWarn != warningPolicy.IsLatched(latchKey)) batch.LowBatteryLatchChanged = true;
+
+            string pctLabel = displayLabel + "剩余 " + (view.Approximate ? "约" : "") + (view.Percent.HasValue ? view.Percent.Value + "%" : "--");
+            if (critFired) {
+                if (batch != null) batch.CriticalMessages.Add(pctLabel);
+                ObserveChargeTransitions(prefKey, displayLabel, view, allowed, pref, utcNow, batch);
+                return BatteryAlertSeverity.Critical;
+            }
+            if (warnFired) {
+                if (batch != null) batch.WarningMessages.Add(pctLabel);
+                ObserveChargeTransitions(prefKey, displayLabel, view, allowed, pref, utcNow, batch);
+                return BatteryAlertSeverity.Warning;
+            }
+            return ObserveChargeTransitions(prefKey, displayLabel, view, allowed, pref, utcNow, batch);
+        }
+
+        BatteryAlertSeverity ObserveChargeTransitions(
+            string prefKey,
+            string displayLabel,
+            BatteryView view,
+            bool allowed,
+            AudioBindings pref,
+            DateTime utcNow,
+            BatteryAlertBatch batch) {
+            bool fullFired = fullChargePolicy.Observe(prefKey, view, allowed && pref.FullChargeNotifications, utcNow);
+            if (fullFired) {
+                if (batch != null) batch.FullChargeMessages.Add(displayLabel);
+                UpdateChargingTrack(prefKey, view);
+                return BatteryAlertSeverity.FullCharge;
+            }
+            bool startedFired = ObserveStartedCharging(prefKey, view, allowed && pref.ChargingNotifications);
+            if (startedFired) {
+                if (batch != null) batch.ChargingStartedMessages.Add(displayLabel + " (" + (view.Percent.HasValue ? view.Percent.Value + "%" : "--") + ")");
+                return BatteryAlertSeverity.StartedCharging;
+            }
+            return BatteryAlertSeverity.None;
+        }
+
+        void UpdateChargingTrack(string prefKey, BatteryView view) {
+            if (view == null || !view.Fresh || !view.Percent.HasValue) {
+                lastChargingState.Remove(prefKey);
+                return;
+            }
+            lastChargingState[prefKey] = view.Charging;
+        }
+
+        bool ObserveStartedCharging(string prefKey, BatteryView view, bool allowed) {
+            if (view == null || view.Unconfirmed || view.SystemProvided || !view.Fresh || !view.Percent.HasValue) {
+                lastChargingState.Remove(prefKey);
+                return false;
+            }
+            bool prev;
+            if (!lastChargingState.TryGetValue(prefKey, out prev)) {
+                lastChargingState[prefKey] = view.Charging;
+                return false;
+            }
+            lastChargingState[prefKey] = view.Charging;
+            return !prev && view.Charging && allowed;
+        }
+
+        public void ClearTransient() {
+            fullChargePolicy.Clear();
+            lastChargingState.Clear();
+        }
+    }
+}

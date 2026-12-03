@@ -857,4 +857,10 @@ namespace AtkBatteryTray {
             dialog.AcceptButton=defaultControl;dialog.CancelButton=cancelControl;dialog.ActiveControl=defaultControl;return dialog;
         }
     }
+    internal sealed class ThemedLinkLabel:LinkLabel {
+        protected override void OnMouseMove(MouseEventArgs e) {
+            base.OnMouseMove(e);
+            if(OverrideCursor!=null&&(OverrideCursor==Cursors.Hand||OverrideCursor.Handle==Cursors.Hand.Handle))OverrideCursor=NativeCursors.Hand;
+        }
+    }
 }
