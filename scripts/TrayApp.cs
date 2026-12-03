@@ -968,6 +968,7 @@ namespace AtkBatteryTray {
         internal string UpdateFailure {get{return updates==null?null:updates.LastFailure;}}
         internal bool UpdateAvailable {get{return updates!=null&&updates.Available;}}
         internal string UpdateVersion {get{return updates==null?null:updates.Version;}}
+        internal bool ShouldOfferUpdateCloudMirrors {get{return updates!=null&&updates.ShouldOfferCloudMirrors;}}
         internal BatteryHistoryStore BatteryHistory {get{return batteryHistory;}}
         internal int BatteryHistoryVersion {get{return batteryHistory.Version;}}
         internal List<BatteryHistoryPoint> GetDeviceHistory(string deviceId,int windowHours){return batteryHistory.Snapshot(deviceId,activityClock(),windowHours);}

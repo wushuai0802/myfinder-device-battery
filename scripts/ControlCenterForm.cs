@@ -3312,7 +3312,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.DpiControlEnabled).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
-            sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(updateBannerDismissed).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
+            sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.ShouldOfferUpdateCloudMirrors).Append('|').Append(updateBannerDismissed).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
             sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|');
             if (pref.AudioHotkeys != null) {
                 sb.Append("hk:").Append(pref.AudioHotkeys.ToggleOutput ?? "").Append('|')
@@ -6666,8 +6666,10 @@ namespace AtkBatteryTray {
             extCard.Dock = DockStyle.Top;
             var extRows = new List<Control>();
 
+            bool offerCloudMirrors = owner.ShouldOfferUpdateCloudMirrors;
             string updateSub = "当前版本 " + AppRuntime.Version + " · " + owner.UpdateStatus +
-                (!String.IsNullOrEmpty(owner.UpdateFailure) ? "（上次失败：" + owner.UpdateFailure + "）" : "");
+                (!String.IsNullOrEmpty(owner.UpdateFailure) ? "（上次失败：" + owner.UpdateFailure + "）" : "") +
+                (offerCloudMirrors ? " · 可直接点击「网盘下载」获取" : "");
             var checkUpdateBtn = CreateActionButton(owner.UpdateAvailable ? "查看新版本" : "检查更新", delegate {
                 if (owner.UpdateAvailable) {
                     owner.OpenUpdate();
@@ -6677,7 +6679,37 @@ namespace AtkBatteryTray {
                 }
             }, false, owner.UpdateAvailable);
             checkUpdateBtn.Name = "CheckUpdatesButton";
-            var updateStatusRow = CreateSettingRow("软件版本与更新", updateSub, checkUpdateBtn, false);
+            Control updateRightCtrl = checkUpdateBtn;
+            if (offerCloudMirrors) {
+                var updateActions = new FlowLayoutPanel {
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    WrapContents = false,
+                    FlowDirection = FlowDirection.LeftToRight,
+                    BackColor = Color.Transparent,
+                    Margin = Padding.Empty,
+                    Padding = Padding.Empty
+                };
+                Control cloudMirrorBtn = null;
+                cloudMirrorBtn = CreateActionButton("网盘下载", delegate {
+                    UpdateCloudMirrorMenu.Show(cloudMirrorBtn, delegate(string url) {
+                        try {
+                            if (openLink != null) openLink(url);
+                            else System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+                        } catch (Exception ex) {
+                            SafeDiagnostic.Transition("updates", "cc_cloud_mirror_open_failed:" + ex.GetType().Name);
+                            ShowNotice("无法打开网盘链接，请稍后再试。");
+                        }
+                    });
+                }, false, false);
+                cloudMirrorBtn.Name = "CloudMirrorDownloadButton";
+                cloudMirrorBtn.Margin = new Padding(0, 0, S(8), 0);
+                checkUpdateBtn.Margin = Padding.Empty;
+                updateActions.Controls.Add(cloudMirrorBtn);
+                updateActions.Controls.Add(checkUpdateBtn);
+                updateRightCtrl = updateActions;
+            }
+            var updateStatusRow = CreateSettingRow("软件版本与更新", updateSub, updateRightCtrl, false);
             updateStatusRow.Name = "SoftwareUpdateStatusRow";
             extRows.Add(updateStatusRow);
 

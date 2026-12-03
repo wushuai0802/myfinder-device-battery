@@ -20,7 +20,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 | **安全只读防火墙（`P0-3`）** | `GuardedHidDevice` 运行时写防火墙 + 精确 VID/PID 与物理父设备隔离 + 运行时报告长度逐项证明；被动设备零写入，绝不发送配对、改键、灯效或固件指令。 |
 | **多形态桌面呈现** | 环形 / 电量条 / 网格 3 种主面板布局（浅/深双色、4 套配色、Per-Monitor V2 高 DPI）；最多 4 个托盘分组图标；1–6 台任务栏电量浮层；透明桌面小组件与 `MyFinderSkinWidget.exe`（10 套内置皮肤）。 |
 | **快捷音频与混音台** | 共用系统音量滑块、扬声器/耳机一键切换、麦克风静音、全局热键与 Per-App 应用级音量混音器，支持自定义绑定物理音频端点。 |
-| **免账号反馈与验签更新** | 程序内提交反馈并追踪回复（无需 GitHub 账号，三线故障转移 + 自动去 EXIF 截图）；一键更新先请求 GitHub 官方源，主线不可达时自动回退至 `dl.ugnas.cc` 国内镜像，全程执行离线 RSA-2048 签名、Tag 绑定与 SHA-256 校验。 |
+| **免账号反馈与验签更新** | 程序内提交反馈并追踪回复（无需 GitHub 账号，三线故障转移 + 自动去 EXIF 截图）；一键更新从 GitHub 官方源下载并执行离线 RSA-2048 签名、Tag 绑定与 SHA-256 校验，若 GitHub 不可达会直接提供国内网盘分流入口。 |
 
 ---
 
@@ -29,9 +29,10 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 ### 1. 获取发行包
 
 - **GitHub 官方发布**：[最新正式版 `v1.4.1`](https://github.com/wushuai0802/myfinder-device-battery/releases/latest) ｜ [全部版本与测试版 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)
-- **国内下载与更新加速**：
-  - **应用内一键更新**：优先请求 GitHub 官方资产链接；当主线网络超时、重置或被限流时自动回退至 `https://dl.ugnas.cc/releases/download` 国内镜像，并与主线执行完全一致的离线 RSA-2048 签名与 SHA-256 校验。
-  - **网盘分流镜像**：每次发版同步镜像至 **UC 网盘 / 夸克网盘 / 百度网盘** 的 `/battery` 目录（镜像说明见对应 Release 页面；请认准与官方校验和一致的完整 ZIP 包）。
+- **国内网盘分流镜像**（GitHub 无法访问或更新下载失败时，程序内也会直接给出以下网盘入口）：
+  - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
+  - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
+  - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 
 ### 2. 解压并选择运行方式
 
@@ -96,7 +97,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Uninstall-Star
 - **读取与写保护原则**：未知或休眠设备显示 `--` 或保留带原确认时间的历史缓存（90 秒新鲜度窗口，7 天重启缓存），不编造百分比、不用缓存声明设备在线。所有读取操作受 `GuardedHidDevice` 运行时写防火墙保护；DPI 仅面向明确支持且核对物理目标的鼠标开放易失性切换，不改写板载配置或固件。
 - **桌面插件与托盘避让**：支持最多 4 个托盘分组图标（「数字」「设备图标」「设备+数字」样式）、左/右/顶/底任务栏电量浮层、零锁死鼠标穿透桌面小组件（`Ctrl+左Alt` 临时解锁），以及顶部任务栏 / MyDockFinder 顶栏托盘右键菜单自动下移避让。
 - **音频与反馈隐私**：程序不读取账号、浏览器或密码管理器数据，不开启公网监听或额外常驻服务；仅在用户主动提交反馈时向反馈中转服务发送所填内容与脱敏诊断（无个人路径、序列号或设备别名）。
-- **软件更新验签链**：支持 `ETag / If-None-Match` 304 零配额检查及 `api.github.com` 限流时自动回退至 `github.com` 发布流；正式版仅提示正式版，测试版可接收 `-beta.N`；无论走 GitHub 官方源还是 `dl.ugnas.cc` 国内镜像，下载后均强制执行内置 RSA-2048 公钥签名校验、`release.json` / `package-manifest.json` 完整性校验及事务回滚。
+- **软件更新验签链**：支持 `ETag / If-None-Match` 304 零配额检查及 `api.github.com` 限流时自动回退至 `github.com` 发布流；正式版仅提示正式版，测试版可接收 `-beta.N`；应用内下载强制执行内置 RSA-2048 公钥签名校验、`release.json` / `package-manifest.json` 完整性校验及事务回滚；GitHub 不可达时在更新窗口和控制中心直接提供 UC / 夸克 / 百度网盘下载入口。
 
 ---
 
