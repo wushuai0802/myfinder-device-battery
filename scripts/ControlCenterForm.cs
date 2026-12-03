@@ -2215,21 +2215,43 @@ namespace AtkBatteryTray {
     }
 
     internal sealed class ControlCenterPlacementPreview : Control {
+        internal static readonly string[] BackdropPresetLabels = { "深色", "浅色", "彩色主题栏", "透明花纹" };
+
         readonly float dpi;
         ThemePalette palette;
         bool dark;
         int selectedMode;
+        int backdropPreset;
         string trayIconStyle = "number";
+        AudioBindings previewSettings;
+        readonly MicroAnimationController previewAnim = new MicroAnimationController();
+        readonly Timer animTimer;
+        readonly System.Diagnostics.Stopwatch animClock = new System.Diagnostics.Stopwatch();
+        double lastAnimMs;
+        float lastSpotP;
+        float lastEventT;
+        int animCycleIndex;
+        string activeAnimCaption;
 
         internal ControlCenterPlacementPreview(ThemePalette palette, bool dark, float dpi = 1f) {
             this.palette = palette;
             this.dark = dark;
+            this.backdropPreset = dark ? 0 : 1;
             this.dpi = Math.Max(1f, dpi);
-            Size = ControlCenterTokens.Sz(600, 148, this.dpi);
+            this.previewSettings = new AudioBindings();
+            Size = ControlCenterTokens.Sz(600, 152, this.dpi);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
             BackColor = palette.Card;
+            animClock.Start();
+            animTimer = new Timer { Interval = 16 };
+            animTimer.Tick += delegate { StepPreviewAnimation(); };
+            SyncPreviewSlots(false);
         }
+
+        internal int BackdropPreset { get { return backdropPreset; } }
+        internal bool IsPreviewAnimating { get { return animTimer != null && animTimer.Enabled; } }
+        internal string ActiveAnimCaption { get { return activeAnimCaption; } }
 
         internal void UpdatePreview(ThemePalette next, bool isDark, int mode, string iconStyle = null) {
             palette = next;
@@ -2238,6 +2260,238 @@ namespace AtkBatteryTray {
             if (!String.IsNullOrEmpty(iconStyle)) trayIconStyle = TrayConfiguration.NormalizeTrayIconStyle(iconStyle);
             BackColor = palette.Card;
             Invalidate();
+        }
+
+        internal void UpdateLiveState(ThemePalette next, bool isDark, int mode, AudioBindings settings, string trayStyleOverride = null) {
+            palette = next;
+            dark = isDark;
+            selectedMode = mode;
+            previewSettings = settings != null ? settings.Clone() : new AudioBindings();
+            if (!String.IsNullOrEmpty(trayStyleOverride)) {
+                trayIconStyle = TrayConfiguration.NormalizeTrayIconStyle(trayStyleOverride);
+            } else {
+                trayIconStyle = TrayConfiguration.NormalizeTrayIconStyle(previewSettings.TrayIconStyle);
+            }
+            BackColor = palette.Card;
+            if (!animTimer.Enabled) {
+                SyncPreviewSlots(false);
+            }
+            Invalidate();
+        }
+
+        internal void SetBackdropPreset(int preset) {
+            int clamped = Math.Max(0, Math.Min(3, preset));
+            if (backdropPreset == clamped) return;
+            backdropPreset = clamped;
+            Invalidate();
+        }
+
+        internal string TriggerNextPreviewAnimation() {
+            var pref = previewSettings ?? new AudioBindings();
+            var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
+            string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
+            double nowMs = animClock.Elapsed.TotalMilliseconds;
+            int maxDev = Math.Max(1, Math.Min(TaskbarOverlaySettings.MaxAllowedDevices, tb.MaxDevices));
+            int step = animCycleIndex % 5;
+            animCycleIndex++;
+
+            if (step == 0) {
+                var baseItems = BuildSampleTaskbarItems(maxDev, true, false, 65);
+                previewAnim.ResetImmediate(baseItems, style, tb.ShowIcons);
+                var chargeItems = BuildSampleTaskbarItems(maxDev, true, true, 65);
+                previewAnim.SyncItems(chargeItems, style, tb.ShowIcons, true, nowMs);
+                activeAnimCaption = "演示 · 插入充电";
+            } else if (step == 1) {
+                int pairCount = Math.Max(2, maxDev);
+                var twoItems = BuildSampleTaskbarItems(pairCount, true, false, 88);
+                previewAnim.ResetImmediate(twoItems, style, tb.ShowIcons);
+                var oneItem = BuildSampleTaskbarItems(pairCount, false, false, 88);
+                previewAnim.SyncItems(oneItem, style, tb.ShowIcons, true, nowMs);
+                activeAnimCaption = "演示 · 设备断开收起";
+            } else if (step == 2) {
+                int pairCount = Math.Max(2, maxDev);
+                var oneItem = BuildSampleTaskbarItems(pairCount, false, false, 88);
+                previewAnim.ResetImmediate(oneItem, style, tb.ShowIcons);
+                var twoItems = BuildSampleTaskbarItems(pairCount, true, false, 88);
+                previewAnim.SyncItems(twoItems, style, tb.ShowIcons, true, nowMs);
+                activeAnimCaption = "演示 · 外设重新连接";
+            } else if (step == 3) {
+                var items = BuildSampleTaskbarItems(maxDev, true, false, 92);
+                previewAnim.ResetImmediate(items, style, tb.ShowIcons);
+                previewAnim.TriggerEvent(MicroAnimEventType.FirstAdapt, "demo_mouse", nowMs);
+                activeAnimCaption = "演示 · 新设备首次适配";
+            } else {
+                var chargingItems = BuildSampleTaskbarItems(maxDev, true, true, 99);
+                previewAnim.ResetImmediate(chargingItems, style, tb.ShowIcons);
+                var fullItems = BuildSampleTaskbarItems(maxDev, true, true, 100);
+                previewAnim.SyncItems(fullItems, style, tb.ShowIcons, true, nowMs);
+                activeAnimCaption = "演示 · 电量已充满";
+            }
+
+            lastAnimMs = nowMs;
+            lastSpotP = 0f;
+            lastEventT = 0f;
+            if (IsHandleCreated && !IsDisposed) {
+                animTimer.Start();
+            } else {
+                // Allow headless unit tests to advance a frame without a message loop.
+                previewAnim.Step(0.016f, nowMs + 16.0, style, tb.ShowIcons, out lastSpotP, out lastEventT);
+            }
+            Invalidate();
+            return activeAnimCaption;
+        }
+
+        void SyncPreviewSlots(bool animate) {
+            var pref = previewSettings ?? new AudioBindings();
+            var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
+            int maxDev = Math.Max(1, Math.Min(TaskbarOverlaySettings.MaxAllowedDevices, tb.MaxDevices));
+            var items = BuildSampleTaskbarItems(maxDev, true, false, 100);
+            string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
+            if (animate) {
+                previewAnim.SyncItems(items, style, tb.ShowIcons, true, animClock.Elapsed.TotalMilliseconds);
+            } else {
+                previewAnim.ResetImmediate(items, style, tb.ShowIcons);
+                lastSpotP = 0f;
+                lastEventT = 0f;
+            }
+        }
+
+        void StepPreviewAnimation() {
+            if (IsDisposed || Disposing) {
+                animTimer.Stop();
+                return;
+            }
+            var pref = previewSettings ?? new AudioBindings();
+            var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
+            string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
+            double nowMs = animClock.Elapsed.TotalMilliseconds;
+            float dt = (float)((nowMs - lastAnimMs) / 1000.0);
+            lastAnimMs = nowMs;
+            previewAnim.Step(dt, nowMs, style, tb.ShowIcons, out lastSpotP, out lastEventT);
+            if (!previewAnim.IsAnimating) {
+                animTimer.Stop();
+                activeAnimCaption = null;
+                lastSpotP = 0f;
+                lastEventT = 0f;
+            }
+            Invalidate();
+        }
+
+        static List<TaskbarOverlayRenderer.Item> BuildSampleTaskbarItems(int maxDevices, bool includeSecond, bool firstCharging, int firstPercent) {
+            var all = new[] {
+                new TaskbarOverlayRenderer.Item { Id = "demo_mouse", Name = "ATK A9 Air+", Kind = "mouse", Percent = firstPercent, Fresh = true, Charging = firstCharging, Low = firstPercent <= 20 },
+                new TaskbarOverlayRenderer.Item { Id = "demo_headset", Name = "Cloud III", Kind = "headset", Percent = 39, Fresh = true, Charging = false, Low = false },
+                new TaskbarOverlayRenderer.Item { Id = "demo_kb", Name = "NuPhy Air75", Kind = "keyboard", Percent = 72, Fresh = true, Charging = false, Low = false },
+                new TaskbarOverlayRenderer.Item { Id = "demo_pad", Name = "Switch Pro", Kind = "gamepad", Percent = 84, Fresh = true, Charging = false, Low = false },
+                new TaskbarOverlayRenderer.Item { Id = "demo_m2", Name = "GPW4", Kind = "mouse", Percent = 61, Fresh = true, Charging = false, Low = false },
+                new TaskbarOverlayRenderer.Item { Id = "demo_h2", Name = "G735", Kind = "headset", Percent = 18, Fresh = true, Charging = false, Low = true }
+            };
+            var list = new List<TaskbarOverlayRenderer.Item>();
+            int limit = Math.Max(1, Math.Min(all.Length, maxDevices));
+            for (int i = 0; i < limit; i++) {
+                if (!includeSecond && i == 1) continue;
+                list.Add(all[i]);
+            }
+            return list;
+        }
+
+        static List<DesktopWidgetEntry> BuildSampleWidgetEntries(int maxDevices, bool firstCharging) {
+            var all = new[] {
+                new DesktopWidgetEntry { Id = "demo_mouse", Name = "ATK A9 Air+", Kind = "mouse", Percent = firstCharging ? 65 : 100, Fresh = true, Charging = firstCharging, Low = false },
+                new DesktopWidgetEntry { Id = "demo_headset", Name = "Cloud III", Kind = "headset", Percent = 39, Fresh = true, Charging = false, Low = false },
+                new DesktopWidgetEntry { Id = "demo_kb", Name = "NuPhy Air75", Kind = "keyboard", Percent = 72, Fresh = true, Charging = false, Low = false },
+                new DesktopWidgetEntry { Id = "demo_pad", Name = "Switch Pro", Kind = "gamepad", Percent = 84, Fresh = true, Charging = false, Low = false },
+                new DesktopWidgetEntry { Id = "demo_m2", Name = "GPW4", Kind = "mouse", Percent = 61, Fresh = true, Charging = false, Low = false },
+                new DesktopWidgetEntry { Id = "demo_h2", Name = "G735", Kind = "headset", Percent = 18, Fresh = true, Charging = false, Low = true }
+            };
+            int limit = Math.Max(1, Math.Min(all.Length, maxDevices));
+            var list = new List<DesktopWidgetEntry>(limit);
+            for (int i = 0; i < limit; i++) list.Add(all[i]);
+            return list;
+        }
+
+        internal static BackdropSample SimulatedWallpaperSample(int preset) {
+            if (preset == 1) {
+                return new BackdropSample {
+                    AverageColor = Color.FromArgb(255, 212, 224, 238),
+                    RelativeLuminance = 0.74,
+                    SpatialVariance = 0.004,
+                    IsDarkBackdrop = false,
+                    IsHighVariance = false,
+                    FromScreenSample = true
+                };
+            }
+            if (preset == 2) {
+                return new BackdropSample {
+                    AverageColor = Color.FromArgb(255, 22, 62, 114),
+                    RelativeLuminance = 0.052,
+                    SpatialVariance = 0.006,
+                    IsDarkBackdrop = true,
+                    IsHighVariance = false,
+                    FromScreenSample = true,
+                    AccentColorized = true
+                };
+            }
+            if (preset == 3) {
+                return new BackdropSample {
+                    AverageColor = Color.FromArgb(255, 118, 128, 142),
+                    RelativeLuminance = 0.24,
+                    SpatialVariance = 0.088,
+                    IsDarkBackdrop = true,
+                    IsHighVariance = true,
+                    FromScreenSample = true
+                };
+            }
+            return new BackdropSample {
+                AverageColor = Color.FromArgb(255, 28, 34, 44),
+                RelativeLuminance = 0.018,
+                SpatialVariance = 0.003,
+                IsDarkBackdrop = true,
+                IsHighVariance = false,
+                FromScreenSample = true
+            };
+        }
+
+        internal static BackdropSample SimulatedTaskbarSample(int preset) {
+            if (preset == 1) {
+                return new BackdropSample {
+                    AverageColor = Color.FromArgb(255, 242, 244, 248),
+                    RelativeLuminance = 0.90,
+                    SpatialVariance = 0.001,
+                    IsDarkBackdrop = false,
+                    IsHighVariance = false,
+                    FromScreenSample = true
+                };
+            }
+            if (preset == 2) {
+                return new BackdropSample {
+                    AverageColor = Color.FromArgb(255, 16, 76, 138),
+                    RelativeLuminance = 0.068,
+                    SpatialVariance = 0.002,
+                    IsDarkBackdrop = true,
+                    IsHighVariance = false,
+                    FromScreenSample = true,
+                    AccentColorized = true
+                };
+            }
+            if (preset == 3) {
+                return new BackdropSample {
+                    AverageColor = Color.FromArgb(255, 108, 118, 132),
+                    RelativeLuminance = 0.21,
+                    SpatialVariance = 0.072,
+                    IsDarkBackdrop = true,
+                    IsHighVariance = true,
+                    FromScreenSample = true
+                };
+            }
+            return new BackdropSample {
+                AverageColor = Color.FromArgb(255, 24, 26, 30),
+                RelativeLuminance = 0.012,
+                SpatialVariance = 0.001,
+                IsDarkBackdrop = true,
+                IsHighVariance = false,
+                FromScreenSample = true
+            };
         }
 
         protected override void OnPaint(PaintEventArgs e) {
@@ -2251,95 +2505,217 @@ namespace AtkBatteryTray {
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
                 var box = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
+                var pref = previewSettings ?? new AudioBindings();
+                var wallSample = SimulatedWallpaperSample(backdropPreset);
+                var tbSample = SimulatedTaskbarSample(backdropPreset);
+                bool tbIsDark = tbSample.IsDarkBackdrop;
+
                 using (var clip = VisualDesign.RoundRect(box.X, box.Y, box.Width, box.Height, ControlCenterTokens.RadiusCard)) {
                     var state = g.Save();
                     g.SetClip(clip);
-                    Color top = dark ? Color.FromArgb(42, 54, 70) : Color.FromArgb(204, 218, 232);
-                    Color bottom = dark ? Color.FromArgb(24, 30, 39) : Color.FromArgb(176, 194, 214);
-                    using (var bg = new LinearGradientBrush(box, top, bottom, 145f)) g.FillRectangle(bg, box);
 
-                    // Subtle abstract wallpaper glow for depth
-                    using (var glow = new SolidBrush(Color.FromArgb(dark ? 18 : 36, 110, 170, 235))) {
-                        g.FillEllipse(glow, lw * 0.12f, -30f, 220f, 150f);
+                    // 1. Simulated wallpaper matching the chosen preset
+                    if (backdropPreset == 1) {
+                        using (var bg = new LinearGradientBrush(box, Color.FromArgb(228, 236, 246), Color.FromArgb(196, 212, 230), 145f)) g.FillRectangle(bg, box);
+                    } else if (backdropPreset == 2) {
+                        using (var bg = new LinearGradientBrush(box, Color.FromArgb(26, 68, 124), Color.FromArgb(14, 34, 68), 145f)) g.FillRectangle(bg, box);
+                    } else if (backdropPreset == 3) {
+                        using (var bg = new LinearGradientBrush(box, Color.FromArgb(34, 42, 58), Color.FromArgb(218, 224, 234), 25f)) g.FillRectangle(bg, box);
+                        // High-variance geometric stripes so scrim / contrast behavior is unmistakably visible
+                        for (int sx = -20; sx < (int)lw + 40; sx += 26) {
+                            using (var stripe = new SolidBrush(Color.FromArgb(82, (sx / 26) % 2 == 0 ? Color.FromArgb(250, 250, 252) : Color.FromArgb(22, 26, 36)))) {
+                                g.FillPolygon(stripe, new[] {
+                                    new PointF(sx, 0f),
+                                    new PointF(sx + 13f, 0f),
+                                    new PointF(sx - 24f, lh),
+                                    new PointF(sx - 37f, lh)
+                                });
+                            }
+                        }
+                    } else {
+                        using (var bg = new LinearGradientBrush(box, Color.FromArgb(38, 46, 60), Color.FromArgb(20, 24, 32), 145f)) g.FillRectangle(bg, box);
                     }
 
-                    // Desktop widget illustration (floating capsule + high-contrast edge handle preview)
+                    // 2. Desktop widget live preview (Tab 1)
                     if (selectedMode == 1) {
-                        var pill = new RectangleF(lw - 208, 18, 184, 36);
-                        CompactRenderer.Fill(g, new RectangleF(pill.X, pill.Y + 2, pill.Width, pill.Height), Color.FromArgb(90, 0, 0, 0), 18f);
-                        CompactRenderer.Fill(g, pill, palette.Card, 18f);
-                        using (var pp = VisualDesign.RoundRect(pill.X, pill.Y, pill.Width, pill.Height, 18f))
-                        using (var pen = new Pen(palette.Border, 1f)) g.DrawPath(pen, pp);
-                        CompactRenderer.DrawSymbol(g, "mouse", new RectangleF(pill.X + 12, pill.Y + 11, 14, 14), ThemePalette.LevelColor(100, dark));
-                        CompactRenderer.DrawLabel(g, "100%", new RectangleF(pill.X + 28, pill.Y, 44, pill.Height), 12f, true, palette.Foreground, StringAlignment.Near);
-                        using (var sep = new Pen(palette.Border, 1f)) g.DrawLine(sep, pill.X + 86, pill.Y + 9, pill.X + 86, pill.Bottom - 9);
-                        CompactRenderer.DrawSymbol(g, "headset", new RectangleF(pill.X + 98, pill.Y + 11, 14, 14), ThemePalette.LevelColor(39, dark));
-                        CompactRenderer.DrawLabel(g, "39%", new RectangleF(pill.X + 115, pill.Y, 44, pill.Height), 12f, true, palette.Foreground, StringAlignment.Near);
+                        var dwCfg = pref.DesktopWidget != null ? pref.DesktopWidget.Clone() : new DesktopWidgetSettings();
+                        bool demoCharging = animTimer.Enabled && previewAnim.ActiveEvent == MicroAnimEventType.Charge;
+                        var entries = BuildSampleWidgetEntries(dwCfg.MaxDevices, demoCharging);
+                        string edge = DesktopWidgetGeometry.NormalizeEdge(dwCfg.DockEdge);
+                        Size collapsed = DesktopWidgetGeometry.CollapsedLogicalSize(dwCfg.Style, entries.Count, false, "none", false, dwCfg.HiddenStyle);
+                        float desktopH = lh - 40f;
+                        float maxW = lw - 32f;
+                        float fitScale = collapsed.Width > maxW ? (maxW / collapsed.Width) : 1f;
+                        float drawW = collapsed.Width * fitScale;
+                        float drawH = collapsed.Height * fitScale;
+                        float wx = lw - drawW - 22f;
+                        float wy = Math.Max(12f, (desktopH - drawH) * 0.45f);
+                        if (edge == "left") { wx = 12f; }
+                        else if (edge == "right") { wx = lw - drawW - 12f; }
+                        else if (edge == "top") { wx = (lw - drawW) * 0.5f; wy = 10f; }
+                        else if (edge == "bottom") { wx = (lw - drawW) * 0.5f; wy = Math.Max(10f, desktopH - drawH - 8f); }
 
-                        // Wallpaper-proof edge handle preview on right screen edge
-                        var edgeTab = new RectangleF(lw - 10, 62, 10, 38);
-                        CompactRenderer.Fill(g, edgeTab, Color.FromArgb(238, 24, 27, 34), 5f);
-                        using (var rim = new Pen(Color.FromArgb(90, 255, 255, 255), 1f)) g.DrawLine(rim, edgeTab.X + 1, edgeTab.Y + 4, edgeTab.X + 1, edgeTab.Bottom - 4);
-                        CompactRenderer.Fill(g, new RectangleF(edgeTab.X + 4, edgeTab.Y + 8, 3, 22), ThemePalette.LevelColor(90, true), 1.5f);
+                        var dwPal = ThemePalette.Current(wallSample.IsDarkBackdrop);
+                        var dwState = g.Save();
+                        g.TranslateTransform(wx, wy);
+                        if (fitScale < 0.999f) g.ScaleTransform(fitScale, fitScale);
+                        DesktopWidgetRenderer.Paint(
+                            g,
+                            new SizeF(collapsed.Width, collapsed.Height),
+                            entries,
+                            dwPal,
+                            wallSample.IsDarkBackdrop,
+                            dwCfg,
+                            false,
+                            false,
+                            false,
+                            null,
+                            DesktopWidgetExpandedHit.Empty,
+                            false,
+                            wallSample,
+                            pref.BatterySemanticColorMode);
+                        g.Restore(dwState);
+
+                        // Also show edge-hidden handle preview when AutoHideOnEdge is active
+                        if (dwCfg.AutoHideOnEdge) {
+                            string previewEdge = edge == "none" ? "right" : edge;
+                            Size hiddenSz = DesktopWidgetGeometry.CollapsedLogicalSize(dwCfg.Style, entries.Count, false, previewEdge, true, dwCfg.HiddenStyle);
+                            float hx = previewEdge == "left" ? 0f : (previewEdge == "right" ? lw - hiddenSz.Width : (lw - hiddenSz.Width) * 0.5f);
+                            float hy = previewEdge == "top" ? 0f : (previewEdge == "bottom" ? desktopH - hiddenSz.Height : Math.Max(10f, (desktopH - hiddenSz.Height) * 0.5f));
+                            var hiddenCfg = dwCfg.Clone();
+                            hiddenCfg.DockEdge = previewEdge;
+                            var hsState = g.Save();
+                            g.TranslateTransform(hx, hy);
+                            DesktopWidgetRenderer.Paint(
+                                g,
+                                new SizeF(hiddenSz.Width, hiddenSz.Height),
+                                entries,
+                                dwPal,
+                                wallSample.IsDarkBackdrop,
+                                hiddenCfg,
+                                false,
+                                false,
+                                true,
+                                null,
+                                DesktopWidgetExpandedHit.Empty,
+                                false,
+                                wallSample,
+                                pref.BatterySemanticColorMode);
+                            g.Restore(hsState);
+                        }
                     }
 
-                    // Taskbar strip
+                    // 3. Simulated taskbar strip
                     var tb = new RectangleF(0, lh - 40, lw, 40);
-                    using (var tbBrush = new SolidBrush(dark ? Color.FromArgb(238, 26, 28, 32) : Color.FromArgb(244, 246, 249))) {
-                        g.FillRectangle(tbBrush, tb);
-                    }
-                    using (var topLine = new Pen(Color.FromArgb(dark ? 28 : 22, dark ? Color.White : Color.Black), 1f)) {
+                    Color tbFill = backdropPreset == 3
+                        ? Color.FromArgb(148, 28, 32, 42)
+                        : Color.FromArgb(242, tbSample.AverageColor.R, tbSample.AverageColor.G, tbSample.AverageColor.B);
+                    using (var tbBrush = new SolidBrush(tbFill)) g.FillRectangle(tbBrush, tb);
+                    using (var topLine = new Pen(Color.FromArgb(tbIsDark ? 34 : 24, tbIsDark ? Color.White : Color.Black), 1f)) {
                         g.DrawLine(topLine, 0, lh - 40, lw, lh - 40);
                     }
-                    // Center Win11 placeholder app icons
-                    float cx = lw / 2f - 42f;
+                    float cx = Math.Min(lw * 0.36f, lw / 2f - 62f);
                     for (int i = 0; i < 4; i++) {
-                        CompactRenderer.Fill(g, new RectangleF(cx + i * 22f, lh - 28f, 16f, 16f), Color.FromArgb(dark ? 45 : 32, dark ? Color.White : Color.Black), 4f);
+                        CompactRenderer.Fill(g, new RectangleF(cx + i * 22f, lh - 28f, 16f, 16f), Color.FromArgb(tbIsDark ? 48 : 34, tbIsDark ? Color.White : Color.Black), 4f);
                     }
-                    Color tbFg = dark ? Color.FromArgb(238, 240, 244) : Color.FromArgb(28, 32, 38);
-                    CompactRenderer.DrawLabel(g, "11:58\n2026/11/25", new RectangleF(lw - 82, lh - 38, 72, 36), 10.5f, false, tbFg, StringAlignment.Far);
+                    Color tbFg = tbIsDark ? Color.FromArgb(238, 240, 244) : Color.FromArgb(28, 32, 38);
+                    CompactRenderer.DrawLabel(g, "11:58\n2026/12/03", new RectangleF(lw - 78, lh - 38, 68, 36), 10f, false, tbFg, StringAlignment.Far);
 
+                    // 4. Taskbar overlay live preview (Tab 2)
                     if (selectedMode == 2) {
-                        var bat = new RectangleF(lw - 252, lh - 33, 152, 26);
-                        CompactRenderer.Fill(g, bat, dark ? Color.FromArgb(220, 36, 39, 46) : Color.FromArgb(235, 255, 255, 255), 6.5f);
-                        using (var bp = VisualDesign.RoundRect(bat.X, bat.Y, bat.Width, bat.Height, 6.5f))
-                        using (var pen = new Pen(Color.FromArgb(dark ? 70 : 45, palette.Border), 1f)) g.DrawPath(pen, bp);
-                        CompactRenderer.DrawSymbol(g, "mouse", new RectangleF(bat.X + 8, bat.Y + 6, 13, 13), ThemePalette.LevelColor(100, dark));
-                        CompactRenderer.DrawLabel(g, "100%", new RectangleF(bat.X + 24, bat.Y, 42, bat.Height), 11f, true, ThemePalette.LevelColor(100, dark), StringAlignment.Near);
-                        CompactRenderer.DrawSymbol(g, "headset", new RectangleF(bat.X + 76, bat.Y + 6, 13, 13), ThemePalette.LevelColor(39, dark));
-                        CompactRenderer.DrawLabel(g, "39%", new RectangleF(bat.X + 92, bat.Y, 42, bat.Height), 11f, true, ThemePalette.LevelColor(39, dark), StringAlignment.Near);
+                        var tbCfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
+                        string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
+                        string semMode = MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode);
+                        string surfaceMode = BackdropColorSampler.NormalizeSurfaceMode(tbCfg.SurfaceMode);
+                        float pillW = Math.Max(74f, previewAnim.CurrentPillWidth);
+                        float maxAvailW = Math.Max(90f, lw - 102f);
+                        float pillScale = pillW > maxAvailW ? (maxAvailW / pillW) : 1f;
+                        float scaledW = pillW * pillScale;
+                        float pillH = 28f;
+                        float pillX = lw - 86f - scaledW;
+                        float pillY = lh - 20f - (pillH * pillScale) * 0.5f;
+
+                        var pState = g.Save();
+                        g.TranslateTransform(pillX, pillY);
+                        if (pillScale < 0.999f) g.ScaleTransform(pillScale, pillScale);
+                        previewAnim.PaintHorizontalTaskbarPill(
+                            g,
+                            new RectangleF(0f, 0f, pillW, pillH),
+                            style,
+                            semMode,
+                            tbCfg.ShowIcons,
+                            tbSample,
+                            surfaceMode,
+                            tbCfg.OpacityPercent,
+                            animClock.Elapsed.TotalMilliseconds,
+                            lastSpotP,
+                            lastEventT);
+                        g.Restore(pState);
                     } else if (selectedMode == 0) {
+                        // 5. Tray icon live preview (Tab 0) adapting to simulated taskbar backdrop
                         string style = TrayConfiguration.NormalizeTrayIconStyle(trayIconStyle);
                         if (style == "badge") {
-                            var badge = new RectangleF(lw - 118, lh - 30, 22, 20);
+                            var badge = new RectangleF(lw - 114, lh - 30, 22, 20);
                             CompactRenderer.Fill(g, badge, TrayGlyph.BadgeFill(85, false), 5f);
                             CompactRenderer.DrawLabel(g, "85", badge, 11f, true, Color.White, StringAlignment.Center);
                         } else if (style == "minimal") {
-                            var rect = new RectangleF(lw - 120, lh - 30, 26, 20);
-                            CompactRenderer.DrawLabel(g, "85", rect, 12.5f, true, TrayGlyph.LevelColor(85, dark), StringAlignment.Center);
+                            var rect = new RectangleF(lw - 116, lh - 30, 26, 20);
+                            CompactRenderer.DrawLabel(g, "85", rect, 12.5f, true, TrayGlyph.LevelColor(85, tbIsDark), StringAlignment.Center);
                         } else if (style == "device_number") {
-                            var iconBox = new RectangleF(lw - 115, lh - 34, 14, 10);
+                            var iconBox = new RectangleF(lw - 111, lh - 34, 14, 10);
                             CompactRenderer.DrawSymbol(g, "mouse", iconBox, tbFg);
-                            var pill = new RectangleF(lw - 119, lh - 22, 22, 13);
+                            var pill = new RectangleF(lw - 115, lh - 22, 22, 13);
                             CompactRenderer.Fill(g, pill, TrayGlyph.BadgeFill(85, false), 3.5f);
                             CompactRenderer.DrawLabel(g, "85", pill, 9.5f, true, Color.White, StringAlignment.Center);
                         } else if (style == "device") {
-                            var iconBox = new RectangleF(lw - 117, lh - 31, 18, 13);
+                            var iconBox = new RectangleF(lw - 113, lh - 31, 18, 13);
                             CompactRenderer.DrawSymbol(g, "mouse", iconBox, tbFg);
-                            var track = new RectangleF(lw - 118, lh - 15, 20, 4);
-                            CompactRenderer.Fill(g, track, Color.FromArgb(90, TrayGlyph.LevelColor(null, dark)), 1.5f);
-                            CompactRenderer.Fill(g, new RectangleF(track.X, track.Y, track.Width * 0.85f, track.Height), TrayGlyph.LevelColor(85, dark), 1.5f);
+                            var track = new RectangleF(lw - 114, lh - 15, 20, 4);
+                            CompactRenderer.Fill(g, track, Color.FromArgb(90, TrayGlyph.LevelColor(null, tbIsDark)), 1.5f);
+                            CompactRenderer.Fill(g, new RectangleF(track.X, track.Y, track.Width * 0.85f, track.Height), TrayGlyph.LevelColor(85, tbIsDark), 1.5f);
                         } else {
-                            var circle = new RectangleF(lw - 118, lh - 30, 20, 20);
+                            var circle = new RectangleF(lw - 114, lh - 30, 20, 20);
                             using (var fill = new SolidBrush(TrayGlyph.NumberFill(85, false))) g.FillEllipse(fill, circle);
                             CompactRenderer.DrawLabel(g, "85", circle, 10.5f, true, Color.FromArgb(12, 17, 21), StringAlignment.Center);
                         }
                     }
+
+                    // 6. Subtle top-left live caption badge during animation demo
+                    if (!String.IsNullOrEmpty(activeAnimCaption)) {
+                        var capRect = new RectangleF(10f, 10f, 142f, 22f);
+                        CompactRenderer.Fill(g, capRect, Color.FromArgb(204, 18, 20, 26), 6f);
+                        using (var cPen = new Pen(Color.FromArgb(120, 255, 255, 255), 1f))
+                        using (var cPath = VisualDesign.RoundRect(capRect.X, capRect.Y, capRect.Width, capRect.Height, 6f)) g.DrawPath(cPen, cPath);
+                        CompactRenderer.DrawLabel(g, activeAnimCaption, capRect, 10.5f, true, Color.FromArgb(240, 244, 248), StringAlignment.Center);
+                    }
+
                     g.Restore(state);
                 }
                 using (var pen = new Pen(palette.Border, 1))
                 using (var path = VisualDesign.RoundRect(box.X, box.Y, box.Width, box.Height, ControlCenterTokens.RadiusCard)) g.DrawPath(pen, path);
             } finally { g.Restore(st); }
+        }
+
+        protected override void OnVisibleChanged(EventArgs e) {
+            base.OnVisibleChanged(e);
+            if (!Visible && animTimer != null && animTimer.Enabled) {
+                animTimer.Stop();
+            }
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e) {
+            if (animTimer != null && animTimer.Enabled) {
+                animTimer.Stop();
+            }
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing && animTimer != null) {
+                animTimer.Stop();
+                animTimer.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 
@@ -2515,6 +2891,7 @@ namespace AtkBatteryTray {
         ControlCenterPage currentPage;
         string selectedDeviceKey;
         int selectedPlacementCard;
+        int selectedPlacementPreset = -1;
         bool showNoBatteryDevices;
         bool loadingBounds, closing, rebuilding, deferredDataRefresh;
         string lastDataSignature;
@@ -2910,14 +3287,15 @@ namespace AtkBatteryTray {
             sb.Append(pref.UpdateInstallDirectory ?? "").Append('|').Append(owner.IsStableInstalled).Append('|');
             if (pref.DesktopWidget != null) {
                 var w = pref.DesktopWidget;
-                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|');
+                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|').Append(w.SurfaceMode ?? "").Append('|');
             }
             sb.Append(pref.LocalApi != null && pref.LocalApi.Enabled).Append('|').Append(owner.LocalApiRunning).Append('|').Append(owner.LocalApiPort).Append('|');
             sb.Append(SkinPluginLauncher.IsRunning()).Append('|').Append(SkinPluginLauncher.ReadOptionsSignature()).Append('|');
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|');
             }
+            sb.Append(pref.TaskbarOverlayStyle ?? "").Append('|').Append(pref.BatterySemanticColorMode ?? "").Append('|').Append(pref.EnableMicroAnimations).Append('|');
             sb.Append(owner.TaskbarOverlayStatusCode).Append('|').Append(owner.TaskbarOverlayStatusMessage ?? "").Append('|').Append(owner.TaskbarOverlayDiagnostic ?? "").Append('|');
             sb.Append(owner.StoppedFamilyDeviceCount).Append('|').Append(owner.IsProbeToggleBusy).Append('|').Append(owner.IsFamilyOpBusy).Append('|');
             sb.Append(owner.GenericReady).Append('|').Append(owner.GenericError ?? "").Append('|').Append(owner.GenericHealthSummary ?? "").Append('|');
@@ -4287,6 +4665,14 @@ namespace AtkBatteryTray {
             var verBadge = new ControlCenterBadge(item.VerificationText, palette, dark, subFont, item.VerificationText.Contains("A 级") ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, true, uiScale);
             rows.Add(CreateSettingRow("适配验证", "设备电量协议的实机校验等级", verBadge, true));
 
+            if (item.Capability == DeviceBatteryCapability.Supported && item.Card != null && item.Card.Device != null && item.VerificationText != null && item.VerificationText.Contains("C 级")) {
+                var fbBtn = CreateActionButton("一键带资料反馈", delegate {
+                    owner.OpenFeedbackFromHost(this, true, copyText, openLink);
+                });
+                fbBtn.Name = "CGradePositiveFeedbackButton";
+                rows.Add(CreateSettingRow("实机校验反馈", "实机电量准不准、充电亮不亮？一键附带脱敏适配资料反馈，助力完善适配", fbBtn, true));
+            }
+
             if (item.CanStopFamily) {
                 var stopBtn = CreateActionButton("停止读取…", delegate {
                     var confirm = MessageBox.Show(this, "停止读取后将不再向「" + item.Name + "」发送查询。\n之后可随时在「设置 → 已停止读取的设备」中恢复。", "停止读取此设备", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
@@ -4479,8 +4865,54 @@ namespace AtkBatteryTray {
             var detailCard = CreateCard(new Padding(16, 14, 16, 16));
             detailCard.Dock = DockStyle.Top;
 
-            var preview = new ControlCenterPlacementPreview(palette, dark, uiScale) { Dock = DockStyle.Top, Height = S(148), Margin = Sp(8, 12, 8, 2) };
-            preview.UpdatePreview(palette, dark, selectedPlacementCard, pref.TrayIconStyle);
+            if (selectedPlacementPreset < 0) selectedPlacementPreset = dark ? 0 : 1;
+
+            var preview = new ControlCenterPlacementPreview(palette, dark, uiScale) { Name = "PlacementLivePreview", Dock = DockStyle.Top, Height = S(152), Margin = Sp(8, 2, 8, 6) };
+            preview.SetBackdropPreset(selectedPlacementPreset);
+            preview.UpdateLiveState(palette, dark, selectedPlacementCard, pref);
+
+            Action refreshPreview = delegate {
+                if (!preview.IsDisposed) preview.UpdateLiveState(palette, dark, selectedPlacementCard, DeviceSettings.Current);
+            };
+
+            var previewBar = new Panel { Name = "PlacementPreviewToolbar", Dock = DockStyle.Top, Height = S(36), BackColor = palette.Card, Padding = Sp(2, 4, 2, 4) };
+            var bgSeg = CreateSegmentedChoices(ControlCenterPlacementPreview.BackdropPresetLabels, selectedPlacementPreset, delegate(int idx) {
+                selectedPlacementPreset = idx;
+                preview.SetBackdropPreset(idx);
+            });
+            bgSeg.Name = "PlacementPreviewBackdropSegments";
+            bgSeg.Location = new Point(S(2), S(3));
+            previewBar.Controls.Add(bgSeg);
+
+            Control playAnimBtn = null;
+            if (selectedPlacementCard == 1 || selectedPlacementCard == 2) {
+                var btn = CreateActionButton("▶ 试看动效", delegate {
+                    string cap = preview.TriggerNextPreviewAnimation();
+                    if (!String.IsNullOrEmpty(cap)) ShowNotice(cap);
+                });
+                btn.Name = "PlacementPreviewPlayAnimButton";
+                btn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+                previewBar.Controls.Add(btn);
+                playAnimBtn = btn;
+            }
+            Action layoutPreviewBar = delegate {
+                int cw = previewBar.ClientSize.Width;
+                if (cw <= 0) return;
+                bgSeg.Location = new Point(S(2), Math.Max(0, (previewBar.Height - bgSeg.Height) / 2));
+                if (playAnimBtn != null) {
+                    int rx = Math.Max(bgSeg.Right + S(8), cw - playAnimBtn.Width - S(2));
+                    playAnimBtn.Location = new Point(rx, Math.Max(0, (previewBar.Height - playAnimBtn.Height) / 2));
+                }
+            };
+            previewBar.Resize += delegate { layoutPreviewBar(); };
+            layoutPreviewBar();
+
+            string[] surfaceKeys = { "auto_blend", "transparent", "card" };
+            string[] surfaceLabels = { "自动融合", "全透明", "纯平卡片" };
+            string[] semanticKeys = { "neutral", "tricolor", "mono" };
+            string[] semanticLabels = { "中性静谧", "经典三色", "极简单色" };
+            string[] tbStyleKeys = { "native", "matrix", "ring" };
+            string[] tbStyleLabels = { "极简细条", "精密刻度", "极简微环" };
 
             var rows = new List<Control>();
             if (selectedPlacementCard == 0) {
@@ -4497,20 +4929,20 @@ namespace AtkBatteryTray {
                 string trayToggleDesc = trayFallbackVisible
                     ? "任务栏电量当前处于降级隐藏状态，已临时恢复托盘图标以确保可随时打开控制中心"
                     : "开启任务栏电量或桌面小组件后可独立关闭，避免与任务栏电量重复显示";
-                rows.Add(CreateSettingRow("显示托盘图标", trayToggleDesc, showTrayToggle, false));
+                rows.Add(CreateSettingRow("显示托盘图标", trayToggleDesc, showTrayToggle, true));
 
                 int iconStyleIdx = Math.Max(0, Array.IndexOf(TrayConfiguration.TrayIconStyleKeys, TrayConfiguration.NormalizeTrayIconStyle(pref.TrayIconStyle)));
                 rows.Add(CreateSettingRow("托盘图标样式", "选择圆形数字、圆角白字、纯数字、设备+数字或设备图标，上方示意图实时预览", CreateSegmentedChoices(TrayConfiguration.TrayIconStyleNames, iconStyleIdx, delegate(int idx) {
                     string nextStyle = TrayConfiguration.TrayIconStyleKeys[idx];
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TrayIconStyle = nextStyle; }, delegate {
-                        preview.UpdatePreview(palette, dark, selectedPlacementCard, nextStyle);
+                        preview.UpdateLiveState(palette, dark, selectedPlacementCard, DeviceSettings.Current, nextStyle);
                     });
                 }), true));
                 string[] ruleKeys = { "active", "lowest", "auto", "mouse", "headset", "keyboard" };
                 string[] ruleLabels = { "当前使用", "最低电量", "自动", "鼠标优先", "耳机优先", "键盘优先" };
                 int ruleIdx = Array.IndexOf(ruleKeys, pref.TraySource);
                 rows.Add(CreateSettingRow("主托盘显示规则", String.IsNullOrEmpty(pref.TrayDeviceId) ? "当未固定单台设备时生效" : "当前已固定单台设备，点击任意规则可解除固定", CreateSegmentedChoices(ruleLabels, String.IsNullOrEmpty(pref.TrayDeviceId) ? ruleIdx : -1, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TraySource = ruleKeys[idx]; p.TrayDeviceId = null; });
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TraySource = ruleKeys[idx]; p.TrayDeviceId = null; }, refreshPreview);
                 }), true));
                 if (pref.TrayGroups != null && pref.TrayGroups.Count > 0) {
                     foreach (var grp in pref.TrayGroups) {
@@ -4525,7 +4957,7 @@ namespace AtkBatteryTray {
                                 if (target != null) target.IconStyle = TrayConfiguration.NormalizeGroupTrayIconStyle(nextGroupKey);
                             }, delegate {
                                 string previewStyle = String.IsNullOrEmpty(nextGroupKey) ? DeviceSettings.Current.TrayIconStyle : nextGroupKey;
-                                preview.UpdatePreview(palette, dark, selectedPlacementCard, previewStyle);
+                                preview.UpdateLiveState(palette, dark, selectedPlacementCard, DeviceSettings.Current, previewStyle);
                             });
                         }), true));
                     }
@@ -4538,28 +4970,51 @@ namespace AtkBatteryTray {
                     UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.Enabled = enableToggle.Checked; });
                     if (wasHidden && !DeviceSettings.Current.HideTrayIcon) ShowNotice("已自动恢复托盘图标，确保可随时打开控制中心");
                 };
-                rows.Add(CreateSettingRow("启用桌面小组件", "在桌面显示独立悬浮电量胶囊，左键按住可自由拖动，单击展开、右键可调样式与重置位置", enableToggle, false));
+                rows.Add(CreateSettingRow("启用桌面小组件", "在桌面显示独立悬浮电量胶囊，左键按住可自由拖动，单击展开、右键可调样式与重置位置", enableToggle, true));
 
                 int styleIdx = Array.IndexOf(DesktopWidgetGeometry.StyleKeys, DesktopWidgetGeometry.NormalizeStyle(w.Style));
-                rows.Add(CreateSettingRow("收起形态", "平时停靠在桌面上的紧凑外观", CreateSegmentedChoices(DesktopWidgetGeometry.StyleNames, styleIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.Style = DesktopWidgetGeometry.StyleKeys[idx]; });
+                rows.Add(CreateSettingRow("收起形态", "平时停靠在桌面上的紧凑外观，上方实时预览", CreateSegmentedChoices(DesktopWidgetGeometry.StyleNames, styleIdx, delegate(int idx) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.Style = DesktopWidgetGeometry.StyleKeys[idx]; }, refreshPreview);
                 }), true));
 
-                int bgOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(w.BackgroundOpacityPercent);
-                var bgOpRow = CreateSettingRow("背景不透明度", "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
-                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.BackgroundOpacityPercent = DesktopWidgetGeometry.BackgroundOpacitySteps[idx]; });
-                }), true);
-                bgOpRow.Name = "WidgetBackgroundOpacityRow";
-                rows.Add(bgOpRow);
+                string dwSurface = BackdropColorSampler.NormalizeSurfaceMode(w.SurfaceMode);
+                int dwSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, dwSurface));
+                var dwSurfaceSeg = CreateSegmentedChoices(surfaceLabels, dwSurfaceIdx, delegate(int idx) {
+                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.SurfaceMode = surfaceKeys[idx]; });
+                });
+                dwSurfaceSeg.Name = "WidgetSurfaceModeSegments";
+                rows.Add(CreateSettingRow("外观融合模式", "自动融合根据背后壁纸明暗自适应文字与轻柔底板，花纹壁纸下自动加保护幕", dwSurfaceSeg, true));
 
-                if (w.BackgroundOpacityPercent <= 50) {
+                if (dwSurface != "transparent") {
+                    int bgOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(w.BackgroundOpacityPercent);
+                    var bgOpRow = CreateSettingRow("背景不透明度", "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
+                        UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.BackgroundOpacityPercent = DesktopWidgetGeometry.BackgroundOpacitySteps[idx]; });
+                    }), true);
+                    bgOpRow.Name = "WidgetBackgroundOpacityRow";
+                    rows.Add(bgOpRow);
+                }
+
+                if (dwSurface == "transparent" || w.BackgroundOpacityPercent <= 50) {
                     int toneIdx = Math.Max(0, Array.IndexOf(DesktopWidgetGeometry.TextToneKeys, DesktopWidgetGeometry.NormalizeTextTone(w.TransparentTextTone)));
-                    var toneRow = CreateSettingRow("透明文字反差", "低底板透明度下可手动指定浅色或深色文字，适配深浅壁纸", CreateSegmentedChoices(DesktopWidgetGeometry.TextToneNames, toneIdx, delegate(int idx) {
-                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.TransparentTextTone = DesktopWidgetGeometry.TextToneKeys[idx]; });
+                    var toneRow = CreateSettingRow("透明文字反差", "低底板透明度下默认自动探测壁纸明暗，也可手动指定浅色或深色文字", CreateSegmentedChoices(DesktopWidgetGeometry.TextToneNames, toneIdx, delegate(int idx) {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.TransparentTextTone = DesktopWidgetGeometry.TextToneKeys[idx]; }, refreshPreview);
                     }), true);
                     toneRow.Name = "WidgetTextToneRow";
                     rows.Add(toneRow);
                 }
+
+                int dwSemIdx = Math.Max(0, Array.IndexOf(semanticKeys, MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode)));
+                var dwSemSeg = CreateSegmentedChoices(semanticLabels, dwSemIdx, delegate(int idx) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatterySemanticColorMode = semanticKeys[idx]; }, refreshPreview);
+                });
+                dwSemSeg.Name = "WidgetSemanticColorSegments";
+                rows.Add(CreateSettingRow("电量语义色", "中性静谧仅在充电与低电时着色；经典三色按绿/黄/红区分；极简单色全黑白灰", dwSemSeg, true));
+
+                var dwMicroToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "WidgetMicroAnimToggle", Checked = pref.EnableMicroAnimations };
+                dwMicroToggle.Toggled += delegate {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.EnableMicroAnimations = dwMicroToggle.Checked; }, refreshPreview);
+                };
+                rows.Add(CreateSettingRow("趣味状态微动画", "插入充电、外设连断与新设备首次适配时展示克制的纯平微动效（静置 0% CPU）", dwMicroToggle, true));
 
                 var clickThroughToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.ClickThrough };
                 clickThroughToggle.Toggled += delegate {
@@ -4577,18 +5032,18 @@ namespace AtkBatteryTray {
 
                 int edgeIdx = Array.IndexOf(DesktopWidgetGeometry.EdgeKeys, DesktopWidgetGeometry.NormalizeEdge(w.DockEdge));
                 rows.Add(CreateSettingRow("贴边停靠", "拖近或推到屏幕四边会自动吸附并记住所在显示器", CreateSegmentedChoices(DesktopWidgetGeometry.EdgeNames, edgeIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.DockEdge = DesktopWidgetGeometry.EdgeKeys[idx]; });
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.DockEdge = DesktopWidgetGeometry.EdgeKeys[idx]; }, refreshPreview);
                 }), true));
 
                 var autoHideToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.AutoHideOnEdge };
                 autoHideToggle.Toggled += delegate {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.AutoHideOnEdge = autoHideToggle.Checked; });
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.AutoHideOnEdge = autoHideToggle.Checked; }, refreshPreview);
                 };
                 rows.Add(CreateSettingRow("贴边自动隐藏", "缩为全壁纸高反差边缘样式，鼠标移近弹性滑出", autoHideToggle, true));
 
                 int hiddenStyleIdx = Array.IndexOf(DesktopWidgetGeometry.HiddenStyleKeys, DesktopWidgetGeometry.NormalizeHiddenStyle(w.HiddenStyle));
                 rows.Add(CreateSettingRow("贴边隐藏样式", "贴边缩起后的现代琉璃外观：琉璃丝带、凹角灵动耳翼或微光露珠", CreateSegmentedChoices(DesktopWidgetGeometry.HiddenStyleNames, hiddenStyleIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.HiddenStyle = DesktopWidgetGeometry.HiddenStyleKeys[idx]; });
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.HiddenStyle = DesktopWidgetGeometry.HiddenStyleKeys[idx]; }, refreshPreview);
                 }), true));
 
                 var topToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.TopMost };
@@ -4614,7 +5069,7 @@ namespace AtkBatteryTray {
                 int maxIdx = Array.IndexOf(maxOpts, w.MaxDevices);
                 if (maxIdx < 0) maxIdx = 2;
                 var dwMaxSeg = CreateSegmentedChoices(new[] { "1", "2", "3", "4", "5", "6" }, maxIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.MaxDevices = maxOpts[idx]; });
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.MaxDevices = maxOpts[idx]; }, refreshPreview);
                 });
                 dwMaxSeg.Name = "DesktopWidgetMaxDevicesSegments";
                 rows.Add(CreateSettingRow("收起时最多显示设备数", "默认 3 台，可按外设数量调整至 1–6 台", dwMaxSeg, true));
@@ -4626,24 +5081,61 @@ namespace AtkBatteryTray {
                     UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.Enabled = tbEnable.Checked; });
                     if (wasHidden && !DeviceSettings.Current.HideTrayIcon) ShowNotice("已自动恢复托盘图标，确保可随时打开控制中心");
                 };
-                rows.Add(CreateSettingRow("启用任务栏电量（实验）", "采用独立无焦点贴合层，绝不注入 Explorer；不支持环境自动降级隐藏", tbEnable, false));
+                rows.Add(CreateSettingRow("启用任务栏电量（实验）", "采用独立无焦点贴合层，绝不注入 Explorer；不支持环境自动降级隐藏", tbEnable, true));
+
+                string tbSurface = BackdropColorSampler.NormalizeSurfaceMode(tb.SurfaceMode);
+                int tbSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, tbSurface));
+                var tbSurfaceSeg = CreateSegmentedChoices(surfaceLabels, tbSurfaceIdx, delegate(int idx) {
+                    UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.SurfaceMode = surfaceKeys[idx]; });
+                });
+                tbSurfaceSeg.Name = "TaskbarSurfaceModeSegments";
+                rows.Add(CreateSettingRow("外观融合模式", "自动融合实时贴合任务栏主题色与明暗，全透明隐藏底板，纯平卡片可自定义不透明度", tbSurfaceSeg, true));
+
+                if (tbSurface == "card") {
+                    int tbOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(tb.OpacityPercent);
+                    var tbOpSeg = CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, tbOpIdx, delegate(int idx) {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OpacityPercent = DesktopWidgetGeometry.BackgroundOpacitySteps[idx]; }, refreshPreview);
+                    });
+                    tbOpSeg.Name = "TaskbarOpacitySegments";
+                    rows.Add(CreateSettingRow("卡片不透明度", "调节纯平卡片底板的不透明度，上方实时预览", tbOpSeg, true));
+                }
+
+                int tbStyleIdx = Math.Max(0, Array.IndexOf(tbStyleKeys, MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle)));
+                var tbStyleSeg = CreateSegmentedChoices(tbStyleLabels, tbStyleIdx, delegate(int idx) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlayStyle = tbStyleKeys[idx]; }, refreshPreview);
+                });
+                tbStyleSeg.Name = "TaskbarStyleSegments";
+                rows.Add(CreateSettingRow("几何风格", "纯平无阴影高精度绘制：极简细条、精密刻度与极简微环", tbStyleSeg, true));
+
+                int tbSemIdx = Math.Max(0, Array.IndexOf(semanticKeys, MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode)));
+                var tbSemSeg = CreateSegmentedChoices(semanticLabels, tbSemIdx, delegate(int idx) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatterySemanticColorMode = semanticKeys[idx]; }, refreshPreview);
+                });
+                tbSemSeg.Name = "TaskbarSemanticColorSegments";
+                rows.Add(CreateSettingRow("电量语义色", "中性静谧仅在充电与低电时着色；经典三色按绿/黄/红区分；极简单色全黑白灰", tbSemSeg, true));
+
+                var tbMicroToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarMicroAnimToggle", Checked = pref.EnableMicroAnimations };
+                tbMicroToggle.Toggled += delegate {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.EnableMicroAnimations = tbMicroToggle.Checked; }, refreshPreview);
+                };
+                rows.Add(CreateSettingRow("趣味状态微动画", "插入充电、外设连断、首次适配与充满时呈现克制的临界阻尼微动效（静置 0% CPU）", tbMicroToggle, true));
 
                 rows.Add(CreateSettingRow("显示样式", "水平任务栏横向排布，左/右侧边任务栏自动切换纵向紧凑排布", CreateSegmentedChoices(new[] { "图标 + 数字", "仅数字" }, tb.ShowIcons ? 0 : 1, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; });
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; }, refreshPreview);
                 }), true));
 
                 int[] tbMaxOpts = { 1, 2, 3, 4, 5, 6 };
                 int tbMaxIdx = Array.IndexOf(tbMaxOpts, tb.MaxDevices);
                 if (tbMaxIdx < 0) tbMaxIdx = 2;
                 var tbMaxSeg = CreateSegmentedChoices(new[] { "1", "2", "3", "4", "5", "6" }, tbMaxIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.MaxDevices = tbMaxOpts[idx]; });
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.MaxDevices = tbMaxOpts[idx]; }, refreshPreview);
                 });
                 tbMaxSeg.Name = "TaskbarOverlayMaxDevicesSegments";
                 rows.Add(CreateSettingRow("最多显示设备数", "默认 3 台，可按外设数量调整至 1–6 台；空间不足时自动缩减显示", tbMaxSeg, true));
 
                 var tbHideOffline = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayHideOfflineToggle", Checked = tb.HideOfflineDevices };
                 tbHideOffline.Toggled += delegate {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.HideOfflineDevices = tbHideOffline.Checked; });
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.HideOfflineDevices = tbHideOffline.Checked; }, refreshPreview);
                 };
                 rows.Add(CreateSettingRow("仅显示在线设备", "外设断开或休眠后立即从任务栏隐藏，避免残留历史电量；重新连接后自动恢复", tbHideOffline, true));
 
@@ -4655,12 +5147,15 @@ namespace AtkBatteryTray {
                 rows.Add(CreateSettingRow("当前环境状态", owner.TaskbarOverlayStatusMessage, diagBadge, true));
             }
 
-            detailCard.Controls.Add(preview);
-            detailCard.Controls.Add(CreateSpacer(12, palette.Card));
+            // WinForms DockStyle.Top docks controls in reverse child order (last added = top-most).
+            // Place live preview + toolbar at the top of detailCard so every change is immediately visible.
             for (int i = rows.Count - 1; i >= 0; i--) {
                 rows[i].Dock = DockStyle.Top;
                 detailCard.Controls.Add(rows[i]);
             }
+            detailCard.Controls.Add(CreateSpacer(8, palette.Card));
+            detailCard.Controls.Add(previewBar);
+            detailCard.Controls.Add(preview);
 
             Control trayGroupsHeading = null;
             Control trayGroupsCard = null;

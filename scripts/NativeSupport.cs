@@ -230,7 +230,7 @@ namespace AtkBatteryTray {
             }else if(HotplugDebouncePolicy.IsPowerResume(message.Msg,value)){
                 if(changed!=null)changed();
             }
-            if(message.Msg==0x001A&&appearance!=null)appearance();
+            if((message.Msg==0x001A||message.Msg==BackdropColorSampler.WmDwmColorizationColorChanged||message.Msg==BackdropColorSampler.WmThemeChanged)&&appearance!=null)appearance();
             if(message.Msg==0x02B1&&session!=null&&(value==7||value==8))session(value==7);
             if(message.Msg==TaskbarCreated&&taskbarCreated!=null)taskbarCreated();
             base.WndProc(ref message);

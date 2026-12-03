@@ -1,0 +1,519 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using AtkBattery;
+using AtkBatteryTray;
+
+static class BackdropAndMicroAnimTests {
+    static int failures;
+    static int checks;
+
+    static void Check(bool condition, string message) {
+        checks++;
+        if (!condition) {
+            failures++;
+            Console.WriteLine("FAIL " + message);
+        }
+    }
+
+    static Control FindByName(Control root, string name) {
+        if (root == null) return null;
+        if (root.Name == name) return root;
+        foreach (Control child in root.Controls) {
+            var found = FindByName(child, name);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    static Color[] MakeSolidColors(int count, byte r, byte g, byte b) {
+        var arr = new Color[count];
+        var c = Color.FromArgb(255, r, g, b);
+        for (int i = 0; i < count; i++) arr[i] = c;
+        return arr;
+    }
+
+    static Color[] MakeCheckerColors(int width, int height) {
+        var arr = new Color[width * height];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                bool light = ((x + y) % 2) == 0;
+                byte v = light ? (byte)250 : (byte)12;
+                arr[y * width + x] = Color.FromArgb(255, v, v, v);
+            }
+        }
+        return arr;
+    }
+
+    static void TestBackdropSamplerMathAndModes() {
+        double lumBlack = BackdropColorSampler.ComputeRelativeLuminance(Color.Black);
+        double lumWhite = BackdropColorSampler.ComputeRelativeLuminance(Color.White);
+        Check(lumBlack < 0.001, "black luminance near 0");
+        Check(lumWhite > 0.999, "white luminance near 1");
+        double cr = BackdropColorSampler.ComputeContrastRatio(Color.White, Color.Black);
+        Check(cr > 20.5 && cr <= 21.1, "white/black WCAG contrast ~21:1");
+
+        var darkSample = BackdropColorSampler.AnalyzePixels(MakeSolidColors(16 * 8, 22, 24, 30), true, false);
+        Check(darkSample.IsDarkBackdrop, "dark solid detected as dark backdrop");
+        Check(!darkSample.IsHighVariance, "dark solid has low variance");
+
+        var lightSample = BackdropColorSampler.AnalyzePixels(MakeSolidColors(16 * 8, 240, 242, 246), true, false);
+        Check(!lightSample.IsDarkBackdrop, "light solid detected as light backdrop");
+        Check(!lightSample.IsHighVariance, "light solid has low variance");
+
+        var noisySample = BackdropColorSampler.AnalyzePixels(MakeCheckerColors(16, 8), true, false);
+        Check(noisySample.IsHighVariance, "checker pattern detected as high variance");
+
+        var blendAutoDark = BackdropColorSampler.ComputeBlendedPlate(darkSample, "auto_blend", 100, false);
+        Check(!blendAutoDark.DarkInk, "dark backdrop yields light ink");
+        Check(blendAutoDark.PlateFill.A > 0, "auto_blend dark produces subtle plate");
+
+        var blendAutoLight = BackdropColorSampler.ComputeBlendedPlate(lightSample, "auto_blend", 100, false);
+        Check(blendAutoLight.DarkInk, "light backdrop yields dark ink");
+
+        var blendNoisy = BackdropColorSampler.ComputeBlendedPlate(noisySample, "auto_blend", 100, false);
+        Check(blendNoisy.NeedsTextScrim, "high variance enables WCAG protective scrim");
+        Check(blendNoisy.PlateFill.A >= 145, "high variance raises auto_blend plate protection alpha");
+        var blendNoisyTrans = BackdropColorSampler.ComputeBlendedPlate(noisySample, "transparent", 100, false);
+        Check(blendNoisyTrans.NeedsTextScrim && blendNoisyTrans.ScrimColor.A >= 140, "high variance transparent mode enables strong scrim alpha");
+
+        var blendTransparent = BackdropColorSampler.ComputeBlendedPlate(darkSample, "transparent", 100, false);
+        Check(blendTransparent.PlateFill.A == 0, "transparent mode hides plate background");
+
+        var blendCard50 = BackdropColorSampler.ComputeBlendedPlate(darkSample, "card", 50, false);
+        var blendCard100 = BackdropColorSampler.ComputeBlendedPlate(darkSample, "card", 100, false);
+        Check(blendCard50.PlateFill.A > 0 && blendCard50.PlateFill.A < blendCard100.PlateFill.A, "card mode respects opacity percent");
+
+        var blendHc = BackdropColorSampler.ComputeBlendedPlate(darkSample, "transparent", 0, true);
+        Check(blendHc.PlateFill == SystemColors.Window, "high contrast forces system window surface");
+
+        var bounds = new Rectangle(0, 0, 1920, 1080);
+        var winBottom = new Rectangle(1500, 1044, 160, 28);
+        var stripBottom = BackdropColorSampler.ComputeAdjacentStripRect(winBottom, bounds, true);
+        Check(!stripBottom.IntersectsWith(winBottom) && bounds.Contains(stripBottom), "adjacent strip near bottom does not overlap window");
+
+        var winTopLeft = new Rectangle(0, 0, 160, 28);
+        var stripTopLeft = BackdropColorSampler.ComputeAdjacentStripRect(winTopLeft, bounds, true);
+        Check(!stripTopLeft.IntersectsWith(winTopLeft) && bounds.Contains(stripTopLeft), "adjacent strip at top-left corner stays inside bounds and non-overlapping");
+
+        var debouncer = new BackdropSampleDebouncer(300);
+        var t0 = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        debouncer.Request(t0);
+        Check(debouncer.Pending, "debouncer marks pending after request");
+        Check(!debouncer.TryConsume(t0.AddMilliseconds(150)), "debouncer coalesces within 300ms");
+        debouncer.Request(t0.AddMilliseconds(200));
+        Check(!debouncer.TryConsume(t0.AddMilliseconds(400)), "second request extends debounce deadline");
+        Check(debouncer.TryConsume(t0.AddMilliseconds(510)), "debouncer fires after quiet window");
+        Check(!debouncer.TryConsume(t0.AddMilliseconds(600)), "debouncer clears after consumption");
+
+        BackdropColorSampler.InvalidateTaskbarCache();
+        Check(BackdropColorSampler.ResolveTaskbarDarkForTray(true), "tray dark fallback true when cache cleared");
+        Check(!BackdropColorSampler.ResolveTaskbarDarkForTray(false), "tray dark fallback false when cache cleared");
+        BackdropColorSampler.PublishTaskbarSample(lightSample);
+        Check(!BackdropColorSampler.ResolveTaskbarDarkForTray(true), "tray adapts to live sampled light taskbar");
+        BackdropColorSampler.InvalidateTaskbarCache();
+
+        // Luminance hysteresis prevents mid-gray wallpaper jitter (>=0.52 / <0.44)
+        Check(BackdropColorSampler.ResolveIsDarkWithHysteresis(0.48, true), "hysteresis keeps dark at mid-gray 0.48");
+        Check(!BackdropColorSampler.ResolveIsDarkWithHysteresis(0.53, true), "hysteresis flips dark->light at >=0.52");
+        Check(!BackdropColorSampler.ResolveIsDarkWithHysteresis(0.48, false), "hysteresis keeps light at mid-gray 0.48");
+        Check(BackdropColorSampler.ResolveIsDarkWithHysteresis(0.43, false), "hysteresis flips light->dark at <0.44");
+
+        // DWM AccentColor (0xAABBGGRR) vs ColorizationColor (0xAARRGGBB) byte order
+        Color abgrDecoded = BackdropColorSampler.DecodeDwmAccentAbgr(0xFF332211u);
+        Check(abgrDecoded.R == 0x11 && abgrDecoded.G == 0x22 && abgrDecoded.B == 0x33, "AccentColor ABGR decoded accurately");
+        Color argbDecoded = BackdropColorSampler.DecodeDwmColorizationArgb(0xFF112233u);
+        Check(argbDecoded.R == 0x11 && argbDecoded.G == 0x22 && argbDecoded.B == 0x33, "ColorizationColor ARGB decoded accurately");
+
+        Console.WriteLine("PASS BackdropColorSampler luminance, variance, WCAG scrim, strip geometry, debounce and tray cache");
+    }
+
+    static void TestMicroAnimationPhysicsAndMatrixRender() {
+        Check(MicroAnimationEngine.NormalizeStyle("native") == "native", "normalize native");
+        Check(MicroAnimationEngine.NormalizeStyle("matrix") == "matrix", "normalize matrix");
+        Check(MicroAnimationEngine.NormalizeStyle("ring") == "ring", "normalize ring");
+        Check(MicroAnimationEngine.NormalizeStyle("unknown") == "native", "normalize invalid style -> native");
+        Check(MicroAnimationEngine.NormalizeSemanticMode("neutral") == "neutral", "normalize neutral");
+        Check(MicroAnimationEngine.NormalizeSemanticMode("tricolor") == "tricolor", "normalize tricolor");
+        Check(MicroAnimationEngine.NormalizeSemanticMode("mono") == "mono", "normalize mono");
+        Check(MicroAnimationEngine.NormalizeSemanticMode("weird") == "neutral", "normalize invalid semantic -> neutral");
+
+        // Critically-damped SmoothDamp must converge monotonically with zero overshoot
+        float cur = 100f;
+        float vel = 0f;
+        float prev = cur;
+        bool overshot = false;
+        bool regressed = false;
+        for (int i = 0; i < 240; i++) {
+            cur = MicroAnimationEngine.SmoothDamp(cur, 200f, ref vel, 0.14f, 0.016f);
+            if (cur > 200.01f) overshot = true;
+            if (cur < prev - 0.001f) regressed = true;
+            prev = cur;
+        }
+        Check(!overshot, "SmoothDamp has zero overshoot");
+        Check(!regressed, "SmoothDamp is monotonically non-decreasing");
+        Check(Math.Abs(cur - 200f) < 0.05f, "SmoothDamp converges to target");
+
+        // NaN / Infinity safety guards in SmoothDamp
+        float nanVel = Single.NaN;
+        float safe1 = MicroAnimationEngine.SmoothDamp(Single.NaN, 150f, ref nanVel, 0.14f, 0.016f);
+        Check(!Single.IsNaN(safe1) && !Single.IsInfinity(safe1) && Math.Abs(safe1 - 150f) < 0.01f && nanVel == 0f, "SmoothDamp recovers from NaN current/velocity");
+        float infVel = Single.PositiveInfinity;
+        float safe2 = MicroAnimationEngine.SmoothDamp(100f, Single.PositiveInfinity, ref infVel, Single.NaN, Single.NegativeInfinity);
+        Check(!Single.IsNaN(safe2) && !Single.IsInfinity(safe2) && infVel == 0f, "SmoothDamp recovers from Infinity target/dt");
+
+        // Empty initial startup scan must not lock in an empty baseline or spuriously fire FirstAdapt
+        var startupCtrl = new MicroAnimationController();
+        startupCtrl.SyncItems(new List<TaskbarOverlayRenderer.Item>(), "native", true, true, 0.0, "boot-dev");
+        Check(startupCtrl.ActiveEvent == MicroAnimEventType.None && !startupCtrl.IsAnimating, "empty initial SyncItems stays uninitialized and idle");
+        var firstScanItems = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "boot-dev", Name = "ATK A9", Kind = "mouse", Percent = 80, Fresh = true }
+        };
+        startupCtrl.SyncItems(firstScanItems, "native", true, true, 100.0);
+        Check(!startupCtrl.IsAnimating && startupCtrl.Slots.Count == 1 && startupCtrl.Slots[0].Weight == 1f, "first populated scan after empty startup resets cleanly without false connect animation");
+
+        // Continuous gap weighting: no discrete snap as slot weight sweeps 0 -> 1
+        var slot1 = new MicroAnimSlot { Id = "a", Weight = 1f, Present = true };
+        var slot2 = new MicroAnimSlot { Id = "b", Weight = 0f, Present = true };
+        var list = new List<MicroAnimSlot> { slot1, slot2 };
+        float lastW = MicroAnimationEngine.ComputeContinuousPillWidth(list, "native", true);
+        float maxStep = 0f;
+        for (int step = 1; step <= 20; step++) {
+            slot2.Weight = step / 20f;
+            float w = MicroAnimationEngine.ComputeContinuousPillWidth(list, "native", true);
+            float delta = w - lastW;
+            Check(delta >= -0.01f, "continuous pill width monotonic step " + step);
+            if (delta > maxStep) maxStep = delta;
+            lastW = w;
+        }
+        Check(maxStep < 8f, "continuous pill width has no discrete jump (maxStep=" + maxStep.ToString("F2") + ")");
+
+        // Full 3x3 style x semanticColorMode x surfaceMode render matrix
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "ATK A9 Air+", Kind = "mouse", Percent = 85, Fresh = true, Charging = true },
+            new TaskbarOverlayRenderer.Item { Id = "h1", Name = "Cloud III", Kind = "headset", Percent = 18, Fresh = true, Low = true }
+        };
+        var ctrl = new MicroAnimationController();
+        string[] styles = { "native", "matrix", "ring" };
+        string[] semModes = { "neutral", "tricolor", "mono" };
+        string[] surfaces = { "auto_blend", "transparent", "card" };
+        var darkSample = ControlCenterPlacementPreview.SimulatedTaskbarSample(0);
+        var lightSample = ControlCenterPlacementPreview.SimulatedTaskbarSample(1);
+        var noisySample = ControlCenterPlacementPreview.SimulatedTaskbarSample(3);
+        BackdropSample[] samples = { darkSample, lightSample, noisySample };
+
+        using (var bmp = new Bitmap(280, 40))
+        using (var g = Graphics.FromImage(bmp)) {
+            foreach (string st in styles) {
+                foreach (string sm in semModes) {
+                    foreach (string sf in surfaces) {
+                        foreach (var bs in samples) {
+                            ctrl.ResetImmediate(items, st, true);
+                            g.Clear(Color.Transparent);
+                            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(4, 6, Math.Min(260f, ctrl.CurrentPillWidth), 28f), st, sm, true, bs, sf, 75, 1000.0, 0f, 0f);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lifecycle convergence: ChargingStarted -> IsAnimating true -> settles to false (0% idle CPU)
+        ctrl.ResetImmediate(items, "native", true);
+        Check(!ctrl.IsAnimating, "idle after ResetImmediate");
+        ctrl.TriggerEvent(MicroAnimEventType.FirstAdapt, "m1", 0.0);
+        Check(ctrl.IsAnimating, "animating right after FirstAdapt trigger");
+        float spotP = 0f, evT = 0f;
+        double t = 0.0;
+        for (int i = 0; i < 400; i++) {
+            t += 16.0;
+            ctrl.Step(0.016f, t, "native", true, out spotP, out evT);
+        }
+        Check(!ctrl.IsAnimating, "controller settles to IsAnimating=false (idle timer stops)");
+
+        // Disconnect smooth shrink removes slot cleanly
+        var oneItem = new List<TaskbarOverlayRenderer.Item> { items[0] };
+        ctrl.SyncItems(oneItem, "matrix", true, true, t);
+        Check(ctrl.IsAnimating, "disconnect starts smooth shrink animation");
+        for (int i = 0; i < 200; i++) {
+            t += 16.0;
+            ctrl.Step(0.016f, t, "matrix", true, out spotP, out evT);
+        }
+        Check(!ctrl.IsAnimating && ctrl.Slots.Count == 1, "disconnected slot pruned and animation settled");
+
+        Console.WriteLine("PASS MicroAnimationEngine SmoothDamp, continuous gap, 3x3x3 render matrix and idle settle");
+    }
+
+    static void TestDeviceSettingsRoundTripAndLegacyDefaults(string workDir) {
+        string path = Path.Combine(workDir, "beta11-settings-roundtrip.json");
+        var pref = new AudioBindings();
+        pref.TaskbarOverlayStyle = "matrix";
+        pref.BatterySemanticColorMode = "tricolor";
+        pref.EnableMicroAnimations = false;
+        pref.DesktopWidget.SurfaceMode = "transparent";
+        pref.TaskbarOverlay.SurfaceMode = "card";
+        pref.TaskbarOverlay.OpacityPercent = 75;
+        pref.KnownAdaptedDeviceIds = new List<string> { "dev:1", "dev:2", "dev:1" };
+        for (int i = 0; i < 150; i++) pref.KnownAdaptedDeviceIds.Add("dev:extra:" + i);
+
+        DeviceSettings.SaveBindings(path, pref);
+        var loaded = DeviceSettings.LoadBindings(path);
+        Check(loaded.TaskbarOverlayStyle == "matrix", "roundtrip TaskbarOverlayStyle");
+        Check(loaded.BatterySemanticColorMode == "tricolor", "roundtrip BatterySemanticColorMode");
+        Check(!loaded.EnableMicroAnimations, "roundtrip EnableMicroAnimations");
+        Check(loaded.DesktopWidget.SurfaceMode == "transparent", "roundtrip DesktopWidget.SurfaceMode");
+        Check(loaded.TaskbarOverlay.SurfaceMode == "card", "roundtrip TaskbarOverlay.SurfaceMode");
+        Check(loaded.TaskbarOverlay.OpacityPercent == 75, "roundtrip TaskbarOverlay.OpacityPercent");
+        Check(loaded.KnownAdaptedDeviceIds != null && loaded.KnownAdaptedDeviceIds.Count <= 128, "KnownAdaptedDeviceIds deduped and capped at 128");
+        Check(loaded.KnownAdaptedDeviceIds.Contains("dev:1") && loaded.KnownAdaptedDeviceIds.Contains("dev:2"), "KnownAdaptedDeviceIds preserves entries");
+
+        // Legacy JSON missing all beta.11 fields must default safely
+        string legacyPath = Path.Combine(workDir, "beta11-legacy.json");
+        File.WriteAllText(legacyPath, "{\"SchemaVersion\":1,\"Theme\":\"dark\",\"DesktopWidget\":{\"Enabled\":true,\"Style\":\"capsule\"},\"TaskbarOverlay\":{\"Enabled\":true,\"MaxDevices\":3}}", new UTF8Encoding(false));
+        var legacy = DeviceSettings.LoadBindings(legacyPath);
+        Check(legacy.TaskbarOverlayStyle == "native", "legacy default TaskbarOverlayStyle=native");
+        Check(legacy.BatterySemanticColorMode == "neutral", "legacy default BatterySemanticColorMode=neutral");
+        Check(legacy.EnableMicroAnimations, "legacy default EnableMicroAnimations=true");
+        Check(legacy.DesktopWidget.SurfaceMode == "auto_blend", "legacy default DesktopWidget.SurfaceMode=auto_blend");
+        Check(legacy.TaskbarOverlay.SurfaceMode == "auto_blend", "legacy default TaskbarOverlay.SurfaceMode=auto_blend");
+        Check(legacy.TaskbarOverlay.OpacityPercent == 100, "legacy default TaskbarOverlay.OpacityPercent=100");
+        Check(legacy.KnownAdaptedDeviceIds != null && legacy.KnownAdaptedDeviceIds.Count == 0, "legacy default KnownAdaptedDeviceIds empty");
+
+        Console.WriteLine("PASS DeviceSettings beta.11 roundtrip, cap and legacy defaults");
+    }
+
+    static void TestPlacementPreviewAndCGradeHook(string workDir) {
+        var palDark = ThemePalette.Current(true);
+        var pref = new AudioBindings();
+        pref.TaskbarOverlayStyle = "ring";
+        pref.BatterySemanticColorMode = "tricolor";
+        pref.DesktopWidget.Style = "rings";
+        pref.DesktopWidget.SurfaceMode = "auto_blend";
+        pref.DesktopWidget.AutoHideOnEdge = true;
+        pref.DesktopWidget.DockEdge = "right";
+        pref.TaskbarOverlay.SurfaceMode = "auto_blend";
+
+        using (var preview = new ControlCenterPlacementPreview(palDark, true, 1f)) {
+            preview.Size = new Size(600, 152);
+            using (var bmp = new Bitmap(600, 152)) {
+                for (int mode = 0; mode < 3; mode++) {
+                    for (int preset = 0; preset < 4; preset++) {
+                        preview.SetBackdropPreset(preset);
+                        preview.UpdateLiveState(palDark, true, mode, pref);
+                        preview.DrawToBitmap(bmp, new Rectangle(0, 0, 600, 152));
+                    }
+                }
+                preview.UpdateLiveState(palDark, true, 2, pref);
+                string c0 = preview.TriggerNextPreviewAnimation();
+                string c1 = preview.TriggerNextPreviewAnimation();
+                string c2 = preview.TriggerNextPreviewAnimation();
+                string c3 = preview.TriggerNextPreviewAnimation();
+                string c4 = preview.TriggerNextPreviewAnimation();
+                Check(c0.Contains("充电"), "preview anim cycle 0 charge");
+                Check(c1.Contains("断开"), "preview anim cycle 1 disconnect");
+                Check(c2.Contains("连接"), "preview anim cycle 2 connect");
+                Check(c3.Contains("适配"), "preview anim cycle 3 first adapt");
+                Check(c4.Contains("充满"), "preview anim cycle 4 full");
+                preview.DrawToBitmap(bmp, new Rectangle(0, 0, 600, 152));
+                // Verify hiding stops preview timer (0% idle CPU)
+                preview.CreateControl();
+                preview.Visible = true;
+                preview.TriggerNextPreviewAnimation();
+                Check(preview.IsPreviewAnimating, "preview timer runs while visible and animating");
+                preview.Visible = false;
+                Check(!preview.IsPreviewAnimating, "hiding preview stops animation timer immediately");
+            }
+        }
+
+        // Verify ControlCenterForm exposes live preview controls + C-grade positive feedback hook
+        string settingsPath = Path.Combine(workDir, "cc-beta11-settings.json");
+        var testPref = new AudioBindings { ThemeStyle = "graphite", Theme = "dark", DevicesOverviewLayout = "list", ReducedMotion = true, RememberReadings = false };
+        DeviceSettings.UseTransientConfiguration(testPref);
+        using (var ctx = new TrayContext(false,
+            delegate(bool battery) { return new MouseSnapshot(); },
+            delegate(int stage) { return null; },
+            null,
+            delegate { return new AudioReading { TimestampUtc = DateTime.UtcNow, ActiveOutput = "speaker", Devices = new AudioDeviceChoice[0] }; },
+            false, null, null, null,
+            delegate { return false; },
+            null, null, null, null,
+            delegate(AudioBindings s) {
+                DeviceSettings.SaveBindings(settingsPath, s);
+                DeviceSettings.UseTransientConfiguration(s);
+            })) {
+            ctx.NativeMousePresent = false;
+            ctx.GenericReady = true;
+            ctx.WirelessDevices = new[] {
+                new WirelessDevice {
+                    Id = "cgrade:mouse",
+                    PhysicalId = "cgrade:phys",
+                    Name = "Test C-Grade Mouse",
+                    Kind = "mouse",
+                    Provider = "test_provider",
+                    Percent = 76,
+                    Fresh = true,
+                    Online = true,
+                    ConnectionState = "connected",
+                    VerificationLevel = "C"
+                }
+            };
+            ctx.ShowControlCenter(ControlCenterPage.Placement);
+            var form = ctx.ActiveControlCenter;
+            Application.DoEvents();
+            try {
+                form.SelectPlacementCard(1);
+                Application.DoEvents();
+                Check(FindByName(form, "PlacementLivePreview") != null, "Placement Tab 1 has PlacementLivePreview");
+                Check(FindByName(form, "PlacementPreviewBackdropSegments") != null, "Placement Tab 1 has backdrop selector");
+                Check(FindByName(form, "PlacementPreviewPlayAnimButton") != null, "Placement Tab 1 has play animation button");
+                Check(FindByName(form, "WidgetSurfaceModeSegments") != null, "Placement Tab 1 has surface mode selector");
+                Check(FindByName(form, "WidgetSemanticColorSegments") != null, "Placement Tab 1 has semantic color selector");
+                Check(FindByName(form, "WidgetMicroAnimToggle") != null, "Placement Tab 1 has micro anim toggle");
+
+                form.SelectPlacementCard(2);
+                Application.DoEvents();
+                Check(FindByName(form, "TaskbarSurfaceModeSegments") != null, "Placement Tab 2 has surface mode selector");
+                Check(FindByName(form, "TaskbarStyleSegments") != null, "Placement Tab 2 has geometric style selector");
+                Check(FindByName(form, "TaskbarSemanticColorSegments") != null, "Placement Tab 2 has semantic color selector");
+                Check(FindByName(form, "TaskbarMicroAnimToggle") != null, "Placement Tab 2 has micro anim toggle");
+
+                // Devices Split Detail for C-grade device shows positive feedback hook
+                form.SelectPage(ControlCenterPage.Devices);
+                Application.DoEvents();
+                Check(FindByName(form, "CGradePositiveFeedbackButton") != null, "C-grade device detail shows CGradePositiveFeedbackButton");
+
+                // Switch to A-grade only device: hook must not appear
+                ctx.WirelessDevices = new[] {
+                    new WirelessDevice {
+                        Id = "agrade:mouse",
+                        PhysicalId = "agrade:phys",
+                        Name = "Test A-Grade Mouse",
+                        Kind = "mouse",
+                        Provider = "test_provider",
+                        Percent = 91,
+                        Fresh = true,
+                        Online = true,
+                        ConnectionState = "connected",
+                        VerificationLevel = "A"
+                    }
+                };
+                form.SelectPage(ControlCenterPage.Placement);
+                form.SelectPage(ControlCenterPage.Devices);
+                Application.DoEvents();
+                Check(FindByName(form, "CGradePositiveFeedbackButton") == null, "A-grade device detail does not show CGradePositiveFeedbackButton");
+            } finally {
+                if (form != null && !form.IsDisposed) form.Close();
+                Application.DoEvents();
+            }
+        }
+        Console.WriteLine("PASS ControlCenterPlacementPreview 3-tab render, anim cycle and C-grade feedback hook");
+    }
+
+    static string SendRawHttp(int port, string rawRequest) {
+        using (var tcp = new TcpClient()) {
+            tcp.Connect("127.0.0.1", port);
+            tcp.ReceiveTimeout = 3000;
+            tcp.SendTimeout = 3000;
+            using (var stream = tcp.GetStream()) {
+                byte[] req = Encoding.UTF8.GetBytes(rawRequest);
+                stream.Write(req, 0, req.Length);
+                stream.Flush();
+                using (var ms = new MemoryStream()) {
+                    byte[] buf = new byte[4096];
+                    int read;
+                    while ((read = stream.Read(buf, 0, buf.Length)) > 0) {
+                        ms.Write(buf, 0, read);
+                    }
+                    return Encoding.UTF8.GetString(ms.ToArray());
+                }
+            }
+        }
+    }
+
+    static void TestLocalApiVisualPrefsAndMicroEventSse(string workDir) {
+        string sessionPath = Path.Combine(workDir, "api-micro-session.json");
+        using (var server = new LocalApiServer(sessionPath)) {
+            string visualPrefs = "{\"style\":\"matrix\",\"semanticColorMode\":\"tricolor\",\"enableMicroAnimations\":true,\"taskbarSurfaceMode\":\"auto_blend\",\"widgetSurfaceMode\":\"transparent\"}";
+            string snap = "{\"schema\":1,\"generatedAtUtc\":\"2026-12-03T14:00:00Z\",\"appVersion\":\"1.4.2-beta.11\",\"deviceCount\":0,\"visualPreferences\":" + visualPrefs + ",\"devices\":[]}";
+            server.UpdateSnapshot(snap, "[]", visualPrefs);
+            server.Start(0);
+            int port = server.Port;
+            string sessionJson = File.ReadAllText(sessionPath, Encoding.UTF8);
+            var parsed = PackJson.Parse(Encoding.UTF8.GetBytes(sessionJson)) as Dictionary<string, object>;
+            string token = parsed != null && parsed.ContainsKey("token") ? (string)parsed["token"] : "";
+            Check(!String.IsNullOrEmpty(token), "session file contains token");
+
+            // 1. JSON-RPC getSnapshot includes visualPreferences
+            string rpcBody = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"getSnapshot\"}";
+            string rpcReq = "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nAuthorization: Bearer " + token + "\r\nContent-Type: application/json\r\nContent-Length: " + Encoding.UTF8.GetByteCount(rpcBody) + "\r\nConnection: close\r\n\r\n" + rpcBody;
+            string rpcResp = SendRawHttp(port, rpcReq);
+            Check(rpcResp.Contains("\"visualPreferences\"") && rpcResp.Contains("\"matrix\"") && rpcResp.Contains("\"tricolor\""), "getSnapshot exposes visualPreferences");
+
+            // 2. Live SSE receives micro_event frame
+            using (var tcp = new TcpClient()) {
+                tcp.Connect("127.0.0.1", port);
+                tcp.ReceiveTimeout = 3000;
+                using (var stream = tcp.GetStream()) {
+                    string sseReq = "GET /events HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nAuthorization: Bearer " + token + "\r\n\r\n";
+                    byte[] reqBytes = Encoding.ASCII.GetBytes(sseReq);
+                    stream.Write(reqBytes, 0, reqBytes.Length);
+                    stream.Flush();
+
+                    var sb = new StringBuilder();
+                    byte[] buf = new byte[4096];
+                    var initDeadline = DateTime.UtcNow.AddMilliseconds(2000);
+                    while (DateTime.UtcNow < initDeadline && !sb.ToString().Contains("event: snapshot")) {
+                        int n = stream.Read(buf, 0, buf.Length);
+                        if (n <= 0) break;
+                        sb.Append(Encoding.UTF8.GetString(buf, 0, n));
+                    }
+                    Check(sb.ToString().Contains("event: snapshot"), "SSE delivers initial snapshot");
+
+                    string evJson = LocalApiController.FormatMicroEventJson("charging_started", "dev:1", "ATK A9", "mouse", 65, true);
+                    server.BroadcastMicroEvent(evJson);
+                    string ev2Json = LocalApiController.FormatMicroEventJson("first_adapted", "dev:2", "NuPhy Air75", "keyboard", 90, false);
+                    server.BroadcastMicroEvent(ev2Json);
+
+                    var deadline = DateTime.UtcNow.AddMilliseconds(2500);
+                    while (DateTime.UtcNow < deadline && (!sb.ToString().Contains("charging_started") || !sb.ToString().Contains("first_adapted"))) {
+                        if (stream.DataAvailable) {
+                            int r = stream.Read(buf, 0, buf.Length);
+                            if (r <= 0) break;
+                            sb.Append(Encoding.UTF8.GetString(buf, 0, r));
+                        } else {
+                            Thread.Sleep(25);
+                        }
+                    }
+                    string all = sb.ToString();
+                    Check(all.Contains("event: micro_event"), "SSE emits event: micro_event");
+                    Check(all.Contains("\"type\":\"charging_started\"") && all.Contains("\"charging\":true"), "SSE delivers charging_started payload");
+                    Check(all.Contains("\"type\":\"first_adapted\"") && all.Contains("\"deviceId\":\"dev:2\""), "SSE delivers first_adapted payload");
+                }
+            }
+        }
+        Console.WriteLine("PASS LocalApiServer visualPreferences snapshot and SSE micro_event broadcast");
+    }
+
+    [STAThread]
+    static int Main(string[] args) {
+        Application.EnableVisualStyles();
+        string workDir = args.Length > 0 ? args[0] : Path.Combine(Path.GetTempPath(), "myfinder-b11-tests");
+        Directory.CreateDirectory(workDir);
+        try {
+            TestBackdropSamplerMathAndModes();
+            TestMicroAnimationPhysicsAndMatrixRender();
+            TestDeviceSettingsRoundTripAndLegacyDefaults(workDir);
+            TestPlacementPreviewAndCGradeHook(workDir);
+            TestLocalApiVisualPrefsAndMicroEventSse(workDir);
+        } catch (Exception ex) {
+            failures++;
+            Console.WriteLine("UNHANDLED EXCEPTION: " + ex);
+        }
+        Console.WriteLine(checks + " checks, " + failures + " failed");
+        return failures == 0 ? 0 : 1;
+    }
+}

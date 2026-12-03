@@ -49,8 +49,9 @@ namespace AtkBattery {
         [DataMember(Order=13)] public int BackgroundOpacityPercent = 100;
         [DataMember(Order=14, EmitDefaultValue=false)] public bool ClickThrough;
         [DataMember(Order=15, EmitDefaultValue=false)] public string TransparentTextTone = "auto";
+        [DataMember(Order=16)] public string SurfaceMode = "auto_blend";
         [OnDeserializing] void Defaults(StreamingContext context) {
-            Style="capsule";DockEdge="none";AutoHideOnEdge=true;TopMost=true;FullscreenPolicy="hide";CompactOnMaximized=true;OpacityPercent=96;MaxDevices=3;AnchorXRatio=0.96;AnchorYRatio=0.08;HiddenStyle="handle";BackgroundOpacityPercent=100;TransparentTextTone="auto";
+            Style="capsule";DockEdge="none";AutoHideOnEdge=true;TopMost=true;FullscreenPolicy="hide";CompactOnMaximized=true;OpacityPercent=96;MaxDevices=3;AnchorXRatio=0.96;AnchorYRatio=0.08;HiddenStyle="handle";BackgroundOpacityPercent=100;TransparentTextTone="auto";SurfaceMode="auto_blend";
         }
         public DesktopWidgetSettings Clone(){return (DesktopWidgetSettings)MemberwiseClone();}
         internal void Normalize() {
@@ -61,6 +62,7 @@ namespace AtkBattery {
             OpacityPercent=Math.Max(70,Math.Min(100,OpacityPercent==0?96:OpacityPercent));
             BackgroundOpacityPercent=Math.Max(0,Math.Min(100,BackgroundOpacityPercent));
             TransparentTextTone=AtkBatteryTray.DesktopWidgetGeometry.NormalizeTextTone(TransparentTextTone);
+            SurfaceMode=AtkBatteryTray.BackdropColorSampler.NormalizeSurfaceMode(SurfaceMode);
             MaxDevices=Math.Max(1,Math.Min(MaxAllowedDevices,MaxDevices==0?3:MaxDevices));
             if(Double.IsNaN(AnchorXRatio)||Double.IsInfinity(AnchorXRatio))AnchorXRatio=0.96;
             if(Double.IsNaN(AnchorYRatio)||Double.IsInfinity(AnchorYRatio))AnchorYRatio=0.08;
@@ -86,13 +88,17 @@ namespace AtkBattery {
         [DataMember(Order=2)] public int MaxDevices = 3;
         [DataMember(Order=3, EmitDefaultValue=false)] public int OffsetX;
         [DataMember(Order=4)] public bool HideOfflineDevices = true;
+        [DataMember(Order=5)] public string SurfaceMode = "auto_blend";
+        [DataMember(Order=6)] public int OpacityPercent = 100;
         [OnDeserializing] void Defaults(StreamingContext context) {
-            ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;
+            ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;
         }
         public TaskbarOverlaySettings Clone(){return (TaskbarOverlaySettings)MemberwiseClone();}
         internal void Normalize() {
             MaxDevices=Math.Max(1,Math.Min(MaxAllowedDevices,MaxDevices));
             OffsetX=Math.Max(-1200,Math.Min(0,OffsetX));
+            SurfaceMode=AtkBatteryTray.BackdropColorSampler.NormalizeSurfaceMode(SurfaceMode);
+            OpacityPercent=Math.Max(0,Math.Min(100,OpacityPercent));
         }
     }
     [DataContract]
@@ -197,15 +203,21 @@ namespace AtkBattery {
         [DataMember(Order=46, EmitDefaultValue=false)] public bool FullChargeNotifications;
         [DataMember(Order=47)] public string DeviceSortMode = "manual";
         [DataMember(Order=48, EmitDefaultValue=false)] public bool ChargingNotifications;
+        [DataMember(Order=49)] public string TaskbarOverlayStyle = "native";
+        [DataMember(Order=50)] public string BatterySemanticColorMode = "neutral";
+        [DataMember(Order=51)] public bool EnableMicroAnimations = true;
+        [DataMember(Order=52, EmitDefaultValue=false)] public List<string> KnownAdaptedDeviceIds = new List<string>();
         // Legacy omitted-field migration contract: old JSON files written before TraySource="active",
         // VolumeCollapsed=true, and LowBatteryNotifications=true existed preserve their prior defaults.
         [OnDeserializing] void Defaults(StreamingContext context) {
             Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";LowBatteryNotifications=false;VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;
             CriticalThreshold=10;CriticalBatteryNotifications=true;DevicesOverviewLayout="grid";DeviceSortMode="manual";
+            TaskbarOverlayStyle="native";BatterySemanticColorMode="neutral";EnableMicroAnimations=true;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
             MutedNotificationDeviceIds=new List<string>();DeviceThresholds=new Dictionary<string,int>();
+            KnownAdaptedDeviceIds=new List<string>();
             TrayGroups=new List<TrayGroup>();TrayIconStyle="number";
             DesktopWidget=new DesktopWidgetSettings();
             LocalApi=new LocalApiSettings();
@@ -241,6 +253,10 @@ namespace AtkBattery {
             copy.FullChargeNotifications=FullChargeNotifications;
             copy.DeviceSortMode=DeviceSortMode;
             copy.ChargingNotifications=ChargingNotifications;
+            copy.TaskbarOverlayStyle=TaskbarOverlayStyle;
+            copy.BatterySemanticColorMode=BatterySemanticColorMode;
+            copy.EnableMicroAnimations=EnableMicroAnimations;
+            copy.KnownAdaptedDeviceIds=KnownAdaptedDeviceIds==null?new List<string>():new List<string>(KnownAdaptedDeviceIds);
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -452,6 +468,16 @@ namespace AtkBattery {
             if(!AudioBindings.IsValidCriticalThreshold(settings.CriticalThreshold))settings.CriticalThreshold=10;
             settings.DevicesOverviewLayout=String.Equals(settings.DevicesOverviewLayout,"list",StringComparison.OrdinalIgnoreCase)?"list":"grid";
             settings.DeviceSortMode=String.Equals(settings.DeviceSortMode,"urgent",StringComparison.OrdinalIgnoreCase)?"urgent":"manual";
+            settings.TaskbarOverlayStyle=AtkBatteryTray.MicroAnimationEngine.NormalizeStyle(settings.TaskbarOverlayStyle);
+            settings.BatterySemanticColorMode=AtkBatteryTray.MicroAnimationEngine.NormalizeSemanticMode(settings.BatterySemanticColorMode);
+            if(settings.KnownAdaptedDeviceIds==null)settings.KnownAdaptedDeviceIds=new List<string>();
+            var cleanKnown=new List<string>();
+            var seenKnown=new HashSet<string>(StringComparer.Ordinal);
+            foreach(string rawKnown in settings.KnownAdaptedDeviceIds) {
+                string norm=AudioBindings.NormalizeDevicePreferenceKey(rawKnown);
+                if(norm!=null&&seenKnown.Add(norm)&&cleanKnown.Count<128)cleanKnown.Add(norm);
+            }
+            settings.KnownAdaptedDeviceIds=cleanKnown;
             if(settings.MutedNotificationDeviceIds==null)settings.MutedNotificationDeviceIds=new List<string>();
             var cleanMuted=new List<string>();
             var seenMuted=new HashSet<string>(StringComparer.Ordinal);
