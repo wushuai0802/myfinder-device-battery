@@ -1272,15 +1272,22 @@ namespace AtkBatteryTray {
         internal static string[] CollectIdleKeyboardPhysicalIds(WirelessDevice[] devices,Func<string,DateTime> perDeviceInputUtc,DateTime lastGlobalKeyboardInputUtc,DateTime now,double idleThresholdSeconds=15.0,double maxSkipSeconds=1800.0) {
             if(devices==null||devices.Length==0)return null;
             int wirelessKbCount=0;
+            HashSet<string> sharedWithNonKeyboard=null;
             for(int i=0;i<devices.Length;i++) {
                 var d=devices[i];
-                if(d!=null&&d.Kind=="keyboard"&&!String.IsNullOrEmpty(d.PhysicalId)&&d.SourceQuality!="system_property")wirelessKbCount++;
+                if(d==null||String.IsNullOrEmpty(d.PhysicalId))continue;
+                if(d.Kind=="keyboard"){if(d.SourceQuality!="system_property")wirelessKbCount++;}
+                else{
+                    if(sharedWithNonKeyboard==null)sharedWithNonKeyboard=new HashSet<string>(StringComparer.Ordinal);
+                    sharedWithNonKeyboard.Add(d.PhysicalId);
+                }
             }
             List<string> skip=null;
             HashSet<string> seen=null;
             for(int i=0;i<devices.Length;i++) {
                 var d=devices[i];
                 if(d==null||d.Kind!="keyboard"||String.IsNullOrEmpty(d.PhysicalId))continue;
+                if(sharedWithNonKeyboard!=null&&sharedWithNonKeyboard.Contains(d.PhysicalId))continue;
                 if(d.SourceQuality=="system_property"||d.Charging==true)continue;
                 if(!d.Percent.HasValue||d.ConfirmedTime==DateTime.MinValue)continue;
                 if(maxSkipSeconds>0&&(now-d.ConfirmedTime).TotalSeconds>=maxSkipSeconds)continue;
@@ -2178,7 +2185,7 @@ namespace AtkBatteryTray {
             ThreadPool.QueueUserWorkItem(delegate {
                 var snapshot=genericWorker.HotplugSync(delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,false);});}catch(InvalidOperationException){return;}},parkEmptyReaders);if(disposed)return;
                 try{dispatch.BeginInvoke((MethodInvoker)delegate {
-                    if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;genericChecked=DateTime.UtcNow;
+                    if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;
                     if(epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(snapshot,true,false);
                     UpdateIcon();ContinueWirelessQueue();
                 });}catch(InvalidOperationException){return;}

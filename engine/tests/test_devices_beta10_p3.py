@@ -339,6 +339,24 @@ class TopologyStallBreakerTests(unittest.TestCase):
         finally:
             self.topology._stalled_threads[:] = orig
 
+    def test_open_caps_path_quarantine_isolates_exact_path_without_blocking_sibling_mi(self):
+        mi0 = r"\\?\HID#VID_36B0&PID_3002&MI_00#7&11111111&0&0000"
+        mi1 = r"\\?\HID#VID_36B0&PID_3002&MI_01#7&11111111&0&0000"
+        self.topology.mark_stalled_paths([mi0], now=10.0, cooldown=300.0)
+        self.assertEqual(self.topology.stalled_device_ids(now=20.0), ["path:" + mi0.lower()])
+        self.assertIn(mi0.lower(), self.topology._active_stalled_paths(now=20.0))
+        self.assertNotIn(mi1.lower(), self.topology._active_stalled_paths(now=20.0))
+        # String-stall pair does NOT put MI_01 into path quarantine:
+        self.topology.mark_stalled_devices(["36B0:3002"], now=10.0, cooldown=300.0)
+        self.assertIn((0x36B0, 0x3002), self.topology._active_stalled_pairs(now=20.0))
+        self.assertNotIn(mi1.lower(), self.topology._active_stalled_paths(now=20.0))
+        # Unplugging MI_00 while MI_01 remains drops only MI_00 path quarantine:
+        self.topology.prune_absent_stalled([mi1])
+        self.assertEqual(self.topology._active_stalled_paths(now=20.0), set())
+        self.assertIn((0x36B0, 0x3002), self.topology._active_stalled_pairs(now=20.0))
+        self.topology.prune_absent_stalled([])
+        self.assertEqual(self.topology._active_stalled_pairs(now=20.0), set())
+
 
 if __name__ == "__main__":
     unittest.main()

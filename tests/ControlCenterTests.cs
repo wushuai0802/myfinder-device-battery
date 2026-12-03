@@ -1660,6 +1660,17 @@ static class ControlCenterTests {
         Check(skip != null && skip.Length == 1 && skip[0] == idleKbPid,
             "CollectIdleKeyboardPhysicalIds skips idle non-charging 2.4G keyboard after 15s even when another keyboard is typing");
 
+        // Combo receiver shared by keyboard + mouse (e.g. Logitech Unifying/Bolt or Razer HyperSpeed) must NEVER be skipped
+        string comboPid = "device-666666666666666666666666";
+        var comboDevs = new[] {
+            new WirelessDevice { Id = "combo-kb", Kind = "keyboard", PhysicalId = comboPid, Percent = 80, ConfirmedAtUtc = now.AddSeconds(-45).ToString("o"), SourceQuality = "device_reply", Charging = false },
+            new WirelessDevice { Id = "combo-ms", Kind = "mouse", PhysicalId = comboPid, Percent = 65, ConfirmedAtUtc = now.AddSeconds(-10).ToString("o"), SourceQuality = "device_reply", Charging = false }
+        };
+        var skipCombo = TrayContext.CollectIdleKeyboardPhysicalIds(comboDevs, delegate(string pid) {
+            return now.AddSeconds(-120);
+        }, now.AddSeconds(-120), now);
+        Check(skipCombo == null, "CollectIdleKeyboardPhysicalIds never skips combo receiver shared with non-keyboard mouse/headset");
+
         // Max skip TTL (30 min): stale keyboard eventually probes once to detect silent power-off
         var staleKb = new[] {
             new WirelessDevice { Id = "kb-stale", Kind = "keyboard", PhysicalId = idleKbPid, Percent = 80, ConfirmedAtUtc = now.AddMinutes(-31).ToString("o"), SourceQuality = "device_reply", Charging = false }

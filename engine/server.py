@@ -1571,6 +1571,38 @@ class BatteryEngine:
             self.close()
             return self._snapshot(request_id, generation)
 
+    def _prune_stalled_topology(self, paths):
+        if paths is None or not self._stalled_topology:
+            return
+        lower_paths = {p.lower() for p in paths if isinstance(p, str)}
+        for tag in list(self._stalled_topology):
+            if tag.startswith("path:"):
+                if tag[5:] not in lower_paths:
+                    self._stalled_topology.pop(tag, None)
+            else:
+                vid_s, _, pid_s = tag.partition(":")
+                token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
+                if not any(token in p for p in lower_paths):
+                    self._stalled_topology.pop(tag, None)
+
+    def _record_stalled_topology(self, stalled, paths):
+        if not isinstance(stalled, list) or not stalled:
+            return
+        until = time.monotonic() + 300.0
+        lower_paths = {p.lower() for p in paths if isinstance(p, str)} if paths is not None else None
+        for tag in stalled:
+            if not isinstance(tag, str):
+                continue
+            if tag.startswith("path:") and 6 <= len(tag) <= 520:
+                norm = tag[5:].strip().lower()
+                if norm and (lower_paths is None or norm in lower_paths):
+                    self._stalled_topology["path:" + norm] = until
+            elif re.fullmatch(r"[0-9A-F]{4}:[0-9A-F]{4}", tag):
+                vid_s, _, pid_s = tag.partition(":")
+                token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
+                if lower_paths is None or any(token in p for p in lower_paths):
+                    self._stalled_topology[tag] = until
+
     def _isolated_poll(self, force, device_id, request_id, generation, progress, physical_id=None, wait_bluetooth=False,
                        skip_idle_physical_ids=None):
         from isolation import IsolationError
@@ -1587,12 +1619,7 @@ class BatteryEngine:
         if paths != self._bluetooth_paths:
             self._bluetooth_paths = paths
             self._bluetooth_empty_polls = 0
-            if paths is not None and self._stalled_topology:
-                for tag in list(self._stalled_topology):
-                    vid_s, _, pid_s = tag.partition(":")
-                    token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
-                    if not any(token in p for p in paths):
-                        self._stalled_topology.pop(tag, None)
+            self._prune_stalled_topology(paths)
         if physical_id is None:
             self.native_mouse = False if self.package_smoke else None if paths is None else any("vid_373b&pid_1278" in p for p in paths)
         deadline = time.monotonic() + MAX_ROUND_SECONDS
@@ -1719,14 +1746,7 @@ class BatteryEngine:
                         if not isinstance(inventory, list) or len(inventory) > 512:
                             raise IsolationError("invalid_response")
                         stalled = result.get("stalledDevices") or []
-                        if isinstance(stalled, list):
-                            until = time.monotonic() + 300.0
-                            for tag in stalled:
-                                if isinstance(tag, str) and re.fullmatch(r"[0-9A-F]{4}:[0-9A-F]{4}", tag):
-                                    vid_s, _, pid_s = tag.partition(":")
-                                    token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
-                                    if paths is None or any(token in p for p in paths):
-                                        self._stalled_topology[tag] = until
+                        self._record_stalled_topology(stalled, paths)
                         inventory = [d for d in inventory if (d.get("vendor_id"), d.get("product_id")) not in NATIVE]
                         if full_round:
                             full_inventory = inventory
@@ -1924,12 +1944,7 @@ class BatteryEngine:
         if paths != self._bluetooth_paths:
             self._bluetooth_paths = paths
             self._bluetooth_empty_polls = 0
-            if paths is not None and self._stalled_topology:
-                for tag in list(self._stalled_topology):
-                    vid_s, _, pid_s = tag.partition(":")
-                    token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
-                    if not any(token in p for p in paths):
-                        self._stalled_topology.pop(tag, None)
+            self._prune_stalled_topology(paths)
         self.native_mouse = any("vid_373b&pid_1278" in p for p in paths)
         free_slots = [idx for idx in range(len(self.children)) if idx != self._bluetooth_slot]
         if not free_slots:
@@ -1948,14 +1963,7 @@ class BatteryEngine:
             if not isinstance(inventory, list) or len(inventory) > 512:
                 raise IsolationError("invalid_response")
             stalled = topology.get("stalledDevices") or []
-            if isinstance(stalled, list):
-                until = time.monotonic() + 300.0
-                for tag in stalled:
-                    if isinstance(tag, str) and re.fullmatch(r"[0-9A-F]{4}:[0-9A-F]{4}", tag):
-                        vid_s, _, pid_s = tag.partition(":")
-                        token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
-                        if any(token in p for p in paths):
-                            self._stalled_topology[tag] = until
+            self._record_stalled_topology(stalled, paths)
         except Exception:
             self._failure("topology", "topology", "read_failed")
             snap = self._snapshot(request_id, generation)
