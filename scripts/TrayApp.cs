@@ -350,7 +350,7 @@ namespace AtkBatteryTray {
         internal bool IsDraggingSessionVolume {get{return !IsDisposed&&draggingSessionVolume;}}
         internal void ClearSessionPreview(){if(draggingSessionVolume)CancelPointerInteraction();else{navigation.SessionVolumePreviewKey=null;navigation.SessionVolumePreviewValue=-1;}}
         internal string CurrentPage {get{return navigation.Page.ToString();}}
-        void Back() {pageStartHeight=targetSize.Height;keyboardFocus=navigation.Back();keyboardFocusKey=navigation.ReturnedFocusKey;SyncAudioScope();StartPageMotion();var controls=ControlsForPage();ReconcileKeyboardFocus(controls);if(navigation.Page==PopupPage.Main&&VisualDesign.GridLayout&&keyboardFocusKey!=null)FocusControl(PopupPages.FindStable(controls,keyboardFocusKey));}
+        void Back() {pageStartHeight=targetSize.Height;int returnedFocus=navigation.Back();string returnedKey=navigation.ReturnedFocusKey;SyncAudioScope();StartPageMotion();var controls=ControlsForPage();if(keyboardFocusVisible){keyboardFocus=returnedFocus;keyboardFocusKey=returnedKey;ReconcileKeyboardFocus(controls);if(navigation.Page==PopupPage.Main&&VisualDesign.GridLayout&&keyboardFocusKey!=null)FocusControl(PopupPages.FindStable(controls,keyboardFocusKey));}else{keyboardFocus=-1;keyboardFocusKey=null;}}
         void StartPageMotion(){CancelPointerInteraction();hoverAction=-1;hoverStage=-1;hoverAudio=-1;hoverRefresh=false;hoverSettings=false;HidePointerTip();pageProgress=PopupPages.Reduced?1:0;pageClock.Restart();if(pageProgress==0)pageAnimation.Start();UpdateLayoutSize();Invalidate();}
         void PerformAction(PopupControl control) {
             if(control==null||!control.Enabled||control.Information)return;
