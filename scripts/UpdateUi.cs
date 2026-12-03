@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Globalization;
@@ -16,7 +17,7 @@ namespace AtkBatteryTray {
         internal readonly string Version;
         readonly ThemedButton install,skip,cancel,changeLocation;
         readonly Label status;readonly ThemedProgress progress;readonly ThemedSection statusArea;
-        readonly ThemedSection versionCard,locationCard;readonly Label title,current,next,locationTitle,locationPath;readonly FlowLayoutPanel versions;
+        readonly ThemedSection versionCard,locationCard;readonly Label title,current,next,summaryTitle,summaryText,locationTitle,locationPath;readonly FlowLayoutPanel versions;
         readonly ToolTip tips=new ToolTip();
         readonly string currentInstallDirectory,defaultStatusText;
         readonly bool isStableInstall,portableInstallMode;
@@ -38,6 +39,8 @@ namespace AtkBatteryTray {
             validateDirectory=directoryValidator;
             bool canInstall=stable||portableInstallMode;
             bool showLocation=canInstall&&!String.IsNullOrWhiteSpace(SelectedInstallDirectory);
+            string[] summaryItems=ExtractFriendlySummary(release.Body);
+            bool showSummary=summaryItems.Length>0;
             Text="MyFinder 设备电量 · 软件更新";StartPosition=FormStartPosition.CenterScreen;ShowInTaskbar=true;
             FormBorderStyle=FormBorderStyle.Sizable;
             ClientSize=new Size(480,showLocation?460:404);
@@ -47,14 +50,25 @@ namespace AtkBatteryTray {
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             int rowIndex=0;
             versionCard=new ThemedSection(Theme) {Name="VersionCard",Dock=DockStyle.Fill,Height=54};
-            var versionLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty};
+            var versionLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=showSummary?4:2,Margin=Padding.Empty};
+            versionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             versionLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));versionLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            if(showSummary){versionLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));versionLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));}
             bool beta=release.Prerelease||UpdateVersion.Parse(release.Version).IsBeta;
             title=Caption(cached?(beta?"已缓存测试版":"已缓存版本"):(beta?"发现新测试版":"发现新版本"),true);title.Name="UpdateTitle";title.Margin=Padding.Empty;versionLayout.Controls.Add(title,0,0);
             versions=new FlowLayoutPanel {Dock=DockStyle.Fill,AutoSize=true,WrapContents=false,Margin=new Padding(0,4,0,0)};
             current=Caption("当前 "+AppRuntime.Version+" → ");current.Margin=Padding.Empty;
             next=Caption(release.Version);next.Name="NewVersion";next.ForeColor=Theme.Accent;next.Margin=Padding.Empty;
-            versions.Controls.AddRange(new Control[]{current,next});versionLayout.Controls.Add(versions,0,1);versionCard.Controls.Add(versionLayout);layout.Controls.Add(versionCard,0,rowIndex++);
+            versions.Controls.AddRange(new Control[]{current,next});versionLayout.Controls.Add(versions,0,1);
+            if(showSummary){
+                summaryTitle=Caption("本次更新重点",false,false,true);summaryTitle.Name="UpdateSummaryTitle";summaryTitle.Margin=new Padding(0,10,0,0);
+                var summaryBullets=new string[summaryItems.Length];
+                for(int i=0;i<summaryItems.Length;i++)summaryBullets[i]="• "+summaryItems[i];
+                summaryText=Caption(String.Join(Environment.NewLine,summaryBullets),false,false);
+                summaryText.Name="UpdateSummary";summaryText.Dock=DockStyle.Fill;summaryText.Margin=new Padding(0,4,0,0);
+                versionLayout.Controls.Add(summaryTitle,0,2);versionLayout.Controls.Add(summaryText,0,3);
+            }
+            versionCard.Controls.Add(versionLayout);layout.Controls.Add(versionCard,0,rowIndex++);
             if(showLocation){
                 locationCard=new ThemedSection(Theme) {Name="InstallLocationCard",Dock=DockStyle.Fill,Height=48};
                 var locLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=2,Margin=Padding.Empty};
@@ -88,8 +102,8 @@ namespace AtkBatteryTray {
             skip.Anchor=AnchorStyles.Left;buttons.Controls.Add(skip,0,0);buttons.Controls.Add(cancel,1,0);buttons.Controls.Add(install,2,0);
             layout.Controls.Add(buttons,0,rowIndex);Controls.Add(layout);AcceptButton=install;CancelButton=cancel;ActiveControl=install;
             if(showLocation)RefreshLocationUi();
-            Func<int> surrounding=delegate{SizeStatus();return versionCard.Height+versionCard.Margin.Vertical+(locationCard!=null?locationCard.Height+locationCard.Margin.Vertical:0)+statusArea.Height+statusArea.Margin.Vertical+section.Padding.Vertical+section.Margin.Vertical;};
-            ConfigureLayout(layout,buttons,delegate(int width){return surrounding()+2*notes.LineHeight+4;},delegate(int width){return surrounding()+notes.PreferredNotesHeight(width-section.Padding.Horizontal);});
+            Func<int,int> surrounding=delegate(int width){SizeStatus(width);return versionCard.Height+versionCard.Margin.Vertical+(locationCard!=null?locationCard.Height+locationCard.Margin.Vertical:0)+statusArea.Height+statusArea.Margin.Vertical+section.Padding.Vertical+section.Margin.Vertical;};
+            ConfigureLayout(layout,buttons,delegate(int width){return surrounding(width)+2*notes.LineHeight+4;},delegate(int width){return surrounding(width)+notes.PreferredNotesHeight(width-section.Padding.Horizontal);});
             notes.TextChanged+=delegate{FitToWorkingArea(false);};
             Shown+=delegate{notes.Select(0,0);FocusAction(handedOff?null:downloading?cancel:install);};
             install.Click+=delegate{if(InstallRequested!=null)InstallRequested();};
@@ -129,6 +143,32 @@ namespace AtkBatteryTray {
             status.Text=ReadyStatusText();
             if(InstallDirectoryChanged!=null)InstallDirectoryChanged(normalized);
         }
+        internal static string[] ExtractFriendlySummary(string releaseNotes,int maxLines=3){
+            if(maxLines<=0||String.IsNullOrWhiteSpace(releaseNotes))return new string[0];
+            var lines=UpdateText.Notes(releaseNotes).Replace("\r\n","\n").Replace('\r','\n').Split('\n');
+            var result=new List<string>();
+            var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool inCodeBlock=false;
+            for(int i=0;i<lines.Length&&result.Count<maxLines;i++){
+                string trimmed=lines[i].Trim();
+                if(trimmed.StartsWith("```",StringComparison.Ordinal)||trimmed.StartsWith("~~~",StringComparison.Ordinal)){inCodeBlock=!inCodeBlock;continue;}
+                if(inCodeBlock||trimmed.Length==0)continue;
+                if(trimmed.StartsWith("<!--",StringComparison.Ordinal)||Regex.IsMatch(trimmed,@"\A[-*_]{3,}\z"))continue;
+                if(Regex.IsMatch(trimmed,@"\A\|(?:\s*:?-{2,}:?\s*\|)+\z"))continue;
+                string afterHash=trimmed.TrimStart('#');
+                if(afterHash.Length<trimmed.Length&&(afterHash.Length==0||afterHash[0]==' '||afterHash[0]=='\t'))continue;
+                if(trimmed.IndexOf("SHA-256",StringComparison.OrdinalIgnoreCase)>=0||trimmed.IndexOf("SHA256",StringComparison.OrdinalIgnoreCase)>=0||Regex.IsMatch(trimmed,@"\b[0-9a-fA-F]{64}\b"))continue;
+                string clean=Regex.Replace(trimmed,@"\A(?:>\s*)+","");
+                clean=Regex.Replace(clean,@"\A(?:[-*+•]\s+|\d+\.\s+)","");
+                clean=Regex.Replace(clean,@"\[([^\]]+)\]\([^)\r\n]+\)","$1");
+                clean=clean.Replace("**","").Replace("__","").Replace("`","");
+                clean=Regex.Replace(clean,@"\s{2,}"," ").Trim();
+                if(clean.Length<2||Regex.IsMatch(clean,@"\Ahttps?://\S+\z",RegexOptions.IgnoreCase))continue;
+                if(clean.Length>90)clean=clean.Substring(0,89).TrimEnd()+"…";
+                if(seen.Add(clean))result.Add(clean);
+            }
+            return result.ToArray();
+        }
         // The notes box is plain text: show GitHub's Markdown headings, bold and code marks as
         // readable text instead of raw symbols.
         internal static string Notes(string text){
@@ -142,9 +182,14 @@ namespace AtkBatteryTray {
             }
             return String.Join(Environment.NewLine,lines);
         }
-        void SizeStatus(){
+        void SizeStatus(int width){
             float scale=DialogDpi.Scale(this);
-            versionCard.Height=Math.Max((int)Math.Round(54*scale),versionCard.Padding.Vertical+title.PreferredHeight+versions.Margin.Vertical+Math.Max(current.PreferredHeight,next.PreferredHeight));
+            int versionHeight=versionCard.Padding.Vertical+title.PreferredHeight+versions.Margin.Vertical+Math.Max(current.PreferredHeight,next.PreferredHeight);
+            if(summaryTitle!=null&&summaryText!=null){
+                int summaryWidth=Math.Max(1,width);
+                versionHeight+=summaryTitle.Margin.Vertical+summaryTitle.PreferredHeight+summaryText.Margin.Vertical+summaryText.GetPreferredSize(new Size(summaryWidth,0)).Height;
+            }
+            versionCard.Height=Math.Max((int)Math.Round(54*scale),versionHeight);
             if(locationCard!=null){
                 int textHeight=locationTitle.PreferredHeight+locationPath.Margin.Vertical+locationPath.Font.Height;
                 locationCard.Height=Math.Max((int)Math.Round(48*scale),locationCard.Padding.Vertical+Math.Max(textHeight,changeLocation.Height));
@@ -153,7 +198,7 @@ namespace AtkBatteryTray {
             status.Padding=new Padding(0,0,0,gap);
             statusArea.Height=statusArea.Padding.Vertical+status.Font.Height+(progressShown?progress.Height+gap:0);
         }
-        void ShowProgress(bool visible){progressShown=visible;progress.Visible=visible;SizeStatus();FitToWorkingArea(false);}
+        void ShowProgress(bool visible){progressShown=visible;progress.Visible=visible;SizeStatus(Math.Max(1,ClientSize.Width-Padding.Horizontal));FitToWorkingArea(false);}
         void FocusAction(Control action){
             ActiveControl=action!=null&&action.Enabled?action:null;
             if(!ContainsFocus)return;

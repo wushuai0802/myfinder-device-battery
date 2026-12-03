@@ -13,6 +13,15 @@ ROOT = Path(__file__).resolve().parents[1]
 MAX_CS_EMPTY_CATCH = 151
 MAX_PY_BROAD_EXCEPT_SILENT = 64
 MAX_PROVIDER_RAW_HID_DEVICE = 91
+REQUIRED_THIRD_PARTY_ATTRIBUTIONS = (
+    "HaloBattery",
+    "HeadsetControl",
+    "BrimDeck",
+    "g-helper",
+    "battery-hub",
+)
+CATALOG_START = "<!-- BEGIN GENERATED COMPATIBILITY CATALOG -->"
+CATALOG_END = "<!-- END GENERATED COMPATIBILITY CATALOG -->"
 
 PASSIVE_READ_ONLY_PROVIDERS = frozenset({
     "rapoo",
@@ -235,11 +244,85 @@ def check_provider_stdout_clean(errors: list[str]) -> int:
     return raw_hid_total
 
 
+def check_third_party_notices(errors: list[str]) -> int:
+    notices_path = ROOT / "THIRD_PARTY_NOTICES.md"
+    if not notices_path.is_file():
+        errors.append("THIRD_PARTY_NOTICES.md is missing")
+        return 0
+    text = notices_path.read_text(encoding="utf-8", errors="replace")
+    present = 0
+    for name in REQUIRED_THIRD_PARTY_ATTRIBUTIONS:
+        if name in text:
+            present += 1
+        else:
+            errors.append(f"THIRD_PARTY_NOTICES.md: missing required upstream attribution '{name}'")
+    return present
+
+
+def check_compatibility_catalog_sync(errors: list[str]) -> int:
+    compat_path = ROOT / "engine" / "compatibility.json"
+    docs_path = ROOT / "docs" / "compatibility.md"
+    if not compat_path.is_file():
+        errors.append("engine/compatibility.json is missing")
+        return 0
+    if not docs_path.is_file():
+        errors.append("docs/compatibility.md is missing")
+        return 0
+    data = json.loads(compat_path.read_text(encoding="utf-8"))
+    native_profiles = data.get("nativeProfiles", [])
+    readers = data.get("readers", [])
+    observed_unsupported = data.get("observedUnsupported", [])
+    expected_entries = native_profiles + readers + observed_unsupported
+
+    docs_text = docs_path.read_text(encoding="utf-8", errors="replace")
+    if docs_text.count(CATALOG_START) != 1 or docs_text.count(CATALOG_END) != 1:
+        errors.append("docs/compatibility.md: missing or duplicate generated catalog markers")
+        return len(readers)
+    start_idx = docs_text.index(CATALOG_START)
+    end_idx = docs_text.index(CATALOG_END)
+    if end_idx <= start_idx:
+        errors.append("docs/compatibility.md: invalid generated catalog marker order")
+        return len(readers)
+
+    section = docs_text[start_idx + len(CATALOG_START) : end_idx]
+    table_rows: list[str] = []
+    for raw_line in section.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("|"):
+            continue
+        if line.startswith("| 项目 |") or line.startswith("| --- |"):
+            continue
+        table_rows.append(line)
+
+    if len(table_rows) != len(expected_entries):
+        errors.append(
+            f"docs/compatibility.md catalog row count ({len(table_rows)}) does not match "
+            f"engine/compatibility.json ({len(expected_entries)}: "
+            f"nativeProfiles={len(native_profiles)}, readers={len(readers)}, "
+            f"observedUnsupported={len(observed_unsupported)}); run python engine/catalog.py --sync-docs"
+        )
+        return len(readers)
+
+    for idx, (entry, row) in enumerate(zip(expected_entries, table_rows), 1):
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        row_name = cells[0] if cells else ""
+        expected_name = str(entry.get("name", "")).strip()
+        if row_name != expected_name:
+            errors.append(
+                f"docs/compatibility.md row {idx} name '{row_name}' differs from "
+                f"engine/compatibility.json '{expected_name}'; run python engine/catalog.py --sync-docs"
+            )
+            break
+    return len(readers)
+
+
 def main() -> int:
     errors: list[str] = []
     check_release_version(errors)
     cs_count, py_count = check_exception_baselines(errors)
     raw_hid_count = check_provider_stdout_clean(errors)
+    notices_ok = check_third_party_notices(errors)
+    catalog_readers = check_compatibility_catalog_sync(errors)
     if errors:
         for item in errors:
             print(f"HYGIENE FAIL: {item}", file=sys.stderr)
@@ -247,7 +330,9 @@ def main() -> int:
     print(
         f"HYGIENE OK: release.json aligned, cs_empty_catch={cs_count}/{MAX_CS_EMPTY_CATCH}, "
         f"py_silent_except={py_count}/{MAX_PY_BROAD_EXCEPT_SILENT}, "
-        f"raw_hid_device={raw_hid_count}/{MAX_PROVIDER_RAW_HID_DEVICE}, provider_prints=0"
+        f"raw_hid_device={raw_hid_count}/{MAX_PROVIDER_RAW_HID_DEVICE}, provider_prints=0, "
+        f"third_party_notices={notices_ok}/{len(REQUIRED_THIRD_PARTY_ATTRIBUTIONS)}, "
+        f"catalog_readers={catalog_readers}"
     )
     return 0
 

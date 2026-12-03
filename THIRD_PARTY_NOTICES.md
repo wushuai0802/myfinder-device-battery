@@ -100,3 +100,8 @@ references [MoFeng2223/BrimDeck](https://github.com/MoFeng2223/BrimDeck)
 (Apache-2.0) for user-facing compact forms, four-edge docking, and fullscreen/
 maximized auto-hide behaviour, and is independently implemented in WinForms and
 Win32 without copying WPF source code.
+
+## Additional Clean-Room Protocol References
+
+- **[Sapd/HeadsetControl](https://github.com/Sapd/HeadsetControl)**（`GPL-3.0`）：仅参考公开 HID 协议事实，由本项目以 Python/C# 独立 Clean-Room 实现，未复制、链接或分发任何上游代码（涵盖如 Astro A50、Audeze Maxwell、EPOS H3PRO Hybrid、HyperX Cloud II Wireless、Logitech G522 / PRO X 2 / PRO X 3 LIGHTSPEED 等耳机协议参考，详见 `docs/upstream-licenses.md` 与 `engine/upstream-protocols.md`）。
+- **`battery-hub`**（`MIT`，[battery-hub/battery-hub](https://github.com/battery-hub/battery-hub)）：部分国产键鼠协议事实交叉核对了社区 MIT 许可项目 `battery-hub` 的公开记录，由本项目独立实现并受限于运行时描述符证明与只读防火墙（对应来源标注保留在 `engine/families/builtin/` 各方案族 JSON 文件中）。
