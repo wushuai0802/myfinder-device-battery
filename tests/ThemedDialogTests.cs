@@ -278,7 +278,7 @@ static class ThemedDialogTests {
                         Check(description.RectangleToScreen(description.ClientRectangle).Contains(remaining.RectangleToScreen(remaining.ClientRectangle)),"count prompt stays in the description card");
                         var card=Find<Control>(dialog,"FeedbackDiagnosticsCard");
                         var leaves=new List<Control>();foreach(var control in VisibleTree(card))if(control.Controls.Count==0)leaves.Add(control);
-                        Check(leaves.Count==2&&leaves.Contains(Find<Control>(dialog,"IncludeDiagnostics"))&&leaves.Contains(Find<Control>(dialog,"ViewDiagnostics")),"diagnostic card has only switch and preview leaves");
+                        Check(leaves.Count==4&&leaves.Contains(Find<Control>(dialog,"IncludeDiagnostics"))&&leaves.Contains(Find<Control>(dialog,"ViewDiagnostics"))&&leaves.Contains(Find<Control>(dialog,"IncludeAdaptationEvidence"))&&leaves.Contains(Find<Control>(dialog,"ViewAdaptationEvidence")),"diagnostic card has diagnostics and adaptation evidence switches and preview leaves");
                         if(fontSize=="normal"&&scale==1f&&width==0)foreach(var control in VisibleTree(dialog))if(control.Name=="FeedbackRemaining"||Ancestor(card,control))Console.WriteLine(ControlPath(control)+" bounds="+dialog.RectangleToClient(control.RectangleToScreen(control.ClientRectangle)));
                     }
                     var update=dialog as UpdateDialog;if(update!=null){update.Downloading();Application.DoEvents();NoOverlap(dialog);update.Finished("已取消更新。");Application.DoEvents();NoOverlap(dialog);}

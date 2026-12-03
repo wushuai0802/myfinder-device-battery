@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 import tempfile
 import unicodedata
 
@@ -276,6 +277,128 @@ def collect_inventory(api, vid=None, pid=None):
     return {"schema": 1, "filter": {"vid": vid, "pid": pid}, "interfaces": interfaces}
 
 
+def parse_priority_vid_pids(raw):
+    result = set()
+    if not raw:
+        return result
+    tokens = raw.split(",") if isinstance(raw, str) else raw
+    for token in tokens:
+        text = str(token or "").strip().upper()
+        if re.fullmatch(r"[0-9A-F]{4}:[0-9A-F]{4}", text):
+            result.add(text)
+    return result
+
+
+def _is_vendor_page(page_hex):
+    if not page_hex:
+        return False
+    try:
+        return int(str(page_hex), 16) >= 0xFF00
+    except ValueError:
+        return False
+
+
+def _interface_priority_key(row, priority_set):
+    vid = (row.get("vid") or "").upper()
+    pid = (row.get("pid") or "").upper()
+    page = (row.get("usagePage") or "").upper()
+    in_priority = f"{vid}:{pid}" in priority_set if (vid and pid) else False
+    is_vendor = _is_vendor_page(page)
+    is_standard = page in ("0001", "0007", "000C", "")
+    if in_priority and is_vendor:
+        tier = 0
+    elif in_priority:
+        tier = 1
+    elif is_vendor:
+        tier = 2
+    elif not is_standard:
+        tier = 3
+    else:
+        tier = 4
+    return (tier, vid, pid, row.get("mi") or "", row.get("col") or "", page, row.get("usage") or "")
+
+
+def _compact_report_token(report):
+    kind = (report.get("type") or "?")[0].lower()
+    rid = report.get("reportId") or "00"
+    rlen = report.get("reportByteLength")
+    mlen = report.get("minimumReportByteLength")
+    basis = report.get("lengthBasis") or ""
+    r_str = "-" if rlen is None else str(rlen)
+    m_str = "-" if mlen is None else str(mlen)
+    return f"{kind}:{rid}={r_str}/{m_str}" + (f"({basis})" if basis else "")
+
+
+def _compact_interface(row):
+    item = {}
+    for src, dst in (
+        ("vid", "vid"),
+        ("pid", "pid"),
+        ("mi", "mi"),
+        ("col", "col"),
+        ("version", "ver"),
+        ("usagePage", "up"),
+        ("usage", "u"),
+    ):
+        val = row.get(src)
+        if val:
+            item[dst] = str(val).upper()
+    for src, dst in (("product", "prod"), ("manufacturer", "mfr")):
+        val = row.get(src)
+        if val:
+            cleaned = clean_field(str(val))
+            if cleaned:
+                item[dst] = cleaned
+    lengths = [row.get(kind + "ReportByteLength") for kind in REPORT_TYPES]
+    if any(v is not None for v in lengths):
+        item["len"] = [0 if v is None else int(v) for v in lengths]
+    reports = row.get("reports") or []
+    if reports:
+        item["rep"] = [_compact_report_token(r) for r in reports]
+    errors = row.get("errors") or []
+    if errors:
+        item["err"] = [str(e) for e in errors]
+    return item
+
+
+def build_compact_inventory(inventory, *, max_chars=14000, priority_vid_pids=None):
+    """Build deterministic prioritized compact JSON strictly within max_chars."""
+    budget = max(0, int(max_chars))
+    priority_set = parse_priority_vid_pids(priority_vid_pids)
+    raw_interfaces = list((inventory or {}).get("interfaces") or [])
+    total = len(raw_interfaces)
+    ordered = sorted(raw_interfaces, key=lambda r: _interface_priority_key(r, priority_set))
+
+    def dump(items):
+        envelope = {
+            "schema": 1,
+            "compact": True,
+            "total": total,
+            "included": len(items),
+            "omitted": total - len(items),
+            "interfaces": items,
+        }
+        return envelope, json.dumps(envelope, ensure_ascii=False, separators=(",", ":"))
+
+    empty_env, empty_text = dump([])
+    if budget < len(empty_text):
+        return empty_env, ""
+
+    included = []
+    best_env, best_text = empty_env, empty_text
+    for row in ordered:
+        candidate = _compact_interface(row)
+        included.append(candidate)
+        env, text = dump(included)
+        if len(text) <= budget:
+            best_env, best_text = env, text
+        else:
+            included.pop()
+            # Keep scanning later smaller entries? Stop to preserve deterministic priority prefix.
+            break
+    return best_env, best_text
+
+
 def hex_word(value):
     if not re.fullmatch(r"(?:0x)?[0-9a-f]{1,4}", value, re.IGNORECASE):
         raise argparse.ArgumentTypeError("expected a hexadecimal VID or PID")
@@ -303,12 +426,31 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vid", type=hex_word)
     parser.add_argument("--pid", type=hex_word)
-    parser.add_argument("--out", type=Path, required=True)
+    dest = parser.add_mutually_exclusive_group(required=True)
+    dest.add_argument("--out", type=Path)
+    dest.add_argument("--stdout", action="store_true")
+    parser.add_argument("--compact", action="store_true")
+    parser.add_argument("--max-chars", type=int, default=14000)
+    parser.add_argument("--priority", type=str, default=None)
     args = parser.parse_args()
     if os.name != "nt":
         parser.error("Windows SetupAPI is required.")
-    data_directory = Path(os.environ["LOCALAPPDATA"]) / "MyFinderDeviceBattery"
     try:
+        if args.stdout:
+            inventory = collect_inventory(WindowsInventory(), args.vid, args.pid)
+            if args.compact:
+                _, text = build_compact_inventory(
+                    inventory,
+                    max_chars=max(256, args.max_chars),
+                    priority_vid_pids=args.priority,
+                )
+            else:
+                text = json.dumps(inventory, indent=2, ensure_ascii=False)
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
+            print(text, flush=True)
+            return
+        data_directory = Path(os.environ["LOCALAPPDATA"]) / "MyFinderDeviceBattery"
         target = output_target(args.out, data_directory)
         inventory = collect_inventory(WindowsInventory(), args.vid, args.pid)
         save_inventory(target, inventory)

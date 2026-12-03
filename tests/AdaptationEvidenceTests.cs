@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using AtkBattery;
 using AtkBatteryTray;
 
@@ -43,6 +45,32 @@ static class AdaptationEvidenceTests {
             Check(!start.UseShellExecute && start.CreateNoWindow, "The exporter uses a direct hidden process.");
             Check(start.Arguments == "-I -B \"" + script + "\" --out \"" + output + "\"", "Exact argument list with spaces and Unicode.");
             Check(!File.Exists(output), "Constructing the command produces no file.");
+
+            var compactStart = AdaptationEvidence.CreateCompactStartInfo(install, 12000, new[] { "3554:fa09", "bad-token", "05ac:024f", "3554:FA09" });
+            Check(compactStart.RedirectStandardOutput && compactStart.StandardOutputEncoding == Encoding.UTF8 && !compactStart.UseShellExecute && compactStart.CreateNoWindow, "Compact collector redirects UTF-8 stdout without window.");
+            Check(compactStart.Arguments == "-I -B \"" + script + "\" --stdout --compact --max-chars 12000 --priority 3554:FA09,05AC:024F", "Compact start info filters, deduplicates, and formats priority VID:PIDs.");
+
+            // Value-only JSON sanitization preserves keys like "pid" while redacting paths, serials, MACs, and UUIDs
+            string leaky = "{\"schema\":1,\"compact\":true,\"total\":1,\"included\":1,\"omitted\":0,\"interfaces\":[{\"vid\":\"05AC\",\"pid\":\"024F\",\"up\":\"FF13\",\"prod\":\"INFI75 SN: UNIT-999 C:\\\\Users\\\\alice\\\\a.txt AA:BB:CC:DD:EE:FF 12345678-1234-1234-1234-1234567890ab\"}]}";
+            string sanitized = AdaptationEvidence.SanitizeCompactJson(leaky);
+            Check(sanitized.Contains("\"pid\":\"024F\"") && sanitized.Contains("\"vid\":\"05AC\"") && !sanitized.Contains("UNIT-999") && !sanitized.Contains("alice") && !sanitized.Contains("AA:BB:CC:DD:EE:FF") && !sanitized.Contains("12345678-1234"), "SanitizeCompactJson preserves JSON keys and redacts leaked secrets/paths/MACs/UUIDs.");
+
+            // Hard 20,000-char bound with priority interface pruning while preserving base report
+            var sbBig = new StringBuilder("{\"schema\":1,\"compact\":true,\"total\":120,\"included\":120,\"omitted\":0,\"interfaces\":[");
+            for (int i = 0; i < 120; i++) {
+                if (i > 0) sbBig.Append(',');
+                sbBig.Append("{\"vid\":\"3554\",\"pid\":\"FA").Append(i.ToString("X2")).Append("\",\"up\":\"FF02\",\"u\":\"0002\",\"prod\":\"Priority Device ").Append(i).Append(" ").Append(new string('X', 160)).Append("\"}");
+            }
+            sbBig.Append("]}");
+            string bigBase = "BASE-HEADER\r\n" + new string('B', 7500);
+            string combined = AdaptationEvidence.CombineDiagnostics(bigBase, true, sbBig.ToString(), true, 20000);
+            Check(combined != null && combined.Length <= 20000 && combined.StartsWith(bigBase, StringComparison.Ordinal), "Combined diagnostics strictly respect 20,000-char hard limit and preserve base report first.");
+            Check(combined.Contains(AdaptationEvidence.SectionHeader) && combined.Contains("\"vid\":\"3554\",\"pid\":\"FA00\"") && combined.Contains("\"omitted\":") && combined.EndsWith("]}", StringComparison.Ordinal), "Oversized compact JSON prunes trailing interfaces cleanly into valid JSON.");
+            string adaptOnly = AdaptationEvidence.CombineDiagnostics(bigBase, false, sanitized, true, 20000);
+            Check(adaptOnly != null && !adaptOnly.Contains("BASE-HEADER") && adaptOnly.Contains("\"pid\":\"024F\""), "Adaptation evidence can be sent without base diagnostics when explicitly selected.");
+            Check(AdaptationEvidence.CombineDiagnostics(bigBase, false, sanitized, false, 20000) == null, "Unchecking both diagnostics and adaptation evidence yields null.");
+            string unavailable = AdaptationEvidence.CombineDiagnostics("base", true, null, true, 20000);
+            Check(unavailable.Contains("base") && unavailable.Contains(AdaptationEvidence.UnavailableNote), "Unavailable collector degrades cleanly to explicit note without failing.");
             Reject(install, data, "relative.txt");
             Reject(install, data, "C:relative.txt");
             Reject(install, data, @"\\example.invalid\share\inventory.txt");

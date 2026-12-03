@@ -173,3 +173,56 @@ class InventoryTests(unittest.TestCase):
             inventory.save_inventory(output, sample)
             self.assertEqual(json.loads(output.read_text(encoding="utf-8")), sample)
             self.assertFalse(app_data.exists())
+
+    def test_compact_inventory_prioritizes_unadapted_and_vendor_pages_within_budget(self):
+        sample = {
+            "schema": 1,
+            "filter": {"vid": None, "pid": None},
+            "interfaces": [
+                {
+                    "vid": "046D", "pid": "C539", "mi": "00", "col": "01",
+                    "version": "0100", "usagePage": "0001", "usage": "0002",
+                    "product": "Standard Mouse", "manufacturer": "Logitech",
+                    "InputReportByteLength": 8, "OutputReportByteLength": 0, "FeatureReportByteLength": 0,
+                    "reports": [{"type": "input", "reportId": "00", "reportByteLength": 8, "minimumReportByteLength": 5, "lengthBasis": "single_id_caps_maximum"}],
+                    "errors": [],
+                },
+                {
+                    "vid": "1234", "pid": "5678", "mi": "01", "col": "02",
+                    "version": "0200", "usagePage": "FF00", "usage": "0001",
+                    "product": "Other Vendor Device", "manufacturer": "Other",
+                    "InputReportByteLength": 64, "OutputReportByteLength": 64, "FeatureReportByteLength": 0,
+                    "reports": [], "errors": [],
+                },
+                {
+                    "vid": "3554", "pid": "FA09", "mi": "01", "col": "05",
+                    "version": "0110", "usagePage": "FF02", "usage": "0002",
+                    "product": r"INFI75 SN: SECRET-123 C:\Users\alice\file.txt", "manufacturer": "Vendor",
+                    "InputReportByteLength": 17, "OutputReportByteLength": 17, "FeatureReportByteLength": 17,
+                    "reports": [{"type": "feature", "reportId": "08", "reportByteLength": 17, "minimumReportByteLength": 17, "lengthBasis": "caps_maximum"}],
+                    "errors": [],
+                },
+            ],
+        }
+        env, full_compact = inventory.build_compact_inventory(
+            sample, max_chars=4000, priority_vid_pids="3554:fa09,invalid"
+        )
+        self.assertEqual((env["total"], env["included"], env["omitted"]), (3, 3, 0))
+        self.assertEqual(env["interfaces"][0]["vid"], "3554")
+        self.assertEqual(env["interfaces"][1]["vid"], "1234")
+        self.assertEqual(env["interfaces"][2]["vid"], "046D")
+        self.assertNotIn("SECRET-123", full_compact)
+        self.assertNotIn(r"C:\Users\alice", full_compact)
+        self.assertLessEqual(len(full_compact), 4000)
+
+        # Tight budget keeps the prioritized unadapted FF02 interface and reports exact omission count
+        tight_env, tight_text = inventory.build_compact_inventory(
+            sample, max_chars=360, priority_vid_pids=["3554:FA09"]
+        )
+        self.assertLessEqual(len(tight_text), 360)
+        parsed = json.loads(tight_text)
+        self.assertEqual(parsed["total"], 3)
+        self.assertEqual(parsed["included"], 1)
+        self.assertEqual(parsed["omitted"], 2)
+        self.assertEqual(parsed["interfaces"][0]["vid"], "3554")
+        self.assertEqual(parsed["interfaces"][0]["up"], "FF02")

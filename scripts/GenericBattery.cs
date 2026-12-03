@@ -18,7 +18,7 @@ namespace AtkBattery {
         const string IssueBase="https://github.com/wushuai0802/myfinder-device-battery/issues/new?template=device-request.yml";
         const string Title="[设备反馈] 电量与连接";
         const int UrlLimit=6000;
-        readonly List<string> devices=new List<string>(),suppressed=new List<string>(),unadapted=new List<string>(),health=new List<string>();
+        readonly List<string> devices=new List<string>(),suppressed=new List<string>(),unadapted=new List<string>(),health=new List<string>(),unadaptedVidPids=new List<string>();
         readonly string header;
         internal FeedbackReport(string version,string windows,IEnumerable<WirelessDevice> cards,IEnumerable<SuppressedDevice> hidden,IEnumerable<UnadaptedDevice> unknown,IEnumerable<ReaderHealth> readers,IEnumerable<string> privateValues,string devicePack=DevicePackManager.NotUsedDiagnostic){
             var secrets=new List<string>();foreach(string value in privateValues)if(!String.IsNullOrEmpty(value))secrets.Add(value);
@@ -36,7 +36,9 @@ namespace AtkBattery {
             }
             foreach(var d in hidden)if(d!=null&&suppressed.Count<16)suppressed.Add(clean(d.Name)+" | "+clean(d.Kind));
             foreach(var d in unknown)if(d!=null&&unadapted.Count<16&&UnadaptedDevice.Word(d.VendorId)&&UnadaptedDevice.Word(d.ProductId)){
-                var line=new StringBuilder(d.VendorId.ToString("X4")+":"+d.ProductId.ToString("X4")+" \""+clean(d.Product)+"\"");
+                string vidPid=d.VendorId.ToString("X4")+":"+d.ProductId.ToString("X4");
+                if(!unadaptedVidPids.Contains(vidPid))unadaptedVidPids.Add(vidPid);
+                var line=new StringBuilder(vidPid+" \""+clean(d.Product)+"\"");
                 int count=0;foreach(var c in d.Collections??new UnadaptedCollection[0])if(c!=null&&UnadaptedDevice.Word(c.UsagePage)&&UnadaptedDevice.Word(c.Usage)&&count++<8)line.Append(" "+c.UsagePage.ToString("X4")+":"+c.Usage.ToString("X4"));
                 unadapted.Add(line.ToString());
             }
@@ -63,6 +65,7 @@ namespace AtkBattery {
             if(truncated)text.Append("\r\n\r\n已截断");return text.ToString();
         }
         internal string FullText {get{return Render(devices.Count,suppressed.Count,unadapted.Count,health.Count,false);}}
+        internal IList<string> UnadaptedVidPids {get{return unadaptedVidPids.AsReadOnly();}}
         internal static string EncodeUrlWithPrefix(string prefix,string title,string diagnostics){
             // EscapeDataString never shrinks input and throws UriFormatException above ~32766 chars.
             if(prefix.Length+title.Length+diagnostics.Length>UrlLimit)return new string('x',UrlLimit+1);
@@ -78,16 +81,17 @@ namespace AtkBattery {
                 else throw new InvalidOperationException("Feedback header exceeds URL budget.");
             }
         }}
-        internal FeedbackBrowserSubmission BrowserSubmission(string category,string description,bool includeDiagnostics){
-            return BuildBrowserSubmission(IssueBase+"&title=",true,category,description,includeDiagnostics);
+        internal FeedbackBrowserSubmission BrowserSubmission(string category,string description,bool includeDiagnostics,string extraDiagnostics=null){
+            return BuildBrowserSubmission(IssueBase+"&title=",true,category,description,includeDiagnostics,extraDiagnostics);
         }
-        internal FeedbackBrowserSubmission WebSubmission(string category,string description,bool includeDiagnostics){
-            return BuildBrowserSubmission(FeedbackRelay.WebPortalUrl+"/#title=",false,category,description,includeDiagnostics);
+        internal FeedbackBrowserSubmission WebSubmission(string category,string description,bool includeDiagnostics,string extraDiagnostics=null){
+            return BuildBrowserSubmission(FeedbackRelay.WebPortalUrl+"/#title=",false,category,description,includeDiagnostics,extraDiagnostics);
         }
-        FeedbackBrowserSubmission BuildBrowserSubmission(string urlPrefix,bool requiresAccount,string category,string description,bool includeDiagnostics){
+        FeedbackBrowserSubmission BuildBrowserSubmission(string urlPrefix,bool requiresAccount,string category,string description,bool includeDiagnostics,string extraDiagnostics=null){
             if(!FeedbackInput.Valid(category,description))throw new ArgumentException("Invalid feedback input.");
             description=description.Trim();string prefix="类型："+FeedbackInput.CategoryLabel(category)+"\r\n描述：\r\n";
-            string full=prefix+description+(includeDiagnostics?"\r\n\r\n"+FullText:"");
+            string combinedFull=AdaptationEvidence.CombineDiagnostics(FullText,includeDiagnostics,extraDiagnostics,!String.IsNullOrEmpty(extraDiagnostics));
+            string full=prefix+description+(!String.IsNullOrEmpty(combinedFull)?"\r\n\r\n"+combinedFull:"");
             int dc=devices.Count,sc=suppressed.Count,uc=unadapted.Count,hc=health.Count;bool truncated=false;
             while(true){
                 string tail=includeDiagnostics?"\r\n\r\n"+Render(dc,sc,uc,hc,truncated):"";
