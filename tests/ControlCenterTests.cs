@@ -1353,6 +1353,126 @@ static class ControlCenterTests {
         }
     }
 
+    static void DevicesOverviewExtraCardAndNoBatteryRing() {
+        string shotDir = Path.Combine(output, "screenshots");
+        Directory.CreateDirectory(shotDir);
+        var prevDpi = DialogDpi.DeviceDpiReader;
+        try {
+            foreach (string mode in new[] { "light", "dark" }) {
+                foreach (int dpi in new[] { 96, 144 }) {
+                    DialogDpi.DeviceDpiReader = delegate { return dpi; };
+                    using (var f = new Fixture("ocean", mode)) {
+                        SetField(f.Owner, "unadaptedDevices", new[] {
+                            new UnadaptedDevice { VendorId = 0x05AC, ProductId = 0x024F, Product = "2.4G Wireless Keyboard" },
+                            new UnadaptedDevice { VendorId = 0x3554, ProductId = 0xFA09, Product = "INFI75-1.1" },
+                            new UnadaptedDevice { VendorId = 0x046D, ProductId = 0xC539, Product = "USB Receiver" },
+                            new UnadaptedDevice { VendorId = 0x25A7, ProductId = 0xFA23, Product = "2.4G Gaming Dongle" }
+                        });
+                        using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                            form.Opacity = 0;
+                            form.Size = dpi == 144 ? new Size(1380, 1020) : new Size(980, 760);
+                            form.Show();
+                            Application.DoEvents();
+
+                            var extraCardFound = form.Controls.Find("DevicesExtraCard", true);
+                            var extraHeaderFound = form.Controls.Find("DevicesExtraHeader", true);
+                            var extraFlowFound = form.Controls.Find("DevicesExtraFlow", true);
+                            Check(extraCardFound.Length == 1 && extraHeaderFound.Length == 1 && extraFlowFound.Length == 1,
+                                "Overview mode renders titled DevicesExtraCard and responsive DevicesExtraFlow (" + mode + " " + dpi + "dpi)");
+                            var extraCard = extraCardFound[0];
+                            var extraHeader = extraHeaderFound[0];
+                            var extraFlow = extraFlowFound[0];
+                            Check(extraFlow.Controls.Count >= 4, "DevicesExtraFlow contains all unadapted and audio-only chips");
+                            Check(extraHeader.Bottom <= extraFlow.Top + 1 && extraFlow.Bottom <= extraCard.ClientSize.Height,
+                                "DevicesExtraHeader sits above DevicesExtraFlow and extraFlow fits completely inside DevicesExtraCard (" + mode + " " + dpi + "dpi)");
+
+                            int minTop = int.MaxValue, maxTop = int.MinValue, maxRight = 0;
+                            foreach (Control chip in extraFlow.Controls) {
+                                Check(chip.BackColor == extraCard.BackColor, "Extra chip host background matches DevicesExtraCard without gray box mismatch");
+                                Check(chip.Top >= 0 && chip.Bottom <= extraFlow.ClientSize.Height,
+                                    "Extra chip " + chip.Name + " is never vertically clipped (Bottom=" + chip.Bottom + ", FlowH=" + extraFlow.ClientSize.Height + ")");
+                                Check(chip.Left >= 0 && chip.Right <= extraFlow.ClientSize.Width + 1,
+                                    "Extra chip " + chip.Name + " stays within horizontal flow bounds");
+                                if (chip.Top < minTop) minTop = chip.Top;
+                                if (chip.Top > maxTop) maxTop = chip.Top;
+                                if (chip.Right > maxRight) maxRight = chip.Right;
+                            }
+                            Check(maxTop > minTop, "4+ extra chips wrap onto multiple visible rows without clipping (" + mode + " " + dpi + "dpi)");
+                            Check(extraFlow.ClientSize.Width - maxRight <= Math.Max(20, (int)Math.Round(20 * dpi / 96.0)),
+                                "Multi-column extra chips span full card width evenly without dead right margin");
+
+                            // Select the first unadapted keyboard chip and verify detail hero ring + non-clipped extra card
+                            var firstUnadapted = form.Controls.Find("CompactNoBatteryItem-unadapted:05AC:024F:0", true);
+                            Check(firstUnadapted.Length == 1, "Unadapted keyboard chip is discoverable by deterministic name");
+                            typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(firstUnadapted[0], new object[] { EventArgs.Empty });
+                            Application.DoEvents();
+
+                            var extraFlowAfter = form.Controls.Find("DevicesExtraFlow", true)[0];
+                            var extraCardAfter = form.Controls.Find("DevicesExtraCard", true)[0];
+                            foreach (Control chip in extraFlowAfter.Controls) {
+                                Check(chip.Bottom <= extraFlowAfter.ClientSize.Height && extraFlowAfter.Bottom <= extraCardAfter.ClientSize.Height,
+                                    "Extra chips stay completely unclipped after selecting an unadapted device");
+                            }
+
+                            // Verify ControlCenterHeroRing with null percent draws zero red low-battery threshold ticks
+                            var palette = ThemePalette.For("ocean", mode == "dark");
+                            using (var emptyRing = new ControlCenterHeroRing(palette, mode == "dark", dpi / 96f)) {
+                                emptyRing.UpdateValue(palette, mode == "dark", null, false, false, 20);
+                                using (var ringBmp = new Bitmap(emptyRing.Width, emptyRing.Height)) {
+                                    emptyRing.DrawToBitmap(ringBmp, new Rectangle(0, 0, ringBmp.Width, ringBmp.Height));
+                                    // Scan the outer ring track only (exclude center "—" ClearType subpixel edges)
+                                    int redTicks = 0;
+                                    float cx = ringBmp.Width / 2f, cy = ringBmp.Height / 2f;
+                                    float minR2 = (ringBmp.Width * 0.28f) * (ringBmp.Width * 0.28f);
+                                    for (int y = 0; y < ringBmp.Height; y++) {
+                                        for (int x = 0; x < ringBmp.Width; x++) {
+                                            float dx = x - cx, dy = y - cy;
+                                            if (dx * dx + dy * dy < minR2) continue;
+                                            Color px = ringBmp.GetPixel(x, y);
+                                            if (px.R - px.G > 35 && px.R - px.B > 35) redTicks++;
+                                        }
+                                    }
+                                    Check(redTicks == 0, "Empty no-battery hero ring renders zero red threshold tick pixels (" + mode + " " + dpi + "dpi, found=" + redTicks + ")");
+                                }
+                            }
+
+                            // Verify narrow resize reflows without clipping
+                            form.Size = dpi == 144 ? new Size(1020, 900) : new Size(760, 720);
+                            Application.DoEvents();
+                            var extraFlowNarrow = form.Controls.Find("DevicesExtraFlow", true)[0];
+                            var extraCardNarrow = form.Controls.Find("DevicesExtraCard", true)[0];
+                            foreach (Control chip in extraFlowNarrow.Controls) {
+                                Check(chip.Bottom <= extraFlowNarrow.ClientSize.Height && extraFlowNarrow.Bottom <= extraCardNarrow.ClientSize.Height,
+                                    "Extra chips reflow cleanly without clipping on narrow resize (" + mode + " " + dpi + "dpi)");
+                            }
+
+                            if (dpi == 96) {
+                                form.Size = new Size(980, 860);
+                                Application.DoEvents();
+                                using (var bmp = new Bitmap(form.Width, form.Height)) {
+                                    form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                                    bmp.Save(Path.Combine(shotDir, "cc-devices-extra-card-" + mode + ".png"), ImageFormat.Png);
+                                }
+                                var cardShot = form.Controls.Find("DevicesExtraCard", true)[0];
+                                if (cardShot.Width > 0 && cardShot.Height > 0) {
+                                    using (var cbmp = new Bitmap(cardShot.Width, cardShot.Height)) {
+                                        cardShot.DrawToBitmap(cbmp, new Rectangle(0, 0, cbmp.Width, cbmp.Height));
+                                        cbmp.Save(Path.Combine(shotDir, "cc-devices-extra-card-only-" + mode + ".png"), ImageFormat.Png);
+                                    }
+                                }
+                            }
+
+                            form.Close();
+                            Application.DoEvents();
+                        }
+                    }
+                }
+            }
+        } finally {
+            DialogDpi.DeviceDpiReader = prevDpi;
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -1374,6 +1494,7 @@ static class ControlCenterTests {
         Run("high-DPI 150%/200% scaling and dynamic DPI change", HighDpiScalingAndDynamicSwitch);
         Run("converged dashboard dual-view, dual-level reminders, and anti-black-corner polish", ConvergedDashboardDualViewAndPolish);
         Run("beta.8 hotfix: mute row centering, centered placement cards, top-bar menu clamp, and settings persistence", Beta8HotfixLayoutMenuAndSettingsPersistence);
+        Run("devices overview extra card responsive layout and no-battery hero ring", DevicesOverviewExtraCardAndNoBatteryRing);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
