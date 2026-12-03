@@ -372,6 +372,8 @@ static class BatteryHistoryTests {
 
             // Render Fluent 20px icon showcase sheet (dark + light)
             RenderIconShowcase(Path.Combine(outDir, "fluent-icons-sheet.png"));
+            // Render Taskbar Battery Overlay showcase (horizontal + vertical, dark + light)
+            RenderTaskbarShowcase(Path.Combine(outDir, "taskbar-overlay-preview.png"));
         } finally {
             DialogDpi.DeviceDpiReader = prevDpi;
             try { if (Directory.Exists(dataDir)) Directory.Delete(dataDir, true); } catch (IOException ex) { Console.Error.WriteLine("cleanup skipped: " + ex.Message); }
@@ -443,6 +445,55 @@ static class BatteryHistoryTests {
             }
             bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
             Check(File.Exists(path) && new FileInfo(path).Length > 1024, "saved fluent icon showcase");
+        }
+    }
+
+    static void RenderTaskbarShowcase(string path) {
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "native:mouse", Name = "ATK A9 Air+", Kind = "mouse", Percent = 82, Fresh = true, Charging = true, Low = false },
+            new TaskbarOverlayRenderer.Item { Id = "device-hs-01", Name = "HyperX Cloud", Kind = "headset", Percent = 64, Fresh = true, Charging = false, Low = false },
+            new TaskbarOverlayRenderer.Item { Id = "device-kb-01", Name = "Rainy75 Pro", Kind = "keyboard", Percent = 15, Fresh = true, Charging = false, Low = true }
+        };
+        Size hSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, false, 48f);
+        Size vSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, true, 62f);
+        float scale = 2.0f;
+        int w = (int)((hSize.Width + vSize.Width + 64) * scale);
+        int h = (int)((Math.Max(vSize.Height, hSize.Height * 2 + 44) + 56) * scale);
+        using (var bmp = new Bitmap(w, h))
+        using (var g = Graphics.FromImage(bmp)) {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.ScaleTransform(scale, scale);
+            float lw = w / scale, lh = h / scale;
+            float splitY = lh / 2f;
+            using (var darkBar = new SolidBrush(Color.FromArgb(28, 30, 34))) g.FillRectangle(darkBar, 0, 0, lw, splitY);
+            using (var lightBar = new SolidBrush(Color.FromArgb(236, 239, 244))) g.FillRectangle(lightBar, 0, splitY, lw, lh - splitY);
+
+            var darkPal = ThemePalette.Current(true);
+            var lightPal = ThemePalette.Current(false);
+
+            // Dark horizontal
+            var s1 = g.Save();
+            g.TranslateTransform(20f, (splitY - hSize.Height) / 2f);
+            TaskbarOverlayRenderer.Paint(g, hSize, items, true, darkPal, true, false);
+            g.Restore(s1);
+
+            // Light horizontal
+            var s2 = g.Save();
+            g.TranslateTransform(20f, splitY + (lh - splitY - hSize.Height) / 2f);
+            TaskbarOverlayRenderer.Paint(g, hSize, items, true, lightPal, false, false);
+            g.Restore(s2);
+
+            // Dark vertical (top right) & Light vertical? Draw dark vertical on right panel
+            float vx = hSize.Width + 42f;
+            using (var sideBg = new SolidBrush(Color.FromArgb(24, 26, 30))) g.FillRectangle(sideBg, vx - 10f, 0, lw - (vx - 10f), lh);
+            var s3 = g.Save();
+            g.TranslateTransform(vx, (lh - vSize.Height) / 2f);
+            TaskbarOverlayRenderer.Paint(g, vSize, items, true, darkPal, true, true);
+            g.Restore(s3);
+
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            Check(File.Exists(path) && new FileInfo(path).Length > 1024, "saved taskbar overlay showcase");
         }
     }
 

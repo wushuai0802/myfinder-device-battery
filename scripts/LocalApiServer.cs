@@ -662,7 +662,7 @@ namespace AtkBatteryTray {
                 count++;
                 var bv = card.Battery;
                 bool hasBattery = !card.AudioOnly;
-                bool low = hasBattery && ThemePalette.IsLow(bv, pref.WarningThreshold);
+                bool low = hasBattery && ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id));
                 string transport = card.AudioOnly ? "audio" : card.NativeMouse || card.NativeHeadset ? "2.4 GHz" : (card.Device != null && !String.IsNullOrEmpty(card.Device.Transport) ? card.Device.Transport : "wireless");
                 string connState = card.AudioOnly ? "connected" : card.Device != null && !String.IsNullOrEmpty(card.Device.ConnectionState) ? card.Device.ConnectionState : (bv != null && bv.Fresh ? "connected" : "unknown");
                 bool online = card.AudioOnly ? true : card.Device != null ? card.Device.Online : (bv != null && bv.Fresh);

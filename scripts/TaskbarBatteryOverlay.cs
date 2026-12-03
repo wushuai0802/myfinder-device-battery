@@ -573,7 +573,7 @@ namespace AtkBatteryTray {
                     Percent = bv != null ? bv.Percent : (int?)null,
                     Fresh = bv != null && bv.Fresh,
                     Charging = bv != null && bv.Charging,
-                    Low = ThemePalette.IsLow(bv, pref.WarningThreshold)
+                    Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id))
                 });
                 if (list.Count >= limit) break;
             }
@@ -632,21 +632,33 @@ namespace AtkBatteryTray {
                 float sideMargin = size.Width < 40f ? 3f : 6f;
                 for (int i = 0; i < items.Count; i++) {
                     var it = items[i];
+                    bool charging = it.Fresh && it.Charging;
                     Color fg = it.Percent.HasValue
-                        ? (it.Fresh ? ThemePalette.LevelColor(it.Percent, dark) : palette.Muted)
+                        ? (it.Fresh ? (charging ? palette.Charging : ThemePalette.LevelColor(it.Percent, dark)) : palette.Muted)
                         : palette.Muted;
                     if (VisualDesign.HighContrast) fg = SystemColors.WindowText;
 
                     float textTop = y;
                     if (showIcons) {
-                        Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (it.Low ? fg : palette.Foreground);
+                        Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (it.Low ? fg : charging ? palette.Charging : palette.Foreground);
                         float iconSize = size.Width < 40f ? 11.5f : 13f;
-                        CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF((size.Width - iconSize) / 2f, y + 2f, iconSize, iconSize), iconFg);
+                        float iconX = (size.Width - iconSize) / 2f;
+                        CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg);
+                        if (charging) {
+                            float boltSize = 7.5f;
+                            float boltX = Math.Min(size.Width - boltSize - 1.5f, iconX + iconSize - 0.5f);
+                            CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(boltX, y + 1f, boltSize, boltSize), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                        }
                         textTop = y + 17f;
                     }
 
-                    string pct = it.Percent.HasValue ? (it.Charging ? it.Percent.Value + "%+" : it.Percent.Value + "%") : "--";
-                    CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, size.Width - 2f, 16f), fontSize, true, fg, StringAlignment.Center);
+                    string pct = it.Percent.HasValue ? (it.Percent.Value + "%") : "--";
+                    if (!showIcons && charging && it.Percent.HasValue) {
+                        CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(2f, textTop + 4f, 7.5f, 7.5f), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, size.Width - 10f, 16f), fontSize, true, fg, StringAlignment.Center);
+                    } else {
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, size.Width - 2f, 16f), fontSize, true, fg, StringAlignment.Center);
+                    }
 
                     float barY = showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f);
                     var barRect = new RectangleF(sideMargin, barY, Math.Max(14f, size.Width - sideMargin * 2f), 2.5f);
@@ -672,23 +684,31 @@ namespace AtkBatteryTray {
             float x = 8f;
             for (int i = 0; i < items.Count; i++) {
                 var it = items[i];
+                bool charging = it.Fresh && it.Charging;
                 Color fg = it.Percent.HasValue
-                    ? (it.Fresh ? ThemePalette.LevelColor(it.Percent, dark) : palette.Muted)
+                    ? (it.Fresh ? (charging ? palette.Charging : ThemePalette.LevelColor(it.Percent, dark)) : palette.Muted)
                     : palette.Muted;
                 if (VisualDesign.HighContrast) fg = SystemColors.WindowText;
 
                 float textX = x;
                 float textW = itemW;
                 if (showIcons) {
-                    // Frameless line icon: no rounded badge box, extra breathing room before the percent.
-                    Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (it.Low ? fg : palette.Foreground);
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6f, 14f, 14f), iconFg);
-                    textX = x + 22f;
-                    textW = itemW - 22f;
+                    // Frameless Fluent line icon with breathing room before the percentage.
+                    Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (it.Low ? fg : charging ? palette.Charging : palette.Foreground);
+                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg);
+                    textX = x + 21f;
+                    textW = itemW - 21f;
                 }
 
-                string pct = it.Percent.HasValue ? (it.Charging ? it.Percent.Value + "%+" : it.Percent.Value + "%") : "--";
-                CompactRenderer.DrawLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), 11.5f, true, fg, StringAlignment.Center);
+                string pct = it.Percent.HasValue ? (it.Percent.Value + "%") : "--";
+                if (charging && it.Percent.HasValue) {
+                    float boltSize = 8.5f;
+                    float boltX = showIcons ? (textX - 1f) : (textX + 1f);
+                    CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(boltX, 6.5f, boltSize, boltSize), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                    CompactRenderer.DrawLabel(g, pct, new RectangleF(boltX + boltSize, 2f, Math.Max(22f, (textX + textW) - (boltX + boltSize)), 18f), 11.5f, true, fg, StringAlignment.Center);
+                } else {
+                    CompactRenderer.DrawLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), 11.5f, true, fg, StringAlignment.Center);
+                }
 
                 var barRect = new RectangleF(textX + 4f, 22f, Math.Max(16f, textW - 8f), 2.5f);
                 CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : palette.Track, 1.25f);

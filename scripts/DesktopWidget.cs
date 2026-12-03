@@ -1670,8 +1670,8 @@ namespace AtkBatteryTray {
         internal List<DesktopWidgetEntry> CollectEntries(int maxCount) {
             var list = new List<DesktopWidgetEntry>();
             var layout = WirelessLayout.Build(owner, 0, 100000, false);
-            bool dpiEnabled = DeviceSettings.Current.DpiControlEnabled;
-            int threshold = DeviceSettings.Current.WarningThreshold;
+            var pref = DeviceSettings.Current;
+            bool dpiEnabled = pref.DpiControlEnabled;
             foreach (var card in layout.All) {
                 if (card == null || card.Id == "empty" || card.AudioOnly) continue;
                 var bv = card.Battery;
@@ -1683,7 +1683,7 @@ namespace AtkBatteryTray {
                     Percent = bv != null ? bv.Percent : (int?)null,
                     Fresh = bv != null && bv.Fresh,
                     Charging = bv != null && bv.Charging,
-                    Low = ThemePalette.IsLow(bv, threshold)
+                    Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id))
                 };
 
                 if (dpiEnabled && card.NativeMouse && card.Dpi != null && card.Dpi.Stages != null && card.Dpi.Stages.Count > 0) {
