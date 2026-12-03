@@ -88,6 +88,32 @@ static class PopupStateRegressionTests {
             Check(feedback.KeyboardFocus==2&&(string)Field(fixture.Popup,"lastHoverTip")==null,"assistive focus restores the visible keyboard cue and hides obsolete pointer help");
             Check(fixture.VolumeWrites==0,"focus and tooltip navigation performs no audio write");
         }
+        // Grid layout regression: clicking a card and returning via mouse Back must not turn on the blue keyboard focus ring.
+        var previousSettings=DeviceSettings.Current.Clone();
+        try {
+            using(var fixture=new Fixture()) {
+                var pref=DeviceSettings.Current.Clone();pref.PanelLayout="grid";DeviceSettings.UseTransientConfiguration(pref);
+                fixture.Page(PopupPage.Main);
+                var tile=fixture.Controls().Find(delegate(PopupControl c){return c.DeviceKey=="native:mouse"&&(c.Id==2||c.Id>=1000&&c.Id<2000);});
+                Check(tile!=null,"grid fixture exposes native mouse tile");
+                fixture.Mouse("OnMouseMove",fixture.At(tile,.5f));
+                fixture.Click(tile.Id);
+                Check(fixture.Navigation.Page!=PopupPage.Main,"mouse click on grid tile opens detail page");
+                fixture.Click(6);
+                fixture.Mouse("OnMouseMove",fixture.At(tile,.5f));
+                var feedback=(PanelFeedback)Call(fixture.Popup,"Feedback");
+                Check(fixture.Navigation.Page==PopupPage.Main&&feedback.KeyboardFocus==-1&&!(bool)Field(fixture.Popup,"keyboardFocusVisible")&&(int)Field(fixture.Popup,"keyboardFocus")==-1&&Field(fixture.Popup,"keyboardFocusKey")==null,
+                    "returning with the mouse in grid layout leaves no keyboard focus ring on the device card");
+                var message=Message.Create(IntPtr.Zero,0,IntPtr.Zero,IntPtr.Zero);
+                Call(fixture.Popup,"FocusControl",tile);Call(fixture.Popup,"ProcessCmdKey",message,Keys.Enter);
+                Check(fixture.Navigation.Page!=PopupPage.Main,"keyboard Enter on grid tile opens detail page");
+                Call(fixture.Popup,"ProcessCmdKey",message,Keys.Escape);feedback=(PanelFeedback)Call(fixture.Popup,"Feedback");
+                Check(fixture.Navigation.Page==PopupPage.Main&&(bool)Field(fixture.Popup,"keyboardFocusVisible")&&(string)Field(fixture.Popup,"keyboardFocusKey")==tile.StableKey&&feedback.KeyboardFocus==tile.Id,
+                    "keyboard Escape return in grid layout still restores visible keyboard focus on the originating tile");
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(previousSettings);
+        }
     }
     static void DeviceSettingsAndOrganization() {
         string directory=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"organization-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
