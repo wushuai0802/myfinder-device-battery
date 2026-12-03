@@ -1,4 +1,4 @@
-"""Logitech Centurion headsets (G PRO X 2 LIGHTSPEED 046D:0AF7 & G522 LIGHTSPEED 046D:0B18).
+"""Logitech Centurion headsets (G PRO X 2 046D:0AF7, G522 046D:0B18, PRO X 3 046D:0B45).
 
 These headsets do not use HID++ on the receiver's ff43 collection (logitech.py). Sources,
 which agree on everything below except where noted:
@@ -8,15 +8,17 @@ which agree on everything below except where noted:
     features 0 Root, 1 FeatureSet, 2 0x0100, 3 CentPP bridge, 4 0x010A; headset
     feature 4 = 0x0104 battery.
   * Sapd/HeadsetControl: lib/devices/logitech_gpro_x2_lightspeed.hpp,
-    lib/devices/logitech_g522_lightspeed.hpp, and
-    lib/devices/protocols/logitech_centurion_protocol.hpp ("Centurion").
+    lib/devices/logitech_g522_lightspeed.hpp,
+    lib/devices/logitech_gpro_x3_lightspeed.hpp (commit 1d2ccd14, rev 1.02 / 78%),
+    and lib/devices/protocols/logitech_centurion_protocol.hpp ("Centurion").
 
   * G PRO X 2 LIGHTSPEED (046D:0AF7): vendor collection 0xFFA0:0x0001, 64-byte output and
     input reports with 1-byte prefix [0x51] (`51 <len> <flags> <payload...>`).
-  * G522 LIGHTSPEED (046D:0B18, #1285/#1286): vendor collection 0xFFA0:0x0001, strictly
-    gated on resolved USB parent, unique FFA0:0001 collection, and runtime descriptor
-    proof of bidirectional 64-byte report ID 0x50 (`{"80": 64}`); uses 2-byte prefix
-    [0x50, 0x23] (`50 23 <len> <flags> <payload...>`) and direct Root.getFeature lookups
+  * G522 LIGHTSPEED (046D:0B18, #1285/#1286) & PRO X 3 LIGHTSPEED (046D:0B45, #1603):
+    vendor collection 0xFFA0:0x0001 (interface 3 for PRO X 3), strictly gated on
+    resolved USB parent, unique FFA0:0001 collection, and runtime descriptor proof of
+    bidirectional 64-byte report ID 0x50 (`{"80": 64}`); uses 2-byte prefix [0x50, 0x23]
+    (`50 23 <len> <flags> <payload...>`) and direct Root.getFeature lookups
     (0x0003 bridge, 0x0104 CenturionBatterySoc) plus bridge disconnect event detection.
 
 Every request reads: discovery lists/looks up features and the battery request reads the
@@ -38,9 +40,12 @@ from .base import DeviceStatus, Provider, hexdump, log
 
 LOGITECH_VID = 0x046D
 G522_PID = 0x0B18
+PRO_X3_PID = 0x0B45
+CENTURION_50_PIDS = frozenset((G522_PID, PRO_X3_PID))
 PIDS = {
     0x0AF7: "Logitech G PRO X 2 LIGHTSPEED",
     G522_PID: "Logitech G522 LIGHTSPEED",
+    PRO_X3_PID: "Logitech PRO X 3 LIGHTSPEED",
 }
 USAGE_PAGE, USAGE = 0xFFA0, 0x0001
 
@@ -68,14 +73,29 @@ class Offline(Exception):
     """The headset is off or out of range: the receiver answers, the headset does not."""
 
 
-def _valid_g522_parent(physical: object) -> bool:
+def _valid_centurion50_parent(physical: object, pid: int = G522_PID) -> bool:
     if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
         return False
     return re.fullmatch(
-        r"pnp:usb\\vid_046d&pid_0b18(?:&rev_[0-9a-f]{4})?(?:&mi_[0-9a-f]{2})?\\[^\\\s]+",
+        rf"pnp:usb\\vid_046d&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\s]+",
         physical,
         re.I | re.ASCII,
     ) is not None
+
+
+def _valid_g522_parent(physical: object) -> bool:
+    return _valid_centurion50_parent(physical, G522_PID)
+
+
+def centurion50_matches_collection(info: dict) -> bool:
+    pid = info.get("product_id")
+    if (info.get("vendor_id") != LOGITECH_VID
+            or pid not in CENTURION_50_PIDS
+            or (info.get("usage_page"), info.get("usage")) != (USAGE_PAGE, USAGE)):
+        return False
+    if pid == PRO_X3_PID and info.get("interface_number") != 3:
+        return False
+    return True
 
 
 def g522_matches_collection(info: dict) -> bool:
@@ -96,6 +116,9 @@ def g522_reports_proven(info: dict) -> bool:
         and isinstance(in_sizes, dict) and in_sizes.get(key) == FRAME_SIZE
         and isinstance(out_sizes, dict) and out_sizes.get(key) == FRAME_SIZE
     )
+
+
+centurion50_reports_proven = g522_reports_proven
 
 
 def frame(payload: List[int], flags: int = 0, prefix: Sequence[int] = DEFAULT_PREFIX) -> List[int]:
@@ -147,6 +170,15 @@ def parse_battery(data) -> Optional[Tuple[int, bool]]:
     if not data or data[0] > 100:
         return None
     return data[0], len(data) >= 3 and data[2] in (1, 2, 3)
+
+
+def parse_pro_x3_battery(data) -> Optional[Tuple[int, bool, bool]]:
+    """Return (level, charging, charging_known) for PRO X 3 (HeadsetControl states 0/1/2)."""
+    if not data or data[0] > 100:
+        return None
+    if len(data) >= 3 and data[2] in (0, 1, 2):
+        return data[0], data[2] in (1, 2), True
+    return data[0], False, False
 
 
 def parse_legacy(r) -> Optional[Tuple[int, bool]]:
@@ -302,9 +334,9 @@ class LogitechCenturionProvider(Provider):
                 break
         return None
 
-    def _read(self, path: bytes, pid: int = 0x0AF7) -> Optional[Tuple[int, bool]]:
-        is_g522 = pid == G522_PID
-        prefix = G522_PREFIX if is_g522 else DEFAULT_PREFIX
+    def _read(self, path: bytes, pid: int = 0x0AF7) -> Optional[Tuple[int, ...]]:
+        is_c50 = pid in CENTURION_50_PIDS
+        prefix = G522_PREFIX if is_c50 else DEFAULT_PREFIX
         dev = hid.device()
         try:
             dev.open_path(path)
@@ -312,26 +344,28 @@ class LogitechCenturionProvider(Provider):
             self._diag.append(f"  open: {e}")
             return None
         try:
-            if is_g522:
+            if is_c50:
                 for _ in range(16):
                     if not dev.read(FRAME_SIZE, 1):
                         break
             known = self._features.get(path)
             if known is None:
-                known = self._discover_by_id(dev, prefix) if is_g522 else self._discover(dev)
+                known = self._discover_by_id(dev, prefix) if is_c50 else self._discover(dev)
                 self._features[path] = known
             bridge, features = known
             index = features.get(FEATURE_BATTERY)
             if index is None:
-                if is_g522:
+                if is_c50:
                     return None
                 self._diag.append("  no battery feature 0104: the fixed legacy request")
                 return self._legacy(dev)
             data = self._bridge(
                 dev, bridge, index, 0x00,
-                prefix=prefix, detect_disconnect=is_g522,
+                prefix=prefix, detect_disconnect=is_c50,
             )
             self._diag.append(f"  battery 0104@{index}: {hexdump(data, 4)}")
+            if pid == PRO_X3_PID:
+                return parse_pro_x3_battery(data)
             return parse_battery(data)
         finally:
             try:
@@ -350,18 +384,21 @@ class LogitechCenturionProvider(Provider):
             log.warning("hid.enumerate(logitech centurion): %s", e)
             return []
         out: List[DeviceStatus] = []
-        g522_groups: Dict[str, List[dict]] = {}
+        c50_groups: Dict[Tuple[int, str], List[dict]] = {}
         for d in infos:
             pid = d["product_id"]
             name = PIDS.get(pid)
             if name is None or (d.get("usage_page"), d.get("usage")) != (USAGE_PAGE, USAGE):
                 continue
-            if pid == G522_PID:
-                physical = d.get("physical_id")
-                if not _valid_g522_parent(physical):
-                    self._diag.append("G522 USB parent unresolved: nothing sent")
+            if pid in CENTURION_50_PIDS:
+                label = "G522" if pid == G522_PID else "PRO X 3"
+                if pid == PRO_X3_PID and d.get("interface_number") != 3:
                     continue
-                g522_groups.setdefault(physical, []).append(d)
+                physical = d.get("physical_id")
+                if not _valid_centurion50_parent(physical, pid):
+                    self._diag.append(f"{label} USB parent unresolved: nothing sent")
+                    continue
+                c50_groups.setdefault((pid, physical), []).append(d)
                 continue
             key = f"logitech-centurion:{pid:04x}"
             self._diag.append(f"[Logitech] pid={pid:04x} '{name}' "
@@ -377,24 +414,25 @@ class LogitechCenturionProvider(Provider):
                 res = None
             # a switched-off headset leaves the tray (README: The icon)
             if res is not None:
-                level, charging = res
+                level, charging = res[0], res[1]
                 out.append(DeviceStatus(key, name, level, charging, True, "logitech",
                                         kind="headset"))
 
-        for physical, candidates in sorted(g522_groups.items()):
+        for (pid, physical), candidates in sorted(c50_groups.items()):
+            label = "G522" if pid == G522_PID else "PRO X 3"
             if len(candidates) != 1 or not candidates[0].get("path"):
-                self._diag.append("G522 FFA0:0001 collection missing or ambiguous: nothing sent")
+                self._diag.append(f"{label} FFA0:0001 collection missing or ambiguous: nothing sent")
                 continue
             d = candidates[0]
-            if not g522_reports_proven(d):
-                self._diag.append("G522 FFA0:0001 report 0x50/64 unproven: nothing sent")
+            if not centurion50_reports_proven(d):
+                self._diag.append(f"{label} FFA0:0001 report 0x50/64 unproven: nothing sent")
                 continue
             key = f"logitech-centurion:{physical}"
-            name = PIDS[G522_PID]
-            self._diag.append(f"[Logitech] pid={G522_PID:04x} '{name}' "
+            name = PIDS[pid]
+            self._diag.append(f"[Logitech] pid={pid:04x} '{name}' "
                               f"iface={d.get('interface_number')} {USAGE_PAGE:04x}:{USAGE:04x}")
             try:
-                res = self._read(d["path"], G522_PID)
+                res = self._read(d["path"], pid)
             except Offline as e:
                 self._diag.append(f"  {e}")
                 res = None
@@ -403,11 +441,14 @@ class LogitechCenturionProvider(Provider):
                 self._features.pop(d["path"], None)
                 res = None
             if res is not None:
-                level, charging = res
+                if len(res) == 3:
+                    level, charging, charging_known = res
+                else:
+                    level, charging, charging_known = res[0], res[1], True
                 out.append(DeviceStatus(
                     key, name, level, charging, True, "logitech",
                     kind="headset", physical_id=physical,
-                    connection_known=True, charging_known=True,
+                    connection_known=True, charging_known=charging_known,
                     verification_level="C",
                 ))
         return out

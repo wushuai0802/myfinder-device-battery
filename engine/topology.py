@@ -640,15 +640,15 @@ def discover(paths, excluded=(), *, full=False):
                     info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                     _descriptor_fallback(info, caps, ("input", "output"))
                     caps_complete = reports_proven(info)
-            if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
-                    == (0x046D, 0x0B18, 0xFFA0, 0x0001)
+            if (caps_complete and attrs.vendor == 0x046D and attrs.product in (0x0B18, 0x0B45)
+                    and (caps.page, caps.usage) == (0xFFA0, 0x0001)
                     and caps.input == caps.output == 64):
-                from providers.logitech_centurion import g522_matches_collection, g522_reports_proven
-                if g522_matches_collection(info):
+                from providers.logitech_centurion import centurion50_matches_collection, centurion50_reports_proven
+                if centurion50_matches_collection(info):
                     from battery_hid import battery_caps
                     info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                     _descriptor_fallback(info, caps, ("input", "output"))
-                    caps_complete = g522_reports_proven(info)
+                    caps_complete = centurion50_reports_proven(info)
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
                     == (0x9886, 0x002C, 0xFF32, 0x0074)
                     and caps.input == caps.output == 64):
@@ -1015,8 +1015,10 @@ def discover(paths, excluded=(), *, full=False):
                     (0x1D57, 0xFA2A, 0x000A, 0x0000),
                     (0x1D57, 0xFA65, 0xFF00, 0x0001))
                     or (attrs.vendor, attrs.product, caps.page, caps.usage) == (
-                        0x1D57, 0xFA65, 0x000A, 0x0000) and attrs.release & 0xFF == 0x16):
-                # FA6x is receive-only: prove Input 03 (or unnumbered 0/5 for FA60/FA2A).
+                        0x1D57, 0xFA65, 0x000A, 0x0000)
+                    and (attrs.release & 0xFF == 0x16
+                         or info.get("product_string") == "2.4G 8K HS Receiver")):
+                # FA6x is receive-only: prove Input 03 (or unnumbered 0/5 for FA60/FA2A/SC680 8K).
                 from battery_hid import byte_report_sizes
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0)
                 if info["input_report_sizes"] is None:
@@ -1025,12 +1027,15 @@ def discover(paths, excluded=(), *, full=False):
                     info["input_report_proof"] = "caps"
                 is_fa2a = (attrs.vendor, attrs.product, caps.page, caps.usage) == (
                     0x1D57, 0xFA2A, 0x000A, 0x0000)
+                is_sc680_8k = ((attrs.vendor, attrs.product, caps.page, caps.usage)
+                               == (0x1D57, 0xFA65, 0x000A, 0x0000)
+                               and info.get("product_string") == "2.4G 8K HS Receiver")
                 caps_complete = bool(
                     info["input_report_sizes"]
                     and ((not is_fa2a and info["input_report_sizes"].get("3", 0) >= 5)
-                         or ((attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                         or (((attrs.vendor, attrs.product, caps.page, caps.usage) in (
                              (0x1D57, 0xFA60, 0x000A, 0x0000),
-                             (0x1D57, 0xFA2A, 0x000A, 0x0000))
+                             (0x1D57, 0xFA2A, 0x000A, 0x0000)) or is_sc680_8k)
                              and info["input_report_sizes"] == {"0": 5}
                              and info.get("input_report_proof") == "descriptor")))
             if caps_complete and (attrs.vendor, attrs.product) == (0x260D, 0x1074):
@@ -1440,6 +1445,36 @@ def discover(paths, excluded=(), *, full=False):
                     and caps.input >= 15):
                 # 8BitDo Ultimate 2/3 D-Input passive gamepad: expose HidP InputReportByteLength.
                 info["input_report_length"] = caps.input
+            if (caps_complete and info.get("feature_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x373B, 0x107C, 0xFF22, 0x0001)
+                    and caps.feature == 64):
+                # ATK Mercury I / M1 (373B:107C, #1628): prove 64B Feature Report 0xAA.
+                from battery_hid import byte_report_sizes
+                info["feature_report_length"] = caps.feature
+                info["feature_report_sizes"] = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                _descriptor_fallback(info, caps, ("feature",))
+                caps_complete = bool(info.get("feature_report_sizes") and info["feature_report_sizes"].get("170") == 64)
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x372E, 0x10BB, 0x000C, 0x0001)
+                    and caps.output == 64 and 3 <= caps.input <= 64):
+                # VGN ZHOU / OMNISOUND (372E:10BB, #1617/#1622): prove Report 0x55 IN/OUT on 000C:0001.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = bool(
+                    isinstance(info.get("output_report_sizes"), dict)
+                    and info["output_report_sizes"].get("85") == 64
+                    and isinstance(info.get("input_report_sizes"), dict)
+                    and 3 <= (info["input_report_sizes"].get("85") or 0) <= caps.input
+                )
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0xA8A5, 0x2255, 0xFF01, 0x0010)
+                    and caps.input == caps.output == 64):
+                # EWEADN freq-c (A8A5:2255 FF01:0010, #1610/#1614): enrich Report 0xF0/64 proof
+                # without disturbing legacy unnumbered MCHOSE G7 handles.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
             if (caps_complete and info.get("feature_report_length") is None
                     and (caps.page, caps.usage) == (0xFF01, 0x0001)
                     and (attrs.vendor == 0x5253

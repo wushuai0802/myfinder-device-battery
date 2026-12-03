@@ -26,6 +26,8 @@ M800_MINI_FA60_PRODUCT = "2.4G Wireless Device"
 M800_MINI_FA2A_RELEASE = 0x0104
 M800_MINI_FA2A_PRODUCT = "USB Gaming Mouse"
 M800_MINI_FA2A_INTERFACE = 2
+SC680_8K_PRODUCT = "2.4G 8K HS Receiver"
+SC680_8K_MODEL = 0x10
 PIDS = {
     0xFA2A: M800_MINI_NAME,
     0xFA60: "2.4G 无线鼠标（1D57:FA60）",
@@ -94,6 +96,25 @@ def parse_wired_fa2a_battery(raw):
     return raw[4]
 
 
+def parse_sc680_8k_battery(raw):
+    """Exact AULA SC680 8K OEM telemetry on 1D57:FA65 000A:0000 (#1619/#1531).
+
+    Verified in jinseob-dev/aula-sc680-mac docs/protocol.md (hiddriver_8k.dll 0x10002630
+    + Mouse.exe 0x413A40 + v1.0.9 hardware capture `03 10 40 01 63` -> 99%):
+    - Input 03, LE event 0x4010 (`10 40`), state `0x01` (normal), byte 4 = 1..100%.
+    - State `0x02` is charging and does not carry a measured percentage (rejected).
+    """
+    if (len(raw) < 5 or raw[0] != INPUT_ID or raw[1] != SC680_8K_MODEL
+            or (raw[2], raw[3]) != (0x40, 0x01) or not 1 <= raw[4] <= 100):
+        return None
+    return raw[4]
+
+
+def is_sc680_8k_receiver(info):
+    return (info.get("vendor_id") == VID and info.get("product_id") == 0xFA65
+            and info.get("product_string") == SC680_8K_PRODUCT)
+
+
 def legacy_release(info):
     release = info.get("release_number")
     return type(release) is int and 0 <= release <= 0xFFFF and release & 0xFF == 0x16
@@ -126,6 +147,12 @@ class Fa6xPassiveProvider(Provider):
             info = self._pick_legacy(companions, states)
             if info is None:
                 return None
+        elif any(is_sc680_8k_receiver(d) for d in states):
+            sc_states = [d for d in states if is_sc680_8k_receiver(d)]
+            if len(sc_states) != 1 or not sc_states[0].get("path"):
+                self._diag.append("SC680 8K state collection missing or ambiguous; not opened")
+                return None
+            info = dict(sc_states[0], fa6x_variant="sc680_8k")
         else:
             candidates = [d for d in infos
                           if d.get("vendor_id") == VID and d.get("product_id") in PIDS
@@ -135,6 +162,24 @@ class Fa6xPassiveProvider(Provider):
                 return None
             info = candidates[0]
         maximum, sizes = info.get("input_report_length"), info.get("input_report_sizes")
+        if info.get("fa6x_variant") == "sc680_8k":
+            if (isinstance(sizes, dict) and "0" in sizes):
+                if (type(maximum) is not int or maximum != 5 or sizes != {"0": 5}
+                        or type(sizes["0"]) is not int
+                        or info.get("input_report_proof") != "descriptor"):
+                    self._diag.append("SC680 8K input proof incomplete; not opened")
+                    return None
+                return dict(info, fa6x_variant="sc680_8k_unnumbered")
+            if (type(maximum) is not int or not 5 <= maximum <= 4096
+                    or not isinstance(sizes, dict) or not sizes
+                    or any(type(n) is not int or not 2 <= n <= maximum for n in sizes.values())
+                    or max(sizes.values()) != maximum
+                    or type(sizes.get("3")) is not int or not 5 <= sizes["3"] <= maximum):
+                self._diag.append("input report 03 length unproven"
+                                  + report_proof_summary(info, "input", include_declared=True)
+                                  + "; not opened")
+                return None
+            return info
         if info.get("fa6x_variant") != "legacy_in10" and info.get("product_id") == 0xFA2A:
             if (info.get("release_number") != M800_MINI_FA2A_RELEASE
                     or info.get("product_string") != M800_MINI_FA2A_PRODUCT
@@ -199,7 +244,7 @@ class Fa6xPassiveProvider(Provider):
     def _receive(self, dev, info, newly_opened):
         """Brief first listen; thereafter drain only, keeping the latest value."""
         variant = info.get("fa6x_variant")
-        unnumbered = variant in ("unnumbered_8e", "wired_fa2a_2a")
+        unnumbered = variant in ("unnumbered_8e", "wired_fa2a_2a", "sc680_8k_unnumbered")
         expected_length = 5 if unnumbered else info["input_report_sizes"]["3"]
         deadline = time.monotonic() + READ_WINDOW_MS / 1000
         newest = None
@@ -219,6 +264,11 @@ class Fa6xPassiveProvider(Provider):
                 parsed = parse_wired_fa2a_battery(raw)
                 if parsed is not None:
                     newest = (parsed, M800_MINI_MODEL, True, True)
+                continue
+            if variant in ("sc680_8k", "sc680_8k_unnumbered"):
+                parsed = parse_sc680_8k_battery(raw)
+                if parsed is not None:
+                    newest = (parsed, SC680_8K_MODEL, False, False)
                 continue
             if variant == "unnumbered_8e":
                 parsed = parse_unnumbered_8e_battery(raw)

@@ -97,6 +97,8 @@ TABLES = {
     "logitech_f2": ("PIDS",),
     "nintendo_switch": ("PIDS",),
     "eightbitdo": ("PIDS",),
+    "atk_mercury": ("PIDS",),
+    "vgn_zhou": ("PIDS",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2", "barracuda"}
 # Receiver IDs shared by unrelated device models.

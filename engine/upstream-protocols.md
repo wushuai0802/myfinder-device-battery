@@ -5231,3 +5231,33 @@ All new Python readers use `hid_guard.open_device()` or `BatteryHidProvider` wit
   - Real-world feedback on Windows 11 (`v1.4.2-beta.9`): a single stalled HID dongle (`36B0:3002`, 7 interfaces × 15 s = 105 s due to 3 × 5 s synchronous `HidD_Get*String` USB control timeouts) blew the 6 s `topology` child budget and starved every healthy HID device (`291D:385D` MCHOSE V9 PRO, mice, etc.).
   - Added per-path bounded probing (`PATH_PROBE_TIMEOUT_S = 0.8 s` with lock-coordinated `on_abandon` handle/PreparsedData release), string-query short-circuit (`STRING_SHORTCIRCUIT_S = 0.4 s` skips Manufacturer/Serial after a stalled Product string), and 300 s per-`(VID, PID)` cooldown carried across child restarts via `stalledSkip`/`stalledDevices` and auto-cleared when the device is unplugged. Healthy `36B0:3002` (`pmo_keyboard`) remains fully supported.
 
+
+## 2026-12-03 beta10 night triage devices
+
+### Logitech PRO X 3 LIGHTSPEED (`046D:0B45`, `#1603`, grade C)
+- Source: `Sapd/HeadsetControl` commit `1d2ccd1412246d85b2f8733d739cc865ba466aab` (`lib/devices/logitech_gpro_x3_lightspeed.hpp`, `tests/test_protocols.cpp` L1589-1596/1643-1666: USB rev 1.02 receiver, 78% battery read).
+- Same Centurion `[0x50, 0x23]` framing over `FFA0:0001` (locked to `interface_number == 3`) as G522 LIGHTSPEED (`046D:0B18`), gated on resolved `pnp:usb\vid_046d&pid_0b45\...` parent, unique collection, and runtime descriptor proof of 64-byte bidirectional Report ID `0x50`. Charging state is accepted only for HeadsetControl states `0/1/2`; unknown/missing values preserve valid percent with `charging_known=False`.
+
+### ATK Mercury I / M1 (`373B:107C`, `#1628`, grade C)
+- Sources: `DillanCidral/Joule` (AGPL-3.0 PR #79, hardware-verified receiver `0005` / headset firmware `0007`), `symNistaken/TaskbarVitals` (GPL-3.0), and `ferloom/Wireless-Device-Battery-Monitor` (`atk_mercury.rs`).
+- Interface `0`, `FF22:0001`, 64-byte Feature Report `0xAA` mailbox (`SetFeature` -> 300ms -> `GetFeature`):
+  1. `AA 01` -> requires exact prefix `AA 01 00 00 00 07` (firmware `0007`; cached per receiver path until removal; non-matching firmware halts immediately).
+  2. `AA 03 00 01 04 01 00 FE 94` -> requires `AA 03 04` and LE u32 `0x0100FE5C` (power structure pointer check).
+  3. `AA 03 00 01 04 01 00 FE 78` -> requires `AA 03 04` and LE u32 `0..100` (battery %).
+- Guarded by `hid_guard` strict feature-only allowlist (exactly these 3 64-byte frames; `write()` forbidden). `charging_known=False`.
+
+### VGN ZHOU / OMNISOUND (`372E:10BB`, `#1617`/`#1622`, grade C)
+- Sources: VGN V HUB 4.0.8 (`HdServe.getBattery`, pid `4283`) corroborated by `krisgfx9/Wireless-Device-Battery-Monitor` and `symNistaken/TaskbarVitals` (`src/drivers/vgn.cpp`).
+- Target collection: `000C:0001` uniquely selected by runtime descriptor proof of Report ID `0x55` (`output_report_sizes["85"] == 64`, `input_report_sizes["85"] in 3..64`), avoiding sibling consumer-key `000C:0001` collections.
+- Sends exact 64-byte read-only battery query `55 65 01 00...` via whitelisted Windows `HidD_SetOutputReport` (with guarded `hidapi.write` fallback under `hid_guard` exact-frame allowlist) and parses `55 65 <0..100>` (or unnumbered `65 <0..100>`), rejecting self-echoes. `charging_known=False`.
+
+### AULA SC680 8K (`1D57:FA65`, `#1619`/`#1531`, zero-write passive, grade C)
+- Source: `jinseob-dev/aula-sc680-mac` `docs/protocol.md` (reverse engineering of OEM `hiddriver_8k.dll` `0x10002630` + `Mouse.exe` `0x413A40` + v1.0.9 hardware capture `03 10 40 01 63` = 99%).
+- Receive-only listener on `1D57:FA65` gated to exact `product_string == "2.4G 8K HS Receiver"` and unique `000A:0000` collection with runtime descriptor proof of Input `03` (5..4096B) or strict raw-descriptor unnumbered `00/5`. Parses only exact `03 10 40 01 <1..100>` (LE event `0x4010`, state `01` normal); charging state `02` carries no measured percentage and is rejected. Zero writes.
+
+### EWEADN freqLinkHint:"c" (`A8A5:2255`, `#1610`/`#1614`, grade C)
+- Source: Official EWEADN WebHID `sdk-mouse-freq` (`freqLinkHint: "c"`, `hidWriteMode: "c"`).
+- On `A8A5:2255` `FF01:0010`, only when `product_string` matches the official EWEADN freq-c product allowlist and runtime descriptor proves bidirectional 64-byte Report ID `0xF0` (`"240": 64`), sends 64-byte `[F0 30 A5 0B 2E 01 01 01 00...]` and accepts `F0 30` / `AA 30` replies (`level@8`, `charge@9`). Legacy `MCHOSE G7` and unnumbered `00 55` receivers stay unchanged.
+
+### MCHOSE G9 PRO (`291D:385D`, `#1602`/`#1613`) diagnostic projection fix
+- Added `"接收器固件低于 0006，官方驱动也不支持电量"` to `_MCHOSE_HEADSET_REASONS` in `engine/diagnostics_projection.py` so older G9 PRO receivers report their concrete firmware floor instead of a blank `mchose_headset | unavailable |` status.

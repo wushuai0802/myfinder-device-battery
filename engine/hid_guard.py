@@ -254,6 +254,27 @@ _SWITCH_FORBID_FEATURE = _forbid_feature_write("Nintendo Switch")
 _X98_FORBID_FEATURE = _forbid_feature_write("EWEADN X98 Pro")
 _EIGHTBITDO_FORBID_FEATURE = _forbid_feature_write("8BitDo")
 _FLYDIGI_FORBID_FEATURE = _forbid_feature_write("Flydigi")
+_ATK_MERCURY_FORBID_WRITE = _forbid_output_write("ATK Mercury")
+_VGN_ZHOU_FORBID_FEATURE = _forbid_feature_write("VGN ZHOU")
+
+_ATK_MERCURY_ALLOWED_FEATURES: FrozenSet[bytes] = frozenset({
+    bytes((0xAA, 0x01)) + bytes(62),
+    bytes((0xAA, 0x03, 0x00, 0x01, 0x04, 0x01, 0x00, 0xFE, 0x94)) + bytes(55),
+    bytes((0xAA, 0x03, 0x00, 0x01, 0x04, 0x01, 0x00, 0xFE, 0x78)) + bytes(55),
+})
+_VGN_ZHOU_BATTERY_FRAME: bytes = bytes((0x55, 0x65, 0x01)) + bytes(61)
+
+
+def _atk_mercury_feature_validator(frame: bytes) -> Optional[str]:
+    if frame not in _ATK_MERCURY_ALLOWED_FEATURES:
+        return "ATK Mercury non-readonly feature command forbidden (allowlist: AA 01 / AA 03 ptr+cap)"
+    return None
+
+
+def _vgn_zhou_write_validator(frame: bytes) -> Optional[str]:
+    if frame != _VGN_ZHOU_BATTERY_FRAME:
+        return "VGN ZHOU non-readonly output command forbidden (allowlist: 64B 55 65 01 00...)"
+    return None
 
 
 def _dareu_hs_feature_validator(frame: bytes) -> Optional[str]:
@@ -469,6 +490,26 @@ def policy_for(
             allow_any_path=allow_any,
             write_validator=_flydigi_write_validator,
             feature_validator=_FLYDIGI_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "atk_mercury":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_ATK_MERCURY_FORBID_WRITE,
+            feature_validator=_atk_mercury_feature_validator,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "vgn_zhou":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_vgn_zhou_write_validator,
+            feature_validator=_VGN_ZHOU_FORBID_FEATURE,
             max_writes_per_scope=max_writes_per_scope,
         )
     known = _known_registered_providers()
