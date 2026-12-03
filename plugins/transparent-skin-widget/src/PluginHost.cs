@@ -442,14 +442,17 @@ namespace MyFinderSkinWidget {
         }
 
         void OnMicroEventReceived(ApiMicroEvent ev) {
-            if (ev == null || disposed || window == null || window.IsDisposed || !window.IsHandleCreated) return;
+            var target = window;
+            if (ev == null || disposed || target == null || target.IsDisposed || target.Disposing || !target.IsHandleCreated) return;
             try {
-                window.BeginInvoke((MethodInvoker)delegate {
-                    if (disposed || window == null || window.IsDisposed) return;
-                    window.ApplyMicroEvent(ev);
+                target.BeginInvoke((MethodInvoker)delegate {
+                    if (disposed || target.IsDisposed || target.Disposing) return;
+                    target.ApplyMicroEvent(ev);
                 });
+            } catch (ObjectDisposedException) {
+                // Window disposed between handle check and BeginInvoke
             } catch (InvalidOperationException) {
-                // Window already closing
+                // Window handle already destroyed while closing
             }
         }
 
