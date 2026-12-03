@@ -502,12 +502,14 @@ static class TaskbarOverlayTests {
             int failCount = 2;
             bool behindTaskbar = false;
             bool selfCloaked = false;
+            bool shellFlyoutActive = false;
             using (var ctrl = new TaskbarBatteryOverlayController(
                 owner,
                 delegate {
                     var snap = MakeValidTopBar();
                     snap.SelfBehindTaskbar = behindTaskbar;
                     snap.SelfCloaked = selfCloaked;
+                    snap.ShellFlyoutActive = shellFlyoutActive;
                     return snap;
                 },
                 delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
@@ -542,14 +544,32 @@ static class TaskbarOverlayTests {
                 ctrl.NotifyPopupStateChanged();
                 Check(ctrl.StatusCode == "ready" && commitAttempts > commitsBeforeUncloak, "uncloaking forces fresh pixel commit and returns to ready");
 
-                // 2. Z-order occlusion behind top Shell_TrayWnd (#1193) -> promote -> bounded auto-recreate -> persistent latch
+                // 1c. Win11 Quick Settings / WiFi / Volume shell flyout (#1468):
+                // While a transient shell flyout is active, pause occlusion counting so we never hide or burn recreate budget.
+                Check(DesktopDisplayWatch.IsShellClassName("ControlCenterWindow") && DesktopDisplayWatch.IsShellClassName("XamlExplorerHostIslandWindow"), "Win11 Quick Settings / XAML flyout classes are recognized as shell windows");
+                Check(DesktopDisplayWatch.IsShellFlyoutClassName("ControlCenterWindow") && DesktopDisplayWatch.IsShellFlyoutClassName("XamlExplorerHostIslandWindow") && DesktopDisplayWatch.IsShellFlyoutClassName("TopLevelWindowForOverflowXamlIsland"), "Win11 flyout classes are recognized by IsShellFlyoutClassName");
+                shellFlyoutActive = true;
                 behindTaskbar = true;
+                int recreatesBeforeFlyout = ctrl.RecreateCount;
+                int bouncesBeforeFlyout = ctrl.ActiveForm.ZBounceCount;
+                int commitsBeforeFlyout = commitAttempts;
+                for (int i = 0; i < 10; i++) ctrl.NotifyPopupStateChanged();
+                Check(ctrl.StatusCode == "ready" && ctrl.ActiveForm.OverlayVisible && ctrl.ActiveForm.Visible, "Win11 WiFi/Volume flyout keeps overlay healthy and never degrades to zorder_occluded (#1468)");
+                Check(ctrl.RecreateCount == recreatesBeforeFlyout && ctrl.ActiveForm.ZBounceCount == bouncesBeforeFlyout && commitAttempts == commitsBeforeFlyout, "shell flyout pauses recreate budget, Z-bounce, and redundant commits");
+                shellFlyoutActive = false;
+
+                // 2. Z-order occlusion behind top Shell_TrayWnd (#1193 + #1468):
+                // Tick 1 lifts gently via HWND_TOPMOST only (no NOTOPMOST bounce, no redundant repaint) to avoid hover/click flicker;
+                // Tick 2 falls back to NOTOPMOST->TOPMOST bounce; Tick 3 triggers bounded auto-recreate.
                 int beforePromotes = ctrl.ActiveForm.ZPromoteCount;
-                ctrl.NotifyDataChanged(); // behind tick 1 -> promote
-                Check(ctrl.ActiveForm.ZPromoteCount > beforePromotes && ctrl.StatusCode == "ready", "behind tick 1 bounces Z-order above Shell_TrayWnd");
-                ctrl.NotifyDataChanged(); // behind tick 2 -> promote
+                int beforeBounces = ctrl.ActiveForm.ZBounceCount;
+                int beforeGentleCommits = commitAttempts;
+                ctrl.NotifyPopupStateChanged(); // behind tick 1 -> gentle HWND_TOPMOST lift only
+                Check(ctrl.ActiveForm.ZPromoteCount == beforePromotes + 1 && ctrl.ActiveForm.ZBounceCount == beforeBounces && commitAttempts == beforeGentleCommits && ctrl.StatusCode == "ready", "behind tick 1 lifts gently without NOTOPMOST bounce or redundant commit (#1468)");
+                ctrl.NotifyPopupStateChanged(); // behind tick 2 -> fallback NOTOPMOST->TOPMOST bounce
+                Check(ctrl.ActiveForm.ZBounceCount == beforeBounces + 1 && ctrl.StatusCode == "ready", "behind tick 2 falls back to NOTOPMOST->TOPMOST bounce");
                 int recreatesBefore = ctrl.RecreateCount;
-                ctrl.NotifyDataChanged(); // behind tick 3 -> auto recreate #2
+                ctrl.NotifyPopupStateChanged(); // behind tick 3 -> auto recreate #2
                 Check(ctrl.RecreateCount == recreatesBefore + 1 && ctrl.LastRecoveryReason == "zorder_occluded", "persistent behind-taskbar triggers bounded auto-recreate");
 
                 // Exhaust remaining recreate budget while still behind taskbar

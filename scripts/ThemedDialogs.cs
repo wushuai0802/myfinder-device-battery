@@ -716,7 +716,7 @@ namespace AtkBatteryTray {
             int line=TextRenderer.MeasureText("A",Font,new Size(Int32.MaxValue,Int32.MaxValue),flags).Height;
             return Math.Max(1,(int)Math.Ceiling(size.Height/(double)Math.Max(1,line)));
         }
-        internal int PreferredNotesHeight(int width){return Math.Max(2,Math.Min(8,LineCountFor(width)))*LineHeight+4;}
+        internal int PreferredNotesHeight(int width){return Math.Max(2,Math.Min(14,LineCountFor(width)))*LineHeight+4;}
         void FormatLines(){
             if(!IsHandleCreated||theme.HighContrast)return;
             int start=SelectionStart,length=SelectionLength;SelectAll();
@@ -855,6 +855,12 @@ namespace AtkBatteryTray {
                 return Math.Min(maximum,surrounding(width)+message.GetPreferredSize(new Size(Math.Max(1,width-card.Padding.Horizontal),0)).Height);
             });
             dialog.AcceptButton=defaultControl;dialog.CancelButton=cancelControl;dialog.ActiveControl=defaultControl;return dialog;
+        }
+    }
+    internal sealed class ThemedLinkLabel:LinkLabel {
+        protected override void OnMouseMove(MouseEventArgs e) {
+            base.OnMouseMove(e);
+            if(OverrideCursor!=null&&(OverrideCursor==Cursors.Hand||OverrideCursor.Handle==Cursors.Hand.Handle))OverrideCursor=NativeCursors.Hand;
         }
     }
 }

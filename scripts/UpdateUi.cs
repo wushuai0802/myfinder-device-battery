@@ -35,7 +35,8 @@ namespace AtkBatteryTray {
             validateDirectory=directoryValidator;
             bool showLocation=stable&&!String.IsNullOrWhiteSpace(currentInstallDir);
             Text="MyFinder 设备电量 · 软件更新";StartPosition=FormStartPosition.CenterScreen;ShowInTaskbar=true;
-            ClientSize=new Size(380,showLocation?396:340);
+            FormBorderStyle=FormBorderStyle.Sizable;
+            ClientSize=new Size(480,showLocation?460:404);
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=showLocation?5:4,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             if(showLocation)layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -138,12 +139,13 @@ namespace AtkBatteryTray {
             return String.Join(Environment.NewLine,lines);
         }
         void SizeStatus(){
-            versionCard.Height=Math.Max(54,versionCard.Padding.Vertical+title.PreferredHeight+versions.Margin.Vertical+Math.Max(current.PreferredHeight,next.PreferredHeight));
+            float scale=DialogDpi.Scale(this);
+            versionCard.Height=Math.Max((int)Math.Round(54*scale),versionCard.Padding.Vertical+title.PreferredHeight+versions.Margin.Vertical+Math.Max(current.PreferredHeight,next.PreferredHeight));
             if(locationCard!=null){
                 int textHeight=locationTitle.PreferredHeight+locationPath.Margin.Vertical+locationPath.Font.Height;
-                locationCard.Height=Math.Max(48,locationCard.Padding.Vertical+Math.Max(textHeight,changeLocation.Height));
+                locationCard.Height=Math.Max((int)Math.Round(48*scale),locationCard.Padding.Vertical+Math.Max(textHeight,changeLocation.Height));
             }
-            int gap=progressShown?(int)Math.Round(12*DialogDpi.Scale(this)):0;
+            int gap=progressShown?(int)Math.Round(12*scale):0;
             status.Padding=new Padding(0,0,0,gap);
             statusArea.Height=statusArea.Padding.Vertical+status.Font.Height+(progressShown?progress.Height+gap:0);
         }

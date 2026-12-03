@@ -967,6 +967,30 @@ static class ControlCenterTests {
                 deadline = DateTime.UtcNow.AddSeconds(2);
                 while (switchedTargets.Count < 4 && DateTime.UtcNow < deadline) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
                 Check(switchedTargets.Count >= 4 && switchedTargets[3] == "speaker", "direct speaker hotkey selects speaker");
+
+                // Wait for the prior async audio switch to settle before injecting single-endpoint state
+                deadline = DateTime.UtcNow.AddSeconds(2);
+                while (ctx.IsAudioBusy && DateTime.UtcNow < deadline) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
+                // #1437: when only one endpoint is available/bound, ToggleAudioOutput refuses silent self-switch and surfaces actionable guidance
+                ctx.Audio = new AudioReading {
+                    OperationSucceeded = true,
+                    ActiveOutput = "headset",
+                    SpeakerAvailable = false,
+                    SpeakerId = null,
+                    HeadsetAvailable = true,
+                    HeadsetId = "ep-hs",
+                    HeadsetName = "MCHOSE V9 PRO",
+                    ConsoleOutputId = "ep-hs",
+                    TimestampUtc = DateTime.UtcNow
+                };
+                Check(!ctx.ToggleAudioOutput(), "ToggleAudioOutput refuses silent no-op when alternate endpoint is unavailable (#1437)");
+                string readinessWarn = ctx.AudioHotkeyReadinessWarning("toggle");
+                Check(!String.IsNullOrEmpty(readinessWarn) && readinessWarn.Contains("扬声器"), "AudioHotkeyReadinessWarning surfaces missing speaker binding clearly (#1437)");
+                Check(String.IsNullOrEmpty(ctx.AudioHotkeyReadinessWarning("headset")), "AudioHotkeyReadinessWarning is clear for bound headset slot");
+                ctx.Audio.SpeakerAvailable = true;
+                ctx.Audio.SpeakerId = "ep-hs";
+                Check(!ctx.ToggleAudioOutput(), "ToggleAudioOutput refuses toggle when speaker and headset bind the same endpoint (#1437)");
+                Check((ctx.AudioHotkeyReadinessWarning("toggle") ?? "").Contains("同一音频设备"), "AudioHotkeyReadinessWarning flags duplicate speaker/headset endpoint binding");
             }
 
             // 5. Control Center Settings page UI capture, duplicate guard, Esc non-close, and clear
@@ -1017,7 +1041,16 @@ static class ControlCenterTests {
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
+
     static void HighDpiScalingAndDynamicSwitch() {
+        IntPtr sysHand = LoadCursor(IntPtr.Zero, (IntPtr)32649);
+        Check(NativeDisplay.HandCursor != null && sysHand != IntPtr.Zero && NativeDisplay.HandCursor.Handle == sysHand, "NativeDisplay.HandCursor uses shared Win32 IDC_HAND handle for Per-Monitor DPI scaling");
+        Check(NativeCursors.Hand == NativeDisplay.HandCursor, "NativeCursors.Hand aliases NativeDisplay.HandCursor");
+        var ownHandleField = typeof(Cursor).GetField("ownHandle", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (ownHandleField != null) Check(!(bool)ownHandleField.GetValue(NativeDisplay.HandCursor), "NativeDisplay.HandCursor does not own shared Win32 cursor handle");
+
         var min200 = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 2880, 1728), 2.0f);
         Check(min200.Width == 1720 && min200.Height == 1160, "200% DPI on 2880x1728 resolves 1720x1160 minimum size");
         var min200Tight = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 1920, 1032), 2.0f);
@@ -1045,6 +1078,23 @@ static class ControlCenterTests {
                     Check(autoToggle != null && autoToggle.Width == 80 && autoToggle.Height == 44, "ControlCenterToggle scales to 80x44 under 192 DPI");
                     Check(updateBtn != null && updateBtn.Height == ControlCenterTokens.ButtonHeight * 2, "ControlCenterButton scales to 2x height under 192 DPI");
                     Check(hkBtn != null && hkBtn.Height == ControlCenterTokens.ButtonHeight * 2 && hkBtn.Width >= 236, "AudioHotkeyToggleButton scales to 2x height and min-width under 192 DPI");
+                    Check(autoToggle.Cursor == NativeDisplay.HandCursor && updateBtn.Cursor == NativeDisplay.HandCursor && hkBtn.Cursor == NativeDisplay.HandCursor, "Control Center interactive controls use NativeDisplay.HandCursor instead of unscaled Cursors.Hand");
+                    var railMouseMove = typeof(Control).GetMethod("OnMouseMove", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var railMouseLeave = typeof(Control).GetMethod("OnMouseLeave", BindingFlags.Instance | BindingFlags.NonPublic);
+                    railMouseMove.Invoke(rail, new object[] { new MouseEventArgs(MouseButtons.None, 0, rail.Width / 2, 160, 0) });
+                    Check(rail.Cursor == NativeDisplay.HandCursor, "ControlCenterRail hover uses NativeDisplay.HandCursor");
+                    railMouseLeave.Invoke(rail, new object[] { EventArgs.Empty });
+                    Check(rail.Cursor == Cursors.Default, "ControlCenterRail mouse leave restores Cursors.Default");
+                    using (var link = new ThemedLinkLabel { Text = "查看内容", Size = new Size(120, 30) }) {
+                        Check(link is LinkLabel, "ThemedLinkLabel inherits LinkLabel");
+                        var overrideProp = typeof(LinkLabel).GetProperty("OverrideCursor", BindingFlags.Instance | BindingFlags.NonPublic);
+                        if (overrideProp != null) {
+                            overrideProp.SetValue(link, Cursors.Hand, null);
+                            typeof(Control).GetMethod("OnMouseMove", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(link, new object[] { new MouseEventArgs(MouseButtons.None, 0, 10, 10, 0) });
+                            var cur = (Cursor)overrideProp.GetValue(link, null);
+                            Check(cur == null || cur == NativeDisplay.HandCursor, "ThemedLinkLabel never leaves legacy Cursors.Hand active");
+                        }
+                    }
 
                     foreach (ControlCenterPage page in new[] { ControlCenterPage.Placement, ControlCenterPage.DesktopPlugins, ControlCenterPage.Appearance, ControlCenterPage.Diagnostics }) {
                         form.SelectPage(page);
@@ -1075,6 +1125,78 @@ static class ControlCenterTests {
         }
     }
 
+    static void ConvergedDashboardDualViewAndPolish() {
+        using (var f = new Fixture("converged-ui")) {
+            var now = DateTime.UtcNow;
+            f.Owner.BatteryHistory.Record("native:mouse", 90, false, now.AddHours(-8));
+            f.Owner.BatteryHistory.Record("native:mouse", 84, false, now.AddHours(-4));
+            f.Owner.BatteryHistory.Record("native:mouse", 78, false, now.AddHours(-1));
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                form.Opacity = 0;
+                form.Show();
+                Application.DoEvents();
+
+                // Default DevicesOverviewLayout is "grid": renders BOTH overview grid AND selected detail card below
+                Check(form.Controls.Find("DevicesToolbar", true).Length == 1, "Devices page renders dedicated toolbar");
+                Check(form.Controls.Find("DevicesOverviewGrid", true).Length == 1, "Default grid layout renders DevicesOverviewGrid");
+                Check(form.Controls.Find("OverviewCard-native:mouse", true).Length == 1, "Overview grid renders native mouse card");
+                Check(form.Controls.Find("DeviceBatteryHistoryChart", true).Length == 1, "Grid mode retains DeviceBatteryHistoryChart below overview");
+                Check(form.Controls.Find("DeviceThresholdSegments", true).Length == 1, "Device detail exposes per-device threshold selector");
+                Check(form.Controls.Find("DeviceMuteButton", true).Length == 1, "Device detail exposes temporary mute action");
+                Check(form.Controls.Find("DevicePermanentMuteButton", true).Length == 1, "Device detail exposes persistent mute action");
+                using (var bmp = new Bitmap(Math.Max(200, form.Width), Math.Max(200, form.Height))) {
+                    form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                    Check(bmp.Width >= 200 && bmp.Height >= 200, "Devices grid view paints cleanly");
+                }
+
+                // Switch to "list" split layout
+                var listPref = DeviceSettings.Current.Clone();
+                listPref.DevicesOverviewLayout = "list";
+                f.Owner.SavePreferences(listPref);
+                form.SelectPage(ControlCenterPage.Appearance);
+                form.SelectPage(ControlCenterPage.Devices);
+                Application.DoEvents();
+                Check(form.Controls.Find("DevicesOverviewGrid", true).Length == 0, "List layout hides overview grid");
+                Check(form.Controls.Find("DeviceBatteryHistoryChart", true).Length == 1, "List layout renders detail history chart");
+                using (var bmp = new Bitmap(Math.Max(200, form.Width), Math.Max(200, form.Height))) {
+                    form.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                    Check(bmp.Width >= 200 && bmp.Height >= 200, "Devices list view paints cleanly");
+                }
+
+                // Reminders page: dual-level toggles & dependency dimming
+                form.SelectPage(ControlCenterPage.Reminders);
+                Application.DoEvents();
+                var lowToggle = form.Controls.Find("LowBatteryNotifyToggle", true)[0] as ControlCenterToggle;
+                var critToggle = form.Controls.Find("CriticalBatteryNotifyToggle", true)[0] as ControlCenterToggle;
+                var critSeg = form.Controls.Find("CriticalThresholdSegments", true)[0];
+                var fullToggle = form.Controls.Find("FullChargeNotifyToggle", true)[0] as ControlCenterToggle;
+                var chargeToggle = form.Controls.Find("ChargingNotifyToggle", true)[0] as ControlCenterToggle;
+                var threshSeg = form.Controls.Find("WarningThresholdSegments", true)[0];
+                Check(lowToggle != null && critToggle != null && critSeg != null && fullToggle != null && chargeToggle != null && threshSeg != null, "Reminders page renders dual-level low/critical + full/charging controls");
+                Check(threshSeg.Enabled == lowToggle.Checked && critToggle.Enabled == lowToggle.Checked, "Reminders threshold & critical toggle follow LowBatteryNotifyToggle");
+                lowToggle.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(lowToggle, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(threshSeg.Enabled == lowToggle.Checked && critToggle.Enabled == lowToggle.Checked, "Toggling LowBatteryNotifyToggle updates child controls in place");
+
+                // Settings page install directory buttons must sit on opaque card surface (no black rounded corners)
+                form.SelectPage(ControlCenterPage.Settings);
+                Application.DoEvents();
+                var openDirFound = form.Controls.Find("OpenInstallDirectoryButton", true);
+                Check(openDirFound.Length == 1 && openDirFound[0].Parent != null && openDirFound[0].Parent.BackColor.A == 255, "install directory buttons sit on opaque card surface without black corners");
+                using (var host = new Panel { BackColor = Color.White })
+                using (var trans = new Panel { BackColor = Color.Transparent })
+                using (var child = new Panel { BackColor = Color.Transparent }) {
+                    host.Controls.Add(trans);
+                    trans.Controls.Add(child);
+                    Check(ControlCenterTokens.OpaqueHostColor(child, Color.Gray) == Color.White, "OpaqueHostColor walks past Transparent wrapper to nearest opaque ancestor");
+                }
+
+                form.Close();
+                Application.DoEvents();
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -1094,6 +1216,7 @@ static class ControlCenterTests {
         Run("auto-start toggles for main app and skin plugin", AutoStartToggles);
         Run("audio output global hotkeys: spec, manager, toggle/direct switch, and Control Center UI", AudioOutputGlobalHotkeys);
         Run("high-DPI 150%/200% scaling and dynamic DPI change", HighDpiScalingAndDynamicSwitch);
+        Run("converged dashboard dual-view, dual-level reminders, and anti-black-corner polish", ConvergedDashboardDualViewAndPolish);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

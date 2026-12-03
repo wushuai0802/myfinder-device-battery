@@ -71,7 +71,10 @@ namespace AtkBatteryTray {
             foreach(var device in owner.WirelessDevices) {
                 if(folded!=null&&device!=null&&device.Id==folded)continue;
                 string alias;string name=pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(device.Id,out alias)?alias:device.Name;
-                layout.All.Add(new WirelessCard {Id=device.Id,Name=name,Kind=device.Kind,Device=device,Battery=owner.ViewWirelessDevice(device,now)});
+                var view=owner.ViewWirelessDevice(device,now);
+                string eta=owner.EstimatedRemainingText(device.Id,view,true);
+                string sub=!String.IsNullOrEmpty(eta)?Subtitle(device,view)+" · "+eta:null;
+                layout.All.Add(new WirelessCard {Id=device.Id,Name=name,Kind=device.Kind,Device=device,Battery=view,Subtitle=sub});
             }
             if(VisualDesign.ShouldShowHeadset(owner.Headset))layout.All.Add(new WirelessCard {Id="native:headset",Name=pref.HeadsetAlias,Kind="headset",Battery=UiState.Headset(owner.Headset,now),NativeHeadset=true});
             else {

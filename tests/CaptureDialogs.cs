@@ -46,7 +46,7 @@ internal static class CaptureDialogs {
         if(form is UpdateDialog){
             var notes=Find<ThemedReleaseNotes>(form,"ReleaseNotes");
             Require(form.ActiveControl==form.AcceptButton&&notes.SelectionLength==0&&notes.HideSelection,"Update must open on its primary action without selected notes");
-            Require(form.ClientSize.Width/scale>=370&&form.ClientSize.Width/scale<=390,"Update client width must be about 380 logical pixels");
+            Require(form.ClientSize.Width/scale>=470&&form.ClientSize.Width/scale<=490,"Update client width must be about 480 logical pixels");
             Require(notes.Height>=2*notes.LineHeight&&notes.Height<=8*notes.LineHeight+5,"Release notes must show two to eight lines");
             if(notes.LineCountFor(notes.Width)<=6)Require(form.Height/scale<=420,"Typical update window exceeds 420 logical pixels");
         }

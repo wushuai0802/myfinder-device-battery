@@ -29,6 +29,7 @@ namespace AtkBatteryTray {
         internal int NotificationState; // SHQueryUserNotificationState: 2=BUSY, 3=D3D_FULLSCREEN, 4=PRESENTATION, 5=ACCEPTS
         internal bool SelfBehindTaskbar; // True when selfHandle sits below Shell_TrayWnd in EnumWindows top-to-bottom Z-order
         internal bool SelfCloaked; // True when DWMWA_CLOAKED reports non-zero on selfHandle
+        internal bool ShellFlyoutActive; // True when a transient Windows shell flyout (Quick Settings WiFi/Volume, Start, Overflow) owns foreground
         internal List<Rectangle> OccupiedRects;
     }
 
@@ -124,7 +125,9 @@ namespace AtkBatteryTray {
         static readonly HashSet<string> ShellWindowClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
             "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "Progman", "WorkerW",
             "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
-            "Windows.UI.Core.CoreWindow"
+            "Windows.UI.Core.CoreWindow", "ControlCenterWindow",
+            "XamlExplorerHostIslandWindow", "Shell_InputSwitchTopLevelWindow",
+            "Shell_InputSwitchDismissOverlayWindow", "MultitaskingViewFrame"
         };
 
         static readonly HashSet<string> ExplorerNativeChildClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
@@ -377,6 +380,7 @@ namespace AtkBatteryTray {
             snap.TaskbarCoveredByFullscreen = coveredByFullscreen;
             snap.SelfBehindTaskbar = selfBehindTaskbar;
             snap.SelfCloaked = selfHandle != IntPtr.Zero && IsWindowCloaked(selfHandle);
+            snap.ShellFlyoutActive = DesktopDisplayWatch.IsShellFlyoutForeground();
 
             return snap;
         }
@@ -573,7 +577,7 @@ namespace AtkBatteryTray {
                     Percent = bv != null ? bv.Percent : (int?)null,
                     Fresh = bv != null && bv.Fresh,
                     Charging = bv != null && bv.Charging,
-                    Low = ThemePalette.IsLow(bv, pref.WarningThreshold)
+                    Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id))
                 });
                 if (list.Count >= limit) break;
             }
@@ -632,21 +636,33 @@ namespace AtkBatteryTray {
                 float sideMargin = size.Width < 40f ? 3f : 6f;
                 for (int i = 0; i < items.Count; i++) {
                     var it = items[i];
+                    bool charging = it.Fresh && it.Charging;
                     Color fg = it.Percent.HasValue
-                        ? (it.Fresh ? ThemePalette.LevelColor(it.Percent, dark) : palette.Muted)
+                        ? (it.Fresh ? (charging ? palette.Charging : ThemePalette.LevelColor(it.Percent, dark)) : palette.Muted)
                         : palette.Muted;
                     if (VisualDesign.HighContrast) fg = SystemColors.WindowText;
 
                     float textTop = y;
                     if (showIcons) {
-                        Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (it.Low ? fg : palette.Foreground);
+                        Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (it.Low ? fg : charging ? palette.Charging : palette.Foreground);
                         float iconSize = size.Width < 40f ? 11.5f : 13f;
-                        CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF((size.Width - iconSize) / 2f, y + 2f, iconSize, iconSize), iconFg);
+                        float iconX = (size.Width - iconSize) / 2f;
+                        CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg);
+                        if (charging) {
+                            float boltSize = 7.5f;
+                            float boltX = Math.Min(size.Width - boltSize - 1.5f, iconX + iconSize - 0.5f);
+                            CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(boltX, y + 1f, boltSize, boltSize), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                        }
                         textTop = y + 17f;
                     }
 
-                    string pct = it.Percent.HasValue ? (it.Charging ? it.Percent.Value + "%+" : it.Percent.Value + "%") : "--";
-                    CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, size.Width - 2f, 16f), fontSize, true, fg, StringAlignment.Center);
+                    string pct = it.Percent.HasValue ? (it.Percent.Value + "%") : "--";
+                    if (!showIcons && charging && it.Percent.HasValue) {
+                        CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(2f, textTop + 4f, 7.5f, 7.5f), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, size.Width - 10f, 16f), fontSize, true, fg, StringAlignment.Center);
+                    } else {
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, size.Width - 2f, 16f), fontSize, true, fg, StringAlignment.Center);
+                    }
 
                     float barY = showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f);
                     var barRect = new RectangleF(sideMargin, barY, Math.Max(14f, size.Width - sideMargin * 2f), 2.5f);
@@ -672,23 +688,31 @@ namespace AtkBatteryTray {
             float x = 8f;
             for (int i = 0; i < items.Count; i++) {
                 var it = items[i];
+                bool charging = it.Fresh && it.Charging;
                 Color fg = it.Percent.HasValue
-                    ? (it.Fresh ? ThemePalette.LevelColor(it.Percent, dark) : palette.Muted)
+                    ? (it.Fresh ? (charging ? palette.Charging : ThemePalette.LevelColor(it.Percent, dark)) : palette.Muted)
                     : palette.Muted;
                 if (VisualDesign.HighContrast) fg = SystemColors.WindowText;
 
                 float textX = x;
                 float textW = itemW;
                 if (showIcons) {
-                    // Frameless line icon: no rounded badge box, extra breathing room before the percent.
-                    Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (it.Low ? fg : palette.Foreground);
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6f, 14f, 14f), iconFg);
-                    textX = x + 22f;
-                    textW = itemW - 22f;
+                    // Frameless Fluent line icon with breathing room before the percentage.
+                    Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (it.Low ? fg : charging ? palette.Charging : palette.Foreground);
+                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg);
+                    textX = x + 21f;
+                    textW = itemW - 21f;
                 }
 
-                string pct = it.Percent.HasValue ? (it.Charging ? it.Percent.Value + "%+" : it.Percent.Value + "%") : "--";
-                CompactRenderer.DrawLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), 11.5f, true, fg, StringAlignment.Center);
+                string pct = it.Percent.HasValue ? (it.Percent.Value + "%") : "--";
+                if (charging && it.Percent.HasValue) {
+                    float boltSize = 8.5f;
+                    float boltX = showIcons ? (textX - 1f) : (textX + 1f);
+                    CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(boltX, 6.5f, boltSize, boltSize), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                    CompactRenderer.DrawLabel(g, pct, new RectangleF(boltX + boltSize, 2f, Math.Max(22f, (textX + textW) - (boltX + boltSize)), 18f), 11.5f, true, fg, StringAlignment.Center);
+                } else {
+                    CompactRenderer.DrawLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), 11.5f, true, fg, StringAlignment.Center);
+                }
 
                 var barRect = new RectangleF(textX + 4f, 22f, Math.Max(16f, textW - 8f), 2.5f);
                 CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : palette.Track, 1.25f);
@@ -867,6 +891,7 @@ namespace AtkBatteryTray {
         bool evaluating;
         int lastCommitError;
         int zPromoteCount;
+        int zBounceCount;
         IntPtr lastCommittedHandle;
         string lastRenderKey;
         bool pointerDown, dragging;
@@ -892,7 +917,7 @@ namespace AtkBatteryTray {
             TopMost = true;
             Text = "MyFinder 任务栏电量";
             AccessibleName = Text;
-            Cursor = Cursors.Hand;
+            Cursor = NativeCursors.Hand;
 
             BuildContextMenu();
             watchTimer.Tick += delegate { EvaluateAndRender(); };
@@ -910,6 +935,7 @@ namespace AtkBatteryTray {
         internal bool OverlayVisible { get { return overlayVisible; } }
         internal int LastCommitError { get { return lastCommitError; } }
         internal int ZPromoteCount { get { return zPromoteCount; } }
+        internal int ZBounceCount { get { return zBounceCount; } }
         internal IntPtr LastCommittedHandle { get { return lastCommittedHandle; } }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -1119,13 +1145,16 @@ namespace AtkBatteryTray {
             return ok;
         }
 
-        void PromoteAboveTaskbar(bool bounce) {
+        void PromoteAboveTaskbar(bool bounce, bool countPromotion = false) {
             if (!IsHandleCreated || IsDisposed) return;
             uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
             if (bounce) {
-                // Re-inserting through NOTOPMOST -> TOPMOST reliably lifts an already-topmost
-                // overlay back above Shell_TrayWnd on Win11 without activating it.
+                // Fallback only when a direct HWND_TOPMOST lift did not clear occlusion:
+                // re-inserting through NOTOPMOST -> TOPMOST lifts above Shell_TrayWnd without activating.
                 SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                zBounceCount++;
+                zPromoteCount++;
+            } else if (countPromotion) {
                 zPromoteCount++;
             }
             SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, flags);
@@ -1240,9 +1269,18 @@ namespace AtkBatteryTray {
                 return;
             }
 
+            bool shellFlyoutActive = snap != null && snap.ShellFlyoutActive;
             bool behindTaskbar = overlayVisible && snap != null && snap.SelfBehindTaskbar;
             bool forceZBounce = !overlayVisible || (lastPlacement != null && lastPlacement.StatusCode == "dwm_cloaked");
+            bool gentleLiftOnly = false;
             if (behindTaskbar) {
+                if (shellFlyoutActive) {
+                    // Win11 temporarily elevates Shell_TrayWnd while Quick Settings (WiFi/Volume),
+                    // Start, or tray overflow flyouts are open. Pause occlusion counting so we never
+                    // burn recreate budget or permanently hide; lift back smoothly once the flyout closes.
+                    UpdatePlacement(placement);
+                    return;
+                }
                 var zAction = recoveryPolicy.ObserveVisibility(true, true);
                 if (zAction == TaskbarOverlayRecoveryAction.RecreateHandle && recreateRequested != null) {
                     SafeDiagnostic.Transition("taskbar_overlay", "recreate_zorder_occluded#" + recoveryPolicy.RecreateCount);
@@ -1258,8 +1296,14 @@ namespace AtkBatteryTray {
                     });
                     return;
                 }
-                forceZBounce = true;
-                lastRenderKey = null;
+                if (recoveryPolicy.ConsecutiveBehindTaskbar <= 1) {
+                    // First tick behind taskbar (e.g. user hovered/clicked a taskbar app icon):
+                    // lift gently with HWND_TOPMOST only (no NOTOPMOST bounce, no redundant repaint) to prevent blink.
+                    gentleLiftOnly = true;
+                } else {
+                    forceZBounce = true;
+                    lastRenderKey = null;
+                }
             } else if (overlayVisible) {
                 recoveryPolicy.ObserveVisibility(true, false);
             }
@@ -1271,9 +1315,13 @@ namespace AtkBatteryTray {
 
             IntPtr currentHandle = IsHandleCreated ? Handle : IntPtr.Zero;
             bool nativeVisible = currentHandle != IntPtr.Zero && IsWindowVisible(currentHandle);
-            if (!behindTaskbar && !forceZBounce && overlayVisible && Visible && nativeVisible &&
+            if (!forceZBounce && overlayVisible && Visible && nativeVisible &&
                 currentHandle == lastCommittedHandle && renderKey == lastRenderKey) {
-                recoveryPolicy.RecordHealthyFrame();
+                if (gentleLiftOnly) {
+                    PromoteAboveTaskbar(false, true);
+                } else {
+                    recoveryPolicy.RecordHealthyFrame();
+                }
                 UpdatePlacement(placement);
                 return;
             }
@@ -1309,7 +1357,7 @@ namespace AtkBatteryTray {
             lastCommitError = 0;
             recoveryPolicy.ObserveCommitResult(true, 0);
             if (!IsWindowVisible(commitHandle)) ShowWindow(commitHandle, SW_SHOWNOACTIVATE);
-            PromoteAboveTaskbar(forceZBounce);
+            PromoteAboveTaskbar(forceZBounce, gentleLiftOnly);
             overlayVisible = true;
             lastCommittedHandle = commitHandle;
             lastRenderKey = renderKey;

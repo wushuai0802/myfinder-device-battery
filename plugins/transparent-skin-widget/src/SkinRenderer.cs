@@ -662,69 +662,63 @@ namespace MyFinderSkinWidget {
         static void DrawVectorIcon(Graphics g, string kind, RectangleF r, Color color) {
             float side = Math.Min(r.Width, r.Height);
             if (side < 6f) return;
-            float cx = r.X + r.Width / 2f;
-            float cy = r.Y + r.Height / 2f;
-            float stroke = Math.Max(1.3f, side * 0.1f);
-            using (var pen = new Pen(color, stroke) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
-            using (var br = new SolidBrush(color)) {
-                if (kind == "mouse") {
-                    float w = side * 0.62f;
-                    float h = side * 0.88f;
-                    using (var p = RoundRect(cx - w / 2f, cy - h / 2f, w, h, w / 2f)) g.DrawPath(pen, p);
-                    g.DrawLine(pen, cx, cy - h * 0.28f, cx, cy - h * 0.04f);
-                } else if (kind == "keyboard") {
-                    float w = side * 0.92f;
-                    float h = side * 0.6f;
-                    using (var p = RoundRect(cx - w / 2f, cy - h / 2f, w, h, side * 0.14f)) g.DrawPath(pen, p);
-                    float dotY = cy - h * 0.08f;
-                    for (int k = -1; k <= 1; k++) {
-                        g.FillEllipse(br, cx + k * w * 0.24f - 1.1f, dotY - 1.1f, 2.2f, 2.2f);
+            var state = g.Save();
+            g.TranslateTransform(r.X + (r.Width - side) / 2f, r.Y + (r.Height - side) / 2f);
+            g.ScaleTransform(side / 20f, side / 20f);
+            try {
+                using (var pen = new Pen(color, 1.55f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                using (var br = new SolidBrush(color)) {
+                    if (kind == "mouse") {
+                        using (var p = RoundRect(4.8f, 2f, 10.4f, 16f, 5.2f)) g.DrawPath(pen, p);
+                        g.DrawLine(pen, 10f, 5.3f, 10f, 8.7f);
+                    } else if (kind == "keyboard") {
+                        using (var p = RoundRect(2f, 4.5f, 16f, 11f, 2f)) g.DrawPath(pen, p);
+                        float[] topX = new[] { 5.4f, 8.45f, 11.55f, 14.6f };
+                        for (int i = 0; i < topX.Length; i++) g.FillEllipse(br, topX[i] - 0.75f, 7.55f - 0.75f, 1.5f, 1.5f);
+                        float[] midX = new[] { 6.9f, 10f, 13.1f };
+                        for (int i = 0; i < midX.Length; i++) g.FillEllipse(br, midX[i] - 0.75f, 10.05f - 0.75f, 1.5f, 1.5f);
+                        g.DrawLine(pen, 5.8f, 12.65f, 14.2f, 12.65f);
+                    } else if (kind == "headset") {
+                        g.DrawArc(pen, 2.75f, 2.5f, 14.5f, 14.5f, 180f, 180f);
+                        g.DrawLine(pen, 2.75f, 9.75f, 2.75f, 11.6f);
+                        g.DrawLine(pen, 17.25f, 9.75f, 17.25f, 11.6f);
+                        using (var lp = RoundRect(2.75f, 10.5f, 3.65f, 6.2f, 1.4f)) g.DrawPath(pen, lp);
+                        using (var rp = RoundRect(13.6f, 10.5f, 3.65f, 6.2f, 1.4f)) g.DrawPath(pen, rp);
+                    } else if (kind == "speaker") {
+                        PointF[] cone = {
+                            new PointF(2.4f, 7.3f),
+                            new PointF(5.9f, 7.3f),
+                            new PointF(10.5f, 3.5f),
+                            new PointF(10.5f, 16.5f),
+                            new PointF(5.9f, 12.7f),
+                            new PointF(2.4f, 12.7f)
+                        };
+                        g.DrawPolygon(pen, cone);
+                        g.DrawArc(pen, 10.6f, 6.9f, 3.4f, 6.2f, -62f, 124f);
+                        g.DrawArc(pen, 10.9f, 4.5f, 5.9f, 11.0f, -62f, 124f);
+                    } else if (kind == "gamepad") {
+                        using (var p = RoundRect(2.2f, 4.7f, 15.6f, 10.6f, 5.3f)) g.DrawPath(pen, p);
+                        g.DrawLine(pen, 5.0f, 10.0f, 8.4f, 10.0f);
+                        g.DrawLine(pen, 6.7f, 8.3f, 6.7f, 11.7f);
+                        g.FillEllipse(br, 13.0f, 7.55f, 1.9f, 1.9f);
+                        g.FillEllipse(br, 11.0f, 10.15f, 1.9f, 1.9f);
+                    } else if (kind == "bolt") {
+                        PointF[] pts = {
+                            new PointF(11.6f, 1.8f),
+                            new PointF(5.5f, 10.8f),
+                            new PointF(9.6f, 10.8f),
+                            new PointF(8.4f, 18.2f),
+                            new PointF(14.5f, 9.1f),
+                            new PointF(10.4f, 9.1f)
+                        };
+                        g.FillPolygon(br, pts);
+                    } else {
+                        g.DrawArc(pen, 3.3f, 3.5f, 13.4f, 13.4f, -52f, 284f);
+                        g.DrawLine(pen, 10f, 1.8f, 10f, 9.2f);
                     }
-                    g.DrawLine(pen, cx - w * 0.24f, cy + h * 0.18f, cx + w * 0.24f, cy + h * 0.18f);
-                } else if (kind == "headset") {
-                    float rad = side * 0.36f;
-                    g.DrawArc(pen, cx - rad, cy - rad, rad * 2f, rad * 2f, 180f, 180f);
-                    float cupW = side * 0.2f;
-                    float cupH = side * 0.36f;
-                    using (var lp = RoundRect(cx - rad - cupW * 0.35f, cy - 0.5f, cupW, cupH, cupW / 2f)) g.FillPath(br, lp);
-                    using (var rp = RoundRect(cx + rad - cupW * 0.65f, cy - 0.5f, cupW, cupH, cupW / 2f)) g.FillPath(br, rp);
-                } else if (kind == "speaker") {
-                    PointF[] cone = {
-                        new PointF(cx - side * 0.34f, cy - side * 0.14f),
-                        new PointF(cx - side * 0.16f, cy - side * 0.14f),
-                        new PointF(cx + side * 0.06f, cy - side * 0.34f),
-                        new PointF(cx + side * 0.06f, cy + side * 0.34f),
-                        new PointF(cx - side * 0.16f, cy + side * 0.14f),
-                        new PointF(cx - side * 0.34f, cy + side * 0.14f)
-                    };
-                    g.FillPolygon(br, cone);
-                    float r1 = side * 0.24f;
-                    float r2 = side * 0.4f;
-                    g.DrawArc(pen, cx - r1 * 0.6f, cy - r1, r1 * 2f, r1 * 2f, -45f, 90f);
-                    g.DrawArc(pen, cx - r2 * 0.6f, cy - r2, r2 * 2f, r2 * 2f, -45f, 90f);
-                } else if (kind == "gamepad") {
-                    float w = side * 0.92f;
-                    float h = side * 0.58f;
-                    using (var p = RoundRect(cx - w / 2f, cy - h / 2f, w, h, h * 0.45f)) g.DrawPath(pen, p);
-                    g.DrawLine(pen, cx - w * 0.26f, cy, cx - w * 0.12f, cy);
-                    g.DrawLine(pen, cx - w * 0.19f, cy - h * 0.18f, cx - w * 0.19f, cy + h * 0.18f);
-                    g.FillEllipse(br, cx + w * 0.16f - 1.4f, cy - h * 0.12f - 1.4f, 2.8f, 2.8f);
-                    g.FillEllipse(br, cx + w * 0.24f - 1.4f, cy + h * 0.1f - 1.4f, 2.8f, 2.8f);
-                } else if (kind == "bolt") {
-                    PointF[] pts = {
-                        new PointF(cx + side * 0.08f, cy - side * 0.44f),
-                        new PointF(cx - side * 0.26f, cy + side * 0.04f),
-                        new PointF(cx + side * 0.02f, cy + side * 0.04f),
-                        new PointF(cx - side * 0.08f, cy + side * 0.44f),
-                        new PointF(cx + side * 0.26f, cy - side * 0.04f),
-                        new PointF(cx - side * 0.02f, cy - side * 0.04f)
-                    };
-                    g.FillPolygon(br, pts);
-                } else {
-                    float rad = side * 0.34f;
-                    g.DrawEllipse(pen, cx - rad, cy - rad, rad * 2f, rad * 2f);
-                    g.FillEllipse(br, cx - 2f, cy - 2f, 4f, 4f);
                 }
+            } finally {
+                g.Restore(state);
             }
         }
 

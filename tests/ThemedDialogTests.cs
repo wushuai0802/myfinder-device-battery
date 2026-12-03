@@ -545,9 +545,10 @@ static class ThemedDialogTests {
             var release=Release();release.Body=Lines(lines);using(var update=new UpdateDialog(release,true)){
                 update.Scale(new SizeF(dpiScale,dpiScale));update.Font=new Font("Microsoft YaHei UI",VisualDesign.BodyFontSize*dpiScale,FontStyle.Regular,GraphicsUnit.Pixel);
                 Show(update);float scale=DialogDpi.Scale(update);var notes=Find<ThemedReleaseNotes>(update,"ReleaseNotes");
-                Check(update.ClientSize.Width/scale>=370&&update.ClientSize.Width/scale<=390,"update width is about 380 logical pixels");
-                Check(notes.Height>=2*notes.LineHeight&&notes.Height<=8*notes.LineHeight+5,"notes viewport contains two to eight lines");
-                if(lines>=3&&lines<=6)Check(update.Height/scale<=420,"common update fits within 420 logical pixels");
+                Check(update.FormBorderStyle==FormBorderStyle.Sizable,"update dialog is user-resizable for long release notes (#1458)");
+                Check(update.ClientSize.Width/scale>=470&&update.ClientSize.Width/scale<=490,"update width is about 480 logical pixels (#1458)");
+                Check(notes.Height>=2*notes.LineHeight&&notes.Height<=14*notes.LineHeight+5,"notes viewport contains two to fourteen lines (#1458)");
+                if(lines>=3&&lines<=6)Check(update.Height/scale<=480,"common update fits comfortably within 480 logical pixels");
                 var card=Find<ThemedSection>(update,"UpdateStatusCard");var status=Find<Label>(update,"UpdateStatus");
                 Check(card.Height==card.Padding.Vertical+status.Font.Height,"ready status card reserves one text row");
             }
@@ -650,16 +651,16 @@ static class ThemedDialogTests {
                 Check(notes.Font.SizeInPoints*96/72==VisualDesign.BodyFontSize,"release notes use 12px body text");
                 Check(dialog.ClientSize.Height>previous,"short, medium and long notes grow the window");previous=dialog.ClientSize.Height;
                 Check(dialog.Height<=ThemedDialog.WorkingAreaProvider(dialog).Height,"update window stays in the injected work area");
-                var scroll=notes.GetType().GetProperty("ScrollBars").GetValue(notes,null);Check(scroll.ToString()==(lines==80?"Vertical":"None"),"only notes exceeding eight lines scroll");
-                var rich=(ThemedReleaseNotes)notes;Check(rich.Height>=2*rich.LineHeight&&rich.Height<=8*rich.LineHeight+5,"release viewport stays between two and eight lines");
+                var scroll=notes.GetType().GetProperty("ScrollBars").GetValue(notes,null);Check(scroll.ToString()==(lines==80?"Vertical":"None"),"only notes exceeding fourteen lines scroll");
+                var rich=(ThemedReleaseNotes)notes;Check(rich.Height>=2*rich.LineHeight&&rich.Height<=14*rich.LineHeight+5,"release viewport stays between two and fourteen lines");
                 if(lines==7){int next=rich.Text.IndexOf('\n')+1;Check(Math.Abs(rich.GetPositionFromCharIndex(next).Y-rich.GetPositionFromCharIndex(0).Y-rich.LineHeight)<=1,"native rich edit applies 1.4x line spacing");}
             }
         }
-        foreach(int lines in new[]{2,8,9}){
+        foreach(int lines in new[]{2,14,15}){
             var release=Release();release.Body=Lines(lines);using(var dialog=new UpdateDialog(release,true)){
                 Show(dialog);var notes=Find<ThemedReleaseNotes>(dialog,"ReleaseNotes");
-                Check(notes.ScrollBars==(lines>8?RichTextBoxScrollBars.Vertical:RichTextBoxScrollBars.None),"exact eight-line scrollbar boundary: "+lines+" (measured "+notes.LineCountFor(notes.Width)+", height "+notes.Height+", line "+notes.LineHeight+", font "+notes.Font.Height+")");
-                if(lines<=8)Check(notes.GetPositionFromCharIndex(notes.TextLength).Y+notes.Font.Height<=notes.ClientSize.Height,"last release-note line remains fully visible: "+lines);
+                Check(notes.ScrollBars==(lines>14?RichTextBoxScrollBars.Vertical:RichTextBoxScrollBars.None),"exact fourteen-line scrollbar boundary: "+lines+" (measured "+notes.LineCountFor(notes.Width)+", height "+notes.Height+", line "+notes.LineHeight+", font "+notes.Font.Height+")");
+                if(lines<=14)Check(notes.GetPositionFromCharIndex(notes.TextLength).Y+notes.Font.Height<=notes.ClientSize.Height,"last release-note line remains fully visible: "+lines);
             }
         }
         foreach(float scale in new[]{1f,1.25f,1.5f,1.75f,2f})WithDpi((int)Math.Round(96*scale),delegate{
@@ -886,8 +887,8 @@ static class ThemedDialogTests {
                 Check(notes.ScrollBars==RichTextBoxScrollBars.None,"short release notes have no scrollbars");
                 notes.Text=Lines(80);Application.DoEvents();Check(notes.ScrollBars==RichTextBoxScrollBars.Vertical,"long release notes scroll vertically");
                 notes.Text="简短说明";Application.DoEvents();Check(notes.ScrollBars==RichTextBoxScrollBars.None,"shortened release notes remove scrollbars");
-                notes.Text=new string('中',400);Application.DoEvents();Check(notes.ScrollBars==RichTextBoxScrollBars.Vertical,"wrapped notes measure their actual height");
-                update.ClientSize=new Size(1000,1200);Application.DoEvents();Check(notes.ScrollBars==RichTextBoxScrollBars.None,"widening rechecks wrapped notes within the eight-line cap");
+                notes.Text=new string('中',900);Application.DoEvents();Check(notes.ScrollBars==RichTextBoxScrollBars.Vertical,"wrapped notes measure their actual height");
+                update.ClientSize=new Size(1000,1200);Application.DoEvents();Check(notes.ScrollBars==RichTextBoxScrollBars.None,"widening rechecks wrapped notes within the fourteen-line cap");
             }
             using(var feedback=new FeedbackForm(Report(),false,dark,delegate{},delegate{},"")){
                 Show(feedback);var description=Find<TextBox>(feedback,"Description");

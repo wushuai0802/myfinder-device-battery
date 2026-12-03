@@ -51,6 +51,8 @@ namespace AtkBatteryTray {
         const uint MONITOR_DEFAULTTONEAREST = 2;
 
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+        const uint GA_ROOTOWNER = 3;
         [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -109,7 +111,31 @@ namespace AtkBatteryTray {
             if (String.IsNullOrEmpty(className)) return false;
             return className == "Progman" || className == "WorkerW" ||
                 className == "Shell_TrayWnd" || className == "Shell_SecondaryTrayWnd" ||
-                className == "Windows.UI.Core.CoreWindow" || className == "NotifyIconOverflowWindow";
+                IsShellFlyoutClassName(className) || className == "MultitaskingViewFrame";
+        }
+
+        internal static bool IsShellFlyoutClassName(string className) {
+            if (String.IsNullOrEmpty(className)) return false;
+            return className == "Windows.UI.Core.CoreWindow" ||
+                className == "NotifyIconOverflowWindow" ||
+                className == "ControlCenterWindow" ||
+                className == "XamlExplorerHostIslandWindow" ||
+                className == "TopLevelWindowForOverflowXamlIsland" ||
+                className == "Shell_InputSwitchTopLevelWindow" ||
+                className == "Shell_InputSwitchDismissOverlayWindow";
+        }
+
+        internal static bool IsShellFlyoutForeground() {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            var cls = new StringBuilder(128);
+            if (GetClassName(fg, cls, cls.Capacity) > 0 && IsShellFlyoutClassName(cls.ToString())) return true;
+            IntPtr rootOwner = GetAncestor(fg, GA_ROOTOWNER);
+            if (rootOwner != IntPtr.Zero && rootOwner != fg) {
+                cls.Length = 0;
+                if (GetClassName(rootOwner, cls, cls.Capacity) > 0 && IsShellFlyoutClassName(cls.ToString())) return true;
+            }
+            return false;
         }
 
         internal static DisplayObstruction Evaluate(ForegroundSnapshot snap) {

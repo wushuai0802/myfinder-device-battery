@@ -1671,20 +1671,23 @@ namespace AtkBatteryTray {
         internal List<DesktopWidgetEntry> CollectEntries(int maxCount) {
             var list = new List<DesktopWidgetEntry>();
             var layout = WirelessLayout.Build(owner, 0, 100000, false);
-            bool dpiEnabled = DeviceSettings.Current.DpiControlEnabled;
-            int threshold = DeviceSettings.Current.WarningThreshold;
+            var pref = DeviceSettings.Current;
+            bool dpiEnabled = pref.DpiControlEnabled;
             foreach (var card in layout.All) {
                 if (card == null || card.Id == "empty" || card.AudioOnly) continue;
                 var bv = card.Battery;
+                string baseSub = card.Device != null ? WirelessLayout.Subtitle(card.Device, bv) : (bv != null && bv.Fresh ? "2.4 GHz · 在线" : "暂未取得读数");
+                string eta = owner.EstimatedRemainingText(card.Id, bv, true);
+                if (!String.IsNullOrEmpty(eta)) baseSub = String.IsNullOrEmpty(baseSub) ? eta : baseSub + " · " + eta;
                 var entry = new DesktopWidgetEntry {
                     Id = card.Id,
                     Name = card.Name,
                     Kind = card.Kind ?? "device",
-                    Subtitle = card.Device != null ? WirelessLayout.Subtitle(card.Device, bv) : (bv != null && bv.Fresh ? "2.4 GHz · 在线" : "暂未取得读数"),
+                    Subtitle = baseSub,
                     Percent = bv != null ? bv.Percent : (int?)null,
                     Fresh = bv != null && bv.Fresh,
                     Charging = bv != null && bv.Charging,
-                    Low = ThemePalette.IsLow(bv, threshold)
+                    Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id))
                 };
 
                 if (dpiEnabled && card.NativeMouse && card.Dpi != null && card.Dpi.Stages != null && card.Dpi.Stages.Count > 0) {
@@ -2128,7 +2131,7 @@ namespace AtkBatteryTray {
                     bool interactive = nextHit.Kind != DesktopWidgetExpandedHitKind.None;
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioSpeaker && (cachedAudio == null || !cachedAudio.SpeakerAvailable)) interactive = false;
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioHeadset && (cachedAudio == null || !cachedAudio.HeadsetAvailable)) interactive = false;
-                    Cursor = interactive ? Cursors.Hand : Cursors.SizeAll;
+                    Cursor = interactive ? NativeCursors.Hand : Cursors.SizeAll;
                     if (nextHit.Kind == DesktopWidgetExpandedHitKind.AudioMixer) SetWidgetTip("应用音量混音器");
                     else if (nextHit.Kind == DesktopWidgetExpandedHitKind.MicMute) SetWidgetTip(cachedAudio != null && cachedAudio.MicrophoneMuted == true ? "取消麦克风静音" : "麦克风静音");
                     else ClearWidgetTip();

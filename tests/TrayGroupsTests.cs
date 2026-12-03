@@ -336,6 +336,36 @@ static class TrayGroupsTests {
                 Check(badgeCharge.Width==size&&minimalCharge.Width==size,"charging + update badge variants render cleanly at "+size+"px");
             }
         }
+        // #1368: 16x16 (100% DPI) numeric tray styles use pixel-aligned native glyphs with zero subpixel smear and clean inter-digit gap.
+        using(var min64=TrayGlyph.RenderStyle("minimal",64,false,true,false,16,"mouse"))
+        using(var num64=TrayGlyph.RenderStyle("number",64,false,true,false,16,"mouse"))
+        using(var bdg64=TrayGlyph.RenderStyle("badge",64,false,true,false,16,"mouse"))
+        using(var dev64=TrayGlyph.RenderStyle("device_number",64,false,true,false,16,"mouse")){
+            int minBlurry=0,minSolid=0,minGapPixels=0,numGapDark=0,numLeftDark=0,numRightDark=0,bdgGapWhite=0,devGapWhite=0,devSolidWhite=0;
+            for(int y=0;y<16;y++)for(int x=0;x<16;x++){
+                Color mp=min64.GetPixel(x,y);
+                if(mp.A>0&&mp.A<255)minBlurry++;
+                if(mp.A==255)minSolid++;
+                if((x==7||x==8)&&mp.A>0)minGapPixels++;
+                Color np=num64.GetPixel(x,y);
+                bool darkDigit=np.A==255&&np.R<30&&np.G<30&&np.B<30;
+                if((x==7||x==8)&&darkDigit)numGapDark++;
+                if(x>=2&&x<=6&&darkDigit)numLeftDark++;
+                if(x>=9&&x<=13&&darkDigit)numRightDark++;
+                Color bp=bdg64.GetPixel(x,y);
+                if((x==7||x==8)&&bp.A==255&&bp.R==255&&bp.G==255&&bp.B==255)bdgGapWhite++;
+                Color dp=dev64.GetPixel(x,y);
+                if(x>=7&&y>=3&&y<=9){
+                    bool coloredDigit=dp.A==255&&(dp.G>120||dp.R>120);
+                    if(coloredDigit)devSolidWhite++;
+                    if(x==11&&coloredDigit)devGapWhite++;
+                }
+            }
+            Check(minBlurry==0&&minSolid>=40&&minGapPixels==0,"16px minimal '64' renders crisp full-alpha pixels with clean 2px inter-digit gap (#1368)");
+            Check(numLeftDark>=14&&numRightDark>=14&&numGapDark==0,"16px number '64' keeps crisp separated digits inside circle (#1368)");
+            Check(bdgGapWhite==0,"16px badge '64' preserves clean 2px inter-digit gap (#1368)");
+            Check(devSolidWhite>=20&&devGapWhite==0,"16px side-by-side device_number '64' renders crisp separated colored digits (#1368)");
+        }
         using(var f=new Fixture()){
             f.Page(PopupPage.TrayIcons);
             f.Click(f.Rows().Find(delegate(PopupControl row){return row.Id==224;}));
@@ -383,22 +413,22 @@ static class TrayGroupsTests {
                 Check(mouse79.Width==size&&mouse79.Height==size&&chargeUpdate.Width==size,"device_number renders exact native size "+size+"px");
                 Check(mouse79.GetPixel(0,0).A==0&&mouse79.GetPixel(size-1,size-1).A==0,"device_number keeps transparent corners at "+size+"px");
                 Check(chargeUpdate.GetPixel(size-2,1).A>200,"device_number preserves update badge dot when charging + update badge coexist at "+size+"px");
-                int splitY=(int)Math.Floor(size*0.44);
-                bool mouseVsHeadsetTop=false,mouseVsKbTop=false,mouseVsPadTop=false,pct79Vs100Bottom=false,diffBadge=false,diffDevice=false;
+                int splitX=(int)Math.Floor(size*0.40);
+                bool mouseVsHeadsetLeft=false,mouseVsKbLeft=false,mouseVsPadLeft=false,pct79Vs100Right=false,diffBadge=false,diffDevice=false;
                 for(int y=0;y<size;y++)for(int x=0;x<size;x++){
                     Color m79=mouse79.GetPixel(x,y);
-                    if(y<splitY){
-                        if(m79!=headset79.GetPixel(x,y))mouseVsHeadsetTop=true;
-                        if(m79!=keyboard79.GetPixel(x,y))mouseVsKbTop=true;
-                        if(m79!=gamepad79.GetPixel(x,y))mouseVsPadTop=true;
+                    if(x<splitX){
+                        if(m79!=headset79.GetPixel(x,y))mouseVsHeadsetLeft=true;
+                        if(m79!=keyboard79.GetPixel(x,y))mouseVsKbLeft=true;
+                        if(m79!=gamepad79.GetPixel(x,y))mouseVsPadLeft=true;
                     }else{
-                        if(m79!=mouse100.GetPixel(x,y))pct79Vs100Bottom=true;
+                        if(m79!=mouse100.GetPixel(x,y))pct79Vs100Right=true;
                     }
                     if(m79!=badge79.GetPixel(x,y))diffBadge=true;
                     if(m79!=device79.GetPixel(x,y))diffDevice=true;
                 }
-                Check(mouseVsHeadsetTop&&mouseVsKbTop&&mouseVsPadTop,"top silhouette distinguishes mouse/headset/keyboard/gamepad at "+size+"px");
-                Check(pct79Vs100Bottom,"bottom numeric pill reflects battery value change (79 vs 100) at "+size+"px");
+                Check(mouseVsHeadsetLeft&&mouseVsKbLeft&&mouseVsPadLeft,"left silhouette distinguishes mouse/headset/keyboard/gamepad at "+size+"px");
+                Check(pct79Vs100Right,"right numeric + bar area reflects battery value change (79 vs 100) at "+size+"px");
                 Check(diffBadge&&diffDevice,"device_number is visually distinct from badge and device styles at "+size+"px");
             }
         }
