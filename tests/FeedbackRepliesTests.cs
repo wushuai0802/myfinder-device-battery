@@ -674,8 +674,8 @@ static class FeedbackRepliesTests {
                     dialog.Scale(new SizeF(scale,scale));dialog.Font=font;dialog.Opacity=0;dialog.Show();Application.DoEvents();
                     var list=Find<ListBox>(dialog,"FeedbackRecords");var close=Find<ThemedButton>(dialog,"CloseFeedbackHistory");var supplement=Find<ThemedButton>(dialog,"SupplementFeedback");var delete=Find<ThemedButton>(dialog,"DeleteFeedbackRecord");
                     Check(list.DrawMode==DrawMode.OwnerDrawFixed&&list.AccessibleName=="我的反馈列表","native list keeps accessible selection with owner-drawn rows");
-                    int scrollbar=list.HorizontalExtent>list.ClientSize.Width?SystemInformation.HorizontalScrollBarHeight:0;
-                    Check(list.Height-scrollbar==Math.Max(2,Math.Min(6,count))*list.ItemHeight,"history reserves two to six complete rows at "+dpi+" DPI for "+count+" records");
+                    Check(!list.HorizontalScrollbar&&list.HorizontalExtent==0,"feedback list truncates long titles with ellipsis instead of showing a horizontal scrollbar");
+                    Check(list.Height==Math.Max(2,Math.Min(6,count))*list.ItemHeight,"history reserves two to six complete rows without horizontal scrollbar height at "+dpi+" DPI for "+count+" records");
                     Check(Math.Abs(list.ItemHeight-list.Font.Height*1.8)<=1,"history row spacing follows the scaled font");
                     Check(Find<Label>(dialog,"FeedbackHistoryTitle").Text=="我的反馈"&&Find<Label>(dialog,"FeedbackHistoryNotice").Text.Contains("公开显示"),"history has a title and public supplement notice");
                     Check(Find<Label>(dialog,"FeedbackHistoryEmpty").Visible==(count==0),"empty history has a visible explanation");
@@ -717,7 +717,7 @@ static class FeedbackRepliesTests {
                         Check(list.SelectedIndex==1&&store.Find(2).Unread==0,"Down selects the next record and retains read marking");
                         SendMessage(list.Handle,0x0100,(IntPtr)Keys.Up,IntPtr.Zero);SendMessage(list.Handle,0x0101,(IntPtr)Keys.Up,IntPtr.Zero);Application.DoEvents();Check(list.SelectedIndex==0,"Up selects the previous record");
                         store.Change(delegate(FeedbackData data){data.Records.RemoveAll(delegate(FeedbackRecord record){return record.Number>1;});});dialog.Reload();Application.DoEvents();
-                        scrollbar=list.HorizontalExtent>list.ClientSize.Width?SystemInformation.HorizontalScrollBarHeight:0;Check(list.Height-scrollbar==2*list.ItemHeight,"reload shrinks the list after records are deleted");
+                        Check(list.Height==2*list.ItemHeight,"reload shrinks the list after records are deleted");
                         dialog.ClientSize=new Size(390,580);Application.DoEvents();Check(close.Top!=supplement.Top,"actions wrap when the available width narrows");
                         foreach(string name in new[]{"CloseFeedbackHistory","RefreshFeedbackReplies","OpenFeedbackWeb","SupplementFeedback","DeleteFeedbackRecord"}){
                             var button=Find<Button>(dialog,name);var bounds=button.RectangleToScreen(button.ClientRectangle);
@@ -807,6 +807,53 @@ static class FeedbackRepliesTests {
             history.Close();owner.OpenMyFeedback(42);Check(!Object.ReferenceEquals(Field(owner,"feedbackDialog"),history)&&HistoryWindows()==1,"closing history allows a fresh single instance");owner.ExitThread();
         }
     }
+    static void RecordListScrollbarAndTooltip(){
+        var previousThemeSetter=DialogScrollbars.SetWindowTheme;
+        var previousSettings=DeviceSettings.Current;
+        var previousArea=ThemedDialog.WorkingAreaProvider;
+        var previousDpi=DialogDpi.DeviceDpiReader;
+        var applied=new Dictionary<IntPtr,string>();
+        try{
+            VisualDesign.HighContrastOverride=false;
+            ThemedDialog.WorkingAreaProvider=delegate{return new Rectangle(0,0,1920,1080);};
+            DialogDpi.DeviceDpiReader=delegate{return 96;};
+            DialogScrollbars.SetWindowTheme=delegate(IntPtr hwnd,string themeName,string subId){applied[hwnd]=themeName;return 0;};
+            foreach(bool dark in new[]{true,false}){
+                applied.Clear();
+                DeviceSettings.UseTransientConfiguration(new AudioBindings {ThemeStyle="graphite",Theme=dark?"dark":"light",RememberReadings=false,ReducedMotion=true});
+                var longRec=Record(1501);
+                longRec.Summary="Wireless microphone外设·USB(3547:0007)这是一个无线麦克风，用的2.4G接收器请适配查看";
+                longRec.CreatedAt=Start;
+                var shortRec=Record(1502);
+                shortRec.Summary="短标题";
+                shortRec.CreatedAt=Start.AddMinutes(-1);
+                var store=Store(longRec,shortRec);
+                using(var dialog=new MyFeedbackDialog(Service(store,new Http()),Report(),dark,delegate{})){
+                    dialog.Opacity=0;dialog.Show();Application.DoEvents();
+                    var list=Find<ListBox>(dialog,"FeedbackRecords");
+                    Check(!list.HorizontalScrollbar&&list.HorizontalExtent==0,"FeedbackRecords disables horizontal scrollbar even for long titles");
+                    string expectedTheme=dark?"DarkMode_Explorer":"Explorer";
+                    string actualTheme;
+                    Check(applied.TryGetValue(list.Handle,out actualTheme)&&actualTheme==expectedTheme,"FeedbackRecords applies "+expectedTheme+" scrollbar theme");
+                    var updateHover=list.GetType().GetMethod("UpdateHoverAt",BindingFlags.Instance|BindingFlags.NonPublic);
+                    var clearHover=list.GetType().GetMethod("ClearHover",BindingFlags.Instance|BindingFlags.NonPublic);
+                    var tipProp=list.GetType().GetProperty("ActiveHoverTooltip",BindingFlags.Instance|BindingFlags.NonPublic);
+                    updateHover.Invoke(list,new object[]{new Point(12,list.ItemHeight/2)});
+                    Check((string)tipProp.GetValue(list,null)==longRec.ListText&&list.Cursor==NativeCursors.Hand,"hovering truncated long feedback title shows full tooltip and NativeCursors.Hand");
+                    updateHover.Invoke(list,new object[]{new Point(12,list.ItemHeight+list.ItemHeight/2)});
+                    Check(tipProp.GetValue(list,null)==null&&list.Cursor==NativeCursors.Hand,"hovering short non-truncated feedback title suppresses redundant tooltip");
+                    clearHover.Invoke(list,null);
+                    Check(tipProp.GetValue(list,null)==null&&list.Cursor==Cursors.Default,"mouse leave clears hover tooltip and restores Cursors.Default");
+                    dialog.Close();
+                }
+            }
+        }finally{
+            DialogScrollbars.SetWindowTheme=previousThemeSetter;
+            DeviceSettings.UseTransientConfiguration(previousSettings);
+            ThemedDialog.WorkingAreaProvider=previousArea;
+            DialogDpi.DeviceDpiReader=previousDpi;
+        }
+    }
     [STAThread] static int Main(string[] args){
         output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         Run("store changes and no-op read persistence",StoreChanges);
@@ -814,6 +861,7 @@ static class FeedbackRepliesTests {
         Run("empty history and fixed web entry",EmptyHistory);
         Run("pumped store refresh and handle recreation",HistoryStoreRefresh);
         Run("schema 2 creation and safe fallback",Creation);Run("creation placeholder retention",CreationRetention);Run("confirmed receipt cancellation",ConfirmedReceiptCancellation);Run("DPAPI persistence and recovery",Persistence);Run("scheduling and pause policy",Scheduler);Run("closed and idle scheduling regressions",ScheduleRegressions);Run("merge and notifications",Merging);Run("read and manual refresh notifications",NotificationRegressions);Run("reply validation and batching",ReplyBoundaries);Run("defaults and batch failure messages",DefaultsAndBatchFailures);Run("supplement idempotency and errors",Supplements);Run("settings, dialogs and balloon routing",SettingsAndUi);Run("history themes, adaptive rows and DPI",HistoryAppearance);Run("history and supplement layout",Layouts);Run("history with long real replies settles",HistoryLongReplies);Run("native balloon and unread routing",NativeBalloonRouting);
+        Run("history record list dark scrollbar and ellipsis hover tooltip",RecordListScrollbarAndTooltip);
         Run("shipped relay direct creation",ShippedCreationDirect);
         Run("shipped relay direct read and supplement",ShippedReadAndSupplementDirect);
         Console.WriteLine(checks+" feedback reply checks, "+failures+" failed groups; fake transport only");return failures==0?0:1;
