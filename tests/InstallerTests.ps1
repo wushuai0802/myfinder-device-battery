@@ -310,6 +310,20 @@ namespace InstallerTests {
     $registered=@{};foreach($key in $arguments.Keys){$registered[$key]=$arguments[$key]};$registered.SourceRoot=$target
     Install-DeviceBattery @registered|Out-Null
     Assert (@(Get-ChildItem -LiteralPath $startup -Filter '*.lnk').Count -eq 1) 'owned installation can re-register from its own manifest'
+    # Full-ZIP overlay reinstall: user extracts new ZIP directly into existing install directory (adding new files not in old receipt) before running installer.
+    [IO.File]::WriteAllText((Join-Path $engine 'providers\overlay_new.py'),'# newly added provider in overlay zip')
+    Refresh-FixtureManifest
+    Copy-Item -LiteralPath (Join-Path $engine 'providers\overlay_new.py') -Destination (Join-Path $target 'engine\providers\overlay_new.py') -Force
+    Install-DeviceBattery @arguments|Out-Null
+    Assert (@((Read-DeviceBatteryReceipt $data).Files | Where-Object {$_.path -eq 'engine/providers/overlay_new.py'}).Count -eq 1) 'overlay reinstall adopts hash-matching new package files without unowned error'
+    # Genuine foreign file at a newly added package path with a DIFFERENT hash must still be rejected and preserved.
+    [IO.File]::WriteAllText((Join-Path $engine 'providers\collision_new.py'),'# package version')
+    Refresh-FixtureManifest
+    [IO.File]::WriteAllText((Join-Path $target 'engine\providers\collision_new.py'),'user custom file')
+    Assert-Rejected {Install-DeviceBattery @arguments} 'unowned target file with different hash is still rejected and preserved'
+    Assert ([IO.File]::ReadAllText((Join-Path $target 'engine\providers\collision_new.py')) -ceq 'user custom file') 'rejected unowned collision file remains untouched'
+    Remove-Item -LiteralPath (Join-Path $engine 'providers\collision_new.py'),(Join-Path $target 'engine\providers\collision_new.py') -Force
+    Refresh-FixtureManifest
     [IO.File]::WriteAllText((Join-Path $source 'engine\providers\base.py'),'# tampered after manifest')
     Assert-Rejected {Install-DeviceBattery @arguments} 'modified package content fails SHA256 before copying'
     Refresh-FixtureManifest
@@ -350,6 +364,14 @@ namespace InstallerTests {
     Assert ($promptState.Calls -eq 1 -and ([IO.Path]::GetFullPath((Split-Path -Parent (Split-Path -Parent $firstInstall.InstalledExecutable))).TrimEnd([char]92) -ieq $promptCustom.TrimEnd([char]92))) 'first interactive install uses quoted custom path input'
     $secondInstall=& (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -CanPrompt {$true} -PromptInstallDirectory $secondPrompt
     Assert ($promptState.Calls -eq 1 -and ($secondInstall.InstalledExecutable -ieq $firstInstall.InstalledExecutable)) 'reinstall with existing receipt skips path prompt and keeps custom directory'
+    # Reinstalling via Install-Startup.ps1 -StopRunning when Windows previously disabled startup auto-preserves startup instead of failing.
+    $disabledPkg=Join-Path $promptRoot 'disabled-startup-pkg'
+    Copy-Item -LiteralPath $source -Destination $disabledPkg -Recurse
+    [IO.File]::AppendAllText((Join-Path $disabledPkg 'scripts\Install.Common.ps1'),"`nfunction Get-DeviceBatteryStartupApproval([string]`$Name){return ,([byte[]]@(3,0,0,0))}`nfunction Update-DeviceBatteryShellIcons([string]`$Executable,[string]`$StartupShortcut,[string]`$ManualShortcut){}`n",(New-Object Text.UTF8Encoding($false)))
+    $null=New-DeviceBatteryPackageManifest $disabledPkg
+    $disabledOut=& (Join-Path $disabledPkg 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -CanPrompt {$false}
+    $disabledResult=@($disabledOut | Where-Object { $_ -is [pscustomobject] -and $_.PSObject.Properties['InstalledExecutable'] })[0]
+    Assert ($null -ne $disabledResult -and $disabledResult.InstalledExecutable -ieq $firstInstall.InstalledExecutable) 'interactive reinstall with disabled Windows startup auto-preserves startup and upgrades cleanly'
     Assert-Rejected {Assert-DeviceBatteryInstallDirectory $source $source $data} 'unowned source is never an install target'
     Assert-Rejected {Resolve-DeviceBatteryPayloadPath $target '../outside.txt'} 'traversal paths are rejected'
     Assert-Rejected {Resolve-DeviceBatteryPayloadPath $target 'engine\..\outside.txt'} 'alternate separators are rejected'

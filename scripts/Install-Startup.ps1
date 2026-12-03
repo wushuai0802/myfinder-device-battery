@@ -22,11 +22,22 @@ $source=Split-Path -Parent $PSScriptRoot
 $data=if($DataDirectory){$DataDirectory}else{Get-DeviceBatteryDataDirectory}
 if(-not $StartupDirectory){$StartupDirectory=[Environment]::GetFolderPath('Startup')}
 if(-not $ProgramsDirectory){$ProgramsDirectory=[Environment]::GetFolderPath('Programs')}
+$previous=$null
 if ([string]::IsNullOrWhiteSpace($InstallDirectory)) {
     $previous=Read-DeviceBatteryReceipt $data
+    $usePrevious=$false
     if($previous) {
-        $InstallDirectory=$previous.InstallDirectory
-    } else {
+        $prevRoot=try{[IO.Path]::GetPathRoot([string]$previous.InstallDirectory)}catch{''}
+        $prevFixed=$false
+        if(-not [string]::IsNullOrWhiteSpace($prevRoot) -and $prevRoot -match '^[A-Za-z]:\\$' -and (Test-Path -LiteralPath $prevRoot)) {
+            $prevFixed=try{(New-Object IO.DriveInfo($prevRoot)).DriveType -eq [IO.DriveType]::Fixed}catch{$false}
+        }
+        if(-not $StopRunning -or $prevFixed) {
+            $InstallDirectory=$previous.InstallDirectory
+            $usePrevious=$true
+        }
+    }
+    if(-not $usePrevious) {
         $defaultDirectory=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\MyFinderDeviceBattery'
         $InstallDirectory=$defaultDirectory
         if($StopRunning -and (& $CanPrompt)) {
@@ -39,6 +50,19 @@ if ([string]::IsNullOrWhiteSpace($InstallDirectory)) {
                     $trimmed=$trimmed.Substring(1,$trimmed.Length-2).Trim()
                 }
                 if(-not [string]::IsNullOrWhiteSpace($trimmed)){ $InstallDirectory=$trimmed }
+            }
+        }
+    }
+}
+if($StopRunning -and -not $PreserveStartup) {
+    $existingReceipt=if($previous){$previous}else{try{Read-DeviceBatteryReceipt $data}catch{$null}}
+    if($existingReceipt) {
+        foreach($candidate in (Get-DeviceBatteryShortcutNames)) {
+            $approval=try{Get-DeviceBatteryStartupApproval $candidate}catch{$null}
+            if($null -ne $approval -and $approval.Length -ge 1 -and $approval[0] -in @(3,7)) {
+                $PreserveStartup=$true
+                Write-Output '检测到你在 Windows 启动项中曾禁用自启，本次覆盖升级将保留该设置，仅更新程序文件。'
+                break
             }
         }
     }

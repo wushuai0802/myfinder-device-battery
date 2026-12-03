@@ -70,9 +70,10 @@ static class UpdateTests {
     }
     sealed class Installer:IUpdateInstaller {
         internal bool Stable=true;internal int Starts;
+        internal bool LastPortableInstall;
         internal string Root,Package;
         public bool IsStable(CancellationToken token){return Stable;}
-        public void Start(PreparedUpdate update){Starts++;Root=update.InstallDirectory;Package=update.PackageDirectory;}
+        public void Start(PreparedUpdate update){Starts++;LastPortableInstall=update.PortableInstall;Root=update.InstallDirectory;Package=update.PackageDirectory;}
     }
     static void CatalogConnectionRecovery(string root,DateTime now){
         string path=Path.Combine(root,"connection-retry.json");
@@ -99,11 +100,11 @@ static class UpdateTests {
         http=new Http {Timeout=true};
         checker=new UpdateChecker(http,path,"1.3.11-beta.10",now.AddHours(-1));
         checker.Check(true,true,now);
-        http.Timeout=false;http.Reply("limited",429,null,-1,"7200");
+        http.Timeout=false;http.Reply("limited",429,null,-1,"7200");http.Reply("web-limited",429,null,-1,"7200");
         checker.Check(false,false,now.AddMinutes(1));
-        Check(http.Requests.Count==2,"manual check can retry immediately after transient failure");
+        Check(http.Requests.Count==3,"manual check retries api then falls back to github.com web feed");
         checker.Check(true,true,now.AddMinutes(16));checker.Check(false,false,now.AddHours(1));
-        Check(http.Requests.Count==2,"server limit wins over transient recovery and manual checks");
+        Check(http.Requests.Count==3,"server limit wins over transient recovery and manual checks when both channels are limited");
 
         foreach(var failure in new[]{WebExceptionStatus.ConnectFailure,WebExceptionStatus.TrustFailure}){
             http=new Http {Failure=failure};
@@ -246,7 +247,7 @@ static class UpdateTests {
             typeof(UpdateController).GetField("checking",flags).SetValue(controller,1);Check(controller.StatusAt(now)=="正在检查更新…","checking precedes active wait and cache: "+name);typeof(UpdateController).GetField("checking",flags).SetValue(controller,0);
             checker.Check(false,true,now.AddSeconds(1));Check(checker.ErrorCode=="update_waiting_catalog"&&controller.StatusAt(now.AddSeconds(1)).Contains("剩余")&&!controller.StatusAt(now.AddSeconds(1)).Contains("刚收到"),"repeated gated check is local waiting: "+name);
             Check(controller.StatusAt(until).Contains("可手动重试")&&controller.StatusAt(until.AddMinutes(10)).Contains("可手动重试"),"local waiting code also expires: "+name);
-            Check(http.Requests.Count==(source=="legacy"?0:1),"status reads and local wait send no HTTP: "+name);
+            Check(http.Requests.Count==(source=="legacy"?0:2),"status reads and local wait send no additional HTTP after api+web fallback probe: "+name);
         }
         Console.WriteLine("PASS UpdateUiExpiry: "+(passed-before)+" checks (future/exact/past, cache, server/fallback/legacy)");
     }
@@ -379,6 +380,19 @@ static class UpdateTests {
         using(var portableDialog=new UpdateDialog(Release("1.4.2"),false,false,current,current,null,null)){
             Check(portableDialog.Controls.Find("InstallLocationCard",true).Length==0,"portable update dialog keeps zero-intrusion layout without install location card");
         }
+        using(var portableInstallDialog=new UpdateDialog(Release("1.4.2"),false,false,null,freshCustom,delegate{return emptyCustom;},delegate(string c){string n,e;return UpdateInstallPaths.TryValidateTarget(c,current,data,out n,out e,true)?null:e;},true)){
+            var pLocCard=portableInstallDialog.Controls.Find("InstallLocationCard",true).SingleOrDefault();
+            var pInstallBtn=portableInstallDialog.Controls.Find("InstallUpdate",true).SingleOrDefault() as Button;
+            var pStatusLbl=portableInstallDialog.Controls.Find("UpdateStatus",true).SingleOrDefault() as Label;
+            var pChangeBtn=portableInstallDialog.Controls.Find("ChangeInstallLocation",true).SingleOrDefault() as Button;
+            Check(pLocCard!=null&&pInstallBtn!=null&&pInstallBtn.Text=="下载并安装"&&pStatusLbl!=null&&pStatusLbl.Text.Contains("不强制开启自启"),"portable install dialog exposes fixed target card and download-and-install action");
+            portableInstallDialog.Opacity=0;portableInstallDialog.ShowInTaskbar=false;portableInstallDialog.Show();Application.DoEvents();
+            pChangeBtn.PerformClick();Application.DoEvents();
+            Check(portableInstallDialog.SelectedInstallDirectory==emptyCustom,"portable install dialog allows changing target directory");
+            portableInstallDialog.Handoff();Application.DoEvents();
+            Check(pStatusLbl.Text.Contains("安装到所选目录"),"portable handoff message names target directory install");
+            portableInstallDialog.Close();
+        }
 
         string prefFile=Path.Combine(root,"pref-custom-path.json");
         var bindings=new AudioBindings {UpdateInstallDirectory=freshCustom};
@@ -435,6 +449,72 @@ static class UpdateTests {
         File.WriteAllText(Path.Combine(instRoot,"scripts","Apply-Update.ps1"),"# tampered");
         Reject(()=>UpdateProcess.VerifyInstalledHelperScripts(instRoot),"tampered installed helper script is refused before launch");
     }
+    static void WebCatalogFallbackAfterApiRateLimit(string root){
+        var now=new DateTime(2026,12,3,13,50,0,DateTimeKind.Utc);
+        long reset42Min=(long)(now.AddMinutes(42)-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalSeconds;
+        string atomXml="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<feed xmlns=\"http://www.w3.org/2005/Atom\">\n"+
+            "  <entry>\n"+
+            "    <link rel=\"alternate\" type=\"text/html\" href=\""+UpdateTrust.Repository+"/releases/tag/v1.4.2-beta.9\"/>\n"+
+            "    <title>v1.4.2-beta.9 测试版</title>\n"+
+            "    <content type=\"html\">&lt;h2&gt;本版新增&lt;/h2&gt;&lt;ul&gt;&lt;li&gt;狼途 &lt;code&gt;1A2C:8FFF&lt;/code&gt;&lt;/li&gt;&lt;/ul&gt;</content>\n"+
+            "  </entry>\n"+
+            "  <entry>\n"+
+            "    <link rel=\"alternate\" type=\"text/html\" href=\""+UpdateTrust.Repository+"/releases/tag/v1.4.1\"/>\n"+
+            "    <title>v1.4.1</title>\n"+
+            "  </entry>\n"+
+            "</feed>";
+        // 1) Beta channel: api.github.com 403 (42-min reset) immediately falls back to github.com/releases.atom with zero wait.
+        string betaState=Path.Combine(root,"web-fallback-beta.json");
+        var http=new Http();
+        http.Reply("rate limited",403,null,-1,null,"0",reset42Min.ToString());
+        http.Reply(atomXml,200,null,-1,null,null,null,"W/\"atom-v142b9\"");
+        var checker=new UpdateChecker(http,betaState,"1.4.2-beta.6",now.AddHours(-1));
+        var found=checker.Check(false,true,now);
+        Check(found!=null&&found.Version=="1.4.2-beta.9"&&checker.ErrorCode==null,"beta api 403 immediately falls back to github.com releases.atom");
+        Check(!checker.Backoff(UpdateBackoffScope.Catalog,now).Waiting(now),"successful web fallback avoids 42-minute local wait");
+        Check(http.Requests.Count==2&&http.Requests[1].AbsoluteUri==UpdateTrust.Repository+"/releases.atom","fallback hits github.com releases.atom");
+        Check(found.Body.Contains("本版新增")&&found.Body.Contains("1A2C:8FFF")&&!found.Body.Contains("&lt;"),"atom HTML notes are decoded and stripped to plain text");
+        UpdateCatalog.ValidateAssets(found,"1.4.2-beta.9");
+
+        // 2) Subsequent check during the 42-minute API cooldown skips api.github.com and uses releases.atom with persisted ETag.
+        http.Reply("",304,null,0,null,null,null,"W/\"atom-v142b9\"");
+        var cached=checker.Check(false,true,now.AddMinutes(5));
+        Check(cached!=null&&cached.Version=="1.4.2-beta.9"&&http.Requests.Count==3&&http.Requests[2].AbsoluteUri==UpdateTrust.Repository+"/releases.atom","during API cooldown subsequent checks skip api.github.com");
+        Check(http.SentETags[2]=="W/\"atom-v142b9\"","web fallback reuses persisted ETag for 304 checks");
+
+        // 3) Once API cooldown expires, checks seamlessly resume api.github.com.
+        http.Reply(UpdateJson.Text(new[]{Release("1.4.2-beta.10",true)}),200);
+        var nextApi=checker.Check(false,true,now.AddMinutes(43));
+        Check(nextApi!=null&&nextApi.Version=="1.4.2-beta.10"&&http.Requests[3].AbsoluteUri==UpdateTrust.ApiUrl+"?per_page=30","after API cooldown checks resume api.github.com");
+
+        // 4) Stable channel: api.github.com/latest 403 falls back to github.com/releases/latest 302 redirect.
+        string stableState=Path.Combine(root,"web-fallback-stable.json");
+        http=new Http();
+        http.Reply("rate limited",403,null,-1,"2520");
+        http.Reply("",302,UpdateTrust.Repository+"/releases/tag/v1.4.2");
+        checker=new UpdateChecker(http,stableState,"1.4.1",now.AddHours(-1));
+        var stableFound=checker.Check(false,true,now);
+        Check(stableFound!=null&&stableFound.Version=="1.4.2"&&!stableFound.Prerelease&&checker.ErrorCode==null,"stable api 403 falls back to github.com/releases/latest 302");
+        Check(http.Requests[1].AbsoluteUri==UpdateTrust.Repository+"/releases/latest","stable fallback queries github.com/releases/latest");
+        UpdateCatalog.ValidateAssets(stableFound,"1.4.2");
+
+        // 5) Stable web fallback refuses foreign host or beta redirect target.
+        http=new Http();
+        http.Reply("rate limited",403,null,-1,"600");
+        http.Reply("",302,"https://example.com/releases/tag/v9.9.9");
+        checker=new UpdateChecker(http,Path.Combine(root,"web-fallback-foreign.json"),"1.4.1",now.AddHours(-1));
+        Check(checker.Check(false,true,now)==null&&checker.ErrorCode=="update_http_403"&&checker.Backoff(UpdateBackoffScope.Catalog,now).Waiting(now),"foreign redirect target is refused and falls back to API backoff");
+
+        // 6) Automatic background tick while waiting does not clobber active server 403 reason, and manual gated wait explains GitHub limit.
+        var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+        var controller=(UpdateController)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(UpdateController));
+        typeof(UpdateController).GetField("checker",flags).SetValue(controller,checker);
+        checker.Check(true,true,now.AddMinutes(1));
+        Check(checker.ErrorCode=="update_http_403","background timer tick preserves server 403 error code while waiting");
+        checker.Check(false,true,now.AddMinutes(2));
+        Check(checker.ErrorCode=="update_waiting_catalog"&&controller.StatusAt(now.AddMinutes(2)).StartsWith("GitHub 限流等待中，剩余",StringComparison.Ordinal),"manual gated wait clearly names GitHub rate limit");
+        Console.WriteLine("PASS WebCatalogFallbackAfterApiRateLimit");
+    }
     [STAThread] static int Main(string[] args){
         string root=Path.Combine(Path.GetFullPath(args[0]),"update-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         try {
@@ -466,6 +546,7 @@ static class UpdateTests {
             var renamed=Release("1.3.5");renamed.Assets[0].Name="MyFinder-device-battery-v1.3.5-windows-x64.zip";Reject(()=>UpdateCatalog.ValidateAssets(renamed,"1.3.5"),"asset filename is case exact");
             var now=new DateTime(2026,1,2,0,0,0,DateTimeKind.Utc);
             UpdateBackoffPolicy(root);
+            WebCatalogFallbackAfterApiRateLimit(root);
             UpdateUiExpiry(root);UpdateUiStatusPolicy(root);
             ManualCatalogFailureCopy(root);
             UpdateFailureCopy();
@@ -484,9 +565,9 @@ static class UpdateTests {
             foreach(string url in new[]{"http://github.com/x","https://github.com.evil.example/x","https://github.com:444/x","https://user@github.com/x","https://api.github.com/repos/other/repo"})Reject(()=>UpdateNetwork.Fetch(new Http(),new Uri(url),100,CancellationToken.None,null),"unsafe request URL "+url);
             http=new Http();for(int i=0;i<7;i++)http.Reply("",302,"https://github.com/loop");Reject(()=>UpdateNetwork.Fetch(http,new Uri(UpdateTrust.ApiUrl),100,CancellationToken.None,null),"redirect loops bounded");
             foreach(int status in new[]{403,429}){
-                http=new Http();http.Reply("limited",status,null,-1,"172800");var checker=new UpdateChecker(http,Path.Combine(root,"state-"+status+".json"),"1.3.4",now.AddDays(-1));
-                Check(checker.Check(true,true,now)==null,"rate limit quiet "+status);checker.Check(false,true,now.AddDays(1));Check(http.Requests.Count==1,"Retry-After respected by manual checks "+status+" (requests="+http.Requests.Count+", error="+checker.ErrorCode+")");
-                checker.Check(true,true,now.AddHours(6));Check(http.Requests.Count==1,"six hour interval does not bypass Retry-After "+status);
+                http=new Http();http.Reply("limited",status,null,-1,"172800");http.Reply("web-limited",status,null,-1,"172800");var checker=new UpdateChecker(http,Path.Combine(root,"state-"+status+".json"),"1.3.4",now.AddDays(-1));
+                Check(checker.Check(true,true,now)==null,"rate limit quiet "+status);checker.Check(false,true,now.AddDays(1));Check(http.Requests.Count==2,"Retry-After respected by manual checks after api+web both limited "+status+" (requests="+http.Requests.Count+", error="+checker.ErrorCode+")");
+                checker.Check(true,true,now.AddHours(6));Check(http.Requests.Count==2,"six hour interval does not bypass Retry-After "+status);
                 Check(checker.DownloadsAllowed(now.AddDays(1))&&checker.DownloadsAllowed(now.AddDays(2)),"catalog Retry-After does not block signed downloads "+status);
             }
             CatalogConnectionRecovery(root,now);
@@ -545,6 +626,12 @@ static class UpdateTests {
                 }
                 http=new Http();var portable=new Installer {Stable=false};var portablePipe=new UpdateDownload(http,portable,"1.3.4",installRoot,Path.Combine(root,"portable"));
                 Reject(()=>portablePipe.InstallForTests(release,CancellationToken.None,null,key.ToXmlString(false)),"portable does not install");Check(portable.Starts==0&&http.Requests.Count==0,"portable has no download/helper");
+                http=new Http();Signed(http,key,zip,"1.3.6");var portableAllowed=new Installer {Stable=false};var portableTargetRoot=Path.Combine(root,"中文 便携转固定");
+                var portableAllowedPipe=new UpdateDownload(http,portableAllowed,"1.3.4",portableTargetRoot,Path.Combine(root,"portable-allowed")) {AllowPortableInstall=true};
+                portableAllowedPipe.InstallForTests(release,CancellationToken.None,null,key.ToXmlString(false));
+                Check(portableAllowed.Starts==1&&portableAllowed.LastPortableInstall&&portableAllowed.Root==portableTargetRoot&&Directory.Exists(portableAllowed.Package),"portable copy with AllowPortableInstall verifies signed update and hands off to separate target");
+                var portableProcess=new UpdateProcess(Path.Combine(installRoot,"outputs","AtkMouseBattery.exe"),Path.Combine(root,"portable-proc-data"));
+                Reject(()=>portableProcess.Start(new PreparedUpdate {WorkDirectory=Path.Combine(root,"w"),PackageDirectory=Path.Combine(root,"p"),InstallDirectory=installRoot,Version="1.3.6",PortableInstall=true}),"UpdateProcess refuses portable in-place target equal to current portable root");
                 http=new Http();Signed(http,key,zip,"1.3.6");var good=new Installer();var goodPipe=new UpdateDownload(http,good,"1.3.4",installRoot,Path.Combine(root,"good"));
                 goodPipe.InstallForTests(release,CancellationToken.None,null,key.ToXmlString(false));Check(good.Starts==1&&good.Root==installRoot&&Directory.Exists(good.Package),"verified stable update passes exact Unicode directory");
                 http=new Http();Signed(http,key,zip,"1.3.6");var production=new Installer();var productionPipe=new UpdateDownload(http,production,"1.3.4",installRoot,Path.Combine(root,"production-key"));

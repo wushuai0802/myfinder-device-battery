@@ -396,7 +396,7 @@ function Assert-DeviceBatteryStopped([string]$InstallDirectory,[object[]]$Change
             try {$handle=[IO.File]::Open($path,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::Read);break}
             catch {
                 $failure=$_.Exception.GetBaseException()
-                if($failure -is [IO.IOException] -and ($failure.HResult -band 0xffff) -in @(32,33) -and $retryWindow.ElapsedMilliseconds -lt 1000) {
+                if($failure -is [IO.IOException] -and ($failure.HResult -band 0xffff) -in @(32,33) -and $retryWindow.ElapsedMilliseconds -lt 3000) {
                     Start-Sleep -Milliseconds 50
                     if(@(Get-DeviceBatteryOwnedProcesses $InstallDirectory).Count -gt 0) {
                         throw "MyFinder 设备电量仍在运行。请在任务栏托盘图标上右键选择‘退出’（读取组件会一并关闭），然后重新运行安装。"
@@ -459,8 +459,9 @@ function Install-DeviceBattery {
         $to=Resolve-DeviceBatteryPayloadPath $target $relative
         if(Test-Path -LiteralPath $to) {
             if(-not (Test-Path -LiteralPath $to -PathType Leaf)){throw 'An incoming file is occupied by an existing directory.'}
-            if($previous -and $previous.Schema -eq 2 -and -not $oldPaths.ContainsKey($relative)){throw ('An unowned target file was preserved: '+$relative)}
+            if(((Get-Item -LiteralPath $to -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Linked installation files are not supported.'}
             if((Get-DeviceBatteryFileHash $to) -ieq $entry.sha256){continue}
+            if($previous -and $previous.Schema -eq 2 -and -not $oldPaths.ContainsKey($relative)){throw ('An unowned target file was preserved: '+$relative)}
         }
         $changed.Add(@{Relative=$relative;Destination=$to;Entry=$entry})
     }

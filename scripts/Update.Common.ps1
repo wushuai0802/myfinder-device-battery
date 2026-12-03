@@ -107,7 +107,7 @@ function Remove-DeviceBatteryUpdateWork([string]$WorkDirectory) {
 }
 
 function Invoke-DeviceBatteryUpdate {
-    param([string]$Executable,[string]$DataDirectory,[string]$Version,[string]$WorkDirectory,[int]$ParentId,[string]$ParentStartUtc,[string]$TargetInstallDirectory='')
+    param([string]$Executable,[string]$DataDirectory,[string]$Version,[string]$WorkDirectory,[int]$ParentId,[string]$ParentStartUtc,[string]$TargetInstallDirectory='',[switch]$PortableInstall)
     $work=Assert-DeviceBatteryUpdateWork $DataDirectory $WorkDirectory $Version
     $installDirectory=(Split-Path -Parent (Split-Path -Parent ([IO.Path]::GetFullPath($Executable)))).TrimEnd([char]92)
     $targetDirectory=$installDirectory
@@ -117,22 +117,38 @@ function Invoke-DeviceBatteryUpdate {
     $oldReceiptPath=Join-Path $DataDirectory 'install.json'
     $oldReceiptRaw=$null
     try {
-        if(-not (Test-DeviceBatteryUpdateInstallation $Executable $DataDirectory)){throw 'The running copy is not the recorded stable installation.'}
-        if(-not (Wait-DeviceBatteryUpdateParent $ParentId $ParentStartUtc $Executable)){throw 'Timed out waiting for the application to exit normally; no installation was attempted.'}
-        $stopped=$true
-        if(-not (Test-DeviceBatteryUpdateInstallation $Executable $DataDirectory)){throw 'The stable installation changed while waiting.'}
-        $oldReceipt=Read-DeviceBatteryReceipt $DataDirectory
-        if(Test-Path -LiteralPath $oldReceiptPath -PathType Leaf){$oldReceiptRaw=[IO.File]::ReadAllText($oldReceiptPath,(New-Object Text.UTF8Encoding($false)))}
-        if(-not [string]::IsNullOrWhiteSpace($TargetInstallDirectory)) {
+        if($PortableInstall) {
+            if([string]::IsNullOrWhiteSpace($TargetInstallDirectory)){throw 'Portable update installation requires an explicit target installation directory.'}
             if(-not [IO.Path]::IsPathRooted($TargetInstallDirectory) -or $TargetInstallDirectory.StartsWith('\\') -or $TargetInstallDirectory -notmatch '^[A-Za-z]:[\\/]'){
                 throw 'The target installation directory must be a local drive path.'
             }
             $targetDirectory=[IO.Path]::GetFullPath($TargetInstallDirectory).TrimEnd([char]92)
-        }
-        $migrating=$targetDirectory -ine $installDirectory
-        if($migrating) {
+            if($targetDirectory -ieq $installDirectory){throw 'Portable copies cannot be updated in place; choose a separate installation directory.'}
             $targetDirectory=Assert-DeviceBatteryInstallDirectory $targetDirectory $installDirectory $DataDirectory -CurrentInstallDirectory $installDirectory
             Test-DeviceBatteryDirectoryWritable $targetDirectory
+            if(-not (Wait-DeviceBatteryUpdateParent $ParentId $ParentStartUtc $Executable)){throw 'Timed out waiting for the application to exit normally; no installation was attempted.'}
+            $stopped=$true
+            if(Test-Path -LiteralPath $oldReceiptPath -PathType Leaf){$oldReceiptRaw=[IO.File]::ReadAllText($oldReceiptPath,(New-Object Text.UTF8Encoding($false)))}
+            $targetDirectory=Assert-DeviceBatteryInstallDirectory $targetDirectory $installDirectory $DataDirectory -CurrentInstallDirectory $installDirectory
+            Test-DeviceBatteryDirectoryWritable $targetDirectory
+        } else {
+            if(-not (Test-DeviceBatteryUpdateInstallation $Executable $DataDirectory)){throw 'The running copy is not the recorded stable installation.'}
+            if(-not (Wait-DeviceBatteryUpdateParent $ParentId $ParentStartUtc $Executable)){throw 'Timed out waiting for the application to exit normally; no installation was attempted.'}
+            $stopped=$true
+            if(-not (Test-DeviceBatteryUpdateInstallation $Executable $DataDirectory)){throw 'The stable installation changed while waiting.'}
+            $oldReceipt=Read-DeviceBatteryReceipt $DataDirectory
+            if(Test-Path -LiteralPath $oldReceiptPath -PathType Leaf){$oldReceiptRaw=[IO.File]::ReadAllText($oldReceiptPath,(New-Object Text.UTF8Encoding($false)))}
+            if(-not [string]::IsNullOrWhiteSpace($TargetInstallDirectory)) {
+                if(-not [IO.Path]::IsPathRooted($TargetInstallDirectory) -or $TargetInstallDirectory.StartsWith('\\') -or $TargetInstallDirectory -notmatch '^[A-Za-z]:[\\/]'){
+                    throw 'The target installation directory must be a local drive path.'
+                }
+                $targetDirectory=[IO.Path]::GetFullPath($TargetInstallDirectory).TrimEnd([char]92)
+            }
+            $migrating=$targetDirectory -ine $installDirectory
+            if($migrating) {
+                $targetDirectory=Assert-DeviceBatteryInstallDirectory $targetDirectory $installDirectory $DataDirectory -CurrentInstallDirectory $installDirectory
+                Test-DeviceBatteryDirectoryWritable $targetDirectory
+            }
         }
         $package=Confirm-DeviceBatteryUpdatePackage $Executable $work $Version
         $null=Invoke-DeviceBatteryUpdateInstaller $package $targetDirectory $DataDirectory
@@ -145,7 +161,7 @@ function Invoke-DeviceBatteryUpdate {
         if(-not (Test-Path -LiteralPath $targetExecutable -PathType Leaf)){throw 'The updated application executable is missing.'}
         Start-DeviceBatteryUpdatedApp $targetExecutable
         Write-DeviceBatteryUpdateResult $DataDirectory 'success' $Version ''
-        if($migrating) {
+        if($migrating -and -not $PortableInstall) {
             try {
                 $cleanup=Remove-DeviceBatteryMigratedInstallation $installDirectory $oldReceipt $targetDirectory
                 if($cleanup -and @($cleanup.Warnings).Count -gt 0) {
@@ -157,7 +173,7 @@ function Invoke-DeviceBatteryUpdate {
         }
     }catch {
         $reason=$_.Exception.Message
-        if($migrating -and $installerApplied -and $null -ne $oldReceiptRaw -and (Test-Path -LiteralPath $Executable -PathType Leaf)) {
+        if(($migrating -or $PortableInstall) -and $installerApplied -and $null -ne $oldReceiptRaw -and (Test-Path -LiteralPath $Executable -PathType Leaf)) {
             try {
                 [IO.File]::WriteAllText($oldReceiptPath,$oldReceiptRaw,(New-Object Text.UTF8Encoding($false)))
             } catch {}

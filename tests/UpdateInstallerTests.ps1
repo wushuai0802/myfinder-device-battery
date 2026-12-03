@@ -449,6 +449,56 @@ function Install-DeviceBattery {
             Set-Item Function:\Start-DeviceBatteryUpdatedApp $savedStart
         }
     }
+    function Test-PortableUpdateInstall {
+        $pRoot=Join-Path $fixture ('portable-install-'+[Guid]::NewGuid().ToString('N'))
+        $pSource=Join-Path $pRoot 'downloads portable copy'
+        $pTarget=Join-Path $pRoot 'fixed target dir'
+        $pData=Join-Path $pRoot 'data'
+        $pStartup=Join-Path $pRoot 'startup'
+        $pPrograms=Join-Path $pRoot 'programs'
+        New-Item -ItemType Directory -Path $pData,$pStartup,$pPrograms -Force | Out-Null
+        Copy-Item -LiteralPath $old -Destination $pSource -Recurse
+        $pExe=Join-Path $pSource 'outputs\AtkMouseBattery.exe'
+        $pUserFile=Join-Path $pSource 'downloaded-photo.jpg'
+        [IO.File]::WriteAllText($pUserFile,'unrelated user file in downloads')
+
+        $savedConfirm=(Get-Item Function:\Confirm-DeviceBatteryUpdatePackage).ScriptBlock
+        $savedInstaller=(Get-Item Function:\Invoke-DeviceBatteryUpdateInstaller).ScriptBlock
+        $savedWait=(Get-Item Function:\Wait-DeviceBatteryUpdateParent).ScriptBlock
+        $savedStart=(Get-Item Function:\Start-DeviceBatteryUpdatedApp).ScriptBlock
+        $pState=[pscustomobject]@{StartedExe=''}
+        try {
+            function Confirm-DeviceBatteryUpdatePackage([string]$Executable,[string]$WorkDirectory,[string]$Version){return $candidate}
+            function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDirectory,[string]$DataDirectory){
+                $null=Install-DeviceBattery -SourceRoot $Package -InstallDirectory $InstallDirectory -DataDirectory $DataDirectory -StartupDirectory $pStartup -ProgramsDirectory $pPrograms -PreserveStartup
+            }
+            function Wait-DeviceBatteryUpdateParent([int]$ParentId,[string]$ParentStartUtc,[string]$Executable,[int]$TimeoutMilliseconds=60000){return $true}
+            function Start-DeviceBatteryUpdatedApp([string]$Executable){$pState.StartedExe=$Executable}
+
+            # 1) Reject portable install with empty target or same-as-portable target
+            $wBad=Join-Path $pData ('updates\1.3.6\run-'+[Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $wBad -Force | Out-Null
+            $null=Invoke-DeviceBatteryUpdate -Executable $pExe -DataDirectory $pData -Version '1.3.6' -WorkDirectory $wBad -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -TargetInstallDirectory $pSource -PortableInstall
+            $badRes=Get-Content -LiteralPath (Join-Path $pData 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            Assert ($badRes.status -ceq 'failed' -and $badRes.reason -like '*separate installation directory*') 'portable install refuses in-place overwrite of portable directory'
+
+            # 2) Valid separate target installs signed update without forcing autostart and leaves portable copy intact
+            $wGood=Join-Path $pData ('updates\1.3.6\run-'+[Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $wGood -Force | Out-Null
+            $null=Invoke-DeviceBatteryUpdate -Executable $pExe -DataDirectory $pData -Version '1.3.6' -WorkDirectory $wGood -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -TargetInstallDirectory $pTarget -PortableInstall
+            $goodRes=Get-Content -LiteralPath (Join-Path $pData 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            Assert ($goodRes.status -ceq 'success') ('portable install to fixed directory succeeds: '+$goodRes.reason)
+            Assert ($pState.StartedExe -ieq (Join-Path $pTarget 'outputs\AtkMouseBattery.exe')) 'portable install launches newly installed fixed executable'
+            Assert ((Read-DeviceBatteryReceipt $pData).Version -ceq '1.3.6') 'portable install records new fixed installation receipt'
+            Assert (@(Get-ChildItem -LiteralPath $pStartup -Filter '*.lnk').Count -eq 0) 'portable install uses PreserveStartup and never forces autostart'
+            Assert ((Test-Path -LiteralPath $pExe -PathType Leaf) -and [IO.File]::ReadAllText($pUserFile) -ceq 'unrelated user file in downloads') 'portable install leaves original portable folder and user files completely untouched'
+        } finally {
+            Set-Item Function:\Confirm-DeviceBatteryUpdatePackage $savedConfirm
+            Set-Item Function:\Invoke-DeviceBatteryUpdateInstaller $savedInstaller
+            Set-Item Function:\Wait-DeviceBatteryUpdateParent $savedWait
+            Set-Item Function:\Start-DeviceBatteryUpdatedApp $savedStart
+        }
+    }
     $regressionFailures=@()
     foreach($regression in @(
         {Test-ModuleIndependentHashes},
@@ -459,7 +509,8 @@ function Install-DeviceBattery {
         {Test-RecoveryRestart 'receipt'},
         {Test-RecoveryRestart 'manifest' -LaunchFailure},
         {Test-RecoveryRestart 'manifest' -ResultFailure},
-        {Test-CustomInstallPathMigration}
+        {Test-CustomInstallPathMigration},
+        {Test-PortableUpdateInstall}
     )) {
         try {& $regression}catch{$regressionFailures+=,$_.Exception.Message;Write-Output $_.Exception.Message}
     }
