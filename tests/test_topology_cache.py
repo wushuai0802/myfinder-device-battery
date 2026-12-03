@@ -651,7 +651,7 @@ class DescriptorCacheTests(unittest.TestCase):
             for direction in (0, 1):
                 for failure in ("status", "partial"):
                     with self.subTest(mode=mode, direction=direction, failure=failure), \
-                            patch.object(topology, "_read_report_descriptor") as raw:
+                            patch.object(topology, "_read_report_descriptor", return_value=(None, "unavailable")):
                         self.cache.clear()
                         self.zg4_descriptor(mode=mode)
                         fn = getattr(self.hid, getter)
@@ -676,7 +676,6 @@ class DescriptorCacheTests(unittest.TestCase):
                         self.assertEqual(recovered[key], {str((0xCE, 0xCD)[direction]): 64})
                         self.assertEqual(self.kernel.CreateFileW.call_count, before + 1)
                         self.assertIn(ZG4_PATH, self.cache)
-                        raw.assert_not_called()
         self.assert_cherry_descriptor_only()
 
     def test_zg4_wrong_ids_maxima_and_non_byte_fields_do_not_become_cached_proof(self):
@@ -687,12 +686,15 @@ class DescriptorCacheTests(unittest.TestCase):
                  dict(mode="value", field_changes={"bits": 16}),
                  dict(mode="value", field_changes={"count": 62})]
         for changes in cases:
-            with self.subTest(changes=changes), patch.object(topology, "_read_report_descriptor") as raw:
+            with self.subTest(changes=changes), patch.object(
+                topology, "_read_report_descriptor", return_value=(None, "unavailable")
+            ) as raw:
                 self.cache.clear()
                 self.zg4_descriptor(**changes)
                 self.scan([ZG4_PATH])
                 self.assertNotIn(ZG4_PATH, self.cache)
-                raw.assert_not_called()
+                if changes.get("lengths") is not None:
+                    raw.assert_not_called()
         self.assert_cherry_descriptor_only()
 
     def test_zg4_metadata_opt_in_never_expands_to_ff02_other_pid_vendor_or_native(self):

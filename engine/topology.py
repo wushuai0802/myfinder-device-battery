@@ -565,13 +565,16 @@ def discover(paths, excluded=(), *, full=False):
                                     for key in ("input_report_sizes", "output_report_sizes"))
             if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
                     0x3654, 0x5055, 0xFF05, 0x0001):
-                # #459's fixed-Usage Data,Array, CE input / CD output. This
-                # exact opt-in never touches either FF02 or reads HID reports.
+                # #459/#1498: fixed-Usage Data,Array, CE input / CD output.
+                # Fall back to strict raw Report Descriptor proof when HidP caps
+                # cannot prove CE/CD on Windows (#1498).
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 for direction in ("input", "output"):
                     info[direction + "_report_proof"] = (
                         "caps" if info[direction + "_report_sizes"] is not None else "failed")
+                if caps.input == caps.output == 64:
+                    _descriptor_fallback(info, caps, ("input", "output"))
                 # Failed APIs/partial counts and incompatible IDs stay uncached.
                 caps_complete = (caps.input == caps.output == 64
                                  and info["input_report_sizes"] == {"206": 64}
@@ -625,6 +628,7 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3554, 0xFB54, 0xFF02, 0x0002),
                     (0x3554, 0xFB58, 0xFF02, 0x0002),
                     (0x3554, 0xF54F, 0xFF02, 0x0002),
+                    (0x3554, 0xF5A2, 0xFF02, 0x0002),
                     (0x3554, 0xF5D5, 0xFF02, 0x0002),
                     (0x391D, 0x102D, 0xFF02, 0x0002),
                     (0x391D, 0x1039, 0xFF02, 0x0002),
@@ -654,6 +658,7 @@ def discover(paths, excluded=(), *, full=False):
                         (0x3554, 0xFB3E), (0x3554, 0xFB49),
                         (0x3554, 0xFB4A), (0x3554, 0xFB4B), (0x3554, 0xFB50), (0x3554, 0xFB52), (0x3554, 0xFB54), (0x3554, 0xFB58),
                         (0x3554, 0xF54F),
+                        (0x3554, 0xF5A2),
                         (0x3554, 0xF5D5),
                         (0x391D, 0x102D), (0x391D, 0x1039), (0x391D, 0x1A05), (0x391D, 0x1A1A),
                         (0x391D, 0x1A2F), (0x391D, 0x1A30), (0x391D, 0x1A31), (0x391D, 0x1A32)):
@@ -784,9 +789,10 @@ def discover(paths, excluded=(), *, full=False):
                 else:
                     _descriptor_fallback(info, caps, ("feature",))
                 caps_complete = info["feature_report_sizes"] is not None
-            if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
-                    0x0951, 0x16EA, 0xFF13, 0x0001):
-                # HyperX Cloud Flight S: prove Output 06 and Input 0B/06 before querying.
+            if caps_complete and (attrs.vendor, attrs.product) in (
+                    (0x0951, 0x16EA), (0x0951, 0x1718)) and (caps.page, caps.usage) == (0xFF13, 0x0001):
+                # HyperX Cloud Flight S (16EA) & Cloud II Wireless Kingston (1718):
+                # prove Output 06 and Input 0B/06 before querying.
                 from battery_hid import byte_report_sizes
                 info.update(input_report_sizes=byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True),
                             output_report_sizes=byte_report_sizes(hid, data, caps, 1, allow_fixed_usage=True))
@@ -795,6 +801,17 @@ def discover(paths, excluded=(), *, full=False):
                     info["output_report_sizes"] and "6" in info["output_report_sizes"]
                     and info["input_report_sizes"]
                     and ("11" in info["input_report_sizes"] or "6" in info["input_report_sizes"]))
+            if (caps_complete
+                    and (attrs.vendor, attrs.product) in ((0x249A, 0x5C2F), (0x248A, 0x5D2E))
+                    and info.get("interface_number") == 2
+                    and (caps.page, caps.usage) in ((0xFF01, 0x0010), (0x0001, 0x0000))):
+                # AULA SC360SE / shared 249A:5C2F MI_02: prove unnumbered 33B in/out reports.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = (caps.input == caps.output == 33
+                                 and info.get("input_report_sizes") == {"0": 33}
+                                 and info.get("output_report_sizes") == {"0": 33})
             if caps_complete and (attrs.vendor, attrs.product) in (
                     (0x0951, 0x16C4), (0x0951, 0x1723), (0x0951, 0x1749), (0x03F0, 0x0E90)) \
                     and caps.usage == 0x0303 and caps.page in (0xFF53, 0xFF90):
