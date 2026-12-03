@@ -203,7 +203,6 @@ def compx_set_device_dpi(inventory, target, value, expected_dpi, target_token, *
                          open_device_fn=None):
     """Switch one existing CompX stage via page 1 command 0x02 with mandatory readback; never retry."""
     view, dev, attempted = None, None, False
-    make_dev = open_device_fn or hid.device
 
     def result(error=None, success=False, unknown=False):
         answer = dict(view) if view else None
@@ -241,7 +240,11 @@ def compx_set_device_dpi(inventory, target, value, expected_dpi, target_token, *
         if len(matches) != 1:
             return result("dpi_target_changed")
         info = matches[0]
-        dev = make_dev()
+        if open_device_fn is not None:
+            dev = open_device_fn()
+        else:
+            from hid_guard import open_device as _guarded_open_device
+            dev = _guarded_open_device(provider_name, allowed_paths=(info["path"],), allow_dpi_write=True)
         dev.open_path(info["path"])
         view, fresh, _ = compx_dpi_state(
             dev, info, provider_name,

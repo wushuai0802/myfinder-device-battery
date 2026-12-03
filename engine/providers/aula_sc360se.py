@@ -31,6 +31,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from families import processes
+from hid_guard import open_device
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -180,7 +181,7 @@ class AulaSc360SeProvider(Provider):
         return info
 
     def _query(self, info: dict) -> Optional[Tuple[int, bool]]:
-        dev = hid.device()
+        dev = open_device(self.name, allowed_paths=(info["path"],))
         try:
             dev.open_path(info["path"])
             # Passive-first listen for already-queued C0 01 notifications.
