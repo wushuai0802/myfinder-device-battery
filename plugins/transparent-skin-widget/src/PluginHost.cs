@@ -214,6 +214,7 @@ namespace MyFinderSkinWidget {
 
             apiClient = new LocalApiClient(sessionFilePath);
             apiClient.SnapshotReceived += OnSnapshotReceived;
+            apiClient.MicroEventReceived += OnMicroEventReceived;
             apiClient.StateChanged += OnConnectionStateChanged;
             apiClient.Start();
         }
@@ -437,6 +438,21 @@ namespace MyFinderSkinWidget {
                 });
             } catch (InvalidOperationException) {
                 // Window already closing
+            }
+        }
+
+        void OnMicroEventReceived(ApiMicroEvent ev) {
+            var target = window;
+            if (ev == null || disposed || target == null || target.IsDisposed || target.Disposing || !target.IsHandleCreated) return;
+            try {
+                target.BeginInvoke((MethodInvoker)delegate {
+                    if (disposed || target.IsDisposed || target.Disposing) return;
+                    target.ApplyMicroEvent(ev);
+                });
+            } catch (ObjectDisposedException) {
+                // Window disposed between handle check and BeginInvoke
+            } catch (InvalidOperationException) {
+                // Window handle already destroyed while closing
             }
         }
 

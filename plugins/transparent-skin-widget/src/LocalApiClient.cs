@@ -128,6 +128,7 @@ namespace MyFinderSkinWidget {
         string lastUnauthorizedToken;
 
         internal event Action<ApiSnapshot> SnapshotReceived;
+        internal event Action<ApiMicroEvent> MicroEventReceived;
         internal event Action<ApiConnectionState, string> StateChanged;
 
         internal static string DefaultSessionPath {
@@ -353,7 +354,7 @@ namespace MyFinderSkinWidget {
                                     if (dataBuf.Length > 0) {
                                         string payload = dataBuf.ToString();
                                         dataBuf.Length = 0;
-                                        if (String.IsNullOrEmpty(eventName) || eventName == "snapshot") {
+                                        if (String.IsNullOrEmpty(eventName) || String.Equals(eventName, "snapshot", StringComparison.OrdinalIgnoreCase)) {
                                             ApiSnapshot snap;
                                             if (TryParseSnapshot(payload, out snap)) {
                                                 receivedValidSnapshot = true;
@@ -361,6 +362,14 @@ namespace MyFinderSkinWidget {
                                                 RaiseState(ApiConnectionState.Connected, "已连接 MyFinder 本机接口");
                                                 var handler = SnapshotReceived;
                                                 if (handler != null) handler(snap);
+                                            }
+                                        } else if (String.Equals(eventName, "micro_event", StringComparison.OrdinalIgnoreCase)) {
+                                            ApiMicroEvent microEv;
+                                            if (TryParseMicroEvent(payload, out microEv)) {
+                                                lastUnauthorizedToken = null;
+                                                RaiseState(ApiConnectionState.Connected, "已连接 MyFinder 本机接口");
+                                                var handler = MicroEventReceived;
+                                                if (handler != null) handler(microEv);
                                             }
                                         }
                                     }
@@ -504,11 +513,36 @@ namespace MyFinderSkinWidget {
                 var ser = new DataContractJsonSerializer(typeof(ApiSnapshot));
                 using (var ms = new MemoryStream(bytes, false)) {
                     snapshot = ser.ReadObject(ms) as ApiSnapshot;
-                    if (snapshot != null && snapshot.Devices == null) snapshot.Devices = new List<ApiDeviceSnapshot>();
+                    if (snapshot != null) {
+                        if (snapshot.Devices == null) snapshot.Devices = new List<ApiDeviceSnapshot>();
+                        if (snapshot.VisualPreferences == null) snapshot.VisualPreferences = new ApiVisualPreferences();
+                        snapshot.VisualPreferences.Normalize();
+                    }
                     return snapshot != null;
                 }
             } catch (Exception ex) {
                 Debug.WriteLine("TryParseSnapshot: " + ex.Message);
+                return false;
+            }
+        }
+
+        internal static bool TryParseMicroEvent(string json, out ApiMicroEvent microEvent) {
+            microEvent = null;
+            if (String.IsNullOrWhiteSpace(json) || json.Length > MaxEventBytes) return false;
+            try {
+                byte[] bytes = Utf8NoBom.GetBytes(json);
+                var ser = new DataContractJsonSerializer(typeof(ApiMicroEvent));
+                using (var ms = new MemoryStream(bytes, false)) {
+                    microEvent = ser.ReadObject(ms) as ApiMicroEvent;
+                    if (microEvent == null || String.IsNullOrWhiteSpace(microEvent.Type)) {
+                        microEvent = null;
+                        return false;
+                    }
+                    microEvent.Type = microEvent.Type.Trim().ToLowerInvariant();
+                    return true;
+                }
+            } catch (Exception ex) {
+                Debug.WriteLine("TryParseMicroEvent: " + ex.Message);
                 return false;
             }
         }

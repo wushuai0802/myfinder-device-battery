@@ -7,7 +7,365 @@ using System.Drawing.Text;
 using System.Globalization;
 
 namespace MyFinderSkinWidget {
+    internal enum SkinMicroEventKind {
+        None = 0,
+        ChargingStarted = 1,
+        BatteryFull = 2,
+        DeviceConnected = 3,
+        DeviceDisconnected = 4,
+        FirstAdapted = 5
+    }
+
+    internal struct SkinActiveAnimSnapshot {
+        internal string DeviceId;
+        internal SkinMicroEventKind Kind;
+        internal float Progress;
+    }
+
+    internal sealed class SkinAnimationFrame {
+        internal readonly List<SkinActiveAnimSnapshot> Animations;
+
+        internal SkinAnimationFrame(List<SkinActiveAnimSnapshot> animations) {
+            Animations = animations ?? new List<SkinActiveAnimSnapshot>();
+        }
+
+        internal bool TryGetActive(string deviceId, SkinMicroEventKind kind, out float progress) {
+            for (int i = 0; i < Animations.Count; i++) {
+                var a = Animations[i];
+                if (a.Kind == kind && String.Equals(a.DeviceId, deviceId, StringComparison.Ordinal)) {
+                    progress = a.Progress;
+                    return true;
+                }
+            }
+            progress = 0f;
+            return false;
+        }
+
+        internal float GetSlotOpacityScale(string deviceId) {
+            float p;
+            if (TryGetActive(deviceId, SkinMicroEventKind.DeviceConnected, out p)) {
+                return 0.15f + 0.85f * SkinAnimationMath.EaseOutCubic(p);
+            }
+            if (TryGetActive(deviceId, SkinMicroEventKind.DeviceDisconnected, out p)) {
+                return 1.0f - 0.42f * SkinAnimationMath.EaseOutCubic(p);
+            }
+            return 1.0f;
+        }
+    }
+
+    internal static class SkinAnimationMath {
+        internal static float Clamp01(float v) {
+            return v < 0f ? 0f : (v > 1f ? 1f : v);
+        }
+
+        internal static float EaseInOutSine(float t) {
+            float c = Clamp01(t);
+            return -(float)(Math.Cos(Math.PI * c) - 1.0) * 0.5f;
+        }
+
+        internal static float EaseOutCubic(float t) {
+            float u = 1f - Clamp01(t);
+            return 1f - u * u * u;
+        }
+
+        internal static float BellPulse(float progress, float attackFraction) {
+            float p = Clamp01(progress);
+            float atk = Math.Max(0.05f, Math.Min(0.8f, attackFraction));
+            if (p < atk) return EaseInOutSine(p / atk);
+            return EaseInOutSine(1f - (p - atk) / (1f - atk));
+        }
+
+        internal static float HoldEnvelope(float progress, float riseEnd, float fallStart) {
+            float p = Clamp01(progress);
+            if (p < riseEnd) return EaseInOutSine(p / Math.Max(0.01f, riseEnd));
+            if (p <= fallStart) return 1f;
+            return EaseInOutSine(1f - (p - fallStart) / Math.Max(0.01f, 1f - fallStart));
+        }
+
+        internal static Color LerpColor(Color a, Color b, float t) {
+            float k = Clamp01(t);
+            return Color.FromArgb(
+                Math.Max(0, Math.Min(255, (int)Math.Round(a.A + (b.A - a.A) * k))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(a.R + (b.R - a.R) * k))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(a.G + (b.G - a.G) * k))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(a.B + (b.B - a.B) * k))));
+        }
+
+        internal static Color WithAlpha(Color c, float scale) {
+            int a = Math.Max(0, Math.Min(255, (int)Math.Round(c.A * Clamp01(scale))));
+            return Color.FromArgb(a, c.R, c.G, c.B);
+        }
+    }
+
+    internal sealed class SkinAnimationController {
+        sealed class ActiveAnimEntry {
+            internal string DeviceId;
+            internal SkinMicroEventKind Kind;
+            internal DateTime StartUtc;
+            internal double DurationMs;
+            internal float Progress;
+        }
+
+        struct DeviceBaseline {
+            internal bool Online;
+            internal bool Charging;
+            internal int? Percent;
+        }
+
+        readonly List<ActiveAnimEntry> active = new List<ActiveAnimEntry>();
+        readonly Dictionary<string, DeviceBaseline> baseline = new Dictionary<string, DeviceBaseline>(StringComparer.Ordinal);
+        readonly Dictionary<string, DateTime> recentMicroEvents = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        bool hasBaseline;
+
+        internal bool HasActiveAnimations { get { return active.Count > 0; } }
+
+        internal static double DurationMsFor(SkinMicroEventKind kind) {
+            switch (kind) {
+                case SkinMicroEventKind.ChargingStarted: return 900.0;
+                case SkinMicroEventKind.BatteryFull: return 1100.0;
+                case SkinMicroEventKind.DeviceConnected:
+                case SkinMicroEventKind.DeviceDisconnected: return 360.0;
+                case SkinMicroEventKind.FirstAdapted: return 1300.0;
+                default: return 0.0;
+            }
+        }
+
+        internal static SkinMicroEventKind ParseEventKind(string rawType) {
+            if (String.IsNullOrWhiteSpace(rawType)) return SkinMicroEventKind.None;
+            string t = rawType.Trim().ToLowerInvariant();
+            if (t == "charging_started") return SkinMicroEventKind.ChargingStarted;
+            if (t == "battery_full") return SkinMicroEventKind.BatteryFull;
+            if (t == "device_connected") return SkinMicroEventKind.DeviceConnected;
+            if (t == "device_disconnected") return SkinMicroEventKind.DeviceDisconnected;
+            if (t == "first_adapted") return SkinMicroEventKind.FirstAdapted;
+            return SkinMicroEventKind.None;
+        }
+
+        internal void Clear() {
+            active.Clear();
+        }
+
+        internal bool TriggerFromEvent(ApiMicroEvent ev, DateTime nowUtc) {
+            if (ev == null) return false;
+            SkinMicroEventKind kind = ParseEventKind(ev.Type);
+            if (kind == SkinMicroEventKind.None) return false;
+            string devId = String.IsNullOrWhiteSpace(ev.DeviceId) ? "*" : ev.DeviceId.Trim();
+            recentMicroEvents[EventKey(devId, kind)] = nowUtc;
+
+            if (hasBaseline && devId != "*") {
+                DeviceBaseline prev;
+                if (baseline.TryGetValue(devId, out prev)) {
+                    if (kind == SkinMicroEventKind.ChargingStarted) prev.Charging = true;
+                    else if (kind == SkinMicroEventKind.BatteryFull) prev.Percent = 100;
+                    else if (kind == SkinMicroEventKind.DeviceConnected) prev.Online = true;
+                    else if (kind == SkinMicroEventKind.DeviceDisconnected) prev.Online = false;
+                    baseline[devId] = prev;
+                }
+            }
+            TriggerInternal(kind, devId, nowUtc);
+            return true;
+        }
+
+        internal bool SyncSnapshot(ApiSnapshot snap, DateTime nowUtc, bool microAnimationsEnabled) {
+            if (!microAnimationsEnabled) {
+                Clear();
+                UpdateBaselineOnly(snap);
+                return false;
+            }
+            if (snap == null || snap.Devices == null) return HasActiveAnimations;
+
+            var nextStates = new Dictionary<string, DeviceBaseline>(StringComparer.Ordinal);
+            for (int i = 0; i < snap.Devices.Count; i++) {
+                var d = snap.Devices[i];
+                if (d == null || String.IsNullOrEmpty(d.Id)) continue;
+                if (String.Equals(d.Capability, "none", StringComparison.OrdinalIgnoreCase)) continue;
+                var curr = new DeviceBaseline {
+                    Online = d.Online,
+                    Charging = d.Online && d.Charging,
+                    Percent = d.Percent
+                };
+                nextStates[d.Id] = curr;
+
+                if (hasBaseline) {
+                    DeviceBaseline prev;
+                    bool hadPrev = baseline.TryGetValue(d.Id, out prev);
+                    if (curr.Online && curr.Charging && (!hadPrev || !prev.Charging)) {
+                        if (!WasRecentlyTriggered(d.Id, SkinMicroEventKind.ChargingStarted, nowUtc)) {
+                            TriggerInternal(SkinMicroEventKind.ChargingStarted, d.Id, nowUtc);
+                        }
+                    }
+                    if (curr.Online && curr.Percent.HasValue && curr.Percent.Value >= 100 && (!hadPrev || !prev.Percent.HasValue || prev.Percent.Value < 100)) {
+                        if (!WasRecentlyTriggered(d.Id, SkinMicroEventKind.BatteryFull, nowUtc)) {
+                            TriggerInternal(SkinMicroEventKind.BatteryFull, d.Id, nowUtc);
+                        }
+                    }
+                }
+            }
+
+            baseline.Clear();
+            foreach (var kv in nextStates) baseline[kv.Key] = kv.Value;
+            hasBaseline = true;
+            return HasActiveAnimations;
+        }
+
+        internal bool Step(DateTime nowUtc) {
+            if (active.Count == 0) return false;
+            for (int i = active.Count - 1; i >= 0; i--) {
+                var entry = active[i];
+                double elapsedMs = Math.Max(0.0, (nowUtc - entry.StartUtc).TotalMilliseconds);
+                if (elapsedMs >= entry.DurationMs) {
+                    active.RemoveAt(i);
+                } else {
+                    entry.Progress = (float)(elapsedMs / Math.Max(1.0, entry.DurationMs));
+                }
+            }
+            return active.Count > 0;
+        }
+
+        internal SkinAnimationFrame CaptureFrame() {
+            if (active.Count == 0) return null;
+            var list = new List<SkinActiveAnimSnapshot>(active.Count);
+            for (int i = 0; i < active.Count; i++) {
+                var a = active[i];
+                list.Add(new SkinActiveAnimSnapshot {
+                    DeviceId = a.DeviceId,
+                    Kind = a.Kind,
+                    Progress = a.Progress
+                });
+            }
+            return new SkinAnimationFrame(list);
+        }
+
+        void UpdateBaselineOnly(ApiSnapshot snap) {
+            if (snap == null || snap.Devices == null) return;
+            var nextStates = new Dictionary<string, DeviceBaseline>(StringComparer.Ordinal);
+            for (int i = 0; i < snap.Devices.Count; i++) {
+                var d = snap.Devices[i];
+                if (d == null || String.IsNullOrEmpty(d.Id)) continue;
+                if (String.Equals(d.Capability, "none", StringComparison.OrdinalIgnoreCase)) continue;
+                nextStates[d.Id] = new DeviceBaseline {
+                    Online = d.Online,
+                    Charging = d.Online && d.Charging,
+                    Percent = d.Percent
+                };
+            }
+            baseline.Clear();
+            foreach (var kv in nextStates) baseline[kv.Key] = kv.Value;
+            hasBaseline = true;
+        }
+
+        bool WasRecentlyTriggered(string devId, SkinMicroEventKind kind, DateTime nowUtc) {
+            DateTime last;
+            if (!recentMicroEvents.TryGetValue(EventKey(devId, kind), out last)) return false;
+            return Math.Abs((nowUtc - last).TotalMilliseconds) < 2000.0;
+        }
+
+        static string EventKey(string devId, SkinMicroEventKind kind) {
+            return devId + "|" + ((int)kind).ToString(CultureInfo.InvariantCulture);
+        }
+
+        void TriggerInternal(SkinMicroEventKind kind, string devId, DateTime nowUtc) {
+            double dur = DurationMsFor(kind);
+            if (dur <= 0.0) return;
+
+            if (kind == SkinMicroEventKind.DeviceConnected || kind == SkinMicroEventKind.DeviceDisconnected) {
+                SkinMicroEventKind opposite = kind == SkinMicroEventKind.DeviceConnected
+                    ? SkinMicroEventKind.DeviceDisconnected
+                    : SkinMicroEventKind.DeviceConnected;
+                for (int i = active.Count - 1; i >= 0; i--) {
+                    if (active[i].Kind == opposite && String.Equals(active[i].DeviceId, devId, StringComparison.Ordinal)) {
+                        active.RemoveAt(i);
+                    }
+                }
+            }
+
+            for (int i = 0; i < active.Count; i++) {
+                var existing = active[i];
+                if (existing.Kind == kind && String.Equals(existing.DeviceId, devId, StringComparison.Ordinal)) {
+                    double elapsed = Math.Abs((nowUtc - existing.StartUtc).TotalMilliseconds);
+                    if (elapsed < 300.0) return;
+                    existing.StartUtc = nowUtc;
+                    existing.DurationMs = dur;
+                    existing.Progress = 0f;
+                    return;
+                }
+            }
+
+            active.Add(new ActiveAnimEntry {
+                DeviceId = devId,
+                Kind = kind,
+                StartUtc = nowUtc,
+                DurationMs = dur,
+                Progress = 0f
+            });
+        }
+    }
+
     internal static class SkinRenderer {
+        internal struct SkinThemeContext {
+            internal bool IsLightSurface;
+            internal Color PrimaryForeground;
+            internal Color NeutralGauge;
+            internal Color ChargeEmerald;
+            internal Color HealthyEmerald;
+            internal Color WarnAmber;
+            internal Color LowRed;
+            internal Color MutedColor;
+            internal Color FirstAdaptSky;
+        }
+
+        internal static string ResolveSemanticMode(ApiSnapshot snap) {
+            if (snap == null || snap.VisualPreferences == null) return "neutral";
+            return SkinColorParser.NormalizeSemanticColorMode(snap.VisualPreferences.SemanticColorMode);
+        }
+
+        internal static SkinThemeContext ResolveSkinThemeContext(SkinDocument doc) {
+            Color primaryFg = Color.FromArgb(255, 248, 250, 252);
+            bool foundPrimary = false;
+            if (doc != null && doc.DeviceTemplate != null) {
+                for (int i = 0; i < doc.DeviceTemplate.Count; i++) {
+                    var el = doc.DeviceTemplate[i];
+                    if (el == null || !String.Equals(el.Type, "text", StringComparison.OrdinalIgnoreCase)) continue;
+                    string txt = el.Text ?? "";
+                    if (txt.IndexOf("{percent", StringComparison.OrdinalIgnoreCase) >= 0 || txt.IndexOf("{name", StringComparison.OrdinalIgnoreCase) >= 0) {
+                        Color c;
+                        if (!String.IsNullOrWhiteSpace(el.Color) && !SkinColorParser.IsSemanticToken(el.Color) && SkinColorParser.TryParseHex(el.Color, out c) && c.A >= 120) {
+                            primaryFg = Color.FromArgb(255, c.R, c.G, c.B);
+                            foundPrimary = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            bool isLightSurface = false;
+            if (doc != null && doc.Canvas != null) {
+                Color bg;
+                if (SkinColorParser.TryParseHex(doc.Canvas.Background, out bg) && bg.A >= 120) {
+                    int luma = (bg.R * 299 + bg.G * 587 + bg.B * 114) / 1000;
+                    isLightSurface = luma > 165;
+                } else if (foundPrimary) {
+                    int fgLuma = (primaryFg.R * 299 + primaryFg.G * 587 + primaryFg.B * 114) / 1000;
+                    isLightSurface = fgLuma < 100;
+                }
+            }
+
+            if (!foundPrimary) {
+                primaryFg = isLightSurface ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 248, 250, 252);
+            }
+
+            return new SkinThemeContext {
+                IsLightSurface = isLightSurface,
+                PrimaryForeground = primaryFg,
+                NeutralGauge = isLightSurface ? Color.FromArgb(255, 51, 65, 85) : Color.FromArgb(255, 203, 213, 225),
+                ChargeEmerald = isLightSurface ? Color.FromArgb(255, 21, 128, 61) : Color.FromArgb(255, 52, 211, 153),
+                HealthyEmerald = isLightSurface ? Color.FromArgb(255, 22, 163, 74) : Color.FromArgb(255, 52, 211, 153),
+                WarnAmber = isLightSurface ? Color.FromArgb(255, 217, 119, 6) : Color.FromArgb(255, 245, 158, 11),
+                LowRed = isLightSurface ? Color.FromArgb(255, 220, 38, 38) : Color.FromArgb(255, 239, 68, 68),
+                MutedColor = isLightSurface ? Color.FromArgb(200, 100, 116, 139) : Color.FromArgb(200, 148, 163, 184),
+                FirstAdaptSky = Color.FromArgb(255, 125, 211, 252)
+            };
+        }
         internal static List<ApiDeviceSnapshot> SelectDevices(SkinDocument doc, ApiSnapshot snap) {
             var result = new List<ApiDeviceSnapshot>();
             if (doc == null || snap == null || snap.Devices == null) return result;
@@ -74,7 +432,7 @@ namespace MyFinderSkinWidget {
             return new Size(Math.Min(SkinSecurity.MaxCanvasDimension, Math.Max(48, w)), Math.Min(SkinSecurity.MaxCanvasDimension, Math.Max(24, h)));
         }
 
-        internal static void Paint(Graphics g, SizeF size, LoadedSkin skin, ApiSnapshot snap, ApiConnectionState state, string statusHint, bool clickThrough, bool tempUnlocked, string reloadError) {
+        internal static void Paint(Graphics g, SizeF size, LoadedSkin skin, ApiSnapshot snap, ApiConnectionState state, string statusHint, bool clickThrough, bool tempUnlocked, string reloadError, SkinAnimationFrame animationFrame = null) {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -95,6 +453,8 @@ namespace MyFinderSkinWidget {
             var layout = doc.Layout ?? new SkinLayout();
             var rect = new RectangleF(1f, 1f, Math.Max(2f, size.Width - 2f), Math.Max(2f, size.Height - 2f));
             float radius = Math.Min(canvas.CornerRadius, Math.Min(rect.Width, rect.Height) / 2f);
+            string semanticMode = ResolveSemanticMode(snap);
+            SkinThemeContext theme = ResolveSkinThemeContext(doc);
 
             Color bg = Color.Transparent;
             SkinColorParser.TryParseHex(canvas.Background, out bg);
@@ -152,6 +512,7 @@ namespace MyFinderSkinWidget {
             bool staleOffline = state == ApiConnectionState.Offline;
             int primitivesDrawn = 0;
             int headerH = Math.Max(0, Math.Min(SkinSecurity.MaxHeaderHeight, layout.HeaderHeight));
+            var renderedDeviceIds = new HashSet<string>(StringComparer.Ordinal);
 
             // Static root elements (header / footer / full-canvas decorations such as HUD brackets & Nothing dots)
             if (doc.Elements != null) {
@@ -159,7 +520,7 @@ namespace MyFinderSkinWidget {
                 var rootPlan = ResolveRootElementLayout(g, doc.Elements, size, Math.Max(0, canvas.Padding), firstDev, snap);
                 for (int i = 0; i < doc.Elements.Count && primitivesDrawn < SkinSecurity.MaxExpandedPrimitives; i++) {
                     if (rootPlan[i].Skip) continue;
-                    DrawElementSafe(g, doc.Elements[i], 0f, 0f, size, true, firstDev, snap, 0, skin, staleOffline, rootPlan[i].Rect);
+                    DrawElementSafe(g, doc.Elements[i], 0f, 0f, size, true, firstDev, snap, 0, skin, staleOffline, semanticMode, theme, animationFrame, 1.0f, rootPlan[i].Rect);
                     primitivesDrawn++;
                 }
             }
@@ -184,6 +545,7 @@ namespace MyFinderSkinWidget {
                 } else {
                     int cols = mode == "grid" ? Math.Max(1, Math.Min(layout.Columns > 0 ? layout.Columns : 2, devices.Count)) : devices.Count;
                     var tileSize = new SizeF(itemW, itemH);
+                    float tileRad = ResolveTileCornerRadius(doc, tileSize);
                     for (int d = 0; d < devices.Count; d++) {
                         float ox, oy;
                         if (mode == "vertical") {
@@ -198,12 +560,26 @@ namespace MyFinderSkinWidget {
                             ox = pad + d * (itemW + gap);
                             oy = startY;
                         }
+                        string devId = devices[d] != null ? (devices[d].Id ?? "") : "";
+                        if (!String.IsNullOrEmpty(devId)) renderedDeviceIds.Add(devId);
+                        float slotOpacity = animationFrame != null && !String.IsNullOrEmpty(devId)
+                            ? animationFrame.GetSlotOpacityScale(devId)
+                            : 1.0f;
+
                         for (int e = 0; e < doc.DeviceTemplate.Count && primitivesDrawn < SkinSecurity.MaxExpandedPrimitives; e++) {
-                            DrawElementSafe(g, doc.DeviceTemplate[e], ox, oy, tileSize, false, devices[d], snap, d, skin, staleOffline);
+                            DrawElementSafe(g, doc.DeviceTemplate[e], ox, oy, tileSize, false, devices[d], snap, d, skin, staleOffline, semanticMode, theme, animationFrame, slotOpacity);
                             primitivesDrawn++;
+                        }
+
+                        if (animationFrame != null && !String.IsNullOrEmpty(devId)) {
+                            DrawDeviceAnimationOverlay(g, new RectangleF(ox, oy, itemW, itemH), tileRad, devId, semanticMode, theme, animationFrame);
                         }
                     }
                 }
+            }
+
+            if (animationFrame != null) {
+                DrawUnmatchedCanvasAnimations(g, rect, radius, renderedDeviceIds, semanticMode, theme, animationFrame);
             }
 
             if (staleOffline) {
@@ -360,10 +736,10 @@ namespace MyFinderSkinWidget {
             }
         }
 
-        static void DrawElementSafe(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline, RectangleF? rectOverride = null) {
+        static void DrawElementSafe(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline, string semanticMode, SkinThemeContext theme, SkinAnimationFrame animationFrame, float slotOpacity, RectangleF? rectOverride = null) {
             if (el == null) return;
             try {
-                DrawElement(g, el, ox, oy, containerSize, isRoot, dev, snap, deviceIndex, skin, staleOffline, rectOverride);
+                DrawElement(g, el, ox, oy, containerSize, isRoot, dev, snap, deviceIndex, skin, staleOffline, semanticMode, theme, animationFrame, slotOpacity, rectOverride);
             } catch (Exception ex) {
                 Debug.WriteLine("SkinRenderer.DrawElement skipped (" + (el.Type ?? "?") + "): " + ex.GetType().Name);
             }
@@ -394,12 +770,20 @@ namespace MyFinderSkinWidget {
             return new RectangleF(x, y, w, h);
         }
 
-        static void DrawElement(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline, RectangleF? rectOverride = null) {
+        static void DrawElement(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline, string semanticMode, SkinThemeContext theme, SkinAnimationFrame animationFrame, float slotOpacity, RectangleF? rectOverride = null) {
             if (!SkinTemplateEngine.MatchesCondition(el.VisibleWhen, dev, deviceIndex)) return;
 
             var rect = rectOverride.HasValue ? rectOverride.Value : ResolveElementRect(el, ox, oy, containerSize, isRoot);
-            float alphaMul = Math.Max(0f, Math.Min(1f, el.Opacity)) * (staleOffline ? 0.58f : 1f);
+            float alphaMul = Math.Max(0f, Math.Min(1f, el.Opacity)) * (staleOffline ? 0.58f : 1f) * Math.Max(0f, Math.Min(1f, slotOpacity));
             if (alphaMul <= 0.01f) return;
+
+            float chargePulse = 0f;
+            if (animationFrame != null && dev != null && !String.IsNullOrEmpty(dev.Id)) {
+                float cp;
+                if (animationFrame.TryGetActive(dev.Id, SkinMicroEventKind.ChargingStarted, out cp)) {
+                    chargePulse = SkinAnimationMath.BellPulse(cp, 0.25f);
+                }
+            }
 
             switch (el.Type) {
                 case "rect":
@@ -481,7 +865,9 @@ namespace MyFinderSkinWidget {
                 }
                 case "text": {
                     string text = SkinTemplateEngine.Expand(el.Text, dev, snap, deviceIndex);
-                    Color fg = ScaleAlpha(SkinColorParser.Resolve(el.Color, dev, el.ColorStops, Color.FromArgb(248, 250, 252)), alphaMul);
+                    Color fg = (!isRoot && IsBatteryTextElement(el))
+                        ? ResolveBatteryTextColor(el, dev, alphaMul, semanticMode, theme, chargePulse)
+                        : ScaleAlpha(SkinColorParser.Resolve(el.Color, dev, el.ColorStops, theme.PrimaryForeground), alphaMul);
                     Color halo = ScaleAlpha(SkinColorParser.Resolve(el.HaloColor, dev, null, Color.Transparent), alphaMul);
                     StringAlignment align = String.Equals(el.Align, "center", StringComparison.OrdinalIgnoreCase) ? StringAlignment.Center
                         : String.Equals(el.Align, "right", StringComparison.OrdinalIgnoreCase) ? StringAlignment.Far
@@ -494,7 +880,7 @@ namespace MyFinderSkinWidget {
                 case "bar": {
                     if (rect.Width < 2f || rect.Height < 2f) break;
                     Color track = ScaleAlpha(SkinColorParser.Resolve(el.TrackColor, dev, null, Color.FromArgb(95, 148, 163, 184)), alphaMul);
-                    Color fill = ResolveBatteryMetricColor(el, dev, alphaMul);
+                    Color fill = ResolveBatteryMetricColor(el, dev, alphaMul, semanticMode, theme, chargePulse);
                     Color? fillEnd = null;
                     if (!String.IsNullOrWhiteSpace(el.FillEnd)) {
                         fillEnd = ScaleAlpha(SkinColorParser.Resolve(el.FillEnd, dev, null, fill), alphaMul);
@@ -549,7 +935,7 @@ namespace MyFinderSkinWidget {
                     float stroke = Math.Max(1.5f, Math.Min(diameter / 3f, el.StrokeWidth > 0f ? el.StrokeWidth : 3.5f));
                     var arcRect = new RectangleF(rect.X + (rect.Width - diameter) / 2f + stroke / 2f, rect.Y + (rect.Height - diameter) / 2f + stroke / 2f, diameter - stroke, diameter - stroke);
                     Color track = ScaleAlpha(SkinColorParser.Resolve(el.TrackColor, dev, null, Color.FromArgb(95, 148, 163, 184)), alphaMul);
-                    Color fill = ResolveBatteryMetricColor(el, dev, alphaMul);
+                    Color fill = ResolveBatteryMetricColor(el, dev, alphaMul, semanticMode, theme, chargePulse);
                     using (var tPen = new Pen(track, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
                         g.DrawArc(tPen, arcRect, el.StartAngle, el.SweepAngle);
                     }
@@ -585,7 +971,7 @@ namespace MyFinderSkinWidget {
                     string iconKind = !String.IsNullOrWhiteSpace(el.Icon) && !String.Equals(el.Icon, "auto", StringComparison.OrdinalIgnoreCase)
                         ? el.Icon.Trim().ToLowerInvariant()
                         : (dev != null ? (dev.Kind ?? "device").ToLowerInvariant() : "device");
-                    Color fg = ScaleAlpha(SkinColorParser.Resolve(el.Color, dev, el.ColorStops, Color.FromArgb(248, 250, 252)), alphaMul);
+                    Color fg = ResolveIconColor(el, iconKind, dev, alphaMul, semanticMode, theme, chargePulse);
                     Color halo = ScaleAlpha(SkinColorParser.Resolve(el.HaloColor, dev, null, Color.Transparent), alphaMul);
                     if (halo.A > 0 && el.HaloWidth > 0f) {
                         DrawVectorIcon(g, iconKind, new RectangleF(rect.X, rect.Y + 1f, rect.Width, rect.Height), halo);
@@ -624,17 +1010,222 @@ namespace MyFinderSkinWidget {
             }
         }
 
-        static Color ResolveBatteryMetricColor(SkinElement el, ApiDeviceSnapshot dev, float alphaMul) {
-            if (dev != null && dev.Charging && !String.IsNullOrWhiteSpace(el.ChargingColor)) {
-                Color cc;
-                if (SkinColorParser.TryParseHex(el.ChargingColor, out cc)) return ScaleAlpha(cc, alphaMul);
+        static bool IsBatteryTextElement(SkinElement el) {
+            if (el == null || String.IsNullOrEmpty(el.Text)) return false;
+            return el.Text.IndexOf("{percent", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static Color ApplyChargePulse(Color baseCol, float chargePulse, string semanticMode, SkinThemeContext theme) {
+            if (chargePulse <= 0.01f || semanticMode == "mono") return baseCol;
+            Color peak = theme.IsLightSurface ? Color.FromArgb(255, 16, 185, 129) : Color.FromArgb(255, 110, 231, 183);
+            return SkinAnimationMath.LerpColor(baseCol, peak, chargePulse * 0.45f);
+        }
+
+        static Color ResolveBatteryMetricColor(SkinElement el, ApiDeviceSnapshot dev, float alphaMul, string semanticMode, SkinThemeContext theme, float chargePulse) {
+            if (dev == null || !dev.Online || !dev.Percent.HasValue) {
+                return ScaleAlpha(semanticMode == "mono" ? theme.PrimaryForeground : theme.MutedColor, alphaMul * (semanticMode == "mono" ? 0.55f : 1f));
             }
-            if (dev != null && (dev.Low || (dev.Percent.HasValue && dev.Percent.Value <= 15)) && !String.IsNullOrWhiteSpace(el.LowColor)) {
+            if (semanticMode == "mono") {
+                return ScaleAlpha(theme.PrimaryForeground, alphaMul);
+            }
+
+            bool isLow = dev.Low || dev.Percent.Value <= 15;
+            if (dev.Charging) {
+                Color c = ApplyChargePulse(theme.ChargeEmerald, chargePulse, semanticMode, theme);
+                return ScaleAlpha(c, alphaMul);
+            }
+            if (isLow) {
                 Color lc;
-                if (SkinColorParser.TryParseHex(el.LowColor, out lc)) return ScaleAlpha(lc, alphaMul);
+                if (!String.IsNullOrWhiteSpace(el.LowColor) && SkinColorParser.TryParseHex(el.LowColor, out lc)) {
+                    return ScaleAlpha(lc, alphaMul);
+                }
+                return ScaleAlpha(theme.LowRed, alphaMul);
             }
-            string raw = !String.IsNullOrWhiteSpace(el.Fill) ? el.Fill : (!String.IsNullOrWhiteSpace(el.Color) ? el.Color : "auto");
-            return ScaleAlpha(SkinColorParser.Resolve(raw, dev, el.ColorStops, Color.FromArgb(255, 34, 197, 94)), alphaMul);
+
+            if (semanticMode == "tricolor") {
+                Color tc = dev.Percent.Value <= 35 ? theme.WarnAmber : theme.HealthyEmerald;
+                return ScaleAlpha(tc, alphaMul);
+            }
+
+            // neutral: preserve explicit non-semantic skin fill color if set, otherwise neutral foreground gauge
+            Color fc;
+            if (!String.IsNullOrWhiteSpace(el.Fill) && !SkinColorParser.IsSemanticToken(el.Fill) && SkinColorParser.TryParseHex(el.Fill, out fc)) {
+                return ScaleAlpha(fc, alphaMul);
+            }
+            if (!String.IsNullOrWhiteSpace(el.Color) && !SkinColorParser.IsSemanticToken(el.Color) && SkinColorParser.TryParseHex(el.Color, out fc)) {
+                return ScaleAlpha(fc, alphaMul);
+            }
+            return ScaleAlpha(theme.NeutralGauge, alphaMul);
+        }
+
+        static Color ResolveBatteryTextColor(SkinElement el, ApiDeviceSnapshot dev, float alphaMul, string semanticMode, SkinThemeContext theme, float chargePulse) {
+            if (dev == null || !dev.Online || !dev.Percent.HasValue) {
+                return ScaleAlpha(semanticMode == "mono" ? theme.PrimaryForeground : theme.MutedColor, alphaMul * (semanticMode == "mono" ? 0.55f : 1f));
+            }
+            if (semanticMode == "mono") {
+                return ScaleAlpha(theme.PrimaryForeground, alphaMul);
+            }
+
+            bool isLow = dev.Low || dev.Percent.Value <= 15;
+            if (dev.Charging) {
+                Color c = ApplyChargePulse(theme.ChargeEmerald, chargePulse, semanticMode, theme);
+                return ScaleAlpha(c, alphaMul);
+            }
+            if (isLow) {
+                return ScaleAlpha(theme.LowRed, alphaMul);
+            }
+            if (semanticMode == "tricolor") {
+                Color tc = dev.Percent.Value <= 35 ? theme.WarnAmber : theme.HealthyEmerald;
+                return ScaleAlpha(tc, alphaMul);
+            }
+
+            // neutral: preserve skin's own text foreground color
+            Color baseCol = SkinColorParser.Resolve(el.Color, dev, null, theme.PrimaryForeground);
+            return ScaleAlpha(baseCol, alphaMul);
+        }
+
+        static Color ResolveIconColor(SkinElement el, string iconKind, ApiDeviceSnapshot dev, float alphaMul, string semanticMode, SkinThemeContext theme, float chargePulse) {
+            if (iconKind == "bolt") {
+                if (semanticMode == "mono") return ScaleAlpha(theme.PrimaryForeground, alphaMul);
+                Color bc = ApplyChargePulse(theme.ChargeEmerald, chargePulse, semanticMode, theme);
+                return ScaleAlpha(bc, alphaMul);
+            }
+            if (SkinColorParser.IsSemanticToken(el.Color)) {
+                if (dev == null || !dev.Online || !dev.Percent.HasValue) {
+                    return ScaleAlpha(semanticMode == "mono" ? theme.PrimaryForeground : theme.MutedColor, alphaMul * (semanticMode == "mono" ? 0.55f : 1f));
+                }
+                if (semanticMode == "mono") return ScaleAlpha(theme.PrimaryForeground, alphaMul);
+                if (dev.Charging) return ScaleAlpha(ApplyChargePulse(theme.ChargeEmerald, chargePulse, semanticMode, theme), alphaMul);
+                if (dev.Low || dev.Percent.Value <= 15) return ScaleAlpha(theme.LowRed, alphaMul);
+                return ScaleAlpha(theme.PrimaryForeground, alphaMul);
+            }
+            return ScaleAlpha(SkinColorParser.Resolve(el.Color, dev, el.ColorStops, theme.PrimaryForeground), alphaMul);
+        }
+
+        static float ResolveTileCornerRadius(SkinDocument doc, SizeF tileSize) {
+            if (doc != null && doc.DeviceTemplate != null) {
+                for (int i = 0; i < doc.DeviceTemplate.Count; i++) {
+                    var el = doc.DeviceTemplate[i];
+                    if (el == null) continue;
+                    if ((el.Type == "rect" || el.Type == "pill") && el.Width >= tileSize.Width * 0.85f && el.Height >= tileSize.Height * 0.85f) {
+                        return el.Type == "pill"
+                            ? Math.Min(tileSize.Width, tileSize.Height) / 2f
+                            : Math.Min(el.CornerRadius, Math.Min(tileSize.Width, tileSize.Height) / 2f);
+                    }
+                }
+            }
+            return Math.Min(10f, Math.Min(tileSize.Width, tileSize.Height) / 4f);
+        }
+
+        static void DrawDeviceAnimationOverlay(Graphics g, RectangleF tileRect, float tileRad, string devId, string semanticMode, SkinThemeContext theme, SkinAnimationFrame frame) {
+            float p;
+            if (frame.TryGetActive(devId, SkinMicroEventKind.FirstAdapted, out p)) {
+                float pulse = SkinAnimationMath.HoldEnvelope(p, 0.16f, 0.72f);
+                DrawFlatBorderPulse(g, tileRect, tileRad, theme.FirstAdaptSky, 1.35f, pulse * 0.92f, 0f);
+                if (tileRect.Width >= 56f && tileRect.Height >= 22f) {
+                    DrawFlatBadgePill(g, tileRect.Right - 34f, tileRect.Top + 5f, 29f, 13f, "NEW", theme.FirstAdaptSky, theme.IsLightSurface ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 12, 18, 30), pulse * 0.92f);
+                }
+            }
+
+            if (frame.TryGetActive(devId, SkinMicroEventKind.BatteryFull, out p)) {
+                float pulse = SkinAnimationMath.BellPulse(p, 0.22f);
+                Color fullCol = semanticMode == "mono" ? theme.PrimaryForeground : theme.ChargeEmerald;
+                DrawFlatBorderPulse(g, tileRect, tileRad, fullCol, 1.5f, pulse * 0.90f, pulse * 0.12f);
+                if (tileRect.Width >= 42f && tileRect.Height >= 24f) {
+                    float checkProgress = SkinAnimationMath.EaseOutCubic(SkinAnimationMath.Clamp01(p / 0.35f));
+                    DrawFlatCheckBadge(g, tileRect.Right - 10f, tileRect.Top + 10f, 6.2f, fullCol, theme.IsLightSurface ? Color.White : Color.FromArgb(255, 13, 18, 28), checkProgress, pulse * 0.95f);
+                }
+            } else if (frame.TryGetActive(devId, SkinMicroEventKind.ChargingStarted, out p)) {
+                float pulse = SkinAnimationMath.BellPulse(p, 0.25f);
+                Color chgCol = semanticMode == "mono" ? theme.PrimaryForeground : theme.ChargeEmerald;
+                DrawFlatBorderPulse(g, tileRect, tileRad, chgCol, 1.5f, pulse * 0.88f, pulse * 0.10f);
+                if (tileRect.Width >= 42f && tileRect.Height >= 24f) {
+                    DrawVectorIcon(g, "bolt", new RectangleF(tileRect.Right - 15f, tileRect.Top + 4f, 11f, 11f), SkinAnimationMath.WithAlpha(chgCol, pulse * 0.92f));
+                }
+            }
+
+            if (frame.TryGetActive(devId, SkinMicroEventKind.DeviceConnected, out p)) {
+                float fade = (1f - SkinAnimationMath.EaseOutCubic(p)) * 0.45f;
+                DrawFlatBorderPulse(g, tileRect, tileRad, theme.PrimaryForeground, 1.1f, fade, 0f);
+            } else if (frame.TryGetActive(devId, SkinMicroEventKind.DeviceDisconnected, out p)) {
+                float fade = (1f - SkinAnimationMath.EaseOutCubic(p)) * 0.45f;
+                DrawFlatBorderPulse(g, tileRect, tileRad, theme.MutedColor, 1.1f, fade, 0f);
+            }
+        }
+
+        static void DrawUnmatchedCanvasAnimations(Graphics g, RectangleF canvasRect, float canvasRad, HashSet<string> renderedDeviceIds, string semanticMode, SkinThemeContext theme, SkinAnimationFrame frame) {
+            for (int i = 0; i < frame.Animations.Count; i++) {
+                var a = frame.Animations[i];
+                if (!String.IsNullOrEmpty(a.DeviceId) && renderedDeviceIds.Contains(a.DeviceId)) continue;
+                float p = a.Progress;
+                if (a.Kind == SkinMicroEventKind.FirstAdapted) {
+                    float pulse = SkinAnimationMath.HoldEnvelope(p, 0.16f, 0.72f);
+                    DrawFlatBorderPulse(g, canvasRect, canvasRad, theme.FirstAdaptSky, 1.35f, pulse * 0.92f, 0f);
+                } else if (a.Kind == SkinMicroEventKind.BatteryFull) {
+                    float pulse = SkinAnimationMath.BellPulse(p, 0.22f);
+                    Color col = semanticMode == "mono" ? theme.PrimaryForeground : theme.ChargeEmerald;
+                    DrawFlatBorderPulse(g, canvasRect, canvasRad, col, 1.5f, pulse * 0.85f, 0f);
+                } else if (a.Kind == SkinMicroEventKind.ChargingStarted) {
+                    float pulse = SkinAnimationMath.BellPulse(p, 0.25f);
+                    Color col = semanticMode == "mono" ? theme.PrimaryForeground : theme.ChargeEmerald;
+                    DrawFlatBorderPulse(g, canvasRect, canvasRad, col, 1.5f, pulse * 0.85f, 0f);
+                } else if (a.Kind == SkinMicroEventKind.DeviceConnected || a.Kind == SkinMicroEventKind.DeviceDisconnected) {
+                    float fade = (1f - SkinAnimationMath.EaseOutCubic(p)) * 0.45f;
+                    Color col = a.Kind == SkinMicroEventKind.DeviceConnected ? theme.PrimaryForeground : theme.MutedColor;
+                    DrawFlatBorderPulse(g, canvasRect, canvasRad, col, 1.1f, fade, 0f);
+                }
+            }
+        }
+
+        static void DrawFlatBorderPulse(Graphics g, RectangleF rect, float radius, Color baseColor, float strokeWidth, float borderAlpha, float fillAlpha) {
+            if (rect.Width < 4f || rect.Height < 4f) return;
+            var r = new RectangleF(rect.X + 0.5f, rect.Y + 0.5f, rect.Width - 1f, rect.Height - 1f);
+            float rad = Math.Max(1f, Math.Min(radius, Math.Min(r.Width, r.Height) / 2f));
+            Color fc = SkinAnimationMath.WithAlpha(baseColor, fillAlpha);
+            Color bc = SkinAnimationMath.WithAlpha(baseColor, borderAlpha);
+            using (var path = RoundRect(r.X, r.Y, r.Width, r.Height, rad)) {
+                if (fc.A > 0) {
+                    using (var br = new SolidBrush(fc)) g.FillPath(br, path);
+                }
+                if (bc.A > 0) {
+                    using (var pen = new Pen(bc, strokeWidth)) g.DrawPath(pen, path);
+                }
+            }
+        }
+
+        static void DrawFlatCheckBadge(Graphics g, float cx, float cy, float radius, Color fillCol, Color strokeCol, float checkProgress, float alphaScale) {
+            Color fc = SkinAnimationMath.WithAlpha(fillCol, alphaScale);
+            Color sc = SkinAnimationMath.WithAlpha(strokeCol, alphaScale);
+            if (fc.A == 0 || radius <= 1f) return;
+            using (var br = new SolidBrush(fc)) g.FillEllipse(br, cx - radius, cy - radius, radius * 2f, radius * 2f);
+            float p = SkinAnimationMath.Clamp01(checkProgress);
+            if (p <= 0.02f) return;
+            using (var pen = new Pen(sc, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+                float x0 = cx - radius * 0.38f;
+                float y0 = cy + radius * 0.04f;
+                float p1 = SkinAnimationMath.Clamp01(p / 0.4f);
+                float x1 = x0 + radius * 0.28f * p1;
+                float y1 = y0 + radius * 0.28f * p1;
+                g.DrawLine(pen, x0, y0, x1, y1);
+                if (p > 0.4f) {
+                    float p2 = SkinAnimationMath.Clamp01((p - 0.4f) / 0.6f);
+                    float x2 = (cx - radius * 0.10f) + radius * 0.52f * p2;
+                    float y2 = (cy + radius * 0.32f) - radius * 0.64f * p2;
+                    g.DrawLine(pen, cx - radius * 0.10f, cy + radius * 0.32f, x2, y2);
+                }
+            }
+        }
+
+        static void DrawFlatBadgePill(Graphics g, float x, float y, float w, float h, string text, Color bgCol, Color fgCol, float alphaScale) {
+            Color bg = SkinAnimationMath.WithAlpha(bgCol, alphaScale);
+            Color fg = SkinAnimationMath.WithAlpha(fgCol, alphaScale);
+            if (bg.A == 0 || fg.A == 0) return;
+            var rect = new RectangleF(x, y, w, h);
+            using (var path = RoundRect(rect.X, rect.Y, rect.Width, rect.Height, h / 2f))
+            using (var br = new SolidBrush(bg)) {
+                g.FillPath(br, path);
+            }
+            DrawContrastText(g, text, rect, "Consolas", 8.5f, true, fg, StringAlignment.Center, Color.Transparent, 0f);
         }
 
         static void DrawContrastText(Graphics g, string text, RectangleF rect, string fontFamily, float fontSize, bool bold, Color fg, StringAlignment align, Color halo, float haloWidth) {
