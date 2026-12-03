@@ -7,7 +7,7 @@ namespace AtkBatteryTray {
     public sealed class BatteryView {
         public string Name;
         public int? Percent;
-        public bool Fresh, Charging;
+        public bool Fresh, Charging, WiredCharging;
         public bool Approximate;
         public bool Unconfirmed;
         public bool SystemProvided;
@@ -15,11 +15,12 @@ namespace AtkBatteryTray {
         public static string FormatTime(DateTime value){var local=value.ToLocalTime();return value==DateTime.MinValue?"":local.ToString(local.Date==DateTime.Now.Date?"HH:mm":"M/d HH:mm");}
         public string TimeText {get {return FormatTime(ConfirmedAt);}}
         public string QueryText {get{return FormatTime(QueriedAt);}}
-        public string Key {get {return Name+"|"+Percent+"|"+Fresh+"|"+Charging+"|"+Approximate+"|"+Unconfirmed+"|"+SystemProvided+"|"+(!Fresh?TimeText:"")+"|"+(SystemProvided?QueryText:"");}}
+        public string ChargingLabel {get {return !Charging?"":(WiredCharging?"已插线充电":"充电中");}}
+        public string Key {get {return Name+"|"+Percent+"|"+Fresh+"|"+Charging+"|"+WiredCharging+"|"+Approximate+"|"+Unconfirmed+"|"+SystemProvided+"|"+(!Fresh?TimeText:"")+"|"+(SystemProvided?QueryText:"");}}
         public string Tooltip {get {return TooltipFor(Name);}}
         public string TooltipFor(string displayName) {return displayName+" "+(Percent.HasValue?(Approximate?"约":"")+Percent+"%"+(Unconfirmed?"（待确认）":""):"--")+
             (Percent.HasValue&&SystemProvided?"（系统提供"+(String.IsNullOrEmpty(QueryText)?"":"，最近查询 "+QueryText)+"）":
-            Percent.HasValue&&!Fresh?String.IsNullOrEmpty(TimeText)?"（历史读数，时间未知）":"（上次 "+TimeText+"）":Charging?" · 充电中":"");}
+            Percent.HasValue&&!Fresh?String.IsNullOrEmpty(TimeText)?"（历史读数，时间未知）":"（上次 "+TimeText+"）":Charging?" · "+ChargingLabel:"");}
     }
     public sealed class TrayView {
         public BatteryView Battery;

@@ -235,6 +235,7 @@ namespace AtkBatteryTray {
         internal int? Percent;
         internal bool Fresh;
         internal bool Charging;
+        internal bool WiredCharging;
         internal bool Low;
         internal int[] DpiStages;
         internal int ActiveDpiIndex = -1;
@@ -632,11 +633,13 @@ namespace AtkBatteryTray {
                     }
                 }
             }
-            statusColor = anyLow
-                ? Color.FromArgb(244, 96, 102)
-                : primaryPct.HasValue
-                    ? (primaryPct.Value <= 30 ? Color.FromArgb(245, 182, 66) : Color.FromArgb(56, 212, 136))
-                    : Color.FromArgb(156, 168, 184);
+            statusColor = anyCharging
+                ? Color.FromArgb(46, 214, 132)
+                : anyLow
+                    ? Color.FromArgb(244, 96, 102)
+                    : primaryPct.HasValue
+                        ? (primaryPct.Value <= 30 ? Color.FromArgb(245, 182, 66) : Color.FromArgb(56, 212, 136))
+                        : Color.FromArgb(156, 168, 184);
         }
 
         // Modern glassmorphic edge-hidden tabs in 3 selectable styles:
@@ -809,8 +812,7 @@ namespace AtkBatteryTray {
                 float digitPx = digits.Length >= 3 ? (VisualDesign.LargeFont ? 8.5f : 8f) : (VisualDesign.LargeFont ? 10.5f : 9.5f);
                 CompactRenderer.DrawLabel(g, digits, ring, digitPx, true, fgColor, StringAlignment.Center);
                 if (anyCharging) {
-                    float dot = 3f;
-                    using (var cb = new SolidBrush(accent)) g.FillEllipse(cb, ring.X + (ring.Width - dot) / 2f, ring.Bottom + 3f, dot, dot);
+                    CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(ring.X + (ring.Width - 6.5f) / 2f, ring.Bottom + 1.5f, 6.5f, 7.5f), accent);
                 }
             } else {
                 // Horizontal notch: compact 16px ring + single-line crisp percentage
@@ -826,7 +828,7 @@ namespace AtkBatteryTray {
                     }
                 }
                 if (anyCharging) {
-                    using (var wb = new SolidBrush(accent)) g.FillEllipse(wb, ring.X + (ring.Width - 3.6f) / 2f, ring.Y + (ring.Height - 3.6f) / 2f, 3.6f, 3.6f);
+                    CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(ring.X + (ring.Width - 7f) / 2f, ring.Y + (ring.Height - 8f) / 2f, 7f, 8f), accent);
                 }
                 string label = primaryPct.HasValue ? primaryPct.Value + "%" : "--";
                 float textX = ring.Right + 4f;
@@ -924,7 +926,8 @@ namespace AtkBatteryTray {
                     int sepA = (int)Math.Round((dark ? 55 : 45) * (bgOpacity / 100f));
                     if (sepA > 0) using (var pen = new Pen(Color.FromArgb(sepA, palette.Border), 1f)) g.DrawLine(pen, x, 8f, x, Math.Max(9f, size.Height - 8f));
                 }
-                Color level = e.Percent.HasValue && e.Fresh ? ThemePalette.LevelColor(e.Percent, dark) : inkMuted;
+                bool charging = e.Fresh && e.Charging;
+                Color level = charging ? palette.Charging : (e.Percent.HasValue && e.Fresh ? ThemePalette.LevelColor(e.Percent, dark) : inkMuted);
                 float ringSize = Math.Min(VisualDesign.LargeFont ? 22f : 20f, Math.Max(6f, size.Height - 8f));
                 var ring = new RectangleF(x + 4f, (size.Height - ringSize) / 2f, ringSize, ringSize);
                 if (useHalo && halo.A > 0) {
@@ -939,10 +942,19 @@ namespace AtkBatteryTray {
                     }
                 }
                 float symSize = Math.Min(VisualDesign.LargeFont ? 11f : 10f, Math.Max(4f, ringSize * 0.5f));
-                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(ring.X + (ring.Width - symSize) / 2f, ring.Y + (ring.Height - symSize) / 2f, symSize, symSize), e.Low ? level : inkFg, useHalo, halo);
+                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(ring.X + (ring.Width - symSize) / 2f, ring.Y + (ring.Height - symSize) / 2f, symSize, symSize), charging ? level : (e.Low ? level : inkFg), useHalo, halo);
 
-                string txt = e.Percent.HasValue ? (e.Charging ? e.Percent.Value + "%+" : e.Percent.Value + "%") : "--";
-                DrawContrastLabel(g, txt, new RectangleF(ring.Right + 3f, 0, Math.Max(12f, itemW - ringSize - 8f), size.Height), VisualDesign.LargeFont ? 13f : 12f, true, e.Low ? level : inkFg, StringAlignment.Center, useHalo, halo);
+                string txt = e.Percent.HasValue ? (e.Percent.Value + "%") : "--";
+                float labelX = ring.Right + 3f;
+                float labelW = Math.Max(12f, itemW - ringSize - 8f);
+                if (charging && labelW >= 24f) {
+                    float boltW = 8f;
+                    float boltH = 9.5f;
+                    DrawContrastSymbol(g, "bolt", new RectangleF(labelX, (size.Height - boltH) / 2f, boltW, boltH), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging, useHalo, halo);
+                    DrawContrastLabel(g, txt, new RectangleF(labelX + boltW, 0, Math.Max(12f, labelW - boltW), size.Height), VisualDesign.LargeFont ? 12.5f : 11.5f, true, VisualDesign.HighContrast ? SystemColors.WindowText : level, StringAlignment.Center, useHalo, halo);
+                } else {
+                    DrawContrastLabel(g, txt, new RectangleF(labelX, 0, labelW, size.Height), VisualDesign.LargeFont ? 13f : 12f, true, charging ? level : (e.Low ? level : inkFg), StringAlignment.Center, useHalo, halo);
+                }
             }
         }
 
@@ -965,7 +977,8 @@ namespace AtkBatteryTray {
                 float cx = pad + i * cell + (cell - ringSize) / 2f;
                 float cy = (size.Height - ringSize) / 2f;
                 var ring = new RectangleF(cx, cy, ringSize, ringSize);
-                Color level = e.Percent.HasValue && e.Fresh ? ThemePalette.LevelColor(e.Percent, dark) : inkMuted;
+                bool charging = e.Fresh && e.Charging;
+                Color level = charging ? palette.Charging : (e.Percent.HasValue && e.Fresh ? ThemePalette.LevelColor(e.Percent, dark) : inkMuted);
                 if (useHalo && halo.A > 0) {
                     using (var haloPen = new Pen(Color.FromArgb(Math.Max(60, halo.A / 2), halo), 4.4f)) g.DrawEllipse(haloPen, ring);
                 }
@@ -978,7 +991,16 @@ namespace AtkBatteryTray {
                     }
                 }
                 string digits = e.Percent.HasValue ? e.Percent.Value.ToString() : "--";
-                DrawContrastLabel(g, digits, ring, VisualDesign.LargeFont ? 12f : 10.5f, true, e.Low ? level : inkFg, StringAlignment.Center, useHalo, halo);
+                DrawContrastLabel(g, digits, ring, VisualDesign.LargeFont ? 12f : 10.5f, true, charging ? level : (e.Low ? level : inkFg), StringAlignment.Center, useHalo, halo);
+                if (charging && ringSize >= 18f) {
+                    float badgeSize = 11f;
+                    var badge = new RectangleF(ring.Right - badgeSize + 1.5f, ring.Top - 1.5f, badgeSize, badgeSize);
+                    if (bgOpacity > 0 || VisualDesign.HighContrast) {
+                        Color badgeBg = VisualDesign.HighContrast ? SystemColors.Window : Color.FromArgb(Math.Max(180, (int)Math.Round(255 * bgOpacity / 100f)), palette.Card);
+                        using (var bb = new SolidBrush(badgeBg)) g.FillEllipse(bb, badge);
+                    }
+                    DrawContrastSymbol(g, "bolt", new RectangleF(badge.X + 2f, badge.Y + 1.2f, 7f, 8.5f), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging, useHalo, halo);
+                }
             }
         }
 
@@ -1016,6 +1038,7 @@ namespace AtkBatteryTray {
                 if (e.Percent.HasValue && pctVal > 0 && fillW < 4f) fillW = 4f;
 
                 // Saturated, high-contrast fill colors tuned so white inverted glyphs stay crisp (WCAG AA+)
+                bool charging = e.Fresh && e.Charging;
                 Color fillStart, fillEnd, accentColor;
                 if (VisualDesign.HighContrast) {
                     fillStart = SystemColors.Highlight;
@@ -1025,6 +1048,10 @@ namespace AtkBatteryTray {
                     fillStart = palette.Muted;
                     fillEnd = palette.Muted;
                     accentColor = palette.Muted;
+                } else if (charging) {
+                    fillStart = Color.FromArgb(34, 194, 118);
+                    fillEnd = Color.FromArgb(22, 160, 96);
+                    accentColor = fillStart;
                 } else if (e.Low) {
                     fillStart = Color.FromArgb(228, 66, 74);
                     fillEnd = Color.FromArgb(204, 46, 56);
@@ -1039,12 +1066,15 @@ namespace AtkBatteryTray {
                     accentColor = fillStart;
                 }
 
-                string txt = e.Percent.HasValue ? (e.Charging ? e.Percent.Value + "%+" : e.Percent.Value + "%") : "--";
+                string txt = e.Percent.HasValue ? (e.Percent.Value + "%") : "--";
                 float fontPx = VisualDesign.LargeFont ? 12f : 11f;
                 float iconSz = 11.5f;
                 float contentPad = entries.Count == 1 ? 9f : 6f;
                 var iconRect = new RectangleF(slot.X + contentPad, slot.Y + (slot.Height - iconSz) / 2f, iconSz, iconSz);
-                var textRect = new RectangleF(iconRect.Right + 3.5f, slot.Y, Math.Max(14f, slot.Right - (iconRect.Right + 3.5f) - 4f), slot.Height);
+                float boltW = charging ? 7.5f : 0f;
+                var boltRect = new RectangleF(iconRect.Right + 2.5f, slot.Y + (slot.Height - 8.5f) / 2f, boltW, 8.5f);
+                float textStart = charging ? (boltRect.Right + 1.5f) : (iconRect.Right + 3.5f);
+                var textRect = new RectangleF(textStart, slot.Y, Math.Max(14f, slot.Right - textStart - 4f), slot.Height);
 
                 using (var slotPath = VisualDesign.RoundRect(slot.X, slot.Y, slot.Width, slot.Height, slotRadius)) {
                     // 1. Paint liquid battery fill clipped strictly inside the rounded slot
@@ -1067,14 +1097,15 @@ namespace AtkBatteryTray {
                         }
                     }
 
-                    // 2. Unfilled region pass: standard theme foreground / low-battery accent
-                    Color unfilledIcon = e.Low ? accentColor : (e.Percent.HasValue && e.Fresh ? inkFg : inkMuted);
-                    Color unfilledText = e.Low ? accentColor : inkFg;
+                    // 2. Unfilled region pass: standard theme foreground / low-battery / charging accent
+                    Color unfilledIcon = charging ? accentColor : (e.Low ? accentColor : (e.Percent.HasValue && e.Fresh ? inkFg : inkMuted));
+                    Color unfilledText = charging ? accentColor : (e.Low ? accentColor : inkFg);
                     var stUnfilled = g.Save();
                     try {
                         g.SetClip(slotPath, CombineMode.Intersect);
                         g.SetClip(new RectangleF(slot.X + fillW, slot.Y, Math.Max(0f, slot.Width - fillW + 1f), slot.Height), CombineMode.Intersect);
                         DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), iconRect, unfilledIcon, useHalo, halo);
+                        if (charging) DrawContrastSymbol(g, "bolt", boltRect, unfilledIcon, useHalo, halo);
                         DrawContrastLabel(g, txt, textRect, fontPx, true, unfilledText, StringAlignment.Near, useHalo, halo);
                     } finally {
                         g.Restore(stUnfilled);
@@ -1088,6 +1119,7 @@ namespace AtkBatteryTray {
                             g.SetClip(slotPath, CombineMode.Intersect);
                             g.SetClip(new RectangleF(slot.X, slot.Y, fillW, slot.Height), CombineMode.Intersect);
                             CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), iconRect, filledFg);
+                            if (charging) CompactRenderer.DrawSymbol(g, "bolt", boltRect, filledFg);
                             CompactRenderer.DrawLabel(g, txt, textRect, fontPx, true, filledFg, StringAlignment.Near);
                         } finally {
                             g.Restore(stInverted);
@@ -1117,16 +1149,21 @@ namespace AtkBatteryTray {
                     if (rowHovered && !VisualDesign.HighContrast) {
                         CompactRenderer.Fill(g, rowRect, palette.RaisedSurface, 8f);
                     }
-                    Color level = e.Percent.HasValue && e.Fresh ? ThemePalette.LevelColor(e.Percent, dark) : palette.Muted;
+                    bool charging = e.Fresh && e.Charging;
+                    Color level = charging ? palette.Charging : (e.Percent.HasValue && e.Fresh ? ThemePalette.LevelColor(e.Percent, dark) : palette.Muted);
                     var tile = new RectangleF(rowRect.X + 6, rowRect.Y + (baseRowH - 2 - 28) / 2f, 28, 28);
-                    CompactRenderer.Fill(g, tile, palette.RaisedSurface, 7f);
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), e.Low ? level : palette.Foreground);
+                    CompactRenderer.Fill(g, tile, charging && !VisualDesign.HighContrast ? ThemePalette.Blend(palette.RaisedSurface, palette.Charging, dark ? 30 : 20) : palette.RaisedSurface, 7f);
+                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), charging ? level : (e.Low ? level : palette.Foreground));
 
-                    float nameW = Math.Max(16f, rowRect.Width - 104);
+                    float nameW = Math.Max(16f, rowRect.Width - (charging ? 114 : 104));
                     CompactRenderer.DrawLabel(g, e.Name, new RectangleF(tile.Right + 8, rowRect.Y + 5, nameW, 18), 12.5f, true, palette.Foreground, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, e.Subtitle ?? "", new RectangleF(tile.Right + 8, rowRect.Y + 23, nameW, 16), 10.5f, false, palette.Muted, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, e.Subtitle ?? "", new RectangleF(tile.Right + 8, rowRect.Y + 23, nameW, 16), 10.5f, charging, charging ? level : palette.Muted, StringAlignment.Near);
 
                     string pct = e.Percent.HasValue ? e.Percent.Value + "%" : "—";
+                    if (charging) {
+                        float pctW = pct.Length >= 4 ? 38f : (pct.Length == 3 ? 31f : 23f);
+                        CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(rowRect.Right - 8 - pctW - 10f, rowRect.Y + 9f, 9f, 10.5f), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                    }
                     CompactRenderer.DrawLabel(g, pct, new RectangleF(rowRect.Right - 62, rowRect.Y + 5, 54, 19), 14f, true, level, StringAlignment.Far);
                     var bar = new RectangleF(rowRect.Right - 54, rowRect.Y + 29, 46, 3);
                     CompactRenderer.Fill(g, bar, palette.Track, 1.5f);
@@ -1677,7 +1714,10 @@ namespace AtkBatteryTray {
                 if (card == null || card.Id == "empty" || card.AudioOnly) continue;
                 var bv = card.Battery;
                 string baseSub = card.Device != null ? WirelessLayout.Subtitle(card.Device, bv) : (bv != null && bv.Fresh ? "2.4 GHz · 在线" : "暂未取得读数");
-                string eta = owner.EstimatedRemainingText(card.Id, bv, true);
+                if (bv != null && bv.Fresh && bv.Charging && (baseSub == null || !baseSub.Contains("充电"))) {
+                    baseSub = String.IsNullOrEmpty(baseSub) ? bv.ChargingLabel : bv.ChargingLabel + " · " + baseSub;
+                }
+                string eta = bv != null && bv.Fresh && bv.Charging ? null : owner.EstimatedRemainingText(card.Id, bv, true);
                 if (!String.IsNullOrEmpty(eta)) baseSub = String.IsNullOrEmpty(baseSub) ? eta : baseSub + " · " + eta;
                 var entry = new DesktopWidgetEntry {
                     Id = card.Id,
@@ -1687,6 +1727,7 @@ namespace AtkBatteryTray {
                     Percent = bv != null ? bv.Percent : (int?)null,
                     Fresh = bv != null && bv.Fresh,
                     Charging = bv != null && bv.Charging,
+                    WiredCharging = bv != null && bv.Charging && bv.WiredCharging,
                     Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id))
                 };
 
@@ -1975,7 +2016,7 @@ namespace AtkBatteryTray {
             sb.Append(cfg.Style).Append('|').Append(cfg.DockEdge).Append('|').Append(cfg.HiddenStyle).Append('|').Append(cfg.OpacityPercent).Append('|').Append(cfg.BackgroundOpacityPercent).Append('|').Append(cfg.ClickThrough).Append('|').Append(cfg.TransparentTextTone ?? "").Append('|').Append(tempUnlockActive).Append('|').Append(expanded).Append('|').Append(hiddenTab).Append('|').Append(stripMode).Append('|');
             sb.Append((int)hoverHit.Kind).Append(':').Append(hoverHit.RowIndex).Append(':').Append(hoverHit.StageIndex).Append('|').Append(pos.X).Append(',').Append(pos.Y).Append('|').Append(size.Width).Append('x').Append(size.Height).Append('|');
             foreach (var e in cachedEntries) {
-                sb.Append(e.Id).Append(':').Append(e.Name).Append(':').Append(e.Subtitle ?? "").Append(':').Append(e.Percent).Append(':').Append(e.Fresh).Append(':').Append(e.Charging).Append(':')
+                sb.Append(e.Id).Append(':').Append(e.Name).Append(':').Append(e.Subtitle ?? "").Append(':').Append(e.Percent).Append(':').Append(e.Fresh).Append(':').Append(e.Charging).Append(':').Append(e.WiredCharging).Append(':')
                   .Append(e.CanSetDpi).Append(':').Append(e.ActiveDpiIndex).Append(':').Append(e.PendingDpiIndex).Append(';');
             }
             if (cachedAudio != null) {

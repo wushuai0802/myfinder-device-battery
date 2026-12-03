@@ -40,7 +40,7 @@ namespace AtkBatteryTray {
             merged=native;
             if(native==null||wired==null)return false;
             if(native.Fresh&&wired.Fresh&&!wired.Charging)return false;
-            if(wired.Fresh)merged=new BatteryView {Name=native.Name,Percent=wired.Percent,Fresh=true,Charging=wired.Charging,ConfirmedAt=wired.ConfirmedAt,Approximate=wired.Approximate,Unconfirmed=wired.Unconfirmed,SystemProvided=wired.SystemProvided,QueriedAt=wired.QueriedAt};
+            if(wired.Fresh)merged=new BatteryView {Name=native.Name,Percent=wired.Percent,Fresh=true,Charging=wired.Charging,WiredCharging=wired.Fresh&&!wired.SystemProvided&&wired.Charging&&wired.Percent.HasValue,ConfirmedAt=wired.ConfirmedAt,Approximate=wired.Approximate,Unconfirmed=wired.Unconfirmed,SystemProvided=wired.SystemProvided,QueriedAt=wired.QueriedAt};
             return true;
         }
         internal readonly List<WirelessCard> Cards=new List<WirelessCard>();
@@ -117,7 +117,9 @@ namespace AtkBatteryTray {
             bool activeInputFresh=!system&&sessionConfirmed&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&(device.Kind=="mouse"||device.Kind=="keyboard")&&UiState.Recent(device.ConfirmedTime,now,UiState.ActiveInputHoldCapSeconds)&&UiState.Recent(lastActiveInputUtc,now,window);
             bool fresh=directFresh||connectedSystemFresh||passiveWindowFresh||activeInputFresh;
             DateTime chargeTime;bool chargeKnown=DateTime.TryParse(device.ChargingCheckedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out chargeTime);
-            return new BatteryView {Name=device.Name,Percent=device.Percent,Fresh=fresh,Charging=fresh&&!system&&device.Charging==true&&chargeKnown&&UiState.Recent(chargeTime.ToUniversalTime(),now,window),ConfirmedAt=device.ConfirmedTime,Approximate=device.Approximate,Unconfirmed=device.Unconfirmed,SystemProvided=system,QueriedAt=device.QueryTime};
+            bool charging=fresh&&!system&&device.Charging==true&&chargeKnown&&UiState.Recent(chargeTime.ToUniversalTime(),now,window);
+            bool wiredCharging=charging&&(!String.IsNullOrEmpty(device.ChargingTwinId)||device.ChargingSource=="wired_twin"||device.ChargingSource=="wired");
+            return new BatteryView {Name=device.Name,Percent=device.Percent,Fresh=fresh,Charging=charging,WiredCharging=wiredCharging,ConfirmedAt=device.ConfirmedTime,Approximate=device.Approximate,Unconfirmed=device.Unconfirmed,SystemProvided=system,QueriedAt=device.QueryTime};
         }
         internal static string Subtitle(WirelessDevice device,BatteryView value) {
             if(!value.Fresh&&device.ConnectionState=="unconfirmed")return "连接待确认";

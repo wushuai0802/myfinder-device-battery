@@ -85,8 +85,9 @@ namespace AtkBattery {
         internal const int MaxAllowedDevices = 6;
         [DataMember(Order=2)] public int MaxDevices = 3;
         [DataMember(Order=3, EmitDefaultValue=false)] public int OffsetX;
+        [DataMember(Order=4)] public bool HideOfflineDevices = true;
         [OnDeserializing] void Defaults(StreamingContext context) {
-            ShowIcons=true;MaxDevices=3;
+            ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;
         }
         public TaskbarOverlaySettings Clone(){return (TaskbarOverlaySettings)MemberwiseClone();}
         internal void Normalize() {

@@ -96,6 +96,16 @@ static class TaskbarOverlayTests {
         Check(b.TaskbarOverlay.ShowIcons, "ShowIcons defaults true");
         Check(b.TaskbarOverlay.MaxDevices == 3, "MaxDevices defaults 3");
         Check(b.TaskbarOverlay.OffsetX == 0, "OffsetX defaults 0");
+        Check(b.TaskbarOverlay.HideOfflineDevices, "HideOfflineDevices defaults true");
+
+        string hideOffPath = Path.Combine(output, "taskbar-hide-offline.json");
+        var offBindings = new AudioBindings();
+        offBindings.TaskbarOverlay.HideOfflineDevices = false;
+        DeviceSettings.SaveBindings(hideOffPath, offBindings);
+        Check(!DeviceSettings.LoadBindings(hideOffPath).TaskbarOverlay.HideOfflineDevices, "HideOfflineDevices=false survives SaveBindings/LoadBindings round-trip");
+        string legacyJson = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(hideOffPath), ",?\\s*\"HideOfflineDevices\"\\s*:\\s*(true|false)", "");
+        File.WriteAllText(hideOffPath, legacyJson);
+        Check(DeviceSettings.LoadBindings(hideOffPath).TaskbarOverlay.HideOfflineDevices, "legacy config without HideOfflineDevices defaults to true");
 
         var cfg = new TaskbarOverlaySettings { Enabled = true, ShowIcons = false, MaxDevices = 99, OffsetX = -9999 };
         cfg.Normalize();
@@ -741,6 +751,195 @@ static class TaskbarOverlayTests {
         }
     }
 
+    static bool BitmapsDiffer(Bitmap a, Bitmap b) {
+        if (a.Width != b.Width || a.Height != b.Height) return true;
+        for (int y = 0; y < a.Height; y++) {
+            for (int x = 0; x < a.Width; x++) {
+                if (a.GetPixel(x, y) != b.GetPixel(x, y)) return true;
+            }
+        }
+        return false;
+    }
+
+    static void InstantDisconnectHotplugAndChargingAudit() {
+        // 1. HotplugDebouncePolicy classification & 350ms burst coalescing
+        Check(HotplugDebouncePolicy.IsHotplugDeviceChange(0x0219, 0x8000), "DBT_DEVICEARRIVAL recognized as hotplug");
+        Check(HotplugDebouncePolicy.IsHotplugDeviceChange(0x0219, 0x8004), "DBT_DEVICEREMOVECOMPLETE recognized as hotplug");
+        Check(HotplugDebouncePolicy.IsHotplugDeviceChange(0x0219, 0x0007), "DBT_DEVNODES_CHANGED recognized as hotplug");
+        Check(!HotplugDebouncePolicy.IsHotplugDeviceChange(0x0219, 0x0018), "non-hotplug WM_DEVICECHANGE ignored");
+        Check(!HotplugDebouncePolicy.IsHotplugDeviceChange(0x0218, 7), "WM_POWERBROADCAST is not classified as hotplug");
+        Check(HotplugDebouncePolicy.IsPowerResume(0x0218, 7) && HotplugDebouncePolicy.IsPowerResume(0x0218, 18), "WM_POWERBROADCAST resume classified cleanly");
+
+        var debouncer = new HotplugDebouncePolicy();
+        Check(debouncer.DebounceMs == 350, "default hotplug debounce interval is 350ms");
+        var t0 = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        for (int i = 0; i < 5; i++) debouncer.Observe(t0.AddMilliseconds(i * 40));
+        Check(debouncer.Pending && debouncer.CoalescedCount == 4, "5 rapid hotplug events coalesce with 4 merged");
+        Check(!debouncer.IsDue(t0.AddMilliseconds(160 + 349)), "not due before 350ms after last burst event");
+        Check(debouncer.TryConsume(t0.AddMilliseconds(160 + 350)), "fires once at 350ms after last burst event");
+        Check(!debouncer.Pending && !debouncer.TryConsume(t0.AddMilliseconds(1000)), "subsequent consume returns false until new event");
+
+        // 2. DeviceEventsWindow Win32 RegisterDeviceNotification + separate onHotplug routing
+        int powerHits = 0, hotplugHits = 0;
+        var win = new DeviceEventsWindow(
+            delegate { powerHits++; },
+            null, null, null, null, null, null,
+            delegate { hotplugHits++; });
+        try {
+            Check(win.RegisteredDeviceNotificationCount > 0, "DeviceEventsWindow registers Win32 HID/USB/Bluetooth device notifications");
+            var wndProc = typeof(DeviceEventsWindow).GetMethod("WndProc", Private);
+            var msgArrival = Message.Create(win.Handle, 0x0219, new IntPtr(0x8000), IntPtr.Zero);
+            var msgRemoval = Message.Create(win.Handle, 0x0219, new IntPtr(0x8004), IntPtr.Zero);
+            var msgResume = Message.Create(win.Handle, 0x0218, new IntPtr(7), IntPtr.Zero);
+            var msgNoise = Message.Create(win.Handle, 0x0219, new IntPtr(0x0018), IntPtr.Zero);
+            wndProc.Invoke(win, new object[] { msgArrival });
+            wndProc.Invoke(win, new object[] { msgRemoval });
+            wndProc.Invoke(win, new object[] { msgResume });
+            wndProc.Invoke(win, new object[] { msgNoise });
+            Check(hotplugHits == 2 && powerHits == 1, "WM_DEVICECHANGE routes to onHotplug while WM_POWERBROADCAST routes to power callback");
+        } finally {
+            win.Dispose();
+            win.Dispose();
+        }
+        Check(win.RegisteredDeviceNotificationCount == 0, "Dispose is idempotent and unregisters all Win32 device notification handles");
+
+        // 3. Engine hotplug_sync capability detection (compatible fallback for older engines)
+        Check(!GenericBatteryWorker.SnapshotAdvertisesHotplugSync(new WirelessSnapshot { Schema = 2 }), "older engine snapshot without capability degrades to Poll");
+        Check(GenericBatteryWorker.SnapshotAdvertisesHotplugSync(new WirelessSnapshot { Schema = 2, SupportsHotplugSync = true }), "supportsHotplugSync flag enables incremental hotplug_sync");
+        Check(GenericBatteryWorker.SnapshotAdvertisesHotplugSync(new WirelessSnapshot { Schema = 2, Capabilities = new[] { "hotplug_sync" } }), "capabilities array advertising hotplug_sync enables incremental hotplug_sync");
+
+        // 4. Instant single-device disconnect on TaskbarOverlay without affecting remaining online devices
+        var pref = new AudioBindings { ThemeStyle = "graphite", Theme = "dark", RememberReadings = false };
+        pref.TaskbarOverlay.Enabled = true;
+        pref.TaskbarOverlay.HideOfflineDevices = true;
+        DeviceSettings.UseTransientConfiguration(pref);
+        string nowIso = DateTime.UtcNow.ToString("o");
+        using (var owner = new TrayContext(false,
+            delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 88, TimestampUtc = DateTime.UtcNow } }; },
+            delegate(int s) { return null; })) {
+            ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+            owner.Current = new BatteryReading { Percent = 88, TimestampUtc = DateTime.UtcNow };
+            owner.NativeMousePresent = true;
+            owner.GenericReady = true;
+            owner.WirelessDevices = new[] {
+                new WirelessDevice {
+                    Id = "device-aaaaaaaaaaaaaaaaaaaaaaaa", Name = "Keyboard A", Kind = "keyboard", Transport = "2.4 GHz",
+                    Percent = 64, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current",
+                    ConfirmedAtUtc = nowIso
+                },
+                new WirelessDevice {
+                    Id = "device-bbbbbbbbbbbbbbbbbbbbbbbb", Name = "Headset B", Kind = "headset", Transport = "2.4 GHz",
+                    Percent = 45, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current",
+                    ConfirmedAtUtc = nowIso, Charging = true, ChargingCheckedAtUtc = nowIso,
+                    ChargingTwinId = "device-cccccccccccccccccccccccc"
+                }
+            };
+
+            var onlineAll = TaskbarOverlayRenderer.CollectItems(owner, 6, true);
+            Check(onlineAll.Count == 3 && onlineAll[0].Id == "native:mouse" && onlineAll[1].Id == "device-aaaaaaaaaaaaaaaaaaaaaaaa" && onlineAll[2].Id == "device-bbbbbbbbbbbbbbbbbbbbbbbb", "all 3 online devices appear in exact order");
+            Check(onlineAll[2].Charging && onlineAll[2].WiredCharging, "wired charging twin flag propagates to taskbar item");
+
+            // Disconnect only Keyboard A -> vanishes immediately while Mouse & Headset B remain intact
+            owner.WirelessDevices[0].Fresh = false;
+            owner.WirelessDevices[0].Online = false;
+            owner.WirelessDevices[0].ConnectionState = "disconnected";
+            var afterOneDisconnect = TaskbarOverlayRenderer.CollectItems(owner, 6, true);
+            Check(afterOneDisconnect.Count == 2 && afterOneDisconnect[0].Id == "native:mouse" && afterOneDisconnect[0].Percent == 88 && afterOneDisconnect[1].Id == "device-bbbbbbbbbbbbbbbbbbbbbbbb" && afterOneDisconnect[1].Percent == 45 && afterOneDisconnect[1].Charging, "disconnected device vanishes immediately without affecting remaining online devices");
+
+            // With HideOfflineDevices=false, stale device remains visible
+            var withOfflineShown = TaskbarOverlayRenderer.CollectItems(owner, 6, false);
+            Check(withOfflineShown.Count == 3 && !withOfflineShown[1].Fresh, "HideOfflineDevices=false preserves offline item");
+
+            // Non-destructive HotplugTopologyChanged keeps unaffected online devices fresh
+            owner.HotplugTopologyChanged();
+            var afterHotplugSignal = TaskbarOverlayRenderer.CollectItems(owner, 6, true);
+            Check(afterHotplugSignal.Count == 2 && afterHotplugSignal[0].Fresh && afterHotplugSignal[1].Fresh, "HotplugTopologyChanged does not disturb unaffected online devices");
+
+            // All devices offline -> empty list renders compact empty state cleanly
+            owner.Current = null;
+            owner.LastGood = null;
+            owner.WirelessDevices[1].Fresh = false;
+            owner.WirelessDevices[1].Online = false;
+            owner.WirelessDevices[1].ConnectionState = "disconnected";
+            var noneOnline = TaskbarOverlayRenderer.CollectItems(owner, 6, true);
+            Check(noneOnline.Count == 0, "all offline devices yields empty taskbar item list");
+            using (var emptyBmp = LayeredSurface.RenderToBitmap(TaskbarOverlayRenderer.ComputeLogicalSize(noneOnline, true), 1f, delegate(Graphics g, SizeF s) {
+                TaskbarOverlayRenderer.Paint(g, s, noneOnline, true, ThemePalette.For("graphite", true), true, false);
+            })) {
+                Check(emptyBmp.Width > 0 && emptyBmp.Height == 28, "all-offline compact empty taskbar state renders cleanly");
+            }
+
+            // Control Center Placement -> Taskbar Overlay exposes HideOfflineDevices toggle
+            using (var cc = new ControlCenterForm(owner, ControlCenterPage.Placement, delegate { }, delegate { })) {
+                cc.SelectPlacementCard(2);
+                bool foundToggle = false;
+                Action<Control> walk = null;
+                walk = delegate(Control parent) {
+                    foreach (Control child in parent.Controls) {
+                        if (child.Name == "TaskbarOverlayHideOfflineToggle") foundToggle = true;
+                        if (child.HasChildren) walk(child);
+                    }
+                };
+                walk(cc);
+                Check(foundToggle, "Control Center Placement -> Taskbar Overlay exposes HideOfflineDevices toggle");
+            }
+            owner.ExitThread();
+        }
+
+        // 5. WiredCharging twin guard: never mislabels non-charging wired device
+        var pureWired = new WirelessDevice {
+            Id = "device-111111111111111111111111", Name = "Wired Mouse", Kind = "mouse", Transport = "USB",
+            Percent = 100, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current",
+            ConfirmedAtUtc = nowIso, Charging = false, ChargingCheckedAtUtc = nowIso, ChargingSource = "wired"
+        };
+        var pureWiredView = WirelessLayout.View(pureWired);
+        Check(!pureWiredView.Charging && !pureWiredView.WiredCharging, "non-charging wired device is never mislabeled as charging");
+
+        var wiredTwinCharging = new WirelessDevice {
+            Id = "device-222222222222222222222222", Name = "GPW5", Kind = "mouse", Transport = "USB",
+            Percent = 72, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current",
+            ConfirmedAtUtc = nowIso, Charging = true, ChargingCheckedAtUtc = nowIso, ChargingSource = "wired_twin"
+        };
+        var wiredTwinView = WirelessLayout.View(wiredTwinCharging);
+        Check(wiredTwinView.Charging && wiredTwinView.WiredCharging && wiredTwinView.ChargingLabel == "已插线充电" && wiredTwinView.Tooltip.Contains("已插线充电"), "confirmed wired twin exposes 已插线充电 label");
+
+        // 6. All-view charging visual audit: TaskbarOverlay (H/V, icons/nums), DesktopWidget (capsule/rings/strip/expanded/peek), TrayGlyph (5 styles)
+        var pal = ThemePalette.For("graphite", true);
+        foreach (bool vertical in new[] { false, true }) {
+            foreach (bool showIcons in new[] { true, false }) {
+                var itemIdle = new List<TaskbarOverlayRenderer.Item> { new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 52, Fresh = true, Charging = false } };
+                var itemChg = new List<TaskbarOverlayRenderer.Item> { new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 52, Fresh = true, Charging = true } };
+                var sz = TaskbarOverlayRenderer.ComputeLogicalSize(itemChg, showIcons, vertical, 56f);
+                using (var bIdle = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) { TaskbarOverlayRenderer.Paint(g, s, itemIdle, showIcons, pal, true, vertical); }))
+                using (var bChg = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) { TaskbarOverlayRenderer.Paint(g, s, itemChg, showIcons, pal, true, vertical); })) {
+                    Check(BitmapsDiffer(bIdle, bChg), "TaskbarOverlay charging renders distinct visual (" + (vertical ? "V" : "H") + "," + (showIcons ? "icons" : "nums") + ")");
+                }
+            }
+        }
+
+        var dwIdle = new List<DesktopWidgetEntry> { new DesktopWidgetEntry { Id = "m1", Name = "Mouse", Kind = "mouse", Subtitle = "2.4 GHz · 在线", Percent = 42, Fresh = true, Charging = false } };
+        var dwChg = new List<DesktopWidgetEntry> { new DesktopWidgetEntry { Id = "m1", Name = "Mouse", Kind = "mouse", Subtitle = "充电中 · 2.4 GHz · 在线", Percent = 42, Fresh = true, Charging = true } };
+        foreach (string style in new[] { "capsule", "rings", "strip" }) {
+            var cfg = new DesktopWidgetSettings { Style = style, BackgroundOpacityPercent = 100 };
+            var sz = style == "rings" ? new Size(64, 54) : new Size(106, 34);
+            using (var bIdle = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) { DesktopWidgetRenderer.Paint(g, s, dwIdle, pal, true, cfg, false, false, false, -1); }))
+            using (var bChg = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) { DesktopWidgetRenderer.Paint(g, s, dwChg, pal, true, cfg, false, false, false, -1); })) {
+                Check(BitmapsDiffer(bIdle, bChg), "DesktopWidget collapsed style=" + style + " renders distinct charging indicator");
+            }
+        }
+        var expLayout = DesktopWidgetExpandedLayout.Build(dwChg, null, false);
+        using (var bExpIdle = LayeredSurface.RenderToBitmap(expLayout.LogicalSize, 1f, delegate(Graphics g, SizeF s) { DesktopWidgetRenderer.Paint(g, s, dwIdle, pal, true, new DesktopWidgetSettings(), true, false, false, -1); }))
+        using (var bExpChg = LayeredSurface.RenderToBitmap(expLayout.LogicalSize, 1f, delegate(Graphics g, SizeF s) { DesktopWidgetRenderer.Paint(g, s, dwChg, pal, true, new DesktopWidgetSettings(), true, false, false, -1); })) {
+            Check(BitmapsDiffer(bExpIdle, bExpChg), "DesktopWidget expanded view renders distinct charging indicator");
+        }
+        foreach (string trayStyle in new[] { "number", "badge", "minimal", "device", "device_number" }) {
+            using (var bIdle = TrayGlyph.RenderStyle(trayStyle, 42, false, true, false, 32, "mouse"))
+            using (var bChg = TrayGlyph.RenderStyle(trayStyle, 42, true, true, false, 32, "mouse")) {
+                Check(BitmapsDiffer(bIdle, bChg), "TrayGlyph style=" + trayStyle + " renders distinct charging bolt");
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -754,6 +953,7 @@ static class TaskbarOverlayTests {
         Run("Taskbar overlay controller lifecycle and recovery", LiveControllerLifecycleAndDegradation);
         Run("Taskbar overlay auto-recovery and diagnostics exposure", ControllerRecoveryAndDiagnosticsExposure);
         Run("Taskbar overlay 6-device capacity and narrow-space step-down", SixDeviceCapacityAndSpaceStepDown);
+        Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
