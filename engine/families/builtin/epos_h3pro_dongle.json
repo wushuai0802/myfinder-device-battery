@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "id": "epos_h3pro_dongle",
+  "name": "EPOS H3PRO Hybrid (2.4G Dongle)",
+  "kind": "headset",
+  "verificationLevel": "C",
+  "source": {
+    "project": "HeadsetControl",
+    "url": "https://github.com/Sapd/HeadsetControl/blob/master/lib/devices/epos_h3pro_hybrid.hpp",
+    "revision": "epos_h3pro_hybrid.hpp",
+    "license": "GPL-3.0 (HeadsetControl); independently restated protocol facts, no third-party code copied",
+    "origin": "Sapd/HeadsetControl epos_h3pro_hybrid.hpp (EPOS Gaming Suite capture); MyFinder user diagnostic #1390 (1395:0303 FFFF:0001).",
+    "evidence": "1395:0303 IF3 FFFF:0001 numbered 107B Report 01 (ID + 106B): gate CMD_CONNECTED (01/09, target=1, CRC8=0x7A -> reply target=0, value[0]=1 online / 0 offline) then read-only CMD_BATTERY (12/03, target=5, CRC8=0xA5 -> reply target=4, value[0]=1..100%). No sidetone/noise-cancel/sleep writes. Grade C pending user confirmation."
+  },
+  "devices": [
+    {"vendorId": "1395", "productId": "0303", "name": "EPOS H3PRO Hybrid"}
+  ],
+  "interface": 3,
+  "collections": [{"usagePage": "FFFF", "usage": "0001"}],
+  "reports": {
+    "input": {"id": "01", "length": 107},
+    "output": {"id": "01", "length": 107}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "gate": {
+        "request": "01 EB FE 01 00 04 00 01 00 04 00 7A 00 01 00 09 00",
+        "match": [
+          {"at": 0, "eq": "01"},
+          {"at": 1, "eq": "EB"},
+          {"at": 2, "eq": "FE"},
+          {"at": 3, "eq": "01"},
+          {"at": 4, "eq": "00"},
+          {"at": 5, "eq": "04"},
+          {"at": 6, "eq": "00"},
+          {"at": 7, "eq": "00"},
+          {"at": 8, "eq": "00"},
+          {"at": 9, "eq": "06"},
+          {"at": 10, "eq": "00"},
+          {"at": 13, "eq": "01"},
+          {"at": 14, "eq": "00"},
+          {"at": 15, "eq": "09"},
+          {"at": 16, "eq": "00"}
+        ],
+        "online": {"at": 17, "eq": "01"},
+        "offline": {"at": 17, "eq": "00"}
+      },
+      "request": "01 EB FE 01 00 04 00 05 00 04 00 A5 00 12 00 03 00",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "01"},
+          {"at": 1, "eq": "EB"},
+          {"at": 2, "eq": "FE"},
+          {"at": 3, "eq": "01"},
+          {"at": 4, "eq": "00"},
+          {"at": 5, "eq": "04"},
+          {"at": 6, "eq": "00"},
+          {"at": 7, "eq": "04"},
+          {"at": 8, "eq": "00"},
+          {"at": 9, "eq": "06"},
+          {"at": 10, "eq": "00"},
+          {"at": 13, "eq": "12"},
+          {"at": 14, "eq": "00"},
+          {"at": 15, "eq": "03"},
+          {"at": 16, "eq": "00"},
+          {"at": 18, "eq": "00"}
+        ],
+        "percent": {"at": 17, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

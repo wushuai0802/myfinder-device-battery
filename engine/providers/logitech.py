@@ -126,6 +126,14 @@ PASSTHROUGH_WIRED = {0xC0A9}
 PASSTHROUGH_PIDS = PASSTHROUGH_RECEIVERS | PASSTHROUGH_WIRED
 PASSTHROUGH_COLLECTIONS = {(0xFF43, 0x0301): 1, (0xFF43, 0x0302): 2}
 PASSTHROUGH_REPORTS = {1: ("16", 7), 2: ("17", 20)}
+# Logitech Bluetooth HID++ 2.0 devices (0xB000..0xBFFF, e.g. G603 0xB01C #1380,
+# 0xB015 #1474, K251 0xB397 #1470) expose HID++ 2.0 Long Report (0x11 / 20B)
+# on FF43:0202 and answer directly on device index 0xFF (no HID++ 1.0 registers).
+BT_HIDPP_COLLECTION = (0xFF43, 0x0202)
+
+
+def _is_bt_hidpp_pid(pid: int) -> bool:
+    return type(pid) is int and 0xB000 <= pid <= 0xBFFF
 
 # headsets with HID++ battery (feature 0x1F20), from HeadsetControl's device list.
 # The value is the name to show when the headset does not report one.
@@ -762,7 +770,8 @@ class LogitechProvider(Provider):
               instance: str = "", multi: bool = False, paths=None) -> Optional[DeviceStatus]:
         slot = (pid, instance, idx)
         if not self._ping(ch, slot):
-            if ch.error and ch.error_code == ERR_OLD_PROTOCOL and pid not in PASSTHROUGH_PIDS:
+            if (ch.error and ch.error_code == ERR_OLD_PROTOCOL
+                    and pid not in PASSTHROUGH_PIDS and not _is_bt_hidpp_pid(pid)):
                 # HID++ 1.0: no feature table, but the old battery registers
                 st = self._register_battery(ch, slot, pid, idx, instance, multi)
                 if st is None:
@@ -829,7 +838,7 @@ class LogitechProvider(Provider):
                                     queried_at_utc=battery_time if dpi is not None else None)
         # nothing from the 2.0 features: an older device may answer its
         # registers instead (it has no feature table at all)
-        if pid not in PASSTHROUGH_PIDS:
+        if pid not in PASSTHROUGH_PIDS and not _is_bt_hidpp_pid(pid):
             st = self._register_battery(ch, slot, pid, idx, instance, multi)
             if st is not None:
                 return st
@@ -869,8 +878,10 @@ class LogitechProvider(Provider):
     def _passthrough_proven(d: dict, slot_kind: int) -> bool:
         report_id, length = PASSTHROUGH_REPORTS[slot_kind]
         in_sizes, out_sizes = d.get("input_report_sizes"), d.get("output_report_sizes")
+        pid = d.get("product_id")
+        allowed_pid = pid in PASSTHROUGH_PIDS or (slot_kind == 2 and _is_bt_hidpp_pid(pid))
         return (d.get("vendor_id") == LOGITECH_VID
-                and d.get("product_id") in PASSTHROUGH_PIDS
+                and allowed_pid
                 and bool(d.get("path"))
                 and bool(_instance(d))
                 and type(d.get("input_report_length")) is int
@@ -902,6 +913,10 @@ class LogitechProvider(Provider):
                     continue
                 slot_kind = PASSTHROUGH_COLLECTIONS[(page, usage)]
                 passthrough.setdefault(key, {}).setdefault(slot_kind, []).append(d)
+            elif _is_bt_hidpp_pid(pid) and (page, usage) == BT_HIDPP_COLLECTION:
+                if not inst:
+                    continue
+                passthrough.setdefault(key, {}).setdefault(2, []).append(d)
             elif pid in HEADSETS and (page, usage) == HEADSET_COLLECTION.get(pid, (0xFF43, 0x0202)):
                 # only the headsets in the list: other devices never got a request on
                 # these collections, and must not get one now
@@ -944,7 +959,8 @@ class LogitechProvider(Provider):
             if 2 not in paths:
                 continue
             product = next((d.get("product_string") or "" for d in infos if d["product_id"] == pid), "")
-            receiver = pid not in PASSTHROUGH_WIRED and (pid in RECEIVERS or "receiver" in product.lower())
+            receiver = (pid not in PASSTHROUGH_WIRED and not _is_bt_hidpp_pid(pid)
+                        and (pid in RECEIVERS or "receiver" in product.lower()))
             tag = f" instance {inst}" if pid in repeats else ""
             self._diag.append(f"[Logitech] pid={pid:04x} '{product}'{tag}"
                               f"{' (headset)' if pid in HEADSETS else ''}")

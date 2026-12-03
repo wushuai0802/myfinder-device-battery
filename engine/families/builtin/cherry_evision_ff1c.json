@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "id": "cherry_evision_ff1c",
+  "name": "CHERRY XTRFY K63W Pro (FF1C:0092)",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub",
+    "url": "https://github.com/battery-hub/battery-hub/blob/aa5a0840fbd751d97182a2cfab10f52227338611/src/main/hid/drivers/cherry.js",
+    "revision": "aa5a0840fbd751d97182a2cfab10f52227338611",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@aa5a0840 (verified on CHERRY XTRFY K63W Pro UWB dongle 046A:0144).",
+    "evidence": "046A:0144 FF1C:0092 numbered 64B Report 04: gate 04 AA 00 AA -> status 00 / online FF; read-only 04 A0 00 9A 06 (fallback 04 20 00 1A 06) -> status 00, byte[8] percent 1..100, byte[9] charging==1. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "046A", "productId": "0144", "name": "CHERRY XTRFY K63W Pro"}
+  ],
+  "collections": [{"usagePage": "FF1C", "usage": "0092"}],
+  "reports": {
+    "input": {"id": "04", "length": 64},
+    "output": {"id": "04", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "cherry-9a",
+      "transport": "output",
+      "gate": {
+        "request": "04 AA 00 AA",
+        "match": [
+          {"at": 0, "eq": "04"},
+          {"at": 3, "eq": "AA"},
+          {"at": 7, "eq": "00"}
+        ],
+        "online": {"at": 8, "eq": "FF"},
+        "offline": {"at": 8, "eq": "00"}
+      },
+      "request": "04 A0 00 9A 06",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "04"},
+          {"at": 3, "eq": "9A"},
+          {"at": 7, "eq": "00"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "percent": {"at": 8, "min": 1, "max": 100},
+        "charging": {"at": 9, "eq": "01"}
+      }
+    }
+  ]
+}

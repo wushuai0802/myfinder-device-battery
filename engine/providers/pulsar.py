@@ -133,6 +133,7 @@ VGN_Y2_STRICT_IDS = frozenset((
     (0x3554, 0xFB52),
     (0x3554, 0xFB54),
     (0x3554, 0xFB58),
+    (0x391D, 0x1005),
     (0x391D, 0x102D),
     (0x391D, 0x1039),
     (0x391D, 0x1A05),
@@ -269,6 +270,7 @@ PIDS: Dict[int, Dict[int, str]] = {
         0x5501: "Pulsar Link 8K Dongle",  # #134 + Pulsar web snapshot; 待实机验证
     },
     0x391D: {
+        0x1005: "VGN Dragonfly 3 Master",  # official VGN HUB vgn-y2 FF02/report-8 wired (#1403); C / 待实机验证
         0x102D: "VGN Dragonfly F2 MasterGT",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0x1039: "VGN Dragonfly 3 MINI SE+",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0x1A05: "VGN Dragonfly 3 Master",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证

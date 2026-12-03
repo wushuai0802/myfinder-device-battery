@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "id": "sony_pulse3d_passive",
+  "name": "Sony PULSE 3D / Gold / Platinum (Passive)",
+  "kind": "headset",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; HeadsetControl; hid-playstation-headset",
+    "url": "https://github.com/battery-hub/battery-hub/blob/aa5a0840fbd751d97182a2cfab10f52227338611/src/main/hid/drivers/pulse3d.js",
+    "revision": "aa5a0840fbd751d97182a2cfab10f52227338611",
+    "license": "MIT (battery-hub); GPL-3.0 (HeadsetControl); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@aa5a0840 + Sapd/HeadsetControl sony_pulse_3d.hpp + Wireless-Device-Battery-Monitor sony_pulse3d.rs.",
+    "evidence": "Listen-only (zero writes): 054C:0D5E / 12BA:0035 / 12BA:0050 FF01:0020 Input Report B0 (8B): byte[4]&0x08=connected, byte[3]=1..100% (0x80 charging sentinel carries no numeric level and is skipped). Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "054C", "productId": "0D5E", "name": "Sony PULSE 3D"},
+    {"vendorId": "12BA", "productId": "0035", "name": "Sony Wireless Stereo Headset (Gold)"},
+    {"vendorId": "12BA", "productId": "0050", "name": "Sony Platinum Wireless Headset"}
+  ],
+  "collections": [{"usagePage": "FF01", "usage": "0020"}],
+  "reports": {
+    "input": {"id": "B0", "length": 8}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "pulse3d-b0-listen",
+      "transport": "listen",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "length": 8,
+        "match": [
+          {"at": 0, "eq": "B0"}
+        ],
+        "variants": [
+          {
+            "when": [
+              {"at": 0, "eq": "B0"}
+            ],
+            "asleep": [
+              {"at": 4, "mask": "08", "eq": "00"}
+            ],
+            "require": [
+              {"at": 4, "mask": "08", "eq": "08"}
+            ],
+            "percent": {"at": 3, "min": 1, "max": 100}
+          }
+        ]
+      }
+    }
+  ]
+}
