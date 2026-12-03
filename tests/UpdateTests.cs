@@ -5,6 +5,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -515,6 +516,207 @@ static class UpdateTests {
         Check(checker.ErrorCode=="update_waiting_catalog"&&controller.StatusAt(now.AddMinutes(2)).StartsWith("GitHub 限流等待中，剩余",StringComparison.Ordinal),"manual gated wait clearly names GitHub rate limit");
         Console.WriteLine("PASS WebCatalogFallbackAfterApiRateLimit");
     }
+    static int FreeLoopbackPort(){
+        var listener=new TcpListener(IPAddress.Loopback,0);
+        listener.Start();
+        try{return ((IPEndPoint)listener.LocalEndpoint).Port;}
+        finally{listener.Stop();}
+    }
+    sealed class LoopbackMirrorTransport:IUpdateTransport {
+        readonly UpdateHttp realMirrorHttp;
+        internal readonly List<Uri> PrimaryRequests=new List<Uri>();
+        internal Func<Uri,UpdateResponse> OnPrimary;
+        internal LoopbackMirrorTransport(int mirrorTimeoutMs){realMirrorHttp=new UpdateHttp("1.4.2",mirrorTimeoutMs);}
+        public UpdateResponse Get(Uri uri,CancellationToken token){
+            token.ThrowIfCancellationRequested();
+            if(uri.Host.Equals("github.com",StringComparison.OrdinalIgnoreCase)){
+                PrimaryRequests.Add(uri);
+                return OnPrimary(uri);
+            }
+            if(uri.IsLoopback)return realMirrorHttp.Get(uri,token);
+            throw new InvalidOperationException("Unexpected request host in loopback test: "+uri);
+        }
+    }
+    static void DomesticMirrorFallbackLoopback(string root){
+        int before=passed;
+        byte[] zip=Zip("1.3.6");
+        using(var key=new RSACryptoServiceProvider(2048))using(var other=new RSACryptoServiceProvider(2048)){
+            key.PersistKeyInCsp=false;other.PersistKeyInCsp=false;
+            string pub=key.ToXmlString(false);
+            byte[] sums=Encoding.UTF8.GetBytes(Hash(zip)+"  "+UpdateTrust.ZipName("1.3.6")+"\n");
+            byte[] sig=key.SignData(sums,CryptoConfig.MapNameToOID("SHA256"));
+            string savedMirror=UpdateClient.DomesticMirrorBaseUrl;
+            int savedTimeout=UpdateClient.MirrorTimeoutMilliseconds;
+            string savedEnv=Environment.GetEnvironmentVariable("MYFINDER_UPDATE_MIRROR");
+            try{
+                // Verify env var override & disable semantics before pinning loopback override.
+                UpdateClient.DomesticMirrorBaseUrl=null;
+                Environment.SetEnvironmentVariable("MYFINDER_UPDATE_MIRROR","https://mirror.example.org/releases/download/");
+                Uri envBuilt;
+                Check(UpdateClient.TryBuildMirrorUri(new Uri(UpdateTrust.Repository+"/releases/download/v1.3.6/SHA256SUMS.txt"),out envBuilt)
+                    &&envBuilt.AbsoluteUri=="https://mirror.example.org/releases/download/v1.3.6/SHA256SUMS.txt","MYFINDER_UPDATE_MIRROR env overrides mirror base URL");
+                Environment.SetEnvironmentVariable("MYFINDER_UPDATE_MIRROR","   ");
+                Check(!UpdateClient.TryBuildMirrorUri(new Uri(UpdateTrust.Repository+"/releases/download/v1.3.6/SHA256SUMS.txt"),out envBuilt),"blank MYFINDER_UPDATE_MIRROR disables fallback");
+                Environment.SetEnvironmentVariable("MYFINDER_UPDATE_MIRROR",null);
+                UpdateClient.DomesticMirrorBaseUrl="";
+                Check(!UpdateClient.TryBuildMirrorUri(new Uri(UpdateTrust.Repository+"/releases/download/v1.3.6/SHA256SUMS.txt"),out envBuilt),"empty DomesticMirrorBaseUrl disables fallback");
+
+                // Start real local Loopback HttpListener acting as dl.ugnas.cc mirror.
+                int port=FreeLoopbackPort();
+                string prefix="http://127.0.0.1:"+port+"/releases/download/";
+                UpdateClient.DomesticMirrorBaseUrl=prefix.TrimEnd('/');
+                UpdateClient.MirrorTimeoutMilliseconds=1200;
+                using(var listener=new HttpListener()){
+                    listener.Prefixes.Add(prefix);
+                    listener.Start();
+                    int mirrorMode=0; // 0=valid, 1=tampered zip, 2=bad signature, 3=wrong version zip, 4=hang/timeout
+                    var mirrorPaths=new List<string>();
+                    using(var serverCts=new CancellationTokenSource()){
+                        var serverThread=new Thread(delegate(){
+                            while(!serverCts.IsCancellationRequested){
+                                HttpListenerContext ctx;
+                                try{ctx=listener.GetContext();}
+                                catch(HttpListenerException){break;}
+                                catch(ObjectDisposedException){break;}
+                                string reqPath=ctx.Request.Url.AbsolutePath;
+                                lock(mirrorPaths)mirrorPaths.Add(reqPath);
+                                if(Volatile.Read(ref mirrorMode)==4){
+                                    Thread.Sleep(2500);
+                                    try{ctx.Response.Abort();}catch(Exception ex){GC.KeepAlive(ex);}
+                                    continue;
+                                }
+                                byte[] payload=null;
+                                string zipRel="/releases/download/v1.3.6/"+UpdateTrust.ZipName("1.3.6");
+                                if(reqPath=="/releases/download/v1.3.6/SHA256SUMS.txt")payload=sums;
+                                else if(reqPath=="/releases/download/v1.3.6/SHA256SUMS.txt.sig")payload=Volatile.Read(ref mirrorMode)==2?other.SignData(sums,CryptoConfig.MapNameToOID("SHA256")):sig;
+                                else if(reqPath==zipRel){
+                                    if(Volatile.Read(ref mirrorMode)==1){payload=(byte[])zip.Clone();payload[payload.Length-1]^=0xFF;}
+                                    else if(Volatile.Read(ref mirrorMode)==3)payload=Zip("1.3.5");
+                                    else payload=zip;
+                                }
+                                if(payload==null){
+                                    ctx.Response.StatusCode=404;ctx.Response.Close();continue;
+                                }
+                                ctx.Response.StatusCode=200;
+                                ctx.Response.ContentLength64=payload.Length;
+                                ctx.Response.OutputStream.Write(payload,0,payload.Length);
+                                ctx.Response.OutputStream.Close();
+                            }
+                        });
+                        serverThread.IsBackground=true;serverThread.Start();
+                        try{
+                            var release=Release("1.3.6");
+                            string installDir=Path.Combine(root,"mirror-install");
+
+                            // 1) Primary GitHub returns 502; mirror returns valid signed trio -> succeeds via loopback HTTP.
+                            var transport=new LoopbackMirrorTransport(1200) {
+                                OnPrimary=delegate{return new UpdateResponse(502,new MemoryStream(Encoding.UTF8.GetBytes("bad gateway")),11,null,null);}
+                            };
+                            var installer=new Installer();
+                            var pipe=new UpdateDownload(transport,installer,"1.3.4",installDir,Path.Combine(root,"mirror-ok"));
+                            pipe.InstallForTests(release,CancellationToken.None,null,pub);
+                            Check(installer.Starts==1&&Directory.Exists(installer.Package),"GitHub 502 falls back to loopback mirror and passes full verification");
+                            Check(transport.PrimaryRequests.Count==3&&transport.PrimaryRequests.All(u=>u.Host=="github.com"),"always tries official GitHub URL before mirror for all 3 assets");
+                            lock(mirrorPaths){
+                                Check(mirrorPaths.Count==3&&mirrorPaths[2].EndsWith(UpdateTrust.ZipName("1.3.6"),StringComparison.Ordinal),"loopback mirror served all 3 signed assets");
+                                mirrorPaths.Clear();
+                            }
+
+                            // 2) Tampered ZIP from mirror -> 100% rejected.
+                            Volatile.Write(ref mirrorMode,1);
+                            installer=new Installer();
+                            pipe=new UpdateDownload(transport,installer,"1.3.4",installDir,Path.Combine(root,"mirror-bad-zip"));
+                            Reject(()=>pipe.InstallForTests(release,CancellationToken.None,null,pub),"tampered ZIP from mirror is rejected");
+                            Check(installer.Starts==0,"tampered mirror ZIP never launches installer");
+
+                            // 3) Invalid signature from mirror -> 100% rejected before ZIP download.
+                            Volatile.Write(ref mirrorMode,2);
+                            lock(mirrorPaths)mirrorPaths.Clear();
+                            installer=new Installer();
+                            pipe=new UpdateDownload(transport,installer,"1.3.4",installDir,Path.Combine(root,"mirror-bad-sig"));
+                            Reject(()=>pipe.InstallForTests(release,CancellationToken.None,null,pub),"invalid signature from mirror is rejected");
+                            Check(installer.Starts==0,"invalid mirror signature never launches installer");
+                            lock(mirrorPaths)Check(!mirrorPaths.Any(p=>p.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)),"invalid signature aborts before downloading ZIP");
+
+                            // 4) Wrong-version ZIP from mirror -> 100% rejected.
+                            Volatile.Write(ref mirrorMode,3);
+                            installer=new Installer();
+                            pipe=new UpdateDownload(transport,installer,"1.3.4",installDir,Path.Combine(root,"mirror-wrong-ver"));
+                            Reject(()=>pipe.InstallForTests(release,CancellationToken.None,null,pub),"wrong-version ZIP from mirror is rejected");
+                            Check(installer.Starts==0,"wrong-version mirror ZIP never launches installer");
+
+                            // 5) Primary fails (502) and mirror hangs/times out -> fails quickly and preserves original error.
+                            Volatile.Write(ref mirrorMode,4);
+                            UpdateClient.MirrorTimeoutMilliseconds=350;
+                            transport=new LoopbackMirrorTransport(350) {
+                                OnPrimary=delegate{return new UpdateResponse(502,new MemoryStream(Encoding.UTF8.GetBytes("bad gateway")),11,null,null);}
+                            };
+                            var sw=Stopwatch.StartNew();
+                            UpdateHttpFailure caught=null;
+                            try{new UpdateDownload(transport,new Installer(),"1.3.4",installDir,Path.Combine(root,"mirror-hang")).InstallForTests(release,CancellationToken.None,null,pub);}
+                            catch(UpdateHttpFailure err){caught=err;}
+                            sw.Stop();
+                            Check(caught!=null&&caught.Status==502,"primary 502 + unresponsive mirror rethrows clear original primary error");
+                            Check(sw.ElapsedMilliseconds<3500,"mirror timeout fails quickly ("+sw.ElapsedMilliseconds+"ms)");
+
+                            // 6) Primary network timeout + closed mirror port -> fails quickly with original timeout error.
+                            UpdateClient.DomesticMirrorBaseUrl="http://127.0.0.1:"+FreeLoopbackPort()+"/releases/download";
+                            transport=new LoopbackMirrorTransport(400) {
+                                OnPrimary=delegate{throw new WebException("primary timeout",WebExceptionStatus.Timeout);}
+                            };
+                            WebException caughtNet=null;
+                            try{new UpdateDownload(transport,new Installer(),"1.3.4",installDir,Path.Combine(root,"mirror-dead")).InstallForTests(release,CancellationToken.None,null,pub);}
+                            catch(WebException err){caughtNet=err;}
+                            Check(caughtNet!=null&&caughtNet.Status==WebExceptionStatus.Timeout,"primary timeout + dead mirror preserves original network error");
+                        }finally{
+                            serverCts.Cancel();
+                            try{listener.Stop();}catch(Exception ex){GC.KeepAlive(ex);}
+                            serverThread.Join(1500);
+                        }
+                    }
+                }
+            }finally{
+                UpdateClient.DomesticMirrorBaseUrl=savedMirror;
+                UpdateClient.MirrorTimeoutMilliseconds=savedTimeout;
+                Environment.SetEnvironmentVariable("MYFINDER_UPDATE_MIRROR",savedEnv);
+            }
+        }
+        Console.WriteLine("PASS DomesticMirrorFallbackLoopback: "+(passed-before)+" checks");
+    }
+    static void FriendlyReleaseSummary(){
+        int before=passed;
+        string md=
+            "## 本版新增支持的硬件\n\n"+
+            "- **前行者 EWEADN X87 Pro（`0C45:FEFE`，#1514）**：支持 `MI_03` 33B 只读电量读取。\n"+
+            "- **Akko Pulse01 8K（`3554:FB2A`）**：支持 17B CompX 累加和门控电量读取。\n"+
+            "```powershell\n"+
+            "Get-FileHash MyFinder.zip -Algorithm SHA256\n"+
+            "```\n"+
+            "- **SHA-256 校验与签名**：`SHA256SUMS.txt` 与 `SHA256SUMS.txt.sig`\n"+
+            "- `deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef  file.zip`\n"+
+            "- **任务栏电量与桌面小组件扩展至 6 台（#1535）**：最大同屏设备数支持 1–6 台。\n"+
+            "- **第四条补充**：不应超过 3 条上限。\n";
+        string[] top3=UpdateDialog.ExtractFriendlySummary(md);
+        Check(top3.Length==3,"extracts up to 3 friendly summary points");
+        Check(top3[0]=="前行者 EWEADN X87 Pro（0C45:FEFE，#1514）：支持 MI_03 33B 只读电量读取。","strips markdown **/`/- while preserving #issue");
+        Check(top3[1]=="Akko Pulse01 8K（3554:FB2A）：支持 17B CompX 累加和门控电量读取。","extracts second clean item");
+        Check(top3[2]=="任务栏电量与桌面小组件扩展至 6 台（#1535）：最大同屏设备数支持 1–6 台。","skips fenced code blocks, SHA-256 and 64-hex hash lines");
+        Check(UpdateDialog.ExtractFriendlySummary(md,2).Length==2,"respects maxLines parameter");
+        Check(UpdateDialog.ExtractFriendlySummary(md,0).Length==0,"zero maxLines returns empty array");
+        Check(UpdateDialog.ExtractFriendlySummary(null).Length==0,"null notes return empty array");
+        Check(UpdateDialog.ExtractFriendlySummary("## 只有标题\n```bash\necho hi\n```\n---").Length==0,"headings/code/rules only produce empty summary");
+
+        var release=Release("1.4.2");
+        release.Body=md;
+        using(var dialog=new UpdateDialog(release,true)){
+            var summaryTitle=dialog.Controls.Find("UpdateSummaryTitle",true).SingleOrDefault() as Label;
+            var summaryLbl=dialog.Controls.Find("UpdateSummary",true).SingleOrDefault() as Label;
+            var notes=dialog.Controls.Find("ReleaseNotes",true).SingleOrDefault() as TextBoxBase;
+            Check(summaryTitle!=null&&summaryTitle.Text=="本次更新重点"&&summaryLbl!=null&&summaryLbl.Text.Contains("前行者 EWEADN X87 Pro")&&!summaryLbl.Text.Contains("Get-FileHash"),"UpdateDialog renders friendly summary header and points");
+            Check(notes!=null&&notes.Text.Contains("Get-FileHash"),"full release notes remain scrollable below");
+        }
+        Console.WriteLine("PASS FriendlyReleaseSummary: "+(passed-before)+" checks");
+    }
     [STAThread] static int Main(string[] args){
         string root=Path.Combine(Path.GetFullPath(args[0]),"update-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         try {
@@ -665,6 +867,8 @@ static class UpdateTests {
             File.WriteAllText(Path.Combine(portableData,"install.json"),receiptV2,new UTF8Encoding(true));
             Check(new UpdateProcess(portableExe,portableData).IsStable(CancellationToken.None),"stable decision reuses real installer with BOM and case-insensitive receipt");
             PlainReleaseNotes();
+            FriendlyReleaseSummary();
+            DomesticMirrorFallbackLoopback(root);
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
             using(var dialog=new UpdateDialog(Release("1.3.6"),true)){

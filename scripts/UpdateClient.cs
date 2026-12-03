@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.Serialization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -29,6 +30,8 @@ namespace AtkBattery {
     internal sealed class UpdateHttp:IConditionalUpdateTransport {
         readonly string userAgent;readonly int timeout;
         internal UpdateHttp(string version,int timeoutMilliseconds=30000){userAgent="MyFinderDeviceBattery/"+UpdateVersion.Parse(version);timeout=timeoutMilliseconds;}
+        UpdateHttp(string agent,int timeoutMilliseconds,bool rawAgent){userAgent=agent;timeout=timeoutMilliseconds;}
+        internal UpdateHttp WithTimeout(int timeoutMilliseconds){return new UpdateHttp(userAgent,timeoutMilliseconds,true);}
         internal static bool IsSafeETag(string value){
             if(String.IsNullOrWhiteSpace(value))return false;
             string trimmed=value.Trim();
@@ -65,9 +68,129 @@ namespace AtkBattery {
         internal UpdateHttpFailure(int status,string retry):this(status,retry,null,null){}
         internal UpdateHttpFailure(int status,string retry,string remaining,string reset):base("Update HTTP request failed."){Status=status;RetryAfter=retry;RateLimitRemaining=remaining;RateLimitReset=reset;}
     }
+    internal static class UpdateClient {
+        internal const string DefaultDomesticMirrorBaseUrl="https://dl.ugnas.cc/releases/download";
+        internal const int DefaultMirrorTimeoutMilliseconds=4000;
+        static string domesticMirrorOverride;
+        internal static int MirrorTimeoutMilliseconds=DefaultMirrorTimeoutMilliseconds;
+        internal static string DomesticMirrorBaseUrl {
+            get {
+                if(domesticMirrorOverride!=null)return domesticMirrorOverride;
+                string env=Environment.GetEnvironmentVariable("MYFINDER_UPDATE_MIRROR");
+                return env!=null?env:DefaultDomesticMirrorBaseUrl;
+            }
+            set { domesticMirrorOverride=value; }
+        }
+        static bool IsLoopbackMirrorAllowed(Uri uri) {
+#if UPDATE_TESTS
+            return uri!=null&&uri.IsAbsoluteUri&&uri.IsLoopback&&(uri.Scheme==Uri.UriSchemeHttp||uri.Scheme==Uri.UriSchemeHttps);
+#else
+            return false;
+#endif
+        }
+        internal static bool TryGetMirrorBaseUri(out Uri baseUri) {
+            baseUri=null;
+            string raw=DomesticMirrorBaseUrl;
+            if(String.IsNullOrWhiteSpace(raw))return false;
+            string trimmed=raw.Trim().TrimEnd('/');
+            if(trimmed.Equals("off",StringComparison.OrdinalIgnoreCase)||trimmed.Equals("none",StringComparison.OrdinalIgnoreCase))return false;
+            Uri parsed;
+            if(!Uri.TryCreate(trimmed,UriKind.Absolute,out parsed))return false;
+            if(parsed.UserInfo.Length!=0||parsed.Fragment.Length!=0||!String.IsNullOrEmpty(parsed.Query))return false;
+            bool httpsOk=parsed.Scheme==Uri.UriSchemeHttps&&(parsed.Port==443||IsLoopbackMirrorAllowed(parsed));
+            bool loopbackHttpOk=parsed.Scheme==Uri.UriSchemeHttp&&IsLoopbackMirrorAllowed(parsed);
+            if(!httpsOk&&!loopbackHttpOk)return false;
+            baseUri=parsed;
+            return true;
+        }
+        internal static bool IsAllowedMirrorUri(Uri uri,bool redirect) {
+            if(uri==null||!uri.IsAbsoluteUri||uri.UserInfo.Length!=0||uri.Fragment.Length!=0)return false;
+            Uri mirrorBase;
+            if(!TryGetMirrorBaseUri(out mirrorBase))return false;
+            if(!String.Equals(uri.IdnHost,mirrorBase.IdnHost,StringComparison.OrdinalIgnoreCase))return false;
+            if(uri.Scheme!=mirrorBase.Scheme||uri.Port!=mirrorBase.Port)return false;
+            if(redirect)return true;
+            string basePath=mirrorBase.AbsolutePath.TrimEnd('/')+"/";
+            return uri.AbsolutePath.StartsWith(basePath,StringComparison.Ordinal);
+        }
+        internal static bool TryBuildMirrorUri(Uri primaryUri,out Uri mirrorUri) {
+            mirrorUri=null;
+            Uri mirrorBase;
+            if(primaryUri==null||!primaryUri.IsAbsoluteUri||!TryGetMirrorBaseUri(out mirrorBase))return false;
+            if(!String.IsNullOrEmpty(primaryUri.Query)||!String.IsNullOrEmpty(primaryUri.Fragment))return false;
+            string prefix=UpdateTrust.Repository+"/releases/download/";
+            if(!primaryUri.AbsoluteUri.StartsWith(prefix,StringComparison.Ordinal))return false;
+            string tail=primaryUri.AbsoluteUri.Substring(prefix.Length);
+            int slash=tail.IndexOf('/');
+            if(slash<=0||slash>=tail.Length-1||tail.IndexOf('/',slash+1)>=0)return false;
+            string rawTag=Uri.UnescapeDataString(tail.Substring(0,slash));
+            string rawFile=Uri.UnescapeDataString(tail.Substring(slash+1));
+            if(String.IsNullOrEmpty(rawTag)||String.IsNullOrEmpty(rawFile))return false;
+            if(rawFile.IndexOf('/')>=0||rawFile.IndexOf('\\')>=0||rawFile=="."||rawFile==".."||rawFile.Contains(".."))return false;
+            string versionText=rawTag.StartsWith("v",StringComparison.Ordinal)?rawTag.Substring(1):rawTag;
+            UpdateVersion parsedVersion;
+            if(!UpdateVersion.TryParse(versionText,out parsedVersion)||!String.Equals(rawTag,"v"+parsedVersion,StringComparison.Ordinal))return false;
+            string baseText=mirrorBase.AbsoluteUri.TrimEnd('/');
+            string target=baseText+"/"+Uri.EscapeDataString(rawTag)+"/"+Uri.EscapeDataString(rawFile);
+            return Uri.TryCreate(target,UriKind.Absolute,out mirrorUri);
+        }
+        internal static bool ShouldFallbackToMirror(Exception error,CancellationToken token) {
+            if(error==null||token.IsCancellationRequested||error is OperationCanceledException)return false;
+            var http=error as UpdateHttpFailure;
+            if(http!=null)return http.Status==403||http.Status==429||(http.Status>=500&&http.Status<=599);
+            if(error is TimeoutException)return true;
+            if(error is InvalidDataException)return error.Message=="Truncated update download.";
+            var web=error as WebException??error.GetBaseException() as WebException;
+            if(web!=null)return web.Status!=WebExceptionStatus.RequestCanceled&&web.Status!=WebExceptionStatus.TrustFailure;
+            return error is IOException||error is SocketException||error.GetBaseException() is SocketException;
+        }
+        static IUpdateTransport MirrorTransport(IUpdateTransport transport) {
+            var http=transport as UpdateHttp;
+            return http!=null?http.WithTimeout(Math.Max(200,MirrorTimeoutMilliseconds)):transport;
+        }
+        internal static byte[] FetchAsset(IUpdateTransport transport,Uri primaryUri,long limit,CancellationToken token) {
+            try {
+                return UpdateNetwork.Fetch(transport,primaryUri,limit,token,null);
+            }catch(Exception primaryError) {
+                Uri mirrorUri;
+                if(!ShouldFallbackToMirror(primaryError,token)||!TryBuildMirrorUri(primaryUri,out mirrorUri))throw;
+                string assetName=mirrorUri.Segments.Length>0?mirrorUri.Segments[mirrorUri.Segments.Length-1]:"asset";
+                SafeDiagnostic.Transition("updates","asset_mirror_fallback:"+assetName);
+                try {
+                    return UpdateNetwork.Fetch(MirrorTransport(transport),mirrorUri,limit,token,null);
+                }catch(Exception mirrorError) {
+                    if(token.IsCancellationRequested||mirrorError is OperationCanceledException)throw new OperationCanceledException(token);
+                    SafeDiagnostic.Transition("updates","asset_mirror_failed:"+mirrorError.GetType().Name);
+                }
+                throw;
+            }
+        }
+        internal static void DownloadAsset(IUpdateTransport transport,Uri primaryUri,string targetPath,long limit,CancellationToken token,Action<long,long> progress) {
+            try {
+                using(var output=new FileStream(targetPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                    UpdateNetwork.Download(transport,primaryUri,output,limit,token,progress);
+            }catch(Exception primaryError) {
+                if(File.Exists(targetPath))File.Delete(targetPath);
+                Uri mirrorUri;
+                if(!ShouldFallbackToMirror(primaryError,token)||!TryBuildMirrorUri(primaryUri,out mirrorUri))throw;
+                SafeDiagnostic.Transition("updates","asset_mirror_fallback:"+Path.GetFileName(targetPath));
+                try {
+                    using(var output=new FileStream(targetPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                        UpdateNetwork.Download(MirrorTransport(transport),mirrorUri,output,limit,token,progress);
+                    return;
+                }catch(Exception mirrorError) {
+                    if(File.Exists(targetPath))File.Delete(targetPath);
+                    if(token.IsCancellationRequested||mirrorError is OperationCanceledException)throw new OperationCanceledException(token);
+                    SafeDiagnostic.Transition("updates","asset_mirror_failed:"+mirrorError.GetType().Name);
+                }
+                throw;
+            }
+        }
+    }
     internal static class UpdateNetwork {
         static readonly HashSet<string> DownloadHosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"github.com","objects.githubusercontent.com","release-assets.githubusercontent.com"};
         internal static void ValidateUri(Uri uri,bool redirect){
+            if(UpdateClient.IsAllowedMirrorUri(uri,redirect))return;
             if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||!(DownloadHosts.Contains(uri.IdnHost)||!redirect&&uri.AbsoluteUri.StartsWith(UpdateTrust.ApiUrl,StringComparison.Ordinal)&&uri.Host=="api.github.com"))throw new InvalidDataException("Update URL or redirect is not allowed.");
         }
         internal static byte[] Fetch(IUpdateTransport transport,Uri uri,long limit,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null){bool unusedNotModified;string unusedEtag;using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,progress,false,clock,null,false,out unusedNotModified,out unusedEtag);return output.ToArray();}}
@@ -545,10 +668,10 @@ namespace AtkBattery {
             string versionDirectory=UpdatePaths.Resolve(UpdatesDirectory,version);UpdatePaths.NoLinks(versionDirectory);
             Directory.CreateDirectory(versionDirectory);string work=Path.Combine(versionDirectory,"run-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(work);bool handedOff=false;
             try {
-                byte[] sums=UpdateNetwork.Fetch(transport,new Uri(assets["SHA256SUMS.txt"].Url),262144,token,null);
-                byte[] sig=UpdateNetwork.Fetch(transport,new Uri(assets["SHA256SUMS.txt.sig"].Url),16384,token,null);
+                byte[] sums=UpdateClient.FetchAsset(transport,new Uri(assets["SHA256SUMS.txt"].Url),262144,token);
+                byte[] sig=UpdateClient.FetchAsset(transport,new Uri(assets["SHA256SUMS.txt.sig"].Url),16384,token);
                 UpdatePackageVerifier.VerifySignature(sums,sig,key);string name=UpdateTrust.ZipName(version);UpdatePackageVerifier.ExpectedHash(sums,name);
-                string zip=Path.Combine(work,name);using(var output=new FileStream(zip,FileMode.CreateNew,FileAccess.Write,FileShare.None))UpdateNetwork.Download(transport,new Uri(assets[name].Url),output,UpdateTrust.MaxDownloadBytes,token,progress);
+                string zip=Path.Combine(work,name);UpdateClient.DownloadAsset(transport,new Uri(assets[name].Url),zip,UpdateTrust.MaxDownloadBytes,token,progress);
                 string package=Path.Combine(work,"package");UpdatePackageVerifier.VerifyAndExtract(zip,sums,sig,key,package,version,token);
                 token.ThrowIfCancellationRequested();if(!portableInstall&&!installer.IsStable(token))throw new InvalidOperationException("The installation changed during download.");
                 // Retain signed input for an independent recheck by the helper after this process exits.
