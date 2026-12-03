@@ -378,6 +378,62 @@ static class SkinWidgetTests {
             Check(File.Exists(statesFile) && new FileInfo(statesFile).Length > 2000, "cold-start / offline / error states showcase PNG rendered");
         }
         sk.Dispose();
+
+        // Narrow 1-device vs 2-device header anti-overlap regression (bento-glass + analog-rack)
+        var oneDevSnap = new ApiSnapshot {
+            Schema = 1, DeviceCount = 1,
+            Devices = new List<ApiDeviceSnapshot> {
+                new ApiDeviceSnapshot { Id = "m1", Name = "ATK A9 Air+", Kind = "mouse", Transport = "2.4 GHz", Capability = "battery", Percent = 65, Online = true }
+            }
+        };
+        var twoDevSnap = new ApiSnapshot {
+            Schema = 1, DeviceCount = 2,
+            Devices = new List<ApiDeviceSnapshot> {
+                new ApiDeviceSnapshot { Id = "m1", Name = "ATK A9 Air+", Kind = "mouse", Transport = "2.4 GHz", Capability = "battery", Percent = 65, Online = true },
+                new ApiDeviceSnapshot { Id = "k1", Name = "VGN Neon75", Kind = "keyboard", Transport = "2.4 GHz", Capability = "battery", Percent = 42, Online = true }
+            }
+        };
+        LoadedSkin bento, rack;
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "bento-glass.json"), out bento, out err), "load bento-glass for narrow overlap check");
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "analog-rack.json"), out rack, out err), "load analog-rack for narrow overlap check");
+        using (var probeBmp = new Bitmap(16, 16, PixelFormat.Format32bppArgb))
+        using (var pg = Graphics.FromImage(probeBmp)) {
+            Size bento1Sz = SkinRenderer.ComputeLogicalSize(bento.Document, oneDevSnap, ApiConnectionState.Connected);
+            var bento1Plan = SkinRenderer.ResolveRootElementLayout(pg, bento.Document.Elements, bento1Sz, bento.Document.Canvas.Padding, oneDevSnap.Devices[0], oneDevSnap);
+            Check(!bento1Plan[0].Skip && !bento1Plan[1].Skip && bento1Plan[2].Skip && bento1Plan[3].Skip, "bento-glass 1-device hides colliding right summary pill while keeping header title clean");
+
+            Size bento2Sz = SkinRenderer.ComputeLogicalSize(bento.Document, twoDevSnap, ApiConnectionState.Connected);
+            var bento2Plan = SkinRenderer.ResolveRootElementLayout(pg, bento.Document.Elements, bento2Sz, bento.Document.Canvas.Padding, twoDevSnap.Devices[0], twoDevSnap);
+            Check(!bento2Plan[0].Skip && !bento2Plan[1].Skip && !bento2Plan[2].Skip && !bento2Plan[3].Skip && bento2Plan[1].Rect.Right <= bento2Plan[2].Rect.Left - 5.5f, "bento-glass 2-device keeps both header title and right summary pill with clean gap");
+
+            Size rack1Sz = SkinRenderer.ComputeLogicalSize(rack.Document, oneDevSnap, ApiConnectionState.Connected);
+            var rack1Plan = SkinRenderer.ResolveRootElementLayout(pg, rack.Document.Elements, rack1Sz, rack.Document.Canvas.Padding, oneDevSnap.Devices[0], oneDevSnap);
+            Check(!rack1Plan[1].Skip && !rack1Plan[2].Skip && rack1Plan[1].Rect.Right <= rack1Plan[2].Rect.Left - 5.5f, "analog-rack 1-device clamps left header title so it never collides with LIVE badge");
+        }
+        using (var narrowBmp = new Bitmap(760, 260, PixelFormat.Format32bppArgb))
+        using (var g = Graphics.FromImage(narrowBmp)) {
+            g.Clear(Color.FromArgb(30, 41, 59));
+            Size b1 = SkinRenderer.ComputeLogicalSize(bento.Document, oneDevSnap, ApiConnectionState.Connected);
+            using (var b = DibLayeredSurface.RenderToBitmap(b1, 1.0f, delegate(Graphics sg, SizeF sz) {
+                SkinRenderer.Paint(sg, sz, bento, oneDevSnap, ApiConnectionState.Connected, "", false, false, "");
+            })) g.DrawImageUnscaled(b, 20, 20);
+
+            Size b2 = SkinRenderer.ComputeLogicalSize(bento.Document, twoDevSnap, ApiConnectionState.Connected);
+            using (var b = DibLayeredSurface.RenderToBitmap(b2, 1.0f, delegate(Graphics sg, SizeF sz) {
+                SkinRenderer.Paint(sg, sz, bento, twoDevSnap, ApiConnectionState.Connected, "", false, false, "");
+            })) g.DrawImageUnscaled(b, 210, 20);
+
+            Size r1 = SkinRenderer.ComputeLogicalSize(rack.Document, oneDevSnap, ApiConnectionState.Connected);
+            using (var b = DibLayeredSurface.RenderToBitmap(r1, 1.0f, delegate(Graphics sg, SizeF sz) {
+                SkinRenderer.Paint(sg, sz, rack, oneDevSnap, ApiConnectionState.Connected, "", false, false, "");
+            })) g.DrawImageUnscaled(b, 560, 20);
+
+            string narrowFile = Path.Combine(outputDir, "skin-narrow-header-fix.png");
+            narrowBmp.Save(narrowFile, ImageFormat.Png);
+            Check(File.Exists(narrowFile) && new FileInfo(narrowFile).Length > 2000, "narrow 1-device vs 2-device header fix showcase PNG rendered");
+        }
+        bento.Dispose();
+        rack.Dispose();
     }
 
     [STAThread]

@@ -156,8 +156,10 @@ namespace MyFinderSkinWidget {
             // Static root elements (header / footer / full-canvas decorations such as HUD brackets & Nothing dots)
             if (doc.Elements != null) {
                 ApiDeviceSnapshot firstDev = devices.Count > 0 ? devices[0] : null;
+                var rootPlan = ResolveRootElementLayout(g, doc.Elements, size, Math.Max(0, canvas.Padding), firstDev, snap);
                 for (int i = 0; i < doc.Elements.Count && primitivesDrawn < SkinSecurity.MaxExpandedPrimitives; i++) {
-                    DrawElementSafe(g, doc.Elements[i], 0f, 0f, size, true, firstDev, snap, 0, skin, staleOffline);
+                    if (rootPlan[i].Skip) continue;
+                    DrawElementSafe(g, doc.Elements[i], 0f, 0f, size, true, firstDev, snap, 0, skin, staleOffline, rootPlan[i].Rect);
                     primitivesDrawn++;
                 }
             }
@@ -247,10 +249,121 @@ namespace MyFinderSkinWidget {
             DrawContrastText(g, label, r, "Segoe UI", 10f, true, Color.White, StringAlignment.Center, Color.Transparent, 0f);
         }
 
-        static void DrawElementSafe(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline) {
+        internal struct ResolvedRootElement {
+            internal bool Skip;
+            internal RectangleF Rect;
+        }
+
+        internal static ResolvedRootElement[] ResolveRootElementLayout(Graphics g, List<SkinElement> elements, SizeF canvasSize, int canvasPadding, ApiDeviceSnapshot firstDev, ApiSnapshot snap) {
+            int count = elements != null ? elements.Count : 0;
+            var plan = new ResolvedRootElement[count];
+            if (count == 0) return plan;
+
+            bool[] isRight = new bool[count];
+            bool[] isDecor = new bool[count];
+            bool[] visible = new bool[count];
+            float[] minLeftRightEdge = new float[count];
+
+            for (int i = 0; i < count; i++) {
+                var el = elements[i];
+                if (el == null || !SkinTemplateEngine.MatchesCondition(el.VisibleWhen, firstDev, 0)) {
+                    plan[i].Skip = true;
+                    continue;
+                }
+                visible[i] = true;
+                var rect = ResolveElementRect(el, 0f, 0f, canvasSize, true);
+                plan[i].Rect = rect;
+                string t = (el.Type ?? "").ToLowerInvariant();
+                if (t == "brackets" || t == "line") {
+                    isDecor[i] = true;
+                    continue;
+                }
+                string anc = (el.Anchor ?? "topleft").ToLowerInvariant();
+                isRight[i] = anc == "topright" || anc == "bottomright";
+                if (!isRight[i]) {
+                    if (t == "text") {
+                        float measuredW = MeasureTextWidth(g, SkinTemplateEngine.Expand(el.Text, firstDev, snap, 0), el.FontFamily, el.FontSize, el.Bold);
+                        float configuredW = rect.Width > 0f ? rect.Width : 120f;
+                        float visualW = Math.Max(16f, Math.Min(configuredW, measuredW + 4f));
+                        float minReadable = Math.Min(visualW, 56f);
+                        minLeftRightEdge[i] = rect.X + minReadable;
+                    } else {
+                        minLeftRightEdge[i] = rect.Right;
+                    }
+                }
+            }
+
+            // Pass 1: Skip right-anchored root elements that would collide with any left-anchored element in the same vertical band
+            for (int i = 0; i < count; i++) {
+                if (!visible[i] || isDecor[i] || !isRight[i]) continue;
+                var rRect = plan[i].Rect;
+                for (int j = 0; j < count; j++) {
+                    if (!visible[j] || isDecor[j] || isRight[j]) continue;
+                    var lRect = plan[j].Rect;
+                    float overlapY = Math.Min(rRect.Bottom, lRect.Bottom) - Math.Max(rRect.Top, lRect.Top);
+                    if (overlapY <= 2f) continue;
+                    float padGap = String.Equals(elements[j].Type, "text", StringComparison.OrdinalIgnoreCase) ? 6f : 4f;
+                    if (rRect.Left < minLeftRightEdge[j] + padGap) {
+                        plan[i].Skip = true;
+                        break;
+                    }
+                }
+            }
+
+            // Keep overlapping right-anchored pill + text pairs atomic (never leave orphaned text without its pill)
+            bool propagated = true;
+            while (propagated) {
+                propagated = false;
+                for (int i = 0; i < count; i++) {
+                    if (!visible[i] || isDecor[i] || !isRight[i] || plan[i].Skip) continue;
+                    for (int j = 0; j < count; j++) {
+                        if (!visible[j] || isDecor[j] || !isRight[j] || !plan[j].Skip) continue;
+                        if (plan[i].Rect.IntersectsWith(plan[j].Rect)) {
+                            plan[i].Skip = true;
+                            propagated = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // Pass 2: Clamp left-anchored root text width so it never collides with surviving right-anchored elements or bleeds past canvas right edge
+            float edgePad = Math.Max(6f, canvasPadding);
+            for (int i = 0; i < count; i++) {
+                if (!visible[i] || isDecor[i] || isRight[i] || plan[i].Skip) continue;
+                if (!String.Equals(elements[i].Type, "text", StringComparison.OrdinalIgnoreCase)) continue;
+                var lRect = plan[i].Rect;
+                float maxRight = canvasSize.Width - edgePad;
+                for (int j = 0; j < count; j++) {
+                    if (!visible[j] || isDecor[j] || !isRight[j] || plan[j].Skip) continue;
+                    var rRect = plan[j].Rect;
+                    float overlapY = Math.Min(rRect.Bottom, lRect.Bottom) - Math.Max(rRect.Top, lRect.Top);
+                    if (overlapY <= 2f) continue;
+                    if (rRect.Left > lRect.X) maxRight = Math.Min(maxRight, rRect.Left - 6f);
+                }
+                float configuredW = lRect.Width > 0f ? lRect.Width : 120f;
+                float clampedW = Math.Max(16f, Math.Min(configuredW, maxRight - lRect.X));
+                plan[i].Rect = new RectangleF(lRect.X, lRect.Y, clampedW, lRect.Height);
+            }
+
+            return plan;
+        }
+
+        static float MeasureTextWidth(Graphics g, string text, string fontFamily, float fontSize, bool bold) {
+            if (String.IsNullOrEmpty(text)) return 0f;
+            float px = Math.Max(7f, fontSize);
+            if (g == null) return text.Length * px * 0.72f;
+            string fam = String.IsNullOrWhiteSpace(fontFamily) ? "Segoe UI" : fontFamily;
+            using (var font = new Font(fam, px, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var sf = StringFormat.GenericTypographic) {
+                return g.MeasureString(text, font, 1000, sf).Width;
+            }
+        }
+
+        static void DrawElementSafe(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline, RectangleF? rectOverride = null) {
             if (el == null) return;
             try {
-                DrawElement(g, el, ox, oy, containerSize, isRoot, dev, snap, deviceIndex, skin, staleOffline);
+                DrawElement(g, el, ox, oy, containerSize, isRoot, dev, snap, deviceIndex, skin, staleOffline, rectOverride);
             } catch (Exception ex) {
                 Debug.WriteLine("SkinRenderer.DrawElement skipped (" + (el.Type ?? "?") + "): " + ex.GetType().Name);
             }
@@ -281,10 +394,10 @@ namespace MyFinderSkinWidget {
             return new RectangleF(x, y, w, h);
         }
 
-        static void DrawElement(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline) {
+        static void DrawElement(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline, RectangleF? rectOverride = null) {
             if (!SkinTemplateEngine.MatchesCondition(el.VisibleWhen, dev, deviceIndex)) return;
 
-            var rect = ResolveElementRect(el, ox, oy, containerSize, isRoot);
+            var rect = rectOverride.HasValue ? rectOverride.Value : ResolveElementRect(el, ox, oy, containerSize, isRoot);
             float alphaMul = Math.Max(0f, Math.Min(1f, el.Opacity)) * (staleOffline ? 0.58f : 1f);
             if (alphaMul <= 0.01f) return;
 
