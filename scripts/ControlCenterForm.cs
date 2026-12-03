@@ -3384,6 +3384,19 @@ namespace AtkBatteryTray {
             var list = new List<ControlCenterDeviceItem>();
             var pref = DeviceSettings.Current;
             var layout = WirelessLayout.Build(owner, 0, 100000, true);
+            var unadapted = owner.UnadaptedDevicesSnapshot;
+            Func<int?, int?, UnadaptedDevice> findSameVendorUnadapted = delegate(int? vid, int? excludePid) {
+                if (!vid.HasValue || unadapted == null) return null;
+                for (int ui = 0; ui < unadapted.Length; ui++) {
+                    var u = unadapted[ui];
+                    if (u == null || u.VendorId != vid.Value) continue;
+                    if (excludePid.HasValue && u.ProductId == excludePid.Value) continue;
+                    string prod = (u.Product ?? "").ToLowerInvariant();
+                    if (prod.Contains("receiver") || prod.Contains("dongle") || prod.Contains("接收器") || prod.Contains("2.4g") || prod.Contains("wireless")) continue;
+                    return u;
+                }
+                return null;
+            };
             foreach (var card in layout.All) {
                 if (card == null || card.Id == "empty") continue;
                 bool isNoBat = card.AudioOnly;
@@ -3413,9 +3426,17 @@ namespace AtkBatteryTray {
                     item.Transport = "2.4 GHz 接收器";
                     var reading = owner.Current ?? owner.LastGood;
                     if (reading != null) item.LastReadingUtc = reading.TimestampUtc;
-                    item.StateText = card.Battery != null && card.Battery.Fresh
-                        ? (card.Battery.Charging ? card.Battery.ChargingLabel + " · " + card.Battery.TimeText : "在线 · " + card.Battery.TimeText)
-                        : FormatOfflineState("mouse", item.LastReadingUtc, "暂未取得读数");
+                    if (card.Battery != null && card.Battery.Fresh) {
+                        item.StateText = card.Battery.ExternalChargeSpike
+                            ? "外接充电中 · 电压虚高（拔线后更新真实电量）"
+                            : (card.Battery.Charging ? card.Battery.ChargingLabel + " · " + card.Battery.TimeText : "在线 · " + card.Battery.TimeText);
+                    } else {
+                        string offlineText = FormatOfflineState("mouse", item.LastReadingUtc, "暂未取得读数");
+                        var wiredCandidate = findSameVendorUnadapted(0x373B, 0x1278);
+                        item.StateText = wiredCandidate != null
+                            ? offlineText + String.Format(" · 检测到同品牌有线接入 ({0:X4}:{1:X4})，暂未适配有线协议", wiredCandidate.VendorId, wiredCandidate.ProductId)
+                            : offlineText;
+                    }
                     item.VerificationText = "本项目已实机验证（A 级）";
                     if (pref.DpiControlEnabled && owner.Dpi != null && owner.Dpi.Stages != null && owner.Dpi.Stages.Count > 0) {
                         var arr = new int[owner.Dpi.Stages.Count];
@@ -3437,8 +3458,14 @@ namespace AtkBatteryTray {
                     var dev = card.Device;
                     item.Transport = String.IsNullOrEmpty(dev.Transport) ? "无线设备" : dev.Transport;
                     if (dev.ConfirmedTime != DateTime.MinValue) item.LastReadingUtc = dev.ConfirmedTime;
-                    if (card.Battery != null && !card.Battery.Fresh && card.Battery.Percent.HasValue) {
-                        item.StateText = FormatOfflineState(item.Kind, item.LastReadingUtc, WirelessLayout.Subtitle(dev, card.Battery));
+                    if (card.Battery != null && card.Battery.Fresh && card.Battery.ExternalChargeSpike) {
+                        item.StateText = "外接充电中 · 电压虚高（拔线后更新真实电量）";
+                    } else if (card.Battery != null && !card.Battery.Fresh && card.Battery.Percent.HasValue) {
+                        string offlineText = FormatOfflineState(item.Kind, item.LastReadingUtc, WirelessLayout.Subtitle(dev, card.Battery));
+                        var wiredCandidate = (item.Kind == "mouse" || item.Kind == "keyboard") ? findSameVendorUnadapted(dev.VendorId, dev.ProductId) : null;
+                        item.StateText = wiredCandidate != null
+                            ? offlineText + String.Format(" · 检测到同品牌有线接入 ({0:X4}:{1:X4})，暂未适配有线协议", wiredCandidate.VendorId, wiredCandidate.ProductId)
+                            : offlineText;
                     } else {
                         item.StateText = WirelessLayout.Subtitle(dev, card.Battery);
                     }
@@ -3460,7 +3487,6 @@ namespace AtkBatteryTray {
                 }
                 list.Add(item);
             }
-            var unadapted = owner.UnadaptedDevicesSnapshot;
             if (unadapted != null) {
                 for (int i = 0; i < unadapted.Length; i++) {
                     var u = unadapted[i];

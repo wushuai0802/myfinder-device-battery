@@ -1152,6 +1152,7 @@ namespace AtkBatteryTray {
         readonly LowBatteryPolicy lowBattery=new LowBatteryPolicy();
         readonly BatteryNotifier notifier;
         readonly BatteryHistoryStore batteryHistory=new BatteryHistoryStore();
+        readonly ExternalChargeSpikeGuard nativeChargeSpikeGuard=new ExternalChargeSpikeGuard();
         readonly NotificationMuteTracker muteTracker=new NotificationMuteTracker();
         readonly bool persistStatus,persistWirelessCache;
         readonly FamilyMemoryStore familyMemory;
@@ -1257,7 +1258,43 @@ namespace AtkBatteryTray {
         bool activeNative;
         DateTime activeSwitchedAt=DateTime.MinValue;
         DateTime nativeMouseInputUtc=DateTime.MinValue;
+        DateTime lastAnyKeyboardInputUtc=DateTime.MinValue;
+        long lastObservedKeyboardPackets;
         readonly Dictionary<string,DateTime> activeInputUtc=new Dictionary<string,DateTime>(StringComparer.Ordinal);
+        void SyncKeyboardActivityClock() {
+            if(mouseActivity==null)return;
+            long count=mouseActivity.KeyboardPackets;
+            if(count>lastObservedKeyboardPackets){
+                lastObservedKeyboardPackets=count;
+                lastAnyKeyboardInputUtc=activityClock();
+            }
+        }
+        internal static string[] CollectIdleKeyboardPhysicalIds(WirelessDevice[] devices,Func<string,DateTime> perDeviceInputUtc,DateTime lastGlobalKeyboardInputUtc,DateTime now,double idleThresholdSeconds=15.0,double maxSkipSeconds=1800.0) {
+            if(devices==null||devices.Length==0)return null;
+            int wirelessKbCount=0;
+            for(int i=0;i<devices.Length;i++) {
+                var d=devices[i];
+                if(d!=null&&d.Kind=="keyboard"&&!String.IsNullOrEmpty(d.PhysicalId)&&d.SourceQuality!="system_property")wirelessKbCount++;
+            }
+            List<string> skip=null;
+            HashSet<string> seen=null;
+            for(int i=0;i<devices.Length;i++) {
+                var d=devices[i];
+                if(d==null||d.Kind!="keyboard"||String.IsNullOrEmpty(d.PhysicalId))continue;
+                if(d.SourceQuality=="system_property"||d.Charging==true)continue;
+                if(!d.Percent.HasValue||d.ConfirmedTime==DateTime.MinValue)continue;
+                if(maxSkipSeconds>0&&(now-d.ConfirmedTime).TotalSeconds>=maxSkipSeconds)continue;
+                DateTime lastInput=perDeviceInputUtc!=null?perDeviceInputUtc(d.PhysicalId):DateTime.MinValue;
+                if(lastInput==DateTime.MinValue&&wirelessKbCount==1)lastInput=lastGlobalKeyboardInputUtc;
+                if(lastInput==DateTime.MinValue)lastInput=d.ConfirmedTime;
+                double idleSec=(now-lastInput).TotalSeconds;
+                if(idleSec>=idleThresholdSeconds) {
+                    if(seen==null){seen=new HashSet<string>(StringComparer.Ordinal);skip=new List<string>();}
+                    if(seen.Add(d.PhysicalId))skip.Add(d.PhysicalId);
+                }
+            }
+            return skip==null||skip.Count==0?null:skip.ToArray();
+        }
         readonly HashSet<string> sessionConfirmedDevices=new HashSet<string>(StringComparer.Ordinal);
         readonly HashSet<string> knownAdaptedRuntime=new HashSet<string>(StringComparer.Ordinal);
         bool knownAdaptedSeeded;
@@ -1736,12 +1773,12 @@ namespace AtkBatteryTray {
         }
         void RecordBatteryHistory(BatteryView mouse,BatteryView headset,DateTime now,AudioBindings preferences) {
             if(clearingHistory||preferences==null||!preferences.RememberReadings)return;
-            if(mouse!=null&&mouse.Fresh&&!mouse.Unconfirmed&&mouse.Percent.HasValue)batteryHistory.Record("native:mouse",mouse.Percent.Value,mouse.Charging,now);
-            if(headset!=null&&headset.Fresh&&!headset.Unconfirmed&&headset.Percent.HasValue)batteryHistory.Record("native:headset",headset.Percent.Value,headset.Charging,now);
+            if(mouse!=null&&mouse.Fresh&&!mouse.Unconfirmed&&!mouse.ExternalChargeSpike&&mouse.Percent.HasValue)batteryHistory.Record("native:mouse",mouse.Percent.Value,mouse.Charging,now);
+            if(headset!=null&&headset.Fresh&&!headset.Unconfirmed&&!headset.ExternalChargeSpike&&headset.Percent.HasValue)batteryHistory.Record("native:headset",headset.Percent.Value,headset.Charging,now);
             foreach(var device in WirelessDevices) {
                 if(device==null||String.IsNullOrEmpty(device.Id))continue;
                 var view=ViewWirelessDevice(device,now);
-                if(view.Fresh&&!view.Unconfirmed&&view.Percent.HasValue)batteryHistory.Record(device.Id,view.Percent.Value,view.Charging,now);
+                if(view.Fresh&&!view.Unconfirmed&&!view.ExternalChargeSpike&&view.Percent.HasValue)batteryHistory.Record(device.Id,view.Percent.Value,view.Charging,now);
             }
         }
         void EvaluateBatteryNotifications(BatteryView mouse,BatteryView headset,DateTime now,AudioBindings pref) {
@@ -1896,6 +1933,7 @@ namespace AtkBatteryTray {
                 bool anyStaleBefore=false;
                 foreach(var d in WirelessDevices)if(d!=null&&d.PhysicalId==source.PhysicalId&&d.Kind==source.Kind&&!ViewWirelessDevice(d,now).Fresh){anyStaleBefore=true;break;}
                 activeInputUtc[source.PhysicalId+":"+source.Kind]=now;
+                if(source.Kind=="keyboard")lastAnyKeyboardInputUtc=now;
                 if(anyStaleBefore){
                     foreach(var d in WirelessDevices)if(d!=null&&d.PhysicalId==source.PhysicalId&&d.Kind==source.Kind&&ViewWirelessDevice(d,now).Fresh){revived=true;break;}
                 }
@@ -2153,9 +2191,13 @@ namespace AtkBatteryTray {
             if(genericBusy!=0){if(force){genericQueuedTarget=genericQueued&&genericQueuedTarget!=deviceId?null:deviceId;genericQueued=true;}return;}
             double minWirelessInterval=panelOpen?7.5:Math.Max(15.0,DeviceSettings.Current.BackgroundSeconds-5.0);
             if(!force&&(DateTime.UtcNow-genericChecked).TotalSeconds<minWirelessInterval)return;
+            SyncKeyboardActivityClock();
+            string[] skipIdle=(!force&&!panelOpen&&deviceId==null&&physicalId==null)
+                ?CollectIdleKeyboardPhysicalIds(WirelessDevices,delegate(string pid){return LastActiveInputUtc(pid,"keyboard");},lastAnyKeyboardInputUtc,activityClock())
+                :null;
             genericBusy=1;genericTarget=deviceId;genericPhysicalTarget=physicalId;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;var activity=genericActivityInFlight;
             ThreadPool.QueueUserWorkItem(delegate {
-                var snapshot=genericWorker.Poll(force,deviceId,delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,physicalId!=null);});}catch(InvalidOperationException){}},parkEmptyReaders,physicalId);if(disposed)return;
+                var snapshot=genericWorker.Poll(force,deviceId,delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,physicalId!=null);});}catch(InvalidOperationException){}},parkEmptyReaders,physicalId,skipIdle);if(disposed)return;
                 try{dispatch.BeginInvoke((MethodInvoker)delegate {
                     if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;genericChecked=DateTime.UtcNow;
                     if(epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(snapshot,true,physicalId!=null);
@@ -2258,7 +2300,7 @@ namespace AtkBatteryTray {
         public bool IsDeviceRefreshing(string id){if(genericBusy==0)return false;if(genericPhysicalTarget!=null){var device=FindWirelessDpiDevice(id);return device!=null&&device.PhysicalId==genericPhysicalTarget;}return genericTarget==null||genericTarget==id;}
         public void ClearReadingHistory(){
             double clearWindow=UiState.FreshWindowSeconds();
-            if(clearingHistory)return;clearingHistory=true;Interlocked.Increment(ref historyGeneration);BlockWirelessDpi();wirelessCache.Clear();batteryHistory.Clear();notifier.ClearTransient();sessionConfirmedDevices.Clear();activeInputUtc.Clear();nativeMouseInputUtc=DateTime.MinValue;if(Current==null||!UiState.Recent(Current.TimestampUtc,DateTime.UtcNow,clearWindow)){Current=null;LastGood=null;}else LastGood=Current;lastKnownHeadset=null;
+            if(clearingHistory)return;clearingHistory=true;Interlocked.Increment(ref historyGeneration);BlockWirelessDpi();wirelessCache.Clear();batteryHistory.Clear();nativeChargeSpikeGuard.Reset();notifier.ClearTransient();sessionConfirmedDevices.Clear();activeInputUtc.Clear();nativeMouseInputUtc=DateTime.MinValue;lastAnyKeyboardInputUtc=DateTime.MinValue;if(Current==null||!UiState.Recent(Current.TimestampUtc,DateTime.UtcNow,clearWindow)){Current=null;LastGood=null;}else LastGood=Current;lastKnownHeadset=null;
             foreach(var device in WirelessDevices)if(!device.Fresh){device.Percent=null;device.ConfirmedAtUtc=null;device.Charging=null;device.SourceQuality="unknown";}
             if(Headset!=null&&!UiState.Recent(Headset.BatteryTimestampUtc,DateTime.UtcNow,clearWindow))Headset.Percent=null;
             ThreadPool.QueueUserWorkItem(delegate{bool ok=fileWriter.Flush(5000);if(ok)foreach(string path in new[]{Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),wirelessCachePath,batteryHistoryPath}){try{fileWriter.Forget(path);if(File.Exists(path))File.Delete(path);}catch(IOException){ok=false;}catch(UnauthorizedAccessException){ok=false;}catch(InvalidOperationException){ok=false;}}
@@ -2673,12 +2715,22 @@ namespace AtkBatteryTray {
                         completedReads++;
                         if(snapshot!=null) {
                             string key=snapshot.DeviceKey??(snapshot.Dpi==null?null:snapshot.Dpi.DeviceKey);
-                            if(MouseBattery.ValidDeviceKey(key)&&nativeDeviceKey!=null&&key!=nativeDeviceKey){Interlocked.Increment(ref nativeEpoch);pendingStage=-1;pendingNativeDpi=null;Dpi=null;LastGood=null;}
+                            if(MouseBattery.ValidDeviceKey(key)&&nativeDeviceKey!=null&&key!=nativeDeviceKey){Interlocked.Increment(ref nativeEpoch);pendingStage=-1;pendingNativeDpi=null;Dpi=null;LastGood=null;nativeChargeSpikeGuard.Reset();}
                             if(MouseBattery.ValidDeviceKey(key))nativeDeviceKey=key;
-                            if(includeBattery){Current=snapshot.Battery;ErrorMessage=snapshot.BatteryError;if(Current!=null)LastGood=Current;}
+                            if(includeBattery){
+                                var nextBat=snapshot.Battery;
+                                if(nextBat!=null){
+                                    bool spiked;
+                                    int guardedPct=nativeChargeSpikeGuard.Observe(nextBat.Percent,nextBat.Charging,nextBat.TimestampUtc==DateTime.MinValue?activityClock():nextBat.TimestampUtc,out spiked);
+                                    if(spiked){nextBat.Percent=guardedPct;nextBat.ExternalChargeSpike=true;}
+                                }else{
+                                    nativeChargeSpikeGuard.MarkOffline();
+                                }
+                                Current=nextBat;ErrorMessage=snapshot.BatteryError;if(Current!=null)LastGood=Current;
+                            }
                             if(snapshot.Dpi!=null){Dpi=snapshot.Dpi;DpiError=snapshot.DpiError??"";}else DpiError=snapshot.DpiError??failure??"DPI read did not return a verified result";
                             nativeNeedsReconcile=snapshot.Dpi==null||!MouseBattery.ValidDeviceKey(snapshot.Dpi.DeviceKey)||!String.IsNullOrEmpty(DpiError);
-                        } else {if(includeBattery){Current=null;ErrorMessage=failure;}DpiError=failure;nativeNeedsReconcile=true;}
+                        } else {if(includeBattery){nativeChargeSpikeGuard.MarkOffline();Current=null;ErrorMessage=failure;}DpiError=failure;nativeNeedsReconcile=true;}
                     }
                     busy=0;switching=false;stageInFlight=-1;lastSyncUtc=DateTime.UtcNow;if(stage<0&&includeBattery)CompleteNativeActivity();UpdateIcon();RunNext();DrainActivityRefresh();
                 });}catch(ObjectDisposedException){}catch(InvalidOperationException){}

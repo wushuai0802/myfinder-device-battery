@@ -10,16 +10,18 @@ namespace AtkBatteryTray {
         public bool Fresh, Charging, WiredCharging;
         public bool Approximate;
         public bool Unconfirmed;
+        public bool ExternalChargeSpike;
         public bool SystemProvided;
         public DateTime ConfirmedAt,QueriedAt;
         public static string FormatTime(DateTime value){var local=value.ToLocalTime();return value==DateTime.MinValue?"":local.ToString(local.Date==DateTime.Now.Date?"HH:mm":"M/d HH:mm");}
         public string TimeText {get {return FormatTime(ConfirmedAt);}}
         public string QueryText {get{return FormatTime(QueriedAt);}}
-        public string ChargingLabel {get {return !Charging?"":(WiredCharging?"已插线充电":"充电中");}}
-        public string Key {get {return Name+"|"+Percent+"|"+Fresh+"|"+Charging+"|"+WiredCharging+"|"+Approximate+"|"+Unconfirmed+"|"+SystemProvided+"|"+(!Fresh?TimeText:"")+"|"+(SystemProvided?QueryText:"");}}
+        public string ChargingLabel {get {return ExternalChargeSpike?"外接充电（电压虚高）":!Charging?"":(WiredCharging?"已插线充电":"充电中");}}
+        public string Key {get {return Name+"|"+Percent+"|"+Fresh+"|"+Charging+"|"+WiredCharging+"|"+Approximate+"|"+Unconfirmed+"|"+ExternalChargeSpike+"|"+SystemProvided+"|"+(!Fresh?TimeText:"")+"|"+(SystemProvided?QueryText:"");}}
         public string Tooltip {get {return TooltipFor(Name);}}
         public string TooltipFor(string displayName) {return displayName+" "+(Percent.HasValue?(Approximate?"约":"")+Percent+"%"+(Unconfirmed?"（待确认）":""):"--")+
-            (Percent.HasValue&&SystemProvided?"（系统提供"+(String.IsNullOrEmpty(QueryText)?"":"，最近查询 "+QueryText)+"）":
+            (ExternalChargeSpike&&Fresh?" · 外接充电中（电压虚高，拔线后更新真实电量）":
+            Percent.HasValue&&SystemProvided?"（系统提供"+(String.IsNullOrEmpty(QueryText)?"":"，最近查询 "+QueryText)+"）":
             Percent.HasValue&&!Fresh?String.IsNullOrEmpty(TimeText)?"（历史读数，时间未知）":"（上次 "+TimeText+"）":Charging?" · "+ChargingLabel:"");}
     }
     public sealed class TrayView {
@@ -115,9 +117,13 @@ namespace AtkBatteryTray {
             double window=FreshWindowSeconds();
             bool recentRead=current!=null&&Recent(current.TimestampUtc,now,window);
             bool activeHold=current!=null&&current.Percent>=0&&current.Percent<=100&&Recent(current.TimestampUtc,now,ActiveInputHoldCapSeconds)&&Recent(lastActiveInputUtc,now,window);
+            bool fresh=recentRead||activeHold;
+            bool externalSpike=fresh&&current!=null&&current.ExternalChargeSpike;
             return new BatteryView {Name="鼠标",Percent=value==null?(int?)null:value.Percent,
-                Fresh=recentRead||activeHold,
+                Fresh=fresh,
                 Charging=current!=null&&current.Charging&&recentRead,
+                Approximate=externalSpike,
+                ExternalChargeSpike=externalSpike,
                 ConfirmedAt=value==null?DateTime.MinValue:value.TimestampUtc};
         }
         public static BatteryView Headset(HeadsetReading value,DateTime now) {
@@ -194,7 +200,7 @@ namespace AtkBatteryTray {
         }
         readonly Dictionary<string,Entry> entries=new Dictionary<string,Entry>(StringComparer.Ordinal);
         public bool Observe(string device,BatteryView battery,bool mayNotify,DateTime utcNow) {
-            if(String.IsNullOrEmpty(device)||battery==null||battery.Unconfirmed||battery.SystemProvided||!battery.Fresh||!battery.Percent.HasValue)return false;
+            if(String.IsNullOrEmpty(device)||battery==null||battery.Unconfirmed||battery.ExternalChargeSpike||battery.SystemProvided||!battery.Fresh||!battery.Percent.HasValue)return false;
             Entry state;
             if(!entries.TryGetValue(device,out state)) {
                 state=new Entry();
@@ -239,5 +245,79 @@ namespace AtkBatteryTray {
             return trigger;
         }
         public void Clear() { entries.Clear(); }
+    }
+    public sealed class ExternalChargeSpikeGuard {
+        public const int MaxBaselinePercent = 85;
+        public const int MinJumpPercent = 15;
+        public const int TargetMinPercent = 99;
+        public const double MaxImpossibleWindowSeconds = 600.0;
+        public const double SecondsPerPercent = 20.0;
+        public const double MinSoakSeconds = 900.0;
+        public const double SoakSecondsPerPercent = 45.0;
+        bool hasBaseline, online, spikeActive;
+        int baselinePercent, spikeBaseline;
+        DateTime baselineUtc, spikeStartedUtc;
+        double requiredSoakSeconds;
+        public bool IsSpikeActive { get { return spikeActive; } }
+        public int? HeldPercent { get { return spikeActive ? (int?)spikeBaseline : null; } }
+        public void MarkOffline() {
+            online = false;
+            spikeActive = false;
+        }
+        public void Reset() {
+            hasBaseline = false;
+            online = false;
+            spikeActive = false;
+        }
+        public int Observe(int percent, DateTime nowUtc, out bool spiked) {
+            return Observe(percent, false, nowUtc, out spiked);
+        }
+        public int Observe(int percent, bool charging, DateTime nowUtc, out bool spiked) {
+            spiked = false;
+            if (percent < 0 || percent > 100) return percent;
+            if (spikeActive) {
+                if (percent < TargetMinPercent) {
+                    spikeActive = false;
+                    hasBaseline = true;
+                    online = true;
+                    baselinePercent = percent;
+                    baselineUtc = nowUtc;
+                    return percent;
+                }
+                double soak = (nowUtc - spikeStartedUtc).TotalSeconds;
+                if (!charging && soak >= requiredSoakSeconds) {
+                    spikeActive = false;
+                    hasBaseline = true;
+                    online = true;
+                    baselinePercent = percent;
+                    baselineUtc = nowUtc;
+                    return percent;
+                }
+                spiked = true;
+                return spikeBaseline;
+            }
+            if (hasBaseline && online && baselinePercent <= MaxBaselinePercent && percent >= TargetMinPercent) {
+                int delta = percent - baselinePercent;
+                if (delta >= MinJumpPercent) {
+                    double elapsed = (nowUtc - baselineUtc).TotalSeconds;
+                    double impossibleWindow = Math.Min(MaxImpossibleWindowSeconds, delta * SecondsPerPercent);
+                    if (elapsed >= 0.0 && elapsed < impossibleWindow) {
+                        spikeActive = true;
+                        spikeBaseline = baselinePercent;
+                        spikeStartedUtc = nowUtc;
+                        requiredSoakSeconds = Math.Max(MinSoakSeconds, (100 - baselinePercent) * SoakSecondsPerPercent);
+                        spiked = true;
+                        return spikeBaseline;
+                    }
+                }
+            }
+            if (!(charging && percent >= TargetMinPercent)) {
+                hasBaseline = true;
+                online = true;
+                baselinePercent = percent;
+                baselineUtc = nowUtc;
+            }
+            return percent;
+        }
     }
 }

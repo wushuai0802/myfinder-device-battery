@@ -350,6 +350,7 @@ def fold_charging_twins(devices):
                                                 "confirmedAtUtc", "measuredAtUtc", "queriedAtUtc",
                                                 "chargingCheckedAtUtc", "measurementState", "sourceQuality")
                        if k in cable})
+        merged.pop("externalChargeSpike", None)
         merged["chargingTwinId"] = cable["id"]
         folded[receiver["id"]] = merged
         hidden.add(cable["id"])
@@ -630,6 +631,116 @@ def historical(value):
                 chargingCheckedAtUtc=None, connectionState="unconfirmed",
                 sourceQuality="cached", measurementState="cached" if value.get("percent") is not None else "unknown",
                 dpi=normalise_dpi(value.get("dpi")))
+
+
+EXTERNAL_SPIKE_MAX_BASELINE = 85
+EXTERNAL_SPIKE_MIN_JUMP = 15
+EXTERNAL_SPIKE_TARGET_MIN = 99
+EXTERNAL_SPIKE_MAX_WINDOW_SECONDS = 600.0
+EXTERNAL_SPIKE_SECONDS_PER_PERCENT = 20.0
+EXTERNAL_SPIKE_MIN_SOAK_SECONDS = 900.0
+EXTERNAL_SPIKE_SOAK_SECONDS_PER_PERCENT = 45.0
+
+
+def _parse_iso_utc(stamp):
+    if not isinstance(stamp, str) or not stamp:
+        return None
+    try:
+        return datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def _is_wired_charging_entry(entry, infos=()):
+    """True when this reading comes from a direct PC USB cable connection."""
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("chargingSource") in ("wired", "wired_twin") or entry.get("chargingTwinId"):
+        return True
+    if entry.get("provider") == "vgn_keyboard_wired":
+        return True
+    name = (entry.get("name") or "").casefold()
+    if "(wired)" in name or "有线" in name:
+        return True
+    models = {(d.get("vendor_id"), d.get("product_id")) for d in (infos or ())
+              if isinstance(d, dict) and type(d.get("vendor_id")) is int and type(d.get("product_id")) is int}
+    if len(models) == 1 and next(iter(models)) in CHARGING_TWINS:
+        return True
+    return False
+
+
+def _sanitize_skip_idle_ids(raw):
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return frozenset()
+    out = set()
+    for item in raw:
+        if len(out) >= MAX_DEVICES:
+            break
+        if isinstance(item, str) and valid_public_target(item):
+            out.add(item)
+    return frozenset(out)
+
+
+class ExternalChargeSpikeGuard:
+    """Suppress impossible instant jumps to 99-100% caused by external wall-charger voltage spikes.
+
+    When a wireless mouse/keyboard is plugged into an external power adapter (not PC USB),
+    the charger immediately lifts battery terminal voltage to ~4.2V while data stays on 2.4G
+    or Bluetooth, causing firmware or voltage-based readers to report a false 100%.
+    Direct PC USB wired connections are explicitly excluded.
+    """
+
+    def __init__(self):
+        self._state = {}
+
+    def observe(self, device_id, entry, now_iso, wired=False):
+        if not device_id or not isinstance(entry, dict):
+            return entry
+        now_dt = _parse_iso_utc(now_iso)
+        if now_dt is None:
+            return entry
+        pct = entry.get("percent")
+        online = bool(entry.get("online"))
+        disconnected = entry.get("connectionState") == "disconnected"
+        current = entry.get("measurementState") == "current" and online and not disconnected and isinstance(pct, int)
+        st = self._state.get(device_id)
+        if wired:
+            if current:
+                self._state[device_id] = {"pct": pct, "at": now_dt, "online": True, "spike": None}
+            elif st:
+                st["spike"] = None
+            return entry
+        if not online or disconnected:
+            if st:
+                st["online"] = False
+                st["spike"] = None
+            return entry
+        if not current:
+            return entry
+        if st and st.get("spike"):
+            spike = st["spike"]
+            if pct < EXTERNAL_SPIKE_TARGET_MIN:
+                self._state[device_id] = {"pct": pct, "at": now_dt, "online": True, "spike": None}
+                return entry
+            soak = (now_dt - spike["started"]).total_seconds()
+            if entry.get("charging") is not True and soak >= spike["required_soak"]:
+                self._state[device_id] = {"pct": pct, "at": now_dt, "online": True, "spike": None}
+                return entry
+            return dict(entry, percent=spike["baseline"], approximate=True, externalChargeSpike=True)
+        if st and st.get("online") and st.get("pct") is not None:
+            prev_pct = st["pct"]
+            prev_dt = st["at"]
+            delta = pct - prev_pct
+            if prev_pct <= EXTERNAL_SPIKE_MAX_BASELINE and pct >= EXTERNAL_SPIKE_TARGET_MIN and delta >= EXTERNAL_SPIKE_MIN_JUMP:
+                elapsed = (now_dt - prev_dt).total_seconds()
+                impossible_window = min(EXTERNAL_SPIKE_MAX_WINDOW_SECONDS, delta * EXTERNAL_SPIKE_SECONDS_PER_PERCENT)
+                if 0.0 <= elapsed < impossible_window:
+                    required_soak = max(EXTERNAL_SPIKE_MIN_SOAK_SECONDS, (100 - prev_pct) * EXTERNAL_SPIKE_SOAK_SECONDS_PER_PERCENT)
+                    st["spike"] = {"baseline": prev_pct, "started": now_dt, "required_soak": required_soak}
+                    return dict(entry, percent=prev_pct, approximate=True, externalChargeSpike=True)
+        if not (entry.get("charging") is True and pct >= EXTERNAL_SPIKE_TARGET_MIN):
+            self._state[device_id] = {"pct": pct, "at": now_dt, "online": True, "spike": None}
+        return entry
 
 
 def provider_class(name):
@@ -949,6 +1060,7 @@ class BatteryEngine:
         self.provider_by_id = {}
         self._bt_mac_by_id = {}
         self._stalled_topology = {}
+        self._charge_spike_guard = ExternalChargeSpikeGuard()
         self.errors = []
         self._affinity = {}
         self._deferred = set()
@@ -1082,6 +1194,11 @@ class BatteryEngine:
                 continue
             if value.get("provider") == "standard_hid" and value.get("unitId") in dedicated:
                 continue
+            if (value.get("provider") == "sony_gamepad"
+                    and not self.health.get("topology", {}).get("errorCode")
+                    and self.physical_by_id.get(key)
+                    and self.physical_by_id.get(key) not in self._inventory_groups):
+                continue
             stamp = value.get("confirmedAtUtc")
             if valid_time(stamp, now):
                 age = (now - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds()
@@ -1169,6 +1286,10 @@ class BatteryEngine:
             if previous is None and status.legacy_key:
                 previous = self.previous.get(public_id(status.legacy_key))
             group[key] = normalise(status, previous, now)
+            infos_for_group = self._inventory_groups.get(physical, ())
+            group[key] = self._charge_spike_guard.observe(
+                key, group[key], now, wired=_is_wired_charging_entry(group[key], infos_for_group)
+            )
             if not self.read_dpi:
                 group[key]["dpi"] = None
             elif group[key].get("dpi", {}) and group[key]["dpi"].get("canSet") and isinstance(getattr(status, "dpi_target", None), dict):
@@ -1389,7 +1510,7 @@ class BatteryEngine:
             return finish("outcome_unknown", unknown=True)
 
     def poll(self, force=False, device_id=None, request_id=0, generation=0, progress=None, park_empty_readers=False,
-             physical_id=None, wait_bluetooth=False, read_dpi=None):
+             physical_id=None, wait_bluetooth=False, read_dpi=None, skip_idle_physical_ids=None):
         if read_dpi is not None:
             self.read_dpi = bool(read_dpi)
         if not self.read_dpi:
@@ -1431,7 +1552,8 @@ class BatteryEngine:
                     progress(self._snapshot(request_id, generation, False))
             return self._snapshot(request_id, generation)
         try:
-            result = self._isolated_poll(force, device_id, request_id, generation, progress, physical_id, wait_bluetooth)
+            result = self._isolated_poll(force, device_id, request_id, generation, progress, physical_id, wait_bluetooth,
+                                         skip_idle_physical_ids=skip_idle_physical_ids)
             # Closed-panel, native-only PCs do not need two idle Python readers.
             # Never discard protocol grace/cached state or a known candidate
             # waiting for a usable reply. Foreground polls retain discovery
@@ -1449,10 +1571,12 @@ class BatteryEngine:
             self.close()
             return self._snapshot(request_id, generation)
 
-    def _isolated_poll(self, force, device_id, request_id, generation, progress, physical_id=None, wait_bluetooth=False):
+    def _isolated_poll(self, force, device_id, request_id, generation, progress, physical_id=None, wait_bluetooth=False,
+                       skip_idle_physical_ids=None):
         from isolation import IsolationError
         from providers.base import DeviceStatus
         from topology import physical_groups
+        skip_idle_set = frozenset() if (force or device_id is not None or physical_id is not None) else _sanitize_skip_idle_ids(skip_idle_physical_ids)
         if device_id and device_id not in self.provider_by_id:
             self._failure("selection", "selection", "unknown_target")
             return self._snapshot(request_id, generation)
@@ -1525,6 +1649,12 @@ class BatteryEngine:
                     minimum = (BLUETOOTH_EMPTY_POLL_SECONDS if self._bluetooth_empty_polls >= BLUETOOTH_EMPTY_POLL_THRESHOLD
                                else BLUETOOTH_POLL_SECONDS)
                 if action == "query" and not force:
+                    if (device_id is None and physical_id is None and physical
+                            and public_id(physical) in skip_idle_set):
+                        # Respect idle wireless keyboard sleep timer: do not send active HID queries
+                        # while the keyboard has had no recent keystrokes. Retain existing card state.
+                        pending.remove(item)
+                        continue
                     if (device_id is None and physical_id is None
                             and time.monotonic() < self.idle_until.get(reader_key, 0)):
                         # Idle back-off keeps the last health; it is not a failure.
@@ -2104,7 +2234,8 @@ def main():
                                          request_id=request_id, generation=generation, progress=emit,
                                          park_empty_readers=command.get("parkEmptyReaders") is True, physical_id=physical,
                                          wait_bluetooth=command.get("parkEmptyReaders") is True,
-                                         read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None)
+                                         read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None,
+                                         skip_idle_physical_ids=command.get("skipIdlePhysicalIds"))
                 emit(result)
             except Exception:
                 print(json.dumps({"schema": 2, "requestId": 0, "generation": 0, "complete": True,

@@ -211,7 +211,9 @@ def parse_battery(feature: int, p) -> Tuple[Optional[int], bool, str]:
                 # long before 100% SoC; do not report 100% until firmware sets FULL (1).
                 return min(voltage_to_percent(mv), 99), True, "estimated from voltage"
             return voltage_to_percent(mv), False, "estimated from voltage"
-        return voltage_to_percent(mv), bool(p[2] & 0x02), "estimated from voltage"
+        charging = bool(p[2] & 0x02)
+        level = voltage_to_percent(mv)
+        return (min(level, 99) if charging else level), charging, "estimated from voltage"
     return None, False, ""
 
 

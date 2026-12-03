@@ -119,11 +119,13 @@ namespace AtkBatteryTray {
             DateTime chargeTime;bool chargeKnown=DateTime.TryParse(device.ChargingCheckedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out chargeTime);
             bool charging=fresh&&!system&&device.Charging==true&&chargeKnown&&UiState.Recent(chargeTime.ToUniversalTime(),now,window);
             bool wiredCharging=charging&&(!String.IsNullOrEmpty(device.ChargingTwinId)||device.ChargingSource=="wired_twin"||device.ChargingSource=="wired");
-            return new BatteryView {Name=device.Name,Percent=device.Percent,Fresh=fresh,Charging=charging,WiredCharging=wiredCharging,ConfirmedAt=device.ConfirmedTime,Approximate=device.Approximate,Unconfirmed=device.Unconfirmed,SystemProvided=system,QueriedAt=device.QueryTime};
+            bool externalSpike=fresh&&!wiredCharging&&device.ExternalChargeSpike;
+            return new BatteryView {Name=device.Name,Percent=device.Percent,Fresh=fresh,Charging=charging,WiredCharging=wiredCharging,ConfirmedAt=device.ConfirmedTime,Approximate=device.Approximate||externalSpike,Unconfirmed=device.Unconfirmed,ExternalChargeSpike=externalSpike,SystemProvided=system,QueriedAt=device.QueryTime};
         }
         internal static string Subtitle(WirelessDevice device,BatteryView value) {
             if(!value.Fresh&&device.ConnectionState=="unconfirmed")return "连接待确认";
             if(device.ConnectionState=="disconnected")return value.Percent.HasValue&&!String.IsNullOrEmpty(value.TimeText)?"已断开 · 上次 "+value.TimeText:"设备已断开";
+            if(value.ExternalChargeSpike&&value.Fresh)return "外接充电中 · 电压虚高（拔线后更新真实电量）";
             if(value.SystemProvided&&value.Percent.HasValue)return "系统提供"+(String.IsNullOrEmpty(value.QueryText)?"":" · 最近查询 "+value.QueryText);
             if(value.Percent.HasValue&&!value.Fresh)return String.IsNullOrEmpty(value.TimeText)?"历史读数 · 时间未知":"上次确认 "+value.TimeText;
             return value.Fresh?device.Transport+" · 已连接":device.Online?"电量暂不可读":"连接待确认";

@@ -715,7 +715,7 @@ namespace AtkBatteryTray {
                 string transport = card.AudioOnly ? "audio" : card.NativeMouse || card.NativeHeadset ? "2.4 GHz" : (card.Device != null && !String.IsNullOrEmpty(card.Device.Transport) ? card.Device.Transport : "wireless");
                 string connState = card.AudioOnly ? "connected" : card.Device != null && !String.IsNullOrEmpty(card.Device.ConnectionState) ? card.Device.ConnectionState : (bv != null && bv.Fresh ? "connected" : "unknown");
                 bool online = card.AudioOnly ? true : card.Device != null ? card.Device.Online : (bv != null && bv.Fresh);
-                bool charging = hasBattery && bv != null && bv.Charging;
+                bool charging = hasBattery && bv != null && (bv.Charging || bv.ExternalChargeSpike);
                 int? pct = hasBattery && bv != null && bv.Percent.HasValue ? bv.Percent : (int?)null;
 
                 if (hasBattery && !String.IsNullOrEmpty(card.Id)) {
@@ -739,7 +739,7 @@ namespace AtkBatteryTray {
                         if (online && charging && (!hadPrev || !prev.Charging)) {
                             pendingEvents.Add(FormatMicroEventJson("charging_started", card.Id, state.Name, state.Kind, pct, true));
                         }
-                        if (online && pct.HasValue && pct.Value >= 100 && (!hadPrev || !prev.Percent.HasValue || prev.Percent.Value < 100)) {
+                        if (online && !(bv != null && bv.ExternalChargeSpike) && pct.HasValue && pct.Value >= 100 && (!hadPrev || !prev.Percent.HasValue || prev.Percent.Value < 100)) {
                             pendingEvents.Add(FormatMicroEventJson("battery_full", card.Id, state.Name, state.Kind, pct, charging));
                         }
                     }

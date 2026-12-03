@@ -18,6 +18,7 @@ namespace AtkBattery {
         public string DeviceKey;
         public int Percent;
         public bool Charging;
+        public bool ExternalChargeSpike;
         public int Millivolts;
         public string Product;
         public int? Cid;
