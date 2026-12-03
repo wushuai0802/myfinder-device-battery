@@ -411,29 +411,38 @@ namespace AtkBatteryTray {
     internal sealed class DesktopWidgetRenderer {
         internal static int ResolveEffectiveBackgroundOpacity(DesktopWidgetSettings cfg, bool expanded) {
             if (VisualDesign.HighContrast) return 100;
+            if (cfg != null && BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode) == "transparent") {
+                return expanded ? 86 : 0;
+            }
             int raw = cfg != null ? Math.Max(0, Math.Min(100, cfg.BackgroundOpacityPercent)) : 100;
             // Expanded interactive panel keeps a readable frosted backing even when collapsed widget is 0% transparent.
             return expanded ? Math.Max(82, raw) : raw;
         }
 
-        static void ResolveTransparentInk(ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, out Color fg, out Color muted, out Color halo, out bool useHalo) {
-            useHalo = !VisualDesign.HighContrast && bgOpacity <= 45;
-            if (!useHalo) {
+        static void ResolveTransparentInk(ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, BackdropSample backdrop, out Color fg, out Color muted, out Color halo, out bool useHalo) {
+            string surfaceMode = cfg != null ? BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode) : "card";
+            bool autoBlend = surfaceMode == "auto_blend" && bgOpacity > 0;
+            useHalo = !VisualDesign.HighContrast && (bgOpacity <= 45 || (autoBlend && backdrop != null && backdrop.IsHighVariance));
+            if (!useHalo && !autoBlend) {
                 fg = palette.Foreground;
                 muted = palette.Muted;
                 halo = Color.Transparent;
                 return;
             }
             string tone = DesktopWidgetGeometry.NormalizeTextTone(cfg != null ? cfg.TransparentTextTone : "auto");
-            bool lightInk = tone == "light" || (tone == "auto" && dark);
+            bool lightInk;
+            if (tone == "light") lightInk = true;
+            else if (tone == "dark") lightInk = false;
+            else if (backdrop != null) lightInk = backdrop.IsDarkBackdrop;
+            else lightInk = dark;
             if (lightInk) {
                 fg = Color.FromArgb(248, 250, 252);
                 muted = Color.FromArgb(224, 232, 240);
-                halo = Color.FromArgb(178, 8, 12, 20);
+                halo = useHalo ? Color.FromArgb(178, 8, 12, 20) : Color.Transparent;
             } else {
                 fg = Color.FromArgb(20, 24, 32);
                 muted = Color.FromArgb(52, 60, 74);
-                halo = Color.FromArgb(200, 255, 255, 255);
+                halo = useHalo ? Color.FromArgb(200, 255, 255, 255) : Color.Transparent;
             }
         }
 
@@ -465,7 +474,7 @@ namespace AtkBatteryTray {
             Paint(g, logicalSize, entries, palette, dark, cfg, expanded, edgeStripMode, hiddenEdgeTab, null, hit, false);
         }
 
-        internal static void Paint(Graphics g, SizeF logicalSize, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, bool expanded, bool edgeStripMode, bool hiddenEdgeTab, DesktopWidgetAudioState audio, DesktopWidgetExpandedHit hoverHit, bool tempUnlocked = false) {
+        internal static void Paint(Graphics g, SizeF logicalSize, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, bool expanded, bool edgeStripMode, bool hiddenEdgeTab, DesktopWidgetAudioState audio, DesktopWidgetExpandedHit hoverHit, bool tempUnlocked = false, BackdropSample backdrop = null, string semanticColorMode = null) {
             if (hiddenEdgeTab) {
                 string edge = DesktopWidgetGeometry.NormalizeEdge(cfg != null ? cfg.DockEdge : "right");
                 string hiddenStyle = DesktopWidgetGeometry.NormalizeHiddenStyle(cfg != null ? cfg.HiddenStyle : "handle");
@@ -474,6 +483,7 @@ namespace AtkBatteryTray {
             }
             int bgOpacity = ResolveEffectiveBackgroundOpacity(cfg, expanded);
             bool clickThrough = cfg != null && cfg.ClickThrough && !expanded && !tempUnlocked;
+            string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticColorMode ?? (DeviceSettings.Current != null ? DeviceSettings.Current.BatterySemanticColorMode : "neutral"));
             // Clip smoothly inside the rounded card surface during morph/spring frames so text never bleeds outside.
             float clipRadius = expanded ? 12f : (edgeStripMode || DesktopWidgetGeometry.NormalizeStyle(cfg != null ? cfg.Style : "capsule") != "rings" ? Math.Min(logicalSize.Height / 2f, 22f) : 12f);
             var clipRect = new RectangleF(0.5f, 0.5f, Math.Max(4f, logicalSize.Width - 1f), Math.Max(4f, logicalSize.Height - 1f));
@@ -482,12 +492,12 @@ namespace AtkBatteryTray {
                 using (var clipPath = VisualDesign.RoundRect(clipRect.X, clipRect.Y, clipRect.Width, clipRect.Height, Math.Max(2f, clipRadius))) {
                     g.SetClip(clipPath, CombineMode.Intersect);
                     if (expanded) {
-                        PaintExpanded(g, logicalSize, entries, audio, palette, dark, hoverHit, bgOpacity);
+                        PaintExpanded(g, logicalSize, entries, audio, palette, dark, hoverHit, bgOpacity, cfg, backdrop, semMode);
                     } else {
                         string style = edgeStripMode ? "strip" : DesktopWidgetGeometry.NormalizeStyle(cfg != null ? cfg.Style : "capsule");
-                        if (style == "rings") PaintRings(g, logicalSize, entries, palette, dark, cfg, bgOpacity, clickThrough, tempUnlocked);
-                        else if (style == "strip") PaintStrip(g, logicalSize, entries, palette, dark, cfg, bgOpacity, clickThrough, tempUnlocked);
-                        else PaintCapsule(g, logicalSize, entries, palette, dark, cfg, bgOpacity, clickThrough, tempUnlocked);
+                        if (style == "rings") PaintRings(g, logicalSize, entries, palette, dark, cfg, bgOpacity, clickThrough, tempUnlocked, backdrop, semMode);
+                        else if (style == "strip") PaintStrip(g, logicalSize, entries, palette, dark, cfg, bgOpacity, clickThrough, tempUnlocked, backdrop, semMode);
+                        else PaintCapsule(g, logicalSize, entries, palette, dark, cfg, bgOpacity, clickThrough, tempUnlocked, backdrop, semMode);
                     }
                 }
             } finally {
@@ -495,44 +505,32 @@ namespace AtkBatteryTray {
             }
         }
 
-        static void PaintSurface(Graphics g, SizeF size, float radius, ThemePalette palette, bool dark, int bgOpacityPercent, bool clickThrough, bool tempUnlocked) {
+        static void PaintSurface(Graphics g, SizeF size, float radius, ThemePalette palette, bool dark, int bgOpacityPercent, bool clickThrough, bool tempUnlocked, DesktopWidgetSettings cfg = null, BackdropSample backdrop = null, bool expanded = false) {
             var rect = new RectangleF(1.5f, 1.5f, Math.Max(4, size.Width - 3f), Math.Max(4, size.Height - 3f));
             int clampedBg = VisualDesign.HighContrast ? 100 : Math.Max(0, Math.Min(100, bgOpacityPercent));
-            if (clampedBg <= 0) {
+            string surfaceMode = cfg != null ? BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode) : "card";
+            if (clampedBg <= 0 || (!expanded && surfaceMode == "transparent" && !VisualDesign.HighContrast)) {
                 // True transparent background (0%): no card plate, shadow, or border.
                 // When unlocked (!clickThrough), an invisible alpha=1 hit-test film lets users drag/right-click anywhere inside the capsule.
                 if (!clickThrough) {
                     CompactRenderer.Fill(g, rect, Color.FromArgb(1, 0, 0, 0), radius);
                 }
+            } else if (!expanded && surfaceMode == "auto_blend" && !VisualDesign.HighContrast && backdrop != null) {
+                SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, "auto_blend", clampedBg, false);
+                MicroAnimationEngine.DrawPrecisionSurface(g, rect.X, rect.Y, rect.Width, rect.Height, radius, blend.PlateFill, blend.PlateBorder, blend.TopRim, true);
             } else {
                 float ratio = clampedBg / 100f;
-                if (!VisualDesign.HighContrast) {
-                    var shadow = new RectangleF(rect.X, rect.Y + 1f, rect.Width, rect.Height);
-                    int shadowA = (int)Math.Round((dark ? 115 : 68) * ratio);
-                    if (shadowA > 0) CompactRenderer.Fill(g, shadow, Color.FromArgb(shadowA, 0, 0, 0), radius);
-                }
                 int fillA = VisualDesign.HighContrast ? 255 : Math.Max(1, (int)Math.Round(255 * ratio));
-                CompactRenderer.Fill(g, rect, Color.FromArgb(fillA, palette.Card), radius);
-                if (!VisualDesign.HighContrast && dark) {
-                    int rimA = (int)Math.Round(26 * ratio);
-                    if (rimA > 0) {
-                        using (var inner = VisualDesign.RoundRect(rect.X + 1f, rect.Y + 1f, rect.Width - 2f, rect.Height - 2f, Math.Max(2f, radius - 1f)))
-                        using (var rim = new Pen(Color.FromArgb(rimA, 255, 255, 255), 1f)) {
-                            g.DrawPath(rim, inner);
-                        }
-                    }
-                }
+                Color flatCard = VisualDesign.HighContrast ? SystemColors.Window : (dark ? Color.FromArgb(fillA, 27, 29, 34) : Color.FromArgb(fillA, palette.Card));
                 Color borderColor = VisualDesign.HighContrast
                     ? palette.Foreground
                     : (dark
-                        ? Color.FromArgb((int)Math.Round(145 * ratio), 0, 0, 0)
-                        : Color.FromArgb((int)Math.Round(130 * ratio), palette.Border));
-                if (borderColor.A > 0) {
-                    using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
-                    using (var pen = new Pen(borderColor, 1f)) {
-                        g.DrawPath(pen, path);
-                    }
-                }
+                        ? Color.FromArgb((int)Math.Round(34 * ratio), 255, 255, 255)
+                        : Color.FromArgb((int)Math.Round(36 * ratio), 15, 23, 42));
+                Color topRim = VisualDesign.HighContrast
+                    ? Color.Transparent
+                    : (dark ? Color.FromArgb((int)Math.Round(24 * ratio), 255, 255, 255) : Color.FromArgb((int)Math.Round(210 * ratio), 255, 255, 255));
+                MicroAnimationEngine.DrawPrecisionSurface(g, rect.X, rect.Y, rect.Width, rect.Height, radius, flatCard, borderColor, topRim, true);
             }
             if (tempUnlocked) {
                 Color unlockRim = VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(205, palette.Accent);
@@ -907,11 +905,13 @@ namespace AtkBatteryTray {
             }
         }
 
-        static void PaintCapsule(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked) {
-            PaintSurface(g, size, Math.Max(2f, size.Height / 2f), palette, dark, bgOpacity, clickThrough, tempUnlocked);
+        static void PaintCapsule(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked, BackdropSample backdrop, string semanticMode) {
+            PaintSurface(g, size, Math.Max(2f, size.Height / 2f), palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, false);
             if (size.Width < 36f || size.Height < 16f) return;
             Color inkFg, inkMuted, halo; bool useHalo;
-            ResolveTransparentInk(palette, dark, cfg, bgOpacity, out inkFg, out inkMuted, out halo, out useHalo);
+            ResolveTransparentInk(palette, dark, cfg, bgOpacity, backdrop, out inkFg, out inkMuted, out halo, out useHalo);
+            bool lightText = inkFg.R > 128;
+            var flatPal = MicroAnimPalette.For(lightText);
             if (entries.Count == 0) {
                 DrawContrastLabel(g, "无设备", new RectangleF(6, 0, Math.Max(4f, size.Width - 12), size.Height), 12f, false, inkMuted, StringAlignment.Center, useHalo, halo);
                 return;
@@ -923,17 +923,18 @@ namespace AtkBatteryTray {
                 var e = entries[i];
                 float x = padX + i * itemW;
                 if (i > 0 && bgOpacity > 0) {
-                    int sepA = (int)Math.Round((dark ? 55 : 45) * (bgOpacity / 100f));
+                    int sepA = (int)Math.Round((lightText ? 55 : 45) * (bgOpacity / 100f));
                     if (sepA > 0) using (var pen = new Pen(Color.FromArgb(sepA, palette.Border), 1f)) g.DrawLine(pen, x, 8f, x, Math.Max(9f, size.Height - 8f));
                 }
                 bool charging = e.Fresh && e.Charging;
-                Color level = charging ? palette.Charging : (e.Percent.HasValue && e.Fresh ? ThemePalette.LevelColor(e.Percent, dark) : inkMuted);
+                var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, lightText);
+                Color level = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge;
                 float ringSize = Math.Min(VisualDesign.LargeFont ? 22f : 20f, Math.Max(6f, size.Height - 8f));
                 var ring = new RectangleF(x + 4f, (size.Height - ringSize) / 2f, ringSize, ringSize);
                 if (useHalo && halo.A > 0) {
                     using (var haloPen = new Pen(Color.FromArgb(Math.Max(60, halo.A / 2), halo), 3.6f)) g.DrawEllipse(haloPen, ring);
                 }
-                Color trackColor = useHalo ? Color.FromArgb(115, inkFg) : palette.Track;
+                Color trackColor = useHalo ? Color.FromArgb(115, inkFg) : flatPal.Track;
                 using (var trackPen = new Pen(trackColor, 2.2f)) g.DrawEllipse(trackPen, ring);
                 if (e.Percent.HasValue) {
                     float sweep = 360f * Math.Max(0, Math.Min(100, e.Percent.Value)) / 100f;
@@ -942,7 +943,7 @@ namespace AtkBatteryTray {
                     }
                 }
                 float symSize = Math.Min(VisualDesign.LargeFont ? 11f : 10f, Math.Max(4f, ringSize * 0.5f));
-                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(ring.X + (ring.Width - symSize) / 2f, ring.Y + (ring.Height - symSize) / 2f, symSize, symSize), charging ? level : (e.Low ? level : inkFg), useHalo, halo);
+                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(ring.X + (ring.Width - symSize) / 2f, ring.Y + (ring.Height - symSize) / 2f, symSize, symSize), charging || sem.Low ? level : inkFg, useHalo, halo);
 
                 string txt = e.Percent.HasValue ? (e.Percent.Value + "%") : "--";
                 float labelX = ring.Right + 3f;
@@ -950,19 +951,21 @@ namespace AtkBatteryTray {
                 if (charging && labelW >= 24f) {
                     float boltW = 8f;
                     float boltH = 9.5f;
-                    DrawContrastSymbol(g, "bolt", new RectangleF(labelX, (size.Height - boltH) / 2f, boltW, boltH), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging, useHalo, halo);
-                    DrawContrastLabel(g, txt, new RectangleF(labelX + boltW, 0, Math.Max(12f, labelW - boltW), size.Height), VisualDesign.LargeFont ? 12.5f : 11.5f, true, VisualDesign.HighContrast ? SystemColors.WindowText : level, StringAlignment.Center, useHalo, halo);
+                    DrawContrastSymbol(g, "bolt", new RectangleF(labelX, (size.Height - boltH) / 2f, boltW, boltH), level, useHalo, halo);
+                    DrawContrastLabel(g, txt, new RectangleF(labelX + boltW, 0, Math.Max(12f, labelW - boltW), size.Height), VisualDesign.LargeFont ? 12.5f : 11.5f, true, sem.Text, StringAlignment.Center, useHalo, halo);
                 } else {
-                    DrawContrastLabel(g, txt, new RectangleF(labelX, 0, labelW, size.Height), VisualDesign.LargeFont ? 13f : 12f, true, charging ? level : (e.Low ? level : inkFg), StringAlignment.Center, useHalo, halo);
+                    DrawContrastLabel(g, txt, new RectangleF(labelX, 0, labelW, size.Height), VisualDesign.LargeFont ? 13f : 12f, true, charging || sem.Low ? sem.Text : inkFg, StringAlignment.Center, useHalo, halo);
                 }
             }
         }
 
-        static void PaintRings(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked) {
-            PaintSurface(g, size, 12f, palette, dark, bgOpacity, clickThrough, tempUnlocked);
+        static void PaintRings(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked, BackdropSample backdrop, string semanticMode) {
+            PaintSurface(g, size, 12f, palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, false);
             if (size.Width < 28f || size.Height < 20f) return;
             Color inkFg, inkMuted, halo; bool useHalo;
-            ResolveTransparentInk(palette, dark, cfg, bgOpacity, out inkFg, out inkMuted, out halo, out useHalo);
+            ResolveTransparentInk(palette, dark, cfg, bgOpacity, backdrop, out inkFg, out inkMuted, out halo, out useHalo);
+            bool lightText = inkFg.R > 128;
+            var flatPal = MicroAnimPalette.For(lightText);
             if (entries.Count == 0) {
                 DrawContrastLabel(g, "—", new RectangleF(0, 0, size.Width, size.Height), 13f, false, inkMuted, StringAlignment.Center, useHalo, halo);
                 return;
@@ -978,11 +981,12 @@ namespace AtkBatteryTray {
                 float cy = (size.Height - ringSize) / 2f;
                 var ring = new RectangleF(cx, cy, ringSize, ringSize);
                 bool charging = e.Fresh && e.Charging;
-                Color level = charging ? palette.Charging : (e.Percent.HasValue && e.Fresh ? ThemePalette.LevelColor(e.Percent, dark) : inkMuted);
+                var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, lightText);
+                Color level = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge;
                 if (useHalo && halo.A > 0) {
                     using (var haloPen = new Pen(Color.FromArgb(Math.Max(60, halo.A / 2), halo), 4.4f)) g.DrawEllipse(haloPen, ring);
                 }
-                Color trackColor = useHalo ? Color.FromArgb(115, inkFg) : palette.Track;
+                Color trackColor = useHalo ? Color.FromArgb(115, inkFg) : flatPal.Track;
                 using (var trackPen = new Pen(trackColor, 3f)) g.DrawEllipse(trackPen, ring);
                 if (e.Percent.HasValue) {
                     float sweep = 360f * Math.Max(0, Math.Min(100, e.Percent.Value)) / 100f;
@@ -991,24 +995,24 @@ namespace AtkBatteryTray {
                     }
                 }
                 string digits = e.Percent.HasValue ? e.Percent.Value.ToString() : "--";
-                DrawContrastLabel(g, digits, ring, VisualDesign.LargeFont ? 12f : 10.5f, true, charging ? level : (e.Low ? level : inkFg), StringAlignment.Center, useHalo, halo);
+                DrawContrastLabel(g, digits, ring, VisualDesign.LargeFont ? 12f : 10.5f, true, charging || sem.Low ? sem.Text : inkFg, StringAlignment.Center, useHalo, halo);
                 if (charging && ringSize >= 18f) {
                     float badgeSize = 11f;
                     var badge = new RectangleF(ring.Right - badgeSize + 1.5f, ring.Top - 1.5f, badgeSize, badgeSize);
                     if (bgOpacity > 0 || VisualDesign.HighContrast) {
-                        Color badgeBg = VisualDesign.HighContrast ? SystemColors.Window : Color.FromArgb(Math.Max(180, (int)Math.Round(255 * bgOpacity / 100f)), palette.Card);
+                        Color badgeBg = VisualDesign.HighContrast ? SystemColors.Window : Color.FromArgb(Math.Max(180, (int)Math.Round(255 * bgOpacity / 100f)), flatPal.SurfaceSub);
                         using (var bb = new SolidBrush(badgeBg)) g.FillEllipse(bb, badge);
                     }
-                    DrawContrastSymbol(g, "bolt", new RectangleF(badge.X + 2f, badge.Y + 1.2f, 7f, 8.5f), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging, useHalo, halo);
+                    DrawContrastSymbol(g, "bolt", new RectangleF(badge.X + 2f, badge.Y + 1.2f, 7f, 8.5f), level, useHalo, halo);
                 }
             }
         }
 
-        static void PaintStrip(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked) {
-            PaintSurface(g, size, Math.Max(2f, size.Height / 2f), palette, dark, bgOpacity, clickThrough, tempUnlocked);
+        static void PaintStrip(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked, BackdropSample backdrop, string semanticMode) {
+            PaintSurface(g, size, Math.Max(2f, size.Height / 2f), palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, false);
             if (size.Width < 36f || size.Height < 14f) return;
             Color inkFg, inkMuted, halo; bool useHalo;
-            ResolveTransparentInk(palette, dark, cfg, bgOpacity, out inkFg, out inkMuted, out halo, out useHalo);
+            ResolveTransparentInk(palette, dark, cfg, bgOpacity, backdrop, out inkFg, out inkMuted, out halo, out useHalo);
             if (entries.Count == 0) {
                 DrawContrastLabel(g, "MyFinder", new RectangleF(6, 0, Math.Max(4f, size.Width - 12), size.Height), 11f, false, inkMuted, StringAlignment.Center, useHalo, halo);
                 return;
@@ -1129,12 +1133,14 @@ namespace AtkBatteryTray {
             }
         }
 
-        static void PaintExpanded(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, DesktopWidgetAudioState audio, ThemePalette palette, bool dark, DesktopWidgetExpandedHit hoverHit, int bgOpacity) {
-            PaintSurface(g, size, 12f, palette, dark, bgOpacity, false, false);
+        static void PaintExpanded(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, DesktopWidgetAudioState audio, ThemePalette palette, bool dark, DesktopWidgetExpandedHit hoverHit, int bgOpacity, DesktopWidgetSettings cfg, BackdropSample backdrop, string semanticMode) {
+            PaintSurface(g, size, 12f, palette, dark, bgOpacity, false, false, cfg, backdrop, true);
             if (size.Width < 140f || size.Height < 64f) return;
             var layout = DesktopWidgetExpandedLayout.Build(entries, audio, VisualDesign.LargeFont);
             int headerH = (int)layout.HeaderRect.Height;
             int baseRowH = VisualDesign.LargeFont ? 50 : 44;
+            var flatPal = MicroAnimPalette.For(dark);
+            string flatStyle = DeviceSettings.Current != null ? MicroAnimationEngine.NormalizeStyle(DeviceSettings.Current.TaskbarOverlayStyle) : "native";
 
             CompactRenderer.DrawLabel(g, "外设电量", new RectangleF(14, 6, Math.Max(20f, size.Width - 80), headerH - 4), 13f, true, palette.Foreground, StringAlignment.Near);
             CompactRenderer.DrawLabel(g, "点击收起", new RectangleF(Math.Max(14f, size.Width - 78), 6, 66, headerH - 4), 11f, false, palette.Muted, StringAlignment.Far);
@@ -1150,10 +1156,11 @@ namespace AtkBatteryTray {
                         CompactRenderer.Fill(g, rowRect, palette.RaisedSurface, 8f);
                     }
                     bool charging = e.Fresh && e.Charging;
-                    Color level = charging ? palette.Charging : (e.Percent.HasValue && e.Fresh ? ThemePalette.LevelColor(e.Percent, dark) : palette.Muted);
+                    var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, dark);
+                    Color level = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge;
                     var tile = new RectangleF(rowRect.X + 6, rowRect.Y + (baseRowH - 2 - 28) / 2f, 28, 28);
-                    CompactRenderer.Fill(g, tile, charging && !VisualDesign.HighContrast ? ThemePalette.Blend(palette.RaisedSurface, palette.Charging, dark ? 30 : 20) : palette.RaisedSurface, 7f);
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), charging ? level : (e.Low ? level : palette.Foreground));
+                    CompactRenderer.Fill(g, tile, charging && !VisualDesign.HighContrast ? ThemePalette.Blend(palette.RaisedSurface, level, dark ? 24 : 16) : palette.RaisedSurface, 7f);
+                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), charging || sem.Low ? level : palette.Foreground);
 
                     float nameW = Math.Max(16f, rowRect.Width - (charging ? 114 : 104));
                     CompactRenderer.DrawLabel(g, e.Name, new RectangleF(tile.Right + 8, rowRect.Y + 5, nameW, 18), 12.5f, true, palette.Foreground, StringAlignment.Near);
@@ -1162,14 +1169,22 @@ namespace AtkBatteryTray {
                     string pct = e.Percent.HasValue ? e.Percent.Value + "%" : "—";
                     if (charging) {
                         float pctW = pct.Length >= 4 ? 38f : (pct.Length == 3 ? 31f : 23f);
-                        CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(rowRect.Right - 8 - pctW - 10f, rowRect.Y + 9f, 9f, 10.5f), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                        MicroAnimationEngine.DrawFlatBolt(g, rowRect.Right - 8 - pctW - 5.5f, rowRect.Y + 14f, 9.5f, level);
                     }
-                    CompactRenderer.DrawLabel(g, pct, new RectangleF(rowRect.Right - 62, rowRect.Y + 5, 54, 19), 14f, true, level, StringAlignment.Far);
-                    var bar = new RectangleF(rowRect.Right - 54, rowRect.Y + 29, 46, 3);
-                    CompactRenderer.Fill(g, bar, palette.Track, 1.5f);
-                    if (e.Percent.HasValue) {
-                        float fw = bar.Width * Math.Max(0, Math.Min(100, e.Percent.Value)) / 100f;
-                        if (fw > 0) CompactRenderer.Fill(g, new RectangleF(bar.X, bar.Y, fw, bar.Height), level, 1.5f);
+                    if (flatStyle == "matrix") {
+                        MicroAnimationEngine.DrawMonospaceLabel(g, pct, new RectangleF(rowRect.Right - 62, rowRect.Y + 5, 54, 19), 13.5f, true, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Text, StringAlignment.Far);
+                    } else {
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(rowRect.Right - 62, rowRect.Y + 5, 54, 19), 14f, true, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Text, StringAlignment.Far);
+                    }
+                    var bar = new RectangleF(rowRect.Right - 54, rowRect.Y + 29, 46, flatStyle == "matrix" ? 4f : 2.5f);
+                    if (flatStyle == "matrix") {
+                        MicroAnimationEngine.DrawPrecisionTicks(g, bar.X, bar.Y, bar.Width, bar.Height, e.Percent ?? 0, 8, level, flatPal.Track, false, 0, 1f);
+                    } else {
+                        CompactRenderer.Fill(g, bar, palette.Track, 1.25f);
+                        if (e.Percent.HasValue) {
+                            float fw = bar.Width * Math.Max(0, Math.Min(100, e.Percent.Value)) / 100f;
+                            if (fw > 0) CompactRenderer.Fill(g, new RectangleF(bar.X, bar.Y, fw, bar.Height), level, 1.25f);
+                        }
                     }
 
                     // Inline DPI quick-switch pills for writable mice
@@ -1350,6 +1365,9 @@ namespace AtkBatteryTray {
         float currentDpiScale = 1f;
         DesktopWidgetExpandedHit hoverHit = DesktopWidgetExpandedHit.Empty;
         string lastRenderSignature;
+        readonly BackdropSampleDebouncer backdropDebouncer = new BackdropSampleDebouncer();
+        BackdropSample currentBackdrop;
+        Point lastBackdropPos;
         List<DesktopWidgetEntry> cachedEntries = new List<DesktopWidgetEntry>();
         DesktopWidgetAudioState cachedAudio = new DesktopWidgetAudioState();
 
@@ -1994,14 +2012,27 @@ namespace AtkBatteryTray {
             ComputeTargetState(out cfg, out dark, out palette, out hiddenTab, out stripMode, out workArea, out targetLogical, out physPos, out alpha);
             var physSize = LayeredSurface.ComputePhysicalSize(targetLogical, currentDpiScale);
 
+            DateTime nowUtc = DateTime.UtcNow;
+            bool needBackdrop = currentBackdrop == null || backdropDebouncer.TryConsume(nowUtc);
+            if (!needBackdrop && lastBackdropPos != physPos) {
+                lastBackdropPos = physPos;
+                backdropDebouncer.Request(nowUtc);
+            }
+            if (needBackdrop) {
+                lastBackdropPos = physPos;
+                bool? prevDark = currentBackdrop != null ? (bool?)currentBackdrop.IsDarkBackdrop : null;
+                currentBackdrop = BackdropColorSampler.SampleAdjacentStrip(new Rectangle(physPos, physSize), workArea, false, dark, prevDark);
+            }
+
             string sig = BuildRenderSignature(cfg, dark, hiddenTab, stripMode, physPos, physSize);
             if (!force && sig == lastRenderSignature) return;
             lastRenderSignature = sig;
 
             // UpdateLayeredWindow atomically commits physical position, size and alpha.
             // Avoid redundant WinForms Location/Size writes that can trigger double-DPI scaling.
+            string semMode = DeviceSettings.Current != null ? DeviceSettings.Current.BatterySemanticColorMode : "neutral";
             surface.Commit(Handle, physPos, targetLogical, currentDpiScale, alpha, delegate(Graphics g, SizeF sz) {
-                DesktopWidgetRenderer.Paint(g, sz, cachedEntries, palette, dark, cfg, expanded, stripMode, hiddenTab, cachedAudio, hoverHit, tempUnlockActive);
+                DesktopWidgetRenderer.Paint(g, sz, cachedEntries, palette, dark, cfg, expanded, stripMode, hiddenTab, cachedAudio, hoverHit, tempUnlockActive, currentBackdrop, semMode);
             });
             logicalSize = targetLogical;
             currentPhysicalPos = physPos;
@@ -2012,8 +2043,8 @@ namespace AtkBatteryTray {
 
         string BuildRenderSignature(DesktopWidgetSettings cfg, bool dark, bool hiddenTab, bool stripMode, Point pos, Size size) {
             var sb = new StringBuilder();
-            sb.Append(dark).Append('|').Append(DeviceSettings.Current.ThemeStyle).Append('|').Append(VisualDesign.LargeFont).Append('|').Append(VisualDesign.HighContrast).Append('|');
-            sb.Append(cfg.Style).Append('|').Append(cfg.DockEdge).Append('|').Append(cfg.HiddenStyle).Append('|').Append(cfg.OpacityPercent).Append('|').Append(cfg.BackgroundOpacityPercent).Append('|').Append(cfg.ClickThrough).Append('|').Append(cfg.TransparentTextTone ?? "").Append('|').Append(tempUnlockActive).Append('|').Append(expanded).Append('|').Append(hiddenTab).Append('|').Append(stripMode).Append('|');
+            sb.Append(dark).Append('|').Append(DeviceSettings.Current.ThemeStyle).Append('|').Append(DeviceSettings.Current.TaskbarOverlayStyle).Append('|').Append(DeviceSettings.Current.BatterySemanticColorMode).Append('|').Append(VisualDesign.LargeFont).Append('|').Append(VisualDesign.HighContrast).Append('|');
+            sb.Append(cfg.Style).Append('|').Append(cfg.SurfaceMode).Append('|').Append(cfg.DockEdge).Append('|').Append(cfg.HiddenStyle).Append('|').Append(cfg.OpacityPercent).Append('|').Append(cfg.BackgroundOpacityPercent).Append('|').Append(cfg.ClickThrough).Append('|').Append(cfg.TransparentTextTone ?? "").Append('|').Append(currentBackdrop != null ? currentBackdrop.AverageColor.ToArgb() : 0).Append(':').Append(currentBackdrop != null && currentBackdrop.IsHighVariance).Append('|').Append(tempUnlockActive).Append('|').Append(expanded).Append('|').Append(hiddenTab).Append('|').Append(stripMode).Append('|');
             sb.Append((int)hoverHit.Kind).Append(':').Append(hoverHit.RowIndex).Append(':').Append(hoverHit.StageIndex).Append('|').Append(pos.X).Append(',').Append(pos.Y).Append('|').Append(size.Width).Append('x').Append(size.Height).Append('|');
             foreach (var e in cachedEntries) {
                 sb.Append(e.Id).Append(':').Append(e.Name).Append(':').Append(e.Subtitle ?? "").Append(':').Append(e.Percent).Append(':').Append(e.Fresh).Append(':').Append(e.Charging).Append(':').Append(e.WiredCharging).Append(':')
@@ -2055,7 +2086,8 @@ namespace AtkBatteryTray {
                 m.Result = new IntPtr(3); // MA_NOACTIVATE
                 return;
             }
-            if (m.Msg == 0x007E || m.Msg == 0x02E0 || m.Msg == 0x0218) { // WM_DISPLAYCHANGE / WM_DPICHANGED / WM_POWERBROADCAST
+            if (m.Msg == 0x007E || m.Msg == 0x02E0 || m.Msg == 0x0218 || m.Msg == BackdropColorSampler.WmDwmColorizationColorChanged || m.Msg == BackdropColorSampler.WmThemeChanged) {
+                backdropDebouncer.Request(DateTime.UtcNow);
                 if (m.Msg == 0x02E0) {
                     m.Result = IntPtr.Zero;
                     if (!dragging) { StopAnimation(); lastRenderSignature = null; RenderNow(true); SyncHoverWatch(); }
@@ -2094,7 +2126,11 @@ namespace AtkBatteryTray {
 
         protected override void OnVisibleChanged(EventArgs e) {
             base.OnVisibleChanged(e);
-            if (!Visible) ClearWidgetTip();
+            if (!Visible) {
+                StopAnimation();
+                backdropDebouncer.Cancel();
+                ClearWidgetTip();
+            }
         }
 
         protected override void OnMouseLeave(EventArgs e) {

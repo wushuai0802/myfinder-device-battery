@@ -1,0 +1,934 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+
+namespace AtkBatteryTray {
+    internal enum MicroAnimEventType {
+        None = 0,
+        Charge = 1,
+        FirstAdapt = 2,
+        FullCharge = 3
+    }
+
+    internal sealed class MicroAnimSlot {
+        internal string Id;
+        internal string Name;
+        internal string ShortName;
+        internal string Kind;
+        internal int? Percent;
+        internal bool Fresh;
+        internal bool Charging;
+        internal bool WiredCharging;
+        internal bool Low;
+        internal bool Present = true;
+        internal float Weight = 1f;
+        internal float WeightVel;
+        internal float Alpha = 1f;
+        internal float Pulse;
+    }
+
+    internal sealed class MicroAnimPalette {
+        internal Color Surface;
+        internal Color SurfaceSub;
+        internal Color Border;
+        internal Color ChargeBorder;
+        internal Color MonoBorder;
+        internal Color NewBorder;
+        internal Color TopRim;
+        internal Color Divider;
+        internal Color RowDivider;
+        internal Color Foreground;
+        internal Color ForegroundSoft;
+        internal Color Muted;
+        internal Color Track;
+        internal Color Charge;
+        internal Color ChargeTint;
+        internal Color MonoTint;
+        internal Color Healthy;
+        internal Color Warn;
+        internal Color Critical;
+        internal Color NewTagBg;
+        internal Color NewTagFg;
+        internal Color SpotTint;
+        internal Color CheckStroke;
+
+        internal static MicroAnimPalette For(bool dark) {
+            if (dark) {
+                return new MicroAnimPalette {
+                    Surface = Color.FromArgb(255, 35, 37, 43),          // #23252B
+                    SurfaceSub = Color.FromArgb(255, 27, 29, 34),       // #1B1D22
+                    Border = Color.FromArgb(34, 255, 255, 255),
+                    ChargeBorder = Color.FromArgb(112, 52, 211, 153),
+                    MonoBorder = Color.FromArgb(72, 255, 255, 255),
+                    NewBorder = Color.FromArgb(108, 125, 211, 252),
+                    TopRim = Color.FromArgb(24, 255, 255, 255),
+                    Divider = Color.FromArgb(26, 255, 255, 255),
+                    RowDivider = Color.FromArgb(14, 255, 255, 255),
+                    Foreground = Color.FromArgb(255, 243, 244, 246),    // #F3F4F6
+                    ForegroundSoft = Color.FromArgb(255, 209, 213, 219),// #D1D5DB
+                    Muted = Color.FromArgb(255, 142, 148, 160),         // #8E94A0
+                    Track = Color.FromArgb(32, 255, 255, 255),
+                    Charge = Color.FromArgb(255, 52, 211, 153),         // #34D399
+                    ChargeTint = Color.FromArgb(18, 52, 211, 153),
+                    MonoTint = Color.FromArgb(14, 255, 255, 255),
+                    Healthy = Color.FromArgb(255, 61, 212, 135),        // #3DD487
+                    Warn = Color.FromArgb(255, 234, 179, 72),           // #EAB348
+                    Critical = Color.FromArgb(255, 248, 113, 113),      // #F87171
+                    NewTagBg = Color.FromArgb(38, 125, 211, 252),
+                    NewTagFg = Color.FromArgb(255, 125, 211, 252),      // #7DD3FC
+                    SpotTint = Color.FromArgb(12, 255, 255, 255),
+                    CheckStroke = Color.FromArgb(255, 13, 14, 17)
+                };
+            }
+            return new MicroAnimPalette {
+                Surface = Color.FromArgb(255, 255, 255, 255),           // #FFFFFF
+                SurfaceSub = Color.FromArgb(255, 255, 255, 255),
+                Border = Color.FromArgb(31, 15, 23, 42),
+                ChargeBorder = Color.FromArgb(98, 21, 128, 61),
+                MonoBorder = Color.FromArgb(72, 15, 23, 42),
+                NewBorder = Color.FromArgb(98, 2, 132, 199),
+                TopRim = Color.FromArgb(217, 255, 255, 255),
+                Divider = Color.FromArgb(26, 15, 23, 42),
+                RowDivider = Color.FromArgb(16, 15, 23, 42),
+                Foreground = Color.FromArgb(255, 20, 23, 31),           // #14171F
+                ForegroundSoft = Color.FromArgb(255, 63, 70, 84),       // #3F4654
+                Muted = Color.FromArgb(255, 102, 112, 133),             // #667085
+                Track = Color.FromArgb(26, 15, 23, 42),
+                Charge = Color.FromArgb(255, 21, 128, 61),              // #15803D
+                ChargeTint = Color.FromArgb(17, 21, 128, 61),
+                MonoTint = Color.FromArgb(12, 15, 23, 42),
+                Healthy = Color.FromArgb(255, 26, 138, 80),             // #1A8A50
+                Warn = Color.FromArgb(255, 180, 105, 14),               // #B4690E
+                Critical = Color.FromArgb(255, 201, 42, 34),            // #C92A22
+                NewTagBg = Color.FromArgb(28, 2, 132, 199),
+                NewTagFg = Color.FromArgb(255, 3, 105, 161),            // #0369A1
+                SpotTint = Color.FromArgb(10, 15, 23, 42),
+                CheckStroke = Color.FromArgb(255, 255, 255, 255)
+            };
+        }
+    }
+
+    internal struct SemanticDeviceColors {
+        internal Color Icon;
+        internal Color Text;
+        internal Color Gauge;
+        internal bool Low;
+    }
+
+    // Pure flat precision GDI+ micro-animation engine (v7.2 approved spec):
+    // - 3 geometric flat styles: native / matrix / ring
+    // - 3 unified semantic color policies: neutral / tricolor / mono
+    // - Critically damped SmoothDamp (zeta >= 1.0, guaranteed zero overshoot)
+    // - Continuous gap weighting on connect/disconnect (zero 6px snap)
+    // - Zero font scaling during layer cross-fade (opacity + 2.5px gentle slide)
+    // - C-infinity cosine breathing & smooth RGBA border interpolation
+    // - Strictly event-driven: 0% idle CPU once settled.
+    internal static class MicroAnimationEngine {
+        internal static readonly string[] StyleKeys = { "native", "matrix", "ring" };
+        internal static readonly string[] StyleNames = { "极简细条", "精密刻度", "极简微环" };
+        internal static readonly string[] SemanticModeKeys = { "neutral", "tricolor", "mono" };
+        internal static readonly string[] SemanticModeNames = { "中性静谧", "经典三色", "极简单色" };
+
+        static readonly float[] MotePhases = { 0.00f, 0.25f, 0.50f, 0.75f };
+        static readonly float[] MoteSpeeds = { 0.78f, 0.92f, 0.84f, 0.98f };
+        static readonly float[] MoteRadii = { 1.15f, 1.00f, 1.20f, 0.95f };
+
+        internal static string NormalizeStyle(string raw) {
+            if (String.Equals(raw, "matrix", StringComparison.OrdinalIgnoreCase)) return "matrix";
+            if (String.Equals(raw, "ring", StringComparison.OrdinalIgnoreCase)) return "ring";
+            return "native";
+        }
+
+        internal static string NormalizeSemanticMode(string raw) {
+            if (String.Equals(raw, "tricolor", StringComparison.OrdinalIgnoreCase)) return "tricolor";
+            if (String.Equals(raw, "mono", StringComparison.OrdinalIgnoreCase)) return "mono";
+            return "neutral";
+        }
+
+        internal static float SmoothTimeForStyle(string style) {
+            string s = NormalizeStyle(style);
+            if (s == "matrix") return 0.12f;
+            if (s == "ring") return 0.165f;
+            return 0.145f;
+        }
+
+        internal static float PillRadiusForStyle(string style) {
+            string s = NormalizeStyle(style);
+            if (s == "matrix") return 3f;
+            if (s == "ring") return 15f;
+            return 7f;
+        }
+
+        internal static float WidgetRadiusForStyle(string style) {
+            string s = NormalizeStyle(style);
+            if (s == "matrix") return 6f;
+            if (s == "ring") return 14f;
+            return 10f;
+        }
+
+        internal static float Clamp01(float v) {
+            return v < 0f ? 0f : (v > 1f ? 1f : v);
+        }
+
+        internal static float EaseInOutSine(float t) {
+            float c = Clamp01(t);
+            return -(float)(Math.Cos(Math.PI * c) - 1.0) * 0.5f;
+        }
+
+        internal static float EaseOutCubic(float t) {
+            float u = 1f - Clamp01(t);
+            return 1f - u * u * u;
+        }
+
+        // C-infinity smooth cosine wave in [0, 1] — zero V-cusp twitch.
+        internal static float SmoothWave01(double radians) {
+            return (float)(0.5 - 0.5 * Math.Cos(radians));
+        }
+
+        // Analytical critically-damped SmoothDamp (Game Programming Gems 4, zeta >= 1.0):
+        // guaranteed monotonic convergence with zero overshoot and zero micro-wobble.
+        internal static float SmoothDamp(float current, float target, ref float velocity, float smoothTime, float dt) {
+            if (Single.IsNaN(target) || Single.IsInfinity(target)) {
+                velocity = 0f;
+                return (Single.IsNaN(current) || Single.IsInfinity(current)) ? 0f : current;
+            }
+            if (Single.IsNaN(current) || Single.IsInfinity(current)) {
+                velocity = 0f;
+                return target;
+            }
+            if (Single.IsNaN(velocity) || Single.IsInfinity(velocity)) velocity = 0f;
+            float st = (Single.IsNaN(smoothTime) || Single.IsInfinity(smoothTime)) ? 0.145f : Math.Max(0.01f, smoothTime);
+            float safeDt = (Single.IsNaN(dt) || Single.IsInfinity(dt)) ? 0.016f : Math.Max(0.0001f, Math.Min(0.05f, dt));
+            float omega = 2.0f / st;
+            float x = omega * safeDt;
+            float exp = 1.0f / (1.0f + x + 0.48f * x * x + 0.235f * x * x * x);
+            float change = current - target;
+            float temp = (velocity + omega * change) * safeDt;
+            float nextVel = (velocity - omega * temp) * exp;
+            float nextVal = target + (change + temp) * exp;
+            if (Single.IsNaN(nextVal) || Single.IsInfinity(nextVal) || Single.IsNaN(nextVel) || Single.IsInfinity(nextVel)) {
+                velocity = 0f;
+                return target;
+            }
+            if ((target - current > 0f) == (nextVal > target)) {
+                nextVal = target;
+                nextVel = 0f;
+            }
+            if (Math.Abs(target - nextVal) < 0.0005f && Math.Abs(nextVel) < 0.005f) {
+                velocity = 0f;
+                return target;
+            }
+            velocity = nextVel;
+            return nextVal;
+        }
+
+        internal static Color LerpColor(Color a, Color b, float t) {
+            float k = Clamp01(t);
+            return Color.FromArgb(
+                Math.Max(0, Math.Min(255, (int)Math.Round(a.A + (b.A - a.A) * k))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(a.R + (b.R - a.R) * k))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(a.G + (b.G - a.G) * k))),
+                Math.Max(0, Math.Min(255, (int)Math.Round(a.B + (b.B - a.B) * k))));
+        }
+
+        internal static Color WithAlpha(Color c, float alphaScale) {
+            int a = Math.Max(0, Math.Min(255, (int)Math.Round(c.A * Clamp01(alphaScale))));
+            return Color.FromArgb(a, c.R, c.G, c.B);
+        }
+
+        internal static Color ChargeInk(MicroAnimPalette pal, string semanticMode, bool dark) {
+            if (VisualDesign.HighContrast) return SystemColors.WindowText;
+            if (NormalizeSemanticMode(semanticMode) == "mono") {
+                return dark ? Color.White : Color.FromArgb(17, 24, 39);
+            }
+            return pal.Charge;
+        }
+
+        internal static SemanticDeviceColors ResolveSemantics(int? percent, bool fresh, bool charging, string semanticMode, MicroAnimPalette pal, bool dark) {
+            if (VisualDesign.HighContrast) {
+                return new SemanticDeviceColors {
+                    Icon = SystemColors.WindowText,
+                    Text = SystemColors.WindowText,
+                    Gauge = SystemColors.WindowText,
+                    Low = false
+                };
+            }
+            if (!fresh) {
+                return new SemanticDeviceColors {
+                    Icon = pal.Muted,
+                    Text = pal.Muted,
+                    Gauge = pal.Muted,
+                    Low = false
+                };
+            }
+            string mode = NormalizeSemanticMode(semanticMode);
+            if (charging) {
+                Color ci = ChargeInk(pal, mode, dark);
+                return new SemanticDeviceColors { Icon = ci, Text = ci, Gauge = ci, Low = false };
+            }
+            if (!percent.HasValue) {
+                return new SemanticDeviceColors { Icon = pal.Muted, Text = pal.Muted, Gauge = pal.Muted, Low = false };
+            }
+            int pct = percent.Value;
+            if (pct <= 15) {
+                return new SemanticDeviceColors { Icon = pal.Critical, Text = pal.Critical, Gauge = pal.Critical, Low = true };
+            }
+            if (mode == "mono") {
+                return new SemanticDeviceColors {
+                    Icon = pal.ForegroundSoft,
+                    Text = pal.Foreground,
+                    Gauge = dark ? Color.FromArgb(180, 186, 196) : Color.FromArgb(75, 85, 99),
+                    Low = false
+                };
+            }
+            if (mode == "tricolor") {
+                Color lvl = ThemePalette.LevelColor(pct, dark);
+                return new SemanticDeviceColors {
+                    Icon = pal.ForegroundSoft,
+                    Text = lvl,
+                    Gauge = lvl,
+                    Low = pct < 20
+                };
+            }
+            // neutral (default)
+            if (pct <= 25) {
+                return new SemanticDeviceColors { Icon = pal.Warn, Text = pal.Warn, Gauge = pal.Warn, Low = true };
+            }
+            return new SemanticDeviceColors {
+                Icon = pal.ForegroundSoft,
+                Text = pal.Foreground,
+                Gauge = dark ? Color.FromArgb(196, 202, 212) : Color.FromArgb(63, 70, 84),
+                Low = false
+            };
+        }
+
+        internal static float ComputeContinuousPillWidth(IList<MicroAnimSlot> slots, string style, bool showIcons) {
+            string s = NormalizeStyle(style);
+            float itemBaseW = showIcons
+                ? (s == "ring" ? 66f : (s == "matrix" ? 72f : 68f))
+                : (s == "matrix" ? 50f : 48f);
+            float hGap = 6f;
+            float padX = s == "ring" ? 11f : 9f;
+            float weightSum = 0f;
+            if (slots != null) {
+                for (int i = 0; i < slots.Count; i++) {
+                    if (slots[i] != null && slots[i].Weight > 0.002f) weightSum += slots[i].Weight;
+                }
+            }
+            if (weightSum <= 0.002f) return showIcons ? 82f : 64f;
+            float continuousGaps = Math.Max(0f, weightSum - Math.Min(1f, weightSum)) * hGap;
+            return Math.Max(showIcons ? 82f : 64f, padX * 2f + weightSum * itemBaseW + continuousGaps);
+        }
+
+        // Pure flat precision surface: zero shadows, zero glows; pixel-snapped when settled.
+        internal static void DrawPrecisionSurface(Graphics g, float x, float y, float w, float h, float r, Color fill, Color border, Color topRim, bool settled) {
+            if (w < 4f || h < 4f) return;
+            float sx = settled ? (float)Math.Round(x) : x;
+            float sy = settled ? (float)Math.Round(y) : y;
+            float sw = settled ? (float)Math.Round(w) : w;
+            float sh = settled ? (float)Math.Round(h) : h;
+            float rr = Math.Max(1f, Math.Min(r, Math.Min(sw / 2f, sh / 2f)));
+
+            if (fill.A > 0) {
+                using (var path = VisualDesign.RoundRect(sx, sy, sw, sh, rr))
+                using (var br = new SolidBrush(fill)) {
+                    g.FillPath(br, path);
+                }
+            }
+            if (border.A > 0 && sw > 2f && sh > 2f) {
+                using (var bpath = VisualDesign.RoundRect(sx + 0.5f, sy + 0.5f, sw - 1f, sh - 1f, Math.Max(1f, rr - 0.5f)))
+                using (var pen = new Pen(border, 1f)) {
+                    g.DrawPath(pen, bpath);
+                }
+            }
+            if (topRim.A > 0 && sw > rr * 2f + 4f) {
+                using (var pen = new Pen(topRim, 1f)) {
+                    g.DrawLine(pen, sx + rr, sy + 1.5f, sx + sw - rr, sy + 1.5f);
+                }
+            }
+        }
+
+        internal static void DrawFlatBolt(Graphics g, float cx, float cy, float size, Color color, float alphaScale = 1f) {
+            Color c = WithAlpha(color, alphaScale);
+            if (c.A == 0 || size <= 1f) return;
+            float k = size * 0.52f;
+            PointF[] pts = {
+                new PointF(cx + k * 0.16f, cy - k * 0.98f),
+                new PointF(cx - k * 0.64f, cy + k * 0.08f),
+                new PointF(cx - k * 0.06f, cy + k * 0.08f),
+                new PointF(cx - k * 0.22f, cy + k * 0.98f),
+                new PointF(cx + k * 0.64f, cy - k * 0.10f),
+                new PointF(cx + k * 0.06f, cy - k * 0.10f)
+            };
+            using (var br = new SolidBrush(c)) g.FillPolygon(br, pts);
+        }
+
+        internal static void DrawFlatCheck(Graphics g, float cx, float cy, float radius, Color fillCol, Color strokeCol, float progress, float alphaScale = 1f) {
+            Color fc = WithAlpha(fillCol, alphaScale);
+            Color sc = WithAlpha(strokeCol, alphaScale);
+            if (fc.A == 0 || radius <= 1f) return;
+            using (var br = new SolidBrush(fc)) g.FillEllipse(br, cx - radius, cy - radius, radius * 2f, radius * 2f);
+            float p = Clamp01(progress);
+            if (p <= 0.02f) return;
+            using (var pen = new Pen(sc, 1.65f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+                float x0 = cx - radius * 0.38f;
+                float y0 = cy + radius * 0.04f;
+                float p1 = Clamp01(p / 0.4f);
+                float x1 = x0 + radius * 0.28f * p1;
+                float y1 = y0 + radius * 0.28f * p1;
+                g.DrawLine(pen, x0, y0, x1, y1);
+                if (p > 0.4f) {
+                    float p2 = Clamp01((p - 0.4f) / 0.6f);
+                    float x2 = (cx - radius * 0.10f) + radius * 0.52f * p2;
+                    float y2 = (cy + radius * 0.32f) - radius * 0.64f * p2;
+                    g.DrawLine(pen, cx - radius * 0.10f, cy + radius * 0.32f, x2, y2);
+                }
+            }
+        }
+
+        internal static float DrawTagPill(Graphics g, float x, float cy, string text, Color bg, Color fg, float alphaScale = 1f) {
+            if (String.IsNullOrEmpty(text)) return 0f;
+            float pw = Math.Max(26f, text.Length * 9.5f + 10f);
+            float ph = 14f;
+            var rect = new RectangleF(x, cy - ph / 2f, pw, ph);
+            Color cBg = WithAlpha(bg, alphaScale);
+            Color cFg = WithAlpha(fg, alphaScale);
+            if (cBg.A > 0) CompactRenderer.Fill(g, rect, cBg, 4f);
+            if (cFg.A > 0) CompactRenderer.DrawLabel(g, text, rect, 9.5f, true, cFg, StringAlignment.Center);
+            return pw;
+        }
+
+        // Style A: Continuous flat bar + 4 inline motes strictly on track centerline.
+        internal static void DrawFlatBarWithMotes(Graphics g, float x, float y, float w, float h, float pct, Color color, Color trackCol, bool showMotes, double nowMs, float intensity, float alphaScale = 1f) {
+            float sw = Math.Max(8f, w);
+            float r = h / 2f;
+            Color tCol = WithAlpha(trackCol, alphaScale);
+            Color fCol = WithAlpha(color, alphaScale);
+            if (tCol.A > 0) CompactRenderer.Fill(g, new RectangleF(x, y, sw, h), tCol, r);
+            float clampedPct = Math.Max(0f, Math.Min(100f, pct));
+            float fw = clampedPct > 0f ? Math.Max(h, sw * clampedPct / 100f) : 0f;
+            if (fw > 0.5f && fCol.A > 0) CompactRenderer.Fill(g, new RectangleF(x, y, fw, h), fCol, r);
+
+            if (showMotes && intensity > 0.05f && sw - fw >= 10f) {
+                double tSec = nowMs * 0.001;
+                float rightSpace = sw - fw;
+                float midY = y + h / 2f;
+                for (int i = 0; i < MotePhases.Length; i++) {
+                    float u = (float)((tSec * MoteSpeeds[i] + MotePhases[i]) % 1.0);
+                    float ease = EaseInOutSine(u);
+                    float px = (x + sw - 1.5f) - ease * rightSpace;
+                    float env = (float)Math.Sin(u * Math.PI);
+                    Color mc = WithAlpha(color, alphaScale * intensity * env * 0.88f);
+                    if (mc.A > 0) {
+                        float rad = MoteRadii[i];
+                        using (var br = new SolidBrush(mc)) g.FillEllipse(br, px - rad, midY - rad, rad * 2f, rad * 2f);
+                    }
+                }
+            }
+        }
+
+        // Style B: Continuous-width precision ticks + C-infinity cosine pulse + 2x2 pixel motes.
+        internal static void DrawPrecisionTicks(Graphics g, float x, float y, float w, float h, float pct, int count, Color color, Color trackCol, bool showMotes, double nowMs, float intensity, float alphaScale = 1f) {
+            if (count <= 0) return;
+            float sw = Math.Max(12f, w);
+            float gap = 2f;
+            float cellW = Math.Max(1.6f, (sw - gap * (count - 1)) / count);
+            int lit = (int)Math.Round(Math.Max(0f, Math.Min(100f, pct)) / 100f * count);
+            int activeCell = Math.Min(count - 1, lit);
+            float pulse = 0.28f + 0.72f * SmoothWave01(nowMs * 0.0052);
+
+            for (int i = 0; i < count; i++) {
+                float cx = x + i * (cellW + gap);
+                Color cellCol;
+                if (i < lit) cellCol = WithAlpha(color, alphaScale);
+                else if (showMotes && i == activeCell) cellCol = WithAlpha(color, alphaScale * pulse * intensity);
+                else cellCol = WithAlpha(trackCol, alphaScale);
+                if (cellCol.A > 0) {
+                    using (var br = new SolidBrush(cellCol)) g.FillRectangle(br, cx, y, cellW, h);
+                }
+            }
+
+            if (showMotes && intensity > 0.05f && lit < count) {
+                float targetX = x + lit * (cellW + gap) + cellW / 2f;
+                float endX = x + sw;
+                float span = Math.Max(10f, endX - targetX);
+                double tSec = nowMs * 0.001;
+                float midY = y + h / 2f - 1f;
+                for (int i = 0; i < 3; i++) {
+                    float u = (float)((tSec * (MoteSpeeds[i] * 1.04) + i * 0.333) % 1.0);
+                    float ease = EaseInOutSine(u);
+                    float px = endX - ease * span;
+                    float env = (float)Math.Sin(u * Math.PI);
+                    Color mc = WithAlpha(color, alphaScale * intensity * env * 0.90f);
+                    if (mc.A > 0) {
+                        using (var br = new SolidBrush(mc)) g.FillRectangle(br, px - 1f, midY, 2f, 2f);
+                    }
+                }
+            }
+        }
+
+        // Style C: 1.8px precision circular ring + 3 orbiting motes along ring arc.
+        internal static void DrawPrecisionRing(Graphics g, float cx, float cy, float r, float pct, Color color, Color trackCol, bool showMotes, double nowMs, float intensity, float alphaScale = 1f) {
+            if (r <= 2f) return;
+            var rect = new RectangleF(cx - r, cy - r, r * 2f, r * 2f);
+            Color tCol = WithAlpha(trackCol, alphaScale);
+            if (tCol.A > 0) {
+                using (var tp = new Pen(tCol, 1.8f)) g.DrawEllipse(tp, rect);
+            }
+            float clampedPct = Math.Max(0f, Math.Min(100f, pct));
+            Color fCol = WithAlpha(color, alphaScale);
+            if (clampedPct > 0.5f && fCol.A > 0) {
+                float sweep = 360f * clampedPct / 100f;
+                using (var ap = new Pen(fCol, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                    g.DrawArc(ap, rect, -90f, sweep);
+                }
+            }
+            if (showMotes && intensity > 0.05f && clampedPct < 100f) {
+                double tSec = nowMs * 0.001;
+                double startA = -Math.PI / 2.0;
+                double remAngle = Math.PI * 2.0 * (1.0 - clampedPct / 100.0);
+                for (int i = 0; i < 3; i++) {
+                    float u = (float)((tSec * (0.72 + i * 0.10) + i * 0.333) % 1.0);
+                    double a = startA + Math.PI * 2.0 - EaseInOutSine(u) * (remAngle + 0.22);
+                    float env = (float)Math.Sin(u * Math.PI);
+                    Color mc = WithAlpha(color, alphaScale * intensity * env * 0.88f);
+                    if (mc.A > 0) {
+                        float mx = cx + (float)(Math.Cos(a) * r);
+                        float my = cy + (float)(Math.Sin(a) * r);
+                        using (var br = new SolidBrush(mc)) g.FillEllipse(br, mx - 1.25f, my - 1.25f, 2.5f, 2.5f);
+                    }
+                }
+            }
+        }
+
+        internal static void DrawMonospaceLabel(Graphics g, string text, RectangleF rect, float size, bool bold, Color color, StringAlignment align) {
+            if (String.IsNullOrEmpty(text) || color.A == 0 || rect.Width <= 1f || rect.Height <= 1f) return;
+            using (var font = new Font("Consolas", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var brush = new SolidBrush(color))
+            using (var fmt = new StringFormat(StringFormatFlags.NoWrap) { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter }) {
+                g.DrawString(text, font, brush, rect, fmt);
+            }
+        }
+
+        internal static string ShortenName(string name) {
+            if (String.IsNullOrWhiteSpace(name)) return "外设";
+            string trimmed = name.Trim();
+            return trimmed.Length <= 11 ? trimmed : trimmed.Substring(0, 10) + "…";
+        }
+    }
+
+    // Event-driven 60fps micro-animation state machine for TaskbarBatteryOverlay and ControlCenter live preview.
+    // Advances strictly while IsAnimating == true; callers stop their 16ms Timer immediately once settled (0% idle CPU).
+    internal sealed class MicroAnimationController {
+        readonly List<MicroAnimSlot> slots = new List<MicroAnimSlot>();
+        MicroAnimEventType activeEvent = MicroAnimEventType.None;
+        string activeTargetId;
+        double activeStartMs;
+        double activeDurationMs;
+        float pillWidthCur;
+        float pillWidthVel;
+        bool initialized;
+
+        internal IList<MicroAnimSlot> Slots { get { return slots; } }
+        internal MicroAnimEventType ActiveEvent { get { return activeEvent; } }
+        internal string ActiveTargetId { get { return activeTargetId; } }
+        internal float CurrentPillWidth { get { return pillWidthCur; } }
+        internal float PillWidthVelocity { get { return pillWidthVel; } }
+
+        internal bool IsAnimating {
+            get {
+                if (activeEvent != MicroAnimEventType.None) return true;
+                if (Math.Abs(pillWidthVel) >= 0.05f) return true;
+                for (int i = 0; i < slots.Count; i++) {
+                    var s = slots[i];
+                    float targetW = s.Present ? 1f : 0f;
+                    if (Math.Abs(s.Weight - targetW) >= 0.005f || Math.Abs(s.WeightVel) >= 0.01f) return true;
+                    if (Math.Abs(s.Alpha - targetW) >= 0.01f || s.Pulse > 0.01f) return true;
+                }
+                return false;
+            }
+        }
+
+        internal void ResetImmediate(IList<TaskbarOverlayRenderer.Item> items, string style, bool showIcons) {
+            slots.Clear();
+            activeEvent = MicroAnimEventType.None;
+            activeTargetId = null;
+            if (items != null) {
+                for (int i = 0; i < items.Count; i++) {
+                    var it = items[i];
+                    if (it == null) continue;
+                    slots.Add(new MicroAnimSlot {
+                        Id = it.Id ?? ("dev-" + i),
+                        Name = it.Name ?? "外设",
+                        ShortName = MicroAnimationEngine.ShortenName(it.Name),
+                        Kind = it.Kind ?? "device",
+                        Percent = it.Percent,
+                        Fresh = it.Fresh,
+                        Charging = it.Charging,
+                        WiredCharging = it.WiredCharging,
+                        Low = it.Low,
+                        Present = true,
+                        Weight = 1f,
+                        WeightVel = 0f,
+                        Alpha = 1f,
+                        Pulse = 0f
+                    });
+                }
+            }
+            pillWidthCur = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons);
+            pillWidthVel = 0f;
+            initialized = slots.Count > 0;
+        }
+
+        internal void SyncItems(IList<TaskbarOverlayRenderer.Item> items, string style, bool showIcons, bool animate, double nowMs, string firstAdaptedId = null) {
+            if (!initialized || !animate) {
+                bool hadEmptyStartup = !initialized && (items == null || items.Count == 0);
+                ResetImmediate(items, style, showIcons);
+                if (!hadEmptyStartup && animate && initialized && !String.IsNullOrEmpty(firstAdaptedId)) {
+                    TriggerEvent(MicroAnimEventType.FirstAdapt, firstAdaptedId, nowMs);
+                }
+                return;
+            }
+            var incomingById = new Dictionary<string, TaskbarOverlayRenderer.Item>(StringComparer.Ordinal);
+            if (items != null) {
+                for (int i = 0; i < items.Count; i++) {
+                    var it = items[i];
+                    if (it == null) continue;
+                    string id = it.Id ?? ("dev-" + i);
+                    incomingById[id] = it;
+                }
+            }
+
+            // Mark disconnected slots present=false (they smoothly shrink to weight=0 without popping)
+            for (int i = 0; i < slots.Count; i++) {
+                var s = slots[i];
+                TaskbarOverlayRenderer.Item next;
+                if (!incomingById.TryGetValue(s.Id, out next)) {
+                    s.Present = false;
+                } else {
+                    bool wasCharging = s.Fresh && s.Charging;
+                    int? prevPct = s.Percent;
+                    bool nowCharging = next.Fresh && next.Charging;
+                    if (!s.Present) s.Pulse = 1f;
+                    s.Present = true;
+                    s.Name = next.Name ?? s.Name;
+                    s.ShortName = MicroAnimationEngine.ShortenName(s.Name);
+                    s.Kind = next.Kind ?? s.Kind;
+                    s.Percent = next.Percent;
+                    s.Fresh = next.Fresh;
+                    s.Charging = next.Charging;
+                    s.WiredCharging = next.WiredCharging;
+                    s.Low = next.Low;
+
+                    if (nowCharging && !wasCharging) {
+                        TriggerEvent(MicroAnimEventType.Charge, s.Id, nowMs);
+                    } else if (nowCharging && next.Percent == 100 && (!prevPct.HasValue || prevPct.Value < 100)) {
+                        TriggerEvent(MicroAnimEventType.FullCharge, s.Id, nowMs);
+                    }
+                }
+            }
+
+            // Append newly arrived devices starting from tiny weight for critically damped expand
+            if (items != null) {
+                for (int i = 0; i < items.Count; i++) {
+                    var it = items[i];
+                    if (it == null) continue;
+                    string id = it.Id ?? ("dev-" + i);
+                    bool exists = false;
+                    for (int j = 0; j < slots.Count; j++) {
+                        if (slots[j].Id == id) { exists = true; break; }
+                    }
+                    if (!exists) {
+                        slots.Add(new MicroAnimSlot {
+                            Id = id,
+                            Name = it.Name ?? "外设",
+                            ShortName = MicroAnimationEngine.ShortenName(it.Name),
+                            Kind = it.Kind ?? "device",
+                            Percent = it.Percent,
+                            Fresh = it.Fresh,
+                            Charging = it.Charging,
+                            WiredCharging = it.WiredCharging,
+                            Low = it.Low,
+                            Present = true,
+                            Weight = 0.001f,
+                            WeightVel = 0f,
+                            Alpha = 0f,
+                            Pulse = 1f
+                        });
+                        if (String.Equals(id, firstAdaptedId, StringComparison.Ordinal)) {
+                            TriggerEvent(MicroAnimEventType.FirstAdapt, id, nowMs);
+                        }
+                    }
+                }
+            }
+        }
+
+        internal void TriggerEvent(MicroAnimEventType type, string targetId, double nowMs) {
+            if (type == MicroAnimEventType.None || String.IsNullOrEmpty(targetId)) return;
+            activeEvent = type;
+            activeTargetId = targetId;
+            activeStartMs = nowMs;
+            activeDurationMs = type == MicroAnimEventType.Charge ? 2800.0 : 2500.0;
+        }
+
+        internal void Step(float dtSeconds, double nowMs, string style, bool showIcons, out float spotProgress, out float eventT) {
+            float dt = Math.Max(0.001f, Math.Min(0.032f, dtSeconds));
+            float smoothTime = MicroAnimationEngine.SmoothTimeForStyle(style);
+            spotProgress = 0f;
+            eventT = 0f;
+
+            if (activeEvent != MicroAnimEventType.None) {
+                double elapsed = nowMs - activeStartMs;
+                if (elapsed >= activeDurationMs) {
+                    activeEvent = MicroAnimEventType.None;
+                    activeTargetId = null;
+                } else {
+                    eventT = (float)(elapsed / Math.Max(1.0, activeDurationMs));
+                    if (eventT < 0.17f) spotProgress = MicroAnimationEngine.EaseInOutSine(eventT / 0.17f);
+                    else if (eventT < 0.79f) spotProgress = 1f;
+                    else spotProgress = MicroAnimationEngine.EaseInOutSine(1f - (eventT - 0.79f) / 0.21f);
+                }
+            }
+
+            float alphaDecay = (float)(1.0 - Math.Exp(-dt * 14.0));
+            for (int i = slots.Count - 1; i >= 0; i--) {
+                var s = slots[i];
+                float targetW = s.Present ? 1f : 0f;
+                s.Weight = MicroAnimationEngine.Clamp01(MicroAnimationEngine.SmoothDamp(s.Weight, targetW, ref s.WeightVel, smoothTime, dt));
+                s.Alpha = MicroAnimationEngine.Clamp01(s.Alpha + (targetW - s.Alpha) * alphaDecay);
+                s.Pulse = Math.Max(0f, s.Pulse - dt * 1.5f);
+                if (!s.Present && s.Weight <= 0.002f && s.Alpha <= 0.01f) {
+                    slots.RemoveAt(i);
+                }
+            }
+
+            float normalW = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons);
+            float spotW = activeEvent == MicroAnimEventType.FirstAdapt ? 236f : (activeEvent == MicroAnimEventType.FullCharge ? 210f : 216f);
+            float targetW2 = activeEvent != MicroAnimEventType.None ? normalW + (spotW - normalW) * spotProgress : normalW;
+            if (pillWidthCur <= 0f) pillWidthCur = targetW2;
+            pillWidthCur = MicroAnimationEngine.SmoothDamp(pillWidthCur, targetW2, ref pillWidthVel, smoothTime, dt);
+        }
+
+        internal void PaintHorizontalTaskbarPill(
+            Graphics g,
+            RectangleF bounds,
+            string style,
+            string semanticMode,
+            bool showIcons,
+            BackdropSample backdrop,
+            string surfaceMode,
+            int opacityPercent,
+            double nowMs,
+            float spotP,
+            float eventT) {
+            string s = MicroAnimationEngine.NormalizeStyle(style);
+            string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticMode);
+            SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast);
+            bool darkInk = blend.DarkInk;
+            var pal = MicroAnimPalette.For(!darkInk);
+            Color chInk = MicroAnimationEngine.ChargeInk(pal, semMode, !darkInk);
+
+            bool settled = !IsAnimating && spotP <= 0.001f;
+            float rad = MicroAnimationEngine.PillRadiusForStyle(s);
+            Color targetBorder = activeEvent == MicroAnimEventType.FirstAdapt
+                ? pal.NewBorder
+                : (semMode == "mono" ? pal.MonoBorder : pal.ChargeBorder);
+            Color baseBorder = blend.PlateBorder;
+            Color pillBorder = activeEvent != MicroAnimEventType.None && baseBorder.A > 0
+                ? MicroAnimationEngine.LerpColor(baseBorder, targetBorder, spotP)
+                : baseBorder;
+
+            MicroAnimationEngine.DrawPrecisionSurface(g, bounds.X, bounds.Y, bounds.Width, bounds.Height, rad, blend.PlateFill, pillBorder, blend.TopRim, settled);
+
+            if (slots.Count == 0) {
+                CompactRenderer.DrawLabel(g, "外设 —", new RectangleF(bounds.X + 4f, bounds.Y, Math.Max(8f, bounds.Width - 8f), bounds.Height), 11.5f, false, pal.Muted, StringAlignment.Center);
+                return;
+            }
+
+            var stClip = g.Save();
+            try {
+                using (var clipPath = VisualDesign.RoundRect(bounds.X + 1f, bounds.Y + 1f, Math.Max(2f, bounds.Width - 2f), Math.Max(2f, bounds.Height - 2f), Math.Max(1f, rad - 1f))) {
+                    g.SetClip(clipPath, CombineMode.Intersect);
+                }
+
+                float normalLayerAlpha = MicroAnimationEngine.EaseInOutSine(MicroAnimationEngine.Clamp01(1f - spotP * 1.55f));
+                float spotLayerAlpha = MicroAnimationEngine.EaseInOutSine(MicroAnimationEngine.Clamp01((spotP - 0.26f) / 0.56f));
+                float normalSlideY = (1f - normalLayerAlpha) * 2.5f;
+                float spotSlideY = (1f - spotLayerAlpha) * -2.5f;
+
+                float itemBaseW = showIcons
+                    ? (s == "ring" ? 66f : (s == "matrix" ? 72f : 68f))
+                    : (s == "matrix" ? 50f : 48f);
+                float hGap = 6f;
+                float padX = s == "ring" ? 11f : 9f;
+
+                // LAYER A: Normal multi-device strip (zero font-scale jitter, continuous gap weighting)
+                if (normalLayerAlpha > 0.005f) {
+                    var activeSlots = new List<MicroAnimSlot>();
+                    for (int i = 0; i < slots.Count; i++) {
+                        if (slots[i].Weight > 0.002f) activeSlots.Add(slots[i]);
+                    }
+                    float cursorX = bounds.X + padX;
+                    float cy = bounds.Y + bounds.Height / 2f + normalSlideY;
+                    float topY = bounds.Y + normalSlideY;
+
+                    for (int i = 0; i < activeSlots.Count; i++) {
+                        var d = activeSlots[i];
+                        float slotW = d.Weight * itemBaseW;
+                        float slotAlpha = MicroAnimationEngine.Clamp01(d.Alpha * normalLayerAlpha * Math.Min(1f, d.Weight * 1.45f));
+                        var sem = MicroAnimationEngine.ResolveSemantics(d.Percent, d.Fresh, d.Charging, semMode, pal, !darkInk);
+                        bool isCharging = d.Fresh && d.Charging;
+                        string pctStr = d.Percent.HasValue ? (d.Percent.Value + "%") : "--";
+
+                        if (d.Pulse > 0.02f) {
+                            Color pCol = MicroAnimationEngine.WithAlpha(darkInk ? Color.FromArgb(18, 15, 23, 42) : Color.FromArgb(22, 255, 255, 255), d.Pulse * normalLayerAlpha);
+                            CompactRenderer.Fill(g, new RectangleF(cursorX, topY + 3f, Math.Max(4f, slotW), Math.Max(4f, bounds.Height - 6f)), pCol, Math.Max(2f, rad - 2f));
+                        }
+
+                        if (s == "ring") {
+                            if (showIcons) {
+                                float rCx = cursorX + 11.5f;
+                                MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 8.8f, d.Percent ?? 0, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                                if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 7.6f, chInk, slotAlpha);
+                                else CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(rCx - 5f, cy - 5f, 10f, 10f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                if (blend.NeedsTextScrim) {
+                                    CompactRenderer.DrawLabel(g, pctStr, new RectangleF(cursorX + 25f, topY + 1f, Math.Max(18f, itemBaseW - 25f), bounds.Height), 11.5f, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Near);
+                                }
+                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(cursorX + 25f, topY, Math.Max(18f, itemBaseW - 25f), bounds.Height), 11.5f, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Near);
+                            } else {
+                                if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, cursorX + 5f, cy, 7.6f, chInk, slotAlpha);
+                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(cursorX + (isCharging ? 10f : 0f), topY, Math.Max(18f, itemBaseW - (isCharging ? 10f : 0f)), bounds.Height), 11.5f, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
+                            }
+                        } else if (s == "matrix") {
+                            float tx = cursorX;
+                            float tw = itemBaseW;
+                            if (showIcons) {
+                                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(cursorX + 2f, topY + 7.5f, 13.5f, 13.5f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                tx = cursorX + 19f;
+                                tw = Math.Max(26f, itemBaseW - 21f);
+                            }
+                            if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, tx + 4f, topY + 10.5f, 7.6f, chInk, slotAlpha);
+                            var txtRect = new RectangleF(isCharging ? (tx + 9f) : tx, topY + 2f, Math.Max(18f, isCharging ? (tw - 9f) : tw), 17f);
+                            if (blend.NeedsTextScrim) {
+                                MicroAnimationEngine.DrawMonospaceLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), 11.5f, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center);
+                            }
+                            MicroAnimationEngine.DrawMonospaceLabel(g, pctStr, txtRect, 11.5f, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center);
+                            MicroAnimationEngine.DrawPrecisionTicks(g, tx, topY + 21f, tw, 3.5f, d.Percent ?? 0, 7, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                        } else {
+                            float tx = cursorX;
+                            float tw = itemBaseW;
+                            if (showIcons) {
+                                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(cursorX + 2f, topY + 7.5f, 14f, 14f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                tx = cursorX + 20f;
+                                tw = Math.Max(24f, itemBaseW - 22f);
+                            }
+                            if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, tx + 4f, topY + 10.5f, 7.8f, chInk, slotAlpha);
+                            var txtRect = new RectangleF(isCharging ? (tx + 9f) : tx, topY + 2f, Math.Max(18f, isCharging ? (tw - 9f) : tw), 17f);
+                            if (blend.NeedsTextScrim) {
+                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), 11.5f, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center);
+                            }
+                            CompactRenderer.DrawLabel(g, pctStr, txtRect, 11.5f, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center);
+                            MicroAnimationEngine.DrawFlatBarWithMotes(g, tx + 1f, topY + 22f, Math.Max(12f, tw - 2f), 2.2f, d.Percent ?? 0, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                        }
+
+                        // Continuous weighted gap separator
+                        var nextDev = i + 1 < activeSlots.Count ? activeSlots[i + 1] : null;
+                        float pairWeight = nextDev != null ? Math.Min(d.Weight, nextDev.Weight) : 0f;
+                        float sepGap = pairWeight * hGap;
+                        if (nextDev != null && pairWeight > 0.05f) {
+                            float sx = cursorX + slotW + sepGap / 2f;
+                            Color divCol = MicroAnimationEngine.WithAlpha(pal.Divider, normalLayerAlpha * pairWeight);
+                            if (divCol.A > 0) {
+                                if (s == "ring") {
+                                    using (var br = new SolidBrush(divCol)) g.FillEllipse(br, sx - 1.15f, cy - 1.15f, 2.3f, 2.3f);
+                                } else {
+                                    float lineX = settled ? (float)Math.Round(sx) + 0.5f : sx;
+                                    using (var pen = new Pen(divCol, 1f)) g.DrawLine(pen, lineX, topY + 7f, lineX, topY + bounds.Height - 7f);
+                                }
+                            }
+                        }
+                        cursorX += slotW + sepGap;
+                    }
+                }
+
+                // LAYER B: Precision Flat Spotlight (fixed target geometry -> zero tick-width wobble)
+                MicroAnimSlot targetDev = null;
+                if (!String.IsNullOrEmpty(activeTargetId)) {
+                    for (int i = 0; i < slots.Count; i++) {
+                        if (slots[i].Id == activeTargetId) { targetDev = slots[i]; break; }
+                    }
+                }
+                if (targetDev != null && activeEvent != MicroAnimEventType.None && spotLayerAlpha > 0.005f) {
+                    float spotPillW = activeEvent == MicroAnimEventType.FirstAdapt ? 236f : (activeEvent == MicroAnimEventType.FullCharge ? 210f : 216f);
+                    float spotOriginX = bounds.X + (bounds.Width - spotPillW) / 2f;
+                    float inset = s == "ring" ? 13f : 10f;
+                    float leftX = spotOriginX + inset;
+                    float rightX = spotOriginX + spotPillW - inset;
+                    float topY = bounds.Y + spotSlideY;
+                    float cy = topY + bounds.Height / 2f;
+
+                    float dispPctFloat = targetDev.Percent ?? 0;
+                    bool fullReached = false;
+                    if (activeEvent == MicroAnimEventType.FullCharge) {
+                        dispPctFloat = 94f + 6f * MicroAnimationEngine.EaseInOutSine(MicroAnimationEngine.Clamp01(eventT / 0.30f));
+                        fullReached = eventT >= 0.30f;
+                    }
+                    int dispPctInt = (int)Math.Round(dispPctFloat);
+                    bool isFullDone = activeEvent == MicroAnimEventType.FullCharge && fullReached;
+                    float checkT = MicroAnimationEngine.EaseOutCubic(MicroAnimationEngine.Clamp01((eventT - 0.30f) / 0.22f));
+                    float boltBreath = 0.78f + 0.22f * MicroAnimationEngine.SmoothWave01(nowMs * 0.0055);
+                    Color fgCol = MicroAnimationEngine.WithAlpha(pal.Foreground, spotLayerAlpha);
+
+                    if (activeEvent == MicroAnimEventType.Charge || activeEvent == MicroAnimEventType.FullCharge) {
+                        float bx = leftX + 24f;
+                        float bw = Math.Max(40f, rightX - bx);
+                        if (s == "ring") {
+                            if (isFullDone) MicroAnimationEngine.DrawFlatCheck(g, leftX + 9f, cy, 7.0f, chInk, pal.CheckStroke, checkT, spotLayerAlpha);
+                            else {
+                                MicroAnimationEngine.DrawPrecisionRing(g, leftX + 9f, cy, 9.2f, dispPctFloat, chInk, pal.Track, true, nowMs, spotLayerAlpha, spotLayerAlpha);
+                                MicroAnimationEngine.DrawFlatBolt(g, leftX + 9f, cy, 7.8f, chInk, spotLayerAlpha * boltBreath);
+                            }
+                            string label = isFullDone ? (targetDev.ShortName + " 已充满") : (targetDev.ShortName + " 充电中");
+                            CompactRenderer.DrawLabel(g, label, new RectangleF(bx + 2f, topY + 2f, Math.Max(40f, bw - 36f), 16f), 11.5f, true, fgCol, StringAlignment.Near);
+                            CompactRenderer.DrawLabel(g, dispPctInt + "%", new RectangleF(rightX - 38f, topY + 2f, 38f, 16f), 11.5f, true, MicroAnimationEngine.WithAlpha(chInk, spotLayerAlpha), StringAlignment.Far);
+                            MicroAnimationEngine.DrawFlatBarWithMotes(g, bx + 2f, topY + 21.5f, Math.Max(20f, bw - 2f), 2.0f, dispPctFloat, chInk, pal.Track, !isFullDone, nowMs, spotLayerAlpha, spotLayerAlpha);
+                        } else if (s == "matrix") {
+                            if (isFullDone) MicroAnimationEngine.DrawFlatCheck(g, leftX + 8f, cy, 6.8f, chInk, pal.CheckStroke, checkT, spotLayerAlpha);
+                            else MicroAnimationEngine.DrawFlatBolt(g, leftX + 8f, cy, 10.2f, chInk, spotLayerAlpha * boltBreath);
+                            string label = isFullDone ? ("FULL " + targetDev.ShortName) : ("CHG " + targetDev.ShortName);
+                            MicroAnimationEngine.DrawMonospaceLabel(g, label, new RectangleF(bx - 2f, topY + 2f, Math.Max(40f, bw - 34f), 16f), 11.5f, true, fgCol, StringAlignment.Near);
+                            MicroAnimationEngine.DrawMonospaceLabel(g, dispPctInt + "%", new RectangleF(rightX - 38f, topY + 2f, 38f, 16f), 11.5f, true, MicroAnimationEngine.WithAlpha(chInk, spotLayerAlpha), StringAlignment.Far);
+                            MicroAnimationEngine.DrawPrecisionTicks(g, bx - 2f, topY + 20f, bw + 2f, 3.8f, dispPctFloat, 14, chInk, pal.Track, !isFullDone, nowMs, spotLayerAlpha, spotLayerAlpha);
+                        } else {
+                            if (isFullDone) MicroAnimationEngine.DrawFlatCheck(g, leftX + 8f, cy, 6.8f, chInk, pal.CheckStroke, checkT, spotLayerAlpha);
+                            else MicroAnimationEngine.DrawFlatBolt(g, leftX + 8f, cy, 10.5f, chInk, spotLayerAlpha * boltBreath);
+                            string label = isFullDone ? (targetDev.ShortName + " 已充满") : (targetDev.ShortName + " 充电中");
+                            CompactRenderer.DrawLabel(g, label, new RectangleF(bx - 2f, topY + 2f, Math.Max(40f, bw - 36f), 16f), 11.5f, true, fgCol, StringAlignment.Near);
+                            CompactRenderer.DrawLabel(g, dispPctInt + "%", new RectangleF(rightX - 38f, topY + 2f, 38f, 16f), 11.5f, true, MicroAnimationEngine.WithAlpha(chInk, spotLayerAlpha), StringAlignment.Far);
+                            MicroAnimationEngine.DrawFlatBarWithMotes(g, bx - 2f, topY + 21.5f, bw + 2f, 2.2f, dispPctFloat, chInk, pal.Track, !isFullDone, nowMs, spotLayerAlpha, spotLayerAlpha);
+                        }
+                    } else if (activeEvent == MicroAnimEventType.FirstAdapt) {
+                        var devSem = MicroAnimationEngine.ResolveSemantics(targetDev.Percent, true, false, semMode, pal, !darkInk);
+                        CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(targetDev.Kind), new RectangleF(leftX + 1f, topY + 8f, 14f, 14f), fgCol);
+                        float bx = leftX + 21f;
+                        float bw = Math.Max(40f, rightX - bx);
+                        float tw = MicroAnimationEngine.DrawTagPill(g, bx, topY + 10.5f, s == "matrix" ? "NEW" : "已适配", pal.NewTagBg, pal.NewTagFg, spotLayerAlpha);
+                        if (s == "matrix") {
+                            MicroAnimationEngine.DrawMonospaceLabel(g, targetDev.ShortName, new RectangleF(bx + tw + 4f, topY + 2f, Math.Max(30f, bw - tw - 40f), 16f), 11.5f, true, fgCol, StringAlignment.Near);
+                            MicroAnimationEngine.DrawMonospaceLabel(g, (targetDev.Percent ?? 0) + "%", new RectangleF(rightX - 36f, topY + 2f, 36f, 16f), 11.5f, true, MicroAnimationEngine.WithAlpha(devSem.Text, spotLayerAlpha), StringAlignment.Far);
+                        } else {
+                            CompactRenderer.DrawLabel(g, targetDev.ShortName, new RectangleF(bx + tw + 4f, topY + 2f, Math.Max(30f, bw - tw - 40f), 16f), 11.5f, true, fgCol, StringAlignment.Near);
+                            CompactRenderer.DrawLabel(g, (targetDev.Percent ?? 0) + "%", new RectangleF(rightX - 36f, topY + 2f, 36f, 16f), 11.5f, true, MicroAnimationEngine.WithAlpha(devSem.Text, spotLayerAlpha), StringAlignment.Far);
+                        }
+                        float animPct = (targetDev.Percent ?? 0) * MicroAnimationEngine.EaseOutCubic(MicroAnimationEngine.Clamp01(eventT * 2.1f));
+                        if (s == "matrix") MicroAnimationEngine.DrawPrecisionTicks(g, bx, topY + 20f, bw, 3.8f, animPct, 14, devSem.Gauge, pal.Track, false, nowMs, spotLayerAlpha, spotLayerAlpha);
+                        else MicroAnimationEngine.DrawFlatBarWithMotes(g, bx, topY + 21.5f, bw, 2.2f, animPct, devSem.Gauge, pal.Track, false, nowMs, spotLayerAlpha, spotLayerAlpha);
+                    }
+                }
+            } finally {
+                g.Restore(stClip);
+            }
+        }
+    }
+}

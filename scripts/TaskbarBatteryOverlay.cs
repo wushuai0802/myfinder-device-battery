@@ -653,23 +653,24 @@ namespace AtkBatteryTray {
         }
 
         internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark) {
-            Paint(g, size, items, showIcons, palette, dark, false);
+            Paint(g, size, items, showIcons, palette, dark, false, null, "card", 100, "tricolor");
         }
 
         internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical) {
+            Paint(g, size, items, showIcons, palette, dark, vertical, null, "card", 100, "tricolor");
+        }
+
+        internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode) {
             var pill = new RectangleF(0.5f, 0.5f, size.Width - 1f, size.Height - 1f);
-            Color bg = VisualDesign.HighContrast
-                ? SystemColors.Window
-                : Color.FromArgb(dark ? 215 : 228, palette.Card);
-            Color border = VisualDesign.HighContrast
-                ? SystemColors.WindowText
-                : Color.FromArgb(dark ? 95 : 85, palette.Border);
-            CompactRenderer.Fill(g, pill, bg, 7f);
-            using (var path = VisualDesign.RoundRect(pill.X, pill.Y, pill.Width, pill.Height, 7f))
-            using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
+            BackdropSample effectiveBackdrop = backdrop ?? BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 25, 29) : Color.FromArgb(246, 247, 249));
+            SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(effectiveBackdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast);
+            bool effectiveDark = !blend.DarkInk;
+            var flatPal = MicroAnimPalette.For(effectiveDark);
+            string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticColorMode);
+            MicroAnimationEngine.DrawPrecisionSurface(g, pill.X, pill.Y, pill.Width, pill.Height, 7f, blend.PlateFill, blend.PlateBorder, blend.TopRim, true);
 
             if (items == null || items.Count == 0) {
-                CompactRenderer.DrawLabel(g, vertical ? "—" : "外设 —", new RectangleF(4, 0, size.Width - 8, size.Height), vertical ? 11f : 11.5f, false, palette.Muted, StringAlignment.Center);
+                CompactRenderer.DrawLabel(g, vertical ? "—" : "外设 —", new RectangleF(4, 0, size.Width - 8, size.Height), vertical ? 11f : 11.5f, false, flatPal.Muted, StringAlignment.Center);
                 return;
             }
 
@@ -682,28 +683,26 @@ namespace AtkBatteryTray {
                 for (int i = 0; i < items.Count; i++) {
                     var it = items[i];
                     bool charging = it.Fresh && it.Charging;
-                    Color fg = charging
-                        ? palette.Charging
-                        : (it.Percent.HasValue ? (it.Fresh ? ThemePalette.LevelColor(it.Percent, dark) : palette.Muted) : palette.Muted);
-                    if (VisualDesign.HighContrast) fg = SystemColors.WindowText;
+                    var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark);
+                    Color fg = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Text;
 
                     float textTop = y;
                     if (showIcons) {
-                        Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (charging ? palette.Charging : (it.Low ? fg : palette.Foreground));
+                        Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Icon;
                         float iconSize = size.Width < 40f ? 11.5f : 13f;
                         float iconX = (size.Width - iconSize) / 2f;
                         CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg);
                         if (charging) {
                             float boltSize = 7.5f;
                             float boltX = Math.Min(size.Width - boltSize - 1.5f, iconX + iconSize - 0.5f);
-                            CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(boltX, y + 1f, boltSize, boltSize), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                            MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, y + 1f + boltSize / 2f, boltSize, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
                         }
                         textTop = y + 17f;
                     }
 
                     string pct = it.Percent.HasValue ? (it.Percent.Value + "%") : "--";
                     if (!showIcons && charging) {
-                        CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(2f, textTop + 4f, 7.5f, 7.5f), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                        MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
                         CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, size.Width - 10f, 16f), fontSize, true, fg, StringAlignment.Center);
                     } else {
                         CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, size.Width - 2f, 16f), fontSize, true, fg, StringAlignment.Center);
@@ -711,15 +710,15 @@ namespace AtkBatteryTray {
 
                     float barY = showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f);
                     var barRect = new RectangleF(sideMargin, barY, Math.Max(14f, size.Width - sideMargin * 2f), 2.5f);
-                    CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : palette.Track, 1.25f);
+                    CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : flatPal.Track, 1.25f);
                     if (it.Percent.HasValue && it.Percent.Value > 0) {
                         float fillW = barRect.Width * Math.Max(0, Math.Min(100, it.Percent.Value)) / 100f;
-                        if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), fg, 1.25f);
+                        if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge, 1.25f);
                     }
 
                     if (i < items.Count - 1) {
                         float sepY = y + itemH + gap / 2f;
-                        using (var pen = new Pen(Color.FromArgb(dark ? 70 : 60, palette.Border), 1f)) {
+                        using (var pen = new Pen(flatPal.Divider, 1f)) {
                             g.DrawLine(pen, 7f, sepY, size.Width - 7f, sepY);
                         }
                     }
@@ -734,16 +733,13 @@ namespace AtkBatteryTray {
             for (int i = 0; i < items.Count; i++) {
                 var it = items[i];
                 bool charging = it.Fresh && it.Charging;
-                Color fg = charging
-                    ? palette.Charging
-                    : (it.Percent.HasValue ? (it.Fresh ? ThemePalette.LevelColor(it.Percent, dark) : palette.Muted) : palette.Muted);
-                if (VisualDesign.HighContrast) fg = SystemColors.WindowText;
+                var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark);
+                Color fg = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Text;
 
                 float textX = x;
                 float textW = itemW;
                 if (showIcons) {
-                    // Frameless Fluent line icon with breathing room before the percentage.
-                    Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : (charging ? palette.Charging : (it.Low ? fg : palette.Foreground));
+                    Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Icon;
                     CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg);
                     textX = x + 21f;
                     textW = itemW - 21f;
@@ -753,22 +749,22 @@ namespace AtkBatteryTray {
                 if (charging) {
                     float boltSize = 8.5f;
                     float boltX = showIcons ? (textX - 1f) : (textX + 1f);
-                    CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(boltX, 6.5f, boltSize, boltSize), VisualDesign.HighContrast ? SystemColors.WindowText : palette.Charging);
+                    MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, 6.5f + boltSize / 2f, boltSize, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
                     CompactRenderer.DrawLabel(g, pct, new RectangleF(boltX + boltSize, 2f, Math.Max(22f, (textX + textW) - (boltX + boltSize)), 18f), 11.5f, true, fg, StringAlignment.Center);
                 } else {
                     CompactRenderer.DrawLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), 11.5f, true, fg, StringAlignment.Center);
                 }
 
                 var barRect = new RectangleF(textX + 4f, 22f, Math.Max(16f, textW - 8f), 2.5f);
-                CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : palette.Track, 1.25f);
+                CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : flatPal.Track, 1.25f);
                 if (it.Percent.HasValue && it.Percent.Value > 0) {
                     float fillW = barRect.Width * Math.Max(0, Math.Min(100, it.Percent.Value)) / 100f;
-                    if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), fg, 1.25f);
+                    if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge, 1.25f);
                 }
 
                 if (i < items.Count - 1) {
                     float sepX = x + itemW + hGap / 2f;
-                    using (var pen = new Pen(Color.FromArgb(dark ? 70 : 60, palette.Border), 1f)) {
+                    using (var pen = new Pen(flatPal.Divider, 1f)) {
                         g.DrawLine(pen, sepX, 6f, sepX, size.Height - 6f);
                     }
                 }
@@ -921,6 +917,10 @@ namespace AtkBatteryTray {
         readonly LayeredSurface surface = new LayeredSurface();
         readonly System.Windows.Forms.Timer watchTimer = new System.Windows.Forms.Timer { Interval = 400 };
         readonly System.Windows.Forms.Timer startupVerifyTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+        readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        readonly System.Diagnostics.Stopwatch animClock = System.Diagnostics.Stopwatch.StartNew();
+        readonly MicroAnimationController microAnim = new MicroAnimationController();
+        readonly BackdropSampleDebouncer backdropDebouncer = new BackdropSampleDebouncer();
         readonly Func<TaskbarEnvironmentSnapshot> probeFunc;
         readonly TaskbarOverlayCommitFunc commitFunc;
         readonly TaskbarOverlayRecoveryPolicy recoveryPolicy;
@@ -929,6 +929,12 @@ namespace AtkBatteryTray {
 
         List<TaskbarOverlayRenderer.Item> items = new List<TaskbarOverlayRenderer.Item>();
         TaskbarOverlayPlacement lastPlacement = new TaskbarOverlayPlacement { CanDisplay = false, StatusCode = "disabled", StatusMessage = "任务栏电量未启用" };
+        BackdropSample currentBackdrop;
+        Point lastSampledLocation;
+        double lastAnimMs;
+        float lastSpotP;
+        float lastEventT;
+        string pendingFirstAdaptedId;
         float dpiScale = 1f;
         Point physicalLocation;
         bool overlayVisible;
@@ -970,6 +976,7 @@ namespace AtkBatteryTray {
                 startupVerifyTimer.Stop();
                 if (!IsDisposed) RefreshNow(true);
             };
+            animTimer.Tick += delegate { StepMicroAnimation(); };
             MouseDown += HandleMouseDown;
             MouseMove += HandleMouseMove;
             MouseUp += HandleMouseUp;
@@ -978,6 +985,45 @@ namespace AtkBatteryTray {
 
         internal TaskbarOverlayPlacement LastPlacement { get { return lastPlacement; } }
         internal bool OverlayVisible { get { return overlayVisible; } }
+        internal bool IsMicroAnimating { get { return animTimer.Enabled; } }
+        internal void NotifyFirstAdapted(string deviceId) {
+            if (String.IsNullOrEmpty(deviceId)) return;
+            pendingFirstAdaptedId = deviceId;
+            if (!IsDisposed) EvaluateAndRender();
+        }
+        const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out bool pvParam, uint fWinIni);
+
+        static bool IsSystemAnimationEnabled() {
+            bool enabled;
+            return !SystemParametersInfo(SPI_GETCLIENTAREAANIMATION, 0, out enabled, 0) || enabled;
+        }
+
+        static bool CanRunMicroAnimations(AudioBindings pref) {
+            return pref != null && pref.EnableMicroAnimations && !pref.ReducedMotion && !VisualDesign.HighContrast && IsSystemAnimationEnabled();
+        }
+        void StepMicroAnimation() {
+            if (IsDisposed || Disposing || !overlayVisible || isVerticalLayout || dragging) {
+                animTimer.Stop();
+                return;
+            }
+            var pref = DeviceSettings.Current;
+            if (!CanRunMicroAnimations(pref)) {
+                animTimer.Stop();
+                return;
+            }
+            double nowMs = animClock.Elapsed.TotalMilliseconds;
+            float dt = (float)((nowMs - lastAnimMs) / 1000.0);
+            lastAnimMs = nowMs;
+            var cfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
+            microAnim.Step(dt, nowMs, pref.TaskbarOverlayStyle, cfg.ShowIcons, out lastSpotP, out lastEventT);
+            lastRenderKey = null;
+            EvaluateAndRender();
+            if (!microAnim.IsAnimating) {
+                animTimer.Stop();
+            }
+        }
         internal int LastCommitError { get { return lastCommitError; } }
         internal int ZPromoteCount { get { return zPromoteCount; } }
         internal int ZBounceCount { get { return zBounceCount; } }
@@ -992,10 +1038,21 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnHandleDestroyed(EventArgs e) {
+            if (animTimer.Enabled) animTimer.Stop();
+            if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
+            backdropDebouncer.Cancel();
             lastCommittedHandle = IntPtr.Zero;
             lastRenderKey = null;
             overlayVisible = false;
             base.OnHandleDestroyed(e);
+        }
+
+        protected override void OnVisibleChanged(EventArgs e) {
+            base.OnVisibleChanged(e);
+            if (!Visible) {
+                if (animTimer.Enabled) animTimer.Stop();
+                backdropDebouncer.Cancel();
+            }
         }
 
         protected override CreateParams CreateParams {
@@ -1012,11 +1069,12 @@ namespace AtkBatteryTray {
                 return;
             }
             base.WndProc(ref m);
-            if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_SETTINGCHANGE || m.Msg == WM_DPICHANGED) {
+            if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_SETTINGCHANGE || m.Msg == WM_DPICHANGED || m.Msg == BackdropColorSampler.WmDwmColorizationColorChanged || m.Msg == BackdropColorSampler.WmThemeChanged) {
                 if (!IsDisposed) {
                     if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_DPICHANGED) {
                         recoveryPolicy.ResetForManualRecreate();
                     }
+                    backdropDebouncer.Request(DateTime.UtcNow);
                     EvaluateAndRender();
                 }
             }
@@ -1215,6 +1273,9 @@ namespace AtkBatteryTray {
 
         void HideOverlayWindow() {
             overlayVisible = false;
+            if (animTimer.Enabled) animTimer.Stop();
+            if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
+            backdropDebouncer.Cancel();
             lastCommittedHandle = IntPtr.Zero;
             lastRenderKey = null;
             if (IsDisposed || Disposing) return;
@@ -1238,13 +1299,16 @@ namespace AtkBatteryTray {
             }
         }
 
-        static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, List<TaskbarOverlayRenderer.Item> list) {
+        static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, string flatStyle, string semanticMode, string surfaceMode, int opacityPct, BackdropSample backdrop, List<TaskbarOverlayRenderer.Item> list) {
             var sb = new System.Text.StringBuilder();
             sb.Append(loc.X).Append(',').Append(loc.Y).Append('|')
               .Append(logicalSize.Width).Append('x').Append(logicalSize.Height).Append('|')
               .Append(Math.Round(scale * 100)).Append('|')
               .Append(dark).Append('|').Append(themeStyle ?? "").Append('|')
-              .Append(showIcons).Append('|').Append(highContrast).Append('|').Append(vertical).Append('|');
+              .Append(showIcons).Append('|').Append(highContrast).Append('|').Append(vertical).Append('|')
+              .Append(flatStyle ?? "").Append('|').Append(semanticMode ?? "").Append('|')
+              .Append(surfaceMode ?? "").Append('|').Append(opacityPct).Append('|')
+              .Append(backdrop != null ? backdrop.AverageColor.ToArgb() : 0).Append(':').Append(backdrop != null && backdrop.IsHighVariance).Append('|');
             if (list != null) {
                 for (int i = 0; i < list.Count; i++) {
                     var it = list[i];
@@ -1359,12 +1423,64 @@ namespace AtkBatteryTray {
             physicalLocation = placement.PhysicalLocation;
             bool dark = Style.TaskbarDark;
             ThemePalette palette = ThemePalette.Current(dark);
-            string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, items);
+
+            // Event-driven adjacent strip backdrop sampling (0% idle CPU, zero window hiding).
+            DateTime nowUtc = DateTime.UtcNow;
+            bool needSample = currentBackdrop == null || backdropDebouncer.TryConsume(nowUtc);
+            if (!needSample && lastSampledLocation != physicalLocation) {
+                lastSampledLocation = physicalLocation;
+                backdropDebouncer.Request(nowUtc);
+            }
+            if (needSample) {
+                lastSampledLocation = physicalLocation;
+                Rectangle targetRect = new Rectangle(physicalLocation, physicalSize);
+                Rectangle barBounds = snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect : Screen.PrimaryScreen.Bounds;
+                bool? prevDark = currentBackdrop != null ? (bool?)currentBackdrop.IsDarkBackdrop : null;
+                currentBackdrop = BackdropColorSampler.SampleAdjacentStrip(targetRect, barBounds, true, dark, prevDark);
+                BackdropColorSampler.PublishTaskbarSample(currentBackdrop);
+            }
+
+            string flatStyle = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
+            string semanticMode = MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode);
+            string surfaceMode = BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode);
+            bool animateAllowed = !vertical && CanRunMicroAnimations(pref);
+            double nowMs = animClock.Elapsed.TotalMilliseconds;
+            string firstId = pendingFirstAdaptedId;
+            pendingFirstAdaptedId = null;
+            if (!vertical) {
+                microAnim.SyncItems(items, flatStyle, cfg.ShowIcons, animateAllowed, nowMs, firstId);
+                if (animateAllowed && microAnim.IsAnimating) {
+                    if (!animTimer.Enabled) {
+                        lastAnimMs = nowMs;
+                        animTimer.Start();
+                    }
+                    int animW = Math.Max(logicalSize.Width, (int)Math.Ceiling(microAnim.CurrentPillWidth));
+                    if (animW != logicalSize.Width) {
+                        Size animLogical = new Size(animW, Math.Max(30, logicalSize.Height));
+                        Size animPhys = LayeredSurface.ComputePhysicalSize(animLogical, dpiScale);
+                        var animPlace = TaskbarOverlayEvaluator.Evaluate(snap, animPhys, cfg.OffsetX);
+                        if (animPlace.CanDisplay) {
+                            logicalSize = animLogical;
+                            physicalSize = animPhys;
+                            physicalLocation = animPlace.PhysicalLocation;
+                        }
+                    }
+                } else {
+                    if (animTimer.Enabled) animTimer.Stop();
+                    lastSpotP = 0f;
+                    lastEventT = 0f;
+                }
+            } else if (animTimer.Enabled) {
+                animTimer.Stop();
+            }
+
+            string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, items);
+            if (microAnim.IsAnimating) renderKey = null;
 
             IntPtr currentHandle = IsHandleCreated ? Handle : IntPtr.Zero;
             bool nativeVisible = currentHandle != IntPtr.Zero && IsWindowVisible(currentHandle);
             if (!forceZBounce && overlayVisible && Visible && nativeVisible &&
-                currentHandle == lastCommittedHandle && renderKey == lastRenderKey) {
+                currentHandle == lastCommittedHandle && renderKey != null && renderKey == lastRenderKey) {
                 if (gentleLiftOnly) {
                     PromoteAboveTaskbar(false, true);
                 } else {
@@ -1381,7 +1497,11 @@ namespace AtkBatteryTray {
             IntPtr commitHandle = Handle;
             int commitErr;
             bool committed = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
-                TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical);
+                if (!vertical) {
+                    microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT);
+                } else {
+                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode);
+                }
             }, out commitErr);
             if (IsDisposed || Disposing) return;
 
@@ -1419,6 +1539,8 @@ namespace AtkBatteryTray {
                 watchTimer.Dispose();
                 startupVerifyTimer.Stop();
                 startupVerifyTimer.Dispose();
+                animTimer.Stop();
+                animTimer.Dispose();
                 contextMenu.Dispose();
                 surface.Dispose();
             }
@@ -1560,7 +1682,13 @@ namespace AtkBatteryTray {
 
         internal void NotifyThemeChanged() {
             if (disposed || form == null || form.IsDisposed) return;
+            BackdropColorSampler.InvalidateTaskbarCache();
             form.RefreshNow();
+        }
+
+        internal void NotifyFirstAdapted(string deviceId) {
+            if (disposed || form == null || form.IsDisposed) return;
+            form.NotifyFirstAdapted(deviceId);
         }
 
         internal void NotifyPopupStateChanged() {

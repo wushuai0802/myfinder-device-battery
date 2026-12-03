@@ -87,7 +87,7 @@ namespace AtkBatteryTray {
             tray.Visible=hostAllowed&&userVisible&&icon!=null;
         }
         public bool Update(TrayView view,string style,bool dark,int size){
-            var battery=view.Battery;bool taskbarDark=Style.TaskbarDark;
+            var battery=view.Battery;bool taskbarDark=BackdropColorSampler.ResolveTaskbarDarkForTray(Style.TaskbarDark);
             string key=battery.Key+"|"+style+"|"+view.DeviceKind+"|"+dark+"|"+size+"|"+view.UpdateBadge+"|"+(view.UpdateBadge?view.UpdateColor.ToArgb():0)+"|"+taskbarDark;bool changed=key!=lastKey;
             if(changed){
                 Color? badge=view.UpdateBadge?(Color?)view.UpdateColor:null;

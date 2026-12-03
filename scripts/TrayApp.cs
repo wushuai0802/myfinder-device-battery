@@ -1228,6 +1228,7 @@ namespace AtkBatteryTray {
         DateTime nativeMouseInputUtc=DateTime.MinValue;
         readonly Dictionary<string,DateTime> activeInputUtc=new Dictionary<string,DateTime>(StringComparer.Ordinal);
         readonly HashSet<string> sessionConfirmedDevices=new HashSet<string>(StringComparer.Ordinal);
+        bool knownAdaptedSeeded;
         internal DateTime ClockNow {get{return activityClock();}}
         internal DateTime NativeMouseLastInputUtc {get{return nativeMouseInputUtc;}}
         internal DateTime LastActiveInputUtc(string physicalId,string kind) {
@@ -1356,7 +1357,7 @@ namespace AtkBatteryTray {
             hotplugDebounce.Interval=HotplugDebouncePolicy.DefaultDebounceMs;hotplugDebounce.Tick+=delegate {hotplugDebounce.Stop();RefreshHotplug();};
             deviceEvents=new DeviceEventsWindow(
                 delegate {if(!disposed&&!systemShuttingDown){ActivityTopologyChanged();deviceDebounce.Stop();deviceDebounce.Start();}},
-                delegate{Style.InvalidateTheme();UpdateIcon();if(controlCenter!=null)controlCenter.NotifyThemeChanged();if(desktopWidget!=null)desktopWidget.NotifyThemeChanged();if(taskbarOverlay!=null)taskbarOverlay.NotifyThemeChanged();},
+                delegate{Style.InvalidateTheme();BackdropColorSampler.InvalidateTaskbarCache();UpdateIcon();if(controlCenter!=null)controlCenter.NotifyThemeChanged();if(desktopWidget!=null)desktopWidget.NotifyThemeChanged();if(taskbarOverlay!=null)taskbarOverlay.NotifyThemeChanged();},
                 delegate(bool locked){sessionLocked=locked;refresh.Interval=locked?Math.Max(300000,DeviceSettings.Current.BackgroundSeconds*1000):DeviceSettings.Current.BackgroundSeconds*1000;if(locked){activityTimer.Stop();if(details!=null&&!details.IsDisposed)details.CloseAnimated();}else if(!systemShuttingDown){deviceDebounce.Stop();deviceDebounce.Start();}},
                 delegate{if(!disposed){trayIcons.RecreateAll();if(taskbarOverlay!=null)taskbarOverlay.NotifyTaskbarRecreated();}},
                 HandleSessionEnding,HandleEndSession,HandleAudioHotkey,
@@ -2177,6 +2178,43 @@ namespace AtkBatteryTray {
             UpdateReaderFailureGroup(snapshot,complete);
             if(complete){string state=GenericError??GenericHealthSummary??"ready";ThreadPool.QueueUserWorkItem(delegate{SafeDiagnostic.Transition("device_readers",state);});}
             UpdateIcon();
+            if(complete&&String.IsNullOrEmpty(snapshot.Error)&&!applyingPhysicalSnapshot&&!clearingHistory){
+                TrackKnownAdaptedDevices();
+            }
+        }
+        void TrackKnownAdaptedDevices(){
+            if(disposed||WirelessDevices==null)return;
+            var pref=DeviceSettings.Current;
+            if(pref==null)return;
+            var known=pref.KnownAdaptedDeviceIds??new List<string>();
+            var knownSet=new HashSet<string>(known,StringComparer.Ordinal);
+            var newlyAdapted=new List<WirelessDevice>();
+            foreach(var device in WirelessDevices){
+                if(device==null||String.IsNullOrEmpty(device.Id))continue;
+                if(!device.Online||!device.Percent.HasValue||device.SourceQuality=="cached")continue;
+                if(knownSet.Add(device.Id))newlyAdapted.Add(device);
+            }
+            bool silentSeed=false;
+            if(!knownAdaptedSeeded){
+                if(known.Count==0){
+                    // Do not lock in an empty baseline before any adapted device has reported on startup.
+                    if(newlyAdapted.Count==0)return;
+                    silentSeed=true;
+                }
+                knownAdaptedSeeded=true;
+            }
+            if(newlyAdapted.Count==0)return;
+            var next=pref.Clone();
+            if(next.KnownAdaptedDeviceIds==null)next.KnownAdaptedDeviceIds=new List<string>();
+            foreach(var dev in newlyAdapted){
+                if(!next.KnownAdaptedDeviceIds.Contains(dev.Id))next.KnownAdaptedDeviceIds.Add(dev.Id);
+            }
+            SavePreferencesIfLoaded(next);
+            if(silentSeed)return;
+            foreach(var dev in newlyAdapted){
+                if(taskbarOverlay!=null)taskbarOverlay.NotifyFirstAdapted(dev.Id);
+                if(localApi!=null)localApi.NotifyFirstAdapted(dev.Id,dev.Name,dev.Kind,dev.Percent);
+            }
         }
         public bool IsDeviceRefreshing(string id){if(genericBusy==0)return false;if(genericPhysicalTarget!=null){var device=FindWirelessDpiDevice(id);return device!=null&&device.PhysicalId==genericPhysicalTarget;}return genericTarget==null||genericTarget==id;}
         public void ClearReadingHistory(){

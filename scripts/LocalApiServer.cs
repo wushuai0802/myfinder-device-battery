@@ -93,6 +93,7 @@ namespace AtkBatteryTray {
         bool hasSnapshot;
         string currentSnapshotJson = "{\"schema\":1,\"generatedAtUtc\":\"\",\"appVersion\":\"\",\"deviceCount\":0,\"devices\":[]}";
         string currentDevicesJson = "[]";
+        string currentSnapshotKey = "[]|";
         int activeConnections;
         int listeningPort;
         volatile bool running;
@@ -129,19 +130,32 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal void UpdateSnapshot(string snapshotJson, string devicesJson) {
+        internal void UpdateSnapshot(string snapshotJson, string devicesJson, string visualPrefsJson = null) {
             if (String.IsNullOrEmpty(snapshotJson)) return;
             string normalizedDevices = String.IsNullOrEmpty(devicesJson) ? "[]" : devicesJson;
+            string nextKey = normalizedDevices + "|" + (visualPrefsJson ?? "");
             List<SseClient> targets;
             lock (stateGate) {
-                if (hasSnapshot && currentDevicesJson == normalizedDevices) return;
+                if (hasSnapshot && currentSnapshotKey == nextKey) return;
                 hasSnapshot = true;
                 currentSnapshotJson = snapshotJson;
                 currentDevicesJson = normalizedDevices;
+                currentSnapshotKey = nextKey;
                 if (!running || sseClients.Count == 0) return;
                 targets = new List<SseClient>(sseClients);
             }
             string frame = "event: snapshot\ndata: " + snapshotJson + "\n\n";
+            for (int i = 0; i < targets.Count; i++) targets[i].Enqueue(frame);
+        }
+
+        internal void BroadcastMicroEvent(string eventJson) {
+            if (String.IsNullOrEmpty(eventJson)) return;
+            List<SseClient> targets;
+            lock (stateGate) {
+                if (!running || sseClients.Count == 0) return;
+                targets = new List<SseClient>(sseClients);
+            }
+            string frame = "event: micro_event\ndata: " + eventJson + "\n\n";
             for (int i = 0; i < targets.Count; i++) targets[i].Enqueue(frame);
         }
 
@@ -594,8 +608,18 @@ namespace AtkBatteryTray {
     }
 
     internal sealed class LocalApiController : IDisposable {
+        struct DeviceEventState {
+            public bool Online;
+            public bool Charging;
+            public int? Percent;
+            public string Name;
+            public string Kind;
+        }
+
         readonly TrayContext owner;
         readonly string sessionFilePath;
+        readonly Dictionary<string, DeviceEventState> prevDeviceStates = new Dictionary<string, DeviceEventState>(StringComparer.Ordinal);
+        bool hasDeviceStateBaseline;
         LocalApiServer server;
         int startedPort;
         string lastError;
@@ -625,9 +649,9 @@ namespace AtkBatteryTray {
             StopServer();
             try {
                 var next = new LocalApiServer(sessionFilePath);
-                string snap, devs;
-                BuildSanitizedSnapshot(out snap, out devs);
-                next.UpdateSnapshot(snap, devs);
+                string snap, devs, visualPrefs;
+                BuildSanitizedSnapshot(out snap, out devs, out visualPrefs, null);
+                next.UpdateSnapshot(snap, devs, visualPrefs);
                 next.Start(cfg.Port);
                 server = next;
                 startedPort = cfg.Port;
@@ -639,22 +663,47 @@ namespace AtkBatteryTray {
 
         internal void NotifyDataChanged() {
             if (disposed || server == null || !server.IsRunning) return;
-            string snap, devs;
-            BuildSanitizedSnapshot(out snap, out devs);
-            server.UpdateSnapshot(snap, devs);
+            string snap, devs, visualPrefs;
+            var events = new List<string>();
+            BuildSanitizedSnapshot(out snap, out devs, out visualPrefs, events);
+            server.UpdateSnapshot(snap, devs, visualPrefs);
+            for (int i = 0; i < events.Count; i++) {
+                server.BroadcastMicroEvent(events[i]);
+            }
+        }
+
+        internal void NotifyFirstAdapted(string deviceId, string name, string kind, int? percent) {
+            if (disposed || server == null || !server.IsRunning || String.IsNullOrEmpty(deviceId)) return;
+            server.BroadcastMicroEvent(FormatMicroEventJson("first_adapted", deviceId, name, kind, percent, false));
+        }
+
+        internal static string FormatMicroEventJson(string eventType, string deviceId, string name, string kind, int? percent, bool charging) {
+            return "{"
+                + "\"schema\":1,"
+                + "\"type\":\"" + LocalApiServer.EscapeJson(eventType ?? "") + "\","
+                + "\"deviceId\":\"" + LocalApiServer.EscapeJson(deviceId ?? "") + "\","
+                + "\"name\":\"" + LocalApiServer.EscapeJson(name ?? "") + "\","
+                + "\"kind\":\"" + LocalApiServer.EscapeJson(kind ?? "device") + "\","
+                + "\"percent\":" + (percent.HasValue ? percent.Value.ToString(CultureInfo.InvariantCulture) : "null") + ","
+                + "\"charging\":" + (charging ? "true" : "false") + ","
+                + "\"timestampUtc\":\"" + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + "\""
+                + "}";
         }
 
         void StopServer() {
             var s = server;
             server = null;
             startedPort = 0;
+            prevDeviceStates.Clear();
+            hasDeviceStateBaseline = false;
             if (s != null) s.Dispose();
         }
 
-        void BuildSanitizedSnapshot(out string snapshotJson, out string devicesJson) {
+        void BuildSanitizedSnapshot(out string snapshotJson, out string devicesJson, out string visualPrefsJson, List<string> pendingEvents) {
             var pref = DeviceSettings.Current;
             var layout = WirelessLayout.Build(owner, 0, 100000, false);
             var devSb = new StringBuilder("[");
+            var currentStates = new Dictionary<string, DeviceEventState>(StringComparer.Ordinal);
             int count = 0;
             foreach (var card in layout.All) {
                 if (card == null || card.Id == "empty") continue;
@@ -666,6 +715,35 @@ namespace AtkBatteryTray {
                 string transport = card.AudioOnly ? "audio" : card.NativeMouse || card.NativeHeadset ? "2.4 GHz" : (card.Device != null && !String.IsNullOrEmpty(card.Device.Transport) ? card.Device.Transport : "wireless");
                 string connState = card.AudioOnly ? "connected" : card.Device != null && !String.IsNullOrEmpty(card.Device.ConnectionState) ? card.Device.ConnectionState : (bv != null && bv.Fresh ? "connected" : "unknown");
                 bool online = card.AudioOnly ? true : card.Device != null ? card.Device.Online : (bv != null && bv.Fresh);
+                bool charging = hasBattery && bv != null && bv.Charging;
+                int? pct = hasBattery && bv != null && bv.Percent.HasValue ? bv.Percent : (int?)null;
+
+                if (hasBattery && !String.IsNullOrEmpty(card.Id)) {
+                    var state = new DeviceEventState {
+                        Online = online,
+                        Charging = charging,
+                        Percent = pct,
+                        Name = card.Name ?? "",
+                        Kind = card.Kind ?? "device"
+                    };
+                    currentStates[card.Id] = state;
+
+                    if (pendingEvents != null && hasDeviceStateBaseline) {
+                        DeviceEventState prev;
+                        bool hadPrev = prevDeviceStates.TryGetValue(card.Id, out prev);
+                        if ((!hadPrev && online) || (hadPrev && !prev.Online && online)) {
+                            pendingEvents.Add(FormatMicroEventJson("device_connected", card.Id, state.Name, state.Kind, pct, charging));
+                        } else if (hadPrev && prev.Online && !online) {
+                            pendingEvents.Add(FormatMicroEventJson("device_disconnected", card.Id, state.Name, state.Kind, pct, false));
+                        }
+                        if (online && charging && (!hadPrev || !prev.Charging)) {
+                            pendingEvents.Add(FormatMicroEventJson("charging_started", card.Id, state.Name, state.Kind, pct, true));
+                        }
+                        if (online && pct.HasValue && pct.Value >= 100 && (!hadPrev || !prev.Percent.HasValue || prev.Percent.Value < 100)) {
+                            pendingEvents.Add(FormatMicroEventJson("battery_full", card.Id, state.Name, state.Kind, pct, charging));
+                        }
+                    }
+                }
 
                 devSb.Append("{");
                 devSb.Append("\"id\":\"").Append(LocalApiServer.EscapeJson(card.Id)).Append("\",");
@@ -673,9 +751,9 @@ namespace AtkBatteryTray {
                 devSb.Append("\"kind\":\"").Append(LocalApiServer.EscapeJson(card.Kind ?? "device")).Append("\",");
                 devSb.Append("\"transport\":\"").Append(LocalApiServer.EscapeJson(transport)).Append("\",");
                 devSb.Append("\"capability\":\"").Append(hasBattery ? "battery" : "none").Append("\",");
-                devSb.Append("\"percent\":").Append(hasBattery && bv != null && bv.Percent.HasValue ? bv.Percent.Value.ToString(CultureInfo.InvariantCulture) : "null").Append(",");
+                devSb.Append("\"percent\":").Append(pct.HasValue ? pct.Value.ToString(CultureInfo.InvariantCulture) : "null").Append(",");
                 devSb.Append("\"fresh\":").Append(hasBattery && bv != null && bv.Fresh ? "true" : "false").Append(",");
-                devSb.Append("\"charging\":").Append(hasBattery && bv != null && bv.Charging ? "true" : "false").Append(",");
+                devSb.Append("\"charging\":").Append(charging ? "true" : "false").Append(",");
                 devSb.Append("\"approximate\":").Append(hasBattery && bv != null && bv.Approximate ? "true" : "false").Append(",");
                 devSb.Append("\"low\":").Append(low ? "true" : "false").Append(",");
                 devSb.Append("\"online\":").Append(online ? "true" : "false").Append(",");
@@ -684,12 +762,37 @@ namespace AtkBatteryTray {
                 devSb.Append("}");
             }
             devSb.Append("]");
+
+            if (pendingEvents != null && hasDeviceStateBaseline) {
+                foreach (var kv in prevDeviceStates) {
+                    if (kv.Value.Online && !currentStates.ContainsKey(kv.Key)) {
+                        pendingEvents.Add(FormatMicroEventJson("device_disconnected", kv.Key, kv.Value.Name, kv.Value.Kind, kv.Value.Percent, false));
+                    }
+                }
+            }
+            prevDeviceStates.Clear();
+            foreach (var kv in currentStates) prevDeviceStates[kv.Key] = kv.Value;
+            hasDeviceStateBaseline = true;
+
+            string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
+            string semanticMode = MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode);
+            string tbSurface = BackdropColorSampler.NormalizeSurfaceMode(pref.TaskbarOverlay != null ? pref.TaskbarOverlay.SurfaceMode : null);
+            string dwSurface = BackdropColorSampler.NormalizeSurfaceMode(pref.DesktopWidget != null ? pref.DesktopWidget.SurfaceMode : null);
+            visualPrefsJson = "{"
+                + "\"style\":\"" + LocalApiServer.EscapeJson(style) + "\","
+                + "\"semanticColorMode\":\"" + LocalApiServer.EscapeJson(semanticMode) + "\","
+                + "\"enableMicroAnimations\":" + (pref.EnableMicroAnimations ? "true" : "false") + ","
+                + "\"taskbarSurfaceMode\":\"" + LocalApiServer.EscapeJson(tbSurface) + "\","
+                + "\"widgetSurfaceMode\":\"" + LocalApiServer.EscapeJson(dwSurface) + "\""
+                + "}";
+
             devicesJson = devSb.ToString();
             snapshotJson = "{"
                 + "\"schema\":1,"
                 + "\"generatedAtUtc\":\"" + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + "\","
                 + "\"appVersion\":\"" + LocalApiServer.EscapeJson(AppRuntime.Version) + "\","
                 + "\"deviceCount\":" + count.ToString(CultureInfo.InvariantCulture) + ","
+                + "\"visualPreferences\":" + visualPrefsJson + ","
                 + "\"devices\":" + devicesJson
                 + "}";
         }
