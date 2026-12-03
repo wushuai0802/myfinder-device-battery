@@ -1103,8 +1103,8 @@ namespace AtkBatteryTray {
                 using (var trackPen = new Pen(VisualDesign.HighContrast ? palette.Foreground : palette.Track, VisualDesign.HighContrast ? 2f : 6f)) {
                     g.DrawEllipse(trackPen, ring);
                 }
-                // Static low-battery threshold tick mark on the track (zero timer overhead).
-                if (!VisualDesign.HighContrast && warningThreshold > 0 && warningThreshold < 100) {
+                // Static low-battery threshold tick mark on the track (only when device has a battery reading).
+                if (!VisualDesign.HighContrast && percent.HasValue && warningThreshold > 0 && warningThreshold < 100) {
                     double rad = (-90.0 + 360.0 * warningThreshold / 100.0) * Math.PI / 180.0;
                     float rcx = ring.X + ring.Width / 2f, rcy = ring.Y + ring.Height / 2f, radR = ring.Width / 2f;
                     float cos = (float)Math.Cos(rad), sin = (float)Math.Sin(rad);
@@ -1417,6 +1417,7 @@ namespace AtkBatteryTray {
         readonly long nowMs;
         readonly Action<ControlCenterDeviceItem> onOpenDetail;
         readonly Action<ControlCenterDeviceItem, Control, Point> onContextMenu;
+        readonly bool isSelected;
         bool hovered, hoveredMenu;
 
         internal ControlCenterOverviewCard(
@@ -1430,7 +1431,8 @@ namespace AtkBatteryTray {
             List<BatteryHistoryPoint> sparkPoints,
             DateTime nowUtc,
             Action<ControlCenterDeviceItem> onOpenDetail,
-            Action<ControlCenterDeviceItem, Control, Point> onContextMenu) {
+            Action<ControlCenterDeviceItem, Control, Point> onContextMenu,
+            bool isSelected = false) {
             this.item = item;
             this.palette = palette;
             this.dark = dark;
@@ -1442,6 +1444,7 @@ namespace AtkBatteryTray {
             this.nowMs = BatteryHistoryStore.ToUnixMs(nowUtc);
             this.onOpenDetail = onOpenDetail;
             this.onContextMenu = onContextMenu;
+            this.isSelected = isSelected;
             Name = "OverviewCard-" + item.Key;
             Size = ControlCenterTokens.Sz(216, 222, this.dpi);
             Margin = ControlCenterTokens.Pad(0, 0, 12, 12, this.dpi);
@@ -1518,7 +1521,10 @@ namespace AtkBatteryTray {
                 }
                 using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 12f)) {
                     if (VisualDesign.HighContrast) {
-                        using (var pen = new Pen(palette.Foreground, 1f)) g.DrawPath(pen, path);
+                        using (var pen = new Pen(palette.Foreground, isSelected ? 2f : 1f)) g.DrawPath(pen, path);
+                    } else if (isSelected) {
+                        Color selBorder = isCharging ? chargeCol : palette.Accent;
+                        using (var pen = new Pen(Color.FromArgb(dark ? 210 : 195, selBorder), 1.5f)) g.DrawPath(pen, path);
                     } else {
                         Color baseB = isCharging ? chargeCol : palette.Border;
                         Color topB = isCharging ? Color.FromArgb(dark ? 170 : 180, baseB) : (dark ? ThemePalette.Blend(baseB, Color.White, 34) : Color.FromArgb(165, baseB));
@@ -1543,7 +1549,8 @@ namespace AtkBatteryTray {
                 using (var trackPen = new Pen(VisualDesign.HighContrast ? palette.Foreground : palette.Track, VisualDesign.HighContrast ? 2f : 5.6f)) {
                     g.DrawEllipse(trackPen, ring);
                 }
-                if (!VisualDesign.HighContrast && warningThreshold > 0 && warningThreshold < 100) {
+                int? pct = item.Battery != null ? item.Battery.Percent : (int?)null;
+                if (!VisualDesign.HighContrast && pct.HasValue && warningThreshold > 0 && warningThreshold < 100) {
                     double rad = (-90.0 + 360.0 * warningThreshold / 100.0) * Math.PI / 180.0;
                     float rcx = ring.X + ring.Width / 2f, rcy = ring.Y + ring.Height / 2f, radR = ring.Width / 2f;
                     float cos = (float)Math.Cos(rad), sin = (float)Math.Sin(rad);
@@ -1551,7 +1558,6 @@ namespace AtkBatteryTray {
                         g.DrawLine(tickPen, rcx + cos * (radR - 3.8f), rcy + sin * (radR - 3.8f), rcx + cos * (radR + 3.8f), rcy + sin * (radR + 3.8f));
                     }
                 }
-                int? pct = item.Battery != null ? item.Battery.Percent : (int?)null;
                 Color accent = pct.HasValue && isFresh ? (isCharging ? chargeCol : ThemePalette.LevelColor(pct, dark)) : palette.Muted;
                 if (pct.HasValue) {
                     float sweep = 360f * Math.Max(0, Math.Min(100, pct.Value)) / 100f;
@@ -3507,7 +3513,8 @@ namespace AtkBatteryTray {
                             selectedDeviceKey = clicked.Key;
                             RebuildCurrentPage();
                         },
-                        ShowDeviceContextMenu);
+                        ShowDeviceContextMenu,
+                        it.Key == selected.Key);
                     cards.Add(cardCtrl);
                     overviewWrap.Controls.Add(cardCtrl);
                 }
@@ -3557,16 +3564,118 @@ namespace AtkBatteryTray {
 
                 if (audioCards.Count > 0 || noBat.Count > 0) {
                     var extraSpacer = CreateSpacer(12);
-                    var extraCard = CreateCard(new Padding(14, 10, 14, 10));
+                    var extraCard = CreateCard(new Padding(14, 12, 14, 12));
+                    extraCard.Name = "DevicesExtraCard";
                     extraCard.Dock = DockStyle.Top;
-                    var extraFlow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, BackColor = palette.Card };
-                    foreach (var it in audioCards) extraFlow.Controls.Add(CreateCompactNoBatteryItem(it, it.Key == selected.Key));
-                    foreach (var it in noBat) extraFlow.Controls.Add(CreateCompactNoBatteryItem(it, it.Key == selected.Key));
+                    var extraItems = new List<ControlCenterDeviceItem>();
+                    extraItems.AddRange(audioCards);
+                    extraItems.AddRange(noBat);
+
+                    string extraTitle = audioCards.Count > 0 && noBat.Count > 0
+                        ? "有线 / 音频与未读到电量的设备 (" + extraItems.Count + ")"
+                        : (audioCards.Count > 0
+                            ? "有线 / 音频卡片 (" + audioCards.Count + ")"
+                            : "其他未读到电量的设备 (" + noBat.Count + ")");
+                    var extraHeader = new Panel {
+                        Name = "DevicesExtraHeader",
+                        Dock = DockStyle.Top,
+                        Height = S(26),
+                        BackColor = palette.Card,
+                        Margin = Padding.Empty,
+                        Padding = Padding.Empty
+                    };
+                    var extraTitleLbl = new Label {
+                        Text = extraTitle,
+                        Font = subBoldFont,
+                        ForeColor = secondary,
+                        BackColor = palette.Card,
+                        AutoSize = true,
+                        Location = new Point(S(2), S(2))
+                    };
+                    var extraHintLbl = new Label {
+                        Text = "点击查看详情",
+                        Font = subFont,
+                        ForeColor = Color.FromArgb(dark ? 145 : 165, secondary),
+                        BackColor = palette.Card,
+                        AutoSize = true
+                    };
+                    extraHeader.Controls.Add(extraTitleLbl);
+                    extraHeader.Controls.Add(extraHintLbl);
+                    Action layoutExtraHeader = delegate {
+                        int cw = extraHeader.ClientSize.Width;
+                        if (cw <= 0) return;
+                        bool fits = cw - extraTitleLbl.Right >= extraHintLbl.Width + S(12);
+                        extraHintLbl.Visible = fits;
+                        if (fits) extraHintLbl.Location = new Point(cw - extraHintLbl.Width - S(2), S(2));
+                    };
+                    extraHeader.Resize += delegate { layoutExtraHeader(); };
+
+                    var extraFlow = new FlowLayoutPanel {
+                        Name = "DevicesExtraFlow",
+                        Dock = DockStyle.Top,
+                        AutoSize = false,
+                        FlowDirection = FlowDirection.LeftToRight,
+                        WrapContents = true,
+                        BackColor = palette.Card,
+                        Padding = Sp(0, 4, 0, 2),
+                        Margin = Padding.Empty
+                    };
+                    var extraCtrls = new List<Control>();
+                    foreach (var it in extraItems) {
+                        var chip = CreateCompactNoBatteryItem(it, selected != null && it.Key == selected.Key, true);
+                        extraCtrls.Add(chip);
+                        extraFlow.Controls.Add(chip);
+                    }
+                    bool inExtraLayout = false;
+                    Action layoutExtra = delegate {
+                        if (inExtraLayout || extraFlow.IsDisposed || extraCard.IsDisposed || root.IsDisposed) return;
+                        inExtraLayout = true;
+                        try {
+                            int availW = extraFlow.ClientSize.Width > 0
+                                ? extraFlow.ClientSize.Width
+                                : Math.Max(S(200), root.ClientSize.Width - root.Padding.Horizontal - extraCard.Padding.Horizontal);
+                            int innerW = Math.Max(1, availW - extraFlow.Padding.Horizontal);
+                            int gapX = S(10);
+                            int gapY = S(8);
+                            int minItemW = S(240);
+                            int itemH = S(38);
+                            int cols = Math.Max(1, Math.Min(3, (innerW + gapX) / Math.Max(1, minItemW + gapX)));
+                            int itemW = cols == 1 ? innerW : Math.Max(1, (innerW - (cols - 1) * gapX) / cols);
+                            int rowsCount = Math.Max(1, (extraCtrls.Count + cols - 1) / cols);
+                            extraFlow.SuspendLayout();
+                            try {
+                                for (int i = 0; i < extraCtrls.Count; i++) {
+                                    bool lastInRow = (i % cols) == (cols - 1);
+                                    bool lastRow = (i / cols) == (rowsCount - 1);
+                                    var desiredSize = new Size(itemW, itemH);
+                                    if (extraCtrls[i].Size != desiredSize) extraCtrls[i].Size = desiredSize;
+                                    var desiredMargin = new Padding(0, 0, lastInRow ? 0 : gapX, lastRow ? 0 : gapY);
+                                    if (extraCtrls[i].Margin != desiredMargin) extraCtrls[i].Margin = desiredMargin;
+                                }
+                            } finally {
+                                extraFlow.ResumeLayout(true);
+                            }
+                            int desiredH = extraFlow.Padding.Vertical + rowsCount * itemH + Math.Max(0, rowsCount - 1) * gapY + S(2);
+                            if (extraFlow.Height != desiredH) {
+                                extraFlow.Height = desiredH;
+                                extraCard.PerformLayout();
+                            }
+                            layoutExtraHeader();
+                        } finally {
+                            inExtraLayout = false;
+                        }
+                    };
+                    extraFlow.SizeChanged += delegate { layoutExtra(); };
+                    extraCard.SizeChanged += delegate { layoutExtra(); };
+                    root.Resize += delegate { layoutExtra(); };
+
                     extraCard.Controls.Add(extraFlow);
+                    extraCard.Controls.Add(extraHeader);
                     root.Controls.Add(extraSpacer);
                     root.Controls.SetChildIndex(extraSpacer, 0);
                     root.Controls.Add(extraCard);
                     root.Controls.SetChildIndex(extraCard, 0);
+                    layoutExtra();
                 }
                 return root;
             }
@@ -3649,13 +3758,15 @@ namespace AtkBatteryTray {
             return hdr;
         }
 
-        Control CreateCompactNoBatteryItem(ControlCenterDeviceItem item, bool isSelected) {
+        Control CreateCompactNoBatteryItem(ControlCenterDeviceItem item, bool isSelected, bool insideCard = false) {
             bool hoveredRow = false;
             float rowScale = uiScale;
+            Color hostBg = insideCard ? palette.Card : palette.WindowBackground;
             var row = new Panel {
+                Name = "CompactNoBatteryItem-" + item.Key,
                 Width = S(278),
-                Height = S(34),
-                BackColor = palette.WindowBackground,
+                Height = S(insideCard ? 38 : 34),
+                BackColor = hostBg,
                 Margin = Sp(0, 0, 0, 2),
                 Cursor = NativeCursors.Hand
             };
@@ -3663,24 +3774,57 @@ namespace AtkBatteryTray {
             row.MouseLeave += delegate { hoveredRow = false; row.Invalidate(); };
             row.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
-                g.Clear(palette.WindowBackground);
+                g.Clear(hostBg);
                 var st = g.Save();
                 g.ScaleTransform(rowScale, rowScale);
                 try {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                     float lw = row.Width / rowScale, lh = row.Height / rowScale;
-                    var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                    if (isSelected) {
-                        CompactRenderer.Fill(g, rect, palette.Card, 6f);
-                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 6f))
+                    float radius = insideCard ? 8f : 6f;
+                    var rect = new RectangleF(1f, 1f, Math.Max(4f, lw - 2f), Math.Max(4f, lh - 2f));
+                    if (insideCard) {
+                        if (isSelected) {
+                            Color selFill = VisualDesign.HighContrast
+                                ? SystemColors.Highlight
+                                : ThemePalette.Blend(palette.Card, palette.Accent, dark ? 26 : 16);
+                            Color selBorder = VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Accent;
+                            CompactRenderer.Fill(g, rect, selFill, radius);
+                            using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
+                            using (var pen = new Pen(selBorder, 1f)) g.DrawPath(pen, path);
+                            if (!VisualDesign.HighContrast) {
+                                CompactRenderer.Fill(g, new RectangleF(rect.X, rect.Y + 8f, 3f, Math.Max(8f, rect.Height - 16f)), palette.Accent, 1.5f);
+                            }
+                        } else {
+                            Color chipFill = VisualDesign.HighContrast
+                                ? SystemColors.Window
+                                : (hoveredRow
+                                    ? ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 16 : 10)
+                                    : palette.RaisedSurface);
+                            Color chipBorder = VisualDesign.HighContrast
+                                ? palette.Foreground
+                                : Color.FromArgb(hoveredRow ? (dark ? 78 : 62) : (dark ? 52 : 38), palette.Border);
+                            CompactRenderer.Fill(g, rect, chipFill, radius);
+                            using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
+                            using (var pen = new Pen(chipBorder, 1f)) g.DrawPath(pen, path);
+                        }
+                    } else if (isSelected) {
+                        CompactRenderer.Fill(g, rect, palette.Card, radius);
+                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
                         using (var pen = new Pen(palette.Border, 1f)) g.DrawPath(pen, path);
                     } else if (hoveredRow && !VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, rect, Color.FromArgb(dark ? 12 : 10, palette.Foreground), 6f);
+                        CompactRenderer.Fill(g, rect, Color.FromArgb(dark ? 12 : 10, palette.Foreground), radius);
                     }
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(12, 10, 14, 14), secondary);
-                    CompactRenderer.DrawLabel(g, item.Name, new RectangleF(32, 0, 154, lh), 12f, isSelected, isSelected ? palette.Foreground : secondary, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(190, 0, 78, lh), 12f, false, secondary, StringAlignment.Far);
+                    bool hcSel = insideCard && isSelected && VisualDesign.HighContrast;
+                    Color iconCol = hcSel ? SystemColors.HighlightText : (isSelected ? palette.Accent : secondary);
+                    Color nameCol = hcSel ? SystemColors.HighlightText : (isSelected ? palette.Foreground : secondary);
+                    Color reasonCol = hcSel ? SystemColors.HighlightText : secondary;
+                    float reasonW = Math.Min(76f, Math.Max(0f, lw - 48f));
+                    float reasonX = lw - reasonW - 10f;
+                    float nameW = Math.Max(0f, reasonX - 32f - 6f);
+                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(12f, (lh - 14f) / 2f, 14f, 14f), iconCol);
+                    if (nameW > 4f) CompactRenderer.DrawLabel(g, item.Name, new RectangleF(32f, 0f, nameW, lh), 12f, isSelected, nameCol, StringAlignment.Near);
+                    if (reasonW > 4f) CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(reasonX, 0f, reasonW, lh), 12f, false, reasonCol, StringAlignment.Far);
                 } finally { g.Restore(st); }
             };
             row.Click += delegate {
