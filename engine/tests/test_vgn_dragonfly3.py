@@ -70,8 +70,17 @@ class VgnDragonfly3Tests(unittest.TestCase):
                 self.assertEqual(bus.opened, [])
                 self.assertEqual(bus.writes, [])
 
+    def test_dragonfly3_pro_1a03_uses_same_yongjiaxin_protocol(self):
+        pro_entry = entry(product_id=0x1A03, product_string="Dragonfly 3 Pro")
+        with fixture([reply(88)], [pro_entry]) as bus:
+            status, = P().poll()
+        self.assertEqual((status.name, status.level, status.kind, status.verification_level),
+                         ("VGN Dragonfly3 Pro", 88, "mouse", "C"))
+        self.assertFalse(status.charging_known)
+        self.assertEqual(len(bus.writes), 1)
+
     def test_other_identities_and_collection_are_excluded(self):
-        changes = [dict(product_id=pid) for pid in (0x1001, 0x1A03, 0x2A01, 0xFFFF)]
+        changes = [dict(product_id=pid) for pid in (0x1001, 0x1003, 0x2A01, 0xFFFF)]
         changes += [dict(vendor_id=0x3554), dict(usage_page=0xFF05, usage=2), dict(usage=1)]
         for change in changes:
             with self.subTest(change=change), fixture([reply()], [entry(**change)]) as bus:

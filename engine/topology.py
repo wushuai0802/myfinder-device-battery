@@ -645,6 +645,7 @@ def discover(paths, excluded=(), *, full=False):
                     (0x320F, 0x706E, 0xFF1C, 0x0092),
                     (0x320F, 0x5088, 0xFF1C, 0x0092),
                     (0x391D, 0x1A01, 0xFF01, 0x0010),
+                    (0x391D, 0x1A03, 0xFF01, 0x0010),
                     (0x089D, 0x062F, 0xFF01, 0x0010),
                     (0x37D7, 0x2501, 0xFFA0, 0x0001)):
                 from battery_hid import battery_caps
@@ -660,7 +661,7 @@ def discover(paths, excluded=(), *, full=False):
                         (0x3554, 0xF54F),
                         (0x3554, 0xF5A2),
                         (0x3554, 0xF5D5),
-                        (0x391D, 0x102D), (0x391D, 0x1039), (0x391D, 0x1A05), (0x391D, 0x1A1A),
+                        (0x391D, 0x102D), (0x391D, 0x1039), (0x391D, 0x1A03), (0x391D, 0x1A05), (0x391D, 0x1A1A),
                         (0x391D, 0x1A2F), (0x391D, 0x1A30), (0x391D, 0x1A31), (0x391D, 0x1A32)):
                     # The alternate 1018 collection is useful only at 4D/64.
                     # Do not repeatedly open a known 41-byte/zero-capacity TLC
@@ -1116,7 +1117,7 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = all(info.get(key) is not None
                                     for key in ("input_report_sizes", "output_report_sizes"))
             if (caps_complete
-                    and (attrs.vendor, attrs.product) == (0x046D, 0xC54F)
+                    and (attrs.vendor, attrs.product) in ((0x046D, 0xC54F), (0x046D, 0xC0A9))
                     and (caps.page, caps.usage) in ((0xFF43, 0x0301), (0xFF43, 0x0302))):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
@@ -1170,6 +1171,12 @@ def discover(paths, excluded=(), *, full=False):
                     info.update(battery_caps(hid, data, caps))
                     info.update(feature_report_length=caps.feature,
                                 feature_report_sizes=byte_report_sizes(hid, data, caps, 2))
+                    if ((attrs.vendor, attrs.product, caps.page, caps.usage)
+                            == (0x362D, 0xD028, 0xFFC1, 0x0001)
+                            and caps.input == caps.output == 64
+                            and (info.get("input_report_sizes") is None
+                                 or info.get("output_report_sizes") is None)):
+                        _descriptor_fallback(info, caps, ("input", "output"))
                     if (caps.output > 0 and caps.ob == 0 and caps.ov == 0
                             and info.get("output_report_sizes") is None):
                         info["output_constant_only"] = True

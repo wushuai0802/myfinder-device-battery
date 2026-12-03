@@ -116,11 +116,14 @@ RECEIVERS = {
     0xC54D, 0xC54F,
 }
 
-# HID++ 2.0-only passthrough Lightspeed dongles (Solaar PR #3352 @ cbeaca92):
+# HID++ 2.0-only passthrough Lightspeed dongles (Solaar PR #3352 @ cbeaca92) and
+# matching wired USB direct mode (#256, 046D:C0A9 "X3 SUPERSTRIKE"):
 # expose FF43:0301 (short 0x10 / 7B) and FF43:0302 (long 0x11 / 20B) rather
-# than FF00:0001/0002, reject HID++ 1.0 registers, and address the single paired
-# mouse on index 1 (the dongle itself answers on 0xFF).
+# than FF00:0001/0002, and reject HID++ 1.0 registers. The dongle (0xC54F)
+# addresses its paired mouse on index 1; the wired mouse (0xC0A9) answers on 0xFF.
 PASSTHROUGH_RECEIVERS = {0xC54F}
+PASSTHROUGH_WIRED = {0xC0A9}
+PASSTHROUGH_PIDS = PASSTHROUGH_RECEIVERS | PASSTHROUGH_WIRED
 PASSTHROUGH_COLLECTIONS = {(0xFF43, 0x0301): 1, (0xFF43, 0x0302): 2}
 PASSTHROUGH_REPORTS = {1: ("16", 7), 2: ("17", 20)}
 
@@ -759,7 +762,7 @@ class LogitechProvider(Provider):
               instance: str = "", multi: bool = False, paths=None) -> Optional[DeviceStatus]:
         slot = (pid, instance, idx)
         if not self._ping(ch, slot):
-            if ch.error and ch.error_code == ERR_OLD_PROTOCOL and pid not in PASSTHROUGH_RECEIVERS:
+            if ch.error and ch.error_code == ERR_OLD_PROTOCOL and pid not in PASSTHROUGH_PIDS:
                 # HID++ 1.0: no feature table, but the old battery registers
                 st = self._register_battery(ch, slot, pid, idx, instance, multi)
                 if st is None:
@@ -826,7 +829,7 @@ class LogitechProvider(Provider):
                                     queried_at_utc=battery_time if dpi is not None else None)
         # nothing from the 2.0 features: an older device may answer its
         # registers instead (it has no feature table at all)
-        if pid not in PASSTHROUGH_RECEIVERS:
+        if pid not in PASSTHROUGH_PIDS:
             st = self._register_battery(ch, slot, pid, idx, instance, multi)
             if st is not None:
                 return st
@@ -867,7 +870,7 @@ class LogitechProvider(Provider):
         report_id, length = PASSTHROUGH_REPORTS[slot_kind]
         in_sizes, out_sizes = d.get("input_report_sizes"), d.get("output_report_sizes")
         return (d.get("vendor_id") == LOGITECH_VID
-                and d.get("product_id") in PASSTHROUGH_RECEIVERS
+                and d.get("product_id") in PASSTHROUGH_PIDS
                 and bool(d.get("path"))
                 and bool(_instance(d))
                 and type(d.get("input_report_length")) is int
@@ -894,7 +897,7 @@ class LogitechProvider(Provider):
             key = (pid, inst)
             if page == 0xFF00 and usage in (1, 2):
                 groups.setdefault(key, {})[usage] = d["path"]
-            elif pid in PASSTHROUGH_RECEIVERS and (page, usage) in PASSTHROUGH_COLLECTIONS:
+            elif pid in PASSTHROUGH_PIDS and (page, usage) in PASSTHROUGH_COLLECTIONS:
                 if not inst:
                     continue
                 slot_kind = PASSTHROUGH_COLLECTIONS[(page, usage)]
@@ -941,7 +944,7 @@ class LogitechProvider(Provider):
             if 2 not in paths:
                 continue
             product = next((d.get("product_string") or "" for d in infos if d["product_id"] == pid), "")
-            receiver = pid in RECEIVERS or "receiver" in product.lower()
+            receiver = pid not in PASSTHROUGH_WIRED and (pid in RECEIVERS or "receiver" in product.lower())
             tag = f" instance {inst}" if pid in repeats else ""
             self._diag.append(f"[Logitech] pid={pid:04x} '{product}'{tag}"
                               f"{' (headset)' if pid in HEADSETS else ''}")

@@ -45,6 +45,23 @@ class Batch2DeclarativeFamiliesTests(unittest.TestCase):
         statuses_off, _ = poll([row], FakeDevice(replies=[bytes(rep_sleep)]))
         self.assertEqual(statuses_off, [])
 
+        # Keychron Launcher / SKN keyboard pushed frame B6 E2 <mode> <linked> <charging> <level> (#1508)
+        rep_b6 = bytearray(64)
+        rep_b6[:6] = bytes((0xB6, 0xE2, 0x01, 0x01, 0x00, 0x55))  # 85%, discharging
+        statuses_b6, _ = poll([row], FakeDevice(replies=[bytes(rep_b6)]))
+        self.assertEqual(len(statuses_b6), 1)
+        self.assertEqual((statuses_b6[0].level, statuses_b6[0].charging, statuses_b6[0].charging_known), (85, False, True))
+
+        rep_b6_chg = bytearray(64)
+        rep_b6_chg[:6] = bytes((0xB6, 0xE2, 0x01, 0x01, 0x01, 96))  # 96%, charging
+        statuses_b6_chg, _ = poll([row], FakeDevice(replies=[bytes(rep_b6_chg)]))
+        self.assertEqual((statuses_b6_chg[0].level, statuses_b6_chg[0].charging, statuses_b6_chg[0].charging_known), (96, True, True))
+
+        rep_b6_off = bytearray(64)
+        rep_b6_off[:6] = bytes((0xB6, 0xE2, 0x01, 0x00, 0x00, 85))  # unlinked / asleep
+        statuses_b6_off, _ = poll([row], FakeDevice(replies=[bytes(rep_b6_off)]))
+        self.assertEqual(statuses_b6_off, [])
+
     def test_razer_v2_hs_rx_and_wired_passive_first_and_cooldown(self):
         from providers.families import _ACTIVE_COOLDOWN_SECONDS
         self.assertEqual(_ACTIVE_COOLDOWN_SECONDS.get(("razer_blackshark_v2_hs_rx", "battery-query")), 60.0)

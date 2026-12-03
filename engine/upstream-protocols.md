@@ -5144,5 +5144,17 @@ Clean-room restatements of three real-hardware-verified protocols contributed vi
 - **ZhuAudio ZG4 Raw Report Descriptor Fallback (`3654:5055`, `#1498`, `engine/providers/zhuaudio.py` + `engine/topology.py`)**:
   - `#1498` hit `ZG4 CE/CD byte reports unproven` on Windows 10 when HidP value caps did not prove `CE/CD` despite valid `FF05:0001` 64B reports. Enabled strict `_descriptor_fallback(info, caps, ("input", "output"))` in `topology.py` and accepted error-free `"descriptor"` proof alongside `"caps"` in `zhuaudio.py` while preserving all exact `64B` and single-ID `{206:64}/{205:64}` checks.
 
+## 2026-12-03 Afternoon Triage Device Batch (Grade C, Offline Regressions)
+
+- **EWEADN X87 Pro (`0C45:FEFE`, `#1514` / `#1520`, `engine/providers/eweadn_x87.py`, Grade C — 用户实机验证，#1514)**:
+  - `#1514` hardware-tested `0C45:FEFE "2.4G Dongle"` `MI_03 FF60:0061` (unnumbered 33B Input/Output, `{"0": 33}`) on 1.4.0 and 1.4.2-beta.7: the original X87 Huafenda identity query `00 AA 10 18 ...` yields no reply / zero identity bytes, while the documented read-only Sonix 33B query `00 20 01 00...00 21` returns `20 01 00 64 00...00 85` (`100%`, dynamic `sum(reply[:31]) & 0xFF == reply[31]`). Extended `eweadn_x87.py` to try one read-only Sonix `20 01` query only when `size == 33` and the first Huafenda read is empty or has all-zero `reply[20:25]`, strictly enforcing `reply[:3] == (0x20, 0x01, 0x00)`, `1 <= reply[3] <= 100`, and exact additive checksum; non-X87 Huafenda models still receive only 1 write.
+- **Logitech PRO X3 SUPERSTRIKE / GPW5 Ultra Wired (`046D:C0A9`, `#256`, `engine/providers/logitech.py` + `engine/topology.py` + `engine/server.py`, Grade C)**:
+  - `#256` user diagnostics on v1.4.2-beta.6 showed wired `046D:C0A9 "X3 SUPERSTRIKE"` exposing the exact same HID++ 2.0-only `FF43:0301` (`0x10`/7B) and `FF43:0302` (`0x11`/20B) collections as receiver `046D:C54F`. Added `0xC0A9` to `topology.py` `FF43:0301/0302` report proof, `logitech.py` `PASSTHROUGH_WIRED` (queried on direct USB slot `0xFF`, skipping HID++ 1.0 registers), and `server.CHARGING_TWINS` (`(0x046D, 0xC0A9) -> (0x046D, 0xC54F)`) so cable charging folds cleanly onto the receiver card.
+- **VGN Dragonfly3 Pro (`391D:1A03`, `#1519` / `#1525`, `engine/providers/vgn_dragonfly3.py` + `engine/topology.py`, Grade C)**:
+  - Official VGN HUB bundle (`.ai/evidence/vgnhub/index-ZngoA_qG.js`) explicitly maps `{vendorId:14621, productId:6659 (0x1A03), usagePage:65281 (0xFF01), usage:16 (0x0010), customDeviceType:"yongjiaxin", productName:"VGN Dragonfly3 Pro", receiver:true, reportId:0}` to the identical `oc.getBattery` (`55 30`, 65B Output / 64B Input) path as `391D:1A01` (`Dragonfly3 SE`). Enrolled wireless `0x1A03` only (wired `0x1003` excluded as HUB sets `battery=null` on wired bit).
+- **SKN Ultra-Link 8K (`362D:D028`, `#1508`) & Declarative Families Descriptor Fallback (`engine/topology.py` + `engine/families/builtin/skn_ultralink_8k.json`, Grade C)**:
+  - Enabled `_descriptor_fallback` inside `topology.py`'s `wants_caps` branch whenever HidP omits `*_report_sizes` for a non-zero direction (fixing `#1508` `families | unavailable` on Windows 10/11). Updated `skn_ultralink_8k.json` `reply.variants` to accept both mouse `B4 06` (`byte[20] & 0x7F` / bit 7 charging) and Keychron Launcher / SKN keyboard receiver pushed frame `B6 E2 <mode> <linked> <charging> <level>` (corroborated via `battery-hub@577c5991` `#164`).
+
+
 
 
