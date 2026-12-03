@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Runtime.Serialization;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace AtkBattery {
@@ -130,7 +131,10 @@ namespace AtkBattery {
         [DataMember(EmitDefaultValue=false)] public bool CatalogRetryPending;
         [DataMember(EmitDefaultValue=false)] public string CatalogETag;
         [DataMember(EmitDefaultValue=false)] public string CatalogEndpoint;
-        [OnDeserializing] void Defaults(StreamingContext context){LastCheckUtc=NotBeforeUtc=CatalogNotBeforeUtc=AssetNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);CatalogFailureCount=AssetFailureCount=0;CatalogBackoffSource=AssetBackoffSource=CatalogETag=CatalogEndpoint=null;}
+        [DataMember(EmitDefaultValue=false)] public DateTime ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
+        [DataMember(EmitDefaultValue=false)] public string WebCatalogETag;
+        [DataMember(EmitDefaultValue=false)] public string WebCatalogEndpoint;
+        [OnDeserializing] void Defaults(StreamingContext context){LastCheckUtc=NotBeforeUtc=CatalogNotBeforeUtc=AssetNotBeforeUtc=ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);CatalogFailureCount=AssetFailureCount=0;CatalogBackoffSource=AssetBackoffSource=CatalogETag=CatalogEndpoint=WebCatalogETag=WebCatalogEndpoint=null;}
     }
     internal static class UpdateSchedule {
         internal static readonly TimeSpan NormalInterval=TimeSpan.FromHours(6);
@@ -181,9 +185,18 @@ namespace AtkBattery {
         }
         internal UpdateRelease Check(bool automatic,bool enabled,DateTime now,CancellationToken token=default(CancellationToken)){
             bool earlyRetry;
+            bool apiBackedOff;
             lock(gate){
-                if(!UpdateSchedule.CanCheck(state,now,started,automatic,enabled)){ErrorCode=now<EffectiveNotBefore(state,UpdateBackoffScope.Catalog)?"update_waiting_catalog":null;return null;}
+                if(!UpdateSchedule.CanCheck(state,now,started,automatic,enabled)){
+                    if(now<EffectiveNotBefore(state,UpdateBackoffScope.Catalog)){
+                        if(!automatic||String.IsNullOrEmpty(ErrorCode))ErrorCode="update_waiting_catalog";
+                    }else{
+                        ErrorCode=null;
+                    }
+                    return null;
+                }
                 earlyRetry=automatic&&state.CatalogRetryPending&&now-state.LastCheckUtc<UpdateSchedule.NormalInterval;
+                apiBackedOff=now<Utc(state.ApiNotBeforeUtc);
                 ErrorCode=null;
                 state.LastCheckUtc=now;
                 state.CatalogRetryPending=false;
@@ -193,6 +206,9 @@ namespace AtkBattery {
                 bool? betas=Betas;
                 UpdateVersion installedVersion;
                 bool useBetaFeed=betas??(UpdateVersion.TryParse(current,out installedVersion)&&installedVersion.IsBeta);
+                if(apiBackedOff){
+                    return CheckWebCatalog(useBetaFeed,betas,now,token,true);
+                }
                 // Stable channel queries /releases/latest (immune to >100 release page-1 truncation);
                 // beta channel queries a compact recent page. Both reuse persisted ETag for zero-quota 304 checks.
                 string endpoint=useBetaFeed?(UpdateTrust.ApiUrl+"?per_page=30"):(UpdateTrust.ApiUrl+"/latest");
@@ -204,6 +220,7 @@ namespace AtkBattery {
                     lock(gate){
                         if(UpdateHttp.IsSafeETag(nextETag))state.CatalogETag=nextETag.Trim();
                         state.CatalogEndpoint=endpoint;
+                        state.ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
                         Clear(UpdateBackoffScope.Catalog);
                         Save();
                     }
@@ -220,11 +237,32 @@ namespace AtkBattery {
                     state.AvailableRelease=candidate;
                     state.CatalogEndpoint=endpoint;
                     state.CatalogETag=UpdateHttp.IsSafeETag(nextETag)?nextETag.Trim():null;
+                    state.ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
                     Clear(UpdateBackoffScope.Catalog);Save();
                 }ErrorCode=null;return candidate;
             }catch(UpdateHttpFailure error){
+                if(!apiBackedOff&&(error.Status==403||error.Status==429)){
+                    // Shared proxy/VPN IPs frequently exhaust api.github.com's 60 req/hr anonymous quota.
+                    // Respect the API backoff strictly, then immediately fall back to github.com's non-API
+                    // release feed (still verified by offline RSA-2048 signatures before any install).
+                    lock(gate){RecordApiBackoff(error,now);}
+                    bool? betas=Betas;
+                    UpdateVersion installedVersion;
+                    bool useBetaFeed=betas??(UpdateVersion.TryParse(current,out installedVersion)&&installedVersion.IsBeta);
+                    try{
+                        return CheckWebCatalog(useBetaFeed,betas,now,token,true);
+                    }catch(OperationCanceledException){
+                        ErrorCode="update_cancelled";
+                        return null;
+                    }catch(Exception){
+                        // Both api.github.com and github.com fallback failed; preserve the original API rate-limit status.
+                        ErrorCode="update_http_"+error.Status;
+                        lock(gate){ApplyBackoff(UpdateBackoffScope.Catalog,error,now);try{Save();}catch(Exception ex){SafeDiagnostic.Transition("updates","update_state_save_failed:"+ex.GetType().Name);}}
+                        return null;
+                    }
+                }
                 ErrorCode="update_http_"+error.Status;
-                if(error.Status==403||error.Status==429)lock(gate){ApplyBackoff(UpdateBackoffScope.Catalog,error,now);try{Save();}catch(Exception){}}
+                if(error.Status==403||error.Status==429)lock(gate){ApplyBackoff(UpdateBackoffScope.Catalog,error,now);try{Save();}catch(Exception ex){SafeDiagnostic.Transition("updates","update_state_save_failed:"+ex.GetType().Name);}}
             }catch(OperationCanceledException){ErrorCode="update_cancelled";}
             catch(WebException error){
                 ErrorCode=error.Status==WebExceptionStatus.Timeout?"update_timeout":"update_network_failed";
@@ -234,6 +272,160 @@ namespace AtkBattery {
                 if(!earlyRetry)ScheduleCatalogRetry(now);
             }catch(Exception){ErrorCode="update_check_failed";}
             return null;
+        }
+        UpdateRelease CheckWebCatalog(bool useBetaFeed,bool? betas,DateTime now,CancellationToken token,bool keepApiBackoff){
+            if(!useBetaFeed){
+                var latest=FetchWebStableLatest(token);
+                var releases=latest==null?new UpdateRelease[0]:new[]{latest};
+                UpdateRelease candidate;
+                lock(gate)candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas);
+                if(candidate!=null){
+                    var assets=UpdateCatalog.ValidateAssets(candidate,candidate.Version);
+                    candidate=new UpdateRelease {Tag=candidate.Tag,Prerelease=candidate.Prerelease,Body=UpdateText.Notes(candidate.Body),Assets=new List<UpdateAsset>(assets.Values).ToArray()};
+                }
+                lock(gate){
+                    state.AvailableRelease=candidate;
+                    state.WebCatalogEndpoint=UpdateTrust.Repository+"/releases/latest";
+                    state.WebCatalogETag=null;
+                    if(!keepApiBackoff)state.ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
+                    Clear(UpdateBackoffScope.Catalog);
+                    Save();
+                }
+                ErrorCode=null;return candidate;
+            }
+            string webEndpoint=UpdateTrust.Repository+"/releases.atom";
+            string priorWebETag=null;
+            lock(gate){if(String.Equals(state.WebCatalogEndpoint,webEndpoint,StringComparison.Ordinal)&&UpdateHttp.IsSafeETag(state.WebCatalogETag))priorWebETag=state.WebCatalogETag;}
+            bool notModified;string nextETag;
+            var bytes=UpdateNetwork.FetchConditional(transport,new Uri(webEndpoint),2097152,priorWebETag,token,out notModified,out nextETag);
+            if(notModified){
+                lock(gate){
+                    if(UpdateHttp.IsSafeETag(nextETag))state.WebCatalogETag=nextETag.Trim();
+                    state.WebCatalogEndpoint=webEndpoint;
+                    Clear(UpdateBackoffScope.Catalog);
+                    Save();
+                }
+                ErrorCode=null;return CachedRelease;
+            }
+            var atomReleases=ParseAtomReleases(bytes);
+            UpdateRelease betaCandidate;
+            lock(gate)betaCandidate=UpdateCatalog.Select(atomReleases,current,state.SkippedVersion,betas);
+            if(betaCandidate!=null){
+                var assets=UpdateCatalog.ValidateAssets(betaCandidate,betaCandidate.Version);
+                betaCandidate=new UpdateRelease {Tag=betaCandidate.Tag,Prerelease=betaCandidate.Prerelease,Body=UpdateText.Notes(betaCandidate.Body),Assets=new List<UpdateAsset>(assets.Values).ToArray()};
+            }
+            lock(gate){
+                state.AvailableRelease=betaCandidate;
+                state.WebCatalogEndpoint=webEndpoint;
+                state.WebCatalogETag=UpdateHttp.IsSafeETag(nextETag)?nextETag.Trim():null;
+                if(!keepApiBackoff)state.ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
+                Clear(UpdateBackoffScope.Catalog);
+                Save();
+            }
+            ErrorCode=null;return betaCandidate;
+        }
+        UpdateRelease FetchWebStableLatest(CancellationToken token){
+            var uri=new Uri(UpdateTrust.Repository+"/releases/latest");
+            UpdateNetwork.ValidateUri(uri,false);
+            using(var response=transport.Get(uri,token)){
+                token.ThrowIfCancellationRequested();
+                if(response.Status!=301&&response.Status!=302&&response.Status!=303&&response.Status!=307&&response.Status!=308){
+                    throw new UpdateHttpFailure(response.Status,response.RetryAfter,response.RateLimitRemaining,response.RateLimitReset);
+                }
+                Uri next;
+                if(String.IsNullOrWhiteSpace(response.Location)||!Uri.TryCreate(uri,response.Location.Trim(),out next))throw new InvalidDataException("Invalid stable release redirect.");
+                UpdateNetwork.ValidateUri(next,true);
+                string tagPrefix=UpdateTrust.Repository+"/releases/tag/";
+                if(!next.AbsoluteUri.StartsWith(tagPrefix,StringComparison.Ordinal)||!String.IsNullOrEmpty(next.Query))throw new InvalidDataException("Unexpected stable release target.");
+                string rawTag=Uri.UnescapeDataString(next.AbsoluteUri.Substring(tagPrefix.Length));
+                string version=rawTag.StartsWith("v",StringComparison.Ordinal)?rawTag.Substring(1):rawTag;
+                UpdateVersion parsed;
+                if(!UpdateVersion.TryParse(version,out parsed)||parsed.IsBeta)return null;
+                string canonicalTag="v"+parsed;
+                if(!String.Equals(rawTag,canonicalTag,StringComparison.Ordinal))return null;
+                return new UpdateRelease {
+                    Tag=canonicalTag,
+                    Prerelease=false,
+                    Draft=false,
+                    Body="已通过 GitHub 发布页检测到稳定版 "+parsed+"，安装前将离线校验数字签名与文件哈希。",
+                    Assets=BuildExpectedAssets(canonicalTag,parsed.ToString())
+                };
+            }
+        }
+        static UpdateAsset[] BuildExpectedAssets(string tag,string version){
+            string baseUrl=UpdateTrust.Repository+"/releases/download/"+Uri.EscapeDataString(tag)+"/";
+            string zip=UpdateTrust.ZipName(version);
+            // Conservative placeholder sizes for disk preflight; real download enforces Content-Length,
+            // RSA-2048 signature verification and exact SHA-256 checksum verification before extraction.
+            return new[]{
+                new UpdateAsset {Name=zip,Url=baseUrl+Uri.EscapeDataString(zip),Size=25L*1024*1024},
+                new UpdateAsset {Name="SHA256SUMS.txt",Url=baseUrl+"SHA256SUMS.txt",Size=4096},
+                new UpdateAsset {Name="SHA256SUMS.txt.sig",Url=baseUrl+"SHA256SUMS.txt.sig",Size=1024}
+            };
+        }
+        static UpdateRelease[] ParseAtomReleases(byte[] bytes){
+            if(bytes==null||bytes.Length==0)return new UpdateRelease[0];
+            int start=bytes.Length>=3&&bytes[0]==0xEF&&bytes[1]==0xBB&&bytes[2]==0xBF?3:0;
+            string xml=Encoding.UTF8.GetString(bytes,start,bytes.Length-start);
+            if(xml.IndexOf("<feed",StringComparison.OrdinalIgnoreCase)<0)throw new InvalidDataException("Unexpected Atom feed payload.");
+            string tagPrefix=UpdateTrust.Repository+"/releases/tag/";
+            var list=new List<UpdateRelease>();
+            var entries=Regex.Matches(xml,@"<entry\b[^>]*>([\s\S]*?)</entry>",RegexOptions.IgnoreCase);
+            foreach(Match entry in entries){
+                string block=entry.Groups[1].Value;
+                string tag=null;
+                foreach(Match link in Regex.Matches(block,@"href\s*=\s*(?:""([^""]+)""|'([^']+)')",RegexOptions.IgnoreCase)){
+                    string rawHref=link.Groups[1].Success?link.Groups[1].Value:link.Groups[2].Value;
+                    string href=WebUtility.HtmlDecode(rawHref).Trim();
+                    if(href.StartsWith(tagPrefix,StringComparison.Ordinal)){
+                        string candidate=href.Substring(tagPrefix.Length);
+                        int cut=candidate.IndexOfAny(new[]{'?','#','/'});
+                        if(cut>=0)candidate=candidate.Substring(0,cut);
+                        tag=Uri.UnescapeDataString(candidate);
+                        break;
+                    }
+                }
+                if(String.IsNullOrWhiteSpace(tag))continue;
+                string version=tag.StartsWith("v",StringComparison.Ordinal)?tag.Substring(1):tag;
+                UpdateVersion parsed;
+                if(!UpdateVersion.TryParse(version,out parsed))continue;
+                string canonicalTag="v"+parsed;
+                if(!String.Equals(tag,canonicalTag,StringComparison.Ordinal))continue;
+                string body="";
+                var content=Regex.Match(block,@"<content\b[^>]*>([\s\S]*?)</content>",RegexOptions.IgnoreCase);
+                if(content.Success)body=CleanAtomNotes(content.Groups[1].Value);
+                if(String.IsNullOrWhiteSpace(body))body="已通过 GitHub 发布流检测到版本 "+parsed+"，安装前将离线校验数字签名与文件哈希。";
+                list.Add(new UpdateRelease {
+                    Tag=canonicalTag,
+                    Prerelease=parsed.IsBeta,
+                    Draft=false,
+                    Body=body,
+                    Assets=BuildExpectedAssets(canonicalTag,parsed.ToString())
+                });
+            }
+            return list.ToArray();
+        }
+        static string CleanAtomNotes(string raw){
+            if(String.IsNullOrWhiteSpace(raw))return "";
+            string html=WebUtility.HtmlDecode(raw);
+            html=Regex.Replace(html,@"<li\b[^>]*>","- ",RegexOptions.IgnoreCase);
+            html=Regex.Replace(html,@"</(?:p|div|li|h[1-6]|ul|ol|tr)>|<br\s*/?>","\n",RegexOptions.IgnoreCase);
+            html=Regex.Replace(html,@"<[^>]+>","");
+            html=WebUtility.HtmlDecode(html);
+            html=Regex.Replace(html,@"\r\n?","\n");
+            html=Regex.Replace(html,@"\n{3,}","\n\n");
+            return UpdateText.Notes(html.Trim());
+        }
+        void RecordApiBackoff(UpdateHttpFailure error,DateTime now){
+            DateTime deadline;
+            if(!TryServerDeadline(now,error.RetryAfter,error.RateLimitRemaining,error.RateLimitReset,out deadline)){
+                deadline=FallbackDeadline(now,Math.Max(1,state.CatalogFailureCount+1));
+            }
+            DateTime maxApiWait=now.AddHours(2);
+            if(deadline>maxApiWait)deadline=maxApiWait;
+            DateTime old=Utc(state.ApiNotBeforeUtc);
+            if(old>maxApiWait)old=maxApiWait;
+            state.ApiNotBeforeUtc=Utc(old>deadline?old:deadline);
         }
         static bool TransientConnection(WebExceptionStatus status){
             switch(status){
@@ -284,7 +476,7 @@ namespace AtkBattery {
         internal bool MarkNotified(string version){lock(gate){if(state.SkippedVersion==version)return false;UpdateVersion previous;if(UpdateVersion.TryParse(state.NotifiedVersion,out previous)&&UpdateVersion.Parse(version).CompareTo(previous)<=0)return false;state.NotifiedVersion=version;Save();return true;}}
         // The cache holds one release chosen under the previous beta choice; let the next
         // automatic check run now (still honouring any server back-off).
-        internal void ForgetLastCheck(){lock(gate){state.LastCheckUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);state.CatalogETag=null;state.CatalogEndpoint=null;try{Save();}catch(Exception){}}}
+        internal void ForgetLastCheck(){lock(gate){state.LastCheckUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);state.CatalogETag=null;state.CatalogEndpoint=null;state.WebCatalogETag=null;state.WebCatalogEndpoint=null;try{Save();}catch(Exception ex){SafeDiagnostic.Transition("updates","update_state_save_failed:"+ex.GetType().Name);}}}
         static UpdateRelease[] ParseCatalogReleases(byte[] bytes){
             if(bytes==null||bytes.Length==0)return new UpdateRelease[0];
             int start=bytes.Length>=3&&bytes[0]==0xEF&&bytes[1]==0xBB&&bytes[2]==0xBF?3:0;
@@ -295,7 +487,7 @@ namespace AtkBattery {
             }
             return UpdateJson.Read<UpdateRelease[]>(bytes)??new UpdateRelease[0];
         }
-        internal void Skip(string version){UpdateVersion.Parse(version);lock(gate){state.SkippedVersion=version;state.CatalogETag=null;state.CatalogEndpoint=null;Save();}}
+        internal void Skip(string version){UpdateVersion.Parse(version);lock(gate){state.SkippedVersion=version;state.CatalogETag=null;state.CatalogEndpoint=null;state.WebCatalogETag=null;state.WebCatalogEndpoint=null;Save();}}
     }
     internal interface IUpdateInstaller {
         bool IsStable(CancellationToken token);

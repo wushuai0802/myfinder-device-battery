@@ -308,11 +308,11 @@ namespace AtkBatteryTray {
                 return code==null?"未发现新版本":"检查未完成，详情已记入诊断";
             }
             if(wait.Source=="legacy")return "沿用旧记录等待检查（来源未知），剩余 "+Remaining(wait,now)+(cached==null?"":"；已缓存版本 "+cached.Version);
-            if(code=="update_waiting_catalog")return "本地等待检查，剩余 "+Remaining(wait,now)+(cached==null?"":"；已缓存版本 "+cached.Version);
+            if(code=="update_waiting_catalog")return (wait.Source=="server"?"GitHub 限流等待中，剩余 ":"本地等待检查，剩余 ")+Remaining(wait,now)+(cached==null?"":"；已缓存版本 "+cached.Version);
             if(code=="update_http_403"&&wait.Source!="server")return "访问被拒绝，无法确认限流；本地等待 "+Remaining(wait,now)+(cached==null?"":"；已缓存版本 "+cached.Version);
             if((code=="update_http_403"||code=="update_http_429")&&wait.Source=="server")return "刚收到服务端限流，请在 "+Remaining(wait,now)+" 后重试"+(cached==null?"":"；已缓存版本 "+cached.Version);
             if(code=="update_http_429")return "刚收到服务端限流，已本地等待 "+Remaining(wait,now)+(cached==null?"":"；已缓存版本 "+cached.Version);
-            if(wait.Waiting(now))return "本地等待检查，剩余 "+Remaining(wait,now)+(cached==null?"":"；已缓存版本 "+cached.Version);
+            if(wait.Waiting(now))return (wait.Source=="server"?"GitHub 限流等待中，剩余 ":"本地等待检查，剩余 ")+Remaining(wait,now)+(cached==null?"":"；已缓存版本 "+cached.Version);
             return code==null?"未发现新版本":"检查未完成，详情已记入诊断";
         }
         static string DownloadWait(UpdateBackoffInfo wait,DateTime now){return "下载仍在本地等待，剩余 "+Remaining(wait,now)+"；不会重复请求附件。";}
