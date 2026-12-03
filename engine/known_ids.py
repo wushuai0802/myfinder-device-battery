@@ -91,6 +91,11 @@ TABLES = {
     "steelseries_elite": ("PIDS",), "wlmouse": ("KNOWN",), "razer": ("KNOWN",),
     "xiaomi_mouse": ("PIDS",),
     "lunafury": ("PIDS",),
+    "vaxee": ("PIDS",),
+    "nuphy_io": ("PIDS",),
+    "atk_holtek": ("PIDS",),
+    "logitech_f2": ("PIDS",),
+    "nintendo_switch": ("PIDS",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2", "barracuda"}
 # Receiver IDs shared by unrelated device models.
@@ -230,7 +235,7 @@ def build_index(root=None, *, engine_root=None):
                 if module == "pulsar" and table == "NANO_PIDS" and table not in source.values:
                     continue  # Older external snapshots predate the BITMOUSE reader.
                 # Each table has an explicit VID relation, not a cross product.
-                if module in ("astro", "mchose_headset", "mchose_by_keyboard", "vgn_beiying", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se"):
+                if module in ("astro", "mchose_headset", "mchose_by_keyboard", "vgn_beiying", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se", "logitech_f2"):
                     for key, value in source.table(table):
                         identity = source.literal(key)
                         # Older snapshots used one VID and integer PID keys.

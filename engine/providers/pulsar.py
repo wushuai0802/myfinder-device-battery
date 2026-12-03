@@ -151,8 +151,11 @@ AULA_STRICT_IDS = frozenset((
 MPANDA_STRICT_IDS = frozenset((
     (0x3554, 0xF5A2),  # #1451 user hardware capture (100% / 4163mV, CompX 0x55 checksum); strict Report 08/17B
 ))
+AKKO_STRICT_IDS = frozenset((
+    (0x3554, 0xFB2A),  # #1419 user hardware verified (Akko Pulse01 8K Receiver, 50% vs official 47%); strict Report 08/17B
+))
 STRICT_REPORT8_PREFIXES = {
-    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in (VGN_Y2_STRICT_IDS | THUNDEROBOT_STRICT_IDS | AULA_STRICT_IDS | MPANDA_STRICT_IDS)},
+    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in (VGN_Y2_STRICT_IDS | THUNDEROBOT_STRICT_IDS | AULA_STRICT_IDS | MPANDA_STRICT_IDS | AKKO_STRICT_IDS)},
     FB3E_ID: FB3E_KEY_PREFIX,
     FB49_ID: FB49_KEY_PREFIX,
     FB50_ID: FB50_KEY_PREFIX,
@@ -163,9 +166,9 @@ _GENERIC_RECEIVER_NAMES = frozenset((
 ))
 # Exact N9 identities use serial/Bolutek, never the broad ATK mouse fallback.
 ATK_HEADSET_PIDS = {0x11CA, 0x11CB, 0x1203, 0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6}
-# Dedicated ATK HECHI mouse (FFA0:0002) and HFD keyboard (FF60:0061) PIDs
+# Dedicated ATK HECHI mouse (FFA0:0002), HFD keyboard (FF60:0061), and Holtek mouse (FF10:0001) PIDs
 # must never enter the broad CompX FF02:0002 fallback.
-ATK_DEDICATED_PIDS = {0x111F, 0x1147, 0x1148, 0x114E, 0x1196}
+ATK_DEDICATED_PIDS = {0x10F0, 0x10F1, 0x111F, 0x1147, 0x1148, 0x114E, 0x1178, 0x1196}
 
 
 class _HIDP_CAPS(ctypes.Structure):
@@ -248,6 +251,7 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xF54F: "Thunderobot ML6PRO",  # #1234 / #607; strict FF02/report-8 17B candidate; C / 待实机验证
         0xF5A2: "玄熊猫 P1",  # #1451 user capture (100%/4163mV); strict FF02/report-8 17B; C / 用户实机验证
         0xF5D5: "AULA V3 SE",  # #165/#486/#503 & user capture (75%->70%/3981mV); strict FF02/report-8 17B; C / 用户实机验证
+        0xFB2A: "Akko Pulse01 8K Receiver",  # #1419 user hardware verified (50% vs official 47%); strict FF02/report-8 17B; C / 用户实机验证
         0xFB3E: "VGN 2.4G 接收器 (FB3E)",  # Shared by multiple mouse models, #733 / #802.
         0xFB49: "VGN DragonFly F2 Ultra+",  # #1217; official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB4A: "VGN UFO Pro",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证

@@ -630,6 +630,7 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3554, 0xF54F, 0xFF02, 0x0002),
                     (0x3554, 0xF5A2, 0xFF02, 0x0002),
                     (0x3554, 0xF5D5, 0xFF02, 0x0002),
+                    (0x3554, 0xFB2A, 0xFF02, 0x0002),
                     (0x391D, 0x1005, 0xFF02, 0x0002),
                     (0x391D, 0x102D, 0xFF02, 0x0002),
                     (0x391D, 0x1039, 0xFF02, 0x0002),
@@ -662,6 +663,7 @@ def discover(paths, excluded=(), *, full=False):
                         (0x3554, 0xF54F),
                         (0x3554, 0xF5A2),
                         (0x3554, 0xF5D5),
+                        (0x3554, 0xFB2A),
                         (0x391D, 0x1005), (0x391D, 0x102D), (0x391D, 0x1039), (0x391D, 0x1A03), (0x391D, 0x1A05), (0x391D, 0x1A1A),
                         (0x391D, 0x1A2F), (0x391D, 0x1A30), (0x391D, 0x1A31), (0x391D, 0x1A32)):
                     # The alternate 1018 collection is useful only at 4D/64.
@@ -1163,6 +1165,59 @@ def discover(paths, excluded=(), *, full=False):
                     )
                     _descriptor_fallback(info, caps, ("input", "feature"))
                     caps_complete = reports_proven(info)
+            if (caps_complete and info.get("feature_report_sizes") is None
+                    and attrs.vendor == 0x3057
+                    and attrs.product in (0x1001, 0x1002, 0x2001, 0x2002)
+                    and (caps.page, caps.usage) == (0xFF05, 0x0001)
+                    and caps.feature == 64):
+                # VAXEE wireless receivers (#1543): prove Feature Report 0x0E (64B).
+                from battery_hid import byte_report_sizes
+                info["feature_report_length"] = caps.feature
+                info["feature_report_sizes"] = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                _descriptor_fallback(info, caps, ("feature",))
+                caps_complete = bool(info.get("feature_report_sizes"))
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and attrs.vendor == 0x19F5
+                    and attrs.product in (0x1037, 0x2620, 0x8F01, 0xA011)
+                    and (caps.page, caps.usage) == (0x0001, 0x0000)
+                    and caps.input == 65 and caps.output == 65):
+                # NuPhy IO keyboards (#1489 Node 100 LP, #1512 WH80): prove unnumbered 65B in/out.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = (info.get("input_report_sizes") == {"0": 65}
+                                 and info.get("output_report_sizes") == {"0": 65})
+            if (caps_complete and info.get("feature_report_sizes") is None
+                    and attrs.vendor == 0x373B
+                    and attrs.product in (0x10F0, 0x10F1, 0x1178)
+                    and (caps.page, caps.usage) == (0xFF10, 0x0001)
+                    and caps.feature == 9 and caps.input >= 10):
+                # ATK Holtek receivers: prove unnumbered Feature 0 (9B) + Input 0 (>=10B).
+                from battery_hid import byte_report_sizes
+                info["feature_report_length"] = caps.feature
+                info["feature_report_sizes"] = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
+                _descriptor_fallback(info, caps, ("feature", "input"))
+                caps_complete = bool(info.get("feature_report_sizes") and info.get("input_report_sizes"))
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product) in ((0x046D, 0x0AD8), (0x9886, 0x0062))
+                    and (caps.page, caps.usage) == (0xFF03, 0x0001)
+                    and caps.input >= 24 and caps.input == caps.output):
+                # Logitech G735 & ASTRO A30: prove bidirectional Report 0xF2.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and attrs.vendor == 0x057E
+                    and attrs.product in (0x2009, 0x2006, 0x2007)
+                    and (caps.page, caps.usage) in ((0x0001, 0x0005), (0x0001, 0x0004))
+                    and caps.input >= 3 and caps.output >= 11):
+                # Nintendo Switch Pro / Joy-Con: prove Output 01 and Input 21/30 report lengths.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
             if caps_complete and info.get("input_report_sizes") is None:
                 # Architecture v2: a declarative family asks for per-report
                 # proof only on its own identities and vendor-page collections.
