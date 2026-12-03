@@ -8,6 +8,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Security.AccessControl;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -132,6 +133,10 @@ namespace MyFinderSkinWidget {
     }
 
     internal sealed class SkinPluginContext : ApplicationContext {
+        internal const string ReloadEventName = @"Local\MyFinderSkinWidget_Cmd_Reload";
+        internal const string RescueEventName = @"Local\MyFinderSkinWidget_Cmd_Rescue";
+        internal const string ExitEventName = @"Local\MyFinderSkinWidget_Cmd_Exit";
+
         [DllImport("user32.dll", SetLastError = true)]
         static extern bool DestroyIcon(IntPtr hIcon);
 
@@ -143,8 +148,15 @@ namespace MyFinderSkinWidget {
         readonly LayeredSkinWindow window;
         readonly LocalApiClient apiClient;
         readonly System.Windows.Forms.Timer reloadDebounceTimer = new System.Windows.Forms.Timer { Interval = 220 };
+        readonly System.Windows.Forms.Timer settingsDebounceTimer = new System.Windows.Forms.Timer { Interval = 180 };
         FileSystemWatcher builtInSkinWatcher;
         FileSystemWatcher userSkinWatcher;
+        FileSystemWatcher settingsWatcher;
+        EventWaitHandle reloadCmdEvent;
+        EventWaitHandle rescueCmdEvent;
+        EventWaitHandle exitCmdEvent;
+        ManualResetEvent stopCmdWaiter;
+        Thread commandWaiterThread;
         NotifyIcon trayIcon;
         Icon ownedTrayIcon;
         IntPtr ownedIconHandle = IntPtr.Zero;
@@ -186,18 +198,121 @@ namespace MyFinderSkinWidget {
                 reloadDebounceTimer.Stop();
                 ReloadActiveSkin();
             };
+            settingsDebounceTimer.Tick += delegate {
+                settingsDebounceTimer.Stop();
+                SyncExternalSettingsIfChanged();
+            };
 
             LoadInitialSkin();
             StartSkinWatchers();
+            StartSettingsWatcher();
             RecreateTrayIcon();
 
             window.Show();
             PushViewState();
+            StartCommandListener();
 
             apiClient = new LocalApiClient(sessionFilePath);
             apiClient.SnapshotReceived += OnSnapshotReceived;
             apiClient.StateChanged += OnConnectionStateChanged;
             apiClient.Start();
+        }
+
+        void StartCommandListener() {
+            try {
+                stopCmdWaiter = new ManualResetEvent(false);
+                reloadCmdEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ReloadEventName);
+                rescueCmdEvent = new EventWaitHandle(false, EventResetMode.AutoReset, RescueEventName);
+                exitCmdEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName);
+                commandWaiterThread = new Thread(CommandWaiterLoop) {
+                    IsBackground = true,
+                    Name = "SkinPluginIpcWaiter"
+                };
+                commandWaiterThread.Start();
+            } catch (Exception ex) {
+                Debug.WriteLine("StartCommandListener: " + ex.Message);
+            }
+        }
+
+        void CommandWaiterLoop() {
+            var handles = new WaitHandle[] { stopCmdWaiter, reloadCmdEvent, rescueCmdEvent, exitCmdEvent };
+            while (!disposed) {
+                int idx;
+                try {
+                    idx = WaitHandle.WaitAny(handles);
+                } catch (ObjectDisposedException) {
+                    return;
+                } catch (AbandonedMutexException) {
+                    continue;
+                } catch (Exception ex) {
+                    Debug.WriteLine("CommandWaiterLoop: " + ex.Message);
+                    return;
+                }
+                if (idx == 0 || disposed) return;
+                if (idx == 1) MarshalToUiThread(OnExternalReloadRequested);
+                else if (idx == 2) MarshalToUiThread(OnRescueRequested);
+                else if (idx == 3) {
+                    MarshalToUiThread(delegate { ExitThread(); });
+                    return;
+                }
+            }
+        }
+
+        void MarshalToUiThread(Action action) {
+            if (disposed || action == null || window == null || window.IsDisposed || !window.IsHandleCreated) return;
+            try {
+                window.BeginInvoke((MethodInvoker)delegate {
+                    if (!disposed) action();
+                });
+            } catch (InvalidOperationException) {
+                // Window already closing
+            }
+        }
+
+        void StartSettingsWatcher() {
+            try {
+                if (String.IsNullOrWhiteSpace(settingsPath)) return;
+                string dir = Path.GetDirectoryName(settingsPath);
+                string file = Path.GetFileName(settingsPath);
+                if (String.IsNullOrEmpty(dir) || String.IsNullOrEmpty(file)) return;
+                Directory.CreateDirectory(dir);
+                var fsw = new FileSystemWatcher(dir, file) {
+                    IncludeSubdirectories = false,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime | NotifyFilters.Size
+                };
+                fsw.Changed += OnSettingsFileChanged;
+                fsw.Created += OnSettingsFileChanged;
+                fsw.Renamed += OnSettingsFileRenamed;
+                fsw.EnableRaisingEvents = true;
+                settingsWatcher = fsw;
+            } catch (Exception ex) {
+                Debug.WriteLine("StartSettingsWatcher: " + ex.Message);
+            }
+        }
+
+        void OnSettingsFileChanged(object sender, FileSystemEventArgs e) { ScheduleSettingsSyncOnUiThread(); }
+        void OnSettingsFileRenamed(object sender, RenamedEventArgs e) { ScheduleSettingsSyncOnUiThread(); }
+
+        void ScheduleSettingsSyncOnUiThread() {
+            MarshalToUiThread(delegate {
+                settingsDebounceTimer.Stop();
+                settingsDebounceTimer.Start();
+            });
+        }
+
+        void SyncExternalSettingsIfChanged() {
+            var refreshed = PluginSettings.Load(settingsPath);
+            bool changed = !String.Equals(settings.SkinName, refreshed.SkinName, StringComparison.OrdinalIgnoreCase)
+                || settings.ClickThrough != refreshed.ClickThrough
+                || settings.TopMost != refreshed.TopMost
+                || settings.OpacityPercent != refreshed.OpacityPercent;
+            if (!changed) return;
+            settings.SkinName = refreshed.SkinName;
+            settings.ClickThrough = refreshed.ClickThrough;
+            settings.TopMost = refreshed.TopMost;
+            settings.OpacityPercent = refreshed.OpacityPercent;
+            window.ApplyWindowOptions(settings.ClickThrough, settings.TopMost, settings.OpacityPercent);
+            ReloadActiveSkin();
         }
 
         void OnExternalReloadRequested() {
@@ -372,6 +487,7 @@ namespace MyFinderSkinWidget {
         }
 
         void BuildContextMenu() {
+            PluginContextMenu.Apply(menu);
             menu.Opening += delegate {
                 menu.Items.Clear();
 
@@ -460,6 +576,7 @@ namespace MyFinderSkinWidget {
                 var exitItem = new ToolStripMenuItem("退出透明皮肤插件");
                 exitItem.Click += delegate { ExitThread(); };
                 menu.Items.Add(exitItem);
+                PluginContextMenu.SyncMenuTheme(menu);
             };
         }
 
@@ -522,8 +639,26 @@ namespace MyFinderSkinWidget {
             if (disposed) return;
             disposed = true;
             if (disposing) {
+                if (stopCmdWaiter != null) {
+                    try { stopCmdWaiter.Set(); } catch (ObjectDisposedException ex) { Debug.WriteLine("stopCmdWaiter.Set: " + ex.Message); }
+                }
+                if (commandWaiterThread != null && commandWaiterThread.IsAlive) {
+                    try { commandWaiterThread.Join(500); } catch (Exception ex) { Debug.WriteLine("commandWaiterThread.Join: " + ex.Message); }
+                    commandWaiterThread = null;
+                }
+                if (stopCmdWaiter != null) { stopCmdWaiter.Dispose(); stopCmdWaiter = null; }
+                if (reloadCmdEvent != null) { reloadCmdEvent.Dispose(); reloadCmdEvent = null; }
+                if (rescueCmdEvent != null) { rescueCmdEvent.Dispose(); rescueCmdEvent = null; }
+                if (exitCmdEvent != null) { exitCmdEvent.Dispose(); exitCmdEvent = null; }
                 reloadDebounceTimer.Stop();
                 reloadDebounceTimer.Dispose();
+                settingsDebounceTimer.Stop();
+                settingsDebounceTimer.Dispose();
+                if (settingsWatcher != null) {
+                    settingsWatcher.EnableRaisingEvents = false;
+                    settingsWatcher.Dispose();
+                    settingsWatcher = null;
+                }
                 if (builtInSkinWatcher != null) {
                     builtInSkinWatcher.EnableRaisingEvents = false;
                     builtInSkinWatcher.Dispose();
@@ -551,10 +686,59 @@ namespace MyFinderSkinWidget {
     }
 
     internal static class Program {
-        const int HWND_BROADCAST = 0xFFFF;
+        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)]
         static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        static void SignalRunningInstance(string eventName, uint windowMessage) {
+            EventWaitHandle ev = null;
+            try {
+                if (EventWaitHandle.TryOpenExisting(eventName, EventWaitHandleRights.Modify, out ev)) {
+                    if (ev.Set()) return;
+                }
+            } catch (Exception ex) {
+                Debug.WriteLine("SignalRunningInstance event: " + ex.Message);
+            } finally {
+                if (ev != null) ev.Dispose();
+            }
+            if (windowMessage == 0) return;
+            uint selfPid = (uint)Process.GetCurrentProcess().Id;
+            var pids = new HashSet<uint>();
+            Process[] procs = null;
+            try {
+                procs = Process.GetProcessesByName("MyFinderSkinWidget");
+                for (int i = 0; i < procs.Length; i++) {
+                    try {
+                        uint pid = (uint)procs[i].Id;
+                        if (pid != selfPid) pids.Add(pid);
+                    } catch (Exception ex) {
+                        Debug.WriteLine("SignalRunningInstance pid: " + ex.Message);
+                    }
+                }
+            } catch (Exception ex) {
+                Debug.WriteLine("SignalRunningInstance procs: " + ex.Message);
+            } finally {
+                if (procs != null) {
+                    for (int i = 0; i < procs.Length; i++) {
+                        try { procs[i].Dispose(); } catch (Exception ex) { Debug.WriteLine("SignalRunningInstance dispose: " + ex.Message); }
+                    }
+                }
+            }
+            if (pids.Count == 0) return;
+            EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
+                uint pid;
+                GetWindowThreadProcessId(hWnd, out pid);
+                if (pids.Contains(pid)) PostMessage(hWnd, windowMessage, IntPtr.Zero, IntPtr.Zero);
+                return true;
+            }, IntPtr.Zero);
+        }
 
         [STAThread]
         static int Main(string[] args) {
@@ -580,9 +764,7 @@ namespace MyFinderSkinWidget {
             }
 
             if (exitRunning) {
-                if (LayeredSkinWindow.ExitMessageId != 0) {
-                    PostMessage(new IntPtr(HWND_BROADCAST), LayeredSkinWindow.ExitMessageId, IntPtr.Zero, IntPtr.Zero);
-                }
+                SignalRunningInstance(SkinPluginContext.ExitEventName, LayeredSkinWindow.ExitMessageId);
                 return 0;
             }
 
@@ -598,15 +780,11 @@ namespace MyFinderSkinWidget {
                         var cur = PluginSettings.Load(PluginSettings.DefaultPath);
                         cur.SkinName = normalized;
                         PluginSettings.SaveAtomic(PluginSettings.DefaultPath, cur);
-                        if (LayeredSkinWindow.ReloadMessageId != 0) {
-                            PostMessage(new IntPtr(HWND_BROADCAST), LayeredSkinWindow.ReloadMessageId, IntPtr.Zero, IntPtr.Zero);
-                        }
+                        SignalRunningInstance(SkinPluginContext.ReloadEventName, LayeredSkinWindow.ReloadMessageId);
                         return 0;
                     }
                     // Second launch rescues an existing click-through or off-screen instance!
-                    if (LayeredSkinWindow.RescueMessageId != 0) {
-                        PostMessage(new IntPtr(HWND_BROADCAST), LayeredSkinWindow.RescueMessageId, IntPtr.Zero, IntPtr.Zero);
-                    }
+                    SignalRunningInstance(SkinPluginContext.RescueEventName, LayeredSkinWindow.RescueMessageId);
                     return 0;
                 }
                 string userSkinsDir = customSkinsDirSpecified ? null : PluginSettings.DefaultUserSkinsDir;

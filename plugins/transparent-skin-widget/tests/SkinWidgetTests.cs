@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -332,6 +333,148 @@ static class SkinWidgetTests {
         minimal.Dispose();
     }
 
+    static void NamedEventIpcReloadRescueExit() {
+        // Guard: skip live named-event collision only if a real user plugin is already holding the same session events;
+        // otherwise verify end-to-end SkinPluginContext reload, rescue, and exit via named EventWaitHandles.
+        EventWaitHandle probe = null;
+        bool externalRunning = false;
+        try {
+            externalRunning = EventWaitHandle.TryOpenExisting(SkinPluginContext.ReloadEventName, EventWaitHandleRights.Modify, out probe);
+        } catch (UnauthorizedAccessException) {
+            externalRunning = true;
+        } finally {
+            if (probe != null) probe.Dispose();
+        }
+        if (externalRunning) {
+            Console.WriteLine("SKIP live named-event test because another SkinPluginContext owns session events");
+            return;
+        }
+
+        string tempDir = Path.Combine(outputDir, "ipc-live-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string settingsFile = Path.Combine(tempDir, "settings.json");
+        string missingSession = Path.Combine(tempDir, "no-session.json");
+        PluginSettings.SaveAtomic(settingsFile, new PluginSettings {
+            SkinName = "bento-glass.json",
+            ClickThrough = true,
+            TopMost = false,
+            OpacityPercent = 100
+        });
+
+        bool exited = false;
+        using (var ctx = new SkinPluginContext(skinsDir, null, settingsFile, missingSession, null, false)) {
+            ctx.ThreadExit += delegate { exited = true; };
+            Application.DoEvents();
+
+            var settingsField = typeof(SkinPluginContext).GetField("settings", BindingFlags.Instance | BindingFlags.NonPublic);
+            var curSettings = (PluginSettings)settingsField.GetValue(ctx);
+            Check(String.Equals(curSettings.SkinName, "bento-glass.json", StringComparison.OrdinalIgnoreCase), "context boots with bento-glass.json");
+
+            // 1. External skin switch via settings.json + ReloadEventName
+            PluginSettings.SaveAtomic(settingsFile, new PluginSettings {
+                SkinName = "daylight-glass.json",
+                ClickThrough = true,
+                TopMost = true,
+                OpacityPercent = 85
+            });
+            using (var ev = EventWaitHandle.OpenExisting(SkinPluginContext.ReloadEventName, EventWaitHandleRights.Modify)) {
+                Check(ev.Set(), "signal ReloadEventName");
+            }
+            for (int i = 0; i < 40 && !String.Equals(curSettings.SkinName, "daylight-glass.json", StringComparison.OrdinalIgnoreCase); i++) {
+                Thread.Sleep(25);
+                Application.DoEvents();
+            }
+            Check(String.Equals(curSettings.SkinName, "daylight-glass.json", StringComparison.OrdinalIgnoreCase) && curSettings.TopMost && curSettings.OpacityPercent == 85,
+                "named reload event switches active skin and options immediately");
+
+            // 2. External rescue unlocks click-through
+            using (var ev = EventWaitHandle.OpenExisting(SkinPluginContext.RescueEventName, EventWaitHandleRights.Modify)) {
+                Check(ev.Set(), "signal RescueEventName");
+            }
+            for (int i = 0; i < 40 && curSettings.ClickThrough; i++) {
+                Thread.Sleep(25);
+                Application.DoEvents();
+            }
+            Check(!curSettings.ClickThrough, "named rescue event unlocks click-through immediately");
+
+            // 3. External exit terminates context cleanly
+            using (var ev = EventWaitHandle.OpenExisting(SkinPluginContext.ExitEventName, EventWaitHandleRights.Modify)) {
+                Check(ev.Set(), "signal ExitEventName");
+            }
+            for (int i = 0; i < 40 && !exited; i++) {
+                Thread.Sleep(25);
+                Application.DoEvents();
+            }
+            Check(exited, "named exit event triggers SkinPluginContext.ExitThread cleanly");
+        }
+        try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch (IOException ex) { Console.Error.WriteLine("ipc temp cleanup: " + ex.Message); }
+    }
+
+    static void ThemedPluginContextMenuRender() {
+        var prevDark = PluginContextMenu.DarkOverrideForTest;
+        var prevStyle = PluginContextMenu.StyleOverrideForTest;
+        try {
+            PluginContextMenu.StyleOverrideForTest = "graphite";
+            using (var menu = new ContextMenuStrip()) {
+                PluginContextMenu.Apply(menu);
+                var skinsSub = new ToolStripMenuItem("切换透明皮肤");
+                skinsSub.DropDownItems.Add(new ToolStripMenuItem("bento-glass") { Checked = true });
+                skinsSub.DropDownItems.Add(new ToolStripMenuItem("daylight-glass"));
+                skinsSub.DropDownItems.Add(new ToolStripMenuItem("mond-minimal"));
+                menu.Items.Add(skinsSub);
+                menu.Items.Add(new ToolStripMenuItem("重新加载皮肤"));
+                menu.Items.Add(new ToolStripMenuItem("打开自定义皮肤目录"));
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(new ToolStripMenuItem("锁定位置（鼠标穿透）") { Checked = true });
+                menu.Items.Add(new ToolStripMenuItem("总在最前"));
+                menu.Items.Add(new ToolStripMenuItem("归位并解锁"));
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(new ToolStripMenuItem("重连 MyFinder 本机接口"));
+                menu.Items.Add(new ToolStripMenuItem("退出透明皮肤插件"));
+
+                PluginContextMenu.DarkOverrideForTest = true;
+                PluginContextMenu.SyncMenuTheme(menu);
+                var subDrop = skinsSub.DropDown as ToolStripDropDownMenu;
+                Check(!menu.ShowImageMargin && menu.ShowCheckMargin, "root menu hides legacy image gutter and enables check margin");
+                Check(subDrop != null && !subDrop.ShowImageMargin && subDrop.ShowCheckMargin && ReferenceEquals(subDrop.Renderer, menu.Renderer),
+                    "submenu shares Fluent renderer without legacy image gutter");
+
+                menu.Show(new Point(-3000, -3000));
+                Application.DoEvents();
+                Bitmap darkShot = new Bitmap(Math.Max(1, menu.Width), Math.Max(1, menu.Height));
+                menu.DrawToBitmap(darkShot, new Rectangle(0, 0, menu.Width, menu.Height));
+                menu.Close();
+
+                PluginContextMenu.DarkOverrideForTest = false;
+                PluginContextMenu.SyncMenuTheme(menu);
+                menu.Show(new Point(-3000, -3000));
+                Application.DoEvents();
+                Bitmap lightShot = new Bitmap(Math.Max(1, menu.Width), Math.Max(1, menu.Height));
+                menu.DrawToBitmap(lightShot, new Rectangle(0, 0, menu.Width, menu.Height));
+                menu.Close();
+
+                int gap = 24, pad = 20;
+                int cw = pad * 2 + darkShot.Width + gap + lightShot.Width;
+                int ch = pad * 2 + Math.Max(darkShot.Height, lightShot.Height);
+                string outFile = Path.Combine(outputDir, "plugin-context-menu-dark-light.png");
+                using (var sheet = new Bitmap(cw, ch))
+                using (var g = Graphics.FromImage(sheet)) {
+                    using (var lb = new SolidBrush(Color.FromArgb(24, 26, 30))) g.FillRectangle(lb, 0, 0, cw / 2, ch);
+                    using (var rb = new SolidBrush(Color.FromArgb(238, 241, 246))) g.FillRectangle(rb, cw / 2, 0, cw - cw / 2, ch);
+                    g.DrawImageUnscaled(darkShot, pad, pad);
+                    g.DrawImageUnscaled(lightShot, pad + darkShot.Width + gap, pad);
+                    sheet.Save(outFile, ImageFormat.Png);
+                }
+                darkShot.Dispose();
+                lightShot.Dispose();
+                Check(File.Exists(outFile) && new FileInfo(outFile).Length > 1024, "rendered plugin Fluent context menu dark/light showcase");
+            }
+        } finally {
+            PluginContextMenu.DarkOverrideForTest = prevDark;
+            PluginContextMenu.StyleOverrideForTest = prevStyle;
+        }
+    }
+
     static void VisualShowcaseAndColdStartRender() {
         int rc = Program.RenderPreviewSheet(skinsDir, outputDir);
         string sheetFile = Path.Combine(outputDir, "phase2-skins-wallpapers-showcase.png");
@@ -447,6 +590,8 @@ static class SkinWidgetTests {
         Run("JSON skin schema, CSS colors, templates, and PNG/path security", SkinSchemaAndSecurity);
         Run("GetExtendedTcpTable PID port guard and live chunked SSE + 401 rotation", LoopbackPortGuardAndLiveSse);
         Run("LayeredSkinWindow click-through, Ctrl+LeftAlt unlock, WM_CANCELMODE, atomic settings", LayeredWindowClickThroughAndSettings);
+        Run("named EventWaitHandle IPC reload, rescue, and graceful exit", NamedEventIpcReloadRescueExit);
+        Run("PluginContextMenu Fluent dark/light styling and submenu sync", ThemedPluginContextMenuRender);
         Run("multi-wallpaper 4-skin & cold-start/offline visual showcase", VisualShowcaseAndColdStartRender);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

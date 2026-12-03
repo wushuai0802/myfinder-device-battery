@@ -42,8 +42,10 @@ namespace AtkBatteryTray {
             menu.Padding = new Padding(0, 5, 0, 5);
             menu.DropShadowEnabled = true;
             menu.Renderer = SharedRenderer;
-            menu.Opening += delegate { SyncMenuTheme(menu); };
-            menu.HandleCreated += delegate { ApplyWin11Corners(menu.Handle); };
+            menu.Opening -= HandleSubMenuOpening;
+            menu.Opening += HandleSubMenuOpening;
+            menu.HandleCreated -= HandleSubMenuHandleCreated;
+            menu.HandleCreated += HandleSubMenuHandleCreated;
             SyncMenuTheme(menu);
         }
 

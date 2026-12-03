@@ -1617,6 +1617,7 @@ namespace AtkBatteryTray {
                 var exitItem = new ToolStripMenuItem("退出");
                 exitItem.Click += delegate { owner.ExitThread(); };
                 menu.Items.Add(exitItem);
+                ThemedContextMenu.SyncMenuTheme(menu);
                 e.Cancel = false;
             };
         }
