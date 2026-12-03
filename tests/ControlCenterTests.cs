@@ -1477,6 +1477,146 @@ static class ControlCenterTests {
         }
     }
 
+    static void UiFreezeAndStormHardening() {
+        // 1. WM_SETTINGCHANGE filtering in DeviceEventsWindow
+        Check(!DeviceEventsWindow.IsAppearanceSettingChange(IntPtr.Zero, null), "WM_SETTINGCHANGE null area with wParam=0 is ignored");
+        Check(!DeviceEventsWindow.IsAppearanceSettingChange(IntPtr.Zero, "Environment"), "WM_SETTINGCHANGE Environment broadcast is ignored");
+        Check(!DeviceEventsWindow.IsAppearanceSettingChange(IntPtr.Zero, "intl"), "WM_SETTINGCHANGE intl broadcast is ignored");
+        Check(DeviceEventsWindow.IsAppearanceSettingChange(IntPtr.Zero, "ImmersiveColorSet"), "WM_SETTINGCHANGE ImmersiveColorSet is accepted");
+        Check(DeviceEventsWindow.IsAppearanceSettingChange(IntPtr.Zero, "WindowsThemeElement"), "WM_SETTINGCHANGE WindowsThemeElement is accepted");
+        Check(DeviceEventsWindow.IsAppearanceSettingChange(IntPtr.Zero, "Accessibility"), "WM_SETTINGCHANGE Accessibility is accepted");
+        Check(DeviceEventsWindow.IsAppearanceSettingChange(IntPtr.Zero, "WindowMetrics"), "WM_SETTINGCHANGE WindowMetrics is accepted");
+        Check(DeviceEventsWindow.IsAppearanceSettingChange(new IntPtr(0x0043), null), "WM_SETTINGCHANGE SPI_SETHIGHCONTRAST is accepted");
+
+        int appearanceHits = 0;
+        var wndProc = typeof(DeviceEventsWindow).GetMethod("WndProc", BindingFlags.Instance | BindingFlags.NonPublic);
+        using (var win = new DeviceEventsWindow(delegate { }, delegate { appearanceHits++; })) {
+            IntPtr envPtr = System.Runtime.InteropServices.Marshal.StringToHGlobalUni("Environment");
+            IntPtr colorPtr = System.Runtime.InteropServices.Marshal.StringToHGlobalUni("ImmersiveColorSet");
+            try {
+                var mNoise = Message.Create(win.Handle, 0x001A, IntPtr.Zero, envPtr);
+                wndProc.Invoke(win, new object[] { mNoise });
+                Check(appearanceHits == 0, "DeviceEventsWindow ignores unrelated WM_SETTINGCHANGE broadcast");
+
+                var mTheme = Message.Create(win.Handle, 0x001A, IntPtr.Zero, colorPtr);
+                wndProc.Invoke(win, new object[] { mTheme });
+                Check(appearanceHits == 1, "DeviceEventsWindow forwards ImmersiveColorSet WM_SETTINGCHANGE");
+
+                var mWmTheme = Message.Create(win.Handle, 0x031A, IntPtr.Zero, IntPtr.Zero);
+                wndProc.Invoke(win, new object[] { mWmTheme });
+                Check(appearanceHits == 2, "DeviceEventsWindow forwards WM_THEMECHANGED");
+            } finally {
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(envPtr);
+                System.Runtime.InteropServices.Marshal.FreeHGlobal(colorPtr);
+            }
+        }
+
+        // 2. AudioControl.PropertyChangeThrottle cooldown for noisy media-player property bursts
+        var throttle = new AudioControl.PropertyChangeThrottle(1500);
+        Check(throttle.ShouldAllow(1000), "PropertyChangeThrottle allows initial signal");
+        Check(!throttle.ShouldAllow(1200), "PropertyChangeThrottle suppresses rapid burst inside cooldown");
+        Check(!throttle.ShouldAllow(2499), "PropertyChangeThrottle suppresses burst 1ms before cooldown expiry");
+        Check(throttle.ShouldAllow(2500), "PropertyChangeThrottle allows signal once cooldown elapses");
+        Check(!throttle.ShouldAllow(3000), "PropertyChangeThrottle restarts cooldown after accepted signal");
+
+        // 3. ControlCenterForm pointer-hold & size-move deferral, non-plugin page signature isolation,
+        //    HandleSystemAppearanceChanged deduplication, and non-blocking audio save error notice
+        var prevRunOverride = SkinPluginLauncher.RunningStateOverride;
+        int skinProbeCount = 0;
+        SkinPluginLauncher.RunningStateOverride = delegate { skinProbeCount++; return false; };
+        var prevHc = VisualDesign.HighContrastOverride;
+        try {
+            VisualDesign.HighContrastOverride = false;
+            using (var f = new Fixture("ui-freeze-hardening")) {
+                f.Owner.ShowControlCenter(ControlCenterPage.Devices);
+                var form = f.Owner.ActiveControlCenter;
+                Check(form != null && !form.IsDisposed, "ControlCenterForm opens for freeze hardening checks");
+                form.Opacity = 0;
+                Application.DoEvents();
+
+                var pageHost = typeof(ControlCenterForm).GetField("pageHost", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form) as Panel;
+                var ccWndProc = typeof(ControlCenterForm).GetMethod("WndProc", BindingFlags.Instance | BindingFlags.NonPublic);
+                Check(pageHost != null && pageHost.Controls.Count == 1, "ControlCenterForm renders initial Devices page content");
+
+                // 3a. Non-plugin Devices page does not probe SkinPluginLauncher during RefreshData
+                skinProbeCount = 0;
+                f.Owner.Current = new BatteryReading { Percent = 77, Charging = false, TimestampUtc = DateTime.UtcNow, Product = "ATK A9 Air+" };
+                form.RefreshData();
+                Check(skinProbeCount == 0, "Devices page RefreshData skips SkinPluginLauncher mutex/file probes");
+
+                // 3b. Pointer-press deferral prevents mid-click control disposal
+                bool pointerHeld = true;
+                form.PointerPressedReader = delegate { return pointerHeld; };
+                Control contentBeforeClick = pageHost.Controls[0];
+                f.Owner.Current = new BatteryReading { Percent = 61, Charging = true, TimestampUtc = DateTime.UtcNow, Product = "ATK A9 Air+" };
+                form.RefreshData();
+                Check(form.HasDeferredDataRefresh && ReferenceEquals(pageHost.Controls[0], contentBeforeClick) && !contentBeforeClick.IsDisposed,
+                    "RefreshData defers rebuild while pointer button is held so active click is not swallowed");
+                pointerHeld = false;
+                form.RefreshData();
+                Check(!form.HasDeferredDataRefresh && !ReferenceEquals(pageHost.Controls[0], contentBeforeClick),
+                    "RefreshData flushes deferred rebuild once pointer button is released");
+
+                // 3c. WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE deferral
+                Control contentBeforeDrag = pageHost.Controls[0];
+                var mEnter = Message.Create(form.Handle, 0x0231, IntPtr.Zero, IntPtr.Zero);
+                ccWndProc.Invoke(form, new object[] { mEnter });
+                f.Owner.Current = new BatteryReading { Percent = 52, Charging = false, TimestampUtc = DateTime.UtcNow, Product = "ATK A9 Air+" };
+                form.RefreshData();
+                Check(form.HasDeferredDataRefresh && ReferenceEquals(pageHost.Controls[0], contentBeforeDrag),
+                    "RefreshData defers rebuild while window is in WM_ENTERSIZEMOVE");
+                var mExit = Message.Create(form.Handle, 0x0232, IntPtr.Zero, IntPtr.Zero);
+                ccWndProc.Invoke(form, new object[] { mExit });
+                Check(!form.HasDeferredDataRefresh && !ReferenceEquals(pageHost.Controls[0], contentBeforeDrag),
+                    "WM_EXITSIZEMOVE flushes deferred rebuild cleanly");
+
+                // 3c-2. WM_CANCELMODE clears inSizeMove and flushes deferred refresh if drag was aborted
+                Control contentBeforeCancelDrag = pageHost.Controls[0];
+                ccWndProc.Invoke(form, new object[] { mEnter });
+                f.Owner.Current = new BatteryReading { Percent = 48, Charging = false, TimestampUtc = DateTime.UtcNow, Product = "ATK A9 Air+" };
+                form.RefreshData();
+                Check(form.HasDeferredDataRefresh && ReferenceEquals(pageHost.Controls[0], contentBeforeCancelDrag),
+                    "RefreshData defers before WM_CANCELMODE");
+                var mCancel = Message.Create(form.Handle, 0x001F, IntPtr.Zero, IntPtr.Zero);
+                ccWndProc.Invoke(form, new object[] { mCancel });
+                Check(!form.HasDeferredDataRefresh && !ReferenceEquals(pageHost.Controls[0], contentBeforeCancelDrag),
+                    "WM_CANCELMODE resets inSizeMove and flushes deferred rebuild");
+
+                // 3d. DesktopPlugins page still probes SkinPluginLauncher as expected
+                skinProbeCount = 0;
+                form.SelectPage(ControlCenterPage.DesktopPlugins);
+                Check(skinProbeCount > 0, "DesktopPlugins page probes SkinPluginLauncher state");
+
+                // 3e. HandleSystemAppearanceChanged deduplicates unchanged system broadcasts
+                form.SelectPage(ControlCenterPage.Devices);
+                Control contentBeforeAppearance = pageHost.Controls[0];
+                f.Owner.HandleSystemAppearanceChanged();
+                Check(ReferenceEquals(pageHost.Controls[0], contentBeforeAppearance),
+                    "HandleSystemAppearanceChanged skips redundant page rebuild when effective theme is unchanged");
+                VisualDesign.HighContrastOverride = true;
+                f.Owner.HandleSystemAppearanceChanged();
+                Check(!ReferenceEquals(pageHost.Controls[0], contentBeforeAppearance),
+                    "HandleSystemAppearanceChanged rebuilds page when HighContrast state actually changes");
+                VisualDesign.HighContrastOverride = false;
+                f.Owner.HandleSystemAppearanceChanged();
+
+                // 3f. Non-blocking audio save error surfaces via ControlCenter notice bar (no ownerless modal)
+                var notifyErr = typeof(TrayContext).GetMethod("NotifyAudioSettingsSaveError", BindingFlags.Instance | BindingFlags.NonPublic);
+                notifyErr.Invoke(f.Owner, new object[] { new IOException("simulated lock") });
+                var noticeBar = typeof(ControlCenterForm).GetField("noticeBar", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form) as Panel;
+                var noticeLbl = typeof(ControlCenterForm).GetField("noticeLabel", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form) as Label;
+                Check(noticeBar != null && noticeBar.Visible && noticeLbl != null && noticeLbl.Text.Contains("无法保存音源设置"),
+                    "NotifyAudioSettingsSaveError reports error non-blockingly in Control Center notice bar");
+
+                form.Close();
+                Application.DoEvents();
+            }
+        } finally {
+            VisualDesign.HighContrastOverride = prevHc;
+            SkinPluginLauncher.RunningStateOverride = prevRunOverride;
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -1499,6 +1639,7 @@ static class ControlCenterTests {
         Run("converged dashboard dual-view, dual-level reminders, and anti-black-corner polish", ConvergedDashboardDualViewAndPolish);
         Run("beta.8 hotfix: mute row centering, centered placement cards, top-bar menu clamp, and settings persistence", Beta8HotfixLayoutMenuAndSettingsPersistence);
         Run("devices overview extra card responsive layout and no-battery hero ring", DevicesOverviewExtraCardAndNoBatteryRing);
+        Run("UI freeze and message storm hardening", UiFreezeAndStormHardening);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

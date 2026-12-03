@@ -1209,6 +1209,37 @@ namespace AtkBatteryTray {
         internal bool IsEnablingFamilyKey(string memoryKey){return familyOpBusy&&enablingMemoryKey==memoryKey;}
         public bool UseWirelessLayout {get{return GenericReady||!NativeMousePresent||WirelessDevices.Length>0||DeviceSettings.Current.HiddenDeviceIds.Count>0||DeviceSettings.Current.DeviceOrder.Count>0;}}
         DeviceEventsWindow deviceEvents;
+        bool? lastAppearanceTaskbarDark,lastAppearanceDark,lastAppearanceHighContrast;
+        int lastAppearanceHcWindowArgb,lastAppearanceHcTextArgb;
+        void RecordCurrentAppearanceState(){
+            lastAppearanceTaskbarDark=Style.TaskbarDark;
+            lastAppearanceDark=Style.Dark;
+            lastAppearanceHighContrast=VisualDesign.HighContrast;
+            lastAppearanceHcWindowArgb=SystemColors.Window.ToArgb();
+            lastAppearanceHcTextArgb=SystemColors.WindowText.ToArgb();
+        }
+        internal void HandleSystemAppearanceChanged(){
+            if(disposed)return;
+            Style.InvalidateTheme();
+            BackdropColorSampler.InvalidateTaskbarCache();
+            bool taskbarDark=Style.TaskbarDark,dark=Style.Dark,highContrast=VisualDesign.HighContrast;
+            int hcWin=SystemColors.Window.ToArgb(),hcText=SystemColors.WindowText.ToArgb();
+            bool unchanged=lastAppearanceTaskbarDark.HasValue
+                &&lastAppearanceTaskbarDark.Value==taskbarDark
+                &&lastAppearanceDark.Value==dark
+                &&lastAppearanceHighContrast.Value==highContrast
+                &&(!highContrast||(lastAppearanceHcWindowArgb==hcWin&&lastAppearanceHcTextArgb==hcText));
+            lastAppearanceTaskbarDark=taskbarDark;
+            lastAppearanceDark=dark;
+            lastAppearanceHighContrast=highContrast;
+            lastAppearanceHcWindowArgb=hcWin;
+            lastAppearanceHcTextArgb=hcText;
+            if(unchanged)return;
+            UpdateIcon();
+            if(controlCenter!=null)controlCenter.NotifyThemeChanged();
+            if(desktopWidget!=null)desktopWidget.NotifyThemeChanged();
+            if(taskbarOverlay!=null)taskbarOverlay.NotifyThemeChanged();
+        }
         readonly GlobalHotkeyManager audioHotkeys=new GlobalHotkeyManager();
         MouseActivityListener mouseActivity;
         readonly ActivityRefreshPolicy activityRefresh=new ActivityRefreshPolicy();
@@ -1358,7 +1389,7 @@ namespace AtkBatteryTray {
             hotplugDebounce.Interval=HotplugDebouncePolicy.DefaultDebounceMs;hotplugDebounce.Tick+=delegate {hotplugDebounce.Stop();RefreshHotplug();};
             deviceEvents=new DeviceEventsWindow(
                 delegate {if(!disposed&&!systemShuttingDown){ActivityTopologyChanged();deviceDebounce.Stop();deviceDebounce.Start();}},
-                delegate{Style.InvalidateTheme();BackdropColorSampler.InvalidateTaskbarCache();UpdateIcon();if(controlCenter!=null)controlCenter.NotifyThemeChanged();if(desktopWidget!=null)desktopWidget.NotifyThemeChanged();if(taskbarOverlay!=null)taskbarOverlay.NotifyThemeChanged();},
+                HandleSystemAppearanceChanged,
                 delegate(bool locked){sessionLocked=locked;refresh.Interval=locked?Math.Max(300000,DeviceSettings.Current.BackgroundSeconds*1000):DeviceSettings.Current.BackgroundSeconds*1000;if(locked){activityTimer.Stop();if(details!=null&&!details.IsDisposed)details.CloseAnimated();}else if(!systemShuttingDown){deviceDebounce.Stop();deviceDebounce.Start();}},
                 delegate{if(!disposed){trayIcons.RecreateAll();if(taskbarOverlay!=null)taskbarOverlay.NotifyTaskbarRecreated();}},
                 HandleSessionEnding,HandleEndSession,HandleAudioHotkey,
@@ -1435,6 +1466,7 @@ namespace AtkBatteryTray {
             if(diagnostics&&DeviceSettings.Current.RememberReadings)ReadingCache.Load(Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),out LastGood,out lastKnownHeadset);
             if((diagnostics||dataDirectory!=null)&&DeviceSettings.Current.RememberReadings)foreach(var device in ReadingCache.LoadWireless(wirelessCachePath))wirelessCache[device.Id]=device;
             UpdateIcon();
+            RecordCurrentAppearanceState();
             if(desktopWidget!=null)desktopWidget.ApplySettings();
             if(localApi!=null)localApi.ApplySettings();
             if(diagnostics&&DeviceSettings.Current.SkinPluginAutoStart)dispatch.BeginInvoke((MethodInvoker)delegate{TryAutoStartSkinPlugin();});
@@ -1557,6 +1589,7 @@ namespace AtkBatteryTray {
                 if(audioEvents!=null)audioEvents.SetMicrophoneTarget(null);RequestAudioRead(true);
             }
             UpdateIcon();
+            RecordCurrentAppearanceState();
         }
         internal void SavePreferences(AudioBindings preferences){saveConfiguration(preferences);}
         internal void SetVolumeCollapsed(bool collapsed) {
@@ -2587,12 +2620,19 @@ namespace AtkBatteryTray {
             var refreshDevices=new ToolStripMenuItem("刷新设备列表");refreshDevices.Click+=delegate {RequestAudioRead(true);};audioSettingsMenu.DropDownItems.Add(refreshDevices);
             var reset=new ToolStripMenuItem("恢复默认音源识别");reset.Click+=delegate {
                 try {DeviceSettings.ResetAudio();ConfigurationChanged();}
-                catch(Exception e){ThemedMessage.Show(null,"设备电量","无法保存音源设置："+e.Message,MessageBoxButtons.OK);}
+                catch(Exception e){NotifyAudioSettingsSaveError(e);}
             };audioSettingsMenu.DropDownItems.Add(reset);
         }
         void SaveAudioEndpoint(string role,string id) {
             try {DeviceSettings.SetEndpoint(role,id);ConfigurationChanged();}
-            catch(Exception e){ThemedMessage.Show(null,"设备电量","无法保存音源设置："+e.Message,MessageBoxButtons.OK);}
+            catch(Exception e){NotifyAudioSettingsSaveError(e);}
+        }
+        void NotifyAudioSettingsSaveError(Exception error) {
+            string message="无法保存音源设置："+SafeDiagnostic.Clean(error==null?"未知错误":error.Message);
+            SafeDiagnostic.Transition("audio_settings","save_failed");
+            if(details!=null&&!details.IsDisposed)details.Notice(message);
+            if(controlCenter!=null&&controlCenter.IsOpen&&controlCenter.ActiveForm!=null&&!controlCenter.ActiveForm.IsDisposed)controlCenter.ActiveForm.ShowExternalNotice(message);
+            ShowBalloonIfTrayVisible(5000,"设备电量",message.Length>240?message.Substring(0,240):message,ToolTipIcon.Warning);
         }
         void RequestRead(bool includeBattery,bool queueWhenBusy) {
             if(persistStatus&&!NativeMousePresent)return;
