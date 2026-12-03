@@ -84,7 +84,7 @@ def set_pack_families(pack_families) -> None:
 
 
 def builtin_listed_ids():
-    return sorted((d.vendor_id, d.product_id, d.name, f.kind, f.id)
+    return sorted((d.vendor_id, d.product_id, d.name, d.kind or f.kind, f.id)
                   for f in builtin_families().values() for d in f.devices)
 
 
@@ -114,7 +114,7 @@ def vendor_ids() -> Tuple[int, ...]:
 
 def listed_ids():
     """(vid, pid, name, kind, family id) rows for exact listed devices; offline index."""
-    return sorted((d.vendor_id, d.product_id, d.name, f.kind, f.id)
+    return sorted((d.vendor_id, d.product_id, d.name, d.kind or f.kind, f.id)
                   for f in families().values() for d in f.devices)
 
 
@@ -128,6 +128,23 @@ def wants_caps(vendor_id: int, product_id: int, usage_page: int, usage: int) -> 
         if family.probe and vendor_id in family.probe_vendor_ids:
             return True
     return False
+
+
+def listed_fallback_directions(vendor_id: int, product_id: int, usage_page: int, usage: int) -> Tuple[str, ...]:
+    """Report directions required by explicitly listed (non-probe) families for this exact collection."""
+    dirs = set()
+    for family in active():
+        if (usage_page, usage) not in family.collections:
+            continue
+        if not any((d.vendor_id, d.product_id) == (vendor_id, product_id) for d in family.devices):
+            continue
+        if family.input_report is not None:
+            dirs.add("input")
+        if family.output_report is not None:
+            dirs.add("output")
+        if family.feature_report is not None:
+            dirs.add("feature")
+    return tuple(d for d in ("input", "output", "feature") if d in dirs)
 
 
 def _proves(info: dict, direction: str, report) -> bool:

@@ -114,10 +114,18 @@ def _is_report(raw, max_len: int = REPORT_BYTES):
 
 
 def report_payload(raw, max_len: int = REPORT_BYTES):
-    """RACE stream bytes carried by one input report, or None when it is not one."""
+    """RACE stream bytes carried by one input report, or None when it is not one.
+
+    Airoha HID-RACE input report 0x07 carries either a 16-bit LE payload length
+    (``raw[2] == 0x00``) or the dongle-relay header ``07 <len> 80 <RACE>``
+    matching outgoing ``06 06 80 <RACE>`` (#912 / #1576; BrimDeck AirohaRace).
+    """
     if not _is_report(raw, max_len) or raw[0] != INPUT_REPORT_ID:
         return None
-    length = raw[1] | (raw[2] << 8)
+    if raw[2] == 0x80:
+        length = raw[1]
+    else:
+        length = raw[1] | (raw[2] << 8)
     if not 0 < length <= REPORT_BYTES - 3:
         return None
     return bytes(raw[3:3 + length])

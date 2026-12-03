@@ -93,6 +93,7 @@ class Device:
     product_id: int
     name: str
     product_string: Optional[str] = None  # exact, case-insensitive, trimmed
+    kind: Optional[str] = None            # optional per-device kind override
 
 
 @dataclass(frozen=True)
@@ -491,10 +492,15 @@ def parse_family(document):
     devices = []
     for i, row in enumerate(document.get("devices", [])):
         w = f"family.devices[{i}]"
-        _fields(row, ("vendorId", "productId", "name"), ("productString",), w)
+        _fields(row, ("vendorId", "productId", "name"), ("productString", "kind"), w)
+        dev_kind = None
+        if "kind" in row:
+            dev_kind = row["kind"]
+            _check(dev_kind in KINDS, f"{w}.kind: unsupported kind")
         devices.append(Device(_word(row["vendorId"], w + ".vendorId"), _word(row["productId"], w + ".productId"),
                               _text(row["name"], w + ".name", 80),
-                              _text(row["productString"], w + ".productString", 126) if "productString" in row else None))
+                              _text(row["productString"], w + ".productString", 126) if "productString" in row else None,
+                              dev_kind))
     probe_vendors = tuple(_word(v, f"family.probeVendorIds[{i}]")
                           for i, v in enumerate(document.get("probeVendorIds", [])))
     _check(devices or probe_vendors, "family: devices or probeVendorIds required")

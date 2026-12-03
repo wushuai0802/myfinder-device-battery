@@ -106,6 +106,7 @@ ZHUAUDIO_DIAGNOSTICS = frozenset({
 # Providers whose safe diagnosticSummary may be projected onto outgoing
 # ReaderHealth.errorCode when no real errorCode is set.
 PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
+    "families",
     "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard",
     "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "vgn_kc2", "vgn_v4_keyboard", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "am_infinity_97", "mchose",
     "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "pulsar", "fa6x_passive", "eweadn_x23",
@@ -320,6 +321,42 @@ def filter_provider_diagnostics(name, lines):
     return lines if len(lines) <= 16 else lines[:6] + lines[-10:]
 
 
+_FAMILIES_SELECT_RE = re.compile(
+    r"^([a-z0-9_]{1,28}): (\d+) candidate collection\(s\), (\d+) with report proof; nothing sent$"
+)
+_FAMILIES_OUTCOME_RE = re.compile(
+    r"^([a-z0-9_]{1,28})\.[a-z0-9_-]{1,32}: (silent|asleep|rejected|anomaly|throttled)\b"
+)
+_FAMILIES_FIXED_RE = re.compile(
+    r"^([a-z0-9_]{1,28}): (open failed; nothing sent|no read left to try for this device; nothing sent|"
+    r"vendor software running.*)$"
+)
+
+
+def _project_families_summary(diagnostics: list) -> str:
+    """Project a bounded, path-free diagnostic summary for declarative families."""
+    for line in diagnostics:
+        if not isinstance(line, str):
+            continue
+        m = _FAMILIES_SELECT_RE.fullmatch(line)
+        if m:
+            fid, proved = m.group(1), int(m.group(3))
+            reason = "proof unproven" if proved == 0 else "ambiguous"
+            return reader_health_summary(f"{fid}: {reason}")
+        m = _FAMILIES_OUTCOME_RE.match(line)
+        if m:
+            return reader_health_summary(f"{m.group(1)}: {m.group(2)}")
+        m = _FAMILIES_FIXED_RE.fullmatch(line)
+        if m:
+            fid, tail = m.group(1), m.group(2)
+            if tail.startswith("open failed"):
+                return reader_health_summary(f"{fid}: open failed")
+            if tail.startswith("no read left"):
+                return reader_health_summary(f"{fid}: reads exhausted")
+            return reader_health_summary(f"{fid}: vendor app running")
+    return ""
+
+
 def _match_prefix_rules(diagnostics, rules):
     for message, summary in rules:
         if any(line == message or line.startswith(message + ";")
@@ -385,6 +422,21 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
                     if isinstance(line, str) and line in A5V2_FAILURE_REASONS:
                         health_entry["diagnosticSummary"] = line
                         break
+            if "diagnosticSummary" not in health_entry and not measured:
+                for line in diagnostics:
+                    if not isinstance(line, str):
+                        continue
+                    stripped = line.strip()
+                    if stripped == "M HUB running; stepping aside":
+                        health_entry["diagnosticSummary"] = stripped
+                        break
+                    if stripped.startswith("no fresh reply to 0x06 on report 0x11"):
+                        health_entry["diagnosticSummary"] = reader_health_summary(stripped)
+                        break
+        elif name == "families" and not measured:
+            summary = _project_families_summary(diagnostics)
+            if summary:
+                health_entry["diagnosticSummary"] = summary
         elif name == "pulsar":
             for line in reversed(diagnostics):
                 if line != "valid battery reply":

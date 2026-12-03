@@ -6,11 +6,11 @@
   "verificationLevel": "C",
   "preferProductName": true,
   "source": {
-    "project": "User hardware capture (2026-12-03, LANGTU T75)",
+    "project": "User hardware capture (2026-12-03, LANGTU T98 / T75)",
     "url": "https://github.com/wushuai0802/myfinder-device-battery/issues/1344",
     "revision": "2026-12-03-user-capture",
     "license": "Independently restated protocol facts from maintainer-provided hardware capture, no third-party code copied",
-    "origin": "2026-12-03 real-hardware capture on LANGTU T75 (1A2C:8FFF, 83% verified); MyFinder user diagnostics #159/#192/#206/#296/#487/#1344 confirming unique FF02:0002 collection on 1A2C:8FFF.",
+    "origin": "2026-12-03 real-hardware capture on LANGTU T98 / T75 (1A2C:8FFF, 83% verified); MyFinder user diagnostics #159/#192/#206/#296/#487/#1344/#1460/#1579 confirming unique FF02:0002 collection on 1A2C:8FFF.",
     "evidence": "1A2C:8FFF FF02:0002 unnumbered 65B in/out (64B payload after hidapi strips report ID 00): read-only query 00 AA 55 CC 33 0E returns AA 55 CC 33 0E <percent@5> (1..100, 00 asleep). Charging semantics at byte 6 unconfirmed -> charging omitted. Grade C pending broader MyFinder user validation."
   },
   "devices": [
