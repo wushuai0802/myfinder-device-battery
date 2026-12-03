@@ -205,14 +205,26 @@ MODEL_NAMES = {
 
 # The G7: another chip (0xA8A5, 'YJX-CHIP') and another protocol, from @kek353's monitor
 # and the HID dump in issue #8 - see the module docstring. Unverified: no device here.
+# Official EWEADN WebHID (sdk-mouse-freq) also uses A8A5:2255 FF01:0010 with
+# freqLinkHint:"c" (64-byte Report ID 0xF0: [0xF0, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01]).
 G7_VID = 0xA8A5
 G7_PID = 0x2255
 G7_REQUEST = bytes([0x00, 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01]).ljust(65, b"\x00")
+G7_FREQ_C_REPORT_ID = 0xF0
+G7_FREQ_C_REQUEST = bytes([G7_FREQ_C_REPORT_ID, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01]).ljust(64, b"\x00")
 G7_HEADER = b"\xaa\x30"
+G7_FREQ_C_HEADER = b"\xf0\x30"
 G7_LEVEL_BYTE = 8
 G7_CHARGE_BYTE = 9
 G7_READS = 25                 # a non-blocking read loop, ~0.5 s at G7_READ_GAP
 G7_READ_GAP = 0.02
+EWEADN_FREQ_C_PRODUCTS = frozenset({
+    "eweadn x23 pro", "eweadn x23pro", "eweadn x23se", "eweadn x23 carbon",
+    "eweadn e9", "e9carbon", "e9procarbon",
+    "eweadn a6", "eweadn e11", "eweadn e11 pro",
+    "eweadn e7", "eweadn e7 pro", "eweadn g2se a",
+    "eweadn s2", "eweadn s9se", "s7 plus",
+})
 
 # The first-generation A5 Pro Max: a third exchange on vendor id 0x2023 (see the module
 # docstring). One icon for the mouse whether it sits on a dongle or on its cable.
@@ -304,8 +316,8 @@ def parse_status(resp) -> Optional[Tuple[int, int, int, int]]:
     return level, charge, model, flags
 
 
-def parse_g7(resp) -> Optional[Tuple[int, bool]]:
-    """(level, charging) from a G7 reply, or None if it is not one.
+def parse_g7(resp, *, allow_f0: bool = False) -> Optional[Tuple[int, bool]]:
+    """(level, charging) from a G7 or EWEADN freq-c reply, or None if it is not one.
 
     Layout from @kek353's monitor and the HID dump in issue #8: the frame starts AA 30,
     the level is byte 8 and the charging flag byte 9. Confirmed on @kek353's G7, on the
@@ -313,18 +325,43 @@ def parse_g7(resp) -> Optional[Tuple[int, bool]]:
     `aa 30 a5 3c 0a 01 01 01 2e 01 00 00` (46%, charging). Only the two-byte AA 30 header is
     relied on - byte 3 differs between those two (0x0b against 0x3c) - and the same PID
     (A8A5:2255) on the same 0xFF01 collection answers either way, which is what keeps one
-    icon for a G7 on its dongle and on its cable. An out-of-range level is refused rather
-    than reported as a made-up number.
+    icon for a G7 on its dongle and on its cable. When allow_f0 is True (EWEADN freqLinkHint
+    "c" devices with proven 64-byte Report ID 0xF0), only F0 30 replies are accepted and
+    echoes of the outgoing `F0 30 A5 0B 2E 01 01 01` request are strictly rejected.
     """
     if not resp or len(resp) <= G7_CHARGE_BYTE:
         return None
     r = bytes(resp)
-    if not r.startswith(G7_HEADER):
+    if allow_f0:
+        if not r.startswith(G7_FREQ_C_HEADER):
+            return None
+        # Reject an echo of our own outgoing F0 30 A5 0B 2E 01 01 01 request frame.
+        if r[:8] == G7_FREQ_C_REQUEST[:8]:
+            return None
+    elif not r.startswith(G7_HEADER):
         return None
     level = r[G7_LEVEL_BYTE]
     if level > 100:
         return None
     return level, bool(r[G7_CHARGE_BYTE])
+
+
+def _is_eweadn_freq_c_proven(info: dict) -> bool:
+    """True only for official EWEADN freq-c A8A5:2255 products with proven Report 0xF0/64."""
+    product = (info.get("product_string") or "").strip().casefold()
+    if product not in EWEADN_FREQ_C_PRODUCTS:
+        return False
+    if (info.get("usage_page"), info.get("usage")) != (CONFIG_PAGE, 0x0010):
+        return False
+    key = str(G7_FREQ_C_REPORT_ID)
+    in_sizes = info.get("input_report_sizes")
+    out_sizes = info.get("output_report_sizes")
+    return (
+        info.get("input_report_length") == 64
+        and info.get("output_report_length") == 64
+        and isinstance(in_sizes, dict) and in_sizes.get(key) == 64
+        and isinstance(out_sizes, dict) and out_sizes.get(key) == 64
+    )
 
 
 def make_a5_request() -> List[int]:
@@ -959,8 +996,8 @@ class MchoseProvider(Provider):
             except Exception:
                 pass
 
-    def _read_g7(self, path: bytes) -> Optional[Tuple[int, bool]]:
-        """The G7's own protocol: one output report, then wait for an AA 30 input report.
+    def _read_g7(self, path: bytes, *, freq_c: bool = False) -> Optional[Tuple[int, bool]]:
+        """The G7 / EWEADN freq-c protocol: one output report, then wait for an AA 30 / F0 30 reply.
 
         @kek353's monitor writes the request once and reads until the answer turns up
         (non-blocking, in a loop), so that is what this does - with a bounded budget and
@@ -978,7 +1015,7 @@ class MchoseProvider(Provider):
             except Exception:                       # pragma: no cover
                 pass
             try:
-                dev.write(G7_REQUEST)
+                dev.write(G7_FREQ_C_REQUEST if freq_c else G7_REQUEST)
             except (OSError, ValueError) as e:
                 self._diag.append(f"    write: {e}")
                 return None
@@ -988,11 +1025,11 @@ class MchoseProvider(Provider):
                     resp = dev.read(64)
                 except (OSError, ValueError):
                     continue
-                got = parse_g7(resp)
+                got = parse_g7(resp, allow_f0=freq_c)
                 if got:
-                    self._diag.append(f"    AA 30 answer: {hexdump(resp, 12)}")
+                    self._diag.append(f"    AA/F0 30 answer: {hexdump(resp, 12)}")
                     return got
-            self._diag.append("    no AA 30 answer")
+            self._diag.append("    no AA/F0 30 answer" if freq_c else "    no AA 30 answer")
             return None
         finally:
             try:
@@ -1615,7 +1652,7 @@ class MchoseProvider(Provider):
                                   f"usage={(d.get('usage_page') or 0):04x}:"
                                   f"{(d.get('usage') or 0):04x}")
                 if vid == G7_VID:
-                    got_g7 = self._read_g7(d["path"])
+                    got_g7 = self._read_g7(d["path"], freq_c=_is_eweadn_freq_c_proven(d))
                     if got_g7:
                         found.setdefault(key, []).append((got_g7[0], got_g7[1], pid, 0, None))
                 elif vid == A5_VID:

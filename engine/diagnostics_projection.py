@@ -35,6 +35,8 @@ FA6X_DIAGNOSTICS = {
     "unnumbered FA60 frame proof incomplete; not opened": "unnumbered FA60 proof incomplete",
     "wired FA2A identity unproven; not opened": "wired FA2A identity unproven",
     "unnumbered FA2A frame proof incomplete; not opened": "unnumbered FA2A proof incomplete",
+    "SC680 8K state collection missing or ambiguous; not opened": "SC680 8K state input missing or ambiguous",
+    "SC680 8K input proof incomplete; not opened": "SC680 8K input proof incomplete",
 }
 EWEADN_X23_DIAGNOSTICS = {
     "X23 Pro MI_01 Col04 000A:0000 missing or ambiguous; not opened": "X23 MI_01 Col04 000A:0000 missing/ambiguous",
@@ -114,6 +116,7 @@ PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
     "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se", "lingbao", "zhuaudio", "asus_omni", "lunafury",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eweadn_x98_8k", "eightbitdo",
+    "atk_mercury", "vgn_zhou",
 })
 
 FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
@@ -122,10 +125,12 @@ FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
     "cherry_mw5500", "lunafury", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eweadn_x98_8k", "eightbitdo",
+    "atk_mercury", "vgn_zhou",
 })
 
 _MCHOSE_HEADSET_REASONS = (
     "接收器固件低于 0008，官方驱动也不支持电量",
+    "接收器固件低于 0006，官方驱动也不支持电量",
     "接收器固件版本未知，按原方式查询",
 )
 
