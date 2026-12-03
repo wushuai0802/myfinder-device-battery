@@ -242,6 +242,67 @@ class MchoseV2FeatureBufferFixTests(unittest.TestCase):
         dp.apply_reader_diagnostics(health, "mchose", False, ["M HUB running; stepping aside"], [])
         self.assertEqual(health.get("diagnosticSummary"), "M HUB running; stepping aside")
 
+    def test_v2_65b_io_error_falls_back_to_21b_and_projects_legacy_no_reply_diag(self):
+        def _status_reply(level=88, chg=0, buf_len=21):
+            body = bytearray(20)
+            body[0] = mchose.CMD_STATUS
+            body[1:3] = (0x5253).to_bytes(2, "little")
+            body[3:5] = (0x0031).to_bytes(2, "little")
+            body[9] = 0x09
+            body[10] = level
+            body[11] = chg
+            inv = bytes(b ^ 0xFF for b in body)
+            return list(bytes([mchose.SHORT_REPORT]) + inv + bytes(buf_len - 21))
+
+        class _Fake21OnlyWindows:
+            def __init__(self):
+                self.sent_lens = []
+
+            def open_path(self, p): pass
+            def close(self): pass
+
+            def send_feature_report(self, data):
+                self.sent_lens.append(len(data))
+                if len(data) == 65:
+                    return -1
+                return len(data)
+
+            def get_feature_report(self, rid, length):
+                if length == 65:
+                    return []
+                return _status_reply(88, 0, 21)
+
+        fake = _Fake21OnlyWindows()
+        prov = mchose.MchoseProvider(running=lambda names: False)
+        prov._active_feature_len = 65
+        with patch.object(mchose.hid, "device", return_value=fake), \
+             patch.object(mchose.time, "sleep"):
+            got = prov._read_collection(b"m7ultra-ff01")
+        prov._active_feature_len = None
+        self.assertIsNotNone(got)
+        self.assertEqual((got[0], got[1], got[2]), (88, 0, 0x0031))
+        self.assertEqual(fake.sent_lens, [65, 21])
+
+        # Verify silent failure surfaces through reader_diagnostics() -> diagnostics_projection
+        class _FakeSilent:
+            def open_path(self, p): pass
+            def close(self): pass
+            def send_feature_report(self, data): return len(data)
+            def get_feature_report(self, rid, length): return [0] * length
+
+        prov2 = mchose.MchoseProvider(running=lambda names: False)
+        prov2._active_feature_len = 65
+        with patch.object(mchose.hid, "device", return_value=_FakeSilent()), \
+             patch.object(mchose.time, "sleep"):
+            got2 = prov2._read_collection(b"m7ultra-ff01")
+        prov2._active_feature_len = None
+        self.assertIsNone(got2)
+        diag_lines = prov2.reader_diagnostics()
+        self.assertTrue(any(line.startswith("no fresh reply to 0x06 on report 0x11") for line in diag_lines))
+        health2 = {"status": "unavailable"}
+        dp.apply_reader_diagnostics(health2, "mchose", False, diag_lines, [])
+        self.assertTrue(str(health2.get("diagnosticSummary") or "").startswith("no fresh reply to 0x06 on report 0x11"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1475,16 +1475,6 @@ def discover(paths, excluded=(), *, full=False):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
-            if (caps_complete and info.get("feature_report_length") is None
-                    and (caps.page, caps.usage) == (0xFF01, 0x0001)
-                    and (attrs.vendor == 0x5253
-                         or (attrs.vendor == 0x3837 and attrs.product in (
-                             0x100A, 0x100B, 0x1020, 0x4015, 0x4018, 0x4019, 0x4021, 0x4022, 0x4023)))
-                    and caps.feature in (21, 65)):
-                # MCHOSE V2 RealTek FF01:0001: expose HidP FeatureReportByteLength
-                # (21B or 65B) with zero extra handle opens so mchose.py addresses
-                # Report 0x11 with the exact Windows buffer length (#1453/#1449).
-                info["feature_report_length"] = caps.feature
             if caps_complete and info.get("input_report_sizes") is None:
                 # Architecture v2: a declarative family asks for per-report
                 # proof only on its own identities and vendor-page collections.

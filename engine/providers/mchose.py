@@ -952,7 +952,8 @@ class MchoseProvider(Provider):
         try:
             feat_len = self._active_feature_len
             if type(feat_len) is int and feat_len in (SHORT_LEN + 1, LONG_LEN + 1):
-                buffer_lengths = (feat_len,)
+                other_len = LONG_LEN + 1 if feat_len == SHORT_LEN + 1 else SHORT_LEN + 1
+                buffer_lengths = (feat_len, other_len)
             else:
                 buffer_lengths = (SHORT_LEN + 1, LONG_LEN + 1)
             for idx, buf_len in enumerate(buffer_lengths):
@@ -986,7 +987,9 @@ class MchoseProvider(Provider):
                         self._diag.append(f"    answered on report {SHORT_REPORT:#04x} ({buf_len}B), attempt "
                                           f"{attempt + 1}: {hexdump(resp, 16)}")
                         return got
-                self._diag.append(f"    no fresh reply to 0x06 on report {SHORT_REPORT:#04x} ({buf_len}B)")
+                no_reply_msg = f"no fresh reply to 0x06 on report {SHORT_REPORT:#04x} ({buf_len}B)"
+                self._diag.append("    " + no_reply_msg)
+                self._legacy_diag.append(no_reply_msg)
                 if idx == 0 and not io_error:
                     break
             return None
