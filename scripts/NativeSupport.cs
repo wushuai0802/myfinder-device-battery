@@ -20,6 +20,8 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out NativeRect rect);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
         [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
         [DllImport("user32.dll")] static extern short GetKeyState(int key);
         [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr hInstance,IntPtr lpCursorName);
@@ -87,14 +89,27 @@ namespace AtkBatteryTray {
             int dpi=DpiAt(point);if(dpi>=96)return dpi/96f;
             using(var graphics=Graphics.FromHwnd(IntPtr.Zero))return Math.Max(1f,graphics.DpiX/96f);
         }
+        public static bool IsFullscreenAppActive() {
+            var window=GetForegroundWindow();
+            if(window==IntPtr.Zero||window==GetShellWindow())return false;
+            try {
+                uint pid;
+                GetWindowThreadProcessId(window,out pid);
+                if(pid==(uint)System.Diagnostics.Process.GetCurrentProcess().Id)return false;
+                var cls=new System.Text.StringBuilder(64);
+                if(GetClassName(window,cls,cls.Capacity)>0){
+                    string name=cls.ToString();
+                    if(name=="Progman"||name=="WorkerW"||name=="Shell_TrayWnd"||name=="Shell_SecondaryTrayWnd")return false;
+                }
+            }catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("fullscreen_probe",ex.GetType().Name);}
+            NativeRect rect;if(!GetWindowRect(window,out rect))return false;
+            var bounds=Screen.FromHandle(window).Bounds;
+            return rect.Left<=bounds.Left&&rect.Top<=bounds.Top&&rect.Right>=bounds.Right&&rect.Bottom>=bounds.Bottom;
+        }
         public static bool MayNotify() {
             try{int state;if(SHQueryUserNotificationState(out state)!=0||state!=5)return false;}
             catch(EntryPointNotFoundException){return false;}
-            var window=GetForegroundWindow();
-            if(window==IntPtr.Zero||window==GetShellWindow())return true;
-            NativeRect rect;if(!GetWindowRect(window,out rect))return false;
-            var bounds=Screen.FromHandle(window).Bounds;
-            return !(rect.Left<=bounds.Left&&rect.Top<=bounds.Top&&rect.Right>=bounds.Right&&rect.Bottom>=bounds.Bottom);
+            return !IsFullscreenAppActive();
         }
     }
     // Pure deterministic classifier and 350ms burst coalescer for WM_DEVICECHANGE hotplug events.

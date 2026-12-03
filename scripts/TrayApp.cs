@@ -1307,6 +1307,32 @@ namespace AtkBatteryTray {
         bool knownAdaptedSeeded;
         internal DateTime ClockNow {get{return activityClock();}}
         internal DateTime NativeMouseLastInputUtc {get{return nativeMouseInputUtc;}}
+        internal Func<bool> IsFullscreenBusy = NativeDisplay.IsFullscreenAppActive;
+        bool wasFullscreenBusy;
+        ThemedToastPopup activeToast;
+        internal ThemedToastRequest LastToastRequest {get; private set;}
+
+        static readonly string[] GenericReceiverProductTokens = new[] {
+            "atk receiver","2.4g wireless receiver","2.4g receiver","usb receiver","wireless receiver",
+            "gaming mouse","usb gaming mouse","hid-compliant mouse","wireless dongle","2.4g dongle"
+        };
+
+        internal static string ResolveNativeMouseDisplayName(AudioBindings pref, BatteryReading reading) {
+            string configured = pref == null || String.IsNullOrWhiteSpace(pref.MouseAlias) ? "ATK A9 Air+" : pref.MouseAlias;
+            if (configured != "ATK A9 Air+") return configured;
+            string hw = reading == null || String.IsNullOrWhiteSpace(reading.Product) ? null : reading.Product.Trim();
+            if (String.IsNullOrEmpty(hw)) return configured;
+            string lower = hw.ToLowerInvariant();
+            for (int i = 0; i < GenericReceiverProductTokens.Length; i++) {
+                if (lower == GenericReceiverProductTokens[i]) return configured;
+            }
+            if (hw.Length < 2 || hw.Length > 48) return configured;
+            return SafeDiagnostic.Clean(hw);
+        }
+
+        internal string EffectiveNativeMouseName(AudioBindings pref) {
+            return ResolveNativeMouseDisplayName(pref, Current ?? LastGood);
+        }
         internal DateTime LastActiveInputUtc(string physicalId,string kind) {
             if(String.IsNullOrEmpty(physicalId)||String.IsNullOrEmpty(kind))return DateTime.MinValue;
             DateTime stamp;return activeInputUtc.TryGetValue(physicalId+":"+kind,out stamp)?stamp:DateTime.MinValue;
@@ -1516,7 +1542,13 @@ namespace AtkBatteryTray {
             if(diagnostics&&DeviceSettings.Current.SkinPluginAutoStart)dispatch.BeginInvoke((MethodInvoker)delegate{TryAutoStartSkinPlugin();});
             if(taskbarOverlay!=null)taskbarOverlay.ApplySettings();
             ApplyAudioHotkeys();
-            refresh.Interval=DeviceSettings.Current.BackgroundSeconds*1000;refresh.Tick+=delegate {if(!panelOpen){RequestRead(true,false);RequestHeadsetRead(false);RequestAudioRead(false);RequestWirelessRead(false);}};refresh.Start();
+            refresh.Interval=DeviceSettings.Current.BackgroundSeconds*1000;refresh.Tick+=delegate {
+                bool fsBusy=DeviceSettings.Current.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy();
+                if(fsBusy){wasFullscreenBusy=true;if(!panelOpen)RequestAudioRead(false);return;}
+                bool exitedFullscreen=wasFullscreenBusy;
+                wasFullscreenBusy=false;
+                if(!panelOpen){RequestRead(true,exitedFullscreen);RequestHeadsetRead(false);RequestAudioRead(false);RequestWirelessRead(exitedFullscreen);}
+            };refresh.Start();
             expiryTimer.Tick+=delegate{expiryTimer.Stop();UpdateIcon();};
             operationTimer.Interval=500;operationTimer.Tick+=delegate{if(audioBusy!=0&&(DateTime.UtcNow-audioOperationStarted).TotalSeconds>4){audioActionFailure="音频响应较慢，结果尚未确认";audioFailureAt=DateTime.UtcNow;if(details!=null&&!details.IsDisposed)details.Invalidate();}};
             liveSync.Interval=2000;liveSync.Tick+=delegate {
@@ -1789,9 +1821,10 @@ namespace AtkBatteryTray {
             }
         }
         void EvaluateBatteryNotifications(BatteryView mouse,BatteryView headset,DateTime now,AudioBindings pref) {
-            bool allowed=NativeDisplay.MayNotify();
+            bool allowed=NativeDisplay.MayNotify()&&!(IsFullscreenBusy!=null&&IsFullscreenBusy());
             var batch=new BatteryAlertBatch();
-            string mouseName=String.IsNullOrWhiteSpace(pref.MouseAlias)?"鼠标":pref.MouseAlias;
+            string resolvedMouse=EffectiveNativeMouseName(pref);
+            string mouseName=String.IsNullOrWhiteSpace(resolvedMouse)?"鼠标":resolvedMouse;
             string headsetName=String.IsNullOrWhiteSpace(pref.HeadsetAlias)?"耳机":pref.HeadsetAlias;
             if(NativeMousePresent||Current!=null||LastGood!=null)
                 notifier.ObserveDevice("mouse","native:mouse",mouseName,mouse,allowed,pref,muteTracker,now,batch);
@@ -1815,22 +1848,64 @@ namespace AtkBatteryTray {
                 string text=String.Join(" · ",batch.CriticalMessages.ToArray());
                 if(text.Length>240)text=text.Substring(0,237)+"…";
                 balloonRoute.Set(TrayBalloonKind.LowBattery);
-                ShowBalloonIfTrayVisible(6000,"外设电量严重不足",text,ToolTipIcon.Error);
+                ShowThemedBatteryToast(BatteryAlertSeverity.Critical,"外设电量严重不足",text,batch,ToolTipIcon.Error);
             } else if(batch.WarningMessages.Count>0) {
                 string text=String.Join(" · ",batch.WarningMessages.ToArray());
                 if(text.Length>240)text=text.Substring(0,237)+"…";
                 balloonRoute.Set(TrayBalloonKind.LowBattery);
-                ShowBalloonIfTrayVisible(5000,"外设电量较低",text,ToolTipIcon.Warning);
+                ShowThemedBatteryToast(BatteryAlertSeverity.Warning,"外设电量较低",text,batch,ToolTipIcon.Warning);
             } else if(batch.FullChargeMessages.Count>0) {
                 string text=String.Join(" · ",batch.FullChargeMessages.ToArray())+" 已充满至 100%";
                 if(text.Length>240)text=text.Substring(0,237)+"…";
                 balloonRoute.Set(TrayBalloonKind.LowBattery);
-                ShowBalloonIfTrayVisible(5000,"外设已充满电",text,ToolTipIcon.Info);
+                ShowThemedBatteryToast(BatteryAlertSeverity.FullCharge,"外设已充满电",text,batch,ToolTipIcon.Info);
             } else if(batch.ChargingStartedMessages.Count>0) {
                 string text=String.Join(" · ",batch.ChargingStartedMessages.ToArray())+" 正在充电";
                 if(text.Length>240)text=text.Substring(0,237)+"…";
                 balloonRoute.Set(TrayBalloonKind.LowBattery);
-                ShowBalloonIfTrayVisible(3500,"外设开始充电",text,ToolTipIcon.Info);
+                ShowThemedBatteryToast(BatteryAlertSeverity.StartedCharging,"外设开始充电",text,batch,ToolTipIcon.Info);
+            }
+        }
+        internal void HandleToastAction(ToastActionKind action, ThemedToastRequest req) {
+            if(disposed||req==null)return;
+            DateTime nowUtc=ClockNow;
+            if(action==ToastActionKind.SnoozeOneHour&&req.DeviceKeys!=null) {
+                for(int i=0;i<req.DeviceKeys.Length;i++)muteTracker.Mute(req.DeviceKeys[i],TimeSpan.FromHours(1),nowUtc);
+            } else if(action==ToastActionKind.MuteToday&&req.DeviceKeys!=null) {
+                DateTime localNow=DateTime.Now;
+                TimeSpan rest=localNow.Date.AddDays(1)-localNow;
+                if(rest<TimeSpan.FromHours(1))rest=TimeSpan.FromHours(1);
+                for(int i=0;i<req.DeviceKeys.Length;i++)muteTracker.Mute(req.DeviceKeys[i],rest,nowUtc);
+            } else if(action==ToastActionKind.ViewDetails) {
+                ShowControlCenter(ControlCenterPage.Devices);
+            }
+        }
+        void ShowThemedBatteryToast(BatteryAlertSeverity severity,string title,string text,BatteryAlertBatch batch,ToolTipIcon fallbackIcon) {
+            if(disposed)return;
+            var keys=new List<string>();
+            if(batch!=null&&batch.Items!=null){
+                for(int i=0;i<batch.Items.Count;i++){
+                    var it=batch.Items[i];
+                    if(it!=null&&it.Severity==severity&&!String.IsNullOrEmpty(it.DeviceKey)&&!keys.Contains(it.DeviceKey))keys.Add(it.DeviceKey);
+                }
+            }
+            var req=new ThemedToastRequest {
+                Severity=severity,
+                Title=title,
+                Body=text,
+                DeviceKeys=keys.ToArray(),
+                PrimaryDeviceKey=keys.Count>0?keys[0]:null
+            };
+            LastToastRequest=req;
+            try {
+                if(activeToast!=null&&!activeToast.IsDisposed){activeToast.Close();activeToast.Dispose();}
+                bool dark=Style.Dark;
+                float scale=NativeDisplay.ScaleAt(CursorPosition());
+                activeToast=new ThemedToastPopup(req,dark,scale,HandleToastAction);
+                activeToast.ShowNonActivating();
+            } catch(Exception ex) {
+                SafeDiagnostic.Transition("themed_toast",ex.GetType().Name);
+                ShowBalloonIfTrayVisible(5000,title,text,fallbackIcon);
             }
         }
         void SaveStatus() {
@@ -2198,6 +2273,7 @@ namespace AtkBatteryTray {
             if(genericBusy!=0){if(force){genericQueuedTarget=genericQueued&&genericQueuedTarget!=deviceId?null:deviceId;genericQueued=true;}return;}
             double minWirelessInterval=panelOpen?7.5:Math.Max(15.0,DeviceSettings.Current.BackgroundSeconds-5.0);
             if(!force&&(DateTime.UtcNow-genericChecked).TotalSeconds<minWirelessInterval)return;
+            if(!force&&!panelOpen&&deviceId==null&&physicalId==null&&DeviceSettings.Current.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy()){wasFullscreenBusy=true;return;}
             SyncKeyboardActivityClock();
             string[] skipIdle=(!force&&!panelOpen&&deviceId==null&&physicalId==null)
                 ?CollectIdleKeyboardPhysicalIds(WirelessDevices,delegate(string pid){return LastActiveInputUtc(pid,"keyboard");},lastAnyKeyboardInputUtc,activityClock())
@@ -2764,6 +2840,7 @@ namespace AtkBatteryTray {
             if(persistStatus&&!systemShuttingDown){try{DeviceSettings.FlushLoadedConfiguration();}catch(Exception){SafeDiagnostic.Transition("settings","exit_flush_failed");}}
             if(sessionEndingHandler!=null){try{Microsoft.Win32.SystemEvents.SessionEnding-=sessionEndingHandler;}catch(Exception){}sessionEndingHandler=null;}
             if(updates!=null)updates.Dispose();
+            if(activeToast!=null){if(!activeToast.IsDisposed)activeToast.Close();activeToast.Dispose();activeToast=null;}
             if(feedbackChecks!=null)feedbackChecks.Dispose();if(feedbackDialog!=null&&!feedbackDialog.IsDisposed)feedbackDialog.Close();
             if(controlCenter!=null)controlCenter.Dispose();
             if(desktopWidget!=null)desktopWidget.Dispose();

@@ -43,6 +43,81 @@ namespace AtkBatteryTray {
             if(wired.Fresh)merged=new BatteryView {Name=native.Name,Percent=wired.Percent,Fresh=true,Charging=wired.Charging,WiredCharging=wired.Fresh&&!wired.SystemProvided&&wired.Charging&&wired.Percent.HasValue,ConfirmedAt=wired.ConfirmedAt,Approximate=wired.Approximate,Unconfirmed=wired.Unconfirmed,SystemProvided=wired.SystemProvided,QueriedAt=wired.QueriedAt};
             return true;
         }
+
+        internal static bool IsExplicitWiredDevice(WirelessDevice device) {
+            if(device==null)return false;
+            if(device.ChargingSource=="wired")return true;
+            string t=(device.Transport??"").ToLowerInvariant();
+            if(t.Contains("2.4g")||t.Contains("bluetooth")||t.Contains("蓝牙")||t.Contains("receiver")||t.Contains("接收器")||t.Contains("wireless")||t.Contains("无线"))return false;
+            if(t.Contains("有线")||t.Contains("wired")||t=="usb"||t=="usb cable")return true;
+            string n=(device.Name??"").ToLowerInvariant();
+            if((n.Contains("有线")||n.Contains("wired"))&&!n.Contains("2.4g")&&!n.Contains("wireless")&&!n.Contains("无线"))return true;
+            return false;
+        }
+
+        static readonly string[] TwinNoiseTokens = new[] {
+            "2.4ghz","2.4g","wireless","wired","bluetooth","ble","usb","receiver","dongle","adapter","cable","charging",
+            "无线","有线","蓝牙","双模","三模","接收器","模式","充电中","充电"
+        };
+
+        internal static string NormalizeTwinStem(string name) {
+            if(String.IsNullOrWhiteSpace(name))return "";
+            string s=name.ToLowerInvariant();
+            s=System.Text.RegularExpressions.Regex.Replace(s,@"\([0-9a-f]{4}:[0-9a-f]{4}\)"," ");
+            for(int i=0;i<TwinNoiseTokens.Length;i++)s=s.Replace(TwinNoiseTokens[i]," ");
+            var sb=new System.Text.StringBuilder(s.Length);
+            for(int i=0;i<s.Length;i++){
+                char ch=s[i];
+                if(Char.IsLetterOrDigit(ch))sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        internal static Dictionary<string,WirelessDevice> FindGenericWiredTwins(WirelessDevice[] devices,Func<WirelessDevice,BatteryView> viewOf) {
+            var map=new Dictionary<string,WirelessDevice>(StringComparer.Ordinal);
+            if(devices==null||devices.Length<2||viewOf==null)return map;
+            var wiredCandidates=new List<WirelessDevice>();
+            var wirelessCandidates=new List<WirelessDevice>();
+            for(int i=0;i<devices.Length;i++){
+                var d=devices[i];
+                if(d==null||String.IsNullOrEmpty(d.Id)||String.IsNullOrEmpty(d.Kind))continue;
+                if(IsExplicitWiredDevice(d))wiredCandidates.Add(d);
+                else wirelessCandidates.Add(d);
+            }
+            if(wiredCandidates.Count==0||wirelessCandidates.Count==0)return map;
+            var consumedWired=new HashSet<string>(StringComparer.Ordinal);
+            for(int i=0;i<wirelessCandidates.Count;i++){
+                var wl=wirelessCandidates[i];
+                var wlView=viewOf(wl);
+                string stem=NormalizeTwinStem(wl.Name);
+                if(stem.Length<3)continue;
+                // Count how many wireless devices share this exact Kind + Stem to avoid folding two identical mice
+                int sameWirelessCount=0;
+                for(int j=0;j<wirelessCandidates.Count;j++){
+                    if(wirelessCandidates[j].Kind==wl.Kind&&NormalizeTwinStem(wirelessCandidates[j].Name)==stem)sameWirelessCount++;
+                }
+                if(sameWirelessCount!=1)continue;
+
+                WirelessDevice matchedWired=null;
+                int matchCount=0;
+                for(int j=0;j<wiredCandidates.Count;j++){
+                    var wd=wiredCandidates[j];
+                    if(consumedWired.Contains(wd.Id)||wd.Kind!=wl.Kind)continue;
+                    if(wl.VendorId.HasValue&&wd.VendorId.HasValue&&wl.VendorId.Value!=wd.VendorId.Value)continue;
+                    if(NormalizeTwinStem(wd.Name)==stem){
+                        matchedWired=wd;
+                        matchCount++;
+                    }
+                }
+                if(matchCount!=1||matchedWired==null)continue;
+                var wdView=viewOf(matchedWired);
+                BatteryView dummy;
+                if(!FoldTwin(wlView,wdView,out dummy))continue;
+                consumedWired.Add(matchedWired.Id);
+                map[wl.Id]=matchedWired;
+            }
+            return map;
+        }
         internal readonly List<WirelessCard> Cards=new List<WirelessCard>();
         internal readonly List<WirelessCard> All=new List<WirelessCard>();
         internal int Start,End;
@@ -66,14 +141,29 @@ namespace AtkBatteryTray {
                 var mouse=UiState.Mouse(owner.Current,owner.LastGood,now,owner.NativeMouseLastInputUtc);
                 var twin=WiredTwin(owner.WirelessDevices);BatteryView merged;
                 if(twin!=null&&FoldTwin(mouse,owner.ViewWirelessDevice(twin,now),out merged))folded=twin.Id;else merged=mouse;
-                layout.All.Add(new WirelessCard {Id="native:mouse",Name=pref.MouseAlias,Kind="mouse",Battery=merged,NativeMouse=true,Dpi=owner.Dpi});
+                layout.All.Add(new WirelessCard {Id="native:mouse",Name=owner.EffectiveNativeMouseName(pref),Kind="mouse",Battery=merged,NativeMouse=true,Dpi=owner.Dpi});
             }
+            var genericTwins=FindGenericWiredTwins(owner.WirelessDevices,delegate(WirelessDevice d){return owner.ViewWirelessDevice(d,now);});
+            var foldedWiredIds=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var kv in genericTwins)if(kv.Value!=null)foldedWiredIds.Add(kv.Value.Id);
             foreach(var device in owner.WirelessDevices) {
-                if(folded!=null&&device!=null&&device.Id==folded)continue;
+                if(device==null)continue;
+                if(folded!=null&&device.Id==folded)continue;
+                if(foldedWiredIds.Contains(device.Id))continue;
                 string alias;string name=pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(device.Id,out alias)?alias:device.Name;
                 var view=owner.ViewWirelessDevice(device,now);
+                WirelessDevice wiredPartner;
+                if(genericTwins.TryGetValue(device.Id,out wiredPartner)&&wiredPartner!=null){
+                    var wdView=owner.ViewWirelessDevice(wiredPartner,now);
+                    BatteryView mergedGeneric;
+                    if(FoldTwin(view,wdView,out mergedGeneric)){
+                        mergedGeneric.Name=name;
+                        view=mergedGeneric;
+                    }
+                }
                 string eta=owner.EstimatedRemainingText(device.Id,view,true);
-                string sub=!String.IsNullOrEmpty(eta)?Subtitle(device,view)+" · "+eta:null;
+                string baseSub=view.WiredCharging&&view.Fresh?"有线充电中":Subtitle(device,view);
+                string sub=!String.IsNullOrEmpty(eta)?baseSub+" · "+eta:(view.WiredCharging&&view.Fresh?baseSub:null);
                 layout.All.Add(new WirelessCard {Id=device.Id,Name=name,Kind=device.Kind,Device=device,Battery=view,Subtitle=sub});
             }
             if(VisualDesign.ShouldShowHeadset(owner.Headset))layout.All.Add(new WirelessCard {Id="native:headset",Name=pref.HeadsetAlias,Kind="headset",Battery=UiState.Headset(owner.Headset,now),NativeHeadset=true});
@@ -124,10 +214,19 @@ namespace AtkBatteryTray {
         }
         internal static string Subtitle(WirelessDevice device,BatteryView value) {
             if(!value.Fresh&&device.ConnectionState=="unconfirmed")return "连接待确认";
-            if(device.ConnectionState=="disconnected")return value.Percent.HasValue&&!String.IsNullOrEmpty(value.TimeText)?"已断开 · 上次 "+value.TimeText:"设备已断开";
+            if(device.ConnectionState=="disconnected"){
+                if(device.Online&&value.Percent.HasValue&&!String.IsNullOrEmpty(value.TimeText))
+                    return "设备休眠省电中 · 上次 "+value.TimeText;
+                return value.Percent.HasValue&&!String.IsNullOrEmpty(value.TimeText)?"已断开 · 上次 "+value.TimeText:"设备已断开";
+            }
             if(value.ExternalChargeSpike&&value.Fresh)return "外接充电中 · 电压虚高（拔线后更新真实电量）";
+            if(value.WiredCharging&&value.Fresh)return "有线连接 · 充电中";
             if(value.SystemProvided&&value.Percent.HasValue)return "系统提供"+(String.IsNullOrEmpty(value.QueryText)?"":" · 最近查询 "+value.QueryText);
-            if(value.Percent.HasValue&&!value.Fresh)return String.IsNullOrEmpty(value.TimeText)?"历史读数 · 时间未知":"上次确认 "+value.TimeText;
+            if(value.Percent.HasValue&&!value.Fresh){
+                if(device.Online&&(device.Kind=="mouse"||device.Kind=="keyboard")&&!String.IsNullOrEmpty(value.TimeText))
+                    return "设备休眠省电中 · 上次 "+value.TimeText;
+                return String.IsNullOrEmpty(value.TimeText)?"历史读数 · 时间未知":"上次确认 "+value.TimeText;
+            }
             return value.Fresh?device.Transport+" · 已连接":device.Online?"电量暂不可读":"连接待确认";
         }
         internal static string RefreshText(WirelessDevice device){return device!=null&&device.RefreshScope=="provider"?"同步同组设备":"同步此设备";}
