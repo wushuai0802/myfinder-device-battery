@@ -62,6 +62,17 @@ namespace AtkBatteryTray {
             // still constrain feedback, exactly as a segment constrains its fill.
             rect.Inflate(8,8);return rect;
         }
+        internal static RectangleF? ScrollViewport(Control control,float scale){
+            RectangleF? viewport=null;
+            for(Control parent=control.Parent;parent!=null;parent=parent.Parent){
+                var scroll=parent as ScrollableControl;
+                if(scroll==null||!scroll.AutoScroll)continue;
+                var pixels=control.RectangleToClient(scroll.RectangleToScreen(scroll.ClientRectangle));
+                var logical=new RectangleF(pixels.X/scale,pixels.Y/scale,pixels.Width/scale,pixels.Height/scale);
+                viewport=viewport.HasValue?RectangleF.Intersect(viewport.Value,logical):logical;
+            }
+            return viewport;
+        }
     }
 
     // Dialogs consume the panel's palette without deriving alternative control colors.
@@ -677,10 +688,14 @@ namespace AtkBatteryTray {
             if(theme.HighContrast){base.OnPaint(e);return;}
             float scale=ScaleFactor;var state=e.Graphics.Save();e.Graphics.ScaleTransform(scale,scale);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var rect=new RectangleF(0,0,Width/scale,Height/scale);
-            InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),rect,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,false,delegate{
+            var viewport=DialogInteraction.ScrollViewport(this,scale);
+            if(viewport.HasValue)e.Graphics.SetClip(viewport.Value,CombineMode.Intersect);
+            var card=DialogInteraction.Card(this,scale,rect);
+            if(viewport.HasValue){var switchCard=rect;switchCard.Inflate(8,8);card=RectangleF.Union(card,switchCard);}
+            InteractionLayout.Paint(e.Graphics,card,rect,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,false,delegate{
             CompactRenderer.DrawLabel(e.Graphics,Text,new RectangleF(6,0,rect.Width-51,rect.Height),VisualDesign.DeviceNameFontSize,false,Enabled?theme.Foreground:theme.Muted,StringAlignment.Near);
             PopupPages.DrawToggle(e.Graphics,rect,Checked,Enabled,theme.Dark);
-            });e.Graphics.Restore(state);
+            },viewport:viewport);e.Graphics.Restore(state);
         }
         protected override void OnParentChanged(EventArgs e){base.OnParentChanged(e);DialogPaint.InheritBackground(this);}
         protected override void OnParentBackColorChanged(EventArgs e){base.OnParentBackColorChanged(e);DialogPaint.InheritBackground(this);}

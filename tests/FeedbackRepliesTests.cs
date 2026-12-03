@@ -854,6 +854,39 @@ static class FeedbackRepliesTests {
             DialogDpi.DeviceDpiReader=previousDpi;
         }
     }
+    static void SupplementAdaptationEvidence(){
+        var deviceRec=Record(1601);deviceRec.Category="device";
+        var uiRec=Record(1602);uiRec.Category="ui";
+        var store=Store(deviceRec,uiRec);
+        var http=new Http();
+        http.Reply=delegate{return Response(201,"{\"number\":1601,\"commentId\":\"160101\",\"duplicate\":false}");};
+        var service=Service(store,http);
+        var report=new FeedbackReport("1.4.2-beta.10","10.0.22631",new WirelessDevice[0],new SuppressedDevice[0],new[]{new UnadaptedDevice {VendorId=0x05AC,ProductId=0x024F,Product="2.4G Keyboard"}},new ReaderHealth[0],new string[0]);
+
+        using(var uiDialog=new FeedbackSupplementDialog(service,1602,report,false,delegate{return null;})){
+            Check(!Find<CheckBox>(uiDialog,"IncludeAdaptationEvidence").Checked,"supplement dialog defaults IncludeAdaptationEvidence to unchecked for non-device issues");
+            uiDialog.Close();
+        }
+        string capturedDiag=null;
+        http.Reply=delegate(Uri uri,byte[] body,CancellationToken token){
+            var fields=Fields(body);
+            capturedDiag=(string)fields["diagnostics"];
+            return Response(201,"{\"number\":1601,\"commentId\":\"160101\",\"duplicate\":false}");
+        };
+        Func<int,IList<string>,string> fakeCollector=delegate(int budget,IList<string> prio){
+            Check(prio!=null&&prio.Count==1&&prio[0]=="05AC:024F","supplement collector receives unadapted priority list");
+            return "{\"schema\":1,\"compact\":true,\"total\":1,\"included\":1,\"omitted\":0,\"interfaces\":[{\"vid\":\"05AC\",\"pid\":\"024F\",\"up\":\"FF13\",\"prod\":\"2.4G Keyboard SN: SECRET-42\"}]}";
+        };
+        using(var devDialog=new FeedbackSupplementDialog(service,1601,report,true,fakeCollector)){
+            devDialog.Opacity=0;devDialog.Show();Application.DoEvents();
+            Check(Find<CheckBox>(devDialog,"IncludeAdaptationEvidence").Checked,"supplement dialog defaults IncludeAdaptationEvidence to checked for device issues");
+            Find<TextBox>(devDialog,"SupplementDescription").Text="补充未适配键盘的接口信息";
+            Find<Button>(devDialog,"SubmitSupplement").PerformClick();
+            Pump(delegate{return Find<Label>(devDialog,"SupplementStatus").Text=="补充资料已提交。";});
+            Check(capturedDiag!=null&&capturedDiag.Length<=20000&&capturedDiag.Contains(report.FullText)&&capturedDiag.Contains(AdaptationEvidence.SectionHeader)&&capturedDiag.Contains("\"vid\":\"05AC\",\"pid\":\"024F\"")&&!capturedDiag.Contains("SECRET-42"),"supplement payload merges sanitized adaptation JSON within 20,000-char budget");
+            devDialog.Close();
+        }
+    }
     [STAThread] static int Main(string[] args){
         output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         Run("store changes and no-op read persistence",StoreChanges);
@@ -862,6 +895,7 @@ static class FeedbackRepliesTests {
         Run("pumped store refresh and handle recreation",HistoryStoreRefresh);
         Run("schema 2 creation and safe fallback",Creation);Run("creation placeholder retention",CreationRetention);Run("confirmed receipt cancellation",ConfirmedReceiptCancellation);Run("DPAPI persistence and recovery",Persistence);Run("scheduling and pause policy",Scheduler);Run("closed and idle scheduling regressions",ScheduleRegressions);Run("merge and notifications",Merging);Run("read and manual refresh notifications",NotificationRegressions);Run("reply validation and batching",ReplyBoundaries);Run("defaults and batch failure messages",DefaultsAndBatchFailures);Run("supplement idempotency and errors",Supplements);Run("settings, dialogs and balloon routing",SettingsAndUi);Run("history themes, adaptive rows and DPI",HistoryAppearance);Run("history and supplement layout",Layouts);Run("history with long real replies settles",HistoryLongReplies);Run("native balloon and unread routing",NativeBalloonRouting);
         Run("history record list dark scrollbar and ellipsis hover tooltip",RecordListScrollbarAndTooltip);
+        Run("supplement dialog adaptation evidence attachment",SupplementAdaptationEvidence);
         Run("shipped relay direct creation",ShippedCreationDirect);
         Run("shipped relay direct read and supplement",ShippedReadAndSupplementDirect);
         Console.WriteLine(checks+" feedback reply checks, "+failures+" failed groups; fake transport only");return failures==0?0:1;

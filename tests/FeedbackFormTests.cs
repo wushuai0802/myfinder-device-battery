@@ -504,6 +504,56 @@ static class FeedbackFormTests {
         }
         }finally{ThemedDialog.WorkingAreaProvider=previous;}
     }
+    static void AdaptationEvidenceAttachment(){
+        FeedbackDraft.Clear();
+        var unadaptedReport=new FeedbackReport("1.4.2-beta.10","10.0.22631",new WirelessDevice[0],new SuppressedDevice[0],new[]{new UnadaptedDevice {VendorId=0x3554,ProductId=0xFA09,Product="INFI75"}},new ReaderHealth[0],new string[0]);
+        Check(unadaptedReport.UnadaptedVidPids.Count==1&&unadaptedReport.UnadaptedVidPids[0]=="3554:FA09","FeedbackReport exposes deduplicated unadapted VID:PID priority list");
+
+        // Default checked only for category == "device"; follows category until user toggles
+        using(var deviceForm=new FeedbackForm(unadaptedReport,true,false,delegate{},delegate{},Relay,new FakeHttp(),new FeedbackSession())){
+            Check(deviceForm.SelectedCategory=="device"&&Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked,"device category defaults IncludeAdaptationEvidence to checked");
+            Find<ThemedSegments>(deviceForm,"Categories").GetOption("Category-ui").DoDefaultAction();
+            Check(!Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked,"switching away from device unchecks IncludeAdaptationEvidence automatically when untouched");
+            Find<ThemedSegments>(deviceForm,"Categories").GetOption("Category-device").DoDefaultAction();
+            Check(Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked,"switching back to device re-checks IncludeAdaptationEvidence when untouched");
+            Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked=false;
+            Find<ThemedSegments>(deviceForm,"Categories").GetOption("Category-battery").DoDefaultAction();
+            Find<ThemedSegments>(deviceForm,"Categories").GetOption("Category-device").DoDefaultAction();
+            Check(!Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked,"manual user toggle is respected across subsequent category switches");
+            deviceForm.Close();
+        }
+        FeedbackDraft.Clear();
+        using(var otherForm=new FeedbackForm(unadaptedReport,false,false,delegate{},delegate{},Relay,new FakeHttp(),new FeedbackSession())){
+            Check(otherForm.SelectedCategory=="other"&&!Find<CheckBox>(otherForm,"IncludeAdaptationEvidence").Checked,"non-device category defaults IncludeAdaptationEvidence to unchecked");
+            otherForm.Close();
+        }
+
+        // Background collection + redaction + <= 20,000-char payload integration
+        FeedbackDraft.Clear();
+        var http=new FakeHttp();
+        int uiThread=Thread.CurrentThread.ManagedThreadId;
+        int collectorThread=-1;
+        IList<string> seenPriorities=null;
+        Func<int,IList<string>,string> fakeCollector=delegate(int budget,IList<string> prio){
+            collectorThread=Thread.CurrentThread.ManagedThreadId;
+            seenPriorities=prio;
+            return "{\"schema\":1,\"compact\":true,\"total\":1,\"included\":1,\"omitted\":0,\"interfaces\":[{\"vid\":\"3554\",\"pid\":\"FA09\",\"up\":\"FF02\",\"prod\":\"INFI75 SN: PRIVATE-888 C:\\\\Users\\\\bob\\\\hid.txt\"}]}";
+        };
+        using(var form=new FeedbackForm(unadaptedReport,true,false,delegate{},delegate{},Relay,http,new FeedbackSession(),null,null,null,fakeCollector)){
+            Show(form);
+            Find<TextBox>(form,"Description").Text="设备连接后无法识别电量";
+            Find<Button>(form,"SubmitFeedback").PerformClick();
+            Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==Submitted;});
+            Check(collectorThread!=-1&&collectorThread!=uiThread,"adaptation evidence collector executes off the UI thread during Submit");
+            Check(seenPriorities!=null&&seenPriorities.Count==1&&seenPriorities[0]=="3554:FA09","Submit passes report.UnadaptedVidPids to collector");
+            var body=UpdateJson.Read<Dictionary<string,object>>(http.Body,true);
+            string diag=(string)body["diagnostics"];
+            Check(diag!=null&&diag.Length<=20000&&diag.Contains(unadaptedReport.FullText)&&diag.Contains(AdaptationEvidence.SectionHeader)&&diag.Contains("\"vid\":\"3554\",\"pid\":\"FA09\""),"submitted diagnostics merge base report and compact adaptation JSON within 20,000 chars");
+            Check(!diag.Contains("PRIVATE-888")&&!diag.Contains("bob"),"submitted adaptation JSON leaks zero serials or raw file paths");
+            form.Close();
+        }
+        FeedbackDraft.Clear();
+    }
     [STAThread] static int Main(string[] args){
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         if(args.Length==1&&args[0]=="--fit-only"){
@@ -517,6 +567,7 @@ static class FeedbackFormTests {
         Run("failure status and report copy",FailureStatusAndCopy);
         Run("small work area feedback states",SmallWorkAreaStates);
         Run("native bounds after submission",NativeBoundsAfterSubmission);
+        Run("adaptation evidence attachment defaults, redaction and budget",AdaptationEvidenceAttachment);
         Console.WriteLine(checks+" feedback checks, "+failures+" failed groups; no network or real clipboard/browser/configuration");return failures==0?0:1;
     }
 }
