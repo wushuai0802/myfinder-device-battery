@@ -4607,12 +4607,14 @@ namespace AtkBatteryTray {
                 };
                 rows.Add(CreateSettingRow("窗口最大化时缩为指示条", "当前屏幕有窗口最大化时自动收窄，减少遮挡", maxToggle, true));
 
-                int[] maxOpts = { 2, 3, 4 };
+                int[] maxOpts = { 1, 2, 3, 4, 5, 6 };
                 int maxIdx = Array.IndexOf(maxOpts, w.MaxDevices);
-                if (maxIdx < 0) maxIdx = 1;
-                rows.Add(CreateSettingRow("收起时最多显示设备数", null, CreateSegmentedChoices(new[] { "2 台", "3 台", "4 台" }, maxIdx, delegate(int idx) {
+                if (maxIdx < 0) maxIdx = 2;
+                var dwMaxSeg = CreateSegmentedChoices(new[] { "1", "2", "3", "4", "5", "6" }, maxIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.MaxDevices = maxOpts[idx]; });
-                }), true));
+                });
+                dwMaxSeg.Name = "DesktopWidgetMaxDevicesSegments";
+                rows.Add(CreateSettingRow("收起时最多显示设备数", "默认 3 台，可按外设数量调整至 1–6 台", dwMaxSeg, true));
             } else {
                 var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
                 var tbEnable = new ControlCenterToggle(palette, dark, uiScale) { Checked = tb.Enabled };
@@ -4627,12 +4629,14 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; });
                 }), true));
 
-                int[] tbMaxOpts = { 1, 2, 3 };
+                int[] tbMaxOpts = { 1, 2, 3, 4, 5, 6 };
                 int tbMaxIdx = Array.IndexOf(tbMaxOpts, tb.MaxDevices);
                 if (tbMaxIdx < 0) tbMaxIdx = 2;
-                rows.Add(CreateSettingRow("最多显示设备数", null, CreateSegmentedChoices(new[] { "1 台", "2 台", "3 台" }, tbMaxIdx, delegate(int idx) {
+                var tbMaxSeg = CreateSegmentedChoices(new[] { "1", "2", "3", "4", "5", "6" }, tbMaxIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.MaxDevices = tbMaxOpts[idx]; });
-                }), true));
+                });
+                tbMaxSeg.Name = "TaskbarOverlayMaxDevicesSegments";
+                rows.Add(CreateSettingRow("最多显示设备数", "默认 3 台，可按外设数量调整至 1–6 台；空间不足时自动缩减显示", tbMaxSeg, true));
 
                 rows.Add(CreateSettingRow("位置偏移微调", "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调", CreateTaskbarOffsetStepper(tb.OffsetX), true, false, 300));
 

@@ -545,6 +545,41 @@ namespace AtkBatteryTray {
             };
         }
 
+        internal static TaskbarOverlayPlacement EvaluateFittingItems(
+            TaskbarEnvironmentSnapshot snap,
+            List<TaskbarOverlayRenderer.Item> allItems,
+            bool showIcons,
+            bool vertical,
+            float taskbarLogicalThickness,
+            float dpiScale,
+            int offsetX,
+            out List<TaskbarOverlayRenderer.Item> fittedItems,
+            out Size logicalSize,
+            out Size physicalSize) {
+            fittedItems = allItems != null ? new List<TaskbarOverlayRenderer.Item>(allItems) : new List<TaskbarOverlayRenderer.Item>();
+            float safeScale = Math.Max(1f, dpiScale);
+            while (true) {
+                logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(fittedItems, showIcons, vertical, taskbarLogicalThickness);
+                physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, safeScale);
+                if (vertical && snap != null && snap.TaskbarRect.Width > 0 && physicalSize.Width > snap.TaskbarRect.Width - 2) {
+                    int clampedLogicalW = Math.Max(26, (int)Math.Floor((snap.TaskbarRect.Width - 2) / safeScale));
+                    logicalSize = new Size(clampedLogicalW, logicalSize.Height);
+                    physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, safeScale);
+                }
+                var placement = Evaluate(snap, physicalSize, offsetX);
+                if (placement.CanDisplay) {
+                    if (allItems != null && fittedItems.Count < allItems.Count) {
+                        placement.StatusMessage = (placement.StatusMessage ?? "") + "（任务栏空间有限，已自动展示前 " + fittedItems.Count + " / " + allItems.Count + " 台）";
+                    }
+                    return placement;
+                }
+                if (fittedItems.Count <= 1 || (placement.StatusCode != "insufficient_space" && placement.StatusCode != "plugin_conflict")) {
+                    return placement;
+                }
+                fittedItems.RemoveAt(fittedItems.Count - 1);
+            }
+        }
+
         static TaskbarOverlayPlacement Fail(string code, string msg) {
             return new TaskbarOverlayPlacement { CanDisplay = false, StatusCode = code, StatusMessage = msg, PhysicalLocation = Point.Empty };
         }
@@ -564,7 +599,7 @@ namespace AtkBatteryTray {
         internal static List<Item> CollectItems(TrayContext owner, int maxDevices) {
             var list = new List<Item>();
             if (owner == null) return list;
-            int limit = Math.Max(1, Math.Min(3, maxDevices));
+            int limit = Math.Max(1, Math.Min(TaskbarOverlaySettings.MaxAllowedDevices, maxDevices));
             var pref = DeviceSettings.Current;
             var layout = WirelessLayout.Build(owner, 0, 100000, false);
             foreach (var card in layout.All) {
@@ -1216,22 +1251,17 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             var cfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
             cfg.Normalize();
-            items = TaskbarOverlayRenderer.CollectItems(owner, cfg.MaxDevices);
+            var collected = TaskbarOverlayRenderer.CollectItems(owner, cfg.MaxDevices);
 
             TaskbarEnvironmentSnapshot snap = probeFunc();
             dpiScale = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
             bool vertical = snap != null && TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
             isVerticalLayout = vertical;
             float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / Math.Max(1f, dpiScale)) : 56f;
-            Size logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, cfg.ShowIcons, vertical, thickness);
-            Size physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, dpiScale);
-            if (vertical && snap != null && snap.TaskbarRect.Width > 0 && physicalSize.Width > snap.TaskbarRect.Width - 2) {
-                int clampedLogicalW = Math.Max(26, (int)Math.Floor((snap.TaskbarRect.Width - 2) / Math.Max(1f, dpiScale)));
-                logicalSize = new Size(clampedLogicalW, logicalSize.Height);
-                physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, dpiScale);
-            }
-
-            var placement = TaskbarOverlayEvaluator.Evaluate(snap, physicalSize, cfg.OffsetX);
+            Size logicalSize, physicalSize;
+            var placement = TaskbarOverlayEvaluator.EvaluateFittingItems(
+                snap, collected, cfg.ShowIcons, vertical, thickness, dpiScale, cfg.OffsetX,
+                out items, out logicalSize, out physicalSize);
             if (!placement.CanDisplay) {
                 HideOverlayWindow();
                 UpdatePlacement(placement);

@@ -89,7 +89,14 @@ static class DesktopWidgetTests {
         weird.DesktopWidget.AnchorYRatio = 4.2;
         DeviceSettings.SaveBindings(path, weird);
         var normalized = DeviceSettings.LoadBindings(path);
-        Check(normalized.DesktopWidget.Style == "capsule" && normalized.DesktopWidget.DockEdge == "none" && normalized.DesktopWidget.HiddenStyle == "handle" && normalized.DesktopWidget.FullscreenPolicy == "hide" && normalized.DesktopWidget.OpacityPercent == 70 && normalized.DesktopWidget.BackgroundOpacityPercent == 0 && normalized.DesktopWidget.TransparentTextTone == "auto" && normalized.DesktopWidget.MaxDevices == 4 && normalized.DesktopWidget.AnchorXRatio >= 0 && normalized.DesktopWidget.AnchorYRatio == 1.0, "malformed widget fields normalize safely");
+        Check(normalized.DesktopWidget.Style == "capsule" && normalized.DesktopWidget.DockEdge == "none" && normalized.DesktopWidget.HiddenStyle == "handle" && normalized.DesktopWidget.FullscreenPolicy == "hide" && normalized.DesktopWidget.OpacityPercent == 70 && normalized.DesktopWidget.BackgroundOpacityPercent == 0 && normalized.DesktopWidget.TransparentTextTone == "auto" && normalized.DesktopWidget.MaxDevices == 6 && normalized.DesktopWidget.AnchorXRatio >= 0 && normalized.DesktopWidget.AnchorYRatio == 1.0, "malformed widget fields normalize safely");
+
+        var six = fresh.Clone();
+        six.DesktopWidget.Enabled = true;
+        six.DesktopWidget.MaxDevices = 6;
+        DeviceSettings.SaveBindings(path, six);
+        var loadedSix = DeviceSettings.LoadBindings(path);
+        Check(loadedSix.DesktopWidget.MaxDevices == 6, "DesktopWidget.MaxDevices=6 survives SaveBindings/LoadBindings round-trip");
 
         // Transparent / click-through fields default, round-trip (including explicit 0%), clamp upper bound, and preserve legacy JSON default 100%
         Check(fresh.DesktopWidget.BackgroundOpacityPercent == 100 && !fresh.DesktopWidget.ClickThrough && fresh.DesktopWidget.TransparentTextTone == "auto", "transparent and click-through defaults are opaque + unlocked + auto tone");
@@ -162,6 +169,13 @@ static class DesktopWidgetTests {
 
         var hiddenRight = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", 3, false, "right", true, "handle");
         Check(hiddenRight.Width == 18 && hiddenRight.Height == 72, "vertical glass-ribbon handle canvas is 18x72");
+        var cap4 = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", 4, false, "none", false);
+        var cap6 = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", 6, false, "none", false);
+        var cap8 = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", 8, false, "none", false);
+        Check(cap6.Width > cap4.Width && cap6.Width == cap8.Width && cap6.Width == 464, "collapsed capsule scales cleanly to 6 devices and clamps above 6");
+        var rings6 = DesktopWidgetGeometry.CollapsedLogicalSize("rings", 6, false, "none", false);
+        var strip6 = DesktopWidgetGeometry.CollapsedLogicalSize("strip", 6, false, "none", false);
+        Check(rings6.Width == 276 && strip6.Width == 428, "collapsed rings and strip scale cleanly to 6 devices");
         var hiddenTop = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", 3, false, "top", true, "handle");
         Check(hiddenTop.Width == 72 && hiddenTop.Height == 18, "horizontal glass-ribbon handle canvas is 72x18");
         var peekRight = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", 3, false, "right", true, "peek");
