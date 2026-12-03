@@ -244,6 +244,11 @@ namespace MyFinderSkinWidget {
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         internal static extern uint RegisterWindowMessage(string lpString);
 
+        const uint MSGFLT_ALLOW = 1;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern bool ChangeWindowMessageFilterEx(IntPtr hWnd, uint msg, uint action, IntPtr pChangeFilterStruct);
+
         [DllImport("wtsapi32.dll", SetLastError = true)]
         static extern bool WTSRegisterSessionNotification(IntPtr hWnd, int dwFlags);
 
@@ -350,6 +355,13 @@ namespace MyFinderSkinWidget {
 
         protected override void OnHandleCreated(EventArgs e) {
             base.OnHandleCreated(e);
+            try {
+                if (RescueMessageId != 0) ChangeWindowMessageFilterEx(Handle, RescueMessageId, MSGFLT_ALLOW, IntPtr.Zero);
+                if (ReloadMessageId != 0) ChangeWindowMessageFilterEx(Handle, ReloadMessageId, MSGFLT_ALLOW, IntPtr.Zero);
+                if (ExitMessageId != 0) ChangeWindowMessageFilterEx(Handle, ExitMessageId, MSGFLT_ALLOW, IntPtr.Zero);
+            } catch (Exception ex) {
+                Debug.WriteLine("ChangeWindowMessageFilterEx: " + ex.Message);
+            }
             try {
                 wtsRegistered = WTSRegisterSessionNotification(Handle, 0);
             } catch (Exception ex) {

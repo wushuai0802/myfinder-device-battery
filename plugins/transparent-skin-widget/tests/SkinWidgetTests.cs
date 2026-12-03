@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -332,6 +333,83 @@ static class SkinWidgetTests {
         minimal.Dispose();
     }
 
+    static void NamedEventIpcReloadRescueExit() {
+        // Guard: skip live named-event collision only if a real user plugin is already holding the same session events;
+        // otherwise verify end-to-end SkinPluginContext reload, rescue, and exit via named EventWaitHandles.
+        EventWaitHandle probe = null;
+        bool externalRunning = false;
+        try {
+            externalRunning = EventWaitHandle.TryOpenExisting(SkinPluginContext.ReloadEventName, EventWaitHandleRights.Modify, out probe);
+        } catch (UnauthorizedAccessException) {
+            externalRunning = true;
+        } finally {
+            if (probe != null) probe.Dispose();
+        }
+        if (externalRunning) {
+            Console.WriteLine("SKIP live named-event test because another SkinPluginContext owns session events");
+            return;
+        }
+
+        string tempDir = Path.Combine(outputDir, "ipc-live-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        string settingsFile = Path.Combine(tempDir, "settings.json");
+        string missingSession = Path.Combine(tempDir, "no-session.json");
+        PluginSettings.SaveAtomic(settingsFile, new PluginSettings {
+            SkinName = "bento-glass.json",
+            ClickThrough = true,
+            TopMost = false,
+            OpacityPercent = 100
+        });
+
+        bool exited = false;
+        using (var ctx = new SkinPluginContext(skinsDir, null, settingsFile, missingSession, null, false)) {
+            ctx.ThreadExit += delegate { exited = true; };
+            Application.DoEvents();
+
+            var settingsField = typeof(SkinPluginContext).GetField("settings", BindingFlags.Instance | BindingFlags.NonPublic);
+            var curSettings = (PluginSettings)settingsField.GetValue(ctx);
+            Check(String.Equals(curSettings.SkinName, "bento-glass.json", StringComparison.OrdinalIgnoreCase), "context boots with bento-glass.json");
+
+            // 1. External skin switch via settings.json + ReloadEventName
+            PluginSettings.SaveAtomic(settingsFile, new PluginSettings {
+                SkinName = "daylight-glass.json",
+                ClickThrough = true,
+                TopMost = true,
+                OpacityPercent = 85
+            });
+            using (var ev = EventWaitHandle.OpenExisting(SkinPluginContext.ReloadEventName, EventWaitHandleRights.Modify)) {
+                Check(ev.Set(), "signal ReloadEventName");
+            }
+            for (int i = 0; i < 40 && !String.Equals(curSettings.SkinName, "daylight-glass.json", StringComparison.OrdinalIgnoreCase); i++) {
+                Thread.Sleep(25);
+                Application.DoEvents();
+            }
+            Check(String.Equals(curSettings.SkinName, "daylight-glass.json", StringComparison.OrdinalIgnoreCase) && curSettings.TopMost && curSettings.OpacityPercent == 85,
+                "named reload event switches active skin and options immediately");
+
+            // 2. External rescue unlocks click-through
+            using (var ev = EventWaitHandle.OpenExisting(SkinPluginContext.RescueEventName, EventWaitHandleRights.Modify)) {
+                Check(ev.Set(), "signal RescueEventName");
+            }
+            for (int i = 0; i < 40 && curSettings.ClickThrough; i++) {
+                Thread.Sleep(25);
+                Application.DoEvents();
+            }
+            Check(!curSettings.ClickThrough, "named rescue event unlocks click-through immediately");
+
+            // 3. External exit terminates context cleanly
+            using (var ev = EventWaitHandle.OpenExisting(SkinPluginContext.ExitEventName, EventWaitHandleRights.Modify)) {
+                Check(ev.Set(), "signal ExitEventName");
+            }
+            for (int i = 0; i < 40 && !exited; i++) {
+                Thread.Sleep(25);
+                Application.DoEvents();
+            }
+            Check(exited, "named exit event triggers SkinPluginContext.ExitThread cleanly");
+        }
+        try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch (IOException ex) { Console.Error.WriteLine("ipc temp cleanup: " + ex.Message); }
+    }
+
     static void VisualShowcaseAndColdStartRender() {
         int rc = Program.RenderPreviewSheet(skinsDir, outputDir);
         string sheetFile = Path.Combine(outputDir, "phase2-skins-wallpapers-showcase.png");
@@ -391,6 +469,7 @@ static class SkinWidgetTests {
         Run("JSON skin schema, CSS colors, templates, and PNG/path security", SkinSchemaAndSecurity);
         Run("GetExtendedTcpTable PID port guard and live chunked SSE + 401 rotation", LoopbackPortGuardAndLiveSse);
         Run("LayeredSkinWindow click-through, Ctrl+LeftAlt unlock, WM_CANCELMODE, atomic settings", LayeredWindowClickThroughAndSettings);
+        Run("named EventWaitHandle IPC reload, rescue, and graceful exit", NamedEventIpcReloadRescueExit);
         Run("multi-wallpaper 4-skin & cold-start/offline visual showcase", VisualShowcaseAndColdStartRender);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

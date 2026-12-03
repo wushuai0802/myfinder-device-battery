@@ -34,15 +34,25 @@ namespace AtkBatteryTray {
     internal static class SkinPluginLauncher {
         internal const string DefaultSkinFileName = "bento-glass.json";
 
-        const int HWND_BROADCAST = 0xFFFF;
         const string SingleInstanceMutexName = @"Local\MyFinderSkinWidget_SingleInstance";
         const string SettingsWriteMutexName = @"Local\MyFinderSkinWidget_SettingsWrite";
+        internal const string ReloadEventName = @"Local\MyFinderSkinWidget_Cmd_Reload";
+        internal const string RescueEventName = @"Local\MyFinderSkinWidget_Cmd_Rescue";
+        internal const string ExitEventName = @"Local\MyFinderSkinWidget_Cmd_Exit";
+
+        delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         static extern uint RegisterWindowMessage(string lpString);
 
         [DllImport("user32.dll", SetLastError = true)]
         static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         static readonly uint ReloadMsg = RegisterWindowMessage("MyFinderSkinWidget_Reload");
         static readonly uint RescueMsg = RegisterWindowMessage("MyFinderSkinWidget_Rescue");
@@ -459,9 +469,7 @@ namespace AtkBatteryTray {
                 ReloadActionOverride();
                 return;
             }
-            if (ReloadMsg != 0) {
-                PostMessage(new IntPtr(HWND_BROADCAST), ReloadMsg, IntPtr.Zero, IntPtr.Zero);
-            }
+            SendPluginCommand(ReloadEventName, ReloadMsg);
         }
 
         internal static void SendRescue() {
@@ -469,9 +477,7 @@ namespace AtkBatteryTray {
                 RescueActionOverride();
                 return;
             }
-            if (RescueMsg != 0) {
-                PostMessage(new IntPtr(HWND_BROADCAST), RescueMsg, IntPtr.Zero, IntPtr.Zero);
-            }
+            SendPluginCommand(RescueEventName, RescueMsg);
         }
 
         internal static void SendExit() {
@@ -479,9 +485,67 @@ namespace AtkBatteryTray {
                 ExitActionOverride();
                 return;
             }
-            if (ExitMsg != 0) {
-                PostMessage(new IntPtr(HWND_BROADCAST), ExitMsg, IntPtr.Zero, IntPtr.Zero);
+            SendPluginCommand(ExitEventName, ExitMsg);
+        }
+
+        static bool TrySignalNamedEvent(string eventName) {
+            if (String.IsNullOrEmpty(eventName)) return false;
+            EventWaitHandle ev = null;
+            try {
+                if (EventWaitHandle.TryOpenExisting(eventName, EventWaitHandleRights.Modify, out ev)) {
+                    return ev.Set();
+                }
+                return false;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("skin_plugin", "signal_event_error:" + ex.GetType().Name);
+                return false;
+            } finally {
+                if (ev != null) ev.Dispose();
             }
+        }
+
+        static void PostToPluginWindows(uint messageId) {
+            if (messageId == 0) return;
+            var pids = new HashSet<uint>();
+            Process[] procs = null;
+            try {
+                procs = Process.GetProcessesByName("MyFinderSkinWidget");
+                for (int i = 0; i < procs.Length; i++) {
+                    try {
+                        pids.Add((uint)procs[i].Id);
+                    } catch (Exception ex) {
+                        SafeDiagnostic.Transition("skin_plugin", "pid_read_error:" + ex.GetType().Name);
+                    }
+                }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("skin_plugin", "enum_proc_error:" + ex.GetType().Name);
+            } finally {
+                if (procs != null) {
+                    for (int i = 0; i < procs.Length; i++) {
+                        try { procs[i].Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("skin_plugin", "proc_dispose_error:" + ex.GetType().Name); }
+                    }
+                }
+            }
+            if (pids.Count == 0) return;
+            try {
+                // Direct targeted PostMessage reaches WinForms owned windows (ShowInTaskbar=false ParkingWindow owner)
+                // that Win32 HWND_BROADCAST silently skips.
+                EnumWindows(delegate(IntPtr hWnd, IntPtr lParam) {
+                    uint pid;
+                    GetWindowThreadProcessId(hWnd, out pid);
+                    if (pids.Contains(pid)) {
+                        PostMessage(hWnd, messageId, IntPtr.Zero, IntPtr.Zero);
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("skin_plugin", "post_win_error:" + ex.GetType().Name);
+            }
+        }
+
+        static void SendPluginCommand(string eventName, uint messageId) {
+            if (TrySignalNamedEvent(eventName)) return;
+            PostToPluginWindows(messageId);
         }
 
         internal static string OpenUserSkinsFolder(string executablePath) {
