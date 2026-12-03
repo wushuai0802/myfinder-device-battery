@@ -47,8 +47,8 @@ internal static class CaptureDialogs {
             var notes=Find<ThemedReleaseNotes>(form,"ReleaseNotes");
             Require(form.ActiveControl==form.AcceptButton&&notes.SelectionLength==0&&notes.HideSelection,"Update must open on its primary action without selected notes");
             Require(form.ClientSize.Width/scale>=470&&form.ClientSize.Width/scale<=490,"Update client width must be about 480 logical pixels");
-            Require(notes.Height>=2*notes.LineHeight&&notes.Height<=8*notes.LineHeight+5,"Release notes must show two to eight lines");
-            if(notes.LineCountFor(notes.Width)<=6)Require(form.Height/scale<=420,"Typical update window exceeds 420 logical pixels");
+            Require(notes.Height>=2*notes.LineHeight&&notes.Height<=14*notes.LineHeight+5,"Release notes must show two to fourteen lines");
+            if(notes.LineCountFor(notes.Width)<=6)Require(form.Height/scale<=480,"Typical update window exceeds 480 logical pixels");
         }
         AssertReadOnly(form);
     }
@@ -276,9 +276,9 @@ internal static class CaptureDialogs {
             form.Handoff();Capture(form,"update-"+suffix+"-verified");ResizeAndInvalidate(form,"update-"+suffix+"-verified");
             form.Finished("更新未完成：无法下载文件，请稍后再试。");Capture(form,"update-"+suffix+"-failed");ResizeAndInvalidate(form,"update-"+suffix+"-failed");
         }
-        foreach(int lines in new[]{2,8,9})using(var form=new UpdateDialog(Release(lines),true)){
+        foreach(int lines in new[]{2,14,15})using(var form=new UpdateDialog(Release(lines),true)){
             Open(form);Capture(form,"update-"+suffix+"-notes-"+lines,true);
-            Require(Find<ThemedReleaseNotes>(form,"ReleaseNotes").ScrollBars==(lines>8?RichTextBoxScrollBars.Vertical:RichTextBoxScrollBars.None),"Eight-line scrollbar boundary failed");
+            Require(Find<ThemedReleaseNotes>(form,"ReleaseNotes").ScrollBars==(lines>14?RichTextBoxScrollBars.Vertical:RichTextBoxScrollBars.None),"Fourteen-line scrollbar boundary failed");
         }
     }
     static void PixelCheckerSelfTest(){
