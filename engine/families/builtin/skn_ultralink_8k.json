@@ -9,8 +9,8 @@
     "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
     "revision": "577c5991101add85d162b24fa1b899510589fc6e",
     "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
-    "origin": "battery-hub@577c5991 (keychron-battery-dkms + HaloBattery #373 M6 8K hardware-verified + VGN vgn-kc2 web driver); MyFinder user diagnostics #577/#634/#691/#710/#712/#765/#828/#912/#1177/#1319 (362D:D028 FFC1:0001).",
-    "evidence": "FFC1:0001 numbered 64B reports (Output B3, Input B4): read-only query B3 06 returns B4 06 .. byte[20] carrying percent in bits 0..6 (1..100, 0=asleep) and charging in bit 7. Grade C pending MyFinder validation."
+    "origin": "battery-hub@577c5991 (keychron-battery-dkms + HaloBattery #373 M6 8K hardware-verified + Keychron Launcher monitor-base B6 E2 #164 + VGN vgn-kc2 web driver); MyFinder user diagnostics #577/#634/#691/#710/#712/#765/#828/#912/#1177/#1319/#1508 (362D:D028 FFC1:0001).",
+    "evidence": "FFC1:0001 numbered 64B reports (Output B3, Input B4/B6): read-only query B3 06 returns either B4 06 .. byte[20] carrying percent in bits 0..6 (1..100, 0=asleep) and charging in bit 7, or Keychron/SKN receiver status frame B6 E2 <mode> <linked> <charging> <level>. Grade C pending MyFinder validation."
   },
   "devices": [
     {"vendorId": "362D", "productId": "D028", "name": "SKN Ultra-Link 8K"},
@@ -38,16 +38,36 @@
       "timeoutMs": 500,
       "maxReads": 8,
       "reply": {
-        "length": 64,
         "match": [
-          {"at": 0, "eq": "B4"},
-          {"at": 1, "eq": "06"}
+          {"at": 0, "mask": "FD", "eq": "B4"}
         ],
-        "asleep": [
-          {"at": 20, "mask": "7F", "eq": "00"}
-        ],
-        "percent": {"at": 20, "mask": "7F", "min": 1, "max": 100},
-        "charging": {"at": 20, "mask": "80", "eq": "80"}
+        "variants": [
+          {
+            "when": [
+              {"at": 0, "eq": "B4"},
+              {"at": 1, "eq": "06"}
+            ],
+            "asleep": [
+              {"at": 20, "mask": "7F", "eq": "00"}
+            ],
+            "percent": {"at": 20, "mask": "7F", "min": 1, "max": 100},
+            "charging": {"at": 20, "mask": "80", "eq": "80"}
+          },
+          {
+            "when": [
+              {"at": 0, "eq": "B6"},
+              {"at": 1, "eq": "E2"}
+            ],
+            "asleep": [
+              {"at": 3, "eq": "00"}
+            ],
+            "require": [
+              {"at": 3, "eq": "01"}
+            ],
+            "percent": {"at": 5, "min": 1, "max": 100},
+            "charging": {"at": 4, "eq": "01"}
+          }
+        ]
       }
     }
   ]

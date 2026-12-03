@@ -1,4 +1,4 @@
-"""Dragonfly 3 SE receiver only; independent VGN HUB protocol facts.
+"""Dragonfly 3 SE (1A01) and Pro (1A03) receivers; independent VGN HUB protocol facts.
 
 Only the battery query is sent, without online/configuration probes. Report
 sizes must be proven by the descriptor. See engine/upstream-protocols.md.
@@ -6,7 +6,10 @@ sizes must be proven by the descriptor. See engine/upstream-protocols.md.
 from battery_hid import BatteryHidProvider
 
 VID = 0x391D
-PIDS = {0x1A01: "VGN Dragonfly3 SE"}
+PIDS = {
+    0x1A01: "VGN Dragonfly3 SE",
+    0x1A03: "VGN Dragonfly3 Pro",
+}
 
 
 def make_request():

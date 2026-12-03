@@ -39,8 +39,10 @@ class Batch139BridgeTests(unittest.TestCase):
             self.assertIn(name, BRAND_PROVIDERS)
             self.assertEqual(verification_for(name)[0], "C")
             self.assertNotIn(name, index["unparsed"])
-            row, = [row for row in index["devices"] if row["provider"] == name]
-            self.assertEqual((row["vendorId"], row["productId"], row["kind"]), (vid, pid, "mouse"))
+            rows = [row for row in index["devices"] if row["provider"] == name]
+            expected_pids = {0x1A01, 0x1A03} if module is V else {pid}
+            self.assertEqual({(r["vendorId"], r["productId"], r["kind"]) for r in rows},
+                             {(vid, p, "mouse") for p in expected_pids})
 
     def test_silence_keeps_history_without_errors_and_wake_refreshes(self):
         for module, *_ in CASES:
@@ -150,7 +152,7 @@ class Batch139BridgeTests(unittest.TestCase):
                 key = "input_report_sizes" if module is V else "feature_report_sizes"
                 self.assertIsNone(first[key])
                 self.assertNotIn(T.PATH_A, case.cache)
-                case.identities[T.PATH_A] = (vid, 0x1A03 if module is V else 0xAE8C)
+                case.identities[T.PATH_A] = (vid, 0x1003 if module is V else 0xAE8C)
                 getter.reset_mock()
                 other, = case.scan([T.PATH_A])
                 getter.assert_not_called()

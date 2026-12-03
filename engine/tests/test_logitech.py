@@ -505,6 +505,30 @@ class SafetyTests(LogitechTestCase):
                 self.assertEqual(L.LogitechProvider().poll(), [])
                 self.assertEqual(bus.writes, [])
 
+    def test_c0a9_wired_superstrike_reads_direct_0xff_and_charging_state(self):
+        rows = [dict(r, product_string="X3 SUPERSTRIKE") for r in self._c54f_entries(pid=0xC0A9)]
+        long_path = rows[1]["path"]
+        short_path = rows[0]["path"]
+        mouse = FakeHidpp({
+            L.F_UNIFIED: (5, {1: [91, 8, 1]}),  # 91% charging
+            L.F_NAME: (3, {2: [3]}),
+            L.F_INFO: (2, {0: [3, 0x40, 0xBE, 0x11, 0x22]}),
+        }, name="PRO X3 Superstrike")
+        bus = self.use(rows, {long_path: ({0xFF: mouse}, short_path)})
+        [st] = L.LogitechProvider().poll()
+        self.assertEqual((st.name, st.level, st.charging, st.kind, st.key),
+                         ("PRO X3 Superstrike", 91, True, "mouse", "logitech:40BE1122"))
+        # Direct wired mouse queries 0xFF only — never receiver slot 1 or HID++ 1.0 registers
+        probed_slots = {w[1] for _, w in bus.writes}
+        self.assertEqual(probed_slots, {0xFF})
+        self.assertFalse(any(p == short_path for p, _ in bus.writes))
+
+        # Unproven C0A9 fails closed
+        unproven = [dict(r, product_string="X3 SUPERSTRIKE") for r in self._c54f_entries(pid=0xC0A9, long_proven=False)]
+        bus2 = self.use(unproven, {unproven[-1]["path"]: ({0xFF: mouse}, None)})
+        self.assertEqual(L.LogitechProvider().poll(), [])
+        self.assertEqual(bus2.writes, [])
+
 
 # ------------------------------------------------------------------ reply parsing
 class ParseTests(unittest.TestCase):

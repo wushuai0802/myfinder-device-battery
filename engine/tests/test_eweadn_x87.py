@@ -53,6 +53,53 @@ class X87Tests(unittest.TestCase):
         dev.read.return_value = []
         self.assertIsNone(EweadnX87Provider()._query(dev, receiver()))
 
+    def test_x87_pro_33b_sonix_20_01_fallback_and_dynamic_checksum(self):
+        # Exact #1514 hardware capture: 20 01 00 64 00 ... 00 85 -> 100%
+        sonix_100 = bytearray(32)
+        sonix_100[:4] = bytes((0x20, 0x01, 0x00, 0x64))
+        sonix_100[31] = sum(sonix_100[:31]) & 0xFF
+        self.assertEqual(sonix_100[31], 0x85)
+
+        # Case 1: silent on Huafenda AA 10 18 -> falls back once to Sonix 20 01 -> 100%
+        dev = MagicMock()
+        dev.write.return_value = 33
+        dev.read.side_effect = [[], list(sonix_100)]
+        with patch.object(battery_hid.hidlist, "enumerate", return_value=[receiver(33)]), \
+             patch.object(battery_hid.hid, "device", return_value=dev):
+            card, = EweadnX87Provider().poll()
+        self.assertEqual((card.level, card.kind, card.charging_known), (100, "keyboard", False))
+        self.assertEqual(dev.write.call_count, 2)
+        self.assertEqual(dev.write.call_args_list[1].args[0], bytes([0x00, 0x20, 0x01] + [0] * 29 + [0x21]))
+
+        # Case 2: Huafenda header with all-zero identity bytes [20:25] -> falls back to Sonix 20 01
+        zero_id = fixture(32, 0)
+        zero_id[20:25] = bytes(5)
+        sonix_73 = bytearray(32)
+        sonix_73[:4] = bytes((0x20, 0x01, 0x00, 73))
+        sonix_73[31] = sum(sonix_73[:31]) & 0xFF
+        dev2 = MagicMock()
+        dev2.write.return_value = 33
+        dev2.read.side_effect = [list(zero_id), list(sonix_73)]
+        self.assertEqual(EweadnX87Provider()._query(dev2, receiver(33)), (73, False, ""))
+
+        # Case 3: bad checksum or 0% asleep placeholder rejected; 65B never sends Sonix 33B
+        bad_csum = bytearray(sonix_100)
+        bad_csum[31] ^= 0x01
+        asleep = bytearray(32)
+        asleep[:4] = bytes((0x20, 0x01, 0x00, 0x00))
+        asleep[31] = sum(asleep[:31]) & 0xFF
+        for bad in (bad_csum, asleep):
+            dev_bad = MagicMock()
+            dev_bad.write.return_value = 33
+            dev_bad.read.side_effect = [[], list(bad), []]
+            self.assertIsNone(EweadnX87Provider()._query(dev_bad, receiver(33)))
+
+        dev65 = MagicMock()
+        dev65.write.return_value = 65
+        dev65.read.return_value = []
+        self.assertIsNone(EweadnX87Provider()._query(dev65, receiver(65)))
+        self.assertEqual(dev65.write.call_count, 1)
+
     def test_other_receivers_or_unproven_interfaces_never_open(self):
         for rows in ([receiver(product_string="AULA F87ProV2D Dongle")], [receiver(product_id=0xFEF9)],
                      [receiver(usage_page=0xFF59)], [receiver(interface_number=1)],
