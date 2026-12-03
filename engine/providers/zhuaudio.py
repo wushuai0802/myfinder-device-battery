@@ -234,11 +234,13 @@ class ZhuAudioProvider(BatteryHidProvider):
             return None
         for direction, report_id in (("input", "206"), ("output", "205")):
             sizes = info.get(direction + "_report_sizes")
+            proof = info.get(direction + "_report_proof")
             if (type(info.get(direction + "_report_length")) is not int
                     or info[direction + "_report_length"] != 64
                     or not isinstance(sizes, dict) or sizes != {report_id: 64}
                     or type(sizes.get(report_id)) is not int
-                    or info.get(direction + "_report_proof") != "caps"):
+                    or proof not in ("caps", "descriptor")
+                    or (proof == "descriptor" and info.get("report_descriptor_error"))):
                 self._diag.append("ZG4 CE/CD byte reports unproven")
                 return None
         transaction = self._transactions.get(parent)

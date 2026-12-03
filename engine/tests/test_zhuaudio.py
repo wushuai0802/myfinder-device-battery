@@ -309,7 +309,8 @@ class ZhuAudioProviderTests(unittest.TestCase):
             cases += [{direction + "_report_sizes": sizes} for sizes in (
                 None, {}, {swapped: 64}, {correct: 63}, {correct: 64.0}, {int(correct): 64},
                 {correct: 64, "192": 64}, {"0": 64})]
-            cases += [{direction + "_report_proof": proof} for proof in (None, "unknown", "failed", "descriptor")]
+            cases += [{direction + "_report_proof": proof} for proof in (None, "unknown", "failed")]
+            cases += [{direction + "_report_proof": "descriptor", "report_descriptor_error": "truncated"}]
             for changes in cases:
                 with self.subTest(changes=changes), fixture([connected(), reply()], [entry(**changes)]) as bus:
                     self.assertEqual(P().poll(), [])

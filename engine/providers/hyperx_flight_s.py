@@ -23,7 +23,11 @@ from . import hidlist
 from .base import DeviceStatus, Provider
 
 VID = 0x0951
-PIDS = {0x16EA: "HyperX Cloud Flight S"}
+PIDS = {
+    0x16EA: "HyperX Cloud Flight S",
+    0x1718: "HyperX Cloud II Wireless (Kingston)",
+}
+CLOUD2_KINGSTON_PID = 0x1718
 COLLECTION = (0xFF13, 0x0001)
 OUTPUT_ID = 0x06
 INPUT_IDS = (0x0B, 0x06)
@@ -55,7 +59,7 @@ def is_power_off_event(raw) -> bool:
     )
 
 
-def parse_reply(raw, input_sizes: dict, input_max: Optional[int] = None) -> Optional[tuple]:
+def parse_reply(raw, input_sizes: dict, input_max: Optional[int] = None, pid: int = 0x16EA) -> Optional[tuple]:
     if (not isinstance(raw, (bytes, bytearray, list, tuple))
             or len(raw) < MIN_INPUT_LEN
             or not isinstance(input_sizes, dict)):
@@ -63,7 +67,10 @@ def parse_reply(raw, input_sizes: dict, input_max: Optional[int] = None) -> Opti
     if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
         return None
     report_id = raw[0]
-    if report_id not in INPUT_IDS:
+    if pid == CLOUD2_KINGSTON_PID:
+        if report_id != 0x0B:
+            return None
+    elif report_id not in INPUT_IDS:
         return None
     expected_len = input_sizes.get(str(report_id))
     if type(expected_len) is not int or expected_len < MIN_INPUT_LEN:
@@ -71,6 +78,13 @@ def parse_reply(raw, input_sizes: dict, input_max: Optional[int] = None) -> Opti
     if len(raw) != expected_len and not (
             type(input_max) is int and input_max >= expected_len and len(raw) == input_max):
         return None
+    if pid == CLOUD2_KINGSTON_PID:
+        if raw[2] != 0xBB or raw[3] != 0x02:
+            return None
+        level = raw[7]
+        if not 1 <= level <= 100:
+            return None
+        return level, False, ""
     if raw[3] != 0x02 or (raw[5] == 0 and raw[6] == 0):
         return None
     millivolts = (raw[5] << 8) | raw[6]
@@ -154,7 +168,7 @@ class HyperXFlightSProvider(Provider):
             if is_power_off_event(raw):
                 self._diag.append("Flight S headset powered off; no reading")
                 return None
-            parsed = parse_reply(raw, in_sizes, input_max=in_len)
+            parsed = parse_reply(raw, in_sizes, input_max=in_len, pid=info["product_id"])
             if parsed is not None:
                 return parsed
         msg = "Flight S no valid battery reply within timeout"
