@@ -47,39 +47,35 @@ namespace AtkBatteryTray {
                     g.ScaleTransform(canvas/32f,canvas/32f);
                     Color gray=LevelColor(null,effectiveDark);
                     Color foreground=VisualDesign.HighContrast?SystemColors.WindowText:(effectiveDark?Color.FromArgb(244,246,248):Color.FromArgb(26,34,44));
-                    Color symbol=percent.HasValue&&!stale?foreground:gray;
+                    Color levelCol=VisualDesign.HighContrast?SystemColors.WindowText:LevelColor(stale?(int?)null:percent,effectiveDark);
+                    Color symbol=percent.HasValue&&!stale?(charge?levelCol:foreground):gray;
 
-                    if(updateBadge.HasValue&&charge){
-                        var symState=g.Save();
-                        g.TranslateTransform(16.0f,6.8f);
-                        g.ScaleTransform(0.76f,0.88f);
-                        g.TranslateTransform(-16.0f,-6.8f);
-                        DrawMiniDeviceSymbol(g,kind,symbol);
-                        g.Restore(symState);
-                    }else{
-                        float shiftX=updateBadge.HasValue?-3.2f:(charge?-1.8f:0f);
-                        g.TranslateTransform(shiftX,0f);
-                        DrawMiniDeviceSymbol(g,kind,symbol);
-                        g.TranslateTransform(-shiftX,0f);
-                    }
-
+                    // Left column: tall device silhouette (with charging bolt cleanly above it, never touching digits or top-right update dot)
+                    DrawSideDeviceSymbol(g,kind,symbol,0.4f,charge?7.2f:2.8f,11.2f,charge?22.4f:26.4f);
                     if(charge){
-                        float boltShift=updateBadge.HasValue?-23.2f:0f;
-                        g.TranslateTransform(boltShift,0f);
-                        using(var marker=new SolidBrush(VisualDesign.HighContrast?SystemColors.Window:Color.FromArgb(18,24,32)))g.FillEllipse(marker,24.6f,0.8f,6.4f,9.2f);
-                        PointF[] bolt={new PointF(28.8f,1.8f),new PointF(25.9f,5.6f),new PointF(27.8f,5.6f),new PointF(26.9f,9.0f),new PointF(29.9f,4.6f),new PointF(28.1f,4.6f)};
-                        using(var brush=new SolidBrush(VisualDesign.HighContrast?SystemColors.WindowText:(percent.HasValue&&!stale?Color.White:gray)))g.FillPolygon(brush,bolt);
-                        g.TranslateTransform(-boltShift,0f);
+                        Color boltCol=VisualDesign.HighContrast?SystemColors.WindowText:(percent.HasValue&&!stale?levelCol:gray);
+                        PointF[] bolt={new PointF(6.8f,0.6f),new PointF(3.5f,4.9f),new PointF(5.7f,4.9f),new PointF(4.8f,8.6f),new PointF(8.5f,3.8f),new PointF(6.3f,3.8f)};
+                        using(var brush=new SolidBrush(boltCol))g.FillPolygon(brush,bolt);
                     }
 
-                    Color pillFill=BadgeFill(percent,stale);
-                    Color digitFg=VisualDesign.HighContrast?SystemColors.WindowText:Color.White;
-                    using(var pill=VisualDesign.RoundRect(1.0f,14.2f,30.0f,16.8f,4.8f)){
-                        using(var fillBrush=new SolidBrush(pillFill))g.FillPath(fillBrush,pill);
-                        using(var edge=new Pen(VisualDesign.HighContrast?SystemColors.WindowText:Color.FromArgb(48,Color.White),0.75f))g.DrawPath(edge,pill);
+                    // Right column: slim level bar underneath bold level-colored digits
+                    var track=new RectangleF(13.0f,25.4f,18.2f,3.6f);
+                    Color trackCol=VisualDesign.HighContrast?SystemColors.GrayText:Color.FromArgb(effectiveDark?68:56,foreground);
+                    using(var tp=VisualDesign.RoundRect(track.X,track.Y,track.Width,track.Height,1.8f))
+                    using(var tb=new SolidBrush(trackCol))g.FillPath(tb,tp);
+                    if(percent.HasValue&&!stale){
+                        float fw=Math.Max(3.6f,track.Width*Math.Max(0,Math.Min(100,percent.Value))/100f);
+                        using(var fp=VisualDesign.RoundRect(track.X,track.Y,fw,track.Height,1.8f))
+                        using(var fb=new SolidBrush(levelCol))g.FillPath(fb,fp);
                     }
+
                     bool usePixelDigits=size==16||size==20;
-                    if(!usePixelDigits)DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",false,digitFg,Color.Transparent,13.6f,12.0f,24.8f,26.2f,22.8f,16.0f);
+                    if(!usePixelDigits){
+                        float yShift=updateBadge.HasValue?1.8f:0f;
+                        string txt=percent.HasValue?Math.Max(0,Math.Min(100,percent.Value)).ToString():"--";
+                        float hTarget=txt.Length>=3?14.2f:(updateBadge.HasValue?16.5f:18.2f);
+                        DrawSideVectorDigits(g,txt,levelCol,new RectangleF(12.2f,2.6f+yShift,19.2f,21.4f-yShift),hTarget);
+                    }
                 }
                 var result=new Bitmap(size,size,PixelFormat.Format32bppPArgb);
                 using(var g=Graphics.FromImage(result))using(var attributes=new ImageAttributes()){
@@ -87,10 +83,9 @@ namespace AtkBatteryTray {
                     attributes.SetWrapMode(WrapMode.TileFlipXY);g.DrawImage(large,new Rectangle(0,0,size,size),0,0,canvas,canvas,GraphicsUnit.Pixel,attributes);
                 }
                 if(size==16||size==20){
-                    Color digitFg=VisualDesign.HighContrast?SystemColors.WindowText:Color.White;
+                    Color levelCol=VisualDesign.HighContrast?SystemColors.WindowText:LevelColor(stale?(int?)null:percent,effectiveDark);
                     string text=percent.HasValue?Math.Max(0,Math.Min(100,percent.Value)).ToString():"--";
-                    if(size==16)DrawPixelDigits(result,text,digitFg,PixelFont4x5,4,5,9,2,1,size,false,false);
-                    else DrawPixelDigits(result,text,digitFg,PixelFont5x7,5,7,11,2,1,size,false,false);
+                    DrawSidePixelDigits(result,text,levelCol,size,updateBadge.HasValue);
                 }
                 result.SetPixel(0,0,Color.Transparent);result.SetPixel(size-1,0,Color.Transparent);
                 result.SetPixel(0,size-1,Color.Transparent);result.SetPixel(size-1,size-1,Color.Transparent);
@@ -98,29 +93,66 @@ namespace AtkBatteryTray {
                 return result;
             }
         }
-        static void DrawMiniDeviceSymbol(Graphics g,string kind,Color color){
-            using(var pen=new Pen(color,2.0f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
+        static void DrawSideDeviceSymbol(Graphics g,string kind,Color color,float x,float y,float w,float h){
+            float cx=x+w/2f,cy=y+h/2f;
+            using(var pen=new Pen(color,2.1f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round})
             using(var fill=new SolidBrush(color)){
                 if(kind=="mouse"){
-                    using(var body=VisualDesign.RoundRect(11.4f,1.0f,9.2f,11.6f,4.4f))g.DrawPath(pen,body);
-                    g.DrawLine(pen,16.0f,3.2f,16.0f,6.4f);
+                    float mw=Math.Min(w-1.2f,9.6f),mh=Math.Min(h-2.0f,18.5f);
+                    using(var body=VisualDesign.RoundRect(cx-mw/2f,cy-mh/2f,mw,mh,mw/2f))g.DrawPath(pen,body);
+                    g.DrawLine(pen,cx,cy-mh*0.27f,cx,cy-mh*0.02f);
                 }else if(kind=="headset"){
-                    g.DrawArc(pen,9.2f,1.3f,13.6f,11.4f,180,180);
-                    using(var left=VisualDesign.RoundRect(8.2f,6.2f,3.6f,6.0f,1.6f))g.FillPath(fill,left);
-                    using(var right=VisualDesign.RoundRect(20.2f,6.2f,3.6f,6.0f,1.6f))g.FillPath(fill,right);
+                    float hw=Math.Min(w-0.6f,10.6f),hh=Math.Min(h-4.0f,14.8f);
+                    g.DrawArc(pen,cx-hw*0.44f,cy-hh*0.48f,hw*0.88f,hh*0.72f,180,180);
+                    using(var left=VisualDesign.RoundRect(cx-hw*0.50f,cy-hh*0.08f,3.0f,6.4f,1.3f))g.FillPath(fill,left);
+                    using(var right=VisualDesign.RoundRect(cx+hw*0.50f-3.0f,cy-hh*0.08f,3.0f,6.4f,1.3f))g.FillPath(fill,right);
                 }else if(kind=="keyboard"){
-                    using(var body=VisualDesign.RoundRect(6.2f,2.0f,19.6f,9.8f,2.2f))g.DrawPath(pen,body);
-                    g.FillEllipse(fill,9.2f,4.4f,2.0f,2.0f);g.FillEllipse(fill,13.2f,4.4f,2.0f,2.0f);g.FillEllipse(fill,17.2f,4.4f,2.0f,2.0f);g.FillEllipse(fill,21.2f,4.4f,2.0f,2.0f);
-                    g.DrawLine(pen,10.6f,9.1f,21.4f,9.1f);
+                    float kw=Math.Min(w-0.8f,10.4f),kh=Math.Min(h-5.0f,13.2f);
+                    using(var body=VisualDesign.RoundRect(cx-kw/2f,cy-kh/2f,kw,kh,2.2f))g.DrawPath(pen,body);
+                    for(int r=0;r<2;r++)for(int c=0;c<3;c++){
+                        g.FillRectangle(fill,cx-kw/2f+2.0f+c*2.6f,cy-kh/2f+2.6f+r*3.2f,1.6f,1.8f);
+                    }
+                    g.DrawLine(pen,cx-kw*0.28f,cy+kh*0.28f,cx+kw*0.28f,cy+kh*0.28f);
                 }else if(kind=="gamepad"){
-                    using(var body=VisualDesign.RoundRect(6.8f,2.0f,18.4f,9.6f,4.4f))g.DrawPath(pen,body);
-                    g.DrawLine(pen,9.6f,6.8f,13.4f,6.8f);g.DrawLine(pen,11.5f,4.9f,11.5f,8.7f);
-                    g.FillEllipse(fill,18.0f,4.8f,2.1f,2.1f);g.FillEllipse(fill,20.4f,6.9f,2.1f,2.1f);
+                    float gw=Math.Min(w-0.2f,11.0f),gh=Math.Min(h-6.0f,10.6f);
+                    using(var body=VisualDesign.RoundRect(cx-gw/2f,cy-gh/2f-1.0f,gw,gh*0.86f,4.0f))g.DrawPath(pen,body);
+                    using(var lg=VisualDesign.RoundRect(cx-gw/2f+0.2f,cy+gh*0.08f,3.4f,4.6f,1.6f))g.FillPath(fill,lg);
+                    using(var rg=VisualDesign.RoundRect(cx+gw/2f-3.6f,cy+gh*0.08f,3.4f,4.6f,1.6f))g.FillPath(fill,rg);
+                    g.DrawLine(pen,cx-gw*0.26f,cy-1.2f,cx-gw*0.04f,cy-1.2f);
+                    g.FillEllipse(fill,cx+gw*0.14f,cy-2.4f,2.0f,2.0f);
                 }else{
-                    using(var body=VisualDesign.RoundRect(9.8f,1.6f,12.4f,10.4f,2.6f))g.DrawPath(pen,body);
-                    g.DrawLine(pen,13.0f,5.0f,19.0f,5.0f);
-                    g.FillEllipse(fill,14.8f,7.4f,2.4f,2.4f);
+                    float bw=Math.Min(w-1.4f,9.4f),bh=Math.Min(h-4.0f,14.2f);
+                    using(var body=VisualDesign.RoundRect(cx-bw/2f,cy-bh/2f,bw,bh,2.4f))g.DrawPath(pen,body);
+                    g.DrawLine(pen,cx-bw*0.24f,cy-bh*0.18f,cx+bw*0.24f,cy-bh*0.18f);
+                    g.FillEllipse(fill,cx-1.2f,cy+bh*0.08f,2.4f,2.4f);
                 }
+            }
+        }
+        static void DrawSideVectorDigits(Graphics g,string text,Color fg,RectangleF box,float heightTarget){
+            if(text=="--"){
+                float dw=6.4f,dh=2.8f,gap=2.2f,total=dw*2f+gap;
+                float sx=box.X+(box.Width-total)/2f,sy=box.Y+(box.Height-dh)/2f;
+                using(var br=new SolidBrush(fg)){
+                    using(var p1=VisualDesign.RoundRect(sx,sy,dw,dh,1.4f))g.FillPath(br,p1);
+                    using(var p2=VisualDesign.RoundRect(sx+dw+gap,sy,dw,dh,1.4f))g.FillPath(br,p2);
+                }
+                return;
+            }
+            using(var path=new GraphicsPath())
+            using(var family=new FontFamily("Segoe UI"))
+            using(var format=StringFormat.GenericTypographic){
+                path.AddString(text,family,(int)FontStyle.Bold,20f,PointF.Empty,format);
+                var bounds=path.GetBounds();
+                if(bounds.Width<=0.1f||bounds.Height<=0.1f)return;
+                float sy=heightTarget/bounds.Height;
+                float sx=Math.Min(sy,(box.Width-1.2f)/bounds.Width);
+                using(var matrix=new Matrix()){
+                    matrix.Translate(box.X+box.Width/2f,box.Y+box.Height/2f);
+                    matrix.Scale(sx,sy);
+                    matrix.Translate(-bounds.X-bounds.Width/2f,-bounds.Y-bounds.Height/2f);
+                    path.Transform(matrix);
+                }
+                using(var brush=new SolidBrush(fg))g.FillPath(brush,path);
             }
         }
         public static Bitmap RenderBadge(int? percent,bool charge,bool dark,bool stale,int size,bool approximate=false,Color? updateBadge=null,bool? taskbarDark=null){
@@ -381,6 +413,78 @@ namespace AtkBatteryTray {
                     if(row[c]!='#')continue;
                     int px=x0+c;if(px<0||px>=bitmap.Width)continue;
                     bitmap.SetPixel(px,py,color);
+                }
+            }
+        }
+        static readonly string[][] PixelFont4x8={
+            new[]{".##.","#..#","#..#","#..#","#..#","#..#","#..#",".##."},
+            new[]{"..#.",".##.","..#.","..#.","..#.","..#.","..#.",".###"},
+            new[]{".##.","#..#","...#","..#.",".#..","#...","#...","####"},
+            new[]{"###.","...#","...#",".##.","...#","...#","#..#",".##."},
+            new[]{"#..#","#..#","#..#","####","...#","...#","...#","...#"},
+            new[]{"####","#...","#...","###.","...#","...#","#..#",".##."},
+            new[]{".##.","#...","#...","###.","#..#","#..#","#..#",".##."},
+            new[]{"####","...#","...#","..#.","..#.",".#..",".#..",".#.."},
+            new[]{".##.","#..#","#..#",".##.","#..#","#..#","#..#",".##."},
+            new[]{".##.","#..#","#..#",".###","...#","...#","..#.","##.."}
+        };
+        static readonly string[][] PixelFont3x7={
+            new[]{"###","#.#","#.#","#.#","#.#","#.#","###"},
+            new[]{".#.","##.",".#.",".#.",".#.",".#.","###"},
+            new[]{"###","..#","..#","###","#..","#..","###"},
+            new[]{"###","..#","..#","###","..#","..#","###"},
+            new[]{"#.#","#.#","#.#","###","..#","..#","..#"},
+            new[]{"###","#..","#..","###","..#","..#","###"},
+            new[]{"###","#..","#..","###","#.#","#.#","###"},
+            new[]{"###","..#","..#","..#",".#.",".#.",".#."},
+            new[]{"###","#.#","#.#","###","#.#","#.#","###"},
+            new[]{"###","#.#","#.#","###","..#","..#","###"}
+        };
+        static readonly string[] SideOne7={"#","#","#","#","#","#","#"};
+        static readonly string[] SideOne8={"#","#","#","#","#","#","#","#"};
+        static readonly string[] SideZero8={"###","#.#","#.#","#.#","#.#","#.#","#.#","###"};
+        static void DrawSidePixelDigits(Bitmap bitmap,string text,Color color,int size,bool hasUpdateBadge){
+            int rightX0=size==16?7:8;
+            int rightW=size-rightX0;
+            if(text=="--"){
+                int dashW=size==16?3:4;
+                int gap=1;
+                int total=dashW*2+gap;
+                int sx=rightX0+Math.Max(0,(rightW-total)/2);
+                int sy=size==16?(hasUpdateBadge?7:6):(hasUpdateBadge?8:7);
+                for(int dx=0;dx<dashW;dx++){
+                    if(sx+dx<bitmap.Width)bitmap.SetPixel(sx+dx,sy,color);
+                    if(sx+dashW+gap+dx<bitmap.Width)bitmap.SetPixel(sx+dashW+gap+dx,sy,color);
+                }
+                return;
+            }
+            if(size==16){
+                int y0=hasUpdateBadge?5:3;
+                if(text=="100"){
+                    int sx=rightX0+Math.Max(0,(rightW-9)/2);
+                    StampMask(bitmap,SideOne7,sx,y0,color);
+                    StampMask(bitmap,PixelFont3x7[0],sx+2,y0,color);
+                    StampMask(bitmap,PixelFont3x7[0],sx+6,y0,color);
+                }else{
+                    int w=text.Length*3+(text.Length-1);
+                    int sx=rightX0+Math.Max(0,(rightW-w)/2);
+                    for(int i=0;i<text.Length;i++){
+                        if(text[i]>='0'&&text[i]<='9')StampMask(bitmap,PixelFont3x7[text[i]-'0'],sx+i*4,y0,color);
+                    }
+                }
+            }else{
+                int y0=hasUpdateBadge?6:4;
+                if(text=="100"){
+                    int sx=rightX0+Math.Max(0,(rightW-9)/2);
+                    StampMask(bitmap,SideOne8,sx,y0,color);
+                    StampMask(bitmap,SideZero8,sx+2,y0,color);
+                    StampMask(bitmap,SideZero8,sx+6,y0,color);
+                }else{
+                    int w=text.Length*4+(text.Length-1);
+                    int sx=rightX0+Math.Max(0,(rightW-w)/2);
+                    for(int i=0;i<text.Length;i++){
+                        if(text[i]>='0'&&text[i]<='9')StampMask(bitmap,PixelFont4x8[text[i]-'0'],sx+i*5,y0,color);
+                    }
                 }
             }
         }
