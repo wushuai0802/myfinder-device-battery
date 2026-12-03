@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "id": "cherry_mx3s_ff1c",
+  "name": "CHERRY MX 3.0S Wireless (FF1C:0092)",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; HaloBattery; BatteryWatch",
+    "url": "https://github.com/battery-hub/battery-hub/blob/aa5a0840fbd751d97182a2cfab10f52227338611/src/main/hid/drivers/akko.js",
+    "revision": "aa5a0840fbd751d97182a2cfab10f52227338611",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@aa5a0840 (HaloBattery cherry.py / B1Chat/BatteryWatch for 046A:00EA dongle & 00E3 cable); MyFinder #1111.",
+    "evidence": "046A:00EA/00E3 FF1C:0092 numbered 64B Report 04: read-only 04 72 00 1A 03 00 00 55 (fallback 04 20 00 1A 06) -> byte[8] percent 1..100 (0=asleep), byte[9] charging==1. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "046A", "productId": "00EA", "name": "CHERRY MX 3.0S Wireless"},
+    {"vendorId": "046A", "productId": "00E3", "name": "CHERRY MX 3.0S Wireless"}
+  ],
+  "collections": [{"usagePage": "FF1C", "usage": "0092"}],
+  "reports": {
+    "input": {"id": "04", "length": 64},
+    "output": {"id": "04", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "cherry-mx3s-1a",
+      "transport": "output",
+      "request": "04 72 00 1A 03 00 00 55",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "04"},
+          {"at": 3, "eq": "1A"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "percent": {"at": 8, "min": 1, "max": 100},
+        "charging": {"at": 9, "eq": "01"}
+      }
+    },
+    {
+      "name": "cherry-mx3s-1a-summed",
+      "transport": "output",
+      "request": "04 20 00 1A 06",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "04"},
+          {"at": 3, "eq": "1A"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "percent": {"at": 8, "min": 1, "max": 100},
+        "charging": {"at": 9, "eq": "01"}
+      }
+    }
+  ]
+}

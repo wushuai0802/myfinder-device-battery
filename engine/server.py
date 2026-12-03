@@ -273,6 +273,7 @@ CHARGING_TWINS = {
     (0x3554, 0xF58F): (0x373B, 0x1085),   # ATK VXE R1 SE+: cable / receiver (#1090)
     (0x1D57, 0xFA2A): (0x1D57, 0xFA60),   # Delux M800 mini: cable / receiver (#1340)
     (0x046D, 0xC0A9): (0x046D, 0xC54F),   # Logitech PRO X3 SUPERSTRIKE: cable / receiver (#256)
+    (0x391D, 0x1005): (0x391D, 0x1A05),   # VGN Dragonfly 3 Master: cable / receiver (#1403)
 }
 
 

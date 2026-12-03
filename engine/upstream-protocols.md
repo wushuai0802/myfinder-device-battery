@@ -5158,3 +5158,21 @@ Clean-room restatements of three real-hardware-verified protocols contributed vi
 
 
 
+
+## 2026-12-03 Evening Wave 1 Device Batch (Grade C, Offline Regressions)
+
+- **Lunafury / Yourun PONG ZERO 8K (`373E:0086`, `#1445`, `engine/providers/lunafury.py` + `engine/topology.py`, Grade C)**:
+  - `#1445` diagnostics showed `373E:0086` exposing the exact same `FFA0:0001` / `FFFF:0000` / `FFFF:0001` unnumbered `65B` Feature report `0` layout as `373E:0084` (`TYPE33EVO`, verified `#1176`). Enrolled `0x0086` in `lunafury.py` (`00 00 00 02 02 00 83` read-only Feature query) and `topology.py` Feature proof without opening unproven collections.
+- **VGN Dragonfly 3 Master+ Wired (`391D:1005`, `#1403`, `engine/providers/pulsar.py` + `engine/topology.py` + `engine/server.py`, Grade C)**:
+  - Paired wired PID for already-supported wireless `391D:1A05` (`VGN Dragonfly 3 Master`, official VGN HUB `vgn-y2` CompX family). Enrolled in `VGN_Y2_STRICT_IDS` (`MI_01 FF02:0002` bidirectional Report `08` 17B proof, battery-only, no DPI) and `server.CHARGING_TWINS` (`(0x391D, 0x1005) -> (0x391D, 0x1A05)`).
+- **Logitech Bluetooth HID++ 2.0 (`046D:B000..BFFF` on `FF43:0202`, `#1380` G603 `B01C` / `#1474` `B015` / `#1470` K251 `B397`, `engine/providers/logitech.py` + `engine/topology.py`, Grade C)**:
+  - `#1380` / `#1474` / `#1470` Windows Bluetooth diagnostics showed Logitech BLE/BT peripherals exposing `FF43:0202` with long HID++ 2.0 Report `0x11` (20B) while Windows `DEVPKEY_Bluetooth_Battery` is missing or stale. Added strict single-collection runtime proof for `046D:B000..BFFF` `FF43:0202` (`11/20B` bidirectional), queried on direct slot `0xFF` while skipping HID++ 1.0 registers.
+- **EPOS H3PRO Hybrid (`1395:0303` Dongle `#1390` & `1395:0101` Wired, `epos_h3pro_dongle.json` & `epos_h3pro_wired.json`, Grade C)**:
+  - Clean-room declarative families derived from `Sapd/HeadsetControl` (`epos_h3pro_hybrid.hpp`): `interface 3` `FFFF:0001` Report `0x01` (`107B` in / `107B` out, CRC-8 `poly=0x07, init=0xFF`). Dongle gates with read-only `CMD_CONNECTED` (`01/09`, CRC `0x7A`) requiring `reply[17] == 1` before `CMD_BATTERY` (`12/03`, CRC `0xA5`, target `0x05`, `reply[17]` `1..100%`); wired queries target `0x01` directly. Charging unknown.
+- **AKKO / Wobkey & CHERRY `FF1C:0092` Peripherals (`akko_ff1c.json`, `cherry_evision_ff1c.json`, `cherry_mx3s_ff1c.json`, Grade C)**:
+  - Clean-room declarative families derived from `battery-hub@aa5a0840` (MIT):
+    - `akko_ff1c`: `38EE:0024` (AKKO V9 MAX mouse `#1479`) and `38EE:000F`, `FF1C:0092` Output/Input Report `0x04` 64B read-only `04 00 00 1A 06` (fallback `04 20 00 1A 06`), `reply[8]` `1..100%` (`00`=asleep), `reply[9] == 1` charging (`320F:226F` kept in `machenike_l7_air`).
+    - `cherry_evision_ff1c`: `046A:0144` (CHERRY XTRFY K63W Pro), `FF1C:0092` Output/Input Report `0x04` 64B with `04 AA 00 AA` online gate (`reply[8] == 0xFF`) before `04 A0 00 9A 06` (fallback `04 20 00 1A 06`), `reply[8]` `1..100%`, `reply[9] == 1` charging.
+    - `cherry_mx3s_ff1c`: `046A:00EA` (`#1111`, CHERRY MX 3.0S Wireless Dongle) and `046A:00E3` (USB), `FF1C:0092` Output/Input Report `0x04` 64B `04 72 00 1A 03 00 00 55` (fallback `04 20 00 1A 06`), `reply[8]` `1..100%`, `reply[9] == 1` charging (`046A:01E0/01DE` kept in `cherry.py`).
+- **Sony PULSE 3D / PlayStation Gold & Platinum (`054C:0D5E`, `12BA:0035`, `12BA:0050`, `sony_pulse3d_passive.json`, Grade C)**:
+  - Clean-room zero-write passive-only declarative family derived from `battery-hub@aa5a0840` (`pulse3d.js`, MIT) & `HeadsetControl`: listens only on `FF01:0020` Input Report `0xB0` (`8B`), requiring `reply[4] & 0x08 == 0x08` (connected; `0x00`=asleep) and parsing `reply[3]` (`1..100%`; `0x80` charging sentinel carries no numeric level and is skipped). Zero writes.

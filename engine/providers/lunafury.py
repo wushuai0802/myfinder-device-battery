@@ -27,7 +27,10 @@ from . import hidlist
 from .base import DeviceStatus, Provider
 
 VID = 0x373E
-PIDS = {0x0084: "Lunafury TYPE33EVO"}
+PIDS = {
+    0x0084: "Lunafury TYPE33EVO",
+    0x0086: "由刃 破荒零 PONG ZERO 8K",
+}
 COLLECTIONS = ((0xFFA0, 0x0001), (0xFFFF, 0x0000), (0xFFFF, 0x0001))
 FEATURE_ID = 0x00
 FEATURE_BYTES = 65      # Report ID 0 + 64-byte payload
@@ -39,10 +42,10 @@ WRITE_PAUSE_S = 0.05
 READ_GAP_S = 0.035
 
 _PARENT = re.compile(
-    r"pnp:usb\\vid_373e&pid_0084(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
+    r"pnp:usb\\vid_373e&pid_(?:0084|0086)(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
     re.I,
 )
-_HARDWARE = re.compile(r"^\\\\\?\\hid#vid_373e&pid_0084(?:&|#)", re.I)
+_HARDWARE = re.compile(r"^\\\\\?\\hid#vid_373e&pid_(?:0084|0086)(?:&|#)", re.I)
 
 
 def make_request() -> bytes:

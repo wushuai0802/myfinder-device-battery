@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "id": "akko_ff1c",
+  "name": "Akko / Wobkey 2.4G (FF1C:0092)",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; Akko Web Driver",
+    "url": "https://github.com/battery-hub/battery-hub/blob/aa5a0840fbd751d97182a2cfab10f52227338611/src/main/hid/drivers/akko.js",
+    "revision": "aa5a0840fbd751d97182a2cfab10f52227338611",
+    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@aa5a0840 (Akko driver.akkogear.com + Wobkey Telink 0xFF1C/0x0092); MyFinder user diagnostic #1479 (38EE:0024 AKKO V9 MAX).",
+    "evidence": "FF1C:0092 numbered 64B Report 04: read-only 04 00 00 1A 06 (fallback summed 04 20 00 1A 06) -> reply 04 .. .. 1A .. .. .. .. <percent 1..100, 0=asleep> <charging==1>. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "38EE", "productId": "0024", "name": "Akko V9 MAX"},
+    {"vendorId": "38EE", "productId": "000F", "name": "Akko / Wobkey 2.4G"}
+  ],
+  "collections": [{"usagePage": "FF1C", "usage": "0092"}],
+  "reports": {
+    "input": {"id": "04", "length": 64},
+    "output": {"id": "04", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "akko-1a",
+      "transport": "output",
+      "request": "04 00 00 1A 06",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "04"},
+          {"at": 3, "eq": "1A"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "percent": {"at": 8, "min": 1, "max": 100},
+        "charging": {"at": 9, "eq": "01"}
+      }
+    },
+    {
+      "name": "telink-summed-1a",
+      "transport": "output",
+      "request": "04 20 00 1A 06",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "04"},
+          {"at": 3, "eq": "1A"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "percent": {"at": 8, "min": 1, "max": 100},
+        "charging": {"at": 9, "eq": "01"}
+      }
+    }
+  ]
+}
