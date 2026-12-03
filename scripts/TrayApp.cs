@@ -1228,6 +1228,7 @@ namespace AtkBatteryTray {
         DateTime nativeMouseInputUtc=DateTime.MinValue;
         readonly Dictionary<string,DateTime> activeInputUtc=new Dictionary<string,DateTime>(StringComparer.Ordinal);
         readonly HashSet<string> sessionConfirmedDevices=new HashSet<string>(StringComparer.Ordinal);
+        readonly HashSet<string> knownAdaptedRuntime=new HashSet<string>(StringComparer.Ordinal);
         bool knownAdaptedSeeded;
         internal DateTime ClockNow {get{return activityClock();}}
         internal DateTime NativeMouseLastInputUtc {get{return nativeMouseInputUtc;}}
@@ -2187,12 +2188,14 @@ namespace AtkBatteryTray {
             var pref=DeviceSettings.Current;
             if(pref==null)return;
             var known=pref.KnownAdaptedDeviceIds??new List<string>();
-            var knownSet=new HashSet<string>(known,StringComparer.Ordinal);
+            for(int i=0;i<known.Count;i++){
+                if(!String.IsNullOrEmpty(known[i]))knownAdaptedRuntime.Add(known[i]);
+            }
             var newlyAdapted=new List<WirelessDevice>();
             foreach(var device in WirelessDevices){
                 if(device==null||String.IsNullOrEmpty(device.Id))continue;
                 if(!device.Online||!device.Percent.HasValue||device.SourceQuality=="cached")continue;
-                if(knownSet.Add(device.Id))newlyAdapted.Add(device);
+                if(knownAdaptedRuntime.Add(device.Id))newlyAdapted.Add(device);
             }
             bool silentSeed=false;
             if(!knownAdaptedSeeded){
@@ -2204,12 +2207,15 @@ namespace AtkBatteryTray {
                 knownAdaptedSeeded=true;
             }
             if(newlyAdapted.Count==0)return;
-            var next=pref.Clone();
-            if(next.KnownAdaptedDeviceIds==null)next.KnownAdaptedDeviceIds=new List<string>();
-            foreach(var dev in newlyAdapted){
-                if(!next.KnownAdaptedDeviceIds.Contains(dev.Id))next.KnownAdaptedDeviceIds.Add(dev.Id);
+            if(saveConfiguration==(Action<AudioBindings>)DeviceSettings.SaveConfiguration){
+                var next=pref.Clone();
+                if(next.KnownAdaptedDeviceIds==null)next.KnownAdaptedDeviceIds=new List<string>();
+                foreach(var dev in newlyAdapted){
+                    if(!next.KnownAdaptedDeviceIds.Contains(dev.Id))next.KnownAdaptedDeviceIds.Add(dev.Id);
+                }
+                try{DeviceSettings.SaveConfigurationIfLoaded(next);}
+                catch(Exception ex){SafeDiagnostic.Transition("known_adapted_devices","save_failed:"+ex.GetType().Name);}
             }
-            SavePreferencesIfLoaded(next);
             if(silentSeed)return;
             foreach(var dev in newlyAdapted){
                 if(taskbarOverlay!=null)taskbarOverlay.NotifyFirstAdapted(dev.Id);
