@@ -782,7 +782,6 @@ namespace AtkBatteryTray {
         ThemePalette palette;
         bool dark;
         float dpi = 1f;
-        bool placementActiveDot, desktopPluginActiveDot, settingsActiveDot;
         ControlCenterPage selected = ControlCenterPage.Devices;
         int hovered = -1;
 
@@ -822,14 +821,6 @@ namespace AtkBatteryTray {
                 selected = value;
                 Invalidate();
             }
-        }
-
-        internal void UpdateIndicators(bool placementActive, bool desktopPluginActive, bool apiRunning) {
-            if (placementActiveDot == placementActive && desktopPluginActiveDot == desktopPluginActive && settingsActiveDot == apiRunning) return;
-            placementActiveDot = placementActive;
-            desktopPluginActiveDot = desktopPluginActive;
-            settingsActiveDot = apiRunning;
-            Invalidate();
         }
 
         internal void ApplyTheme(ThemePalette next, bool isDark) {
@@ -987,16 +978,7 @@ namespace AtkBatteryTray {
                         ? (VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground)
                         : (isHov ? (VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground) : palette.Muted);
                     DrawRailIcon(g, item.Icon, new RectangleF(rect.X + 12f, rect.Y + (rect.Height - 16f) / 2f, 16f, 16f), fg);
-                    CompactRenderer.DrawLabel(g, item.Label, new RectangleF(rect.X + 36f, rect.Y, rect.Width - 52f, rect.Height), 13f, isSel, fg, StringAlignment.Near);
-
-                    bool showDot = (item.Page == ControlCenterPage.Placement && placementActiveDot)
-                        || (item.Page == ControlCenterPage.DesktopPlugins && desktopPluginActiveDot)
-                        || (item.Page == ControlCenterPage.Settings && settingsActiveDot);
-                    if (showDot) {
-                        using (var db = new SolidBrush(ThemePalette.LevelColor(90, dark))) {
-                            g.FillEllipse(db, rect.Right - 14f, rect.Y + (rect.Height - 6f) / 2f, 6f, 6f);
-                        }
-                    }
+                    CompactRenderer.DrawLabel(g, item.Label, new RectangleF(rect.X + 36f, rect.Y, rect.Width - 44f, rect.Height), 13f, isSel, fg, StringAlignment.Near);
                 }
             } finally { g.Restore(st); }
         }
@@ -2439,11 +2421,6 @@ namespace AtkBatteryTray {
             rebuilding = true;
             deferredDataRefresh = false;
             lastDataSignature = ComputeDataSignature();
-            var pref = DeviceSettings.Current;
-            rail.UpdateIndicators(
-                (pref.DesktopWidget != null && pref.DesktopWidget.Enabled) || (pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled),
-                SkinPluginLauncher.IsRunning(),
-                owner.LocalApiRunning);
 
             Point savedScroll = resetScroll ? Point.Empty : pageHost.AutoScrollPosition;
             bool lockRedraw = pageHost.IsHandleCreated && pageHost.Visible;
@@ -2638,11 +2615,6 @@ namespace AtkBatteryTray {
                     rebuilding = prevRebuilding;
                 }
                 lastDataSignature = ComputeDataSignature();
-                var latest = DeviceSettings.Current;
-                rail.UpdateIndicators(
-                    (latest.DesktopWidget != null && latest.DesktopWidget.Enabled) || (latest.TaskbarOverlay != null && latest.TaskbarOverlay.Enabled),
-                    SkinPluginLauncher.IsRunning(),
-                    owner.LocalApiRunning);
                 if (afterSave != null) afterSave();
             } catch (Exception ex) {
                 ShowNotice("设置未保存：" + ex.Message);
