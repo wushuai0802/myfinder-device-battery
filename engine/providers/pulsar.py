@@ -126,6 +126,15 @@ F3_MASTERGT_KEY_PREFIX = "pulsar:391d1a1a:"
 VGN_F1_STRICT_IDS = frozenset((
     FB50_ID,  # #509 user hardware capture (50%->95% charging->100% full) + official VGN HUB vgn-f1-pm
 ))
+# Wired CompX twin in server.CHARGING_TWINS (391D:1005 -> 391D:1A05): byte[7]
+# charging bit must be trusted on the wired USB path so dual-card folding works.
+STRICT_CHARGING_PROVEN_IDS = VGN_F1_STRICT_IDS | frozenset((
+    (0x391D, 0x1005),
+))
+STRICT_CHARGING_PROVEN_PREFIXES = frozenset((
+    FB50_KEY_PREFIX,
+    "pulsar:391d1005:",
+))
 VGN_Y2_STRICT_IDS = frozenset((
     FB49_ID,
     (0x3554, 0xFB4A),
@@ -1223,7 +1232,7 @@ class PulsarProvider(Provider):
                         continue
                     key = STRICT_REPORT8_PREFIXES[(vid, pid)] + d["physical_id"]
                     present.add(key)
-                    if (vid, pid) in VGN_F1_STRICT_IDS:
+                    if (vid, pid) in STRICT_CHARGING_PROVEN_IDS:
                         product_name = str(d.get("product_string") or "").strip()
                         name = (product_name if product_name
                                 and product_name.casefold() not in _GENERIC_RECEIVER_NAMES
@@ -1315,7 +1324,7 @@ class PulsarProvider(Provider):
                 out.append(DeviceStatus(key, name, level, on_cable, True, "pulsar",
                                         kind="mouse", dpi=dpi, dpi_target=target,
                                         physical_id=d["physical_id"] if strict_r8 else "",
-                                        charging_known=(True if (vid, pid) in VGN_F1_STRICT_IDS
+                                        charging_known=(True if (vid, pid) in STRICT_CHARGING_PROVEN_IDS
                                                         else (False if strict_r8 else None)),
                                         model_source="pack" if pack_model else "builtin"))
         # A mouse that stopped answering is not necessarily a mouse that went away
@@ -1336,7 +1345,7 @@ class PulsarProvider(Provider):
                 out.append(DeviceStatus(key, name, level, charging, False, "pulsar",
                                         kind="mouse", wake_on_input=True,
                                         physical_id=key[len(matched_prefix):] if matched_prefix else "",
-                                        charging_known=(True if matched_prefix == FB50_KEY_PREFIX
+                                        charging_known=(True if matched_prefix in STRICT_CHARGING_PROVEN_PREFIXES
                                                         else (False if matched_prefix else None))))
             else:
                 del self._last[key]

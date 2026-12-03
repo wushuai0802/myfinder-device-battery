@@ -609,7 +609,9 @@ class BetopTests(unittest.TestCase):
                 (mappings if isinstance(value, dict) else tuples).append(value)
         self.assertIn(("betop", "BetopProvider"), tuples)
         self.assertTrue(any(m.get("betop") == (0x20BC, 0x20DD) for m in mappings))
-        self.assertIn(("flydigi", "betop", "bluetooth", "xinput"), tuples)
+        self.assertTrue({"flydigi", "betop", "sony_gamepad", "nintendo_switch", "bluetooth", "xinput"}.issubset(
+            server.GAMEPAD_PROVIDERS
+        ))
         self.assertIn("betop", server.READER_DIAGNOSTICS)
         self.assertEqual(server.PROVIDER_VIDS["betop"], (0x20BC, 0x20DD))
         self.assertNotIn("betop", server.NO_CHARGING_EVIDENCE)

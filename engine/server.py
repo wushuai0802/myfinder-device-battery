@@ -207,6 +207,16 @@ BLUETOOTH_EMPTY_POLL_THRESHOLD = 3
 BLUETOOTH_POLL_SECONDS = 60
 BLUETOOTH_EMPTY_POLL_SECONDS = 300
 SYSTEM_PROVIDERS = frozenset({"bluetooth", "xinput"})
+GAMEPAD_PROVIDERS = frozenset({"flydigi", "betop", "sony_gamepad", "nintendo_switch", "bluetooth", "xinput"})
+# Providers whose per-physical query is gated by recognized_candidate_count()
+# so unrecognised PIDs under a shared vendor ID never spawn empty queries.
+CANDIDATE_GATED_PROVIDERS = frozenset({
+    "delux", "vgn_ry_ms", "vgn_kc2", "sony_inzone", "sony_gamepad", "darkrim_headset", "barracuda_x", "asus_headset", "valkyrie",
+    "vgn_keyboard_wired", "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth",
+    "rainyrt", "xiaomi_mouse", "lunafury", "darmoshark_m3", "ajazz_ak980", "aula_f87v2c", "aula_keyboard",
+    "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard", "atk_n9_serial", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se",
+    "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
+})
 # Automatic polls of a device-scoped reader that keeps finding its device but no
 # reading (asleep, off, out of range) back off: 60, 120, then 300 seconds, so an
 # idle receiver is not asked again every round (#588). Any reading, a forced
@@ -215,7 +225,7 @@ SYSTEM_PROVIDERS = frozenset({"bluetooth", "xinput"})
 IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
 IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "standard_hid"}) | SYSTEM_PROVIDERS
-NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "astro", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3"}
+NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3"}
 READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "eweadn_x23", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "am_infinity_97", "inphic", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "nuphy_io", "logitech_f2", "nintendo_switch"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
@@ -918,6 +928,7 @@ class BatteryEngine:
         self.physical_by_id = {}
         self.dpi_targets = {}
         self.provider_by_id = {}
+        self._bt_mac_by_id = {}
         self.errors = []
         self._affinity = {}
         self._deferred = set()
@@ -1069,6 +1080,7 @@ class BatteryEngine:
         self.provider_by_id = {key: value for key, value in self.provider_by_id.items() if key in self.previous}
         self.physical_by_id = {key: value for key, value in self.physical_by_id.items() if key in self.previous}
         self.dpi_targets = {key: value for key, value in self.dpi_targets.items() if key in self.previous}
+        self._bt_mac_by_id = {key: value for key, value in self._bt_mac_by_id.items() if key in self.previous}
         # Presentation only, after history is merged: no cached duplicate, and
         # retain refresh routing if the Bluetooth counterpart later disappears.
         visible = suppress_bluetooth_xinput(self.previous)
@@ -1123,9 +1135,9 @@ class BatteryEngine:
         for key in self.by_provider.get(reader_key, {}):
             self.dpi_targets.pop(key, None)
         for status in statuses:
-            # Accept only the exact APEX5 reader and read-only system readers;
+            # Accept only allowlisted gamepad readers and read-only system readers;
             # the reporting provider and source must agree.
-            if status.kind == "gamepad" and (name not in ("flydigi", "betop", "bluetooth", "xinput") or status.source != name):
+            if status.kind == "gamepad" and (name not in GAMEPAD_PROVIDERS or status.source != name):
                 continue
             if name == "families" and self._family_stopped(status):
                 continue   # the user stopped this device; a poll already in flight must not revive it
@@ -1142,6 +1154,8 @@ class BatteryEngine:
             elif group[key].get("dpi", {}) and group[key]["dpi"].get("canSet") and isinstance(getattr(status, "dpi_target", None), dict):
                 self.dpi_targets[key] = dict(status.dpi_target)
             self.provider_by_id[key] = name
+            if name == "bluetooth" and isinstance(status.key, str) and status.key.startswith("bt:"):
+                self._bt_mac_by_id[key] = status.key[3:].upper()
             source = getattr(status, "model_source", "") or ""
             if name == "families" and source.startswith("family:") and status.physical_id:
                 from families import memory_key
@@ -1589,11 +1603,7 @@ class BatteryEngine:
                                 vids = {d.get("vendor_id") for d in infos}
                                 if provider_name != "standard_hid" and not vids.intersection(self._provider_vids(provider_name)):
                                     continue
-                                if (provider_name in ("delux", "vgn_ry_ms", "vgn_kc2", "sony_inzone", "sony_gamepad", "darkrim_headset", "barracuda_x", "asus_headset", "valkyrie",
-                                                      "vgn_keyboard_wired", "weikav_nut75", "veekos_shine60", "eweadn_x23", "eweadn_x87", "mchose_g3v2", "asus_azoth",
-                                                      "rainyrt", "xiaomi_mouse", "lunafury", "darmoshark_m3", "ajazz_ak980", "aula_f87v2c", "aula_keyboard",
-                                                      "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard", "atk_n9_serial", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se",
-                                                      "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch")
+                                if (provider_name in CANDIDATE_GATED_PROVIDERS
                                         and not recognized_candidate_count(provider_name, infos, self.device_pack)):
                                     continue
                                 matches.append((group_id, infos))
@@ -1693,6 +1703,265 @@ class BatteryEngine:
                 self._wait_for_readers(self._next_reader_deadline(deadline, watched))
         return self._snapshot(request_id, generation, unadapted_inventory=full_inventory)
 
+    def _fast_bt_pnp_state(self):
+        """Query cfgmgr32-only Bluetooth PnP presence (~3 ms, zero WinRT/PowerShell)."""
+        from providers.bluetooth import fast_pnp_connection_state
+        return fast_pnp_connection_state()
+
+    def _evict_device_ids(self, device_ids):
+        if not device_ids:
+            return
+        for group in self.by_provider.values():
+            for key in device_ids:
+                group.pop(key, None)
+        for table in (self.previous, self.dpi_targets, self.physical_by_id,
+                      self.provider_by_id, self._bt_mac_by_id, self._family_units):
+            for key in device_ids:
+                table.pop(key, None)
+
+    def hotplug_sync(self, request_id=0, generation=0, progress=None, read_dpi=None, check_bluetooth=True):
+        """Fast incremental hotplug sync: evict removed physicals & query only newly added ones.
+
+        - Unplugged USB cables/receivers are removed immediately from live and cached state
+          (never touching still-plugged receivers, even when their wireless mouse is asleep).
+        - Bluetooth devices missing from cfgmgr32 PnP (or non-headsets explicitly disconnected)
+          are evicted in ~3 ms without launching WinRT/PowerShell; audio headsets with a transient
+          K_CONN=False keep their card and clear last_poll so WinRT verifies promptly.
+        - Newly plugged USB physicals are queried incrementally without re-polling unchanged devices.
+        """
+        from isolation import IsolationError
+        from providers.base import DeviceStatus
+        from topology import physical_groups
+        if read_dpi is not None:
+            self.read_dpi = bool(read_dpi)
+        if not self.read_dpi:
+            self.dpi_targets.clear()
+            for group in self.by_provider.values():
+                for item in group.values():
+                    item["dpi"] = None
+            for item in self.previous.values():
+                item["dpi"] = None
+        self._collect_bluetooth()
+        if self._direct or self.package_smoke:
+            snap = self._snapshot(request_id, generation)
+            snap["hotplug"] = {"removed": 0, "added": 0, "bluetoothRemoved": 0}
+            return snap
+        paths = self._hidlist.interface_paths()
+        if paths is None:
+            # HID enumeration failed: never treat missing paths as mass unplug.
+            snap = self._snapshot(request_id, generation)
+            snap["hotplug"] = {"removed": 0, "added": 0, "bluetoothRemoved": 0}
+            return snap
+        if paths != self._bluetooth_paths:
+            self._bluetooth_paths = paths
+            self._bluetooth_empty_polls = 0
+        self.native_mouse = any("vid_373b&pid_1278" in p for p in paths)
+        free_slots = [idx for idx in range(len(self.children)) if idx != self._bluetooth_slot]
+        if not free_slots:
+            snap = self._snapshot(request_id, generation)
+            snap["hotplug"] = {"removed": 0, "added": 0, "bluetoothRemoved": 0}
+            return snap
+        slot = free_slots[0]
+        try:
+            topology = self._single_reader(slot, {"action": "topology", "paths": sorted(paths) if paths is not None else None}, 6)
+            inventory = topology.get("inventory", [])
+            if not isinstance(inventory, list) or len(inventory) > 512:
+                raise IsolationError("invalid_response")
+        except Exception:
+            self._failure("topology", "topology", "read_failed")
+            snap = self._snapshot(request_id, generation)
+            snap["hotplug"] = {"removed": 0, "added": 0, "bluetoothRemoved": 0}
+            return snap
+        inventory = [d for d in inventory if (d.get("vendor_id"), d.get("product_id")) not in NATIVE]
+        groups = dict(list(physical_groups(inventory).items())[:MAX_DEVICES])
+        prev_physicals = set(self._inventory_groups) | {
+            phys for dev_id, phys in self.physical_by_id.items()
+            if phys and self.provider_by_id.get(dev_id) not in SYSTEM_PROVIDERS
+        }
+        present_physicals = set(groups)
+        removed_physicals = prev_physicals - present_physicals
+        added_physicals = present_physicals - prev_physicals
+        self._inventory_groups = dict(groups)
+        if removed_physicals or added_physicals:
+            self.idle_misses.clear()
+            self.idle_until.clear()
+        self.health.pop("topology", None)
+        self.failures.pop("topology", None)
+        self.retry_after.pop("topology", None)
+
+        # 1. Immediately evict unplugged USB/HID physicals (live + cached history).
+        states = (self.by_provider, self.health, self.last_poll, self._affinity,
+                  self.retry_after, self.failures, self.idle_misses, self.idle_until)
+        removed_usb_ids = set()
+        removed_readers = set()
+        if removed_physicals:
+            for state in states:
+                for key in list(state):
+                    if "|" in key and key.split("|", 1)[1] in removed_physicals:
+                        removed_readers.add(key)
+            for key in removed_readers:
+                removed_usb_ids.update(self.by_provider.get(key, {}).keys())
+            for dev_id, phys in list(self.physical_by_id.items()):
+                if phys in removed_physicals and self.provider_by_id.get(dev_id) not in SYSTEM_PROVIDERS:
+                    removed_usb_ids.add(dev_id)
+            self._evict_device_ids(removed_usb_ids)
+            for state in states:
+                for key in removed_readers:
+                    state.pop(key, None)
+            self._deferred.difference_update(removed_readers)
+            # Recompute _ambiguous_providers so removing the second receiver of a
+            # brand restores unambiguous routing for the remaining unit.
+            remaining_counts = Counter(k.split("|", 1)[0] for k in self.by_provider if "|" in k)
+            for prov in list(self._ambiguous_providers):
+                if remaining_counts.get(prov, 0) <= 1:
+                    self._ambiguous_providers.discard(prov)
+
+        # 2. Fast Bluetooth PnP disconnect check (~3 ms cfgmgr32, zero PowerShell).
+        bt_removed_ids = set()
+        if check_bluetooth:
+            tracked_bt = {
+                dev_id for dev_id in (set(self.by_provider.get("bluetooth", {})) | set(self.previous))
+                if self.provider_by_id.get(dev_id) == "bluetooth" or dev_id in self._bt_mac_by_id
+            }
+            if tracked_bt:
+                bt_state = self._fast_bt_pnp_state()
+                if isinstance(bt_state, dict):
+                    present_macs = bt_state.get("present_macs", set())
+                    status_ok_macs = bt_state.get("status_ok_macs", set())
+                    conn = bt_state.get("conn", {})
+                    for dev_id in tracked_bt:
+                        mac = self._bt_mac_by_id.get(dev_id)
+                        if not mac:
+                            continue
+                        entry = self.by_provider.get("bluetooth", {}).get(dev_id) or self.previous.get(dev_id) or {}
+                        if mac not in present_macs or (
+                            conn.get(mac) is False
+                            and (entry.get("kind") != "headset" or mac not in status_ok_macs)
+                        ):
+                            bt_removed_ids.add(dev_id)
+                        elif conn.get(mac) is False:
+                            # Protect audio headsets against transient K_CONN flicker:
+                            # clear poll cooldown so WinRT verifies promptly on next poll.
+                            self.last_poll.pop("bluetooth", None)
+                    if bt_removed_ids:
+                        self._evict_device_ids(bt_removed_ids)
+                        # Clear Bluetooth cooldown so a reconnected device is picked up
+                        # on the next poll instead of waiting out the 60-300s interval.
+                        self.last_poll.pop("bluetooth", None)
+
+        partial_count = 0
+        if (removed_usb_ids or bt_removed_ids) and progress and partial_count < MAX_PARTIALS:
+            partial_count += 1
+            progress(self._snapshot(request_id, generation, False))
+
+        # 3. Incrementally query ONLY newly arrived USB/HID physicals.
+        if added_physicals:
+            deadline = time.monotonic() + MAX_ROUND_SECONDS
+            pending, active = [], {}
+            added_groups = {g: groups[g] for g in added_physicals}
+            for provider_name in self.providers:
+                if provider_name in SYSTEM_PROVIDERS:
+                    continue
+                matches = []
+                for group_id, infos in added_groups.items():
+                    infos = self.device_pack.select_inventory(provider_name, infos)
+                    if not infos:
+                        continue
+                    vids = {d.get("vendor_id") for d in infos}
+                    if provider_name != "standard_hid" and not vids.intersection(self._provider_vids(provider_name)):
+                        continue
+                    if (provider_name in CANDIDATE_GATED_PROVIDERS
+                            and not recognized_candidate_count(provider_name, infos, self.device_pack)):
+                        continue
+                    matches.append((group_id, infos))
+                if matches:
+                    self.health.pop(provider_name, None)
+                    if len(matches) > 1 or any(k.startswith(provider_name + "|") for k in self.by_provider):
+                        self._ambiguous_providers.add(provider_name)
+                for group_id, infos in matches:
+                    key = provider_name + "|" + group_id
+                    if len(pending) + len(active) + int(self._bluetooth_slot is not None) >= MAX_READER_TASKS:
+                        self._failure(key, provider_name, "capacity_limit")
+                        continue
+                    seconds = 10 if provider_name == "lofree" else 12 if provider_name == "logitech" else 5 if provider_name == "standard_hid" else 7
+                    query_cmd = {"action": "query", "provider": provider_name, "physicalId": group_id, "inventory": infos}
+                    pending.append(("query", provider_name, group_id, query_cmd, seconds))
+            while pending or active:
+                if self._event_wakeup:
+                    self._wakeup.clear()
+                dispatchable_slots = [idx for idx in range(len(self.children)) if idx != self._bluetooth_slot]
+                if not dispatchable_slots and not active:
+                    for item in pending:
+                        self._deferred.add(item[1] + "|" + item[2])
+                    pending.clear()
+                    break
+                for item in list(pending):
+                    _action, name, physical, command, budget = item
+                    reader_key = name + "|" + physical
+                    if deadline - time.monotonic() < budget:
+                        pending.remove(item)
+                        self._deferred.add(reader_key)
+                        continue
+                    for child_slot in dispatchable_slots:
+                        if child_slot in active:
+                            continue
+                        if physical and any(v[2] == physical for v in active.values()):
+                            continue
+                        pending.remove(item)
+                        self._deferred.discard(reader_key)
+                        try:
+                            self.children[child_slot].start(self._reader_command(command), budget)
+                            self._affinity[reader_key] = child_slot
+                            active[child_slot] = item
+                        except IsolationError as error:
+                            self._failure(reader_key, name, error.code)
+                        break
+                for child_slot in list(active):
+                    item = active[child_slot]
+                    _action, name, physical, _command, _budget = item
+                    reader_key = name + "|" + physical
+                    try:
+                        result = self.children[child_slot].result()
+                        if result is None:
+                            continue
+                        active.pop(child_slot)
+                        raw = result.get("statuses", [])
+                        if not isinstance(raw, list) or len(raw) > MAX_DEVICES:
+                            raise IsolationError("invalid_response")
+                        statuses = [DeviceStatus(**value) for value in raw]
+                        if name == "families":
+                            self._merge_family_memory(result.get("familyMemory"))
+                        self._accept(reader_key, name, statuses, valid_time(result.get("checkedAtUtc")) or utcnow(), physical,
+                                     candidate_count=max(0, min(512, int(result.get("candidateCount", 0)))),
+                                     diagnostics=result.get("diagnostics", ()),
+                                     failure_code=result.get("failureCode", ""))
+                        if progress and partial_count < MAX_PARTIALS:
+                            partial_count += 1
+                            progress(self._snapshot(request_id, generation, False))
+                    except (IsolationError, TypeError, ValueError, AttributeError) as error:
+                        active.pop(child_slot, None)
+                        code = error.code if isinstance(error, IsolationError) else "invalid_response"
+                        self._failure(reader_key, name, code)
+                        if progress and partial_count < MAX_PARTIALS:
+                            partial_count += 1
+                            progress(self._snapshot(request_id, generation, False))
+                if time.monotonic() >= deadline:
+                    for child_slot, item in active.items():
+                        self.children[child_slot].close()
+                        self._failure(item[1] + "|" + item[2], item[1], "timeout")
+                    for item in pending:
+                        self._deferred.add(item[1] + "|" + item[2])
+                    break
+                if pending or active:
+                    self._wait_for_readers(self._next_reader_deadline(deadline, list(active)))
+        snap = self._snapshot(request_id, generation, unadapted_inventory=inventory)
+        snap["hotplug"] = {
+            "removed": len(removed_usb_ids),
+            "added": len(added_physicals),
+            "bluetoothRemoved": len(bt_removed_ids),
+        }
+        return snap
+
 
 def main():
     logging.getLogger("halo_battery").addHandler(logging.NullHandler())
@@ -1745,7 +2014,7 @@ def main():
                         result["generation"] = echo
                     print(json.dumps(result, ensure_ascii=True), flush=True)
                     continue
-                if action not in ("poll", "set_dpi", "ready"):
+                if action not in ("poll", "set_dpi", "ready", "hotplug_sync"):
                     continue
                 request_id, generation = command.get("requestId", 0), command.get("generation", 0)
                 if type(request_id) is not int or type(generation) is not int or min(request_id, generation) < 0:
@@ -1754,6 +2023,7 @@ def main():
                 physical = command.get("physicalId")
                 if (not valid_public_target(target) or not valid_public_target(physical)
                         or target is not None and physical is not None
+                        or action == "hotplug_sync" and (target is not None or physical is not None)
                         or "physicalId" in command and (physical is None or "deviceId" in command or action != "poll")):
                     continue
                 emit = lambda result: print(json.dumps(result, ensure_ascii=True), flush=True)
@@ -1763,6 +2033,12 @@ def main():
                 elif action == "set_dpi":
                     result = engine.set_dpi(target, command.get("dpi"), command.get("targetToken"),
                                             command.get("expectedDpi"), request_id, generation)
+                elif action == "hotplug_sync":
+                    raw_read_dpi = command.get("readDpi")
+                    raw_check_bt = command.get("checkBluetooth")
+                    result = engine.hotplug_sync(request_id=request_id, generation=generation, progress=emit,
+                                                 read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None,
+                                                 check_bluetooth=raw_check_bt if isinstance(raw_check_bt, bool) else True)
                 else:
                     raw_read_dpi = command.get("readDpi")
                     result = engine.poll(force=command.get("force") is True, device_id=target,
