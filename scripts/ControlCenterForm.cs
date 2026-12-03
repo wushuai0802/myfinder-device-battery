@@ -59,6 +59,15 @@ namespace AtkBatteryTray {
             if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad") return kind;
             return "power";
         }
+
+        // Resolve the nearest opaque ancestor surface color so g.Clear() on rounded WinForms controls never paints black corners when a wrapper panel is Transparent.
+        internal static Color OpaqueHostColor(Control control, Color fallback) {
+            for (var p = control != null ? control.Parent : null; p != null; p = p.Parent) {
+                if (p.BackColor.A == 255) return p.BackColor;
+            }
+            if (control != null && control.BackColor.A == 255) return control.BackColor;
+            return fallback.A == 255 ? fallback : SystemColors.Control;
+        }
     }
 
     internal static class ControlCenterIconLoader {
@@ -366,7 +375,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : BackColor;
+            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
             g.Clear(hostBg);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
@@ -524,7 +533,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = SurfaceColor.HasValue ? SurfaceColor.Value : (Parent != null ? Parent.BackColor : BackColor);
+            Color hostBg = SurfaceColor.HasValue && SurfaceColor.Value.A == 255 ? SurfaceColor.Value : ControlCenterTokens.OpaqueHostColor(this, palette.Card);
             g.Clear(hostBg);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
@@ -662,7 +671,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : palette.Card;
+            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
             g.Clear(hostBg);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
@@ -750,7 +759,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : BackColor;
+            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
             g.Clear(hostBg);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
@@ -1098,7 +1107,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : BackColor;
+            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
             DialogPaint.Background(this, e, hostBg);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
@@ -1238,7 +1247,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : palette.Card;
+            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
             DialogPaint.Background(this, e, hostBg);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
@@ -2435,7 +2444,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : BackColor;
+            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
             g.Clear(hostBg);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
@@ -5413,7 +5422,7 @@ namespace AtkBatteryTray {
                 : stableInstall
                     ? "当前：" + currentInstallDir + "（自动更新默认沿用此目录）"
                     : "当前：" + currentInstallDir + "（绿色模式 · 自动更新将打开发布页）";
-            var installBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = Color.Transparent, Margin = Padding.Empty, Padding = Padding.Empty };
+            var installBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
             var openDirBtn = CreateActionButton("打开目录", delegate {
                 try {
                     if (!String.IsNullOrWhiteSpace(currentInstallDir) && Directory.Exists(currentInstallDir)) {
@@ -5466,7 +5475,7 @@ namespace AtkBatteryTray {
             }
             installBtns.PerformLayout();
             var prefSize = installBtns.GetPreferredSize(Size.Empty);
-            installBtns.Size = new Size(Math.Max(S(100), prefSize.Width + S(4)), Math.Max(S(30), prefSize.Height));
+            installBtns.Size = new Size(Math.Max(S(100), prefSize.Width + S(4)), Math.Max(S(ControlCenterTokens.ButtonHeight), prefSize.Height));
             var installRow = CreateSettingRow("安装位置", installSubtitle, installBtns, true, true);
             installRow.Name = "InstallLocationSettingRow";
             string tipText = hasPendingMigration

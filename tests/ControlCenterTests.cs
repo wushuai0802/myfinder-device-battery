@@ -1208,6 +1208,19 @@ static class ControlCenterTests {
                 var chargeToggle = form.Controls.Find("ChargingNotifyToggle", true)[0] as ControlCenterToggle;
                 var threshSeg = form.Controls.Find("WarningThresholdSegments", true)[0];
                 Check(lowToggle != null && fullToggle != null && chargeToggle != null && threshSeg != null, "Reminders page renders all 3 notification toggles and threshold segments");
+
+                // Settings page install directory action buttons must have opaque parent background (no black rounded corners)
+                form.SelectPage(ControlCenterPage.Settings);
+                Application.DoEvents();
+                var openDirFound = form.Controls.Find("OpenInstallDirectoryButton", true);
+                Check(openDirFound.Length == 1 && openDirFound[0].Parent != null && openDirFound[0].Parent.BackColor.A == 255, "install directory buttons sit on opaque card surface without black corners");
+                using (var host = new Panel { BackColor = Color.White })
+                using (var trans = new Panel { BackColor = Color.Transparent })
+                using (var child = new Panel { BackColor = Color.Transparent }) {
+                    host.Controls.Add(trans);
+                    trans.Controls.Add(child);
+                    Check(ControlCenterTokens.OpaqueHostColor(child, Color.Gray) == Color.White, "OpaqueHostColor walks past Transparent wrapper to nearest opaque ancestor");
+                }
                 Check(threshSeg.Enabled == lowToggle.Checked, "threshold segments follow LowBatteryNotifyToggle enabled state");
                 lowToggle.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(lowToggle, new object[] { EventArgs.Empty });
                 Application.DoEvents();
