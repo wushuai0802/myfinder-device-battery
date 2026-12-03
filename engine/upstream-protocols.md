@@ -5110,4 +5110,13 @@ Independently restated protocol facts from `battery-hub/battery-hub@577c5991101a
   - In-process `cfgmgr32.dll` (`LOAD_LIBRARY_SEARCH_SYSTEM32`, `CM_Get_Device_ID_ListW` + `CM_Locate_DevNodeW` + `CM_Get_DevNode_PropertyW`) enumerates present Bluetooth PnP nodes and properties in ~3 ms without loading PowerShell `PnpDevice`/WMI/CIM modules, skipping `powershell.exe` entirely on hosts with zero Bluetooth devices and running a slim WinRT-only query when Bluetooth roots exist.
   - Adds read-only WinRT BLE GATT Battery Service (`0x180F` / `0x2A19` `BatteryLevel`) fallback strictly for already-`Connected` `BTHLE` devices missing `DEVPKEY_Bluetooth_Battery`, bounded by a 4.5 s total budget and excluded from the 2-second watcher heartbeat so sleeping devices are never woken.
 
+## Batch 12-03 User Hardware-Capture Protocols (LANGTU & BETOP KP20EB)
+
+Clean-room restatements of three real-hardware-verified protocols contributed via maintainer-supplied hardware capture archive (2026-12-03, Grade C, no third-party code copied):
+
+- **LANGTU 2.4G Wireless Keyboard (`1A2C:8FFF`, `#159/#192/#206/#296/#487/#1344`, `engine/families/builtin/langtu_keyboard.json`)**: `FF02:0002` unnumbered 65B in/out (64B payload via hidapi), read-only query `00 AA 55 CC 33 0E` returning `AA 55 CC 33 0E <percent@5>` (`1..100`, `00`=asleep, charging unknown). Real-hardware verified at `83%` on LANGTU T75 (`1A2C:8FFF`).
+- **LANGTU M8LED PRO Mouse (`B6A4:40C1`, `engine/providers/langtu_m8led.py` + `engine/topology.py`)**: derived from official web driver (`device.yxt-tech.com`) and real-hardware verified at `75%`; exact `FF01:0001` Feature report `0x06` (41B) proof, seed `GetFeature(0x06, 41)` sync read, one read-only `SetFeature` (`byte[3]=0x81`, rolling `byte[4]=seq`), 300ms settle, `GetFeature` decoding `byte[10] & 0x7F` (`1..100`, `0`=asleep, charging unknown).
+- **BETOP Kunpeng 20 EB (`20BC:5191`, `engine/providers/betop.py`)**: real-hardware verified at `69%` matching gamepad screen in plain `02 15` mode while online. `20DD:5191` is explicitly excluded (no reply and receiver fault on write), and `20BC:5191` enforces a read-only `XInputGetState` online gate before opening/writing so zero bytes are ever sent while the gamepad is powered off.
+
+
 

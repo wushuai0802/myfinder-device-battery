@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from dataclasses import replace
+import ctypes
 import math
 import re
 import time
@@ -19,6 +20,7 @@ import time
 import hid
 
 from . import hidlist
+from . import xinput as _xinput
 from .base import DeviceStatus, Provider
 
 BETOP_VIDS = (0x20BC, 0x20DD)
@@ -61,6 +63,9 @@ PIDS = {
     (0x20BC, 0x516E): "BETOP gamepad",
     (0x20BC, 0x516F): "BETOP gamepad",
     (0x20BC, 0x5170): "BETOP gamepad",
+    # 20BC:5191 (Kunpeng 20 EB, 2026-12-03 hardware-verified 69% plain mode while online).
+    # 20DD:5191 is intentionally excluded: hardware testing showed no reply and receiver fault on write.
+    (0x20BC, 0x5191): "BETOP Kunpeng 20 EB",
     (0x20DD, 0x5125): "BETOP Kunpeng 40",
     (0x20DD, 0x5126): "BETOP Kunpeng 20",
     (0x20DD, 0x5127): "BETOP Kunpeng 40",
@@ -106,8 +111,11 @@ BOTH_MODES = frozenset({0x5125, 0x5127})   # scrambled first, plain once if sile
 PLAIN_ONLY = frozenset({
     0x5158, 0x5159, 0x516F, 0x5170, 0x515B, 0x515C, 0x5163, 0x5164, 0x5165, 0x5166,
     0x5133, 0x5134, 0x5149, 0x514A, 0x5150, 0x5151, 0x5152, 0x5153, 0x512F, 0x5130,
-    0x515F, 0x5160, 0x516D, 0x516E,
+    0x515F, 0x5160, 0x516D, 0x516E, 0x5191,
 })
+# Hardware safety gate: 20BC:5191 must NOT be written when the gamepad is powered off
+# (only receiver present), so require a read-only XInput online slot before querying.
+XINPUT_GATED_PIDS = frozenset({0x5191})
 COLLECTIONS = ((0x00FF, 0x0003), (0xFF00, 0x0003))   # Windows order / HID spec order
 REPORT_ID = 0x02
 COMMAND = 0x15
@@ -217,14 +225,28 @@ def _device_name(info):
     return PIDS[(info["vendor_id"], info["product_id"])]
 
 
+def _xinput_any_connected() -> bool:
+    """Read-only check via System32 xinput1_4.dll whether any XInput gamepad slot is active."""
+    funcs = _xinput._load_functions()
+    if funcs is None:
+        return False
+    get_state, _ = funcs
+    for slot in range(4):
+        state = _xinput.XINPUT_STATE()
+        if get_state(slot, ctypes.byref(state)) == 0:
+            return True
+    return False
+
+
 class BetopProvider(Provider):
     name = "betop"
     kind = "gamepad"
     charging_known = True
 
-    def __init__(self):
+    def __init__(self, xinput_online=None):
         self._diag = []
         self._last = {}   # physical USB parent -> last measured DeviceStatus
+        self._xinput_online = xinput_online or _xinput_any_connected
 
     @staticmethod
     def _historical(status):
@@ -307,6 +329,9 @@ class BetopProvider(Provider):
             sizes = reports_proven(info)
             if sizes is None:
                 self._diag.append("numbered IN/OUT report 02 unproven: nothing sent")
+                continue
+            if info["product_id"] in XINPUT_GATED_PIDS and not self._xinput_online():
+                self._diag.append("gamepad offline (no active XInput slot): nothing sent")
                 continue
             dev = None
             try:

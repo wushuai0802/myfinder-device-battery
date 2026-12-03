@@ -182,7 +182,9 @@ class BetopTests(unittest.TestCase):
         self.assertEqual(sum(len(g) for g in groups), len(set().union(*groups)))
         self.assertEqual(set().union(*groups), {pid for _, pid in B.PIDS})
         self.assertEqual({vid for vid, _ in B.PIDS}, {0x20BC, 0x20DD})
-        self.assertEqual(len(B.PIDS), 2 * 36)
+        self.assertEqual(len(B.PIDS), 2 * 36 + 1)
+        self.assertIn((0x20BC, 0x5191), B.PIDS)
+        self.assertNotIn((0x20DD, 0x5191), B.PIDS)
         self.assertEqual(B.BOTH_MODES, {0x5125, 0x5127})
         for vid, pid in ((0x20BC, 0x5073), (0x20BC, 0x5075), (0x20DD, 0x5073), (0x20BC, 0x5000)):
             self.assertNotIn((vid, pid), B.PIDS)
@@ -236,7 +238,8 @@ class BetopTests(unittest.TestCase):
             with self.subTest(pid=pid), fixture(
                 plain_replies=[plain(40)], inventory=[entry(pid=pid)],
             ) as env:
-                self.assertEqual([s.level for s in P().poll()], [40])
+                provider = P(xinput_online=lambda: True) if pid in B.XINPUT_GATED_PIDS else P()
+                self.assertEqual([s.level for s in provider.poll()], [40])
                 self.assertEqual(env.bus.writes, [plain_request()])
         with fixture(scrambled_replies=[scrambled(40)], inventory=[entry(pid=0x5158)]) as env:
             self.assertEqual(P().poll(), [])

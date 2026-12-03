@@ -926,6 +926,17 @@ def discover(paths, excluded=(), *, full=False):
                 info.update(battery_caps(hid, data, caps))
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info[k] is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
+                    == (0xB6A4, 0x40C1, 0xFF01, 0x0001)):
+                from battery_hid import byte_report_sizes
+                sizes = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                info.update(feature_report_length=caps.feature, feature_report_sizes=sizes)
+                _descriptor_fallback(info, caps, ("feature",))
+                caps_complete = bool(
+                    caps.feature == 41
+                    and isinstance(info.get("feature_report_sizes"), dict)
+                    and info["feature_report_sizes"].get("6") == 41
+                )
             if (caps_complete and (attrs.vendor, attrs.product) == (0x05AC, 0x024F)
                     and info["product_string"] in ("2.4G Wireless Receiver", "MCHOSE 2.4G Wireless")
                     and (caps.page, caps.usage) in ((0xFF04, 0x0002), (0xFF02, 0x0002))):

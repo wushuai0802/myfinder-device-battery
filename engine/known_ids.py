@@ -70,6 +70,7 @@ TABLES = {
     "hyperx_flight_s": ("PIDS",),
     "hyperx_stinger_core": ("PIDS",),
     "hecate_g5max": ("PIDS",),
+    "langtu_m8led": ("PIDS",),
     "asus_azoth": ("PIDS",), "mchose_g3v2": ("PIDS",),
     "eweadn_x23": ("PIDS",), "eweadn_x87": ("PIDS",),
     "weikav_nut75": ("PIDS",), "veekos_shine60": ("PIDS",),
