@@ -1356,7 +1356,8 @@ def discover(paths, excluded=(), *, full=False):
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
                     (0x05AC, 0x024F, 0xFF60, 0x0061)
                     and (info["product_string"] == "F108Pro Dongle"
-                         or (info["product_string"] == "2.4G Dongle"
+                         or (info["product_string"] in (
+                                 "2.4G Dongle", "GS3104T-PRO 2.4G", "GS3108T-PRO 2.4G")
                              and info.get("interface_number") == 3))
                     and caps.input == caps.output == 33):
                 from battery_hid import battery_caps
@@ -1555,6 +1556,22 @@ def discover(paths, excluded=(), *, full=False):
                     and isinstance(info.get("input_report_sizes"), dict)
                     and 3 <= (info["input_report_sizes"].get("85") or 0) <= caps.input
                 )
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product) in ((0x093A, 0x522C), (0x093A, 0x622C))
+                    and (caps.page, caps.usage) == (0xFF05, 0x0001)
+                    and "incott" in str(info.get("product_string") or "").casefold()
+                    and 33 <= caps.input <= 65):
+                # Incott GHERO / G23 / G24 (093A:522C / 622C FF05:0001, #1517):
+                # prove passive 33B Input Report 0x09.
+                from battery_hid import byte_report_sizes
+                info["input_report_sizes"] = byte_report_sizes(
+                    hid, data, caps, 0, allow_fixed_usage=True)
+                _descriptor_fallback(info, caps, ("input",))
+                sizes = info.get("input_report_sizes")
+                caps_complete = bool(
+                    isinstance(sizes, dict)
+                    and sizes.get("9") == 33
+                    and 33 <= caps.input <= 65)
             if (caps_complete and info.get("input_report_sizes") is None
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0xA8A5, 0x2255, 0xFF01, 0x0010)
                     and caps.input == caps.output == 64):

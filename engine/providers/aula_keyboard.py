@@ -38,7 +38,13 @@ F108_VID = 0x05AC
 F108_PID = 0x024F
 F108_PRODUCT = "F108Pro Dongle"
 F108_GENERIC = "2.4G Dongle"
-F108_PRODUCTS = (F108_PRODUCT, F108_GENERIC)
+# Official GANSS GS3104T-PRO Driver 1.0.0.3 (DeviceDriver.exe 0x43581d + 0x44f4ef,
+# DSM318_108K_RGB_HFD64KC200, #1270/#1776) uses identical MI_03 FF60:0061 33B 20 01 query.
+GANSS_PRODUCTS = {
+    "GS3104T-PRO 2.4G": "GANSS GS3104T-PRO",
+    "GS3108T-PRO 2.4G": "GANSS GS3108T-PRO",
+}
+F108_PRODUCTS = (F108_PRODUCT, F108_GENERIC, *GANSS_PRODUCTS)
 F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
 
@@ -98,7 +104,10 @@ class AulaF108ProProvider(BatteryHidProvider):
     parse_reply = staticmethod(parse_f108_reply)
 
     def device_name(self, info):
-        if info.get("product_string") == F108_GENERIC:
+        product = info.get("product_string")
+        if product in GANSS_PRODUCTS:
+            return GANSS_PRODUCTS[product]
+        if product == F108_GENERIC:
             return F108_GENERIC_NAME
         return self.pids[info["product_id"]]
 
@@ -108,11 +117,12 @@ class AulaF108ProProvider(BatteryHidProvider):
             if i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
             and (i.get("usage_page"), i.get("usage")) == self.collection
         ]
-        if any(i.get("product_string") == F108_GENERIC for i in vendor_cols):
-            if any(i.get("product_string") != F108_GENERIC for i in vendor_cols):
+        if any(i.get("product_string") in (F108_GENERIC, *GANSS_PRODUCTS) for i in vendor_cols):
+            allowed_mi3 = (F108_GENERIC, *GANSS_PRODUCTS)
+            if any(i.get("product_string") not in allowed_mi3 for i in vendor_cols):
                 self._diag.append("unverified AULA F108 product: nothing sent")
                 return None
-            # Narrow generic "2.4G Dongle" candidates strictly to MI_03 before
+            # Narrow MI_03 Sonix/HFD candidates strictly to MI_03 before
             # candidate uniqueness check so MI_04 (65B) is excluded while
             # duplicate MI_03 collections (including unproven ones) still fail.
             infos = [
@@ -132,7 +142,7 @@ class AulaF108ProProvider(BatteryHidProvider):
         product = info.get("product_string")
         if product == F108_PRODUCT:
             return info
-        if product == F108_GENERIC:
+        if product == F108_GENERIC or product in GANSS_PRODUCTS:
             if type(info.get("interface_number")) is not int or info["interface_number"] != INTERFACE:
                 self._diag.append("unverified AULA F108 product: nothing sent")
                 return None

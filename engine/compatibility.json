@@ -85,13 +85,13 @@
     },
     {
       "provider": "aula_keyboard",
-      "name": "狼蛛 AULA F87ProV2 / MINI 60 HE PRO / F99 MAX / F108 Pro / 05AC:024F 通用 2.4G 键盘接收器",
+      "name": "狼蛛 AULA F87ProV2 / MINI 60 HE PRO / F99 MAX / F108 Pro / 高斯 GANSS GS3104T-PRO & GS3108T-PRO / 05AC:024F 通用 2.4G 键盘接收器",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/aula_keyboard.py",
-      "matchScope": "F87ProV2 与 MINI 60 HE PRO：仅0C45:FEFE / FF60:0061，精确产品名AULA F87ProV2D Dongle或MINI 60 HE PRO Dongle（忽略大小写以兼容MINI 60 HE Pro Dongle；与前行者X87的2.4G Dongle严格互斥）、先筛接口3排除同级MI_04 65字节集合、无编号报告33字节，读取AA 10 18 00状态页；MINI 60 HE PRO（PR #901，贡献者实机76%）仅单发一次0x10、不发0xA0双栈探测，且0%全零休眠帧不输出电量，充电未知。F99 MAX：仅05AC:024F / FF60:0061，产品名F99 MAX Dongle、唯一物理父设备、先筛接口3排除同级MI_04 65字节集合、输入输出report 0均为33字节；仅先后发送两包32字节GET_DEVICE_INFO，回复须完整，第二包回显结束标志/地址，首包自报固件0C45:800A后才取payload[17]电量与payload[18] chargeStatus；电量仅1..100，错误帧、全零、错误回显、未知身份、短帧、静默、重复集合或未证明报告均拒绝；不复用F87读取器，不发送危险命令；F99充电语义未作跨状态硬件验证。F108 Pro / 05AC:024F 通用接收器：使用 05AC:024F 与 FF60:0061，产品名须精确为 F108Pro Dongle 或 MI_03 的 2.4G Dongle（PR #1146 贡献者 Windows 11 实测 100%，中立显示名 2.4G 无线键盘（05AC:024F），排除 MI_04 65 字节集合），报告 0 双向 33 字节，回复校验和正确时显示 1–100%（C 级待本项目实机验证）",
+      "matchScope": "F87ProV2 与 MINI 60 HE PRO：仅0C45:FEFE / FF60:0061，精确产品名AULA F87ProV2D Dongle或MINI 60 HE PRO Dongle（忽略大小写以兼容MINI 60 HE Pro Dongle；与前行者X87的2.4G Dongle严格互斥）、先筛接口3排除同级MI_04 65字节集合、无编号报告33字节，读取AA 10 18 00状态页；MINI 60 HE PRO（PR #901，贡献者实机76%）仅单发一次0x10、不发0xA0双栈探测，且0%全零休眠帧不输出电量，充电未知。F99 MAX：仅05AC:024F / FF60:0061，产品名F99 MAX Dongle、唯一物理父设备、先筛接口3排除同级MI_04 65字节集合、输入输出report 0均为33字节；仅先后发送两包32字节GET_DEVICE_INFO，回复须完整，第二包回显结束标志/地址，首包自报固件0C45:800A后才取payload[17]电量与payload[18] chargeStatus；电量仅1..100，错误帧、全零、错误回显、未知身份、短帧、静默、重复集合或未证明报告均拒绝；不复用F87读取器，不发送危险命令；F99充电语义未作跨状态硬件验证。F108 Pro / GANSS GS3104T-PRO & GS3108T-PRO / 05AC:024F 通用接收器：使用 05AC:024F 与 FF60:0061，产品名须精确为 F108Pro Dongle 或 MI_03 的 2.4G Dongle / GS3104T-PRO 2.4G / GS3108T-PRO 2.4G（PR #1146 贡献者实测 100%；GANSS 官方 GS3104T-PRO 20250722 驱动静态反汇编 #1270/#1776 证实同款 MI_03 33B 20 01 只读帧与 reply[3] 1..100% 电量，排除 MI_04 65 字节集合），报告 0 双向 33 字节，回复校验和正确时显示 1–100%（C 级待本项目实机验证）",
       "reference": "engine/upstream-protocols.md#aula-f99-max-05ac024f-24-ghz-receiver"
     },
     {
@@ -1256,6 +1256,17 @@
       "source": "engine/providers/vgn_zhou.py",
       "matchScope": "VGN ZHOU / OMNISOUND 2.4G 接收器（372E:10BB，#1617/#1622/#1736/#1737），严格锁定已解析 pnp:usb 父设备及唯一经运行时描述符证明 Report 0x55（Output 64B 或 C-Media/Bolutek 64B 输出常量占位，且 Input 3..64B）的 000C:0001 控制集合（精确区分同设备普通媒体键集合）；只发送 V HUB 4.0.8 只读电量查询 55 65 01（64B，Windows 经白名单 HidD_SetOutputReport 发送并由 hid_guard 校验），解析 55 65 <0..100> 回复并拒绝自身回显，无充电证据（charging_known=False），C 级待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-03-beta10-night-triage-devices"
+    },
+    {
+      "provider": "incott",
+      "name": "因科特 Incott GHERO / G23 / G24 无线鼠标（093A:522C / 622C）",
+      "kinds": [
+        "mouse"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/incott.py",
+      "matchScope": "因科特 GHERO / G23 / G24 无线接收器（093A:522C / 622C，#1517），严格要求产品名包含 incott（排除共享 PixArt 093A:522C 的其他品牌鼠标）、已解析原生 USB 父设备、唯一 FF05:0001 集合及运行时描述符证明 Input Report 0x09 为 33 字节；零写入纯被动监听（hid_guard 与 AST 门禁双锁禁止任何写入），解析 Report 0x09 中 raw[2] 电量（1..100%，拒绝 0）与 raw[1] 充电状态（0 放电 / 1 充电），C 级待实机验证",
+      "reference": "engine/upstream-protocols.md#2026-12-04-v143-beta1-wave-3-official-driver-static-disassembly"
     }
   ],
   "observedUnsupported": [

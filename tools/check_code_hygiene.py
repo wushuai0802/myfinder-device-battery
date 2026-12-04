@@ -33,6 +33,7 @@ PASSIVE_READ_ONLY_PROVIDERS = frozenset({
     "jbl",
     "eweadn_x23",
     "sony_gamepad",
+    "incott",
 })
 
 CS_EMPTY_CATCH_RE = re.compile(r"catch\s*(?:\([^)]*\))?\s*\{\s*\}")
