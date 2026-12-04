@@ -60,6 +60,7 @@ TABLES = {
     "pmo_keyboard": ("PIDS",),
     "darmoshark_m3": ("PIDS",),
     "darkrim_headset": ("PIDS",),
+    "barracuda": ("PIDS",),
     "barracuda_x": ("PIDS",),
     "zhuaudio": ("PIDS",),
     "g3m": ("PIDS",), "eweadn": ("PIDS",), "flydigi": ("PIDS",),
@@ -100,7 +101,7 @@ TABLES = {
     "atk_mercury": ("PIDS",),
     "vgn_zhou": ("PIDS",),
 }
-SINGLE = {"am_infinity", "hyperx_alpha2", "barracuda"}
+SINGLE = {"am_infinity", "hyperx_alpha2"}
 # Receiver IDs shared by unrelated device models.
 SHARED_UNINDEXED = frozenset({(0x05AC, 0x024F), (0x093A, 0x522C), (0x36B0, 0x3002)})
 HELPERS = {"__init__", "base", "hidlist", "blackshark", "blackshark2020", "blackshark_hyperspeed",

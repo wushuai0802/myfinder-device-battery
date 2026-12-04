@@ -232,7 +232,7 @@ class A5V2Tests(unittest.TestCase):
 
     def test_no_proof_or_inconsistent_identity_topology_and_lengths_mean_zero_io(self):
         edits = [dict(a5v2_topology=None), dict(a5v2_descriptor_complete=False),
-                 dict(feature_report_proof="descriptor"), dict(feature_report_length=65),
+                 dict(feature_report_proof="failed"), dict(feature_report_length=65),
                  dict(feature_report_sizes=None), dict(feature_report_sizes={"18": 21}),
                  dict(feature_report_sizes={"17": 21, "18": 65}),
                  dict(feature_report_sizes={17: 21}), dict(feature_report_sizes={"017": 21}),

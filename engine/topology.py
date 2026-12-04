@@ -551,14 +551,28 @@ def discover(paths, excluded=(), *, full=False):
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
                     == (0x3837, 0x100C, 0xFF01, 0x0001)
                     and info["product_string"].strip() == "MCHOSE A5 V2 Ultra"):
-                # Exact candidate only: strict Feature (type 2) byte arrays,
-                # no fixed-Usage opt-in and no raw-descriptor fallback.
+                # RealTek MCHOSE V2 FF01:0001 declares Report 0x11 (21B) alongside optional
+                # Report 0x12 (65B) with fixed Usage; match K7 Ultra / A5 Ultra / 41E4:1102 (#1766/#1790).
                 from battery_hid import byte_report_sizes
-                sizes = byte_report_sizes(hid, data, caps, 2)
+                sizes = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
                 info.update(feature_report_length=caps.feature, feature_report_sizes=sizes)
-                caps_complete = bool(sizes and sizes.get("17") in (21, 65)
-                                     and sizes["17"] == max(sizes.values()) == caps.feature)
-                info["feature_report_proof"] = "caps" if caps_complete else "failed"
+                _descriptor_fallback(info, caps, ("feature",))
+                sizes = info.get("feature_report_sizes")
+                caps_complete = bool(
+                    isinstance(sizes, dict) and sizes
+                    and sizes.get("17") in (21, 65)
+                    and max(sizes.values()) == caps.feature)
+            if (attrs.vendor, attrs.product) == (0x3837, 0x100C):
+                info["a5v2_descriptor_complete"] = bool(caps_complete and info["usage_page"] and info["usage"])
+            if (caps_complete
+                    and (attrs.vendor, attrs.product) in ((0x3434, 0xD028), (0x3434, 0xD048))
+                    and (caps.page, caps.usage) == (0xFFC1, 0x0001)):
+                # Keychron Ultra-Link 8K (3434:D028, #1767) & M5 (3434:D048): prove Report 0xB3/0xB4 (64B) on FFC1:0001.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info.get(k) is not None
+                                    for k in ("input_report_sizes", "output_report_sizes"))
             if caps_complete and attrs.vendor == 0x054C and caps.page == 0xFF04:
                 from providers.sony_inzone import matches_collection, reports_proven
                 if matches_collection(info):
@@ -1003,9 +1017,11 @@ def discover(paths, excluded=(), *, full=False):
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))
                 caps_complete = bool(info["input_report_sizes"])
-            if caps_complete and (attrs.vendor, attrs.product) in ((0x373E, 0x0084), (0x373E, 0x0086)) and (caps.page, caps.usage) in (
+            if caps_complete and (attrs.vendor, attrs.product) in (
+                    (0x373E, 0x0032), (0x373E, 0x0033), (0x373E, 0x0054),
+                    (0x373E, 0x0084), (0x373E, 0x0086)) and (caps.page, caps.usage) in (
                     (0xFFA0, 0x0001), (0xFFFF, 0x0000), (0xFFFF, 0x0001)):
-                # Lunafury TYPE33EVO (0084) & PONG ZERO 8K (0086, #1445): prove Feature report sizes across all three collections.
+                # Lunafury LUNA33 (0032/0033, #1432), TYPE33EVO (0054/0084) & PONG ZERO 8K (0086, #1445): prove Feature report sizes across all three collections.
                 from battery_hid import byte_report_sizes
                 info["feature_report_length"] = caps.feature
                 info["feature_report_sizes"] = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
@@ -1236,8 +1252,6 @@ def discover(paths, excluded=(), *, full=False):
                 info.update(feature_report_length=caps.feature, feature_report_sizes=sizes)
                 _descriptor_fallback(info, caps, ("feature",))
                 caps_complete = info["feature_report_sizes"] is not None
-            if (attrs.vendor, attrs.product) == (0x3837, 0x100C):
-                info["a5v2_descriptor_complete"] = bool(caps_complete and info["usage_page"] and info["usage"])
             if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
                     (0x320F, 0x22BA, 0xFF1C, 0x0092),
                     (0x0C45, 0xFEFE, 0xFF60, 0x0061)):
