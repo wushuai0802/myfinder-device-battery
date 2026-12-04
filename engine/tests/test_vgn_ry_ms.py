@@ -251,7 +251,7 @@ class VgnRyMsTests(unittest.TestCase):
             entry(product_id=0x1004, interface_number=1,
                   path=br"\\?\hid#vid_391d&pid_1008&mi_01&col01#synthetic"),
             entry(product_id=0x1004, interface_number=1,
-                  path=br"\\?\hid#vid_391d&pid_1004&mi_01&col02#synthetic"),
+                  path=br"\\?\hid#vid_391d&pid_1004&mi_02&col01#synthetic"),
         ):
             with self.subTest(bad_entry=bad_entry["path"]), fixture([[0x00, 0x8A, 80] + [0] * 62], [bad_entry]) as bus:
                 self.assertEqual(P().poll(), [])

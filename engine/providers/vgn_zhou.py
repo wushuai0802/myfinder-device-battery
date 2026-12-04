@@ -24,6 +24,7 @@ import time
 from typing import Callable, Dict, List, Optional
 
 import hid_guard
+from battery_hid import report_proof_summary
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -81,15 +82,28 @@ def matches_collection(info: dict) -> bool:
 
 
 def reports_proven(info: dict) -> Optional[int]:
-    """Return proven input report length for Report ID 0x55 if IN/OUT are both proven."""
+    """Return proven input report length for Report ID 0x55 if IN/OUT are both proven.
+
+    Allows constant-only Output Report 0x55 (like C-Media/Bolutek headsets in #1127)
+    when Input 0x55 is descriptor-proven within 3..64B, OutputReportByteLength == 64,
+    and Windows HidP reports zero output button/value caps (output_constant_only=True).
+    """
     key = str(REPORT_ID)
     in_max = info.get("input_report_length")
     out_max = info.get("output_report_length")
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
-    if (type(out_max) is not int or out_max != OUTPUT_LENGTH
-            or not isinstance(out_sizes, dict)
-            or type(out_sizes.get(key)) is not int or out_sizes[key] != OUTPUT_LENGTH):
+    out_proven = (
+        type(out_max) is int
+        and out_max == OUTPUT_LENGTH
+        and (
+            (isinstance(out_sizes, dict)
+             and type(out_sizes.get(key)) is int
+             and out_sizes[key] == OUTPUT_LENGTH)
+            or (out_sizes is None and info.get("output_constant_only") is True)
+        )
+    )
+    if not out_proven:
         return None
     if (type(in_max) is not int or not MIN_INPUT_LENGTH <= in_max <= MAX_INPUT_LENGTH
             or not isinstance(in_sizes, dict)
@@ -275,7 +289,12 @@ class VgnZhouProvider(Provider):
                     proven.append((info, in_len))
             if len(proven) != 1:
                 if not proven:
-                    self._diag.append("VGN ZHOU Report 0x55 IN/OUT unproven: nothing sent")
+                    best = max(candidates, key=lambda c: int(c.get("output_report_length") or 0))
+                    self._diag.append(
+                        "report 55 length unproven"
+                        + report_proof_summary(best, "output", include_declared=True)
+                        + "; not opened"
+                    )
                 else:
                     self._diag.append("VGN ZHOU Report 0x55 collection ambiguous: nothing sent")
                 continue

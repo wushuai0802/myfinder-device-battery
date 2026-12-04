@@ -105,7 +105,7 @@ class A5UltraTests(unittest.TestCase):
 
         bad_edits = [
             dict(product_string="G3 Mouse"),
-            dict(product_string="MCHOSE G3 Ultra 8K"),
+            dict(product_string="G3 Mouse 1K"),
             dict(product_string="Realtek USB Device"),
             dict(product_string=""),
             dict(feature_report_sizes={"18": 65}),

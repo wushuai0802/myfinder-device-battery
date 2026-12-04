@@ -122,7 +122,7 @@ PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
 FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
     "rapoo", "rapoo_mt560", "rapoo_vt9", "rainyrt", "inphic", "ajazz_ak980", "aula_f87v2c",
     "moondrop", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se",
-    "cherry_mw5500", "lunafury", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
+    "cherry_mw5500", "lunafury", "vgn_ry_ms", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eweadn_x98_8k", "eightbitdo",
     "atk_mercury", "vgn_zhou", "xinput",
@@ -435,6 +435,9 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
                         continue
                     stripped = line.strip()
                     if stripped == "M HUB running; stepping aside":
+                        health_entry["diagnosticSummary"] = stripped
+                        break
+                    if stripped == "open failed on report 0x11":
                         health_entry["diagnosticSummary"] = stripped
                         break
                     if stripped.startswith("no fresh reply to 0x06 on report 0x11"):

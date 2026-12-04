@@ -662,6 +662,7 @@ def discover(paths, excluded=(), *, full=False):
             if caps_complete and attrs.vendor == 0x3837 and (
                     (attrs.product, info["product_string"], caps.page, caps.usage) in (
                         (0x1015, "MCHOSE G98 V3 2.4G", 0xFF80, 1),
+                        (0x1015, "MCHOSE K87 V3 2.4G", 0xFF80, 1),
                         (0x3033, "MCHOSE G87 V2 2.4G", 1, 0),
                         (0x3033, "MCHOSE G75 V2 2.4G", 1, 0))):
                 from mchose_keyboard_hid import keyboard_caps
@@ -1320,9 +1321,14 @@ def discover(paths, excluded=(), *, full=False):
                              0x3837, 0x1001, 0xFF01, 0x0001)
                          and info["product_string"].strip() == "MCHOSE K7 Ultra"
                          or (attrs.vendor, attrs.product, caps.page, caps.usage) == (
+                             0x41E4, 0x1102, 0xFF01, 0x0001)
+                         and info["product_string"].strip() == "MCHOSE A5 V2 Ultra"
+                         or (attrs.vendor, attrs.product, caps.page, caps.usage) == (
                              0x0BDA, 0x4762, 0xFF01, 0x0001)
                          and info["product_string"].strip().casefold() in (
-                             "a5 ultra", "mchose a5 ultra"))):
+                             "a5 ultra", "mchose a5 ultra",
+                             "g3 mouse 8k", "g3 mouse 4k",
+                             "mchose g3 ultra 8k", "mchose g3 ultra 4k"))):
                 from battery_hid import byte_report_sizes
                 sizes = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
                 info.update(feature_report_length=caps.feature, feature_report_sizes=sizes)
@@ -1514,13 +1520,24 @@ def discover(paths, excluded=(), *, full=False):
             if (caps_complete and info.get("input_report_sizes") is None
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x372E, 0x10BB, 0x000C, 0x0001)
                     and caps.output == 64 and 3 <= caps.input <= 64):
-                # VGN ZHOU / OMNISOUND (372E:10BB, #1617/#1622): prove Report 0x55 IN/OUT on 000C:0001.
+                # VGN ZHOU / OMNISOUND (372E:10BB, #1617/#1622/#1736/#1737): prove Report 0x55 IN/OUT
+                # (including constant-only Output 0x55 where HidP exposes ob=ov=0, matching atk_headset).
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
-                _descriptor_fallback(info, caps, ("input", "output"))
+                if (caps.output == 64 and caps.ob == 0 and caps.ov == 0
+                        and info.get("output_report_sizes") is None):
+                    info["output_constant_only"] = True
+                if (info.get("input_report_sizes") is None
+                        or (info.get("output_report_sizes") is None
+                            and info.get("output_constant_only") is not True)):
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                out_ok = (
+                    (isinstance(info.get("output_report_sizes"), dict)
+                     and info["output_report_sizes"].get("85") == 64)
+                    or info.get("output_constant_only") is True
+                )
                 caps_complete = bool(
-                    isinstance(info.get("output_report_sizes"), dict)
-                    and info["output_report_sizes"].get("85") == 64
+                    out_ok
                     and isinstance(info.get("input_report_sizes"), dict)
                     and 3 <= (info["input_report_sizes"].get("85") or 0) <= caps.input
                 )

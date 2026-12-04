@@ -219,11 +219,11 @@ class SonyGamepadProvider(Provider):
                 continue
             info = candidates[0]
             if not reports_proven(info):
-                report_id, report_bytes = expected_report(pid, transport)
+                report_id, _ = expected_report(pid, transport)
                 self._diag.append(
-                    f"Sony gamepad input report {report_id:02X}/{report_bytes} unproven"
+                    f"input report {report_id:02X} length unproven"
                     + report_proof_summary(info, "input", include_declared=True)
-                    + ": not opened"
+                    + "; not opened"
                 )
                 continue
             reading = self._listen(info["path"], pid, transport, info["input_report_length"])

@@ -5261,3 +5261,23 @@ All new Python readers use `hid_guard.open_device()` or `BatteryHidProvider` wit
 
 ### MCHOSE G9 PRO (`291D:385D`, `#1602`/`#1613`) diagnostic projection fix
 - Added `"接收器固件低于 0006，官方驱动也不支持电量"` to `_MCHOSE_HEADSET_REASONS` in `engine/diagnostics_projection.py` so older G9 PRO receivers report their concrete firmware floor instead of a blank `mchose_headset | unavailable |` status.
+
+
+## 2026-12-04 v1.4.3-beta.1 post-release triage fixes
+
+### MCHOSE V2 fallback & recognized diagnostics (`#1742`/`#1682`/`#1730`), A5 V2 Ultra `41E4:1102` (`#1693`), G3 Ultra `0BDA:4762` (`#1726`)
+- **V2 21B/65B retry & diagnostics (`engine/providers/mchose.py`, `engine/server.py`, `engine/diagnostics_projection.py`)**: Removed the premature `if idx == 0 and not io_error: break` exit in `_read_collection` so both 65B and 21B read-only Feature Report `0x11 0x06` lengths are tried when the first length returns zero/echo without raising `OSError` (zero `0x12 0x06` writes). Added `MEASURED_VID (0x5253)`, `LEGACY_3837_PIDS`, `A5_PIDS`, `G7_VID/PID`, `41E4:1102`, and extended `0BDA:4762` names to `server.recognized_candidate_count("mchose")` and projected `"open failed on report 0x11"` so `mchose` surfaces concrete diagnostics instead of silent `unsupported`.
+- **MCHOSE A5 V2 Ultra (`41E4:1102`, `#1693`, grade C)**: Archived official M HUB `main-DCRwBIvm.js` maps `"MCHOSE A5 V2 Ultra"` to `pids: ["4353", "4354", "4108"]` (`4354 = 0x1102`) on `vendorId: 0x41E4`, `usagePage: 0xFF01`, sharing the exact read-only Feature `0x11 0x06` (21B/65B) protocol as `3837:100C`. Strictly gated to exact `41E4:1102`, trimmed product name `"MCHOSE A5 V2 Ultra"`, resolved native `pnp:usb` parent, unique `FF01:0001`, and proven Feature `0x11` (all other `41E4` PIDs remain excluded).
+- **MCHOSE G3 Ultra 8K/4K (`0BDA:4762`, `#1726`, grade C)**: Archived official M HUB `main-DCRwBIvm.js` (`isG3Mouse`) blocks only exact `"G3 Mouse"` while mapping `"G3 Mouse 8K"` / `"G3 Mouse 4K"` to `MCHOSE G3 Ultra 8K` / `4K` on `0BDA:4762` `FF01:0001` Feature `0x11 0x06` with the same `pay[2:4] == 0x4762` self-check. Exact `"G3 Mouse"` remains strictly blocked.
+
+### MCHOSE K87 V3 2.4G (`3837:1015`, `#1683`, grade C)
+- Archived official M HUB `main-DCRwBIvm.js` (`isK87V3`) explicitly maps `3837:1015` with exact product string `"MCHOSE K87 V3 2.4G"` to the `"qhw"` keyboard protocol identical to `MCHOSE G98 V3 2.4G` (`FF80:0001`, bidirectional Report `0x4D`). Added `"MCHOSE K87 V3 2.4G": "MCHOSE K87 V3"` to `mchose_qhw_keyboard.py` and `topology.py`.
+
+### Logitech Bluetooth HID++ 2.0 transport label & BAS deduplication (`046D:B000..BFFF`, `#1723`)
+- `engine/providers/logitech.py` now sets `via="bluetooth"` for Bluetooth HID++ 2.0 PIDs (`0xB000..0xBFFF`) on both live and cached statuses.
+- `engine/server.py` adds `suppress_bluetooth_hidpp_duplicates()` to suppress redundant Windows `bluetooth` BAS cards when an online `logitech` Bluetooth HID++ reader reports the same device (matching model token overlap and bounded battery delta / unknown BAS level).
+
+### VGN ZHOU (`372E:10BB`, `#1736`/`#1737`), VGN ryMs wired `colNN` (`391D:1004`, `#1752`), Sony & LEOBOG diagnostics (`#1750`, `#1732`/`#1662`)
+- **VGN ZHOU (`engine/providers/vgn_zhou.py` + `engine/topology.py`)**: Real-hardware diagnostics (`#1736`/`#1737`) showed `output_report_sizes={}` because C-Media/Bolutek `000C:0001` exposes Report `0x55` output as a 64B constant-only array (`caps.output==64, ob==0, ov==0`, identical to `atk_headset.py`). Enabled `output_constant_only` proof in `topology.py` and `vgn_zhou.py` (still requiring proven Input `0x55`) and formatted bounded `report 55 length unproven` diagnostics.
+- **VGN ryMs wired (`engine/providers/vgn_ry_ms.py` + `engine/diagnostics_projection.py`)**: Real-hardware diagnostics (`#1752`) showed `391D:1004` `FFFF:0002` enumerating on `mi_01&col02` after `FFFF:0001`. Relaxed wired path check to `&mi_01&col[0-9a-f]{2}` while keeping `interface_number == 1`, unique `FFFF:0002`, and 65B Feature `0x00` proof; registered `vgn_ry_ms` in `FIXED_FIRST_DIAGNOSTIC_PROVIDERS`.
+- **Sony & LEOBOG diagnostics (`engine/providers/sony_gamepad.py`, `engine/providers/leobog_gm3.py`)**: Aligned `sony_gamepad` unproven diagnostic wording to `"input report XX length unproven..."` so `reader_health_summary` projects `in:01 unproven;declared=...` instead of a generic fallback (`#1750`); added privacy-safe structural framing flags (`len`, `rid_ok`, `cmd_ok`) in `leobog_gm3` when `258A:0138` returns a non-standard identity reply (`#1732`/`#1662`, zero raw device bytes/serials).

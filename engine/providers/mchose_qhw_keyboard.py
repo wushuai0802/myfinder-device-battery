@@ -30,6 +30,10 @@ class MchoseQhwKeyboardProvider(KeyboardProvider):
     name = "mchose_qhw_keyboard"
     pids = PIDS
     product = "MCHOSE G98 V3 2.4G"
+    products = {
+        "MCHOSE G98 V3 2.4G": "MCHOSE G98 V3",
+        "MCHOSE K87 V3 2.4G": "MCHOSE K87 V3",
+    }
     collection = (0xFF80, 1)
     input_id = output_id = 0x4D
     min_input, min_output = 11, 9
