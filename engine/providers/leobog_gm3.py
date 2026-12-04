@@ -207,7 +207,12 @@ class LeobogGm3Provider(Provider):
             id_raw = self._exchange(dev, CMD_IDENTITY, 0x01, 6)
             model_name = parse_identity(id_raw)
             if model_name is None:
-                self._diag.append("258A:0138 unverified model signature: stopped")
+                sig = parse_reply_payload(id_raw, CMD_IDENTITY, (0x01,), 6)
+                if sig is not None:
+                    sig_hex = "".join(f"{b:02X}" for b in sig)
+                    self._diag.append(f"258A:0138 unverified signature {sig_hex}")
+                else:
+                    self._diag.append("258A:0138 unverified model signature: stopped")
                 return None
             link_raw = self._exchange(dev, CMD_LINK, 0x00, 1)
             linked = parse_link_online(link_raw)

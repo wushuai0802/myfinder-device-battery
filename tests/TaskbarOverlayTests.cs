@@ -936,6 +936,52 @@ static class TaskbarOverlayTests {
         }
     }
 
+    static void SecondaryMonitorSelectionAndFullscreenResilience() {
+        var b = new AudioBindings();
+        Check(b.TaskbarOverlay.MonitorDeviceName == null, "MonitorDeviceName defaults to null (primary taskbar)");
+        b.TaskbarOverlay.MonitorDeviceName = "  \\\\.\\DISPLAY2  ";
+        b.TaskbarOverlay.Normalize();
+        Check(b.TaskbarOverlay.MonitorDeviceName == "\\\\.\\DISPLAY2", "MonitorDeviceName trims whitespace");
+        string monPath = Path.Combine(output, "taskbar-secondary-monitor.json");
+        DeviceSettings.SaveBindings(monPath, b);
+        var reloaded = DeviceSettings.LoadBindings(monPath);
+        Check(reloaded.TaskbarOverlay.MonitorDeviceName == "\\\\.\\DISPLAY2", "MonitorDeviceName survives SaveBindings/LoadBindings round-trip");
+
+        var blank = new TaskbarOverlaySettings { MonitorDeviceName = "   " };
+        blank.Normalize();
+        Check(blank.MonitorDeviceName == null, "Blank MonitorDeviceName normalizes to null");
+
+        // Secondary taskbar without TrayNotifyWnd stays visible while a D3D fullscreen game runs on primary (NotificationState=3)
+        var secondarySnap = new TaskbarEnvironmentSnapshot {
+            HasTaskbarWindow = true,
+            IsSecondaryTaskbar = true,
+            MonitorDeviceName = "\\\\.\\DISPLAY2",
+            TaskbarVisible = true,
+            AutoHideEnabled = false,
+            TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+            TaskbarRect = new Rectangle(1920, 1032, 1920, 48),
+            HasTrayNotifyRect = false,
+            PrimaryMonitorBounds = new Rectangle(1920, 0, 1920, 1080),
+            Obstruction = DisplayObstruction.None,
+            TaskbarCoveredByFullscreen = false,
+            NotificationState = 3, // QUNS_RUNNING_D3D_FULLSCREEN on primary monitor
+            OccupiedRects = new List<Rectangle>()
+        };
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 80, Fresh = true }
+        };
+        List<TaskbarOverlayRenderer.Item> fitted;
+        Size logicalSize, physicalSize;
+        var res = TaskbarOverlayEvaluator.EvaluateFittingItems(secondarySnap, items, true, false, 48f, 1f, 0, out fitted, out logicalSize, out physicalSize);
+        Check(res.CanDisplay, "Secondary taskbar stays visible when primary monitor runs D3D fullscreen game (NotificationState=3)");
+        Check(res.PhysicalLocation.X >= 1920 + 640 && res.PhysicalLocation.X + physicalSize.Width <= 3840, "Secondary taskbar overlay places inside secondary monitor bounds");
+
+        // Fullscreen covering the secondary monitor itself must STILL hide the secondary taskbar overlay
+        secondarySnap.TaskbarCoveredByFullscreen = true;
+        var resCovered = TaskbarOverlayEvaluator.EvaluateFittingItems(secondarySnap, items, true, false, 48f, 1f, 0, out fitted, out logicalSize, out physicalSize);
+        Check(!resCovered.CanDisplay && resCovered.StatusCode == "fullscreen_hidden", "Secondary taskbar hides when secondary monitor itself is covered by fullscreen");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -949,6 +995,7 @@ static class TaskbarOverlayTests {
         Run("Taskbar overlay controller lifecycle and recovery", LiveControllerLifecycleAndDegradation);
         Run("Taskbar overlay auto-recovery and diagnostics exposure", ControllerRecoveryAndDiagnosticsExposure);
         Run("Taskbar overlay 6-device capacity and narrow-space step-down", SixDeviceCapacityAndSpaceStepDown);
+        Run("Taskbar overlay secondary monitor selection and primary-game resilience", SecondaryMonitorSelectionAndFullscreenResilience);
         Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 

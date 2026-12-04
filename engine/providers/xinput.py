@@ -58,8 +58,13 @@ class XInputProvider(Provider):
 
     def __init__(self):
         self._functions = _load_functions()
+        self._diag = []
+
+    def diagnostics(self):
+        return list(self._diag)
 
     def poll(self):
+        self._diag = []
         if self._functions is None:
             return []
         get_state, get_battery = self._functions
@@ -70,6 +75,7 @@ class XInputProvider(Provider):
                 continue
             battery = XINPUT_BATTERY_INFORMATION()
             if get_battery(slot, BATTERY_DEVTYPE_GAMEPAD, ctypes.byref(battery)) != 0:
+                self._diag.append(f"slot {slot}: battery query failed")
                 continue
             if battery.BatteryType == BATTERY_TYPE_DISCONNECTED:
                 continue
@@ -79,6 +85,13 @@ class XInputProvider(Provider):
                 if tier is not None:
                     level, label = tier
                     approx = f"about {level}% ({label})"
+                else:
+                    self._diag.append(f"slot {slot}: invalid battery level 0x{battery.BatteryLevel:02X}")
+            else:
+                btype = ("WIRED" if battery.BatteryType == BATTERY_TYPE_WIRED
+                         else "UNKNOWN" if battery.BatteryType == BATTERY_TYPE_UNKNOWN
+                         else f"0x{battery.BatteryType:02X}")
+                self._diag.append(f"slot {slot}: battery_type={btype} (no battery)")
             # Wired, unknown types/levels have no percentage. Explicitly clear
             # any earlier wireless percentage for this slot in the manager.
             out.append(DeviceStatus(

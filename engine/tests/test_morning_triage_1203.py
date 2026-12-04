@@ -147,7 +147,8 @@ class LeobogGm3Tests(unittest.TestCase):
         statuses, diags, dev = self._poll([_gm3_info()], replies)
         self.assertEqual(statuses, [])
         self.assertEqual([frame[2] for frame in dev.sent], [0x05])
-        self.assertTrue(any("signature" in d for d in diags))
+        self.assertTrue(any("signature" in d and "040000000099" in d for d in diags))
+        self.assertLessEqual(len(diags[0]), 48)
 
     def test_unlinked_mouse_stops_without_battery_query(self):
         replies = [

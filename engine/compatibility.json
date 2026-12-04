@@ -195,13 +195,13 @@
     },
     {
       "provider": "zhuaudio",
-      "name": "竹林鸟 ZhuAudio ZG4（只读候选）",
+      "name": "竹林鸟 ZhuAudio ZG4",
       "kinds": [
         "headset"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/zhuaudio.py",
-      "matchScope": "仅3654:5055、产品全名ZhuAudio ZG4、MI04 / FF05:0001；同物理parent唯一FF05，caps逐报告证明输入CE/64与输出CD/64固定Usage字节数组；两个FF02不打开不回退；只读dongle02在线后读取FE属性07，完整FF帧及当前seq、CRC/LEN/分片严格校验，1至100且bit7为充电；0/短值/越界/ACK/旧seq/静默不生成读数；两阶段共2秒/32次读取，状态失败不占FE序号；FE未完成序号在当前实例内退休，后续可换可用seq重试，成功序号正常8bit回绕，仅256个均未决才停止；官方静态协议和用户原始descriptor，无目标实机回复；成功回绕旧重复帧/worker重建/缓存淘汰/冷启/采样新鲜度/共存及充电休眠未验，不把官网100%视为每轮新值；独立parent分别保留卡片",
+      "matchScope": "用户实机验证，#1498（1.4.2-beta.9 正常读取电量）；仅3654:5055、产品全名ZhuAudio ZG4、MI04 / FF05:0001；同物理parent唯一FF05，caps/descriptor逐报告证明输入CE/64与输出CD/64固定Usage字节数组；两个FF02不打开不回退；只读dongle02在线后读取FE属性07，完整FF帧及当前seq、CRC/LEN/分片严格校验，1至100且bit7为充电；0/短值/越界/ACK/旧seq/静默不生成读数；独立parent分别保留卡片",
       "reference": "docs/zhuaudio-zg4.md"
     },
     {

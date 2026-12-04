@@ -185,7 +185,7 @@ namespace AtkBatteryTray {
             new ControlCenterSearchSettingItem { Title = "外观主题与深浅色", Subtitle = "外观 · 跟随系统 / 浅色 / 深色与视觉风格", Keywords = "外观 主题 深色 浅色 暗黑 跟随系统 配色 theme dark light appearance zt wg", Page = ControlCenterPage.Appearance },
             new ControlCenterSearchSettingItem { Title = "微动效与流畅度", Subtitle = "外观 · 充电流光、充满打勾与减少动态效果", Keywords = "微动效 动画 充电流光 流畅 减少动态效果 animation micro motion wdx dh", Page = ControlCenterPage.Appearance },
             new ControlCenterSearchSettingItem { Title = "电量语义配色模式", Subtitle = "外观 · 极简中性色或红黄绿语义高亮", Keywords = "电量颜色 语义 配色 中性 色彩 semantic color", Page = ControlCenterPage.Appearance },
-            new ControlCenterSearchSettingItem { Title = "任务栏电量浮层", Subtitle = "显示位置 · 任务栏原生/点阵/圆环常驻电量", Keywords = "任务栏 浮层 常驻 原生 点阵 圆环 透明 taskbar overlay rwl fc", Page = ControlCenterPage.Placement },
+            new ControlCenterSearchSettingItem { Title = "任务栏电量浮层", Subtitle = "显示位置 · 任务栏原生/点阵/圆环常驻电量与多屏切换", Keywords = "任务栏 浮层 常驻 原生 点阵 圆环 透明 副屏 多屏 双屏 显示器 taskbar overlay monitor rwl fc", Page = ControlCenterPage.Placement },
             new ControlCenterSearchSettingItem { Title = "桌面小组件", Subtitle = "显示位置 · 胶囊/双环/贴边隐藏与鼠标穿透", Keywords = "桌面小组件 悬浮窗 贴边 隐藏 穿透 胶囊 双环 边缘条 widget desktop xzj", Page = ControlCenterPage.Placement },
             new ControlCenterSearchSettingItem { Title = "托盘图标与分组排序", Subtitle = "显示位置 · 托盘多图标与主图标固定设备", Keywords = "托盘 图标 任务栏图标 固定 分组 排序 tray icon tp", Page = ControlCenterPage.Placement },
             new ControlCenterSearchSettingItem { Title = "桌面透明皮肤插件", Subtitle = "桌面插件 · 10 套透明皮肤与独立运行开关", Keywords = "桌面插件 皮肤 透明皮肤 赛博 像素 极简 独立插件 skin plugin pf", Page = ControlCenterPage.DesktopPlugins },
@@ -6284,6 +6284,40 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.HideOfflineDevices = tbHideOffline.Checked; }, refreshPreview);
                 };
                 rows.Add(CreateSettingRow("仅显示在线设备", "外设断开或休眠后立即从任务栏隐藏，避免残留历史电量；重新连接后自动恢复", tbHideOffline, true));
+
+                {
+                    Screen[] screens = Screen.AllScreens ?? new Screen[0];
+                    var monLabels = new List<string> { "主屏任务栏" };
+                    var monValues = new List<string> { null };
+                    int secNum = 1;
+                    for (int si = 0; si < screens.Length && monLabels.Count < 4; si++) {
+                        if (screens[si] == null || screens[si].Primary) continue;
+                        monLabels.Add("副屏 " + secNum);
+                        monValues.Add(screens[si].DeviceName);
+                        secNum++;
+                    }
+                    int monSelected = 0;
+                    if (!String.IsNullOrWhiteSpace(tb.MonitorDeviceName)) {
+                        for (int mi = 1; mi < monValues.Count; mi++) {
+                            if (String.Equals(monValues[mi], tb.MonitorDeviceName, StringComparison.OrdinalIgnoreCase)) {
+                                monSelected = mi;
+                                break;
+                            }
+                        }
+                    }
+                    string monDesc = monLabels.Count > 1
+                        ? "支持固定显示在副屏任务栏，主屏全屏游戏时副屏电量仍保持可见（需系统开启多屏任务栏）"
+                        : "当前为单屏环境；连接副屏后可选择固定显示在副屏任务栏";
+                    var tbMonSeg = CreateSegmentedChoices(monLabels.ToArray(), monSelected, delegate(int idx) {
+                        string chosen = idx >= 0 && idx < monValues.Count ? monValues[idx] : null;
+                        UpdatePreference(delegate(AudioBindings p) {
+                            p.TaskbarOverlay.MonitorDeviceName = chosen;
+                            p.TaskbarOverlay.OffsetX = 0;
+                        });
+                    });
+                    tbMonSeg.Name = "TaskbarOverlayMonitorSegments";
+                    rows.Add(CreateSettingRow("显示屏幕", monDesc, tbMonSeg, true));
+                }
 
                 rows.Add(CreateSettingRow("位置偏移微调", "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调", CreateTaskbarOffsetStepper(tb.OffsetX), true, false, 300));
 

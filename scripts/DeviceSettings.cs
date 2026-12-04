@@ -90,6 +90,7 @@ namespace AtkBattery {
         [DataMember(Order=4)] public bool HideOfflineDevices = true;
         [DataMember(Order=5)] public string SurfaceMode = "auto_blend";
         [DataMember(Order=6)] public int OpacityPercent = 100;
+        [DataMember(Order=7, EmitDefaultValue=false)] public string MonitorDeviceName;
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;
         }
@@ -99,6 +100,11 @@ namespace AtkBattery {
             OffsetX=Math.Max(-1200,Math.Min(0,OffsetX));
             SurfaceMode=AtkBatteryTray.BackdropColorSampler.NormalizeSurfaceMode(SurfaceMode);
             OpacityPercent=Math.Max(0,Math.Min(100,OpacityPercent));
+            if(String.IsNullOrWhiteSpace(MonitorDeviceName))MonitorDeviceName=null;
+            else {
+                MonitorDeviceName=MonitorDeviceName.Trim();
+                if(MonitorDeviceName.Length>128)MonitorDeviceName=MonitorDeviceName.Substring(0,128);
+            }
         }
     }
     [DataContract]

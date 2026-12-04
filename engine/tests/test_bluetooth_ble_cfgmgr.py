@@ -126,6 +126,8 @@ class BluetoothBleGattAndCfgmgrTests(unittest.TestCase):
         self.assertIn("if ($allowGatt -and $r.le -and $conn -and (-not $r.hasBat))", bt.PS_WINRT_COMMON)
         self.assertIn("GattServiceUuids]::Battery", bt.PS_WINRT_COMMON)
         self.assertIn("GattCharacteristicUuids]::BatteryLevel", bt.PS_WINRT_COMMON)
+        self.assertIn("BluetoothCacheMode]::Uncached", bt.PS_WINRT_COMMON)
+        self.assertIn("BluetoothCacheMode]::Cached", bt.PS_WINRT_COMMON)
 
 
 if __name__ == "__main__":

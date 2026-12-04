@@ -78,12 +78,19 @@ class XInputTests(unittest.TestCase):
         for battery_type, level in ((1, 0), (1, 3), (0xFF, 3), (7, 3), (2, 4), (3, 0xFF)):
             with self.subTest(battery_type=battery_type, level=level), \
                     xinput_fixture({0: (battery_type, level)}):
-                status, = X.XInputProvider().poll()
+                provider = X.XInputProvider()
+                status, = provider.poll()
                 self.assertIsNone(status.level)
                 self.assertEqual(status.approx, "")
                 self.assertTrue(status.level_unavailable)
                 self.assertTrue(status.online)
                 self.assertFalse(status.charging_known)
+                self.assertEqual(len(provider.diagnostics()), 1)
+                self.assertLessEqual(len(provider.diagnostics()[0]), 48)
+                if battery_type == 1:
+                    self.assertIn("WIRED", provider.diagnostics()[0])
+                elif battery_type == 0xFF:
+                    self.assertIn("UNKNOWN", provider.diagnostics()[0])
 
     def test_state_failure_and_disconnected_battery_are_omitted(self):
         with xinput_fixture({0: (3, 3), 1: (0, 3)}, state_errors={0: 1167}) as (dll, _):
