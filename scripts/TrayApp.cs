@@ -686,13 +686,21 @@ namespace AtkBatteryTray {
             if(disposingPopup||Disposing||IsDisposed||!animation.Enabled)return;
             bool reduced=PopupPages.Reduced;
             float progress=reduced?1:Math.Min(1f,elapsedMs/motionDurationMs);
-            float eased=1f-(float)Math.Pow(1f-progress,3);
+            float eased;
+            if(!reduced&&motionTarget>motionStart&&SharedMotionDriver.MotionEnabled){
+                float rawSpring=SpringChannel.EvaluateStepResponse(elapsedMs/1000f,SpringParams.PopupOpen);
+                float endSpring=Math.Max(0.85f,SpringChannel.EvaluateStepResponse(motionDurationMs/1000f,SpringParams.PopupOpen));
+                eased=progress>=1f?1f:Math.Max(0f,Math.Min(1.03f,rawSpring/endSpring));
+            }else{
+                eased=1f-(float)Math.Pow(1f-progress,3);
+            }
             animationProgress=motionStart+(motionTarget-motionStart)*eased;
             if(batteryOpening){batteryProgress=VisualDesign.BatteryOpeningProgress(elapsedMs,reduced);if(batteryProgress>=1)batteryOpening=false;}
             if(progress>=1f){animationProgress=motionTarget;if(!batteryOpening){animation.Stop();motionClock.Stop();}}
             if(animationProgress<=0f&&closing){Hide();Dispose();return;}
-            PositionForSize((int)Math.Round((1-animationProgress)*6));frameAlpha=(byte)Math.Round(3+252*animationProgress);
-            if(!layeredRendering)Opacity=.01+.99*animationProgress;
+            float alphaT=Math.Max(0f,Math.Min(1f,animationProgress));
+            PositionForSize((int)Math.Round((1-animationProgress)*6));frameAlpha=(byte)Math.Round(3+252*alphaT);
+            if(!layeredRendering)Opacity=.01+.99*alphaT;
             Invalidate();
         }
         protected override void Dispose(bool disposing) {
