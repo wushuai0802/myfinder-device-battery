@@ -1885,6 +1885,30 @@ static class ControlCenterTests {
             restorePref.HideTrayIcon = false;
             f.Owner.SavePreferences(restorePref);
 
+            // 10. Settings page shows CloudMirrorDownloadButton only when GitHub update check fails
+            form.SelectPage(ControlCenterPage.Settings);
+            Application.DoEvents();
+            Check(FindByName(form, "CloudMirrorDownloadButton") == null, "Settings page hides cloud mirror button when GitHub update status is healthy");
+            var updatesField = typeof(TrayContext).GetField("updates", BindingFlags.Instance | BindingFlags.NonPublic);
+            var prevUpdates = updatesField.GetValue(f.Owner);
+            using (var dispatchHost = new Control())
+            using (var failedCtrl = new UpdateController(dispatchHost, delegate { }, delegate(string t, string m, bool b) { }, null, Path.Combine(output, "cc-cloud-mirror-data"), null, false)) {
+                try {
+                    typeof(UpdateController).GetField("status", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(failedCtrl, "连接 GitHub 失败，可手动重试");
+                    updatesField.SetValue(f.Owner, failedCtrl);
+                    form.SelectPage(ControlCenterPage.Devices);
+                    form.SelectPage(ControlCenterPage.Settings);
+                    Application.DoEvents();
+                    var cloudBtn = FindByName(form, "CloudMirrorDownloadButton");
+                    Check(cloudBtn != null && cloudBtn.Enabled, "Settings page shows CloudMirrorDownloadButton when GitHub check fails");
+                } finally {
+                    updatesField.SetValue(f.Owner, prevUpdates);
+                    form.SelectPage(ControlCenterPage.Devices);
+                    form.SelectPage(ControlCenterPage.Settings);
+                    Application.DoEvents();
+                }
+            }
+
             form.Close();
             Application.DoEvents();
         }
