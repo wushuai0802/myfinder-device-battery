@@ -438,11 +438,13 @@ namespace AtkBatteryTray {
             owner.ExportAdaptationEvidenceFromHost(this, delegate(string msg) {
                 if (!IsDisposed) Notice(msg);
             }, delegate {
+                string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                 using (var dialog = new SaveFileDialog {
                     Title = "导出适配资料",
                     Filter = "接口资料 (*.txt)|*.txt",
                     DefaultExt = "txt",
                     FileName = "myfinder-hid-inventory.txt",
+                    InitialDirectory = (!String.IsNullOrWhiteSpace(desktopDir) && Directory.Exists(desktopDir)) ? desktopDir : "",
                     RestoreDirectory = true
                 }) {
                     ignoreDeactivate = true;
@@ -929,20 +931,23 @@ namespace AtkBatteryTray {
                 if (chooseTargetPath != null) {
                     target = chooseTargetPath();
                 } else {
+                    string desktopDir = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
                     using (var dialog = new SaveFileDialog {
                         Title = "导出适配资料",
                         Filter = "接口资料 (*.txt)|*.txt",
                         DefaultExt = "txt",
                         FileName = "myfinder-hid-inventory.txt",
+                        InitialDirectory = (!String.IsNullOrWhiteSpace(desktopDir) && Directory.Exists(desktopDir)) ? desktopDir : "",
                         RestoreDirectory = true
                     }) {
                         target = dialog.ShowDialog(parent) == DialogResult.OK ? dialog.FileName : null;
                     }
                 }
                 if (disposed || String.IsNullOrWhiteSpace(target)) return;
+                string root;
                 ProcessStartInfo start;
                 try {
-                    string root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, ".."));
+                    root = AdaptationEvidence.ResolveInstallRoot(AppDomain.CurrentDomain.BaseDirectory);
                     start = AdaptationEvidence.CreateStartInfo(root, DeviceSettings.DataDirectory, target);
                 } catch (FileNotFoundException) {
                     if (notify != null) notify("导出工具不可用，请检查程序文件是否完整。");
@@ -955,14 +960,22 @@ namespace AtkBatteryTray {
                 }
                 if (controlCenter != null) controlCenter.NotifyDataChanged();
                 if (notify != null) notify("正在导出接口资料…");
-                Func<ProcessStartInfo, bool> runner = exportRunner ?? AdaptationEvidence.Export;
                 started = true;
                 ThreadPool.QueueUserWorkItem(delegate {
-                    bool success = false;
+                    string message = "导出失败，请检查保存位置后重试。";
                     try {
-                        success = runner(start);
-                    } catch (Exception) {
-                        success = false;
+                        if (exportRunner != null) {
+                            bool ok = exportRunner(start);
+                            message = ok ? "已保存接口资料，请手动附到对应反馈。" : "导出失败，请检查保存位置后重试。";
+                        } else {
+                            var result = AdaptationEvidence.ExportDetailed(start, root, target);
+                            message = result != null && !String.IsNullOrWhiteSpace(result.UserMessage)
+                                ? result.UserMessage
+                                : (result != null && result.Succeeded ? "已保存接口资料，请手动附到对应反馈。" : "导出失败，请检查保存位置后重试。");
+                        }
+                    } catch (Exception ex) {
+                        SafeDiagnostic.Transition("adaptation_export", "runner_exception_" + ex.GetType().Name);
+                        message = "导出失败，请检查保存位置后重试。";
                     }
                     if (disposed) return;
                     try {
@@ -972,7 +985,7 @@ namespace AtkBatteryTray {
                             if (controlCenter != null) controlCenter.NotifyDataChanged();
                             if (notify != null) {
                                 try {
-                                    notify(success ? "已保存接口资料，请手动附到对应反馈。" : "导出失败，请检查保存位置后重试。");
+                                    notify(message);
                                 } catch (Exception ex) {
                                     if (!(ex is ObjectDisposedException || ex is InvalidOperationException)) throw;
                                     SafeDiagnostic.Transition("adaptation_export", "host_closed");

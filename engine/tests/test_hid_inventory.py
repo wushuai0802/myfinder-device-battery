@@ -226,3 +226,77 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(parsed["omitted"], 2)
         self.assertEqual(parsed["interfaces"][0]["vid"], "3554")
         self.assertEqual(parsed["interfaces"][0]["up"], "FF02")
+
+    def test_clean_field_strips_unpaired_utf16_surrogates_for_utf8_save(self):
+        dirty = "Keyboard \ud83d\u0007 Pro"
+        cleaned = inventory.clean_field(dirty)
+        self.assertEqual(cleaned, "Keyboard    Pro")
+        with tempfile.TemporaryDirectory(prefix="inventory-surrogate-") as temp:
+            target = Path(temp) / "out.txt"
+            inventory.save_inventory(target, {"schema": 1, "interfaces": [{"product": cleaned}]})
+            loaded = json.loads(target.read_text(encoding="utf-8"))
+            self.assertEqual(loaded["interfaces"][0]["product"], "Keyboard    Pro")
+
+    def test_paths_skips_single_broken_interface_and_keeps_valid_ones(self):
+        api = inventory.WindowsInventory.__new__(inventory.WindowsInventory)
+        expected_path_bytes = (len(PATH) + 1) * c.sizeof(c.c_wchar)
+        header_bytes = c.sizeof(inventory.DWORD)
+        calls = {"index": 0}
+
+        def enum(_list, _info, _guid, index, _iface):
+            calls["index"] = index
+            return index in (0, 1)
+
+        def detail(_list, _iface, buffer, size, required, _info):
+            if calls["index"] == 0:
+                if buffer is None:
+                    required._obj.value = 0
+                return False
+            if buffer is None:
+                required._obj.value = header_bytes + expected_path_bytes
+                return False
+            c.memmove(c.addressof(buffer) + header_bytes, c.create_unicode_buffer(PATH), expected_path_bytes)
+            return True
+
+        api.setup = SimpleNamespace(
+            SetupDiGetClassDevsW=Mock(return_value=11),
+            SetupDiEnumDeviceInterfaces=enum,
+            SetupDiGetDeviceInterfaceDetailW=detail,
+            SetupDiDestroyDeviceInfoList=Mock(),
+        )
+        with patch.object(c, "get_last_error", return_value=259, create=True):
+            self.assertEqual(list(api.paths()), [PATH])
+
+    def test_describe_marks_product_timeout_without_hanging(self):
+        api = inventory.WindowsInventory.__new__(inventory.WindowsInventory)
+        api.kernel = SimpleNamespace(CreateFileW=Mock(return_value=19), CloseHandle=Mock())
+
+        def attrs(_handle, ptr):
+            ptr._obj.vid, ptr._obj.pid, ptr._obj.version = 0x1234, 0xABCD, 0x0001
+            return True
+
+        api.hid = SimpleNamespace(
+            HidD_GetAttributes=attrs,
+            HidD_GetProductString=Mock(),
+            HidD_GetManufacturerString=Mock(),
+            HidD_GetPreparsedData=Mock(return_value=False),
+        )
+        with patch.object(inventory.WindowsInventory, "_read_hid_string", return_value=(None, True)):
+            row = api.describe(PATH, inventory.path_fields(PATH))
+        self.assertIn("product_timeout", row["errors"])
+        api.kernel.CloseHandle.assert_not_called()
+
+    def test_resolve_data_directory_handles_missing_localappdata(self):
+        with patch.dict("os.environ", {}, clear=True):
+            resolved = inventory.resolve_data_directory()
+            if resolved is not None:
+                self.assertEqual(resolved.name, "MyFinderDeviceBattery")
+        with patch.dict("os.environ", {"USERPROFILE": "/tmp/user-home"}, clear=True):
+            resolved_home = inventory.resolve_data_directory()
+            self.assertIsNotNone(resolved_home)
+            self.assertEqual(resolved_home.name, "MyFinderDeviceBattery")
+        with patch.dict("os.environ", {"LOCALAPPDATA": "/tmp/local", "MYFINDER_DATA_DIR": "/tmp/custom-myfinder"}, clear=True):
+            dirs = inventory.resolve_data_directories()
+            self.assertEqual(len(dirs), 2)
+            self.assertEqual(dirs[0], Path("/tmp/local") / "MyFinderDeviceBattery")
+            self.assertEqual(dirs[1], Path("/tmp/custom-myfinder"))
