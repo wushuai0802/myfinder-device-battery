@@ -159,6 +159,30 @@ namespace AtkBatteryTray {
             return "auto_blend";
         }
 
+        internal static string NormalizeHexColor(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return null;
+            string s = raw.Trim();
+            if (s.StartsWith("#", StringComparison.Ordinal)) s = s.Substring(1);
+            if (s.Length != 6) return null;
+            for (int i = 0; i < 6; i++) {
+                char c = s[i];
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!ok) return null;
+            }
+            return "#" + s.ToUpperInvariant();
+        }
+
+        internal static bool TryParseHexColor(string raw, out Color color) {
+            color = Color.Empty;
+            string norm = NormalizeHexColor(raw);
+            if (norm == null) return false;
+            int r = Convert.ToInt32(norm.Substring(1, 2), 16);
+            int g = Convert.ToInt32(norm.Substring(3, 2), 16);
+            int b = Convert.ToInt32(norm.Substring(5, 2), 16);
+            color = Color.FromArgb(255, r, g, b);
+            return true;
+        }
+
         internal static double LinearizeChannel(byte channel) {
             double s = channel / 255.0;
             return s <= 0.03928 ? (s / 12.92) : Math.Pow((s + 0.055) / 1.055, 2.4);
@@ -228,6 +252,10 @@ namespace AtkBatteryTray {
         }
 
         internal static SurfaceBlendColors ComputeBlendedPlate(BackdropSample sample, string surfaceMode, int cardOpacityPercent, bool highContrast) {
+            return ComputeBlendedPlate(sample, surfaceMode, cardOpacityPercent, highContrast, null);
+        }
+
+        internal static SurfaceBlendColors ComputeBlendedPlate(BackdropSample sample, string surfaceMode, int cardOpacityPercent, bool highContrast, string customBgHex) {
             if (highContrast) {
                 return new SurfaceBlendColors {
                     PlateFill = SystemColors.Window,
@@ -241,6 +269,8 @@ namespace AtkBatteryTray {
             BackdropSample effective = sample ?? FromSolidColor(Color.FromArgb(24, 25, 29));
             string mode = NormalizeSurfaceMode(surfaceMode);
             int clampedOpacity = Math.Max(0, Math.Min(100, cardOpacityPercent));
+            Color customBg;
+            bool hasCustomBg = TryParseHexColor(customBgHex, out customBg);
 
             if (mode == "transparent") {
                 bool darkInk = !effective.IsDarkBackdrop;
@@ -261,10 +291,14 @@ namespace AtkBatteryTray {
             }
 
             if (mode == "card") {
-                bool darkSurface = effective.IsDarkBackdrop;
-                Color cardBase = darkSurface ? Color.FromArgb(35, 37, 43) : Color.FromArgb(255, 255, 255);
+                bool darkSurface = hasCustomBg
+                    ? ComputeRelativeLuminance(customBg) < DarkLuminanceThreshold
+                    : effective.IsDarkBackdrop;
+                Color cardBase = hasCustomBg
+                    ? customBg
+                    : (darkSurface ? Color.FromArgb(35, 37, 43) : Color.FromArgb(255, 255, 255));
                 if (clampedOpacity <= 0) {
-                    return ComputeBlendedPlate(effective, "transparent", 0, false);
+                    return ComputeBlendedPlate(effective, "transparent", 0, false, null);
                 }
                 int alpha = (int)Math.Round(255.0 * clampedOpacity / 100.0);
                 // Effective composite background color over the sampled backdrop
@@ -290,10 +324,14 @@ namespace AtkBatteryTray {
 
             // Default: auto_blend — harmonious translucent plate slightly elevated from sampled backdrop
             Color avg = effective.AverageColor;
-            Color tintTarget = effective.IsDarkBackdrop
-                ? Color.FromArgb(255, Math.Min(255, avg.R + 24), Math.Min(255, avg.G + 26), Math.Min(255, avg.B + 32))
-                : Color.FromArgb(255, Math.Min(255, avg.R + 18), Math.Min(255, avg.G + 18), Math.Min(255, avg.B + 20));
-            int blendAlpha = effective.IsHighVariance ? 148 : (effective.IsDarkBackdrop ? 124 : 132);
+            Color tintTarget = hasCustomBg
+                ? customBg
+                : (effective.IsDarkBackdrop
+                    ? Color.FromArgb(255, Math.Min(255, avg.R + 24), Math.Min(255, avg.G + 26), Math.Min(255, avg.B + 32))
+                    : Color.FromArgb(255, Math.Min(255, avg.R + 18), Math.Min(255, avg.G + 18), Math.Min(255, avg.B + 20)));
+            int blendAlpha = hasCustomBg
+                ? (effective.IsHighVariance ? 204 : 184)
+                : (effective.IsHighVariance ? 148 : (effective.IsDarkBackdrop ? 124 : 132));
             double ba = blendAlpha / 255.0;
             Color comp = Color.FromArgb(255,
                 (int)Math.Round(tintTarget.R * ba + avg.R * (1.0 - ba)),
@@ -305,7 +343,7 @@ namespace AtkBatteryTray {
                 PlateBorder = autoDarkInk ? Color.FromArgb(36, 15, 23, 42) : Color.FromArgb(40, 255, 255, 255),
                 TopRim = autoDarkInk ? Color.FromArgb(165, 255, 255, 255) : Color.FromArgb(26, 255, 255, 255),
                 DarkInk = autoDarkInk,
-                NeedsTextScrim = effective.IsHighVariance,
+                NeedsTextScrim = !hasCustomBg && effective.IsHighVariance,
                 ScrimColor = autoDarkInk ? Color.FromArgb(128, 255, 255, 255) : Color.FromArgb(140, 10, 12, 16)
             };
         }

@@ -717,13 +717,17 @@ namespace AtkBatteryTray {
             int opacityPercent,
             double nowMs,
             float spotP,
-            float eventT) {
+            float eventT,
+            string customBgHex = null,
+            string customTextHex = null) {
             string s = MicroAnimationEngine.NormalizeStyle(style);
             string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticMode);
-            SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast);
+            SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
             bool darkInk = blend.DarkInk;
             var pal = MicroAnimPalette.For(!darkInk);
             Color chInk = MicroAnimationEngine.ChargeInk(pal, semMode, !darkInk);
+            Color customFg = Color.Empty;
+            bool hasCustomFg = !VisualDesign.HighContrast && BackdropColorSampler.TryParseHexColor(customTextHex, out customFg);
 
             bool settled = !IsAnimating && spotP <= 0.001f;
             float rad = MicroAnimationEngine.PillRadiusForStyle(s);
@@ -738,7 +742,8 @@ namespace AtkBatteryTray {
             MicroAnimationEngine.DrawPrecisionSurface(g, bounds.X, bounds.Y, bounds.Width, bounds.Height, rad, blend.PlateFill, pillBorder, blend.TopRim, settled);
 
             if (slots.Count == 0) {
-                CompactRenderer.DrawLabel(g, "外设 —", new RectangleF(bounds.X + 4f, bounds.Y, Math.Max(8f, bounds.Width - 8f), bounds.Height), 11.5f, false, pal.Muted, StringAlignment.Center);
+                Color emptyFg = hasCustomFg ? MicroAnimationEngine.WithAlpha(customFg, 0.72f) : pal.Muted;
+                CompactRenderer.DrawLabel(g, "外设 —", new RectangleF(bounds.X + 4f, bounds.Y, Math.Max(8f, bounds.Width - 8f), bounds.Height), 11.5f, false, emptyFg, StringAlignment.Center);
                 return;
             }
 
@@ -776,6 +781,10 @@ namespace AtkBatteryTray {
                         var sem = MicroAnimationEngine.ResolveSemantics(d.Percent, d.Fresh, d.Charging, semMode, pal, !darkInk);
                         bool isCharging = d.Fresh && d.Charging;
                         bool isSleeping = !d.Fresh;
+                        if (hasCustomFg) {
+                            sem.Text = isSleeping ? MicroAnimationEngine.WithAlpha(customFg, 0.58f) : customFg;
+                            sem.Icon = isSleeping ? MicroAnimationEngine.WithAlpha(customFg, 0.58f) : customFg;
+                        }
                         string pctStr = isSleeping ? "休眠" : (d.Percent.HasValue ? (d.Percent.Value + "%") : "--");
                         float labelFontSize = isSleeping ? 10.5f : 11.5f;
                         int gaugePct = isSleeping ? 0 : (d.Percent ?? 0);
@@ -879,7 +888,7 @@ namespace AtkBatteryTray {
                     bool isFullDone = activeEvent == MicroAnimEventType.FullCharge && fullReached;
                     float checkT = MicroAnimationEngine.EaseOutCubic(MicroAnimationEngine.Clamp01((eventT - 0.30f) / 0.22f));
                     float boltBreath = 0.78f + 0.22f * MicroAnimationEngine.SmoothWave01(nowMs * 0.0055);
-                    Color fgCol = MicroAnimationEngine.WithAlpha(pal.Foreground, spotLayerAlpha);
+                    Color fgCol = MicroAnimationEngine.WithAlpha(hasCustomFg ? customFg : pal.Foreground, spotLayerAlpha);
 
                     if (activeEvent == MicroAnimEventType.Charge || activeEvent == MicroAnimEventType.FullCharge) {
                         float bx = leftX + 24f;

@@ -672,6 +672,177 @@ static class BackdropAndMicroAnimTests {
         Console.WriteLine("PASS v1.4.2 triage UI fixes (#1677 tooltip, #1708 primary rename, #1707 scale, #1687 sleep render)");
     }
 
+    static void TestHeadsetAutoSwitchAndCustomColors(string workDir) {
+        // 1. HeadsetAutoSwitchPolicy state machine: opt-in, silent startup baseline, connect/disconnect, cooldown, missing endpoint
+        var policy = new HeadsetAutoSwitchPolicy();
+        var t0 = new DateTime(2026, 12, 4, 14, 0, 0, DateTimeKind.Utc);
+        bool missing;
+        // Startup baseline: headset already connected on launch must NEVER hijack audio
+        Check(policy.Evaluate("connect_and_restore", true, true, true, true, false, "speaker", false, t0, out missing) == null && !missing,
+            "HeadsetAutoSwitch startup baseline silent when headset already connected");
+        // Staying connected is a no-op
+        Check(policy.Evaluate("connect_and_restore", true, true, true, true, false, "speaker", false, t0.AddSeconds(5), out missing) == null,
+            "HeadsetAutoSwitch steady connected is no-op");
+        // Disconnect switches back to speaker in connect_and_restore
+        Check(policy.Evaluate("connect_and_restore", false, true, true, true, false, "headset", false, t0.AddSeconds(10), out missing) == "speaker",
+            "HeadsetAutoSwitch connect_and_restore restores speaker on disconnect");
+        // Rapid reconnect within 3s cooldown is suppressed
+        Check(policy.Evaluate("connect_and_restore", true, true, true, true, false, "speaker", false, t0.AddSeconds(11), out missing) == null,
+            "HeadsetAutoSwitch 3s cooldown suppresses rapid flap");
+        // Disconnect & reconnect after cooldown switches to headset
+        Check(policy.Evaluate("connect_and_restore", false, true, true, true, false, "speaker", false, t0.AddSeconds(14), out missing) == null,
+            "HeadsetAutoSwitch no-op when already on speaker");
+        Check(policy.Evaluate("connect_and_restore", true, true, true, true, false, "speaker", false, t0.AddSeconds(18), out missing) == "headset",
+            "HeadsetAutoSwitch switches to headset on connect edge after cooldown");
+        // Off mode never triggers
+        policy.Reset(false);
+        Check(policy.Evaluate("off", true, true, true, true, false, "speaker", false, t0.AddSeconds(30), out missing) == null,
+            "HeadsetAutoSwitch off mode never switches");
+        // Connect-only mode switches on connect, ignores disconnect
+        policy.Reset(false);
+        Check(policy.Evaluate("connect", true, true, true, true, false, "speaker", false, t0.AddSeconds(40), out missing) == "headset",
+            "HeadsetAutoSwitch connect mode switches on connect");
+        Check(policy.Evaluate("connect", false, true, true, true, false, "headset", false, t0.AddSeconds(50), out missing) == null,
+            "HeadsetAutoSwitch connect mode ignores disconnect");
+        // Missing headset audio endpoint signals deferred refresh retry
+        policy.Reset(false);
+        Check(policy.Evaluate("connect", true, true, false, true, false, "speaker", false, t0.AddSeconds(60), out missing) == null && missing,
+            "HeadsetAutoSwitch sets endpointMissingForConnect when HID arrives before CoreAudio");
+        // Same endpoint or userBusy suppressed
+        policy.Reset(false);
+        Check(policy.Evaluate("connect", true, true, true, true, true, "speaker", false, t0.AddSeconds(70), out missing) == null,
+            "HeadsetAutoSwitch suppressed when sameEndpoint");
+        policy.Reset(false);
+        Check(policy.Evaluate("connect", true, true, true, true, false, "speaker", true, t0.AddSeconds(80), out missing) == null,
+            "HeadsetAutoSwitch suppressed when user audio switch busy");
+
+        // 2. Hex color normalization & custom blended plate (including HighContrast safety)
+        Check(BackdropColorSampler.NormalizeHexColor(" #38bdf8 ") == "#38BDF8", "NormalizeHexColor trims & uppercases");
+        Check(BackdropColorSampler.NormalizeHexColor("1e293b") == "#1E293B", "NormalizeHexColor accepts bare 6 hex");
+        Check(BackdropColorSampler.NormalizeHexColor("#12345") == null, "NormalizeHexColor rejects 5-char hex");
+        Check(BackdropColorSampler.NormalizeHexColor("#GGGGGG") == null, "NormalizeHexColor rejects non-hex");
+        Check(BackdropColorSampler.NormalizeHexColor("") == null, "NormalizeHexColor rejects empty");
+        Color parsedColor;
+        Check(BackdropColorSampler.TryParseHexColor("#1E293B", out parsedColor) && parsedColor.R == 0x1E && parsedColor.G == 0x29 && parsedColor.B == 0x3B,
+            "TryParseHexColor parses RGB accurately");
+
+        var lightBackdrop = BackdropColorSampler.FromSolidColor(Color.FromArgb(245, 246, 248));
+        var darkCustomPlate = BackdropColorSampler.ComputeBlendedPlate(lightBackdrop, "card", 100, false, "#1E293B");
+        Check(darkCustomPlate.PlateFill.R == 0x1E && darkCustomPlate.PlateFill.G == 0x29 && darkCustomPlate.PlateFill.B == 0x3B && !darkCustomPlate.DarkInk,
+            "Custom dark card bg uses exact RGB and auto-switches to light ink");
+        var autoCustomPlate = BackdropColorSampler.ComputeBlendedPlate(lightBackdrop, "auto_blend", 100, false, "#1E293B");
+        Check(autoCustomPlate.PlateFill.R == 0x1E && autoCustomPlate.PlateFill.A == 184 && !autoCustomPlate.DarkInk,
+            "Custom auto_blend bg uses translucent custom tint and contrasting ink");
+        var transCustomPlate = BackdropColorSampler.ComputeBlendedPlate(lightBackdrop, "transparent", 100, false, "#1E293B");
+        Check(transCustomPlate.PlateFill.A == 0, "Transparent mode keeps transparent plate even with saved customBg");
+        var hcCustomPlate = BackdropColorSampler.ComputeBlendedPlate(lightBackdrop, "card", 100, true, "#1E293B");
+        Check(hcCustomPlate.PlateFill == SystemColors.Window, "HighContrast ignores custom bg color");
+
+        // 3. DeviceSettings round-trip & legacy JSON defaults
+        string cfgPath = Path.Combine(workDir, "headset-autoswitch-colors.json");
+        var pref = new AudioBindings();
+        pref.AutoSwitchHeadsetAudio = "connect_and_restore";
+        pref.DesktopWidget.CustomBackgroundColor = "1e293b";
+        pref.DesktopWidget.CustomTextColor = "#38bdf8";
+        pref.TaskbarOverlay.CustomBackgroundColor = "#0f172a";
+        pref.TaskbarOverlay.CustomTextColor = "f8fafc";
+        DeviceSettings.SaveBindings(cfgPath, pref);
+        var loaded = DeviceSettings.LoadBindings(cfgPath);
+        Check(loaded.AutoSwitchHeadsetAudio == "connect_and_restore", "AutoSwitchHeadsetAudio round-trip");
+        Check(loaded.DesktopWidget.CustomBackgroundColor == "#1E293B" && loaded.DesktopWidget.CustomTextColor == "#38BDF8",
+            "DesktopWidget custom colors normalize & round-trip");
+        Check(loaded.TaskbarOverlay.CustomBackgroundColor == "#0F172A" && loaded.TaskbarOverlay.CustomTextColor == "#F8FAFC",
+            "TaskbarOverlay custom colors normalize & round-trip");
+        var cloned = loaded.Clone();
+        Check(cloned.AutoSwitchHeadsetAudio == "connect_and_restore"
+            && cloned.DesktopWidget.CustomBackgroundColor == "#1E293B"
+            && cloned.DesktopWidget.CustomTextColor == "#38BDF8"
+            && cloned.TaskbarOverlay.CustomBackgroundColor == "#0F172A"
+            && cloned.TaskbarOverlay.CustomTextColor == "#F8FAFC",
+            "AudioBindings.Clone preserves AutoSwitchHeadsetAudio and custom colors");
+        policy.Reset(false);
+        policy.RecordSwitch(t0.AddSeconds(100));
+        Check(policy.Evaluate("connect", true, true, true, true, false, "speaker", false, t0.AddSeconds(101), out missing) == null,
+            "RecordSwitch enforces 3s cooldown after deferred switch");
+
+        string legacyPath = Path.Combine(workDir, "headset-autoswitch-legacy.json");
+        File.WriteAllText(legacyPath, "{\"SchemaVersion\":1,\"Theme\":\"dark\",\"DesktopWidget\":{\"Enabled\":true},\"TaskbarOverlay\":{\"Enabled\":true}}", new UTF8Encoding(false));
+        var legacy = DeviceSettings.LoadBindings(legacyPath);
+        Check(legacy.AutoSwitchHeadsetAudio == "off", "Legacy JSON defaults AutoSwitchHeadsetAudio to off");
+        Check(legacy.DesktopWidget.CustomBackgroundColor == null && legacy.DesktopWidget.CustomTextColor == null,
+            "Legacy JSON defaults DesktopWidget custom colors to null");
+        Check(legacy.TaskbarOverlay.CustomBackgroundColor == null && legacy.TaskbarOverlay.CustomTextColor == null,
+            "Legacy JSON defaults TaskbarOverlay custom colors to null");
+
+        // 4. Render smoke for custom colors in TaskbarOverlay (horizontal/vertical), DesktopWidget, and PlacementPreview
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "ATK A9", Kind = "mouse", Percent = 82, Fresh = true, Charging = false },
+            new TaskbarOverlayRenderer.Item { Id = "h1", Name = "Cloud III", Kind = "headset", Percent = 64, Fresh = false, Charging = false }
+        };
+        var anim = new MicroAnimationController();
+        var palDark = ThemePalette.Current(true);
+        using (var bmp = new Bitmap(260, 140))
+        using (var g = Graphics.FromImage(bmp)) {
+            anim.ResetImmediate(items, "native", true);
+            anim.PaintHorizontalTaskbarPill(g, new RectangleF(4, 4, 210, 28), "native", "neutral", true, lightBackdrop, "card", 100, 1000.0, 0f, 0f, "#1E293B", "#38BDF8");
+            TaskbarOverlayRenderer.Paint(g, new SizeF(48, 100), items, true, palDark, true, true, lightBackdrop, "card", 100, "neutral", "#1E293B", "#38BDF8");
+            TaskbarOverlayRenderer.Paint(g, new SizeF(160, 28), items, true, palDark, true, false, lightBackdrop, "auto_blend", 100, "neutral", "#1E293B", "#38BDF8");
+            var dwEntries = new List<DesktopWidgetEntry> {
+                new DesktopWidgetEntry { Id = "m1", Name = "ATK A9", Kind = "mouse", Percent = 82, Fresh = true, Charging = false }
+            };
+            DesktopWidgetRenderer.Paint(g, new SizeF(180, 44), dwEntries, palDark, true, loaded.DesktopWidget, false, false, false, null, DesktopWidgetExpandedHit.Empty, false, lightBackdrop, "neutral");
+            DesktopWidgetRenderer.Paint(g, new SizeF(240, 120), dwEntries, palDark, true, loaded.DesktopWidget, true, false, false, null, DesktopWidgetExpandedHit.Empty, false, lightBackdrop, "neutral");
+        }
+        using (var preview = new ControlCenterPlacementPreview(palDark, true, 1f)) {
+            preview.Size = new Size(600, 152);
+            using (var bmp = new Bitmap(600, 152)) {
+                preview.UpdateLiveState(palDark, true, 1, loaded);
+                preview.DrawToBitmap(bmp, new Rectangle(0, 0, 600, 152));
+                preview.UpdateLiveState(palDark, true, 2, loaded);
+                preview.DrawToBitmap(bmp, new Rectangle(0, 0, 600, 152));
+            }
+        }
+
+        // 5. ControlCenter UI exposes AudioAutoSwitchHeadsetSegments & custom color buttons on Placement Tab 1 & Tab 2
+        string uiPath = Path.Combine(workDir, "headset-colors-cc.json");
+        var uiPref = new AudioBindings { ThemeStyle = "graphite", Theme = "dark", ReducedMotion = true, RememberReadings = false };
+        DeviceSettings.UseTransientConfiguration(uiPref);
+        using (var ctx = new TrayContext(false,
+            delegate(bool battery) { return new MouseSnapshot(); },
+            delegate(int stage) { return null; },
+            null,
+            delegate { return new AudioReading { TimestampUtc = DateTime.UtcNow, ActiveOutput = "speaker", Devices = new AudioDeviceChoice[0] }; },
+            false, null, null, null,
+            delegate { return false; },
+            null, null, null, null,
+            delegate(AudioBindings s) {
+                DeviceSettings.SaveBindings(uiPath, s);
+                DeviceSettings.UseTransientConfiguration(s);
+            })) {
+            ctx.ShowControlCenter(ControlCenterPage.Settings);
+            var form = ctx.ActiveControlCenter;
+            Application.DoEvents();
+            try {
+                Check(FindByName(form, "AudioAutoSwitchHeadsetSegments") != null, "Settings page exposes AudioAutoSwitchHeadsetSegments");
+                ctx.ShowControlCenter(ControlCenterPage.Placement);
+                Application.DoEvents();
+                form.SelectPlacementCard(1);
+                Application.DoEvents();
+                Check(FindByName(form, "WidgetCustomBgColorButton") != null && FindByName(form, "WidgetCustomTextColorButton") != null && FindByName(form, "WidgetCustomResetColorButton") != null,
+                    "#1615 Placement Tab 1 exposes Widget custom color controls");
+                form.SelectPlacementCard(2);
+                Application.DoEvents();
+                Check(FindByName(form, "TaskbarCustomBgColorButton") != null && FindByName(form, "TaskbarCustomTextColorButton") != null && FindByName(form, "TaskbarCustomResetColorButton") != null,
+                    "#1615 Placement Tab 2 exposes Taskbar custom color controls");
+            } finally {
+                if (form != null && !form.IsDisposed) form.Close();
+                Application.DoEvents();
+            }
+        }
+
+        Console.WriteLine("PASS HeadsetAutoSwitchPolicy + #1615 custom colors (normalize, blend, persist, render, ControlCenter UI)");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         Application.EnableVisualStyles();
@@ -685,6 +856,7 @@ static class BackdropAndMicroAnimTests {
             TestPlacementPreviewAndCGradeHook(workDir);
             TestLocalApiVisualPrefsAndMicroEventSse(workDir);
             TestV142TriageFixes(workDir);
+            TestHeadsetAutoSwitchAndCustomColors(workDir);
         } catch (Exception ex) {
             failures++;
             Console.WriteLine("UNHANDLED EXCEPTION: " + ex);

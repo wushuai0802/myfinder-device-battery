@@ -539,6 +539,31 @@ namespace AtkBatteryTray {
             string surfaceMode = cfg != null ? BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode) : "card";
             bool autoBlend = surfaceMode == "auto_blend" && bgOpacity > 0;
             useHalo = !VisualDesign.HighContrast && (bgOpacity <= 45 || (autoBlend && backdrop != null && backdrop.IsHighVariance));
+            Color customFg = Color.Empty;
+            if (!VisualDesign.HighContrast && cfg != null && BackdropColorSampler.TryParseHexColor(cfg.CustomTextColor, out customFg)) {
+                fg = customFg;
+                muted = Color.FromArgb(196, customFg);
+                bool lightCustomFg = BackdropColorSampler.ComputeRelativeLuminance(customFg) >= BackdropColorSampler.DarkLuminanceThreshold;
+                halo = useHalo
+                    ? (lightCustomFg ? Color.FromArgb(178, 8, 12, 20) : Color.FromArgb(200, 255, 255, 255))
+                    : Color.Transparent;
+                return;
+            }
+            Color customBg = Color.Empty;
+            bool hasCustomBg = !VisualDesign.HighContrast && cfg != null && bgOpacity > 0 && surfaceMode != "transparent" && BackdropColorSampler.TryParseHexColor(cfg.CustomBackgroundColor, out customBg);
+            if (hasCustomBg) {
+                bool lightInkOnCustomBg = BackdropColorSampler.ComputeRelativeLuminance(customBg) < BackdropColorSampler.DarkLuminanceThreshold;
+                if (lightInkOnCustomBg) {
+                    fg = Color.FromArgb(248, 250, 252);
+                    muted = Color.FromArgb(216, 224, 234);
+                    halo = useHalo ? Color.FromArgb(178, 8, 12, 20) : Color.Transparent;
+                } else {
+                    fg = Color.FromArgb(20, 24, 32);
+                    muted = Color.FromArgb(52, 60, 74);
+                    halo = useHalo ? Color.FromArgb(200, 255, 255, 255) : Color.Transparent;
+                }
+                return;
+            }
             if (!useHalo && !autoBlend) {
                 fg = palette.Foreground;
                 muted = palette.Muted;
@@ -625,22 +650,32 @@ namespace AtkBatteryTray {
             var rect = new RectangleF(1.5f, 1.5f, Math.Max(4, size.Width - 3f), Math.Max(4, size.Height - 3f));
             int clampedBg = VisualDesign.HighContrast ? 100 : Math.Max(0, Math.Min(100, bgOpacityPercent));
             string surfaceMode = cfg != null ? BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode) : "card";
+            Color customBg = Color.Empty;
+            bool hasCustomBg = !VisualDesign.HighContrast && cfg != null && BackdropColorSampler.TryParseHexColor(cfg.CustomBackgroundColor, out customBg);
             if (clampedBg <= 0 || (!expanded && surfaceMode == "transparent" && !VisualDesign.HighContrast)) {
                 // True transparent background (0%): no card plate, shadow, or border.
                 // When unlocked (!clickThrough), an invisible alpha=1 hit-test film lets users drag/right-click anywhere inside the capsule.
                 if (!clickThrough) {
                     CompactRenderer.Fill(g, rect, Color.FromArgb(1, 0, 0, 0), radius);
                 }
-            } else if (!expanded && surfaceMode == "auto_blend" && !VisualDesign.HighContrast && backdrop != null) {
-                SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, "auto_blend", clampedBg, false);
+            } else if (!expanded && surfaceMode == "auto_blend" && !VisualDesign.HighContrast && (backdrop != null || hasCustomBg)) {
+                BackdropSample effSample = backdrop ?? BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 25, 29) : Color.FromArgb(246, 247, 249));
+                SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(effSample, "auto_blend", clampedBg, false, hasCustomBg ? cfg.CustomBackgroundColor : null);
                 MicroAnimationEngine.DrawPrecisionSurface(g, rect.X, rect.Y, rect.Width, rect.Height, radius, blend.PlateFill, blend.PlateBorder, blend.TopRim, true);
             } else {
                 float ratio = clampedBg / 100f;
                 int fillA = VisualDesign.HighContrast ? 255 : Math.Max(1, (int)Math.Round(255 * ratio));
-                Color flatCard = VisualDesign.HighContrast ? SystemColors.Window : (dark ? Color.FromArgb(fillA, 27, 29, 34) : Color.FromArgb(fillA, palette.Card));
+                Color flatCard = VisualDesign.HighContrast
+                    ? SystemColors.Window
+                    : (hasCustomBg
+                        ? Color.FromArgb(fillA, customBg)
+                        : (dark ? Color.FromArgb(fillA, 27, 29, 34) : Color.FromArgb(fillA, palette.Card)));
+                bool darkCard = hasCustomBg
+                    ? BackdropColorSampler.ComputeRelativeLuminance(customBg) < BackdropColorSampler.DarkLuminanceThreshold
+                    : dark;
                 Color borderColor = VisualDesign.HighContrast
                     ? palette.Foreground
-                    : (dark
+                    : (darkCard
                         ? Color.FromArgb((int)Math.Round(42 * ratio), 255, 255, 255)
                         : Color.FromArgb((int)Math.Round(38 * ratio), 15, 23, 42));
                 MicroAnimationEngine.DrawPrecisionSurface(g, rect.X, rect.Y, rect.Width, rect.Height, radius, flatCard, borderColor, Color.Transparent, true);
@@ -2214,7 +2249,7 @@ namespace AtkBatteryTray {
         string BuildRenderSignature(DesktopWidgetSettings cfg, bool dark, bool hiddenTab, bool stripMode, Point pos, Size size) {
             var sb = new StringBuilder();
             sb.Append(dark).Append('|').Append(DeviceSettings.Current.ThemeStyle).Append('|').Append(DeviceSettings.Current.TaskbarOverlayStyle).Append('|').Append(DeviceSettings.Current.BatterySemanticColorMode).Append('|').Append(VisualDesign.LargeFont).Append('|').Append(VisualDesign.HighContrast).Append('|');
-            sb.Append(cfg.Style).Append('|').Append(cfg.SurfaceMode).Append('|').Append(cfg.DockEdge).Append('|').Append(cfg.HiddenStyle).Append('|').Append(cfg.OpacityPercent).Append('|').Append(cfg.BackgroundOpacityPercent).Append('|').Append(cfg.ClickThrough).Append('|').Append(cfg.TransparentTextTone ?? "").Append('|').Append(currentBackdrop != null ? currentBackdrop.AverageColor.ToArgb() : 0).Append(':').Append(currentBackdrop != null && currentBackdrop.IsHighVariance).Append('|').Append(tempUnlockActive).Append('|').Append(expanded).Append('|').Append(hiddenTab).Append('|').Append(stripMode).Append('|');
+            sb.Append(cfg.Style).Append('|').Append(cfg.SurfaceMode).Append('|').Append(cfg.DockEdge).Append('|').Append(cfg.HiddenStyle).Append('|').Append(cfg.OpacityPercent).Append('|').Append(cfg.BackgroundOpacityPercent).Append('|').Append(cfg.ClickThrough).Append('|').Append(cfg.TransparentTextTone ?? "").Append('|').Append(cfg.CustomBackgroundColor ?? "").Append('|').Append(cfg.CustomTextColor ?? "").Append('|').Append(currentBackdrop != null ? currentBackdrop.AverageColor.ToArgb() : 0).Append(':').Append(currentBackdrop != null && currentBackdrop.IsHighVariance).Append('|').Append(tempUnlockActive).Append('|').Append(expanded).Append('|').Append(hiddenTab).Append('|').Append(stripMode).Append('|');
             sb.Append((int)hoverHit.Kind).Append(':').Append(hoverHit.RowIndex).Append(':').Append(hoverHit.StageIndex).Append('|').Append(pos.X).Append(',').Append(pos.Y).Append('|').Append(size.Width).Append('x').Append(size.Height).Append('|');
             foreach (var e in cachedEntries) {
                 sb.Append(e.Id).Append(':').Append(e.Name).Append(':').Append(e.Subtitle ?? "").Append(':').Append(e.Percent).Append(':').Append(e.Fresh).Append(':').Append(e.Charging).Append(':').Append(e.WiredCharging).Append(':')

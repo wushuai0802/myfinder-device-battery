@@ -690,17 +690,20 @@ namespace AtkBatteryTray {
             Paint(g, size, items, showIcons, palette, dark, vertical, null, "card", 100, "tricolor");
         }
 
-        internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode) {
+        internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode, string customBgHex = null, string customTextHex = null) {
             var pill = new RectangleF(0.5f, 0.5f, size.Width - 1f, size.Height - 1f);
             BackdropSample effectiveBackdrop = backdrop ?? BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 25, 29) : Color.FromArgb(246, 247, 249));
-            SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(effectiveBackdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast);
+            SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(effectiveBackdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
             bool effectiveDark = !blend.DarkInk;
             var flatPal = MicroAnimPalette.For(effectiveDark);
             string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticColorMode);
+            Color customFg = Color.Empty;
+            bool hasCustomFg = !VisualDesign.HighContrast && BackdropColorSampler.TryParseHexColor(customTextHex, out customFg);
             MicroAnimationEngine.DrawPrecisionSurface(g, pill.X, pill.Y, pill.Width, pill.Height, 7f, blend.PlateFill, blend.PlateBorder, blend.TopRim, true);
 
             if (items == null || items.Count == 0) {
-                CompactRenderer.DrawLabel(g, vertical ? "—" : "外设 —", new RectangleF(4, 0, size.Width - 8, size.Height), vertical ? 11f : 11.5f, false, flatPal.Muted, StringAlignment.Center);
+                Color emptyFg = hasCustomFg ? MicroAnimationEngine.WithAlpha(customFg, 0.72f) : flatPal.Muted;
+                CompactRenderer.DrawLabel(g, vertical ? "—" : "外设 —", new RectangleF(4, 0, size.Width - 8, size.Height), vertical ? 11f : 11.5f, false, emptyFg, StringAlignment.Center);
                 return;
             }
 
@@ -714,11 +717,15 @@ namespace AtkBatteryTray {
                     var it = items[i];
                     bool charging = it.Fresh && it.Charging;
                     var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark);
-                    Color fg = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Text;
+                    Color fg = VisualDesign.HighContrast
+                        ? SystemColors.WindowText
+                        : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Text);
 
                     float textTop = y;
                     if (showIcons) {
-                        Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Icon;
+                        Color iconFg = VisualDesign.HighContrast
+                            ? SystemColors.WindowText
+                            : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Icon);
                         float iconSize = size.Width < 40f ? 11.5f : 13f;
                         float iconX = (size.Width - iconSize) / 2f;
                         CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg);
@@ -765,12 +772,16 @@ namespace AtkBatteryTray {
                 var it = items[i];
                 bool charging = it.Fresh && it.Charging;
                 var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark);
-                Color fg = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Text;
+                Color fg = VisualDesign.HighContrast
+                    ? SystemColors.WindowText
+                    : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Text);
 
                 float textX = x;
                 float textW = itemW;
                 if (showIcons) {
-                    Color iconFg = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Icon;
+                    Color iconFg = VisualDesign.HighContrast
+                        ? SystemColors.WindowText
+                        : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Icon);
                     CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg);
                     textX = x + 21f;
                     textW = itemW - 21f;
@@ -1500,7 +1511,7 @@ namespace AtkBatteryTray {
             return desired;
         }
 
-        static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, string flatStyle, string semanticMode, string surfaceMode, int opacityPct, BackdropSample backdrop, List<TaskbarOverlayRenderer.Item> list) {
+        static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, string flatStyle, string semanticMode, string surfaceMode, int opacityPct, BackdropSample backdrop, string customBgHex, string customTextHex, List<TaskbarOverlayRenderer.Item> list) {
             var sb = new System.Text.StringBuilder();
             sb.Append(loc.X).Append(',').Append(loc.Y).Append('|')
               .Append(logicalSize.Width).Append('x').Append(logicalSize.Height).Append('|')
@@ -1509,6 +1520,7 @@ namespace AtkBatteryTray {
               .Append(showIcons).Append('|').Append(highContrast).Append('|').Append(vertical).Append('|')
               .Append(flatStyle ?? "").Append('|').Append(semanticMode ?? "").Append('|')
               .Append(surfaceMode ?? "").Append('|').Append(opacityPct).Append('|')
+              .Append(customBgHex ?? "").Append('|').Append(customTextHex ?? "").Append('|')
               .Append(backdrop != null ? backdrop.AverageColor.ToArgb() : 0).Append(':').Append(backdrop != null && backdrop.IsHighVariance).Append('|');
             if (list != null) {
                 for (int i = 0; i < list.Count; i++) {
@@ -1679,7 +1691,7 @@ namespace AtkBatteryTray {
                 animTimer.Stop();
             }
 
-            string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, items);
+            string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, cfg.CustomBackgroundColor, cfg.CustomTextColor, items);
             if (microAnim.IsAnimating) renderKey = null;
 
             IntPtr currentHandle = IsHandleCreated ? Handle : IntPtr.Zero;
@@ -1703,9 +1715,9 @@ namespace AtkBatteryTray {
             int commitErr;
             bool committed = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
                 if (!vertical) {
-                    microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT);
+                    microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor);
                 } else {
-                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode);
+                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor);
                 }
             }, out commitErr);
             if (IsDisposed || Disposing) return;

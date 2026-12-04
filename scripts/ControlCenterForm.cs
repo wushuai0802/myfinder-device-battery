@@ -2926,7 +2926,9 @@ namespace AtkBatteryTray {
                             tbCfg.OpacityPercent,
                             animClock.Elapsed.TotalMilliseconds,
                             lastSpotP,
-                            lastEventT);
+                            lastEventT,
+                            tbCfg.CustomBackgroundColor,
+                            tbCfg.CustomTextColor);
                         g.Restore(pState);
                     } else if (selectedMode == 0) {
                         // 5. Tray icon live preview (Tab 0) adapting to simulated taskbar backdrop
@@ -4294,7 +4296,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
             sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.ShouldOfferUpdateCloudMirrors).Append('|').Append(updateBannerDismissed).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
-            sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|');
+            sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|').Append(pref.AutoSwitchHeadsetAudio ?? "").Append('|');
             if (pref.AudioHotkeys != null) {
                 sb.Append("hk:").Append(pref.AudioHotkeys.ToggleOutput ?? "").Append('|')
                   .Append(pref.AudioHotkeys.SwitchSpeaker ?? "").Append('|')
@@ -4319,7 +4321,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.UpdateInstallDirectory ?? "").Append('|').Append(owner.IsStableInstalled).Append('|');
             if (pref.DesktopWidget != null) {
                 var w = pref.DesktopWidget;
-                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|').Append(w.SurfaceMode ?? "").Append('|');
+                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|').Append(w.SurfaceMode ?? "").Append('|').Append(w.CustomBackgroundColor ?? "").Append('|').Append(w.CustomTextColor ?? "").Append('|');
             }
             sb.Append(pref.LocalApi != null && pref.LocalApi.Enabled).Append('|').Append(owner.LocalApiRunning).Append('|').Append(owner.LocalApiPort).Append('|');
             if (currentPage == ControlCenterPage.DesktopPlugins) {
@@ -4329,7 +4331,7 @@ namespace AtkBatteryTray {
             }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.MonitorDeviceName ?? "").Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
             }
             sb.Append(pref.PrimaryTrayGroupName ?? "").Append('|');
             sb.Append(pref.TaskbarOverlayStyle ?? "").Append('|').Append(pref.BatterySemanticColorMode ?? "").Append('|').Append(pref.EnableMicroAnimations).Append('|');
@@ -6152,6 +6154,29 @@ namespace AtkBatteryTray {
                     rows.Add(toneRow);
                 }
 
+                var dwColorCtrl = CreateCustomColorControl(
+                    w.CustomBackgroundColor,
+                    w.CustomTextColor,
+                    dark ? Color.FromArgb(27, 29, 34) : Color.FromArgb(255, 255, 255),
+                    dark ? Color.FromArgb(248, 250, 252) : Color.FromArgb(20, 24, 32),
+                    delegate(string hex) {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.CustomBackgroundColor = hex; }, refreshPreview);
+                    },
+                    delegate(string hex) {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.CustomTextColor = hex; }, refreshPreview);
+                    },
+                    delegate {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                            p.DesktopWidget.CustomBackgroundColor = null;
+                            p.DesktopWidget.CustomTextColor = null;
+                        }, refreshPreview);
+                    },
+                    "WidgetCustom",
+                    dwSurface == "transparent");
+                var dwColorRow = CreateSettingRow("自定义配色（背景 / 文字）", "可选自定义底板与文字颜色（#RRGGBB）；全透明模式下仅文字色生效，系统高对比度下自动遵循系统配色", dwColorCtrl, true);
+                dwColorRow.Name = "WidgetCustomColorsRow";
+                rows.Add(dwColorRow);
+
                 int dwSemIdx = Math.Max(0, Array.IndexOf(semanticKeys, MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode)));
                 var dwSemSeg = CreateSegmentedChoices(semanticLabels, dwSemIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatterySemanticColorMode = semanticKeys[idx]; }, refreshPreview);
@@ -6248,6 +6273,29 @@ namespace AtkBatteryTray {
                     tbOpSeg.Name = "TaskbarOpacitySegments";
                     rows.Add(CreateSettingRow("卡片不透明度", "调节纯平卡片底板的不透明度，上方实时预览", tbOpSeg, true));
                 }
+
+                var tbColorCtrl = CreateCustomColorControl(
+                    tb.CustomBackgroundColor,
+                    tb.CustomTextColor,
+                    dark ? Color.FromArgb(35, 37, 43) : Color.FromArgb(255, 255, 255),
+                    dark ? Color.FromArgb(243, 244, 246) : Color.FromArgb(20, 23, 31),
+                    delegate(string hex) {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.CustomBackgroundColor = hex; }, refreshPreview);
+                    },
+                    delegate(string hex) {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.CustomTextColor = hex; }, refreshPreview);
+                    },
+                    delegate {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                            p.TaskbarOverlay.CustomBackgroundColor = null;
+                            p.TaskbarOverlay.CustomTextColor = null;
+                        }, refreshPreview);
+                    },
+                    "TaskbarCustom",
+                    tbSurface == "transparent");
+                var tbColorRow = CreateSettingRow("自定义配色（背景 / 文字）", "可选自定义底板与文字颜色（#RRGGBB）；全透明模式下仅文字色生效，系统高对比度下自动遵循系统配色", tbColorCtrl, true);
+                tbColorRow.Name = "TaskbarCustomColorsRow";
+                rows.Add(tbColorRow);
 
                 int tbStyleIdx = Math.Max(0, Array.IndexOf(tbStyleKeys, MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle)));
                 var tbStyleSeg = CreateSegmentedChoices(tbStyleLabels, tbStyleIdx, delegate(int idx) {
@@ -6961,6 +7009,70 @@ namespace AtkBatteryTray {
             return panel;
         }
 
+        string PickHexColorDialog(string currentHex, Color fallbackColor) {
+            Color initial = fallbackColor;
+            Color parsed;
+            if (BackdropColorSampler.TryParseHexColor(currentHex, out parsed)) initial = parsed;
+            using (var dlg = new ColorDialog { FullOpen = true, AnyColor = true, Color = initial }) {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return null;
+                return String.Format("#{0:X2}{1:X2}{2:X2}", dlg.Color.R, dlg.Color.G, dlg.Color.B);
+            }
+        }
+
+        Control CreateCustomColorControl(string initialBg, string initialText, Color fallbackBg, Color fallbackText, Action<string> onBg, Action<string> onText, Action onReset, string namePrefix, bool bgDisabledForTransparent = false) {
+            string curBg = BackdropColorSampler.NormalizeHexColor(initialBg);
+            string curText = BackdropColorSampler.NormalizeHexColor(initialText);
+            int btnH = S(ControlCenterTokens.ButtonHeight);
+            var panel = new Panel { Height = btnH, BackColor = palette.Card };
+            var bgBtn = new ControlCenterButton("", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) { Name = namePrefix + "BgColorButton", Height = btnH, Width = S(104) };
+            var textBtn = new ControlCenterButton("", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) { Name = namePrefix + "TextColorButton", Height = btnH, Width = S(104) };
+            var resetBtn = new ControlCenterButton("恢复自动", palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale) { Name = namePrefix + "ResetColorButton", Height = btnH, Width = S(68) };
+
+            Action syncUi = delegate {
+                bgBtn.Enabled = !bgDisabledForTransparent;
+                bgBtn.Text = bgDisabledForTransparent ? "背景 · 全透明" : (curBg != null ? ("背景 " + curBg) : "背景 · 自动");
+                bgBtn.AccessibleName = bgBtn.Text;
+                bgBtn.Invalidate();
+                textBtn.Text = curText != null ? ("文字 " + curText) : "文字 · 自动";
+                textBtn.AccessibleName = textBtn.Text;
+                textBtn.Invalidate();
+                resetBtn.Enabled = curBg != null || curText != null;
+                resetBtn.Invalidate();
+            };
+
+            bgBtn.Click += delegate {
+                string picked = PickHexColorDialog(curBg, fallbackBg);
+                if (picked == null) return;
+                curBg = picked;
+                syncUi();
+                if (onBg != null) onBg(picked);
+            };
+            textBtn.Click += delegate {
+                string picked = PickHexColorDialog(curText, fallbackText);
+                if (picked == null) return;
+                curText = picked;
+                syncUi();
+                if (onText != null) onText(picked);
+            };
+            resetBtn.Click += delegate {
+                if (curBg == null && curText == null) return;
+                curBg = null;
+                curText = null;
+                syncUi();
+                if (onReset != null) onReset();
+            };
+
+            bgBtn.Location = new Point(0, 0);
+            textBtn.Location = new Point(bgBtn.Right + S(6), 0);
+            resetBtn.Location = new Point(textBtn.Right + S(6), 0);
+            panel.Width = resetBtn.Right;
+            panel.Controls.Add(bgBtn);
+            panel.Controls.Add(textBtn);
+            panel.Controls.Add(resetBtn);
+            syncUi();
+            return panel;
+        }
+
         sealed class PlacementOptionCard : Control {
             readonly ThemePalette palette;
             readonly bool dark;
@@ -7451,6 +7563,19 @@ namespace AtkBatteryTray {
             var openMixerRow = CreateSettingRow("应用音量混音器", "单独调节或静音当前输出设备上正在发声的应用", openMixerBtn, false);
             openMixerRow.Name = "AudioVolumeMixerRow";
             audioRows.Add(openMixerRow);
+
+            string[] autoSwKeys = { "off", "connect", "connect_and_restore" };
+            string[] autoSwLabels = { "关闭", "连入切耳机", "连入切换 · 断开切回" };
+            int autoSwIdx = Math.Max(0, Array.IndexOf(autoSwKeys, AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio)));
+            var autoSwSeg = CreateSegmentedChoices(autoSwLabels, autoSwIdx, delegate(int idx) {
+                string nextMode = autoSwKeys[idx];
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoSwitchHeadsetAudio = nextMode; });
+                owner.ResetHeadsetAutoSwitchBaseline();
+            });
+            autoSwSeg.Name = "AudioAutoSwitchHeadsetSegments";
+            var autoSwRow = CreateSettingRow("连接耳机自动切换音源", "默认关闭；开启后检测到无线/蓝牙耳机上线时自动切换默认输出，也可在断开后自动切回扬声器", autoSwSeg, true);
+            autoSwRow.Name = "AudioAutoSwitchHeadsetRow";
+            audioRows.Add(autoSwRow);
 
             var scopeKeys = new List<string> { null };
             var scopeLabels = new List<string> { "全局默认" };
