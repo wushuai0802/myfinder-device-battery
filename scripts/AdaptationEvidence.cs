@@ -4,20 +4,92 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace AtkBattery {
+    internal sealed class AdaptationExportResult {
+        internal bool Succeeded;
+        internal string ErrorCode;
+        internal string UserMessage;
+    }
+
     internal static class AdaptationEvidence {
         internal const int ActionId = 264;
         internal const int MaxEmbeddedChars = 14000;
         internal const int MinEmbeddedChars = 256;
         internal const int MaxStdoutChars = 262144;
+        internal const int MaxFullExportChars = 4 * 1024 * 1024;
         internal const string SectionHeader = "外设接口适配资料（已脱敏，HID 描述符摘要）";
         internal const string UnavailableNote = "外设接口适配资料：未能自动采集（可在控制中心「诊断与反馈」手动导出）";
         internal static Func<int, IList<string>, string> CompactCollectorOverride { get; set; }
         static readonly Regex VidPidRegex = new Regex("^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$", RegexOptions.CultureInvariant);
+
+        // Exact Microsoft winnt.h IO_REPARSE_TAG_CLOUD* tags: 0x9000001A .. 0x9000F01A.
+        const uint IoReparseTagCloudMask = 0xFFFF0FFFu;
+        const uint IoReparseTagCloudExact = 0x9000001Au;
+        static readonly IntPtr InvalidFindHandle = new IntPtr(-1);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct Win32FindDataW {
+            internal uint dwFileAttributes;
+            internal uint ftCreationTimeLow;
+            internal uint ftCreationTimeHigh;
+            internal uint ftLastAccessTimeLow;
+            internal uint ftLastAccessTimeHigh;
+            internal uint ftLastWriteTimeLow;
+            internal uint ftLastWriteTimeHigh;
+            internal uint nFileSizeHigh;
+            internal uint nFileSizeLow;
+            internal uint dwReserved0;
+            internal uint dwReserved1;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            internal string cFileName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+            internal string cAlternateFileName;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr FindFirstFileW(string lpFileName, out Win32FindDataW lpFindFileData);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool FindClose(IntPtr hFindFile);
+
+        static bool IsCloudPlaceholderReparsePoint(string path) {
+            string trimmed = (path ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (trimmed.Length <= 2) return false;
+            Win32FindDataW data;
+            IntPtr handle = FindFirstFileW(trimmed, out data);
+            if (handle == IntPtr.Zero || handle == InvalidFindHandle) return false;
+            try {
+                return (data.dwReserved0 & IoReparseTagCloudMask) == IoReparseTagCloudExact;
+            } finally {
+                FindClose(handle);
+            }
+        }
+
+        // Reject symlinks, junctions and unknown reparse points on export paths, while allowing
+        // Windows OneDrive / Cloud Files folders (IO_REPARSE_TAG_CLOUD*) such as Desktop/Documents.
+        internal static void NoSymlinkOrJunction(string path) {
+            for (string part = Path.GetFullPath(path); !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part)) {
+                FileAttributes attributes;
+                try { attributes = File.GetAttributes(part); } catch (FileNotFoundException) { continue; } catch (DirectoryNotFoundException) { continue; }
+                if ((attributes & FileAttributes.ReparsePoint) != 0 && !IsCloudPlaceholderReparsePoint(part)) {
+                    throw new InvalidDataException("pack_linked_path");
+                }
+            }
+        }
+
+        internal static string ResolveInstallRoot(string baseDirectory) {
+            if (String.IsNullOrWhiteSpace(baseDirectory)) return "";
+            string full = Path.GetFullPath(baseDirectory);
+            if (File.Exists(Path.Combine(full, "engine", "hid_inventory.py"))) return full;
+            string parent = Path.GetFullPath(Path.Combine(full, ".."));
+            if (File.Exists(Path.Combine(parent, "engine", "hid_inventory.py"))) return parent;
+            return parent;
+        }
 
         static bool Within(string path, string directory) {
             string root = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
@@ -35,7 +107,7 @@ namespace AtkBattery {
             if (driveRoot.Length != 3 || driveRoot[1] != ':' ||
                 new DriveInfo(driveRoot).DriveType == DriveType.Network)
                 throw new ArgumentException("A local export file is required.");
-            DevicePackFiles.NoLinks(target);
+            NoSymlinkOrJunction(target);
             DevicePackFiles.NoLinks(installRoot);
             DevicePackFiles.NoLinks(dataRoot);
             if (Within(target, installRoot) || Within(target, dataRoot) ||
@@ -52,6 +124,27 @@ namespace AtkBattery {
                 WorkingDirectory = engine,
                 UseShellExecute = false,
                 CreateNoWindow = true
+            };
+        }
+
+        internal static ProcessStartInfo CreateFullStdoutStartInfo(string installRoot) {
+            if (String.IsNullOrWhiteSpace(installRoot))
+                throw new ArgumentException("Install root is required.");
+            DevicePackFiles.NoLinks(installRoot);
+            string engine = Path.Combine(installRoot, "engine");
+            string script = Path.Combine(engine, "hid_inventory.py");
+            string interpreter = Path.Combine(engine, "runtime", "python.exe");
+            if (!File.Exists(interpreter) || !File.Exists(script))
+                throw new FileNotFoundException("The metadata export tool is missing.");
+            return new ProcessStartInfo(interpreter,
+                "-I -B " + UpdateProcess.Quote(script) + " --stdout") {
+                WorkingDirectory = engine,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                StandardOutputEncoding = Encoding.UTF8,
+                RedirectStandardError = true,
+                StandardErrorEncoding = Encoding.UTF8
             };
         }
 
@@ -93,18 +186,229 @@ namespace AtkBattery {
         }
 
         internal static bool Export(ProcessStartInfo start) {
-            try {
-                using (var child = Process.Start(start)) {
-                    if (child == null) return false;
-                    if (child.WaitForExit(30000)) return child.ExitCode == 0;
-                    if (!child.HasExited) child.Kill();
-                }
-            } catch (Win32Exception) {
-                return false;
-            } catch (InvalidOperationException) {
+            return ExportDetailed(start, null, null).Succeeded;
+        }
+
+        static bool LooksLikeWritePermissionFailure(string stderrText) {
+            if (String.IsNullOrWhiteSpace(stderrText)) return false;
+            return stderrText.IndexOf("PermissionError", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                stderrText.IndexOf("WinError 5", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                stderrText.IndexOf("WinError 32", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                stderrText.IndexOf("Access is denied", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                stderrText.IndexOf("Permission denied", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static bool TryWriteExportFromHost(string targetPath, string payload, out string writeErrorCode) {
+            writeErrorCode = null;
+            string dir = Path.GetDirectoryName(targetPath);
+            if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) {
+                writeErrorCode = "dir_missing";
                 return false;
             }
-            return false;
+            string tempFile = Path.Combine(dir, ".myfinder-export-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
+            try {
+                NoSymlinkOrJunction(targetPath);
+                var utf8NoBom = new UTF8Encoding(false);
+                File.WriteAllText(tempFile, payload.EndsWith("\n", StringComparison.Ordinal) ? payload : (payload + "\n"), utf8NoBom);
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    try {
+                        NoSymlinkOrJunction(targetPath);
+                        if (File.Exists(targetPath)) {
+                            File.Replace(tempFile, targetPath, null);
+                        } else {
+                            File.Move(tempFile, targetPath);
+                        }
+                        return true;
+                    } catch (UnauthorizedAccessException) {
+                        if (attempt >= 2) {
+                            writeErrorCode = "host_access_denied";
+                            return false;
+                        }
+                        Thread.Sleep(120);
+                    } catch (IOException) {
+                        if (attempt >= 2) {
+                            writeErrorCode = "host_io_error";
+                            return false;
+                        }
+                        Thread.Sleep(120);
+                    }
+                }
+                writeErrorCode = "host_io_error";
+                return false;
+            } catch (UnauthorizedAccessException) {
+                writeErrorCode = "host_access_denied";
+                return false;
+            } catch (IOException) {
+                writeErrorCode = "host_io_error";
+                return false;
+            } finally {
+                try {
+                    if (File.Exists(tempFile)) File.Delete(tempFile);
+                } catch (IOException) {
+                    SafeDiagnostic.Transition("adaptation_export", "tmp_cleanup_skipped");
+                } catch (UnauthorizedAccessException) {
+                    SafeDiagnostic.Transition("adaptation_export", "tmp_cleanup_denied");
+                }
+            }
+        }
+
+        internal static AdaptationExportResult ExportDetailed(ProcessStartInfo start, string fallbackInstallRoot, string fallbackTargetPath) {
+            if (start == null) {
+                return new AdaptationExportResult { Succeeded = false, ErrorCode = "null_start", UserMessage = "导出失败，请检查保存位置后重试。" };
+            }
+            var runStart = new ProcessStartInfo(start.FileName, start.Arguments) {
+                WorkingDirectory = start.WorkingDirectory,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardError = true,
+                StandardErrorEncoding = Encoding.UTF8
+            };
+            string stderrText = "";
+            int exitCode = -1;
+            bool timedOut = false;
+            try {
+                using (var child = Process.Start(runStart)) {
+                    if (child == null) {
+                        SafeDiagnostic.Transition("adaptation_export", "process_null");
+                        return new AdaptationExportResult { Succeeded = false, ErrorCode = "process_null", UserMessage = "导出进程启动失败，请检查安全软件拦截或程序文件完整性。" };
+                    }
+                    var errBuf = new StringBuilder();
+                    var errDone = new ManualResetEventSlim(false);
+                    ThreadPool.QueueUserWorkItem(delegate {
+                        try {
+                            var buffer = new char[1024];
+                            int read;
+                            while ((read = child.StandardError.Read(buffer, 0, buffer.Length)) > 0) {
+                                int rem = 4096 - errBuf.Length;
+                                if (rem > 0) errBuf.Append(buffer, 0, Math.Min(read, rem));
+                            }
+                        } catch (IOException) {
+                            SafeDiagnostic.Transition("adaptation_export", "stderr_io");
+                        } catch (ObjectDisposedException) {
+                            SafeDiagnostic.Transition("adaptation_export", "stderr_disposed");
+                        } finally {
+                            errDone.Set();
+                        }
+                    });
+                    if (!child.WaitForExit(35000)) {
+                        timedOut = true;
+                        try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { SafeDiagnostic.Transition("adaptation_export", "kill_race"); } catch (Win32Exception) { SafeDiagnostic.Transition("adaptation_export", "kill_denied"); }
+                        errDone.Wait(500);
+                    } else {
+                        child.WaitForExit();
+                        errDone.Wait(1500);
+                        exitCode = child.ExitCode;
+                    }
+                    stderrText = errBuf.ToString().Trim();
+                }
+            } catch (Win32Exception ex) {
+                SafeDiagnostic.Transition("adaptation_export", "win32_" + ex.NativeErrorCode);
+                return new AdaptationExportResult { Succeeded = false, ErrorCode = "win32_" + ex.NativeErrorCode, UserMessage = "无法启动导出工具（可能被安全软件拦截），请放行后再试。" };
+            } catch (InvalidOperationException) {
+                SafeDiagnostic.Transition("adaptation_export", "invalid_op");
+                return new AdaptationExportResult { Succeeded = false, ErrorCode = "invalid_op", UserMessage = "导出失败，请检查保存位置后重试。" };
+            }
+
+            if (!timedOut && exitCode == 0) {
+                return new AdaptationExportResult { Succeeded = true, ErrorCode = "ok", UserMessage = "已保存接口资料，请手动附到对应反馈。" };
+            }
+
+            if (timedOut) {
+                SafeDiagnostic.Transition("adaptation_export", "timeout");
+                return new AdaptationExportResult { Succeeded = false, ErrorCode = "timeout", UserMessage = "导出超时（部分外设响应缓慢），请稍后重试。" };
+            }
+
+            bool permError = LooksLikeWritePermissionFailure(stderrText);
+            SafeDiagnostic.Transition("adaptation_export", "exit_" + exitCode + (permError ? "_perm" : ""));
+
+            // Fallback: if child python.exe failed to write to a protected/sync folder (e.g. Controlled Folder Access
+            // or antivirus locking temp dir on Desktop), collect via --stdout and write from host process.
+            if (!String.IsNullOrWhiteSpace(fallbackInstallRoot) && !String.IsNullOrWhiteSpace(fallbackTargetPath)) {
+                try {
+                    var stdoutStart = CreateFullStdoutStartInfo(fallbackInstallRoot);
+                    string payload = CollectFullStdout(stdoutStart, 35000);
+                    if (!String.IsNullOrWhiteSpace(payload) && payload.StartsWith("{", StringComparison.Ordinal) && payload.EndsWith("}", StringComparison.Ordinal)) {
+                        string hostErr;
+                        if (TryWriteExportFromHost(fallbackTargetPath, payload, out hostErr)) {
+                            SafeDiagnostic.Transition("adaptation_export", "fallback_stdout_ok");
+                            return new AdaptationExportResult { Succeeded = true, ErrorCode = "fallback_stdout_ok", UserMessage = "已保存接口资料，请手动附到对应反馈。" };
+                        }
+                        SafeDiagnostic.Transition("adaptation_export", "fallback_" + (hostErr ?? "write_failed"));
+                        if (hostErr == "host_access_denied") {
+                            return new AdaptationExportResult { Succeeded = false, ErrorCode = hostErr, UserMessage = "保存位置无写入权限或被系统保护拦截，请换到 D 盘等普通目录重试。" };
+                        }
+                    }
+                } catch (IOException) {
+                    SafeDiagnostic.Transition("adaptation_export", "fallback_io");
+                } catch (ArgumentException) {
+                    SafeDiagnostic.Transition("adaptation_export", "fallback_arg");
+                } catch (Win32Exception) {
+                    SafeDiagnostic.Transition("adaptation_export", "fallback_win32");
+                }
+            }
+
+            if (permError) {
+                return new AdaptationExportResult { Succeeded = false, ErrorCode = "permission_denied", UserMessage = "保存位置无写入权限或被安全软件/同步盘拦截，请换到 D 盘等普通目录重试。" };
+            }
+            return new AdaptationExportResult { Succeeded = false, ErrorCode = "exit_" + exitCode, UserMessage = "导出失败（错误码 " + exitCode + "），请更换保存位置或稍后重试。" };
+        }
+
+        static string CollectFullStdout(ProcessStartInfo start, int timeoutMs) {
+            if (start == null) return null;
+            try {
+                using (var child = Process.Start(start)) {
+                    if (child == null) return null;
+                    var output = new StringBuilder();
+                    var outDone = new ManualResetEventSlim(false);
+                    var errDone = new ManualResetEventSlim(false);
+                    ThreadPool.QueueUserWorkItem(delegate {
+                        try {
+                            var buffer = new char[4096];
+                            int read;
+                            while ((read = child.StandardOutput.Read(buffer, 0, buffer.Length)) > 0) {
+                                int remaining = MaxFullExportChars - output.Length;
+                                if (remaining > 0) output.Append(buffer, 0, Math.Min(read, remaining));
+                            }
+                        } catch (IOException) {
+                            output.Length = 0;
+                        } catch (ObjectDisposedException) {
+                            output.Length = 0;
+                        } finally {
+                            outDone.Set();
+                        }
+                    });
+                    ThreadPool.QueueUserWorkItem(delegate {
+                        try {
+                            var buffer = new char[1024];
+                            while (child.StandardError.Read(buffer, 0, buffer.Length) > 0) { }
+                        } catch (IOException) {
+                            SafeDiagnostic.Transition("adaptation_export", "fallback_stderr_io");
+                        } catch (ObjectDisposedException) {
+                            SafeDiagnostic.Transition("adaptation_export", "fallback_stderr_disposed");
+                        } finally {
+                            errDone.Set();
+                        }
+                    });
+                    if (!child.WaitForExit(Math.Max(500, timeoutMs))) {
+                        try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { return null; } catch (Win32Exception) { return null; }
+                        outDone.Wait(500);
+                        errDone.Wait(500);
+                        return null;
+                    }
+                    child.WaitForExit();
+                    outDone.Wait(1500);
+                    errDone.Wait(500);
+                    if (child.ExitCode != 0) return null;
+                    string text = output.ToString().TrimStart('\uFEFF').Trim();
+                    return text.Length > 0 ? text : null;
+                }
+            } catch (Win32Exception) {
+                return null;
+            } catch (InvalidOperationException) {
+                return null;
+            } catch (IOException) {
+                return null;
+            }
         }
 
         internal static string CollectCompact(ProcessStartInfo start, int timeoutMs = 10000) {
@@ -155,7 +459,8 @@ namespace AtkBattery {
             var hook = CompactCollectorOverride;
             if (hook != null) return hook(bounded, priorityVidPids ?? new string[0]);
             try {
-                var start = CreateCompactStartInfo(AppDomain.CurrentDomain.BaseDirectory, bounded, priorityVidPids);
+                string installRoot = ResolveInstallRoot(AppDomain.CurrentDomain.BaseDirectory);
+                var start = CreateCompactStartInfo(installRoot, bounded, priorityVidPids);
                 return CollectCompact(start, 10000);
             } catch (FileNotFoundException) {
                 return null;

@@ -11,6 +11,8 @@ from pathlib import Path
 import re
 import sys
 import tempfile
+import threading
+import time
 import unicodedata
 
 
@@ -85,7 +87,10 @@ def clean_field(value, instance=""):
         value = re.sub(pattern, replacement, value, flags=re.IGNORECASE)
     if instance:
         value = re.sub(re.escape(instance), "[private]", value, flags=re.IGNORECASE)
-    return "".join(" " if unicodedata.category(ch) == "Cc" else ch for ch in value[:80]).strip()
+    return "".join(
+        " " if unicodedata.category(ch) in ("Cc", "Cs") else ch
+        for ch in value[:80]
+    ).strip()
 
 
 def path_fields(path):
@@ -186,14 +191,16 @@ class WindowsInventory:
                 size = DWORD()
                 detail = self.setup.SetupDiGetDeviceInterfaceDetailW
                 detail(devices, c.byref(info), None, 0, c.byref(size), None)
-                if size.value < 8:
-                    raise OSError("Windows did not return an interface path size.")
+                min_size = 8 if c.sizeof(HANDLE) == 8 else 6
+                if size.value < min_size:
+                    continue
                 buffer = c.create_string_buffer(size.value)
-                c.cast(buffer, c.POINTER(DWORD))[0] = 8 if c.sizeof(HANDLE) == 8 else 6
+                c.cast(buffer, c.POINTER(DWORD))[0] = min_size
                 if not detail(devices, c.byref(info), buffer, size.value, None, None):
-                    raise c.WinError(c.get_last_error())
+                    continue
                 path = c.wstring_at(c.addressof(buffer) + c.sizeof(DWORD))
-                yield path
+                if path:
+                    yield path
         finally:
             self.setup.SetupDiDestroyDeviceInfoList(devices)
 
@@ -208,6 +215,35 @@ class WindowsInventory:
             return None
         return list(values)
 
+    @staticmethod
+    def _read_hid_string(reader, handle, close_handle=None, timeout_s=1.5):
+        value = c.create_unicode_buffer(128)
+        lock = threading.Lock()
+        state = {"ok": False, "abandoned": False}
+
+        def _worker():
+            try:
+                ok = bool(reader(handle, value, c.sizeof(value)))
+            except OSError:
+                ok = False
+            with lock:
+                state["ok"] = ok
+                should_close = state["abandoned"]
+            if should_close and close_handle is not None:
+                try:
+                    close_handle(handle)
+                except OSError:
+                    return
+
+        thread = threading.Thread(target=_worker, daemon=True)
+        thread.start()
+        thread.join(timeout_s)
+        if thread.is_alive():
+            with lock:
+                state["abandoned"] = True
+            return None, True
+        return (value.value if state["ok"] else None), False
+
     def describe(self, path, fields):
         row = {
             **fields, "product": None, "manufacturer": None, "version": None,
@@ -220,6 +256,7 @@ class WindowsInventory:
         if handle in (None, INVALID_HANDLE):
             errors.append("open_failed")
             return row
+        stalled = False
         try:
             attrs = Attributes(size=c.sizeof(Attributes))
             if self.hid.HidD_GetAttributes(handle, c.byref(attrs)):
@@ -234,9 +271,16 @@ class WindowsInventory:
             instance = parts[2] if len(parts) > 3 else ""
             for key, reader in (("product", self.hid.HidD_GetProductString),
                                 ("manufacturer", self.hid.HidD_GetManufacturerString)):
-                value = c.create_unicode_buffer(128)
-                if reader(handle, value, c.sizeof(value)):
-                    row[key] = clean_field(value.value, instance) or None
+                text, timed_out = self._read_hid_string(reader, handle, self.kernel.CloseHandle)
+                if timed_out:
+                    stalled = True
+                    errors.append(key + "_timeout")
+                    break
+                if text:
+                    row[key] = clean_field(text, instance) or None
+
+            if stalled:
+                return row
 
             data = HANDLE()
             if not self.hid.HidD_GetPreparsedData(handle, c.byref(data)):
@@ -264,7 +308,8 @@ class WindowsInventory:
             finally:
                 self.hid.HidD_FreePreparsedData(data)
         finally:
-            self.kernel.CloseHandle(handle)
+            if not stalled:
+                self.kernel.CloseHandle(handle)
         return row
 
 
@@ -407,19 +452,47 @@ def hex_word(value):
 
 def output_target(path, data_directory):
     target = path.resolve()
-    if target.is_relative_to(data_directory.resolve()):
-        raise ValueError("Choose an output file outside the MyFinder application data directory.")
+    directories = data_directory if isinstance(data_directory, (list, tuple, set)) else [data_directory]
+    for directory in directories:
+        if directory and target.is_relative_to(Path(directory).resolve()):
+            raise ValueError("Choose an output file outside the MyFinder application data directory.")
     return target
+
+
+def resolve_data_directories():
+    dirs = []
+    local = os.environ.get("LOCALAPPDATA")
+    if local and local.strip():
+        dirs.append(Path(local.strip()) / "MyFinderDeviceBattery")
+    else:
+        dirs.append(Path.home() / "AppData" / "Local" / "MyFinderDeviceBattery")
+    explicit = os.environ.get("MYFINDER_DATA_DIR")
+    if explicit and explicit.strip():
+        dirs.append(Path(explicit.strip()))
+    return dirs
+
+
+def resolve_data_directory():
+    return resolve_data_directories()[0]
 
 
 def save_inventory(target, inventory):
     # Use a separate file so overwriting a destination never changes a sibling
     # hard link and an interrupted scan leaves the previous export intact.
-    with tempfile.TemporaryDirectory(prefix=".hid-inventory-", dir=target.parent) as directory:
+    payload = json.dumps(inventory, indent=2, ensure_ascii=False) + "\n"
+    with tempfile.TemporaryDirectory(
+        prefix=".hid-inventory-", dir=target.parent, ignore_cleanup_errors=True
+    ) as directory:
         pending = Path(directory) / "inventory.txt"
-        pending.write_text(json.dumps(inventory, indent=2, ensure_ascii=False) + "\n",
-                           encoding="utf-8", newline="\n")
-        os.replace(pending, target)
+        pending.write_text(payload, encoding="utf-8", errors="replace", newline="\n")
+        for attempt in range(4):
+            try:
+                os.replace(pending, target)
+                return
+            except PermissionError:
+                if attempt >= 3:
+                    raise
+                time.sleep(0.12)
 
 
 def main():
@@ -447,11 +520,10 @@ def main():
             else:
                 text = json.dumps(inventory, indent=2, ensure_ascii=False)
             if hasattr(sys.stdout, "reconfigure"):
-                sys.stdout.reconfigure(encoding="utf-8")
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
             print(text, flush=True)
             return
-        data_directory = Path(os.environ["LOCALAPPDATA"]) / "MyFinderDeviceBattery"
-        target = output_target(args.out, data_directory)
+        target = output_target(args.out, resolve_data_directories())
         inventory = collect_inventory(WindowsInventory(), args.vid, args.pid)
         save_inventory(target, inventory)
     except (OSError, ValueError) as error:

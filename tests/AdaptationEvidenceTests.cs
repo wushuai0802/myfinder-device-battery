@@ -50,6 +50,34 @@ static class AdaptationEvidenceTests {
             Check(compactStart.RedirectStandardOutput && compactStart.StandardOutputEncoding == Encoding.UTF8 && !compactStart.UseShellExecute && compactStart.CreateNoWindow, "Compact collector redirects UTF-8 stdout without window.");
             Check(compactStart.Arguments == "-I -B \"" + script + "\" --stdout --compact --max-chars 12000 --priority 3554:FA09,05AC:024F", "Compact start info filters, deduplicates, and formats priority VID:PIDs.");
 
+            // Packaged layout has AtkMouseBattery.exe inside outputs\ while engine\ lives at parent install root.
+            string outputsDir = Path.Combine(install, "outputs");
+            Directory.CreateDirectory(outputsDir);
+            Check(AdaptationEvidence.ResolveInstallRoot(outputsDir).Equals(install, StringComparison.OrdinalIgnoreCase), "ResolveInstallRoot resolves parent install root from packaged outputs directory.");
+            Check(AdaptationEvidence.ResolveInstallRoot(install).Equals(install, StringComparison.OrdinalIgnoreCase), "ResolveInstallRoot keeps direct install root when engine is sibling.");
+            var fullStdoutStart = AdaptationEvidence.CreateFullStdoutStartInfo(install);
+            Check(fullStdoutStart.Arguments == "-I -B \"" + script + "\" --stdout" && fullStdoutStart.RedirectStandardOutput && fullStdoutStart.RedirectStandardError, "CreateFullStdoutStartInfo builds full --stdout fallback command.");
+
+            // ExportDetailed captures stderr permission failure and surfaces clear Chinese guidance instead of opaque failure.
+            string cmdExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "cmd.exe");
+            if (File.Exists(cmdExe)) {
+                var permFail = new System.Diagnostics.ProcessStartInfo(cmdExe, "/c echo PermissionError: [WinError 5] Access is denied 1>&2 & exit /b 2") {
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                var permRes = AdaptationEvidence.ExportDetailed(permFail, null, null);
+                Check(!permRes.Succeeded && permRes.ErrorCode == "permission_denied" && permRes.UserMessage.Contains("权限"),
+                    "ExportDetailed classifies PermissionError stderr and surfaces clear permission message.");
+
+                var genericFail = new System.Diagnostics.ProcessStartInfo(cmdExe, "/c exit /b 7") {
+                    UseShellExecute = false,
+                    CreateNoWindow = true
+                };
+                var genRes = AdaptationEvidence.ExportDetailed(genericFail, null, null);
+                Check(!genRes.Succeeded && genRes.ErrorCode == "exit_7" && genRes.UserMessage.Contains("7"),
+                    "ExportDetailed reports non-zero exit code clearly.");
+            }
+
             // Value-only JSON sanitization preserves keys like "pid" while redacting paths, serials, MACs, and UUIDs
             string leaky = "{\"schema\":1,\"compact\":true,\"total\":1,\"included\":1,\"omitted\":0,\"interfaces\":[{\"vid\":\"05AC\",\"pid\":\"024F\",\"up\":\"FF13\",\"prod\":\"INFI75 SN: UNIT-999 C:\\\\Users\\\\alice\\\\a.txt AA:BB:CC:DD:EE:FF 12345678-1234-1234-1234-1234567890ab\"}]}";
             string sanitized = AdaptationEvidence.SanitizeCompactJson(leaky);
