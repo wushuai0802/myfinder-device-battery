@@ -2620,7 +2620,7 @@ namespace AtkBatteryTray {
             var pref = previewSettings ?? new AudioBindings();
             var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
             int maxDev = Math.Max(1, Math.Min(TaskbarOverlaySettings.MaxAllowedDevices, tb.MaxDevices));
-            var items = BuildSampleTaskbarItems(maxDev, true, false, 100);
+            var items = BuildSampleTaskbarItems(maxDev, true, false, 100, !tb.HideOfflineDevices);
             string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
             if (animate) {
                 previewAnim.SyncItems(items, style, tb.ShowIcons, true, animClock.Elapsed.TotalMilliseconds);
@@ -2652,10 +2652,10 @@ namespace AtkBatteryTray {
             Invalidate();
         }
 
-        static List<TaskbarOverlayRenderer.Item> BuildSampleTaskbarItems(int maxDevices, bool includeSecond, bool firstCharging, int firstPercent) {
+        static List<TaskbarOverlayRenderer.Item> BuildSampleTaskbarItems(int maxDevices, bool includeSecond, bool firstCharging, int firstPercent, bool showSleepingSample = false) {
             var all = new[] {
                 new TaskbarOverlayRenderer.Item { Id = "demo_mouse", Name = "ATK A9 Air+", Kind = "mouse", Percent = firstPercent, Fresh = true, Charging = firstCharging, Low = firstPercent <= 20 },
-                new TaskbarOverlayRenderer.Item { Id = "demo_headset", Name = "Cloud III", Kind = "headset", Percent = 39, Fresh = true, Charging = false, Low = false },
+                new TaskbarOverlayRenderer.Item { Id = "demo_headset", Name = "Cloud III", Kind = "headset", Percent = 39, Fresh = !showSleepingSample, Charging = false, Low = false },
                 new TaskbarOverlayRenderer.Item { Id = "demo_kb", Name = "NuPhy Air75", Kind = "keyboard", Percent = 72, Fresh = true, Charging = false, Low = false },
                 new TaskbarOverlayRenderer.Item { Id = "demo_pad", Name = "Switch Pro", Kind = "gamepad", Percent = 84, Fresh = true, Charging = false, Low = false },
                 new TaskbarOverlayRenderer.Item { Id = "demo_m2", Name = "GPW4", Kind = "mouse", Percent = 61, Fresh = true, Charging = false, Low = false },
@@ -2904,7 +2904,9 @@ namespace AtkBatteryTray {
                         string surfaceMode = BackdropColorSampler.NormalizeSurfaceMode(tbCfg.SurfaceMode);
                         float pillW = Math.Max(74f, previewAnim.CurrentPillWidth);
                         float maxAvailW = Math.Max(90f, lw - 102f);
-                        float pillScale = pillW > maxAvailW ? (maxAvailW / pillW) : 1f;
+                        bool isLarge = String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(tbCfg.ScaleMode), "large", StringComparison.Ordinal);
+                        float desiredScale = isLarge ? 1.18f : 1f;
+                        float pillScale = Math.Min(desiredScale, maxAvailW / pillW);
                         float scaledW = pillW * pillScale;
                         float pillH = 28f;
                         float pillX = lw - 86f - scaledW;
@@ -2912,7 +2914,7 @@ namespace AtkBatteryTray {
 
                         var pState = g.Save();
                         g.TranslateTransform(pillX, pillY);
-                        if (pillScale < 0.999f) g.ScaleTransform(pillScale, pillScale);
+                        if (Math.Abs(pillScale - 1f) > 0.001f) g.ScaleTransform(pillScale, pillScale);
                         previewAnim.PaintHorizontalTaskbarPill(
                             g,
                             new RectangleF(0f, 0f, pillW, pillH),
@@ -4327,8 +4329,9 @@ namespace AtkBatteryTray {
             }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.MonitorDeviceName ?? "").Append('|');
             }
+            sb.Append(pref.PrimaryTrayGroupName ?? "").Append('|');
             sb.Append(pref.TaskbarOverlayStyle ?? "").Append('|').Append(pref.BatterySemanticColorMode ?? "").Append('|').Append(pref.EnableMicroAnimations).Append('|');
             sb.Append(pref.PausePollingInFullscreen).Append('|').Append(pref.OnboardingDismissed).Append('|').Append(audioBindingScopeKey ?? "").Append('|');
             sb.Append(owner.TaskbarOverlayStatusCode).Append('|').Append(owner.TaskbarOverlayStatusMessage ?? "").Append('|').Append(owner.TaskbarOverlayDiagnostic ?? "").Append('|');
@@ -6078,7 +6081,7 @@ namespace AtkBatteryTray {
                 rows.Add(CreateSettingRow("显示托盘图标", trayToggleDesc, showTrayToggle, true));
 
                 int iconStyleIdx = Math.Max(0, Array.IndexOf(TrayConfiguration.TrayIconStyleKeys, TrayConfiguration.NormalizeTrayIconStyle(pref.TrayIconStyle)));
-                rows.Add(CreateSettingRow("托盘图标样式", "选择圆形数字、圆角白字、纯数字、设备+数字或设备图标，上方示意图实时预览", CreateSegmentedChoices(TrayConfiguration.TrayIconStyleNames, iconStyleIdx, delegate(int idx) {
+                rows.Add(CreateSettingRow("托盘图标样式", "选择圆形数字、圆角白字、纯数字、设备+数字或设备图标（系统托盘固定为 16px，如需更大号显示可改用「任务栏电量」）", CreateSegmentedChoices(TrayConfiguration.TrayIconStyleNames, iconStyleIdx, delegate(int idx) {
                     string nextStyle = TrayConfiguration.TrayIconStyleKeys[idx];
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TrayIconStyle = nextStyle; }, delegate {
                         preview.UpdateLiveState(palette, dark, selectedPlacementCard, DeviceSettings.Current, nextStyle);
@@ -6270,6 +6273,14 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; }, refreshPreview);
                 }), true));
 
+                string[] tbScaleKeys = { "standard", "large" };
+                int tbScaleIdx = String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(tb.ScaleMode), "large", StringComparison.Ordinal) ? 1 : 0;
+                var tbScaleSeg = CreateSegmentedChoices(new[] { "标准", "大号" }, tbScaleIdx, delegate(int idx) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ScaleMode = tbScaleKeys[idx]; }, refreshPreview);
+                });
+                tbScaleSeg.Name = "TaskbarScaleModeSegments";
+                rows.Add(CreateSettingRow("显示大小", "选择标准尺寸或更大号的字体与图标（自动适配任务栏高度不裁切）", tbScaleSeg, true));
+
                 int[] tbMaxOpts = { 1, 2, 3, 4, 5, 6 };
                 int tbMaxIdx = Array.IndexOf(tbMaxOpts, tb.MaxDevices);
                 if (tbMaxIdx < 0) tbMaxIdx = 2;
@@ -6283,7 +6294,7 @@ namespace AtkBatteryTray {
                 tbHideOffline.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.HideOfflineDevices = tbHideOffline.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow("仅显示在线设备", "外设断开或休眠后立即从任务栏隐藏，避免残留历史电量；重新连接后自动恢复", tbHideOffline, true));
+                rows.Add(CreateSettingRow("设备休眠 / 离线时隐藏", "开启后外设休眠或断开即自动隐藏；关闭后在任务栏常驻显示并标注「休眠」", tbHideOffline, true));
 
                 {
                     Screen[] screens = Screen.AllScreens ?? new Screen[0];
@@ -6716,13 +6727,32 @@ namespace AtkBatteryTray {
             }, false, false);
             addBtn.Name = "AddTrayGroupButton";
             addBtn.Enabled = groups.Count < 3;
+            string primaryName = TrayConfiguration.PrimaryName(pref);
             var hdrRow = CreateSettingRow(
                 "附加托盘图标（" + (groups.Count + 1) + " / 4）",
-                "主托盘图标 1 自动包含未分组设备；" + TrayConfiguration.HiddenIconHint,
+                "主托盘「" + primaryName + "」自动包含未分组设备；" + TrayConfiguration.HiddenIconHint,
                 addBtn,
                 false);
             hdrRow.Name = "TrayGroupsHeaderRow";
             groupRows.Add(hdrRow);
+
+            var primaryNameInput = new ControlCenterTextBox(primaryName, palette, dark, subFont, 150, uiScale);
+            primaryNameInput.Name = "TrayGroupNameInput_" + TrayConfiguration.FirstId;
+            primaryNameInput.Committed += delegate {
+                if (rebuilding || closing || IsDisposed) return;
+                string nextPrimary = TrayConfiguration.CleanName(primaryNameInput.ValueText, primaryName);
+                if (nextPrimary == primaryName) {
+                    if (deferredDataRefresh) RefreshData();
+                    return;
+                }
+                UpdatePreference(delegate(AudioBindings p) {
+                    TrayConfiguration.Rename(p, TrayConfiguration.FirstId, nextPrimary);
+                });
+                ShowNotice("主托盘分组名称已保存");
+            };
+            var primaryNameRow = CreateSettingRow("分组名称 · " + primaryName, "最多 12 个字符，回车或失焦保存；主托盘不可删除，自动包含未分组设备", primaryNameInput, true);
+            primaryNameRow.Name = "TrayGroupRow_" + TrayConfiguration.FirstId;
+            groupRows.Add(primaryNameRow);
 
             var candidates = CollectTrayMemberCandidates(pref);
             for (int gIdx = 0; gIdx < groups.Count; gIdx++) {
