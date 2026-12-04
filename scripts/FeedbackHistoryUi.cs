@@ -240,7 +240,7 @@ namespace AtkBatteryTray {
             row.Controls.AddRange(new Control[]{diagnostics,preview});
             var initialRecord=replies.Store.Find(number);
             var adaptRow=new FlowLayoutPanel {Dock=DockStyle.Top,AutoSize=true,WrapContents=true,Margin=new Padding(0,4,0,0)};
-            adaptationEvidence=new ThemedSwitch(Theme) {Name="IncludeAdaptationEvidence",Text="附带外设适配资料（已脱敏，不含序列号）",Checked=initialRecord!=null&&initialRecord.Category=="device",Margin=new Padding(0,0,12,0)};
+            adaptationEvidence=new ThemedSwitch(Theme) {Name="IncludeAdaptationEvidence",Text="附带外设适配资料（已脱敏，不含序列号）",Checked=diagnostics.Checked,Margin=new Padding(0,0,12,0)};
             diagnostics.CheckedChanged+=delegate{if(!diagnostics.Checked&&adaptationEvidence.Checked)adaptationEvidence.Checked=false;};
             previewAdaptation=new ThemedLinkLabel {Name="ViewAdaptationEvidence",Text="查看/重检",AutoSize=true,LinkColor=Theme.Accent,BackColor=Theme.Card,Margin=new Padding(0,4,0,3)};
             previewAdaptation.LinkClicked+=delegate{ShowAdaptationEvidence();};

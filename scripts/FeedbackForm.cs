@@ -402,7 +402,7 @@ namespace AtkBatteryTray {
                 adaptationEvidence.Checked=FeedbackDraft.AdaptationEvidence;
                 adaptationUserToggled=true;
             }else{
-                adaptationEvidence.Checked=diagnostics.Checked&&SelectedCategory=="device";
+                adaptationEvidence.Checked=diagnostics.Checked;
             }
             suppressAdaptationToggle=false;
             adaptationEvidence.CheckedChanged+=delegate{if(!suppressAdaptationToggle)adaptationUserToggled=true;};
@@ -412,13 +412,13 @@ namespace AtkBatteryTray {
                     try{adaptationEvidence.Checked=false;}finally{suppressAdaptationToggle=false;}
                 }else if(diagnostics.Checked&&!adaptationUserToggled){
                     suppressAdaptationToggle=true;
-                    try{adaptationEvidence.Checked=SelectedCategory=="device";}finally{suppressAdaptationToggle=false;}
+                    try{adaptationEvidence.Checked=true;}finally{suppressAdaptationToggle=false;}
                 }
             };
             categories.SelectedIndexChanged+=delegate{
-                if(!adaptationUserToggled){
+                if(!adaptationUserToggled&&diagnostics.Checked&&!adaptationEvidence.Checked){
                     suppressAdaptationToggle=true;
-                    try{adaptationEvidence.Checked=diagnostics.Checked&&SelectedCategory=="device";}finally{suppressAdaptationToggle=false;}
+                    try{adaptationEvidence.Checked=true;}finally{suppressAdaptationToggle=false;}
                 }
             };
             previewAdaptation.Name="ViewAdaptationEvidence";previewAdaptation.Text="查看/重检";previewAdaptation.AutoSize=true;previewAdaptation.BackColor=Theme.Card;previewAdaptation.LinkColor=Theme.Accent;previewAdaptation.ActiveLinkColor=previewAdaptation.LinkColor;previewAdaptation.VisitedLinkColor=previewAdaptation.LinkColor;previewAdaptation.DisabledLinkColor=Theme.Muted;previewAdaptation.Margin=new Padding(0,4,0,3);previewAdaptation.LinkClicked+=delegate{ShowAdaptationEvidence();};

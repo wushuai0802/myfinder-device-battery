@@ -137,6 +137,7 @@ namespace AtkBatteryTray {
         [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc,IntPtr obj);
         [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
         [DllImport("user32.dll",SetLastError=true)] static extern bool UpdateLayeredWindow(IntPtr hwnd,IntPtr destination,ref NativePoint position,ref NativeSize size,IntPtr source,ref NativePoint origin,int colorKey,ref NativeBlend blend,int flags);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
         [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr hwnd,int index);
         [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr hwnd,int index,IntPtr value);
         readonly Action<string> copyText,openLink;
@@ -610,7 +611,7 @@ namespace AtkBatteryTray {
                 BeginPresentation();updatedAnchor=placement;anchor=placement.HasValue?placement.Value.Point:click??owner.CursorPosition();
                 if(!placement.HasValue&&fromLauncher){var screen=PanelWorkArea;anchor=new Point(screen.Right-24,screen.Top+16);}
                 dpiScale=NativeDisplay.ScaleAt(anchor);ResetPage();UpdateLayoutSize();closing=false;ignoreDeactivate=true;animationProgress=0;BeginBatteryOpening();
-                frameAlpha=3;PositionForSize(6);Show();Activate();owner.PanelOpened();AnimateTo(1f,190f);
+                frameAlpha=3;PositionForSize(6);Show();Activate();if(IsHandleCreated)SetForegroundWindow(Handle);owner.PanelOpened();AnimateTo(1f,190f);
             } finally {
                 // Native Show/Activate can pump HandleCreated callbacks before setup finishes.
                 // Keep deactivation guarded until the outermost presentation has returned.
@@ -622,7 +623,8 @@ namespace AtkBatteryTray {
             var screen=PanelWorkArea;
             int margin=(int)Math.Round(8*dpiScale);
             int x=Math.Max(screen.Left+margin,Math.Min(anchor.X-Width/2,screen.Right-Width-margin));
-            int y=anchor.Y<screen.Top+100*dpiScale?screen.Top+margin:anchor.Y-Height-(int)(14*dpiScale);
+            int topFloor=Math.Max(screen.Top+(int)Math.Round(12*dpiScale),anchor.Y+(int)Math.Round(26*dpiScale));
+            int y=anchor.Y<screen.Top+100*dpiScale?topFloor:anchor.Y-Height-(int)(14*dpiScale);
             y+=(int)Math.Round(slideY*dpiScale);
             y=Math.Max(screen.Top+margin,Math.Min(y,screen.Bottom-Height-margin));
             // A size-capped panel may have less than a full margin available.
@@ -634,7 +636,7 @@ namespace AtkBatteryTray {
             try {
                 BeginPresentation();ResetPage();
                 if(closing){closing=false;BeginBatteryOpening();owner.PanelOpened();AnimateTo(1f,190f);}
-                Show();Activate();
+                Show();Activate();if(IsHandleCreated)SetForegroundWindow(Handle);
             } finally {presentationDepth--;if(presentationDepth==0)QueueOpeningGuardRelease(presentationEpoch);}
         }
         internal bool IsClosing {get{return closing;}}
@@ -839,10 +841,12 @@ namespace AtkBatteryTray {
         public void ShowControlCenter(ControlCenterPage page=ControlCenterPage.Devices){if(!disposed&&controlCenter!=null)controlCenter.Show(page);}
         public void ShowControlCenterForDevice(ControlCenterPage page,string deviceKey=null){
             if(disposed||controlCenter==null)return;
+            bool alreadyOpen=controlCenter.IsOpen;
             controlCenter.Show(page);
             if(!String.IsNullOrEmpty(deviceKey)&&controlCenter.ActiveForm!=null&&!controlCenter.ActiveForm.IsDisposed){
                 controlCenter.ActiveForm.SelectDeviceKey(deviceKey);
                 controlCenter.ActiveForm.SelectPage(page);
+                if(alreadyOpen)controlCenter.ActiveForm.ShowNotice("已在控制中心定位该设备");
             }
         }
         internal bool ControlCenterOpen {get{return controlCenter!=null&&controlCenter.IsOpen;}}
@@ -853,6 +857,39 @@ namespace AtkBatteryTray {
         internal int LocalApiPort {get{return localApi==null?0:localApi.ListeningPort;}}
         internal string LocalApiSessionPath {get{return localApi==null?"":localApi.SessionFilePath;}}
         internal string LocalApiError {get{return localApi==null?null:localApi.LastError;}}
+        internal static bool ApplyDefaultAutoStartPolicy(AudioBindings pref, Func<string> describeStartup, Func<bool, bool> setStartupEnabled, Action<AudioBindings> savePref) {
+            if (pref == null || pref.AutoStartInitialized || describeStartup == null || setStartupEnabled == null) return false;
+            string state = describeStartup();
+            bool enabledNow = false;
+            if (state == "未设置") {
+                enabledNow = setStartupEnabled(true);
+            }
+            pref.AutoStartInitialized = true;
+            if (savePref != null) savePref(pref);
+            return enabledNow;
+        }
+
+        void TryInitializeDefaultAutoStart() {
+            #if !MYFINDER_TESTS
+            if (!diagnostics || DeviceSettings.UsingDefaults) return;
+            var pref = DeviceSettings.Current;
+            if (pref == null || pref.AutoStartInitialized) return;
+            try {
+                bool changed = ApplyDefaultAutoStartPolicy(
+                    pref,
+                    StartupDiagnostics.Describe,
+                    delegate(bool enable) {
+                        string nextState, msg;
+                        return StartupDiagnostics.TrySetEnabled(enable, out nextState, out msg);
+                    },
+                    delegate(AudioBindings p) { SavePreferencesIfLoaded(p); });
+                SafeDiagnostic.Transition("autostart_default", changed ? "enabled" : "initialized_unchanged");
+            } catch (Exception) {
+                SafeDiagnostic.Transition("autostart_default", "init_failed");
+            }
+            #endif
+        }
+
         internal bool TryAutoStartSkinPlugin() {
             var pref=DeviceSettings.Current;
             if(pref==null||!pref.SkinPluginAutoStart)return false;
@@ -1201,9 +1238,9 @@ namespace AtkBatteryTray {
         ThemedToastPopup activeToast;
         internal ThemedToastRequest LastToastRequest {get; private set;}
 
-        static readonly string[] GenericReceiverProductTokens = new[] {
-            "atk receiver","2.4g wireless receiver","2.4g receiver","usb receiver","wireless receiver",
-            "gaming mouse","usb gaming mouse","hid-compliant mouse","wireless dongle","2.4g dongle"
+        static readonly string[] GenericReceiverProductSubstrings = new[] {
+            "dongle","receiver","wireless mouse","gaming mouse","usb mouse",
+            "hid-compliant","2.4g","adapter","nano","8k dongle","4k dongle"
         };
 
         internal static string ResolveNativeMouseDisplayName(AudioBindings pref, BatteryReading reading) {
@@ -1212,8 +1249,8 @@ namespace AtkBatteryTray {
             string hw = reading == null || String.IsNullOrWhiteSpace(reading.Product) ? null : reading.Product.Trim();
             if (String.IsNullOrEmpty(hw)) return configured;
             string lower = hw.ToLowerInvariant();
-            for (int i = 0; i < GenericReceiverProductTokens.Length; i++) {
-                if (lower == GenericReceiverProductTokens[i]) return configured;
+            for (int i = 0; i < GenericReceiverProductSubstrings.Length; i++) {
+                if (lower.IndexOf(GenericReceiverProductSubstrings[i], StringComparison.Ordinal) >= 0) return configured;
             }
             if (hw.Length < 2 || hw.Length > 48) return configured;
             return SafeDiagnostic.Clean(hw);
@@ -1429,6 +1466,7 @@ namespace AtkBatteryTray {
             if(desktopWidget!=null)desktopWidget.ApplySettings();
             if(localApi!=null)localApi.ApplySettings();
             if(diagnostics&&DeviceSettings.Current.SkinPluginAutoStart)dispatch.BeginInvoke((MethodInvoker)delegate{TryAutoStartSkinPlugin();});
+            if(diagnostics)TryInitializeDefaultAutoStart();
             if(taskbarOverlay!=null)taskbarOverlay.ApplySettings();
             ApplyAudioHotkeys();
             refresh.Interval=DeviceSettings.Current.BackgroundSeconds*1000;refresh.Tick+=delegate {
@@ -2266,6 +2304,7 @@ namespace AtkBatteryTray {
             if(silentSeed)return;
             foreach(var dev in newlyAdapted){
                 if(taskbarOverlay!=null)taskbarOverlay.NotifyFirstAdapted(dev.Id);
+                if(desktopWidget!=null)desktopWidget.NotifyFirstAdapted(dev.Id);
                 if(localApi!=null)localApi.NotifyFirstAdapted(dev.Id,dev.Name,dev.Kind,dev.Percent);
             }
         }

@@ -864,7 +864,7 @@ static class FeedbackRepliesTests {
         var report=new FeedbackReport("1.4.2-beta.10","10.0.22631",new WirelessDevice[0],new SuppressedDevice[0],new[]{new UnadaptedDevice {VendorId=0x05AC,ProductId=0x024F,Product="2.4G Keyboard"}},new ReaderHealth[0],new string[0]);
 
         using(var uiDialog=new FeedbackSupplementDialog(service,1602,report,false,delegate{return null;})){
-            Check(!Find<CheckBox>(uiDialog,"IncludeAdaptationEvidence").Checked,"supplement dialog defaults IncludeAdaptationEvidence to unchecked for non-device issues");
+            Check(Find<CheckBox>(uiDialog,"IncludeAdaptationEvidence").Checked,"supplement dialog defaults IncludeAdaptationEvidence to checked for non-device issues too");
             uiDialog.Close();
         }
         string capturedDiag=null;
