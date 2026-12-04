@@ -871,7 +871,7 @@ namespace AtkBatteryTray {
 
         void TryInitializeDefaultAutoStart() {
             #if !MYFINDER_TESTS
-            if (!diagnostics || DeviceSettings.UsingDefaults) return;
+            if (!DiagnosticsEnabled || DeviceSettings.UsingDefaults) return;
             var pref = DeviceSettings.Current;
             if (pref == null || pref.AutoStartInitialized) return;
             try {
