@@ -60,6 +60,11 @@ namespace AtkBattery {
         }
         internal static void Normalize(AudioBindings pref){
             pref.TrayIconStyle=NormalizeTrayIconStyle(pref.TrayIconStyle);
+            if(String.IsNullOrWhiteSpace(pref.PrimaryTrayGroupName))pref.PrimaryTrayGroupName=null;
+            else {
+                string cleanPrimary=CleanName(pref.PrimaryTrayGroupName,FirstName);
+                pref.PrimaryTrayGroupName=cleanPrimary==FirstName?null:cleanPrimary;
+            }
             var groups=new List<TrayGroup>();var ids=new HashSet<string>(StringComparer.Ordinal);var members=new HashSet<string>(StringComparer.Ordinal);
             foreach(var group in pref.TrayGroups??new List<TrayGroup>()){
                 if(groups.Count==3)break;
@@ -87,14 +92,22 @@ namespace AtkBattery {
                 pref.TrayGroups.Add(group);
             }
             pref.TrayIconStyle=ReadString(root["TrayIconStyle"]);
+            pref.PrimaryTrayGroupName=ReadString(root["PrimaryTrayGroupName"]);
             var hint=root["TrayGroupHintShown"];pref.TrayGroupHintShown=hint!=null&&hint.GetAttribute("type")=="boolean"&&hint.InnerText=="true";
             if(root["FontSize"]!=null&&root["FontSize"].GetAttribute("type")!="string")while(root["FontSize"]!=null)root.RemoveChild(root["FontSize"]);
-            foreach(string field in new[]{"TrayGroups","TrayIconStyle","TrayGroupHintShown"})while(root[field]!=null)root.RemoveChild(root[field]);
+            foreach(string field in new[]{"TrayGroups","TrayIconStyle","TrayGroupHintShown","PrimaryTrayGroupName"})while(root[field]!=null)root.RemoveChild(root[field]);
             Normalize(pref);
         }
         static string ReadString(XmlElement node){return node!=null&&node.GetAttribute("type")=="string"?node.InnerText:null;}
         internal static TrayGroup Find(AudioBindings pref,string id){return pref.TrayGroups.Find(delegate(TrayGroup group){return group.Id==id;});}
-        internal static string Name(AudioBindings pref,string id){var group=Find(pref,id);return group==null?FirstName:group.Name;}
+        internal static string PrimaryName(AudioBindings pref){
+            if(pref==null||String.IsNullOrWhiteSpace(pref.PrimaryTrayGroupName))return FirstName;
+            return CleanName(pref.PrimaryTrayGroupName,FirstName);
+        }
+        internal static string Name(AudioBindings pref,string id){
+            if(id==FirstId)return PrimaryName(pref);
+            var group=Find(pref,id);return group==null?PrimaryName(pref):group.Name;
+        }
         internal static string Owner(AudioBindings pref,string deviceId){foreach(var group in pref.TrayGroups)if(group.Members.Contains(deviceId))return group.Id;return FirstId;}
         internal static TrayGroup Add(AudioBindings pref){
             if(pref.TrayGroups.Count>=3)throw new InvalidOperationException("最多显示 4 个托盘图标");
@@ -103,6 +116,11 @@ namespace AtkBattery {
             var group=new TrayGroup {Id="g"+Guid.NewGuid().ToString("N"),Name="托盘图标 "+ordinal};pref.TrayGroups.Add(group);return group;
         }
         internal static void Rename(AudioBindings pref,string id,string name){
+            if(id==FirstId){
+                string next=CleanName(name,PrimaryName(pref));
+                pref.PrimaryTrayGroupName=next==FirstName?null:next;
+                return;
+            }
             var group=Find(pref,id);if(group==null)throw new InvalidOperationException("此图标不能改名");
             group.Name=CleanName(name,group.Name);
         }

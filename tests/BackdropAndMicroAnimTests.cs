@@ -562,6 +562,116 @@ static class BackdropAndMicroAnimTests {
         Console.WriteLine("PASS SpringPhysics closed-form ODE, retargeting and 0% idle SharedMotionDriver");
     }
 
+    static void TestV142TriageFixes(string workDir) {
+        // 1. #1677: Multi-device tray tooltip smart budgeting preserves every device percentage within 63 chars
+        var g502 = new WirelessCard {
+            Id = "logi:g502",
+            Name = "G502 LIGHTSPEED Wireless Gaming Mouse",
+            Kind = "mouse",
+            Battery = new BatteryView { Name = "G502 LIGHTSPEED Wireless Gaming Mouse", Percent = 13, Fresh = true }
+        };
+        var vgn = new WirelessCard {
+            Id = "vgn:v98",
+            Name = "VGN V98 Pro V3 2.4G Dongle",
+            Kind = "keyboard",
+            Battery = new BatteryView { Name = "VGN V98 Pro V3 2.4G Dongle", Percent = 85, Fresh = true }
+        };
+        var tv2 = TraySelection.Present(new List<WirelessCard> { g502, vgn }, g502, null);
+        Check(tv2.Tooltip.Length <= 63, "#1677 2-device tooltip fits within 63-char NotifyIcon limit (len=" + tv2.Tooltip.Length + ")");
+        Check(tv2.Tooltip.Contains("13%") && tv2.Tooltip.Contains("85%"), "#1677 2-device tooltip preserves both percentages: " + tv2.Tooltip);
+        Check(tv2.Tooltip.Contains("G502") && tv2.Tooltip.Contains("VGN V98 Pro V3"), "#1677 2-device tooltip preserves recognizable names");
+
+        var extra3 = new WirelessCard { Id = "h3", Name = "HyperX Cloud Alpha Wireless Gaming Headset", Kind = "headset", Battery = new BatteryView { Name = "HyperX Cloud Alpha Wireless Gaming Headset", Percent = 62, Fresh = true, Charging = true } };
+        var extra4 = new WirelessCard { Id = "g4", Name = "Xbox Wireless Controller", Kind = "gamepad", Battery = new BatteryView { Name = "Xbox Wireless Controller", Percent = 44, Fresh = false } };
+        var tv4 = TraySelection.Present(new List<WirelessCard> { g502, vgn, extra3, extra4 }, g502, null);
+        Check(tv4.Tooltip.Length <= 63, "#1677 4-device tooltip fits within 63 chars (len=" + tv4.Tooltip.Length + ")");
+        Check(tv4.Tooltip.Contains("13%") && tv4.Tooltip.Contains("85%") && tv4.Tooltip.Contains("62%") && tv4.Tooltip.Contains("+1台"), "#1677 4-device tooltip preserves top 3 percentages and overflow count: " + tv4.Tooltip);
+
+        // 2. #1708: Primary tray icon group 1 rename persistence & delete protection
+        string pPath = Path.Combine(workDir, "triage-primary-rename.json");
+        var pPref = new AudioBindings();
+        TrayConfiguration.Rename(pPref, TrayConfiguration.FirstId, " 主外设组 ");
+        Check(TrayConfiguration.PrimaryName(pPref) == "主外设组" && TrayConfiguration.Name(pPref, TrayConfiguration.FirstId) == "主外设组", "#1708 primary tray group rename works");
+        DeviceSettings.SaveBindings(pPath, pPref);
+        var pLoaded = DeviceSettings.LoadBindings(pPath);
+        Check(TrayConfiguration.PrimaryName(pLoaded) == "主外设组", "#1708 primary tray group name persists round-trip");
+        TrayConfiguration.Rename(pLoaded, TrayConfiguration.FirstId, TrayConfiguration.FirstName);
+        Check(pLoaded.PrimaryTrayGroupName == null && TrayConfiguration.PrimaryName(pLoaded) == TrayConfiguration.FirstName, "#1708 resetting primary tray name clears custom override");
+        bool deleteRejected = false;
+        try { TrayConfiguration.Remove(pLoaded, TrayConfiguration.FirstId); } catch (InvalidOperationException) { deleteRejected = true; }
+        Check(deleteRejected, "#1708 primary tray group still cannot be deleted");
+
+        // 3. #1707: TaskbarOverlay ScaleMode round-trip & taskbar-height-clamped effective scale
+        string sPath = Path.Combine(workDir, "triage-scale-mode.json");
+        var sPref = new AudioBindings();
+        sPref.TaskbarOverlay.ScaleMode = "large";
+        sPref.TaskbarOverlay.HideOfflineDevices = false;
+        DeviceSettings.SaveBindings(sPath, sPref);
+        var sLoaded = DeviceSettings.LoadBindings(sPath);
+        Check(sLoaded.TaskbarOverlay.ScaleMode == "large" && !sLoaded.TaskbarOverlay.HideOfflineDevices, "#1707/#1687 ScaleMode and HideOfflineDevices persist round-trip");
+        var snap48 = new TaskbarEnvironmentSnapshot { TaskbarRect = new Rectangle(0, 1032, 1920, 48) };
+        var snap34 = new TaskbarEnvironmentSnapshot { TaskbarRect = new Rectangle(0, 1046, 1920, 34) };
+        float stdScale = TaskbarBatteryOverlayForm.ComputeEffectiveScale(1f, "standard", snap48, false, new Size(140, 28));
+        float lrgScale48 = TaskbarBatteryOverlayForm.ComputeEffectiveScale(1f, "large", snap48, false, new Size(140, 28));
+        float lrgScale34 = TaskbarBatteryOverlayForm.ComputeEffectiveScale(1f, "large", snap34, false, new Size(140, 28));
+        Check(Math.Abs(stdScale - 1f) < 0.001f, "#1707 standard scale remains 1.0");
+        Check(lrgScale48 > 1.15f && lrgScale48 <= 1.21f, "#1707 large scale boosts to ~1.20 on 48px taskbar");
+        Check(lrgScale34 * 28f <= 30.5f, "#1707 large scale clamps safely to thin taskbar height");
+
+        // 4. #1687: Sleeping item rendering in horizontal (3 styles) and vertical taskbar overlay
+        var sleepingItems = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "sleep_m", Name = "ATK A9", Kind = "mouse", Percent = 72, Fresh = false, Charging = false },
+            new TaskbarOverlayRenderer.Item { Id = "live_k", Name = "NuPhy", Kind = "keyboard", Percent = 88, Fresh = true, Charging = false }
+        };
+        var sleepCtrl = new MicroAnimationController();
+        var tbSample = ControlCenterPlacementPreview.SimulatedTaskbarSample(0);
+        using (var bmp = new Bitmap(240, 120))
+        using (var g = Graphics.FromImage(bmp)) {
+            foreach (string st in new[] { "native", "matrix", "ring" }) {
+                sleepCtrl.ResetImmediate(sleepingItems, st, true);
+                sleepCtrl.PaintHorizontalTaskbarPill(g, new RectangleF(4, 4, 200, 28), st, "neutral", true, tbSample, "auto_blend", 100, 500.0, 0f, 0f);
+            }
+            TaskbarOverlayRenderer.Paint(g, new SizeF(48, 100), sleepingItems, true, ThemePalette.Current(true), true, true, tbSample, "auto_blend", 100, "neutral");
+            TaskbarOverlayRenderer.Paint(g, new SizeF(160, 28), sleepingItems, true, ThemePalette.Current(true), true, false, tbSample, "auto_blend", 100, "neutral");
+        }
+
+        // 5. ControlCenter Placement UI exposes TrayGroupNameInput_g1 (#1708) and TaskbarScaleModeSegments (#1707) + HideOffline toggle (#1687)
+        string ccPath = Path.Combine(workDir, "triage-cc-ui.json");
+        var ccPref = new AudioBindings { ThemeStyle = "graphite", Theme = "dark", ReducedMotion = true, RememberReadings = false };
+        DeviceSettings.UseTransientConfiguration(ccPref);
+        using (var ctx = new TrayContext(false,
+            delegate(bool battery) { return new MouseSnapshot(); },
+            delegate(int stage) { return null; },
+            null,
+            delegate { return new AudioReading { TimestampUtc = DateTime.UtcNow, ActiveOutput = "speaker", Devices = new AudioDeviceChoice[0] }; },
+            false, null, null, null,
+            delegate { return false; },
+            null, null, null, null,
+            delegate(AudioBindings s) {
+                DeviceSettings.SaveBindings(ccPath, s);
+                DeviceSettings.UseTransientConfiguration(s);
+            })) {
+            ctx.ShowControlCenter(ControlCenterPage.Placement);
+            var form = ctx.ActiveControlCenter;
+            Application.DoEvents();
+            try {
+                form.SelectPlacementCard(0);
+                Application.DoEvents();
+                Check(FindByName(form, "TrayGroupNameInput_g1") != null, "#1708 Placement Tab 0 renders primary tray icon 1 rename box");
+
+                form.SelectPlacementCard(2);
+                Application.DoEvents();
+                Check(FindByName(form, "TaskbarScaleModeSegments") != null, "#1707 Placement Tab 2 renders TaskbarScaleModeSegments");
+                Check(FindByName(form, "TaskbarOverlayHideOfflineToggle") != null, "#1687 Placement Tab 2 renders sleep/offline hide toggle");
+            } finally {
+                if (form != null && !form.IsDisposed) form.Close();
+                Application.DoEvents();
+            }
+        }
+
+        Console.WriteLine("PASS v1.4.2 triage UI fixes (#1677 tooltip, #1708 primary rename, #1707 scale, #1687 sleep render)");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         Application.EnableVisualStyles();
@@ -574,6 +684,7 @@ static class BackdropAndMicroAnimTests {
             TestDeviceSettingsRoundTripAndLegacyDefaults(workDir);
             TestPlacementPreviewAndCGradeHook(workDir);
             TestLocalApiVisualPrefsAndMicroEventSse(workDir);
+            TestV142TriageFixes(workDir);
         } catch (Exception ex) {
             failures++;
             Console.WriteLine("UNHANDLED EXCEPTION: " + ex);

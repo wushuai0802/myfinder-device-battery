@@ -41,11 +41,100 @@ namespace AtkBatteryTray {
                     tooltip=budget>0?prefix+Fit(name,budget)+suffix:Fit(prefix+name+suffix,63);
                 }
             }else {
+                var ordered=new List<WirelessCard>();
+                if(selected!=null)ordered.Add(selected);
+                if(candidates!=null)foreach(var card in candidates){if(card!=null&&card!=selected)ordered.Add(card);}
                 var text=new StringBuilder(selected==null?"无线设备":battery.TooltipFor(selected.Name));bool extra=false;
                 foreach(var card in candidates){if(card==selected)continue;text.Append(extra?" | ":"\n").Append(card.Battery.TooltipFor(card.Name));extra=true;}
-                tooltip=text.ToString();if(tooltip.Length>63)tooltip=Fit(tooltip,63);
+                tooltip=text.ToString();
+                if(tooltip.Length>63)tooltip=BuildCompactTooltip(ordered);
             }
             return new TrayView {Battery=battery,Tooltip=tooltip,DeviceKind=selected==null?"device":selected.Kind};
+        }
+        static string BuildCompactTooltip(List<WirelessCard> ordered){
+            if(ordered==null||ordered.Count==0)return "无线设备";
+            var primary=ordered[0];
+            string primaryFull=(primary.Battery??new BatteryView {Name="无线设备"}).TooltipFor(primary.Name);
+            // Preserve the selected device's full qualifier when it fits comfortably on line 1,
+            // and apply smart percentage-preserving budgeting to the remaining lines.
+            if(ordered.Count>1&&primaryFull.Length<=32){
+                int visibleExtras=Math.Min(ordered.Count-1,2);
+                int hiddenExtras=(ordered.Count-1)-visibleExtras;
+                string extraOverflow=hiddenExtras>0?"\n+"+hiddenExtras+"台":"";
+                int extraBudget=63-primaryFull.Length-1-extraOverflow.Length; // 1 for '\n' after primary
+                if(extraBudget>=10){
+                    var extras=new List<WirelessCard>(visibleExtras);
+                    for(int i=1;i<=visibleExtras;i++)extras.Add(ordered[i]);
+                    string tail=FormatCompactList(extras,extraBudget);
+                    string combined=primaryFull+"\n"+tail+extraOverflow;
+                    if(combined.Length<=63)return combined;
+                }
+            }
+            int visibleCount=Math.Min(ordered.Count,3);
+            int hiddenCount=ordered.Count-visibleCount;
+            string overflowSuffix=hiddenCount>0?"\n+"+hiddenCount+"台":"";
+            var subset=new List<WirelessCard>(visibleCount);
+            for(int i=0;i<visibleCount;i++)subset.Add(ordered[i]);
+            string body=FormatCompactList(subset,63-overflowSuffix.Length);
+            string result=body+overflowSuffix;
+            return result.Length>63?Fit(result,63):result;
+        }
+        static string FormatCompactList(List<WirelessCard> items,int totalBudget){
+            int count=items.Count;
+            if(count==0)return "";
+            int separatorBudget=Math.Max(0,count-1);
+            var suffixes=new string[count];
+            var names=new string[count];
+            int totalSuffixLen=0;
+            for(int i=0;i<count;i++){
+                var card=items[i];
+                var b=card.Battery??new BatteryView {Name="无线设备"};
+                string pct=b.Percent.HasValue?(b.Approximate?"约":"")+b.Percent+"%":"--";
+                string stateTag=b.Fresh&&b.Charging?" 充":(!b.Fresh&&b.Percent.HasValue?" 休":"");
+                suffixes[i]=" "+pct+stateTag;
+                names[i]=CompactDeviceName(card.Name);
+                totalSuffixLen+=suffixes[i].Length;
+            }
+            int remainingNameBudget=Math.Max(count*2,totalBudget-separatorBudget-totalSuffixLen);
+            var budgets=new int[count];
+            int unallocated=remainingNameBudget;
+            var needMore=new bool[count];
+            int pending=count;
+            for(int i=0;i<count;i++)needMore[i]=true;
+            while(pending>0&&unallocated>0){
+                int share=Math.Max(1,unallocated/pending);
+                bool progressed=false;
+                for(int i=0;i<count;i++){
+                    if(!needMore[i])continue;
+                    int want=names[i].Length-budgets[i];
+                    int give=Math.Min(want,Math.Min(share,unallocated));
+                    budgets[i]+=give;
+                    unallocated-=give;
+                    if(give>0)progressed=true;
+                    if(budgets[i]>=names[i].Length){needMore[i]=false;pending--;}
+                }
+                if(!progressed)break;
+            }
+            var sb=new StringBuilder(Math.Max(16,totalBudget));
+            for(int i=0;i<count;i++){
+                if(i>0)sb.Append('\n');
+                sb.Append(Fit(names[i],Math.Max(2,budgets[i]))).Append(suffixes[i]);
+            }
+            return sb.ToString();
+        }
+        static string CompactDeviceName(string raw){
+            string s=String.IsNullOrWhiteSpace(raw)?"无线设备":raw.Trim();
+            string[] noise={
+                " Wireless Gaming Mouse"," Gaming Mouse"," Wireless Mouse",
+                " Wireless Gaming Keyboard"," Gaming Keyboard"," Wireless Keyboard",
+                " Wireless Gaming Headset"," Gaming Headset"," Wireless Headset",
+                " 2.4G Dongle"," 2.4G Receiver"," Wireless Receiver"," 2.4GHz"
+            };
+            for(int i=0;i<noise.Length;i++){
+                int idx=s.IndexOf(noise[i],StringComparison.OrdinalIgnoreCase);
+                if(idx>=3){s=s.Remove(idx,noise[i].Length).Trim();}
+            }
+            return s.Length>0?s:"无线设备";
         }
         static string Fit(string value,int length){value=value??"无线设备";if(value.Length<=length)return value;int take=Math.Max(0,length-1);if(take>0&&Char.IsHighSurrogate(value[take-1]))take--;return value.Substring(0,take)+"…";}
     }

@@ -91,15 +91,20 @@ namespace AtkBattery {
         [DataMember(Order=5)] public string SurfaceMode = "auto_blend";
         [DataMember(Order=6)] public int OpacityPercent = 100;
         [DataMember(Order=7, EmitDefaultValue=false)] public string MonitorDeviceName;
+        [DataMember(Order=8)] public string ScaleMode = "standard";
         [OnDeserializing] void Defaults(StreamingContext context) {
-            ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;
+            ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
         }
         public TaskbarOverlaySettings Clone(){return (TaskbarOverlaySettings)MemberwiseClone();}
+        internal static string NormalizeScaleMode(string mode) {
+            return String.Equals(mode, "large", StringComparison.OrdinalIgnoreCase) ? "large" : "standard";
+        }
         internal void Normalize() {
             MaxDevices=Math.Max(1,Math.Min(MaxAllowedDevices,MaxDevices));
             OffsetX=Math.Max(-1200,Math.Min(0,OffsetX));
             SurfaceMode=AtkBatteryTray.BackdropColorSampler.NormalizeSurfaceMode(SurfaceMode);
             OpacityPercent=Math.Max(0,Math.Min(100,OpacityPercent));
+            ScaleMode=NormalizeScaleMode(ScaleMode);
             if(String.IsNullOrWhiteSpace(MonitorDeviceName))MonitorDeviceName=null;
             else {
                 MonitorDeviceName=MonitorDeviceName.Trim();
@@ -216,6 +221,7 @@ namespace AtkBattery {
         [DataMember(Order=53)] public bool PausePollingInFullscreen = true;
         [DataMember(Order=54, EmitDefaultValue=false)] public bool OnboardingDismissed;
         [DataMember(Order=55, EmitDefaultValue=false)] public bool AutoStartInitialized;
+        [DataMember(Order=56, EmitDefaultValue=false)] public string PrimaryTrayGroupName;
         // Legacy omitted-field migration contract: old JSON files written before TraySource="active",
         // VolumeCollapsed=true, and LowBatteryNotifications=true existed preserve their prior defaults.
         [OnDeserializing] void Defaults(StreamingContext context) {
@@ -270,6 +276,7 @@ namespace AtkBattery {
             copy.PausePollingInFullscreen=PausePollingInFullscreen;
             copy.OnboardingDismissed=OnboardingDismissed;
             copy.AutoStartInitialized=AutoStartInitialized;
+            copy.PrimaryTrayGroupName=PrimaryTrayGroupName;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -592,7 +599,7 @@ namespace AtkBattery {
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;
                 if(settings==null)throw new InvalidDataException("Invalid audio settings");
-                settings.TrayGroups=fields.TrayGroups;settings.TrayIconStyle=fields.TrayIconStyle;settings.TrayGroupHintShown=fields.TrayGroupHintShown;
+                settings.TrayGroups=fields.TrayGroups;settings.TrayIconStyle=fields.TrayIconStyle;settings.TrayGroupHintShown=fields.TrayGroupHintShown;settings.PrimaryTrayGroupName=fields.PrimaryTrayGroupName;
                 settings.HiddenDeviceIds=SanitizeLoadedDeviceIds(settings.HiddenDeviceIds);
                 settings.DeviceOrder=SanitizeLoadedDeviceIds(settings.DeviceOrder);
                 Validate(settings);

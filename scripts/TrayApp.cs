@@ -1708,7 +1708,7 @@ namespace AtkBatteryTray {
             available.RemoveAll(delegate(WirelessCard card){return TrayConfiguration.Owner(pref,card.Id)!=TrayConfiguration.FirstId||card.Hidden&&card.Id!=pref.TrayDeviceId;});
             var selected=TraySelection.Select(available,source,pref.TrayDeviceId,activePhysicalId,activeNative,trayDeviceKey);
             trayDeviceKey=selected==null?null:selected.Id;
-            return TraySelection.Present(available,selected,pref.TrayGroups.Count>0?TrayConfiguration.FirstName:null);
+            return TraySelection.Present(available,selected,pref.TrayGroups.Count>0?TrayConfiguration.PrimaryName(pref):null);
         }
         List<WirelessCard> TrayCandidates(bool includeHidden){return WirelessLayout.Build(this,0,100000,includeHidden).All.FindAll(delegate(WirelessCard card){return card.Id!="empty"&&!card.AudioOnly&&card.Battery!=null&&(card.Device!=null||card.NativeMouse||card.NativeHeadset);});}
         internal WirelessDevice PrimaryWirelessMouse(){

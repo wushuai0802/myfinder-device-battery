@@ -730,18 +730,19 @@ namespace AtkBatteryTray {
                         textTop = y + 17f;
                     }
 
-                    string pct = it.Percent.HasValue ? (it.Percent.Value + "%") : "--";
+                    string pct = !it.Fresh ? "休眠" : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
+                    float itemFont = !it.Fresh ? Math.Max(8.5f, fontSize - 0.8f) : fontSize;
                     if (!showIcons && charging) {
                         MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
-                        CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, size.Width - 10f, 16f), fontSize, true, fg, StringAlignment.Center);
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, size.Width - 10f, 16f), itemFont, true, fg, StringAlignment.Center);
                     } else {
-                        CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, size.Width - 2f, 16f), fontSize, true, fg, StringAlignment.Center);
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, size.Width - 2f, 16f), itemFont, true, fg, StringAlignment.Center);
                     }
 
                     float barY = showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f);
                     var barRect = new RectangleF(sideMargin, barY, Math.Max(14f, size.Width - sideMargin * 2f), 2.5f);
                     CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : flatPal.Track, 1.25f);
-                    if (it.Percent.HasValue && it.Percent.Value > 0) {
+                    if (it.Fresh && it.Percent.HasValue && it.Percent.Value > 0) {
                         float fillW = barRect.Width * Math.Max(0, Math.Min(100, it.Percent.Value)) / 100f;
                         if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge, 1.25f);
                     }
@@ -775,19 +776,20 @@ namespace AtkBatteryTray {
                     textW = itemW - 21f;
                 }
 
-                string pct = it.Percent.HasValue ? (it.Percent.Value + "%") : "--";
+                string pct = !it.Fresh ? "休眠" : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
+                float itemFont = !it.Fresh ? 10.5f : 11.5f;
                 if (charging) {
                     float boltSize = 8.5f;
                     float boltX = showIcons ? (textX - 1f) : (textX + 1f);
                     MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, 6.5f + boltSize / 2f, boltSize, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
-                    CompactRenderer.DrawLabel(g, pct, new RectangleF(boltX + boltSize, 2f, Math.Max(22f, (textX + textW) - (boltX + boltSize)), 18f), 11.5f, true, fg, StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, pct, new RectangleF(boltX + boltSize, 2f, Math.Max(22f, (textX + textW) - (boltX + boltSize)), 18f), itemFont, true, fg, StringAlignment.Center);
                 } else {
-                    CompactRenderer.DrawLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), 11.5f, true, fg, StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), itemFont, true, fg, StringAlignment.Center);
                 }
 
                 var barRect = new RectangleF(textX + 4f, 22f, Math.Max(16f, textW - 8f), 2.5f);
                 CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : flatPal.Track, 1.25f);
-                if (it.Percent.HasValue && it.Percent.Value > 0) {
+                if (it.Fresh && it.Percent.HasValue && it.Percent.Value > 0) {
                     float fillW = barRect.Width * Math.Max(0, Math.Min(100, it.Percent.Value)) / 100f;
                     if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge, 1.25f);
                 }
@@ -930,6 +932,12 @@ namespace AtkBatteryTray {
         const uint SWP_NOMOVE = 0x0002;
         const uint SWP_NOACTIVATE = 0x0010;
         const uint SWP_NOOWNERZORDER = 0x0200;
+        const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+        const uint GW_HWNDPREV = 3;
+
+        delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
 
         [DllImport("user32.dll")]
         static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
@@ -940,6 +948,18 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll")]
         static extern bool IsWindowVisible(IntPtr hWnd);
 
+        [DllImport("user32.dll")]
+        static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        static extern bool UnhookWinEvent(IntPtr hWinEventHook);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
         const int SW_HIDE = 0;
         const int SW_SHOWNOACTIVATE = 4;
 
@@ -947,7 +967,13 @@ namespace AtkBatteryTray {
         readonly LayeredSurface surface = new LayeredSurface();
         readonly System.Windows.Forms.Timer watchTimer = new System.Windows.Forms.Timer { Interval = 400 };
         readonly System.Windows.Forms.Timer startupVerifyTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+        readonly System.Windows.Forms.Timer flyoutSettleTimer = new System.Windows.Forms.Timer { Interval = 65 };
         readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        readonly bool useNativeForegroundHook;
+        readonly WinEventDelegate foregroundHookProc;
+        IntPtr foregroundHookHandle;
+        bool watching;
+        DateTime lastImmediateLiftUtc = DateTime.MinValue;
         readonly System.Diagnostics.Stopwatch animClock = System.Diagnostics.Stopwatch.StartNew();
         readonly MicroAnimationController microAnim = new MicroAnimationController();
         readonly BackdropSampleDebouncer backdropDebouncer = new BackdropSampleDebouncer();
@@ -986,6 +1012,8 @@ namespace AtkBatteryTray {
             TaskbarOverlayRecoveryPolicy recoveryPolicy = null,
             Action<string> recreateRequested = null) {
             this.owner = owner;
+            useNativeForegroundHook = probe == null;
+            foregroundHookProc = HandleForegroundWinEvent;
             probeFunc = probe ?? delegate {
                 var cur = DeviceSettings.Current;
                 string mon = cur != null && cur.TaskbarOverlay != null ? cur.TaskbarOverlay.MonitorDeviceName : null;
@@ -1009,6 +1037,10 @@ namespace AtkBatteryTray {
             startupVerifyTimer.Tick += delegate {
                 startupVerifyTimer.Stop();
                 if (!IsDisposed) RefreshNow(true);
+            };
+            flyoutSettleTimer.Tick += delegate {
+                flyoutSettleTimer.Stop();
+                TryImmediateLiftAboveTaskbar();
             };
             animTimer.Tick += delegate { StepMicroAnimation(); };
             MouseDown += HandleMouseDown;
@@ -1069,11 +1101,14 @@ namespace AtkBatteryTray {
             base.OnHandleCreated(e);
             lastCommittedHandle = IntPtr.Zero;
             lastRenderKey = null;
+            if (watching) InstallForegroundHook();
         }
 
         protected override void OnHandleDestroyed(EventArgs e) {
             if (animTimer.Enabled) animTimer.Stop();
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
+            if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
+            UninstallForegroundHook();
             backdropDebouncer.Cancel();
             lastCommittedHandle = IntPtr.Zero;
             lastRenderKey = null;
@@ -1085,7 +1120,83 @@ namespace AtkBatteryTray {
             base.OnVisibleChanged(e);
             if (!Visible) {
                 if (animTimer.Enabled) animTimer.Stop();
+                if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
                 backdropDebouncer.Cancel();
+            }
+        }
+
+        void InstallForegroundHook() {
+            if (!useNativeForegroundHook || foregroundHookHandle != IntPtr.Zero || IsDisposed) return;
+            try {
+                foregroundHookHandle = SetWinEventHook(
+                    EVENT_SYSTEM_FOREGROUND,
+                    EVENT_SYSTEM_FOREGROUND,
+                    IntPtr.Zero,
+                    foregroundHookProc,
+                    0,
+                    0,
+                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("taskbar_overlay", "fg_hook_err:" + ex.GetType().Name);
+            }
+        }
+
+        void UninstallForegroundHook() {
+            IntPtr h = foregroundHookHandle;
+            foregroundHookHandle = IntPtr.Zero;
+            if (h != IntPtr.Zero) {
+                try { UnhookWinEvent(h); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "fg_unhook_err:" + ex.GetType().Name); }
+            }
+        }
+
+        static string ReadWindowClass(IntPtr hwnd) {
+            if (hwnd == IntPtr.Zero) return "";
+            var sb = new System.Text.StringBuilder(128);
+            int len = GetClassName(hwnd, sb, sb.Capacity);
+            return len > 0 ? sb.ToString() : "";
+        }
+
+        bool IsTaskbarAboveSelf() {
+            if (!IsHandleCreated || IsDisposed) return false;
+            IntPtr cur = GetWindow(Handle, GW_HWNDPREV);
+            for (int step = 0; step < 32 && cur != IntPtr.Zero; step++) {
+                if (IsWindowVisible(cur)) {
+                    string cls = ReadWindowClass(cur);
+                    if (String.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                        String.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase)) {
+                        return true;
+                    }
+                }
+                cur = GetWindow(cur, GW_HWNDPREV);
+            }
+            return false;
+        }
+
+        void TryImmediateLiftAboveTaskbar() {
+            if (IsDisposed || Disposing || !overlayVisible || dragging || !IsHandleCreated) return;
+            if (!IsTaskbarAboveSelf()) return;
+            DateTime now = DateTime.UtcNow;
+            if ((now - lastImmediateLiftUtc).TotalMilliseconds < 30.0) return;
+            lastImmediateLiftUtc = now;
+            PromoteAboveTaskbar(false, false);
+        }
+
+        void HandleForegroundWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime) {
+            try {
+                if (IsDisposed || Disposing || !overlayVisible || dragging || !IsHandleCreated) return;
+                string cls = ReadWindowClass(hwnd);
+                bool isTaskbarOrFlyout =
+                    String.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                    String.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                    DesktopDisplayWatch.IsShellFlyoutClassName(cls);
+                if (!isTaskbarOrFlyout) return;
+                TryImmediateLiftAboveTaskbar();
+                if (!IsDisposed && !Disposing && overlayVisible && !dragging) {
+                    flyoutSettleTimer.Stop();
+                    flyoutSettleTimer.Start();
+                }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("taskbar_overlay", "fg_event_err:" + ex.GetType().Name);
             }
         }
 
@@ -1144,7 +1255,7 @@ namespace AtkBatteryTray {
                     p.TaskbarOverlay.ShowIcons = !p.TaskbarOverlay.ShowIcons;
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { }
                 };
-                var toggleHideOffline = new ToolStripMenuItem("仅显示在线设备") { Checked = pref.TaskbarOverlay == null || pref.TaskbarOverlay.HideOfflineDevices };
+                var toggleHideOffline = new ToolStripMenuItem("休眠 / 离线时隐藏设备") { Checked = pref.TaskbarOverlay == null || pref.TaskbarOverlay.HideOfflineDevices };
                 toggleHideOffline.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
@@ -1224,11 +1335,12 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             var cfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
             TaskbarEnvironmentSnapshot snap = probeFunc();
-            dpiScale = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
+            float baseDpi = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
             bool vertical = snap != null && TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
             isVerticalLayout = vertical;
-            float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / Math.Max(1f, dpiScale)) : 56f;
+            float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / Math.Max(1f, baseDpi)) : 56f;
             Size logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, cfg.ShowIcons, vertical, thickness);
+            dpiScale = ComputeEffectiveScale(baseDpi, cfg.ScaleMode, snap, vertical, logicalSize);
             Size physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, dpiScale);
             if (vertical && snap != null && snap.TaskbarRect.Width > 0 && physicalSize.Width > snap.TaskbarRect.Width - 2) {
                 int clampedLogicalW = Math.Max(26, (int)Math.Floor((snap.TaskbarRect.Width - 2) / Math.Max(1f, dpiScale)));
@@ -1300,7 +1412,9 @@ namespace AtkBatteryTray {
 
         internal void StartWatching() {
             if (IsDisposed) return;
+            watching = true;
             var unused = Handle;
+            InstallForegroundHook();
             EvaluateAndRender();
             watchTimer.Start();
             startupVerifyTimer.Stop();
@@ -1341,6 +1455,7 @@ namespace AtkBatteryTray {
             overlayVisible = false;
             if (animTimer.Enabled) animTimer.Stop();
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
+            if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
             backdropDebouncer.Cancel();
             lastCommittedHandle = IntPtr.Zero;
             lastRenderKey = null;
@@ -1363,6 +1478,26 @@ namespace AtkBatteryTray {
             if ((prevStatus != next.StatusCode || prevMessage != next.StatusMessage) && owner != null) {
                 owner.NotifyTaskbarOverlayStatusChanged();
             }
+        }
+
+        internal static float ComputeEffectiveScale(float baseDpiScale, string scaleMode, TaskbarEnvironmentSnapshot snap, bool vertical, Size logicalSize) {
+            float safeBase = Math.Max(1f, baseDpiScale);
+            if (!String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(scaleMode), "large", StringComparison.Ordinal)) {
+                return safeBase;
+            }
+            float desired = safeBase * 1.20f;
+            if (snap != null && snap.TaskbarRect.Width > 0 && snap.TaskbarRect.Height > 0) {
+                if (!vertical && logicalSize.Height > 0) {
+                    float marginPx = Math.Max(4f, 4f * safeBase);
+                    float maxByBar = Math.Max(safeBase, (snap.TaskbarRect.Height - marginPx) / logicalSize.Height);
+                    if (desired > maxByBar) desired = maxByBar;
+                } else if (vertical && logicalSize.Width > 0) {
+                    float marginPx = Math.Max(2f, 2f * safeBase);
+                    float maxByBar = Math.Max(safeBase, (snap.TaskbarRect.Width - marginPx) / logicalSize.Width);
+                    if (desired > maxByBar) desired = maxByBar;
+                }
+            }
+            return desired;
         }
 
         static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, string flatStyle, string semanticMode, string surfaceMode, int opacityPct, BackdropSample backdrop, List<TaskbarOverlayRenderer.Item> list) {
@@ -1402,10 +1537,12 @@ namespace AtkBatteryTray {
             var collected = TaskbarOverlayRenderer.CollectItems(owner, cfg.MaxDevices, cfg.HideOfflineDevices);
 
             TaskbarEnvironmentSnapshot snap = probeFunc();
-            dpiScale = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
+            float baseDpi = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
             bool vertical = snap != null && TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
             isVerticalLayout = vertical;
-            float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / Math.Max(1f, dpiScale)) : 56f;
+            float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / Math.Max(1f, baseDpi)) : 56f;
+            Size probeLogical = TaskbarOverlayRenderer.ComputeLogicalSize(collected, cfg.ShowIcons, vertical, thickness);
+            dpiScale = ComputeEffectiveScale(baseDpi, cfg.ScaleMode, snap, vertical, probeLogical);
             Size logicalSize, physicalSize;
             var placement = TaskbarOverlayEvaluator.EvaluateFittingItems(
                 snap, collected, cfg.ShowIcons, vertical, thickness, dpiScale, cfg.OffsetX,
@@ -1454,8 +1591,10 @@ namespace AtkBatteryTray {
             if (behindTaskbar) {
                 if (shellFlyoutActive) {
                     // Win11 temporarily elevates Shell_TrayWnd while Quick Settings (WiFi/Volume),
-                    // Start, or tray overflow flyouts are open. Pause occlusion counting so we never
-                    // burn recreate budget or permanently hide; lift back smoothly once the flyout closes.
+                    // Notification Center, Start, or tray overflow flyouts are open. Pause occlusion
+                    // counting so we never burn recreate budget or trigger NOTOPMOST bounce, while
+                    // gently lifting above Shell_TrayWnd (flyouts reside in higher DWM Z-bands — #1701).
+                    PromoteAboveTaskbar(false, false);
                     UpdatePlacement(placement);
                     return;
                 }
@@ -1601,10 +1740,13 @@ namespace AtkBatteryTray {
 
         protected override void Dispose(bool disposing) {
             if (disposing) {
+                UninstallForegroundHook();
                 watchTimer.Stop();
                 watchTimer.Dispose();
                 startupVerifyTimer.Stop();
                 startupVerifyTimer.Dispose();
+                flyoutSettleTimer.Stop();
+                flyoutSettleTimer.Dispose();
                 animTimer.Stop();
                 animTimer.Dispose();
                 contextMenu.Dispose();

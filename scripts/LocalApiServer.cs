@@ -778,12 +778,16 @@ namespace AtkBatteryTray {
             string semanticMode = MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode);
             string tbSurface = BackdropColorSampler.NormalizeSurfaceMode(pref.TaskbarOverlay != null ? pref.TaskbarOverlay.SurfaceMode : null);
             string dwSurface = BackdropColorSampler.NormalizeSurfaceMode(pref.DesktopWidget != null ? pref.DesktopWidget.SurfaceMode : null);
+            bool hideOffline = pref.TaskbarOverlay == null || pref.TaskbarOverlay.HideOfflineDevices;
+            string tbScale = TaskbarOverlaySettings.NormalizeScaleMode(pref.TaskbarOverlay != null ? pref.TaskbarOverlay.ScaleMode : null);
             visualPrefsJson = "{"
                 + "\"style\":\"" + LocalApiServer.EscapeJson(style) + "\","
                 + "\"semanticColorMode\":\"" + LocalApiServer.EscapeJson(semanticMode) + "\","
                 + "\"enableMicroAnimations\":" + (pref.EnableMicroAnimations ? "true" : "false") + ","
                 + "\"taskbarSurfaceMode\":\"" + LocalApiServer.EscapeJson(tbSurface) + "\","
-                + "\"widgetSurfaceMode\":\"" + LocalApiServer.EscapeJson(dwSurface) + "\""
+                + "\"widgetSurfaceMode\":\"" + LocalApiServer.EscapeJson(dwSurface) + "\","
+                + "\"hideOfflineDevices\":" + (hideOffline ? "true" : "false") + ","
+                + "\"taskbarScaleMode\":\"" + LocalApiServer.EscapeJson(tbScale) + "\""
                 + "}";
 
             devicesJson = devSb.ToString();
