@@ -50,6 +50,8 @@ namespace AtkBattery {
         [DataMember(Order=14, EmitDefaultValue=false)] public bool ClickThrough;
         [DataMember(Order=15, EmitDefaultValue=false)] public string TransparentTextTone = "auto";
         [DataMember(Order=16)] public string SurfaceMode = "auto_blend";
+        [DataMember(Order=17, EmitDefaultValue=false)] public string CustomBackgroundColor;
+        [DataMember(Order=18, EmitDefaultValue=false)] public string CustomTextColor;
         [OnDeserializing] void Defaults(StreamingContext context) {
             Style="capsule";DockEdge="none";AutoHideOnEdge=true;TopMost=true;FullscreenPolicy="hide";CompactOnMaximized=true;OpacityPercent=96;MaxDevices=3;AnchorXRatio=0.96;AnchorYRatio=0.08;HiddenStyle="handle";BackgroundOpacityPercent=100;TransparentTextTone="auto";SurfaceMode="auto_blend";
         }
@@ -63,6 +65,8 @@ namespace AtkBattery {
             BackgroundOpacityPercent=Math.Max(0,Math.Min(100,BackgroundOpacityPercent));
             TransparentTextTone=AtkBatteryTray.DesktopWidgetGeometry.NormalizeTextTone(TransparentTextTone);
             SurfaceMode=AtkBatteryTray.BackdropColorSampler.NormalizeSurfaceMode(SurfaceMode);
+            CustomBackgroundColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomBackgroundColor);
+            CustomTextColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomTextColor);
             MaxDevices=Math.Max(1,Math.Min(MaxAllowedDevices,MaxDevices==0?3:MaxDevices));
             if(Double.IsNaN(AnchorXRatio)||Double.IsInfinity(AnchorXRatio))AnchorXRatio=0.96;
             if(Double.IsNaN(AnchorYRatio)||Double.IsInfinity(AnchorYRatio))AnchorYRatio=0.08;
@@ -92,6 +96,8 @@ namespace AtkBattery {
         [DataMember(Order=6)] public int OpacityPercent = 100;
         [DataMember(Order=7, EmitDefaultValue=false)] public string MonitorDeviceName;
         [DataMember(Order=8)] public string ScaleMode = "standard";
+        [DataMember(Order=9, EmitDefaultValue=false)] public string CustomBackgroundColor;
+        [DataMember(Order=10, EmitDefaultValue=false)] public string CustomTextColor;
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
         }
@@ -105,6 +111,8 @@ namespace AtkBattery {
             SurfaceMode=AtkBatteryTray.BackdropColorSampler.NormalizeSurfaceMode(SurfaceMode);
             OpacityPercent=Math.Max(0,Math.Min(100,OpacityPercent));
             ScaleMode=NormalizeScaleMode(ScaleMode);
+            CustomBackgroundColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomBackgroundColor);
+            CustomTextColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomTextColor);
             if(String.IsNullOrWhiteSpace(MonitorDeviceName))MonitorDeviceName=null;
             else {
                 MonitorDeviceName=MonitorDeviceName.Trim();
@@ -222,13 +230,19 @@ namespace AtkBattery {
         [DataMember(Order=54, EmitDefaultValue=false)] public bool OnboardingDismissed;
         [DataMember(Order=55, EmitDefaultValue=false)] public bool AutoStartInitialized;
         [DataMember(Order=56, EmitDefaultValue=false)] public string PrimaryTrayGroupName;
+        [DataMember(Order=57)] public string AutoSwitchHeadsetAudio = "off";
+        internal static string NormalizeAutoSwitchHeadsetAudio(string mode) {
+            if(String.Equals(mode,"connect",StringComparison.OrdinalIgnoreCase))return "connect";
+            if(String.Equals(mode,"connect_and_restore",StringComparison.OrdinalIgnoreCase))return "connect_and_restore";
+            return "off";
+        }
         // Legacy omitted-field migration contract: old JSON files written before TraySource="active",
         // VolumeCollapsed=true, and LowBatteryNotifications=true existed preserve their prior defaults.
         [OnDeserializing] void Defaults(StreamingContext context) {
             Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";LowBatteryNotifications=false;VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;
             CriticalThreshold=10;CriticalBatteryNotifications=true;DevicesOverviewLayout="grid";DeviceSortMode="manual";
             TaskbarOverlayStyle="native";BatterySemanticColorMode="neutral";EnableMicroAnimations=true;
-            PausePollingInFullscreen=true;OnboardingDismissed=false;AutoStartInitialized=false;
+            PausePollingInFullscreen=true;OnboardingDismissed=false;AutoStartInitialized=false;AutoSwitchHeadsetAudio="off";
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -277,6 +291,7 @@ namespace AtkBattery {
             copy.OnboardingDismissed=OnboardingDismissed;
             copy.AutoStartInitialized=AutoStartInitialized;
             copy.PrimaryTrayGroupName=PrimaryTrayGroupName;
+            copy.AutoSwitchHeadsetAudio=AutoSwitchHeadsetAudio;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -503,6 +518,7 @@ namespace AtkBattery {
             settings.DeviceSortMode=String.Equals(settings.DeviceSortMode,"urgent",StringComparison.OrdinalIgnoreCase)?"urgent":"manual";
             settings.TaskbarOverlayStyle=AtkBatteryTray.MicroAnimationEngine.NormalizeStyle(settings.TaskbarOverlayStyle);
             settings.BatterySemanticColorMode=AtkBatteryTray.MicroAnimationEngine.NormalizeSemanticMode(settings.BatterySemanticColorMode);
+            settings.AutoSwitchHeadsetAudio=AudioBindings.NormalizeAutoSwitchHeadsetAudio(settings.AutoSwitchHeadsetAudio);
             if(settings.KnownAdaptedDeviceIds==null)settings.KnownAdaptedDeviceIds=new List<string>();
             var cleanKnown=new List<string>();
             var seenKnown=new HashSet<string>(StringComparer.Ordinal);
@@ -595,6 +611,7 @@ namespace AtkBattery {
                 while(document.DocumentElement["SkinPluginAutoStart"]!=null&&document.DocumentElement["SkinPluginAutoStart"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["SkinPluginAutoStart"]);
                 while(document.DocumentElement["AutoStartInitialized"]!=null&&document.DocumentElement["AutoStartInitialized"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["AutoStartInitialized"]);
                 while(document.DocumentElement["DpiControlEnabled"]!=null&&document.DocumentElement["DpiControlEnabled"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["DpiControlEnabled"]);
+                while(document.DocumentElement["AutoSwitchHeadsetAudio"]!=null&&document.DocumentElement["AutoSwitchHeadsetAudio"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["AutoSwitchHeadsetAudio"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;

@@ -1293,6 +1293,10 @@ namespace AtkBatteryTray {
         int pendingAudioHotkeyId;
         DateTime pendingAudioHotkeyAtUtc;
         DateTime lastAudioHotkeyNoticeUtc=DateTime.MinValue;
+        readonly HeadsetAutoSwitchPolicy headsetAutoSwitch=new HeadsetAutoSwitchPolicy();
+        bool initialWirelessSnapshotSeen;
+        string pendingAutoAudioTarget;
+        DateTime pendingAutoAudioAtUtc;
         bool? pendingMicrophoneMute;
         bool? microphoneTargetInFlight;
         int? pendingVolume,volumeTargetInFlight;
@@ -2272,8 +2276,64 @@ namespace AtkBatteryTray {
             UpdateReaderFailureGroup(snapshot,complete);
             if(complete){string state=GenericError??GenericHealthSummary??"ready";ThreadPool.QueueUserWorkItem(delegate{SafeDiagnostic.Transition("device_readers",state);});}
             UpdateIcon();
+            if(complete&&!applyingPhysicalSnapshot&&!clearingHistory){
+                initialWirelessSnapshotSeen=true;
+            }
             if(complete&&String.IsNullOrEmpty(snapshot.Error)&&!applyingPhysicalSnapshot&&!clearingHistory){
                 TrackKnownAdaptedDevices();
+                EvaluateHeadsetAutoSwitch();
+            }
+        }
+        internal void ResetHeadsetAutoSwitchBaseline(){
+            pendingAutoAudioTarget=null;
+            pendingAutoAudioAtUtc=DateTime.MinValue;
+            headsetAutoSwitch.Reset(IsHeadsetConnectedForAutoSwitch());
+        }
+        bool IsHeadsetConnectedForAutoSwitch(){
+            bool hasTrackedWirelessHeadset=false;
+            bool wirelessHeadsetOnline=false;
+            if(Headset!=null&&Headset.ReceiverPresent){
+                hasTrackedWirelessHeadset=true;
+                var hv=UiState.Headset(Headset,activityClock());
+                if(hv!=null&&hv.Fresh)wirelessHeadsetOnline=true;
+            }
+            if(WirelessDevices!=null){
+                for(int i=0;i<WirelessDevices.Length;i++){
+                    var d=WirelessDevices[i];
+                    if(d==null||!String.Equals(d.Kind,"headset",StringComparison.OrdinalIgnoreCase))continue;
+                    hasTrackedWirelessHeadset=true;
+                    if(d.Online&&(d.Fresh||String.Equals(d.ConnectionState,"connected",StringComparison.OrdinalIgnoreCase))){
+                        wirelessHeadsetOnline=true;
+                    }
+                }
+            }
+            if(hasTrackedWirelessHeadset)return wirelessHeadsetOnline;
+            return Audio!=null&&Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId);
+        }
+        void EvaluateHeadsetAutoSwitch(){
+            if(disposed||systemShuttingDown||sessionLocked||clearingHistory||writeOutput==null)return;
+            if(genericWorker!=null&&genericWorker.Available&&!initialWirelessSnapshotSeen)return;
+            var pref=DeviceSettings.Current;
+            string mode=pref==null?"off":AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio);
+            bool connected=IsHeadsetConnectedForAutoSwitch();
+            bool audioReady=Audio!=null&&!audioNeedsReconcile;
+            bool spkAvail=audioReady&&Audio.SpeakerAvailable&&!String.IsNullOrEmpty(Audio.SpeakerId);
+            bool hstAvail=audioReady&&Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId);
+            bool sameEp=spkAvail&&hstAvail&&AudioControl.SameId(Audio.SpeakerId,Audio.HeadsetId);
+            string currentOut=pendingAudioOutput??audioTargetInFlight??(Audio==null?null:Audio.ActiveOutput);
+            bool userBusy=pendingAudioOutput!=null||audioTargetInFlight!=null||pendingAudioHotkeyId!=0;
+            bool endpointMissingForConnect;
+            string target=headsetAutoSwitch.Evaluate(mode,connected,audioReady,hstAvail,spkAvail,sameEp,currentOut,userBusy,DateTime.UtcNow,out endpointMissingForConnect);
+            if(endpointMissingForConnect&&mode!="off"){
+                pendingAutoAudioTarget="headset";
+                pendingAutoAudioAtUtc=DateTime.UtcNow;
+                RequestAudioRead(true);
+                return;
+            }
+            if(!String.IsNullOrEmpty(target)){
+                pendingAutoAudioTarget=null;
+                SafeDiagnostic.Transition("audio_autoswitch",target);
+                SelectAudioOutput(target);
             }
         }
         void TrackKnownAdaptedDevices(){
@@ -2476,11 +2536,36 @@ namespace AtkBatteryTray {
                             DispatchAudioHotkey(queuedHotkey);
                         }
                     }
+                    string queuedAuto=pendingAutoAudioTarget;DateTime queuedAutoAt=pendingAutoAudioAtUtc;
+                    if(!String.IsNullOrEmpty(queuedAuto)) {
+                        var curPref=DeviceSettings.Current;
+                        string curMode=curPref==null?"off":AudioBindings.NormalizeAutoSwitchHeadsetAudio(curPref.AutoSwitchHeadsetAudio);
+                        bool stillWanted=(queuedAuto=="headset"&&curMode!="off"&&IsHeadsetConnectedForAutoSwitch())
+                            ||(queuedAuto=="speaker"&&curMode=="connect_and_restore"&&!IsHeadsetConnectedForAutoSwitch());
+                        if(!stillWanted||(DateTime.UtcNow-queuedAutoAt).TotalSeconds>6.0||sessionLocked||systemShuttingDown) {
+                            pendingAutoAudioTarget=null;pendingAutoAudioAtUtc=DateTime.MinValue;
+                        } else if(!audioNeedsReconcile&&Audio!=null&&pendingAudioOutput==null&&audioTargetInFlight==null&&pendingAudioHotkeyId==0) {
+                            bool spkOk=Audio.SpeakerAvailable&&!String.IsNullOrEmpty(Audio.SpeakerId);
+                            bool hstOk=Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId);
+                            bool same=spkOk&&hstOk&&AudioControl.SameId(Audio.SpeakerId,Audio.HeadsetId);
+                            if(!same&&((queuedAuto=="headset"&&hstOk)||(queuedAuto=="speaker"&&spkOk))) {
+                                pendingAutoAudioTarget=null;pendingAutoAudioAtUtc=DateTime.MinValue;
+                                string curOut=pendingAudioOutput??audioTargetInFlight??Audio.ActiveOutput;
+                                if(curOut!=queuedAuto){
+                                    headsetAutoSwitch.RecordSwitch(DateTime.UtcNow);
+                                    SafeDiagnostic.Transition("audio_autoswitch","deferred_"+queuedAuto);
+                                    SelectAudioOutput(queuedAuto);
+                                }
+                            }
+                        }
+                    }
+                    EvaluateHeadsetAutoSwitch();
                     UpdateIcon();RunPendingAudio();
                 });}catch(ObjectDisposedException){}catch(InvalidOperationException){}
             });
         }
         public void SelectAudioOutput(string target) {
+            pendingAutoAudioTarget=null;pendingAutoAudioAtUtc=DateTime.MinValue;
             if(writeOutput==null||audioNeedsReconcile||target!="speaker"&&target!="headset")return;
             if(Audio==null||target=="speaker"&&!Audio.SpeakerAvailable||target=="headset"&&!Audio.HeadsetAvailable)return;
             string endpoint=target=="speaker"?Audio.SpeakerId:Audio.HeadsetId;if(String.IsNullOrEmpty(endpoint))return;
@@ -2790,6 +2875,65 @@ namespace AtkBatteryTray {
             if(details!=null)details.Close();var menu=tray.ContextMenuStrip;trayIcons.Dispose();if(menu!=null)menu.Dispose();dispatch.Dispose();base.ExitThreadCore();
         }
     }
+    internal sealed class HeadsetAutoSwitchPolicy {
+        internal const double CooldownSeconds = 3.0;
+        bool initialized;
+        bool wasConnected;
+        DateTime lastSwitchUtc = DateTime.MinValue;
+
+        internal void Reset(bool currentlyConnected) {
+            initialized = true;
+            wasConnected = currentlyConnected;
+        }
+
+        internal void RecordSwitch(DateTime nowUtc) {
+            lastSwitchUtc = nowUtc;
+        }
+
+        internal string Evaluate(
+            string mode,
+            bool headsetConnected,
+            bool audioReady,
+            bool headsetEndpointAvailable,
+            bool speakerEndpointAvailable,
+            bool sameEndpoint,
+            string currentActiveOutput,
+            bool userBusy,
+            DateTime nowUtc,
+            out bool endpointMissingForConnect) {
+            endpointMissingForConnect = false;
+            string normalized = AudioBindings.NormalizeAutoSwitchHeadsetAudio(mode);
+            if (!initialized) {
+                // Silent startup baseline: never hijack audio when the app launches.
+                initialized = true;
+                wasConnected = headsetConnected;
+                return null;
+            }
+            bool connectedEdge = !wasConnected && headsetConnected;
+            bool disconnectedEdge = wasConnected && !headsetConnected;
+            wasConnected = headsetConnected;
+
+            if (normalized == "off" || sameEndpoint || userBusy) return null;
+            if ((nowUtc - lastSwitchUtc).TotalSeconds < CooldownSeconds) return null;
+
+            if (connectedEdge) {
+                if (!audioReady || !headsetEndpointAvailable) {
+                    endpointMissingForConnect = true;
+                    return null;
+                }
+                if (currentActiveOutput == "headset") return null;
+                lastSwitchUtc = nowUtc;
+                return "headset";
+            }
+            if (disconnectedEdge && normalized == "connect_and_restore") {
+                if (!audioReady || !speakerEndpointAvailable || currentActiveOutput == "speaker") return null;
+                lastSwitchUtc = nowUtc;
+                return "speaker";
+            }
+            return null;
+        }
+    }
+
     static class Program {
         [System.Runtime.Serialization.DataContract] sealed class PackageSmokeRelease {
             [System.Runtime.Serialization.DataMember(Name="schema")] public int Schema;
