@@ -120,15 +120,29 @@ LEGACY_3837_PIDS = frozenset({
 A5V2_VID, A5V2_PID = 0x3837, 0x100C
 A5V2_NAME = "MCHOSE A5 V2 Ultra"
 A5V2_ATTEMPTS, A5V2_TIMEOUT, A5V2_GAP = 20, 2.0, 0.09
+# Official M HUB also maps 41E4:1102 ("MCHOSE A5 V2 Ultra", #1693) to the same
+# FF01:0001 V2 Feature 0x11/0x06 protocol (pids: ["4353", "4354", "4108"]).
+A5V2_41E4_VID, A5V2_41E4_PID = 0x41E4, 0x1102
+A5V2_41E4_REPLY_HEADERS = (0x41E4, 0x3837, 0x5253, 0x0001)
+LEGACY_5253_PIDS = frozenset({0x1020, 0x100B, 0x100A, 0x0031})
 # Official M HUB maps 3837:1001 ("MCHOSE K7 Ultra") to V2 Feature 0x11/0x06.
 K7_ULTRA_VID, K7_ULTRA_PID = 0x3837, 0x1001
 K7_ULTRA_NAME = "MCHOSE K7 Ultra"
-# Official M HUB maps 0BDA:4762 ("A5 ultra" / "A5 Ultra") to V2 Feature 0x11/0x06;
+# Official M HUB maps 0BDA:4762 ("A5 ultra"/"A5 Ultra" & "G3 Mouse 8K"/"G3 Mouse 4K"
+# for MCHOSE G3 Ultra 8K/4K, #1726) to V2 Feature 0x11/0x06;
 # #1186 hardware capture confirms pay[0:2]=0x0001 and pay[2:4]=0x4762 (PID self-check).
-# Exclude "G3 Mouse" (M HUB explicitly blocks readCommandEntrance for it).
+# Exclude exact "G3 Mouse" (M HUB isG3Mouse() explicitly blocks readCommandEntrance for it).
 A5_ULTRA_VID, A5_ULTRA_PID = 0x0BDA, 0x4762
 A5_ULTRA_NAME = "MCHOSE A5 Ultra"
-A5_ULTRA_PRODUCT_NAMES = frozenset({"a5 ultra", "mchose a5 ultra"})
+A5_ULTRA_PRODUCT_DISPLAY = {
+    "a5 ultra": "MCHOSE A5 Ultra",
+    "mchose a5 ultra": "MCHOSE A5 Ultra",
+    "g3 mouse 8k": "MCHOSE G3 Ultra 8K",
+    "g3 mouse 4k": "MCHOSE G3 Ultra 4K",
+    "mchose g3 ultra 8k": "MCHOSE G3 Ultra 8K",
+    "mchose g3 ultra 4k": "MCHOSE G3 Ultra 4K",
+}
+A5_ULTRA_PRODUCT_NAMES = frozenset(A5_ULTRA_PRODUCT_DISPLAY)
 A5_ULTRA_REPLY_HEADERS = (0x0001, A5_ULTRA_VID)
 
 # Read-only V3 subset, adapted 2026-11-04 from OpenMouse mouse-protocol
@@ -553,6 +567,18 @@ def _a5_ultra_path(path):
     return path.lower()
 
 
+def _a5v2_41e4_path(path):
+    if isinstance(path, bytes):
+        try:
+            path = path.decode("ascii")
+        except UnicodeDecodeError:
+            return None
+    if (not isinstance(path, str) or "\0" in path
+            or re.search(r"(?:^|[#\\&])vid_41e4&pid_1102(?:$|[#\\&])", path, re.I) is None):
+        return None
+    return path.lower()
+
+
 def make_a5v2_request(length):
     """20 inverted logical body bytes, then untouched zero padding, plus ID."""
     if type(length) is not int or length not in (21, 65):
@@ -948,6 +974,7 @@ class MchoseProvider(Provider):
             dev.open_path(path)
         except (OSError, IOError) as e:
             self._diag.append(f"    open: {e}")
+            self._legacy_diag.append("open failed on report 0x11")
             return None
         try:
             feat_len = self._active_feature_len
@@ -956,31 +983,28 @@ class MchoseProvider(Provider):
                 buffer_lengths = (feat_len, other_len)
             else:
                 buffer_lengths = (SHORT_LEN + 1, LONG_LEN + 1)
-            for idx, buf_len in enumerate(buffer_lengths):
+            for buf_len in buffer_lengths:
                 # Official M HUB and mchose-linux only send command 0x06 on short
                 # report 0x11. When the collection also declares 65B report 0x12,
-                # Windows HidD_SetFeature/HidD_GetFeature require a 65B buffer.
+                # Windows HidD_SetFeature/HidD_GetFeature may require either 65B or
+                # 21B depending on receiver firmware; try the other valid length if
+                # the first yields no valid reply (#1453/#1449/#1742/#1682/#1730).
                 req = make_short_status_request(buf_len)
-                io_error = False
                 for attempt in range(ATTEMPTS):
                     try:
                         written = dev.send_feature_report(req)
                     except (OSError, ValueError) as e:
                         self._diag.append(f"    send on report {SHORT_REPORT:#04x} ({buf_len}B): {e}")
-                        io_error = True
                         break
                     if type(written) is int and written < 0:
                         self._diag.append(f"    send on report {SHORT_REPORT:#04x} ({buf_len}B): returned {written}")
-                        io_error = True
                         break
                     time.sleep(ATTEMPT_GAP)
                     try:
                         resp = dev.get_feature_report(SHORT_REPORT, buf_len)
                     except (OSError, ValueError):
-                        io_error = True
                         continue                  # the receiver answers with "read error"
                     if not resp:
-                        io_error = True
                         continue
                     got = parse_status(resp)      # until it has the value from the mouse
                     if got:
@@ -990,8 +1014,6 @@ class MchoseProvider(Provider):
                 no_reply_msg = f"no fresh reply to 0x06 on report {SHORT_REPORT:#04x} ({buf_len}B)"
                 self._diag.append("    " + no_reply_msg)
                 self._legacy_diag.append(no_reply_msg)
-                if idx == 0 and not io_error:
-                    break
             return None
         finally:
             try:
@@ -1285,6 +1307,51 @@ class MchoseProvider(Provider):
             info, length=report_len,
             valid_vids=MCHOSE_VIDS, note_fn=self._note_k7_ultra)
 
+    def _pick_a5v2_41e4(self, ifaces):
+        if not ifaces:
+            self._note_a5v2("topology_unproven")
+            return None
+        parents = {d.get("physical_id") for d in ifaces}
+        if len(parents) != 1:
+            self._note_a5v2("topology_unproven")
+            return None
+        parent = next(iter(parents))
+        paths = [_a5v2_41e4_path(d.get("path")) for d in ifaces]
+        if (not isinstance(parent, str)
+                or re.fullmatch(r"pnp:usb\\vid_41e4&pid_1102(?:&rev_[0-9a-f]{4})?\\[^\\\s]+", parent, re.I) is None
+                or any(p is None for p in paths) or len(paths) != len(set(paths))
+                or any(type(d.get("vendor_id")) is not int or type(d.get("product_id")) is not int
+                       or (d["vendor_id"], d["product_id"]) != (A5V2_41E4_VID, A5V2_41E4_PID)
+                       for d in ifaces)):
+            self._note_a5v2("topology_unproven")
+            return None
+        cols = [d for d in ifaces if (d.get("usage_page"), d.get("usage")) == V3_USAGE]
+        if len(cols) != 1:
+            self._note_a5v2("collection_ambiguous")
+            return None
+        info = cols[0]
+        product = info.get("product_string")
+        if not isinstance(product, str) or product.strip() != A5V2_NAME:
+            self._note_a5v2("topology_unproven")
+            return None
+        maximum, sizes = info.get("feature_report_length"), info.get("feature_report_sizes")
+        if (type(maximum) is not int or maximum not in (21, 65)
+                or not isinstance(sizes, dict) or not sizes
+                or any(not isinstance(k, str) or not k.isascii() or not k.isdecimal()
+                       or len(k) > 3 or str(int(k)) != k or not 0 <= int(k) <= 255
+                       or type(n) is not int or not 2 <= n <= maximum for k, n in sizes.items())
+                or sizes.get("17") not in (21, 65) or max(sizes.values()) != maximum
+                or info.get("feature_report_proof") not in ("caps", "descriptor")
+                or info.get("report_descriptor_error")):
+            self._note_a5v2("feature_unproven")
+            return None
+        return info, sizes["17"]
+
+    def _read_a5v2_41e4(self, info, report_len):
+        return self._read_v2_feature(
+            info, length=report_len,
+            valid_vids=A5V2_41E4_REPLY_HEADERS, note_fn=self._note_a5v2)
+
     def _read_a5_ultra(self, info, report_len):
         return self._read_v2_feature(
             info, length=report_len,
@@ -1495,10 +1562,11 @@ class MchoseProvider(Provider):
         # Candidate failures/absence never publish an old candidate value.
         # Other MCHOSE models retain their original sleep/cache policy.
         self._last.pop(device_key(A5V2_VID, A5V2_PID), None)
+        self._last.pop(device_key(A5V2_41E4_VID, A5V2_41E4_PID), None)
         self._last.pop(device_key(K7_ULTRA_VID, K7_ULTRA_PID), None)
         self._last.pop(device_key(A5_ULTRA_VID, A5_ULTRA_PID), None)
         infos: List[dict] = []
-        for vid in MCHOSE_VIDS + (G7_VID, A5_VID, A5_ULTRA_VID):
+        for vid in MCHOSE_VIDS + (G7_VID, A5_VID, A5_ULTRA_VID, A5V2_41E4_VID):
             try:
                 infos += hidlist.enumerate(vid)
             except Exception as e:  # pragma: no cover
@@ -1511,10 +1579,12 @@ class MchoseProvider(Provider):
         groups: Dict[Tuple[int, int], List[dict]] = {}
         for d in infos:
             identity = (d["vendor_id"], d["product_id"])
-            # A path advertising 100C / 1001 / 4762 with inconsistent attrs is quarantined
+            # A path advertising 100C / 1102 / 1001 / 4762 with inconsistent attrs is quarantined
             # here too; it must not accidentally reach another legacy group.
             if _a5v2_path(d.get("path")) is not None:
                 identity = (A5V2_VID, A5V2_PID)
+            elif _a5v2_41e4_path(d.get("path")) is not None:
+                identity = (A5V2_41E4_VID, A5V2_41E4_PID)
             elif _k7_ultra_path(d.get("path")) is not None:
                 identity = (K7_ULTRA_VID, K7_ULTRA_PID)
             elif _a5_ultra_path(d.get("path")) is not None:
@@ -1537,6 +1607,22 @@ class MchoseProvider(Provider):
                 if got is not None:
                     found.setdefault(key, []).append((got[0], got[1], A5V2_PID, 0, None))
                 continue  # Exclusive, including failure: no legacy/CFU/12.
+            if (vid, pid) == (A5V2_41E4_VID, A5V2_41E4_PID):
+                key = device_key(A5V2_41E4_VID, A5V2_41E4_PID)
+                self._names[key] = A5V2_NAME
+                if mhub_running:
+                    message = "M HUB running; stepping aside"
+                    self._diag.append(message)
+                    self._a5v2_diag.append(message)
+                    continue
+                picked = self._pick_a5v2_41e4(ifaces)
+                got = self._read_a5v2_41e4(*picked) if picked is not None else None
+                if got is not None:
+                    found.setdefault(key, []).append((got[0], got[1], A5V2_41E4_PID, 0, None))
+                continue  # Exclusive 41E4:1102 A5 V2 Ultra V2 Feature 0x11 read-only candidate.
+            if vid == A5V2_41E4_VID:
+                # 0x41E4 is also used by MCHOSE keyboards (mchose_by_keyboard); never touch other PIDs.
+                continue
             if (vid, pid) == (K7_ULTRA_VID, K7_ULTRA_PID):
                 key = device_key(K7_ULTRA_VID, K7_ULTRA_PID)
                 self._names[key] = K7_ULTRA_NAME
@@ -1552,7 +1638,11 @@ class MchoseProvider(Provider):
                 continue  # Exclusive V2 Feature 0x11 read-only candidate.
             if (vid, pid) == (A5_ULTRA_VID, A5_ULTRA_PID):
                 key = device_key(A5_ULTRA_VID, A5_ULTRA_PID)
-                self._names[key] = A5_ULTRA_NAME
+                display = next((A5_ULTRA_PRODUCT_DISPLAY[(d.get("product_string") or "").strip().casefold()]
+                                for d in ifaces
+                                if (d.get("product_string") or "").strip().casefold() in A5_ULTRA_PRODUCT_DISPLAY),
+                               A5_ULTRA_NAME)
+                self._names[key] = display
                 if mhub_running:
                     message = "M HUB running; stepping aside"
                     self._diag.append(message)
@@ -1681,6 +1771,7 @@ class MchoseProvider(Provider):
             readings.sort(key=lambda r: (not r[1],))
             level, charge, pid, model, winning_info = readings[0]
             if key not in (device_key(A5V2_VID, A5V2_PID),
+                           device_key(A5V2_41E4_VID, A5V2_41E4_PID),
                            device_key(K7_ULTRA_VID, K7_ULTRA_PID),
                            device_key(A5_ULTRA_VID, A5_ULTRA_PID)):
                 self._diag.append(f"  -> {key} pid={pid:04x}"

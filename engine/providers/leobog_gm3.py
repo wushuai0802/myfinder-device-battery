@@ -211,8 +211,14 @@ class LeobogGm3Provider(Provider):
                 if sig is not None:
                     sig_hex = "".join(f"{b:02X}" for b in sig)
                     self._diag.append(f"258A:0138 unverified signature {sig_hex}")
+                elif isinstance(id_raw, (bytes, bytearray, list, tuple)) and len(id_raw) >= 4:
+                    rid_ok = int((int(id_raw[0]) & 0xFF) == REPORT_ID)
+                    cmd_ok = int((int(id_raw[1]) & 0xFF) == CMD_IDENTITY)
+                    self._diag.append(
+                        f"258A:0138 id_reply mismatch len={len(id_raw)} rid_ok={rid_ok} cmd_ok={cmd_ok}"
+                    )
                 else:
-                    self._diag.append("258A:0138 unverified model signature: stopped")
+                    self._diag.append("258A:0138 id_reply empty/short: stopped")
                 return None
             link_raw = self._exchange(dev, CMD_LINK, 0x00, 1)
             linked = parse_link_online(link_raw)

@@ -102,7 +102,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/vgn_ry_ms.py",
-      "matchScope": "无线2.4G接收器：391D:1A04、1A08、1A13、1A25、1A2B、1A41 / FFFF:0002（后五款要求MI_01&Col01），唯一集合及无编号Feature 65字节证明后查询一次F7；1A04贡献者实机92%和91%对照VGN HUB 92%。有线USB：391D:1004（#1203 蜻蜓3 Pro Max）、1008、1015、1028、102F、1048 / FFFF:0002，严格要求匹配VID/PID的MI_01&Col01唯一集合与无编号Feature 65字节证明后查询一次VGN HUB ryMs jc.GetPowerSupply（0x8A），从payload[1]（Windows raw[2]）解码1..100%电量并拒绝回显与0占位；充电未知；待本项目实机验证",
+      "matchScope": "无线2.4G接收器：391D:1A04、1A08、1A13、1A25、1A2B、1A41 / FFFF:0002（后五款要求MI_01&Col01），唯一集合及无编号Feature 65字节证明后查询一次F7；1A04贡献者实机92%和91%对照VGN HUB 92%。有线USB：391D:1004（#1203/#1752 蜻蜓3 Pro Max）、1008、1015、1028、102F、1048 / FFFF:0002，严格要求匹配VID/PID的MI_01（兼容Col01/Col02等动态Col编号）唯一集合与无编号Feature 65字节证明后查询一次VGN HUB ryMs jc.GetPowerSupply（0x8A），从payload[1]（Windows raw[2]）解码1..100%电量并拒绝回显与0占位；充电未知；待本项目实机验证",
       "reference": "engine/upstream-protocols.md#vgn-ryms-dragonfly-3-pro-max-391d1a04"
     },
     {
@@ -332,7 +332,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/mchose.py",
-      "matchScope": "A5 V2 Ultra只读候选仅3837:100C、trim产品全名MCHOSE A5 V2 Ultra；每轮按本次提供的目标路径重新核对完整attrs/caps、单一USB物理parent及唯一FF01:0001，漏项/重复/截断/父设备冲突零查询；Feature完整逐ID字节数组须含17且L=最大值=caps.feature，仅21或65字节，不用raw descriptor或fixed-Usage例外；仅读11/06，65字节尾44个00，两次连续有效回复前11payload相同才发布0至100%，无效/GET异常重置，最多20对且单次软截止2秒；失败清候选旧值，不扫FF0B、不发12、不回退其他协议，无DPI；鼠标PID非零且VID3837，充电非零转布尔、真实长度/休眠/重连/共存与新鲜度待实机验证，双读不证明严格新鲜度。K7 Ultra只读候选（#1127，待实机验证）：仅3837:1001、trim产品全名MCHOSE K7 Ultra、已解析USB物理parent、唯一FF01:0001与描述符证明Feature 0x11（21或65字节，允许同集合Feature 0x12，支持caps或严格raw descriptor补充证明），只读11/06两次连续稳定回复，不打开FF0B:0104、不写12、不开放DPI。A5 Ultra 2.4G只读候选（#1186，待实机验证）：仅0BDA:4762、产品名精确匹配A5 ultra/MCHOSE A5 Ultra（排除G3 Mouse及一切其他RealTek设备）、已解析USB物理parent、唯一FF01:0001与描述符证明Feature 0x11（21或65字节），只读11/06两次连续稳定回复并按pay[2:4]==0x4762自校验，不打开FF0B、不写12、不开放DPI。既有型号及A7 V3 Pro / Ultra+：V3仅3837:1018、1014、1016，优先唯一已证明FF01:0001；仅1018在FF01缺失或明确排除4D/64时，可选同一已证明USB父设备的唯一FF0B:00C4，FF01未知或重复不降级，1014和1016限FF01:0001；各方向最大长度64且逐ID字节数组证明4D/64，HidP证明缺失可严格解析get_report_descriptor核对所有集合最大长度及caps，FF0B仅双向max64才补证明；例外仅限1018、1014接收器产品全名MCHOSE A7 V3 / A7 V3 Pro / A7 V3 Pro+ / A7 V3 Ultra / A7 V3 Ultra+ / A7 V3-X / A7 V3 Magnetic / K7 V2 Pro / K7 V2 Pro+ / K7 V2 Ultra / K7 V2 Ultra+（#1320/#1057） / K5 Pro / K5 Ultra / R7 Ultra、接口2的FF01:0001：还原描述符把输入4D重复为127字节而输出4D为64、双向max64时，以HidP_InitializeReportForID在内存中确认双向4D/64后查询（Ultra+用户实机验证，#535，84%未充电；标准版A7 V3及Pro等其余变体待实机反馈，#671/#906；双向验证无法支持仅41字节的报告），其他产品名不适用；未知、不符或歧义不查询；只读0900电量，不发传统06、不回退V2；V3优先实际USB产品名，1014、1018、1016空名分别回退MCHOSE A7 V3 Ultra+、MCHOSE V3 8K 接收器、MCHOSE V3 1K 接收器；1016由V7和G3 V3共用，待实机验证；仍为C级，FF0B是依据官方按reportID发送及用户集合线索的严格候选，#493实际FF0B是否提供4D未知，需测试版诊断和官方对照，不宣称实机已修复、新41字节协议或所有A7型号支持；#276仅验证旧A7 V3 Ultra+的42%未充电样本，充电/休眠及新证明路径待实机验证；3837:600A耳机与6008灯控完全跳过，不发送鼠标命令。V7 Pro 2.4G（3837:101D）按产品名、物理接收器和唯一 FF01:0001 识别，双向报告 4D/64 经证明后读取 M HUB 0900 设备信息（C 级）；同芯片 A8A5:2255 补充官方 EWEADN WebHID freqLinkHint:\"c\" 只读分支（#1610/#1614 EWEADN X23 Pro / E9 等），仅在产品名属于官方 freq-c 白名单且 FF01:0010 运行时证明双向 Report 0xF0/64B 时发送 64B [F0 30 A5 0B 2E 01 01 01] 并解析 F0 30 / AA 30 回复，不干扰旧款 MCHOSE G7 00 55 路径，C 级待实机验证",
+      "matchScope": "A5 V2 Ultra只读候选仅3837:100C与41E4:1102（#1693，官方M HUB pids=[4353,4354,4108]）、trim产品全名MCHOSE A5 V2 Ultra；每轮按本次提供的目标路径重新核对完整attrs/caps、单一USB物理parent及唯一FF01:0001，漏项/重复/截断/父设备冲突零查询；Feature完整逐ID字节数组须含17且L=最大值=caps.feature，仅21或65字节，不用raw descriptor或fixed-Usage例外；仅读11/06，65字节尾44个00，两次连续有效回复前11payload相同才发布0至100%，无效/GET异常重置，最多20对且单次软截止2秒；失败清候选旧值，不扫FF0B、不发12、不回退其他协议，无DPI；鼠标PID非零且VID匹配，充电非零转布尔、真实长度/休眠/重连/共存与新鲜度待实机验证，双读不证明严格新鲜度。K7 Ultra只读候选（#1127，待实机验证）：仅3837:1001、trim产品全名MCHOSE K7 Ultra、已解析USB物理parent、唯一FF01:0001与描述符证明Feature 0x11（21或65字节，允许同集合Feature 0x12，支持caps或严格raw descriptor补充证明），只读11/06两次连续稳定回复，不打开FF0B:0104、不写12、不开放DPI。A5 Ultra / G3 Ultra 2.4G只读候选（#1186/#1726，待实机验证）：仅0BDA:4762、产品名精确匹配A5 ultra/MCHOSE A5 Ultra或G3 Mouse 8K/G3 Mouse 4K/MCHOSE G3 Ultra 8K/4K（严格排除精确G3 Mouse及一切其他RealTek设备）、已解析USB物理parent、唯一FF01:0001与描述符证明Feature 0x11（21或65字节），只读11/06两次连续稳定回复并按pay[2:4]==0x4762自校验，不打开FF0B、不写12、不开放DPI。V2传统读取（5253:*与3837:LEGACY_3837_PIDS，#1742/#1682/#1730）在首种Feature 0x11长度（65B/21B）未获有效回复时继续尝试另一种长度，且纳入已识别设备诊断覆盖。既有型号及A7 V3 Pro / Ultra+：V3仅3837:1018、1014、1016，优先唯一已证明FF01:0001；仅1018在FF01缺失或明确排除4D/64时，可选同一已证明USB父设备的唯一FF0B:00C4，FF01未知或重复不降级，1014和1016限FF01:0001；各方向最大长度64且逐ID字节数组证明4D/64，HidP证明缺失可严格解析get_report_descriptor核对所有集合最大长度及caps，FF0B仅双向max64才补证明；例外仅限1018、1014接收器产品全名MCHOSE A7 V3 / A7 V3 Pro / A7 V3 Pro+ / A7 V3 Ultra / A7 V3 Ultra+ / A7 V3-X / A7 V3 Magnetic / K7 V2 Pro / K7 V2 Pro+ / K7 V2 Ultra / K7 V2 Ultra+（#1320/#1057） / K5 Pro / K5 Ultra / R7 Ultra、接口2的FF01:0001：还原描述符把输入4D重复为127字节而输出4D为64、双向max64时，以HidP_InitializeReportForID在内存中确认双向4D/64后查询（Ultra+用户实机验证，#535，84%未充电；标准版A7 V3及Pro等其余变体待实机反馈，#671/#906；双向验证无法支持仅41字节的报告），其他产品名不适用；未知、不符或歧义不查询；只读0900电量，不发传统06、不回退V2；V3优先实际USB产品名，1014、1018、1016空名分别回退MCHOSE A7 V3 Ultra+、MCHOSE V3 8K 接收器、MCHOSE V3 1K 接收器；1016由V7和G3 V3共用，待实机验证；仍为C级，FF0B是依据官方按reportID发送及用户集合线索的严格候选，#493实际FF0B是否提供4D未知，需测试版诊断和官方对照，不宣称实机已修复、新41字节协议或所有A7型号支持；#276仅验证旧A7 V3 Ultra+的42%未充电样本，充电/休眠及新证明路径待实机验证；3837:600A耳机与6008灯控完全跳过，不发送鼠标命令。V7 Pro 2.4G（3837:101D）按产品名、物理接收器和唯一 FF01:0001 识别，双向报告 4D/64 经证明后读取 M HUB 0900 设备信息（C 级）；同芯片 A8A5:2255 补充官方 EWEADN WebHID freqLinkHint:\"c\" 只读分支（#1610/#1614 EWEADN X23 Pro / E9 等），仅在产品名属于官方 freq-c 白名单且 FF01:0010 运行时证明双向 Report 0xF0/64B 时发送 64B [F0 30 A5 0B 2E 01 01 01] 并解析 F0 30 / AA 30 回复，不干扰旧款 MCHOSE G7 00 55 路径，C 级待实机验证",
       "reference": "engine/upstream-protocols.md#mchose-a7-v3-pro-38371018"
     },
     {
@@ -394,13 +394,13 @@
     },
     {
       "provider": "mchose_qhw_keyboard",
-      "name": "MCHOSE G98 V3",
+      "name": "MCHOSE G98 V3 / K87 V3",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/mchose_qhw_keyboard.py",
-      "matchScope": "仅3837:1015，产品全名 MCHOSE G98 V3 2.4G / FF80:0001；描述符须唯一确认输入/输出ID 4D及容量，未知或多ID拒绝；回复校验算法、补零及休眠缓存待实机确认",
+      "matchScope": "仅3837:1015，产品全名 MCHOSE G98 V3 2.4G 或 MCHOSE K87 V3 2.4G（#1683，官方 M HUB isK87V3 -> qhw）/ FF80:0001；描述符须唯一确认输入/输出ID 4D及容量，未知或多ID拒绝；回复校验算法、补零及休眠缓存待实机确认",
       "reference": "engine/research/batch2-protocols.md#3-g98-v3可实现使用-qhw-键盘协议"
     },
     {
@@ -488,7 +488,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/mchose_by_keyboard.py",
-      "matchScope": "仅3554:FA09、41E4:2001与41E4:2004；FA09与41E4:2001同一物理接收器须有唯一FF04:0002并按描述符选择FF04或FF02上唯一的单一ID 13、20字节输入/输出；41E4:2004（#1142 完整描述符证实，如 G98 V2）同一物理接收器须含FF00:0001标记且唯一同父设备FF02:0002证明单一ID 13、20字节输入/输出，不打开Feature-only FF00/FF01集合；上述FF02:0002在caps证明缺失时可复用严格raw descriptor证明，不能只凭20字节最大长度放行；产品全名仅2.4G Wireless Receiver或MCHOSE 2.4G Wireless；先05识别，命中M HUB表用MCHOSE型号名，4A读取窗口也接受0A/type05电量通知（#312前缀13 0A 01 00 04 05 5F 01为95%，完整帧和本项目实机未验）；#476原05帧按既有偏移得到000000011500，与声明030000000115不符，型号待核对，不宣称实机自动识别G75 Pro；其原4A帧可走FA09中立名称generic4A读100%、充电未知；FA09完整未知型号仅读4A且充电未知，41E4（含2001与2004）未知型号不读；静默识别退避且不发4A；Feature06电量路径已停用，Feature-only集合在open前拒绝且零I/O，BY失败也不切换Feature（#99灯格9到8仍100%，#485 K75屏48%对程序100%，#477 F99恒100%）；保留独立证明的BY，一接收器一张卡片，不显示0；不发送配置、灯光、复位、配对或固件命令；描述符、充电/休眠缓存与官方软件共存待实机验证；41E4的2201/2203/1101/1102及258A:010C仍未启用",
+      "matchScope": "仅3554:FA09、41E4:2001与41E4:2004；FA09与41E4:2001同一物理接收器须有唯一FF04:0002并按描述符选择FF04或FF02上唯一的单一ID 13、20字节输入/输出；41E4:2004（#1142 完整描述符证实，如 G98 V2）同一物理接收器须含FF00:0001标记且唯一同父设备FF02:0002证明单一ID 13、20字节输入/输出，不打开Feature-only FF00/FF01集合；上述FF02:0002在caps证明缺失时可复用严格raw descriptor证明，不能只凭20字节最大长度放行；产品全名仅2.4G Wireless Receiver或MCHOSE 2.4G Wireless；先05识别，命中M HUB表用MCHOSE型号名，4A读取窗口也接受0A/type05电量通知（#312前缀13 0A 01 00 04 05 5F 01为95%，完整帧和本项目实机未验）；#476原05帧按既有偏移得到000000011500，与声明030000000115不符，型号待核对，不宣称实机自动识别G75 Pro；其原4A帧可走FA09中立名称generic4A读100%、充电未知；FA09完整未知型号仅读4A且充电未知，41E4（含2001与2004）未知型号不读；静默识别退避且不发4A；Feature06电量路径已停用，Feature-only集合在open前拒绝且零I/O，BY失败也不切换Feature（#99灯格9到8仍100%，#485 K75屏48%对程序100%，#477 F99恒100%）；保留独立证明的BY，一接收器一张卡片，不显示0；不发送配置、灯光、复位、配对或固件命令；描述符、充电/休眠缓存与官方软件共存待实机验证；41E4的2201/2203/1101及258A:010C仍未在键盘读取器启用（41E4:1102 A5 V2 Ultra由mchose鼠标读取器单独处理）",
       "reference": "engine/upstream-protocols.md#mchose-by-keyboard-receiver-3554fa09"
     },
     {
@@ -805,7 +805,7 @@
       "verificationLevel": "C",
       "refreshScope": "provider",
       "source": "engine/providers/logitech.py",
-      "matchScope": "限代码内既有匹配表；046D:C54F（PRO X3 SUPERSTRIKE / GPW5 LIGHTSPEED 接收器）与 046D:C0A9（PRO X3 SUPERSTRIKE 有线模式，#256，C 级待实机验证）均仅在同实例唯一 FF43:0302 证明双向报告 11/20 字节（及可选唯一 FF43:0301 证明 10/7 字节）后，仅通过 HID++ 2.0 读取（接收器槽位 1 / 有线直连 0xFF），不读取 HID++ 1.0 寄存器，有线充电时自动与接收器卡片折叠；蓝牙直连 HID++ 2.0 外设（046D:B000..BFFF，覆盖 #1380 G603 / #1474 / #1470 等）仅在同实例唯一 FF43:0202 运行时证明双向报告 11/20 字节后通过直连槽位 0xFF 读取 HID++ 2.0 电量与充电状态，跳过 HID++ 1.0 寄存器，C 级待实机验证",
+      "matchScope": "限代码内既有匹配表；046D:C54F（PRO X3 SUPERSTRIKE / GPW5 LIGHTSPEED 接收器）与 046D:C0A9（PRO X3 SUPERSTRIKE 有线模式，#256，C 级待实机验证）均仅在同实例唯一 FF43:0302 证明双向报告 11/20 字节（及可选唯一 FF43:0301 证明 10/7 字节）后，仅通过 HID++ 2.0 读取（接收器槽位 1 / 有线直连 0xFF），不读取 HID++ 1.0 寄存器，有线充电时自动与接收器卡片折叠；蓝牙直连 HID++ 2.0 外设（046D:B000..BFFF，覆盖 #1380 G603 / #1474 / #1470 / #1723 等）仅在同实例唯一 FF43:0202 运行时证明双向报告 11/20 字节后通过直连槽位 0xFF 读取 HID++ 2.0 电量与充电状态，标为蓝牙连接并自动抑制同型号重复 Windows 蓝牙 BAS 卡片，跳过 HID++ 1.0 寄存器，C 级待实机验证",
       "reference": "engine/upstream-protocols.md#logitech-pro-x3-superstrike-receiver-046dc54f"
     },
     {
@@ -1252,7 +1252,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/vgn_zhou.py",
-      "matchScope": "VGN ZHOU / OMNISOUND 2.4G 接收器（372E:10BB，#1617/#1622），严格锁定已解析 pnp:usb 父设备及唯一经运行时描述符证明 Report 0x55（Output 64B / Input 3..64B）的 000C:0001 控制集合（精确区分同设备普通媒体键集合）；只发送 V HUB 4.0.8 只读电量查询 55 65 01（64B，Windows 经白名单 HidD_SetOutputReport 发送并由 hid_guard 校验），解析 55 65 <0..100> 回复并拒绝自身回显，无充电证据（charging_known=False），C 级待实机验证",
+      "matchScope": "VGN ZHOU / OMNISOUND 2.4G 接收器（372E:10BB，#1617/#1622/#1736/#1737），严格锁定已解析 pnp:usb 父设备及唯一经运行时描述符证明 Report 0x55（Output 64B 或 C-Media/Bolutek 64B 输出常量占位，且 Input 3..64B）的 000C:0001 控制集合（精确区分同设备普通媒体键集合）；只发送 V HUB 4.0.8 只读电量查询 55 65 01（64B，Windows 经白名单 HidD_SetOutputReport 发送并由 hid_guard 校验），解析 55 65 <0..100> 回复并拒绝自身回显，无充电证据（charging_known=False），C 级待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-03-beta10-night-triage-devices"
     }
   ],

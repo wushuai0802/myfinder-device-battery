@@ -835,7 +835,8 @@ class LogitechProvider(Provider):
                     dpi, target = _capture_dpi(ch, pid, idx, instance, paths, name, kind, unit, identity_live,
                                                _OnboardCache(self._onboard, slot))
                 return DeviceStatus(key, name, level, chg, True, "logitech", approx=approx,
-                                    kind=kind, dpi=dpi, dpi_target=target,
+                                    kind=kind, via="bluetooth" if _is_bt_hidpp_pid(pid) else "",
+                                    dpi=dpi, dpi_target=target,
                                     measured_at_utc=battery_time if dpi is not None else None,
                                     queried_at_utc=battery_time if dpi is not None else None)
         # nothing from the 2.0 features: an older device may answer its
@@ -994,7 +995,7 @@ class LogitechProvider(Provider):
                 continue
             if now - t < ASLEEP_KEEP and groups:
                 out.append(DeviceStatus(key, st.name, st.level, st.charging, False, "logitech",
-                                        approx=st.approx, kind=st.kind))
+                                        approx=st.approx, kind=st.kind, via=st.via))
             else:
                 del self._last[key]
         return out

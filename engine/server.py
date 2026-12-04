@@ -138,7 +138,7 @@ PROVIDER_VIDS = {
     "aula_mouse": (0x320F,), "aula_keyboard": (0x0C45, 0x05AC),
     "aula_f87v2c": (0x38A6, 0x0C45),
     "razer": (0x1532,), "audeze": (0x3329,), "wlmouse": (0x36A7,),
-    "mchose": (0x5253, 0x3837, 0xA8A5, 0x2023, 0x0BDA), "hyperx_alpha2": (0x03F0,),
+    "mchose": (0x5253, 0x3837, 0xA8A5, 0x2023, 0x0BDA, 0x41E4), "hyperx_alpha2": (0x03F0,),
     "mchose_headset": (0x291D, 0x3837),
     "atk_headset": (0x373B,),
     "atk_n9_serial": (0x373B,),
@@ -356,6 +356,76 @@ def fold_charging_twins(devices):
         hidden.add(cable["id"])
     return ([folded.get(d["id"], d) for d in devices if d["id"] not in hidden],
             [{"name": d["name"], "kind": d["kind"]} for d in devices if d["id"] in hidden])
+
+
+_BT_DUP_GENERIC_WORDS = frozenset({
+    "logi", "logitech", "signature", "mechanical", "wireless", "gaming",
+    "keyboard", "mouse", "headset", "bluetooth", "bt", "pro", "device",
+})
+
+
+def _bt_model_tokens(name):
+    tokens = re.findall(r"[a-z0-9]+", str(name or "").casefold())
+    specific = {t for t in tokens if t not in _BT_DUP_GENERIC_WORDS and len(t) >= 2}
+    alnum_model = {t for t in specific if any(c.isdigit() for c in t)}
+    return specific, alnum_model
+
+
+def suppress_bluetooth_hidpp_duplicates(devices):
+    """Hide redundant Windows Bluetooth BAS cards when Logitech BT HID++ already reads the same device (#1723)."""
+    logi_bt = [
+        d for d in devices
+        if d.get("provider") == "logitech" and d.get("online")
+        and (d.get("transport") == "Bluetooth"
+             or (d.get("vendorId") == 0x046D
+                 and type(d.get("productId")) is int
+                 and 0xB000 <= d["productId"] <= 0xBFFF))
+    ]
+    if not logi_bt:
+        return devices, []
+    hidden_ids = set()
+    used_keepers = set()
+    suppressed = []
+    for d in devices:
+        if d.get("provider") != "bluetooth" or not d.get("online"):
+            continue
+        b_kind = d.get("kind")
+        b_spec, b_model = _bt_model_tokens(d.get("name"))
+        if not b_spec:
+            continue
+        matched_keeper = None
+        for keeper in logi_bt:
+            if keeper["id"] in used_keepers:
+                continue
+            k_kind = keeper.get("kind")
+            if b_kind != k_kind and b_kind != "device":
+                continue
+            k_spec, k_model = _bt_model_tokens(keeper.get("name"))
+            if not k_spec:
+                continue
+            if b_model or k_model:
+                if not (b_model and k_model and (b_model & k_model)):
+                    continue
+            elif not (b_spec == k_spec and len(b_spec) >= 2):
+                continue
+            b_pct, k_pct = d.get("percent"), keeper.get("percent")
+            if type(b_pct) is int and type(k_pct) is int and abs(b_pct - k_pct) > 15:
+                continue
+            matched_keeper = keeper
+            break
+        if matched_keeper is not None:
+            used_keepers.add(matched_keeper["id"])
+            hidden_ids.add(d["id"])
+            suppressed.append({
+                "id": d["id"],
+                "name": d.get("name", ""),
+                "provider": d.get("provider", ""),
+                "reason": "bluetooth_hidpp_duplicate",
+                "keptId": matched_keeper["id"],
+            })
+    if not hidden_ids:
+        return devices, []
+    return [d for d in devices if d["id"] not in hidden_ids], suppressed
 
 
 def suppress_old_connections(devices):
@@ -956,9 +1026,10 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
                                    and module._product_allowed(d)})
     if name == "mchose_qhw_keyboard":
+        allowed = getattr(module.MchoseQhwKeyboardProvider, "products", None) or {module.MchoseQhwKeyboardProvider.product}
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
-                                   and d.get("product_string") == module.MchoseQhwKeyboardProvider.product})
+                                   and d.get("product_string") in allowed})
     if name == "sony_gamepad":
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if module.matches_collection(d)})
@@ -987,9 +1058,23 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
                            if d.get("product_id") in module.NANO_PIDS.get(d.get("vendor_id"), {})}
     v3_candidates = ({(d.get("vendor_id"), d.get("product_id")) for d in inventory
                       if d.get("vendor_id") == module.V3_VID and d.get("product_id") in module.V3_PIDS}
+                     | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                        if d.get("vendor_id") == module.MEASURED_VID and d.get("product_id") in module.LEGACY_5253_PIDS}
+                     | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                        if d.get("vendor_id") == 0x3837 and d.get("product_id") in module.LEGACY_3837_PIDS}
+                     | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                        if d.get("vendor_id") == module.A5_VID and d.get("product_id") in module.A5_PIDS}
+                     | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                        if (d.get("vendor_id"), d.get("product_id")) == (module.G7_VID, module.G7_PID)}
                      | ({(module.A5V2_VID, module.A5V2_PID)}
                         if any(d.get("vendor_id") == module.A5V2_VID
                                and d.get("product_id") == module.A5V2_PID
+                               and str(d.get("product_string") or "").strip() == module.A5V2_NAME
+                               for d in inventory)
+                        else set())
+                     | ({(module.A5V2_41E4_VID, module.A5V2_41E4_PID)}
+                        if any(d.get("vendor_id") == module.A5V2_41E4_VID
+                               and d.get("product_id") == module.A5V2_41E4_PID
                                and str(d.get("product_string") or "").strip() == module.A5V2_NAME
                                for d in inventory)
                         else set())
@@ -1235,8 +1320,9 @@ class BatteryEngine:
                     device.update(vendorId=vid, productId=pid)
             public_devices.append(device)
         public_devices, twins = fold_charging_twins(public_devices)
+        public_devices, bt_dups = suppress_bluetooth_hidpp_duplicates(public_devices)
         devices, suppressed = suppress_old_connections(public_devices)
-        suppressed = (suppressed + twins)[:16]
+        suppressed = (suppressed + twins + bt_dups)[:16]
         health = [dict(value, physicalId=public_id(key.split("|", 1)[1]) if "|" in key else
                        key[len("topology:"):] if key.startswith("topology:device-")
                        and valid_public_target(key[len("topology:"):]) else None)

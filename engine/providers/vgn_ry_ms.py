@@ -58,7 +58,7 @@ def matches_collection(info):
         return False
     if pid in WIRED_PIDS:
         return re.search(
-            rf"vid_391d&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?&mi_01&col01(?:&|$)",
+            rf"vid_391d&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?&mi_01&col[0-9a-f]{{2}}(?:&|$)",
             parts[1],
             re.I,
         ) is not None
