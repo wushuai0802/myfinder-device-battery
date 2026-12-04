@@ -279,19 +279,39 @@ function Read-BleGattBattery($leDev, $budgetSw, [int]$budgetMs) {
   if ($rem -le 100) { return $null }
   $svcs = @()
   $found = $null
+  $mUncached = [Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached
+  $mCached = [Windows.Devices.Bluetooth.BluetoothCacheMode]::Cached
   try {
-    $svcsRes = Await-WinRt ($leDev.GetGattServicesForUuidAsync([Windows.Devices.Bluetooth.GenericAttributeProfile.GattServiceUuids]::Battery, [Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) $script:tGattServices ([Math]::Min(2000, $rem))
+    $svcsRes = Await-WinRt ($leDev.GetGattServicesForUuidAsync([Windows.Devices.Bluetooth.GenericAttributeProfile.GattServiceUuids]::Battery, $mUncached)) $script:tGattServices ([Math]::Min(1800, $rem))
+    if (-not $svcsRes -or "$($svcsRes.Status)" -ne 'Success' -or $svcsRes.Services.Count -eq 0) {
+      $rem = $budgetMs - [int]$budgetSw.ElapsedMilliseconds
+      if ($rem -gt 100) {
+        $svcsRes = Await-WinRt ($leDev.GetGattServicesForUuidAsync([Windows.Devices.Bluetooth.GenericAttributeProfile.GattServiceUuids]::Battery, $mCached)) $script:tGattServices ([Math]::Min(1200, $rem))
+      }
+    }
     if (-not $svcsRes -or "$($svcsRes.Status)" -ne 'Success') { return $null }
     $svcs = @($svcsRes.Services)
     foreach ($svc in $svcs) {
       $rem = $budgetMs - [int]$budgetSw.ElapsedMilliseconds
       if ($rem -le 100) { break }
-      $charsRes = Await-WinRt ($svc.GetCharacteristicsForUuidAsync([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicUuids]::BatteryLevel, [Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) $script:tGattChars ([Math]::Min(1500, $rem))
+      $charsRes = Await-WinRt ($svc.GetCharacteristicsForUuidAsync([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicUuids]::BatteryLevel, $mUncached)) $script:tGattChars ([Math]::Min(1200, $rem))
+      if (-not $charsRes -or "$($charsRes.Status)" -ne 'Success' -or $charsRes.Characteristics.Count -eq 0) {
+        $rem = $budgetMs - [int]$budgetSw.ElapsedMilliseconds
+        if ($rem -gt 100) {
+          $charsRes = Await-WinRt ($svc.GetCharacteristicsForUuidAsync([Windows.Devices.Bluetooth.GenericAttributeProfile.GattCharacteristicUuids]::BatteryLevel, $mCached)) $script:tGattChars ([Math]::Min(1000, $rem))
+        }
+      }
       if (-not $charsRes -or "$($charsRes.Status)" -ne 'Success') { continue }
       foreach ($ch in $charsRes.Characteristics) {
         $rem = $budgetMs - [int]$budgetSw.ElapsedMilliseconds
         if ($rem -le 100) { break }
-        $valRes = Await-WinRt ($ch.ReadValueAsync([Windows.Devices.Bluetooth.BluetoothCacheMode]::Uncached)) $script:tGattRead ([Math]::Min(1500, $rem))
+        $valRes = Await-WinRt ($ch.ReadValueAsync($mUncached)) $script:tGattRead ([Math]::Min(1200, $rem))
+        if (-not $valRes -or "$($valRes.Status)" -ne 'Success' -or -not $valRes.Value -or $valRes.Value.Length -lt 1) {
+          $rem = $budgetMs - [int]$budgetSw.ElapsedMilliseconds
+          if ($rem -gt 100) {
+            $valRes = Await-WinRt ($ch.ReadValueAsync($mCached)) $script:tGattRead ([Math]::Min(1000, $rem))
+          }
+        }
         if (-not $valRes -or "$($valRes.Status)" -ne 'Success' -or -not $valRes.Value -or $valRes.Value.Length -lt 1) { continue }
         $reader = $null
         try {

@@ -17,6 +17,8 @@ namespace AtkBatteryTray {
     //   cleanly by hiding the overlay, auto-restoring the tray icon, and surfacing explicit diagnostics.
     internal sealed class TaskbarEnvironmentSnapshot {
         internal bool HasTaskbarWindow;
+        internal bool IsSecondaryTaskbar;
+        internal string MonitorDeviceName;
         internal bool TaskbarVisible;
         internal bool AutoHideEnabled;
         internal int TaskbarEdge; // Win32 ABE_LEFT=0, ABE_TOP=1, ABE_RIGHT=2, ABE_BOTTOM=3, -1=unknown
@@ -307,11 +309,31 @@ namespace AtkBatteryTray {
             } catch (Exception) { }
         }
 
-        internal static TaskbarEnvironmentSnapshot Capture() {
-            return Capture(IntPtr.Zero);
+        internal static IntPtr FindTaskbarWindow(string monitorDeviceName, out bool isSecondaryTaskbar) {
+            isSecondaryTaskbar = false;
+            string requested = String.IsNullOrWhiteSpace(monitorDeviceName) ? null : monitorDeviceName.Trim();
+            Screen primary = Screen.PrimaryScreen;
+            if (!String.IsNullOrEmpty(requested) &&
+                (primary == null || !String.Equals(primary.DeviceName, requested, StringComparison.OrdinalIgnoreCase))) {
+                IntPtr cur = IntPtr.Zero;
+                for (int i = 0; i < 16; i++) {
+                    cur = FindWindowEx(IntPtr.Zero, cur, "Shell_SecondaryTrayWnd", null);
+                    if (cur == IntPtr.Zero) break;
+                    Screen s = Screen.FromHandle(cur);
+                    if (s != null && String.Equals(s.DeviceName, requested, StringComparison.OrdinalIgnoreCase)) {
+                        isSecondaryTaskbar = true;
+                        return cur;
+                    }
+                }
+            }
+            return FindWindow("Shell_TrayWnd", null);
         }
 
-        internal static TaskbarEnvironmentSnapshot Capture(IntPtr selfHandle) {
+        internal static TaskbarEnvironmentSnapshot Capture() {
+            return Capture(IntPtr.Zero, null);
+        }
+
+        internal static TaskbarEnvironmentSnapshot Capture(IntPtr selfHandle, string monitorDeviceName = null) {
             var snap = new TaskbarEnvironmentSnapshot {
                 TaskbarEdge = -1,
                 PrimaryMonitorBounds = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.Bounds : new Rectangle(0, 0, 1920, 1080),
@@ -320,12 +342,15 @@ namespace AtkBatteryTray {
                 OccupiedRects = new List<Rectangle>()
             };
 
-            IntPtr trayWnd = FindWindow("Shell_TrayWnd", null);
+            bool isSecondary;
+            IntPtr trayWnd = FindTaskbarWindow(monitorDeviceName, out isSecondary);
             if (trayWnd == IntPtr.Zero) return snap;
             snap.HasTaskbarWindow = true;
+            snap.IsSecondaryTaskbar = isSecondary;
             snap.TaskbarVisible = IsWindowVisible(trayWnd);
 
             Screen taskbarScreen = Screen.FromHandle(trayWnd) ?? Screen.PrimaryScreen;
+            snap.MonitorDeviceName = taskbarScreen != null ? taskbarScreen.DeviceName : null;
             IntPtr trayMon;
             Rectangle liveMonBounds, liveMonWork;
             if (DesktopDisplayWatch.TryGetMonitorRects(trayWnd, out trayMon, out liveMonBounds, out liveMonWork)) {
@@ -339,7 +364,12 @@ namespace AtkBatteryTray {
                 snap.TaskbarRect = barRect.ToRectangle();
             }
 
-            IntPtr notifyWnd = FindWindowEx(trayWnd, IntPtr.Zero, "TrayNotifyWnd", null);
+            IntPtr notifyWnd = isSecondary
+                ? FindWindowEx(trayWnd, IntPtr.Zero, "ClockButton", null)
+                : FindWindowEx(trayWnd, IntPtr.Zero, "TrayNotifyWnd", null);
+            if (isSecondary && notifyWnd == IntPtr.Zero) {
+                notifyWnd = FindWindowEx(trayWnd, IntPtr.Zero, "TrayClockWClass", null);
+            }
             if (notifyWnd != IntPtr.Zero) {
                 NativeRect notifyRect = new NativeRect();
                 if (GetWindowRect(notifyWnd, out notifyRect)) {
@@ -352,17 +382,17 @@ namespace AtkBatteryTray {
             try {
                 ulong state = SHAppBarMessage(ABM_GETSTATE, ref abd).ToUInt64();
                 snap.AutoHideEnabled = (state & ABS_AUTOHIDE) != 0;
-            } catch (Exception) { }
+            } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_probe", "appbar_state_err:" + ex.GetType().Name); }
 
             var posData = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = trayWnd };
             try {
                 if (SHAppBarMessage(ABM_GETTASKBARPOS, ref posData) != UIntPtr.Zero) {
                     snap.TaskbarEdge = (int)posData.uEdge;
-                    if (snap.TaskbarRect.Width <= 0 || snap.TaskbarRect.Height <= 0) {
+                    if (!isSecondary && (snap.TaskbarRect.Width <= 0 || snap.TaskbarRect.Height <= 0)) {
                         snap.TaskbarRect = posData.rc.ToRectangle();
                     }
                 }
-            } catch (Exception) { }
+            } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_probe", "appbar_pos_err:" + ex.GetType().Name); }
 
             if (snap.TaskbarRect.Width > 0 && snap.TaskbarRect.Height > 0) {
                 snap.TaskbarEdge = ResolveTaskbarEdge(snap.TaskbarEdge, snap.TaskbarRect, snap.PrimaryMonitorBounds);
@@ -444,11 +474,11 @@ namespace AtkBatteryTray {
                     return false;
                 }
             }
+            bool globalFullscreenState = !snap.IsSecondaryTaskbar && (snap.NotificationState == 3 || snap.NotificationState == 4);
             if (snap.Obstruction == DisplayObstruction.Fullscreen ||
                 snap.Obstruction == DisplayObstruction.UncertainFullscreen ||
                 snap.TaskbarCoveredByFullscreen ||
-                snap.NotificationState == 3 ||
-                snap.NotificationState == 4) {
+                globalFullscreenState) {
                 failure = Fail("fullscreen_hidden", "检测到全屏应用或游戏，任务栏电量已自动隐藏。");
                 return false;
             }
@@ -956,7 +986,11 @@ namespace AtkBatteryTray {
             TaskbarOverlayRecoveryPolicy recoveryPolicy = null,
             Action<string> recreateRequested = null) {
             this.owner = owner;
-            probeFunc = probe ?? delegate { return TaskbarEnvironmentProbe.Capture(IsHandleCreated ? Handle : IntPtr.Zero); };
+            probeFunc = probe ?? delegate {
+                var cur = DeviceSettings.Current;
+                string mon = cur != null && cur.TaskbarOverlay != null ? cur.TaskbarOverlay.MonitorDeviceName : null;
+                return TaskbarEnvironmentProbe.Capture(IsHandleCreated ? Handle : IntPtr.Zero, mon);
+            };
             commitFunc = commitOverride;
             this.recoveryPolicy = recoveryPolicy ?? new TaskbarOverlayRecoveryPolicy();
             this.recreateRequested = recreateRequested;
@@ -1139,6 +1173,38 @@ namespace AtkBatteryTray {
                 contextMenu.Items.Add(new ToolStripSeparator());
                 contextMenu.Items.Add(nudgeLeft);
                 contextMenu.Items.Add(resetOffset);
+                Screen[] allScreens = Screen.AllScreens;
+                if (allScreens != null && allScreens.Length > 1) {
+                    string curMon = pref.TaskbarOverlay != null ? pref.TaskbarOverlay.MonitorDeviceName : null;
+                    var monMenu = new ToolStripMenuItem("显示屏幕");
+                    var primaryItem = new ToolStripMenuItem("主屏任务栏") { Checked = String.IsNullOrWhiteSpace(curMon) };
+                    primaryItem.Click += delegate {
+                        if (owner == null) return;
+                        var p = DeviceSettings.Current;
+                        p.TaskbarOverlay.MonitorDeviceName = null;
+                        p.TaskbarOverlay.OffsetX = 0;
+                        try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "switch_monitor_primary_failed:" + ex.GetType().Name); }
+                    };
+                    monMenu.DropDownItems.Add(primaryItem);
+                    int secIdx = 1;
+                    for (int si = 0; si < allScreens.Length; si++) {
+                        Screen sc = allScreens[si];
+                        if (sc == null || sc.Primary) continue;
+                        string devName = sc.DeviceName;
+                        string label = "副屏 " + secIdx + "（" + sc.Bounds.Width + "×" + sc.Bounds.Height + "）";
+                        secIdx++;
+                        var secItem = new ToolStripMenuItem(label) { Checked = String.Equals(curMon, devName, StringComparison.OrdinalIgnoreCase) };
+                        secItem.Click += delegate {
+                            if (owner == null) return;
+                            var p = DeviceSettings.Current;
+                            p.TaskbarOverlay.MonitorDeviceName = devName;
+                            p.TaskbarOverlay.OffsetX = 0;
+                            try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "switch_monitor_secondary_failed:" + ex.GetType().Name); }
+                        };
+                        monMenu.DropDownItems.Add(secItem);
+                    }
+                    contextMenu.Items.Add(monMenu);
+                }
                 contextMenu.Items.Add(toggleIcons);
                 contextMenu.Items.Add(toggleHideOffline);
                 contextMenu.Items.Add(toggleTray);

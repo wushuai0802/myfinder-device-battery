@@ -6,12 +6,13 @@ Protocol evidence (clean-room restatement, no third-party code copied):
   interface 3 `0001:0000`, unnumbered 64B Input + 64B Output) and #1512 (`19F5:8F01`
   NuPhy WH80 Dongle exposing `0001:0000`).
 - Read-only two-step query on unnumbered 65-byte (ID 0 + 64B payload) Output/Input:
-  1. GetMode: `00 55 04 00 10 10 00 00 00 ...` -> `AA 04 ... [5]==0 [6]==0`,
-     `mode = raw[8]` (`<= 7`, else 0) -> `offset = mode * 64 + 32` (fallback `0x20`).
+  1. GetMode: `00 55 04 00 10 10 00 00 00 ...` -> `AA 04 <key> <sum> ... [5]==0 [6]==0`,
+     `mode = raw[8] ^ key` (`<= 7`, else 0) -> `offset = mode * 64 + 32` (fallback `0x20`).
   2. GetFunc(offset): `00 55 05 00 ((1 + lo + hi) & 0xFF) 01 lo hi 00 ...`
-     -> `AA 05 00 <sum> 01 lo hi 00 <val>` with exact additive checksum
-     `sum(raw[4:]) & 0xFF == raw[3]`, `level = raw[8] & 0x7F` (`1..100`),
-     `charging = bool(raw[8] & 0x80)`.
+     -> `AA 05 <key> <sum> 01 lo hi 00 <val>` with exact additive checksum
+     `sum(raw[4:]) & 0xFF == raw[3]` over wire bytes and NuPhyIO 2.2.7 XOR payload
+     decoding (`raw_batt = raw[8] ^ key`, #1489), `level = raw_batt & 0x7F` (`1..100`),
+     `charging = bool(raw_batt & 0x80)`.
 """
 from __future__ import annotations
 
@@ -69,13 +70,17 @@ def make_func_request(offset: int, length: int = REPORT_BYTES) -> List[int]:
 def parse_mode_reply(raw) -> Optional[int]:
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != PAYLOAD_BYTES:
         return None
-    if any(type(b) is not int or not 0 <= b <= 255 for b in raw[:9]):
+    if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
         return None
     if raw[0] != 0xAA or raw[1] != 0x04 or raw[5] != 0x00 or raw[6] != 0x00:
         return None
-    if raw[8] > 7:
+    key = raw[2]
+    if key != 0x00 and (sum(raw[4:]) & 0xFF) != raw[3]:
         return None
-    return raw[8]
+    mode = raw[8] ^ key
+    if mode > 7:
+        return None
+    return mode
 
 
 def parse_battery_reply(raw, offset: int) -> Optional[Tuple[int, bool]]:
@@ -85,15 +90,16 @@ def parse_battery_reply(raw, offset: int) -> Optional[Tuple[int, bool]]:
         return None
     lo = offset & 0xFF
     hi = (offset >> 8) & 0xFF
-    if (raw[0] != 0xAA or raw[1] != 0x05 or raw[2] != 0x00
+    if (raw[0] != 0xAA or raw[1] != 0x05
             or raw[4] != 0x01 or raw[5] != lo or raw[6] != hi or raw[7] != 0x00):
         return None
     if (sum(raw[4:]) & 0xFF) != raw[3]:
         return None
-    level = raw[8] & 0x7F
+    raw_batt = raw[8] ^ raw[2]
+    level = raw_batt & 0x7F
     if not 1 <= level <= 100:
         return None
-    return level, bool(raw[8] & 0x80)
+    return level, bool(raw_batt & 0x80)
 
 
 def _valid_parent(physical) -> bool:
@@ -152,7 +158,7 @@ class NuPhyIoProvider(Provider):
         finally:
             dev.set_nonblocking(0)
 
-    def _read_matching(self, dev, parser):
+    def _read_matching(self, dev, parser, observed=None):
         deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
         for _ in range(MAX_READS):
             rem = deadline - time.monotonic()
@@ -161,10 +167,26 @@ class NuPhyIoProvider(Provider):
             raw = dev.read(PAYLOAD_BYTES, max(1, int(rem * 1000)))
             if not raw:
                 break
+            if observed is not None:
+                observed.append(raw)
             parsed = parser(raw)
             if parsed is not None:
                 return parsed
         return None
+
+    def _classify_battery_failure(self, observed: List[object], offset: int) -> str:
+        if not observed:
+            return "NuPhy IO no reply within timeout"
+        for raw in reversed(observed):
+            if (isinstance(raw, (bytes, bytearray, list, tuple))
+                    and len(raw) == PAYLOAD_BYTES
+                    and all(type(b) is int and 0 <= b <= 255 for b in raw)
+                    and raw[0] == 0xAA and raw[1] == 0x05):
+                if (sum(raw[4:]) & 0xFF) != raw[3]:
+                    return "NuPhy IO 05 reply checksum mismatch"
+                val = raw[8] ^ raw[2]
+                return f"NuPhy IO 05 unparsed off={offset:02X} k={raw[2]:02X} v={val:02X}"
+        return "NuPhy IO unexpected reply frame"
 
     def _query(self, info: dict) -> Optional[Tuple[int, bool]]:
         dev = open_device(self.name, allowed_paths=(info["path"],))
@@ -181,13 +203,19 @@ class NuPhyIoProvider(Provider):
             if dev.write(func_req) != len(func_req):
                 self._diag.append("NuPhy IO GetFunc write short/failed")
                 return None
-            ans = self._read_matching(dev, lambda raw: parse_battery_reply(raw, offset))
+            observed: List[object] = []
+            ans = self._read_matching(dev, lambda raw: parse_battery_reply(raw, offset), observed=observed)
+            used_offset = offset
             if ans is None and offset != 0x20:
                 fallback_req = make_func_request(0x20)
                 if dev.write(fallback_req) == len(fallback_req):
-                    ans = self._read_matching(dev, lambda raw: parse_battery_reply(raw, 0x20))
+                    fallback_obs: List[object] = []
+                    ans = self._read_matching(dev, lambda raw: parse_battery_reply(raw, 0x20), observed=fallback_obs)
+                    if fallback_obs:
+                        observed = fallback_obs
+                        used_offset = 0x20
             if ans is None:
-                self._diag.append("NuPhy IO no valid battery reply within timeout")
+                self._diag.append(self._classify_battery_failure(observed, used_offset))
             return ans
         except (OSError, ValueError):
             self._diag.append("NuPhy IO I/O failed")

@@ -196,6 +196,46 @@ class NuPhyIoProviderTests(unittest.TestCase):
         bad[3] ^= 0xFF
         self.assertIsNone(nuphy_io.parse_battery_reply(bad, 0xA0))
 
+    def test_nuphy_xor_key_decryption_and_diagnostic_classification(self):
+        # NuPhyIO 2.2.7 WebHID XOR payload decoding (#1489): key = raw[2], data = raw[8] ^ key
+        xor_key = 0x5A
+        mode_resp = bytearray(64)
+        mode_resp[0] = 0xAA
+        mode_resp[1] = 0x04
+        mode_resp[2] = xor_key
+        mode_resp[8] = 3 ^ xor_key  # mode = 3 -> offset = 3*64 + 32 = 224 (0xE0)
+        mode_resp[3] = sum(mode_resp[4:]) & 0xFF
+        self.assertEqual(nuphy_io.parse_mode_reply(mode_resp), 3)
+
+        batt_resp = bytearray(64)
+        batt_resp[0] = 0xAA
+        batt_resp[1] = 0x05
+        batt_resp[2] = xor_key
+        batt_resp[4] = 0x01
+        batt_resp[5] = 0xE0
+        batt_resp[6] = 0x00
+        batt_resp[7] = 0x00
+        batt_resp[8] = (86 | 0x80) ^ xor_key
+        batt_resp[3] = sum(batt_resp[4:]) & 0xFF
+        self.assertEqual(nuphy_io.parse_battery_reply(batt_resp, 0xE0), (86, True))
+
+        # Decrypted zero byte must still be rejected (never fake a reading)
+        zero_resp = bytearray(batt_resp)
+        zero_resp[8] = 0x00 ^ xor_key
+        zero_resp[3] = sum(zero_resp[4:]) & 0xFF
+        self.assertIsNone(nuphy_io.parse_battery_reply(zero_resp, 0xE0))
+
+        # Diagnostic distinguishes unparsed 0x05 reply from silent timeout
+        prov = nuphy_io.NuPhyIoProvider()
+        self.assertEqual(prov._classify_battery_failure([], 0x20), "NuPhy IO no reply within timeout")
+        self.assertEqual(
+            prov._classify_battery_failure([zero_resp], 0xE0),
+            "NuPhy IO 05 unparsed off=E0 k=5A v=00",
+        )
+        bad_cs = bytearray(zero_resp)
+        bad_cs[3] ^= 0x01
+        self.assertEqual(prov._classify_battery_failure([bad_cs], 0xE0), "NuPhy IO 05 reply checksum mismatch")
+
     def test_nuphy_unproven_zero_writes(self):
         with patch.object(nuphy_io.hidlist, "enumerate", return_value=[self._row(in_sizes={})]), \
              patch.object(nuphy_io, "open_device") as mock_open:
