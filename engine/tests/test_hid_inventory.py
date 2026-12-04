@@ -289,7 +289,12 @@ class InventoryTests(unittest.TestCase):
     def test_resolve_data_directory_handles_missing_localappdata(self):
         with patch.dict("os.environ", {}, clear=True):
             resolved = inventory.resolve_data_directory()
-            self.assertEqual(resolved.name, "MyFinderDeviceBattery")
+            if resolved is not None:
+                self.assertEqual(resolved.name, "MyFinderDeviceBattery")
+        with patch.dict("os.environ", {"USERPROFILE": "/tmp/user-home"}, clear=True):
+            resolved_home = inventory.resolve_data_directory()
+            self.assertIsNotNone(resolved_home)
+            self.assertEqual(resolved_home.name, "MyFinderDeviceBattery")
         with patch.dict("os.environ", {"LOCALAPPDATA": "/tmp/local", "MYFINDER_DATA_DIR": "/tmp/custom-myfinder"}, clear=True):
             dirs = inventory.resolve_data_directories()
             self.assertEqual(len(dirs), 2)

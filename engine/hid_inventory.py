@@ -465,7 +465,12 @@ def resolve_data_directories():
     if local and local.strip():
         dirs.append(Path(local.strip()) / "MyFinderDeviceBattery")
     else:
-        dirs.append(Path.home() / "AppData" / "Local" / "MyFinderDeviceBattery")
+        try:
+            home = Path.home()
+        except RuntimeError:
+            home = None
+        if home is not None:
+            dirs.append(home / "AppData" / "Local" / "MyFinderDeviceBattery")
     explicit = os.environ.get("MYFINDER_DATA_DIR")
     if explicit and explicit.strip():
         dirs.append(Path(explicit.strip()))
@@ -473,7 +478,8 @@ def resolve_data_directories():
 
 
 def resolve_data_directory():
-    return resolve_data_directories()[0]
+    dirs = resolve_data_directories()
+    return dirs[0] if dirs else None
 
 
 def save_inventory(target, inventory):
