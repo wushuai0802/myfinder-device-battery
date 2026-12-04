@@ -51,10 +51,10 @@ namespace AtkBatteryTray {
             if(!percent.HasValue)return For(style,dark).Muted;
             if(Normalize(style)=="graphite"){
                 if(dark)return Rgb(percent.Value<20?0xF07A72:percent.Value<50?0xE2C56E:0x7FD3A6);
-                return Rgb(percent.Value<20?0xC42B1C:percent.Value<50?0xA26A00:0x1E8A57);
+                return Rgb(percent.Value<20?0xC42B1C:percent.Value<50?0xD27D08:0x1E8A57);
             }
             if(dark)return TrayGlyph.LevelColor(percent,true);
-            return Rgb(percent.Value<20?0xC92A22:percent.Value<50?0x9E6400:0x1A8A50);
+            return Rgb(percent.Value<20?0xC92A22:percent.Value<50?0xD97706:0x1A8A50);
         }
         internal static Color LevelColor(int? percent,bool dark) {
             return LevelColorFor(DeviceSettings.Current.ThemeStyle,percent,dark);

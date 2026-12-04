@@ -641,12 +641,9 @@ namespace AtkBatteryTray {
                 Color borderColor = VisualDesign.HighContrast
                     ? palette.Foreground
                     : (dark
-                        ? Color.FromArgb((int)Math.Round(34 * ratio), 255, 255, 255)
-                        : Color.FromArgb((int)Math.Round(36 * ratio), 15, 23, 42));
-                Color topRim = VisualDesign.HighContrast
-                    ? Color.Transparent
-                    : (dark ? Color.FromArgb((int)Math.Round(24 * ratio), 255, 255, 255) : Color.FromArgb((int)Math.Round(210 * ratio), 255, 255, 255));
-                MicroAnimationEngine.DrawPrecisionSurface(g, rect.X, rect.Y, rect.Width, rect.Height, radius, flatCard, borderColor, topRim, true);
+                        ? Color.FromArgb((int)Math.Round(42 * ratio), 255, 255, 255)
+                        : Color.FromArgb((int)Math.Round(38 * ratio), 15, 23, 42));
+                MicroAnimationEngine.DrawPrecisionSurface(g, rect.X, rect.Y, rect.Width, rect.Height, radius, flatCard, borderColor, Color.Transparent, true);
             }
             if (tempUnlocked) {
                 Color unlockRim = VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(205, palette.Accent);
@@ -784,67 +781,41 @@ namespace AtkBatteryTray {
             bool vertical = edge == "left" || edge == "right" || size.Height > size.Width;
             RectangleF body;
             if (vertical) {
-                float bw = 6.5f;
+                float bw = 6f;
                 float bh = Math.Max(22f, size.Height - 16f);
                 float bx = edge == "left" ? 3.5f : edge == "right" ? Math.Max(2f, size.Width - bw - 3.5f) : (size.Width - bw) / 2f;
                 body = new RectangleF(bx, (size.Height - bh) / 2f, bw, bh);
             } else {
-                float bh = 6.5f;
+                float bh = 6f;
                 float bw = Math.Max(22f, size.Width - 16f);
                 float by = edge == "top" ? 3.5f : edge == "bottom" ? Math.Max(2f, size.Height - bh - 3.5f) : (size.Height - bh) / 2f;
                 body = new RectangleF((size.Width - bw) / 2f, by, bw, bh);
             }
             float radius = Math.Min(body.Width, body.Height) / 2f;
-            PaintSoftCapsuleShadow(g, body, radius, dark);
 
+            // Pure flat edge handle: solid crisp fill + uniform 1px border (no fake drop shadow or 3D bevel)
             using (var path = VisualDesign.RoundRect(body.X, body.Y, body.Width, body.Height, radius)) {
                 if (VisualDesign.HighContrast) {
                     using (var b = new SolidBrush(SystemColors.Window)) g.FillPath(b, path);
                     using (var p = new Pen(SystemColors.WindowText, 1f)) g.DrawPath(p, path);
                 } else {
-                    var gradRect = RectangleF.Inflate(body, 0.5f, 0.5f);
-                    Color c1 = dark ? Color.FromArgb(228, 46, 52, 64) : Color.FromArgb(236, 255, 255, 255);
-                    Color c2 = dark ? Color.FromArgb(216, 24, 28, 36) : Color.FromArgb(220, 236, 241, 248);
-                    using (var lgb = new LinearGradientBrush(gradRect, c1, c2, vertical ? LinearGradientMode.Vertical : LinearGradientMode.Horizontal)) {
-                        g.FillPath(lgb, path);
-                    }
-                    // Delicate dual glass hairline (soft dark edge + crisp inner highlight)
-                    using (var outerPen = new Pen(dark ? Color.FromArgb(88, 0, 0, 0) : Color.FromArgb(62, 18, 26, 38), 0.85f)) {
-                        g.DrawPath(outerPen, path);
-                    }
-                    var inner = RectangleF.Inflate(body, -0.75f, -0.75f);
-                    if (inner.Width > 2f && inner.Height > 2f) {
-                        using (var innerPath = VisualDesign.RoundRect(inner.X, inner.Y, inner.Width, inner.Height, Math.Max(1f, radius - 0.75f)))
-                        using (var rimPen = new Pen(dark ? Color.FromArgb(72, 255, 255, 255) : Color.FromArgb(210, 255, 255, 255), 0.75f)) {
-                            g.DrawPath(rimPen, innerPath);
-                        }
-                    }
+                    Color fill = dark ? Color.FromArgb(220, 34, 38, 46) : Color.FromArgb(236, 249, 250, 252);
+                    Color border = dark ? Color.FromArgb(64, 255, 255, 255) : Color.FromArgb(52, 15, 23, 42);
+                    using (var b = new SolidBrush(fill)) g.FillPath(b, path);
+                    using (var p = new Pen(border, 1f)) g.DrawPath(p, path);
                 }
             }
 
-            // Feathered luminous status ribbon core (tapers softly at both ends)
             Color ribbonColor = VisualDesign.HighContrast
                 ? SystemColors.Highlight
-                : (!dark && !anyLow ? Color.FromArgb(24, 174, 102) : coreColor);
+                : (!dark && !anyLow ? Color.FromArgb(26, 152, 92) : coreColor);
             RectangleF coreRect = vertical
-                ? new RectangleF(body.X + (body.Width - 2.6f) / 2f, body.Y + 8f, 2.6f, Math.Max(10f, body.Height - 16f))
-                : new RectangleF(body.X + 8f, body.Y + (body.Height - 2.6f) / 2f, Math.Max(10f, body.Width - 16f), 2.6f);
-            using (var corePath = VisualDesign.RoundRect(coreRect.X, coreRect.Y, coreRect.Width, coreRect.Height, 1.3f))
-            using (var lgb = new LinearGradientBrush(RectangleF.Inflate(coreRect, 0.5f, 0.5f), Color.Transparent, Color.Transparent, vertical ? LinearGradientMode.Vertical : LinearGradientMode.Horizontal)) {
-                var cb = new ColorBlend(4);
-                cb.Positions = new[] { 0f, 0.24f, 0.76f, 1f };
-                cb.Colors = new[] {
-                    Color.FromArgb(25, ribbonColor),
-                    Color.FromArgb(245, ribbonColor),
-                    Color.FromArgb(245, ribbonColor),
-                    Color.FromArgb(25, ribbonColor)
-                };
-                lgb.InterpolationColors = cb;
-                g.FillPath(lgb, corePath);
-            }
+                ? new RectangleF(body.X + (body.Width - 2.4f) / 2f, body.Y + 9f, 2.4f, Math.Max(10f, body.Height - 18f))
+                : new RectangleF(body.X + 9f, body.Y + (body.Height - 2.4f) / 2f, Math.Max(10f, body.Width - 18f), 2.4f);
+            CompactRenderer.Fill(g, coreRect, ribbonColor, 1.2f);
 
             if (anyCharging) {
-                float dot = 2.8f;
+                float dot = 2.6f;
                 using (var wb = new SolidBrush(Color.White)) {
                     g.FillEllipse(wb, coreRect.X + (coreRect.Width - dot) / 2f, coreRect.Y + (coreRect.Height - dot) / 2f, dot, dot);
                 }
@@ -1164,145 +1135,98 @@ namespace AtkBatteryTray {
         }
 
         static void PaintStrip(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked, BackdropSample backdrop, string semanticMode, DesktopWidgetMicroAnimState microAnim, long animNowMs) {
-            PaintSurface(g, size, Math.Max(2f, size.Height / 2f), palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, false);
+            float outerRadius = Math.Min(10f, Math.Max(4f, size.Height / 2f));
+            PaintSurface(g, size, outerRadius, palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, false);
             if (size.Width < 36f || size.Height < 14f) return;
             Color inkFg, inkMuted, halo; bool useHalo;
             ResolveTransparentInk(palette, dark, cfg, bgOpacity, backdrop, out inkFg, out inkMuted, out halo, out useHalo);
+            bool lightText = inkFg.R > 128;
+            var flatPal = MicroAnimPalette.For(lightText);
             if (entries.Count == 0) {
                 DrawContrastLabel(g, "MyFinder", new RectangleF(6, 0, Math.Max(4f, size.Width - 12), size.Height), 11f, false, inkMuted, StringAlignment.Center, useHalo, halo);
                 return;
             }
-            float padX = entries.Count == 1 ? 3f : 4f;
-            float padY = 3f;
-            float gap = entries.Count == 1 ? 0f : 4f;
+            float padX = 6f;
+            float padY = 3.5f;
+            float gap = entries.Count == 1 ? 0f : 6f;
             float totalGap = gap * Math.Max(0, entries.Count - 1);
             float slotW = (size.Width - padX * 2f - totalGap) / entries.Count;
-            float slotH = Math.Max(8f, size.Height - padY * 2f);
+            float slotH = Math.Max(10f, size.Height - padY * 2f);
             if (slotW < 18f) return;
-            float slotRadius = Math.Max(2f, slotH / 2f);
 
             for (int i = 0; i < entries.Count; i++) {
                 var e = entries[i];
                 float sx = padX + i * (slotW + gap);
                 var slot = new RectangleF(sx, padY, slotW, slotH);
 
-                // Subtle recessed battery track slot inside the outer pill
-                Color trackFill = VisualDesign.HighContrast
-                    ? SystemColors.Window
-                    : (dark ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(22, 15, 23, 42));
-                CompactRenderer.Fill(g, slot, trackFill, slotRadius);
-
-                int pctVal = e.Percent.HasValue ? Math.Max(0, Math.Min(100, e.Percent.Value)) : 0;
-                float fillW = e.Percent.HasValue ? (slot.Width * pctVal / 100f) : 0f;
-                if (e.Percent.HasValue && pctVal > 0 && fillW < 4f) fillW = 4f;
-
-                // Saturated, high-contrast fill colors tuned so white inverted glyphs stay crisp (WCAG AA+)
-                bool charging = e.Fresh && e.Charging;
-                Color fillStart, fillEnd, accentColor;
-                if (VisualDesign.HighContrast) {
-                    fillStart = SystemColors.Highlight;
-                    fillEnd = SystemColors.Highlight;
-                    accentColor = SystemColors.Highlight;
-                } else if (!e.Percent.HasValue || !e.Fresh) {
-                    fillStart = palette.Muted;
-                    fillEnd = palette.Muted;
-                    accentColor = palette.Muted;
-                } else if (charging) {
-                    fillStart = Color.FromArgb(34, 194, 118);
-                    fillEnd = Color.FromArgb(22, 160, 96);
-                    accentColor = fillStart;
-                } else if (e.Low) {
-                    fillStart = Color.FromArgb(228, 66, 74);
-                    fillEnd = Color.FromArgb(204, 46, 56);
-                    accentColor = fillStart;
-                } else if (pctVal <= 50) {
-                    fillStart = Color.FromArgb(224, 146, 24);
-                    fillEnd = Color.FromArgb(196, 118, 14);
-                    accentColor = fillStart;
-                } else {
-                    fillStart = Color.FromArgb(34, 178, 108);
-                    fillEnd = Color.FromArgb(22, 148, 88);
-                    accentColor = fillStart;
+                if (i > 0 && bgOpacity > 0 && !VisualDesign.HighContrast) {
+                    int sepA = (int)Math.Round((lightText ? 38 : 30) * (bgOpacity / 100f));
+                    if (sepA > 0) using (var sp = new Pen(Color.FromArgb(sepA, palette.Border), 1f)) g.DrawLine(sp, sx - gap / 2f, padY + 2f, sx - gap / 2f, slot.Bottom - 2f);
                 }
 
+                bool charging = e.Fresh && e.Charging;
+                var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, lightText);
+                Color level = VisualDesign.HighContrast ? SystemColors.Highlight : sem.Gauge;
+                Color textCol = VisualDesign.HighContrast ? SystemColors.WindowText : (charging || sem.Low ? sem.Text : inkFg);
+                Color iconCol = VisualDesign.HighContrast ? SystemColors.WindowText : (charging || sem.Low ? level : inkFg);
+
+                // Pure flat layout: clean icon + tabular percentage above, crisp 3px flat indicator bar below
+                float barH = 3f;
+                float barPadX = entries.Count == 1 ? 4f : 2.5f;
+                float barW = Math.Max(10f, slot.Width - barPadX * 2f);
+                var barTrack = new RectangleF(slot.X + barPadX, slot.Bottom - barH - 0.5f, barW, barH);
+                float topRowH = Math.Max(10f, barTrack.Top - slot.Y - 1.5f);
+
                 string txt = e.Percent.HasValue ? (e.Percent.Value + "%") : "--";
-                float fontPx = VisualDesign.LargeFont ? 12f : 11f;
-                float iconSz = 11.5f;
-                float contentPad = entries.Count == 1 ? 9f : 6f;
-                var iconRect = new RectangleF(slot.X + contentPad, slot.Y + (slot.Height - iconSz) / 2f, iconSz, iconSz);
-                float boltW = charging ? 7.5f : 0f;
-                var boltRect = new RectangleF(iconRect.Right + 2.5f, slot.Y + (slot.Height - 8.5f) / 2f, boltW, 8.5f);
-                float textStart = charging ? (boltRect.Right + 1.5f) : (iconRect.Right + 3.5f);
-                var textRect = new RectangleF(textStart, slot.Y, Math.Max(14f, slot.Right - textStart - 4f), slot.Height);
+                float fontPx = VisualDesign.LargeFont ? 11.5f : 10.5f;
+                float iconSz = Math.Min(11f, Math.Max(8f, topRowH - 1f));
+                float boltW = charging ? 7f : 0f;
+                float iconX = slot.X + barPadX;
+                var iconRect = new RectangleF(iconX, slot.Y + (topRowH - iconSz) / 2f, iconSz, iconSz);
+                var boltRect = new RectangleF(iconRect.Right + 2f, slot.Y + (topRowH - 8f) / 2f, boltW, 8f);
+                float textX = charging ? (boltRect.Right + 1.5f) : (iconRect.Right + 3f);
+                var textRect = new RectangleF(textX, slot.Y - 0.5f, Math.Max(14f, slot.Right - barPadX - textX), topRowH + 1f);
 
-                using (var slotPath = VisualDesign.RoundRect(slot.X, slot.Y, slot.Width, slot.Height, slotRadius)) {
-                    // 1. Paint liquid battery fill clipped strictly inside the rounded slot
-                    if (fillW > 0.5f) {
-                        var stFill = g.Save();
-                        try {
-                            g.SetClip(slotPath, CombineMode.Intersect);
-                            var fillRect = new RectangleF(slot.X, slot.Y, fillW, slot.Height);
-                            using (var lgb = new LinearGradientBrush(RectangleF.Inflate(slot, 0.5f, 0.5f), fillStart, fillEnd, LinearGradientMode.Vertical)) {
-                                g.FillRectangle(lgb, fillRect);
-                            }
-                            if (!VisualDesign.HighContrast) {
-                                // Subtle top glass sheen along filled bar
-                                using (var sheen = new SolidBrush(Color.FromArgb(32, 255, 255, 255))) {
-                                    g.FillRectangle(sheen, slot.X, slot.Y, fillW, slot.Height * 0.42f);
+                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), iconRect, iconCol, useHalo, halo);
+                if (charging) DrawContrastSymbol(g, "bolt", boltRect, level, useHalo, halo);
+                DrawContrastLabel(g, txt, textRect, fontPx, true, textCol, StringAlignment.Far, useHalo, halo);
+
+                // Crisp flat rounded progress bar (zero vertical gradient, zero plastic top gloss)
+                Color trackColor = VisualDesign.HighContrast
+                    ? SystemColors.ControlDark
+                    : (useHalo ? Color.FromArgb(100, inkFg) : flatPal.Track);
+                CompactRenderer.Fill(g, barTrack, trackColor, barH / 2f);
+
+                int pctVal = e.Percent.HasValue ? Math.Max(0, Math.Min(100, e.Percent.Value)) : 0;
+                float fillW = e.Percent.HasValue ? (barTrack.Width * pctVal / 100f) : 0f;
+                if (e.Percent.HasValue && pctVal > 0 && fillW < barH) fillW = barH;
+                if (fillW > 0.5f) {
+                    var fillRect = new RectangleF(barTrack.X, barTrack.Y, fillW, barTrack.Height);
+                    CompactRenderer.Fill(g, fillRect, level, barH / 2f);
+                    DesktopWidgetMicroAnimKind evKind; float evProg;
+                    if (!VisualDesign.HighContrast && microAnim != null && microAnim.TryGet(e.Id, animNowMs, out evKind, out evProg) && evKind == DesktopWidgetMicroAnimKind.ChargingStarted) {
+                        float glintW = Math.Max(8f, fillW * 0.32f);
+                        float gx = barTrack.X - glintW + (fillW + glintW * 2f) * evProg;
+                        int ga = (int)Math.Round(135 * Math.Sin(Math.PI * evProg));
+                        if (ga > 4) {
+                            var stClip = g.Save();
+                            try {
+                                using (var bp = VisualDesign.RoundRect(fillRect.X, fillRect.Y, fillRect.Width, fillRect.Height, barH / 2f)) {
+                                    g.SetClip(bp, CombineMode.Intersect);
+                                    using (var gb = new SolidBrush(Color.FromArgb(ga, Color.White))) g.FillRectangle(gb, gx, barTrack.Y, glintW, barTrack.Height);
                                 }
-                                DesktopWidgetMicroAnimKind evKind; float evProg;
-                                if (microAnim != null && microAnim.TryGet(e.Id, animNowMs, out evKind, out evProg) && evKind == DesktopWidgetMicroAnimKind.ChargingStarted) {
-                                    float glintW = Math.Max(14f, fillW * 0.35f);
-                                    float gx = slot.X - glintW + (fillW + glintW * 2f) * evProg;
-                                    int ga = (int)Math.Round(96 * Math.Sin(Math.PI * evProg));
-                                    if (ga > 4) {
-                                        using (var gb = new SolidBrush(Color.FromArgb(ga, Color.White))) {
-                                            g.FillRectangle(gb, gx, slot.Y, glintW, slot.Height);
-                                        }
-                                    }
-                                }
-                            }
-                        } finally {
-                            g.Restore(stFill);
+                            } finally { g.Restore(stClip); }
                         }
                     }
+                }
 
-                    DesktopWidgetMicroAnimKind slotEvKind; float slotEvProg;
-                    if (!VisualDesign.HighContrast && microAnim != null && microAnim.TryGet(e.Id, animNowMs, out slotEvKind, out slotEvProg) && slotEvKind != DesktopWidgetMicroAnimKind.ChargingStarted) {
-                        int ra = (int)Math.Round(185 * Math.Sin(Math.PI * slotEvProg));
-                        if (ra > 4) {
-                            Color rc = slotEvKind == DesktopWidgetMicroAnimKind.FirstAdapted ? palette.Accent : accentColor;
-                            using (var rp = new Pen(Color.FromArgb(ra, rc), 1.4f)) g.DrawPath(rp, slotPath);
-                        }
-                    }
-
-                    // 2. Unfilled region pass: standard theme foreground / low-battery / charging accent
-                    Color unfilledIcon = charging ? accentColor : (e.Low ? accentColor : (e.Percent.HasValue && e.Fresh ? inkFg : inkMuted));
-                    Color unfilledText = charging ? accentColor : (e.Low ? accentColor : inkFg);
-                    var stUnfilled = g.Save();
-                    try {
-                        g.SetClip(slotPath, CombineMode.Intersect);
-                        g.SetClip(new RectangleF(slot.X + fillW, slot.Y, Math.Max(0f, slot.Width - fillW + 1f), slot.Height), CombineMode.Intersect);
-                        DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), iconRect, unfilledIcon, useHalo, halo);
-                        if (charging) DrawContrastSymbol(g, "bolt", boltRect, unfilledIcon, useHalo, halo);
-                        DrawContrastLabel(g, txt, textRect, fontPx, true, unfilledText, StringAlignment.Near, useHalo, halo);
-                    } finally {
-                        g.Restore(stUnfilled);
-                    }
-
-                    // 3. Filled region pass: crisp inverted white contrast glyphs cleanly split at the exact fill boundary
-                    if (fillW > 0.5f) {
-                        Color filledFg = VisualDesign.HighContrast ? SystemColors.HighlightText : Color.White;
-                        var stInverted = g.Save();
-                        try {
-                            g.SetClip(slotPath, CombineMode.Intersect);
-                            g.SetClip(new RectangleF(slot.X, slot.Y, fillW, slot.Height), CombineMode.Intersect);
-                            CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), iconRect, filledFg);
-                            if (charging) CompactRenderer.DrawSymbol(g, "bolt", boltRect, filledFg);
-                            CompactRenderer.DrawLabel(g, txt, textRect, fontPx, true, filledFg, StringAlignment.Near);
-                        } finally {
-                            g.Restore(stInverted);
-                        }
+                DesktopWidgetMicroAnimKind slotEvKind; float slotEvProg;
+                if (!VisualDesign.HighContrast && microAnim != null && microAnim.TryGet(e.Id, animNowMs, out slotEvKind, out slotEvProg) && slotEvKind != DesktopWidgetMicroAnimKind.ChargingStarted) {
+                    int ra = (int)Math.Round(175 * Math.Sin(Math.PI * slotEvProg));
+                    if (ra > 4) {
+                        Color rc = slotEvKind == DesktopWidgetMicroAnimKind.FirstAdapted ? palette.Accent : level;
+                        using (var sp = VisualDesign.RoundRect(slot.X, slot.Y, slot.Width, slot.Height, 6f))
+                        using (var rp = new Pen(Color.FromArgb(ra, rc), 1.25f)) g.DrawPath(rp, sp);
                     }
                 }
             }
