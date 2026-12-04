@@ -28,6 +28,9 @@ from .base import DeviceStatus, Provider
 
 VID = 0x373E
 PIDS = {
+    0x0032: "Lunafury LUNA33",
+    0x0033: "Lunafury LUNA33 8K",
+    0x0054: "Lunafury TYPE33EVO",
     0x0084: "Lunafury TYPE33EVO",
     0x0086: "由刃 破荒零 PONG ZERO 8K",
 }
@@ -42,10 +45,10 @@ WRITE_PAUSE_S = 0.05
 READ_GAP_S = 0.035
 
 _PARENT = re.compile(
-    r"pnp:usb\\vid_373e&pid_(?:0084|0086)(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
+    r"pnp:usb\\vid_373e&pid_(?:0032|0033|0054|0084|0086)(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
     re.I,
 )
-_HARDWARE = re.compile(r"^\\\\\?\\hid#vid_373e&pid_(?:0084|0086)(?:&|#)", re.I)
+_HARDWARE = re.compile(r"^\\\\\?\\hid#vid_373e&pid_(?:0032|0033|0054|0084|0086)(?:&|#)", re.I)
 
 
 def make_request() -> bytes:

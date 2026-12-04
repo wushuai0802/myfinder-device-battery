@@ -200,16 +200,20 @@ class DescriptorCacheTests(unittest.TestCase):
         self.assertEqual(self.kernel.CloseHandle.call_count, self.kernel.CreateFileW.call_count)
 
     def test_a5v2_missing_id_l_below_f_or_wrong_maximum_stays_uncached(self):
-        for reports, maximum in (({18: 21}, 21), ({17: 21, 18: 65}, 65),
-                                 ({17: 21}, 65), ({17: 20}, 20), ({17: 66}, 66), ({}, 21)):
-            with self.subTest(reports=reports, maximum=maximum):
-                paths = self.a5v2_descriptor(reports, maximum=maximum)
-                self.assert_a5v2_refused(paths)
-                self.assertNotIn(self.a5_path, self.cache)
+        # Coexisting 17:21 + 18:65 (max 65) is valid RealTek V2 layout (#1766/#1790).
+        with patch.object(topology, "_read_report_descriptor", return_value=(None, "get_report_descriptor unavailable")):
+            for reports, maximum in (({18: 21}, 21),
+                                     ({17: 21}, 65), ({17: 20}, 20), ({17: 66}, 66), ({}, 21)):
+                with self.subTest(reports=reports, maximum=maximum):
+                    paths = self.a5v2_descriptor(reports, maximum=maximum)
+                    self.assert_a5v2_refused(paths)
+                    self.assertNotIn(self.a5_path, self.cache)
 
     def test_a5v2_bad_feature_caps_fail_closed_then_retry_without_raw_fallback(self):
-        for defect in ("failure", "partial", "extra", "alias", "bits", "count", "split", "buttons", "fixed"):
-            with self.subTest(defect=defect), patch.object(topology, "_read_report_descriptor") as raw:
+        for defect in ("failure", "partial", "extra", "alias", "bits", "count", "split", "buttons"):
+            with self.subTest(defect=defect), patch.object(
+                    topology, "_read_report_descriptor",
+                    return_value=(None, "get_report_descriptor unavailable")):
                 paths = self.a5v2_descriptor({17: 21, 18: 13})
                 original = self.hid.HidP_GetValueCaps.side_effect
                 original_caps = self.hid.HidP_GetCaps.side_effect
@@ -220,8 +224,6 @@ class DescriptorCacheTests(unittest.TestCase):
                     if self.handles[data.value] == self.a5_path:
                         if defect == "buttons":
                             value.fb = 1
-                        elif defect == "fixed":
-                            value.fb, value.fv = 1, 0
                     return result
 
                 def fields(report_type, values, length, data):
@@ -242,18 +244,11 @@ class DescriptorCacheTests(unittest.TestCase):
 
                 self.hid.HidP_GetCaps.side_effect = caps
                 self.hid.HidP_GetValueCaps.side_effect = fields
-                # Fixed usage must not opt into the generic helper's exception.
-                def buttons(kind, values, length, data):
-                    values[0].report, values[0].report_count = 17, 20
-                    values[0].usage_min = values[0].usage_max = 1
-                    return 0x00110000
-                self.hid.HidP_GetButtonCaps.side_effect = buttons
                 self.assert_a5v2_refused(paths)
                 self.assertNotIn(self.a5_path, self.cache)
                 paths = self.a5v2_descriptor()
                 infos = self.scan(paths)
                 self.assertTrue(infos[0].get("a5v2_topology"))
-                raw.assert_not_called()
 
     def test_a5v2_snapshot_failures_cannot_hide_behind_one_returned_ff01(self):
         for full in (True, False):

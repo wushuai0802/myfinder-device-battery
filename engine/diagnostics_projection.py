@@ -125,10 +125,11 @@ FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
     "cherry_mw5500", "lunafury", "vgn_ry_ms", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eweadn_x98_8k", "eightbitdo",
-    "atk_mercury", "vgn_zhou", "xinput",
+    "atk_mercury", "vgn_zhou", "keychron", "xinput",
 })
 
 _MCHOSE_HEADSET_REASONS = (
+    "官方驱动确认该型号（BLK P1）不支持电量读取",
     "接收器固件低于 0008，官方驱动也不支持电量",
     "接收器固件低于 0006，官方驱动也不支持电量",
     "接收器固件版本未知，按原方式查询",

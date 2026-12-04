@@ -1153,8 +1153,9 @@ class MchoseProvider(Provider):
                 or any(not isinstance(k, str) or not k.isascii() or not k.isdecimal()
                        or len(k) > 3 or str(int(k)) != k or not 0 <= int(k) <= 255
                        or type(n) is not int or not 2 <= n <= maximum for k, n in sizes.items())
-                or sizes.get("17") != maximum or max(sizes.values()) != maximum
-                or info.get("feature_report_proof") != "caps"):
+                or sizes.get("17") not in (21, 65) or max(sizes.values()) != maximum
+                or info.get("feature_report_proof") not in ("caps", "descriptor")
+                or info.get("report_descriptor_error")):
             self._note_a5v2("feature_unproven")
             return None
         return info

@@ -33,6 +33,10 @@ from .base import DeviceStatus, Provider, hexdump
 
 VID = 0x1532
 PID = 0x053A
+PIDS = {
+    0x053A: "Razer Barracuda Pro (2.4 GHz)",
+    0x0552: "Razer Barracuda X (2.4 GHz)",
+}
 REPORT_ID = 0x01
 REPORT_LEN = 64
 
@@ -225,7 +229,7 @@ def read_battery(path: bytes, diag: List[str]) -> Tuple[str, Optional[int], bool
 
 
 class BarracudaProvider(Provider):
-    """The Barracuda Pro over its 2.4 GHz receiver."""
+    """The Barracuda Pro (1532:053A) and Barracuda X (1532:0552, #1765) over 2.4 GHz PA protocol."""
 
     name = "barracuda"
 
@@ -241,24 +245,39 @@ class BarracudaProvider(Provider):
         except Exception as e:
             self._diag.append(f"  enumerate: {e}")
             return []
-        mine = [d for d in infos if d.get("product_id") == PID]
-        if not mine:
-            return []
-        cands = [d for d in mine if is_candidate(d)]
-        if not cands:
-            self._diag.append("  no %04x vendor collection on the receiver" % USAGE_PAGE_VENDOR)
-            return []
-        path = cands[0]["path"]
-        self._diag.append("  pid=%04x vendor collection: %s" % (PID, hexdump(path)))
-        state, level, charging = read_battery(path, self._diag)
-        if state != "ok" or level is None:
-            # The receiver is present but the headset is not answering: say so
-            # rather than dropping the icon, the same way the other wireless
-            # headsets behave.
-            return [DeviceStatus("barracuda:053a", "Razer Barracuda Pro (2.4 GHz)", None,
-                                 False, False, "barracuda", kind="headset")]
-        return [DeviceStatus("barracuda:053a", "Razer Barracuda Pro (2.4 GHz)", level,
-                             charging, True, "barracuda", kind="headset")]
+        out: List[DeviceStatus] = []
+        for pid, display_name in PIDS.items():
+            mine = [d for d in infos if d.get("product_id") == pid]
+            if not mine:
+                continue
+            if pid == 0x0552:
+                # #1765 hardware capture pins Barracuda X 2.4G strictly to unique FF00:0000.
+                cands = [
+                    d for d in mine
+                    if is_candidate(d) and d.get("usage") == 0x0000
+                ]
+                if len(cands) != 1:
+                    self._diag.append("  pid=0552 missing or ambiguous ff00:0000 collection: nothing sent")
+                    continue
+            else:
+                cands = [d for d in mine if is_candidate(d)]
+                if not cands:
+                    self._diag.append("  pid=%04x no %04x vendor collection on the receiver" % (pid, USAGE_PAGE_VENDOR))
+                    continue
+            path = cands[0]["path"]
+            self._diag.append("  pid=%04x vendor collection: %s" % (pid, hexdump(path)))
+            state, level, charging = read_battery(path, self._diag)
+            key = f"barracuda:{pid:04x}"
+            if state != "ok" or level is None:
+                # The receiver is present but the headset is not answering: say so
+                # rather than dropping the icon, the same way the other wireless
+                # headsets behave.
+                out.append(DeviceStatus(key, display_name, None,
+                                        False, False, "barracuda", kind="headset"))
+            else:
+                out.append(DeviceStatus(key, display_name, level,
+                                        charging, True, "barracuda", kind="headset"))
+        return out
 
     def diagnostics(self) -> List[str]:
         return list(self._diag)

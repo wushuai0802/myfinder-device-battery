@@ -53,6 +53,9 @@ FIRMWARE_REQUEST = [0xAA, 0x01, 0x01] + [0] * 61
 FIRMWARE_READ_DELAY_SECONDS = 0.3
 ORIGINAL_PRODUCT_NAME = "mchose v9 pro"
 G9_PRO_PRODUCT_NAME = "mchose g9 pro"
+# Official M HUB FIXED_P1_MODEL_KEYS / BLK_P1_MODEL_KEYS on 291D:385D:
+# M HUB itself throws "属于 BLK P1，不支持该能力" on battery reads (#1766).
+FIXED_P1_PRODUCT_NAMES = frozenset({"mchose s9 pro", "mchose g9", "mchose v9"})
 # Official M HUB P8_MIN_RECEIVER_VERSION_BY_MODEL_KEY for 291D:385D receivers.
 PRO_MIN_RECEIVER_VERSIONS = {
     ORIGINAL_PRODUCT_NAME: 8,
@@ -80,6 +83,13 @@ def _is_g9_pro(info):
     return (
         (info.get("vendor_id"), info.get("product_id")) == PRO_ID
         and _normalized_product_name(info) == G9_PRO_PRODUCT_NAME
+    )
+
+
+def _is_fixed_p1(info):
+    return (
+        (info.get("vendor_id"), info.get("product_id")) == PRO_ID
+        and _normalized_product_name(info) in FIXED_P1_PRODUCT_NAMES
     )
 
 
@@ -254,6 +264,10 @@ class MchoseHeadsetProvider(Provider):
                    if (info.get("vendor_id"), info.get("product_id")) in PIDS]
         out = []
         for physical, group in physical_groups(matched).items():
+            # Official M HUB marks MCHOSE S9 PRO / G9 / V9 as BLK P1 without battery reads (#1766).
+            if any(_is_fixed_p1(item) for item in group):
+                self._diag.append("  官方驱动确认该型号（BLK P1）不支持电量读取")
+                continue
             # Keep cached results while the receiver path is still present,
             # even if descriptor capabilities are temporarily unavailable.
             self._seen.update((physical, item.get("path")) for item in group
