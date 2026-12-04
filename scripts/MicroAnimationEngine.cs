@@ -73,7 +73,7 @@ namespace AtkBatteryTray {
                     ChargeTint = Color.FromArgb(18, 52, 211, 153),
                     MonoTint = Color.FromArgb(14, 255, 255, 255),
                     Healthy = Color.FromArgb(255, 61, 212, 135),        // #3DD487
-                    Warn = Color.FromArgb(255, 234, 179, 72),           // #EAB348
+                    Warn = Color.FromArgb(255, 245, 180, 56),           // #F5B438
                     Critical = Color.FromArgb(255, 248, 113, 113),      // #F87171
                     NewTagBg = Color.FromArgb(38, 125, 211, 252),
                     NewTagFg = Color.FromArgb(255, 125, 211, 252),      // #7DD3FC
@@ -99,7 +99,7 @@ namespace AtkBatteryTray {
                 ChargeTint = Color.FromArgb(17, 21, 128, 61),
                 MonoTint = Color.FromArgb(12, 15, 23, 42),
                 Healthy = Color.FromArgb(255, 26, 138, 80),             // #1A8A50
-                Warn = Color.FromArgb(255, 180, 105, 14),               // #B4690E
+                Warn = Color.FromArgb(255, 217, 119, 6),                // #D97706
                 Critical = Color.FromArgb(255, 201, 42, 34),            // #C92A22
                 NewTagBg = Color.FromArgb(28, 2, 132, 199),
                 NewTagFg = Color.FromArgb(255, 3, 105, 161),            // #0369A1
@@ -342,11 +342,7 @@ namespace AtkBatteryTray {
                     g.DrawPath(pen, bpath);
                 }
             }
-            if (topRim.A > 0 && sw > rr * 2f + 4f) {
-                using (var pen = new Pen(topRim, 1f)) {
-                    g.DrawLine(pen, sx + rr, sy + 1.5f, sx + sw - rr, sy + 1.5f);
-                }
-            }
+            // Pure flat perimeter only: intentionally omit straight topRim highlight bars that appear as detached white stripes on capsules.
         }
 
         internal static void DrawFlatBolt(Graphics g, float cx, float cy, float size, Color color, float alphaScale = 1f) {

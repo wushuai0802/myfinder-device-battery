@@ -76,10 +76,10 @@ static class ThemeTests {
         foreach(bool dark in new[]{true,false})Check(Role(Palette("future",dark),"Card")==Role(Palette("ocean",dark),"Card"),"unknown palette falls back to ocean");
         DeviceSettings.UseTransientConfiguration(new AudioBindings {ThemeStyle="ocean"});
         foreach(int value in new[]{10,30,80})Check(Level(value,true)==TrayGlyph.LevelColor(value,true),"deep semantic color unchanged");
-        Check(Level(80,false).ToArgb()==Hex("1A8A50").ToArgb()&&Level(30,false).ToArgb()==Hex("9E6400").ToArgb()&&Level(10,false).ToArgb()==Hex("C92A22").ToArgb(),"light semantic colors are exact");
+        Check(Level(80,false).ToArgb()==Hex("1A8A50").ToArgb()&&Level(30,false).ToArgb()==Hex("D97706").ToArgb()&&Level(10,false).ToArgb()==Hex("C92A22").ToArgb(),"light semantic colors are exact");
         DeviceSettings.UseTransientConfiguration(new AudioBindings {ThemeStyle="graphite"});
         Check(Level(80,true).ToArgb()==Hex("7FD3A6").ToArgb()&&Level(30,true).ToArgb()==Hex("E2C56E").ToArgb()&&Level(10,true).ToArgb()==Hex("F07A72").ToArgb(),"graphite dark low-saturation battery colors are exact");
-        Check(Level(80,false).ToArgb()==Hex("1E8A57").ToArgb()&&Level(30,false).ToArgb()==Hex("A26A00").ToArgb()&&Level(10,false).ToArgb()==Hex("C42B1C").ToArgb(),"graphite light battery colors are exact");
+        Check(Level(80,false).ToArgb()==Hex("1E8A57").ToArgb()&&Level(30,false).ToArgb()==Hex("D27D08").ToArgb()&&Level(10,false).ToArgb()==Hex("C42B1C").ToArgb(),"graphite light battery colors are exact");
     }
     static AudioReading Audio(){return new AudioReading {TimestampUtc=DateTime.UtcNow,SpeakerAvailable=true,SpeakerId="speaker",SpeakerName="桌面扬声器",HeadsetAvailable=true,HeadsetId="headset",HeadsetName="有线耳机",MicrophoneAvailable=true,MicrophoneId="mic",MicrophoneMuted=false,ActiveOutput="speaker",ConsoleOutputId="speaker",MultimediaOutputId="speaker",VolumeEndpointId="speaker",OutputVolumePercent=55,Devices=new[]{new AudioDeviceChoice {Id="headset",Name="有线耳机",Flow=0,FormFactor=3}}};}
     static DpiConfig Dpi(){var dpi=new DpiConfig {DeviceKey=MouseBattery.DeviceKey("theme-fixture"),TimestampUtc=DateTime.UtcNow,ActiveStage=1};foreach(int v in new[]{400,800,1600,3200})dpi.Stages.Add(new DpiStage {XDpi=v,YDpi=v});return dpi;}

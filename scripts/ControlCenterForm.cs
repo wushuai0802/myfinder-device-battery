@@ -756,8 +756,8 @@ namespace AtkBatteryTray {
 
         Color FieldFill(bool isFocused) {
             if (VisualDesign.HighContrast) return SystemColors.Window;
-            if (dark) return isFocused ? ThemePalette.Blend(palette.RaisedSurface, Color.White, 8) : palette.RaisedSurface;
-            return isFocused ? Color.White : palette.WindowBackground;
+            if (dark) return isFocused ? ThemePalette.Blend(palette.RaisedSurface, Color.White, 10) : palette.RaisedSurface;
+            return Color.White;
         }
 
         void SyncInnerBack() {
@@ -796,7 +796,7 @@ namespace AtkBatteryTray {
 
                 Color border = VisualDesign.HighContrast
                     ? (focused ? SystemColors.Highlight : SystemColors.WindowText)
-                    : (focused ? palette.Selected : hovered ? palette.Muted : Color.FromArgb(dark ? 165 : 140, palette.Border));
+                    : (focused ? palette.Selected : hovered ? palette.Muted : Color.FromArgb(dark ? 190 : 180, palette.Border));
                 using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, ControlCenterTokens.RadiusControl))
                 using (var pen = new Pen(border, focused ? 1.4f : 1f)) g.DrawPath(pen, path);
 
@@ -3066,16 +3066,19 @@ namespace AtkBatteryTray {
                 RefreshData();
             };
 
-            pageHost = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = Sp(30, 22, 30, 24) };
+            pageHost = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = Sp(30, 14, 30, 24) };
             DialogScrollbars.Track(pageHost, dialogTheme);
             pageHost.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
             rail.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
 
+            InitializeGlobalSearch();
+
             Controls.Add(pageHost);
+            Controls.Add(globalSearchTopStrip);
             Controls.Add(noticeBar);
             Controls.Add(rail);
-
-            InitializeGlobalSearch();
+            Controls.Add(globalSearchDropdown);
+            globalSearchDropdown.BringToFront();
 
             ApplyChromeColors();
             RebuildCurrentPage();
@@ -3107,12 +3110,30 @@ namespace AtkBatteryTray {
         string compatibilitySearchQuery = "";
         string audioBindingScopeKey;
 
-        // Global top-pinned semi-hidden smart search bar & floating results dropdown
+        // Global top-pinned smart search strip & floating results dropdown
+        sealed class GlobalSearchOutsideClickFilter : IMessageFilter {
+            readonly ControlCenterForm owner;
+            internal GlobalSearchOutsideClickFilter(ControlCenterForm owner) { this.owner = owner; }
+            public bool PreFilterMessage(ref Message m) {
+                if ((m.Msg == 0x0201 || m.Msg == 0x0204) && owner != null && !owner.IsDisposed && owner.globalSearchExpanded) {
+                    Point pt = Cursor.Position;
+                    bool inBar = owner.globalSearchBar != null && !owner.globalSearchBar.IsDisposed && owner.globalSearchBar.RectangleToScreen(owner.globalSearchBar.ClientRectangle).Contains(pt);
+                    bool inDd = owner.globalSearchDropdown != null && !owner.globalSearchDropdown.IsDisposed && owner.globalSearchDropdown.Visible && owner.globalSearchDropdown.RectangleToScreen(owner.globalSearchDropdown.ClientRectangle).Contains(pt);
+                    if (!inBar && !inDd) {
+                        owner.CollapseGlobalSearch();
+                    }
+                }
+                return false;
+            }
+        }
+
+        BufferedPanel globalSearchTopStrip;
         BufferedPanel globalSearchBar;
         TextBox globalSearchInput;
         Panel globalSearchDropdown;
         FlowLayoutPanel globalSearchResults;
         Label globalSearchCatalogBadge;
+        GlobalSearchOutsideClickFilter globalSearchFilter;
         bool globalSearchExpanded;
         bool globalSearchHovered;
         bool globalSearchClearHovered;
@@ -3121,6 +3142,22 @@ namespace AtkBatteryTray {
         internal bool GlobalSearchExpanded { get { return globalSearchExpanded; } }
 
         void InitializeGlobalSearch() {
+            globalSearchTopStrip = new BufferedPanel {
+                Name = "GlobalSearchTopStrip",
+                Dock = DockStyle.Top,
+                Height = S(48),
+                BackColor = palette.WindowBackground
+            };
+            globalSearchTopStrip.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(palette.WindowBackground);
+                Color div = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 28 : 22, palette.Border);
+                using (var pen = new Pen(div, 1f)) {
+                    g.DrawLine(pen, 0, globalSearchTopStrip.Height - 1, globalSearchTopStrip.Width, globalSearchTopStrip.Height - 1);
+                }
+            };
+            globalSearchTopStrip.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
+
             globalSearchBar = new BufferedPanel {
                 Name = "GlobalSearchBar",
                 Cursor = NativeCursors.Hand
@@ -3186,6 +3223,7 @@ namespace AtkBatteryTray {
                 globalSearchInput.Focus();
             };
             globalSearchBar.Paint += delegate(object sender, PaintEventArgs e) { PaintGlobalSearchBar(e.Graphics); };
+            globalSearchTopStrip.Controls.Add(globalSearchBar);
 
             globalSearchDropdown = new BufferedPanel {
                 Name = "GlobalSearchDropdown",
@@ -3263,11 +3301,18 @@ namespace AtkBatteryTray {
 
             globalSearchDropdown.Controls.Add(resultsScrollHost);
             globalSearchDropdown.Controls.Add(ddHeader);
+        }
 
-            Controls.Add(globalSearchBar);
-            Controls.Add(globalSearchDropdown);
-            globalSearchBar.BringToFront();
-            globalSearchDropdown.BringToFront();
+        void EnsureSearchOutsideFilter(bool active) {
+            if (active) {
+                if (globalSearchFilter == null) {
+                    globalSearchFilter = new GlobalSearchOutsideClickFilter(this);
+                    Application.AddMessageFilter(globalSearchFilter);
+                }
+            } else if (globalSearchFilter != null) {
+                Application.RemoveMessageFilter(globalSearchFilter);
+                globalSearchFilter = null;
+            }
         }
 
         void OpenDeviceSupportFeedback() {
@@ -3281,10 +3326,10 @@ namespace AtkBatteryTray {
             globalSearchExpanded = true;
             globalSearchBar.Cursor = Cursors.IBeam;
             globalSearchInput.Visible = true;
+            EnsureSearchOutsideFilter(true);
             LayoutGlobalSearch();
             RenderGlobalSearchResults(globalSearchInput.Text);
             globalSearchDropdown.Visible = true;
-            globalSearchBar.BringToFront();
             globalSearchDropdown.BringToFront();
             globalSearchBar.Invalidate();
             if (focusInput && globalSearchInput.CanFocus) {
@@ -3299,6 +3344,7 @@ namespace AtkBatteryTray {
             bool wasExpanded = globalSearchExpanded;
             globalSearchExpanded = false;
             globalSearchClearHovered = false;
+            EnsureSearchOutsideFilter(false);
             globalSearchBar.Cursor = NativeCursors.Hand;
             if (globalSearchInput.Focused) pageHost.Focus();
             globalSearchInput.Visible = false;
@@ -3312,6 +3358,11 @@ namespace AtkBatteryTray {
 
         void ApplyGlobalSearchTheme() {
             if (globalSearchBar == null || globalSearchBar.IsDisposed) return;
+            if (globalSearchTopStrip != null && !globalSearchTopStrip.IsDisposed) {
+                globalSearchTopStrip.BackColor = palette.WindowBackground;
+                globalSearchTopStrip.Height = S(48);
+                globalSearchTopStrip.Invalidate();
+            }
             globalSearchBar.BackColor = palette.WindowBackground;
             globalSearchInput.Font = subFont;
             globalSearchInput.BackColor = palette.Card;
@@ -3346,15 +3397,17 @@ namespace AtkBatteryTray {
         }
 
         void LayoutGlobalSearch() {
-            if (globalSearchBar == null || globalSearchBar.IsDisposed || rail == null) return;
+            if (globalSearchBar == null || globalSearchBar.IsDisposed || rail == null || globalSearchTopStrip == null) return;
             int contentLeft = rail.Right;
             int contentW = Math.Max(S(320), ClientSize.Width - contentLeft);
+            int stripW = Math.Max(S(320), globalSearchTopStrip.ClientSize.Width > 0 ? globalSearchTopStrip.ClientSize.Width : contentW);
+            int stripH = globalSearchTopStrip.Height > 0 ? globalSearchTopStrip.Height : S(48);
             int barW = globalSearchExpanded
-                ? Math.Min(S(460), Math.Max(S(300), contentW - S(64)))
-                : Math.Min(S(224), Math.Max(S(168), contentW - S(320)));
-            int barH = S(globalSearchExpanded ? 36 : 30);
-            int barX = contentLeft + Math.Max(S(16), (contentW - barW) / 2);
-            int barY = S(globalSearchExpanded ? 12 : 14);
+                ? Math.Min(S(480), Math.Max(S(320), stripW - S(64)))
+                : Math.Min(S(280), Math.Max(S(210), stripW - S(260)));
+            int barH = S(globalSearchExpanded ? 34 : 32);
+            int barX = Math.Max(S(16), (stripW - barW) / 2);
+            int barY = Math.Max(S(4), (stripH - barH) / 2);
             globalSearchBar.SetBounds(barX, barY, barW, barH);
 
             int inputLeft = S(34);
@@ -3364,10 +3417,10 @@ namespace AtkBatteryTray {
             globalSearchInput.SetBounds(inputLeft, iy, Math.Max(S(80), barW - inputLeft - inputRightPad), ih);
 
             if (globalSearchDropdown != null && !globalSearchDropdown.IsDisposed) {
-                int ddW = Math.Max(barW, Math.Min(S(480), contentW - S(48)));
+                int ddW = Math.Max(barW, Math.Min(S(500), contentW - S(48)));
                 int ddX = contentLeft + Math.Max(S(16), (contentW - ddW) / 2);
-                int ddY = globalSearchBar.Bottom + S(6);
-                int maxH = Math.Max(S(180), Math.Min(S(400), ClientSize.Height - ddY - S(24)));
+                int ddY = globalSearchTopStrip.Bottom + S(4);
+                int maxH = Math.Max(S(180), Math.Min(S(400), ClientSize.Height - ddY - S(20)));
                 int contentH = globalSearchResults.PreferredSize.Height + S(52);
                 int ddH = Math.Max(S(116), Math.Min(maxH, contentH));
                 globalSearchDropdown.SetBounds(ddX, ddY, ddW, ddH);
@@ -3396,38 +3449,39 @@ namespace AtkBatteryTray {
                     fill = palette.Card;
                     border = palette.Selected;
                 } else {
-                    int blendAmt = globalSearchHovered ? (dark ? 180 : 215) : (dark ? 96 : 122);
+                    int blendAmt = globalSearchHovered ? 255 : (dark ? 205 : 242);
                     fill = ThemePalette.Blend(palette.WindowBackground, palette.Card, blendAmt);
-                    border = Color.FromArgb(globalSearchHovered ? (dark ? 115 : 95) : (dark ? 52 : 42), palette.Border);
+                    border = Color.FromArgb(globalSearchHovered ? (dark ? 190 : 175) : (dark ? 128 : 118), palette.Border);
                 }
                 CompactRenderer.Fill(g, rect, fill, radius);
                 using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
                 using (var pen = new Pen(border, globalSearchExpanded ? 1.5f : 1f)) g.DrawPath(pen, path);
 
-                // Minimal search magnifying glass icon
+                // Crisp search magnifying glass icon
                 Color iconCol = VisualDesign.HighContrast
                     ? SystemColors.WindowText
-                    : (globalSearchExpanded ? palette.Selected : Color.FromArgb(globalSearchHovered ? 215 : 150, secondary));
-                float cx = 14f, cy = lh / 2f - 1f, r = 4.6f;
-                using (var pen = new Pen(iconCol, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                    : (globalSearchExpanded ? palette.Selected : Color.FromArgb(globalSearchHovered ? 245 : 205, secondary));
+                float cx = 15f, cy = lh / 2f - 1f, r = 4.8f;
+                using (var pen = new Pen(iconCol, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
                     g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
-                    g.DrawLine(pen, cx + r * 0.72f, cy + r * 0.72f, cx + r + 3.1f, cy + r + 3.1f);
+                    g.DrawLine(pen, cx + r * 0.72f, cy + r * 0.72f, cx + r + 3.2f, cy + r + 3.2f);
                 }
 
                 if (!globalSearchExpanded) {
                     Color txtCol = VisualDesign.HighContrast
                         ? SystemColors.WindowText
-                        : Color.FromArgb(globalSearchHovered ? 225 : 155, secondary);
-                    string hint = String.IsNullOrWhiteSpace(compatibilitySearchQuery) ? "搜索设备或设置…" : compatibilitySearchQuery.Trim();
-                    CompactRenderer.DrawLabel(g, hint, new RectangleF(28f, 0f, Math.Max(40f, lw - 76f), lh), 11.5f, false, txtCol, StringAlignment.Near);
-                    // Subtle Ctrl+K keycap pill on the right
-                    var kbdRect = new RectangleF(lw - 46f, (lh - 16f) / 2f, 36f, 16f);
+                        : (globalSearchHovered ? palette.Foreground : Color.FromArgb(215, secondary));
+                    string hint = String.IsNullOrWhiteSpace(compatibilitySearchQuery) ? "搜索设备、型号或设置…" : compatibilitySearchQuery.Trim();
+                    CompactRenderer.DrawLabel(g, hint, new RectangleF(29f, 0f, Math.Max(40f, lw - 82f), lh), 12f, false, txtCol, StringAlignment.Near);
+                    // Clean keycap badge on the right
+                    var kbdRect = new RectangleF(lw - 48f, (lh - 18f) / 2f, 38f, 18f);
                     if (!VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, kbdRect, Color.FromArgb(dark ? 28 : 16, palette.Foreground), 4f);
+                        CompactRenderer.Fill(g, kbdRect, Color.FromArgb(dark ? 34 : 18, palette.Foreground), 4.5f);
+                        using (var kp = VisualDesign.RoundRect(kbdRect.X, kbdRect.Y, kbdRect.Width, kbdRect.Height, 4.5f))
+                        using (var kpen = new Pen(Color.FromArgb(dark ? 52 : 34, palette.Border), 0.9f)) g.DrawPath(kpen, kp);
                     }
-                    CompactRenderer.DrawLabel(g, "Ctrl+K", kbdRect, 9.5f, false, Color.FromArgb(globalSearchHovered ? 210 : 140, secondary), StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, "Ctrl+K", kbdRect, 10f, false, Color.FromArgb(globalSearchHovered ? 235 : 185, secondary), StringAlignment.Center);
                 } else if (!String.IsNullOrEmpty(globalSearchInput.Text)) {
-                    // Subtle clear × trigger
                     var clrRect = new RectangleF(lw - 28f, (lh - 20f) / 2f, 20f, 20f);
                     if (globalSearchClearHovered && !VisualDesign.HighContrast) {
                         CompactRenderer.Fill(g, clrRect, Color.FromArgb(dark ? 32 : 20, palette.Foreground), 10f);
@@ -3601,13 +3655,20 @@ namespace AtkBatteryTray {
                     }
                     Color fg = VisualDesign.HighContrast && rowHovered ? SystemColors.HighlightText : palette.Foreground;
                     Color subFg = VisualDesign.HighContrast && rowHovered ? SystemColors.HighlightText : secondary;
-                    float badgeW = 46f;
-                    var badgeR = new RectangleF(lw - badgeW - 6f, (lh - 18f) / 2f, badgeW, 18f);
-                    if (!VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, badgeR, Color.FromArgb(dark ? 28 : 16, palette.Foreground), 5f);
+                    // Crisp vector right-arrow chevron instead of squished tiny text tag
+                    float arrowCx = lw - 14f;
+                    float arrowCy = lh / 2f;
+                    Color arrowCol = VisualDesign.HighContrast && rowHovered
+                        ? SystemColors.HighlightText
+                        : (rowHovered ? palette.Selected : Color.FromArgb(dark ? 150 : 135, secondary));
+                    using (var ap = new Pen(arrowCol, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+                        g.DrawLines(ap, new[] {
+                            new PointF(arrowCx - 2.6f, arrowCy - 4.4f),
+                            new PointF(arrowCx + 2.0f, arrowCy),
+                            new PointF(arrowCx - 2.6f, arrowCy + 4.4f)
+                        });
                     }
-                    CompactRenderer.DrawLabel(g, tagText, badgeR, 10f, false, subFg, StringAlignment.Center);
-                    float textW = Math.Max(40f, badgeR.Left - 14f);
+                    float textW = Math.Max(40f, lw - 34f);
                     CompactRenderer.DrawLabel(g, title, new RectangleF(8f, 4f, textW, 18f), 12.5f, true, fg, StringAlignment.Near);
                     CompactRenderer.DrawLabel(g, subtitle, new RectangleF(8f, 22f, textW, 16f), 10.5f, false, subFg, StringAlignment.Near);
                 } finally { g.Restore(st); }
@@ -3730,7 +3791,7 @@ namespace AtkBatteryTray {
                     noticeBar.Padding = Sp(28, 5, 28, 5);
                 }
                 if (pageHost != null) {
-                    pageHost.Padding = Sp(30, 22, 30, 24);
+                    pageHost.Padding = Sp(30, 14, 30, 24);
                 }
                 if (IsHandleCreated) {
                     var area = Screen.FromHandle(Handle).WorkingArea;
@@ -7511,6 +7572,7 @@ namespace AtkBatteryTray {
 
         protected override void Dispose(bool disposing) {
             if (disposing) {
+                EnsureSearchOutsideFilter(false);
                 StopHotkeyCapture(false);
                 noticeTimer.Dispose();
                 ClearPickerMenu();
