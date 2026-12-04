@@ -397,6 +397,8 @@ namespace AtkBatteryTray {
         readonly string symbolName;
         readonly Font labelFont;
         readonly float dpi;
+        readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
+        object motionHandle;
         bool hovered, pressed;
         // Segment variant: the button paints its slice of a shared connected frame (see CreateTaskbarOffsetStepper).
         internal Control FrameOwner;
@@ -436,8 +438,31 @@ namespace AtkBatteryTray {
             OnClick(EventArgs.Empty);
         }
 
-        protected override void OnMouseEnter(EventArgs e) { hovered = !StaticText; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing) { motionHandle = null; return false; }
+                bool active = hoverT.Step(dt);
+                Invalidate();
+                if (!active) motionHandle = null;
+                return active;
+            });
+        }
+
+        protected override void OnMouseEnter(EventArgs e) {
+            hovered = !StaticText;
+            hoverT.SetTarget(hovered ? 1f : 0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+            if (!hoverT.Settled) EnsureMotion();
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+        protected override void OnMouseLeave(EventArgs e) {
+            hovered = false; pressed = false;
+            hoverT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+            if (!hoverT.Settled) EnsureMotion();
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
         protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left && Enabled && !StaticText) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) {
             bool fire = pressed && Enabled && ClientRectangle.Contains(e.Location);
@@ -448,6 +473,10 @@ namespace AtkBatteryTray {
         }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
         protected override void OnLostFocus(EventArgs e) { pressed = false; Invalidate(); base.OnLostFocus(e); }
+        protected override void Dispose(bool disposing) {
+            if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            base.Dispose(disposing);
+        }
         protected override void OnKeyDown(KeyEventArgs e) {
             if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { e.Handled = true; Trigger(); }
             base.OnKeyDown(e);
@@ -474,6 +503,10 @@ namespace AtkBatteryTray {
                 if (variant == ControlCenterButtonVariant.Segment) { PaintSegment(g, scale, lw, lh, labelPx); return; }
                 if (variant == ControlCenterButtonVariant.Quiet) { PaintQuiet(g, hostBg, lw, lh, labelPx); return; }
                 var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
+                if (pressed && Enabled && !StaticText && SharedMotionDriver.MotionEnabled) {
+                    g.TranslateTransform(0f, 0.7f);
+                }
+                float ht = pressed ? 1f : Math.Max(0f, Math.Min(1f, hoverT.Value));
                 Color fill, fg, border;
                 if (VisualDesign.HighContrast) {
                     fill = pressed || hovered ? SystemColors.Highlight : SystemColors.Window;
@@ -483,22 +516,24 @@ namespace AtkBatteryTray {
                     fill = !Enabled ? palette.Track : palette.Selected;
                     fg = !Enabled ? palette.Muted : palette.SelectedForeground;
                     border = fill;
-                    if (Enabled && (hovered || pressed)) {
+                    if (Enabled && (hovered || pressed || ht > 0.01f)) {
                         var ov = palette.Interaction(pressed);
-                        fill = ThemePalette.Blend(fill, ov, ov.A);
+                        int a = (int)Math.Round(ov.A * ht);
+                        if (a > 0) fill = ThemePalette.Blend(fill, ov, a);
                     }
                 } else if (variant == ControlCenterButtonVariant.Danger) {
                     Color red = ThemePalette.LevelColor(10, dark);
-                    fill = !Enabled ? palette.Card : (pressed ? Color.FromArgb(dark ? 42 : 28, red) : hovered ? Color.FromArgb(dark ? 28 : 18, red) : palette.Card);
+                    fill = !Enabled ? palette.Card : (pressed ? Color.FromArgb(dark ? 42 : 28, red) : ht > 0.01f ? Color.FromArgb((int)Math.Round((dark ? 28 : 18) * ht), red) : palette.Card);
                     fg = !Enabled ? palette.Muted : red;
                     border = !Enabled ? palette.Border : Color.FromArgb(dark ? 95 : 85, red);
                 } else {
                     fill = !Enabled ? palette.Card : palette.RaisedSurface;
                     fg = !Enabled ? palette.Muted : palette.Foreground;
                     border = palette.Border;
-                    if (Enabled && (hovered || pressed)) {
+                    if (Enabled && (hovered || pressed || ht > 0.01f)) {
                         var ov = palette.Interaction(pressed);
-                        fill = ThemePalette.Blend(fill, ov, ov.A);
+                        int a = (int)Math.Round(ov.A * ht);
+                        if (a > 0) fill = ThemePalette.Blend(fill, ov, a);
                     }
                 }
 
@@ -815,6 +850,9 @@ namespace AtkBatteryTray {
         ThemePalette palette;
         bool dark;
         readonly float dpi;
+        readonly SpringChannel knobPos = new SpringChannel(0f, SpringParams.Snappy);
+        readonly SpringChannel knobSquish = new SpringChannel(0f, SpringParams.Snappy);
+        object motionHandle;
 
         internal event EventHandler Toggled;
 
@@ -831,11 +869,27 @@ namespace AtkBatteryTray {
             BackColor = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
         }
 
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing) { motionHandle = null; return false; }
+                bool a1 = knobPos.Step(dt);
+                bool a2 = knobSquish.Step(dt);
+                Invalidate();
+                bool keep = a1 || a2;
+                if (!keep) motionHandle = null;
+                return keep;
+            });
+        }
+
         internal bool Checked {
             get { return isChecked; }
             set {
                 if (isChecked == value) return;
                 isChecked = value;
+                bool animate = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+                knobPos.SetTarget(isChecked ? 1f : 0f, animate);
+                if (!knobPos.Settled) EnsureMotion();
                 Invalidate();
             }
         }
@@ -850,20 +904,46 @@ namespace AtkBatteryTray {
         void Flip() {
             if (!Enabled) return;
             isChecked = !isChecked;
+            bool animate = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            knobPos.SetTarget(isChecked ? 1f : 0f, animate);
+            knobSquish.SetTarget(0f, animate);
+            if (!knobPos.Settled || !knobSquish.Settled) EnsureMotion();
             Invalidate();
             if (Toggled != null) Toggled(this, EventArgs.Empty);
         }
 
         protected override void OnClick(EventArgs e) { base.OnClick(e); Flip(); }
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
-        protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnMouseLeave(EventArgs e) {
+            hovered = false; pressed = false;
+            knobSquish.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+            if (!knobSquish.Settled) EnsureMotion();
+            Invalidate(); base.OnMouseLeave(e);
+        }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && Enabled) {
+                pressed = true;
+                knobSquish.SetTarget(1f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+                if (!knobSquish.Settled) EnsureMotion();
+                Invalidate();
+            }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e) {
+            pressed = false;
+            knobSquish.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+            if (!knobSquish.Settled) EnsureMotion();
+            Invalidate(); base.OnMouseUp(e);
+        }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { pressed = false; Invalidate(); base.OnLostFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { pressed = false; knobSquish.Snap(0f); Invalidate(); base.OnLostFocus(e); }
         protected override void OnKeyDown(KeyEventArgs e) {
             if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { e.Handled = true; Flip(); }
             base.OnKeyDown(e);
+        }
+        protected override void Dispose(bool disposing) {
+            if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            base.Dispose(disposing);
         }
 
         protected override void OnPaint(PaintEventArgs e) {
@@ -878,7 +958,11 @@ namespace AtkBatteryTray {
                 float lw = Width / scale, lh = Height / scale;
                 var rect = new RectangleF(1, 1, Math.Max(12, lw - 2), Math.Max(12, lh - 2));
                 float radius = rect.Height / 2f;
-                Color track = !Enabled ? palette.Track : isChecked ? palette.Selected : palette.Track;
+                float rawT = knobPos.Value;
+                float colorT = Math.Max(0f, Math.Min(1f, rawT));
+                Color track = !Enabled
+                    ? palette.Track
+                    : (VisualDesign.HighContrast ? (isChecked ? palette.Selected : palette.Track) : SharedMotionDriver.LerpColor(palette.Track, palette.Selected, colorT));
                 if (Enabled && (hovered || pressed) && !VisualDesign.HighContrast) {
                     var overlay = palette.Interaction(pressed);
                     track = ThemePalette.Blend(track, overlay, overlay.A);
@@ -890,12 +974,18 @@ namespace AtkBatteryTray {
                 }
                 float inset = 3f;
                 float knobSize = Math.Max(6f, rect.Height - inset * 2f);
-                float knobX = isChecked ? rect.Right - knobSize - inset : rect.X + inset;
-                var knob = new RectangleF(knobX, rect.Y + inset, knobSize, knobSize);
-                Color knobColor = !Enabled ? palette.Muted : isChecked ? palette.SelectedForeground : VisualDesign.HighContrast ? palette.Foreground : dark ? palette.Muted : Color.White;
-                using (var brush = new SolidBrush(knobColor)) g.FillEllipse(brush, knob);
-                if (Enabled && !isChecked && !dark && !VisualDesign.HighContrast) {
-                    using (var pen = new Pen(palette.Border, 1)) g.DrawEllipse(pen, knob);
+                float stretch = Math.Max(0f, Math.Min(4f, knobSquish.Value * 3.4f));
+                float knobW = knobSize + stretch;
+                float travel = Math.Max(0f, (rect.Width - inset * 2f) - knobW);
+                float clampedPos = Math.Max(-0.04f, Math.Min(1.04f, rawT));
+                float knobX = Math.Max(rect.X + 1.5f, Math.Min(rect.Right - knobW - 1.5f, rect.X + inset + travel * clampedPos));
+                var knob = new RectangleF(knobX, rect.Y + inset, knobW, knobSize);
+                Color offKnob = VisualDesign.HighContrast ? palette.Foreground : dark ? palette.Muted : Color.White;
+                Color knobColor = !Enabled ? palette.Muted : (VisualDesign.HighContrast ? (isChecked ? palette.SelectedForeground : offKnob) : SharedMotionDriver.LerpColor(offKnob, palette.SelectedForeground, colorT));
+                CompactRenderer.Fill(g, knob, knobColor, knobSize / 2f);
+                if (Enabled && colorT < 0.5f && !dark && !VisualDesign.HighContrast) {
+                    using (var kp = VisualDesign.RoundRect(knob.X, knob.Y, knob.Width, knob.Height, knobSize / 2f))
+                    using (var pen = new Pen(Color.FromArgb((int)Math.Round(255 * (1f - colorT * 2f)), palette.Border), 1)) g.DrawPath(pen, kp);
                 }
                 if (Focused && ShowFocusCues) {
                     var focusRect = new RectangleF(0.5f, 0.5f, lw - 1, lh - 1);
@@ -921,6 +1011,9 @@ namespace AtkBatteryTray {
         float dpi = 1f;
         ControlCenterPage selected = ControlCenterPage.Devices;
         int hovered = -1;
+        readonly SpringChannel indicatorY = new SpringChannel(0f, SpringParams.Snappy);
+        bool indicatorSeeded;
+        object motionHandle;
 
         internal event EventHandler<ControlCenterPage> PageSelected;
 
@@ -951,11 +1044,38 @@ namespace AtkBatteryTray {
             Invalidate();
         }
 
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing) { motionHandle = null; return false; }
+                bool active = indicatorY.Step(dt);
+                Invalidate();
+                if (!active) motionHandle = null;
+                return active;
+            });
+        }
+
+        void SyncIndicatorTarget(bool allowMotion) {
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            LayoutItems(scale);
+            int idx = items.FindIndex(delegate(RailItem it) { return it.Page == selected; });
+            if (idx < 0) return;
+            float targetCenterY = items[idx].Bounds.Y + items[idx].Bounds.Height / 2f;
+            if (!indicatorSeeded || !allowMotion) {
+                indicatorY.Snap(targetCenterY);
+                indicatorSeeded = true;
+            } else {
+                indicatorY.SetTarget(targetCenterY, true);
+                if (!indicatorY.Settled) EnsureMotion();
+            }
+        }
+
         internal ControlCenterPage SelectedPage {
             get { return selected; }
             set {
                 if (selected == value) return;
                 selected = value;
+                SyncIndicatorTarget(SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
                 Invalidate();
             }
         }
@@ -1005,8 +1125,14 @@ namespace AtkBatteryTray {
             var next = items[index].Page;
             if (selected == next) return;
             selected = next;
+            SyncIndicatorTarget(SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
             Invalidate();
             if (PageSelected != null) PageSelected(this, next);
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            base.Dispose(disposing);
         }
 
         protected override bool IsInputKey(Keys keyData) {
@@ -1089,9 +1215,11 @@ namespace AtkBatteryTray {
                     }
                 }
 
+                int selIdx = -1;
                 for (int i = 0; i < items.Count; i++) {
                     var item = items[i];
                     bool isSel = item.Page == selected;
+                    if (isSel) selIdx = i;
                     bool isHov = i == hovered;
                     var rect = new RectangleF(item.Bounds.X, item.Bounds.Y, item.Bounds.Width, item.Bounds.Height);
                     if (isSel) {
@@ -1101,8 +1229,6 @@ namespace AtkBatteryTray {
                             using (var p = VisualDesign.RoundRect(rect.X + 0.5f, rect.Y + 0.5f, rect.Width - 1f, rect.Height - 1f, 7f))
                             using (var pen = new Pen(Color.FromArgb(dark ? 32 : 42, palette.Border), 1f)) g.DrawPath(pen, p);
                         }
-                        var bar = new RectangleF(rect.X, rect.Y + (rect.Height - 16) / 2f, 3f, 16f);
-                        CompactRenderer.Fill(g, bar, VisualDesign.HighContrast ? palette.SelectedForeground : palette.Accent, 1.5f);
                     } else if (isHov) {
                         Color hovFill = VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(dark ? 14 : 12, palette.Foreground);
                         CompactRenderer.Fill(g, rect, hovFill, 7f);
@@ -1116,6 +1242,19 @@ namespace AtkBatteryTray {
                         : (isHov ? (VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground) : palette.Muted);
                     DrawRailIcon(g, item.Icon, new RectangleF(rect.X + 12f, rect.Y + (rect.Height - 16f) / 2f, 16f, 16f), fg);
                     CompactRenderer.DrawLabel(g, item.Label, new RectangleF(rect.X + 36f, rect.Y, rect.Width - 44f, rect.Height), 13f, isSel, fg, StringAlignment.Near);
+                }
+
+                // WinUI 3 elastic sliding selection bar with subtle velocity-coupled vertical stretch
+                if (selIdx >= 0) {
+                    var selBounds = items[selIdx].Bounds;
+                    float targetCy = selBounds.Y + selBounds.Height / 2f;
+                    if (!indicatorSeeded) { indicatorY.Snap(targetCy); indicatorSeeded = true; }
+                    else if (indicatorY.Settled && Math.Abs(indicatorY.Target - targetCy) > 0.5f) { indicatorY.Snap(targetCy); }
+                    float cy = indicatorY.Value;
+                    float stretch = SharedMotionDriver.MotionEnabled ? Math.Min(12f, Math.Abs(indicatorY.Velocity) * 0.011f) : 0f;
+                    float barH = 16f + stretch;
+                    var bar = new RectangleF(selBounds.X, cy - barH / 2f, 3f, barH);
+                    CompactRenderer.Fill(g, bar, VisualDesign.HighContrast ? palette.SelectedForeground : palette.Accent, 1.5f);
                 }
             } finally { g.Restore(st); }
         }
@@ -1527,6 +1666,8 @@ namespace AtkBatteryTray {
         readonly Action<ControlCenterDeviceItem> onOpenDetail;
         readonly Action<ControlCenterDeviceItem, Control, Point> onContextMenu;
         readonly bool isSelected;
+        readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
+        object motionHandle;
         bool hovered, hoveredMenu;
 
         internal ControlCenterOverviewCard(
@@ -1566,6 +1707,17 @@ namespace AtkBatteryTray {
             return new RectangleF(lw - 34f, 8f, 26f, 26f);
         }
 
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing) { motionHandle = null; return false; }
+                bool active = hoverT.Step(dt);
+                Invalidate();
+                if (!active) motionHandle = null;
+                return active;
+            });
+        }
+
         protected override void OnMouseMove(MouseEventArgs e) {
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var pt = new PointF(e.X / scale, e.Y / scale);
@@ -1573,14 +1725,26 @@ namespace AtkBatteryTray {
             if (!hovered || nextMenu != hoveredMenu) {
                 hovered = true;
                 hoveredMenu = nextMenu;
+                hoverT.SetTarget(1f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+                if (!hoverT.Settled) EnsureMotion();
                 Invalidate();
             }
             base.OnMouseMove(e);
         }
 
         protected override void OnMouseLeave(EventArgs e) {
-            if (hovered || hoveredMenu) { hovered = false; hoveredMenu = false; Invalidate(); }
+            if (hovered || hoveredMenu) {
+                hovered = false; hoveredMenu = false;
+                hoverT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+                if (!hoverT.Settled) EnsureMotion();
+                Invalidate();
+            }
             base.OnMouseLeave(e);
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            base.Dispose(disposing);
         }
 
         protected override void OnMouseUp(MouseEventArgs e) {
@@ -1616,10 +1780,12 @@ namespace AtkBatteryTray {
                 Color chargeCol = ThemePalette.LevelColor(100, dark);
                 Color secondary = ControlCenterTokens.SecondaryText(palette, dark);
 
-                // Card surface + top-lit gradient border (emerald glow when charging)
+                // Card surface + smooth spring hover tint
+                float ht = Math.Max(0f, Math.Min(1f, hoverT.Value));
+                Color hoverBlend = ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 14 : 8);
                 Color fill = VisualDesign.HighContrast
                     ? SystemColors.Window
-                    : (hovered ? ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 14 : 8) : palette.Card);
+                    : SharedMotionDriver.LerpColor(palette.Card, hoverBlend, ht);
                 if (isCharging && !VisualDesign.HighContrast) {
                     fill = ThemePalette.Blend(fill, chargeCol, dark ? 14 : 9);
                 }
@@ -2829,7 +2995,11 @@ namespace AtkBatteryTray {
     }
 
     internal sealed class ControlCenterSegments : Control {
+        // Remembers last thumb rect per segment group signature so even controls recreated
+        // by RebuildCurrentPage() glide smoothly from the previous selection to the new one.
+        static readonly Dictionary<string, RectangleF> LastThumbBySignature = new Dictionary<string, RectangleF>(StringComparer.Ordinal);
         readonly string[] labels;
+        readonly string signature;
         int selectedIndex;
         readonly Action<int> onSelect;
         readonly ThemePalette palette;
@@ -2838,10 +3008,15 @@ namespace AtkBatteryTray {
         readonly RectangleF[] rects;
         readonly float[] naturalWidths;
         readonly int naturalTotalWidth;
+        readonly SpringChannel thumbX = new SpringChannel(0f, SpringParams.Smooth);
+        readonly SpringChannel thumbW = new SpringChannel(0f, SpringParams.Smooth);
+        bool thumbSeeded;
+        object motionHandle;
         int hovered = -1;
 
         internal ControlCenterSegments(string[] labels, int selectedIndex, Action<int> onSelect, ThemePalette palette, Font font, Font boldFont, float dpi = 1f) {
             this.labels = labels;
+            this.signature = String.Join("|", labels);
             this.selectedIndex = selectedIndex;
             this.onSelect = onSelect;
             this.palette = palette;
@@ -2866,13 +3041,69 @@ namespace AtkBatteryTray {
             naturalTotalWidth = ControlCenterTokens.Px((int)Math.Ceiling(sum + 2f), this.dpi);
             Size = new Size(naturalTotalWidth, h);
             LayoutSegments();
+            SeedThumbFromHistory();
+        }
+
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing) { motionHandle = null; return false; }
+                bool a1 = thumbX.Step(dt);
+                bool a2 = thumbW.Step(dt);
+                Invalidate();
+                bool keep = a1 || a2;
+                if (!keep) motionHandle = null;
+                return keep;
+            });
+        }
+
+        void RememberCurrentThumb() {
+            if (selectedIndex < 0 || selectedIndex >= rects.Length) return;
+            if (LastThumbBySignature.Count > 64) LastThumbBySignature.Clear();
+            LastThumbBySignature[signature] = rects[selectedIndex];
+        }
+
+        void SeedThumbFromHistory() {
+            if (selectedIndex < 0 || selectedIndex >= rects.Length) return;
+            var cur = rects[selectedIndex];
+            RectangleF prev;
+            if (SharedMotionDriver.MotionEnabled && LastThumbBySignature.TryGetValue(signature, out prev) &&
+                (Math.Abs(prev.X - cur.X) > 1f || Math.Abs(prev.Width - cur.Width) > 1f)) {
+                thumbX.Snap(prev.X);
+                thumbW.Snap(prev.Width);
+                thumbX.SetTarget(cur.X, true);
+                thumbW.SetTarget(cur.Width, true);
+                thumbSeeded = true;
+                RememberCurrentThumb();
+                EnsureMotion();
+            } else {
+                thumbX.Snap(cur.X);
+                thumbW.Snap(cur.Width);
+                thumbSeeded = true;
+                RememberCurrentThumb();
+            }
         }
 
         internal int SelectedIndex { get { return selectedIndex; } }
 
         internal void SetSelectedIndex(int idx) {
             if (selectedIndex == idx) return;
+            RememberCurrentThumb();
             selectedIndex = idx;
+            if (selectedIndex >= 0 && selectedIndex < rects.Length) {
+                var target = rects[selectedIndex];
+                bool animate = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+                if (!thumbSeeded || !animate) {
+                    thumbX.Snap(target.X);
+                    thumbW.Snap(target.Width);
+                    thumbSeeded = true;
+                } else {
+                    thumbX.SetTarget(target.X, true);
+                    thumbW.SetTarget(target.Width, true);
+                    if (!thumbX.Settled || !thumbW.Settled) EnsureMotion();
+                }
+                RememberCurrentThumb();
+            }
             Invalidate();
         }
 
@@ -2883,6 +3114,10 @@ namespace AtkBatteryTray {
             if (Width != target) {
                 Width = target;
                 LayoutSegments();
+                if (selectedIndex >= 0 && selectedIndex < rects.Length && thumbX.Settled && thumbW.Settled) {
+                    thumbX.Snap(rects[selectedIndex].X);
+                    thumbW.Snap(rects[selectedIndex].Width);
+                }
                 Invalidate();
             }
         }
@@ -2906,6 +3141,15 @@ namespace AtkBatteryTray {
         protected override void OnResize(EventArgs e) {
             base.OnResize(e);
             LayoutSegments();
+            if (selectedIndex >= 0 && selectedIndex < rects.Length && thumbX.Settled && thumbW.Settled) {
+                thumbX.Snap(rects[selectedIndex].X);
+                thumbW.Snap(rects[selectedIndex].Width);
+            }
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            base.Dispose(disposing);
         }
 
         int Hit(Point p) {
@@ -2957,21 +3201,32 @@ namespace AtkBatteryTray {
                 using (var path = VisualDesign.RoundRect(outer.X, outer.Y, outer.Width, outer.Height, 7f))
                 using (var pen = new Pen(Enabled ? palette.Border : Color.FromArgb(95, palette.Border), 1)) g.DrawPath(pen, path);
 
+                // Hover pill underneath the sliding active thumb
+                for (int i = 0; i < labels.Length; i++) {
+                    if (Enabled && i == hovered && i != selectedIndex) {
+                        var overlay = palette.Interaction(false);
+                        CompactRenderer.Fill(g, rects[i], ThemePalette.Blend(palette.RaisedSurface, overlay, overlay.A), 5f);
+                    }
+                }
+
+                // Sliding elastic active thumb
+                if (selectedIndex >= 0 && selectedIndex < rects.Length) {
+                    var targetR = rects[selectedIndex];
+                    if (!thumbSeeded) { thumbX.Snap(targetR.X); thumbW.Snap(targetR.Width); thumbSeeded = true; }
+                    float tx = Math.Max(2f, Math.Min(lw - 4f, thumbX.Value));
+                    float tw = Math.Max(18f, Math.Min(lw - tx - 2f, thumbW.Value));
+                    var thumbRect = new RectangleF(tx, targetR.Y, tw, targetR.Height);
+                    Color selFill = Enabled ? palette.Selected : ThemePalette.Blend(palette.RaisedSurface, palette.Selected, 110);
+                    CompactRenderer.Fill(g, thumbRect, selFill, 5f);
+                }
+
                 for (int i = 0; i < labels.Length; i++) {
                     bool active = i == selectedIndex;
                     bool hov = Enabled && i == hovered && !active;
-                    var r = rects[i];
-                    if (active) {
-                        Color selFill = Enabled ? palette.Selected : ThemePalette.Blend(palette.RaisedSurface, palette.Selected, 110);
-                        CompactRenderer.Fill(g, r, selFill, 5f);
-                    } else if (hov) {
-                        var overlay = palette.Interaction(false);
-                        CompactRenderer.Fill(g, r, ThemePalette.Blend(palette.RaisedSurface, overlay, overlay.A), 5f);
-                    }
                     Color fg = !Enabled
                         ? Color.FromArgb(135, palette.Muted)
                         : (active ? palette.SelectedForeground : hov ? palette.Foreground : palette.Muted);
-                    CompactRenderer.DrawLabel(g, labels[i], r, VisualDesign.LargeFont ? 13f : 12f, active, fg, StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, labels[i], rects[i], VisualDesign.LargeFont ? 13f : 12f, active, fg, StringAlignment.Center);
                 }
             } finally { g.Restore(st); }
         }
@@ -3134,6 +3389,8 @@ namespace AtkBatteryTray {
         FlowLayoutPanel globalSearchResults;
         Label globalSearchCatalogBadge;
         GlobalSearchOutsideClickFilter globalSearchFilter;
+        readonly SpringChannel searchExpandT = new SpringChannel(0f, SpringParams.Smooth);
+        object searchMotionHandle;
         bool globalSearchExpanded;
         bool globalSearchHovered;
         bool globalSearchClearHovered;
@@ -3321,12 +3578,26 @@ namespace AtkBatteryTray {
             owner.OpenFeedbackFromHost(this, true, copyText, openLink);
         }
 
+        void EnsureSearchMotion() {
+            if (searchMotionHandle != null || IsDisposed) return;
+            searchMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing || closing) { searchMotionHandle = null; return false; }
+                bool active = searchExpandT.Step(dt);
+                LayoutGlobalSearch();
+                if (globalSearchBar != null && !globalSearchBar.IsDisposed) globalSearchBar.Invalidate();
+                if (!active) searchMotionHandle = null;
+                return active;
+            });
+        }
+
         internal void ExpandGlobalSearch(bool focusInput = true) {
             if (globalSearchBar == null || globalSearchBar.IsDisposed) return;
             globalSearchExpanded = true;
             globalSearchBar.Cursor = Cursors.IBeam;
             globalSearchInput.Visible = true;
             EnsureSearchOutsideFilter(true);
+            searchExpandT.SetTarget(1f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+            if (!searchExpandT.Settled) EnsureSearchMotion();
             LayoutGlobalSearch();
             RenderGlobalSearchResults(globalSearchInput.Text);
             globalSearchDropdown.Visible = true;
@@ -3349,6 +3620,8 @@ namespace AtkBatteryTray {
             if (globalSearchInput.Focused) pageHost.Focus();
             globalSearchInput.Visible = false;
             globalSearchDropdown.Visible = false;
+            searchExpandT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+            if (!searchExpandT.Settled) EnsureSearchMotion();
             LayoutGlobalSearch();
             globalSearchBar.Invalidate();
             if (wasExpanded && deferredDataRefresh && !ShouldDeferDataRefresh()) {
@@ -3402,10 +3675,11 @@ namespace AtkBatteryTray {
             int contentW = Math.Max(S(320), ClientSize.Width - contentLeft);
             int stripW = Math.Max(S(320), globalSearchTopStrip.ClientSize.Width > 0 ? globalSearchTopStrip.ClientSize.Width : contentW);
             int stripH = globalSearchTopStrip.Height > 0 ? globalSearchTopStrip.Height : S(48);
-            int barW = globalSearchExpanded
-                ? Math.Min(S(480), Math.Max(S(320), stripW - S(64)))
-                : Math.Min(S(280), Math.Max(S(210), stripW - S(260)));
-            int barH = S(globalSearchExpanded ? 34 : 32);
+            int collapsedW = Math.Min(S(280), Math.Max(S(210), stripW - S(260)));
+            int expandedW = Math.Min(S(480), Math.Max(S(320), stripW - S(64)));
+            float expandT = Math.Max(0f, Math.Min(1.04f, searchExpandT.Value));
+            int barW = Math.Max(S(180), Math.Min(stripW - S(32), (int)Math.Round(collapsedW + (expandedW - collapsedW) * expandT)));
+            int barH = S(globalSearchExpanded || expandT > 0.5f ? 34 : 32);
             int barX = Math.Max(S(16), (stripW - barW) / 2);
             int barY = Math.Max(S(4), (stripH - barH) / 2);
             globalSearchBar.SetBounds(barX, barY, barW, barH);
@@ -7573,6 +7847,7 @@ namespace AtkBatteryTray {
         protected override void Dispose(bool disposing) {
             if (disposing) {
                 EnsureSearchOutsideFilter(false);
+                if (searchMotionHandle != null) { SharedMotionDriver.Unsubscribe(searchMotionHandle); searchMotionHandle = null; }
                 StopHotkeyCapture(false);
                 noticeTimer.Dispose();
                 ClearPickerMenu();

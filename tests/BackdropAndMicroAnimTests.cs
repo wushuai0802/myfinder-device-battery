@@ -498,6 +498,70 @@ static class BackdropAndMicroAnimTests {
         Console.WriteLine("PASS LocalApiServer visualPreferences snapshot and SSE micro_event broadcast");
     }
 
+    static void TestSpringPhysicsAndZeroIdleDriver() {
+        // 1. Underdamped spring reaches subtle tactile overshoot and settles cleanly to exact target
+        var snappy = new SpringChannel(0f, SpringParams.Snappy);
+        snappy.SetTarget(100f, true);
+        float maxSeen = 0f;
+        int steps = 0;
+        while (steps < 180 && snappy.Step(1f / 60f)) {
+            if (snappy.Value > maxSeen) maxSeen = snappy.Value;
+            steps++;
+        }
+        Check(snappy.Settled && Math.Abs(snappy.Value - 100f) < 0.001f && snappy.Velocity == 0f, "underdamped spring settles to exact target with zero residual velocity");
+        Check(maxSeen > 100.5f && maxSeen < 108f, "Snappy preset produces subtle tactile overshoot (0.5%..8%): " + maxSeen);
+
+        // 2. Critically damped & overdamped converge monotonically without overshoot
+        var crit = new SpringChannel(0f, new SpringParams(400f, 1.0f));
+        crit.SetTarget(100f, true);
+        float critMax = 0f;
+        for (int i = 0; i < 180 && crit.Step(1f / 60f); i++) if (crit.Value > critMax) critMax = crit.Value;
+        Check(crit.Settled && critMax <= 100.01f, "critically damped spring converges without overshoot");
+
+        var over = new SpringChannel(0f, new SpringParams(400f, 1.35f));
+        over.SetTarget(100f, true);
+        float overMax = 0f;
+        for (int i = 0; i < 240 && over.Step(1f / 60f); i++) if (over.Value > overMax) overMax = over.Value;
+        Check(over.Settled && overMax <= 100.01f, "overdamped spring converges without overshoot");
+
+        // 3. Mid-flight retargeting preserves velocity continuity (no teleport)
+        var retarget = new SpringChannel(0f, SpringParams.Smooth);
+        retarget.SetTarget(100f, true);
+        for (int i = 0; i < 5; i++) retarget.Step(1f / 60f);
+        float midVal = retarget.Value;
+        float midVel = retarget.Velocity;
+        retarget.SetTarget(20f, true);
+        Check(Math.Abs(retarget.Value - midVal) < 0.001f && Math.Abs(retarget.Velocity - midVel) < 0.001f, "mid-flight retarget preserves position & momentum");
+        for (int i = 0; i < 180 && retarget.Step(1f / 60f); i++) { }
+        Check(retarget.Settled && Math.Abs(retarget.Value - 20f) < 0.001f, "retargeted spring settles cleanly to new target");
+
+        // 4. Reduced motion snaps instantaneously
+        var snapped = new SpringChannel(0f, SpringParams.Snappy);
+        snapped.SetTarget(50f, false);
+        Check(snapped.Settled && snapped.Value == 50f && snapped.Velocity == 0f, "allowMotion=false snaps immediately");
+
+        // 5. SharedMotionDriver stops timer automatically when last subscriber finishes (0% idle CPU)
+        int ticks = 0;
+        var h = SharedMotionDriver.Subscribe(delegate(float dt) {
+            ticks++;
+            return ticks < 3;
+        });
+        Check(h != null && SharedMotionDriver.IsRunning && SharedMotionDriver.ActiveCount >= 1, "SharedMotionDriver starts when subscriber registers");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (SharedMotionDriver.IsRunning && sw.ElapsedMilliseconds < 1500) {
+            Application.DoEvents();
+            Thread.Sleep(5);
+        }
+        Check(ticks == 3 && !SharedMotionDriver.IsRunning && SharedMotionDriver.ActiveCount == 0, "SharedMotionDriver auto-stops immediately after all subscribers settle (0% idle CPU)");
+
+        // 6. Closed-form EvaluateStepResponse starts at 0 and converges smoothly to 1
+        float r0 = SpringChannel.EvaluateStepResponse(0f, SpringParams.PopupOpen);
+        float rEnd = SpringChannel.EvaluateStepResponse(0.6f, SpringParams.PopupOpen);
+        Check(r0 == 0f && Math.Abs(rEnd - 1f) < 0.01f, "EvaluateStepResponse matches 0 -> 1 analytical boundary");
+
+        Console.WriteLine("PASS SpringPhysics closed-form ODE, retargeting and 0% idle SharedMotionDriver");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         Application.EnableVisualStyles();
@@ -506,6 +570,7 @@ static class BackdropAndMicroAnimTests {
         try {
             TestBackdropSamplerMathAndModes();
             TestMicroAnimationPhysicsAndMatrixRender();
+            TestSpringPhysicsAndZeroIdleDriver();
             TestDeviceSettingsRoundTripAndLegacyDefaults(workDir);
             TestPlacementPreviewAndCGradeHook(workDir);
             TestLocalApiVisualPrefsAndMicroEventSse(workDir);
