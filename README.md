@@ -4,11 +4,9 @@
 
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
-当前源码版本 **1.4.2-beta.9**（测试版；最新正式版为 **1.4.1**），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
+当前源码版本 **1.4.2**（正式版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
-1.4.2-beta.9 合入 4 批新增与扩展外设只读电量读取（内置读取器增至 101 个、声明式方案族 38 个，均保持 C 级待实机验证），落地 `P0-3` `GuardedHidDevice` 运行时 HID 写防火墙与 AST 静态门禁，并将任务栏电量浮层与桌面小组件最大显示设备数扩展至 1–6 台（PR #1504/#1510/#1513/#1527/#1541/#1542/#1552/#1562）。
-
-1.4.1 正式版汇总了 1.4.1-beta.1..15 及后续合入，带来应用级音量混音器、独立透明皮肤插件 `MyFinderSkinWidget.exe`（v1.1 引擎 + 10 套官方皮肤）、任务栏电量浮层与 91 个内置读取器；各版本逐条变更与历史测试版详情见 [完整更新日志](CHANGELOG.md)。
+1.4.2 正式版完整汇总了 `1.4.2-beta.1` 至 `1.4.2-beta.9` 与后续 18 个跨模块 PR 的全部更新：内置读取器增至 **107 个**、声明式方案族增至 **40 个**，落地 `P0-3` 运行时 HID 写防火墙与热插拔增量断联；界面全面升级为 **三端透明融合与自适应取色、纯平面精密微动效、WinUI 3 解析弹簧物理交互、副屏任务栏浮层（主屏全屏游戏时副屏常亮）、全局置顶智能搜索栏（`Ctrl+K`）与透明皮肤插件 v1.1 联动**；更新器支持便携版指定目录安装及 GitHub 不可达时直出国内三网盘入口。各版本逐条变更与历史测试版详情见 [完整更新日志](CHANGELOG.md)。
 
 ---
 
@@ -28,7 +26,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 官方发布**：[最新正式版 `v1.4.1`](https://github.com/wushuai0802/myfinder-device-battery/releases/latest) ｜ [全部版本与测试版 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)
+- **GitHub 官方发布**：[最新正式版 `v1.4.2`](https://github.com/wushuai0802/myfinder-device-battery/releases/latest) ｜ [全部版本与测试版 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)
 - **国内网盘分流镜像**（GitHub 无法访问或更新下载失败时，程序内也会直接给出以下网盘入口）：
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
