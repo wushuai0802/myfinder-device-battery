@@ -100,6 +100,7 @@ TABLES = {
     "eightbitdo": ("PIDS",),
     "atk_mercury": ("PIDS",),
     "vgn_zhou": ("PIDS",),
+    "incott": ("PIDS",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2"}
 # Receiver IDs shared by unrelated device models.

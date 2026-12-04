@@ -54,6 +54,7 @@ PASSIVE_READ_ONLY_PROVIDERS: FrozenSet[str] = frozenset({
     "eweadn_x23",
     "sony_gamepad",
     "dareu_headset",
+    "incott",
     "standard_hid",
     "bluetooth",
     "xinput",

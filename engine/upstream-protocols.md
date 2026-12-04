@@ -5297,3 +5297,19 @@ All new Python readers use `hid_guard.open_device()` or `BatteryHidProvider` wit
 
 ### Lunafury LUNA33 (`373E:0033` 8K / `373E:0032` wired, `#1432`, grade C) & TYPE33EVO wired (`373E:0054`)
 - Verified directly from live official WebHID bundle `https://mouse.lunafury.games/js/app.e66f70ae.js`: `LUNA33` (`373E:0032` wired, `373E:0033` 8K receiver) and `TYPE33` (`373E:0054` wired, `373E:0084` 8K receiver) share `IsNewProtocol: "1"`, `CoreVersion: "1.0.0.0"`, and identical `FFA0:0001 / FFFF:0000 / FFFF:0001` Feature 0 (65B) XVI `0x83` battery query. Added `0x0032`, `0x0033`, `0x0054` to `engine/providers/lunafury.py` and `engine/topology.py`.
+
+
+## 2026-12-04 v1.4.3-beta.1 wave 3 (official driver static disassembly)
+
+### GANSS GS3104T-PRO & GS3108T-PRO (`05AC:024F`, `#1270` / `#1776`, grade C)
+- Evidence: Static unpacking and `objdump` disassembly (zero binary execution) of the maintainer-archived official `GS3104T-PRO驱动_固件_20250722.zip` (`SHA-256: 81f7d86e1b5d47d1b5bce5509821c7dc4d30d5dd22399cb7adb8793d5ece16de`):
+  - `app/config.xml` binds `vid="05AC"`, `pid="024F"`, `product_name="GS3104T-PRO 2.4G"`, `hid_interface="VID_05AC&PID_024F&MI_03"`. Bundled firmware `DSM318_108K_RGB三模_HFD64KC200_V1.20_20250722_0x2765.exe` confirms the shared 104K/108K controller (`#1776` reports `05AC:024F "GS3108T-PRO 2.4G"` `FF59:0061 FF60:0061`).
+  - `DeviceDriver.exe` (`0x43581d` + `0x44f490`) prepares `[0x00, 0x20, 0x01, 0x00 * 29, 0x21]` (33 bytes, additive checksum in byte 32), checks `reply[0] == 0x20`, reads `reply[3]` (`1..100%`, `0` ignored), and updates `BatteryCtrl::SetBatteryInfo(percent, 0)`.
+- Reused `AulaF108ProProvider` (`engine/providers/aula_keyboard.py` + `engine/topology.py`), strictly gating `"GS3104T-PRO 2.4G"` and `"GS3108T-PRO 2.4G"` to `interface_number == 3` (`MI_03`) and proven 33-byte `FF60:0061` Report 0.
+
+### Incott GHERO / G23 / G24 (`093A:522C` / `093A:622C`, `#1517`, zero-write passive, grade C)
+- Evidence: Static unpacking and `objdump` disassembly (zero binary execution) of the maintainer-archived official `G23+G24整合驱动（打不开的用这个压缩包，解压缩）.rar` (`SHA-256: 376f5a181aacc3d2479672998134905a6e2165364181a958762adf6dade9d529`, `_E4773F9044EB47A8A6E26090479827EF`):
+  - Targets `VID_093a&PID_522c` (observed in `#1517` as `"incott 8K wireless mouse"`) and `VID_093a&PID_622c` on `UsagePage == 0xFF05` (`0x4443ab` -> `FF05:0001`).
+  - Passive reader thread (`0x446200` / `0x44625e` / `0x446298`) calls `ReadFile` for 33 bytes (`0x21`), filters `buf[0] == 0x09`, and dispatches `(buf[1]<<24)|(buf[2]<<16)|(buf[3]<<8)|buf[4]` via window message `0x80A`.
+  - Handler `0x434610` + paint routine `0x401524`: `buf[2]` is battery percentage (`1..100%`, `0` ignored); `buf[1] == 0x00` selects `battery_fullh.png` (`charging = False`), while `buf[1] == 0x01` selects `battery_chargingh.png` (`charging = True`).
+- Implemented zero-write `IncottProvider` (`engine/providers/incott.py`) enforced by `hid_guard.PASSIVE_READ_ONLY_PROVIDERS` and `check_code_hygiene.PASSIVE_READ_ONLY_PROVIDERS`. Strictly gated on `"incott" in product_string.casefold()` (so shared PixArt `093A:522C` devices from other brands are completely excluded from candidates, queries, and `known_ids.py` auto-triage) and runtime descriptor proof of Input Report `0x09` == 33 bytes.
