@@ -209,13 +209,14 @@ namespace AtkBattery {
         [DataMember(Order=52, EmitDefaultValue=false)] public List<string> KnownAdaptedDeviceIds = new List<string>();
         [DataMember(Order=53)] public bool PausePollingInFullscreen = true;
         [DataMember(Order=54, EmitDefaultValue=false)] public bool OnboardingDismissed;
+        [DataMember(Order=55, EmitDefaultValue=false)] public bool AutoStartInitialized;
         // Legacy omitted-field migration contract: old JSON files written before TraySource="active",
         // VolumeCollapsed=true, and LowBatteryNotifications=true existed preserve their prior defaults.
         [OnDeserializing] void Defaults(StreamingContext context) {
             Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";LowBatteryNotifications=false;VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;
             CriticalThreshold=10;CriticalBatteryNotifications=true;DevicesOverviewLayout="grid";DeviceSortMode="manual";
             TaskbarOverlayStyle="native";BatterySemanticColorMode="neutral";EnableMicroAnimations=true;
-            PausePollingInFullscreen=true;OnboardingDismissed=false;
+            PausePollingInFullscreen=true;OnboardingDismissed=false;AutoStartInitialized=false;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -262,6 +263,7 @@ namespace AtkBattery {
             copy.KnownAdaptedDeviceIds=KnownAdaptedDeviceIds==null?new List<string>():new List<string>(KnownAdaptedDeviceIds);
             copy.PausePollingInFullscreen=PausePollingInFullscreen;
             copy.OnboardingDismissed=OnboardingDismissed;
+            copy.AutoStartInitialized=AutoStartInitialized;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -578,6 +580,7 @@ namespace AtkBattery {
                 while(document.DocumentElement["ControlCenterBounds"]!=null&&document.DocumentElement["ControlCenterBounds"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["ControlCenterBounds"]);
                 while(document.DocumentElement["LastTrayIconPosition"]!=null&&document.DocumentElement["LastTrayIconPosition"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["LastTrayIconPosition"]);
                 while(document.DocumentElement["SkinPluginAutoStart"]!=null&&document.DocumentElement["SkinPluginAutoStart"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["SkinPluginAutoStart"]);
+                while(document.DocumentElement["AutoStartInitialized"]!=null&&document.DocumentElement["AutoStartInitialized"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["AutoStartInitialized"]);
                 while(document.DocumentElement["DpiControlEnabled"]!=null&&document.DocumentElement["DpiControlEnabled"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["DpiControlEnabled"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;

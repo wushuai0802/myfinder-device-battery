@@ -923,19 +923,19 @@ namespace AtkBatteryTray {
             if(VisualDesign.HighContrast){
                 pillFill=active?SystemColors.Highlight:SystemColors.Window;
                 pillBorder=SystemColors.WindowText;
+            }else if(active){
+                var overlay=palette.Interaction(pressed);
+                pillFill=ThemePalette.Blend(palette.Track,overlay,overlay.A);
+                pillBorder=Color.FromArgb(dark?48:34,palette.Foreground);
             }else{
-                pillFill=palette.Track;
-                if(active){
-                    var overlay=palette.Interaction(pressed);
-                    pillFill=ThemePalette.Blend(pillFill,overlay,overlay.A);
-                }
-                pillBorder=Color.FromArgb(dark?48:36,palette.Foreground);
+                pillFill=Color.FromArgb(dark?14:10,palette.Foreground);
+                pillBorder=Color.FromArgb(dark?22:16,palette.Foreground);
             }
             Fill(g,rect,pillFill,7f);
             using(var shape=VisualDesign.RoundRect(rect.X+.5f,rect.Y+.5f,rect.Width-1f,rect.Height-1f,7f))
             using(var pen=new Pen(pillBorder,1f))g.DrawPath(pen,shape);
 
-            Color fg=VisualDesign.HighContrast&&active?palette.SelectedForeground:Fg(dark);
+            Color fg=VisualDesign.HighContrast&&active?palette.SelectedForeground:(active?Fg(dark):Muted(dark));
             float cardTop=VisualDesign.FooterCardTop(top);
             var card=new RectangleF(0,cardTop,VisualDesign.PanelWidth,VisualDesign.FooterCardHeight);
             InteractionLayout.Paint(g,card,rect,1,feedback,dark,false,delegate{

@@ -509,13 +509,13 @@ static class FeedbackFormTests {
         var unadaptedReport=new FeedbackReport("1.4.2-beta.10","10.0.22631",new WirelessDevice[0],new SuppressedDevice[0],new[]{new UnadaptedDevice {VendorId=0x3554,ProductId=0xFA09,Product="INFI75"}},new ReaderHealth[0],new string[0]);
         Check(unadaptedReport.UnadaptedVidPids.Count==1&&unadaptedReport.UnadaptedVidPids[0]=="3554:FA09","FeedbackReport exposes deduplicated unadapted VID:PID priority list");
 
-        // Default checked only for category == "device"; follows category until user toggles
+        // Default checked across all categories; respects manual user toggle across category switches
         using(var deviceForm=new FeedbackForm(unadaptedReport,true,false,delegate{},delegate{},Relay,new FakeHttp(),new FeedbackSession())){
             Check(deviceForm.SelectedCategory=="device"&&Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked,"device category defaults IncludeAdaptationEvidence to checked");
             Find<ThemedSegments>(deviceForm,"Categories").GetOption("Category-ui").DoDefaultAction();
-            Check(!Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked,"switching away from device unchecks IncludeAdaptationEvidence automatically when untouched");
+            Check(Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked,"switching away from device keeps IncludeAdaptationEvidence checked by default when untouched");
             Find<ThemedSegments>(deviceForm,"Categories").GetOption("Category-device").DoDefaultAction();
-            Check(Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked,"switching back to device re-checks IncludeAdaptationEvidence when untouched");
+            Check(Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked,"switching back to device keeps IncludeAdaptationEvidence checked when untouched");
             Find<CheckBox>(deviceForm,"IncludeAdaptationEvidence").Checked=false;
             Find<ThemedSegments>(deviceForm,"Categories").GetOption("Category-battery").DoDefaultAction();
             Find<ThemedSegments>(deviceForm,"Categories").GetOption("Category-device").DoDefaultAction();
@@ -524,7 +524,7 @@ static class FeedbackFormTests {
         }
         FeedbackDraft.Clear();
         using(var otherForm=new FeedbackForm(unadaptedReport,false,false,delegate{},delegate{},Relay,new FakeHttp(),new FeedbackSession())){
-            Check(otherForm.SelectedCategory=="other"&&!Find<CheckBox>(otherForm,"IncludeAdaptationEvidence").Checked,"non-device category defaults IncludeAdaptationEvidence to unchecked");
+            Check(otherForm.SelectedCategory=="other"&&Find<CheckBox>(otherForm,"IncludeAdaptationEvidence").Checked,"non-device category also defaults IncludeAdaptationEvidence to checked");
             otherForm.Close();
         }
 

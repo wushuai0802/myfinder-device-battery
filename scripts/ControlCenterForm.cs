@@ -171,6 +171,91 @@ namespace AtkBatteryTray {
         internal DateTime LastReadingUtc;
     }
 
+    internal sealed class ControlCenterSearchSettingItem {
+        internal string Title;
+        internal string Subtitle;
+        internal string Keywords;
+        internal ControlCenterPage Page;
+        internal bool OpenFeedback;
+    }
+
+    internal static class ControlCenterSearchIndex {
+        static readonly ControlCenterSearchSettingItem[] Items = new[] {
+            new ControlCenterSearchSettingItem { Title = "开机自启", Subtitle = "设置 · 登录 Windows 时自动在托盘启动", Keywords = "开机自启 自启动 登录启动 startup autostart boot kzq", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "外观主题与深浅色", Subtitle = "外观 · 跟随系统 / 浅色 / 深色与视觉风格", Keywords = "外观 主题 深色 浅色 暗黑 跟随系统 配色 theme dark light appearance zt wg", Page = ControlCenterPage.Appearance },
+            new ControlCenterSearchSettingItem { Title = "微动效与流畅度", Subtitle = "外观 · 充电流光、充满打勾与减少动态效果", Keywords = "微动效 动画 充电流光 流畅 减少动态效果 animation micro motion wdx dh", Page = ControlCenterPage.Appearance },
+            new ControlCenterSearchSettingItem { Title = "电量语义配色模式", Subtitle = "外观 · 极简中性色或红黄绿语义高亮", Keywords = "电量颜色 语义 配色 中性 色彩 semantic color", Page = ControlCenterPage.Appearance },
+            new ControlCenterSearchSettingItem { Title = "任务栏电量浮层", Subtitle = "显示位置 · 任务栏原生/点阵/圆环常驻电量", Keywords = "任务栏 浮层 常驻 原生 点阵 圆环 透明 taskbar overlay rwl fc", Page = ControlCenterPage.Placement },
+            new ControlCenterSearchSettingItem { Title = "桌面小组件", Subtitle = "显示位置 · 胶囊/双环/贴边隐藏与鼠标穿透", Keywords = "桌面小组件 悬浮窗 贴边 隐藏 穿透 胶囊 双环 边缘条 widget desktop xzj", Page = ControlCenterPage.Placement },
+            new ControlCenterSearchSettingItem { Title = "托盘图标与分组排序", Subtitle = "显示位置 · 托盘多图标与主图标固定设备", Keywords = "托盘 图标 任务栏图标 固定 分组 排序 tray icon tp", Page = ControlCenterPage.Placement },
+            new ControlCenterSearchSettingItem { Title = "桌面透明皮肤插件", Subtitle = "桌面插件 · 10 套透明皮肤与独立运行开关", Keywords = "桌面插件 皮肤 透明皮肤 赛博 像素 极简 独立插件 skin plugin pf", Page = ControlCenterPage.DesktopPlugins },
+            new ControlCenterSearchSettingItem { Title = "桌面插件随主程序自启", Subtitle = "桌面插件 · 启动时自动拉起已选透明皮肤", Keywords = "插件自启 皮肤自启 联动 skin autostart", Page = ControlCenterPage.DesktopPlugins },
+            new ControlCenterSearchSettingItem { Title = "本地只读 API 与插件通信", Subtitle = "桌面插件 · 127.0.0.1 只读快照与 SSE 事件推送", Keywords = "api 本地接口 端口 sse 插件通信 localapi", Page = ControlCenterPage.DesktopPlugins },
+            new ControlCenterSearchSettingItem { Title = "低电量提醒与阈值", Subtitle = "提醒 · 电量低于阈值时气泡/弹窗提示", Keywords = "低电量 提醒 阈值 通知 弹窗 充满提醒 low battery notify alert tx", Page = ControlCenterPage.Reminders },
+            new ControlCenterSearchSettingItem { Title = "全屏游戏免打扰 / 暂停轮询", Subtitle = "提醒 · 全屏游戏或观影时自动静默省电", Keywords = "全屏 游戏 免打扰 暂停轮询 省电 fullscreen game pause qp", Page = ControlCenterPage.Reminders },
+            new ControlCenterSearchSettingItem { Title = "音频输出与麦克风快捷键", Subtitle = "设置 · 扬声器/耳机切换与麦克风静音热键", Keywords = "音频 扬声器 耳机 麦克风 静音 快捷键 热键 混音 audio speaker mic hotkey yp", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换", Subtitle = "设置 · 在托盘和小组件直接切换鼠标 DPI", Keywords = "dpi 灵敏度 档位 鼠标切换", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "记住上次电量与刷新频率", Subtitle = "设置 · 休眠缓存显示与后台轮询秒数", Keywords = "记住 缓存 休眠 离线 刷新 轮询 间隔 cache remember interval", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "检查更新与网盘下载", Subtitle = "设置 · GitHub 更新通道与 UC/夸克/百度网盘", Keywords = "更新 版本 测试版 beta 正式版 网盘 夸克 百度 uc update download gx", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "托盘弹窗布局与字号", Subtitle = "外观 · 紧凑/网格布局与大字号辅助模式", Keywords = "布局 紧凑 网格 列表 字号 大字体 layout grid font", Page = ControlCenterPage.Appearance },
+            new ControlCenterSearchSettingItem { Title = "设备总览与电量续航趋势", Subtitle = "设备 · 24 小时 / 7 天曲线与设备改名", Keywords = "设备 电量 趋势 续航 改名 名称 鼠标 键盘 耳机 手柄 device sb", Page = ControlCenterPage.Devices },
+            new ControlCenterSearchSettingItem { Title = "诊断日志与外设适配资料导出", Subtitle = "诊断与反馈 · 脱敏 HID 报告与读取器健康状态", Keywords = "诊断 日志 导出 hid 适配资料 读取器 diagnostics zd", Page = ControlCenterPage.Diagnostics },
+            new ControlCenterSearchSettingItem { Title = "申请新设备适配 / 反馈问题", Subtitle = "诊断与反馈 · 一键附带脱敏外设资料提交反馈", Keywords = "反馈 问题 申请适配 不支持 新设备 bug feedback fk", Page = ControlCenterPage.Diagnostics, OpenFeedback = true }
+        };
+
+        internal static List<ControlCenterSearchSettingItem> Search(string query, int maxResults = 6) {
+            var results = new List<ControlCenterSearchSettingItem>();
+            string trimmed = (query ?? "").Trim();
+            if (trimmed.Length == 0) {
+                int take = Math.Min(maxResults, 5);
+                for (int i = 0; i < take && i < Items.Length; i++) results.Add(Items[i]);
+                return results;
+            }
+            string lower = trimmed.ToLowerInvariant();
+            string[] tokens = lower.Split(new[] { ' ', '\t', '　' }, StringSplitOptions.RemoveEmptyEntries);
+            var scored = new List<KeyValuePair<int, ControlCenterSearchSettingItem>>();
+            for (int i = 0; i < Items.Length; i++) {
+                var item = Items[i];
+                string t = (item.Title ?? "").ToLowerInvariant();
+                string s = (item.Subtitle ?? "").ToLowerInvariant();
+                string k = (item.Keywords ?? "").ToLowerInvariant();
+                string combined = t + " " + s + " " + k;
+                int total = 0;
+                bool allMatch = true;
+                for (int j = 0; j < tokens.Length; j++) {
+                    string tok = tokens[j];
+                    int score = ScoreToken(tok, t, s, k, combined);
+                    if (score <= 0) { allMatch = false; break; }
+                    total += score;
+                }
+                if (allMatch && total > 0) scored.Add(new KeyValuePair<int, ControlCenterSearchSettingItem>(total, item));
+            }
+            scored.Sort(delegate(KeyValuePair<int, ControlCenterSearchSettingItem> a, KeyValuePair<int, ControlCenterSearchSettingItem> b) {
+                return b.Key.CompareTo(a.Key);
+            });
+            for (int i = 0; i < scored.Count && results.Count < maxResults; i++) results.Add(scored[i].Value);
+            return results;
+        }
+
+        static int ScoreToken(string tok, string title, string subtitle, string keywords, string combined) {
+            if (title.StartsWith(tok, StringComparison.Ordinal)) return 120;
+            if (title.IndexOf(tok, StringComparison.Ordinal) >= 0) return 90;
+            if (keywords.IndexOf(tok, StringComparison.Ordinal) >= 0) return 70;
+            if (subtitle.IndexOf(tok, StringComparison.Ordinal) >= 0) return 55;
+            if (tok.Length >= 2 && IsSubsequence(tok, title)) return 45;
+            if (tok.Length >= 2 && IsSubsequence(tok, combined)) return 25;
+            return 0;
+        }
+
+        static bool IsSubsequence(string needle, string haystack) {
+            int ni = 0;
+            for (int hi = 0; hi < haystack.Length && ni < needle.Length; hi++) {
+                if (haystack[hi] == needle[ni]) ni++;
+            }
+            return ni == needle.Length;
+        }
+    }
+
     internal sealed class ControlCenterController : IDisposable {
         readonly TrayContext owner;
         readonly Action<string> copyText;
@@ -608,6 +693,11 @@ namespace AtkBatteryTray {
 
         internal event EventHandler Committed;
 
+        [DllImport("user32.dll")]
+        static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        const int WM_LBUTTONDOWN = 0x0201;
+        const int MK_LBUTTON = 0x0001;
+
         internal ControlCenterTextBox(string initialText, ThemePalette palette, bool dark, Font font, int width = 196, float dpi = 1f) {
             this.palette = palette;
             this.dark = dark;
@@ -621,6 +711,7 @@ namespace AtkBatteryTray {
                 BorderStyle = BorderStyle.None,
                 Text = initialText ?? "",
                 Font = font,
+                ShortcutsEnabled = true,
                 BackColor = FieldFill(false),
                 ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : palette.Foreground,
                 Location = new Point(ControlCenterTokens.Px(10, this.dpi), ControlCenterTokens.Px(7, this.dpi)),
@@ -631,6 +722,12 @@ namespace AtkBatteryTray {
             inner.MouseEnter += delegate { hovered = true; Invalidate(); };
             inner.MouseLeave += delegate { hovered = false; Invalidate(); };
             inner.KeyDown += delegate(object sender, KeyEventArgs e) {
+                if (e.Control && e.KeyCode == Keys.A) {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    inner.SelectAll();
+                    return;
+                }
                 if (e.KeyCode == Keys.Enter) {
                     e.Handled = true;
                     e.SuppressKeyPress = true;
@@ -639,10 +736,22 @@ namespace AtkBatteryTray {
             };
             Controls.Add(inner);
             Resize += delegate { PositionInner(); };
-            Click += delegate { inner.Focus(); };
             MouseEnter += delegate { hovered = true; Invalidate(); };
             MouseLeave += delegate { hovered = false; Invalidate(); };
             PositionInner();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if (!inner.IsDisposed) {
+                inner.Focus();
+                if (e.Button == MouseButtons.Left && inner.IsHandleCreated) {
+                    int ix = Math.Max(0, Math.Min(Math.Max(0, inner.ClientSize.Width - 1), e.X - inner.Left));
+                    int iy = Math.Max(0, Math.Min(Math.Max(0, inner.ClientSize.Height - 1), e.Y - inner.Top));
+                    IntPtr lParam = (IntPtr)((iy << 16) | (ix & 0xFFFF));
+                    SendMessage(inner.Handle, WM_LBUTTONDOWN, (IntPtr)MK_LBUTTON, lParam);
+                }
+            }
         }
 
         Color FieldFill(bool isFocused) {
@@ -1539,7 +1648,7 @@ namespace AtkBatteryTray {
                 if (hoveredMenu && !VisualDesign.HighContrast) {
                     CompactRenderer.Fill(g, menuR, Color.FromArgb(dark ? 22 : 16, palette.Foreground), 6f);
                 }
-                Color menuFg = hoveredMenu ? palette.Foreground : Color.FromArgb(hovered ? 210 : 120, secondary);
+                Color menuFg = hoveredMenu ? palette.Foreground : Color.FromArgb(hovered ? 225 : 175, secondary);
                 CompactRenderer.DrawSymbol(g, "more", new RectangleF(menuR.X + 6f, menuR.Y + 6f, 14f, 14f), menuFg);
 
                 // Centered Hero Ring (88x88)
@@ -2959,14 +3068,23 @@ namespace AtkBatteryTray {
 
             pageHost = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = Sp(30, 22, 30, 24) };
             DialogScrollbars.Track(pageHost, dialogTheme);
+            pageHost.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
+            rail.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
 
             Controls.Add(pageHost);
             Controls.Add(noticeBar);
             Controls.Add(rail);
 
+            InitializeGlobalSearch();
+
             ApplyChromeColors();
             RebuildCurrentPage();
-            Deactivate += delegate { if (capturingHotkeySlot != null) StopHotkeyCapture(true); };
+            LayoutGlobalSearch();
+            Resize += delegate { LayoutGlobalSearch(); };
+            Deactivate += delegate {
+                if (capturingHotkeySlot != null) StopHotkeyCapture(true);
+                if (globalSearchExpanded) CollapseGlobalSearch();
+            };
         }
 
         float ResolveInitialDpiScale() {
@@ -2988,6 +3106,514 @@ namespace AtkBatteryTray {
         bool updateBannerDismissed;
         string compatibilitySearchQuery = "";
         string audioBindingScopeKey;
+
+        // Global top-pinned semi-hidden smart search bar & floating results dropdown
+        BufferedPanel globalSearchBar;
+        TextBox globalSearchInput;
+        Panel globalSearchDropdown;
+        FlowLayoutPanel globalSearchResults;
+        Label globalSearchCatalogBadge;
+        bool globalSearchExpanded;
+        bool globalSearchHovered;
+        bool globalSearchClearHovered;
+        Action globalSearchFirstAction;
+
+        internal bool GlobalSearchExpanded { get { return globalSearchExpanded; } }
+
+        void InitializeGlobalSearch() {
+            globalSearchBar = new BufferedPanel {
+                Name = "GlobalSearchBar",
+                Cursor = NativeCursors.Hand
+            };
+            globalSearchInput = new TextBox {
+                Name = "CompatibilitySearchTextBox",
+                BorderStyle = BorderStyle.None,
+                ShortcutsEnabled = true,
+                Visible = false
+            };
+            globalSearchInput.KeyDown += delegate(object sender, KeyEventArgs e) {
+                if (e.Control && e.KeyCode == Keys.A) {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    globalSearchInput.SelectAll();
+                    return;
+                }
+                if (e.KeyCode == Keys.Escape) {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    CollapseGlobalSearch();
+                    return;
+                }
+                if (e.KeyCode == Keys.Enter) {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    if (globalSearchFirstAction != null) {
+                        var act = globalSearchFirstAction;
+                        act();
+                    }
+                }
+            };
+            globalSearchInput.TextChanged += delegate {
+                compatibilitySearchQuery = globalSearchInput.Text ?? "";
+                if (!globalSearchExpanded && compatibilitySearchQuery.Length > 0) {
+                    ExpandGlobalSearch(false);
+                }
+                RenderGlobalSearchResults(compatibilitySearchQuery);
+                globalSearchBar.Invalidate();
+            };
+            globalSearchBar.Controls.Add(globalSearchInput);
+
+            globalSearchBar.MouseEnter += delegate { globalSearchHovered = true; globalSearchBar.Invalidate(); };
+            globalSearchBar.MouseLeave += delegate { globalSearchHovered = false; globalSearchClearHovered = false; globalSearchBar.Invalidate(); };
+            globalSearchBar.MouseMove += delegate(object sender, MouseEventArgs e) {
+                bool overClear = globalSearchExpanded && !String.IsNullOrEmpty(globalSearchInput.Text) && e.X >= globalSearchBar.Width - S(34);
+                if (overClear != globalSearchClearHovered) {
+                    globalSearchClearHovered = overClear;
+                    globalSearchBar.Invalidate();
+                }
+            };
+            globalSearchBar.MouseDown += delegate(object sender, MouseEventArgs e) {
+                if (e.Button != MouseButtons.Left) return;
+                if (!globalSearchExpanded) {
+                    ExpandGlobalSearch(true);
+                    return;
+                }
+                if (!String.IsNullOrEmpty(globalSearchInput.Text) && e.X >= globalSearchBar.Width - S(34)) {
+                    globalSearchInput.Text = "";
+                    globalSearchInput.Focus();
+                    return;
+                }
+                globalSearchInput.Focus();
+            };
+            globalSearchBar.Paint += delegate(object sender, PaintEventArgs e) { PaintGlobalSearchBar(e.Graphics); };
+
+            globalSearchDropdown = new BufferedPanel {
+                Name = "GlobalSearchDropdown",
+                Visible = false,
+                Padding = Sp(10, 8, 10, 10)
+            };
+            globalSearchDropdown.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(palette.WindowBackground);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var rect = new RectangleF(1f, 1f, Math.Max(10f, globalSearchDropdown.Width - 2f), Math.Max(10f, globalSearchDropdown.Height - 2f));
+                CompactRenderer.Fill(g, rect, palette.Card, S(12));
+                Color border = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 160 : 120, palette.Border);
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, S(12)))
+                using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
+            };
+
+            var ddHeader = new Panel { Dock = DockStyle.Top, Height = S(30), BackColor = palette.Card, Margin = Padding.Empty };
+            int readerCount = CompatibilityCatalog.ReaderCount;
+            int familyCount = CompatibilityCatalog.FamilyCount;
+            globalSearchCatalogBadge = new Label {
+                Name = "GlobalSearchCatalogBadge",
+                Text = readerCount > 0
+                    ? ("已内置 " + readerCount + " 个读取器 · " + familyCount + " 个方案族（断网可用）")
+                    : "全局智能检索（设备 · 设置 · 离线兼容库）",
+                Font = subFont,
+                ForeColor = secondary,
+                BackColor = palette.Card,
+                AutoSize = true,
+                Location = new Point(S(4), S(6))
+            };
+            var reqBtn = new LinkLabel {
+                Name = "RequestDeviceSupportButton",
+                Text = "申请新设备适配 →",
+                Font = subFont,
+                AutoSize = true,
+                BackColor = palette.Card,
+                LinkBehavior = LinkBehavior.HoverUnderline
+            };
+            reqBtn.Click += delegate {
+                CollapseGlobalSearch();
+                OpenDeviceSupportFeedback();
+            };
+            ddHeader.Controls.Add(globalSearchCatalogBadge);
+            ddHeader.Controls.Add(reqBtn);
+            Action layoutDdHdr = delegate {
+                int cw = ddHeader.ClientSize.Width;
+                if (cw <= 0) return;
+                reqBtn.Location = new Point(Math.Max(S(140), cw - reqBtn.Width - S(4)), S(6));
+                globalSearchCatalogBadge.MaximumSize = new Size(Math.Max(S(120), reqBtn.Left - S(12)), S(20));
+            };
+            ddHeader.Resize += delegate { layoutDdHdr(); };
+            layoutDdHdr();
+
+            var resultsScrollHost = new BufferedPanel {
+                Dock = DockStyle.Fill,
+                AutoScroll = true,
+                BackColor = palette.Card,
+                Padding = Sp(0, 4, 0, 0)
+            };
+            DialogScrollbars.Track(resultsScrollHost, dialogTheme);
+
+            globalSearchResults = new FlowLayoutPanel {
+                Name = "CompatibilityResultsPanel",
+                Dock = DockStyle.Top,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = palette.Card,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            resultsScrollHost.Controls.Add(globalSearchResults);
+
+            globalSearchDropdown.Controls.Add(resultsScrollHost);
+            globalSearchDropdown.Controls.Add(ddHeader);
+
+            Controls.Add(globalSearchBar);
+            Controls.Add(globalSearchDropdown);
+            globalSearchBar.BringToFront();
+            globalSearchDropdown.BringToFront();
+        }
+
+        void OpenDeviceSupportFeedback() {
+            Action<string> copyText = delegate(string text) { Clipboard.SetText(text); };
+            Action<string> openLink = delegate(string url) { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); };
+            owner.OpenFeedbackFromHost(this, true, copyText, openLink);
+        }
+
+        internal void ExpandGlobalSearch(bool focusInput = true) {
+            if (globalSearchBar == null || globalSearchBar.IsDisposed) return;
+            globalSearchExpanded = true;
+            globalSearchBar.Cursor = Cursors.IBeam;
+            globalSearchInput.Visible = true;
+            LayoutGlobalSearch();
+            RenderGlobalSearchResults(globalSearchInput.Text);
+            globalSearchDropdown.Visible = true;
+            globalSearchBar.BringToFront();
+            globalSearchDropdown.BringToFront();
+            globalSearchBar.Invalidate();
+            if (focusInput && globalSearchInput.CanFocus) {
+                globalSearchInput.Focus();
+                globalSearchInput.SelectionStart = globalSearchInput.Text.Length;
+                globalSearchInput.SelectionLength = 0;
+            }
+        }
+
+        internal void CollapseGlobalSearch() {
+            if (globalSearchBar == null || globalSearchBar.IsDisposed) return;
+            bool wasExpanded = globalSearchExpanded;
+            globalSearchExpanded = false;
+            globalSearchClearHovered = false;
+            globalSearchBar.Cursor = NativeCursors.Hand;
+            if (globalSearchInput.Focused) pageHost.Focus();
+            globalSearchInput.Visible = false;
+            globalSearchDropdown.Visible = false;
+            LayoutGlobalSearch();
+            globalSearchBar.Invalidate();
+            if (wasExpanded && deferredDataRefresh && !ShouldDeferDataRefresh()) {
+                RefreshData();
+            }
+        }
+
+        void ApplyGlobalSearchTheme() {
+            if (globalSearchBar == null || globalSearchBar.IsDisposed) return;
+            globalSearchBar.BackColor = palette.WindowBackground;
+            globalSearchInput.Font = subFont;
+            globalSearchInput.BackColor = palette.Card;
+            globalSearchInput.ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : palette.Foreground;
+            globalSearchDropdown.BackColor = palette.Card;
+            globalSearchResults.BackColor = palette.Card;
+            if (globalSearchCatalogBadge != null) {
+                globalSearchCatalogBadge.Font = subFont;
+                globalSearchCatalogBadge.ForeColor = secondary;
+                globalSearchCatalogBadge.BackColor = palette.Card;
+            }
+            var reqControls = globalSearchDropdown.Controls.Find("RequestDeviceSupportButton", true);
+            if (reqControls != null && reqControls.Length > 0 && reqControls[0] is LinkLabel) {
+                var lnk = (LinkLabel)reqControls[0];
+                lnk.Font = subFont;
+                lnk.BackColor = palette.Card;
+                lnk.LinkColor = VisualDesign.HighContrast ? SystemColors.HotTrack : palette.Accent;
+                lnk.ActiveLinkColor = palette.Selected;
+                lnk.VisitedLinkColor = lnk.LinkColor;
+            }
+            if (globalSearchDropdown.Visible) {
+                RenderGlobalSearchResults(globalSearchInput.Text);
+            } else if (globalSearchResults != null && !globalSearchResults.IsDisposed) {
+                while (globalSearchResults.Controls.Count > 0) {
+                    var old = globalSearchResults.Controls[0];
+                    globalSearchResults.Controls.RemoveAt(0);
+                    old.Dispose();
+                }
+            }
+            globalSearchBar.Invalidate();
+            globalSearchDropdown.Invalidate();
+        }
+
+        void LayoutGlobalSearch() {
+            if (globalSearchBar == null || globalSearchBar.IsDisposed || rail == null) return;
+            int contentLeft = rail.Right;
+            int contentW = Math.Max(S(320), ClientSize.Width - contentLeft);
+            int barW = globalSearchExpanded
+                ? Math.Min(S(460), Math.Max(S(300), contentW - S(64)))
+                : Math.Min(S(224), Math.Max(S(168), contentW - S(320)));
+            int barH = S(globalSearchExpanded ? 36 : 30);
+            int barX = contentLeft + Math.Max(S(16), (contentW - barW) / 2);
+            int barY = S(globalSearchExpanded ? 12 : 14);
+            globalSearchBar.SetBounds(barX, barY, barW, barH);
+
+            int inputLeft = S(34);
+            int inputRightPad = S(32);
+            int ih = Math.Max(S(16), globalSearchInput.PreferredHeight);
+            int iy = Math.Max(S(5), (barH - ih) / 2);
+            globalSearchInput.SetBounds(inputLeft, iy, Math.Max(S(80), barW - inputLeft - inputRightPad), ih);
+
+            if (globalSearchDropdown != null && !globalSearchDropdown.IsDisposed) {
+                int ddW = Math.Max(barW, Math.Min(S(480), contentW - S(48)));
+                int ddX = contentLeft + Math.Max(S(16), (contentW - ddW) / 2);
+                int ddY = globalSearchBar.Bottom + S(6);
+                int maxH = Math.Max(S(180), Math.Min(S(400), ClientSize.Height - ddY - S(24)));
+                int contentH = globalSearchResults.PreferredSize.Height + S(52);
+                int ddH = Math.Max(S(116), Math.Min(maxH, contentH));
+                globalSearchDropdown.SetBounds(ddX, ddY, ddW, ddH);
+            }
+        }
+
+        void PaintGlobalSearchBar(Graphics g) {
+            g.Clear(palette.WindowBackground);
+            float scale = Math.Max(1f, uiScale);
+            var st = g.Save();
+            g.ScaleTransform(scale, scale);
+            try {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                float lw = globalSearchBar.Width / scale;
+                float lh = globalSearchBar.Height / scale;
+                var rect = new RectangleF(1f, 1f, Math.Max(12f, lw - 2f), Math.Max(12f, lh - 2f));
+                float radius = lh / 2f - 1f;
+
+                Color fill;
+                Color border;
+                if (VisualDesign.HighContrast) {
+                    fill = SystemColors.Window;
+                    border = globalSearchExpanded ? SystemColors.Highlight : SystemColors.WindowText;
+                } else if (globalSearchExpanded) {
+                    fill = palette.Card;
+                    border = palette.Selected;
+                } else {
+                    int blendAmt = globalSearchHovered ? (dark ? 180 : 215) : (dark ? 96 : 122);
+                    fill = ThemePalette.Blend(palette.WindowBackground, palette.Card, blendAmt);
+                    border = Color.FromArgb(globalSearchHovered ? (dark ? 115 : 95) : (dark ? 52 : 42), palette.Border);
+                }
+                CompactRenderer.Fill(g, rect, fill, radius);
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
+                using (var pen = new Pen(border, globalSearchExpanded ? 1.5f : 1f)) g.DrawPath(pen, path);
+
+                // Minimal search magnifying glass icon
+                Color iconCol = VisualDesign.HighContrast
+                    ? SystemColors.WindowText
+                    : (globalSearchExpanded ? palette.Selected : Color.FromArgb(globalSearchHovered ? 215 : 150, secondary));
+                float cx = 14f, cy = lh / 2f - 1f, r = 4.6f;
+                using (var pen = new Pen(iconCol, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                    g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
+                    g.DrawLine(pen, cx + r * 0.72f, cy + r * 0.72f, cx + r + 3.1f, cy + r + 3.1f);
+                }
+
+                if (!globalSearchExpanded) {
+                    Color txtCol = VisualDesign.HighContrast
+                        ? SystemColors.WindowText
+                        : Color.FromArgb(globalSearchHovered ? 225 : 155, secondary);
+                    string hint = String.IsNullOrWhiteSpace(compatibilitySearchQuery) ? "搜索设备或设置…" : compatibilitySearchQuery.Trim();
+                    CompactRenderer.DrawLabel(g, hint, new RectangleF(28f, 0f, Math.Max(40f, lw - 76f), lh), 11.5f, false, txtCol, StringAlignment.Near);
+                    // Subtle Ctrl+K keycap pill on the right
+                    var kbdRect = new RectangleF(lw - 46f, (lh - 16f) / 2f, 36f, 16f);
+                    if (!VisualDesign.HighContrast) {
+                        CompactRenderer.Fill(g, kbdRect, Color.FromArgb(dark ? 28 : 16, palette.Foreground), 4f);
+                    }
+                    CompactRenderer.DrawLabel(g, "Ctrl+K", kbdRect, 9.5f, false, Color.FromArgb(globalSearchHovered ? 210 : 140, secondary), StringAlignment.Center);
+                } else if (!String.IsNullOrEmpty(globalSearchInput.Text)) {
+                    // Subtle clear × trigger
+                    var clrRect = new RectangleF(lw - 28f, (lh - 20f) / 2f, 20f, 20f);
+                    if (globalSearchClearHovered && !VisualDesign.HighContrast) {
+                        CompactRenderer.Fill(g, clrRect, Color.FromArgb(dark ? 32 : 20, palette.Foreground), 10f);
+                    }
+                    Color xCol = globalSearchClearHovered ? palette.Foreground : secondary;
+                    using (var xp = new Pen(xCol, 1.4f) { StartCap = LineCap.Round }) {
+                        float mx = clrRect.X + clrRect.Width / 2f, my = clrRect.Y + clrRect.Height / 2f;
+                        g.DrawLine(xp, mx - 3.5f, my - 3.5f, mx + 3.5f, my + 3.5f);
+                        g.DrawLine(xp, mx + 3.5f, my - 3.5f, mx - 3.5f, my + 3.5f);
+                    }
+                }
+            } finally { g.Restore(st); }
+        }
+
+        void RenderGlobalSearchResults(string query) {
+            if (globalSearchResults == null || globalSearchResults.IsDisposed) return;
+            globalSearchFirstAction = null;
+            string trimmed = (query ?? "").Trim();
+            int rowW = Math.Max(S(260), (globalSearchDropdown != null && globalSearchDropdown.Width > S(120) ? globalSearchDropdown.Width : S(440)) - S(40));
+
+            globalSearchResults.SuspendLayout();
+            try {
+                while (globalSearchResults.Controls.Count > 0) {
+                    var old = globalSearchResults.Controls[0];
+                    globalSearchResults.Controls.RemoveAt(0);
+                    old.Dispose();
+                }
+
+                // 1. Live local devices matching query
+                var liveItems = BuildDeviceItems();
+                if (trimmed.Length > 0 && liveItems.Count > 0) {
+                    string lower = trimmed.ToLowerInvariant();
+                    var matchedDevices = new List<ControlCenterDeviceItem>();
+                    for (int i = 0; i < liveItems.Count && matchedDevices.Count < 4; i++) {
+                        var it = liveItems[i];
+                        string devDesc = String.Join(" · ", new[] { it.Transport, it.StateText, it.VerificationText }).Trim(' ', '·');
+                        string hay = ((it.Name ?? "") + " " + devDesc + " " + (it.Kind ?? "") + " " + (it.Key ?? "")).ToLowerInvariant();
+                        if (hay.IndexOf(lower, StringComparison.Ordinal) >= 0) matchedDevices.Add(it);
+                    }
+                    if (matchedDevices.Count > 0) {
+                        AddGlobalSearchSectionHeading("本机已识别设备");
+                        for (int i = 0; i < matchedDevices.Count; i++) {
+                            var dev = matchedDevices[i];
+                            string pct = dev.Battery != null && dev.Battery.Percent.HasValue ? (" · " + dev.Battery.Percent.Value + "%") : "";
+                            string sub = !String.IsNullOrEmpty(dev.StateText)
+                                ? ((String.IsNullOrEmpty(dev.Transport) ? "" : dev.Transport + " · ") + dev.StateText)
+                                : (dev.NoBatteryReason ?? dev.Transport ?? "设备详情");
+                            Action goDev = delegate {
+                                CollapseGlobalSearch();
+                                SelectDeviceKey(dev.Key);
+                                SelectPage(ControlCenterPage.Devices);
+                                ShowNotice("已定位到设备：" + dev.Name);
+                            };
+                            if (globalSearchFirstAction == null) globalSearchFirstAction = goDev;
+                            globalSearchResults.Controls.Add(CreateGlobalSearchRow(dev.Name + pct, sub, "设备", rowW, goDev));
+                        }
+                    }
+                }
+
+                // 2. Fuzzy setting & feature recommendations
+                var settingMatches = ControlCenterSearchIndex.Search(trimmed, trimmed.Length == 0 ? 5 : 6);
+                if (settingMatches.Count > 0) {
+                    AddGlobalSearchSectionHeading(trimmed.Length == 0 ? "常用设置推荐" : "设置项与功能推荐");
+                    for (int i = 0; i < settingMatches.Count; i++) {
+                        var sItem = settingMatches[i];
+                        Action goSetting = delegate {
+                            CollapseGlobalSearch();
+                            if (sItem.OpenFeedback) {
+                                OpenDeviceSupportFeedback();
+                            } else {
+                                SelectPage(sItem.Page);
+                                ShowNotice("已定位到设置：" + sItem.Title);
+                            }
+                        };
+                        if (globalSearchFirstAction == null) globalSearchFirstAction = goSetting;
+                        globalSearchResults.Controls.Add(CreateGlobalSearchRow(sItem.Title, sItem.Subtitle, "设置", rowW, goSetting));
+                    }
+                }
+
+                // 3. Offline hardware compatibility catalog search
+                if (trimmed.Length > 0) {
+                    var compatMatches = CompatibilityCatalog.Search(trimmed, 6);
+                    if (compatMatches.Count > 0) {
+                        AddGlobalSearchSectionHeading("离线硬件兼容库（断网可用）");
+                        for (int i = 0; i < compatMatches.Count; i++) {
+                            var m = compatMatches[i];
+                            string subLine = m.Kind + " · " + m.TransportSummary + " · " + m.VerificationText +
+                                (!String.IsNullOrEmpty(m.MatchSummary) ? " · " + (m.MatchSummary.Length > 42 ? m.MatchSummary.Substring(0, 42) + "…" : m.MatchSummary) : "");
+                            Action showCompat = delegate {
+                                CollapseGlobalSearch();
+                                ShowNotice("已支持硬件：" + m.Name + "（" + m.VerificationText + "）");
+                            };
+                            if (globalSearchFirstAction == null) globalSearchFirstAction = showCompat;
+                            globalSearchResults.Controls.Add(CreateGlobalSearchRow(m.Name, subLine, "兼容库", rowW, showCompat));
+                        }
+                    } else if (globalSearchResults.Controls.Count == 0) {
+                        var noneLbl = new Label {
+                            Name = "CompatibilityNoMatchLabel",
+                            Text = "未找到「" + trimmed + "」相关的设置或已适配硬件 — 点击右上角「申请新设备适配」可一键附带脱敏 VID:PID 提交支持请求。",
+                            Font = subFont,
+                            ForeColor = secondary,
+                            BackColor = palette.Card,
+                            AutoSize = true,
+                            MaximumSize = new Size(rowW - S(8), S(52)),
+                            Margin = Sp(4, 8, 4, 6)
+                        };
+                        globalSearchResults.Controls.Add(noneLbl);
+                    }
+                } else {
+                    int noBatCount = 0;
+                    for (int i = 0; i < liveItems.Count; i++) {
+                        if (liveItems[i].Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !liveItems[i].IsAudioOnly) noBatCount++;
+                    }
+                    string tip = noBatCount > 0
+                        ? ("提示：可输入品牌/型号/VID:PID（如 迈从、ATK、258A:002F）或设置关键词（如 开机自启、微动效、任务栏）。检测到 " + noBatCount + " 台未读到电量外设。")
+                        : "提示：可输入品牌/型号/VID:PID（如 迈从、ATK、罗技、258A:002F）或设置关键词（如 开机自启、微动效、任务栏、提醒）。";
+                    globalSearchResults.Controls.Add(new Label {
+                        Text = tip,
+                        Font = subFont,
+                        ForeColor = secondary,
+                        BackColor = palette.Card,
+                        AutoSize = true,
+                        MaximumSize = new Size(rowW - S(8), S(48)),
+                        Margin = Sp(4, 6, 4, 4)
+                    });
+                }
+            } finally {
+                globalSearchResults.ResumeLayout(true);
+            }
+            LayoutGlobalSearch();
+        }
+
+        void AddGlobalSearchSectionHeading(string text) {
+            globalSearchResults.Controls.Add(new Label {
+                Text = text,
+                Font = subBoldFont,
+                ForeColor = secondary,
+                BackColor = palette.Card,
+                AutoSize = true,
+                Margin = Sp(4, 6, 4, 2)
+            });
+        }
+
+        Control CreateGlobalSearchRow(string title, string subtitle, string tagText, int rowW, Action onClick) {
+            bool rowHovered = false;
+            var row = new BufferedPanel {
+                Width = rowW,
+                Height = S(44),
+                BackColor = palette.Card,
+                Margin = Sp(0, 1, 0, 1),
+                Cursor = NativeCursors.Hand
+            };
+            row.MouseEnter += delegate { rowHovered = true; row.Invalidate(); };
+            row.MouseLeave += delegate { rowHovered = false; row.Invalidate(); };
+            row.MouseUp += delegate(object sender, MouseEventArgs e) {
+                if (e.Button == MouseButtons.Left && onClick != null) onClick();
+            };
+            row.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(palette.Card);
+                float scale = Math.Max(1f, uiScale);
+                var st = g.Save();
+                g.ScaleTransform(scale, scale);
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                    float lw = row.Width / scale, lh = row.Height / scale;
+                    if (rowHovered) {
+                        Color hoverFill = VisualDesign.HighContrast ? SystemColors.Highlight : ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 18 : 10);
+                        CompactRenderer.Fill(g, new RectangleF(1f, 1f, lw - 2f, lh - 2f), hoverFill, 7f);
+                    }
+                    Color fg = VisualDesign.HighContrast && rowHovered ? SystemColors.HighlightText : palette.Foreground;
+                    Color subFg = VisualDesign.HighContrast && rowHovered ? SystemColors.HighlightText : secondary;
+                    float badgeW = 46f;
+                    var badgeR = new RectangleF(lw - badgeW - 6f, (lh - 18f) / 2f, badgeW, 18f);
+                    if (!VisualDesign.HighContrast) {
+                        CompactRenderer.Fill(g, badgeR, Color.FromArgb(dark ? 28 : 16, palette.Foreground), 5f);
+                    }
+                    CompactRenderer.DrawLabel(g, tagText, badgeR, 10f, false, subFg, StringAlignment.Center);
+                    float textW = Math.Max(40f, badgeR.Left - 14f);
+                    CompactRenderer.DrawLabel(g, title, new RectangleF(8f, 4f, textW, 18f), 12.5f, true, fg, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, subtitle, new RectangleF(8f, 22f, textW, 16f), 10.5f, false, subFg, StringAlignment.Near);
+                } finally { g.Restore(st); }
+            };
+            return row;
+        }
 
         internal void SelectDeviceKey(string key) {
             if (!String.IsNullOrEmpty(key)) selectedDeviceKey = key;
@@ -3031,6 +3657,7 @@ namespace AtkBatteryTray {
             noticeLabel.Font = subFont;
             pickerMenu.Font = subFont;
             rail.ApplyTheme(palette, dark);
+            ApplyGlobalSearchTheme();
             if (IsHandleCreated) ThemedTitleBar.Apply(Handle, dialogTheme, palette.WindowBackground);
         }
 
@@ -3118,6 +3745,7 @@ namespace AtkBatteryTray {
                 ApplyChromeColors();
                 lastDataSignature = null;
                 RebuildCurrentPage();
+                LayoutGlobalSearch();
             } finally {
                 DisposeFonts(oldFonts);
             }
@@ -3199,6 +3827,15 @@ namespace AtkBatteryTray {
             if (capturingHotkeySlot != null) {
                 return HandleHotkeyCaptureKey(keyData, NativeDisplay.IsWinKeyPressed());
             }
+            if (keyData == (Keys.Control | Keys.K)) {
+                if (globalSearchExpanded) CollapseGlobalSearch();
+                else ExpandGlobalSearch(true);
+                return true;
+            }
+            if (keyData == Keys.Escape && globalSearchExpanded) {
+                CollapseGlobalSearch();
+                return true;
+            }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
@@ -3208,6 +3845,11 @@ namespace AtkBatteryTray {
                 return;
             }
             if (e.KeyCode == Keys.Escape) {
+                if (globalSearchExpanded) {
+                    e.Handled = true;
+                    CollapseGlobalSearch();
+                    return;
+                }
                 e.Handled = true;
                 Close();
                 return;
@@ -3217,6 +3859,7 @@ namespace AtkBatteryTray {
 
         internal void SelectPage(ControlCenterPage page) {
             StopHotkeyCapture(false);
+            if (globalSearchExpanded) CollapseGlobalSearch();
             currentPage = page;
             rail.SelectedPage = page;
             RebuildCurrentPage(true);
@@ -3273,6 +3916,7 @@ namespace AtkBatteryTray {
                 ApplyChromeColors();
                 lastDataSignature = null;
                 RebuildCurrentPage();
+                LayoutGlobalSearch();
             } finally {
                 DisposeFonts(oldFonts);
             }
@@ -3379,7 +4023,7 @@ namespace AtkBatteryTray {
             ShowNotice(text);
         }
 
-        void ShowNotice(string text) {
+        internal void ShowNotice(string text) {
             if (IsDisposed || String.IsNullOrEmpty(text)) return;
             noticeLabel.Text = text;
             noticeBar.Visible = true;
@@ -3902,7 +4546,6 @@ namespace AtkBatteryTray {
                 });
                 root.Controls.Add(emptyCard);
                 root.Controls.SetChildIndex(emptyCard, 0);
-                AppendCompatibilityLookupSection(root, new List<ControlCenterDeviceItem>());
                 return root;
             }
 
@@ -4161,7 +4804,6 @@ namespace AtkBatteryTray {
                     root.Controls.SetChildIndex(extraCard, 0);
                     layoutExtra();
                 }
-                AppendCompatibilityLookupSection(root, noBat);
                 return root;
             }
 
@@ -4205,7 +4847,6 @@ namespace AtkBatteryTray {
             split.Controls.Add(right, 1, 0);
             root.Controls.Add(split);
             root.Controls.SetChildIndex(split, 0);
-            AppendCompatibilityLookupSection(root, noBat);
             return root;
         }
 
@@ -4268,181 +4909,6 @@ namespace AtkBatteryTray {
             stepsFlow.Controls.Add(step3Btn);
 
             card.Controls.Add(stepsFlow);
-            card.Controls.Add(header);
-            return card;
-        }
-
-        void AppendCompatibilityLookupSection(Control root, List<ControlCenterDeviceItem> noBatItems) {
-            var spacer = CreateSpacer(12);
-            root.Controls.Add(spacer);
-            root.Controls.SetChildIndex(spacer, 0);
-            var lookupCard = BuildCompatibilityLookupCard(noBatItems);
-            root.Controls.Add(lookupCard);
-            root.Controls.SetChildIndex(lookupCard, 0);
-        }
-
-        Control BuildCompatibilityLookupCard(List<ControlCenterDeviceItem> noBatItems) {
-            var card = CreateCard(new Padding(16, 14, 16, 14));
-            card.Name = "CompatibilityLookupCard";
-            card.Dock = DockStyle.Top;
-
-            int readerCount = CompatibilityCatalog.ReaderCount;
-            int familyCount = CompatibilityCatalog.FamilyCount;
-
-            var header = new Panel { Dock = DockStyle.Top, Height = S(34), BackColor = palette.Card, Margin = Padding.Empty };
-            var title = new Label {
-                Text = "离线硬件兼容表秒搜",
-                Font = boldFont,
-                ForeColor = palette.Foreground,
-                BackColor = palette.Card,
-                AutoSize = true,
-                Location = new Point(0, S(5))
-            };
-            var badge = new Label {
-                Text = readerCount > 0
-                    ? ("已内置 " + readerCount + " 个读取器 · " + familyCount + " 个方案族（断网可用）")
-                    : "本地兼容表",
-                Font = subFont,
-                ForeColor = secondary,
-                BackColor = palette.Card,
-                AutoSize = true
-            };
-            var reqBtn = CreateActionButton("申请新设备适配", delegate {
-                Action<string> copyText = delegate(string text) { Clipboard.SetText(text); };
-                Action<string> openLink = delegate(string url) { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); };
-                owner.OpenFeedbackFromHost(this, true, copyText, openLink);
-            }, false, false, "info");
-            reqBtn.Name = "RequestDeviceSupportButton";
-            header.Controls.Add(title);
-            header.Controls.Add(badge);
-            header.Controls.Add(reqBtn);
-            Action layoutHdr = delegate {
-                int cw = header.ClientSize.Width;
-                if (cw <= 0) return;
-                reqBtn.Location = new Point(Math.Max(S(180), cw - reqBtn.Width), Math.Max(0, (header.Height - reqBtn.Height) / 2));
-                badge.Location = new Point(title.Right + S(10), S(7));
-                badge.Visible = badge.Right + S(10) < reqBtn.Left;
-            };
-            header.Resize += delegate { layoutHdr(); };
-            layoutHdr();
-
-            var searchWrap = new Panel { Dock = DockStyle.Top, Height = S(38), BackColor = palette.Card, Padding = Sp(0, 6, 0, 4) };
-            var searchBox = new TextBox {
-                Name = "CompatibilitySearchTextBox",
-                Text = compatibilitySearchQuery ?? "",
-                Font = bodyFont,
-                BackColor = palette.WindowBackground,
-                ForeColor = palette.Foreground,
-                BorderStyle = BorderStyle.FixedSingle,
-                Dock = DockStyle.Fill
-            };
-            searchWrap.Controls.Add(searchBox);
-
-            var hintLbl = new Label {
-                Text = "输入品牌、型号或 VID:PID（如 迈从、ATK、罗技、M7 Ultra、258A:002F）即时检索",
-                Font = subFont,
-                ForeColor = secondary,
-                BackColor = palette.Card,
-                Dock = DockStyle.Top,
-                Height = S(22),
-                AutoEllipsis = true
-            };
-
-            var resultsPanel = new FlowLayoutPanel {
-                Name = "CompatibilityResultsPanel",
-                Dock = DockStyle.Top,
-                FlowDirection = FlowDirection.TopDown,
-                WrapContents = false,
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                BackColor = palette.Card,
-                Padding = Sp(0, 4, 0, 2),
-                Margin = Padding.Empty
-            };
-
-            Action<string> renderResults = delegate(string q) {
-                compatibilitySearchQuery = q ?? "";
-                resultsPanel.SuspendLayout();
-                try {
-                    while (resultsPanel.Controls.Count > 0) {
-                        var old = resultsPanel.Controls[0];
-                        resultsPanel.Controls.RemoveAt(0);
-                        old.Dispose();
-                    }
-                    string trimmed = compatibilitySearchQuery.Trim();
-                    if (trimmed.Length == 0) {
-                        if (noBatItems != null && noBatItems.Count > 0) {
-                            var unadaptedNote = new Label {
-                                Text = "当前检测到 " + noBatItems.Count + " 台未读到电量的本机外设，点右上角「申请新设备适配」可自动附带脱敏 VID:PID 申请支持。",
-                                Font = subFont,
-                                ForeColor = secondary,
-                                BackColor = palette.Card,
-                                AutoSize = true,
-                                MaximumSize = new Size(Math.Max(S(260), card.ClientSize.Width - S(40)), S(44)),
-                                Margin = Sp(0, 2, 0, 2)
-                            };
-                            resultsPanel.Controls.Add(unadaptedNote);
-                        }
-                        return;
-                    }
-                    var matches = CompatibilityCatalog.Search(trimmed, 8);
-                    if (matches.Count == 0) {
-                        var noneLbl = new Label {
-                            Name = "CompatibilityNoMatchLabel",
-                            Text = "本地兼容表暂未收录「" + trimmed + "」—— 点击右上角「申请新设备适配」即可一键提交型号与脱敏 HID 信息。",
-                            Font = subFont,
-                            ForeColor = secondary,
-                            BackColor = palette.Card,
-                            AutoSize = true,
-                            MaximumSize = new Size(Math.Max(S(260), card.ClientSize.Width - S(40)), S(48)),
-                            Margin = Sp(0, 4, 0, 4)
-                        };
-                        resultsPanel.Controls.Add(noneLbl);
-                        return;
-                    }
-                    int rowW = Math.Max(S(260), card.ClientSize.Width - S(36));
-                    for (int i = 0; i < matches.Count; i++) {
-                        var m = matches[i];
-                        string subLine = m.Kind + " · " + m.TransportSummary + " · " + m.VerificationText +
-                            (!String.IsNullOrEmpty(m.MatchSummary) ? " · " + (m.MatchSummary.Length > 48 ? m.MatchSummary.Substring(0, 48) + "…" : m.MatchSummary) : "");
-                        var itemPanel = new Panel {
-                            Width = rowW,
-                            Height = S(44),
-                            BackColor = palette.Card,
-                            Margin = Sp(0, 2, 0, 2)
-                        };
-                        itemPanel.Controls.Add(new Label {
-                            Text = m.Name,
-                            Font = bodyFont,
-                            ForeColor = palette.Foreground,
-                            BackColor = palette.Card,
-                            AutoEllipsis = true,
-                            Location = new Point(S(2), S(2)),
-                            Size = new Size(rowW - S(8), S(20))
-                        });
-                        itemPanel.Controls.Add(new Label {
-                            Text = subLine,
-                            Font = subFont,
-                            ForeColor = secondary,
-                            BackColor = palette.Card,
-                            AutoEllipsis = true,
-                            Location = new Point(S(2), S(22)),
-                            Size = new Size(rowW - S(8), S(18))
-                        });
-                        resultsPanel.Controls.Add(itemPanel);
-                    }
-                } finally {
-                    resultsPanel.ResumeLayout(true);
-                }
-            };
-
-            searchBox.TextChanged += delegate { renderResults(searchBox.Text); };
-            searchBox.Leave += delegate { if (deferredDataRefresh) RefreshData(); };
-            renderResults(searchBox.Text);
-
-            card.Controls.Add(resultsPanel);
-            card.Controls.Add(hintLbl);
-            card.Controls.Add(searchWrap);
             card.Controls.Add(header);
             return card;
         }
@@ -4858,7 +5324,7 @@ namespace AtkBatteryTray {
                 rows.Add(CreateBatteryHistorySection(item, estimate, effectiveThresh));
             }
             if (item.CanRename) {
-                var input = new ControlCenterTextBox(item.Name, palette, dark, subFont, 176, uiScale);
+                var input = new ControlCenterTextBox(item.Name, palette, dark, subFont, 224, uiScale);
                 input.Committed += delegate {
                     if (rebuilding || closing || IsDisposed) return;
                     string trimmed = (input.ValueText ?? "").Trim();
@@ -6494,6 +6960,7 @@ namespace AtkBatteryTray {
             autoStartToggle.Toggled += delegate {
                 string nextState, msg;
                 StartupDiagnostics.TrySetEnabled(autoStartToggle.Checked, out nextState, out msg);
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoStartInitialized = true; });
                 ShowNotice(msg);
                 RebuildCurrentPage();
             };

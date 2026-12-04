@@ -1839,13 +1839,44 @@ static class ControlCenterTests {
             Check(DeviceSettings.Current.OnboardingDismissed && FindByName(form, "OnboardingBannerCard") == null,
                 "Clicking onboarding dismiss button persists OnboardingDismissed=true and removes banner");
 
-            // Offline compatibility search TextBox works in Control Center
+            // Global top-pinned semi-hidden smart search bar (devices + fuzzy settings + offline catalog)
+            var searchBar = FindByName(form, "GlobalSearchBar");
+            var searchDropdown = FindByName(form, "GlobalSearchDropdown");
             var searchBox = FindByName(form, "CompatibilitySearchTextBox") as TextBox;
             var resultsPanel = FindByName(form, "CompatibilityResultsPanel");
-            Check(searchBox != null && resultsPanel != null, "Offline compatibility lookup card renders in Devices page");
+            Check(searchBar != null && searchDropdown != null && searchBox != null && resultsPanel != null, "Global top-pinned search bar and dropdown exist in Control Center");
+            Check(!form.GlobalSearchExpanded && !searchDropdown.Visible, "Global search bar stays collapsed/semi-hidden when idle");
+            form.ExpandGlobalSearch(false);
+            Application.DoEvents();
+            Check(form.GlobalSearchExpanded && searchDropdown.Visible && resultsPanel.Controls.Count > 0, "Expanding global search opens floating dropdown with default setting recommendations");
             searchBox.Text = "ATK";
             Application.DoEvents();
-            Check(resultsPanel.Controls.Count > 0, "Typing query in CompatibilitySearchTextBox populates offline results");
+            Check(resultsPanel.Controls.Count > 0, "Typing query in CompatibilitySearchTextBox populates offline compatibility results");
+            var fuzzyAutoStart = ControlCenterSearchIndex.Search("kzq", 6);
+            Check(fuzzyAutoStart.Exists(delegate(ControlCenterSearchSettingItem it) { return it.Page == ControlCenterPage.Settings && it.Title.Contains("开机自启"); }), "Fuzzy settings search matches pinyin initials 'kzq' -> 开机自启");
+            var fuzzyMicro = ControlCenterSearchIndex.Search("微动", 6);
+            Check(fuzzyMicro.Exists(delegate(ControlCenterSearchSettingItem it) { return it.Page == ControlCenterPage.Appearance && it.Title.Contains("微动效"); }), "Fuzzy settings search matches Chinese substring '微动' -> 微动效与流畅度");
+            form.CollapseGlobalSearch();
+            Application.DoEvents();
+            Check(!form.GlobalSearchExpanded && !searchDropdown.Visible, "Collapsing global search returns cleanly to semi-hidden pill");
+
+            // Generic 8K dongle product string never overwrites native mouse display name
+            var donglePref = new AudioBindings { MouseAlias = "ATK A9 Air+" };
+            Check(TrayContext.ResolveNativeMouseDisplayName(donglePref, new BatteryReading { Product = "Wireless mouse 8k dongle-L" }) == "ATK A9 Air+",
+                "ResolveNativeMouseDisplayName rejects 'Wireless mouse 8k dongle-L' generic dongle string");
+            Check(TrayContext.ResolveNativeMouseDisplayName(donglePref, new BatteryReading { Product = "ATK Dragonfly A9 Pro" }) == "ATK Dragonfly A9 Pro",
+                "ResolveNativeMouseDisplayName still accepts genuine specific mouse model strings");
+
+            // Default auto-start initialization policy enables once when unset, never overrides user opt-out or Windows-disabled
+            int autoStartWrites = 0;
+            var autoPref = new AudioBindings { AutoStartInitialized = false };
+            bool didEnable = TrayContext.ApplyDefaultAutoStartPolicy(autoPref, delegate { return "未设置"; }, delegate(bool en) { if (en) autoStartWrites++; return true; }, delegate { });
+            Check(didEnable && autoStartWrites == 1 && autoPref.AutoStartInitialized, "ApplyDefaultAutoStartPolicy enables startup on first run when unset");
+            bool secondRun = TrayContext.ApplyDefaultAutoStartPolicy(autoPref, delegate { return "未设置"; }, delegate(bool en) { autoStartWrites++; return true; }, delegate { });
+            Check(!secondRun && autoStartWrites == 1, "ApplyDefaultAutoStartPolicy honors user opt-out on subsequent runs");
+            var winDisabledPref = new AudioBindings { AutoStartInitialized = false };
+            bool winDisabledRun = TrayContext.ApplyDefaultAutoStartPolicy(winDisabledPref, delegate { return "Windows 已禁用"; }, delegate(bool en) { autoStartWrites++; return true; }, delegate { });
+            Check(!winDisabledRun && autoStartWrites == 1 && winDisabledPref.AutoStartInitialized, "ApplyDefaultAutoStartPolicy never overrides Windows Task Manager disabled state");
 
             // Settings page exposes PausePollingInFullscreen toggle (default true)
             form.SelectPage(ControlCenterPage.Settings);
@@ -1864,7 +1895,7 @@ static class ControlCenterTests {
                         Application.DoEvents();
                         Check(form.Width >= 600 && form.Height >= 420, "ControlCenter valid bounds at " + dpi + " DPI on " + pg);
                         var rows = new List<Control>();
-                        CollectControls(form, delegate(Control c) { return c.Name == "PauseFullscreenPollingRow" || c.Name == "CompatibilityLookupCard" || c.Name == "AudioBindingsCard"; }, rows);
+                        CollectControls(form, delegate(Control c) { return c.Name == "PauseFullscreenPollingRow" || c.Name == "GlobalSearchBar" || c.Name == "AudioBindingsCard"; }, rows);
                         foreach (var r in rows) {
                             Check(r.Width > 0 && r.Height > 0, r.Name + " has positive layout geometry at " + dpi + " DPI");
                         }
