@@ -25,7 +25,7 @@ class MchoseBridgeTests(unittest.TestCase):
 
     def test_registration_and_level_c(self):
         self.assertIn(("mchose_headset", "MchoseHeadsetProvider"), PROVIDERS)
-        self.assertEqual(PROVIDER_VIDS["mchose_headset"], (0x291D, 0x3837))
+        self.assertEqual(PROVIDER_VIDS["mchose_headset"], (0x291D, 0x3837, 0x10D6))
         self.assertEqual(verification_for("mchose_headset")[0], "C")
 
     def test_offline_index_contains_only_the_exact_headset_identities(self):
@@ -34,10 +34,12 @@ class MchoseBridgeTests(unittest.TestCase):
                 index = build_index(engine_root=engine_root)
                 rows = [d for d in index["devices"] if d["provider"] == "mchose_headset"]
                 self.assertEqual([(d["vendorId"], d["productId"], d["name"], d["kind"]) for d in rows],
-                                 [(0x291D, 0x385D, "MCHOSE V9 PRO", "headset"),
+                                 [(0x10D6, 0xB011, "Valkyrie VK S1", "headset"),
+                                  (0x291D, 0x385D, "MCHOSE V9 PRO", "headset"),
                                   (0x3837, 0x600A, "MCHOSE V9 Turbo+", "headset"),
+                                  (0x3837, 0x600D, "MCHOSE V9 Turbo", "headset"),
                                   (0x3837, 0x6045, "MCHOSE X9", "headset")])
-                self.assertEqual(index["vendors"]["mchose_headset"], [0x291D, 0x3837])
+                self.assertEqual(index["vendors"]["mchose_headset"], [0x10D6, 0x291D, 0x3837])
                 self.assertNotIn("mchose_headset", index["unparsed"])
                 self.assertNotIn("mchose_headset", index["partial"])
                 self.assertFalse(any((d["vendorId"], d["productId"]) == (0x3837, 0x6008)
