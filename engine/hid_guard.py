@@ -404,6 +404,9 @@ def _build_x98_allowed_data_frames() -> FrozenSet[bytes]:
 
 _X98_ALLOWED_DATA_FRAMES = _build_x98_allowed_data_frames()
 
+# Local reader for the Acer OKR239 2.4G combo receiver (A8A6:3353).
+_ACER_OKR239_QUERY: bytes = bytes((0x00, 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01)) + bytes(56)
+
 
 def _eweadn_x98_write_validator(frame: bytes) -> Optional[str]:
     if len(frame) != 20 or frame[0] != 0x09 or frame[1] != 0x66:
@@ -435,6 +438,13 @@ def _flydigi_write_validator(frame: bytes) -> Optional[str]:
             or frame[5] not in (0x00, 0x03)
             or any(frame[6:])):
         return "Flydigi non-readonly command forbidden (allowlist: GET_INFO 5A A5 01 02 03|00)"
+    return None
+
+
+def _acer_okr239_write_validator(frame: bytes) -> Optional[str]:
+    # Strict allowlist: only the 65-byte read-only battery query.
+    if frame != _ACER_OKR239_QUERY:
+        return "Acer OKR239 non-battery command forbidden (allowlist: 65B 00 55 30 A5 0B 2E 01 01 01 00...)"
     return None
 
 
@@ -620,6 +630,16 @@ def policy_for(
             allow_any_path=allow_any,
             write_validator=_weikav_nut75_write_validator,
             feature_validator=_NUT75_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "acer_okr239":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_acer_okr239_write_validator,
+            feature_validator=_forbid_feature_write("Acer OKR239"),
             max_writes_per_scope=max_writes_per_scope,
         )
     known = _known_registered_providers()

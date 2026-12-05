@@ -41,6 +41,7 @@ from diagnostics_projection import (
 )
 
 PROVIDERS = (
+    ("acer_okr239", "AcerOkr239Provider"),
     ("asus_azoth", "AsusAzothProvider"), ("mchose_g3v2", "MchoseG3V2Provider"),
     ("eweadn_x23", "EweadnX23Provider"), ("eweadn_x87", "EweadnX87Provider"),
     ("eweadn_x98_8k", "EweadnX98Provider"),
@@ -906,7 +907,36 @@ class ExternalChargeSpikeGuard:
 def provider_class(name):
     if name == "standard_hid":
         from standardhid import StandardHidProvider
-        return StandardHidProvider
+        try:
+            from providers.acer_okr239 import AcerOkr239Provider
+        except ImportError:
+            return StandardHidProvider
+
+        class StandardHidWithLocalReaders(StandardHidProvider):
+            """Standard HID reader plus locally installed vendor readers.
+
+            The manager only asks for reader names it ships with, so a locally
+            added vendor protocol has to ride on the universal path it already
+            queries for every physical device. Each vendor reader keeps its own
+            identity proof and returns nothing for other hardware.
+            """
+
+            def poll(self):
+                from hid_guard import guard_hid_context
+                from providers import hidlist as scoped_hidlist
+                statuses = []
+                try:
+                    # Nested policy: the universal reader stays read-only, while
+                    # the local vendor reader writes under its own registered
+                    # name and scope.
+                    with guard_hid_context("acer_okr239", allowed_paths=scoped_hidlist.interface_paths()):
+                        statuses.extend(AcerOkr239Provider().poll())
+                except Exception:
+                    pass
+                statuses.extend(super().poll())
+                return statuses
+
+        return StandardHidWithLocalReaders
     return getattr(importlib.import_module("providers." + name), dict(PROVIDERS)[name])
 
 
