@@ -1386,8 +1386,9 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = (info.get("input_report_sizes") == {"0": 33}
                                  and info.get("output_report_sizes") == {"0": 33})
             if (caps_complete and info.get("input_report_sizes") is None
-                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
-                        0x260D, 0x1175, 0xFF02, 0x0002)
+                    and attrs.vendor == 0x260D
+                    and attrs.product in (0x1175, 0x1261)
+                    and (caps.page, caps.usage) == (0xFF02, 0x0002)
                     and info.get("interface_number") == 1
                     and info.get("product_string") == "DAREU Receiver"
                     and info.get("manufacturer_string") == "Compx"

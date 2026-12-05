@@ -47,7 +47,8 @@ def matches_collection(info):
     if pid == 0x1A04:
         return True  # Preserve the same path acceptance as the original candidate.
     path = info.get("path")
-    if type(info.get("interface_number")) is not int or info["interface_number"] != 1 or not isinstance(path, (str, bytes)):
+    iface = info.get("interface_number")
+    if type(iface) is not int or not isinstance(path, (str, bytes)):
         return False
     try:
         text = path.decode("utf-8") if isinstance(path, bytes) else path
@@ -57,11 +58,23 @@ def matches_collection(info):
     if len(parts) < 3 or "\0" in text:
         return False
     if pid in WIRED_PIDS:
+        if iface != 1:
+            return False
         return re.search(
             rf"vid_391d&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?&mi_01&col[0-9a-f]{{2}}(?:&|$)",
             parts[1],
             re.I,
         ) is not None
+    # VGN Dragonfly F1 V5 Ultra (391D:1A2B, #1855) exposes its unique FFFF:0002
+    # 65-byte Feature report 0 collection on MI_02 without a ColNN suffix.
+    if pid == 0x1A2B and iface == 2:
+        return re.fullmatch(
+            r"vid_391d&pid_1a2b(?:&rev_[0-9a-f]{4})?&mi_02(?:&col01)?",
+            parts[1],
+            re.I,
+        ) is not None
+    if iface != 1:
+        return False
     return re.search(r"&mi_01&col01(?:&|$)", parts[1], re.I) is not None
 
 

@@ -5,17 +5,18 @@
   "kind": "headset",
   "verificationLevel": "C",
   "source": {
-    "project": "battery-hub; OpenRazer #2794; blackshark-linux",
+    "project": "battery-hub; OpenRazer #2794; blackshark-linux; cunningorb/windows-headset-control",
     "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
     "revision": "577c5991101add85d162b24fa1b899510589fc6e",
-    "license": "MIT (battery-hub); GPL-2.0 (OpenRazer); independently restated protocol facts, no third-party code copied",
-    "origin": "battery-hub@577c5991 + blackshark-linux (1532:0576/0579/057A sharing 0577 0x21 protocol); MyFinder user diagnostic #198 (1532:057A BlackShark V3 HID, FF14:0001).",
-    "evidence": "1532:0576/0579/057A FF14:0001 report 02 in/out 64B. Passive 200ms listen first; if silent, one read-only 0x21 query throttled >=60s per device. Reply 02 02 60 .. 80 21 (01|02) <argc> <percent>, XOR 0..62 ==0, percent 1..100 (00/FF asleep). Grade C pending MyFinder validation."
+    "license": "MIT (battery-hub, windows-headset-control); GPL-2.0 (OpenRazer); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 + blackshark-linux (1532:0576/0579/057A sharing 0577 0x21 protocol); cunningorb/windows-headset-control (crates/headset-device/src/select.rs & crates/headset-protocol/src/param.rs confirming 1532:101B BlackShark V3 Pro PS); MyFinder user diagnostics #198 (1532:057A) & #1892 (1532:101B MI_05 FF14:0001 64B report 02).",
+    "evidence": "1532:0576/0579/057A/101B FF14:0001 report 02 in/out 64B. Passive 200ms listen first; if silent, one read-only 0x21 query throttled >=60s per device. Reply 02 02 60 .. 80 21 (01|02) <argc> <percent>, XOR 0..62 ==0, percent 1..100 (00/FF asleep). Grade C pending MyFinder validation."
   },
   "devices": [
     {"vendorId": "1532", "productId": "0576", "name": "Razer BlackShark V3 Pro"},
     {"vendorId": "1532", "productId": "0579", "name": "Razer BlackShark V3"},
-    {"vendorId": "1532", "productId": "057A", "name": "Razer BlackShark V3"}
+    {"vendorId": "1532", "productId": "057A", "name": "Razer BlackShark V3"},
+    {"vendorId": "1532", "productId": "101B", "name": "Razer BlackShark V3 Pro PS"}
   ],
   "collections": [{"usagePage": "FF14", "usage": "0001"}],
   "reports": {

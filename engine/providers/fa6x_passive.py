@@ -42,7 +42,7 @@ COLLECTIONS = {
 # See upstream-protocols.md; the added model has a narrower prefix below.
 MODELS = {
     0xFA60: frozenset((0x07, 0x76, 0x77, 0x78, 0x79, 0x8E, 0xE8)),
-    0xFA65: frozenset((0x71, 0x76, 0x77, 0x78, 0x79, 0x90)),
+    0xFA65: frozenset((0x71, 0x74, 0x76, 0x77, 0x78, 0x79, 0x90)),
 }
 UNNUMBERED_FA60_MODELS = frozenset((M800_MINI_MODEL, 0x8E, 0x95))
 INPUT_ID = 0x03
@@ -64,6 +64,9 @@ def parse_battery(raw, pid):
     # Only the 40/01 prefix was reported for SC650; other models retain their
     # existing 40/41 and state rules. This is not evidence of charging state.
     if raw[1] == 0x8E and (raw[2], raw[3]) != (0x40, 0x01):
+        return None
+    # Only the 41/01 prefix was captured for FA65 model 0x74 (#1919 Inphic KP 8K).
+    if raw[1] == 0x74 and (raw[2], raw[3]) != (0x41, 0x01):
         return None
     return raw[4]
 

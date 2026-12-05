@@ -29,8 +29,10 @@ _RECEIVER_PARENTS = {
     ("machenike_l7_air", 0x320F, 0x226F),
     ("razer_blackshark_v3_pro_rx", 0x1532, 0x0577),
     ("razer_blackshark_v3_pro_xbox_rx", 0x1532, 0x0A55),
+    ("razer_blackshark_v3", 0x1532, 0x101B),
     ("dareu_jm_24g", 0x260D, 0x1156),
     ("dareu_jm_24g", 0x260D, 0x1175),
+    ("dareu_jm_24g", 0x260D, 0x1261),
 }
 _XIBERIA_FF90_ONLY_PIDS = {0xF002}
 _XIBERIA_CONSTANT_OUTPUT_FAMILIES = frozenset({"xiberia", "xiberia_k03s_c001"})

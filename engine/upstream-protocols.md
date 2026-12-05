@@ -5336,3 +5336,18 @@ All new Python readers use `hid_guard.open_device()` or `BatteryHidProvider` wit
 - `engine/providers/aula_sc360se.py`: appended privacy-safe `report_proof_summary(info, "input", include_declared=True)` on unproven `249A/248A` collections so field diagnostics expose the exact descriptor proof error.
 - `engine/providers/mchose.py`: tightened `parse_g7` charging check from `bool(r[9])` to `r[9] == 1` to prevent non-1 status bytes from triggering false charging (`#1753`).
 - `engine/compatibility.json`: recorded user hardware validation (`#912`) on `am_infinity_97`.
+
+## 2026-12-05 Wave 2 Triage Adaptations & Collection Fixes (`v1.4.3-beta.2` target)
+
+- **Inphic KP 8K / IN10-MAX (`1D57:FA65`, model `0x74`, `#1919` / `#1914`, zero-write passive, Grade C)**:
+  - User hardware capture on Windows (`1D57:FA65` `"Inphic KP 8K"`, `FF00:0001`, Input Report `0x03`, 5 bytes) observed 10 identical passive notifications `03 74 41 01 2A` (`0x2A` = 42%, matching the official Inphic driver).
+  - Added `0x74` to `fa6x_passive.MODELS[0xFA65]` with a narrow prefix guard requiring `(raw[2], raw[3]) == (0x41, 0x01)` and `1..100` percent (rejecting `0x40`, other state bytes, and `0xFA60`). Zero HID writes.
+- **DAREU TM290 2.4G (`260D:1261`, `#1858`, Grade C)**:
+  - User Windows capture on `MI_01&COL05 FF02:0002` (`"DAREU Receiver"`, manufacturer `"Compx"`, 17B Input/Output Report `0x08`) confirmed standard CompX/JM `sum=0x55` replies: `08 03 ... 4A` -> `08 03 00 00 00 01 01 ... 52` (`online = 1`) and `08 04 ... 49` -> `08 04 00 00 00 02 1E 00 ... 75` (`30%`, discharging).
+  - Added `260D:1261` (`"DAREU Receiver"`) to `engine/families/builtin/dareu_jm_24g.json`, `_RECEIVER_PARENTS` in `engine/families/__init__.py`, and the fixed-usage 17B Report `0x08` caps proof branch in `engine/topology.py`.
+- **VGN Dragonfly F1 V5 Ultra (`391D:1A2B`, `#1855`, collection match fix, Grade C)**:
+  - `#1855` auto-collected Windows HID descriptor showed `391D:1A2B` exposes its unique `FFFF:0002` 65-byte Feature Report `0x00` collection on `MI_02` (without a `ColNN` suffix), which `vgn_ry_ms.matches_collection()` previously skipped because it required `interface_number == 1` and `&mi_01&col01`.
+  - Updated `vgn_ry_ms.matches_collection()` to accept `391D:1A2B` on `interface_number == 2` with matching `vid_391d&pid_1a2b(?:&rev_....)?&mi_02(?:&col01)?` while keeping strict interface/path consistency, `FFFF:0002` uniqueness, `pnp:usb` parent check, and `feature_report_sizes == {"0": 65}` proof.
+- **Razer BlackShark V3 Pro PS (`1532:101B`, `#1892`, Grade C)**:
+  - Cross-verified between `cunningorb/windows-headset-control` (MIT, `crates/headset-device/src/select.rs` `SUPPORTED_PRODUCT_IDS = &[0x101B]` and `crates/headset-protocol/src/param.rs` `0x21` battery frame) and `#1892` Windows HID descriptor (`MI_05` `FF14:0001` 64B Input/Output Report `0x02`).
+  - Added `1532:101B` to `engine/families/builtin/razer_blackshark_v3.json` (passive listen first + 60s-throttled read-only `0x21` query), `_RECEIVER_PARENTS` in `engine/families/__init__.py`, and the BlackShark V3 exclusion tuple in `engine/providers/razer.py`.
