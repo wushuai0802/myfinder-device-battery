@@ -30,10 +30,11 @@ from . import hidlist
 from .base import DeviceStatus, Provider
 
 VID = 0x35BB
-WIRELESS_PIDS = frozenset({0xA00B, 0xA228, 0xA23F})
+WIRELESS_PIDS = frozenset({0xA00B, 0xA226, 0xA228, 0xA23F})
 WIRED_PIDS = frozenset({0xA211, 0xA229, 0xA23E})
 PIDS: Dict[int, str] = {
     0xA00B: "HECATE G5 Max",
+    0xA226: "HECATE G3 Max",
     0xA228: "HECATE G5 Max 底座版",
     0xA23F: "HECATE G5 Max V2",
     0xA211: "HECATE G5 Max",
