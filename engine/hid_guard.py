@@ -21,6 +21,7 @@ from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from enum import IntEnum
 import logging
 import sys
 import threading
@@ -64,6 +65,81 @@ FrameCheck = Callable[[bytes], Optional[str]]
 AllowedPathsArg = Union[None, object, Iterable[Union[str, bytes]]]
 
 
+class WriteTier(IntEnum):
+    """Tiered HID write gate classification (calibrated 2026-12-05).
+
+    - TIER_0_FORBIDDEN: factory reset, pairing/unpairing, firmware flash/bootloader,
+      onboard profile wipe, unverified blind writes, or silent background poll config writes.
+    - TIER_1_BATTERY_QUERY: documented single-/multi-frame read-only battery queries.
+    - TIER_2_EXPLICIT_USER_CONTROL: user-triggered non-destructive controls (e.g. hover-card
+      DPI stage switch & custom DPI value edit), strictly isolated from background poll.
+    """
+
+    TIER_0_FORBIDDEN = 0
+    TIER_1_BATTERY_QUERY = 1
+    TIER_2_EXPLICIT_USER_CONTROL = 2
+
+
+DEFAULT_USER_CONTROL_WRITE_BUDGET = 8
+MAX_USER_CONTROL_WRITE_BUDGET = 16
+DPI_MIN_SAFE = 100
+DPI_MAX_SAFE = 20000
+DPI_DEFAULT_STEP = 50
+
+
+def validate_dpi_value(
+    dpi: object,
+    *,
+    min_dpi: int = DPI_MIN_SAFE,
+    max_dpi: int = DPI_MAX_SAFE,
+    step_dpi: int = DPI_DEFAULT_STEP,
+) -> Tuple[Optional[int], bool, Optional[str]]:
+    """Validate and snap a user-requested DPI value within safe hardware bounds.
+
+    Returns `(aligned_dpi, step_adjusted, error_code)`:
+    - Out-of-range or non-integer values return `(None, False, "dpi_out_of_range")`.
+    - Values within `[min_dpi, max_dpi]` not aligned to `step_dpi` are snapped to the
+      nearest legal step inside `[min_dpi, max_dpi]` and return `(aligned, True, "dpi_step_adjusted")`.
+    - Exact legal values return `(dpi, False, None)`.
+    """
+    if (isinstance(dpi, bool) or not isinstance(dpi, int)
+            or isinstance(min_dpi, bool) or not isinstance(min_dpi, int)
+            or isinstance(max_dpi, bool) or not isinstance(max_dpi, int)
+            or isinstance(step_dpi, bool) or not isinstance(step_dpi, int)
+            or step_dpi <= 0 or min_dpi <= 0 or min_dpi > max_dpi):
+        return None, False, "dpi_out_of_range"
+    if dpi < min_dpi or dpi > max_dpi:
+        return None, False, "dpi_out_of_range"
+    if step_dpi == 1 or (dpi - min_dpi) % step_dpi == 0:
+        return dpi, False, None
+    offset = dpi - min_dpi
+    steps = round(offset / step_dpi)
+    aligned = min_dpi + steps * step_dpi
+    if aligned > max_dpi:
+        aligned = min_dpi + ((max_dpi - min_dpi) // step_dpi) * step_dpi
+    if aligned < min_dpi:
+        aligned = min_dpi
+    return aligned, aligned != dpi, ("dpi_step_adjusted" if aligned != dpi else None)
+
+
+def _chain_validators(
+    primary: Optional[FrameCheck],
+    secondary: Optional[FrameCheck],
+) -> Optional[FrameCheck]:
+    if primary is None:
+        return secondary
+    if secondary is None:
+        return primary
+
+    def _combined(frame: bytes) -> Optional[str]:
+        reason = primary(frame)
+        if reason:
+            return reason
+        return secondary(frame)
+
+    return _combined
+
+
 @dataclass(frozen=True)
 class WritePolicy:
     provider: str = ""
@@ -75,6 +151,8 @@ class WritePolicy:
     write_validator: Optional[FrameCheck] = None
     feature_validator: Optional[FrameCheck] = None
     max_writes_per_scope: Optional[int] = None
+    tier: WriteTier = WriteTier.TIER_1_BATTERY_QUERY
+    explicit_user_control: bool = False
 
 
 _UNSCOPED_DENY_POLICY = WritePolicy(
@@ -82,6 +160,8 @@ _UNSCOPED_DENY_POLICY = WritePolicy(
     read_only=True,
     allowed_paths=frozenset(),
     allow_any_path=False,
+    tier=WriteTier.TIER_0_FORBIDDEN,
+    explicit_user_control=False,
 )
 
 
@@ -257,6 +337,20 @@ _EIGHTBITDO_FORBID_FEATURE = _forbid_feature_write("8BitDo")
 _FLYDIGI_FORBID_FEATURE = _forbid_feature_write("Flydigi")
 _ATK_MERCURY_FORBID_WRITE = _forbid_output_write("ATK Mercury")
 _VGN_ZHOU_FORBID_FEATURE = _forbid_feature_write("VGN ZHOU")
+_NUT75_FORBID_FEATURE = _forbid_feature_write("WEIKAV/Sonix FEF9")
+_NUT75_ALLOWED_WRITES: FrozenSet[bytes] = frozenset({
+    bytes.fromhex("00 AA 10 30 00 00 00 01").ljust(65, b"\x00"),
+    bytes.fromhex("00 AA 10 38 00 00 00 01").ljust(65, b"\x00"),
+    bytes.fromhex("00 AA 10 18 00 00 00 00").ljust(33, b"\x00"),
+    bytes.fromhex("00 AA 10 18 18 00 00 00").ljust(33, b"\x00"),
+    bytes.fromhex("00 AA 10 08 30 00 00 01").ljust(33, b"\x00"),
+})
+
+
+def _weikav_nut75_write_validator(frame: bytes) -> Optional[str]:
+    if frame not in _NUT75_ALLOWED_WRITES:
+        return "WEIKAV/Sonix FEF9 non-readonly command forbidden (allowlist: 33B/65B AA 10 device-info)"
+    return None
 
 _ATK_MERCURY_ALLOWED_FEATURES: FrozenSet[bytes] = frozenset({
     bytes((0xAA, 0x01)) + bytes(62),
@@ -357,6 +451,8 @@ def policy_for(
             allowed_paths=paths,
             allow_any_path=allow_any,
             max_writes_per_scope=max_writes_per_scope,
+            tier=WriteTier.TIER_0_FORBIDDEN,
+            explicit_user_control=False,
         )
     if name == "mchose":
         return WritePolicy(
@@ -513,6 +609,16 @@ def policy_for(
             feature_validator=_VGN_ZHOU_FORBID_FEATURE,
             max_writes_per_scope=max_writes_per_scope,
         )
+    if name == "weikav_nut75":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_weikav_nut75_write_validator,
+            feature_validator=_NUT75_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
     known = _known_registered_providers()
     if name not in known:
         # Fail-closed: unknown/unregistered provider names are read-only by default.
@@ -522,6 +628,8 @@ def policy_for(
             allowed_paths=paths,
             allow_any_path=allow_any,
             max_writes_per_scope=max_writes_per_scope,
+            tier=WriteTier.TIER_0_FORBIDDEN,
+            explicit_user_control=False,
         )
     return WritePolicy(
         provider=name,
@@ -529,6 +637,8 @@ def policy_for(
         allowed_paths=paths,
         allow_any_path=allow_any,
         max_writes_per_scope=max_writes_per_scope,
+        tier=WriteTier.TIER_2_EXPLICIT_USER_CONTROL if allow_dpi_write else WriteTier.TIER_1_BATTERY_QUERY,
+        explicit_user_control=bool(allow_dpi_write),
     )
 
 
@@ -758,21 +868,7 @@ def open_device(
 
 
 @contextmanager
-def guard_hid_context(
-    provider: str,
-    *,
-    allowed_paths: AllowedPathsArg = None,
-    allow_dpi_write: bool = False,
-    max_writes_per_scope: Optional[int] = None,
-    strict: bool = False,
-):
-    """Enforce GuardedHidDevice for all hid.device() / hid.Device() calls within this context."""
-    pol = policy_for(
-        provider,
-        allowed_paths=allowed_paths,
-        allow_dpi_write=allow_dpi_write,
-        max_writes_per_scope=max_writes_per_scope,
-    )
+def _install_policy_context(pol: WritePolicy, *, strict: bool = False):
     budget = _WriteBudgetCounter()
     hid_mod = _resolve_hid_module(auto_import=True)
     had_hid_on_entry = hid_mod is not None
@@ -833,3 +929,84 @@ def guard_hid_context(
                         ):
                             rec.hid_mod.Device = rec.orig_Device
                         _installed_mods.pop(mod_key, None)
+
+
+@contextmanager
+def guard_hid_context(
+    provider: str,
+    *,
+    allowed_paths: AllowedPathsArg = None,
+    allow_dpi_write: bool = False,
+    max_writes_per_scope: Optional[int] = None,
+    strict: bool = False,
+):
+    """Enforce GuardedHidDevice for all hid.device() / hid.Device() calls within this context."""
+    pol = policy_for(
+        provider,
+        allowed_paths=allowed_paths,
+        allow_dpi_write=allow_dpi_write,
+        max_writes_per_scope=max_writes_per_scope,
+    )
+    with _install_policy_context(pol, strict=strict) as active_pol:
+        yield active_pol
+
+
+@contextmanager
+def explicit_user_control_context(
+    provider: str,
+    *,
+    allowed_paths: AllowedPathsArg,
+    max_writes_per_scope: int = DEFAULT_USER_CONTROL_WRITE_BUDGET,
+    write_validator: Optional[FrameCheck] = None,
+    feature_validator: Optional[FrameCheck] = None,
+    strict: bool = False,
+):
+    """Tier-2 explicit user-control write lane, physically isolated from background poll.
+
+    Enforces:
+    1. Cannot be entered while a background Tier-1 poll context is active on this task/thread.
+    2. Passive read-only and unregistered providers are always rejected (fail-closed).
+    3. Concrete non-empty target `allowed_paths` are required (no wildcard opens).
+    4. Bounded per-click write budget (`1 <= max_writes_per_scope <= MAX_USER_CONTROL_WRITE_BUDGET`).
+    5. All Tier-0 provider hard blocks remain enforced ahead of any caller validator.
+    """
+    current = active_policy()
+    if current is not None and not current.explicit_user_control:
+        raise HidWriteBlockedError(
+            f"[{provider or 'unknown'}] explicit_user_control lane forbidden inside background poll"
+        )
+    if (isinstance(max_writes_per_scope, bool)
+            or not isinstance(max_writes_per_scope, int)
+            or not 1 <= max_writes_per_scope <= MAX_USER_CONTROL_WRITE_BUDGET):
+        raise HidWriteBlockedError(
+            f"[{provider or 'unknown'}] explicit_user_control requires bounded write budget (1..{MAX_USER_CONTROL_WRITE_BUDGET})"
+        )
+    if allowed_paths is UNRESTRICTED_PATHS:
+        raise HidWriteBlockedError(
+            f"[{provider or 'unknown'}] explicit_user_control requires concrete target allowed_paths"
+        )
+    base = policy_for(
+        provider,
+        allowed_paths=allowed_paths,
+        allow_dpi_write=True,
+        max_writes_per_scope=max_writes_per_scope,
+    )
+    if base.read_only or not base.allowed_paths:
+        raise HidWriteBlockedError(
+            f"[{provider or 'unknown'}] explicit_user_control denied: unregistered/passive provider or empty target paths"
+        )
+    pol = WritePolicy(
+        provider=base.provider,
+        read_only=False,
+        allowed_paths=base.allowed_paths,
+        allow_any_path=False,
+        blocked_writes=base.blocked_writes,
+        blocked_features=base.blocked_features,
+        write_validator=_chain_validators(base.write_validator, write_validator),
+        feature_validator=_chain_validators(base.feature_validator, feature_validator),
+        max_writes_per_scope=max_writes_per_scope,
+        tier=WriteTier.TIER_2_EXPLICIT_USER_CONTROL,
+        explicit_user_control=True,
+    )
+    with _install_policy_context(pol, strict=strict) as active_pol:
+        yield active_pol

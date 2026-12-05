@@ -42,8 +42,10 @@ COLLECTIONS = {
 # See upstream-protocols.md; the added model has a narrower prefix below.
 MODELS = {
     0xFA60: frozenset((0x07, 0x76, 0x77, 0x78, 0x79, 0x8E, 0xE8)),
-    0xFA65: frozenset((0x71, 0x74, 0x76, 0x77, 0x78, 0x79, 0x90)),
+    0xFA65: frozenset((0x71, 0x73, 0x74, 0x76, 0x77, 0x78, 0x79, 0x90)),
 }
+# Models on 1D57:FA65 where reconnect can emit a lone unconfirmed 100% spike on state 0x01.
+FA65_SPIKE_GUARD_MODELS = frozenset((0x73, 0x74))
 UNNUMBERED_FA60_MODELS = frozenset((M800_MINI_MODEL, 0x8E, 0x95))
 INPUT_ID = 0x03
 READ_WINDOW_MS = 1500
@@ -65,10 +67,39 @@ def parse_battery(raw, pid):
     # existing 40/41 and state rules. This is not evidence of charging state.
     if raw[1] == 0x8E and (raw[2], raw[3]) != (0x40, 0x01):
         return None
-    # Only the 41/01 prefix was captured for FA65 model 0x74 (#1919 Inphic KP 8K).
-    if raw[1] == 0x74 and (raw[2], raw[3]) != (0x41, 0x01):
+    # Only the 41/01 prefix was captured for FA65 models 0x73/0x74 (#1919 Inphic KP 8K / IN10R MAX).
+    if raw[1] in FA65_SPIKE_GUARD_MODELS and (raw[2], raw[3]) != (0x41, 0x01):
         return None
     return raw[4]
+
+
+def confirm_readings(readings, *, guard_lone_100=False):
+    """Select a reading from drained frames while suppressing lone fake-100% spikes.
+
+    Clean-room adaptation of BatteryHub v2.6 (GPL-3.0, attackshark.rs):
+    - If multiple frames arrived and a trailing lone 100% (state 0x01) disagrees with
+      an earlier consecutive confirmed pair, prefer the newest consecutive confirmed pair.
+    - When `guard_lone_100` is enabled for models prone to reconnect 100% spikes,
+      a single unconfirmed `(100, ..., state=0x01)` frame returns `None` until confirmed
+      by a second consecutive identical frame.
+    Each item is `(level, model, charging, charging_known, state)`.
+    """
+    if not readings:
+        return None
+    if len(readings) == 1:
+        level, model, charging, charging_known, state = readings[0]
+        if guard_lone_100 and level == 100 and state == 0x01:
+            return None
+        return level, model, charging, charging_known
+    # Prefer the newest consecutive identical (level, model) pair when trailing frame is a lone 100% spike.
+    last = readings[-1]
+    if last[0] == 100 and last[4] == 0x01 and (readings[-2][0], readings[-2][1]) != (last[0], last[1]):
+        for idx in range(len(readings) - 2, 0, -1):
+            if (readings[idx][0], readings[idx][1]) == (readings[idx - 1][0], readings[idx - 1][1]):
+                return readings[idx][:4]
+        if guard_lone_100:
+            return readings[-2][:4]
+    return last[:4]
 
 
 def parse_legacy_battery(raw):
@@ -136,6 +167,7 @@ class Fa6xPassiveProvider(Provider):
         self._last = {}
         self._paths = {}
         self._handles = {}
+        self._pending_100 = {}
 
     def _pick(self, infos):
         companions = [d for d in infos
@@ -250,12 +282,12 @@ class Fa6xPassiveProvider(Provider):
         unnumbered = variant in ("unnumbered_8e", "wired_fa2a_2a", "sc680_8k_unnumbered")
         expected_length = 5 if unnumbered else info["input_report_sizes"]["3"]
         deadline = time.monotonic() + READ_WINDOW_MS / 1000
-        newest = None
+        readings = []
         for index in range(MAX_DRAIN):
             remaining_ms = min(READ_WINDOW_MS, int((deadline - time.monotonic()) * 1000))
             if remaining_ms <= 0:
                 break
-            waiting = newly_opened and newest is None
+            waiting = newly_opened and not readings
             if waiting and index >= MAX_READS:
                 break
             raw = dev.read(info["input_report_length"], remaining_ms if waiting else DRAIN_TIMEOUT_MS)
@@ -266,12 +298,12 @@ class Fa6xPassiveProvider(Provider):
             if variant == "wired_fa2a_2a":
                 parsed = parse_wired_fa2a_battery(raw)
                 if parsed is not None:
-                    newest = (parsed, M800_MINI_MODEL, True, True)
+                    readings.append((parsed, M800_MINI_MODEL, True, True, raw[3]))
                 continue
             if variant in ("sc680_8k", "sc680_8k_unnumbered"):
                 parsed = parse_sc680_8k_battery(raw)
                 if parsed is not None:
-                    newest = (parsed, SC680_8K_MODEL, False, False)
+                    readings.append((parsed, SC680_8K_MODEL, False, False, raw[3]))
                 continue
             if variant == "unnumbered_8e":
                 parsed = parse_unnumbered_8e_battery(raw)
@@ -279,7 +311,25 @@ class Fa6xPassiveProvider(Provider):
                 parsed = (parse_legacy_battery(raw) if variant == "legacy_in10"
                           else parse_battery(raw, info["product_id"]))
             if parsed is not None:
-                newest = (parsed, raw[1], False, False)
+                readings.append((parsed, raw[1], False, False, raw[3]))
+        physical = info.get("physical_id", "")
+        guard_lone_100 = (
+            info.get("product_id") == 0xFA65
+            and variant not in ("legacy_in10", "sc680_8k", "sc680_8k_unnumbered")
+            and bool(readings)
+            and readings[-1][1] in FA65_SPIKE_GUARD_MODELS
+        )
+        newest = confirm_readings(readings, guard_lone_100=guard_lone_100)
+        if newest is None and guard_lone_100 and len(readings) == 1:
+            model = readings[0][1]
+            if self._pending_100.get(physical) == model:
+                newest = readings[0][:4]
+            else:
+                self._pending_100[physical] = model
+                self._diag.append("fa65 first-frame 100% held pending second confirming frame")
+                return None
+        elif newest is not None:
+            self._pending_100.pop(physical, None)
         if newest is None:
             self._diag.append("no battery notification; no new measurement")
         return newest
@@ -386,6 +436,7 @@ class Fa6xPassiveProvider(Provider):
                     result.append(self._historical(self._last[physical]))
             else:
                 self._last.pop(physical, None)
+                self._pending_100.pop(physical, None)
                 del self._paths[physical]
         for physical in [p for p in self._handles if p not in groups]:
             self._release(physical)

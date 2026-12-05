@@ -32,6 +32,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+from rate_gate import ReceiverRateGate
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -196,9 +197,10 @@ def parse_customer_get(frame: bytes, cmd: int) -> Optional[bytes]:
 class BarracudaXProvider(Provider):
     name = "barracuda_x"
 
-    def __init__(self):
+    def __init__(self, *, rate_gate: Optional[ReceiverRateGate] = None):
         self._diag: List[str] = []
         self._seq = 0
+        self._gate = rate_gate if rate_gate is not None else ReceiverRateGate()
 
     def _next_seq(self) -> int:
         self._seq = self._seq % 127 + 1
@@ -239,22 +241,49 @@ class BarracudaXProvider(Provider):
                     + ": nothing sent"
                 )
                 continue
-            reading = self._query(info["path"])
-            if reading is None:
+            allowed, cached = self._gate.should_query(physical)
+            if not allowed:
+                self._diag.append("Barracuda X rate-gated; reusing cached state")
+                if cached is not None:
+                    results.append(cached)
                 continue
-            level, charging, charging_known = reading
-            results.append(DeviceStatus(
-                key=f"{self.name}:{physical}",
-                name=PIDS[pid],
-                kind="headset",
-                source=self.name,
-                physical_id=physical,
-                level=level,
-                charging=charging,
-                charging_known=charging_known,
-                online=True,
-                verification_level="C",
-            ))
+            reading = self._query(info["path"])
+            fresh = None
+            if reading is not None:
+                level, charging, charging_known = reading
+                fresh = DeviceStatus(
+                    key=f"{self.name}:{physical}",
+                    name=PIDS[pid],
+                    kind="headset",
+                    source=self.name,
+                    physical_id=physical,
+                    level=level,
+                    charging=charging,
+                    charging_known=charging_known,
+                    online=True,
+                    verification_level="C",
+                )
+            off = (
+                DeviceStatus(
+                    key=f"{self.name}:{physical}",
+                    name=PIDS[pid],
+                    kind="headset",
+                    source=self.name,
+                    physical_id=physical,
+                    level=None,
+                    charging=False,
+                    charging_known=False,
+                    online=False,
+                    connection_known=True,
+                    level_unavailable=True,
+                    verification_level="C",
+                )
+                if self._gate.has_good_reading(physical)
+                else None
+            )
+            shown = self._gate.record_result(physical, fresh, off=off)
+            if shown is not None:
+                results.append(shown)
         return results
 
     def _send_ys_command(self, dev, payload: bytes) -> bool:
