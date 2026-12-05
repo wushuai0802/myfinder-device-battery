@@ -56,7 +56,7 @@ namespace AtkBatteryTray {
         }
 
         internal static string SymbolForKind(string kind) {
-            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad") return kind;
+            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad" || kind == "earbuds" || kind == "phone") return kind;
             return "power";
         }
 
@@ -161,10 +161,15 @@ namespace AtkBatteryTray {
         internal bool PinnedTray;
         internal bool CanStopFamily;
         internal bool HasWritableDpi;
+        internal bool CanEditDpiValue;
+        internal int DpiMin = 100;
+        internal int DpiMax = 20000;
+        internal int DpiStep = 50;
         internal int[] DpiStages;
         internal int ActiveDpiIndex;
         internal int? CurrentDpi;
         internal string DpiTargetToken;
+        internal WirelessBudsInfo Buds;
         internal bool IsNativeMouse;
         internal bool IsNativeHeadset;
         internal bool IsAudioOnly;
@@ -4336,7 +4341,7 @@ namespace AtkBatteryTray {
             }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
             }
             sb.Append(pref.SuggestDuplicateMerge).Append('|').Append(pref.ManualMergedPairs != null ? pref.ManualMergedPairs.Count : 0).Append('|').Append(pref.DismissedMergePromptKeys != null ? pref.DismissedMergePromptKeys.Count : 0).Append('|');
             if (pref.GamepadVibrationAlert != null) {
@@ -4481,11 +4486,18 @@ namespace AtkBatteryTray {
                         item.VerificationText += " · 硬件按档位/电压估算";
                     }
                     item.CanStopFamily = dev.CanDisable;
+                    item.Buds = dev.Buds;
                     if (pref.DpiControlEnabled && dev.Dpi != null && dev.Dpi.Supported && dev.Dpi.Stages != null && dev.Dpi.Stages.Length > 0) {
                         item.DpiStages = dev.Dpi.Stages;
                         item.CurrentDpi = dev.Dpi.Current;
-                        item.ActiveDpiIndex = dev.Dpi.Current.HasValue ? Array.IndexOf(dev.Dpi.Stages, dev.Dpi.Current.Value) : -1;
+                        item.ActiveDpiIndex = dev.Dpi.ActiveStageIndex.HasValue
+                            ? dev.Dpi.ActiveStageIndex.Value
+                            : (dev.Dpi.Current.HasValue ? Array.IndexOf(dev.Dpi.Stages, dev.Dpi.Current.Value) : -1);
                         item.HasWritableDpi = owner.CanSetWirelessDpi(dev.Id, dev.Dpi.TargetToken);
+                        item.CanEditDpiValue = owner.CanEditWirelessDpiValue(dev.Id, dev.Dpi.TargetToken);
+                        item.DpiMin = dev.Dpi.EffectiveMinDpi;
+                        item.DpiMax = dev.Dpi.EffectiveMaxDpi;
+                        item.DpiStep = dev.Dpi.EffectiveStepDpi;
                         item.DpiTargetToken = dev.Dpi.TargetToken;
                     }
                 } else {
@@ -5810,6 +5822,9 @@ namespace AtkBatteryTray {
             layoutHero();
 
             var rows = new List<Control>();
+            if (item.Buds != null && item.Buds.HasAnyReading) {
+                rows.Add(CreateTwsBudsSection(item.Buds));
+            }
             if (item.Capability == DeviceBatteryCapability.Supported) {
                 rows.Add(CreateBatteryHistorySection(item, estimate, effectiveThresh));
             }
@@ -5847,7 +5862,29 @@ namespace AtkBatteryTray {
                     else owner.SelectWirelessDpi(item.Key, item.DpiTargetToken, item.DpiStages[idx]);
                     ShowNotice("已请求切换 DPI 至 " + item.DpiStages[idx]);
                 });
-                rows.Add(CreateSettingRow("DPI 档位", item.HasWritableDpi ? "点击切换板载档位" : "当前仅支持读取 DPI", dpiCtrl, true, false, 96));
+                Control dpiRightCtrl = dpiCtrl;
+                string dpiHint = item.CanEditDpiValue
+                    ? "点击切档；点「改值」或右键悬浮卡芯片可自定义修改 (" + item.DpiMin + "–" + item.DpiMax + ")"
+                    : (item.HasWritableDpi ? "点击切换板载档位" : "当前仅支持读取 DPI");
+                if (item.CanEditDpiValue) {
+                    var wrap = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty };
+                    var editBtn = CreateActionButton("改值", delegate {
+                        var anchor = dpiCtrl.RectangleToScreen(dpiCtrl.ClientRectangle);
+                        int curVal = item.CurrentDpi ?? item.DpiStages[Math.Max(0, item.ActiveDpiIndex)];
+                        int? stageIdx = item.ActiveDpiIndex >= 0 ? (int?)item.ActiveDpiIndex : null;
+                        var pop = new InlineDpiEditPopup(anchor, curVal, item.DpiMin, item.DpiMax, item.DpiStep, dark, uiScale, delegate(int val, bool snapped) {
+                            owner.EditWirelessDpiValue(item.Key, item.DpiTargetToken, val, stageIdx);
+                            ShowNotice(snapped ? ("已对齐并请求设置 DPI 至 " + val) : ("已请求设置 DPI 至 " + val));
+                        }, null);
+                        pop.Show(this);
+                    });
+                    editBtn.Name = "EditCustomDpiButton";
+                    editBtn.Margin = Sp(6, 0, 0, 0);
+                    wrap.Controls.Add(dpiCtrl);
+                    wrap.Controls.Add(editBtn);
+                    dpiRightCtrl = wrap;
+                }
+                rows.Add(CreateSettingRow("DPI 档位", dpiHint, dpiRightCtrl, true, false, 96));
             }
 
             if (item.CanHide) {
@@ -5992,6 +6029,55 @@ namespace AtkBatteryTray {
             for (int i = rows.Count - 1; i >= 0; i--) card.Controls.Add(rows[i]);
             card.Controls.Add(hero);
             return card;
+        }
+
+        Control CreateTwsBudsSection(WirelessBudsInfo buds) {
+            var panel = new TableLayoutPanel {
+                Name = "TwsBudsTriplePanel",
+                Dock = DockStyle.Top,
+                ColumnCount = 3,
+                RowCount = 1,
+                Height = S(78),
+                BackColor = palette.Card,
+                Padding = Sp(0, 8, 0, 8),
+                Margin = Padding.Empty
+            };
+            for (int c = 0; c < 3; c++) panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333f));
+            panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            Func<string, int?, bool, bool, Control> makeTile = delegate(string label, int? pct, bool chg, bool inCase) {
+                var tile = new Panel { Dock = DockStyle.Fill, BackColor = palette.RaisedSurface, Margin = Sp(4, 0, 4, 0) };
+                tile.Paint += delegate(object sender, PaintEventArgs e) {
+                    var g = e.Graphics;
+                    g.Clear(palette.Card);
+                    float sc = uiScale;
+                    var st = g.Save();
+                    g.ScaleTransform(sc, sc);
+                    try {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                        float lw = tile.Width / sc, lh = tile.Height / sc;
+                        var rect = new RectangleF(0.5f, 0.5f, Math.Max(10f, lw - 1f), Math.Max(10f, lh - 1f));
+                        CompactRenderer.Fill(g, rect, palette.RaisedSurface, 8f);
+                        bool dimmed = !pct.HasValue || inCase;
+                        Color fgCol = dimmed ? secondary : palette.Foreground;
+                        Color accentCol = !pct.HasValue ? palette.Muted : (chg ? ThemePalette.LevelColor(100, dark) : (inCase ? secondary : ThemePalette.LevelColor(pct, dark)));
+                        string stateTag = chg ? " ⚡充电" : (inCase ? " · 入盒" : (!pct.HasValue ? " · 离线" : ""));
+                        CompactRenderer.DrawLabel(g, label + stateTag, new RectangleF(8f, 6f, lw - 16f, 16f), 11f, false, dimmed ? secondary : palette.Muted, StringAlignment.Near);
+                        CompactRenderer.DrawLabel(g, pct.HasValue ? (pct.Value + "%") : "--", new RectangleF(8f, 22f, lw - 16f, 24f), 17f, true, fgCol, StringAlignment.Near);
+                        var bar = new RectangleF(8f, lh - 10f, Math.Max(12f, lw - 16f), 3.5f);
+                        CompactRenderer.Fill(g, bar, palette.Track, 1.75f);
+                        if (pct.HasValue && pct.Value > 0) {
+                            float fw = bar.Width * Math.Max(0, Math.Min(100, pct.Value)) / 100f;
+                            if (fw > 1f) CompactRenderer.Fill(g, new RectangleF(bar.X, bar.Y, fw, bar.Height), accentCol, 1.75f);
+                        }
+                    } finally { g.Restore(st); }
+                };
+                return tile;
+            };
+            panel.Controls.Add(makeTile("左耳 L", buds.Left, buds.LeftCharging, buds.LeftInCase), 0, 0);
+            panel.Controls.Add(makeTile("右耳 R", buds.Right, buds.RightCharging, buds.RightInCase), 1, 0);
+            panel.Controls.Add(makeTile("充电盒", buds.Case, buds.CaseCharging, false), 2, 0);
+            return panel;
         }
 
         Control CreateBatteryHistorySection(ControlCenterDeviceItem item, BatteryRuntimeSummary estimate, int warningThreshold) {
@@ -6488,6 +6574,15 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.AutoCrowdFallback = tbCrowdToggle.Checked; }, refreshPreview);
                 };
                 rows.Add(CreateSettingRow("拥挤自动分级退避", "任务栏空间紧张时自动从常规 → 上下窄版 → 极简微环 → 隐藏并回落托盘图标，空出后自动恢复", tbCrowdToggle, true));
+
+                string[] tbBudKeys = { "inline", "stacked", "lowest" };
+                string curBudMode = TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(tb.EarbudsDisplayMode);
+                int tbBudIdx = Math.Max(0, Array.IndexOf(tbBudKeys, curBudMode));
+                var tbBudSeg = CreateSegmentedChoices(new[] { "单行 L/R", "上下两行", "仅显较低值" }, tbBudIdx, delegate(int idx) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.EarbudsDisplayMode = tbBudKeys[idx]; }, refreshPreview);
+                });
+                tbBudSeg.Name = "TaskbarEarbudsModeSegments";
+                rows.Add(CreateSettingRow("真无线双耳排版", "AirPods / TWS 双耳在任务栏的显示方式；入盒或离线单耳自动置灰", tbBudSeg, true));
 
                 string[] tbScaleKeys = { "standard", "large" };
                 int tbScaleIdx = String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(tb.ScaleMode), "large", StringComparison.Ordinal) ? 1 : 0;
@@ -7818,7 +7913,7 @@ namespace AtkBatteryTray {
                 UpdatePreference(delegate(AudioBindings p) { p.DpiControlEnabled = next; });
                 ShowNotice(next ? "已开启鼠标 DPI 切换" : "已关闭鼠标 DPI 切换，不再发送 DPI 修改指令");
             };
-            var dpiControlRow = CreateSettingRow("鼠标 DPI 切换", "关闭后隐藏主面板、控制中心与桌面小组件中的 DPI 档位条，且不发送任何 DPI 修改指令", dpiControlToggle, true);
+            var dpiControlRow = CreateSettingRow("悬浮卡显示并允许调节鼠标 DPI", "关闭后隐藏悬浮卡、控制中心与桌面小组件中的 DPI 档位条，且不再向鼠标查询或发送 DPI 修改指令", dpiControlToggle, true);
             dpiControlRow.Name = "DpiControlSettingRow";
             genRows.Add(dpiControlRow);
 

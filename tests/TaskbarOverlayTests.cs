@@ -1074,6 +1074,41 @@ static class TaskbarOverlayTests {
         Check(secOrder != null && secOrder.Count == 2 && secOrder[0] == "k1", "secondary monitor retains independent DeviceOrder");
     }
 
+    static void TwsEarbudsAndPhoneRendering() {
+        var b = new AudioBindings();
+        Check(b.TaskbarOverlay.EarbudsDisplayMode == "inline", "EarbudsDisplayMode defaults inline");
+        b.TaskbarOverlay.EarbudsDisplayMode = "stacked";
+        string p = Path.Combine(output, "taskbar-earbuds-mode.json");
+        DeviceSettings.SaveBindings(p, b);
+        Check(DeviceSettings.LoadBindings(p).TaskbarOverlay.EarbudsDisplayMode == "stacked", "EarbudsDisplayMode roundtrips cleanly");
+
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item {
+                Id = "pods-1", Name = "AirPods Pro", Kind = "earbuds", Percent = 75, Fresh = true,
+                Buds = new WirelessBudsInfo { Left = 80, Right = 75, Case = 92, LeftInCase = true, RightCharging = true, CaseCharging = true }
+            },
+            new TaskbarOverlayRenderer.Item { Id = "phone-1", Name = "Phone", Kind = "phone", Percent = 64, Fresh = true }
+        };
+        var ctrl = new MicroAnimationController();
+        ctrl.ResetImmediate(items, "native", true, "standard", "inline");
+        float inlineW = ctrl.CurrentPillWidth;
+        ctrl.ResetImmediate(items, "native", true, "standard", "lowest");
+        float lowestW = ctrl.CurrentPillWidth;
+        Check(inlineW > lowestW, "inline L/R earbuds mode allocates wider slot than single-value lowest mode");
+
+        using (var bmp = new Bitmap(260, 48))
+        using (var g = Graphics.FromImage(bmp)) {
+            var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30));
+            foreach (string mode in new[] { "inline", "stacked", "lowest" }) {
+                ctrl.ResetImmediate(items, "native", true, "standard", mode);
+                ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, ctrl.CurrentPillWidth, 28f), "native", "neutral", true, sample, "auto_blend", 100, 0.0, 0f, 0f, null, null, "standard", mode);
+            }
+            CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind("earbuds"), new RectangleF(4, 4, 16, 16), Color.White);
+            CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind("phone"), new RectangleF(24, 4, 16, 16), Color.White);
+        }
+        checks++;
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -1089,6 +1124,7 @@ static class TaskbarOverlayTests {
         Run("Taskbar overlay 6-device capacity and narrow-space step-down", SixDeviceCapacityAndSpaceStepDown);
         Run("Taskbar overlay secondary monitor selection and primary-game resilience", SecondaryMonitorSelectionAndFullscreenResilience);
         Run("Taskbar overlay stacked narrow, crowd fallback, and independent multi-monitor", StackedNarrowAndCrowdFallbackAndMultiMonitor);
+        Run("Taskbar overlay TWS earbuds dual display and phone icon rendering", TwsEarbudsAndPhoneRendering);
         Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 

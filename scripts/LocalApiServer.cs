@@ -759,6 +759,32 @@ namespace AtkBatteryTray {
                 devSb.Append("\"online\":").Append(online ? "true" : "false").Append(",");
                 devSb.Append("\"connectionState\":\"").Append(LocalApiServer.EscapeJson(connState)).Append("\",");
                 devSb.Append("\"confirmedAtUtc\":").Append(hasBattery && bv != null && bv.ConfirmedAt != DateTime.MinValue ? "\"" + bv.ConfirmedAt.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture) + "\"" : "null");
+                // Contract B: expose read-only buds triple battery for TWS earbuds.
+                var buds = card.Buds ?? (card.Device != null ? card.Device.Buds : null);
+                if (buds != null && buds.HasAnyReading) {
+                    devSb.Append(",\"buds\":{");
+                    devSb.Append("\"left\":").Append(buds.Left.HasValue ? buds.Left.Value.ToString(CultureInfo.InvariantCulture) : "null").Append(",");
+                    devSb.Append("\"right\":").Append(buds.Right.HasValue ? buds.Right.Value.ToString(CultureInfo.InvariantCulture) : "null").Append(",");
+                    devSb.Append("\"case\":").Append(buds.Case.HasValue ? buds.Case.Value.ToString(CultureInfo.InvariantCulture) : "null").Append(",");
+                    devSb.Append("\"leftCharging\":").Append(buds.LeftCharging ? "true" : "false").Append(",");
+                    devSb.Append("\"rightCharging\":").Append(buds.RightCharging ? "true" : "false").Append(",");
+                    devSb.Append("\"caseCharging\":").Append(buds.CaseCharging ? "true" : "false").Append(",");
+                    devSb.Append("\"leftInCase\":").Append(buds.LeftInCase ? "true" : "false").Append(",");
+                    devSb.Append("\"rightInCase\":").Append(buds.RightInCase ? "true" : "false");
+                    devSb.Append("}");
+                }
+                // Contract A/B: expose strictly read-only dpi.current (NEVER expose targetToken or write methods).
+                if (pref.DpiControlEnabled) {
+                    int? curDpi = null;
+                    if (card.NativeMouse && card.Dpi != null && card.Dpi.Stages != null && card.Dpi.ActiveStage >= 0 && card.Dpi.ActiveStage < card.Dpi.Stages.Count) {
+                        curDpi = card.Dpi.Stages[card.Dpi.ActiveStage].XDpi;
+                    } else if (card.Device != null && card.Device.Dpi != null && card.Device.Dpi.Supported && card.Device.Dpi.Current.HasValue) {
+                        curDpi = card.Device.Dpi.Current.Value;
+                    }
+                    if (curDpi.HasValue && WirelessDpi.ValidValue(curDpi.Value)) {
+                        devSb.Append(",\"dpi\":{\"current\":").Append(curDpi.Value.ToString(CultureInfo.InvariantCulture)).Append("}");
+                    }
+                }
                 devSb.Append("}");
             }
             devSb.Append("]");

@@ -12,6 +12,7 @@ namespace AtkBatteryTray {
     internal sealed class PopupControl {
         public int Id;
         public int DpiValue;
+        public int StageIndex=-1;
         public int PageOffset=-1;
         public RectangleF Rect;
         public RectangleF? Viewport;
@@ -356,7 +357,9 @@ namespace AtkBatteryTray {
                     int count=WirelessLayout.DpiStageCount(card.Device);
                     for(int i=0;i<count;i++) {
                         var dpi=card.Device.Dpi;int value=dpi.Stages[i];var rect=WirelessLayout.DpiRect(card,i);
-                        rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(index,i),DpiValue=value,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=rect,Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":"设备板载DPI档位",Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});
+                        bool canEdit=dpi.CanEditCustomValue(card.Device,dpi.TargetToken);
+                        string dpiDetail=canEdit?"左键切档 · 右键或双击就地修改数值":(dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":"设备板载DPI档位");
+                        rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(index,i),DpiValue=value,StageIndex=i,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=rect,Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpiDetail,Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});
                     }
                 }
             }
@@ -387,7 +390,7 @@ namespace AtkBatteryTray {
                 }else for(int i=0;i<group.Count;i++){
                     var hit=GridLayout.Segment(group,i);
                     if(card.NativeMouse)rows.Add(new PopupControl {Id=10+i,Rect=hit,Text=card.Name+" DPI "+card.Dpi.Stages[i].XDpi+(card.Dpi.Stages[i].XDpi==card.Dpi.Stages[i].YDpi?"":"，Y "+card.Dpi.Stages[i].YDpi),DeviceKey=card.Id});
-                    else {var dpi=card.Device.Dpi;int value=dpi.Stages[i];rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(layout.All.IndexOf(card),i),DpiValue=value,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=WirelessLayout.DpiRect(card,i),Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":"设备板载DPI档位",Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});}
+                    else {var dpi=card.Device.Dpi;int value=dpi.Stages[i];bool canEdit=dpi.CanEditCustomValue(card.Device,dpi.TargetToken);string dpiDetail=canEdit?"左键切档 · 右键或双击就地修改数值":(dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":"设备板载DPI档位");rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(layout.All.IndexOf(card),i),DpiValue=value,StageIndex=i,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=WirelessLayout.DpiRect(card,i),Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpiDetail,Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});}
                 }
                 for(int i=first;i<rows.Count;i++)rows[i].Viewport=layout.Grid.Viewport;
             }

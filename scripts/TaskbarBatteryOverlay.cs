@@ -801,6 +801,7 @@ namespace AtkBatteryTray {
             internal bool Charging;
             internal bool WiredCharging;
             internal bool Low;
+            internal WirelessBudsInfo Buds;
         }
 
         internal static List<Item> CollectItems(TrayContext owner, int maxDevices) {
@@ -843,7 +844,8 @@ namespace AtkBatteryTray {
                     Fresh = fresh,
                     Charging = fresh && bv.Charging,
                     WiredCharging = fresh && bv.Charging && bv.WiredCharging,
-                    Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id))
+                    Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id)),
+                    Buds = card.Buds ?? (card.Device != null ? card.Device.Buds : null)
                 });
                 if (list.Count >= limit) break;
             }
@@ -883,7 +885,20 @@ namespace AtkBatteryTray {
             int stdItemW = showIcons ? 66 : 46;
             int stdPadX = 8;
             int stdGap = 6;
-            int stdTotalW = stdPadX * 2 + count * stdItemW + Math.Max(0, count - 1) * stdGap;
+            string ebMode = DeviceSettings.Current != null && DeviceSettings.Current.TaskbarOverlay != null
+                ? TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(DeviceSettings.Current.TaskbarOverlay.EarbudsDisplayMode)
+                : "inline";
+            int sumW = 0;
+            if (items != null && items.Count > 0) {
+                for (int i = 0; i < items.Count; i++) {
+                    var it = items[i];
+                    bool isInlineBuds = it != null && it.Kind == "earbuds" && it.Buds != null && it.Buds.HasAnyReading && ebMode == "inline";
+                    sumW += isInlineBuds ? (showIcons ? 84 : 66) : stdItemW;
+                }
+            } else {
+                sumW = stdItemW;
+            }
+            int stdTotalW = stdPadX * 2 + sumW + Math.Max(0, count - 1) * stdGap;
             return new Size(stdTotalW, 28);
         }
 
@@ -1311,7 +1326,7 @@ namespace AtkBatteryTray {
             float dt = (float)((nowMs - lastAnimMs) / 1000.0);
             lastAnimMs = nowMs;
             var cfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
-            microAnim.Step(dt, nowMs, lastEffectiveStyle, cfg.ShowIcons, out lastSpotP, out lastEventT, lastEffectiveLayoutMode);
+            microAnim.Step(dt, nowMs, lastEffectiveStyle, cfg.ShowIcons, out lastSpotP, out lastEventT, lastEffectiveLayoutMode, cfg.EarbudsDisplayMode);
             lastRenderKey = null;
             EvaluateAndRender();
             if (!microAnim.IsAnimating) {
@@ -1769,21 +1784,21 @@ namespace AtkBatteryTray {
             return desired;
         }
 
-        static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, string flatStyle, string semanticMode, string surfaceMode, int opacityPct, BackdropSample backdrop, string customBgHex, string customTextHex, string layoutMode, List<TaskbarOverlayRenderer.Item> list) {
+        static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, string flatStyle, string semanticMode, string surfaceMode, int opacityPct, BackdropSample backdrop, string customBgHex, string customTextHex, string layoutMode, string earbudsMode, List<TaskbarOverlayRenderer.Item> list) {
             var sb = new System.Text.StringBuilder();
             sb.Append(loc.X).Append(',').Append(loc.Y).Append('|')
               .Append(logicalSize.Width).Append('x').Append(logicalSize.Height).Append('|')
               .Append(Math.Round(scale * 100)).Append('|')
               .Append(dark).Append('|').Append(themeStyle ?? "").Append('|')
               .Append(showIcons).Append('|').Append(highContrast).Append('|').Append(vertical).Append('|')
-              .Append(flatStyle ?? "").Append('|').Append(layoutMode ?? "").Append('|').Append(semanticMode ?? "").Append('|')
+              .Append(flatStyle ?? "").Append('|').Append(layoutMode ?? "").Append('|').Append(earbudsMode ?? "").Append('|').Append(semanticMode ?? "").Append('|')
               .Append(surfaceMode ?? "").Append('|').Append(opacityPct).Append('|')
               .Append(customBgHex ?? "").Append('|').Append(customTextHex ?? "").Append('|')
               .Append(backdrop != null ? backdrop.AverageColor.ToArgb() : 0).Append(':').Append(backdrop != null && backdrop.IsHighVariance).Append('|');
             if (list != null) {
                 for (int i = 0; i < list.Count; i++) {
                     var it = list[i];
-                    sb.Append(it.Id ?? "").Append(':').Append(it.Kind).Append(':').Append(it.Percent.HasValue ? it.Percent.Value.ToString() : "-").Append(':').Append(it.Fresh).Append(':').Append(it.Charging).Append(';');
+                    sb.Append(it.Id ?? "").Append(':').Append(it.Kind).Append(':').Append(it.Percent.HasValue ? it.Percent.Value.ToString() : "-").Append(':').Append(it.Fresh).Append(':').Append(it.Charging).Append(':').Append(it.Buds != null ? it.Buds.Key : "").Append(';');
                 }
             }
             return sb.ToString();
@@ -1933,8 +1948,9 @@ namespace AtkBatteryTray {
             double nowMs = animClock.Elapsed.TotalMilliseconds;
             string firstId = pendingFirstAdaptedId;
             pendingFirstAdaptedId = null;
+            string ebMode = TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(cfg.EarbudsDisplayMode);
             if (!vertical) {
-                microAnim.SyncItems(items, flatStyle, cfg.ShowIcons, animateAllowed, nowMs, firstId, effectiveLayoutMode);
+                microAnim.SyncItems(items, flatStyle, cfg.ShowIcons, animateAllowed, nowMs, firstId, effectiveLayoutMode, ebMode);
                 if (animateAllowed && microAnim.IsAnimating) {
                     if (!animTimer.Enabled) {
                         lastAnimMs = nowMs;
@@ -1960,7 +1976,7 @@ namespace AtkBatteryTray {
                 animTimer.Stop();
             }
 
-            string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, items);
+            string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, items);
             if (microAnim.IsAnimating) renderKey = null;
 
             IntPtr currentHandle = IsHandleCreated ? Handle : IntPtr.Zero;
@@ -1984,7 +2000,7 @@ namespace AtkBatteryTray {
             int commitErr;
             bool committed = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
                 if (!vertical) {
-                    microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode);
+                    microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode);
                 } else {
                     TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor);
                 }

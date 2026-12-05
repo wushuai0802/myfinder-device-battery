@@ -91,7 +91,16 @@ static class LocalApiTests {
             owner.NativeMousePresent = true;
             owner.GenericReady = true;
             owner.WirelessDevices = new[] {
-                new WirelessDevice { Id = "dev-1", Name = "ROG Delta II", Kind = "headset", Transport = "2.4 GHz", Percent = 52, Fresh = true, Online = true, ConnectionState = "connected", ConfirmedAtUtc = DateTime.UtcNow.ToString("o") }
+                new WirelessDevice { Id = "dev-1", Name = "ROG Delta II", Kind = "headset", Transport = "2.4 GHz", Percent = 52, Fresh = true, Online = true, ConnectionState = "connected", ConfirmedAtUtc = DateTime.UtcNow.ToString("o") },
+                new WirelessDevice {
+                    Id = "dev-pods", Name = "AirPods Pro 2", Kind = "earbuds", Transport = "BLE", Percent = 75, Fresh = true, Online = true, ConnectionState = "connected", ConfirmedAtUtc = DateTime.UtcNow.ToString("o"),
+                    Buds = new WirelessBudsInfo { Left = 80, Right = 75, Case = 92, CaseCharging = true, LeftInCase = false, RightInCase = false }
+                },
+                new WirelessDevice { Id = "dev-phone", Name = "Phone", Kind = "phone", Transport = "手机连接", Percent = 66, Fresh = true, Online = true, ConnectionState = "connected", ConfirmedAtUtc = DateTime.UtcNow.ToString("o") },
+                new WirelessDevice {
+                    Id = "dev-mouse", Name = "Viper V3 Pro", Kind = "mouse", Provider = "razer", Transport = "2.4 GHz", Percent = 84, Fresh = true, Online = true, ConnectionState = "connected", ConfirmedAtUtc = DateTime.UtcNow.ToString("o"),
+                    Dpi = new WirelessDpi { Supported = true, CanSet = true, CanEditValue = true, Current = 1600, Stages = new[] { 800, 1600, 3200 }, TargetToken = new string('f', 64), CheckedAtUtc = DateTime.UtcNow.ToString("o") }
+                }
             };
 
             Check(!owner.LocalApiRunning, "disabled by default -> not running");
@@ -152,12 +161,19 @@ static class LocalApiTests {
 
             string snapReply = PostRpc(port, token, "{\"jsonrpc\":\"2.0\",\"id\":\"s1\",\"method\":\"getSnapshot\"}", out status);
             Check(status == 200 && snapReply.Contains("\"ROG Delta II\"") && snapReply.Contains("\"percent\":52") && !snapReply.Contains(dataDir), "getSnapshot returns live sanitized devices without file paths");
+            Check(snapReply.Contains("\"kind\":\"earbuds\"") && snapReply.Contains("\"buds\":{\"left\":80,\"right\":75,\"case\":92,\"leftCharging\":false,\"rightCharging\":false,\"caseCharging\":true,\"leftInCase\":false,\"rightInCase\":false}"), "getSnapshot exposes Contract B kind=earbuds and buds triple battery");
+            Check(snapReply.Contains("\"kind\":\"phone\""), "getSnapshot exposes Contract B kind=phone");
+            Check(snapReply.Contains("\"dpi\":{\"current\":1600}"), "getSnapshot exposes read-only dpi.current");
+            Check(!snapReply.Contains("targetToken") && !snapReply.Contains("canSet") && !snapReply.Contains("canEditValue") && !snapReply.Contains(new string('f', 64)), "getSnapshot NEVER leaks DPI targetToken or write capabilities");
 
             string listReply = PostRpc(port, token, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"listDevices\"}", out status);
-            Check(status == 200 && listReply.Contains("\"devices\":[") && listReply.Contains("\"percent\":88"), "listDevices returns native + wireless devices");
+            Check(status == 200 && listReply.Contains("\"devices\":[") && listReply.Contains("\"percent\":88") && listReply.Contains("\"buds\":") && listReply.Contains("\"dpi\":{\"current\":1600}"), "listDevices returns native + wireless + buds + read-only dpi.current");
+            Check(!listReply.Contains("targetToken") && !listReply.Contains("canEditValue"), "listDevices NEVER leaks DPI targetToken or write capabilities");
 
             // Write/unknown method blocked
             string blockedReply = PostRpc(port, token, "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"setDpi\"}", out status);
+            string blockedSnake = PostRpc(port, token, "{\"jsonrpc\":\"2.0\",\"id\":31,\"method\":\"set_dpi\"}", out status);
+            Check(status == 200 && blockedSnake.Contains("-32601"), "set_dpi RPC method strictly blocked");
             Check(status == 200 && blockedReply.Contains("-32601"), "non-whitelisted/write methods rejected with -32601");
 
             // Live SSE stream test

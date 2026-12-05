@@ -21,6 +21,7 @@ namespace AtkBatteryTray {
         internal bool Charging;
         internal bool WiredCharging;
         internal bool Low;
+        internal AtkBattery.WirelessBudsInfo Buds;
         internal bool Present = true;
         internal float Weight = 1f;
         internal float WeightVel;
@@ -303,9 +304,10 @@ namespace AtkBatteryTray {
             };
         }
 
-        internal static float ComputeContinuousPillWidth(IList<MicroAnimSlot> slots, string style, bool showIcons, string layoutMode = "standard") {
+        internal static float ComputeContinuousPillWidth(IList<MicroAnimSlot> slots, string style, bool showIcons, string layoutMode = "standard", string earbudsMode = "inline") {
             string s = NormalizeStyle(style);
             string lm = layoutMode ?? "standard";
+            string ebMode = AtkBattery.TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(earbudsMode);
             bool stacked = String.Equals(lm, "stacked", StringComparison.OrdinalIgnoreCase);
             bool ringCompact = String.Equals(lm, "ring_compact", StringComparison.OrdinalIgnoreCase);
             float itemBaseW = ringCompact ? 28f
@@ -316,15 +318,24 @@ namespace AtkBatteryTray {
             float hGap = ringCompact ? 3f : (stacked ? 4f : 6f);
             float padX = ringCompact ? 5f : (stacked ? 6f : (s == "ring" ? 11f : 9f));
             float weightSum = 0f;
+            float widthSum = 0f;
             if (slots != null) {
                 for (int i = 0; i < slots.Count; i++) {
-                    if (slots[i] != null && slots[i].Weight > 0.002f) weightSum += slots[i].Weight;
+                    var sl = slots[i];
+                    if (sl != null && sl.Weight > 0.002f) {
+                        weightSum += sl.Weight;
+                        float slotBaseW = itemBaseW;
+                        if (!ringCompact && !stacked && sl.Kind == "earbuds" && sl.Buds != null && sl.Buds.HasAnyReading && ebMode == "inline") {
+                            slotBaseW = Math.Max(itemBaseW, showIcons ? 84f : 66f);
+                        }
+                        widthSum += sl.Weight * slotBaseW;
+                    }
                 }
             }
             float minEmpty = ringCompact ? 42f : (stacked ? 48f : (showIcons ? 82f : 64f));
             if (weightSum <= 0.002f) return minEmpty;
             float continuousGaps = Math.Max(0f, weightSum - Math.Min(1f, weightSum)) * hGap;
-            return Math.Max(minEmpty, padX * 2f + weightSum * itemBaseW + continuousGaps);
+            return Math.Max(minEmpty, padX * 2f + widthSum + continuousGaps);
         }
 
         // Pure flat precision surface: zero shadows, zero glows; pixel-snapped when settled.
@@ -552,7 +563,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal void ResetImmediate(IList<TaskbarOverlayRenderer.Item> items, string style, bool showIcons, string layoutMode = "standard") {
+        internal void ResetImmediate(IList<TaskbarOverlayRenderer.Item> items, string style, bool showIcons, string layoutMode = "standard", string earbudsMode = "inline") {
             slots.Clear();
             activeEvent = MicroAnimEventType.None;
             activeTargetId = null;
@@ -570,6 +581,7 @@ namespace AtkBatteryTray {
                         Charging = it.Charging,
                         WiredCharging = it.WiredCharging,
                         Low = it.Low,
+                        Buds = it.Buds,
                         Present = true,
                         Weight = 1f,
                         WeightVel = 0f,
@@ -578,15 +590,15 @@ namespace AtkBatteryTray {
                     });
                 }
             }
-            pillWidthCur = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons, layoutMode);
+            pillWidthCur = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons, layoutMode, earbudsMode);
             pillWidthVel = 0f;
             initialized = slots.Count > 0;
         }
 
-        internal void SyncItems(IList<TaskbarOverlayRenderer.Item> items, string style, bool showIcons, bool animate, double nowMs, string firstAdaptedId = null, string layoutMode = "standard") {
+        internal void SyncItems(IList<TaskbarOverlayRenderer.Item> items, string style, bool showIcons, bool animate, double nowMs, string firstAdaptedId = null, string layoutMode = "standard", string earbudsMode = "inline") {
             if (!initialized || !animate) {
                 bool hadEmptyStartup = !initialized && (items == null || items.Count == 0);
-                ResetImmediate(items, style, showIcons, layoutMode);
+                ResetImmediate(items, style, showIcons, layoutMode, earbudsMode);
                 if (!hadEmptyStartup && animate && initialized && !String.IsNullOrEmpty(firstAdaptedId)) {
                     TriggerEvent(MicroAnimEventType.FirstAdapt, firstAdaptedId, nowMs);
                 }
@@ -622,6 +634,7 @@ namespace AtkBatteryTray {
                     s.Charging = next.Charging;
                     s.WiredCharging = next.WiredCharging;
                     s.Low = next.Low;
+                    s.Buds = next.Buds;
 
                     if (nowCharging && !wasCharging) {
                         TriggerEvent(MicroAnimEventType.Charge, s.Id, nowMs);
@@ -652,6 +665,7 @@ namespace AtkBatteryTray {
                             Charging = it.Charging,
                             WiredCharging = it.WiredCharging,
                             Low = it.Low,
+                            Buds = it.Buds,
                             Present = true,
                             Weight = 0.001f,
                             WeightVel = 0f,
@@ -674,7 +688,7 @@ namespace AtkBatteryTray {
             activeDurationMs = type == MicroAnimEventType.Charge ? 2800.0 : 2500.0;
         }
 
-        internal void Step(float dtSeconds, double nowMs, string style, bool showIcons, out float spotProgress, out float eventT, string layoutMode = "standard") {
+        internal void Step(float dtSeconds, double nowMs, string style, bool showIcons, out float spotProgress, out float eventT, string layoutMode = "standard", string earbudsMode = "inline") {
             float dt = Math.Max(0.001f, Math.Min(0.032f, dtSeconds));
             float smoothTime = MicroAnimationEngine.SmoothTimeForStyle(style);
             spotProgress = 0f;
@@ -705,7 +719,7 @@ namespace AtkBatteryTray {
                 }
             }
 
-            float normalW = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons, layoutMode);
+            float normalW = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons, layoutMode, earbudsMode);
             float spotW = activeEvent == MicroAnimEventType.FirstAdapt ? 236f : (activeEvent == MicroAnimEventType.FullCharge ? 210f : 216f);
             float targetW2 = activeEvent != MicroAnimEventType.None ? normalW + (spotW - normalW) * spotProgress : normalW;
             if (pillWidthCur <= 0f) pillWidthCur = targetW2;
@@ -726,7 +740,8 @@ namespace AtkBatteryTray {
             float eventT,
             string customBgHex = null,
             string customTextHex = null,
-            string layoutMode = "standard") {
+            string layoutMode = "standard",
+            string earbudsMode = "inline") {
             string s = MicroAnimationEngine.NormalizeStyle(style);
             string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticMode);
             SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
@@ -785,9 +800,12 @@ namespace AtkBatteryTray {
                     float cy = bounds.Y + bounds.Height / 2f + normalSlideY;
                     float topY = bounds.Y + normalSlideY;
 
+                    string ebMode = AtkBattery.TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(earbudsMode);
                     for (int i = 0; i < activeSlots.Count; i++) {
                         var d = activeSlots[i];
-                        float slotW = d.Weight * itemBaseW;
+                        bool isTwsDual = !isRingCompact && !isStacked && d.Fresh && d.Kind == "earbuds" && d.Buds != null && d.Buds.HasAnyReading && ebMode != "lowest";
+                        float curItemBaseW = (isTwsDual && ebMode == "inline") ? Math.Max(itemBaseW, showIcons ? 84f : 66f) : itemBaseW;
+                        float slotW = d.Weight * curItemBaseW;
                         float slotAlpha = MicroAnimationEngine.Clamp01(d.Alpha * normalLayerAlpha * Math.Min(1f, d.Weight * 1.45f));
                         var sem = MicroAnimationEngine.ResolveSemantics(d.Percent, d.Fresh, d.Charging, semMode, pal, !darkInk);
                         bool isCharging = d.Fresh && d.Charging;
@@ -805,7 +823,32 @@ namespace AtkBatteryTray {
                             CompactRenderer.Fill(g, new RectangleF(cursorX, topY + 3f, Math.Max(4f, slotW), Math.Max(4f, bounds.Height - 6f)), pCol, Math.Max(2f, rad - 2f));
                         }
 
-                        if (isRingCompact) {
+                        if (isTwsDual) {
+                            // Contract B: TWS dual earbud readout (inline L80 R75 or stacked two-row L / R, dimming in-case/offline buds).
+                            float tx = cursorX;
+                            float tw = curItemBaseW;
+                            if (showIcons) {
+                                CompactRenderer.DrawSymbol(g, "earbuds", new RectangleF(cursorX + 1.5f, topY + 7f, 14f, 14f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                tx = cursorX + 18f;
+                                tw = Math.Max(34f, curItemBaseW - 19f);
+                            }
+                            var buds = d.Buds;
+                            bool leftActive = buds.Left.HasValue && !buds.LeftInCase;
+                            bool rightActive = buds.Right.HasValue && !buds.RightInCase;
+                            Color leftCol = !leftActive ? pal.Muted : (buds.LeftCharging ? chInk : (hasCustomFg ? customFg : MicroAnimationEngine.ResolveSemantics(buds.Left, true, false, semMode, pal, !darkInk).Text));
+                            Color rightCol = !rightActive ? pal.Muted : (buds.RightCharging ? chInk : (hasCustomFg ? customFg : MicroAnimationEngine.ResolveSemantics(buds.Right, true, false, semMode, pal, !darkInk).Text));
+                            string lTxt = "L" + (buds.Left.HasValue ? buds.Left.Value.ToString() : "—");
+                            string rTxt = "R" + (buds.Right.HasValue ? buds.Right.Value.ToString() : "—");
+                            if (ebMode == "stacked") {
+                                CompactRenderer.DrawLabel(g, lTxt + (buds.LeftCharging ? "⚡" : ""), new RectangleF(tx, topY + 1.5f, tw, 12.5f), 9.2f, true, MicroAnimationEngine.WithAlpha(leftCol, slotAlpha), StringAlignment.Center);
+                                CompactRenderer.DrawLabel(g, rTxt + (buds.RightCharging ? "⚡" : ""), new RectangleF(tx, topY + 13.5f, tw, 12.5f), 9.2f, true, MicroAnimationEngine.WithAlpha(rightCol, slotAlpha), StringAlignment.Center);
+                            } else {
+                                float halfW = tw / 2f;
+                                CompactRenderer.DrawLabel(g, lTxt, new RectangleF(tx, topY + 2f, halfW, 18f), 10.2f, true, MicroAnimationEngine.WithAlpha(leftCol, slotAlpha), StringAlignment.Center);
+                                CompactRenderer.DrawLabel(g, rTxt, new RectangleF(tx + halfW, topY + 2f, halfW, 18f), 10.2f, true, MicroAnimationEngine.WithAlpha(rightCol, slotAlpha), StringAlignment.Center);
+                                MicroAnimationEngine.DrawFlatBarWithMotes(g, tx + 2f, topY + 22f, Math.Max(16f, tw - 4f), 2.0f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                            }
+                        } else if (isRingCompact) {
                             float rCx = cursorX + itemBaseW / 2f;
                             MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 10.0f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                             string shortPct = isSleeping ? "—" : (d.Percent.HasValue ? d.Percent.Value.ToString() : "--");

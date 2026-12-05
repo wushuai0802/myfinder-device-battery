@@ -90,6 +90,7 @@ namespace AtkBatteryTray {
         bool ignoreDeactivate;
         bool feedbackModal;
         FeedbackForm feedbackDialog;
+        InlineDpiEditPopup inlineDpiPopup;
         readonly System.Windows.Forms.Timer deactivateRelease=new System.Windows.Forms.Timer();
         bool deferredDeactivation;
         int deactivationEpoch;
@@ -188,6 +189,13 @@ namespace AtkBatteryTray {
                 Invalidate();
             };
             MouseUp+=delegate(object sender,MouseEventArgs e) {
+                if(e.Button==MouseButtons.Right&&!closing){
+                    var rightTarget=PopupPages.Hit(ControlsForPage(),PanelPoint(e.Location));
+                    if(rightTarget!=null&&rightTarget.Id>=3000&&rightTarget.DpiValue>0){
+                        TryOpenInlineDpiEditor(rightTarget);
+                    }
+                    return;
+                }
                 if(e.Button!=MouseButtons.Left||closing)return;
                 var target=PopupPages.Hit(ControlsForPage(),PanelPoint(e.Location));
                 var pressed=pressedControl;var page=pressedPage;bool wasDragging=draggingVolume;bool wasDraggingSession=draggingSessionVolume;
@@ -228,6 +236,13 @@ namespace AtkBatteryTray {
                 Cursor=target==null?Cursors.Default:NativeCursors.Hand;
             };
             MouseLeave+=delegate {lastHoverTip=null;hoverAction=-1;hoverStage=-1;hoverRefresh=false;hoverSettings=false;hoverAudio=-1;controlTip.SetToolTip(this,null);Cursor=Cursors.Default;Invalidate();};
+            MouseDoubleClick+=delegate(object sender,MouseEventArgs e) {
+                if(e.Button!=MouseButtons.Left||closing)return;
+                var dblTarget=PopupPages.Hit(ControlsForPage(),PanelPoint(e.Location));
+                if(dblTarget!=null&&dblTarget.Id>=3000&&dblTarget.DpiValue>0){
+                    TryOpenInlineDpiEditor(dblTarget);
+                }
+            };
             MouseWheel+=delegate(object sender,MouseEventArgs e) {
                 if(navigation.Page==PopupPage.VolumeMixer){
                     var controls=ControlsForPage();var hit=PopupPages.Hit(controls,PanelPoint(e.Location));
@@ -414,6 +429,54 @@ namespace AtkBatteryTray {
                 else return;
                 owner.SavePreferences(pref);owner.ConfigurationChanged(false);UpdateLayoutSize();Invalidate();
             }catch(Exception error){navigation.Notice="未保存："+error.Message;Invalidate();}
+        }
+        void TryOpenInlineDpiEditor(PopupControl target){
+            if(target==null||closing||IsDisposed||!owner.CanEditWirelessDpiValue(target.DeviceKey,target.TargetToken))return;
+            var dev=Array.Find(owner.WirelessDevices,delegate(WirelessDevice d){return d!=null&&d.Id==target.DeviceKey;});
+            if(dev==null||dev.Dpi==null)return;
+            CloseInlineDpiEditor();
+            int px=(int)Math.Round(target.VisibleRect.Left*dpiScale);
+            int py=(int)Math.Round(target.VisibleRect.Top*dpiScale);
+            int pw=Math.Max(36,(int)Math.Round(target.VisibleRect.Width*dpiScale));
+            int ph=Math.Max(20,(int)Math.Round(target.VisibleRect.Height*dpiScale));
+            Point screenTopLeft=PointToScreen(new Point(px,py));
+            var anchorRect=new Rectangle(screenTopLeft.X,screenTopLeft.Y,pw,ph);
+            string devId=target.DeviceKey;
+            string token=target.TargetToken;
+            int? stageIdx=target.StageIndex>=0?(int?)target.StageIndex:null;
+            ignoreDeactivate=true;
+            CancelDeferredDeactivation();
+            inlineDpiPopup=new InlineDpiEditPopup(
+                anchorRect,
+                target.DpiValue>0?target.DpiValue:(dev.Dpi.Current??800),
+                dev.Dpi.EffectiveMinDpi,
+                dev.Dpi.EffectiveMaxDpi,
+                dev.Dpi.EffectiveStepDpi,
+                Style.Dark,
+                dpiScale,
+                delegate(int val,bool snapped){
+                    ignoreDeactivate=false;
+                    inlineDpiPopup=null;
+                    owner.EditWirelessDpiValue(devId,token,val,stageIdx);
+                    SchedulePendingHint();
+                    if(snapped&&!IsDisposed)Notice("已自动对齐至 "+val+" DPI");
+                },
+                delegate{
+                    ignoreDeactivate=false;
+                    inlineDpiPopup=null;
+                });
+            inlineDpiPopup.FormClosed+=delegate{
+                ignoreDeactivate=false;
+                inlineDpiPopup=null;
+            };
+            inlineDpiPopup.Show(this);
+        }
+        void CloseInlineDpiEditor(){
+            var pop=inlineDpiPopup;
+            inlineDpiPopup=null;
+            if(pop!=null&&!pop.IsDisposed){
+                try{pop.CancelAndClose();}catch(Exception ex){SafeDiagnostic.Transition("inline_dpi_edit","close_popup:"+ex.GetType().Name);}
+            }
         }
         void SchedulePendingHint(){feedbackTimer.Stop();feedbackTimer.Start();}
         internal void Notice(string text){navigation.Notice=text;Invalidate();}
@@ -707,7 +770,7 @@ namespace AtkBatteryTray {
         }
         protected override void Dispose(bool disposing) {
             if(disposing&&!disposingPopup)updatedNoticeTimer.Dispose();
-            if(disposing&&!disposingPopup){disposingPopup=true;batteryOpening=false;batteryProgress=1;motionClock.Stop();presentationEpoch++;ignoreDeactivate=true;CancelPointerInteraction();lastHoverTip=null;owner.SetAudioScope(null);CancelDeferredDeactivation();deactivateRelease.Stop();deactivateRelease.Dispose();owner.PanelClosed();animation.Stop();animation.Dispose();layoutAnimation.Stop();layoutAnimation.Dispose();feedbackTimer.Stop();feedbackTimer.Dispose();pageAnimation.Stop();pageAnimation.Dispose();controlTip.Dispose();}
+            if(disposing&&!disposingPopup){disposingPopup=true;CloseInlineDpiEditor();batteryOpening=false;batteryProgress=1;motionClock.Stop();presentationEpoch++;ignoreDeactivate=true;CancelPointerInteraction();lastHoverTip=null;owner.SetAudioScope(null);CancelDeferredDeactivation();deactivateRelease.Stop();deactivateRelease.Dispose();owner.PanelClosed();animation.Stop();animation.Dispose();layoutAnimation.Stop();layoutAnimation.Dispose();feedbackTimer.Stop();feedbackTimer.Dispose();pageAnimation.Stop();pageAnimation.Dispose();controlTip.Dispose();}
             base.Dispose(disposing);
         }
         protected override void OnPaintBackground(PaintEventArgs e) {if(!layeredRendering)base.OnPaintBackground(e);}
@@ -2144,6 +2207,11 @@ namespace AtkBatteryTray {
             var device=FindWirelessDpiDevice(deviceId);
             return !disposed&&!clearingHistory&&!wirelessDpiNeedsReconcile&&!HasPendingWirelessDpi(deviceId)&&device!=null&&device.Dpi!=null&&device.Dpi.CanWrite(device,targetToken);
         }
+        public bool CanEditWirelessDpiValue(string deviceId,string targetToken){
+            if(!CanSetWirelessDpi(deviceId,targetToken))return false;
+            var device=FindWirelessDpiDevice(deviceId);
+            return device!=null&&device.Dpi!=null&&device.Dpi.CanEditCustomValue(device,targetToken);
+        }
         public int? DesiredWirelessDpi(string deviceId,string targetToken){
             foreach(var request in pendingWirelessDpi)if(request.DeviceId==deviceId&&request.TargetToken==targetToken)return request.Dpi;
             return wirelessDpiInFlight!=null&&wirelessDpiInFlight.DeviceId==deviceId&&wirelessDpiInFlight.TargetToken==targetToken?(int?)wirelessDpiInFlight.Dpi:null;
@@ -2159,6 +2227,9 @@ namespace AtkBatteryTray {
                 case "current_changed":return "DPI已被其他程序更改，请重新同步。";
                 case "invalid_target":case "target_changed":case "stale_target":case "stale_snapshot":return "设备或接收器已改变，请重新同步。";
                 case "unsupported":case "unsupported_dpi":case "invalid_dpi":return "此设备不支持该DPI值。";
+                case "dpi_out_of_range":return "输入的 DPI 超出设备支持范围。";
+                case "dpi_device_readonly":return "设备板载配置已锁定（只读），无法直接修改 DPI 数值。";
+                case "dpi_step_adjusted":return "已自动对齐至设备支持的最近 DPI 步进值。";
                 case "offline":case "device_offline":case "device_missing":return "鼠标未连接或正在休眠。";
                 case "timeout":case "write_timeout":case "outcome_unknown":return "DPI结果未确认，请先同步；未自动重试。";
                 case "read_failed":case "write_failed":case "verify_failed":case "dpi_read_failed":return "DPI读写未能确认，请先同步。";
@@ -2173,7 +2244,20 @@ namespace AtkBatteryTray {
         public void SelectWirelessDpi(string deviceId,string targetToken,int dpi){
             if(genericWorker==null||!genericWorker.Available||!CanSetWirelessDpi(deviceId,targetToken))return;
             var device=FindWirelessDpiDevice(deviceId);if(!WirelessDpi.ValidValue(dpi)||!device.Dpi.HasStage(dpi)||device.Dpi.Current==dpi)return;
-            pendingWirelessDpi.Enqueue(new WirelessDpiRequest(device.Id,targetToken,dpi,device.Dpi.Current.Value,device.Provider,device.Kind,wirelessDpiEpoch));
+            pendingWirelessDpi.Enqueue(new WirelessDpiRequest(device.Id,targetToken,dpi,device.Dpi.Current.Value,device.Provider,device.Kind,wirelessDpiEpoch,"stage",null));
+            wirelessDpiFailures.Remove(deviceId);RunPendingWirelessDpi();UpdateIcon();
+        }
+        public void EditWirelessDpiValue(string deviceId,string targetToken,int dpi,int? stageIndex=null){
+            if(genericWorker==null||!genericWorker.Available||!CanEditWirelessDpiValue(deviceId,targetToken))return;
+            var device=FindWirelessDpiDevice(deviceId);
+            if(device==null||device.Dpi==null||!device.Dpi.Current.HasValue)return;
+            if(!device.Dpi.IsInEditableRange(dpi)){
+                FailWirelessDpi(new WirelessDpiRequest(device.Id,targetToken,dpi,device.Dpi.Current.Value,device.Provider,device.Kind,wirelessDpiEpoch,"value",stageIndex),"dpi_out_of_range");
+                UpdateIcon();
+                return;
+            }
+            int snapped=device.Dpi.SnapToStep(dpi);
+            pendingWirelessDpi.Enqueue(new WirelessDpiRequest(device.Id,targetToken,snapped,device.Dpi.Current.Value,device.Provider,device.Kind,wirelessDpiEpoch,"value",stageIndex));
             wirelessDpiFailures.Remove(deviceId);RunPendingWirelessDpi();UpdateIcon();
         }
         void FailWirelessDpi(WirelessDpiRequest request,string error){wirelessDpiFailures[request.DeviceId]=new DpiFailureState {Token=request.TargetToken,Error=error,At=DateTime.UtcNow};}
@@ -2190,13 +2274,15 @@ namespace AtkBatteryTray {
             if(disposed||clearingHistory||genericBusy!=0||wirelessDpiNeedsReconcile||genericWorker==null)return;
             while(pendingWirelessDpi.Count>0){
                 var request=pendingWirelessDpi.Dequeue();var device=FindWirelessDpiDevice(request.DeviceId);
-                if(request.Epoch!=wirelessDpiEpoch||device==null||device.Provider!=request.Provider||device.Kind!=request.Kind||device.Dpi==null||!device.Dpi.CanWrite(device,request.TargetToken)||device.Dpi.Current!=request.ExpectedDpi||!device.Dpi.HasStage(request.Dpi)){
+                bool isValMode=request.Mode=="value";
+                bool reqAllowed=request.Epoch==wirelessDpiEpoch&&device!=null&&device.Provider==request.Provider&&device.Kind==request.Kind&&device.Dpi!=null&&device.Dpi.CanWrite(device,request.TargetToken)&&device.Dpi.Current==request.ExpectedDpi&&(isValMode?(device.Dpi.CanEditValue&&device.Dpi.IsInEditableRange(request.Dpi)):device.Dpi.HasStage(request.Dpi));
+                if(!reqAllowed){
                     FailWirelessDpi(request,"设备或DPI状态已改变，请重新同步后选择。");continue;
                 }
                 wirelessDpiInFlight=request;genericBusy=1;genericTarget=request.DeviceId;
                 ThreadPool.QueueUserWorkItem(delegate{
                     WirelessSnapshot snapshot;
-                    try {snapshot=Thread.VolatileRead(ref wirelessDpiEpoch)==request.Epoch?genericWorker.SetDpi(request.DeviceId,request.TargetToken,request.Dpi,request.ExpectedDpi):new WirelessSnapshot {Error="读取组件已重置，DPI操作已取消。"};}
+                    try {snapshot=Thread.VolatileRead(ref wirelessDpiEpoch)==request.Epoch?genericWorker.SetDpi(request.DeviceId,request.TargetToken,request.Dpi,request.ExpectedDpi,request.Mode,request.StageIndex):new WirelessSnapshot {Error="读取组件已重置，DPI操作已取消。"};}
                     catch(Exception){snapshot=new WirelessSnapshot {Error="DPI控制结果未确认。",DpiResult=new WirelessDpiResult {DeviceId=request.DeviceId,TargetToken=request.TargetToken,RequestedDpi=request.Dpi,OutcomeUnknown=true,Error="DPI控制结果未确认。"}};}
                     if(disposed)return;
                     try{dispatch.BeginInvoke((MethodInvoker)delegate{
@@ -2204,9 +2290,14 @@ namespace AtkBatteryTray {
                         if(request.Epoch==wirelessDpiEpoch){
                             lastWirelessDpiResult=snapshot.DpiResult;
                             ApplyWireless(snapshot,true);
-                            if(snapshot.DpiResult==null||!snapshot.DpiResult.Success||snapshot.DpiResult.OutcomeUnknown||!String.IsNullOrEmpty(snapshot.Error)){
-                                string error=snapshot.DpiResult==null?snapshot.Error:snapshot.DpiResult.Error;FailWirelessDpi(request,String.IsNullOrEmpty(error)?"DPI操作未确认，请先同步。":error);BlockWirelessDpi();genericQueued=true;genericQueuedTarget=null;
-                            }else wirelessDpiFailures.Remove(request.DeviceId);
+                            bool stepAdjusted=snapshot.DpiResult!=null&&snapshot.DpiResult.Success&&!snapshot.DpiResult.OutcomeUnknown&&snapshot.DpiResult.Error=="dpi_step_adjusted";
+                            if(snapshot.DpiResult==null||!snapshot.DpiResult.Success||snapshot.DpiResult.OutcomeUnknown||(!stepAdjusted&&!String.IsNullOrEmpty(snapshot.Error))){
+                                string error=snapshot.DpiResult==null?snapshot.Error:snapshot.DpiResult.Error;FailWirelessDpi(request,String.IsNullOrEmpty(error)?"DPI操作未确认，请先同步。":error);
+                                if(error!="dpi_device_readonly"&&error!="dpi_out_of_range"){BlockWirelessDpi();genericQueued=true;genericQueuedTarget=null;}
+                            }else {
+                                wirelessDpiFailures.Remove(request.DeviceId);
+                                if(stepAdjusted&&details!=null&&!details.IsDisposed)details.Notice("已对齐至 "+(snapshot.DpiResult.ConfirmedDpi??request.Dpi)+" DPI");
+                            }
                         }else{BlockWirelessDpi();genericQueued=true;genericQueuedTarget=null;}
                         UpdateIcon();ContinueWirelessQueue();
                     });}catch(InvalidOperationException){}

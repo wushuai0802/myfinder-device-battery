@@ -208,9 +208,10 @@ namespace AtkBattery {
         [DataMember(Order=12)] public bool AutoCrowdFallback = true;
         [DataMember(Order=13)] public bool MirrorOtherMonitors = true;
         [DataMember(Order=14, EmitDefaultValue=false)] public List<TaskbarMonitorOverride> MonitorOverrides = new List<TaskbarMonitorOverride>();
+        [DataMember(Order=15)] public string EarbudsDisplayMode = "inline";
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
-            LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();
+            LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();EarbudsDisplayMode="inline";
         }
         public TaskbarOverlaySettings Clone(){
             var copy=(TaskbarOverlaySettings)MemberwiseClone();
@@ -223,6 +224,11 @@ namespace AtkBattery {
         }
         internal static string NormalizeLayoutMode(string mode) {
             return String.Equals(mode, "stacked", StringComparison.OrdinalIgnoreCase) ? "stacked" : "standard";
+        }
+        internal static string NormalizeEarbudsDisplayMode(string mode) {
+            if (String.Equals(mode, "stacked", StringComparison.OrdinalIgnoreCase)) return "stacked";
+            if (String.Equals(mode, "lowest", StringComparison.OrdinalIgnoreCase)) return "lowest";
+            return "inline";
         }
         internal TaskbarMonitorOverride FindMonitorOverride(string monitorDeviceName) {
             if(String.IsNullOrWhiteSpace(monitorDeviceName)||MonitorOverrides==null)return null;
@@ -275,6 +281,7 @@ namespace AtkBattery {
             OpacityPercent=Math.Max(0,Math.Min(100,OpacityPercent));
             ScaleMode=NormalizeScaleMode(ScaleMode);
             LayoutMode=NormalizeLayoutMode(LayoutMode);
+            EarbudsDisplayMode=NormalizeEarbudsDisplayMode(EarbudsDisplayMode);
             CustomBackgroundColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomBackgroundColor);
             CustomTextColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomTextColor);
             if(String.IsNullOrWhiteSpace(MonitorDeviceName))MonitorDeviceName=null;
