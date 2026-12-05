@@ -1459,6 +1459,25 @@ namespace AtkBatteryTray {
             return new RectangleF(38f, 12f, Math.Max(40f, lw - 50f), Math.Max(36f, lh - 34f));
         }
 
+        internal static List<List<int>> SplitSegmentIndices(IList<BatteryHistoryPoint> src, long gapBreakMs) {
+            var segments = new List<List<int>>();
+            if (src == null || src.Count == 0) return segments;
+            var curSeg = new List<int> { 0 };
+            for (int i = 1; i < src.Count; i++) {
+                bool breakHere = src[i] == null || src[i - 1] == null
+                    || src[i].IsSegmentStart
+                    || (src[i].TimestampMs - src[i - 1].TimestampMs) > gapBreakMs;
+                if (breakHere) {
+                    segments.Add(curSeg);
+                    curSeg = new List<int> { i };
+                } else {
+                    curSeg.Add(i);
+                }
+            }
+            segments.Add(curSeg);
+            return segments;
+        }
+
         PointF[] ComputePlotPoints(RectangleF plot) {
             int n = points.Count;
             if (n == 0) return new PointF[0];
@@ -1569,29 +1588,17 @@ namespace AtkBatteryTray {
                     CompactRenderer.DrawLabel(g, warningThreshold + "%", new RectangleF(plot.Right - 30f, ty - 13f, 28f, 12f), 8.5f, true, warnCol, StringAlignment.Far);
                 }
 
-                // 3. Segment polyline by offline/sleep gaps (solid + gradient fill for continuous spans, faint dashed bridge across gaps)
-                var segments = new List<List<PointF>>();
-                var curSeg = new List<PointF> { coords[0] };
-                for (int i = 1; i < coords.Length; i++) {
-                    if (points[i].TimestampMs - points[i - 1].TimestampMs > gapBreakMs) {
-                        segments.Add(curSeg);
-                        curSeg = new List<PointF> { coords[i] };
-                    } else {
-                        curSeg.Add(coords[i]);
-                    }
-                }
-                segments.Add(curSeg);
+                // 3. Contract C: split polyline strictly at IsSegmentStart (START) flags or offline gaps — NEVER draw lines across gaps.
+                var segIndices = SplitSegmentIndices(points, gapBreakMs);
 
                 using (var linePen = new Pen(stroke, 2f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
-                using (var gapPen = new Pen(VisualDesign.HighContrast ? palette.Border : Color.FromArgb(dark ? 88 : 96, muted), 1.2f) { DashStyle = DashStyle.Dash }) {
-                    for (int s = 0; s < segments.Count; s++) {
-                        var seg = segments[s];
-                        if (s > 0) {
-                            var prevSeg = segments[s - 1];
-                            g.DrawLine(gapPen, prevSeg[prevSeg.Count - 1], seg[0]);
-                        }
-                        if (seg.Count >= 2) {
-                            var arr = seg.ToArray();
+                using (var startRingPen = new Pen(stroke, 1.5f))
+                using (var cardFill = new SolidBrush(palette.Card)) {
+                    for (int s = 0; s < segIndices.Count; s++) {
+                        var idxs = segIndices[s];
+                        if (idxs.Count >= 2) {
+                            var arr = new PointF[idxs.Count];
+                            for (int k = 0; k < idxs.Count; k++) arr[k] = coords[idxs[k]];
                             if (!VisualDesign.HighContrast) {
                                 using (var area = new GraphicsPath()) {
                                     area.AddLines(arr);
@@ -1604,8 +1611,14 @@ namespace AtkBatteryTray {
                                 }
                             }
                             g.DrawLines(linePen, arr);
-                        } else if (seg.Count == 1) {
-                            using (var dot = new SolidBrush(stroke)) g.FillEllipse(dot, seg[0].X - 2.5f, seg[0].Y - 2.5f, 5f, 5f);
+                            if (s > 0 && points[idxs[0]].IsSegmentStart) {
+                                var sp = arr[0];
+                                g.FillEllipse(cardFill, sp.X - 2.6f, sp.Y - 2.6f, 5.2f, 5.2f);
+                                g.DrawEllipse(startRingPen, sp.X - 2.6f, sp.Y - 2.6f, 5.2f, 5.2f);
+                            }
+                        } else if (idxs.Count == 1) {
+                            var sp = coords[idxs[0]];
+                            using (var dot = new SolidBrush(stroke)) g.FillEllipse(dot, sp.X - 2.5f, sp.Y - 2.5f, 5f, 5f);
                         }
                     }
                 }
@@ -1936,27 +1949,13 @@ namespace AtkBatteryTray {
                         pts[i] = new PointF(sparkR.Left + fx * sparkR.Width, sparkR.Top + 2f + fy * (sparkR.Height - 4f));
                     }
                     const long SparkGapMs = 4L * 3600 * 1000;
-                    var segs = new List<List<PointF>>();
-                    var cur = new List<PointF> { pts[0] };
-                    for (int i = 1; i < pts.Length; i++) {
-                        if (sparkPoints[i].TimestampMs - sparkPoints[i - 1].TimestampMs > SparkGapMs) {
-                            segs.Add(cur);
-                            cur = new List<PointF> { pts[i] };
-                        } else {
-                            cur.Add(pts[i]);
-                        }
-                    }
-                    segs.Add(cur);
-                    using (var spPen = new Pen(Color.FromArgb(isOffline ? 120 : 225, sparkCol), 1.8f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
-                    using (var gapPen = new Pen(Color.FromArgb(dark ? 82 : 88, secondary), 1.1f) { DashStyle = DashStyle.Dash }) {
-                        for (int s = 0; s < segs.Count; s++) {
-                            var seg = segs[s];
-                            if (s > 0) {
-                                var prev = segs[s - 1];
-                                g.DrawLine(gapPen, prev[prev.Count - 1], seg[0]);
-                            }
-                            if (seg.Count >= 2) {
-                                var arr = seg.ToArray();
+                    var segIdxs = ControlCenterHistoryChart.SplitSegmentIndices(sparkPoints, SparkGapMs);
+                    using (var spPen = new Pen(Color.FromArgb(isOffline ? 120 : 225, sparkCol), 1.8f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                        for (int s = 0; s < segIdxs.Count; s++) {
+                            var segIds = segIdxs[s];
+                            if (segIds.Count >= 2) {
+                                var arr = new PointF[segIds.Count];
+                                for (int k = 0; k < segIds.Count; k++) arr[k] = pts[segIds[k]];
                                 if (!VisualDesign.HighContrast) {
                                     using (var area = new GraphicsPath()) {
                                         area.AddLines(arr);
@@ -1968,9 +1967,10 @@ namespace AtkBatteryTray {
                                     }
                                 }
                                 g.DrawLines(spPen, arr);
-                            } else if (seg.Count == 1) {
+                            } else if (segIds.Count == 1) {
+                                var p0 = pts[segIds[0]];
                                 using (var dot = new SolidBrush(Color.FromArgb(isOffline ? 120 : 225, sparkCol))) {
-                                    g.FillEllipse(dot, seg[0].X - 2f, seg[0].Y - 2f, 4f, 4f);
+                                    g.FillEllipse(dot, p0.X - 2f, p0.Y - 2f, 4f, 4f);
                                 }
                             }
                         }
@@ -2565,6 +2565,7 @@ namespace AtkBatteryTray {
             var pref = previewSettings ?? new AudioBindings();
             var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
             string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
+            string layoutMode = TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode);
             double nowMs = animClock.Elapsed.TotalMilliseconds;
             int maxDev = Math.Max(1, Math.Min(TaskbarOverlaySettings.MaxAllowedDevices, tb.MaxDevices));
             int step = animCycleIndex % 5;
@@ -2572,34 +2573,34 @@ namespace AtkBatteryTray {
 
             if (step == 0) {
                 var baseItems = BuildSampleTaskbarItems(maxDev, true, false, 65);
-                previewAnim.ResetImmediate(baseItems, style, tb.ShowIcons);
+                previewAnim.ResetImmediate(baseItems, style, tb.ShowIcons, layoutMode);
                 var chargeItems = BuildSampleTaskbarItems(maxDev, true, true, 65);
-                previewAnim.SyncItems(chargeItems, style, tb.ShowIcons, true, nowMs);
+                previewAnim.SyncItems(chargeItems, style, tb.ShowIcons, true, nowMs, null, layoutMode);
                 activeAnimCaption = "演示 · 插入充电";
             } else if (step == 1) {
                 int pairCount = Math.Max(2, maxDev);
                 var twoItems = BuildSampleTaskbarItems(pairCount, true, false, 88);
-                previewAnim.ResetImmediate(twoItems, style, tb.ShowIcons);
+                previewAnim.ResetImmediate(twoItems, style, tb.ShowIcons, layoutMode);
                 var oneItem = BuildSampleTaskbarItems(pairCount, false, false, 88);
-                previewAnim.SyncItems(oneItem, style, tb.ShowIcons, true, nowMs);
+                previewAnim.SyncItems(oneItem, style, tb.ShowIcons, true, nowMs, null, layoutMode);
                 activeAnimCaption = "演示 · 设备断开收起";
             } else if (step == 2) {
                 int pairCount = Math.Max(2, maxDev);
                 var oneItem = BuildSampleTaskbarItems(pairCount, false, false, 88);
-                previewAnim.ResetImmediate(oneItem, style, tb.ShowIcons);
+                previewAnim.ResetImmediate(oneItem, style, tb.ShowIcons, layoutMode);
                 var twoItems = BuildSampleTaskbarItems(pairCount, true, false, 88);
-                previewAnim.SyncItems(twoItems, style, tb.ShowIcons, true, nowMs);
+                previewAnim.SyncItems(twoItems, style, tb.ShowIcons, true, nowMs, null, layoutMode);
                 activeAnimCaption = "演示 · 外设重新连接";
             } else if (step == 3) {
                 var items = BuildSampleTaskbarItems(maxDev, true, false, 92);
-                previewAnim.ResetImmediate(items, style, tb.ShowIcons);
+                previewAnim.ResetImmediate(items, style, tb.ShowIcons, layoutMode);
                 previewAnim.TriggerEvent(MicroAnimEventType.FirstAdapt, "demo_mouse", nowMs);
                 activeAnimCaption = "演示 · 新设备首次适配";
             } else {
                 var chargingItems = BuildSampleTaskbarItems(maxDev, true, true, 99);
-                previewAnim.ResetImmediate(chargingItems, style, tb.ShowIcons);
+                previewAnim.ResetImmediate(chargingItems, style, tb.ShowIcons, layoutMode);
                 var fullItems = BuildSampleTaskbarItems(maxDev, true, true, 100);
-                previewAnim.SyncItems(fullItems, style, tb.ShowIcons, true, nowMs);
+                previewAnim.SyncItems(fullItems, style, tb.ShowIcons, true, nowMs, null, layoutMode);
                 activeAnimCaption = "演示 · 电量已充满";
             }
 
@@ -2610,7 +2611,7 @@ namespace AtkBatteryTray {
                 animTimer.Start();
             } else {
                 // Allow headless unit tests to advance a frame without a message loop.
-                previewAnim.Step(0.016f, nowMs + 16.0, style, tb.ShowIcons, out lastSpotP, out lastEventT);
+                previewAnim.Step(0.016f, nowMs + 16.0, style, tb.ShowIcons, out lastSpotP, out lastEventT, layoutMode);
             }
             Invalidate();
             return activeAnimCaption;
@@ -2622,10 +2623,11 @@ namespace AtkBatteryTray {
             int maxDev = Math.Max(1, Math.Min(TaskbarOverlaySettings.MaxAllowedDevices, tb.MaxDevices));
             var items = BuildSampleTaskbarItems(maxDev, true, false, 100, !tb.HideOfflineDevices);
             string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
+            string layoutMode = TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode);
             if (animate) {
-                previewAnim.SyncItems(items, style, tb.ShowIcons, true, animClock.Elapsed.TotalMilliseconds);
+                previewAnim.SyncItems(items, style, tb.ShowIcons, true, animClock.Elapsed.TotalMilliseconds, null, layoutMode);
             } else {
-                previewAnim.ResetImmediate(items, style, tb.ShowIcons);
+                previewAnim.ResetImmediate(items, style, tb.ShowIcons, layoutMode);
                 lastSpotP = 0f;
                 lastEventT = 0f;
             }
@@ -2639,10 +2641,11 @@ namespace AtkBatteryTray {
             var pref = previewSettings ?? new AudioBindings();
             var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
             string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
+            string layoutMode = TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode);
             double nowMs = animClock.Elapsed.TotalMilliseconds;
             float dt = (float)((nowMs - lastAnimMs) / 1000.0);
             lastAnimMs = nowMs;
-            previewAnim.Step(dt, nowMs, style, tb.ShowIcons, out lastSpotP, out lastEventT);
+            previewAnim.Step(dt, nowMs, style, tb.ShowIcons, out lastSpotP, out lastEventT, layoutMode);
             if (!previewAnim.IsAnimating) {
                 animTimer.Stop();
                 activeAnimCaption = null;
@@ -2900,15 +2903,16 @@ namespace AtkBatteryTray {
                     if (selectedMode == 2) {
                         var tbCfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
                         string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
+                        string layoutMode = TaskbarOverlaySettings.NormalizeLayoutMode(tbCfg.LayoutMode);
                         string semMode = MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode);
                         string surfaceMode = BackdropColorSampler.NormalizeSurfaceMode(tbCfg.SurfaceMode);
-                        float pillW = Math.Max(74f, previewAnim.CurrentPillWidth);
+                        float pillW = Math.Max(layoutMode == "stacked" ? 48f : 74f, previewAnim.CurrentPillWidth);
                         float maxAvailW = Math.Max(90f, lw - 102f);
                         bool isLarge = String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(tbCfg.ScaleMode), "large", StringComparison.Ordinal);
                         float desiredScale = isLarge ? 1.18f : 1f;
                         float pillScale = Math.Min(desiredScale, maxAvailW / pillW);
                         float scaledW = pillW * pillScale;
-                        float pillH = 28f;
+                        float pillH = layoutMode == "stacked" ? 30f : 28f;
                         float pillX = lw - 86f - scaledW;
                         float pillY = lh - 20f - (pillH * pillScale) * 0.5f;
 
@@ -2928,7 +2932,8 @@ namespace AtkBatteryTray {
                             lastSpotP,
                             lastEventT,
                             tbCfg.CustomBackgroundColor,
-                            tbCfg.CustomTextColor);
+                            tbCfg.CustomTextColor,
+                            layoutMode);
                         g.Restore(pState);
                     } else if (selectedMode == 0) {
                         // 5. Tray icon live preview (Tab 0) adapting to simulated taskbar backdrop
@@ -4331,7 +4336,16 @@ namespace AtkBatteryTray {
             }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
+            }
+            sb.Append(pref.SuggestDuplicateMerge).Append('|').Append(pref.ManualMergedPairs != null ? pref.ManualMergedPairs.Count : 0).Append('|').Append(pref.DismissedMergePromptKeys != null ? pref.DismissedMergePromptKeys.Count : 0).Append('|');
+            if (pref.GamepadVibrationAlert != null) {
+                var gv = pref.GamepadVibrationAlert;
+                sb.Append("gv:").Append(gv.Enabled).Append(':').Append(gv.PulseCount).Append(':').Append(gv.IntensityPercent).Append(':').Append(gv.DurationMs).Append('|');
+            }
+            if (pref.LowBatterySoundAlert != null) {
+                var ls = pref.LowBatterySoundAlert;
+                sb.Append("ls:").Append(ls.Enabled).Append(':').Append(ls.Mode ?? "").Append(':').Append(ls.CustomWavPath ?? "").Append(':').Append(ls.TriggerAtWarning).Append(':').Append(ls.TriggerAtCritical).Append('|');
             }
             sb.Append(pref.PrimaryTrayGroupName ?? "").Append('|');
             sb.Append(pref.TaskbarOverlayStyle ?? "").Append('|').Append(pref.BatterySemanticColorMode ?? "").Append('|').Append(pref.EnableMicroAnimations).Append('|');
@@ -4929,6 +4943,61 @@ namespace AtkBatteryTray {
                 root.Controls.Add(emptyCard);
                 root.Controls.SetChildIndex(emptyCard, 0);
                 return root;
+            }
+
+            var liveLayoutForMerge = WirelessLayout.Build(owner, 0, 100000, false);
+            var dupSuggestion = DeviceMergeHelper.FindDuplicateOnlinePair(liveLayoutForMerge.All, pref);
+            if (dupSuggestion != null) {
+                var mergeBanner = CreateCard(new Padding(14, 10, 14, 10));
+                mergeBanner.Name = "DuplicateMergeHintBanner";
+                mergeBanner.Dock = DockStyle.Top;
+                var mbTitle = new Label {
+                    Text = "检测到两个同名在线连接（" + dupSuggestion.PrimaryName + " / " + dupSuggestion.SecondaryName + "）",
+                    Font = boldFont,
+                    ForeColor = palette.Foreground,
+                    BackColor = palette.Card,
+                    Dock = DockStyle.Top,
+                    AutoSize = true
+                };
+                var mbSub = new Label {
+                    Text = "如果它们是同一台外设的 2.4G 与蓝牙双连接，可合并为一张卡片共用提醒与电量历史（随时可右键解除）。",
+                    Font = subFont,
+                    ForeColor = secondary,
+                    BackColor = palette.Card,
+                    Dock = DockStyle.Top,
+                    AutoSize = true,
+                    Padding = Sp(0, 3, 0, 6)
+                };
+                var mbActions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, BackColor = palette.Card, Margin = Padding.Empty };
+                var doMergeBtn = CreateActionButton("合并为同一设备", delegate {
+                    UpdatePreference(delegate(AudioBindings p) {
+                        DeviceMergeHelper.MergeDevices(p, dupSuggestion.PrimaryId, dupSuggestion.SecondaryId, dupSuggestion.PrimaryName, dupSuggestion.SecondaryName);
+                    });
+                    ShowNotice("已合并双连接为同一设备卡片");
+                }, true);
+                doMergeBtn.Name = "AcceptDuplicateMergeButton";
+                var skipMergeBtn = CreateActionButton("暂不合并", delegate {
+                    UpdatePreference(delegate(AudioBindings p) {
+                        DeviceMergeHelper.DismissPrompt(p, dupSuggestion.PromptKey);
+                    });
+                });
+                var muteMergeBtn = CreateActionButton("不再提示", delegate {
+                    UpdatePreference(delegate(AudioBindings p) {
+                        p.SuggestDuplicateMerge = false;
+                    });
+                    ShowNotice("已关闭同名双连接合并提示");
+                });
+                mbActions.Controls.Add(doMergeBtn);
+                mbActions.Controls.Add(skipMergeBtn);
+                mbActions.Controls.Add(muteMergeBtn);
+                mergeBanner.Controls.Add(mbActions);
+                mergeBanner.Controls.Add(mbSub);
+                mergeBanner.Controls.Add(mbTitle);
+                root.Controls.Add(mergeBanner);
+                root.Controls.SetChildIndex(mergeBanner, 0);
+                var mbSpacer = CreateSpacer(10);
+                root.Controls.Add(mbSpacer);
+                root.Controls.SetChildIndex(mbSpacer, 0);
             }
 
             if (String.IsNullOrEmpty(selectedDeviceKey) || !items.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })) {
@@ -5590,6 +5659,45 @@ namespace AtkBatteryTray {
                 }
             }
 
+            if (item.Capability == DeviceBatteryCapability.Supported) {
+                pickerMenu.Items.Add(new ToolStripSeparator());
+                var prefNow = DeviceSettings.Current;
+                bool isMergedPrimary;
+                var existingPair = DeviceMergeHelper.FindPairFor(prefNow, item.Key, out isMergedPrimary);
+                if (existingPair != null) {
+                    string partnerLabel = isMergedPrimary
+                        ? (String.IsNullOrWhiteSpace(existingPair.SecondaryName) ? existingPair.SecondaryId : existingPair.SecondaryName)
+                        : (String.IsNullOrWhiteSpace(existingPair.PrimaryName) ? existingPair.PrimaryId : existingPair.PrimaryName);
+                    var unmergeItem = new ToolStripMenuItem("解除双连接合并（" + partnerLabel + "）");
+                    unmergeItem.Click += delegate {
+                        UpdatePreference(delegate(AudioBindings p) { DeviceMergeHelper.UnmergeDevice(p, item.Key); });
+                        ShowNotice("已解除「" + item.Name + "」的双连接合并，历史曲线与卡片已分别恢复");
+                    };
+                    pickerMenu.Items.Add(unmergeItem);
+                } else {
+                    var mergeMenu = new ToolStripMenuItem("与另一连接合并");
+                    var cands = owner.KnownMergeCandidates(item.Key);
+                    if (cands.Count == 0) {
+                        var noneItem = new ToolStripMenuItem("暂无可合并的其他连接") { Enabled = false };
+                        mergeMenu.DropDownItems.Add(noneItem);
+                    } else {
+                        for (int ci = 0; ci < cands.Count; ci++) {
+                            var cand = cands[ci];
+                            string candLabel = cand.Name + "（" + cand.Transport + (cand.Online ? "" : " · 当前离线") + "）";
+                            var mi = new ToolStripMenuItem(candLabel);
+                            mi.Click += delegate {
+                                UpdatePreference(delegate(AudioBindings p) {
+                                    DeviceMergeHelper.MergeDevices(p, item.Key, cand.DeviceId, item.Name, cand.Name);
+                                });
+                                ShowNotice("已将「" + item.Name + "」与「" + cand.Name + "」合并为同一设备");
+                            };
+                            mergeMenu.DropDownItems.Add(mi);
+                        }
+                    }
+                    pickerMenu.Items.Add(mergeMenu);
+                }
+            }
+
             if (item.CanPinTray || item.CanHide) pickerMenu.Items.Add(new ToolStripSeparator());
             if (item.CanPinTray) {
                 var pinItem = new ToolStripMenuItem(item.PinnedTray ? "取消固定为托盘图标" : "设为托盘主图标");
@@ -5938,8 +6046,8 @@ namespace AtkBatteryTray {
             head.Resize += delegate { placeHead(); };
             placeHead();
 
-            string remVal = isCharging ? "充电中" : (estimate.EstimatedHoursLeft.HasValue ? BatteryEstimate.FormatRemaining(estimate.EstimatedHoursLeft, false, item.Battery != null ? item.Battery.Percent : (int?)null) : "积累中");
-            string rateVal = estimate.DrainPerHour.HasValue ? BatteryEstimate.FormatDrainRate(estimate.DrainPerHour) : "积累中";
+            string remVal = isCharging ? "充电中" : (estimate.EstimatedHoursLeft.HasValue ? BatteryEstimate.FormatRemaining(estimate.EstimatedHoursLeft, false, item.Battery != null ? item.Battery.Percent : (int?)null) : "样本收集中");
+            string rateVal = estimate.DrainPerHour.HasValue ? BatteryEstimate.FormatDrainRate(estimate.DrainPerHour) : "样本收集中";
             string chgVal = estimate.LastChargedUtc.HasValue ? BatteryEstimate.FormatTimeAgo(estimate.LastChargedUtc.Value, nowUtc) : "暂无";
             var statsLbl = new Label {
                 Name = "DeviceBatteryHistoryStats",
@@ -6367,6 +6475,20 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; }, refreshPreview);
                 }), true));
 
+                string[] tbLayoutKeys = { "standard", "stacked" };
+                int tbLayoutIdx = String.Equals(TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode), "stacked", StringComparison.Ordinal) ? 1 : 0;
+                var tbLayoutSeg = CreateSegmentedChoices(new[] { "标准横排", "上下窄版（省宽）" }, tbLayoutIdx, delegate(int idx) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.LayoutMode = tbLayoutKeys[idx]; }, refreshPreview);
+                });
+                tbLayoutSeg.Name = "TaskbarLayoutModeSegments";
+                rows.Add(CreateSettingRow("排版密度", "上下窄版将图标置于百分比上方，横向宽度约减半，适合应用图标较多的任务栏", tbLayoutSeg, true));
+
+                var tbCrowdToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarCrowdFallbackToggle", Checked = tb.AutoCrowdFallback };
+                tbCrowdToggle.Toggled += delegate {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.AutoCrowdFallback = tbCrowdToggle.Checked; }, refreshPreview);
+                };
+                rows.Add(CreateSettingRow("拥挤自动分级退避", "任务栏空间紧张时自动从常规 → 上下窄版 → 极简微环 → 隐藏并回落托盘图标，空出后自动恢复", tbCrowdToggle, true));
+
                 string[] tbScaleKeys = { "standard", "large" };
                 int tbScaleIdx = String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(tb.ScaleMode), "large", StringComparison.Ordinal) ? 1 : 0;
                 var tbScaleSeg = CreateSegmentedChoices(new[] { "标准", "大号" }, tbScaleIdx, delegate(int idx) {
@@ -6422,6 +6544,30 @@ namespace AtkBatteryTray {
                     });
                     tbMonSeg.Name = "TaskbarOverlayMonitorSegments";
                     rows.Add(CreateSettingRow("显示屏幕", monDesc, tbMonSeg, true));
+
+                    var tbMirrorToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarMirrorMonitorsToggle", Checked = tb.MirrorOtherMonitors };
+                    tbMirrorToggle.Toggled += delegate {
+                        UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.MirrorOtherMonitors = tbMirrorToggle.Checked; });
+                    };
+                    rows.Add(CreateSettingRow("镜像其他屏幕", "关闭后可在多块屏幕任务栏独立配置位置偏移、排版模式与风格", tbMirrorToggle, true));
+
+                    if (!tb.MirrorOtherMonitors && screens.Length > 0) {
+                        for (int mi = 0; mi < screens.Length && mi < 4; mi++) {
+                            var sc = screens[mi];
+                            if (sc == null) continue;
+                            string devName = sc.DeviceName;
+                            string scrLabel = sc.Primary ? "主屏独立排版" : ("副屏 " + mi + " 独立排版");
+                            string curLm = tb.EffectiveLayoutMode(devName);
+                            int lmIdx = curLm == "stacked" ? 1 : 0;
+                            var monLmSeg = CreateSegmentedChoices(new[] { "标准", "上下窄版" }, lmIdx, delegate(int idx) {
+                                UpdatePreference(delegate(AudioBindings p) {
+                                    var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(devName);
+                                    if (ov != null) ov.LayoutMode = idx == 1 ? "stacked" : "standard";
+                                });
+                            });
+                            rows.Add(CreateSettingRow(scrLabel, devName + " · 拖动该屏浮层可独立保存偏移量", monLmSeg, true));
+                        }
+                    }
                 }
 
                 rows.Add(CreateSettingRow("位置偏移微调", "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调", CreateTaskbarOffsetStepper(tb.OffsetX), true, false, 300));
@@ -7393,6 +7539,128 @@ namespace AtkBatteryTray {
             card.Controls.Add(rowCritToggle);
             card.Controls.Add(row2);
             card.Controls.Add(row1);
+
+            // Low-battery sound alert card (Wave A3)
+            var soundCfg = pref.LowBatterySoundAlert ?? new LowBatterySoundAlertSettings();
+            var soundCard = CreateCard(new Padding(16, 8, 16, 8));
+            soundCard.Name = "LowBatterySoundCard";
+            soundCard.Dock = DockStyle.Top;
+            var soundToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "LowBatterySoundToggle", Checked = soundCfg.Enabled };
+            soundToggle.Toggled += delegate {
+                UpdatePreference(delegate(AudioBindings p) { p.LowBatterySoundAlert.Enabled = soundToggle.Checked; });
+            };
+            var sRow1 = CreateSettingRow("低电量提示音", "电量低于 20% / 10% 阈值时播放提示音（+5% 回差防刷屏，充电中不触发）", soundToggle, false);
+            int sModeIdx = LowBatterySoundAlertSettings.NormalizeMode(soundCfg.Mode) == "custom_wav" ? 1 : 0;
+            var sModeSeg = CreateSegmentedChoices(new[] { "系统默认音", "自选 .wav" }, sModeIdx, delegate(int idx) {
+                UpdatePreference(delegate(AudioBindings p) { p.LowBatterySoundAlert.Mode = idx == 1 ? "custom_wav" : "system"; });
+            });
+            sModeSeg.Name = "LowBatterySoundModeSegments";
+            var sRow2 = CreateSettingRow("提示音来源", "使用 Windows 默认提示音或选择自定义 .wav 音频文件", sModeSeg, true);
+
+            var wavWrap = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty };
+            var pickWavBtn = CreateActionButton("选择 .wav", delegate {
+                using (var dlg = new OpenFileDialog { Title = "选择低电量提示音 (.wav)", Filter = "WAV 音频 (*.wav)|*.wav", CheckFileExists = true, Multiselect = false }) {
+                    if (dlg.ShowDialog(this) == DialogResult.OK) {
+                        if (!LowBatterySoundEngine.IsValidWavFile(dlg.FileName)) {
+                            ShowNotice("所选文件不是有效的 WAV 音频（需标准 RIFF/WAVE 且不超过 4 MB）");
+                            return;
+                        }
+                        UpdatePreference(delegate(AudioBindings p) {
+                            p.LowBatterySoundAlert.Mode = "custom_wav";
+                            p.LowBatterySoundAlert.CustomWavPath = dlg.FileName;
+                        });
+                        ShowNotice("已选择自定义低电提示音：" + Path.GetFileName(dlg.FileName));
+                    }
+                }
+            });
+            var testSoundBtn = CreateActionButton("试听", delegate {
+                if (owner.TestLowBatterySound(DeviceSettings.Current.LowBatterySoundAlert)) ShowNotice("已试听低电量提示音");
+                else ShowNotice("播放提示音失败，请检查音频文件或系统音量");
+            });
+            testSoundBtn.Name = "TestLowBatterySoundButton";
+            wavWrap.Controls.Add(pickWavBtn);
+            wavWrap.Controls.Add(testSoundBtn);
+            string wavDesc = !String.IsNullOrEmpty(soundCfg.CustomWavPath) ? ("当前文件：" + Path.GetFileName(soundCfg.CustomWavPath)) : "未选择自定义文件（自动使用系统默认提示音）";
+            var sRow3 = CreateSettingRow("音频文件与试听", wavDesc, wavWrap, true);
+
+            int trigIdx = soundCfg.TriggerAtWarning && soundCfg.TriggerAtCritical ? 0 : (soundCfg.TriggerAtCritical ? 1 : 2);
+            var sTrigSeg = CreateSegmentedChoices(new[] { "20% 与 10%", "仅 10% 严重", "仅 20% 常规" }, trigIdx, delegate(int idx) {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                    p.LowBatterySoundAlert.TriggerAtWarning = idx == 0 || idx == 2;
+                    p.LowBatterySoundAlert.TriggerAtCritical = idx == 0 || idx == 1;
+                });
+            });
+            var sRow4 = CreateSettingRow("触发级别", "选择在常规低电量或严重低电量告警时发声", sTrigSeg, true);
+            soundCard.Controls.Add(sRow4);
+            soundCard.Controls.Add(sRow3);
+            soundCard.Controls.Add(sRow2);
+            soundCard.Controls.Add(sRow1);
+
+            // XInput gamepad low-battery vibration card (Wave A3)
+            var vibeCfg = pref.GamepadVibrationAlert ?? new GamepadVibrationAlertSettings();
+            var vibeCard = CreateCard(new Padding(16, 8, 16, 8));
+            vibeCard.Name = "GamepadVibrationCard";
+            vibeCard.Dock = DockStyle.Top;
+            var vibeToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "GamepadVibrateToggle", Checked = vibeCfg.Enabled };
+            vibeToggle.Toggled += delegate {
+                UpdatePreference(delegate(AudioBindings p) { p.GamepadVibrationAlert.Enabled = vibeToggle.Checked; });
+            };
+            var vRow1 = CreateSettingRow("手柄低电量震动提醒（XInput）", "默认关闭；手柄触发低电告警时通过 XInputSetState 脉冲震动提示（充电中不触发）", vibeToggle, false);
+
+            int[] pulseOpts = { 1, 2, 3, 4, 5 };
+            int pulseIdx = Math.Max(0, Array.IndexOf(pulseOpts, vibeCfg.PulseCount));
+            var vPulseSeg = CreateSegmentedChoices(new[] { "1 次", "2 次", "3 次", "4 次", "5 次" }, pulseIdx, delegate(int idx) {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.GamepadVibrationAlert.PulseCount = pulseOpts[idx]; });
+            });
+            var vRow2 = CreateSettingRow("震动次数", "单次低电提醒连续脉冲震动的次数", vPulseSeg, true);
+
+            int[] intOpts = { 30, 60, 85, 100 };
+            int intIdx = 1;
+            int bestIntDiff = 999;
+            for (int ii = 0; ii < intOpts.Length; ii++) {
+                int d = Math.Abs(intOpts[ii] - vibeCfg.IntensityPercent);
+                if (d < bestIntDiff) { bestIntDiff = d; intIdx = ii; }
+            }
+            var vIntSeg = CreateSegmentedChoices(new[] { "30%", "60%", "85%", "100%" }, intIdx, delegate(int idx) {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.GamepadVibrationAlert.IntensityPercent = intOpts[idx]; });
+            });
+            var vRow3 = CreateSettingRow("震动强度", "马达输出百分比（10%–100%）", vIntSeg, true);
+
+            int[] durOpts = { 150, 250, 400, 600 };
+            int durIdx = 1;
+            int bestDurDiff = 999;
+            for (int di = 0; di < durOpts.Length; di++) {
+                int d = Math.Abs(durOpts[di] - vibeCfg.DurationMs);
+                if (d < bestDurDiff) { bestDurDiff = d; durIdx = di; }
+            }
+            var vDurSeg = CreateSegmentedChoices(new[] { "150ms", "250ms", "400ms", "600ms" }, durIdx, delegate(int idx) {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.GamepadVibrationAlert.DurationMs = durOpts[idx]; });
+            });
+            var vRow4 = CreateSettingRow("单次脉冲时长", "每次震动持续毫秒数", vDurSeg, true);
+
+            var testVibeBtn = CreateActionButton("测试震动", delegate {
+                owner.TestGamepadVibration(DeviceSettings.Current.GamepadVibrationAlert);
+                ShowNotice("已向已连接的 XInput 手柄发送测试震动");
+            });
+            testVibeBtn.Name = "TestGamepadVibrateButton";
+            var vRow5 = CreateSettingRow("实机测试", "立即按当前次数、强度与时长脉冲震动已连接手柄", testVibeBtn, true);
+
+            vibeCard.Controls.Add(vRow5);
+            vibeCard.Controls.Add(vRow4);
+            vibeCard.Controls.Add(vRow3);
+            vibeCard.Controls.Add(vRow2);
+            vibeCard.Controls.Add(vRow1);
+
+            root.Controls.Add(vibeCard);
+            root.Controls.SetChildIndex(vibeCard, 0);
+            var spVibe = CreateSpacer(12);
+            root.Controls.Add(spVibe);
+            root.Controls.SetChildIndex(spVibe, 0);
+            root.Controls.Add(soundCard);
+            root.Controls.SetChildIndex(soundCard, 0);
+            var spSound = CreateSpacer(12);
+            root.Controls.Add(spSound);
+            root.Controls.SetChildIndex(spSound, 0);
             root.Controls.Add(card);
             root.Controls.SetChildIndex(card, 0);
             return root;

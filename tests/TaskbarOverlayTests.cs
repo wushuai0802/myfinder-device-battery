@@ -982,6 +982,98 @@ static class TaskbarOverlayTests {
         Check(!resCovered.CanDisplay && resCovered.StatusCode == "fullscreen_hidden", "Secondary taskbar hides when secondary monitor itself is covered by fullscreen");
     }
 
+    static void StackedNarrowAndCrowdFallbackAndMultiMonitor() {
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 88, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "h1", Kind = "headset", Percent = 54, Fresh = true, Charging = true },
+            new TaskbarOverlayRenderer.Item { Id = "k1", Kind = "keyboard", Percent = 72, Fresh = true }
+        };
+
+        // 1. Stacked narrow layout width is ~half of standard layout
+        Size stdSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, false, 48f, "standard");
+        Size stackedSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, false, 48f, "stacked");
+        Size compactSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, false, 48f, "ring_compact");
+        Check(stackedSize.Width <= (int)(stdSize.Width * 0.60), "stacked layout narrows horizontal width to ~half (" + stackedSize.Width + " vs " + stdSize.Width + ")");
+        Check(compactSize.Width < stackedSize.Width, "ring_compact is narrower than stacked");
+
+        var ctrl = new MicroAnimationController();
+        ctrl.ResetImmediate(items, "native", true, "standard");
+        float stdPillW = ctrl.CurrentPillWidth;
+        ctrl.ResetImmediate(items, "native", true, "stacked");
+        float stackedPillW = ctrl.CurrentPillWidth;
+        Check(stackedPillW <= stdPillW * 0.60f, "MicroAnimationController continuous pill width narrows to ~half in stacked mode");
+
+        // Render both stacked and ring_compact onto offscreen bitmap cleanly
+        using (var bmp = new Bitmap(220, 48))
+        using (var g = Graphics.FromImage(bmp)) {
+            var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30));
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, stackedPillW, 30f), "native", "neutral", true, sample, "auto_blend", 100, 0.0, 0f, 0f, null, null, "stacked");
+            ctrl.ResetImmediate(items, "ring", true, "ring_compact");
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, ctrl.CurrentPillWidth, 28f), "ring", "neutral", true, sample, "auto_blend", 100, 0.0, 0f, 0f, null, null, "ring_compact");
+        }
+        checks++;
+
+        // 2. Graded crowding fallback state machine: Normal -> StackedNarrow -> RingCompact -> HiddenTrayFallback -> Recovery
+        var snap = MakeValidBottomBar();
+        // TrayNotifyRect.Left = 1680 -> rightAnchor = 1670.
+        List<TaskbarOverlayRenderer.Item> fitted;
+        Size logSz, physSz;
+        string effLayout, effStyle;
+        TaskbarCrowdTier tier;
+
+        // Plenty of room -> Normal
+        snap.AppButtonsRightEdgePx = 1200; // ~462px available
+        var r0 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(snap, items, true, false, 48f, 1f, 0, "standard", "native", true, TaskbarCrowdTier.Normal, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(r0.CanDisplay && tier == TaskbarCrowdTier.Normal && r0.StatusCode == "ready" && effLayout == "standard", "spacious taskbar keeps Normal standard layout");
+
+        // Moderate crowding (~150px available: too narrow for 226px standard, fits 122px stacked) -> StackedNarrow
+        snap.AppButtonsRightEdgePx = 1510; // safeMinAxis=1518, avail=152px
+        var r1 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(snap, items, true, false, 48f, 1f, 0, "standard", "native", true, tier, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(r1.CanDisplay && tier == TaskbarCrowdTier.StackedNarrow && r1.StatusCode == "ready_crowded_stacked" && effLayout == "stacked" && fitted.Count == 3, "moderately crowded taskbar degrades to StackedNarrow keeping all 3 devices");
+
+        var hidePref = new AudioBindings { HideTrayIcon = true };
+        hidePref.TaskbarOverlay.Enabled = true;
+        Check(!TrayVisibilityPolicy.ShouldShowTrayIcon(hidePref, r1.StatusCode), "ready_crowded_stacked keeps tray hidden when HideTrayIcon=true");
+
+        // Tighter crowding (~108px available: too narrow for 122px stacked, fits 100px ring_compact) -> RingCompact
+        snap.AppButtonsRightEdgePx = 1554; // safeMinAxis=1562, avail=108px
+        var r2 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(snap, items, true, false, 48f, 1f, 0, "standard", "native", true, tier, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(r2.CanDisplay && tier == TaskbarCrowdTier.RingCompact && r2.StatusCode == "ready_crowded_compact" && effLayout == "ring_compact", "tighter taskbar degrades to RingCompact");
+        Check(!TrayVisibilityPolicy.ShouldShowTrayIcon(hidePref, r2.StatusCode), "ready_crowded_compact keeps tray hidden when HideTrayIcon=true");
+
+        // Severe crowding (~20px available: even 1 ring_compact 38px won't fit) -> HiddenTrayFallback + tray auto-restores!
+        snap.AppButtonsRightEdgePx = 1642; // safeMinAxis=1650, avail=20px
+        var r3 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(snap, items, true, false, 48f, 1f, 0, "standard", "native", true, tier, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(!r3.CanDisplay && tier == TaskbarCrowdTier.HiddenTrayFallback && r3.StatusCode == "crowded_hidden", "severely crowded taskbar hides overlay cleanly as crowded_hidden");
+        Check(TrayVisibilityPolicy.ShouldShowTrayIcon(hidePref, r3.StatusCode), "crowded_hidden automatically restores tray notification icon");
+
+        // Space opens back up -> auto-recovers back to Normal!
+        snap.AppButtonsRightEdgePx = 1100;
+        var r4 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(snap, items, true, false, 48f, 1f, 0, "standard", "native", true, tier, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(r4.CanDisplay && tier == TaskbarCrowdTier.Normal && r4.StatusCode == "ready", "freeing taskbar space auto-recovers overlay back to Normal");
+
+        // 3. Independent multi-monitor configuration (MirrorOtherMonitors=false + MonitorOverrides roundtrip)
+        var multiPref = new AudioBindings();
+        multiPref.TaskbarOverlay.Enabled = true;
+        multiPref.TaskbarOverlay.LayoutMode = "standard";
+        multiPref.TaskbarOverlay.MirrorOtherMonitors = false;
+        var ov2 = multiPref.TaskbarOverlay.GetOrCreateMonitorOverride("\\\\.\\DISPLAY2");
+        ov2.OffsetX = -120;
+        ov2.LayoutMode = "stacked";
+        ov2.OverlayStyle = "ring";
+        ov2.DeviceOrder = new List<string> { "k1", "m1" };
+        string mpPath = Path.Combine(output, "taskbar-multi-mon.json");
+        DeviceSettings.SaveBindings(mpPath, multiPref);
+        var loadedMulti = DeviceSettings.LoadBindings(mpPath);
+        Check(!loadedMulti.TaskbarOverlay.MirrorOtherMonitors, "MirrorOtherMonitors=false survives roundtrip");
+        Check(loadedMulti.TaskbarOverlay.EffectiveOffsetX("\\\\.\\DISPLAY2") == -120, "secondary monitor retains independent OffsetX");
+        Check(loadedMulti.TaskbarOverlay.EffectiveLayoutMode("\\\\.\\DISPLAY2") == "stacked", "secondary monitor retains independent LayoutMode");
+        Check(loadedMulti.TaskbarOverlay.EffectiveOverlayStyle("\\\\.\\DISPLAY2", "native") == "ring", "secondary monitor retains independent OverlayStyle");
+        Check(loadedMulti.TaskbarOverlay.EffectiveLayoutMode("\\\\.\\DISPLAY1") == "standard", "primary monitor keeps default standard LayoutMode");
+        var secOrder = loadedMulti.TaskbarOverlay.EffectiveDeviceOrder("\\\\.\\DISPLAY2");
+        Check(secOrder != null && secOrder.Count == 2 && secOrder[0] == "k1", "secondary monitor retains independent DeviceOrder");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -996,6 +1088,7 @@ static class TaskbarOverlayTests {
         Run("Taskbar overlay auto-recovery and diagnostics exposure", ControllerRecoveryAndDiagnosticsExposure);
         Run("Taskbar overlay 6-device capacity and narrow-space step-down", SixDeviceCapacityAndSpaceStepDown);
         Run("Taskbar overlay secondary monitor selection and primary-game resilience", SecondaryMonitorSelectionAndFullscreenResilience);
+        Run("Taskbar overlay stacked narrow, crowd fallback, and independent multi-monitor", StackedNarrowAndCrowdFallbackAndMultiMonitor);
         Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 

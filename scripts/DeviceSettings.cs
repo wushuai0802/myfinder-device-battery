@@ -85,6 +85,112 @@ namespace AtkBattery {
         }
     }
     [DataContract]
+    public sealed class DeviceMergePair {
+        [DataMember(Order=0)] public string PrimaryId;
+        [DataMember(Order=1)] public string SecondaryId;
+        [DataMember(Order=2, EmitDefaultValue=false)] public string PrimaryName;
+        [DataMember(Order=3, EmitDefaultValue=false)] public string SecondaryName;
+        public DeviceMergePair Clone() {
+            return new DeviceMergePair {
+                PrimaryId = PrimaryId,
+                SecondaryId = SecondaryId,
+                PrimaryName = PrimaryName,
+                SecondaryName = SecondaryName
+            };
+        }
+    }
+    [DataContract]
+    public sealed class TaskbarMonitorOverride {
+        [DataMember(Order=0)] public string MonitorDeviceName;
+        [DataMember(Order=1, EmitDefaultValue=false)] public int OffsetX;
+        [DataMember(Order=2, EmitDefaultValue=false)] public string LayoutMode;
+        [DataMember(Order=3, EmitDefaultValue=false)] public string OverlayStyle;
+        [DataMember(Order=4, EmitDefaultValue=false)] public List<string> DeviceOrder = new List<string>();
+        [DataMember(Order=5)] public bool Enabled = true;
+        [OnDeserializing] void Defaults(StreamingContext context) {
+            Enabled = true;
+            DeviceOrder = new List<string>();
+        }
+        public TaskbarMonitorOverride Clone() {
+            return new TaskbarMonitorOverride {
+                MonitorDeviceName = MonitorDeviceName,
+                OffsetX = OffsetX,
+                LayoutMode = LayoutMode,
+                OverlayStyle = OverlayStyle,
+                DeviceOrder = DeviceOrder == null ? new List<string>() : new List<string>(DeviceOrder),
+                Enabled = Enabled
+            };
+        }
+        internal void Normalize() {
+            MonitorDeviceName = String.IsNullOrWhiteSpace(MonitorDeviceName) ? null : MonitorDeviceName.Trim();
+            if (MonitorDeviceName != null && MonitorDeviceName.Length > 128) MonitorDeviceName = MonitorDeviceName.Substring(0, 128);
+            OffsetX = Math.Max(-1200, Math.Min(0, OffsetX));
+            LayoutMode = String.IsNullOrWhiteSpace(LayoutMode) ? null : TaskbarOverlaySettings.NormalizeLayoutMode(LayoutMode);
+            OverlayStyle = String.IsNullOrWhiteSpace(OverlayStyle) ? null : AtkBatteryTray.MicroAnimationEngine.NormalizeStyle(OverlayStyle);
+            if (DeviceOrder == null) DeviceOrder = new List<string>();
+            var clean = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < DeviceOrder.Count && clean.Count < 128; i++) {
+                string id = AudioBindings.NormalizeDevicePreferenceKey(DeviceOrder[i]);
+                if (id != null && id.Length <= 64 && seen.Add(id)) clean.Add(id);
+            }
+            DeviceOrder = clean;
+        }
+    }
+    [DataContract]
+    public sealed class GamepadVibrationAlertSettings {
+        [DataMember(Order=0, EmitDefaultValue=false)] public bool Enabled;
+        [DataMember(Order=1)] public int PulseCount = 2;
+        [DataMember(Order=2)] public int IntensityPercent = 60;
+        [DataMember(Order=3)] public int DurationMs = 250;
+        [OnDeserializing] void Defaults(StreamingContext context) {
+            Enabled = false;
+            PulseCount = 2;
+            IntensityPercent = 60;
+            DurationMs = 250;
+        }
+        public GamepadVibrationAlertSettings Clone() { return (GamepadVibrationAlertSettings)MemberwiseClone(); }
+        internal void Normalize() {
+            PulseCount = Math.Max(1, Math.Min(5, PulseCount <= 0 ? 2 : PulseCount));
+            IntensityPercent = Math.Max(10, Math.Min(100, IntensityPercent <= 0 ? 60 : IntensityPercent));
+            DurationMs = Math.Max(100, Math.Min(1000, DurationMs <= 0 ? 250 : DurationMs));
+        }
+    }
+    [DataContract]
+    public sealed class LowBatterySoundAlertSettings {
+        [DataMember(Order=0, EmitDefaultValue=false)] public bool Enabled;
+        [DataMember(Order=1)] public string Mode = "system";
+        [DataMember(Order=2, EmitDefaultValue=false)] public string CustomWavPath;
+        [DataMember(Order=3)] public bool TriggerAtWarning = true;
+        [DataMember(Order=4)] public bool TriggerAtCritical = true;
+        [OnDeserializing] void Defaults(StreamingContext context) {
+            Enabled = false;
+            Mode = "system";
+            TriggerAtWarning = true;
+            TriggerAtCritical = true;
+        }
+        public LowBatterySoundAlertSettings Clone() { return (LowBatterySoundAlertSettings)MemberwiseClone(); }
+        internal static string NormalizeMode(string mode) {
+            return String.Equals(mode, "custom_wav", StringComparison.OrdinalIgnoreCase) ? "custom_wav" : "system";
+        }
+        internal void Normalize() {
+            Mode = NormalizeMode(Mode);
+            CustomWavPath = String.IsNullOrWhiteSpace(CustomWavPath) ? null : CustomWavPath.Trim();
+            if (CustomWavPath != null) {
+                if (CustomWavPath.Length > 260) CustomWavPath = null;
+                else {
+                    foreach (char c in CustomWavPath) {
+                        if (Char.IsControl(c)) { CustomWavPath = null; break; }
+                    }
+                    if (CustomWavPath != null && !CustomWavPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)) {
+                        CustomWavPath = null;
+                    }
+                }
+            }
+            if (!TriggerAtWarning && !TriggerAtCritical) TriggerAtCritical = true;
+        }
+    }
+    [DataContract]
     public sealed class TaskbarOverlaySettings {
         [DataMember(Order=0, EmitDefaultValue=false)] public bool Enabled;
         [DataMember(Order=1)] public bool ShowIcons = true;
@@ -98,12 +204,69 @@ namespace AtkBattery {
         [DataMember(Order=8)] public string ScaleMode = "standard";
         [DataMember(Order=9, EmitDefaultValue=false)] public string CustomBackgroundColor;
         [DataMember(Order=10, EmitDefaultValue=false)] public string CustomTextColor;
+        [DataMember(Order=11)] public string LayoutMode = "standard";
+        [DataMember(Order=12)] public bool AutoCrowdFallback = true;
+        [DataMember(Order=13)] public bool MirrorOtherMonitors = true;
+        [DataMember(Order=14, EmitDefaultValue=false)] public List<TaskbarMonitorOverride> MonitorOverrides = new List<TaskbarMonitorOverride>();
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
+            LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();
         }
-        public TaskbarOverlaySettings Clone(){return (TaskbarOverlaySettings)MemberwiseClone();}
+        public TaskbarOverlaySettings Clone(){
+            var copy=(TaskbarOverlaySettings)MemberwiseClone();
+            copy.MonitorOverrides=new List<TaskbarMonitorOverride>();
+            if(MonitorOverrides!=null)foreach(var o in MonitorOverrides)if(o!=null)copy.MonitorOverrides.Add(o.Clone());
+            return copy;
+        }
         internal static string NormalizeScaleMode(string mode) {
             return String.Equals(mode, "large", StringComparison.OrdinalIgnoreCase) ? "large" : "standard";
+        }
+        internal static string NormalizeLayoutMode(string mode) {
+            return String.Equals(mode, "stacked", StringComparison.OrdinalIgnoreCase) ? "stacked" : "standard";
+        }
+        internal TaskbarMonitorOverride FindMonitorOverride(string monitorDeviceName) {
+            if(String.IsNullOrWhiteSpace(monitorDeviceName)||MonitorOverrides==null)return null;
+            string norm=monitorDeviceName.Trim();
+            for(int i=0;i<MonitorOverrides.Count;i++) {
+                var o=MonitorOverrides[i];
+                if(o!=null&&String.Equals(o.MonitorDeviceName,norm,StringComparison.OrdinalIgnoreCase))return o;
+            }
+            return null;
+        }
+        internal TaskbarMonitorOverride GetOrCreateMonitorOverride(string monitorDeviceName) {
+            if(String.IsNullOrWhiteSpace(monitorDeviceName))return null;
+            string norm=monitorDeviceName.Trim();
+            var existing=FindMonitorOverride(norm);
+            if(existing!=null)return existing;
+            if(MonitorOverrides==null)MonitorOverrides=new List<TaskbarMonitorOverride>();
+            var created=new TaskbarMonitorOverride { MonitorDeviceName=norm, OffsetX=OffsetX, Enabled=true };
+            MonitorOverrides.Add(created);
+            return created;
+        }
+        internal int EffectiveOffsetX(string monitorDeviceName) {
+            if(MirrorOtherMonitors)return OffsetX;
+            var o=FindMonitorOverride(monitorDeviceName);
+            return o!=null?o.OffsetX:OffsetX;
+        }
+        internal string EffectiveLayoutMode(string monitorDeviceName) {
+            if(MirrorOtherMonitors)return NormalizeLayoutMode(LayoutMode);
+            var o=FindMonitorOverride(monitorDeviceName);
+            return o!=null&&!String.IsNullOrWhiteSpace(o.LayoutMode)?NormalizeLayoutMode(o.LayoutMode):NormalizeLayoutMode(LayoutMode);
+        }
+        internal string EffectiveOverlayStyle(string monitorDeviceName,string globalStyle) {
+            if(MirrorOtherMonitors)return AtkBatteryTray.MicroAnimationEngine.NormalizeStyle(globalStyle);
+            var o=FindMonitorOverride(monitorDeviceName);
+            return o!=null&&!String.IsNullOrWhiteSpace(o.OverlayStyle)?AtkBatteryTray.MicroAnimationEngine.NormalizeStyle(o.OverlayStyle):AtkBatteryTray.MicroAnimationEngine.NormalizeStyle(globalStyle);
+        }
+        internal IList<string> EffectiveDeviceOrder(string monitorDeviceName) {
+            if(MirrorOtherMonitors)return null;
+            var o=FindMonitorOverride(monitorDeviceName);
+            return o!=null&&o.DeviceOrder!=null&&o.DeviceOrder.Count>0?o.DeviceOrder:null;
+        }
+        internal bool EffectiveMonitorEnabled(string monitorDeviceName) {
+            if(MirrorOtherMonitors)return true;
+            var o=FindMonitorOverride(monitorDeviceName);
+            return o==null||o.Enabled;
         }
         internal void Normalize() {
             MaxDevices=Math.Max(1,Math.Min(MaxAllowedDevices,MaxDevices));
@@ -111,6 +274,7 @@ namespace AtkBattery {
             SurfaceMode=AtkBatteryTray.BackdropColorSampler.NormalizeSurfaceMode(SurfaceMode);
             OpacityPercent=Math.Max(0,Math.Min(100,OpacityPercent));
             ScaleMode=NormalizeScaleMode(ScaleMode);
+            LayoutMode=NormalizeLayoutMode(LayoutMode);
             CustomBackgroundColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomBackgroundColor);
             CustomTextColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomTextColor);
             if(String.IsNullOrWhiteSpace(MonitorDeviceName))MonitorDeviceName=null;
@@ -118,6 +282,17 @@ namespace AtkBattery {
                 MonitorDeviceName=MonitorDeviceName.Trim();
                 if(MonitorDeviceName.Length>128)MonitorDeviceName=MonitorDeviceName.Substring(0,128);
             }
+            if(MonitorOverrides==null)MonitorOverrides=new List<TaskbarMonitorOverride>();
+            var cleanOverrides=new List<TaskbarMonitorOverride>();
+            var seenMons=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for(int i=0;i<MonitorOverrides.Count&&cleanOverrides.Count<16;i++) {
+                var ov=MonitorOverrides[i];
+                if(ov==null)continue;
+                ov.Normalize();
+                if(String.IsNullOrEmpty(ov.MonitorDeviceName))continue;
+                if(seenMons.Add(ov.MonitorDeviceName))cleanOverrides.Add(ov);
+            }
+            MonitorOverrides=cleanOverrides;
         }
     }
     [DataContract]
@@ -231,6 +406,11 @@ namespace AtkBattery {
         [DataMember(Order=55, EmitDefaultValue=false)] public bool AutoStartInitialized;
         [DataMember(Order=56, EmitDefaultValue=false)] public string PrimaryTrayGroupName;
         [DataMember(Order=57)] public string AutoSwitchHeadsetAudio = "off";
+        [DataMember(Order=58, EmitDefaultValue=false)] public List<DeviceMergePair> ManualMergedPairs = new List<DeviceMergePair>();
+        [DataMember(Order=59)] public bool SuggestDuplicateMerge = true;
+        [DataMember(Order=60, EmitDefaultValue=false)] public List<string> DismissedMergePromptKeys = new List<string>();
+        [DataMember(Order=61, EmitDefaultValue=false)] public GamepadVibrationAlertSettings GamepadVibrationAlert = new GamepadVibrationAlertSettings();
+        [DataMember(Order=62, EmitDefaultValue=false)] public LowBatterySoundAlertSettings LowBatterySoundAlert = new LowBatterySoundAlertSettings();
         internal static string NormalizeAutoSwitchHeadsetAudio(string mode) {
             if(String.Equals(mode,"connect",StringComparison.OrdinalIgnoreCase))return "connect";
             if(String.Equals(mode,"connect_and_restore",StringComparison.OrdinalIgnoreCase))return "connect_and_restore";
@@ -243,6 +423,8 @@ namespace AtkBattery {
             CriticalThreshold=10;CriticalBatteryNotifications=true;DevicesOverviewLayout="grid";DeviceSortMode="manual";
             TaskbarOverlayStyle="native";BatterySemanticColorMode="neutral";EnableMicroAnimations=true;
             PausePollingInFullscreen=true;OnboardingDismissed=false;AutoStartInitialized=false;AutoSwitchHeadsetAudio="off";
+            SuggestDuplicateMerge=true;ManualMergedPairs=new List<DeviceMergePair>();DismissedMergePromptKeys=new List<string>();
+            GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -292,6 +474,12 @@ namespace AtkBattery {
             copy.AutoStartInitialized=AutoStartInitialized;
             copy.PrimaryTrayGroupName=PrimaryTrayGroupName;
             copy.AutoSwitchHeadsetAudio=AutoSwitchHeadsetAudio;
+            copy.SuggestDuplicateMerge=SuggestDuplicateMerge;
+            copy.ManualMergedPairs=new List<DeviceMergePair>();
+            if(ManualMergedPairs!=null)foreach(var mp in ManualMergedPairs)if(mp!=null)copy.ManualMergedPairs.Add(mp.Clone());
+            copy.DismissedMergePromptKeys=DismissedMergePromptKeys==null?new List<string>():new List<string>(DismissedMergePromptKeys);
+            copy.GamepadVibrationAlert=GamepadVibrationAlert==null?new GamepadVibrationAlertSettings():GamepadVibrationAlert.Clone();
+            copy.LowBatterySoundAlert=LowBatterySoundAlert==null?new LowBatterySoundAlertSettings():LowBatterySoundAlert.Clone();
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -519,6 +707,40 @@ namespace AtkBattery {
             settings.TaskbarOverlayStyle=AtkBatteryTray.MicroAnimationEngine.NormalizeStyle(settings.TaskbarOverlayStyle);
             settings.BatterySemanticColorMode=AtkBatteryTray.MicroAnimationEngine.NormalizeSemanticMode(settings.BatterySemanticColorMode);
             settings.AutoSwitchHeadsetAudio=AudioBindings.NormalizeAutoSwitchHeadsetAudio(settings.AutoSwitchHeadsetAudio);
+            if(settings.ManualMergedPairs==null)settings.ManualMergedPairs=new List<DeviceMergePair>();
+            var cleanMerges=new List<DeviceMergePair>();
+            var mergedIds=new HashSet<string>(StringComparer.Ordinal);
+            for(int i=0;i<settings.ManualMergedPairs.Count&&cleanMerges.Count<64;i++) {
+                var mp=settings.ManualMergedPairs[i];
+                if(mp==null)continue;
+                string pid=AudioBindings.NormalizeDevicePreferenceKey(mp.PrimaryId);
+                string sid=AudioBindings.NormalizeDevicePreferenceKey(mp.SecondaryId);
+                if(pid==null||sid==null||pid==sid||pid.Length>64||sid.Length>64)continue;
+                if(mergedIds.Contains(pid)||mergedIds.Contains(sid))continue;
+                bool valid=true;
+                foreach(char c in pid)if(Char.IsControl(c)){valid=false;break;}
+                foreach(char c in sid)if(Char.IsControl(c)){valid=false;break;}
+                if(!valid)continue;
+                mergedIds.Add(pid);mergedIds.Add(sid);
+                string pName=String.IsNullOrWhiteSpace(mp.PrimaryName)?null:mp.PrimaryName.Trim();
+                if(pName!=null&&pName.Length>48)pName=pName.Substring(0,48);
+                string sName=String.IsNullOrWhiteSpace(mp.SecondaryName)?null:mp.SecondaryName.Trim();
+                if(sName!=null&&sName.Length>48)sName=sName.Substring(0,48);
+                cleanMerges.Add(new DeviceMergePair { PrimaryId=pid, SecondaryId=sid, PrimaryName=pName, SecondaryName=sName });
+            }
+            settings.ManualMergedPairs=cleanMerges;
+            if(settings.DismissedMergePromptKeys==null)settings.DismissedMergePromptKeys=new List<string>();
+            var cleanDismissed=new List<string>();
+            var seenDismissed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for(int i=0;i<settings.DismissedMergePromptKeys.Count&&cleanDismissed.Count<64;i++) {
+                string dk=(settings.DismissedMergePromptKeys[i]??"").Trim();
+                if(dk.Length>0&&dk.Length<=96&&seenDismissed.Add(dk))cleanDismissed.Add(dk);
+            }
+            settings.DismissedMergePromptKeys=cleanDismissed;
+            if(settings.GamepadVibrationAlert==null)settings.GamepadVibrationAlert=new GamepadVibrationAlertSettings();
+            settings.GamepadVibrationAlert.Normalize();
+            if(settings.LowBatterySoundAlert==null)settings.LowBatterySoundAlert=new LowBatterySoundAlertSettings();
+            settings.LowBatterySoundAlert.Normalize();
             if(settings.KnownAdaptedDeviceIds==null)settings.KnownAdaptedDeviceIds=new List<string>();
             var cleanKnown=new List<string>();
             var seenKnown=new HashSet<string>(StringComparer.Ordinal);

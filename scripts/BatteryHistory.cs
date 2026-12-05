@@ -14,13 +14,25 @@ namespace AtkBatteryTray {
         [DataMember(Order = 0, Name = "t")] public long TimestampMs;
         [DataMember(Order = 1, Name = "c")] public int Percent;
         [DataMember(Order = 2, Name = "ch", EmitDefaultValue = false)] public bool Charging;
+        [DataMember(Order = 3, Name = "ts", EmitDefaultValue = false)] public long TimestampSec;
+        [DataMember(Order = 4, Name = "isSegmentStart", EmitDefaultValue = false)] public bool IsSegmentStart;
 
         public DateTime UtcTime {
             get { return BatteryHistoryStore.FromUnixMs(TimestampMs); }
         }
 
+        public long EffectiveTimestampSec {
+            get { return TimestampSec > 0 ? TimestampSec : (TimestampMs > 0 ? TimestampMs / 1000L : 0L); }
+        }
+
         public BatteryHistoryPoint Clone() {
-            return new BatteryHistoryPoint { TimestampMs = TimestampMs, Percent = Percent, Charging = Charging };
+            return new BatteryHistoryPoint {
+                TimestampMs = TimestampMs,
+                TimestampSec = EffectiveTimestampSec,
+                Percent = Percent,
+                Charging = Charging,
+                IsSegmentStart = IsSegmentStart
+            };
         }
     }
 
@@ -48,6 +60,8 @@ namespace AtkBatteryTray {
     public sealed class BatteryHistoryStore {
         internal const long MaxAgeMs = 7L * 24 * 60 * 60 * 1000;
         internal const long MinHeartbeatMs = 20L * 60 * 1000;
+        internal const long SegmentBreakGapMs = 2L * 60 * 60 * 1000;
+        internal const long SessionRestartGapMs = 15L * 60 * 1000;
         internal const int MaxPointsPerDevice = 300;
         internal const int MaxDevices = 64;
         internal const int MaxFileBytes = 512 * 1024;
@@ -55,6 +69,7 @@ namespace AtkBatteryTray {
 
         readonly object gate = new object();
         readonly Dictionary<string, List<BatteryHistoryPoint>> series = new Dictionary<string, List<BatteryHistoryPoint>>(StringComparer.Ordinal);
+        readonly HashSet<string> pendingSessionStart = new HashSet<string>(StringComparer.Ordinal);
         int version;
         bool dirty;
 
@@ -88,6 +103,10 @@ namespace AtkBatteryTray {
         }
 
         public bool Record(string deviceId, int percent, bool charging, DateTime utcNow) {
+            return Record(deviceId, percent, charging, utcNow, false);
+        }
+
+        public bool Record(string deviceId, int percent, bool charging, DateTime utcNow, bool forceSegmentStart) {
             string key = NormalizeKey(deviceId);
             if (key == null || percent < 0 || percent > 100) return false;
             long nowMs = ToUnixMs(utcNow);
@@ -100,19 +119,78 @@ namespace AtkBatteryTray {
                     list = new List<BatteryHistoryPoint>();
                     series[key] = list;
                 }
+                bool isStart = forceSegmentStart || list.Count == 0;
                 if (list.Count > 0) {
                     var last = list[list.Count - 1];
                     if (nowMs < last.TimestampMs) return false;
-                    if (last.Percent == percent && last.Charging == charging && (nowMs - last.TimestampMs) < MinHeartbeatMs) {
+                    long gapMs = nowMs - last.TimestampMs;
+                    bool hadSessionRestart = pendingSessionStart.Remove(key);
+                    if (gapMs > SegmentBreakGapMs || (hadSessionRestart && gapMs >= SessionRestartGapMs)) {
+                        isStart = true;
+                    }
+                    if (!isStart && last.Percent == percent && last.Charging == charging && gapMs < MinHeartbeatMs) {
                         return false;
                     }
+                } else {
+                    pendingSessionStart.Remove(key);
                 }
-                list.Add(new BatteryHistoryPoint { TimestampMs = nowMs, Percent = percent, Charging = charging });
+                list.Add(new BatteryHistoryPoint {
+                    TimestampMs = nowMs,
+                    TimestampSec = nowMs / 1000L,
+                    Percent = percent,
+                    Charging = charging,
+                    IsSegmentStart = isStart
+                });
                 PruneSeriesLocked(list, nowMs);
                 dirty = true;
                 Interlocked.Increment(ref version);
                 return true;
             }
+        }
+
+        public List<BatteryHistoryPoint> SnapshotMerged(string primaryId, string secondaryId, DateTime utcNow, int windowHours = 0) {
+            var a = Snapshot(primaryId, utcNow, windowHours);
+            if (String.IsNullOrWhiteSpace(secondaryId)) return a;
+            var b = Snapshot(secondaryId, utcNow, windowHours);
+            if (b.Count == 0) return a;
+            if (a.Count == 0) return b;
+            var tagged = new List<KeyValuePair<BatteryHistoryPoint, bool>>(a.Count + b.Count);
+            for (int i = 0; i < a.Count; i++) tagged.Add(new KeyValuePair<BatteryHistoryPoint, bool>(a[i], true));
+            for (int i = 0; i < b.Count; i++) tagged.Add(new KeyValuePair<BatteryHistoryPoint, bool>(b[i], false));
+            tagged.Sort(delegate(KeyValuePair<BatteryHistoryPoint, bool> x, KeyValuePair<BatteryHistoryPoint, bool> y) {
+                int cmp = x.Key.TimestampMs.CompareTo(y.Key.TimestampMs);
+                if (cmp != 0) return cmp;
+                // Prefer primary stream on equal timestamps.
+                return y.Value.CompareTo(x.Value);
+            });
+            var merged = new List<BatteryHistoryPoint>(tagged.Count);
+            bool lastWasPrimary = true;
+            for (int i = 0; i < tagged.Count; i++) {
+                var cur = tagged[i].Key;
+                bool isPrimary = tagged[i].Value;
+                if (merged.Count > 0) {
+                    var prev = merged[merged.Count - 1];
+                    long dt = cur.TimestampMs - prev.TimestampMs;
+                    // Suppress dual-transport sawtooth jitter: if secondary arrives within 60s of primary (or identical reading within 30s), skip secondary.
+                    if (!isPrimary && lastWasPrimary && dt < 60000L && Math.Abs(cur.Percent - prev.Percent) <= 2) continue;
+                    if (dt < 30000L && prev.Percent == cur.Percent && prev.Charging == cur.Charging) continue;
+                    bool segStart = dt > SegmentBreakGapMs || (cur.IsSegmentStart && dt > MinHeartbeatMs);
+                    merged.Add(new BatteryHistoryPoint {
+                        TimestampMs = cur.TimestampMs,
+                        TimestampSec = cur.EffectiveTimestampSec,
+                        Percent = cur.Percent,
+                        Charging = cur.Charging,
+                        IsSegmentStart = segStart
+                    });
+                    lastWasPrimary = isPrimary;
+                } else {
+                    var first = cur.Clone();
+                    first.IsSegmentStart = true;
+                    merged.Add(first);
+                    lastWasPrimary = isPrimary;
+                }
+            }
+            return merged;
         }
 
         public List<BatteryHistoryPoint> Snapshot(string deviceId, DateTime utcNow, int windowHours = 0) {
@@ -222,6 +300,7 @@ namespace AtkBatteryTray {
 
             lock (gate) {
                 series.Clear();
+                pendingSessionStart.Clear();
                 for (int d = 0; d < env.Devices.Count && series.Count < MaxDevices; d++) {
                     var item = env.Devices[d];
                     if (item == null || item.Points == null) continue;
@@ -232,14 +311,25 @@ namespace AtkBatteryTray {
                     for (int i = 0; i < item.Points.Count; i++) {
                         var pt = item.Points[i];
                         if (pt == null || pt.Percent < 0 || pt.Percent > 100) continue;
-                        if (pt.TimestampMs <= 0 || pt.TimestampMs > nowMs + 60000L) continue;
-                        if (pt.TimestampMs < nowMs - MaxAgeMs) continue;
-                        if (pt.TimestampMs < lastTs) continue;
-                        lastTs = pt.TimestampMs;
-                        clean.Add(new BatteryHistoryPoint { TimestampMs = pt.TimestampMs, Percent = pt.Percent, Charging = pt.Charging });
+                        long tsMs = pt.TimestampMs > 0 ? pt.TimestampMs : (pt.TimestampSec > 0 ? pt.TimestampSec * 1000L : 0L);
+                        if (tsMs <= 0 || tsMs > nowMs + 60000L) continue;
+                        if (tsMs < nowMs - MaxAgeMs) continue;
+                        if (tsMs < lastTs) continue;
+                        bool segStart = pt.IsSegmentStart || clean.Count == 0 || (lastTs > 0 && (tsMs - lastTs) > SegmentBreakGapMs);
+                        lastTs = tsMs;
+                        clean.Add(new BatteryHistoryPoint {
+                            TimestampMs = tsMs,
+                            TimestampSec = tsMs / 1000L,
+                            Percent = pt.Percent,
+                            Charging = pt.Charging,
+                            IsSegmentStart = segStart
+                        });
                     }
                     PruneSeriesLocked(clean, nowMs);
-                    if (clean.Count > 0) series[key] = clean;
+                    if (clean.Count > 0) {
+                        series[key] = clean;
+                        pendingSessionStart.Add(key);
+                    }
                 }
                 dirty = false;
                 Interlocked.Increment(ref version);
@@ -273,10 +363,11 @@ namespace AtkBatteryTray {
 
     public static class BatteryEstimate {
         // Tolerates up to +15% upward bounce on coarse 10%-step sensors while splitting genuine unnoticed charges.
+        // Contract C: requires >= 1.0 hour continuous discharge and >= 5% net drop across non-START segments.
         public const int WobbleTolerance = 15;
         public const double MaxGapHours = 72.0;
-        public const double MinDropPercent = 2.0;
-        public const double MinDurationHours = 0.25;
+        public const double MinDropPercent = 5.0;
+        public const double MinDurationHours = 1.0;
         public const double MaxEstimatedHours = 60.0 * 24.0;
 
         public static double? DrainRatePerHour(IList<BatteryHistoryPoint> points) {
@@ -302,7 +393,7 @@ namespace AtkBatteryTray {
                     continue;
                 }
                 double gapHours = (cur.TimestampMs - runEnd.TimestampMs) / 3600000.0;
-                if (gapHours < 0 || gapHours > MaxGapHours || (cur.Percent - runEnd.Percent) > WobbleTolerance) {
+                if (cur.IsSegmentStart || gapHours < 0 || gapHours > MaxGapHours || (cur.Percent - runEnd.Percent) > WobbleTolerance) {
                     AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours);
                     runStart = cur;
                     runEnd = cur;
@@ -359,7 +450,7 @@ namespace AtkBatteryTray {
 
         public static string FormatRemaining(double? hours, bool charging, int? percent) {
             if (charging) return percent.HasValue && percent.Value >= 100 ? "已充满" : "正在充电";
-            if (!hours.HasValue) return "样本积累中";
+            if (!hours.HasValue) return "样本收集中";
             if (hours.Value < 1.0) {
                 int mins = Math.Max(1, (int)Math.Round(hours.Value * 60.0));
                 return "约 " + mins + " 分钟";
@@ -404,7 +495,7 @@ namespace AtkBatteryTray {
         }
 
         public static string FormatDrainRate(double? drainPerHour) {
-            if (!drainPerHour.HasValue) return "样本积累中";
+            if (!drainPerHour.HasValue) return "样本收集中";
             if (drainPerHour.Value >= 1.5) {
                 return drainPerHour.Value.ToString("0.0", CultureInfo.InvariantCulture) + "% / 小时";
             }

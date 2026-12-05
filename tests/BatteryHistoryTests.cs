@@ -40,6 +40,9 @@ static class BatteryHistoryTests {
             TestBatteryNotifierAndMute();
             TestPerDeviceThresholdSettings(outDir);
             TestControlCenterHistoryAndIcons(outDir);
+            TestContractCSegmentStartAndLowSampleGuard(outDir);
+            TestManualDualConnectionMergeAndSplit(outDir);
+            TestGamepadVibrationAndLowBatterySound(outDir);
 
             Console.WriteLine("BatteryHistoryTests passed (" + checks + " checks).");
             return 0;
@@ -576,6 +579,225 @@ static class BatteryHistoryTests {
 
             bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
             Check(File.Exists(path) && new FileInfo(path).Length > 1024, "saved taskbar overlay showcase");
+        }
+    }
+
+    static void TestContractCSegmentStartAndLowSampleGuard(string outDir) {
+        var t0 = new DateTime(2026, 12, 5, 0, 0, 0, DateTimeKind.Utc);
+        var store = new BatteryHistoryStore();
+        Check(store.Record("dev-c", 90, false, t0), "first point recorded");
+        Check(store.Record("dev-c", 85, false, t0.AddMinutes(40)), "second point within same segment");
+        // Simulate 3-hour shutdown/disconnect gap (> 2h SegmentBreakGapMs) -> must mark IsSegmentStart = true
+        Check(store.Record("dev-c", 82, false, t0.AddHours(4)), "post-gap point recorded");
+        Check(store.Record("dev-c", 72, false, t0.AddHours(6)), "continuous discharge after gap");
+
+        var snap = store.Snapshot("dev-c", t0.AddHours(7));
+        Check(snap.Count == 4, "expected 4 points in Contract C test");
+        Check(snap[0].IsSegmentStart && snap[0].EffectiveTimestampSec == BatteryHistoryStore.ToUnixMs(t0) / 1000L, "first point sets IsSegmentStart and UTC seconds");
+        Check(!snap[1].IsSegmentStart, "continuous point within 2h does not set IsSegmentStart");
+        Check(snap[2].IsSegmentStart, "point after >2h offline gap marks IsSegmentStart=true (START)");
+        Check(!snap[3].IsSegmentStart, "subsequent point after START clears IsSegmentStart");
+
+        // JSON roundtrip preserves IsSegmentStart & TimestampSec, and cold restart marks START after >=15m gap
+        string json = store.EncodeJson(t0.AddHours(7));
+        Check(json.Contains("\"isSegmentStart\":true") && json.Contains("\"ts\":"), "encoded history JSON carries Contract C ts and isSegmentStart fields");
+        var loaded = new BatteryHistoryStore();
+        Check(loaded.LoadJson(json, t0.AddHours(7)), "Contract C JSON reloads cleanly");
+        var reloadedSnap = loaded.Snapshot("dev-c", t0.AddHours(7));
+        Check(reloadedSnap.Count == 4 && reloadedSnap[2].IsSegmentStart && !reloadedSnap[3].IsSegmentStart, "reloaded points preserve exact START markers");
+        Check(loaded.Record("dev-c", 70, false, t0.AddHours(6).AddMinutes(25)), "first point after cold load >=15m gap records");
+        var afterRestart = loaded.Snapshot("dev-c", t0.AddHours(7));
+        Check(afterRestart[4].IsSegmentStart, "first point after cold app restart gap marks IsSegmentStart=true");
+
+        // Chart segment splitter breaks strictly at IsSegmentStart (never bridges across START even if gap < gapBreakMs)
+        var segs = ControlCenterHistoryChart.SplitSegmentIndices(afterRestart, 24L * 3600 * 1000);
+        Check(segs.Count == 3 && segs[0].Count == 2 && segs[1].Count == 2 && segs[2].Count == 1, "chart splitter breaks strictly at every START breakpoint");
+
+        // DrainRatePerHour never connects across IsSegmentStart and enforces Contract C (>=1h AND >=5% drop)
+        var shortTime = new List<BatteryHistoryPoint> {
+            Pt(t0, 90, false),
+            Pt(t0.AddMinutes(45), 80, false) // 10% drop but only 45m (< 1h)
+        };
+        Check(!BatteryEstimate.DrainRatePerHour(shortTime).HasValue, "sample <1h returns null drain rate");
+        Check(BatteryEstimate.FormatRemaining(null, false, 80) == "样本收集中", "FormatRemaining shows 样本收集中 on low sample");
+        Check(BatteryEstimate.FormatDrainRate(null) == "样本收集中", "FormatDrainRate shows 样本收集中 on low sample");
+
+        var smallDrop = new List<BatteryHistoryPoint> {
+            Pt(t0, 90, false),
+            Pt(t0.AddHours(3), 86, false) // 3h duration but only 4% drop (< 5%)
+        };
+        Check(!BatteryEstimate.DrainRatePerHour(smallDrop).HasValue, "drop <5% returns null drain rate");
+
+        var crossStartOnly = new List<BatteryHistoryPoint> {
+            new BatteryHistoryPoint { TimestampMs = BatteryHistoryStore.ToUnixMs(t0), Percent = 90, IsSegmentStart = true },
+            new BatteryHistoryPoint { TimestampMs = BatteryHistoryStore.ToUnixMs(t0.AddHours(5)), Percent = 60, IsSegmentStart = true }
+        };
+        Check(!BatteryEstimate.DrainRatePerHour(crossStartOnly).HasValue, "drain rate never bridges across IsSegmentStart breakpoint");
+
+        // Verify legacy JSON without ts/isSegmentStart still loads cleanly and derives START across >2h gaps
+        string legacyJson = "{\"schema\":1,\"devices\":[{\"id\":\"dev-legacy\",\"points\":[{\"t\":" + BatteryHistoryStore.ToUnixMs(t0) + ",\"c\":88},{\"t\":" + BatteryHistoryStore.ToUnixMs(t0.AddHours(3)) + ",\"c\":80}]}]}";
+        var legacyStore = new BatteryHistoryStore();
+        Check(legacyStore.LoadJson(legacyJson, t0.AddHours(4)), "legacy history JSON without Contract C fields loads");
+        var legacySnap = legacyStore.Snapshot("dev-legacy", t0.AddHours(4));
+        Check(legacySnap.Count == 2 && legacySnap[0].IsSegmentStart && legacySnap[1].IsSegmentStart && legacySnap[0].EffectiveTimestampSec > 0, "legacy JSON derives START across 3h gap and UTC sec");
+    }
+
+    static void TestManualDualConnectionMergeAndSplit(string outDir) {
+        var pref = new AudioBindings();
+        Check(pref.SuggestDuplicateMerge, "SuggestDuplicateMerge defaults true");
+        Check(!DeviceMergeHelper.MergeDevices(pref, "dev-a", "dev-a", "A", "A"), "self-merge rejected");
+        Check(DeviceMergeHelper.MergeDevices(pref, "dev-24g", "dev-bt", "GPW 2.4G", "GPW 蓝牙"), "manual merge succeeds");
+        Check(DeviceMergeHelper.CanonicalId(pref, "dev-bt") == "dev-24g", "secondary resolves to canonical primary ID");
+        Check(DeviceMergeHelper.PartnerId(pref, "dev-24g") == "dev-bt", "primary resolves partner ID");
+
+        string path = Path.Combine(outDir, "merge-settings-" + Guid.NewGuid().ToString("N") + ".json");
+        try {
+            DeviceSettings.SaveBindings(path, pref);
+            var loaded = DeviceSettings.LoadBindings(path);
+            Check(loaded.ManualMergedPairs.Count == 1 && loaded.ManualMergedPairs[0].PrimaryId == "dev-24g" && loaded.ManualMergedPairs[0].SecondaryId == "dev-bt", "ManualMergedPairs roundtrips through DeviceSettings");
+        } finally {
+            if (File.Exists(path)) File.Delete(path);
+        }
+
+        // WirelessLayout.ApplyManualMerges folds online+online (preferring direct 2.4G over SystemProvided BT)
+        var t0 = new DateTime(2026, 12, 5, 1, 0, 0, DateTimeKind.Utc);
+        var cards = new List<WirelessCard> {
+            new WirelessCard { Id = "dev-24g", Name = "GPW", Kind = "mouse", Battery = new BatteryView { Name = "GPW", Percent = 77, Fresh = true, SystemProvided = false, ConfirmedAt = t0 } },
+            new WirelessCard { Id = "dev-bt", Name = "GPW", Kind = "mouse", Battery = new BatteryView { Name = "GPW", Percent = 70, Fresh = true, SystemProvided = true, ConfirmedAt = t0.AddMinutes(1) } }
+        };
+        WirelessLayout.ApplyManualMerges(cards, pref);
+        Check(cards.Count == 1 && cards[0].Id == "dev-24g" && cards[0].Battery.Percent == 77 && cards[0].MergedPartnerId == "dev-bt", "manual merge folds dual cards into primary preferring direct 2.4G reading");
+
+        // When primary is offline/absent and secondary BT is online, secondary projects cleanly onto primary card
+        var btOnly = new List<WirelessCard> {
+            new WirelessCard { Id = "dev-bt", Name = "GPW 蓝牙", Kind = "mouse", Battery = new BatteryView { Name = "GPW 蓝牙", Percent = 68, Fresh = true, SystemProvided = true, ConfirmedAt = t0.AddMinutes(5) } }
+        };
+        WirelessLayout.ApplyManualMerges(btOnly, pref);
+        Check(btOnly.Count == 1 && btOnly[0].Id == "dev-24g" && btOnly[0].Battery.Percent == 68, "offline primary + online secondary still presents unified primary card");
+
+        // Self-pair malformed entry must never delete the only card
+        var badPref = new AudioBindings();
+        badPref.ManualMergedPairs.Add(new DeviceMergePair { PrimaryId = "dev-solo", SecondaryId = "dev-solo" });
+        var soloCards = new List<WirelessCard> { new WirelessCard { Id = "dev-solo", Name = "Solo", Kind = "mouse", Battery = new BatteryView { Fresh = true, Percent = 90 } } };
+        WirelessLayout.ApplyManualMerges(soloCards, badPref);
+        Check(soloCards.Count == 1, "malformed self-merge pair never deletes card");
+
+        // Merged history combines both streams while deduplicating ±1% dual-transport jitter within 60s and keeping unmerge separate
+        var hStore = new BatteryHistoryStore();
+        hStore.Record("dev-24g", 80, false, t0);
+        hStore.Record("dev-bt", 79, false, t0.AddSeconds(20)); // ±1% jitter within 60s of primary -> suppressed
+        hStore.Record("dev-bt", 76, false, t0.AddMinutes(30));
+        hStore.Record("dev-24g", 72, false, t0.AddMinutes(60));
+        var mergedHist = hStore.SnapshotMerged("dev-24g", "dev-bt", t0.AddHours(2), 24);
+        Check(mergedHist.Count == 3 && mergedHist[0].Percent == 80 && mergedHist[1].Percent == 76 && mergedHist[2].Percent == 72, "SnapshotMerged interleaves dual-connection history while suppressing ±1% 60s jitter");
+        Check(DeviceMergeHelper.UnmergeDevice(pref, "dev-24g") && pref.ManualMergedPairs.Count == 0, "UnmergeDevice restores separate connections");
+        Check(hStore.Snapshot("dev-24g", t0.AddHours(2), 24).Count == 2 && hStore.Snapshot("dev-bt", t0.AddHours(2), 24).Count == 2, "unmerged history streams remain intact and separate");
+
+        // Duplicate online pair suggestion + dismissal
+        var dupCards = new List<WirelessCard> {
+            new WirelessCard { Id = "m-24g", Name = "Viper V3 Pro 2.4G", Kind = "mouse", Battery = new BatteryView { Fresh = true, Percent = 80, SystemProvided = false } },
+            new WirelessCard { Id = "m-bt", Name = "Viper V3 Pro Bluetooth", Kind = "mouse", Battery = new BatteryView { Fresh = true, Percent = 80, SystemProvided = true } }
+        };
+        var sug = DeviceMergeHelper.FindDuplicateOnlinePair(dupCards, pref);
+        Check(sug != null && sug.PrimaryId == "m-24g" && sug.SecondaryId == "m-bt", "duplicate online detection suggests direct 2.4G as primary");
+        DeviceMergeHelper.DismissPrompt(pref, sug.PromptKey);
+        Check(DeviceMergeHelper.FindDuplicateOnlinePair(dupCards, pref) == null, "dismissed duplicate prompt does not re-trigger");
+    }
+
+    static void TestGamepadVibrationAndLowBatterySound(string outDir) {
+        // 1. Gamepad vibration parameter clamping & safe motor zero-out
+        var vibeCfg = new GamepadVibrationAlertSettings { Enabled = false, PulseCount = 99, IntensityPercent = 5, DurationMs = 50 };
+        vibeCfg.Normalize();
+        Check(vibeCfg.PulseCount == 5 && vibeCfg.IntensityPercent == 10 && vibeCfg.DurationMs == 100, "GamepadVibrationAlertSettings clamps out-of-range parameters safely");
+        Check(GamepadVibrationEngine.ComputeMotorSpeed(100) == 65535 && GamepadVibrationEngine.ComputeMotorSpeed(50) > 32000, "ComputeMotorSpeed maps intensity percent to XInput ushort range");
+
+        var events = new List<string>();
+        using (var eng = new GamepadVibrationEngine(
+            delegate(uint slot, ushort l, ushort r) { events.Add(slot + ":" + l + ":" + r); },
+            delegate(int slot) { return slot == 0; })) {
+            eng.ExecutePulsePatternSync(new GamepadVibrationAlertSettings { Enabled = true, PulseCount = 2, IntensityPercent = 60, DurationMs = 100 }, 10);
+            Check(events.Count >= 4 && events[0].StartsWith("0:") && !events[0].EndsWith(":0:0"), "vibration emits motor pulse on connected XInput slot");
+            Check(events[events.Count - 1] == "0:0:0", "vibration always guarantees final motor zero-stop");
+
+            var disabledCfg = new GamepadVibrationAlertSettings { Enabled = false };
+            var padItem = new BatteryAlertItem { DeviceKey = "pad-1", Kind = "gamepad", Provider = "xinput", Severity = BatteryAlertSeverity.Warning, Charging = false };
+            Check(!GamepadVibrationEngine.ShouldVibrateForItem(padItem, disabledCfg), "disabled vibration never triggers");
+            var enabledCfg = new GamepadVibrationAlertSettings { Enabled = true };
+            Check(GamepadVibrationEngine.ShouldVibrateForItem(padItem, enabledCfg), "enabled vibration triggers on discharging gamepad Warning");
+            padItem.Charging = true;
+            Check(!GamepadVibrationEngine.ShouldVibrateForItem(padItem, enabledCfg), "charging gamepad never vibrates");
+            var mouseItem = new BatteryAlertItem { DeviceKey = "m-1", Kind = "mouse", Provider = "logitech", Severity = BatteryAlertSeverity.Critical, Charging = false };
+            Check(!GamepadVibrationEngine.ShouldVibrateForItem(mouseItem, enabledCfg), "non-gamepad low battery never vibrates controller");
+
+            // Rapid double async start followed by immediate Dispose must not throw and must zero-stop motors
+            Check(eng.TestVibrate(new GamepadVibrationAlertSettings { Enabled = true, PulseCount = 3, IntensityPercent = 80, DurationMs = 200 }), "first async vibration starts");
+            Check(eng.TestVibrate(new GamepadVibrationAlertSettings { Enabled = true, PulseCount = 3, IntensityPercent = 50, DurationMs = 200 }), "rapid second async vibration supersedes cleanly");
+        }
+        Check(events.Count > 0 && events[events.Count - 1] == "0:0:0", "Dispose mid-pulse guarantees motors end at zero");
+
+        // 2. Low-battery sound validation, custom WAV header check, and +5% hysteresis via BatteryNotifier
+        string validWav = Path.Combine(outDir, "alert-ok-" + Guid.NewGuid().ToString("N") + ".wav");
+        string badWav = Path.Combine(outDir, "alert-bad-" + Guid.NewGuid().ToString("N") + ".wav");
+        try {
+            byte[] wavBytes = new byte[44];
+            wavBytes[0] = (byte)'R'; wavBytes[1] = (byte)'I'; wavBytes[2] = (byte)'F'; wavBytes[3] = (byte)'F';
+            wavBytes[8] = (byte)'W'; wavBytes[9] = (byte)'A'; wavBytes[10] = (byte)'V'; wavBytes[11] = (byte)'E';
+            File.WriteAllBytes(validWav, wavBytes);
+            File.WriteAllText(badWav, "not-a-wave-file-at-all-padding-padding-padding-123456");
+            Check(LowBatterySoundEngine.IsValidWavFile(validWav), "valid RIFF/WAVE file accepted");
+            Check(!LowBatterySoundEngine.IsValidWavFile(badWav), "corrupt .wav header rejected");
+
+            var played = new List<string>();
+            var soundEng = new LowBatterySoundEngine(delegate(string src, BatteryAlertSeverity sev) { played.Add(src + "|" + sev); });
+            var pref = new AudioBindings {
+                LowBatteryNotifications = true,
+                WarningThreshold = 20,
+                CriticalThreshold = 10,
+                CriticalBatteryNotifications = true,
+                LowBatterySoundAlert = new LowBatterySoundAlertSettings {
+                    Enabled = true,
+                    Mode = "custom_wav",
+                    CustomWavPath = validWav,
+                    TriggerAtWarning = true,
+                    TriggerAtCritical = true
+                }
+            };
+            var notifier = new BatteryNotifier(new LowBatteryPolicy());
+            var mute = new NotificationMuteTracker();
+            var t0 = new DateTime(2026, 12, 5, 2, 0, 0, DateTimeKind.Utc);
+
+            // 18% discharging -> fires Warning sound once
+            var v = new BatteryView { Name = "鼠标", Fresh = true, Percent = 18, Charging = false };
+            var b1 = new BatteryAlertBatch();
+            notifier.ObserveDevice("m1", "m1", "鼠标", v, true, pref, mute, t0, b1, "mouse", "logitech");
+            soundEng.TriggerForBatch(b1, pref.LowBatterySoundAlert);
+            Check(played.Count == 1 && played[0].EndsWith("|Warning"), "first 18% drop plays Warning sound");
+
+            // Bouncing 22% -> 18% (still inside +5% hysteresis < 25%) does NOT replay sound
+            v.Percent = 22;
+            var b2 = new BatteryAlertBatch();
+            notifier.ObserveDevice("m1", "m1", "鼠标", v, true, pref, mute, t0.AddMinutes(2), b2, "mouse", "logitech");
+            v.Percent = 18;
+            notifier.ObserveDevice("m1", "m1", "鼠标", v, true, pref, mute, t0.AddMinutes(3), b2, "mouse", "logitech");
+            soundEng.TriggerForBatch(b2, pref.LowBatterySoundAlert);
+            Check(played.Count == 1, "+5% hysteresis prevents sound spam on 22%->18% bounce");
+
+            // Charging at 9% NEVER fires sound
+            v.Percent = 9; v.Charging = true;
+            var b3 = new BatteryAlertBatch();
+            notifier.ObserveDevice("m1", "m1", "鼠标", v, true, pref, mute, t0.AddMinutes(4), b3, "mouse", "logitech");
+            soundEng.TriggerForBatch(b3, pref.LowBatterySoundAlert);
+            Check(played.Count == 1, "charging device never triggers low-battery sound");
+
+            // Unplugged at 9% -> fires Critical sound
+            v.Charging = false;
+            var b4 = new BatteryAlertBatch();
+            notifier.ObserveDevice("m1", "m1", "鼠标", v, true, pref, mute, t0.AddMinutes(5), b4, "mouse", "logitech");
+            soundEng.TriggerForBatch(b4, pref.LowBatterySoundAlert);
+            Check(played.Count == 2 && played[1].EndsWith("|Critical"), "discharging 9% plays Critical sound");
+        } finally {
+            if (File.Exists(validWav)) File.Delete(validWav);
+            if (File.Exists(badWav)) File.Delete(badWav);
         }
     }
 
