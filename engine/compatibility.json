@@ -763,6 +763,17 @@
       "reference": "engine/upstream-protocols.md#shared-1d57fa60--fa65-receivers-receive-only-battery"
     },
     {
+      "provider": "bloody_r72pro",
+      "name": "血手幽灵 R72 Pro Duo（机械狗，1956:3064 充电基站 / 1956:3031 微型接收器）",
+      "kinds": [
+        "mouse"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/bloody_r72pro.py",
+      "matchScope": "仅匹配 1956:3064（Duo 充电基站，固件 DC91）与 1956:3031（微型接收器）下 usage 0xFF02:0001 唯一的 feature 集合与同物理父设备的 0xFF01:0001 中断 IN；协议由 USBPcap 抓包与实机验证得出（2026-12-05，与官方《无线鼠标电竞助手》同机对照 80% 一致）：向 0xFF02:0001 的 feature report id 0 发送 00 80 FF 00 00 00 00 00 80（末字节为 0xFF 减前 7 字节之和，hidapi 首字节即 report id，必须显式补 00），电量应答 06 56 <pct> 落在 0xFF01:0001 的 8 字节中断帧，pct 在第 3 字节；1 秒内无应答时回退直读命令 8B ...（回复 8B <pct>），pct 小于等于 1 视为鼠标未以 2.4G 连上接收器，按「无线未连接」显示而不报百分比；应答为 0 至 100 之外的帧一律忽略；不发送配置、配对、复位或固件命令。0xFF02 只回命令回显（80 01 07 00 0C 01 一类），抓 0xFF02 看不到电量，故读集合必须与写集合分离；其余 PID 与其他 1956 设备不在本读取器范围。",
+      "reference": "engine/upstream-protocols.md"
+    },
+    {
       "provider": "rapoo",
       "name": "Rapoo VT nrf54L 已列明无线型号（被动接收，待本项目实机验证）",
       "kinds": [
