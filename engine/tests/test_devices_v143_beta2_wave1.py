@@ -100,7 +100,7 @@ class Beta2Wave1Tests(unittest.TestCase):
         self.assertEqual(dev.writes, [weikav_nut75.Nut75Provider.make_request()])
 
         self.assertEqual(server.recognized_candidate_count("weikav_nut75", [jz_info]), 1)
-        other_fef9 = dict(jz_info, product_string="2.4G Dongle")
+        other_fef9 = dict(jz_info, product_string="Unknown 2.4G Dongle")
         self.assertEqual(server.recognized_candidate_count("weikav_nut75", [other_fef9]), 0)
         dev2 = _FakeHidDev()
         with mock.patch.object(battery_hid.hidlist, "enumerate", return_value=[other_fef9]), \

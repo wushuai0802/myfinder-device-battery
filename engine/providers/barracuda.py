@@ -29,6 +29,7 @@ from typing import List, Optional, Tuple
 
 import hid
 
+from rate_gate import ReceiverRateGate
 from .base import DeviceStatus, Provider, hexdump
 
 VID = 0x1532
@@ -233,8 +234,9 @@ class BarracudaProvider(Provider):
 
     name = "barracuda"
 
-    def __init__(self):
+    def __init__(self, *, rate_gate: Optional[ReceiverRateGate] = None):
         self._diag: List[str] = []
+        self._gate = rate_gate if rate_gate is not None else ReceiverRateGate()
 
     def poll(self) -> List[DeviceStatus]:
         from . import hidlist
@@ -265,18 +267,24 @@ class BarracudaProvider(Provider):
                     self._diag.append("  pid=%04x no %04x vendor collection on the receiver" % (pid, USAGE_PAGE_VENDOR))
                     continue
             path = cands[0]["path"]
+            key = f"barracuda:{pid:04x}"
+            gate_key = cands[0].get("physical_id") or f"{key}:{path!r}"
+            allowed, cached = self._gate.should_query(gate_key)
+            if not allowed:
+                self._diag.append(f"  pid={pid:04x} rate-gated; reusing cached state")
+                if cached is not None:
+                    out.append(cached)
+                continue
             self._diag.append("  pid=%04x vendor collection: %s" % (pid, hexdump(path)))
             state, level, charging = read_battery(path, self._diag)
-            key = f"barracuda:{pid:04x}"
+            off = DeviceStatus(key, display_name, None, False, False, "barracuda", kind="headset")
             if state != "ok" or level is None:
-                # The receiver is present but the headset is not answering: say so
-                # rather than dropping the icon, the same way the other wireless
-                # headsets behave.
-                out.append(DeviceStatus(key, display_name, None,
-                                        False, False, "barracuda", kind="headset"))
+                shown = self._gate.record_result(gate_key, None, off=off)
             else:
-                out.append(DeviceStatus(key, display_name, level,
-                                        charging, True, "barracuda", kind="headset"))
+                fresh = DeviceStatus(key, display_name, level, charging, True, "barracuda", kind="headset")
+                shown = self._gate.record_result(gate_key, fresh, off=off)
+            if shown is not None:
+                out.append(shown)
         return out
 
     def diagnostics(self) -> List[str]:

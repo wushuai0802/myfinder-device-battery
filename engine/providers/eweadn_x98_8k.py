@@ -49,6 +49,8 @@ REPORT_BYTES = 20
 BODY_BYTES = 63
 FRAME_DATA = 14
 CMD_BATTERY = 0x87
+CMD_PUSH = 0xFE
+PUSH_SUB_BATTERY = 0x05
 W8K_HEADER = 0x66
 
 FRAME_GAP_S = 0.008
@@ -144,7 +146,16 @@ def w8k_ack(header4: bytes) -> bytes:
 
 
 def parse_body(body: object) -> Optional[Tuple[int, bool]]:
-    if not isinstance(body, (bytes, bytearray)) or len(body) != BODY_BYTES:
+    if not isinstance(body, (bytes, bytearray)) or len(body) < 4:
+        return None
+    # Passive Wireless8K battery push (FE 05 <level 1..100> <flags>) observed on 372E:106C
+    # (Clean-Room reference: BatteryHub v2.6 aula_hero.rs).
+    if body[0] == CMD_PUSH and body[1] == PUSH_SUB_BATTERY:
+        level, flags = body[2], body[3]
+        if not 1 <= level <= 100:
+            return None
+        return level, bool((flags & 0xF0) >> 4)
+    if len(body) != BODY_BYTES:
         return None
     if body[0] != CMD_BATTERY or body[1] != 0x00 or body[3] != 0x01 or body[4] != 0x00:
         return None
@@ -244,7 +255,7 @@ class EweadnX98Provider(Provider):
                 dev.write(w8k_ack(header4))
             if not data or not 1 <= cur <= total or total > 8:
                 continue
-            if cur == 1 and data[0] != CMD_BATTERY:
+            if cur == 1 and data[0] not in (CMD_BATTERY, CMD_PUSH):
                 continue
             if cur == 1:
                 chunks = []

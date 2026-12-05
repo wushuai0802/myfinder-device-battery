@@ -5351,3 +5351,19 @@ All new Python readers use `hid_guard.open_device()` or `BatteryHidProvider` wit
 - **Razer BlackShark V3 Pro PS (`1532:101B`, `#1892`, Grade C)**:
   - Cross-verified between `cunningorb/windows-headset-control` (MIT, `crates/headset-device/src/select.rs` `SUPPORTED_PRODUCT_IDS = &[0x101B]` and `crates/headset-protocol/src/param.rs` `0x21` battery frame) and `#1892` Windows HID descriptor (`MI_05` `FF14:0001` 64B Input/Output Report `0x02`).
   - Added `1532:101B` to `engine/families/builtin/razer_blackshark_v3.json` (passive listen first + 60s-throttled read-only `0x21` query), `_RECEIVER_PARENTS` in `engine/families/__init__.py`, and the BlackShark V3 exclusion tuple in `engine/providers/razer.py`.
+
+## 2026-12-05 Evolution Wave A1 (`evo-20261205-a1-gate-and-backlog-protocols`)
+
+Clean-room implementations referencing `ferloom/Wireless-Device-Battery-Monitor` (BatteryHub v2.6, GPL-3.0; attributed in `THIRD_PARTY_NOTICES.md`) and calibrated tiered write-gate rules (`AGENTS.md`):
+
+- **Sensitive receiver rate gate (`engine/rate_gate.py`, `ReceiverRateGate`)**:
+  - Clean-room adaptation of BatteryHub v2.6 `gate.rs`: immediate first query during 30s startup window, 15s hot-plug settle after startup, 60s minimum interval on success reusing cached `DeviceStatus` with original `measured_at_utc`, exponential failure backoff `120s -> 240s -> 300s` (1st failure marks asleep retaining last valid reading; 2nd+ failure marks offline), and automatic slot reset after >150s absence.
+  - Wired into `barracuda_x` (`1532:0550`), `barracuda` (`1532:053A`/`0552`, `#1765`), and `hyperx_stinger_core` (`03F0:0A8E/0A93`, `0951:170B/173F/1740`) to prevent audio dropouts from frequent polling.
+- **Tiered HID write gate (`engine/hid_guard.py`)**:
+  - Preserves Tier 0 permanent red lines (factory reset, pairing/unpairing, firmware flash/bootloader, silent background poll config writes).
+  - Formalizes `WriteTier` (`TIER_0_FORBIDDEN`, `TIER_1_BATTERY_QUERY`, `TIER_2_EXPLICIT_USER_CONTROL`), `validate_dpi_value()` (safe range `100..20000` + step alignment + `dpi_out_of_range`/`dpi_step_adjusted`), and `explicit_user_control_context()` (physically isolated from background `poll`, concrete `allowed_paths`, bounded per-click write budget `1..16`, Tier 0 validators chained first).
+- **Backlog high-frequency protocol verifications & extensions**:
+  - `1D57:FA65` (`engine/providers/fa6x_passive.py`): added `0x73` (Inphic IN10R MAX, narrow `41/01` guard alongside `0x74`) and `confirm_readings()` 2-consecutive-frame spike guard suppressing unconfirmed lone `100%` (`state=0x01`) reconnect spikes while remaining strictly zero-write passive.
+  - `0C45:FEF9` (`engine/providers/weikav_nut75.py` + `engine/topology.py`, `#1780` X87 V2): preserved exact 65B `00 AA 10 30` path for `NUT75 2.4G` and `JZ990 Pro` (`#1755`), and added `MI_03` `FF60:0061` `"2.4G Dongle"` support (33B 3-frame Sonix device-info read `AA 10 18 00` / `18 18` / `08 30 00 00 01` and 65B `AA 10 38` fallback; neutral name `"2.4G 无线键盘（0C45:FEF9）"`, Grade C).
+  - `372E:106C` (`engine/providers/eweadn_x98_8k.py`, `#1749` isolation): added passive Wireless8K `FE 05 <level> <flags>` push decoding (from BatteryHub `aula_hero.rs` facts) on `FF60:0061` 20B while preserving strict collection isolation from `#1749` `FF05:0002` / `FF02..FF04`.
+  - `391D:1A05` (`#1667`, `pulsar.py` CompX Report `08`) and `vgn_beiying` (`258A:024F/027F/027B`, `391D:2A01/2A02`, `FF02:0002` Report `0x13` 20B): cross-checked against BatteryHub `compx.rs` and `vgn_beiying.rs`; all VID:PIDs, framing, and `topology.py` descriptor proofs match.

@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+from rate_gate import ReceiverRateGate
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -194,8 +195,9 @@ class HyperXStingerCoreProvider(Provider):
     name = "hyperx_stinger_core"
     collection = COLLECTION
 
-    def __init__(self):
+    def __init__(self, *, rate_gate: Optional[ReceiverRateGate] = None):
         self._diag: List[str] = []
+        self._gate = rate_gate if rate_gate is not None else ReceiverRateGate()
 
     def _pick(self, physical: str, vid: int, pid: int, infos: List[dict]) -> Optional[dict]:
         candidates = [
@@ -323,13 +325,20 @@ class HyperXStingerCoreProvider(Provider):
             info = self._pick(physical, vid, pid, infos)
             if info is None:
                 continue
+            allowed, cached = self._gate.should_query(physical)
+            if not allowed:
+                self._diag.append("Stinger Core rate-gated; reusing cached state")
+                if cached is not None:
+                    result.append(cached)
+                continue
             dev = hid.device()
+            fresh = None
             try:
                 dev.open_path(info["path"])
                 reading = self._query(dev, info)
                 if reading is not None:
                     level, charging, approx = reading
-                    result.append(DeviceStatus(
+                    fresh = DeviceStatus(
                         f"{self.name}:{physical}",
                         PIDS[(vid, pid)],
                         level,
@@ -342,7 +351,7 @@ class HyperXStingerCoreProvider(Provider):
                         connection_known=True,
                         charging_known=not (vid == KINGSTON_VID and pid in CLOUD_CORE_PIDS),
                         verification_level="C",
-                    ))
+                    )
             except (OSError, ValueError):
                 self._diag.append("Stinger Core battery I/O failed; connection unknown")
             finally:
@@ -350,6 +359,27 @@ class HyperXStingerCoreProvider(Provider):
                     dev.close()
                 except OSError:
                     self._diag.append("HID handle close failed")
+            off = (
+                DeviceStatus(
+                    f"{self.name}:{physical}",
+                    PIDS[(vid, pid)],
+                    None,
+                    False,
+                    False,
+                    self.name,
+                    kind="headset",
+                    physical_id=physical,
+                    connection_known=True,
+                    charging_known=False,
+                    level_unavailable=True,
+                    verification_level="C",
+                )
+                if self._gate.has_good_reading(physical)
+                else None
+            )
+            shown = self._gate.record_result(physical, fresh, off=off)
+            if shown is not None:
+                result.append(shown)
         return result
 
     def diagnostics(self) -> List[str]:

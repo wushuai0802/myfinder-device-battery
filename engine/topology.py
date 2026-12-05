@@ -1238,8 +1238,11 @@ def discover(paths, excluded=(), *, full=False):
                     caps_complete = report_id(info) is not None
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
                     (0x0C45, 0xFEF9, 0xFF60, 0x0061)
-                    and info["product_string"] in ("NUT75 2.4G", "JZ990 Pro")
-                    and caps.input == caps.output == 65):
+                    and ((info["product_string"] in ("NUT75 2.4G", "JZ990 Pro")
+                          and caps.input == caps.output == 65)
+                         or (info["product_string"] == "2.4G Dongle"
+                             and info.get("interface_number") == 3
+                             and caps.input == caps.output and caps.input in (33, 65)))):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
                 _descriptor_fallback(info, caps, ("input", "output"))
