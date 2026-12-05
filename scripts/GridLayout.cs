@@ -88,7 +88,7 @@ namespace AtkBatteryTray {
         internal static RectangleF Tag(RectangleF tile,string status){float height=VisualDesign.LargeFont?18:16,extra=(status=="充电"||status=="插线充")?10f:0f,width=status.Length*(VisualDesign.LargeFont?11:10)+12+extra;return new RectangleF(tile.Right-Inset-width,tile.Y+Inset,width,height);}
         internal static RectangleF Chevron(RectangleF tile,string status){return new RectangleF(String.IsNullOrEmpty(status)?tile.Right-Inset-7:Tag(tile,status).Left-13,tile.Y+Inset+3,7,10);}
         internal static string Status(BatteryView view,bool sleeping){return sleeping?"休眠":view==null?null:view.Fresh&&view.ExternalChargeSpike?"外接充":view.Fresh&&view.Charging?(view.WiredCharging?"插线充":"充电"):ThemePalette.IsLow(view,DeviceSettings.Current.WarningThreshold)?"电量低":view.Percent.HasValue&&!view.Fresh?"上次":null;}
-        internal static string KindName(string kind){return kind=="mouse"?"鼠标":kind=="keyboard"?"键盘":kind=="headset"?"耳机":kind=="speaker"?"扬声器":kind=="gamepad"?"手柄":"设备";}
+        internal static string KindName(string kind){return kind=="mouse"?"鼠标":kind=="keyboard"?"键盘":kind=="headset"?"耳机":kind=="earbuds"?"真无线耳机":kind=="phone"?"手机":kind=="speaker"?"扬声器":kind=="gamepad"?"手柄":"设备";}
         internal static PopupControl Spatial(List<PopupControl> tiles,PopupControl current,int dx,int dy){
             if(tiles.Count==0)return null;if(current==null)return tiles[0];PopupControl best=null;float score=Single.MaxValue;
             float x=current.Rect.X+current.Rect.Width/2,y=current.Rect.Y+current.Rect.Height/2;

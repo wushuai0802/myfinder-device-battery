@@ -9,6 +9,7 @@ namespace AtkBatteryTray {
         internal string MergedPartnerId,MergedPartnerName;
         internal BatteryView Battery;
         internal WirelessDevice Device;
+        internal WirelessBudsInfo Buds;
         internal bool NativeMouse,NativeHeadset,AudioOnly,Hidden;
         internal int Height {get{return VisualDesign.GridLayout?GridLayout.TileHeight:NativeMouse?VisualDesign.MouseCardHeight(Dpi):NativeHeadset||AudioOnly?VisualDesign.HeadsetCardHeight:WirelessLayout.DpiStageCount(Device)>0?WirelessLayout.DpiStageCount(Device)>4?VisualDesign.CardHeightExpanded:VisualDesign.CardHeightNormal:VisualDesign.GenericCardHeight;}}
         internal DpiConfig Dpi;
@@ -165,7 +166,7 @@ namespace AtkBatteryTray {
                 string eta=owner.EstimatedRemainingText(device.Id,view,true);
                 string baseSub=view.WiredCharging&&view.Fresh?"有线充电中":Subtitle(device,view);
                 string sub=!String.IsNullOrEmpty(eta)?baseSub+" · "+eta:(view.WiredCharging&&view.Fresh?baseSub:null);
-                layout.All.Add(new WirelessCard {Id=device.Id,Name=name,Kind=device.Kind,Device=device,Battery=view,Subtitle=sub});
+                layout.All.Add(new WirelessCard {Id=device.Id,Name=name,Kind=device.Kind,Device=device,Buds=device.Buds,Battery=view,Subtitle=sub});
             }
             if(VisualDesign.ShouldShowHeadset(owner.Headset))layout.All.Add(new WirelessCard {Id="native:headset",Name=pref.HeadsetAlias,Kind="headset",Battery=UiState.Headset(owner.Headset,now),NativeHeadset=true});
             else {
@@ -265,6 +266,9 @@ namespace AtkBatteryTray {
             return new BatteryView {Name=device.Name,Percent=device.Percent,Fresh=fresh,Charging=charging,WiredCharging=wiredCharging,ConfirmedAt=device.ConfirmedTime,Approximate=device.Approximate||externalSpike,Unconfirmed=device.Unconfirmed,ExternalChargeSpike=externalSpike,SystemProvided=system,QueriedAt=device.QueryTime};
         }
         internal static string Subtitle(WirelessDevice device,BatteryView value) {
+            if(device!=null&&device.Kind=="earbuds"&&device.Buds!=null&&device.Buds.HasAnyReading&&value!=null&&value.Fresh){
+                return device.Buds.FormatTripleSummary();
+            }
             if(!value.Fresh&&device.ConnectionState=="unconfirmed")return "连接待确认";
             if(device.ConnectionState=="disconnected"){
                 if(device.Online&&value.Percent.HasValue&&!String.IsNullOrEmpty(value.TimeText))

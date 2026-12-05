@@ -114,12 +114,44 @@ namespace AtkBattery {
         }
     }
 
+    [DataContract] public sealed class WirelessBudsInfo {
+        [DataMember(Name="left",EmitDefaultValue=false)] public int? Left;
+        [DataMember(Name="right",EmitDefaultValue=false)] public int? Right;
+        [DataMember(Name="case",EmitDefaultValue=false)] public int? Case;
+        [DataMember(Name="leftCharging",EmitDefaultValue=false)] public bool LeftCharging;
+        [DataMember(Name="rightCharging",EmitDefaultValue=false)] public bool RightCharging;
+        [DataMember(Name="caseCharging",EmitDefaultValue=false)] public bool CaseCharging;
+        [DataMember(Name="leftInCase",EmitDefaultValue=false)] public bool LeftInCase;
+        [DataMember(Name="rightInCase",EmitDefaultValue=false)] public bool RightInCase;
+        internal void Sanitize() {
+            if(Left.HasValue&&(Left.Value<0||Left.Value>100))Left=null;
+            if(Right.HasValue&&(Right.Value<0||Right.Value>100))Right=null;
+            if(Case.HasValue&&(Case.Value<0||Case.Value>100))Case=null;
+            if(!Left.HasValue)LeftCharging=false;
+            if(!Right.HasValue)RightCharging=false;
+            if(!Case.HasValue)CaseCharging=false;
+        }
+        internal bool HasAnyReading {get{return Left.HasValue||Right.HasValue||Case.HasValue;}}
+        internal string FormatTripleSummary() {
+            string l=Left.HasValue?("左 "+Left.Value+"%"+(LeftCharging?"⚡":"")+(LeftInCase?"(盒)":"")):"左 --";
+            string r=Right.HasValue?("右 "+Right.Value+"%"+(RightCharging?"⚡":"")+(RightInCase?"(盒)":"")):"右 --";
+            string c=Case.HasValue?("盒 "+Case.Value+"%"+(CaseCharging?"⚡":"")):"盒 --";
+            return l+" · "+r+" · "+c;
+        }
+        public string Key {get{return Left+":"+LeftCharging+":"+LeftInCase+"|"+Right+":"+RightCharging+":"+RightInCase+"|"+Case+":"+CaseCharging;}}
+    }
     [DataContract] public sealed class WirelessDpi {
         [DataMember(Name="supported")] public bool Supported;
         public bool CanSet;
         [DataMember(Name="canSet")] bool WireCanSet {get{return false;}set{CanSet=value;}}
+        public bool CanEditValue;
+        [DataMember(Name="canEditValue",EmitDefaultValue=false)] bool WireCanEditValue {get{return false;}set{CanEditValue=value;}}
         [DataMember(Name="current")] public int? Current;
         [DataMember(Name="stages")] public int[] Stages=new int[0];
+        [DataMember(Name="activeStageIndex",EmitDefaultValue=false)] public int? ActiveStageIndex;
+        [DataMember(Name="minDpi",EmitDefaultValue=false)] public int? MinDpi;
+        [DataMember(Name="maxDpi",EmitDefaultValue=false)] public int? MaxDpi;
+        [DataMember(Name="stepDpi",EmitDefaultValue=false)] public int? StepDpi;
         [DataMember(Name="stageSource")] public string StageSource;
         [DataMember(Name="checkedAtUtc")] public string CheckedAtUtc;
         public string TargetToken;
@@ -130,14 +162,32 @@ namespace AtkBattery {
         public DateTime CheckedTime {get{DateTime value;return DateTime.TryParse(CheckedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out value)?value.ToUniversalTime():DateTime.MinValue;}}
         internal static bool ValidValue(int value){return value>=50&&value<=65535;}
         internal static bool ValidToken(string value){return Regex.IsMatch(value??"",@"^[a-f0-9]{64}$");}
+        internal int EffectiveMinDpi {get{return MinDpi.HasValue&&MinDpi.Value>=50&&MinDpi.Value<=20000?MinDpi.Value:100;}}
+        internal int EffectiveMaxDpi {get{int lo=EffectiveMinDpi;return MaxDpi.HasValue&&MaxDpi.Value>=lo&&MaxDpi.Value<=65535?MaxDpi.Value:20000;}}
+        internal int EffectiveStepDpi {get{return StepDpi.HasValue&&StepDpi.Value>=1&&StepDpi.Value<=1000?StepDpi.Value:50;}}
+        internal bool IsInEditableRange(int value){return value>=EffectiveMinDpi&&value<=EffectiveMaxDpi;}
+        internal int SnapToStep(int value){
+            int lo=EffectiveMinDpi,hi=EffectiveMaxDpi,step=EffectiveStepDpi;
+            int clamped=Math.Max(lo,Math.Min(hi,value));
+            if(step<=1)return clamped;
+            int snapped=lo+(int)Math.Round((clamped-lo)/(double)step)*step;
+            return Math.Max(lo,Math.Min(hi,snapped));
+        }
         internal bool HasStage(int value){return Stages!=null&&Array.IndexOf(Stages,value)>=0;}
         internal bool CanWrite(WirelessDevice device,string token){
             DateTime time=CheckedTime,now=DateTime.UtcNow;
             if(Stages==null||Stages.Length==0||Stages.Length>8)return false;
-            var seen=new HashSet<int>();foreach(int stage in Stages)if(!ValidValue(stage)||!seen.Add(stage))return false;
+            var seen=new HashSet<int>();
+            foreach(int stage in Stages){
+                if(!ValidValue(stage))return false;
+                if(!CanEditValue&&!seen.Add(stage))return false;
+            }
             return device!=null&&device.Kind=="mouse"&&device.ModelSource!="pack"&&!String.IsNullOrEmpty(device.Provider)&&device.Provider!="bluetooth"&&device.Provider!="xinput"&&device.Provider!="standard_hid"&&device.Provider!="unknown"&&device.Online&&device.ConnectionState=="connected"&&Supported&&CanSet&&Current.HasValue&&ValidValue(Current.Value)&&String.IsNullOrEmpty(Error)&&ValidToken(token)&&String.Equals(TargetToken,token,StringComparison.Ordinal)&&(StageSource=="onboard"||StageSource=="quick"&&device.Provider!="pulsar"&&device.Provider!="families")&&time!=DateTime.MinValue&&time<=now.AddSeconds(5)&&(now-time).TotalSeconds<=90;
         }
-        public string Key {get{return Supported+"|"+CanSet+"|"+Current+"|"+String.Join(",",Stages??new int[0])+"|"+StageSource+"|"+CheckedAtUtc+"|"+TargetToken+"|"+Error;}}
+        internal bool CanEditCustomValue(WirelessDevice device,string token){
+            return CanEditValue&&CanWrite(device,token);
+        }
+        public string Key {get{return Supported+"|"+CanSet+"|"+CanEditValue+"|"+Current+"|"+ActiveStageIndex+"|"+MinDpi+"|"+MaxDpi+"|"+StepDpi+"|"+String.Join(",",Stages??new int[0])+"|"+StageSource+"|"+CheckedAtUtc+"|"+TargetToken+"|"+Error;}}
     }
     [DataContract] public sealed class WirelessDpiResult {
         [DataMember(Name="deviceId")] public string DeviceId;
@@ -150,9 +200,10 @@ namespace AtkBattery {
         [DataMember(Name="checkedAtUtc")] public string CheckedAtUtc;
     }
     internal sealed class WirelessDpiRequest {
-        internal readonly string DeviceId,TargetToken,Provider,Kind;
+        internal readonly string DeviceId,TargetToken,Provider,Kind,Mode;
         internal readonly int Dpi,ExpectedDpi,Epoch;
-        internal WirelessDpiRequest(string deviceId,string targetToken,int dpi,int expectedDpi,string provider,string kind,int epoch){DeviceId=deviceId;TargetToken=targetToken;Dpi=dpi;ExpectedDpi=expectedDpi;Provider=provider;Kind=kind;Epoch=epoch;}
+        internal readonly int? StageIndex;
+        internal WirelessDpiRequest(string deviceId,string targetToken,int dpi,int expectedDpi,string provider,string kind,int epoch,string mode="stage",int? stageIndex=null){DeviceId=deviceId;TargetToken=targetToken;Dpi=dpi;ExpectedDpi=expectedDpi;Provider=provider;Kind=kind;Epoch=epoch;Mode=String.Equals(mode,"value",StringComparison.OrdinalIgnoreCase)?"value":"stage";StageIndex=stageIndex;}
     }
     [DataContract] public sealed class WirelessDevice {
         [DataMember(Name="id")] public string Id;
@@ -188,11 +239,12 @@ namespace AtkBattery {
         [DataMember(Name="measurementState")] public string MeasurementState;
         [DataMember(Name="refreshScope")] public string RefreshScope;
         [DataMember(Name="dpi",EmitDefaultValue=false)] public WirelessDpi Dpi;
+        [DataMember(Name="buds",EmitDefaultValue=false)] public WirelessBudsInfo Buds;
         public DateTime ConfirmedTime {get{DateTime value;return DateTime.TryParse(ConfirmedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out value)?value.ToUniversalTime():DateTime.MinValue;}}
         public DateTime QueryTime {get{DateTime value;return DateTime.TryParse(QueriedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out value)?value.ToUniversalTime():DateTime.MinValue;}}
         internal bool SameCacheIdentity(WirelessDevice other){return other!=null&&Id==other.Id&&Kind==other.Kind&&Provider==other.Provider;}
         internal WirelessDevice BatteryCacheCopy(){var copy=(WirelessDevice)MemberwiseClone();copy.Dpi=null;return copy;}
-        public string Key {get{return Id+"|"+PhysicalId+"|"+Name+"|"+Percent+"|"+Charging+"|"+ChargingTwinId+"|"+ChargingSource+"|"+Online+"|"+Fresh+"|"+Approximate+"|"+Unconfirmed+"|"+ExternalChargeSpike+"|"+ConfirmedAtUtc+"|"+SourceQuality+"|"+QueriedAtUtc+"|"+FamilyProbe+"|"+CanDisable+"|"+(Dpi==null?"":Dpi.Key);}}
+        public string Key {get{return Id+"|"+PhysicalId+"|"+Name+"|"+Percent+"|"+Charging+"|"+ChargingTwinId+"|"+ChargingSource+"|"+Online+"|"+Fresh+"|"+Approximate+"|"+Unconfirmed+"|"+ExternalChargeSpike+"|"+ConfirmedAtUtc+"|"+SourceQuality+"|"+QueriedAtUtc+"|"+FamilyProbe+"|"+CanDisable+"|"+(Dpi==null?"":Dpi.Key)+"|"+(Buds==null?"":Buds.Key);}}
     }
     [DataContract] public sealed class ReaderHealth {
         [DataMember(Name="physicalId",EmitDefaultValue=false)] public string PhysicalId;
@@ -442,7 +494,7 @@ namespace AtkBattery {
         bool? probeFamiliesOverride;
         readonly string explicitPackPath;readonly long explicitPackVersion;
         long loadedPackVersion;int failedPackGeneration=-1;
-        sealed class DpiLease {internal string Token,Provider;internal int Current;internal int[] Stages;internal DateTime Checked;internal int Generation;}
+        sealed class DpiLease {internal string Token,Provider;internal int Current,MinDpi,MaxDpi,StepDpi;internal bool CanEditValue;internal int[] Stages;internal DateTime Checked;internal int Generation;}
         readonly Dictionary<string,DpiLease> dpiLeases=new Dictionary<string,DpiLease>(StringComparer.Ordinal);
         internal GenericBatteryWorker(string engineRoot=null,bool packageSmoke=false,int timeoutMilliseconds=45000,Func<Process,bool> terminateProcess=null,string devicePackPath=null,long devicePackVersion=0,Func<bool> shutdownCheck=null){root=engineRoot??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","engine"));smoke=packageSmoke;queryBudget=Math.Max(100,Math.Min(45000,timeoutMilliseconds));terminate=terminateProcess??TryTerminate;isSystemShuttingDown=shutdownCheck??new Func<bool>(delegate{return SystemShutdown.IsShuttingDown;});explicitPackPath=devicePackPath;explicitPackVersion=devicePackVersion;}
         bool ShuttingDown {get{return disposed||shuttingDown||isSystemShuttingDown();}}
@@ -684,8 +736,9 @@ namespace AtkBattery {
             }catch(OperationCanceledException){Stop();return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};}
             catch(Exception){Stop();if(!ShuttingDown)ReportPackFailure();return new WirelessSnapshot {Error="设备读取组件暂不可用，保留最近数据。"};}
         }}
-        internal WirelessSnapshot SetDpi(string deviceId,string targetToken,int dpi,int expectedDpi) {
+        internal WirelessSnapshot SetDpi(string deviceId,string targetToken,int dpi,int expectedDpi,string mode="stage",int? stageIndex=null) {
             int submittedGeneration;lock(lifecycle)submittedGeneration=generation;
+            bool isValueMode=String.Equals(mode,"value",StringComparison.OrdinalIgnoreCase);
             lock(query){
             var write=new WirelessDpiResult {DeviceId=deviceId,TargetToken=targetToken,RequestedDpi=dpi};bool attempted=false;
             if(!DeviceSettings.Current.DpiControlEnabled)return DpiFailure(write,"DPI 控制已在设置中关闭。",false);
@@ -693,17 +746,20 @@ namespace AtkBattery {
             try {
                 Process child;int currentGeneration;string expectedProvider;
                 lock(lifecycle){
-                    DpiLease lease;child=process;currentGeneration=generation;
-                    if(disposed||quarantined||child==null||child.HasExited||generation!=submittedGeneration||!dpiLeases.TryGetValue(deviceId,out lease)||lease.Generation!=submittedGeneration||lease.Token!=targetToken||lease.Current!=expectedDpi||Array.IndexOf(lease.Stages,dpi)<0||(DateTime.UtcNow-lease.Checked).TotalSeconds>90||lease.Checked>DateTime.UtcNow.AddSeconds(5))return DpiFailure(write,"DPI状态或设备已改变，请先同步。",false);
+                    DpiLease lease=null;child=process;currentGeneration=generation;
+                    bool leaseValid=!(disposed||quarantined||child==null||child.HasExited||generation!=submittedGeneration||!dpiLeases.TryGetValue(deviceId,out lease)||lease.Generation!=submittedGeneration||lease.Token!=targetToken||lease.Current!=expectedDpi||(DateTime.UtcNow-lease.Checked).TotalSeconds>90||lease.Checked>DateTime.UtcNow.AddSeconds(5));
+                    bool targetAllowed=leaseValid&&(isValueMode?(lease.CanEditValue&&dpi>=lease.MinDpi&&dpi<=lease.MaxDpi):(Array.IndexOf(lease.Stages,dpi)>=0));
+                    if(!targetAllowed)return DpiFailure(write,isValueMode&&leaseValid&&!lease.CanEditValue?"此设备暂不支持自定义 DPI 数值修改。":(isValueMode&&leaseValid?"dpi_out_of_range":"DPI状态或设备已改变，请先同步。"),false);
                     expectedProvider=lease.Provider;dpiLeases.Remove(deviceId);
                 }
                 long request=Interlocked.Increment(ref sequence);
                 attempted=true;
-                child.StandardInput.WriteLine("{\"command\":\"set_dpi\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"deviceId\":\""+deviceId+"\",\"dpi\":"+dpi+",\"targetToken\":\""+targetToken+"\",\"expectedDpi\":"+expectedDpi+"}");child.StandardInput.Flush();
-                var result=Receive(child,request,currentGeneration,null,write,expectedProvider:expectedProvider);if(!String.IsNullOrEmpty(result.Error))ReportPackFailure();return result;
+                string extraMode=isValueMode?(",\"mode\":\"value\""+(stageIndex.HasValue&&stageIndex.Value>=0&&stageIndex.Value<8?(",\"stageIndex\":"+stageIndex.Value):"")):"";
+                child.StandardInput.WriteLine("{\"command\":\"set_dpi\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"deviceId\":\""+deviceId+"\",\"dpi\":"+dpi+",\"targetToken\":\""+targetToken+"\",\"expectedDpi\":"+expectedDpi+extraMode+"}");child.StandardInput.Flush();
+                var result=Receive(child,request,currentGeneration,null,write,expectedProvider:expectedProvider,valueMode:isValueMode,stageIndex:stageIndex);if(!String.IsNullOrEmpty(result.Error))ReportPackFailure();return result;
             }catch(Exception){Stop();if(attempted)ReportPackFailure();return DpiFailure(write,attempted?"DPI操作结果未确认，请先同步；未自动重试。":"DPI控制暂不可用，请先同步。",attempted);}
         }}
-        WirelessSnapshot Receive(Process child,long request,int currentGeneration,Action<WirelessSnapshot> progress,WirelessDpiResult write,int timeoutMilliseconds=0,CancellationToken token=default(CancellationToken),string expectedProvider=null){
+        WirelessSnapshot Receive(Process child,long request,int currentGeneration,Action<WirelessSnapshot> progress,WirelessDpiResult write,int timeoutMilliseconds=0,CancellationToken token=default(CancellationToken),string expectedProvider=null,bool valueMode=false,int? stageIndex=null){
             int budget=timeoutMilliseconds>0?timeoutMilliseconds:queryBudget;
             var clock=Stopwatch.StartNew();
             ProcessStdoutPump pump;lock(lifecycle)pump=process==child?stdoutPump:null;
@@ -725,8 +781,15 @@ namespace AtkBattery {
                             var device=Array.Find(snapshot.Devices,delegate(WirelessDevice value){return value.Id==write.DeviceId;});
                             DateTime checkedTime;
                             bool resultFresh=DateTime.TryParse(result.CheckedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out checkedTime)&&FreshDpiTime(checkedTime.ToUniversalTime());
-                            if(result.OutcomeUnknown||!String.IsNullOrEmpty(result.Error)||!resultFresh||result.ConfirmedDpi!=write.RequestedDpi||device==null||device.Provider!=expectedProvider||device.Kind!="mouse"||device.Dpi==null||device.Dpi.Current!=write.RequestedDpi||device.Dpi.TargetToken!=write.TargetToken||!device.Dpi.CanWrite(device,write.TargetToken)||!device.Dpi.HasStage(write.RequestedDpi)){Stop();return DpiFailure(write,"DPI重新读取未能确认目标值。",true);}
-                        }else foreach(var device in snapshot.Devices)if(device.Id==write.DeviceId)DisableDpi(device.Dpi);
+                            bool stepAdjusted=valueMode&&result.Error=="dpi_step_adjusted"&&result.ConfirmedDpi.HasValue&&WirelessDpi.ValidValue(result.ConfirmedDpi.Value);
+                            bool confirmedMatches=stepAdjusted||(String.IsNullOrEmpty(result.Error)&&result.ConfirmedDpi==write.RequestedDpi);
+                            bool valueConfirmedOnDevice=device!=null&&device.Dpi!=null&&(device.Dpi.Current==result.ConfirmedDpi||(valueMode&&stageIndex.HasValue&&stageIndex.Value>=0&&device.Dpi.Stages!=null&&stageIndex.Value<device.Dpi.Stages.Length&&device.Dpi.Stages[stageIndex.Value]==result.ConfirmedDpi));
+                            bool deviceDpiOk=device!=null&&device.Provider==expectedProvider&&device.Kind=="mouse"&&device.Dpi!=null&&valueConfirmedOnDevice&&device.Dpi.TargetToken==write.TargetToken&&device.Dpi.CanWrite(device,write.TargetToken)&&(valueMode||device.Dpi.HasStage(write.RequestedDpi));
+                            if(result.OutcomeUnknown||!resultFresh||!confirmedMatches||!deviceDpiOk){Stop();return DpiFailure(write,"DPI重新读取未能确认目标值。",true);}
+                        }else foreach(var device in snapshot.Devices)if(device.Id==write.DeviceId){
+                            if(result.Error=="dpi_device_readonly"&&device.Dpi!=null)device.Dpi.CanEditValue=false;
+                            else if(result.Error!="dpi_out_of_range")DisableDpi(device.Dpi);
+                        }
                     }
                     RememberDpi(snapshot,child,currentGeneration);return snapshot;
                 }
@@ -738,11 +801,11 @@ namespace AtkBattery {
         void RememberDpi(WirelessSnapshot snapshot,Process child,int currentGeneration){lock(lifecycle){
             dpiLeases.Clear();if(disposed||process!=child||generation!=currentGeneration||snapshot.Schema!=2)return;
             if(SnapshotAdvertisesHotplugSync(snapshot))hotplugSyncSupported=true;
-            foreach(var device in snapshot.Devices??new WirelessDevice[0])if(device.Dpi!=null&&device.Dpi.CanWrite(device,device.Dpi.TargetToken))dpiLeases[device.Id]=new DpiLease {Token=device.Dpi.TargetToken,Provider=device.Provider,Current=device.Dpi.Current.Value,Stages=(int[])device.Dpi.Stages.Clone(),Checked=device.Dpi.CheckedTime,Generation=currentGeneration};
+            foreach(var device in snapshot.Devices??new WirelessDevice[0])if(device.Dpi!=null&&device.Dpi.CanWrite(device,device.Dpi.TargetToken))dpiLeases[device.Id]=new DpiLease {Token=device.Dpi.TargetToken,Provider=device.Provider,Current=device.Dpi.Current.Value,CanEditValue=device.Dpi.CanEditValue,MinDpi=device.Dpi.EffectiveMinDpi,MaxDpi=device.Dpi.EffectiveMaxDpi,StepDpi=device.Dpi.EffectiveStepDpi,Stages=(int[])device.Dpi.Stages.Clone(),Checked=device.Dpi.CheckedTime,Generation=currentGeneration};
         }}
         static WirelessSnapshot DpiFailure(WirelessDpiResult write,string message,bool unknown){return new WirelessSnapshot {Schema=2,Complete=true,Error=message,DpiResult=new WirelessDpiResult {DeviceId=write.DeviceId,TargetToken=write.TargetToken,RequestedDpi=write.RequestedDpi,Success=false,OutcomeUnknown=unknown,Error=message,CheckedAtUtc=DateTime.UtcNow.ToString("o")}};}
         static bool FreshDpiTime(DateTime time){var now=DateTime.UtcNow;return time!=DateTime.MinValue&&time<=now.AddSeconds(5)&&(now-time).TotalSeconds<=90;}
-        internal static void DisableDpi(WirelessDpi dpi){if(dpi!=null){dpi.CanSet=false;dpi.TargetToken=null;}}
+        internal static void DisableDpi(WirelessDpi dpi){if(dpi!=null){dpi.CanSet=false;dpi.CanEditValue=false;dpi.TargetToken=null;}}
         internal static WirelessSnapshot Parse(string json) {
             if(String.IsNullOrEmpty(json)||json.Length>524288)return new WirelessSnapshot {Error="无效的设备读取结果。"};
             WirelessSnapshot snapshot;
@@ -758,7 +821,8 @@ namespace AtkBattery {
                 value.Name=Clean(value.Name,80,"无线设备");value.Provider=Clean(value.Provider,48,"");value.Transport=Clean(value.Transport,32,"");
                 value.ModelSource=IsAllowedModelSource(value.ModelSource)?value.ModelSource:null;
                 if(!value.VendorId.HasValue||!value.ProductId.HasValue||!UnadaptedDevice.Word(value.VendorId.Value)||!UnadaptedDevice.Word(value.ProductId.Value)){value.VendorId=null;value.ProductId=null;}
-                if(value.Kind!="mouse"&&value.Kind!="headset"&&value.Kind!="keyboard"&&value.Kind!="gamepad")value.Kind="device";
+                if(value.Kind!="mouse"&&value.Kind!="headset"&&value.Kind!="keyboard"&&value.Kind!="gamepad"&&value.Kind!="earbuds"&&value.Kind!="phone")value.Kind="device";
+                if(value.Buds!=null){value.Buds.Sanitize();if(!value.Buds.HasAnyReading)value.Buds=null;}
                 if(value.Percent<0||value.Percent>100)value.Percent=null;
                 DateTime time=value.ConfirmedTime;
                 double freshWindow=AtkBatteryTray.UiState.FreshWindowSeconds();
@@ -773,11 +837,14 @@ namespace AtkBattery {
                 value.ConnectionState=Clean(value.ConnectionState,24,snapshot.Schema==1&&value.Online?"connected":"unconfirmed");value.VerificationLevel=Clean(value.VerificationLevel,1,"C");value.VerificationLabel=Clean(value.VerificationLabel,64,"协议已接入，待型号实测");
                 if(value.Dpi!=null){
                     var dpi=value.Dpi;bool validStages=dpi.Stages!=null&&dpi.Stages.Length>0&&dpi.Stages.Length<=8;var stages=new List<int>();
-                    foreach(int stage in dpi.Stages??new int[0]){if(!WirelessDpi.ValidValue(stage)||stages.Contains(stage)){validStages=false;continue;}if(stages.Count<8)stages.Add(stage);}
+                    foreach(int stage in dpi.Stages??new int[0]){if(!WirelessDpi.ValidValue(stage)||(!dpi.CanEditValue&&stages.Contains(stage))){validStages=false;continue;}if(stages.Count<8)stages.Add(stage);}
                     dpi.Stages=stages.ToArray();if(dpi.Current.HasValue&&!WirelessDpi.ValidValue(dpi.Current.Value))dpi.Current=null;
+                    if(dpi.ActiveStageIndex.HasValue&&(dpi.ActiveStageIndex.Value<0||dpi.ActiveStageIndex.Value>=dpi.Stages.Length))dpi.ActiveStageIndex=null;
                     dpi.Error=Clean(dpi.Error,160,"");if(dpi.StageSource!="onboard"&&dpi.StageSource!="quick")dpi.StageSource=null;
                     if(snapshot.Schema!=2||value.Kind!="mouse"||value.ModelSource=="pack")dpi.Supported=false;
                     dpi.CanSet=dpi.CanSet&&snapshot.RequestId>0&&snapshot.Generation>0&&validStages&&dpi.CanWrite(value,dpi.TargetToken);
+                    bool validRangeMeta=(!dpi.MinDpi.HasValue||!dpi.MaxDpi.HasValue||dpi.MinDpi.Value<=dpi.MaxDpi.Value)&&(!dpi.StepDpi.HasValue||dpi.StepDpi.Value>0);
+                    dpi.CanEditValue=dpi.CanEditValue&&dpi.CanSet&&validRangeMeta;
                     if(!dpi.CanSet)DisableDpi(dpi);
                 }
                 devices.Add(value);
@@ -788,7 +855,7 @@ namespace AtkBattery {
                 foreach(var item in snapshot.Suppressed){
                     if(suppressed.Count>=16)break;if(item==null)continue;
                     item.Name=FeedbackReport.CleanField(item.Name);
-                    if(item.Kind!="mouse"&&item.Kind!="keyboard"&&item.Kind!="headset"&&item.Kind!="gamepad")item.Kind="device";
+                    if(item.Kind!="mouse"&&item.Kind!="keyboard"&&item.Kind!="headset"&&item.Kind!="gamepad"&&item.Kind!="earbuds"&&item.Kind!="phone")item.Kind="device";
                     suppressed.Add(item);
                 }
                 snapshot.Suppressed=suppressed.ToArray();
@@ -811,7 +878,8 @@ namespace AtkBattery {
                 if(!Regex.IsMatch(result.DeviceId??"",@"^device-[a-f0-9]{24}$"))result.DeviceId=null;
                 if(!WirelessDpi.ValidToken(result.TargetToken))result.TargetToken=null;
                 if(result.ConfirmedDpi.HasValue&&!WirelessDpi.ValidValue(result.ConfirmedDpi.Value))result.ConfirmedDpi=null;
-                if(result.DeviceId==null||result.TargetToken==null||!WirelessDpi.ValidValue(result.RequestedDpi)||result.Success&&(result.OutcomeUnknown||!String.IsNullOrEmpty(result.Error)||result.ConfirmedDpi!=result.RequestedDpi)){result.Success=false;result.OutcomeUnknown=true;result.Error="DPI操作返回内容未通过核对。";}
+                bool stepAdjustedOk=result.Success&&!result.OutcomeUnknown&&result.Error=="dpi_step_adjusted"&&result.ConfirmedDpi.HasValue;
+                if(result.DeviceId==null||result.TargetToken==null||!WirelessDpi.ValidValue(result.RequestedDpi)||(result.Success&&!stepAdjustedOk&&(result.OutcomeUnknown||!String.IsNullOrEmpty(result.Error)||result.ConfirmedDpi!=result.RequestedDpi))){result.Success=false;result.OutcomeUnknown=true;result.Error="DPI操作返回内容未通过核对。";}
             }
             if(snapshot.Complete){
                 string memorySlice=FamilyMemoryJson.ExtractTopLevelField(json,"familyMemory");

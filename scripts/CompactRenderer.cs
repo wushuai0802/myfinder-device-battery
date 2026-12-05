@@ -438,6 +438,15 @@ namespace AtkBatteryTray {
                         for(int i=0;i<midX.Length;i++)g.FillEllipse(dot,midX[i]-0.75f,10.05f-0.75f,1.5f,1.5f);
                     }
                     g.DrawLine(pen,5.8f,12.65f,14.2f,12.65f);
+                }else if(name=="earbuds") {
+                    // Left & right wireless earbud silhouettes with stems
+                    using(var lb=VisualDesign.RoundRect(3.2f,3.8f,4.8f,5.6f,2.2f))g.DrawPath(pen,lb);
+                    g.DrawLine(pen,6.4f,9.4f,6.4f,16.2f);
+                    using(var rb=VisualDesign.RoundRect(12.0f,3.8f,4.8f,5.6f,2.2f))g.DrawPath(pen,rb);
+                    g.DrawLine(pen,13.6f,9.4f,13.6f,16.2f);
+                }else if(name=="phone") {
+                    using(var body=VisualDesign.RoundRect(5.2f,2.0f,9.6f,16.0f,2.0f))g.DrawPath(pen,body);
+                    g.DrawLine(pen,8.4f,15.4f,11.6f,15.4f);
                 }else if(name=="gamepad") {
                     using(var shape=VisualDesign.RoundRect(2.2f,4.7f,15.6f,10.6f,5.3f))g.DrawPath(pen,shape);
                     g.DrawLine(pen,5.0f,10.0f,8.4f,10.0f);
@@ -725,7 +734,7 @@ namespace AtkBatteryTray {
             if(active){if(VisualDesign.HighContrast)FocusRing(g,surface,palette.Accent,10,1);else Fill(g,surface,palette.SegmentHover,10);}
             var focus=surface;focus.Inflate(-2,-2);
             InteractionLayout.Paint(g,tile,tile,action,feedback,dark,false,delegate{
-                string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
                 bool wide=tile.Width>GridLayout.TileWidth;
                 if(wide&&!VisualDesign.HighContrast){Fill(g,GridLayout.WideIconTile(tile),palette.RaisedSurface,8f);}
                 DrawSymbol(g,icon,GridLayout.Icon(tile),sleeping?palette.Tertiary:(wide?Fg(dark):Muted(dark)));
@@ -792,7 +801,7 @@ namespace AtkBatteryTray {
                 else {
                     if(subtitle==null)subtitle=WirelessLayout.Subtitle(card.Device,view);
                     if(WirelessLayout.DpiStageCount(card.Device)>0)subtitle=WirelessLayout.DpiSubtitle(card.Device,owner.DesiredWirelessDpi(card.Id,card.Device.Dpi.TargetToken),owner.WirelessDpiFailure(card.Id,card.Device.Dpi.TargetToken)??card.Device.Dpi.Error);
-                    string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                    string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
                     RingHeader(g,card.Name,subtitle,icon,view,card.Top,dark,feedback,1000+index,false,RingSleeping(card.Device),batteryProgress);WirelessDpiControls(g,owner,card,index,dark,feedback);
                 }
             }
@@ -867,7 +876,7 @@ namespace AtkBatteryTray {
                     if(subtitle==null)subtitle=WirelessLayout.Subtitle(card.Device,card.Battery);
                     int dpiCount=WirelessLayout.DpiStageCount(card.Device);
                     if(dpiCount>0)subtitle=WirelessLayout.DpiSubtitle(card.Device,owner.DesiredWirelessDpi(card.Id,card.Device.Dpi.TargetToken),owner.WirelessDpiFailure(card.Id,card.Device.Dpi.TargetToken)??card.Device.Dpi.Error);
-                    string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                    string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
                     Header(g,card.Name,subtitle,icon,card.Top,card.Height,dark,feedback,1000+index);Meter(g,card.Battery,card.Top,card.Height,dark,feedback,2000+index,batteryProgress);
                     if(dpiCount>0) {
                         var dpi=card.Device.Dpi;bool enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken);int? pending=owner.DesiredWirelessDpi(card.Id,dpi.TargetToken);bool confirmed=WirelessLayout.DpiFresh(card.Device)&&String.IsNullOrEmpty(owner.WirelessDpiFailure(card.Id,dpi.TargetToken));

@@ -184,8 +184,63 @@ static class GenericDpiTests {
                     devices=devices.Replace("\"provider\":\"logitech\"","\"provider\":\"pulsar\"").Replace("\"stageSource\":\"quick\"","\"stageSource\":\"onboard\"");
                     if(mode.StartsWith("compx-swap")&&command=="set_dpi")devices=devices.Replace("\"provider\":\"pulsar\"","\"provider\":\"logitech\"");
                 }
+                if(mode.StartsWith("value-mode")){
+                    devices=devices.Replace("\"canSet\":true","\"canSet\":true,\"canEditValue\":true,\"minDpi\":100,\"maxDpi\":20000,\"stepDpi\":50");
+                }
                 output.WriteLine(Frame(request+100,generation,devices,result));output.WriteLine(Frame(request,generation,devices,result));
             }
+        }
+    }
+    static void ContractACustomDpiAndBudsParsing(string root){
+        string stamp=DateTime.UtcNow.ToString("o");
+        // 1. Contract A custom DPI value fields + duplicate stage tolerance when canEditValue==true
+        string editableJson="{\"id\":"+Q(IdA)+",\"name\":\"Razer Viper V3 Pro\",\"kind\":\"mouse\",\"provider\":\"razer\",\"percent\":82,\"fresh\":true,\"online\":true,\"sourceQuality\":\"device\",\"connectionState\":\"connected\",\"confirmedAtUtc\":"+Q(stamp)+",\"dpi\":{\"supported\":true,\"canSet\":true,\"canEditValue\":true,\"current\":1600,\"stages\":[800,1600,1600,3200],\"activeStageIndex\":1,\"minDpi\":100,\"maxDpi\":20000,\"stepDpi\":50,\"stageSource\":\"onboard\",\"checkedAtUtc\":"+Q(stamp)+",\"targetToken\":"+Q(TokenA)+",\"error\":null}}";
+        var edDev=GenericBatteryWorker.Parse(Frame(1,1,editableJson)).Devices[0];
+        Check(edDev.Dpi!=null&&edDev.Dpi.CanSet&&edDev.Dpi.CanEditValue&&edDev.Dpi.EffectiveMinDpi==100&&edDev.Dpi.EffectiveMaxDpi==20000&&edDev.Dpi.EffectiveStepDpi==50&&edDev.Dpi.ActiveStageIndex==1,"Contract A editable DPI fields parse cleanly including duplicate stages");
+        Check(edDev.Dpi.CanEditCustomValue(edDev,TokenA)&&edDev.Dpi.SnapToStep(1624)==1600&&edDev.Dpi.SnapToStep(1626)==1650,"CanEditCustomValue and SnapToStep behave accurately");
+        string edCache=ReadingCache.EncodeWireless(new[]{edDev});
+        Check(!edCache.Contains("\"canEditValue\":true")&&!edCache.Contains(TokenA),"ReadingCache never exports canEditValue=true or targetToken");
+
+        // Old engine without canEditValue defaults CanEditValue=false cleanly
+        var oldDev=GenericBatteryWorker.Parse(Frame()).Devices[0];
+        Check(oldDev.Dpi!=null&&!oldDev.Dpi.CanEditValue&&!oldDev.Dpi.CanEditCustomValue(oldDev,TokenA),"legacy engine without canEditValue safely defaults CanEditValue=false");
+
+        // 2. InlineDpiEditValidator & headless InlineDpiEditPopup commit/cancel
+        int snapped;bool wasSnapped;string err;
+        Check(!InlineDpiEditValidator.TryValidate("abc",100,20000,50,out snapped,out wasSnapped,out err)&&!String.IsNullOrEmpty(err),"validator rejects non-integer input");
+        Check(!InlineDpiEditValidator.TryValidate("50",100,20000,50,out snapped,out wasSnapped,out err),"validator rejects value below minDpi");
+        Check(!InlineDpiEditValidator.TryValidate("25000",100,20000,50,out snapped,out wasSnapped,out err),"validator rejects value above maxDpi");
+        Check(InlineDpiEditValidator.TryValidate("1620",100,20000,50,out snapped,out wasSnapped,out err)&&snapped==1600&&wasSnapped,"validator snaps in-range value to nearest stepDpi");
+        Check(InlineDpiEditValidator.TryValidate("1600",100,20000,50,out snapped,out wasSnapped,out err)&&snapped==1600&&!wasSnapped,"validator accepts exact step value without snap flag");
+
+        int committedVal=0;bool cancelled=false;
+        using(var pop=new InlineDpiEditPopup(new System.Drawing.Rectangle(100,100,60,24),1600,100,20000,50,true,1.5f,delegate(int v,bool s){committedVal=v;},delegate{cancelled=true;})){
+            pop.InputText="1850";
+            Check(pop.IsInputValid&&pop.CommitAndClose()&&committedVal==1850&&!cancelled,"InlineDpiEditPopup commits valid input at 150% DPI");
+        }
+        using(var pop2=new InlineDpiEditPopup(new System.Drawing.Rectangle(100,100,60,24),1600,100,20000,50,false,1.0f,delegate(int v,bool s){committedVal=-1;},delegate{cancelled=true;})){
+            pop2.InputText="99999";
+            Check(!pop2.IsInputValid&&!pop2.CommitAndClose(),"InlineDpiEditPopup blocks commit on out-of-range value");
+            pop2.CancelAndClose();
+            Check(cancelled&&committedVal==1850,"InlineDpiEditPopup cancels cleanly with zero writes");
+        }
+
+        // 3. Contract B earbuds + buds triple battery & phone kind parsing
+        string budsJson="{\"id\":"+Q(IdA)+",\"name\":\"AirPods Pro\",\"kind\":\"earbuds\",\"provider\":\"airpods_ble\",\"transport\":\"BLE 广播\",\"percent\":75,\"fresh\":true,\"online\":true,\"sourceQuality\":\"device\",\"connectionState\":\"connected\",\"confirmedAtUtc\":"+Q(stamp)+",\"buds\":{\"left\":80,\"right\":75,\"case\":92,\"leftCharging\":false,\"rightCharging\":false,\"caseCharging\":true,\"leftInCase\":false,\"rightInCase\":false}}";
+        string phoneJson="{\"id\":"+Q(IdB)+",\"name\":\"Pixel 9 Pro\",\"kind\":\"phone\",\"provider\":\"phone_link\",\"transport\":\"手机连接\",\"percent\":64,\"fresh\":true,\"online\":true,\"sourceQuality\":\"device\",\"connectionState\":\"connected\",\"confirmedAtUtc\":"+Q(stamp)+"}";
+        var bSnap=GenericBatteryWorker.Parse(Frame(2,1,budsJson+","+phoneJson));
+        Check(bSnap.Devices.Length==2&&bSnap.Devices[0].Kind=="earbuds"&&bSnap.Devices[0].Buds!=null&&bSnap.Devices[0].Buds.Left==80&&bSnap.Devices[0].Buds.Right==75&&bSnap.Devices[0].Buds.Case==92&&bSnap.Devices[0].Buds.CaseCharging,"Contract B earbuds and buds triple battery parse accurately");
+        Check(bSnap.Devices[0].Buds.FormatTripleSummary().Contains("左 80%")&&bSnap.Devices[0].Buds.FormatTripleSummary().Contains("右 75%")&&bSnap.Devices[0].Buds.FormatTripleSummary().Contains("盒 92%"),"buds triple summary formats L/R/Case cleanly");
+        Check(bSnap.Devices[1].Kind=="phone"&&bSnap.Devices[1].Buds==null,"Contract B phone kind parses with null buds");
+
+        // 4. Value-mode transport & step_adjusted acceptance
+        string folder=MakeWorker(root,"value-mode");
+        using(var worker=new GenericBatteryWorker(folder,false,2000)){
+            var init=worker.Poll();
+            Check(init.Devices[0].Dpi.CanEditValue,"value-mode worker poll exposes CanEditValue");
+            Check(!worker.SetDpi(IdA,TokenA,25000,400,"value",0).DpiResult.Success&&WriteCount(folder)==0,"out-of-range value write rejected before dispatch");
+            var res=worker.SetDpi(IdA,TokenA,1850,400,"value",1);
+            Check(res.DpiResult.Success&&res.DpiResult.ConfirmedDpi==1850&&res.Devices[0].Dpi.Current==1850&&WriteCount(folder)==1,"Contract A mode=value write succeeds with confirmed readback");
         }
     }
     [STAThread] static int Main(string[] args){
@@ -194,7 +249,7 @@ static class GenericDpiTests {
         try{
             var settings=new AudioBindings {RememberReadings=false};DeviceSettings.UseTransientConfiguration(settings);
             string root=Path.Combine(Path.GetFullPath(args.Length>0?args[0]:"tmp"),"generic-dpi-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
-            ParserAndCache(root);Transport(root);CompXTransport(root);QueryWaitDoesNotCrossLifetime(root);UnconfirmedTerminationQuarantines(root);Controller(root);
+            ParserAndCache(root);Transport(root);CompXTransport(root);QueryWaitDoesNotCrossLifetime(root);UnconfirmedTerminationQuarantines(root);Controller(root);ContractACustomDpiAndBudsParsing(root);
             Console.WriteLine("PASS "+checks+" generic DPI parser/IPC/lifetime/queue regressions; all hardware and writers are fake");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{current.SetValue(null,previous);}
