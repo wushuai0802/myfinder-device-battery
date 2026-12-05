@@ -193,7 +193,12 @@ namespace AtkBatteryTray {
             layout.End=end;layout.VolumeTop=Math.Max(0,y);layout.Footer=layout.VolumeRect.Bottom+VisualDesign.MainFooterGap;return layout;
         }
         internal static string EmptyReason(TrayContext owner,bool allHidden) {
-            return allHidden?"设备已隐藏，可在设备管理中恢复":owner.GenericScanning?"正在识别设备…":!String.IsNullOrEmpty(owner.GenericError)?"设备读取组件暂不可用":owner.GenericFailureCount>0||!String.IsNullOrEmpty(owner.GenericHealthSummary)?"部分读取器暂不可用":!String.IsNullOrEmpty(owner.GenericIdleSummary)?"设备暂未取得读数":!owner.GenericReady?"设备读取组件尚未就绪":"尚未连接兼容设备";
+            if(allHidden)return "设备已隐藏，可在设备管理中恢复";
+            if(owner.GenericScanning)return "正在识别设备…";
+            if(!String.IsNullOrEmpty(owner.GenericError))return "设备读取组件暂不可用";
+            var stepAside=VendorStepAsideHelper.Collect(owner.GenericHealth);
+            if(stepAside.Count>0)return "检测到官方驱动正在运行，退出后恢复读取";
+            return owner.GenericFailureCount>0||!String.IsNullOrEmpty(owner.GenericHealthSummary)?"部分读取器暂不可用":!String.IsNullOrEmpty(owner.GenericIdleSummary)?"设备暂未取得读数":!owner.GenericReady?"设备读取组件尚未就绪":"尚未连接兼容设备";
         }
         internal static BatteryView View(WirelessDevice device) {
             return View(device,DateTime.UtcNow,false,DateTime.MinValue);

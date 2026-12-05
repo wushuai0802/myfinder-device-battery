@@ -157,6 +157,24 @@ namespace AtkBatteryTray {
             return results;
         }
 
+        internal static List<string> FindEntryIdsForVidPid(int vid, int pid) {
+            EnsureLoaded();
+            var ids = new List<string>();
+            if (cachedEntries == null || cachedEntries.Count == 0) return ids;
+            string needle = String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:X4}:{1:X4}", vid, pid);
+            for (int i = 0; i < cachedEntries.Count; i++) {
+                var e = cachedEntries[i];
+                if (e == null || e.VidPids == null || String.IsNullOrEmpty(e.Id)) continue;
+                for (int j = 0; j < e.VidPids.Length; j++) {
+                    if (String.Equals(e.VidPids[j], needle, StringComparison.OrdinalIgnoreCase)) {
+                        if (!ids.Contains(e.Id)) ids.Add(e.Id);
+                        break;
+                    }
+                }
+            }
+            return ids;
+        }
+
         static void AppendUpTo(List<CompatibilityCatalogEntry> dest, List<CompatibilityCatalogEntry> src, int max) {
             for (int i = 0; i < src.Count && dest.Count < max; i++) {
                 dest.Add(src[i]);
