@@ -1237,7 +1237,8 @@ def discover(paths, excluded=(), *, full=False):
                     _descriptor_fallback(info, caps, ("input",))
                     caps_complete = report_id(info) is not None
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
-                    (0x0C45, 0xFEF9, 0xFF60, 0x0061) and info["product_string"] == "NUT75 2.4G"
+                    (0x0C45, 0xFEF9, 0xFF60, 0x0061)
+                    and info["product_string"] in ("NUT75 2.4G", "JZ990 Pro")
                     and caps.input == caps.output == 65):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))

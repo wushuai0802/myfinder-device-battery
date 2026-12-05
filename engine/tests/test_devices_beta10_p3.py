@@ -241,7 +241,7 @@ class OssHarvestTests(unittest.TestCase):
         by_id = families.builtin_families()
         self.assertIn("ajazz_aj200", by_id)
         self.assertIn("keychron_nape_pro_wired", by_id)
-        self.assertEqual(len(by_id["ajazz_aj200"].devices), 14)
+        self.assertGreaterEqual(len(by_id["ajazz_aj200"].devices), 37)
         self.assertEqual(
             families.listed_fallback_directions(0x363C, 0xED1C, 0xFFA0, 0x0002),
             ("input", "output"),

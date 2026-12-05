@@ -92,10 +92,18 @@ class AstroGen4Tests(unittest.TestCase):
         self.assertEqual(len(statuses), 1)
         st = statuses[0]
         self.assertEqual((st.name, st.level, st.charging, st.charging_known, st.kind, st.verification_level),
-                         ("Astro A50 Gen 4", 82, True, False, "headset", "C"))
+                         ("Astro A50 Gen 4", 82, True, True, "headset", "C"))
         self.assertEqual([pkt[:2] for _, pkt in bus.writes], [b"\x02\x54", b"\x02\x7c"])
         self.assertTrue(all(len(pkt) == 64 for _, pkt in bus.writes))
         self.assertEqual(bus.opened, bus.closed)
+
+        # Discharging (bit 7 clear): 87%, charging=False, charging_known=True (#343).
+        with fixture([gen4_reply(0x02), gen4_reply(87)], [gen4_entry()]) as bus2:
+            statuses2 = A.AstroProvider().poll()
+        self.assertEqual(len(statuses2), 1)
+        st2 = statuses2[0]
+        self.assertEqual((st2.level, st2.charging, st2.charging_known), (87, False, True))
+        self.assertEqual(bus2.opened, bus2.closed)
 
     def test_gen4_unlinked_skips_battery_query_to_avoid_stale_base_cache(self):
         # Docked but not linked (0x01): must NOT send 0x7C.

@@ -30,6 +30,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+from battery_hid import report_proof_summary
 from families import processes
 from hid_guard import open_device
 from . import hidlist
@@ -176,7 +177,11 @@ class AulaSc360SeProvider(Provider):
             self._diag.append("249A/248A USB parent or path unproven: nothing sent")
             return None
         if not _reports_proven(info):
-            self._diag.append("249A/248A unnumbered 33B reports unproven: nothing sent")
+            self._diag.append(
+                "249A/248A unnumbered 33B reports unproven"
+                + report_proof_summary(info, "input", include_declared=True)
+                + ": nothing sent"
+            )
             return None
         return info
 
