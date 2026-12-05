@@ -207,15 +207,20 @@ class FamiliesProvider(Provider):
         self._dpi_failures.pop(key, None)
         return view, target
 
-    def set_device_dpi(self, inventory, target, value, expected_dpi, target_token):
-        return set_device_dpi(inventory, target, value, expected_dpi, target_token, self._clock, self._running)
+    def set_device_dpi(self, inventory, target, value, expected_dpi, target_token,
+                       *, mode="stage", stage_index=None):
+        return set_device_dpi(
+            inventory, target, value, expected_dpi, target_token,
+            self._clock, self._running, mode=mode, stage_index=stage_index,
+        )
 
     def diagnostics(self):
         return list(self._diag)
 
 
-def set_device_dpi(inventory, target, value, expected_dpi, target_token, clock=None, running=processes.running):
-    """Engine set_dpi entry: one adapter-guarded stage switch on one exact collection."""
+def set_device_dpi(inventory, target, value, expected_dpi, target_token, clock=None, running=processes.running,
+                   *, mode="stage", stage_index=None):
+    """Engine set_dpi entry: one adapter-guarded stage switch or DPI edit on one exact collection."""
     failure = {"dpi": None, "success": False, "outcomeUnknown": False, "confirmedDpi": None}
     family = families.builtin_families().get(target.get("family")) if isinstance(target, dict) else None
     if family is None or dpi_framework.adapter_for(family) is None:
@@ -235,7 +240,10 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token, clock=N
     except (OSError, ValueError):
         return dict(failure, error="dpi_read_failed")
     try:
-        return dpi_framework.select(dev, family, matches[0], target, value, expected_dpi, target_token, clock)
+        return dpi_framework.select(
+            dev, family, matches[0], target, value, expected_dpi, target_token, clock,
+            mode=mode, stage_index=stage_index,
+        )
     finally:
         try:
             dev.close()

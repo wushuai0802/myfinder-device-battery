@@ -426,6 +426,22 @@ def _target_token(target):
     return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
 
 
+def _dpi_bounds(supported):
+    valid = sorted(v for v in supported if type(v) is int and 100 <= v <= 20000)
+    if not valid:
+        valid = sorted(v for v in supported if type(v) is int and DPI_MIN <= v <= DPI_MAX)
+    if not valid:
+        return 100, 20000, 50
+    min_dpi, max_dpi = valid[0], valid[-1]
+    if len(valid) >= 2:
+        diffs = [b - a for a, b in zip(valid, valid[1:]) if b > a]
+        step = min(diffs) if diffs else 50
+        step = max(1, min(1000, step))
+    else:
+        step = 50
+    return min_dpi, max_dpi, step
+
+
 def _dpi_view(target=None, current=None, supported=(), error=None, can_set=False,
               stages=None, source="quick", current_source=None):
     if stages is None:
@@ -434,9 +450,24 @@ def _dpi_view(target=None, current=None, supported=(), error=None, can_set=False
     else:
         choices = list(dict.fromkeys(stages))
     choices = [value for value in choices if type(value) is int and DPI_MIN <= value <= DPI_MAX][:8]
-    view = {"supported": bool(supported), "canSet": bool(can_set and target and current in supported),
-            "current": current, "stages": choices, "stageSource": source, "checkedAtUtc": _dpi_now(),
-            "targetToken": _target_token(target or {}), "error": error}
+    writable = bool(can_set and target and current in supported)
+    min_dpi, max_dpi, step_dpi = _dpi_bounds(supported)
+    active_idx = choices.index(current) if current in choices else None
+    view = {
+        "supported": bool(supported),
+        "canSet": writable,
+        "canEditValue": writable,
+        "current": current,
+        "stages": choices,
+        "activeStageIndex": active_idx,
+        "minDpi": min_dpi,
+        "maxDpi": max_dpi,
+        "stepDpi": step_dpi,
+        "stageSource": source,
+        "checkedAtUtc": _dpi_now(),
+        "targetToken": _target_token(target or {}),
+        "error": error,
+    }
     if current_source:
         view["currentSource"] = current_source
     return view
@@ -496,30 +527,64 @@ def parse_dpi_list(reply):
     raise ValueError("dpi_invalid_supported_list")
 
 
-def _dpi_current(ch, slot, feature):
+def _dpi_current(ch, slot, feature, feature_id=F_DPI, *, has_y=False, has_lod=False, strict=False):
+    if feature_id == F_EXTENDED_DPI:
+        # Solaar ExtendedAdjustableDpi (0x2202): fn 5 (0x50) getSensorDpiParameters
+        # reply: [sensor, x_hi, x_lo, def_x_hi, def_x_lo, y_hi, y_lo, def_y_hi, def_y_lo, lod]
+        min_len = 10 if has_lod else (9 if has_y else 5)
+        reply = _dpi_reply(ch, slot, feature, 5, [0], minimum=min_len)
+        if reply[0] != 0:
+            raise ValueError("dpi_invalid_reply")
+        cur_x = (reply[1] << 8) | reply[2]
+        x = cur_x if strict else (cur_x or ((reply[3] << 8) | reply[4]))
+        if x <= 0:
+            raise ValueError("dpi_current_unknown")
+        if has_y:
+            cur_y = (reply[5] << 8) | reply[6]
+            y = cur_y if strict else (cur_y or ((reply[7] << 8) | reply[8]))
+            if y <= 0 or x != y:
+                raise ValueError("dpi_current_unknown")
+        lod = reply[9] if has_lod else 0
+        return x, lod
     reply = _dpi_reply(ch, slot, feature, 2, [0], minimum=5)
     if reply[0] != 0:
         raise ValueError("dpi_invalid_reply")
     current = (reply[1] << 8) | reply[2]
     default = (reply[3] << 8) | reply[4]
-    value = current or default
+    value = current if strict else (current or default)
     if value <= 0:
         raise ValueError("dpi_current_unknown")
-    return value
+    return value, 0
 
 
 def _dpi_state(ch, slot, target):
+    feature_id = F_DPI
     feature = ch.feature_index(slot, F_DPI)
-    if not feature:
-        raise ValueError("dpi_not_supported")
-    sensors = _dpi_reply(ch, slot, feature, 0)
-    if sensors[0] < 1:      # sensor 0 is always the one used
-        raise ValueError("dpi_sensor_not_supported")
-    supported = parse_dpi_list(_dpi_reply(ch, slot, feature, 1, [0], minimum=3))
-    current = _dpi_current(ch, slot, feature)
+    has_y = False
+    has_lod = False
+    if feature:
+        sensors = _dpi_reply(ch, slot, feature, 0)
+        if sensors[0] < 1:      # sensor 0 is always the one used
+            raise ValueError("dpi_sensor_not_supported")
+        supported = parse_dpi_list(_dpi_reply(ch, slot, feature, 1, [0], minimum=3))
+        current, lod = _dpi_current(ch, slot, feature, feature_id=F_DPI)
+    else:
+        feature_id = F_EXTENDED_DPI
+        feature = ch.feature_index(slot, F_EXTENDED_DPI)
+        if not feature:
+            raise ValueError("dpi_not_supported")
+        # Solaar ExtendedAdjustableDpi (0x2202): fn 1 caps, fn 2 dpi list (3-byte prefix), fn 5 read
+        caps = _dpi_reply(ch, slot, feature, 1, [0], minimum=3)
+        has_y = bool(caps[2] & 0x01)
+        has_lod = bool(caps[2] & 0x02)
+        list_reply = _dpi_reply(ch, slot, feature, 2, [0, 0], minimum=5)
+        supported = parse_dpi_list([0] + list(list_reply[3:]))
+        current, lod = _dpi_current(ch, slot, feature, feature_id=F_EXTENDED_DPI, has_y=has_y, has_lod=has_lod)
     if current not in supported:
         raise ValueError("dpi_current_unsupported")
-    return _dpi_view(target, current, supported, can_set=True), feature, supported
+    if isinstance(target, dict) and feature_id == F_EXTENDED_DPI:
+        target["feature_id"] = F_EXTENDED_DPI
+    return _dpi_view(target, current, supported, can_set=True), feature, supported, feature_id, has_y, has_lod, lod
 
 
 def _fresh_unit(ch, slot):
@@ -633,7 +698,7 @@ def _capture_dpi(ch, pid, slot, instance, paths, name, kind, unit, identity_live
               "unit": unit, "name": name, "sensor": 0,
               "long_path": paths[2], "short_path": paths.get(1)}
     try:
-        view, _feature, _supported = _dpi_state(ch, slot, target)
+        view, _feature, _supported, _fid, _hy, _hl, _lod = _dpi_state(ch, slot, target)
         return view, target
     except (OSError, IOError, ValueError, TypeError, IndexError) as error:
         code = str(error) if isinstance(error, ValueError) and str(error).startswith("dpi_") else "dpi_read_failed"
@@ -652,20 +717,30 @@ def _capture_dpi(ch, pid, slot, instance, paths, name, kind, unit, identity_live
 _capture_gpw_dpi = _capture_dpi    # old name
 
 
-def set_device_dpi(inventory, target, value, expected_dpi, target_token):
-    """Single volatile 0x2201 write to a freshly revalidated exact mouse target.
+def _nearest_supported(value, supported, min_dpi, max_dpi):
+    eligible = [v for v in supported if min_dpi <= v <= max_dpi]
+    if not eligible:
+        return None
+    return min(eligible, key=lambda v: (abs(v - value), v))
 
+
+def set_device_dpi(inventory, target, value, expected_dpi, target_token,
+                   *, mode="stage", stage_index=None):
+    """Single volatile 0x2201 / 0x2202 write to a freshly revalidated exact mouse target.
+
+    Supports both stage switch (`mode="stage"`) and custom DPI editing (`mode="value"`,
+    snapping to the sensor's nearest supported step within safe bounds 100..20000).
     No onboard mode/profile/flash command, retry or uncertain rollback is sent.
-    The server must provide the selected physical receiver's scoped inventory.
     """
     view = _dpi_view(error="dpi_invalid_target")
     def result(error, success=False, unknown=False, confirmed=None):
         answer = dict(view)
         answer["error"] = error
-        if error:
+        if error and error != "dpi_step_adjusted":
             answer["canSet"] = False
+            answer["canEditValue"] = False
         if unknown:
-            answer.update(current=None, canSet=False)
+            answer.update(current=None, canSet=False, canEditValue=False)
         return {"dpi": answer, "success": success, "outcomeUnknown": unknown,
                 "error": error, "confirmedDpi": None if unknown else confirmed}
     if (not isinstance(target, dict) or type(target.get("pid")) is not int or type(target.get("slot")) is not int
@@ -677,8 +752,14 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         return result("dpi_invalid_target")
     if not isinstance(target_token, str) or target_token != _target_token(target):
         return result("dpi_stale_target")
-    if type(value) is not int or type(expected_dpi) is not int or not 0 < value <= 65535 or not 0 < expected_dpi <= 65535:
+    if mode not in ("stage", "value"):
         return result("dpi_invalid_value")
+    if type(value) is not int or type(expected_dpi) is not int or not 0 < expected_dpi <= 65535:
+        return result("dpi_invalid_value")
+    if mode == "stage" and not 0 < value <= 65535:
+        return result("dpi_invalid_value")
+    if mode == "value" and not 100 <= value <= 20000:
+        return result("dpi_out_of_range")
     if not isinstance(inventory, (list, tuple)):
         return result("dpi_invalid_target")
     filtered = [entry for entry in inventory if isinstance(entry, dict) and "product_id" in entry
@@ -695,8 +776,19 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         name, kind, unit = channel.identity(slot)
         if not _dpi_identity(target["pid"], name, kind, unit, slot) or name != target["name"] or unit != target["unit"]:
             return result("dpi_target_changed")
-        view, feature, supported = _dpi_state(channel, slot, target)
-        if value not in supported:
+        view, feature, supported, feature_id, has_y, has_lod, _lod = _dpi_state(channel, slot, target)
+        step_adjusted = False
+        target_value = value
+        if mode == "value":
+            min_dpi, max_dpi, _step = _dpi_bounds(supported)
+            if not min_dpi <= value <= max_dpi:
+                return result("dpi_out_of_range", confirmed=view["current"])
+            nearest = _nearest_supported(value, supported, min_dpi, max_dpi)
+            if nearest is None:
+                return result("dpi_out_of_range", confirmed=view["current"])
+            step_adjusted = nearest != value
+            target_value = nearest
+        elif value not in supported:
             return result("dpi_unsupported_value", confirmed=view["current"])
         if view["current"] != expected_dpi:
             return result("dpi_current_changed", confirmed=view["current"])
@@ -704,23 +796,42 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         # write, after capability queries which may have taken time.
         if _fresh_unit(channel, slot) != target["unit"]:
             return result("dpi_target_changed")
-        current = _dpi_current(channel, slot, feature)
+        current, live_lod = _dpi_current(
+            channel, slot, feature, feature_id=feature_id, has_y=has_y, has_lod=has_lod
+        )
         if current != expected_dpi:
             view = _dpi_view(target, current, supported, can_set=current in supported)
             return result("dpi_current_changed", confirmed=current)
-        if value == current:
-            return result(None, success=True, confirmed=current)
+        if target_value == current:
+            return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=current)
         attempted = True
-        acknowledged = channel.request(slot, feature, 3, [0, value >> 8, value & 0xFF]) is not None
+        if feature_id == F_EXTENDED_DPI:
+            # Solaar ExtendedAdjustableDpi (0x2202): fn 6 (0x60), preserve existing LOD byte verbatim.
+            write_fn = 6
+            y_hi, y_lo = ((target_value >> 8) & 0xFF, target_value & 0xFF) if has_y else (0, 0)
+            lod_byte = live_lod if has_lod else 0
+            params = [0, (target_value >> 8) & 0xFF, target_value & 0xFF, y_hi, y_lo, lod_byte]
+        else:
+            write_fn = 3
+            params = [0, (target_value >> 8) & 0xFF, target_value & 0xFF]
+        acknowledged = channel.request(slot, feature, write_fn, params) is not None
         try:
-            confirmed = _dpi_current(channel, slot, feature)
+            confirmed, after_lod = _dpi_current(
+                channel, slot, feature, feature_id=feature_id, has_y=has_y, has_lod=has_lod, strict=True
+            )
             if _fresh_unit(channel, slot) != target["unit"]:
                 return result("dpi_target_changed", unknown=True)
         except (OSError, IOError, ValueError):
             return result("dpi_readback_unconfirmed", unknown=True)
         view = _dpi_view(target, confirmed, supported, can_set=confirmed in supported)
-        if confirmed == value:
-            return result(None, success=True, confirmed=confirmed)
+        lod_ok = (not has_lod) or (after_lod == live_lod)
+        if confirmed == target_value and lod_ok:
+            return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=confirmed)
+        if not lod_ok:
+            return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
+        if not acknowledged and confirmed == expected_dpi:
+            return result("dpi_device_readonly" if mode == "value" else "dpi_readback_mismatch",
+                          unknown=(mode == "stage"), confirmed=confirmed)
         return result("dpi_readback_mismatch", unknown=not acknowledged, confirmed=confirmed)
     except (OSError, IOError, ValueError, TypeError, KeyError):
         return result("dpi_readback_unconfirmed" if attempted else "dpi_read_failed", unknown=attempted)

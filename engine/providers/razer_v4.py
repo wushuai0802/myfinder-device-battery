@@ -107,23 +107,41 @@ def dpi_token(target):
     return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def dpi_view(target, current, stages, source, error=None):
+def dpi_view(target, current, stages, source, error=None, *,
+             can_edit_value=False, active_stage_index=None,
+             min_dpi=100, max_dpi=20000, step_dpi=50):
     writable = error is None and current is not None and bool(stages)
-    return {"supported": True, "canSet": writable, "current": current, "stages": list(stages),
-            "stageSource": source,
-            "checkedAtUtc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-            "targetToken": dpi_token(target) if writable else None,
-            "error": error or (None if writable else "dpi_ambiguous_stages")}
+    stages_list = list(stages)
+    if active_stage_index is None and current in stages_list:
+        active_stage_index = stages_list.index(current)
+    return {
+        "supported": True,
+        "canSet": writable,
+        "canEditValue": bool(writable and can_edit_value),
+        "current": current,
+        "stages": stages_list,
+        "activeStageIndex": active_stage_index,
+        "minDpi": min_dpi,
+        "maxDpi": max_dpi,
+        "stepDpi": step_dpi,
+        "stageSource": source,
+        "checkedAtUtc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "targetToken": dpi_token(target) if writable else None,
+        "error": error or (None if writable else "dpi_ambiguous_stages"),
+    }
 
 
-def dpi_result(view, error=None, success=False, unknown=False):
+def dpi_result(view, error=None, success=False, unknown=False, target=None):
     answer = dict(view) if view else None
-    if answer and error:
-        answer.update(canSet=False, targetToken=None, error=error)
+    if answer and error and error != "dpi_step_adjusted":
+        answer.update(canSet=False, canEditValue=False, targetToken=None, error=error)
     if answer and unknown:
         answer.update(current=None, checkedAtUtc=None)
-    return {"dpi": answer, "success": success, "outcomeUnknown": unknown, "error": error,
-            "confirmedDpi": answer["current"] if answer and not unknown else None}
+    payload = {"dpi": answer, "success": success, "outcomeUnknown": unknown, "error": error,
+               "confirmedDpi": answer["current"] if answer and not unknown else None}
+    if success and isinstance(target, dict):
+        payload["target"] = target
+    return payload
 
 
 def _frame(cls, cid, size, args=b""):
@@ -204,10 +222,11 @@ def _v4_target(info, pid, physical, path, state):
 def _v4_view(target, state):
     axes, active = state["axes"], state["active"]
     stages = [pair[0] for pair in axes]
-    # The generic value-based UI cannot tell duplicate values or XY pairs apart.
-    clean = len(set(stages)) == len(stages) and all(x == y for x, y in axes)
+    # Symmetric X/Y onboard stages are switchable and editable (duplicate stage values allowed).
+    clean = all(x == y for x, y in axes)
     current = stages[active] if axes[active][0] == axes[active][1] else None
-    return dpi_view(target, current, stages, "onboard", None if clean else "dpi_ambiguous_stages")
+    return dpi_view(target, current, stages, "onboard", None if clean else "dpi_ambiguous_stages",
+                    can_edit_value=clean, active_stage_index=active)
 
 
 def capture_dpi(device, info, pid, physical, path):
@@ -228,12 +247,15 @@ def _v4_candidates(inventory, target):
             and info.get("serial_number") == target.get("serial_number") and usable(info)]
 
 
-def set_device_dpi(inventory, target, value, expected_dpi, target_token):
-    """Switch to one existing onboard stage with one 0x04:0x06 write; never retried."""
+def set_device_dpi(inventory, target, value, expected_dpi, target_token,
+                   *, mode="stage", stage_index=None):
+    """Switch onboard stage or edit one slot's DPI value with one 0x04:0x06 write; never retried."""
+    from hid_guard import validate_dpi_value
+
     view, device, attempted = None, None, False
 
-    def result(error=None, success=False, unknown=False):
-        return dpi_result(view, error, success, unknown)
+    def result(error=None, success=False, unknown=False, new_target=None):
+        return dpi_result(view, error, success, unknown, target=new_target)
 
     try:
         if (not isinstance(target, dict) or target.get("provider") != "razer"
@@ -245,13 +267,29 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if (not isinstance(target_token, str) or not re.fullmatch(r"[a-f0-9]{64}", target_token)
                 or dpi_token(target) != target_token):
             return result("dpi_stale_target")
-        if (type(value) is not int or type(expected_dpi) is not int
-                or not 50 <= value <= 65535 or not 50 <= expected_dpi <= 65535):
+        if mode not in ("stage", "value"):
+            return result("dpi_invalid_value")
+        if type(value) is not int or type(expected_dpi) is not int or not 50 <= expected_dpi <= 65535:
             return result("dpi_invalid_value")
         offered = target.get("stages")
-        if (not isinstance(offered, list) or not all(type(v) is int for v in offered)
-                or value not in offered or expected_dpi not in offered):
+        if not isinstance(offered, list) or not all(type(v) is int for v in offered) or expected_dpi not in offered:
             return result("dpi_unsupported_value")
+        step_adjusted = False
+        aligned = value
+        if mode == "value":
+            aligned, step_adjusted, val_err = validate_dpi_value(value, min_dpi=100, max_dpi=20000, step_dpi=50)
+            if aligned is None:
+                return result(val_err or "dpi_out_of_range")
+            if stage_index is not None and (type(stage_index) is not int or not 0 <= stage_index < len(offered)):
+                return result("dpi_invalid_value")
+        else:
+            if not 50 <= value <= 65535:
+                return result("dpi_invalid_value")
+            if stage_index is not None:
+                if type(stage_index) is not int or not 0 <= stage_index < len(offered) or offered[stage_index] != value:
+                    return result("dpi_unsupported_value")
+            elif value not in offered:
+                return result("dpi_unsupported_value")
         matches = _v4_candidates(inventory, target)
         if len(matches) != 1:
             return result("dpi_target_changed")
@@ -269,29 +307,54 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
             return result("dpi_target_changed")
         if view["current"] != expected_dpi:
             return result("dpi_current_changed")
-        if value not in view["stages"]:
-            return result("dpi_unsupported_value")
-        if value == expected_dpi:
+        if mode == "stage":
+            if value == expected_dpi and (stage_index is None or state["active"] == stage_index):
+                return result(success=True)
+            index = stage_index if stage_index is not None else view["stages"].index(value)
+            args = bytearray(state["raw"])
+            args[0] = DPI_STORE
+            args[1] = index + 1
+            attempted = True  # even a short write or an I/O error may have reached the mouse
+            status, _ = _command(device, DPI_WRITE[0], DPI_WRITE[1], len(args), bytes(args), resend=False)
+            if status is None:
+                return result("dpi_readback_unconfirmed", unknown=True)
+            confirmed = read_dpi_state(device)
+            if confirmed is None:
+                return result("dpi_readback_unconfirmed", unknown=True)
+            if confirmed["axes"] != state["axes"] or confirmed["active"] != index:
+                if status != _OK and confirmed == state:
+                    return result("dpi_write_rejected")
+                return result("dpi_readback_mismatch", unknown=True)
+            view = _v4_view(fresh, confirmed)
+            if view["current"] != value:
+                return result("dpi_readback_mismatch", unknown=True)
             return result(success=True)
-        index = view["stages"].index(value)
+        # mode == "value": edit one onboard stage slot's symmetric X/Y DPI value
+        slot_idx = state["active"] if stage_index is None else stage_index
         args = bytearray(state["raw"])
         args[0] = DPI_STORE
-        args[1] = index + 1
-        attempted = True  # even a short write or an I/O error may have reached the mouse
+        args[1] = slot_idx + 1
+        off = STAGE_OFFSET + slot_idx * STAGE_LENGTH
+        args[off + 1] = (aligned >> 8) & 0xFF
+        args[off + 2] = aligned & 0xFF
+        args[off + 3] = (aligned >> 8) & 0xFF
+        args[off + 4] = aligned & 0xFF
+        expected_axes = list(state["axes"])
+        expected_axes[slot_idx] = (aligned, aligned)
+        attempted = True
         status, _ = _command(device, DPI_WRITE[0], DPI_WRITE[1], len(args), bytes(args), resend=False)
         if status is None:
             return result("dpi_readback_unconfirmed", unknown=True)
         confirmed = read_dpi_state(device)
         if confirmed is None:
             return result("dpi_readback_unconfirmed", unknown=True)
-        if confirmed["axes"] != state["axes"] or confirmed["active"] != index:
+        if confirmed["axes"] != expected_axes or confirmed["active"] != slot_idx:
             if status != _OK and confirmed == state:
-                return result("dpi_write_rejected")
+                return result("dpi_device_readonly")
             return result("dpi_readback_mismatch", unknown=True)
-        view = _v4_view(fresh, confirmed)
-        if view["current"] != value:
-            return result("dpi_readback_mismatch", unknown=True)
-        return result(success=True)
+        updated_target = _v4_target(info, target["product_id"], target["physical_id"], target["path"], confirmed)
+        view = _v4_view(updated_target, confirmed)
+        return result("dpi_step_adjusted" if step_adjusted else None, success=True, new_target=updated_target)
     except Exception:
         return result("dpi_readback_unconfirmed" if attempted else "dpi_read_failed", unknown=attempted)
     finally:

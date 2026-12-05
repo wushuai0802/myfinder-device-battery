@@ -608,17 +608,47 @@ def normalise_dpi(value, usable=False):
     current = value.get("current")
     if type(current) is not int or not 50 <= current <= 65535:
         current = None
-    stages = value.get("stages")
-    stages = list(dict.fromkeys(v for v in stages if type(v) is int and 50 <= v <= 65535))[:8] if isinstance(stages, list) else []
+    source = "onboard" if value.get("stageSource") == "onboard" else "quick"
+    raw_stages = value.get("stages")
+    if isinstance(raw_stages, list):
+        valid = [v for v in raw_stages if type(v) is int and 50 <= v <= 65535]
+        stages = valid[:8] if source == "onboard" else list(dict.fromkeys(valid))[:8]
+    else:
+        stages = []
     stamp = valid_time(value.get("checkedAtUtc"))
     recent = bool(stamp and (datetime.now(timezone.utc) - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds() <= 90)
     token = value.get("targetToken")
     writable = bool(usable and recent and current is not None and stages and
                     value.get("canSet") is True and isinstance(token, str) and re.fullmatch(r"[a-f0-9]{64}", token))
-    return {"supported": True, "canSet": writable, "current": current, "stages": stages,
-            "stageSource": "onboard" if value.get("stageSource") == "onboard" else "quick",
-            "checkedAtUtc": stamp, "targetToken": token if writable else None,
-            "error": clean_name(value.get("error")) if value.get("error") else None}
+    can_edit = bool(writable and value.get("canEditValue") is True)
+    raw_idx = value.get("activeStageIndex")
+    if type(raw_idx) is int and 0 <= raw_idx < len(stages):
+        active_idx = raw_idx
+    elif current is not None and current in stages:
+        active_idx = stages.index(current)
+    else:
+        active_idx = None
+    raw_min = value.get("minDpi")
+    raw_max = value.get("maxDpi")
+    raw_step = value.get("stepDpi")
+    min_dpi = raw_min if type(raw_min) is int and 50 <= raw_min <= 65535 else (100 if can_edit else None)
+    max_dpi = raw_max if type(raw_max) is int and (min_dpi or 50) <= raw_max <= 65535 else (20000 if can_edit else None)
+    step_dpi = raw_step if type(raw_step) is int and 1 <= raw_step <= 1000 else (50 if can_edit else None)
+    return {
+        "supported": True,
+        "canSet": writable,
+        "canEditValue": can_edit,
+        "current": current,
+        "stages": stages,
+        "activeStageIndex": active_idx,
+        "minDpi": min_dpi,
+        "maxDpi": max_dpi,
+        "stepDpi": step_dpi,
+        "stageSource": source,
+        "checkedAtUtc": stamp,
+        "targetToken": token if writable else None,
+        "error": clean_name(value.get("error")) if value.get("error") else None,
+    }
 
 
 def normalise(status, previous, now, cached=False):
@@ -969,14 +999,72 @@ def reader_child():
                         e.provider == name and any(e.match.matches(d) for d in selected)
                         for e in device_pack.entries)):
                     raise ValueError("pack writes forbidden")
-                from hid_guard import guard_hid_context
+                from hid_guard import (
+                    DEFAULT_USER_CONTROL_WRITE_BUDGET,
+                    MAX_USER_CONTROL_WRITE_BUDGET,
+                    explicit_user_control_context,
+                    guard_hid_context,
+                )
+                import inspect
                 dpi_paths = frozenset(
                     (d["path"].decode("utf-8", "replace") if isinstance(d["path"], bytes) else d["path"]).lower()
                     for d in selected if d.get("path")
                 )
-                with guard_hid_context(name, allowed_paths=dpi_paths, allow_dpi_write=True):
-                    response = set_device_dpi(selected, command.get("target"), command.get("dpi"),
-                                              command.get("expectedDpi"), command.get("targetToken"))
+                mode = command.get("mode", "stage")
+                stage_index = command.get("stageIndex")
+                try:
+                    params = inspect.signature(set_device_dpi).parameters
+                except (ValueError, TypeError):
+                    params = {}
+                has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+                supports_mode = has_var_kw or "mode" in params
+                supports_stage_index = has_var_kw or "stage_index" in params
+                if mode not in ("stage", "value"):
+                    response = {
+                        "dpi": None,
+                        "success": False,
+                        "outcomeUnknown": False,
+                        "error": "dpi_invalid_value",
+                        "confirmedDpi": None,
+                    }
+                elif (mode == "value" and not supports_mode) or (
+                    stage_index is not None and not supports_stage_index
+                ):
+                    response = {
+                        "dpi": None,
+                        "success": False,
+                        "outcomeUnknown": False,
+                        "error": "dpi_device_readonly",
+                        "confirmedDpi": None,
+                    }
+                else:
+                    extra_kwargs = {}
+                    if supports_mode:
+                        extra_kwargs["mode"] = mode
+                    if supports_stage_index:
+                        extra_kwargs["stage_index"] = stage_index
+                    write_budget = (
+                        MAX_USER_CONTROL_WRITE_BUDGET if name in ("pulsar", "families")
+                        else DEFAULT_USER_CONTROL_WRITE_BUDGET
+                    )
+                    ctx = (
+                        explicit_user_control_context(
+                            name,
+                            allowed_paths=dpi_paths,
+                            max_writes_per_scope=write_budget,
+                        )
+                        if dpi_paths
+                        else guard_hid_context(name, allowed_paths=frozenset(), allow_dpi_write=False)
+                    )
+                    with ctx:
+                        response = set_device_dpi(
+                            selected,
+                            command.get("target"),
+                            command.get("dpi"),
+                            command.get("expectedDpi"),
+                            command.get("targetToken"),
+                            **extra_kwargs,
+                        )
             else:
                 raise ValueError("invalid action")
             response["sequence"] = sequence
@@ -1517,10 +1605,13 @@ class BatteryEngine:
             self._failure("bluetooth", "bluetooth", error.code if isinstance(error, IsolationError) else "invalid_response")
         return True
 
-    def set_dpi(self, device_id, value, target_token, expected_dpi, request_id=0, generation=0):
+    def set_dpi(self, device_id, value, target_token, expected_dpi, request_id=0, generation=0,
+                mode="stage", stage_index=None):
         """One identity-bound provider write with readback, never a retry."""
         self._collect_bluetooth()
+        mode = "stage" if mode is None else mode
         result = {"deviceId": device_id, "targetToken": target_token,
+                  "mode": mode, "stageIndex": stage_index,
                   "requestedDpi": value, "confirmedDpi": None, "success": False,
                   "outcomeUnknown": False, "error": "invalid_target", "checkedAtUtc": utcnow()}
 
@@ -1530,19 +1621,28 @@ class BatteryEngine:
             if not result["success"]:
                 old = self.previous.get(device_id, {}).get("dpi") if isinstance(device_id, str) else None
                 if old:
-                    stale = dict(old, canSet=False, targetToken=None, error=result["error"])
+                    keep_usable = result["error"] in ("dpi_out_of_range", "dpi_device_readonly")
+                    if keep_usable:
+                        stale = dict(old, error=result["error"])
+                    else:
+                        stale = dict(old, canSet=False, canEditValue=False, targetToken=None, error=result["error"])
                     if result["outcomeUnknown"]:
                         stale.update(current=None, checkedAtUtc=None)
                     self._dpi_update(device_id, stale)
-                self.dpi_targets.pop(device_id, None)
+                if result["error"] not in ("dpi_out_of_range", "dpi_device_readonly"):
+                    self.dpi_targets.pop(device_id, None)
             snapshot = self._snapshot(request_id, generation)
             snapshot["dpiResult"] = result
             return snapshot
 
         if (not isinstance(device_id, str) or not re.fullmatch(r"device-[a-f0-9]{24}", device_id)
-                or type(value) is not int or not 50 <= value <= 65535
-                or type(expected_dpi) is not int or not 50 <= expected_dpi <= 65535
+                or mode not in ("stage", "value")
+                or (stage_index is not None and (type(stage_index) is not int or not 0 <= stage_index < 8))
+                or type(value) is not int or type(expected_dpi) is not int
+                or not 50 <= expected_dpi <= 65535
                 or not isinstance(target_token, str) or not re.fullmatch(r"[a-f0-9]{64}", target_token)):
+            return finish("invalid_request")
+        if mode == "stage" and not 50 <= value <= 65535:
             return finish("invalid_request")
         live = self._snapshot(request_id, generation)
         device = next((d for d in live["devices"] if d["id"] == device_id), {})
@@ -1558,8 +1658,28 @@ class BatteryEngine:
             return finish("stale_target")
         if dpi.get("current") != expected_dpi:
             return finish("current_changed")
-        if value not in dpi.get("stages", []):
-            return finish("unsupported_dpi")
+        dispatch_value = value
+        step_adjusted = False
+        if mode == "value":
+            if dpi.get("canEditValue") is not True:
+                return finish("dpi_device_readonly")
+            from hid_guard import DPI_DEFAULT_STEP, DPI_MAX_SAFE, DPI_MIN_SAFE, validate_dpi_value
+            min_dpi = dpi.get("minDpi") if type(dpi.get("minDpi")) is int else DPI_MIN_SAFE
+            max_dpi = dpi.get("maxDpi") if type(dpi.get("maxDpi")) is int else DPI_MAX_SAFE
+            step_dpi = dpi.get("stepDpi") if type(dpi.get("stepDpi")) is int else DPI_DEFAULT_STEP
+            aligned, step_adjusted, val_err = validate_dpi_value(
+                value, min_dpi=min_dpi, max_dpi=max_dpi, step_dpi=step_dpi
+            )
+            if aligned is None:
+                return finish(val_err or "dpi_out_of_range")
+            dispatch_value = aligned
+        else:
+            stages = dpi.get("stages", [])
+            if stage_index is not None:
+                if stage_index >= len(stages) or stages[stage_index] != value:
+                    return finish("unsupported_dpi")
+            elif value not in stages:
+                return finish("unsupported_dpi")
         reader_key = provider + "|" + physical
         slot = self._affinity.get(reader_key, 0)
         if slot == self._bluetooth_slot:
@@ -1583,17 +1703,30 @@ class BatteryEngine:
         try:
             response = self._single_reader(slot, {"action": "set_dpi", "provider": provider,
                     "physicalId": physical, "inventory": selected, "target": dict(target),
-                    "dpi": value, "expectedDpi": expected_dpi, "targetToken": target_token}, 12)
+                    "dpi": dispatch_value, "expectedDpi": expected_dpi, "targetToken": target_token,
+                    "mode": mode, "stageIndex": stage_index}, 12)
             updated = normalise_dpi(response.get("dpi"), usable=True)
             confirmed = response.get("confirmedDpi")
+            provider_adjusted = response.get("error") == "dpi_step_adjusted"
+            if mode == "value":
+                token_ok = bool(updated and updated.get("targetToken"))
+                value_ok = (type(confirmed) is int and updated is not None
+                            and (updated.get("current") == confirmed or stage_index is not None))
+            else:
+                token_ok = updated is not None and updated.get("targetToken") == target_token
+                value_ok = updated is not None and updated.get("current") == dispatch_value and confirmed == dispatch_value
             success = (response.get("success") is True and response.get("outcomeUnknown") is not True
-                       and updated is not None and updated.get("current") == value
-                       and updated.get("targetToken") == target_token and confirmed == value)
+                       and token_ok and value_ok)
             if updated:
                 self._dpi_update(device_id, updated)
+            if success and isinstance(response.get("target"), dict):
+                self.dpi_targets[device_id] = dict(response["target"])
+            err_out = ("dpi_step_adjusted" if (success and (step_adjusted or provider_adjusted))
+                       else None if success
+                       else clean_name(response.get("error") or "readback_failed"))
             result.update(success=success, confirmedDpi=confirmed if type(confirmed) is int else None,
                           outcomeUnknown=response.get("outcomeUnknown") is True,
-                          error=None if success else clean_name(response.get("error") or "readback_failed"),
+                          error=err_out,
                           checkedAtUtc=utcnow())
             return finish()
         except Exception:
@@ -2322,7 +2455,9 @@ def main():
                     result = engine._snapshot(request_id, generation)
                 elif action == "set_dpi":
                     result = engine.set_dpi(target, command.get("dpi"), command.get("targetToken"),
-                                            command.get("expectedDpi"), request_id, generation)
+                                            command.get("expectedDpi"), request_id, generation,
+                                            mode=command.get("mode", "stage"),
+                                            stage_index=command.get("stageIndex"))
                 elif action == "hotplug_sync":
                     raw_read_dpi = command.get("readDpi")
                     raw_check_bt = command.get("checkBluetooth")
