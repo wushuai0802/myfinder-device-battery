@@ -88,6 +88,7 @@ namespace AtkBatteryTray {
         int presentationEpoch;
         int presentationDepth;
         bool ignoreDeactivate;
+        bool pinnedOpen;
         bool feedbackModal;
         FeedbackForm feedbackDialog;
         InlineDpiEditPopup inlineDpiPopup;
@@ -531,7 +532,7 @@ namespace AtkBatteryTray {
         PointF PanelPoint(Point point) {return UiState.LogicalPoint(point,dpiScale);}
         protected override bool ProcessCmdKey(ref Message message,Keys keys) {
             if(keys==Keys.Escape||keys==Keys.Tab||keys==(Keys.Tab|Keys.Shift)||keys==Keys.Left||keys==Keys.Right||keys==Keys.Up||keys==Keys.Down||keys==Keys.Enter||keys==Keys.Space){keyboardFocusVisible=true;HidePointerTip();}
-            if(keys==Keys.Escape){if(navigation.Page==PopupPage.Main)CloseAnimated();else Back();return true;}
+            if(keys==Keys.Escape){if(navigation.Page==PopupPage.Main){pinnedOpen=false;CloseAnimated();}else Back();return true;}
             var controls=ControlsForPage();ReconcileKeyboardFocus(controls);var targets=new List<PopupControl>();foreach(var control in controls)if(control.Id>=0&&control.Enabled&&!control.Information)targets.Add(control);
             if(navigation.Page==PopupPage.Main&&VisualDesign.GridLayout){
                 var layout=MainWireless();var tiles=targets.FindAll(delegate(PopupControl c){return !c.Viewport.HasValue&&c.Rect.Bottom<=layout.Grid.Controls.Top;});var current=tiles.Find(delegate(PopupControl c){return c.StableKey==keyboardFocusKey;});
@@ -675,7 +676,7 @@ namespace AtkBatteryTray {
             try {
                 BeginPresentation();updatedAnchor=placement;anchor=placement.HasValue?placement.Value.Point:click??owner.CursorPosition();
                 if(!placement.HasValue&&fromLauncher){var screen=PanelWorkArea;anchor=new Point(screen.Right-24,screen.Top+16);}
-                dpiScale=NativeDisplay.ScaleAt(anchor);ResetPage();UpdateLayoutSize();closing=false;ignoreDeactivate=true;animationProgress=0;BeginBatteryOpening();
+                dpiScale=NativeDisplay.ScaleAt(anchor);ResetPage();UpdateLayoutSize();closing=false;ignoreDeactivate=true;pinnedOpen=DeviceSettings.Current.PinHoverCardOnClick;animationProgress=0;BeginBatteryOpening();
                 frameAlpha=3;PositionForSize(6);Show();Activate();if(IsHandleCreated)SetForegroundWindow(Handle);owner.PanelOpened();AnimateTo(1f,190f);
             } finally {
                 // Native Show/Activate can pump HandleCreated callbacks before setup finishes.
@@ -700,14 +701,22 @@ namespace AtkBatteryTray {
             presentationDepth++;
             try {
                 BeginPresentation();ResetPage();
+                pinnedOpen=DeviceSettings.Current.PinHoverCardOnClick;
                 if(closing){closing=false;BeginBatteryOpening();owner.PanelOpened();AnimateTo(1f,190f);}
                 Show();Activate();if(IsHandleCreated)SetForegroundWindow(Handle);
             } finally {presentationDepth--;if(presentationDepth==0)QueueOpeningGuardRelease(presentationEpoch);}
         }
         internal bool IsClosing {get{return closing;}}
+        internal bool IsPinnedOpen {get{return pinnedOpen;}}
+        internal void SetPinnedOpen(bool pinned) {
+            pinnedOpen=pinned;
+            if(pinned)CancelDeferredDeactivation();
+            Invalidate();
+        }
+        internal void TogglePinnedOpen() {SetPinnedOpen(!pinnedOpen);}
         internal bool DeferredDeactivationPending {get{return deferredDeactivation;}}
         internal void HandleDeactivation() {
-            if(ignoreDeactivate||closing||!LivePopupHandle)return;
+            if(pinnedOpen||ignoreDeactivate||closing||!LivePopupHandle)return;
             CancelPointerInteraction();
             CancelDeferredDeactivation();
             // A tray press can deactivate us before NotifyIcon receives MouseDown.
@@ -730,7 +739,7 @@ namespace AtkBatteryTray {
         }
         public void CloseAnimated() {
             if(disposingPopup||Disposing||IsDisposed)return;
-            CancelPointerInteraction();HidePointerTip();CancelDeferredDeactivation();if(closing)return;closing=true;batteryOpening=false;batteryProgress=1;owner.SetAudioScope(null);owner.PanelClosed();AnimateTo(0f,135f);
+            pinnedOpen=false;CancelPointerInteraction();HidePointerTip();CancelDeferredDeactivation();if(closing)return;closing=true;batteryOpening=false;batteryProgress=1;owner.SetAudioScope(null);owner.PanelClosed();AnimateTo(0f,135f);
         }
         public void ToggleAnimated() {
             if(closing)Reveal();
@@ -982,7 +991,14 @@ namespace AtkBatteryTray {
         internal string TaskbarOverlayDiagnostic {get{return taskbarOverlay==null?"未启用":taskbarOverlay.DiagnosticText;}}
         internal bool RecreateTaskbarOverlay(string reason="manual"){return !disposed&&taskbarOverlay!=null&&taskbarOverlay.RecreateOverlay(reason,true);}
         internal TaskbarBatteryOverlayForm ActiveTaskbarOverlay {get{return taskbarOverlay==null?null:taskbarOverlay.ActiveForm;}}
-        internal void ShowDetailsFromOverlay(){if(!disposed)ShowDetails(false);}
+        internal void ShowDetailsFromOverlay(){
+            if(disposed)return;
+            if(details!=null&&!details.IsDisposed&&!details.IsClosing&&details.IsPinnedOpen){
+                details.CloseAnimated();
+                return;
+            }
+            ShowDetails(false);
+        }
         bool adaptationExportBusy;
         internal bool IsAdaptationExportBusy { get { return adaptationExportBusy; } }
         internal void ExportAdaptationEvidenceFromHost(IWin32Window parent, Action<string> notify, Func<string> chooseTargetPath = null, Func<ProcessStartInfo, bool> exportRunner = null) {
@@ -1557,6 +1573,7 @@ namespace AtkBatteryTray {
         }
         internal TrayContext(bool showPanel,Func<bool,MouseSnapshot> read,Func<int,DpiConfig> select) : this(showPanel,read,select,null,null) {}
         internal TrayContext(bool showPanel,Func<bool,MouseSnapshot> read,Func<int,DpiConfig> select,Func<HeadsetReading> headsetReader,Func<AudioReading> audioReader,bool diagnostics=false,Func<string,AudioReading> outputWriter=null,Func<bool,AudioReading> muteWriter=null,Func<string,int,AudioReading> volumeWriter=null,Func<bool> leftButtonReader=null,Func<AudioCommand,AudioReading> audioCommandRunner=null,GenericBatteryWorker wirelessReader=null,Func<DateTime> activityTime=null,Func<NativeDpiRequest,DpiConfig> nativeDpiWriter=null,Action<AudioBindings> configurationWriter=null,bool enableDevicePacks=false,FamilyMemoryStore familyMemoryStore=null,string dataDirectory=null) {
+            Localization.SetLanguage(DeviceSettings.Current.Language);
             notifier=new BatteryNotifier(lowBattery);
             persistStatus=diagnostics;
             persistWirelessCache=diagnostics||dataDirectory!=null;
@@ -1731,6 +1748,11 @@ namespace AtkBatteryTray {
             audioScopeDeviceId=deviceId;ConfigurationChanged();
         }
         public void ConfigurationChanged(bool refreshAudio=true){
+            Localization.SetLanguage(DeviceSettings.Current.Language);
+            if(details!=null&&!details.IsDisposed&&!DeviceSettings.Current.PinHoverCardOnClick&&details.IsPinnedOpen){
+                details.SetPinnedOpen(false);
+                if(Form.ActiveForm!=details)details.CloseAnimated();
+            }
             if(updates!=null)updates.ConfigurationChanged();
             if(feedbackChecks!=null)feedbackChecks.ConfigurationChanged();
             if(desktopWidget!=null)desktopWidget.ApplySettings();
@@ -3082,6 +3104,7 @@ namespace AtkBatteryTray {
             if(taskbarOverlay!=null)taskbarOverlay.Dispose();
             gamepadVibration.Dispose();
             lowBatterySound.Dispose();
+            CustomDeviceIconStore.ClearCache();
             if(devicePackChecks!=null)devicePackChecks.Dispose();
             if(updatedPanelRequest!=null)updatedPanelRequest.Dispose();
             disposed=true;audioHotkeys.Dispose();if(mouseActivity!=null)mouseActivity.Dispose();activityTimer.Stop();activityTimer.Dispose();activityRefresh.Dispose();refresh.Stop();refresh.Dispose();liveSync.Stop();liveSync.Dispose();deviceDebounce.Stop();deviceDebounce.Dispose();hotplugDebounce.Stop();hotplugDebounce.Dispose();expiryTimer.Dispose();audioDebounce.Dispose();operationTimer.Dispose();if(deviceEvents!=null)deviceEvents.Dispose();if(audioEvents!=null){var listener=audioEvents;ThreadPool.QueueUserWorkItem(delegate{listener.Dispose();});}tray.Visible=false;

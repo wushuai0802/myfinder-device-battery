@@ -1,0 +1,44 @@
+# MyFinder Device Battery - English Language Pack (en-US)
+# Format: key = value (UTF-8, lines starting with # are comments, \n for newline)
+
+app.title = MyFinder Control Center
+nav.devices = Devices
+nav.appearance = Appearance
+nav.placement = Placement
+nav.plugins = Widgets
+nav.alerts = Alerts
+nav.diagnostics = Diagnostics
+nav.settings = Settings
+
+settings.title = Settings
+settings.subtitle = Manage sync interval, auto-detection, updates, language packs, and local read-only API
+settings.autostart.title = Launch at startup
+settings.dpi.title = Show & adjust mouse DPI on hover card
+settings.dpi.desc = When off, hides DPI chips across hover card, control center, and widget, and stops DPI queries
+settings.pin_card.title = Card on click (Pin hover card)
+settings.pin_card.desc = Keep the battery popup pinned after left-clicking tray or taskbar until clicked again or Esc is pressed
+settings.pin_card.notice_on = Card on click enabled: hover card stays pinned until dismissed
+settings.pin_card.notice_off = Card on click disabled: hover card auto-dismisses on blur
+settings.language.title = Language (External Packs)
+settings.language.desc = Built-in zh-CN / en-US plus custom key = value .lang packs placed in user data lang\
+settings.language.export_btn = Export custom template
+settings.language.export_desc = Export a key = value template (custom-template.lang) to your user data folder for translation
+settings.language.exported = Exported language template: {0}
+settings.language.switched = Interface language switched to: {0}
+
+menu.custom_icon.pick = Custom icon (.ico / .png)...
+menu.custom_icon.reset = Reset default icon
+menu.custom_icon.applied = Custom icon applied for "{0}"
+menu.custom_icon.reset_done = Restored default icon for "{0}"
+
+icon.dialog.title = Choose custom device icon (.ico or .png)
+icon.dialog.filter = Icons & PNG (*.ico;*.png)|*.ico;*.png
+icon.err.format = Only local .ico or .png files are supported
+icon.err.missing = Selected icon file does not exist
+icon.err.empty = Icon file is empty or corrupt
+icon.err.too_large = Icon file is too large (max 2 MB)
+icon.err.read = Failed to read selected icon file
+icon.err.corrupt = Icon file is corrupt or invalid
+icon.err.dimensions = Icon dimensions exceed safety limit (max 2048x2048)
+
+popup.pinned_badge = Pinned · Press Esc to close

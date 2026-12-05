@@ -1,0 +1,44 @@
+# MyFinder Device Battery - 简体中文语言包 (zh-CN)
+# 格式：key = value（UTF-8 编码，# 开头为注释，\n 表示换行）
+
+app.title = MyFinder 控制中心
+nav.devices = 设备
+nav.appearance = 外观
+nav.placement = 显示位置
+nav.plugins = 桌面插件
+nav.alerts = 提醒
+nav.diagnostics = 诊断与反馈
+nav.settings = 设置
+
+settings.title = 设置
+settings.subtitle = 管理后台同步节奏、自动识别与更新策略，以及本机只读开放接口
+settings.autostart.title = 开机自启
+settings.dpi.title = 悬浮卡显示并允许调节鼠标 DPI
+settings.dpi.desc = 关闭后隐藏悬浮卡、控制中心与桌面小组件中的 DPI 档位条，且不再向鼠标查询或发送 DPI 修改指令
+settings.pin_card.title = 点击固定悬浮卡 (Card on click)
+settings.pin_card.desc = 开启后，左键点击托盘或任务栏电量打开悬浮卡时将保持固定，不受鼠标移出或点击窗口外影响；再次点击或按 Esc 收起
+settings.pin_card.notice_on = 已开启「点击固定悬浮卡」，点击托盘或任务栏打开后将固定显示
+settings.pin_card.notice_off = 已关闭「点击固定悬浮卡」，恢复点击外部自动收起
+settings.language.title = 界面语言（外部语言包）
+settings.language.desc = 支持内置简体中文 / English，也可在用户数据目录 lang\ 下放入自定义 .lang 文件即时生效
+settings.language.export_btn = 生成自定义语言模板
+settings.language.export_desc = 在用户配置目录导出 key = value 模板文件（custom-template.lang），修改并重命名即可扩展新语言
+settings.language.exported = 已导出语言模板：{0}
+settings.language.switched = 界面语言已切换为：{0}
+
+menu.custom_icon.pick = 自定义图标 (.ico / .png)…
+menu.custom_icon.reset = 恢复默认图标
+menu.custom_icon.applied = 已为「{0}」设置自定义图标
+menu.custom_icon.reset_done = 已恢复「{0}」的默认图标
+
+icon.dialog.title = 选择设备自定义图标（.ico 或 .png）
+icon.dialog.filter = 图标与图片 (*.ico;*.png)|*.ico;*.png
+icon.err.format = 仅支持本地 .ico 或 .png 图标文件
+icon.err.missing = 所选图标文件不存在
+icon.err.empty = 图标文件为空或已损坏
+icon.err.too_large = 图标文件过大（上限 2 MB）
+icon.err.read = 无法读取所选图标文件
+icon.err.corrupt = 图标文件已损坏或格式无效
+icon.err.dimensions = 图标分辨率超出安全范围（上限 2048×2048）
+
+popup.pinned_badge = 已固定 · 按 Esc 收起

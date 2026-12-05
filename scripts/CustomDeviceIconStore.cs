@@ -1,0 +1,577 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using AtkBattery;
+
+namespace AtkBatteryTray {
+    // Bounded, lock-free-on-disk cache for per-device custom icons (.ico / .png).
+    // Strictly validates file size, magic headers, and pixel bounds before decoding
+    // so corrupt or oversized files safely fall back to built-in vector symbols with zero GDI leaks.
+    internal static class CustomDeviceIconStore {
+        internal const int MaxFileBytes = 2 * 1024 * 1024;
+        internal const int MaxDimensionPx = 2048;
+        internal const int CachedCanvasPx = 64;
+        internal const int MaxCacheEntries = 48;
+        static readonly TimeSpan NegativeCacheTtl = TimeSpan.FromSeconds(5);
+        internal static TimeSpan StatRefreshTtl = TimeSpan.FromMilliseconds(1500);
+
+        [DllImport("user32.dll")]
+        static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
+        [DllImport("kernel32.dll")]
+        static extern IntPtr GetCurrentProcess();
+
+        sealed class CacheEntry {
+            internal string PathKey;
+            internal long LastWriteTicks;
+            internal long FileLength;
+            internal Bitmap ScaledBitmap;
+            internal bool Failed;
+            internal DateTime CheckedUtc;
+            internal long LastUsedSeq;
+        }
+
+        static readonly object Gate = new object();
+        static readonly Dictionary<string, CacheEntry> Cache = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
+        static long usageCounter;
+        static long cacheRevision;
+
+        internal static long CacheRevision {
+            get { lock (Gate) { return cacheRevision; } }
+        }
+
+        internal static int ActiveCacheCount {
+            get { lock (Gate) { return Cache.Count; } }
+        }
+
+        internal static uint GetProcessGdiHandleCount() {
+            try { return GetGuiResources(GetCurrentProcess(), 0); }
+            catch (Exception ex) { SafeDiagnostic.Transition("custom_icon", "gdi_count_err:" + ex.GetType().Name); return 0; }
+        }
+
+        internal static bool IsSupportedExtension(string path) {
+            if (String.IsNullOrWhiteSpace(path)) return false;
+            string ext;
+            try { ext = Path.GetExtension(path.Trim()); }
+            catch (ArgumentException) { return false; }
+            return String.Equals(ext, ".png", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(ext, ".ico", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string NormalizeIconPath(string path) {
+            if (String.IsNullOrWhiteSpace(path)) return null;
+            string trimmed = path.Trim();
+            if (trimmed.Length < 4 || trimmed.Length > 260) return null;
+            if (trimmed.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return null;
+            foreach (char c in trimmed) {
+                if (Char.IsControl(c)) return null;
+            }
+            // Reject UNC (\\server\share), device namespace (\\?\, \\.\) and relative paths; allow drive-letter local paths only.
+            if (trimmed[0] == '\\' || trimmed[0] == '/') return null;
+            if (!((trimmed[0] >= 'A' && trimmed[0] <= 'Z') || (trimmed[0] >= 'a' && trimmed[0] <= 'z'))
+                || trimmed[1] != ':' || (trimmed[2] != '\\' && trimmed[2] != '/')) {
+                return null;
+            }
+            if (!IsSupportedExtension(trimmed)) return null;
+            try {
+                string full = Path.GetFullPath(trimmed);
+                if (String.IsNullOrEmpty(full) || full.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+                return full;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("custom_icon", "norm_err:" + ex.GetType().Name);
+                return null;
+            }
+        }
+
+        static bool IsLocalNonNetworkDrive(string normPath) {
+            try {
+                string root = Path.GetPathRoot(normPath);
+                if (String.IsNullOrEmpty(root) || root.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+                var di = new DriveInfo(root);
+                return di.DriveType != DriveType.Network && di.DriveType != DriveType.Unknown && di.DriveType != DriveType.NoRootDirectory;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("custom_icon", "drive_err:" + ex.GetType().Name);
+                return false;
+            }
+        }
+
+        internal static void ClearCache() {
+            lock (Gate) {
+                foreach (var entry in Cache.Values) {
+                    if (entry != null && entry.ScaledBitmap != null) {
+                        entry.ScaledBitmap.Dispose();
+                        entry.ScaledBitmap = null;
+                    }
+                }
+                Cache.Clear();
+                cacheRevision++;
+            }
+        }
+
+        internal static void InvalidatePath(string path) {
+            string norm = NormalizeIconPath(path);
+            if (norm == null) return;
+            lock (Gate) {
+                CacheEntry existing;
+                if (Cache.TryGetValue(norm, out existing)) {
+                    if (existing != null && existing.ScaledBitmap != null) {
+                        existing.ScaledBitmap.Dispose();
+                        existing.ScaledBitmap = null;
+                    }
+                    Cache.Remove(norm);
+                    cacheRevision++;
+                }
+            }
+        }
+
+        internal static bool ValidateIconFile(string path, out string error) {
+            error = null;
+            string norm = NormalizeIconPath(path);
+            if (norm == null) {
+                error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
+                return false;
+            }
+            Bitmap bmp = null;
+            try {
+                if (!TryDecodeScaledBitmap(norm, out bmp, out error)) return false;
+                return bmp != null;
+            } finally {
+                if (bmp != null) bmp.Dispose();
+            }
+        }
+
+        internal static bool TryDrawCustomIcon(Graphics g, string deviceKey, RectangleF rect, bool dimmed = false) {
+            if (g == null || String.IsNullOrWhiteSpace(deviceKey) || rect.Width <= 0f || rect.Height <= 0f) return false;
+            AudioBindings pref;
+            try { pref = DeviceSettings.Current; }
+            catch (Exception ex) { SafeDiagnostic.Transition("custom_icon", "pref_err:" + ex.GetType().Name); return false; }
+            string iconPath = pref == null ? null : pref.CustomIconForDevice(deviceKey);
+            if (String.IsNullOrEmpty(iconPath)) return false;
+            return TryDrawIconFromPath(g, iconPath, rect, dimmed);
+        }
+
+        internal static bool TryDrawIconFromPath(Graphics g, string iconPath, RectangleF rect, bool dimmed = false) {
+            if (g == null || String.IsNullOrWhiteSpace(iconPath) || rect.Width <= 0f || rect.Height <= 0f) return false;
+            string norm = NormalizeIconPath(iconPath);
+            if (norm == null) return false;
+
+            lock (Gate) {
+                Bitmap bmp = GetOrLoadLocked(norm);
+                if (bmp == null) return false;
+                var prevInterp = g.InterpolationMode;
+                var prevPixel = g.PixelOffsetMode;
+                try {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    if (dimmed) {
+                        using (var attrs = new ImageAttributes()) {
+                            var cm = new ColorMatrix();
+                            cm.Matrix33 = 0.48f;
+                            attrs.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                            PointF[] destPoints = new PointF[] {
+                                new PointF(rect.Left, rect.Top),
+                                new PointF(rect.Right, rect.Top),
+                                new PointF(rect.Left, rect.Bottom)
+                            };
+                            g.DrawImage(bmp, destPoints, new RectangleF(0f, 0f, bmp.Width, bmp.Height), GraphicsUnit.Pixel, attrs);
+                        }
+                    } else {
+                        g.DrawImage(bmp, rect);
+                    }
+                    return true;
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("custom_icon", "draw_err:" + ex.GetType().Name);
+                    return false;
+                } finally {
+                    g.InterpolationMode = prevInterp;
+                    g.PixelOffsetMode = prevPixel;
+                }
+            }
+        }
+
+        static Bitmap GetOrLoadLocked(string normPath) {
+            DateTime now = DateTime.UtcNow;
+            CacheEntry existing;
+            if (Cache.TryGetValue(normPath, out existing) && existing != null) {
+                existing.LastUsedSeq = ++usageCounter;
+                if (!existing.Failed && existing.ScaledBitmap != null && (now - existing.CheckedUtc) < StatRefreshTtl) {
+                    return existing.ScaledBitmap;
+                }
+                if (existing.Failed && (now - existing.CheckedUtc) < NegativeCacheTtl) {
+                    return null;
+                }
+            }
+
+            if (!IsLocalNonNetworkDrive(normPath)) {
+                PutEntryLocked(new CacheEntry {
+                    PathKey = normPath,
+                    LastWriteTicks = 0,
+                    FileLength = -1,
+                    ScaledBitmap = null,
+                    Failed = true,
+                    CheckedUtc = now,
+                    LastUsedSeq = ++usageCounter
+                });
+                return null;
+            }
+
+            long ticks = 0;
+            long length = -1;
+            bool exists = false;
+            try {
+                var fi = new FileInfo(normPath);
+                if (fi.Exists && (fi.Attributes & FileAttributes.ReparsePoint) == 0) {
+                    exists = true;
+                    ticks = fi.LastWriteTimeUtc.Ticks;
+                    length = fi.Length;
+                }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("custom_icon", "stat_err:" + ex.GetType().Name);
+                exists = false;
+            }
+
+            if (existing != null) {
+                if (!exists) {
+                    if (existing.ScaledBitmap != null) {
+                        existing.ScaledBitmap.Dispose();
+                        existing.ScaledBitmap = null;
+                        cacheRevision++;
+                    }
+                    existing.Failed = true;
+                    existing.LastWriteTicks = 0;
+                    existing.FileLength = -1;
+                    existing.CheckedUtc = now;
+                    return null;
+                }
+                if (!existing.Failed && existing.ScaledBitmap != null && existing.LastWriteTicks == ticks && existing.FileLength == length) {
+                    existing.CheckedUtc = now;
+                    return existing.ScaledBitmap;
+                }
+                if (existing.Failed && existing.LastWriteTicks == ticks && existing.FileLength == length && (now - existing.CheckedUtc) < NegativeCacheTtl) {
+                    return null;
+                }
+                if (existing.ScaledBitmap != null) {
+                    existing.ScaledBitmap.Dispose();
+                    existing.ScaledBitmap = null;
+                }
+            }
+
+            if (!exists) {
+                PutEntryLocked(new CacheEntry {
+                    PathKey = normPath,
+                    LastWriteTicks = 0,
+                    FileLength = -1,
+                    ScaledBitmap = null,
+                    Failed = true,
+                    CheckedUtc = now,
+                    LastUsedSeq = ++usageCounter
+                });
+                return null;
+            }
+
+            Bitmap decoded;
+            string err;
+            bool ok = TryDecodeScaledBitmap(normPath, out decoded, out err);
+            PutEntryLocked(new CacheEntry {
+                PathKey = normPath,
+                LastWriteTicks = ticks,
+                FileLength = length,
+                ScaledBitmap = ok ? decoded : null,
+                Failed = !ok || decoded == null,
+                CheckedUtc = now,
+                LastUsedSeq = ++usageCounter
+            });
+            return ok ? decoded : null;
+        }
+
+        static void PutEntryLocked(CacheEntry entry) {
+            CacheEntry old;
+            if (Cache.TryGetValue(entry.PathKey, out old) && old != null && old.ScaledBitmap != null && !ReferenceEquals(old.ScaledBitmap, entry.ScaledBitmap)) {
+                old.ScaledBitmap.Dispose();
+                old.ScaledBitmap = null;
+            }
+            Cache[entry.PathKey] = entry;
+            while (Cache.Count > MaxCacheEntries) {
+                string victimKey = null;
+                long oldestSeq = long.MaxValue;
+                foreach (var kv in Cache) {
+                    if (String.Equals(kv.Key, entry.PathKey, StringComparison.OrdinalIgnoreCase)) continue;
+                    long seq = kv.Value == null ? 0 : kv.Value.LastUsedSeq;
+                    if (seq < oldestSeq) {
+                        oldestSeq = seq;
+                        victimKey = kv.Key;
+                    }
+                }
+                if (victimKey == null) break;
+                CacheEntry victim = Cache[victimKey];
+                if (victim != null && victim.ScaledBitmap != null) {
+                    victim.ScaledBitmap.Dispose();
+                    victim.ScaledBitmap = null;
+                }
+                Cache.Remove(victimKey);
+            }
+        }
+
+        static bool TryReadBoundedBytes(string path, out byte[] data, out string error) {
+            data = null;
+            error = null;
+            try {
+                if (!IsLocalNonNetworkDrive(path)) {
+                    error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
+                    return false;
+                }
+                if (!File.Exists(path)) {
+                    error = Localization.T("icon.err.missing", "所选图标文件不存在");
+                    return false;
+                }
+                var fi = new FileInfo(path);
+                if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) {
+                    error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
+                    return false;
+                }
+                if (fi.Length <= 0) {
+                    error = Localization.T("icon.err.empty", "图标文件为空或已损坏");
+                    return false;
+                }
+                if (fi.Length > MaxFileBytes) {
+                    error = Localization.T("icon.err.too_large", "图标文件过大（上限 2 MB）");
+                    return false;
+                }
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var ms = new MemoryStream((int)Math.Min(fi.Length, MaxFileBytes))) {
+                    byte[] buf = new byte[8192];
+                    int read;
+                    while ((read = fs.Read(buf, 0, buf.Length)) > 0) {
+                        if (ms.Length + read > MaxFileBytes) {
+                            error = Localization.T("icon.err.too_large", "图标文件过大（上限 2 MB）");
+                            return false;
+                        }
+                        ms.Write(buf, 0, read);
+                    }
+                    if (ms.Length == 0) {
+                        error = Localization.T("icon.err.empty", "图标文件为空或已损坏");
+                        return false;
+                    }
+                    data = ms.ToArray();
+                    return true;
+                }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("custom_icon", "read_err:" + ex.GetType().Name);
+                error = Localization.T("icon.err.read", "无法读取所选图标文件");
+                return false;
+            }
+        }
+
+        static bool TryValidatePngHeader(byte[] bytes, out string error) {
+            error = null;
+            if (bytes == null || bytes.Length < 24) {
+                error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                return false;
+            }
+            if (bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47
+                || bytes[4] != 0x0D || bytes[5] != 0x0A || bytes[6] != 0x1A || bytes[7] != 0x0A) {
+                error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                return false;
+            }
+            if (bytes[12] != (byte)'I' || bytes[13] != (byte)'H' || bytes[14] != (byte)'D' || bytes[15] != (byte)'R') {
+                error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                return false;
+            }
+            uint w = ((uint)bytes[16] << 24) | ((uint)bytes[17] << 16) | ((uint)bytes[18] << 8) | bytes[19];
+            uint h = ((uint)bytes[20] << 24) | ((uint)bytes[21] << 16) | ((uint)bytes[22] << 8) | bytes[23];
+            if (w == 0 || h == 0 || w > MaxDimensionPx || h > MaxDimensionPx) {
+                error = Localization.T("icon.err.dimensions", "图标分辨率超出安全范围（上限 2048×2048）");
+                return false;
+            }
+            return true;
+        }
+
+        static bool IsPngSignature(byte[] bytes, int offset, int length) {
+            return bytes != null && length >= 8 && offset >= 0 && offset + 8 <= bytes.Length
+                && bytes[offset] == 0x89 && bytes[offset + 1] == 0x50 && bytes[offset + 2] == 0x4E && bytes[offset + 3] == 0x47
+                && bytes[offset + 4] == 0x0D && bytes[offset + 5] == 0x0A && bytes[offset + 6] == 0x1A && bytes[offset + 7] == 0x0A;
+        }
+
+        static bool TryValidateIcoEntries(byte[] bytes, out byte[] embeddedPngSlice, out string error) {
+            embeddedPngSlice = null;
+            error = null;
+            if (bytes == null || bytes.Length < 22) {
+                error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                return false;
+            }
+            ushort reserved = (ushort)(bytes[0] | (bytes[1] << 8));
+            ushort type = (ushort)(bytes[2] | (bytes[3] << 8));
+            ushort count = (ushort)(bytes[4] | (bytes[5] << 8));
+            if (reserved != 0 || (type != 1 && type != 2) || count == 0 || count > 64) {
+                error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                return false;
+            }
+            long dirEnd = 6L + (long)count * 16L;
+            if (bytes.Length < dirEnd) {
+                error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                return false;
+            }
+
+            int bestScore = int.MaxValue;
+            int bestBpp = -1;
+            int bestOffset = -1;
+            int bestSize = -1;
+            bool bestIsPng = false;
+            bool anyEntryValid = false;
+
+            for (int i = 0; i < count; i++) {
+                int pos = 6 + i * 16;
+                int w = bytes[pos] == 0 ? 256 : bytes[pos];
+                int h = bytes[pos + 1] == 0 ? 256 : bytes[pos + 1];
+                int bpp = bytes[pos + 6] | (bytes[pos + 7] << 8);
+                uint sizeU = (uint)bytes[pos + 8] | ((uint)bytes[pos + 9] << 8) | ((uint)bytes[pos + 10] << 16) | ((uint)bytes[pos + 11] << 24);
+                uint offU = (uint)bytes[pos + 12] | ((uint)bytes[pos + 13] << 8) | ((uint)bytes[pos + 14] << 16) | ((uint)bytes[pos + 15] << 24);
+                long endPos = (long)offU + (long)sizeU;
+                if (offU < (ulong)dirEnd || sizeU == 0 || endPos > bytes.Length || sizeU > MaxFileBytes) {
+                    error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                    return false;
+                }
+                int off = (int)offU;
+                int sz = (int)sizeU;
+                bool isPng = IsPngSignature(bytes, off, sz);
+                if (isPng) {
+                    byte[] slice = new byte[sz];
+                    Buffer.BlockCopy(bytes, off, slice, 0, sz);
+                    string pngErr;
+                    if (!TryValidatePngHeader(slice, out pngErr)) {
+                        error = pngErr;
+                        return false;
+                    }
+                } else {
+                    if (sz < 40) {
+                        error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                        return false;
+                    }
+                    uint biSize = (uint)bytes[off] | ((uint)bytes[off + 1] << 8) | ((uint)bytes[off + 2] << 16) | ((uint)bytes[off + 3] << 24);
+                    int biWidth = bytes[off + 4] | (bytes[off + 5] << 8) | (bytes[off + 6] << 16) | (bytes[off + 7] << 24);
+                    int biHeight = bytes[off + 8] | (bytes[off + 9] << 8) | (bytes[off + 10] << 16) | (bytes[off + 11] << 24);
+                    long absH = Math.Abs((long)biHeight);
+                    if (biSize < 40 || biWidth <= 0 || biWidth > MaxDimensionPx || absH <= 0 || absH > (long)MaxDimensionPx * 2L) {
+                        error = Localization.T("icon.err.dimensions", "图标分辨率超出安全范围（上限 2048×2048）");
+                        return false;
+                    }
+                }
+                anyEntryValid = true;
+                int score = Math.Abs(Math.Max(w, h) - CachedCanvasPx);
+                if (score < bestScore || (score == bestScore && bpp > bestBpp)) {
+                    bestScore = score;
+                    bestBpp = bpp;
+                    bestOffset = off;
+                    bestSize = sz;
+                    bestIsPng = isPng;
+                }
+            }
+
+            if (!anyEntryValid) {
+                error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                return false;
+            }
+            if (bestIsPng && bestOffset >= 0 && bestSize > 0) {
+                embeddedPngSlice = new byte[bestSize];
+                Buffer.BlockCopy(bytes, bestOffset, embeddedPngSlice, 0, bestSize);
+            }
+            return true;
+        }
+
+        static Bitmap RenderScaledSquare(Image source) {
+            if (source == null || source.Width <= 0 || source.Height <= 0 || source.Width > MaxDimensionPx || source.Height > MaxDimensionPx) {
+                return null;
+            }
+            var canvas = new Bitmap(CachedCanvasPx, CachedCanvasPx, PixelFormat.Format32bppPArgb);
+            try {
+                using (var g = Graphics.FromImage(canvas)) {
+                    g.Clear(Color.Transparent);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    float scale = Math.Min((float)CachedCanvasPx / source.Width, (float)CachedCanvasPx / source.Height);
+                    float drawW = Math.Max(1f, source.Width * scale);
+                    float drawH = Math.Max(1f, source.Height * scale);
+                    float dx = (CachedCanvasPx - drawW) / 2f;
+                    float dy = (CachedCanvasPx - drawH) / 2f;
+                    g.DrawImage(source, new RectangleF(dx, dy, drawW, drawH));
+                }
+                return canvas;
+            } catch (Exception ex) {
+                canvas.Dispose();
+                SafeDiagnostic.Transition("custom_icon", "scale_err:" + ex.GetType().Name);
+                return null;
+            }
+        }
+
+        static bool TryDecodeScaledBitmap(string normPath, out Bitmap scaled, out string error) {
+            scaled = null;
+            byte[] bytes;
+            if (!TryReadBoundedBytes(normPath, out bytes, out error)) return false;
+
+            string ext = Path.GetExtension(normPath);
+            bool isIco = String.Equals(ext, ".ico", StringComparison.OrdinalIgnoreCase);
+            if (isIco) {
+                byte[] embeddedPng;
+                if (!TryValidateIcoEntries(bytes, out embeddedPng, out error)) return false;
+                if (embeddedPng != null) {
+                    try {
+                        using (var ms = new MemoryStream(embeddedPng, false))
+                        using (var img = Image.FromStream(ms, true, false)) {
+                            if (img == null || img.Width <= 0 || img.Height <= 0 || img.Width > MaxDimensionPx || img.Height > MaxDimensionPx) {
+                                error = Localization.T("icon.err.dimensions", "图标分辨率超出安全范围（上限 2048×2048）");
+                                return false;
+                            }
+                            scaled = RenderScaledSquare(img);
+                        }
+                    } catch (Exception ex) {
+                        SafeDiagnostic.Transition("custom_icon", "ico_png_decode_err:" + ex.GetType().Name);
+                        error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                        return false;
+                    }
+                } else {
+                    try {
+                        using (var ms = new MemoryStream(bytes, false))
+                        using (var icon = new Icon(ms, CachedCanvasPx, CachedCanvasPx))
+                        using (var rawBmp = icon.ToBitmap()) {
+                            if (rawBmp == null || rawBmp.Width <= 0 || rawBmp.Height <= 0 || rawBmp.Width > MaxDimensionPx || rawBmp.Height > MaxDimensionPx) {
+                                error = Localization.T("icon.err.dimensions", "图标分辨率超出安全范围（上限 2048×2048）");
+                                return false;
+                            }
+                            scaled = RenderScaledSquare(rawBmp);
+                        }
+                    } catch (Exception ex) {
+                        SafeDiagnostic.Transition("custom_icon", "ico_decode_err:" + ex.GetType().Name);
+                        error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                        return false;
+                    }
+                }
+            } else {
+                if (!TryValidatePngHeader(bytes, out error)) return false;
+                try {
+                    using (var ms = new MemoryStream(bytes, false))
+                    using (var img = Image.FromStream(ms, true, false)) {
+                        if (img == null || img.Width <= 0 || img.Height <= 0 || img.Width > MaxDimensionPx || img.Height > MaxDimensionPx) {
+                            error = Localization.T("icon.err.dimensions", "图标分辨率超出安全范围（上限 2048×2048）");
+                            return false;
+                        }
+                        scaled = RenderScaledSquare(img);
+                    }
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("custom_icon", "png_decode_err:" + ex.GetType().Name);
+                    error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                    return false;
+                }
+            }
+
+            if (scaled == null) {
+                error = Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效");
+                return false;
+            }
+            return true;
+        }
+    }
+}

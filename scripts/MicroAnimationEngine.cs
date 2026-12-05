@@ -828,7 +828,7 @@ namespace AtkBatteryTray {
                             float tx = cursorX;
                             float tw = curItemBaseW;
                             if (showIcons) {
-                                CompactRenderer.DrawSymbol(g, "earbuds", new RectangleF(cursorX + 1.5f, topY + 7f, 14f, 14f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                CompactRenderer.DrawDeviceIcon(g, d.Id, "earbuds", new RectangleF(cursorX + 1.5f, topY + 7f, 14f, 14f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping);
                                 tx = cursorX + 18f;
                                 tw = Math.Max(34f, curItemBaseW - 19f);
                             }
@@ -862,7 +862,7 @@ namespace AtkBatteryTray {
                             float iconSize = 11.5f;
                             float iconX = cursorX + (itemBaseW - iconSize) / 2f;
                             if (showIcons) {
-                                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(iconX, topY + 2f, iconSize, iconSize), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(iconX, topY + 2f, iconSize, iconSize), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping);
                                 if (isCharging) {
                                     MicroAnimationEngine.DrawFlatBolt(g, Math.Min(cursorX + itemBaseW - 4f, iconX + iconSize + 1.5f), topY + 6f, 6.5f, chInk, slotAlpha);
                                 }
@@ -883,7 +883,7 @@ namespace AtkBatteryTray {
                                 float rCx = cursorX + 11.5f;
                                 MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 8.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                                 if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 7.6f, chInk, slotAlpha);
-                                else CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(rCx - 5f, cy - 5f, 10f, 10f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                else CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(rCx - 5f, cy - 5f, 10f, 10f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping);
                                 if (blend.NeedsTextScrim) {
                                     CompactRenderer.DrawLabel(g, pctStr, new RectangleF(cursorX + 25f, topY + 1f, Math.Max(18f, itemBaseW - 25f), bounds.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Near);
                                 }
@@ -896,7 +896,7 @@ namespace AtkBatteryTray {
                             float tx = cursorX;
                             float tw = itemBaseW;
                             if (showIcons) {
-                                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(cursorX + 2f, topY + 7.5f, 13.5f, 13.5f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(cursorX + 2f, topY + 7.5f, 13.5f, 13.5f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping);
                                 tx = cursorX + 19f;
                                 tw = Math.Max(26f, itemBaseW - 21f);
                             }
@@ -913,7 +913,7 @@ namespace AtkBatteryTray {
                             float tx = cursorX;
                             float tw = itemBaseW;
                             if (showIcons) {
-                                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(cursorX + 2f, topY + 7.5f, 14f, 14f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(cursorX + 2f, topY + 7.5f, 14f, 14f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping);
                                 tx = cursorX + 20f;
                                 tw = Math.Max(24f, itemBaseW - 22f);
                             }
@@ -934,37 +934,7 @@ namespace AtkBatteryTray {
                             float sx = cursorX + slotW + sepGap / 2f;
                             Color divCol = MicroAnimationEngine.WithAlpha(pal.Divider, normalLayerAlpha * pairWeight);
                             if (divCol.A > 0) {
-                                if (isRingCompact) {
-                            float rCx = cursorX + itemBaseW / 2f;
-                            MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 10.0f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
-                            string shortPct = isSleeping ? "—" : (d.Percent.HasValue ? d.Percent.Value.ToString() : "--");
-                            if (isCharging) {
-                                MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 8.2f, chInk, slotAlpha);
-                            } else {
-                                CompactRenderer.DrawLabel(g, shortPct, new RectangleF(cursorX, topY, itemBaseW, bounds.Height), shortPct.Length >= 3 ? 7.8f : 8.8f, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
-                            }
-                        } else if (isStacked) {
-                            // Vertical narrow layout: icon above percentage (~half horizontal width).
-                            float iconSize = 11.5f;
-                            float iconX = cursorX + (itemBaseW - iconSize) / 2f;
-                            if (showIcons) {
-                                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(iconX, topY + 2f, iconSize, iconSize), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
-                                if (isCharging) {
-                                    MicroAnimationEngine.DrawFlatBolt(g, Math.Min(cursorX + itemBaseW - 4f, iconX + iconSize + 1.5f), topY + 6f, 6.5f, chInk, slotAlpha);
-                                }
-                            } else if (isCharging) {
-                                MicroAnimationEngine.DrawFlatBolt(g, cursorX + itemBaseW / 2f, topY + 6.5f, 7.2f, chInk, slotAlpha);
-                            }
-                            float lblTop = showIcons ? (topY + 13f) : (topY + 8f);
-                            float lblH = showIcons ? 13f : 15f;
-                            float stackedFont = isSleeping ? 8.8f : (pctStr.Length >= 4 ? 8.6f : 9.6f);
-                            var txtRect = new RectangleF(cursorX, lblTop, itemBaseW, lblH);
-                            if (blend.NeedsTextScrim) {
-                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 0.8f, txtRect.Width, txtRect.Height), stackedFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center);
-                            }
-                            CompactRenderer.DrawLabel(g, pctStr, txtRect, stackedFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
-                            MicroAnimationEngine.DrawFlatBarWithMotes(g, cursorX + 3f, topY + bounds.Height - 3.2f, Math.Max(10f, itemBaseW - 6f), 1.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
-                        } else if (s == "ring") {
+                                if (s == "ring" || isRingCompact) {
                                     using (var br = new SolidBrush(divCol)) g.FillEllipse(br, sx - 1.15f, cy - 1.15f, 2.3f, 2.3f);
                                 } else {
                                     float lineX = settled ? (float)Math.Round(sx) + 0.5f : sx;
@@ -1034,7 +1004,7 @@ namespace AtkBatteryTray {
                         }
                     } else if (activeEvent == MicroAnimEventType.FirstAdapt) {
                         var devSem = MicroAnimationEngine.ResolveSemantics(targetDev.Percent, true, false, semMode, pal, !darkInk);
-                        CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(targetDev.Kind), new RectangleF(leftX + 1f, topY + 8f, 14f, 14f), fgCol);
+                        CompactRenderer.DrawDeviceIcon(g, targetDev.Id, ControlCenterTokens.SymbolForKind(targetDev.Kind), new RectangleF(leftX + 1f, topY + 8f, 14f, 14f), fgCol, false);
                         float bx = leftX + 21f;
                         float bw = Math.Max(40f, rightX - bx);
                         float tw = MicroAnimationEngine.DrawTagPill(g, bx, topY + 10.5f, s == "matrix" ? "NEW" : "已适配", pal.NewTagBg, pal.NewTagFg, spotLayerAlpha);
