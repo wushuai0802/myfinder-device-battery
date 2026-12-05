@@ -1361,7 +1361,8 @@ def discover(paths, excluded=(), *, full=False):
                     (0x05AC, 0x024F, 0xFF60, 0x0061)
                     and (info["product_string"] == "F108Pro Dongle"
                          or (info["product_string"] in (
-                                 "2.4G Dongle", "GS3104T-PRO 2.4G", "GS3108T-PRO 2.4G")
+                                 "2.4G Dongle", "GS3104T-PRO 2.4G", "GS3108T-PRO 2.4G",
+                                 "VK99Pro Wireless Receiver")
                              and info.get("interface_number") == 3))
                     and caps.input == caps.output == 33):
                 from battery_hid import battery_caps

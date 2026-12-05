@@ -635,6 +635,19 @@ def group_devices(data: dict, diag: List[str],
                                     via=via, cached=cached, source_quality="system_property",
                                     connection_known=g["aep_conn"] is not None or g["pnp_conn"] is not None,
                                     charging_known=False))
+    # Windows registers one physical device under two addresses (classic BR/EDR
+    # and BLE), both carrying the same friendly name. Keying purely on MAC then
+    # yields two cards for a single phone. Merge by name, keeping the entry that
+    # has a live reading.
+    merged: Dict[str, DeviceStatus] = {}
+    for st in out:
+        prev = merged.get(st.name)
+        if prev is None or (prev.cached and not st.cached):
+            merged[st.name] = st
+    if len(merged) != len(out):
+        diag.append("[Bluetooth] merged %d duplicate name(s)" % (len(out) - len(merged)))
+    out = list(merged.values())
+
     if not by_mac:
         diag.append("[Bluetooth] no Bluetooth devices found")
     return out
