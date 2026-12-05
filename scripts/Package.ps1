@@ -1,7 +1,111 @@
-param([string]$OutputDirectory,[string]$BuildDirectory,[switch]$SkipBuild,[string]$Prerelease)
+param([string]$OutputDirectory,[string]$BuildDirectory,[switch]$SkipBuild,[string]$Prerelease,[switch]$SkipRuntimeSlim)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'Install.Common.ps1')
+
+function Optimize-DeviceBatteryStagedRuntime([string]$StageRoot) {
+    $stagedRuntimePath=Join-Path $StageRoot 'engine\runtime'
+    if(-not (Test-Path -LiteralPath $stagedRuntimePath -PathType Container)){throw 'Staged Python runtime directory is missing.'}
+    $stagedRuntime=(Get-Item -LiteralPath $stagedRuntimePath -Force).FullName.TrimEnd([char]92)
+    # Prune CPython extensions and stdlib packages unused by the packaged engine/hid_inventory runtime.
+    # Repository engine\runtime stays intact for CI unittest/mock runs; pruning happens only on the release stage.
+    # Keep _wmi.pyd (fast platform metadata in hid_inventory) and compression/_common (needed by stdlib gzip).
+    $removeBinaries=@(
+        'libcrypto-3.dll','libssl-3.dll','_ssl.pyd','_hashlib.pyd',
+        'sqlite3.dll','_sqlite3.pyd',
+        '_zstd.pyd','_lzma.pyd','_bz2.pyd',
+        'pyexpat.pyd','_elementtree.pyd',
+        '_decimal.pyd','libtommath.dll',
+        '_remote_debugging.pyd',
+        '_multiprocessing.pyd','_asyncio.pyd','_overlapped.pyd',
+        'winsound.pyd','_zoneinfo.pyd','_uuid.pyd'
+    )
+    $removedBinaryCount=0
+    foreach($name in $removeBinaries) {
+        $candidate=Join-Path $stagedRuntime $name
+        if(Test-Path -LiteralPath $candidate -PathType Leaf){
+            Remove-Item -LiteralPath $candidate -Force -ErrorAction Stop
+            $removedBinaryCount++
+        }
+    }
+    if($removedBinaryCount -le 0){throw 'Runtime binary slimming matched zero files; check upstream CPython layout.'}
+
+    $pyZips=@(Get-ChildItem -LiteralPath $stagedRuntime -Filter 'python3*.zip' -File -Force)
+    if($pyZips.Count -ne 1){throw ('Expected exactly one staged CPython stdlib zip, found: '+$pyZips.Count)}
+    $pyZipPath=$pyZips[0].FullName
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    Add-Type -AssemblyName System.IO.Compression
+    $pruneStdlibPrefixes=@(
+        'unittest/','email/','http/','xml/','xmlrpc/','pydoc_data/',
+        'asyncio/','multiprocessing/','sqlite3/','urllib/','curses/',
+        'dbm/','ensurepip/','idlelib/','lib2to3/','tkinter/',
+        'turtledemo/','venv/','wsgiref/','zoneinfo/',
+        'compression/zstd/','compression/bz2/','compression/lzma/',
+        'html/','_pyrepl/'
+    )
+    $tempZip=$pyZipPath+'.slim.tmp'
+    if(Test-Path -LiteralPath $tempZip){Remove-Item -LiteralPath $tempZip -Force -ErrorAction Stop}
+    $src=$null;$dst=$null;$zipOk=$false;$prunedEntryCount=0
+    try {
+        $src=[IO.Compression.ZipFile]::OpenRead($pyZipPath)
+        $dst=[IO.Compression.ZipFile]::Open($tempZip,[IO.Compression.ZipArchiveMode]::Create)
+        foreach($entry in $src.Entries) {
+            $normName=$entry.FullName.Replace('\','/')
+            $skip=$false
+            foreach($prefix in $pruneStdlibPrefixes) {
+                if($normName.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){$skip=$true;break}
+            }
+            if($skip){$prunedEntryCount++;continue}
+            if($normName.EndsWith('/')) {
+                $dirEntry=$dst.CreateEntry($normName,[IO.Compression.CompressionLevel]::Optimal)
+                try {$dirEntry.LastWriteTime=$entry.LastWriteTime} catch {}
+                continue
+            }
+            $targetEntry=$dst.CreateEntry($normName,[IO.Compression.CompressionLevel]::Optimal)
+            try {$targetEntry.LastWriteTime=$entry.LastWriteTime} catch {}
+            $inStream=$entry.Open()
+            try {
+                $outStream=$targetEntry.Open()
+                try {$inStream.CopyTo($outStream)} finally {$outStream.Dispose()}
+            } finally {$inStream.Dispose()}
+        }
+        $zipOk=$true
+    } finally {
+        if($dst){$dst.Dispose()}
+        if($src){$src.Dispose()}
+        if(-not $zipOk -and (Test-Path -LiteralPath $tempZip)){Remove-Item -LiteralPath $tempZip -Force -ErrorAction SilentlyContinue}
+    }
+    if($prunedEntryCount -le 0){throw 'Runtime stdlib zip slimming pruned zero entries; check upstream CPython layout.'}
+    Move-Item -LiteralPath $tempZip -Destination $pyZipPath -Force -ErrorAction Stop
+
+    $python=Join-Path $stagedRuntime 'python.exe'
+    $verifyCode="import hashlib,hid,ctypes,json,unicodedata,queue,shutil,zlib,zipfile,gzip,platform,hid_inventory; assert hashlib.sha256(b'abc').hexdigest()=='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'; assert platform.system()=='Windows'"
+    & $python -I -B -c $verifyCode
+    if($LASTEXITCODE -ne 0){throw 'Slimmed portable Python core import, gzip/platform, and built-in SHA-256 check failed.'}
+    $strayPycache=@(Get-ChildItem -LiteralPath $stagedRuntime -Directory -Recurse -Force | Where-Object {$_.Name -ieq '__pycache__'})
+    if($strayPycache.Count -gt 0){throw 'Unexpected __pycache__ created in staged runtime during slimming verification.'}
+
+    $manifestPath=Join-Path $stagedRuntime 'runtime-manifest.json'
+    if(-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)){throw 'Staged runtime-manifest.json is missing; cannot finalize slimmed runtime.'}
+    $old=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $manifestFull=(Get-Item -LiteralPath $manifestPath -Force).FullName
+    $files=@(Get-ChildItem -LiteralPath $stagedRuntime -Recurse -File -Force | Where-Object {$_.FullName -ine $manifestFull} | ForEach-Object {
+        [pscustomobject][ordered]@{
+            path=$_.FullName.Substring($stagedRuntime.Length+1).Replace('\','/')
+            length=$_.Length
+            sha256=(Get-DeviceBatteryFileHash $_.FullName).ToLowerInvariant()
+        }
+    } | Sort-Object path)
+    $updated=[ordered]@{}
+    foreach($prop in $old.PSObject.Properties) {
+        if($prop.Name -ne 'files'){$updated[$prop.Name]=$prop.Value}
+    }
+    $updated['slimmed']=$true
+    $updated['removedBinaries']=$removeBinaries
+    $updated['prunedStdlibPrefixes']=$pruneStdlibPrefixes
+    $updated['files']=$files
+    [IO.File]::WriteAllText($manifestPath,($updated | ConvertTo-Json -Depth 6),(New-Object Text.UTF8Encoding($false)))
+}
 $release=Read-DeviceBatteryRelease $root
 if($Prerelease -and $release.version -cne ($release.version.Split('-')[0]+'-'+$Prerelease)){throw 'Release suffix must match the single release.json version source.'}
 if(-not $OutputDirectory){$OutputDirectory=Join-Path $root 'outputs\releases'}
@@ -65,6 +169,7 @@ foreach($document in @('compatibility.md','verification.md','cherry-mx2-pro.md',
         Copy-Item -LiteralPath (Join-Path $root ('docs\'+$document)) -Destination (Join-Path $stage ('docs\'+$document))
     }
 }
+if(-not $SkipRuntimeSlim){Optimize-DeviceBatteryStagedRuntime $stage}
 Write-DeviceBatteryProviderCount $stage
 # Hash release.json only after adding the engine-derived count.
 $manifest=New-DeviceBatteryPackageManifest $stage
