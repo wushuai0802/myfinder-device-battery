@@ -162,42 +162,86 @@ def read(dev, family, info, clock=None):
     else:
         return None, None, "no dpi read"
     target = None
-    writable = (adapter is not None and source == "onboard" and len(set(stages)) == len(stages)
-                and current in stages)
+    writable = adapter is not None and source == "onboard" and current in stages
+    can_edit = bool(writable and callable(getattr(adapter, "set_dpi_value", None)))
+    active_idx = stages.index(current) if current in stages else None
+    min_dpi = getattr(adapter, "MIN_DPI", 100) if adapter is not None else 100
+    max_dpi = getattr(adapter, "MAX_DPI", 20000) if adapter is not None else 20000
+    step_dpi = getattr(adapter, "DPI_STEP", 50) if adapter is not None else 50
     if writable:
         target = identity(info)
         target.update(provider="families", family=family.id, adapter=ADAPTERS[family.id],
                       revision=getattr(adapter, "REVISION", 1), stages=stages)
-    view = {"supported": True, "canSet": writable, "current": current, "stages": stages,
-            "stageSource": source, "checkedAtUtc": _now(),
-            "targetToken": token(target) if writable else None,
-            "error": None if writable or adapter is None else "dpi_not_switchable"}
+    view = {
+        "supported": True,
+        "canSet": writable,
+        "canEditValue": can_edit,
+        "current": current,
+        "stages": stages,
+        "activeStageIndex": active_idx,
+        "minDpi": min_dpi,
+        "maxDpi": max_dpi,
+        "stepDpi": step_dpi,
+        "stageSource": source,
+        "checkedAtUtc": _now(),
+        "targetToken": token(target) if writable else None,
+        "error": None if writable or adapter is None else "dpi_not_switchable",
+    }
     return view, target, ""
 
 
-def select(dev, family, info, target, value, expected_dpi, target_token, clock=None):
-    """One user-initiated stage switch with readback. Returns the provider DPI result dict."""
-    state = {"view": None, "attempted": False}
+def select(dev, family, info, target, value, expected_dpi, target_token, clock=None,
+           *, mode="stage", stage_index=None):
+    """One user-initiated stage switch or value edit with readback. Returns the provider DPI result dict."""
+    from hid_guard import validate_dpi_value
+
+    state = {"view": None, "attempted": False, "target": None}
 
     def result(error=None, success=False, unknown=False):
         answer = dict(state["view"]) if state["view"] else None
-        if answer and error:
-            answer.update(canSet=False, targetToken=None, error=error)
+        if answer and error and error != "dpi_step_adjusted":
+            answer.update(canSet=False, canEditValue=False, targetToken=None, error=error)
         if answer and unknown:
             answer.update(current=None, checkedAtUtc=None)
-        return {"dpi": answer, "success": success, "outcomeUnknown": unknown, "error": error,
-                "confirmedDpi": answer["current"] if answer and success else None}
+        payload = {"dpi": answer, "success": success, "outcomeUnknown": unknown, "error": error,
+                   "confirmedDpi": answer["current"] if answer and success else None}
+        if success and isinstance(state["target"], dict):
+            payload["target"] = state["target"]
+        return payload
 
     adapter = adapter_for(family)
     if adapter is None or not isinstance(target, dict) or target.get("family") != family.id:
         return result("dpi_invalid_target")
     if not isinstance(target_token, str) or token(target) != target_token:
         return result("dpi_stale_target")
+    if mode not in ("stage", "value"):
+        return result("dpi_invalid_value")
     if type(value) is not int or type(expected_dpi) is not int:
         return result("dpi_invalid_value")
     stages = target.get("stages") or []
-    if value not in stages or expected_dpi not in stages:
+    if expected_dpi not in stages:
         return result("dpi_unsupported_value")
+    if mode == "value":
+        setter = getattr(adapter, "set_dpi_value", None)
+        if not callable(setter):
+            return result("dpi_device_readonly")
+        min_dpi = getattr(adapter, "MIN_DPI", 100)
+        max_dpi = getattr(adapter, "MAX_DPI", 20000)
+        step_dpi = getattr(adapter, "DPI_STEP", 50)
+        aligned, step_adjusted, val_err = validate_dpi_value(
+            value, min_dpi=min_dpi, max_dpi=max_dpi, step_dpi=step_dpi
+        )
+        if aligned is None:
+            return result(val_err or "dpi_out_of_range")
+        if stage_index is not None and (type(stage_index) is not int or not 0 <= stage_index < len(stages)):
+            return result("dpi_invalid_value")
+    else:
+        aligned, step_adjusted = value, False
+        if stage_index is not None:
+            if type(stage_index) is not int or not 0 <= stage_index < len(stages) or stages[stage_index] != value:
+                return result("dpi_unsupported_value")
+        elif value not in stages:
+            return result("dpi_unsupported_value")
     try:
         view, fresh, note = read(dev, family, info, clock)
         state["view"] = view
@@ -205,11 +249,29 @@ def select(dev, family, info, target, value, expected_dpi, target_token, clock=N
             return result("dpi_target_changed")
         if view["current"] != expected_dpi:
             return result("dpi_current_changed")
-        if value == expected_dpi:
+        if mode == "stage":
+            if value == expected_dpi and (stage_index is None or view.get("activeStageIndex") == stage_index):
+                return result(success=True)
+            idx = stage_index if stage_index is not None else stages.index(value)
+            guarded, attempted = _budgeted(dev, getattr(adapter, "MAX_WRITES", 1))
+            try:
+                adapter.select_stage(guarded, info, idx)
+            finally:
+                state["attempted"] = attempted()
+            view, after, note = read(dev, family, info, clock)
+            if view is None or after is None:
+                state["view"] = None
+                return result("dpi_readback_unconfirmed", unknown=True)
+            state["view"] = view
+            state["target"] = after
+            if view["current"] != value or after["stages"] != fresh["stages"]:
+                return result("dpi_readback_mismatch", unknown=True)
             return result(success=True)
+        # mode == "value"
+        slot_idx = stage_index if stage_index is not None else view.get("activeStageIndex", 0)
         guarded, attempted = _budgeted(dev, getattr(adapter, "MAX_WRITES", 1))
         try:
-            adapter.select_stage(guarded, info, stages.index(value))
+            adapter.set_dpi_value(guarded, info, slot_idx, aligned)
         finally:
             state["attempted"] = attempted()
         view, after, note = read(dev, family, info, clock)
@@ -217,9 +279,12 @@ def select(dev, family, info, target, value, expected_dpi, target_token, clock=N
             state["view"] = None
             return result("dpi_readback_unconfirmed", unknown=True)
         state["view"] = view
-        if view["current"] != value or after["stages"] != fresh["stages"]:
+        state["target"] = after
+        if not (0 <= slot_idx < len(after["stages"])) or after["stages"][slot_idx] != aligned:
+            if after["stages"] == fresh["stages"]:
+                return result("dpi_device_readonly")
             return result("dpi_readback_mismatch", unknown=True)
-        return result(success=True)
+        return result("dpi_step_adjusted" if step_adjusted else None, success=True)
     except Exception:
         attempted = state["attempted"]
         return result("dpi_readback_unconfirmed" if attempted else "dpi_read_failed", unknown=attempted)

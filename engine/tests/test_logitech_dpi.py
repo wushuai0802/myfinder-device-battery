@@ -431,14 +431,26 @@ class GpwDpiTests(unittest.TestCase):
         self.assertIsNone(status.dpi)
         self.assertEqual(status.measured_at_utc, None)
 
-    def test_0x2202_extended_dpi_and_0x2205_pointer_speed_are_never_used_as_dpi(self):
+    def test_0x2202_extended_dpi_works_while_0x2205_pointer_speed_is_never_used(self):
         self.configure_mouse(0xC548, 1)
         del self.mouse.features[L.F_DPI]
-        self.mouse.features[L.F_EXTENDED_DPI] = (11, {0: [1], 1: SUPPORTED, 2: [0, 4, 0x90, 4, 0x90]})
+        # 0x2202 Extended Adjustable DPI (Solaar: fn 1 caps, fn 2 list w/ 3B prefix, fn 5 read X/Y/LOD);
+        # 0x2205 pointer speed is NEVER touched.
+        self.mouse.features[L.F_EXTENDED_DPI] = (
+            11,
+            {
+                1: [0, 0, 0x03],  # has_y=True, has_lod=True
+                2: [0, 0, 0] + list(SUPPORTED[1:]),
+                5: [0, 0x06, 0x40, 0x06, 0x40, 0x06, 0x40, 0x06, 0x40, 0x02],  # 1600 X/Y, LOD=HIGH(2)
+            },
+        )
         self.mouse.features[0x2205] = (12, {0: [5, 15], 1: [0, 10]})
         [status] = L.LogitechProvider().poll()
-        self.assertIsNone(status.dpi)
-        self.assertFalse(any(data[2] in (11, 12) for _, data in self.bus.writes))
+        self.assertIsNotNone(status.dpi)
+        self.assertEqual((status.dpi["current"], status.dpi["canSet"], status.dpi["canEditValue"]),
+                         (1600, True, True))
+        self.assertEqual(status.dpi_target["feature_id"], L.F_EXTENDED_DPI)
+        self.assertFalse(any(data[2] == 12 for _, data in self.bus.writes))
 
     def test_sensor_count_two_uses_sensor_zero_and_zero_sensors_is_rejected(self):
         self.mouse.features[L.F_DPI] = (10, {0: [2], 1: SUPPORTED})

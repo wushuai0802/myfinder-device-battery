@@ -905,7 +905,10 @@ class DpiAdapterTests(unittest.TestCase):
             self.assertFalse(self.capture()[0]["canSet"])
         for name, reply in (("duplicate stages", "55 70 03 01 9001 9001 4006"),):
             with self.subTest(name):
-                self.assertFalse(self.capture(reply)[0]["canSet"])
+                dup_view, dup_target = self.capture(reply)
+                self.assertTrue(dup_view["canSet"])
+                self.assertEqual(dup_view["stages"], [400, 400, 1600])
+                self.assertIsNotNone(dup_target)
         quick = spec.parse_family(dpi_family(stageSource="quick"))
         with patch.object(families, "_builtin", {"dpi_test": quick}):
             view, target, _ = self.framework.read(FakeDevice([frame(DPI_REPLY)]), quick, collection())

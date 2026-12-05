@@ -181,8 +181,13 @@ def _dpi_view(target: dict, active: int, error: Optional[str] = None) -> dict:
     return {
         "supported": True,
         "canSet": writable,
+        "canEditValue": False,
         "current": stages[active],
         "stages": stages,
+        "activeStageIndex": active if 0 <= active < len(stages) else None,
+        "minDpi": 100,
+        "maxDpi": 20000,
+        "stepDpi": 50,
         "stageSource": "onboard",
         "checkedAtUtc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "targetToken": _dpi_token(target) if writable else None,
