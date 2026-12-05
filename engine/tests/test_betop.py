@@ -182,7 +182,7 @@ class BetopTests(unittest.TestCase):
         self.assertEqual(sum(len(g) for g in groups), len(set().union(*groups)))
         self.assertEqual(set().union(*groups), {pid for _, pid in B.PIDS})
         self.assertEqual({vid for vid, _ in B.PIDS}, {0x20BC, 0x20DD})
-        self.assertEqual(len(B.PIDS), 2 * 36 + 1)
+        self.assertEqual(len(B.PIDS), 2 * 36 + 2)
         self.assertIn((0x20BC, 0x5191), B.PIDS)
         self.assertNotIn((0x20DD, 0x5191), B.PIDS)
         self.assertEqual(B.BOTH_MODES, {0x5125, 0x5127})

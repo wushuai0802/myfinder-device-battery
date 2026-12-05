@@ -63,6 +63,7 @@ PIDS = {
     (0x20BC, 0x516E): "BETOP gamepad",
     (0x20BC, 0x516F): "BETOP gamepad",
     (0x20BC, 0x5170): "BETOP gamepad",
+    (0x20BC, 0x5174): "BETOP Kunpeng 70C",
     # 20BC:5191 (Kunpeng 20 EB, 2026-12-03 hardware-verified 69% plain mode while online).
     # 20DD:5191 is intentionally excluded: hardware testing showed no reply and receiver fault on write.
     (0x20BC, 0x5191): "BETOP Kunpeng 20 EB",
@@ -111,7 +112,7 @@ BOTH_MODES = frozenset({0x5125, 0x5127})   # scrambled first, plain once if sile
 PLAIN_ONLY = frozenset({
     0x5158, 0x5159, 0x516F, 0x5170, 0x515B, 0x515C, 0x5163, 0x5164, 0x5165, 0x5166,
     0x5133, 0x5134, 0x5149, 0x514A, 0x5150, 0x5151, 0x5152, 0x5153, 0x512F, 0x5130,
-    0x515F, 0x5160, 0x516D, 0x516E, 0x5191,
+    0x515F, 0x5160, 0x516D, 0x516E, 0x5174, 0x5191,
 })
 # Hardware safety gate: 20BC:5191 must NOT be written when the gamepad is powered off
 # (only receiver present), so require a read-only XInput online slot before querying.

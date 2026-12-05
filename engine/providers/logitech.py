@@ -512,7 +512,7 @@ def parse_dpi_list(reply):
             if not step or last <= values[-1] or (last - values[-1]) % step:
                 break
             count = (last - values[-1]) // step
-            if len(values) + count > 4096:
+            if len(values) + count > 65536:
                 break
             first = values[-1]
             values.extend(first + step * index for index in range(1, count + 1))

@@ -34,6 +34,7 @@ PASSIVE_READ_ONLY_PROVIDERS = frozenset({
     "eweadn_x23",
     "sony_gamepad",
     "incott",
+    "hyperx_flight2",
     "airpods_ble",
     "phone_link",
 })

@@ -329,7 +329,7 @@
     },
     {
       "provider": "betop",
-      "name": "北通 BETOP 2.4G/有线手柄（鲲鹏系列）",
+      "name": "北通 BETOP 无线/有线手柄（含鲲鹏 20/40/70C 等）",
       "kinds": [
         "gamepad"
       ],
@@ -362,7 +362,7 @@
     },
     {
       "provider": "mchose_headset",
-      "name": "MCHOSE V9 PRO / G9 PRO / V9 Turbo+ / X9",
+      "name": "迈从 V9 PRO / V9 Turbo / V9 Turbo+ / X9 及瓦尔基里 VK S1 耳机",
       "kinds": [
         "headset"
       ],
@@ -627,13 +627,13 @@
     },
     {
       "provider": "hecate_g5max",
-      "name": "漫步者 HECATE G5 Max / G3 Max 系列（35BB:A00B/A226/A228/A23F/A211/A229/A23E）",
+      "name": "漫步者 HECATE G5 Max / G4 Max / G3 Max 无线与底座系列",
       "kinds": [
         "headset"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/hecate_g5max.py",
-      "matchScope": "仅 35BB:A00B/A226/A228/A23F（G5 Max/G3 Max 无线/底座/V2，报告 0xD0，含 #1822/#1823/#1956）与 35BB:A211/A229/A23E（有线，报告 0xE0），在 FF02:0002 多集合中凭运行时输入/输出描述符报告 ID 精确消歧唯一控制集合；仅发只读 D0/E0 35 BB 01 00 查询，绝不发送 ED 01 LED 唤醒帧防爆音；C 级待实机验证",
+      "matchScope": "精确 35BB:A00B/A226/A228/A22B/A22C/A22D/A23F/A211/A229/A23E，FF02:0002 且描述符证明 Report 0xD0/0xE0",
       "reference": "engine/upstream-protocols.md#batch-12-02-batch-2-clean-room-upstream-absorption-battery-hub577c5991-mit"
     },
     {
@@ -800,7 +800,7 @@
     },
     {
       "provider": "rapoo_vt9",
-      "name": "Rapoo VT9 PRO / VT9 PRO Dual 8K（24AE:1221 / 1205 / 4405 / 1601，待实机验证）",
+      "name": "雷柏 VT9 / VT9 PRO / VT9 Air 无线鼠标",
       "kinds": [
         "mouse"
       ],
@@ -1206,7 +1206,7 @@
     },
     {
       "provider": "dareu_hs",
-      "name": "达尔优 A980/A980Pro 鼠标 & A98 键盘 2.4G（260D:1131 / 0037）",
+      "name": "达尔优 HS/TG 2.4G 与有线键鼠（A980 Pro / EK75 Pro / A98）",
       "kinds": [
         "mouse",
         "keyboard"
@@ -1304,6 +1304,83 @@
       "source": "engine/providers/phone_link.py",
       "matchScope": "纯只读本地解析 Microsoft Phone Link 开始菜单 Adaptive Card JSON（%LOCALAPPDATA%\\Packages\\Microsoft.YourPhone_8wekyb3d8bbwe\\LocalState\\StartMenu\\StartMenuCompanion.json，上限 2 MiB，零 HID/蓝牙/网络写入）；支持简中（- 已连接到你的电脑 / 电池电量剩余 XX%）、英文与日文卡片，未连接状态直接忽略，文件修改时间超过 30 分钟自动隐藏过期百分比（level_unavailable=True），按 Contract B 输出 kind='phone'；登记在 PASSIVE_READ_ONLY_PROVIDERS，C 级待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-05-evolution-wave-b2-evo-20261205-b2-devices-airpods-phonelink-audio"
+    },
+    {
+      "provider": "aula_sc580se",
+      "name": "狼蛛 AULA SC580SE 鼠标（2.4G 与有线）",
+      "kinds": [
+        "mouse"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/aula_sc580se.py",
+      "matchScope": "精确 248D:5B5F / 5B5E，FF00:0001 且描述符证明 33B Feature Report 0x0C，回复须带 M057 型号标识",
+      "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
+    },
+    {
+      "provider": "bigbigwon",
+      "name": "墨将 BIGBIG WON 手柄（彩虹 2 Pro / 迅击 2 等）",
+      "kinds": [
+        "gamepad"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/bigbigwon.py",
+      "matchScope": "精确 413D:2104，FF7A:0001 且描述符证明无编号 64/65B 报告（忽略未配对 413D:2106）",
+      "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
+    },
+    {
+      "provider": "gamesir",
+      "name": "盖世小鸡 GameSir 手柄（超新星 / Nova 2 / 风行者 2 / G7 Pro）",
+      "kinds": [
+        "gamepad"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/gamesir.py",
+      "matchScope": "精确 3537:1098（FF7A:0001 65B）、103E/1050/100E（FFA0 07/06）、0575（限 Cyclone 产品名）/100B/1035/10C5/10C6/10B7..10FE（FFF0:0040 0F/12）",
+      "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
+    },
+    {
+      "provider": "zowie",
+      "name": "明基卓威 BenQ ZOWIE DW / U2 无线鼠标",
+      "kinds": [
+        "mouse"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/zowie.py",
+      "matchScope": "精确 04A5:800A / 8008，同物理父设备下 FF03:0000（16B Output 0x08）与 FF04:0000（16B Input 0x09）成对证明",
+      "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
+    },
+    {
+      "provider": "hyperx_flight2",
+      "name": "极度未知 HyperX Cloud Flight 2 Wireless 耳机",
+      "kinds": [
+        "headset"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/hyperx_flight2.py",
+      "matchScope": "精确 03F0:0AC1，唯一 FF90:FF00 64B 输入集合（纯被动零写入监听）",
+      "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
+    },
+    {
+      "provider": "edifier_audio",
+      "name": "漫步者花再 Halo Space D1 与 HECATE GX03 Ultra TWS 耳机",
+      "kinds": [
+        "headset"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/edifier_audio.py",
+      "matchScope": "精确 2D99:E049（FF14:0001 64B Report 0x2E/0x2F）与 35BB:A217（FF02:0002 64B Report 0xD0 双耳分离电量）",
+      "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
+    },
+    {
+      "provider": "sony_inzone_h9",
+      "name": "索尼 Sony INZONE H9 / H7 无线耳机（初代接收器）",
+      "kinds": [
+        "headset"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/sony_inzone_h9.py",
+      "matchScope": "精确 USB\\VID_054C&PID_0E53 对应 Windows COM 虚拟串口（115200 8N1，不触碰其他串口）",
+      "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
     }
   ],
   "observedUnsupported": [

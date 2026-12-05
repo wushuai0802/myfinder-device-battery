@@ -1,0 +1,357 @@
+"""Sony INZONE H9 / H7 (054C:0E53) read-only USB COM serial HCI battery reader (Grade C).
+
+Protocol facts referenced cleanly from InZoneH9Tray (inzone_tray.py),
+s0ng1v/Octans (GPL-3.0, engine/sony_h9.c) and
+ferloom/Wireless-Device-Battery-Monitor (GPL-3.0, src/drivers/inzone.rs;
+no upstream code copied), corroborated by user diagnostics (#1439, #1594,
+#1767, #1769, #1776):
+- Enumerates present Windows COM ports strictly via SetupAPI
+  (`GUID_DEVINTERFACE_COMPORT`), matching ONLY `USB\\VID_054C&PID_0E53` and
+  resolving the composite USB parent via `CM_Get_Parent`. Never opens or writes
+  any other COM port.
+- Opens the verified COM port at 115200 baud, 8N1 (fails gracefully if INZONE
+  Hub owns the port).
+- Sends read-only Sony vendor HCI GET commands with 8-bit payload checksum:
+  1. Connection query (`cmd=0x42, id=0x01`): `01 00 FC 08 96 C3 42 01 01 01 00 <sum>`
+     -> event `04 FF 0A 00 96 C3 12 01 10 01 00 <connected 0|1> <sum>`
+  2. Battery query (`cmd=0x44, id=0x04`, only when connected):
+     `01 00 FC 08 96 C3 44 04 01 01 00 <sum>`
+     -> event `04 FF 0B 00 96 C3 14 04 10 01 00 <charging 0|1> <percent 0..100> <sum>`
+No EQ, ANC, LED, pairing or firmware commands exist in this module.
+"""
+from __future__ import annotations
+
+import ctypes
+import re
+import sys
+import time
+from typing import Callable, List, Optional, Tuple
+
+from .base import DeviceStatus, Provider
+
+VID = 0x054C
+PID = 0x0E53
+PIDS = {
+    PID: "Sony INZONE H9 / H7",
+}
+
+DEV_ID_RE = re.compile(r"^USB\\VID_054C&PID_0E53(?:&MI_[0-9A-F]{2})?\\[^\\\s]+$", re.I)
+PARENT_ID_RE = re.compile(r"^USB\\VID_054C&PID_0E53\\[^\\\s]+$", re.I)
+COM_NAME_RE = re.compile(r"^COM([1-9][0-9]{0,2})$")
+
+BAUD_RATE = 115200
+EXCHANGE_TIMEOUT_S = 0.65
+
+_LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
+_DIGCF_PRESENT = 0x00000002
+_DIGCF_DEVICEINTERFACE = 0x00000010
+_DICS_FLAG_GLOBAL = 0x00000001
+_DIREG_DEV = 0x00000001
+_KEY_READ = 0x00020019
+_REG_SZ = 1
+_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+_GENERIC_READ_WRITE = 0xC0000000
+_OPEN_EXISTING = 3
+_PURGE_RX_TX = 0x000F
+
+
+class _GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _SP_DEVINFO_DATA(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", ctypes.c_uint32),
+        ("ClassGuid", _GUID),
+        ("DevInst", ctypes.c_uint32),
+        ("Reserved", ctypes.c_void_p),
+    ]
+
+
+class _DCB(ctypes.Structure):
+    _fields_ = [
+        ("DCBlength", ctypes.c_uint32),
+        ("BaudRate", ctypes.c_uint32),
+        ("fFlags", ctypes.c_uint32),
+        ("wReserved", ctypes.c_uint16),
+        ("XonLim", ctypes.c_uint16),
+        ("XoffLim", ctypes.c_uint16),
+        ("ByteSize", ctypes.c_ubyte),
+        ("Parity", ctypes.c_ubyte),
+        ("StopBits", ctypes.c_ubyte),
+        ("XonChar", ctypes.c_char),
+        ("XoffChar", ctypes.c_char),
+        ("ErrorChar", ctypes.c_char),
+        ("EofChar", ctypes.c_char),
+        ("EvtChar", ctypes.c_char),
+        ("wReserved1", ctypes.c_uint16),
+    ]
+
+
+class _COMMTIMEOUTS(ctypes.Structure):
+    _fields_ = [
+        ("ReadIntervalTimeout", ctypes.c_uint32),
+        ("ReadTotalTimeoutMultiplier", ctypes.c_uint32),
+        ("ReadTotalTimeoutConstant", ctypes.c_uint32),
+        ("WriteTotalTimeoutMultiplier", ctypes.c_uint32),
+        ("WriteTotalTimeoutConstant", ctypes.c_uint32),
+    ]
+
+
+_GUID_DEVINTERFACE_COMPORT = _GUID(
+    0x86E0D1E0, 0x8089, 0x11D0,
+    (ctypes.c_ubyte * 8)(0x9C, 0xE4, 0x08, 0x00, 0x3E, 0x30, 0x1F, 0x73),
+)
+
+
+def _hci_sum(buf: bytes, start: int, end_excl: int) -> int:
+    return sum(buf[start:end_excl]) & 0xFF
+
+
+def make_hci_request(command: int, event_id: int) -> bytes:
+    if (command, event_id) not in ((0x42, 0x01), (0x44, 0x04)):
+        raise ValueError("unexpected Sony INZONE H9 HCI command")
+    body = bytes((0x01, 0x00, 0xFC, 0x08, 0x96, 0xC3, command, event_id, 0x01, 0x01, 0x00))
+    return body + bytes((_hci_sum(body, 4, 11),))
+
+
+def _find_event(data: bytes, ev_type: int, ev_id: int, length: int) -> Optional[bytes]:
+    limit = len(data) - length + 1
+    for i in range(max(0, limit)):
+        p = data[i:i + length]
+        if (p[0] == 0x04 and p[1] == 0xFF and p[2] == length - 3 and p[3] == 0x00
+                and p[4] == 0x96 and p[5] == 0xC3 and p[6] == ev_type and p[7] == ev_id
+                and p[8] == 0x10 and p[9] == 0x01 and p[10] == 0x00 and p[11] <= 1
+                and (ev_id != 4 or p[12] <= 100)
+                and _hci_sum(p, 4, length - 1) == p[length - 1]):
+            return p
+    return None
+
+
+def parse_connected_event(data: bytes) -> Optional[bool]:
+    ev = _find_event(data, 0x12, 0x01, 13)
+    return (ev[11] == 1) if ev is not None else None
+
+
+def parse_battery_event(data: bytes) -> Optional[Tuple[int, bool]]:
+    ev = _find_event(data, 0x14, 0x04, 14)
+    if ev is None:
+        return None
+    return ev[12], (ev[11] == 1)
+
+
+def normalize_port_entry(device_id: object, parent_id: object, port_name: object) -> Optional[Tuple[str, str]]:
+    if not isinstance(device_id, str) or not isinstance(port_name, str):
+        return None
+    dev_s = device_id.strip()
+    par_s = (parent_id.strip() if isinstance(parent_id, str) else "")
+    com_s = port_name.strip().upper()
+    if DEV_ID_RE.fullmatch(dev_s) is None or COM_NAME_RE.fullmatch(com_s) is None:
+        return None
+    if PARENT_ID_RE.fullmatch(par_s):
+        phys = f"pnp:{par_s.lower()}"
+    else:
+        phys = f"pnp:{dev_s.lower()}"
+    return phys, com_s
+
+
+def _win32_enumerate_ports() -> List[Tuple[str, str]]:
+    if sys.platform != "win32":
+        return []
+    setupapi = ctypes.WinDLL("setupapi.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
+    cfgmgr32 = ctypes.WinDLL("cfgmgr32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
+    advapi32 = ctypes.WinDLL("advapi32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
+
+    setupapi.SetupDiGetClassDevsW.argtypes = [ctypes.POINTER(_GUID), ctypes.c_wchar_p, ctypes.c_void_p, ctypes.c_uint32]
+    setupapi.SetupDiGetClassDevsW.restype = ctypes.c_void_p
+    setupapi.SetupDiEnumDeviceInfo.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_SP_DEVINFO_DATA)]
+    setupapi.SetupDiEnumDeviceInfo.restype = ctypes.c_int
+    setupapi.SetupDiDestroyDeviceInfoList.argtypes = [ctypes.c_void_p]
+    setupapi.SetupDiDestroyDeviceInfoList.restype = ctypes.c_int
+    setupapi.SetupDiOpenDevRegKey.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(_SP_DEVINFO_DATA),
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32,
+    ]
+    setupapi.SetupDiOpenDevRegKey.restype = ctypes.c_void_p
+
+    cfgmgr32.CM_Get_Device_IDW.argtypes = [ctypes.c_uint32, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32]
+    cfgmgr32.CM_Get_Device_IDW.restype = ctypes.c_uint32
+    cfgmgr32.CM_Get_Parent.argtypes = [ctypes.POINTER(ctypes.c_uint32), ctypes.c_uint32, ctypes.c_uint32]
+    cfgmgr32.CM_Get_Parent.restype = ctypes.c_uint32
+
+    advapi32.RegQueryValueExW.argtypes = [
+        ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
+    ]
+    advapi32.RegQueryValueExW.restype = ctypes.c_int32
+    advapi32.RegCloseKey.argtypes = [ctypes.c_void_p]
+    advapi32.RegCloseKey.restype = ctypes.c_int32
+
+    hdev = setupapi.SetupDiGetClassDevsW(
+        ctypes.byref(_GUID_DEVINTERFACE_COMPORT), None, None,
+        _DIGCF_PRESENT | _DIGCF_DEVICEINTERFACE,
+    )
+    if not hdev or hdev == _INVALID_HANDLE_VALUE:
+        return []
+    ports: List[Tuple[str, str]] = []
+    try:
+        index = 0
+        while True:
+            info = _SP_DEVINFO_DATA()
+            info.cbSize = ctypes.sizeof(_SP_DEVINFO_DATA)
+            if not setupapi.SetupDiEnumDeviceInfo(hdev, index, ctypes.byref(info)):
+                break
+            index += 1
+            buf = ctypes.create_unicode_buffer(512)
+            if cfgmgr32.CM_Get_Device_IDW(info.DevInst, buf, 512, 0) != 0:
+                continue
+            dev_id = buf.value
+            if not DEV_ID_RE.fullmatch(dev_id):
+                continue
+            parent_inst = ctypes.c_uint32(0)
+            par_id = ""
+            if cfgmgr32.CM_Get_Parent(ctypes.byref(parent_inst), info.DevInst, 0) == 0:
+                pbuf = ctypes.create_unicode_buffer(512)
+                if cfgmgr32.CM_Get_Device_IDW(parent_inst.value, pbuf, 512, 0) == 0:
+                    par_id = pbuf.value
+            hkey = setupapi.SetupDiOpenDevRegKey(
+                hdev, ctypes.byref(info), _DICS_FLAG_GLOBAL, 0, _DIREG_DEV, _KEY_READ,
+            )
+            if not hkey or hkey == _INVALID_HANDLE_VALUE:
+                continue
+            try:
+                vtype = ctypes.c_uint32(0)
+                vsize = ctypes.c_uint32(128)
+                vbuf = ctypes.create_unicode_buffer(64)
+                if advapi32.RegQueryValueExW(
+                    hkey, "PortName", None, ctypes.byref(vtype), vbuf, ctypes.byref(vsize)
+                ) == 0 and vtype.value == _REG_SZ:
+                    norm = normalize_port_entry(dev_id, par_id, vbuf.value)
+                    if norm is not None:
+                        ports.append(norm)
+            finally:
+                advapi32.RegCloseKey(hkey)
+    finally:
+        setupapi.SetupDiDestroyDeviceInfoList(hdev)
+    return ports
+
+
+def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
+    """Query one verified 054C:0E53 COM port. Returns (status_tag, (pct, charging)|None)."""
+    if sys.platform != "win32" or COM_NAME_RE.fullmatch(com_port) is None:
+        return "unsupported", None
+    k32 = ctypes.WinDLL("kernel32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
+    k32.CreateFileW.argtypes = [
+        ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+        ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
+    ]
+    k32.CreateFileW.restype = ctypes.c_void_p
+    k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.GetCommState.argtypes = [ctypes.c_void_p, ctypes.POINTER(_DCB)]
+    k32.SetCommState.argtypes = [ctypes.c_void_p, ctypes.POINTER(_DCB)]
+    k32.SetCommTimeouts.argtypes = [ctypes.c_void_p, ctypes.POINTER(_COMMTIMEOUTS)]
+    k32.PurgeComm.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k32.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    k32.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+
+    handle = k32.CreateFileW(f"\\\\.\\{com_port}", _GENERIC_READ_WRITE, 0, None, _OPEN_EXISTING, 0, None)
+    if not handle or handle == _INVALID_HANDLE_VALUE:
+        return "busy", None
+    try:
+        dcb = _DCB()
+        dcb.DCBlength = ctypes.sizeof(_DCB)
+        if not k32.GetCommState(handle, ctypes.byref(dcb)):
+            return "io_error", None
+        dcb.BaudRate = BAUD_RATE
+        dcb.ByteSize = 8
+        dcb.Parity = 0
+        dcb.StopBits = 0
+        dcb.fFlags = 0x0001  # fBinary
+        if not k32.SetCommState(handle, ctypes.byref(dcb)):
+            return "io_error", None
+        timeouts = _COMMTIMEOUTS(20, 0, 80, 0, 150)
+        k32.SetCommTimeouts(handle, ctypes.byref(timeouts))
+        k32.PurgeComm(handle, _PURGE_RX_TX)
+
+        def exchange(cmd: int, ev_id: int, parser: Callable[[bytes], object]):
+            req = make_hci_request(cmd, ev_id)
+            written = ctypes.c_uint32(0)
+            if not k32.WriteFile(handle, req, len(req), ctypes.byref(written), None) or written.value != len(req):
+                return None
+            acc = bytearray()
+            chunk = ctypes.create_string_buffer(128)
+            deadline = time.monotonic() + EXCHANGE_TIMEOUT_S
+            while time.monotonic() < deadline:
+                got = ctypes.c_uint32(0)
+                if not k32.ReadFile(handle, chunk, 128, ctypes.byref(got), None):
+                    break
+                if got.value > 0:
+                    acc.extend(chunk.raw[:got.value])
+                    if len(acc) > 512:
+                        del acc[:-64]
+                    res = parser(bytes(acc))
+                    if res is not None:
+                        return res
+            return None
+
+        connected = exchange(0x42, 0x01, parse_connected_event)
+        if connected is False:
+            return "offline", None
+        if connected is not True:
+            return "no_reply", None
+        bat = exchange(0x44, 0x04, parse_battery_event)
+        if bat is None:
+            return "no_reply", None
+        return "ok", bat
+    finally:
+        k32.CloseHandle(handle)
+
+
+class SonyInzoneH9Provider(Provider):
+    name = "sony_inzone_h9"
+
+    def __init__(self, *, enumerate_ports=None, query_port=None):
+        self._diag: List[str] = []
+        self._enumerate_ports = enumerate_ports or _win32_enumerate_ports
+        self._query_port = query_port or _win32_query_port
+
+    def poll(self) -> List[DeviceStatus]:
+        self._diag = []
+        try:
+            ports = self._enumerate_ports()
+        except Exception as error:
+            self._diag.append(f"port enum error: {error}")
+            return []
+        out: List[DeviceStatus] = []
+        seen = set()
+        for physical, com_port in ports:
+            if physical in seen:
+                continue
+            seen.add(physical)
+            tag, result = self._query_port(com_port)
+            if tag == "busy":
+                self._diag.append("INZONE H9/H7 COM port busy (INZONE Hub open?)")
+                continue
+            if tag == "offline":
+                out.append(DeviceStatus(
+                    f"sony_inzone_h9:{physical}", PIDS[PID], None, False, False, self.name,
+                    kind="headset", connection_known=True, charging_known=False,
+                    physical_id=physical, verification_level="C", level_unavailable=True,
+                ))
+                continue
+            if tag == "ok" and result is not None:
+                level, charging = result
+                out.append(DeviceStatus(
+                    f"sony_inzone_h9:{physical}", PIDS[PID], level, charging, True, self.name,
+                    kind="headset", connection_known=True, charging_known=True,
+                    physical_id=physical, verification_level="C",
+                ))
+        return out
+
+    def diagnostics(self) -> List[str]:
+        return list(self._diag)
