@@ -56,6 +56,7 @@ PASSIVE_READ_ONLY_PROVIDERS: FrozenSet[str] = frozenset({
     "sony_gamepad",
     "dareu_headset",
     "incott",
+    "hyperx_flight2",
     "standard_hid",
     "bluetooth",
     "xinput",

@@ -40,7 +40,9 @@ from .base import DeviceStatus, Provider, hexdump, log
 PIDS = {
     (0x291D, 0x385D): "MCHOSE V9 PRO",
     (0x3837, 0x600A): "MCHOSE V9 Turbo+",
+    (0x3837, 0x600D): "MCHOSE V9 Turbo",
     (0x3837, 0x6045): "MCHOSE X9",
+    (0x10D6, 0xB011): "Valkyrie VK S1",
 }
 USAGE_PAGE, USAGE = 0xFF90, 0x0001
 REPORT_LEN = 64

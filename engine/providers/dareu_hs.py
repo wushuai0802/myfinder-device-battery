@@ -32,24 +32,32 @@ GET_BAT_STATUS = 0x80    # GET_CMD | PWR_CMD_BAT_STATUS(0)
 STATUS_DONE = 0x02
 MAX_ATTEMPTS = 20
 
-# pid -> (interface_number, report_id, kind, display name)
+# pid -> (interface_number_or_None, report_id, target_slot, kind, display name)
 DEVICES = {
-    0x1131: (1, 0x0A, "mouse", "Dareu 2.4G Mouse"),
-    0x0037: (3, 0x00, "keyboard", "Dareu 2.4G Keyboard"),
+    0x1131: (1, 0x0A, TARGET_FIRST, "mouse", "Dareu A980 Pro"),
+    0x1148: (None, 0x0A, 0x00, "mouse", "Dareu A980 Pro"),
+    0x0037: (3, 0x00, TARGET_FIRST, "keyboard", "Dareu 2.4G Keyboard"),
+    0x0042: (None, 0x0A, TARGET_FIRST, "keyboard", "Dareu EK75 Pro"),
+    0x0046: (None, 0x0A, 0x00, "keyboard", "Dareu EK75 Pro"),
 }
 PIDS = {
-    0x1131: "Dareu 2.4G Mouse",
+    0x1131: "Dareu A980 Pro",
+    0x1148: "Dareu A980 Pro",
     0x0037: "Dareu 2.4G Keyboard",
+    0x0042: "Dareu EK75 Pro",
+    0x0046: "Dareu EK75 Pro",
 }
 
 
-def make_request(report_id: int) -> bytes:
+def make_request(report_id: int, target_slot: int = TARGET_FIRST) -> bytes:
     if report_id not in (0x00, 0x0A):
         raise ValueError("undocumented Dareu HS/TG report ID forbidden")
-    return bytes([report_id, TARGET_FIRST, 3, CLASS_POWER, GET_BAT_STATUS]) + bytes(REPORT_LEN - 5)
+    if target_slot not in (0x00, TARGET_FIRST):
+        raise ValueError("undocumented Dareu HS/TG target slot forbidden")
+    return bytes([report_id, target_slot, 3, CLASS_POWER, GET_BAT_STATUS]) + bytes(REPORT_LEN - 5)
 
 
-def parse_reply(raw: object, report_id: int) -> Optional[Tuple[int, bool, str]]:
+def parse_reply(raw: object, report_id: int, target_slot: int = TARGET_FIRST) -> Optional[Tuple[int, bool, str]]:
     """Parse one 65-byte Dareu HS/TG feature reply; return None when incomplete or invalid."""
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != REPORT_LEN:
         return None
@@ -62,10 +70,14 @@ def parse_reply(raw: object, report_id: int) -> Optional[Tuple[int, bool, str]]:
     reply = buf[1:]
     if (reply[0] & 0x0F) != STATUS_DONE:
         return None
-    if (reply[0] & 0xF0) != TARGET_FIRST or reply[2] != CLASS_POWER or reply[3] != GET_BAT_STATUS:
+    if (reply[0] & 0xF0) != target_slot or reply[2] != CLASS_POWER or reply[3] != GET_BAT_STATUS:
         return None
     level, maximum = reply[7], reply[8]
-    if maximum == 0 or not 0 <= level <= maximum <= 100:
+    if maximum == 0:
+        if not 1 <= level <= 100:
+            return None
+        maximum = 100
+    if not 0 <= level <= maximum <= 100:
         return None
     return round(level * 100 / maximum), False, ""
 
@@ -80,14 +92,15 @@ class DareuHsProvider(BatteryHidProvider):
     read_timeout_ms = 1500
 
     def device_name(self, info):
-        return DEVICES.get(info.get("product_id"), (0, 0, "mouse", "Dareu 2.4G Device"))[3]
+        return DEVICES.get(info.get("product_id"), (None, 0, TARGET_FIRST, "mouse", "Dareu 2.4G Device"))[4]
 
     def _pick(self, infos):
         candidates = [
             info for info in infos
             if info.get("vendor_id") == VID
             and info.get("product_id") in DEVICES
-            and info.get("interface_number") == DEVICES[info["product_id"]][0]
+            and (DEVICES[info["product_id"]][0] is None
+                 or info.get("interface_number") == DEVICES[info["product_id"]][0])
             and (info.get("usage_page"), info.get("usage")) == self.collection
         ]
         proven = []
@@ -104,12 +117,12 @@ class DareuHsProvider(BatteryHidProvider):
             suffix = report_proof_summary(candidates[0], "feature", include_declared=True) if len(candidates) == 1 else ""
             self._diag.append("feature 65B collection not proven: nothing sent" + suffix)
             return None
-        self.kind = DEVICES[proven[0]["product_id"]][2]
+        self.kind = DEVICES[proven[0]["product_id"]][3]
         return proven[0]
 
     def _query(self, dev, info):
-        report_id = DEVICES[info["product_id"]][1]
-        request = make_request(report_id)
+        _, report_id, target_slot, _, _ = DEVICES[info["product_id"]]
+        request = make_request(report_id, target_slot)
         deadline = time.monotonic() + self.read_timeout_ms / 1000
         for _ in range(MAX_ATTEMPTS):
             if time.monotonic() >= deadline:
@@ -133,7 +146,7 @@ class DareuHsProvider(BatteryHidProvider):
             if (reply[0] & 0x0F) != STATUS_DONE:
                 time.sleep(0.04)
                 continue           # dongle still fetching; resend the GET
-            parsed = parse_reply(raw, report_id)
+            parsed = parse_reply(raw, report_id, target_slot)
             if parsed is None:
                 self._diag.append("rejected battery reply")
                 return None
