@@ -82,17 +82,37 @@ namespace AtkBatteryTray {
             }
             return new AudioCardView {Title=title,Kind=kind,Subtitle=subtitle,EndpointId=headsetId,HeadsetSubtitle=headsetSubtitle};
         }
+        static bool IsEndpointActiveOutput(AudioReading audio,AudioDeviceChoice endpoint) {
+            if(audio==null||endpoint==null||String.IsNullOrEmpty(endpoint.Id))return false;
+            if(!String.IsNullOrEmpty(audio.ConsoleOutputId)&&AudioControl.SameId(audio.ConsoleOutputId,endpoint.Id))return true;
+            if(!String.IsNullOrEmpty(audio.MultimediaOutputId)&&AudioControl.SameId(audio.MultimediaOutputId,endpoint.Id))return true;
+            if(audio.ActiveOutput=="headset"&&!String.IsNullOrEmpty(audio.HeadsetId)&&AudioControl.SameId(audio.HeadsetId,endpoint.Id))return true;
+            return false;
+        }
         internal static AudioCardView AudioCard(AudioReading audio,AudioBindings preferences,HeadsetReading headset=null,IEnumerable<WirelessDevice> wirelessDevices=null) {
             if(audio==null||audio.Devices==null)return null;
             string bound=preferences.HeadsetEndpointId;
             if(!String.IsNullOrEmpty(bound))foreach(var endpoint in audio.Devices)
                 if(endpoint!=null&&endpoint.Flow==0&&AudioControl.SameId(endpoint.Id,bound)) {
-                    if(IsDisconnectedWirelessHeadset(endpoint,headset,wirelessDevices))return null;
+                    if(IsDisconnectedWirelessHeadset(endpoint,headset,wirelessDevices)) {
+                        // Keep switcher card available when Windows audio is still routed to the disconnected headset dongle (#1816).
+                        if(IsEndpointActiveOutput(audio,endpoint))return BuildAudioCard(audio,endpoint.Id,(endpoint.Name??"耳机端点")+"（已断开，可切回扬声器）");
+                        return null;
+                    }
                     return BuildAudioCard(audio,endpoint.Id,endpoint.Name??"耳机端点");
                 }
-            AudioDeviceChoice single=null;int count=0;
-            foreach(var endpoint in audio.Devices)if(endpoint!=null&&endpoint.Flow==0&&AudioControl.IsHeadphone(endpoint.FormFactor)&&!IsDisconnectedWirelessHeadset(endpoint,headset,wirelessDevices)){single=endpoint;count++;}
-            if(count==0)return null;
+            AudioDeviceChoice single=null;AudioDeviceChoice activeDisconnected=null;int count=0;
+            foreach(var endpoint in audio.Devices)if(endpoint!=null&&endpoint.Flow==0&&AudioControl.IsHeadphone(endpoint.FormFactor)) {
+                if(IsDisconnectedWirelessHeadset(endpoint,headset,wirelessDevices)) {
+                    if(activeDisconnected==null&&IsEndpointActiveOutput(audio,endpoint))activeDisconnected=endpoint;
+                    continue;
+                }
+                single=endpoint;count++;
+            }
+            if(count==0) {
+                if(activeDisconnected!=null)return BuildAudioCard(audio,activeDisconnected.Id,(activeDisconnected.Name??"耳机端点")+"（已断开，可切回扬声器）");
+                return null;
+            }
             if(count>1)return BuildAudioCard(audio,null,"多个耳机端点，请在音频设置中绑定");
             return BuildAudioCard(audio,String.IsNullOrEmpty(bound)?single.Id:null,String.IsNullOrEmpty(bound)?single.Name??"耳机端点":"已绑定耳机未连接，请在音频设置中绑定");
         }

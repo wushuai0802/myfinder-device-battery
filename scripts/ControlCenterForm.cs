@@ -4338,7 +4338,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.PausePollingInFullscreen).Append('|').Append(pref.OnboardingDismissed).Append('|').Append(audioBindingScopeKey ?? "").Append('|');
             sb.Append(owner.TaskbarOverlayStatusCode).Append('|').Append(owner.TaskbarOverlayStatusMessage ?? "").Append('|').Append(owner.TaskbarOverlayDiagnostic ?? "").Append('|');
             sb.Append(owner.StoppedFamilyDeviceCount).Append('|').Append(owner.IsProbeToggleBusy).Append('|').Append(owner.IsFamilyOpBusy).Append('|');
-            sb.Append(owner.GenericReady).Append('|').Append(owner.GenericError ?? "").Append('|').Append(owner.GenericHealthSummary ?? "").Append('|');
+            sb.Append(owner.GenericReady).Append('|').Append(owner.GenericError ?? "").Append('|').Append(owner.GenericHealthSummary ?? "").Append('|').Append(VendorStepAsideHelper.BuildSignature(VendorStepAsideHelper.Collect(owner.GenericHealth))).Append('|');
             sb.Append(owner.Current != null ? owner.Current.Percent.ToString() + ":" + owner.Current.Charging : "-").Append('|');
             sb.Append(owner.Dpi != null ? owner.Dpi.ActiveStage.ToString() + ":" + (owner.Dpi.Stages != null ? owner.Dpi.Stages.Count : 0) : "-").Append('|');
             sb.Append(owner.IsDpiRefreshing).Append('|').Append(owner.DpiError ?? "").Append('|');
@@ -4482,19 +4482,27 @@ namespace AtkBatteryTray {
                 list.Add(item);
             }
             if (unadapted != null) {
+                var stepAsideEntries = VendorStepAsideHelper.Collect(owner.GenericHealth);
                 for (int i = 0; i < unadapted.Length; i++) {
                     var u = unadapted[i];
                     if (u == null) continue;
                     string clean = UnadaptedDevice.CleanProduct(u.Product);
                     if (String.IsNullOrEmpty(clean)) clean = String.Format("USB 设备 ({0:X4}:{1:X4})", u.VendorId, u.ProductId);
+                    var stepAside = stepAsideEntries.Count > 0
+                        ? VendorStepAsideHelper.MatchUnadapted(u, stepAsideEntries, CompatibilityCatalog.FindEntryIdsForVidPid)
+                        : null;
                     list.Add(new ControlCenterDeviceItem {
                         Key = String.Format("unadapted:{0:X4}:{1:X4}:{2}", u.VendorId, u.ProductId, i),
                         Name = clean,
                         Kind = "other",
                         Transport = String.Format("USB ({0:X4}:{1:X4})", u.VendorId, u.ProductId),
-                        StateText = "已连接（未适配或无电量接口）",
-                        NoBatteryReason = "读不到电量",
-                        VerificationText = "尚未适配，可在「诊断与反馈」提交资料",
+                        StateText = stepAside != null
+                            ? ("检测到 " + stepAside.AppName + " 正在运行，已自动避让（退出后自动显示）")
+                            : "已连接（未适配或无电量接口）",
+                        NoBatteryReason = stepAside != null ? "官方驱动避让" : "读不到电量",
+                        VerificationText = stepAside != null
+                            ? ("已适配设备 · 为避免与官方驱动冲突已自动避让，完全退出 " + stepAside.AppName + " 后自动恢复")
+                            : "尚未适配，可在「诊断与反馈」提交资料",
                         Capability = DeviceBatteryCapability.NoBatteryPlaceholder,
                         Unadapted = u
                     });
@@ -4871,6 +4879,40 @@ namespace AtkBatteryTray {
                 var obSpacer = CreateSpacer(12);
                 root.Controls.Add(obSpacer);
                 root.Controls.SetChildIndex(obSpacer, 0);
+            }
+
+            var activeStepAside = VendorStepAsideHelper.Collect(owner.GenericHealth);
+            if (activeStepAside.Count > 0) {
+                var stepCard = CreateCard(new Padding(14, 12, 14, 12));
+                stepCard.Name = "VendorStepAsideBanner";
+                stepCard.Dock = DockStyle.Top;
+                string apps = VendorStepAsideHelper.JoinAppNames(activeStepAside);
+                var stepTitle = new Label {
+                    Name = "VendorStepAsideTitle",
+                    Text = "已自动避让正在运行的官方驱动（" + apps + "）",
+                    Font = boldFont,
+                    ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : ThemePalette.LevelColor(35, dark),
+                    BackColor = palette.Card,
+                    Dock = DockStyle.Top,
+                    AutoSize = true
+                };
+                var stepSub = new Label {
+                    Name = "VendorStepAsideDesc",
+                    Text = "为避免与官方驱动同时读写 USB 接口引发冲突，相关设备暂不读取电量；完全退出官方驱动（含系统托盘）后点「刷新电量」即可自动恢复。",
+                    Font = subFont,
+                    ForeColor = secondary,
+                    BackColor = palette.Card,
+                    Dock = DockStyle.Top,
+                    AutoSize = true,
+                    Padding = Sp(0, 4, 0, 0)
+                };
+                stepCard.Controls.Add(stepSub);
+                stepCard.Controls.Add(stepTitle);
+                root.Controls.Add(stepCard);
+                root.Controls.SetChildIndex(stepCard, 0);
+                var saSpacer = CreateSpacer(12);
+                root.Controls.Add(saSpacer);
+                root.Controls.SetChildIndex(saSpacer, 0);
             }
 
             var items = BuildDeviceItems();
@@ -5775,7 +5817,11 @@ namespace AtkBatteryTray {
                     });
                 });
                 devThSeg.Name = "DeviceThresholdSegments";
-                rows.Add(CreateSettingRow("低电量提醒阈值", hasOverride ? "已单独覆盖阈值" : "跟随全局（" + pref.WarningThreshold + "%）", devThSeg, true, false, 110));
+                string threshDesc = hasOverride ? "已单独覆盖阈值" : "跟随全局（" + pref.WarningThreshold + "%）";
+                if (item.Battery != null && item.Battery.SystemProvided) {
+                    threshDesc += " · Windows 系统缓存电量暂不触发低电弹窗以防误报";
+                }
+                rows.Add(CreateSettingRow("低电量提醒阈值", threshDesc, devThSeg, true, false, 110));
 
                 string muteLbl = owner.DeviceMuteLabel(item.Key);
                 Control muteCtrl;

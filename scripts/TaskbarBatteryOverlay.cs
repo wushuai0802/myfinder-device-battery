@@ -1200,7 +1200,12 @@ namespace AtkBatteryTray {
                     String.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
                     String.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase) ||
                     DesktopDisplayWatch.IsShellFlyoutClassName(cls);
-                if (!isTaskbarOrFlyout) return;
+                if (!isTaskbarOrFlyout) {
+                    // Win10/11 maximized-window focus transitions after clicking the taskbar can also bump
+                    // Shell_TrayWnd ahead of our overlay (#1815). Only lift when Shell_TrayWnd actually jumped
+                    // above us (0-cost no-op otherwise, and never lifts over exclusive fullscreen windows).
+                    if (!IsTaskbarAboveSelf()) return;
+                }
                 TryImmediateLiftAboveTaskbar();
                 if (!IsDisposed && !Disposing && overlayVisible && !dragging) {
                     flyoutSettleTimer.Stop();

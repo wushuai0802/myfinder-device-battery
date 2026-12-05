@@ -204,6 +204,108 @@ namespace AtkBattery {
         [DataMember(Name="deviceCount")] public int DeviceCount;
         [DataMember(Name="nextRetryAtUtc")] public string NextRetryAtUtc;
     }
+    internal sealed class VendorStepAsideEntry {
+        internal string Provider;
+        internal string FamilyId;
+        internal string AppName;
+        internal string RawReason;
+    }
+    internal static class VendorStepAsideHelper {
+        internal static bool IsStepAsideHealth(ReaderHealth h) {
+            if (h == null) return false;
+            string code = h.ErrorCode ?? "";
+            string reason = h.Reason ?? "";
+            return code.IndexOf("stepping aside", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                reason.IndexOf("stepping_aside", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        internal static List<VendorStepAsideEntry> Collect(IEnumerable<ReaderHealth> health) {
+            var list = new List<VendorStepAsideEntry>();
+            if (health == null) return list;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var h in health) {
+                if (!IsStepAsideHealth(h)) continue;
+                string provider = (h.Provider ?? "").Trim();
+                string raw = (h.ErrorCode ?? h.Reason ?? "").Trim();
+                string familyId = null;
+                string appName = "官方驱动";
+                if (raw.IndexOf("M HUB", StringComparison.OrdinalIgnoreCase) >= 0) {
+                    appName = "M HUB（迈从官方驱动）";
+                } else if (raw.IndexOf("AULA SC360SE", StringComparison.OrdinalIgnoreCase) >= 0) {
+                    appName = "狼蛛官方驱动";
+                } else {
+                    int vsIdx = raw.IndexOf(": vendor software running", StringComparison.OrdinalIgnoreCase);
+                    if (vsIdx > 0) {
+                        familyId = raw.Substring(0, vsIdx).Trim();
+                        appName = String.IsNullOrEmpty(familyId) ? "官方驱动" : ("官方驱动（" + familyId + "）");
+                    } else {
+                        int runIdx = raw.IndexOf(" running", StringComparison.OrdinalIgnoreCase);
+                        if (runIdx > 0) {
+                            string candidate = raw.Substring(0, runIdx).Trim();
+                            if (candidate.Length > 0 && candidate.Length <= 40) appName = candidate;
+                        }
+                    }
+                }
+                string key = provider + "|" + (familyId ?? "") + "|" + appName;
+                if (seen.Add(key)) {
+                    list.Add(new VendorStepAsideEntry {
+                        Provider = provider,
+                        FamilyId = familyId,
+                        AppName = appName,
+                        RawReason = raw
+                    });
+                }
+            }
+            return list;
+        }
+        internal static VendorStepAsideEntry MatchUnadapted(UnadaptedDevice device, IList<VendorStepAsideEntry> entries, Func<int, int, IList<string>> lookupIds = null) {
+            if (device == null || entries == null || entries.Count == 0) return null;
+            IList<string> matchedIds = lookupIds != null ? lookupIds(device.VendorId, device.ProductId) : null;
+            string product = (device.Product ?? "").ToUpperInvariant();
+            for (int i = 0; i < entries.Count; i++) {
+                var e = entries[i];
+                if (e == null) continue;
+                if (matchedIds != null) {
+                    for (int j = 0; j < matchedIds.Count; j++) {
+                        string id = matchedIds[j];
+                        if (String.Equals(id, e.Provider, StringComparison.OrdinalIgnoreCase) ||
+                            (!String.IsNullOrEmpty(e.FamilyId) && String.Equals(id, "family:" + e.FamilyId, StringComparison.OrdinalIgnoreCase))) {
+                            return e;
+                        }
+                    }
+                }
+                if (String.Equals(e.Provider, "mchose", StringComparison.OrdinalIgnoreCase)) {
+                    if (device.VendorId == 0x3837 || device.VendorId == 0x5253 ||
+                        product.Contains("MCHOSE") || product.Contains("迈从")) {
+                        return e;
+                    }
+                } else if (String.Equals(e.Provider, "aula_sc360se", StringComparison.OrdinalIgnoreCase)) {
+                    if (product.Contains("AULA") || product.Contains("SC360")) {
+                        return e;
+                    }
+                }
+            }
+            return null;
+        }
+        internal static string JoinAppNames(IList<VendorStepAsideEntry> entries) {
+            if (entries == null || entries.Count == 0) return "";
+            var names = new List<string>();
+            for (int i = 0; i < entries.Count; i++) {
+                var e = entries[i];
+                if (e != null && !String.IsNullOrWhiteSpace(e.AppName) && !names.Contains(e.AppName)) names.Add(e.AppName);
+            }
+            return String.Join("、", names.ToArray());
+        }
+        internal static string BuildSignature(IList<VendorStepAsideEntry> entries) {
+            if (entries == null || entries.Count == 0) return "";
+            var sb = new StringBuilder();
+            for (int i = 0; i < entries.Count; i++) {
+                var e = entries[i];
+                if (e == null) continue;
+                sb.Append(e.Provider ?? "").Append(':').Append(e.FamilyId ?? "").Append(':').Append(e.AppName ?? "").Append(';');
+            }
+            return sb.ToString();
+        }
+    }
     [DataContract] public sealed class UnadaptedCollection {
         [DataMember(Name="usagePage")] public int UsagePage;
         [DataMember(Name="usage")] public int Usage;

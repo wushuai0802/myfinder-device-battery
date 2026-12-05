@@ -843,6 +843,115 @@ static class BackdropAndMicroAnimTests {
         Console.WriteLine("PASS HeadsetAutoSwitchPolicy + #1615 custom colors (normalize, blend, persist, render, ControlCenter UI)");
     }
 
+    static void TestDec05TriageFixes(string workDir) {
+        // 1. #1742/#1830: VendorStepAsideHelper parses M HUB / AULA / family step-aside health & matches unadapted MCHOSE devices
+        var health = new[] {
+            new ReaderHealth { Provider = "mchose", State = "unavailable", ErrorCode = "M HUB running; stepping aside" },
+            new ReaderHealth { Provider = "aula_sc360se", State = "unavailable", ErrorCode = "AULA SC360SE official driver running; stepping aside" },
+            new ReaderHealth { Provider = "families", State = "unavailable", ErrorCode = "demo_fam: vendor software running; stepping aside" },
+            new ReaderHealth { Provider = "razer", State = "unavailable", ErrorCode = "razer_device_timeout_04" }
+        };
+        var entries = VendorStepAsideHelper.Collect(health);
+        Check(entries.Count == 3, "#1742/#1830 collects all 3 stepping-aside health entries and ignores timeout");
+        Check(entries[0].AppName.Contains("M HUB"), "#1742/#1830 formats M HUB display name");
+        Check(entries[1].AppName.Contains("狼蛛"), "#1742/#1830 formats AULA display name");
+        Check(entries[2].FamilyId == "demo_fam", "#1742/#1830 extracts family id for vendor software step-aside");
+
+        var a7u = new UnadaptedDevice { VendorId = 0x5253, ProductId = 0x1020, Product = "MCHOSE A7 Ultra" };
+        var a5v2 = new UnadaptedDevice { VendorId = 0x3837, ProductId = 0x100C, Product = "MCHOSE A5 V2 Ultra" };
+        var other = new UnadaptedDevice { VendorId = 0x048D, ProductId = 0xC101, Product = "ITE Device(8910)" };
+        Check(VendorStepAsideHelper.MatchUnadapted(a7u, entries) != null, "#1742 matches 5253:1020 MCHOSE A7 Ultra to M HUB step-aside");
+        Check(VendorStepAsideHelper.MatchUnadapted(a5v2, entries) != null, "#1830 matches 3837:100C MCHOSE A5 V2 Ultra to M HUB step-aside");
+        Check(VendorStepAsideHelper.MatchUnadapted(other, entries) == null, "#1742/#1830 does not mislabel unrelated ITE device");
+
+        // Control Center Devices page shows VendorStepAsideBanner and labels stepping-aside device accurately
+        string ccPath = Path.Combine(workDir, "dec05-triage-cc.json");
+        var ccPref = new AudioBindings { ThemeStyle = "graphite", Theme = "dark", DevicesOverviewLayout = "list", ReducedMotion = true, RememberReadings = false, OnboardingDismissed = true };
+        DeviceSettings.UseTransientConfiguration(ccPref);
+        using (var ctx = new TrayContext(false,
+            delegate(bool battery) { return new MouseSnapshot(); },
+            delegate(int stage) { return null; },
+            null,
+            delegate { return new AudioReading { TimestampUtc = DateTime.UtcNow, ActiveOutput = "speaker", Devices = new AudioDeviceChoice[0] }; },
+            false, null, null, null,
+            delegate { return false; },
+            null, null, null, null,
+            delegate(AudioBindings s) {
+                DeviceSettings.SaveBindings(ccPath, s);
+                DeviceSettings.UseTransientConfiguration(s);
+            })) {
+            ctx.NativeMousePresent = false;
+            ctx.GenericReady = true;
+            ctx.WirelessDevices = new WirelessDevice[0];
+            ctx.GenericHealth = new[] { new ReaderHealth { Provider = "mchose", State = "unavailable", ErrorCode = "M HUB running; stepping aside" } };
+            typeof(TrayContext).GetField("unadaptedDevices", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                .SetValue(ctx, new[] { a7u, other });
+
+            Check(WirelessLayout.EmptyReason(ctx, false).Contains("官方驱动"), "#1742 EmptyReason explains vendor driver step-aside");
+
+            ctx.ShowControlCenter(ControlCenterPage.Devices);
+            var form = ctx.ActiveControlCenter;
+            Application.DoEvents();
+            try {
+                Check(FindByName(form, "VendorStepAsideBanner") != null, "#1742/#1830 ControlCenter Devices page renders VendorStepAsideBanner");
+                var devItems = form.BuildDeviceItems();
+                var matchedA7 = devItems.Find(delegate(ControlCenterDeviceItem it) { return it.Unadapted == a7u; });
+                var matchedOther = devItems.Find(delegate(ControlCenterDeviceItem it) { return it.Unadapted == other; });
+                Check(matchedA7 != null && matchedA7.NoBatteryReason == "官方驱动避让" && matchedA7.StateText.Contains("M HUB"),
+                    "#1742 unadapted MCHOSE A7 Ultra shows M HUB step-aside hint instead of 未适配");
+                Check(matchedOther != null && matchedOther.NoBatteryReason == "读不到电量" && matchedOther.StateText.Contains("未适配"),
+                    "#1742 unrelated device keeps standard unadapted text");
+            } finally {
+                if (form != null && !form.IsDisposed) form.Close();
+                Application.DoEvents();
+            }
+        }
+
+        // 2. #1816: Disconnected wireless headset keeps audio switcher card when Windows audio is still routed to it
+        var mchoseHeadset = new WirelessDevice { Id = "mchose_hs", Name = "MCHOSE V9 Turbo+", Kind = "headset", Online = false, ConnectionState = "disconnected" };
+        var epHeadset = new AudioDeviceChoice { Id = "ep-mchose", Name = "MCHOSE V9 Turbo+", InterfaceName = "MCHOSE V9 Turbo+", Flow = 0, FormFactor = 3 };
+        var epSpeaker = new AudioDeviceChoice { Id = "ep-speaker", Name = "Realtek Speakers", InterfaceName = "Realtek Audio", Flow = 0, FormFactor = 1 };
+
+        // Active output stuck on disconnected headset -> keep switcher card so user can switch back to speaker
+        var audioStuckOnHeadset = new AudioReading {
+            ActiveOutput = "headset",
+            ConsoleOutputId = "ep-mchose",
+            MultimediaOutputId = "ep-mchose",
+            SpeakerAvailable = true,
+            SpeakerId = "ep-speaker",
+            SpeakerName = "Realtek Speakers",
+            HeadsetAvailable = true,
+            HeadsetId = "ep-mchose",
+            HeadsetName = "MCHOSE V9 Turbo+",
+            Devices = new[] { epSpeaker, epHeadset }
+        };
+        var prefAuto = new AudioBindings();
+        var cardAuto = UiState.AudioCard(audioStuckOnHeadset, prefAuto, null, new[] { mchoseHeadset });
+        Check(cardAuto != null && cardAuto.EndpointId == "ep-mchose" && cardAuto.Subtitle.Contains("已断开"),
+            "#1816 auto-detected disconnected wireless headset keeps audio switcher card when still active output");
+
+        var prefBound = new AudioBindings { HeadsetEndpointId = "ep-mchose" };
+        var cardBound = UiState.AudioCard(audioStuckOnHeadset, prefBound, null, new[] { mchoseHeadset });
+        Check(cardBound != null && cardBound.EndpointId == "ep-mchose" && cardBound.Subtitle.Contains("已断开"),
+            "#1816 bound disconnected wireless headset keeps audio switcher card when still active output");
+
+        // Already switched back to speaker -> suppress phantom disconnected headset card as before
+        var audioOnSpeaker = new AudioReading {
+            ActiveOutput = "speaker",
+            ConsoleOutputId = "ep-speaker",
+            MultimediaOutputId = "ep-speaker",
+            SpeakerAvailable = true,
+            SpeakerId = "ep-speaker",
+            HeadsetAvailable = true,
+            HeadsetId = "ep-mchose",
+            Devices = new[] { epSpeaker, epHeadset }
+        };
+        Check(UiState.AudioCard(audioOnSpeaker, prefAuto, null, new[] { mchoseHeadset }) == null,
+            "#1816 disconnected wireless headset stays hidden once output is already on speaker");
+
+        Console.WriteLine("PASS 12-05 triage UI fixes (#1742/#1830 step-aside hint, #1816 disconnected headset audio switcher)");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         Application.EnableVisualStyles();
@@ -857,6 +966,7 @@ static class BackdropAndMicroAnimTests {
             TestLocalApiVisualPrefsAndMicroEventSse(workDir);
             TestV142TriageFixes(workDir);
             TestHeadsetAutoSwitchAndCustomColors(workDir);
+            TestDec05TriageFixes(workDir);
         } catch (Exception ex) {
             failures++;
             Console.WriteLine("UNHANDLED EXCEPTION: " + ex);
