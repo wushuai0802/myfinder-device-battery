@@ -1029,13 +1029,80 @@ namespace AtkBatteryTray {
         internal bool ShouldOfferUpdateCloudMirrors {get{return updates!=null&&updates.ShouldOfferCloudMirrors;}}
         internal BatteryHistoryStore BatteryHistory {get{return batteryHistory;}}
         internal int BatteryHistoryVersion {get{return batteryHistory.Version;}}
-        internal List<BatteryHistoryPoint> GetDeviceHistory(string deviceId,int windowHours){return batteryHistory.Snapshot(deviceId,activityClock(),windowHours);}
+        internal List<BatteryHistoryPoint> GetDeviceHistory(string deviceId,int windowHours){
+            AudioBindings pref;try{pref=DeviceSettings.Current;}catch(Exception ex){SafeDiagnostic.Transition("history","pref_err:"+ex.GetType().Name);pref=new AudioBindings();}
+            string partner=DeviceMergeHelper.PartnerId(pref,deviceId);
+            if(!String.IsNullOrEmpty(partner))return batteryHistory.SnapshotMerged(deviceId,partner,activityClock(),windowHours);
+            return batteryHistory.Snapshot(deviceId,activityClock(),windowHours);
+        }
         internal string EstimatedRemainingText(string deviceKey,BatteryView view,bool compact){
             if(String.IsNullOrEmpty(deviceKey)||view==null||!view.Fresh||view.Charging||!view.Percent.HasValue)return null;
-            var pts=batteryHistory.Snapshot(deviceKey,activityClock(),168);
+            var pts=GetDeviceHistory(deviceKey,168);
             var sum=BatteryEstimate.Summarize(pts,view.Percent,false);
             if(!sum.EstimatedHoursLeft.HasValue)return null;
             return compact?BatteryEstimate.FormatCompactRemaining(sum.EstimatedHoursLeft):BatteryEstimate.FormatRemaining(sum.EstimatedHoursLeft,false,view.Percent);
+        }
+        internal List<MergeCandidateInfo> KnownMergeCandidates(string excludeDeviceKey){
+            var list=new List<MergeCandidateInfo>();
+            var seen=new HashSet<string>(StringComparer.Ordinal);
+            string excludeNorm=AudioBindings.NormalizeDevicePreferenceKey(excludeDeviceKey);
+            if(excludeNorm!=null)seen.Add(excludeNorm);
+            AudioBindings pref;try{pref=DeviceSettings.Current;}catch(Exception ex){SafeDiagnostic.Transition("merge_cand","pref_err:"+ex.GetType().Name);pref=new AudioBindings();}
+            DateTime now=ClockNow;
+            if(NativeMousePresent||Current!=null||LastGood!=null){
+                string mid="native:mouse";
+                if(seen.Add(mid)){
+                    var mv=UiState.Mouse(Current,LastGood,now,nativeMouseInputUtc);
+                    list.Add(new MergeCandidateInfo {DeviceId=mid,Name=EffectiveNativeMouseName(pref),Kind="mouse",Transport="2.4 GHz 接收器",Online=mv.Fresh});
+                }
+            }
+            if(Headset!=null&&(Headset.ReceiverPresent||Headset.Percent.HasValue)){
+                string hid="native:headset";
+                if(seen.Add(hid)){
+                    var hv=UiState.Headset(Headset,now);
+                    list.Add(new MergeCandidateInfo {DeviceId=hid,Name=pref.HeadsetAlias,Kind="headset",Transport="2.4 GHz 接收器",Online=hv.Fresh});
+                }
+            }
+            foreach(var d in WirelessDevices){
+                if(d==null||String.IsNullOrEmpty(d.Id))continue;
+                string nid=AudioBindings.NormalizeDevicePreferenceKey(d.Id);
+                if(nid==null||!seen.Add(nid))continue;
+                string alias;
+                string name=pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(d.Id,out alias)&&!String.IsNullOrWhiteSpace(alias)?alias:d.Name;
+                var dv=ViewWirelessDevice(d,now);
+                list.Add(new MergeCandidateInfo {DeviceId=nid,Name=name??d.Id,Kind=d.Kind??"device",Transport=String.IsNullOrEmpty(d.Transport)?"无线连接":d.Transport,Online=dv.Fresh});
+            }
+            // Include remembered offline devices from aliases, DeviceOrder, HiddenDeviceIds, and history.
+            if(pref.DeviceAliases!=null){
+                foreach(var kv in pref.DeviceAliases){
+                    string nid=AudioBindings.NormalizeDevicePreferenceKey(kv.Key);
+                    if(nid==null||nid=="native:audio"||!seen.Add(nid))continue;
+                    list.Add(new MergeCandidateInfo {DeviceId=nid,Name=String.IsNullOrWhiteSpace(kv.Value)?nid:kv.Value,Kind="device",Transport="已保存连接",Online=false});
+                }
+            }
+            if(pref.DeviceOrder!=null){
+                foreach(var raw in pref.DeviceOrder){
+                    string nid=AudioBindings.NormalizeDevicePreferenceKey(raw);
+                    if(nid==null||nid=="native:audio"||!seen.Add(nid))continue;
+                    list.Add(new MergeCandidateInfo {DeviceId=nid,Name=nid,Kind="device",Transport="已保存连接",Online=false});
+                }
+            }
+            // Exclude devices already in another manual merge pair.
+            list.RemoveAll(delegate(MergeCandidateInfo c){
+                bool unused;
+                return DeviceMergeHelper.FindPairFor(pref,c.DeviceId,out unused)!=null;
+            });
+            return list;
+        }
+        internal bool TestGamepadVibration(GamepadVibrationAlertSettings cfg=null){
+            if(disposed)return false;
+            var effective=cfg??(DeviceSettings.Current.GamepadVibrationAlert??new GamepadVibrationAlertSettings());
+            return gamepadVibration.TestVibrate(effective);
+        }
+        internal bool TestLowBatterySound(LowBatterySoundAlertSettings cfg=null){
+            if(disposed)return false;
+            var effective=cfg??(DeviceSettings.Current.LowBatterySoundAlert??new LowBatterySoundAlertSettings());
+            return lowBatterySound.TestPlay(effective);
         }
         internal void MuteDeviceNotifications(string deviceKey,TimeSpan? duration){
             muteTracker.Mute(deviceKey,duration,activityClock());
@@ -1099,6 +1166,8 @@ namespace AtkBatteryTray {
         readonly LowBatteryPolicy lowBattery=new LowBatteryPolicy();
         readonly BatteryNotifier notifier;
         readonly BatteryHistoryStore batteryHistory=new BatteryHistoryStore();
+        readonly GamepadVibrationEngine gamepadVibration=new GamepadVibrationEngine();
+        readonly LowBatterySoundEngine lowBatterySound=new LowBatterySoundEngine();
         readonly ExternalChargeSpikeGuard nativeChargeSpikeGuard=new ExternalChargeSpikeGuard();
         readonly NotificationMuteTracker muteTracker=new NotificationMuteTracker();
         readonly bool persistStatus,persistWirelessCache;
@@ -1778,16 +1847,51 @@ namespace AtkBatteryTray {
             string resolvedMouse=EffectiveNativeMouseName(pref);
             string mouseName=String.IsNullOrWhiteSpace(resolvedMouse)?"鼠标":resolvedMouse;
             string headsetName=String.IsNullOrWhiteSpace(pref.HeadsetAlias)?"耳机":pref.HeadsetAlias;
-            if(NativeMousePresent||Current!=null||LastGood!=null)
-                notifier.ObserveDevice("mouse","native:mouse",mouseName,mouse,allowed,pref,muteTracker,now,batch);
-            if(ShowHeadset(Headset,Audio)||(Headset!=null&&Headset.ReceiverPresent))
-                notifier.ObserveDevice("headset","native:headset",headsetName,headset,allowed,pref,muteTracker,now,batch);
+            var wirelessById=new Dictionary<string,WirelessDevice>(StringComparer.Ordinal);
+            foreach(var d in WirelessDevices)if(d!=null&&!String.IsNullOrEmpty(d.Id))wirelessById[d.Id]=d;
+            Func<string,BatteryView> viewByKey=delegate(string key){
+                if(key=="native:mouse")return mouse;
+                if(key=="native:headset")return headset;
+                WirelessDevice wd;
+                return wirelessById.TryGetValue(key,out wd)?ViewWirelessDevice(wd,now):null;
+            };
+            var mergedSecondaryKeys=new HashSet<string>(StringComparer.Ordinal);
+            if(pref.ManualMergedPairs!=null){
+                foreach(var mp in pref.ManualMergedPairs){
+                    if(mp!=null&&!String.IsNullOrEmpty(mp.SecondaryId))mergedSecondaryKeys.Add(mp.SecondaryId);
+                }
+            }
+            Func<string,string,BatteryView,BatteryView> effectiveMergedView=delegate(string key,string label,BatteryView baseView){
+                string partner=DeviceMergeHelper.PartnerId(pref,key);
+                if(String.IsNullOrEmpty(partner))return baseView;
+                return DeviceMergeHelper.SelectBestView(baseView,viewByKey(partner),label);
+            };
+            if((NativeMousePresent||Current!=null||LastGood!=null)&&!mergedSecondaryKeys.Contains("native:mouse"))
+                notifier.ObserveDevice("mouse","native:mouse",mouseName,effectiveMergedView("native:mouse",mouseName,mouse),allowed,pref,muteTracker,now,batch,"mouse","native");
+            if((ShowHeadset(Headset,Audio)||(Headset!=null&&Headset.ReceiverPresent))&&!mergedSecondaryKeys.Contains("native:headset"))
+                notifier.ObserveDevice("headset","native:headset",headsetName,effectiveMergedView("native:headset",headsetName,headset),allowed,pref,muteTracker,now,batch,"headset","native");
+            var observedMergedPrimaries=new HashSet<string>(StringComparer.Ordinal);
             foreach(var device in WirelessDevices) {
                 if(device==null||String.IsNullOrEmpty(device.Id))continue;
-                var view=ViewWirelessDevice(device,now);
+                string canonical=DeviceMergeHelper.CanonicalId(pref,device.Id);
+                if(canonical=="native:mouse"||canonical=="native:headset"){
+                    // Native primary already observed above with merged view.
+                    continue;
+                }
+                if(mergedSecondaryKeys.Contains(device.Id)){
+                    // If primary is absent right now, observe once under canonical primary key so alerts still fire seamlessly.
+                    if(!wirelessById.ContainsKey(canonical)&&observedMergedPrimaries.Add(canonical)){
+                        string priName=pref.DeviceAliases!=null&&pref.DeviceAliases.ContainsKey(canonical)&&!String.IsNullOrWhiteSpace(pref.DeviceAliases[canonical])?pref.DeviceAliases[canonical]:device.Name;
+                        var view=ViewWirelessDevice(device,now);
+                        notifier.ObserveDevice(canonical,canonical,priName,view,allowed,pref,muteTracker,now,batch,device.Kind,device.Provider);
+                    }
+                    continue;
+                }
+                var devView=ViewWirelessDevice(device,now);
                 string name;
                 if(pref.DeviceAliases==null||!pref.DeviceAliases.TryGetValue(device.Id,out name)||String.IsNullOrWhiteSpace(name))name=device.Name;
-                notifier.ObserveDevice(device.Id,device.Id,name,view,allowed,pref,muteTracker,now,batch);
+                devView=effectiveMergedView(device.Id,name,devView);
+                notifier.ObserveDevice(device.Id,device.Id,name,devView,allowed,pref,muteTracker,now,batch,device.Kind,device.Provider);
             }
             if(batch.LowBatteryLatchChanged)try {
                 Directory.CreateDirectory(DeviceSettings.DataDirectory);
@@ -1795,6 +1899,11 @@ namespace AtkBatteryTray {
                 foreach(var device in WirelessDevices)if(lowBattery.IsLatched(device.Id))saved.Append('\n').Append(device.Id).Append("=1");
                 fileWriter.Enqueue(Path.Combine(DeviceSettings.DataDirectory,"low-battery-state.txt"),saved.ToString());
             }catch(IOException ex){SafeDiagnostic.Transition("low_battery_state","save_io:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("low_battery_state","save_auth:"+ex.GetType().Name);}
+
+            if(batch.Items.Count>0){
+                lowBatterySound.TriggerForBatch(batch,pref.LowBatterySoundAlert);
+                gamepadVibration.TriggerForBatch(batch,pref.GamepadVibrationAlert);
+            }
 
             if(batch.CriticalMessages.Count>0) {
                 string text=String.Join(" · ",batch.CriticalMessages.ToArray());
@@ -2880,6 +2989,8 @@ namespace AtkBatteryTray {
             if(desktopWidget!=null)desktopWidget.Dispose();
             if(localApi!=null)localApi.Dispose();
             if(taskbarOverlay!=null)taskbarOverlay.Dispose();
+            gamepadVibration.Dispose();
+            lowBatterySound.Dispose();
             if(devicePackChecks!=null)devicePackChecks.Dispose();
             if(updatedPanelRequest!=null)updatedPanelRequest.Dispose();
             disposed=true;audioHotkeys.Dispose();if(mouseActivity!=null)mouseActivity.Dispose();activityTimer.Stop();activityTimer.Dispose();activityRefresh.Dispose();refresh.Stop();refresh.Dispose();liveSync.Stop();liveSync.Dispose();deviceDebounce.Stop();deviceDebounce.Dispose();hotplugDebounce.Stop();hotplugDebounce.Dispose();expiryTimer.Dispose();audioDebounce.Dispose();operationTimer.Dispose();if(deviceEvents!=null)deviceEvents.Dispose();if(audioEvents!=null){var listener=audioEvents;ThreadPool.QueueUserWorkItem(delegate{listener.Dispose();});}tray.Visible=false;

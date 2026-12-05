@@ -6,6 +6,7 @@ using AtkBattery;
 namespace AtkBatteryTray {
     internal sealed class WirelessCard {
         internal string Id,Name,Kind,Subtitle;
+        internal string MergedPartnerId,MergedPartnerName;
         internal BatteryView Battery;
         internal WirelessDevice Device;
         internal bool NativeMouse,NativeHeadset,AudioOnly,Hidden;
@@ -171,6 +172,7 @@ namespace AtkBatteryTray {
                 var audio=UiState.AudioCard(owner.Audio,pref,owner.Headset,owner.WirelessDevices);
                 if(audio!=null)layout.All.Add(new WirelessCard {Id="native:audio",Name=audio.Title??"耳机",Kind=audio.Kind??"headset",Subtitle=audio.Subtitle,AudioOnly=true});
             }
+            ApplyManualMerges(layout.All, pref);
             var hidden=new HashSet<string>(pref.HiddenDeviceIds,StringComparer.Ordinal);
             if(includeHidden)foreach(string id in pref.HiddenDeviceIds)if(!layout.All.Exists(delegate(WirelessCard card){return card.Id==id;})) {
                 bool isAudio=id=="native:audio";
@@ -191,6 +193,51 @@ namespace AtkBatteryTray {
                 card.Top=y;layout.Cards.Add(card);y+=card.Height+VisualDesign.DeviceGap;end++;
             }
             layout.End=end;layout.VolumeTop=Math.Max(0,y);layout.Footer=layout.VolumeRect.Bottom+VisualDesign.MainFooterGap;return layout;
+        }
+        internal static void ApplyManualMerges(List<WirelessCard> cards, AudioBindings pref) {
+            if(cards==null||cards.Count==0||pref==null||pref.ManualMergedPairs==null||pref.ManualMergedPairs.Count==0)return;
+            for(int p=0;p<pref.ManualMergedPairs.Count;p++) {
+                var pair=pref.ManualMergedPairs[p];
+                if(pair==null||String.IsNullOrEmpty(pair.PrimaryId)||String.IsNullOrEmpty(pair.SecondaryId)||String.Equals(pair.PrimaryId,pair.SecondaryId,StringComparison.Ordinal))continue;
+                int priIdx=-1, secIdx=-1;
+                for(int i=0;i<cards.Count;i++) {
+                    var c=cards[i];
+                    if(c==null||c.AudioOnly)continue;
+                    if(priIdx<0&&String.Equals(c.Id,pair.PrimaryId,StringComparison.Ordinal))priIdx=i;
+                    else if(secIdx<0&&String.Equals(c.Id,pair.SecondaryId,StringComparison.Ordinal))secIdx=i;
+                }
+                if(priIdx>=0&&secIdx>=0&&priIdx!=secIdx) {
+                    var pri=cards[priIdx];
+                    var sec=cards[secIdx];
+                    var best=DeviceMergeHelper.SelectBestView(pri.Battery,sec.Battery,pri.Name);
+                    pri.Battery=best;
+                    pri.MergedPartnerId=sec.Id;
+                    pri.MergedPartnerName=String.IsNullOrWhiteSpace(sec.Name)?pair.SecondaryName:sec.Name;
+                    if(pri.Device==null&&sec.Device!=null)pri.Device=sec.Device;
+                    string tag="双连接已合并";
+                    pri.Subtitle=String.IsNullOrEmpty(pri.Subtitle)?tag:(tag+" · "+pri.Subtitle);
+                    cards.RemoveAt(secIdx);
+                } else if(priIdx>=0) {
+                    var pri=cards[priIdx];
+                    pri.MergedPartnerId=pair.SecondaryId;
+                    pri.MergedPartnerName=String.IsNullOrWhiteSpace(pair.SecondaryName)?pair.SecondaryId:pair.SecondaryName;
+                } else if(secIdx>=0) {
+                    // Primary connection is offline/absent while secondary connection is present: project under PrimaryId so history/alerts/order stay unified!
+                    var sec=cards[secIdx];
+                    string alias;
+                    string priName=pair.PrimaryId=="native:mouse"?pref.MouseAlias
+                        :(pair.PrimaryId=="native:headset"?pref.HeadsetAlias
+                        :(pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(pair.PrimaryId,out alias)&&!String.IsNullOrWhiteSpace(alias)?alias
+                        :(!String.IsNullOrWhiteSpace(pair.PrimaryName)?pair.PrimaryName:sec.Name)));
+                    sec.Id=pair.PrimaryId;
+                    sec.Name=priName;
+                    if(sec.Battery!=null)sec.Battery=DeviceMergeHelper.SelectBestView(null,sec.Battery,priName);
+                    sec.MergedPartnerId=pair.SecondaryId;
+                    sec.MergedPartnerName=String.IsNullOrWhiteSpace(pair.SecondaryName)?pair.SecondaryId:pair.SecondaryName;
+                    string tag="双连接已合并";
+                    sec.Subtitle=String.IsNullOrEmpty(sec.Subtitle)?tag:(tag+" · "+sec.Subtitle);
+                }
+            }
         }
         internal static string EmptyReason(TrayContext owner,bool allHidden) {
             if(allHidden)return "设备已隐藏，可在设备管理中恢复";

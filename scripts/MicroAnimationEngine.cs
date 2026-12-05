@@ -303,22 +303,28 @@ namespace AtkBatteryTray {
             };
         }
 
-        internal static float ComputeContinuousPillWidth(IList<MicroAnimSlot> slots, string style, bool showIcons) {
+        internal static float ComputeContinuousPillWidth(IList<MicroAnimSlot> slots, string style, bool showIcons, string layoutMode = "standard") {
             string s = NormalizeStyle(style);
-            float itemBaseW = showIcons
-                ? (s == "ring" ? 66f : (s == "matrix" ? 72f : 68f))
-                : (s == "matrix" ? 50f : 48f);
-            float hGap = 6f;
-            float padX = s == "ring" ? 11f : 9f;
+            string lm = layoutMode ?? "standard";
+            bool stacked = String.Equals(lm, "stacked", StringComparison.OrdinalIgnoreCase);
+            bool ringCompact = String.Equals(lm, "ring_compact", StringComparison.OrdinalIgnoreCase);
+            float itemBaseW = ringCompact ? 28f
+                : (stacked ? 34f
+                : (showIcons
+                    ? (s == "ring" ? 66f : (s == "matrix" ? 72f : 68f))
+                    : (s == "matrix" ? 50f : 48f)));
+            float hGap = ringCompact ? 3f : (stacked ? 4f : 6f);
+            float padX = ringCompact ? 5f : (stacked ? 6f : (s == "ring" ? 11f : 9f));
             float weightSum = 0f;
             if (slots != null) {
                 for (int i = 0; i < slots.Count; i++) {
                     if (slots[i] != null && slots[i].Weight > 0.002f) weightSum += slots[i].Weight;
                 }
             }
-            if (weightSum <= 0.002f) return showIcons ? 82f : 64f;
+            float minEmpty = ringCompact ? 42f : (stacked ? 48f : (showIcons ? 82f : 64f));
+            if (weightSum <= 0.002f) return minEmpty;
             float continuousGaps = Math.Max(0f, weightSum - Math.Min(1f, weightSum)) * hGap;
-            return Math.Max(showIcons ? 82f : 64f, padX * 2f + weightSum * itemBaseW + continuousGaps);
+            return Math.Max(minEmpty, padX * 2f + weightSum * itemBaseW + continuousGaps);
         }
 
         // Pure flat precision surface: zero shadows, zero glows; pixel-snapped when settled.
@@ -546,7 +552,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal void ResetImmediate(IList<TaskbarOverlayRenderer.Item> items, string style, bool showIcons) {
+        internal void ResetImmediate(IList<TaskbarOverlayRenderer.Item> items, string style, bool showIcons, string layoutMode = "standard") {
             slots.Clear();
             activeEvent = MicroAnimEventType.None;
             activeTargetId = null;
@@ -572,15 +578,15 @@ namespace AtkBatteryTray {
                     });
                 }
             }
-            pillWidthCur = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons);
+            pillWidthCur = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons, layoutMode);
             pillWidthVel = 0f;
             initialized = slots.Count > 0;
         }
 
-        internal void SyncItems(IList<TaskbarOverlayRenderer.Item> items, string style, bool showIcons, bool animate, double nowMs, string firstAdaptedId = null) {
+        internal void SyncItems(IList<TaskbarOverlayRenderer.Item> items, string style, bool showIcons, bool animate, double nowMs, string firstAdaptedId = null, string layoutMode = "standard") {
             if (!initialized || !animate) {
                 bool hadEmptyStartup = !initialized && (items == null || items.Count == 0);
-                ResetImmediate(items, style, showIcons);
+                ResetImmediate(items, style, showIcons, layoutMode);
                 if (!hadEmptyStartup && animate && initialized && !String.IsNullOrEmpty(firstAdaptedId)) {
                     TriggerEvent(MicroAnimEventType.FirstAdapt, firstAdaptedId, nowMs);
                 }
@@ -668,7 +674,7 @@ namespace AtkBatteryTray {
             activeDurationMs = type == MicroAnimEventType.Charge ? 2800.0 : 2500.0;
         }
 
-        internal void Step(float dtSeconds, double nowMs, string style, bool showIcons, out float spotProgress, out float eventT) {
+        internal void Step(float dtSeconds, double nowMs, string style, bool showIcons, out float spotProgress, out float eventT, string layoutMode = "standard") {
             float dt = Math.Max(0.001f, Math.Min(0.032f, dtSeconds));
             float smoothTime = MicroAnimationEngine.SmoothTimeForStyle(style);
             spotProgress = 0f;
@@ -699,7 +705,7 @@ namespace AtkBatteryTray {
                 }
             }
 
-            float normalW = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons);
+            float normalW = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons, layoutMode);
             float spotW = activeEvent == MicroAnimEventType.FirstAdapt ? 236f : (activeEvent == MicroAnimEventType.FullCharge ? 210f : 216f);
             float targetW2 = activeEvent != MicroAnimEventType.None ? normalW + (spotW - normalW) * spotProgress : normalW;
             if (pillWidthCur <= 0f) pillWidthCur = targetW2;
@@ -719,7 +725,8 @@ namespace AtkBatteryTray {
             float spotP,
             float eventT,
             string customBgHex = null,
-            string customTextHex = null) {
+            string customTextHex = null,
+            string layoutMode = "standard") {
             string s = MicroAnimationEngine.NormalizeStyle(style);
             string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticMode);
             SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
@@ -758,11 +765,15 @@ namespace AtkBatteryTray {
                 float normalSlideY = (1f - normalLayerAlpha) * 2.5f;
                 float spotSlideY = (1f - spotLayerAlpha) * -2.5f;
 
-                float itemBaseW = showIcons
-                    ? (s == "ring" ? 66f : (s == "matrix" ? 72f : 68f))
-                    : (s == "matrix" ? 50f : 48f);
-                float hGap = 6f;
-                float padX = s == "ring" ? 11f : 9f;
+                bool isStacked = String.Equals(layoutMode, "stacked", StringComparison.OrdinalIgnoreCase);
+                bool isRingCompact = String.Equals(layoutMode, "ring_compact", StringComparison.OrdinalIgnoreCase);
+                float itemBaseW = isRingCompact ? 28f
+                    : (isStacked ? 34f
+                    : (showIcons
+                        ? (s == "ring" ? 66f : (s == "matrix" ? 72f : 68f))
+                        : (s == "matrix" ? 50f : 48f)));
+                float hGap = isRingCompact ? 3f : (isStacked ? 4f : 6f);
+                float padX = isRingCompact ? 5f : (isStacked ? 6f : (s == "ring" ? 11f : 9f));
 
                 // LAYER A: Normal multi-device strip (zero font-scale jitter, continuous gap weighting)
                 if (normalLayerAlpha > 0.005f) {
@@ -794,7 +805,37 @@ namespace AtkBatteryTray {
                             CompactRenderer.Fill(g, new RectangleF(cursorX, topY + 3f, Math.Max(4f, slotW), Math.Max(4f, bounds.Height - 6f)), pCol, Math.Max(2f, rad - 2f));
                         }
 
-                        if (s == "ring") {
+                        if (isRingCompact) {
+                            float rCx = cursorX + itemBaseW / 2f;
+                            MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 10.0f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                            string shortPct = isSleeping ? "—" : (d.Percent.HasValue ? d.Percent.Value.ToString() : "--");
+                            if (isCharging) {
+                                MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 8.2f, chInk, slotAlpha);
+                            } else {
+                                CompactRenderer.DrawLabel(g, shortPct, new RectangleF(cursorX, topY, itemBaseW, bounds.Height), shortPct.Length >= 3 ? 7.8f : 8.8f, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
+                            }
+                        } else if (isStacked) {
+                            // Vertical narrow layout: icon above percentage (~half horizontal width).
+                            float iconSize = 11.5f;
+                            float iconX = cursorX + (itemBaseW - iconSize) / 2f;
+                            if (showIcons) {
+                                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(iconX, topY + 2f, iconSize, iconSize), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                if (isCharging) {
+                                    MicroAnimationEngine.DrawFlatBolt(g, Math.Min(cursorX + itemBaseW - 4f, iconX + iconSize + 1.5f), topY + 6f, 6.5f, chInk, slotAlpha);
+                                }
+                            } else if (isCharging) {
+                                MicroAnimationEngine.DrawFlatBolt(g, cursorX + itemBaseW / 2f, topY + 6.5f, 7.2f, chInk, slotAlpha);
+                            }
+                            float lblTop = showIcons ? (topY + 13f) : (topY + 8f);
+                            float lblH = showIcons ? 13f : 15f;
+                            float stackedFont = isSleeping ? 8.8f : (pctStr.Length >= 4 ? 8.6f : 9.6f);
+                            var txtRect = new RectangleF(cursorX, lblTop, itemBaseW, lblH);
+                            if (blend.NeedsTextScrim) {
+                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 0.8f, txtRect.Width, txtRect.Height), stackedFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center);
+                            }
+                            CompactRenderer.DrawLabel(g, pctStr, txtRect, stackedFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
+                            MicroAnimationEngine.DrawFlatBarWithMotes(g, cursorX + 3f, topY + bounds.Height - 3.2f, Math.Max(10f, itemBaseW - 6f), 1.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                        } else if (s == "ring") {
                             if (showIcons) {
                                 float rCx = cursorX + 11.5f;
                                 MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 8.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
@@ -850,7 +891,37 @@ namespace AtkBatteryTray {
                             float sx = cursorX + slotW + sepGap / 2f;
                             Color divCol = MicroAnimationEngine.WithAlpha(pal.Divider, normalLayerAlpha * pairWeight);
                             if (divCol.A > 0) {
-                                if (s == "ring") {
+                                if (isRingCompact) {
+                            float rCx = cursorX + itemBaseW / 2f;
+                            MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 10.0f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                            string shortPct = isSleeping ? "—" : (d.Percent.HasValue ? d.Percent.Value.ToString() : "--");
+                            if (isCharging) {
+                                MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 8.2f, chInk, slotAlpha);
+                            } else {
+                                CompactRenderer.DrawLabel(g, shortPct, new RectangleF(cursorX, topY, itemBaseW, bounds.Height), shortPct.Length >= 3 ? 7.8f : 8.8f, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
+                            }
+                        } else if (isStacked) {
+                            // Vertical narrow layout: icon above percentage (~half horizontal width).
+                            float iconSize = 11.5f;
+                            float iconX = cursorX + (itemBaseW - iconSize) / 2f;
+                            if (showIcons) {
+                                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(iconX, topY + 2f, iconSize, iconSize), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha));
+                                if (isCharging) {
+                                    MicroAnimationEngine.DrawFlatBolt(g, Math.Min(cursorX + itemBaseW - 4f, iconX + iconSize + 1.5f), topY + 6f, 6.5f, chInk, slotAlpha);
+                                }
+                            } else if (isCharging) {
+                                MicroAnimationEngine.DrawFlatBolt(g, cursorX + itemBaseW / 2f, topY + 6.5f, 7.2f, chInk, slotAlpha);
+                            }
+                            float lblTop = showIcons ? (topY + 13f) : (topY + 8f);
+                            float lblH = showIcons ? 13f : 15f;
+                            float stackedFont = isSleeping ? 8.8f : (pctStr.Length >= 4 ? 8.6f : 9.6f);
+                            var txtRect = new RectangleF(cursorX, lblTop, itemBaseW, lblH);
+                            if (blend.NeedsTextScrim) {
+                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 0.8f, txtRect.Width, txtRect.Height), stackedFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center);
+                            }
+                            CompactRenderer.DrawLabel(g, pctStr, txtRect, stackedFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
+                            MicroAnimationEngine.DrawFlatBarWithMotes(g, cursorX + 3f, topY + bounds.Height - 3.2f, Math.Max(10f, itemBaseW - 6f), 1.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                        } else if (s == "ring") {
                                     using (var br = new SolidBrush(divCol)) g.FillEllipse(br, sx - 1.15f, cy - 1.15f, 2.3f, 2.3f);
                                 } else {
                                     float lineX = settled ? (float)Math.Round(sx) + 0.5f : sx;

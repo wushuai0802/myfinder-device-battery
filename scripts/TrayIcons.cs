@@ -148,7 +148,7 @@ namespace AtkBatteryTray {
             return HasClickableWidget(pref)||taskbar;
         }
         internal static bool IsTaskbarSafeToHideTray(string statusCode){
-            return statusCode=="ready"||statusCode=="ready_avoided"||statusCode=="fullscreen_hidden";
+            return statusCode=="ready"||statusCode=="ready_avoided"||statusCode=="ready_crowded_stacked"||statusCode=="ready_crowded_compact"||statusCode=="fullscreen_hidden";
         }
         internal static bool ShouldShowTrayIcon(AudioBindings pref,string taskbarStatusCode){
             if(pref==null||!pref.HideTrayIcon)return true;
