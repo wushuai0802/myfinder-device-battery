@@ -1664,9 +1664,11 @@ class BatteryEngine:
             if not result["success"]:
                 old = self.previous.get(device_id, {}).get("dpi") if isinstance(device_id, str) else None
                 if old:
-                    keep_usable = result["error"] in ("dpi_out_of_range", "dpi_device_readonly")
+                    keep_usable = result["error"] in ("dpi_out_of_range", "dpi_device_readonly") and old.get("error") is None
                     if keep_usable:
-                        stale = dict(old, error=result["error"])
+                        stale = dict(old)
+                        if result["error"] == "dpi_device_readonly":
+                            stale["canEditValue"] = False
                     else:
                         stale = dict(old, canSet=False, canEditValue=False, targetToken=None, error=result["error"])
                     if result["outcomeUnknown"]:

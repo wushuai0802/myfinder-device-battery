@@ -169,6 +169,15 @@ foreach($document in @('compatibility.md','verification.md','cherry-mx2-pro.md',
         Copy-Item -LiteralPath (Join-Path $root ('docs\'+$document)) -Destination (Join-Path $stage ('docs\'+$document))
     }
 }
+$langSource=Join-Path $root 'lang'
+if(Test-Path -LiteralPath $langSource -PathType Container){
+    $langFiles=@(Get-ChildItem -LiteralPath $langSource -Filter '*.lang' -File)
+    if($langFiles.Count -gt 0){
+        $stageLang=Join-Path $stage 'lang'
+        New-Item -ItemType Directory -Path $stageLang -Force | Out-Null
+        foreach($lf in $langFiles){Copy-Item -LiteralPath $lf.FullName -Destination (Join-Path $stageLang $lf.Name)}
+    }
+}
 if(-not $SkipRuntimeSlim){Optimize-DeviceBatteryStagedRuntime $stage}
 Write-DeviceBatteryProviderCount $stage
 # Hash release.json only after adding the engine-derived count.

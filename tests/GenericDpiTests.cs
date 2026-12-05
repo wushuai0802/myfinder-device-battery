@@ -178,6 +178,7 @@ static class GenericDpiTests {
                     int dpi=(int)Number(line,"dpi");string id=Text(line,"deviceId"),submitted=Text(line,"targetToken");if(id==IdA)a=dpi;else b=dpi;
                     bool unknown=mode.StartsWith("unknown");result="{\"deviceId\":"+Q(id)+",\"targetToken\":"+Q(submitted)+",\"requestedDpi\":"+dpi+",\"confirmedDpi\":"+dpi+",\"success\":"+(!unknown).ToString().ToLower()+",\"outcomeUnknown\":"+unknown.ToString().ToLower()+",\"error\":"+(unknown?"\"outcome_unknown\"":"null")+",\"checkedAtUtc\":"+Q(DateTime.UtcNow.ToString("o"))+"}";
                     if(mode.StartsWith("bad-token"))token=TokenB;if(mode.StartsWith("bad-provider"))provider="other";if(mode.StartsWith("bad-kind"))kind="keyboard";if(mode.StartsWith("bad-cap")||unknown)canSet=false;if(mode.StartsWith("bad-stage"))stages="400,1600";
+                    if(mode.StartsWith("value-mode-rotate")){token=TokenB;stages="400,"+dpi+",1600";}
                 }
                 string devices=Device(IdA,token,a,canSet,provider,kind,stages)+","+Device(IdB,TokenB,b);
                 if(mode.StartsWith("compx")){
@@ -241,6 +242,17 @@ static class GenericDpiTests {
             Check(!worker.SetDpi(IdA,TokenA,25000,400,"value",0).DpiResult.Success&&WriteCount(folder)==0,"out-of-range value write rejected before dispatch");
             var res=worker.SetDpi(IdA,TokenA,1850,400,"value",1);
             Check(res.DpiResult.Success&&res.DpiResult.ConfirmedDpi==1850&&res.Devices[0].Dpi.Current==1850&&WriteCount(folder)==1,"Contract A mode=value write succeeds with confirmed readback");
+        }
+        // 5. Value-mode token rotation (onboard stages change -> new targetToken -> lease rotates cleanly)
+        string rotFolder=MakeWorker(root,"value-mode-rotate");
+        using(var worker=new GenericBatteryWorker(rotFolder,false,2000)){
+            var init=worker.Poll();
+            Check(init.Devices[0].Dpi.TargetToken==TokenA&&init.Devices[0].Dpi.CanEditValue,"value-mode-rotate starts with TokenA");
+            var res=worker.SetDpi(IdA,TokenA,1850,400,"value",1);
+            Check(res.DpiResult.Success&&res.DpiResult.TargetToken==TokenA&&res.Devices[0].Dpi.TargetToken==TokenB&&res.Devices[0].Dpi.Current==1850&&WriteCount(rotFolder)==1,"value-mode edit accepts rotated valid device targetToken without killing engine");
+            Check(!worker.SetDpi(IdA,TokenA,1600,1850,"stage",null).DpiResult.Success&&WriteCount(rotFolder)==1,"stale TokenA is rejected after rotation");
+            var followUp=worker.SetDpi(IdA,TokenB,1600,1850,"stage",null);
+            Check(followUp.DpiResult.Success&&followUp.Devices[0].Dpi.Current==1600&&WriteCount(rotFolder)==2,"subsequent stage switch succeeds using newly rotated TokenB lease");
         }
     }
     [STAThread] static int Main(string[] args){
