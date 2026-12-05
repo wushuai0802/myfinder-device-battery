@@ -34,6 +34,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -217,7 +218,7 @@ class AtkAxeGamepadProvider(Provider):
             query = QUERIES[attempt % len(QUERIES)]
             dev = None
             try:
-                dev = hid.device()
+                dev = hid_guard.open_device(self.name, allowed_paths=(path,))
                 dev.open_path(path)
                 # Drop queued reports from an earlier query before sending.
                 # The vendor collection is quiet, but bound the drain so a
@@ -250,7 +251,7 @@ class AtkAxeGamepadProvider(Provider):
                     level = _decode(library, payload)
                     if level is not None:
                         return level
-            except OSError:
+            except (OSError, RuntimeError):
                 self._diag.append("ATK AXE gamepad HID open/write/read failed")
             finally:
                 if dev is not None:
