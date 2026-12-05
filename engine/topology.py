@@ -862,6 +862,8 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3554, 0xF5A2, 0xFF02, 0x0002),
                     (0x3554, 0xF5D5, 0xFF02, 0x0002),
                     (0x3554, 0xFB2A, 0xFF02, 0x0002),
+                    (0x35BB, 0xD3FB, 0xFF02, 0x0002),
+                    (0x35BB, 0xD017, 0xFF02, 0x0002),
                     (0x391D, 0x1005, 0xFF02, 0x0002),
                     (0x391D, 0x102D, 0xFF02, 0x0002),
                     (0x391D, 0x1039, 0xFF02, 0x0002),
@@ -899,6 +901,8 @@ def discover(paths, excluded=(), *, full=False):
                         (0x3554, 0xF5A2),
                         (0x3554, 0xF5D5),
                         (0x3554, 0xFB2A),
+                        (0x35BB, 0xD3FB),
+                        (0x35BB, 0xD017),
                         (0x391D, 0x1005), (0x391D, 0x102D), (0x391D, 0x1039), (0x391D, 0x1A03), (0x391D, 0x1A05), (0x391D, 0x1A1A),
                         (0x391D, 0x1A2F), (0x391D, 0x1A30), (0x391D, 0x1A31), (0x391D, 0x1A32)):
                     # The alternate 1018 collection is useful only at 4D/64.
@@ -995,7 +999,7 @@ def discover(paths, excluded=(), *, full=False):
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))
                 caps_complete = bool(info["input_report_sizes"])
-            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1221, 0x1205, 0x4405):
+            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1200, 0x1205, 0x1214, 0x1221, 0x1244, 0x4405):
                 # Rapoo VT9 PRO read-only status (Feature 0x2A on FF0B:0104)
                 # and passive fallback (Input 0xBB on FF00:000E); zero writes.
                 if (caps.page, caps.usage) == (0xFF0B, 0x0104):
@@ -1186,7 +1190,7 @@ def discover(paths, excluded=(), *, full=False):
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info[k] is not None for k in ("input_report_sizes", "output_report_sizes"))
             if (caps_complete and attrs.vendor == 0x35BB
-                    and attrs.product in (0xA00B, 0xA226, 0xA228, 0xA23F, 0xA211, 0xA229, 0xA23E)
+                    and attrs.product in (0xA00B, 0xA217, 0xA226, 0xA228, 0xA22B, 0xA22C, 0xA22D, 0xA23F, 0xA211, 0xA229, 0xA23E)
                     and (caps.page, caps.usage) == (0xFF02, 0x0002)):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
@@ -1472,7 +1476,10 @@ def discover(paths, excluded=(), *, full=False):
             if (caps_complete and info.get("feature_report_sizes") is None
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
                         (0x260D, 0x1131, 0x000C, 0x0001),
-                        (0x260D, 0x0037, 0x000C, 0x0001))
+                        (0x260D, 0x1148, 0x000C, 0x0001),
+                        (0x260D, 0x0037, 0x000C, 0x0001),
+                        (0x260D, 0x0042, 0x000C, 0x0001),
+                        (0x260D, 0x0046, 0x000C, 0x0001))
                     and caps.feature == 65):
                 # Dareu HS/TG dongles (A980/A980Pro 260D:1131 & A98 260D:0037, #1420):
                 # prove 65B Feature report 0x0A / 0x00 on 000C:0001.
@@ -1585,6 +1592,52 @@ def discover(paths, excluded=(), *, full=False):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
+            if (caps_complete and info.get("feature_report_sizes") is None
+                    and attrs.vendor == 0x248D and attrs.product in (0x5B5E, 0x5B5F)
+                    and (caps.page, caps.usage) == (0xFF00, 0x0001)
+                    and caps.feature == 33):
+                # AULA SC580SE (248D:5B5F/5B5E FF00:0001, #1789/#1922): prove Feature 0x0C/33B.
+                from battery_hid import byte_report_sizes
+                info["feature_report_length"] = caps.feature
+                info["feature_report_sizes"] = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                _descriptor_fallback(info, caps, ("feature",))
+                caps_complete = info.get("feature_report_sizes") is not None
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x413D, 0x2104, 0xFF7A, 0x0001)
+                    and caps.input in (64, 65) and caps.output in (64, 65)):
+                # BIGBIG WON controllers (413D:2104 FF7A:0001, #1930): prove unnumbered 64/65B IN/OUT.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and attrs.vendor == 0x3537
+                    and ((attrs.product == 0x1098 and (caps.page, caps.usage) == (0xFF7A, 0x0001) and caps.input == 65 and caps.output == 65)
+                         or (attrs.product in (0x100E, 0x103E, 0x1050) and caps.page == 0xFFA0 and caps.input == 64 and caps.output == 32)
+                         or (attrs.product in (0x0575, 0x100B, 0x1035, 0x10C5, 0x10C6, 0x10B7, 0x10B9, 0x10C7, 0x10C8, 0x10C9, 0x10CA, 0x10CB, 0x10CC, 0x10CD, 0x10CE, 0x10FD, 0x10FE)
+                             and (caps.page, caps.usage) == (0xFFF0, 0x0040) and caps.input >= 64 and caps.output >= 64))):
+                # GameSir gamepads (3537:*): prove FF7A/FFA0/FFF0 IN/OUT report lengths.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and attrs.vendor == 0x04A5 and attrs.product in (0x8008, 0x800A)
+                    and ((caps.page, caps.usage) == (0xFF03, 0x0000) and caps.output == 16
+                         or (caps.page, caps.usage) == (0xFF04, 0x0000) and caps.input == 16)):
+                # BenQ ZOWIE DW/U2 receivers (04A5:800A/8008, #1492/#1621): prove 16B OUT 0x08 / IN 0x09.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                dirs = ("output",) if caps.page == 0xFF03 else ("input",)
+                _descriptor_fallback(info, caps, dirs)
+                caps_complete = all(info.get(d + "_report_sizes") is not None for d in dirs)
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x2D99, 0xE049, 0xFF14, 0x0001)
+                    and caps.input >= 64 and caps.output >= 64):
+                # Edifier Halo Space D1 (2D99:E049 FF14:0001, #1004/#1894): prove 64B OUT 0x2E / IN 0x2F.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
             if caps_complete and info.get("input_report_sizes") is None:
                 # Architecture v2: a declarative family asks for per-report
                 # proof only on its own identities and vendor-page collections.

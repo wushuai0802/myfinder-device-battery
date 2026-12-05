@@ -127,6 +127,13 @@ PROVIDERS = (
     ("atk_mercury", "AtkMercuryProvider"),
     ("vgn_zhou", "VgnZhouProvider"),
     ("incott", "IncottProvider"),
+    ("aula_sc580se", "AulaSc580seProvider"),
+    ("bigbigwon", "BigBigWonProvider"),
+    ("gamesir", "GameSirProvider"),
+    ("zowie", "ZowieProvider"),
+    ("hyperx_flight2", "HyperxFlight2Provider"),
+    ("edifier_audio", "EdifierAudioProvider"),
+    ("sony_inzone_h9", "SonyInzoneH9Provider"),
     ("bluetooth", "BluetoothProvider"),
     ("xinput", "XInputProvider"),
     ("airpods_ble", "AirPodsBleProvider"),
@@ -142,7 +149,7 @@ PROVIDER_VIDS = {
     "aula_f87v2c": (0x38A6, 0x0C45),
     "razer": (0x1532,), "audeze": (0x3329,), "wlmouse": (0x36A7,),
     "mchose": (0x5253, 0x3837, 0xA8A5, 0x2023, 0x0BDA, 0x41E4), "hyperx_alpha2": (0x03F0,),
-    "mchose_headset": (0x291D, 0x3837),
+    "mchose_headset": (0x291D, 0x3837, 0x10D6),
     "atk_headset": (0x373B,),
     "atk_n9_serial": (0x373B,),
     "atk_hechi": (0x373B,),
@@ -182,7 +189,7 @@ PROVIDER_VIDS = {
     "langtu_m8led": (0xB6A4,),
     "leobog_gm3": (0x258A,),
     "aula_sc360se": (0x249A, 0x248A),
-    "pulsar": (0x3554, 0x373B, 0x3770, 0x3710, 0x391D), "jbl": (0x0ECB,),
+    "pulsar": (0x3554, 0x35BB, 0x373B, 0x3770, 0x3710, 0x391D), "jbl": (0x0ECB,),
     "dareu": (0x260D,),
     "dareu_hs": (0x260D,),
     "dareu_headset": (0x260D,),
@@ -209,6 +216,13 @@ PROVIDER_VIDS = {
     "atk_mercury": (0x373B,),
     "vgn_zhou": (0x372E,),
     "incott": (0x093A,),
+    "aula_sc580se": (0x248D,),
+    "bigbigwon": (0x413D,),
+    "gamesir": (0x3537,),
+    "zowie": (0x04A5,),
+    "hyperx_flight2": (0x03F0,),
+    "edifier_audio": (0x2D99, 0x35BB),
+    "sony_inzone_h9": (0x054C,),
 }
 # Architecture v2: declarative families (engine/families) declare their own vendors.
 from families import vendor_ids as _family_vendor_ids  # noqa: E402
@@ -225,7 +239,7 @@ BLUETOOTH_EMPTY_POLL_SECONDS = 300
 AIRPODS_BLE_POLL_SECONDS = 8
 PHONE_LINK_POLL_SECONDS = 12
 SYSTEM_PROVIDERS = frozenset({"bluetooth", "xinput", "airpods_ble", "phone_link"})
-GAMEPAD_PROVIDERS = frozenset({"flydigi", "betop", "sony_gamepad", "nintendo_switch", "eightbitdo", "bluetooth", "xinput"})
+GAMEPAD_PROVIDERS = frozenset({"flydigi", "betop", "bigbigwon", "gamesir", "sony_gamepad", "nintendo_switch", "eightbitdo", "bluetooth", "xinput"})
 # Providers whose per-physical query is gated by recognized_candidate_count()
 # so unrecognised PIDs under a shared vendor ID never spawn empty queries.
 CANDIDATE_GATED_PROVIDERS = frozenset({
@@ -235,6 +249,7 @@ CANDIDATE_GATED_PROVIDERS = frozenset({
     "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard", "atk_n9_serial", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eightbitdo", "atk_mercury", "vgn_zhou", "incott",
+    "aula_sc580se", "bigbigwon", "gamesir", "zowie", "hyperx_flight2", "edifier_audio", "sony_inzone_h9",
 })
 # Automatic polls of a device-scoped reader that keeps finding its device but no
 # reading (asleep, off, out of range) back off: 60, 120, then 300 seconds, so an
@@ -243,9 +258,9 @@ CANDIDATE_GATED_PROVIDERS = frozenset({
 # Passive and system readers send nothing or run their own schedule.
 IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
-IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "dareu_headset", "incott", "standard_hid"}) | SYSTEM_PROVIDERS
+IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "dareu_headset", "incott", "hyperx_flight2", "standard_hid"}) | SYSTEM_PROVIDERS
 NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "atk_mercury", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3", "dareu_hs", "dareu_headset"}
-READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "xinput", "airpods_ble", "phone_link"}
+READER_DIAGNOSTICS = {"families", "betop", "bigbigwon", "gamesir", "sony_inzone", "sony_inzone_h9", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "aula_sc580se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "edifier_audio", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "zowie", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "xinput", "airpods_ble", "phone_link"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
@@ -1176,7 +1191,8 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
                 "inphic", "xiaomi_mouse", "lunafury", "rapoo_vt9", "hyperx_flight_s", "hecate_g5max", "langtu_m8led",
                 "cherry_mw5500", "vgn_kc2", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial",
                 "vaxee", "nuphy_io", "atk_holtek", "nintendo_switch",
-                "dareu_hs", "dareu_headset", "eightbitdo"):
+                "dareu_hs", "dareu_headset", "eightbitdo",
+                "aula_sc580se", "bigbigwon", "gamesir", "zowie", "hyperx_flight2", "sony_inzone_h9"):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
     if name == "mchose_by_keyboard":
@@ -1186,7 +1202,7 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
             and ((d.get("vendor_id"), d.get("product_id")) != (0x05AC, 0x024F)
                  or d.get("product_string") in module.RECEIVER_NAMES)
         })
-    if name in ("mchose_headset", "vgn_beiying", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se", "logitech_f2"):
+    if name in ("mchose_headset", "vgn_beiying", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se", "logitech_f2", "edifier_audio"):
         return len({(d.get("vendor_id"), d.get("product_id")) for d in inventory
                     if (d.get("vendor_id"), d.get("product_id")) in module.PIDS})
     pids = set()
@@ -1537,7 +1553,7 @@ class BatteryEngine:
         self._idle_backoff(reader_key, name, physical, candidate_count, statuses)
         # Passive readers can return history without a new notification.
         # Keep the card, but expose the same idle health as a first silent poll.
-        measured = bool(group) and (name not in ("rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "eweadn_x23", "dareu_headset", "incott") or any(
+        measured = bool(group) and (name not in ("rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "eweadn_x23", "dareu_headset", "incott", "hyperx_flight2") or any(
             s.online and not s.cached and s.level is not None for s in statuses))
         self.health[reader_key] = {"provider": name, "readerId": public_id(reader_key),
                                    "state": "ok" if measured else "unavailable" if physical and candidate_count > 0 else "unsupported" if physical else "no_devices", "deviceCount": len(group),

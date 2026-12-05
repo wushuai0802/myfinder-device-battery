@@ -163,8 +163,12 @@ MPANDA_STRICT_IDS = frozenset((
 AKKO_STRICT_IDS = frozenset((
     (0x3554, 0xFB2A),  # #1419 user hardware verified (Akko Pulse01 8K Receiver, 50% vs official 47%); strict Report 08/17B
 ))
+HECATE_STRICT_IDS = frozenset((
+    (0x35BB, 0xD3FB),  # #681/#925/#1872 HECATE G3M PRO/ULTRA 2.4G receiver (Octans FAM_COMPX + HECATE 1.2.0 HIDUsb.dll); strict Report 08/17B
+    (0x35BB, 0xD017),  # #1894-#1897 HECATE G5M Ultra 2.4G receiver (Octans FAM_COMPX); strict Report 08/17B
+))
 STRICT_REPORT8_PREFIXES = {
-    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in (VGN_Y2_STRICT_IDS | THUNDEROBOT_STRICT_IDS | AULA_STRICT_IDS | MPANDA_STRICT_IDS | AKKO_STRICT_IDS)},
+    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in (VGN_Y2_STRICT_IDS | THUNDEROBOT_STRICT_IDS | AULA_STRICT_IDS | MPANDA_STRICT_IDS | AKKO_STRICT_IDS | HECATE_STRICT_IDS)},
     FB3E_ID: FB3E_KEY_PREFIX,
     FB49_ID: FB49_KEY_PREFIX,
     FB50_ID: FB50_KEY_PREFIX,
@@ -270,6 +274,10 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xFB54: "VGN Y2 Pro Max",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB58: "VGN Dragonfly 3 Master",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
     },
+    0x35BB: {
+        0xD3FB: "HECATE G3M PRO",  # #681/#925/#1872; strict FF02/report-8 17B; C / 待实机验证
+        0xD017: "HECATE G5M Ultra",  # #1894-#1897; strict FF02/report-8 17B; C / 待实机验证
+    },
     0x373B: {
         0x1085: "ATK VXE R1 SE+ (2.4 GHz)",
     },
@@ -297,6 +305,10 @@ PIDS: Dict[int, Dict[int, str]] = {
 
 # Separate from PIDS: that table's listed mice use the legacy CompX protocol.
 NANO_PIDS = {
+    0x35BB: {
+        0xD3FB: "HECATE G3M PRO",  # #681/#925/#1872; strict FF02/report-8 17B; C / 待实机验证
+        0xD017: "HECATE G5M Ultra",  # #1894-#1897; strict FF02/report-8 17B; C / 待实机验证
+    },
     0x373B: {
         0x11DC: "ATK / VXE 8K NANO receiver",
         0x1216: "ATK / VXE NANO receiver",

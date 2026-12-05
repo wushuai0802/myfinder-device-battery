@@ -37,8 +37,11 @@ from .rapoo import (
 
 VID = 0x24AE
 PIDS = {
-    0x1221: "Rapoo VT9 PRO Dual 8K",
+    0x1200: "Rapoo VT9 Air",
     0x1205: "Rapoo VT9 PRO",
+    0x1214: "Rapoo VT9",
+    0x1221: "Rapoo VT9 PRO Dual 8K",
+    0x1244: "Rapoo VT9",
     0x4405: "Rapoo VT9 PRO",
     0x1601: "Rapoo VT9 PRO",
 }
