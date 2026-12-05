@@ -4946,7 +4946,7 @@ namespace AtkBatteryTray {
                 if (it.Battery != null && it.Battery.Fresh) {
                     onlineCount++;
                     if (it.Battery.Charging) chargingCount++;
-                    else if (ThemePalette.IsLow(it.Battery, pref.EffectiveWarningThreshold(it.Key))) lowCount++;
+                    else if (ThemePalette.IsLow(it.Battery, EffectiveWarningThresholdFor(it, pref))) lowCount++;
                 }
             }
             var summaryParts = new List<string> { supported.Count + " 台设备" };
@@ -5016,7 +5016,7 @@ namespace AtkBatteryTray {
                     var spark = owner.GetDeviceHistory(it.Key, 24);
                     string eta = owner.EstimatedRemainingText(it.Key, it.Battery, false);
                     string muteLbl = owner.DeviceMuteLabel(it.Key);
-                    int devThresh = pref.EffectiveWarningThreshold(it.Key);
+                    int devThresh = EffectiveWarningThresholdFor(it, pref);
                     var cardCtrl = new ControlCenterOverviewCard(it, palette, dark, uiScale, devThresh, eta, muteLbl, spark, nowUtc,
                         delegate(ControlCenterDeviceItem clicked) {
                             selectedDeviceKey = clicked.Key;
@@ -5478,7 +5478,7 @@ namespace AtkBatteryTray {
                     }
                     Color symColor = isCharging
                         ? chargeCol
-                        : (isFresh && ThemePalette.IsLow(item.Battery, DeviceSettings.Current.EffectiveWarningThreshold(item.Key))
+                        : (isFresh && ThemePalette.IsLow(item.Battery, EffectiveWarningThresholdFor(item, DeviceSettings.Current))
                             ? ThemePalette.LevelColor(10, dark)
                             : (isOffline ? Color.FromArgb(165, secondary) : (isSelected ? palette.Foreground : ThemePalette.Blend(secondary, palette.Foreground, 110))));
                     CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor);
@@ -5615,10 +5615,20 @@ namespace AtkBatteryTray {
             pickerMenu.Show(anchor, location);
         }
 
+        static int EffectiveWarningThresholdFor(ControlCenterDeviceItem item, AudioBindings pref) {
+            if (item == null || pref == null) return pref == null ? 20 : pref.EffectiveWarningThreshold(null);
+            int threshold = pref.EffectiveWarningThreshold(item.Key);
+            string name = item.Card != null && item.Card.Device != null ? (item.Card.Device.Name ?? "") : (item.Name ?? "");
+            bool coarseGamepad = item.Kind == "gamepad" && ((item.Battery != null && item.Battery.Approximate)
+                || name.IndexOf("战斧", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("ATK", StringComparison.OrdinalIgnoreCase) >= 0);
+            return coarseGamepad ? Math.Max(34, threshold) : threshold;
+        }
+
         Control BuildDeviceDetailCard(ControlCenterDeviceItem item) {
             var card = CreateCard(new Padding(16, 16, 16, 14));
             var pref = DeviceSettings.Current;
-            int effectiveThresh = pref.EffectiveWarningThreshold(item.Key);
+            int effectiveThresh = EffectiveWarningThresholdFor(item, pref);
             bool isFresh = item.Battery != null && item.Battery.Fresh;
             bool isCharging = isFresh && item.Battery.Charging;
             bool isLow = isFresh && !isCharging && ThemePalette.IsLow(item.Battery, effectiveThresh);
@@ -5810,18 +5820,20 @@ namespace AtkBatteryTray {
                 int overrideVal = 0;
                 string normKey = AudioBindings.NormalizeDevicePreferenceKey(item.Key);
                 bool hasOverride = normKey != null && pref.DeviceThresholds != null && pref.DeviceThresholds.TryGetValue(normKey, out overrideVal);
-                int thSel = !hasOverride ? 0 : (overrideVal == 10 ? 1 : overrideVal == 15 ? 2 : overrideVal == 20 ? 3 : 4);
-                var devThSeg = CreateSegmentedChoices(new[] { "跟随全局", "10%", "15%", "20%", "30%" }, thSel, delegate(int idx) {
+                int thSel = !hasOverride ? 0 : (overrideVal == 10 ? 1 : overrideVal == 15 ? 2 : overrideVal == 20 ? 3 : overrideVal == 30 ? 4 : 5);
+                var devThSeg = CreateSegmentedChoices(new[] { "跟随全局", "10%", "15%", "20%", "30%", "34%" }, thSel, delegate(int idx) {
                     UpdatePreference(delegate(AudioBindings p) {
-                        p.SetDeviceWarningThreshold(item.Key, idx == 0 ? (int?)null : (idx == 1 ? 10 : idx == 2 ? 15 : idx == 3 ? 20 : 30));
+                        p.SetDeviceWarningThreshold(item.Key, idx == 0 ? (int?)null : (idx == 1 ? 10 : idx == 2 ? 15 : idx == 3 ? 20 : idx == 4 ? 30 : 34));
                     });
                 });
                 devThSeg.Name = "DeviceThresholdSegments";
-                string threshDesc = hasOverride ? "已单独覆盖阈值" : "跟随全局（" + pref.WarningThreshold + "%）";
+
+                string threshDesc = hasOverride ? "已单独覆盖阈值（" + overrideVal + "%）" : "跟随全局（" + EffectiveWarningThresholdFor(item, pref) + "%）";
                 if (item.Battery != null && item.Battery.SystemProvided) {
                     threshDesc += " · Windows 系统缓存电量暂不触发低电弹窗以防误报";
                 }
                 rows.Add(CreateSettingRow("低电量提醒阈值", threshDesc, devThSeg, true, false, 110));
+
 
                 string muteLbl = owner.DeviceMuteLabel(item.Key);
                 Control muteCtrl;
@@ -7609,6 +7621,14 @@ namespace AtkBatteryTray {
             var openMixerRow = CreateSettingRow("应用音量混音器", "单独调节或静音当前输出设备上正在发声的应用", openMixerBtn, false);
             openMixerRow.Name = "AudioVolumeMixerRow";
             audioRows.Add(openMixerRow);
+
+            var inlineMixerToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "AudioInlineMixerToggle", Checked = pref.InlineAppVolume };
+            inlineMixerToggle.Toggled += delegate {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.InlineAppVolume = inlineMixerToggle.Checked; });
+            };
+            var inlineMixerRow = CreateSettingRow("在主面板常驻应用音量", "开启后，主面板底部直接显示最活跃的 2 个应用滑块；更多应用仍可打开混音器", inlineMixerToggle, true);
+            inlineMixerRow.Name = "AudioInlineMixerRow";
+            audioRows.Add(inlineMixerRow);
 
             string[] autoSwKeys = { "off", "connect", "connect_and_restore" };
             string[] autoSwLabels = { "关闭", "连入切耳机", "连入切换 · 断开切回" };
