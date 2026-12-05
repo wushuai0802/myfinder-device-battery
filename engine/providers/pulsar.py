@@ -177,7 +177,7 @@ _GENERIC_RECEIVER_NAMES = frozenset((
 ATK_HEADSET_PIDS = {0x11CA, 0x11CB, 0x1203, 0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6}
 # Dedicated ATK HECHI mouse (FFA0:0002), HFD keyboard (FF60:0061), and Holtek mouse (FF10:0001) PIDs
 # must never enter the broad CompX FF02:0002 fallback.
-ATK_DEDICATED_PIDS = {0x10F0, 0x10F1, 0x111F, 0x1147, 0x1148, 0x114E, 0x1178, 0x1196}
+ATK_DEDICATED_PIDS = {0x10D8, 0x10F0, 0x10F1, 0x111F, 0x1147, 0x1148, 0x114E, 0x1178, 0x1196}
 
 
 class _HIDP_CAPS(ctypes.Structure):

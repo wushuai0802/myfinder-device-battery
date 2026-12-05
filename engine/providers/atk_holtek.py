@@ -29,6 +29,7 @@ from .base import DeviceStatus, Provider
 
 VID = 0x373B
 PIDS: Dict[int, str] = {
+    0x10D8: "ATK X1",
     0x10F0: "ATK Holtek 1K Receiver",
     0x10F1: "ATK Holtek 8K Receiver",
     0x1178: "ATK 8K Nano Receiver",
@@ -42,7 +43,7 @@ MAX_READS = 32
 DRAIN_LIMIT = 16
 
 _PARENT = re.compile(
-    r"pnp:usb\\vid_373b&pid_(?:10f0|10f1|1178)(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
+    r"pnp:usb\\vid_373b&pid_(?:10d8|10f0|10f1|1178)(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
     re.I,
 )
 

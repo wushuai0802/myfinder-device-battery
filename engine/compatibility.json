@@ -613,13 +613,13 @@
     },
     {
       "provider": "hecate_g5max",
-      "name": "漫步者 HECATE G5 Max 系列（35BB:A00B/A228/A23F/A211/A229/A23E）",
+      "name": "漫步者 HECATE G5 Max / G3 Max 系列（35BB:A00B/A226/A228/A23F/A211/A229/A23E）",
       "kinds": [
         "headset"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/hecate_g5max.py",
-      "matchScope": "仅 35BB:A00B/A228/A23F（无线/底座/V2，报告 0xD0）与 35BB:A211/A229/A23E（有线，报告 0xE0），在 FF02:0002 多集合中凭运行时输入/输出描述符报告 ID 精确消歧唯一控制集合；仅发只读 D0/E0 35 BB 01 00 查询，绝不发送 ED 01 LED 唤醒帧防爆音；C 级待实机验证",
+      "matchScope": "仅 35BB:A00B/A226/A228/A23F（G5 Max/G3 Max 无线/底座/V2，报告 0xD0，含 #1822/#1823/#1956）与 35BB:A211/A229/A23E（有线，报告 0xE0），在 FF02:0002 多集合中凭运行时输入/输出描述符报告 ID 精确消歧唯一控制集合；仅发只读 D0/E0 35 BB 01 00 查询，绝不发送 ED 01 LED 唤醒帧防爆音；C 级待实机验证",
       "reference": "engine/upstream-protocols.md#batch-12-02-batch-2-clean-room-upstream-absorption-battery-hub577c5991-mit"
     },
     {
@@ -1158,13 +1158,13 @@
     },
     {
       "provider": "atk_holtek",
-      "name": "ATK Holtek 平台无线鼠标接收器（373B:10F0/10F1/1178）",
+      "name": "ATK Holtek 平台鼠标/接收器（373B:10D8/10F0/10F1/1178）",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/atk_holtek.py",
-      "matchScope": "仅 373B:10F0/10F1/1178（已从 pulsar 373B 回退排除），要求匹配原生 USB 父设备、唯一 FF10:0001 集合及 Feature 00（9 字节）与 Input 00（≥10 字节）证明；发送一次只读 00 82 Feature 查询，检查 byte[9] 在线位（0 为休眠离线停止）并解析 byte[8] 低 7 位 1..100% 电量与最高位充电状态，C 级待实机验证",
+      "matchScope": "仅 373B:10D8（ATK X1，#1951）/10F0/10F1/1178（均已从 pulsar 373B 回退排除），要求匹配原生 USB 父设备、唯一 FF10:0001 集合及 Feature 00（9 字节）与 Input 00（≥10 字节）证明；发送一次只读 00 82 Feature 查询，检查 byte[9] 在线位（0 为休眠离线停止）并解析 byte[8] 低 7 位 1..100% 电量与最高位充电状态，C 级待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-03-evening-wave-2-device-batch-grade-c-offline-regressions"
     },
     {

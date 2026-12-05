@@ -1186,7 +1186,7 @@ def discover(paths, excluded=(), *, full=False):
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info[k] is not None for k in ("input_report_sizes", "output_report_sizes"))
             if (caps_complete and attrs.vendor == 0x35BB
-                    and attrs.product in (0xA00B, 0xA228, 0xA23F, 0xA211, 0xA229, 0xA23E)
+                    and attrs.product in (0xA00B, 0xA226, 0xA228, 0xA23F, 0xA211, 0xA229, 0xA23E)
                     and (caps.page, caps.usage) == (0xFF02, 0x0002)):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
@@ -1440,7 +1440,7 @@ def discover(paths, excluded=(), *, full=False):
                                  and info.get("output_report_sizes") == {"0": 65})
             if (caps_complete and info.get("feature_report_sizes") is None
                     and attrs.vendor == 0x373B
-                    and attrs.product in (0x10F0, 0x10F1, 0x1178)
+                    and attrs.product in (0x10D8, 0x10F0, 0x10F1, 0x1178)
                     and (caps.page, caps.usage) == (0xFF10, 0x0001)
                     and caps.feature == 9 and caps.input >= 10):
                 # ATK Holtek receivers: prove unnumbered Feature 0 (9B) + Input 0 (>=10B).
