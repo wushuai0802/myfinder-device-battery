@@ -41,6 +41,7 @@ from diagnostics_projection import (
 )
 
 PROVIDERS = (
+    ("acer_okr239", "AcerOkr239Provider"),
     ("asus_azoth", "AsusAzothProvider"), ("mchose_g3v2", "MchoseG3V2Provider"),
     ("eweadn_x23", "EweadnX23Provider"), ("eweadn_x87", "EweadnX87Provider"),
     ("eweadn_x98_8k", "EweadnX98Provider"),
@@ -245,7 +246,7 @@ IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
 IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "dareu_headset", "incott", "standard_hid"}) | SYSTEM_PROVIDERS
 NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "atk_mercury", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3", "dareu_hs", "dareu_headset"}
-READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "xinput", "airpods_ble", "phone_link"}
+READER_DIAGNOSTICS = {"families", "acer_okr239", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "xinput", "airpods_ble", "phone_link"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
@@ -891,7 +892,36 @@ class ExternalChargeSpikeGuard:
 def provider_class(name):
     if name == "standard_hid":
         from standardhid import StandardHidProvider
-        return StandardHidProvider
+        try:
+            from providers.acer_okr239 import AcerOkr239Provider
+        except ImportError:
+            return StandardHidProvider
+
+        class StandardHidWithLocalReaders(StandardHidProvider):
+            """Standard HID reader plus locally installed vendor readers.
+
+            The manager only asks for reader names it ships with, so a locally
+            added vendor protocol has to ride on the universal path it already
+            queries for every physical device. Each vendor reader keeps its own
+            identity proof and returns nothing for other hardware.
+            """
+
+            def poll(self):
+                from hid_guard import guard_hid_context
+                from providers import hidlist as scoped_hidlist
+                statuses = []
+                try:
+                    # Nested policy: the universal reader stays read-only, while
+                    # the local vendor reader writes under its own registered
+                    # name and scope.
+                    with guard_hid_context("acer_okr239", allowed_paths=scoped_hidlist.interface_paths()):
+                        statuses.extend(AcerOkr239Provider().poll())
+                except Exception:
+                    pass
+                statuses.extend(super().poll())
+                return statuses
+
+        return StandardHidWithLocalReaders
     return getattr(importlib.import_module("providers." + name), dict(PROVIDERS)[name])
 
 

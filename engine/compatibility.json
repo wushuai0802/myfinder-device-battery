@@ -73,6 +73,20 @@
   ],
   "readers": [
     {
+      "provider": "acer_okr239",
+      "name": "宏碁 OKR239 无线键鼠套装（2.4G 接收器 / 双有线半边）",
+      "kinds": [
+        "keyboard",
+        "mouse",
+        "device"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/acer_okr239.py",
+      "matchScope": "仅A8A6:3353（2.4G接收器）、A8A6:3351（键盘有线）、A8A6:3352（鼠标有线），MI_02 / FF01:0010，须解析匹配VID/PID的原生pnp:usb父设备与唯一目标集合，并由运行时caps证明输入/输出均为单一无编号65字节报告（ID 0 + 64字节payload）；单次发送只读电量查询00 55 30 A5 0B 2E 01 01 01，接收AA 30 A5 <unit> 01 01 01 <level> <charge>帧；一个请求返回每个已配对单元各一帧，电量取1..100，0或越界视为休眠无读数；第10字节为充电位，2.4G与有线两个通道都有效（键盘插线仍在2.4G回01；鼠标插线后掉出2.4G，状态端点在线单元数由02变01，需从3352读取）；单元号随重新配对与连接方式改变（2026-12-05鼠标6F38→7D38→8C38、有线7B38；键盘952E→962E），鼠标/键盘按持久化的单元号映射区分，卡片标识只用角色（不含physical与单元号），避免换口、重配对、插拔线留下重复卡；无线侧少一个角色时才判定该角色掉线，把有线读数发到同一角色卡片上（名称加“（有线）”），不新增卡片；2026-12-05本机实机读通（鼠标81%、键盘100%充电中，Windows 11 build 26200连续重启复核）",
+      "reference": "engine/upstream-protocols.md#mchose-g3-v2-wireless",
+      "precision": "设备回复的百分比"
+    },
+    {
       "provider": "aula_mouse",
       "name": "狼蛛 AULA V9Pro+ 2.4G 接收器",
       "kinds": [
