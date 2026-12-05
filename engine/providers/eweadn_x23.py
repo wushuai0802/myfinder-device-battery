@@ -23,8 +23,17 @@ from providers.base import DeviceStatus, Provider
 VID = 0x04F3
 PIDS = {0x026F: "EWEADN X23 Pro"}
 PRODUCT = "X23 Pro Receiver"
+# Official LEOBOG GM5 / GM5 Pro WebHID (https://hid-driver.top/leobog/GM5/, #1817)
+# uses the exact same zero-write passive 32B Input Report ID 0x04 (battery at raw[4])
+# on 04F3:026F MI_01 000A:0000 with generic product string "2.4G Wireless Receiver".
+GENERIC_PRODUCT = "2.4G Wireless Receiver"
+PRODUCTS = {
+    PRODUCT: "EWEADN X23 Pro",
+    GENERIC_PRODUCT: "2.4G 无线鼠标（04F3:026F）",
+}
 USB_PARENT = "pnp:usb\\vid_04f3&pid_026f\\"
 HID_PATH = "\\\\?\\hid#vid_04f3&pid_026f&mi_01&col04#"
+GENERIC_HID_PATH = "\\\\?\\hid#vid_04f3&pid_026f&mi_01&col"
 WINDOWS_LENGTH = 32
 READ_WINDOW_MS = 1200
 MAX_READS = 16
@@ -36,11 +45,19 @@ def matches_collection(info):
     path = info.get("path")
     if isinstance(path, bytes):
         path = path.decode("utf-8", errors="replace")
-    return (info.get("vendor_id") == VID and info.get("product_id") in PIDS
-            and info.get("product_string") == PRODUCT and info.get("interface_number") == 1
-            and (info.get("usage_page"), info.get("usage")) == (0x000A, 0)
-            and isinstance(path, str) and path.lower().startswith(HID_PATH)
-            and len(path) > len(HID_PATH))
+    if not isinstance(path, str):
+        return False
+    product = info.get("product_string")
+    if (info.get("vendor_id") != VID or info.get("product_id") not in PIDS
+            or info.get("interface_number") != 1
+            or (info.get("usage_page"), info.get("usage")) != (0x000A, 0)):
+        return False
+    lowered = path.lower()
+    if product == PRODUCT:
+        return lowered.startswith(HID_PATH) and len(path) > len(HID_PATH)
+    if product == GENERIC_PRODUCT:
+        return lowered.startswith(GENERIC_HID_PATH) and len(path) > len(GENERIC_HID_PATH)
+    return False
 
 
 def report_id(info):
@@ -56,7 +73,7 @@ def report_id(info):
     return number if number <= 255 and key == str(number) else None
 
 
-def parse_report(raw, identifier):
+def parse_report(raw, identifier, *, allow_zero=True):
     """Validate one 32-byte native input (31 bytes when unnumbered) and return percent."""
     if identifier is None or not isinstance(raw, (bytes, bytearray, list, tuple)):
         return None
@@ -69,7 +86,8 @@ def parse_report(raw, identifier):
     if (identifier and raw[0] != identifier) or not any(raw):
         return None
     level = raw[4 if identifier else 3]
-    return level if 0 <= level <= 100 else None
+    lo = 0 if allow_zero else 1
+    return level if lo <= level <= 100 else None
 
 
 class EweadnX23Provider(Provider):
@@ -85,6 +103,19 @@ class EweadnX23Provider(Provider):
 
     def _pick(self, infos):
         matches = [info for info in infos if matches_collection(info)]
+        if matches and all(info.get("product_string") == GENERIC_PRODUCT for info in matches):
+            # Shared 04F3:026F receivers (e.g. LEOBOG GM5 Pro #1817) expose two
+            # 000A:0000 collections on MI_01; select strictly the unique collection
+            # whose runtime descriptor proves Input Report ID 0x04 (32 bytes).
+            proven_id4 = [info for info in matches if report_id(info) == 4]
+            if len(proven_id4) == 1:
+                matches = proven_id4
+            elif len(proven_id4) > 1:
+                self._diag.append("X23 Pro MI_01 Col04 000A:0000 missing or ambiguous; not opened")
+                return None
+            elif len(matches) != 1:
+                self._diag.append("X23 Pro 32-byte input report unproven; not opened")
+                return None
         if len(matches) != 1:
             self._diag.append("X23 Pro MI_01 Col04 000A:0000 missing or ambiguous; not opened")
             return None
@@ -94,7 +125,8 @@ class EweadnX23Provider(Provider):
                 or "\\" in physical[len(USB_PARENT):]):
             self._diag.append("X23 Pro USB parent unproven; not opened")
             return None
-        if report_id(info) is None:
+        rid = report_id(info)
+        if rid is None or (info.get("product_string") == GENERIC_PRODUCT and rid != 4):
             self._diag.append("X23 Pro 32-byte input report unproven"
                               + report_proof_summary(info, "input", include_declared=True)
                               + "; not opened")
@@ -109,7 +141,8 @@ class EweadnX23Provider(Provider):
         # hidapi removes that zero byte. The upstream battery field is byte 4.
         length = WINDOWS_LENGTH - (identifier == 0)
         raw = dev.read(length, READ_WINDOW_MS)
-        level = parse_report(raw, identifier)
+        allow_zero = info.get("product_string") != GENERIC_PRODUCT
+        level = parse_report(raw, identifier, allow_zero=allow_zero)
         return (level, False, "") if level is not None else None
 
     def _listen(self, dev, info):
@@ -117,6 +150,7 @@ class EweadnX23Provider(Provider):
         if identifier is None:
             return None
         length = WINDOWS_LENGTH - (identifier == 0)
+        allow_zero = info.get("product_string") != GENERIC_PRODUCT
         deadline = time.monotonic() + READ_WINDOW_MS / 1000.0
         for _ in range(MAX_READS):
             remaining_ms = min(READ_WINDOW_MS, int((deadline - time.monotonic()) * 1000))
@@ -125,7 +159,7 @@ class EweadnX23Provider(Provider):
             raw = dev.read(length, remaining_ms)
             if not raw:
                 break
-            level = parse_report(raw, identifier)
+            level = parse_report(raw, identifier, allow_zero=allow_zero)
             if level is not None:
                 return level
         self._diag.append("X23 Pro opened; no battery push in initial window"
@@ -137,12 +171,13 @@ class EweadnX23Provider(Provider):
         if identifier is None:
             return None
         length = WINDOWS_LENGTH - (identifier == 0)
+        allow_zero = info.get("product_string") != GENERIC_PRODUCT
         newest = None
         for _ in range(MAX_DRAIN):
             raw = dev.read(length, DRAIN_TIMEOUT_MS)
             if not raw:
                 break
-            level = parse_report(raw, identifier)
+            level = parse_report(raw, identifier, allow_zero=allow_zero)
             if level is not None:
                 newest = level
         if newest is None:
@@ -231,7 +266,7 @@ class EweadnX23Provider(Provider):
                 received = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
                 status = DeviceStatus(
                     key=f"{self.name}:{physical}",
-                    name=PIDS[info["product_id"]],
+                    name=PRODUCTS.get(info.get("product_string"), PIDS[info["product_id"]]),
                     level=level,
                     charging=False,
                     online=True,

@@ -5313,3 +5313,26 @@ All new Python readers use `hid_guard.open_device()` or `BatteryHidProvider` wit
   - Passive reader thread (`0x446200` / `0x44625e` / `0x446298`) calls `ReadFile` for 33 bytes (`0x21`), filters `buf[0] == 0x09`, and dispatches `(buf[1]<<24)|(buf[2]<<16)|(buf[3]<<8)|buf[4]` via window message `0x80A`.
   - Handler `0x434610` + paint routine `0x401524`: `buf[2]` is battery percentage (`1..100%`, `0` ignored); `buf[1] == 0x00` selects `battery_fullh.png` (`charging = False`), while `buf[1] == 0x01` selects `battery_chargingh.png` (`charging = True`).
 - Implemented zero-write `IncottProvider` (`engine/providers/incott.py`) enforced by `hid_guard.PASSIVE_READ_ONLY_PROVIDERS` and `check_code_hygiene.PASSIVE_READ_ONLY_PROVIDERS`. Strictly gated on `"incott" in product_string.casefold()` (so shared PixArt `093A:522C` devices from other brands are completely excluded from candidates, queries, and `known_ids.py` auto-triage) and runtime descriptor proof of Input Report `0x09` == 33 bytes.
+
+
+## 2026-12-05 v1.4.3-beta.2 wave 1 (morning triage fixes & WebHID adaptations)
+
+### AOC GKM100 (`1A2C:8FFF`, `#1678`, 用户实机验证 — grade C)
+- User hardware probe on `1A2C:8FFF` (`Shinetek Technology`, `FF02:0002`, 65B unnumbered) confirmed `00 AA 55 CC 33 0E` returns `AA 55 CC 33 FD <percent@5> 01 ...` with monotonic drops `0x64 -> 0x63 -> 0x62` (100% -> 99% -> 98%). Updated `engine/families/builtin/langtu_keyboard.json` with `variants` accepting `at4 == 0x0E` (LANGTU) or `at4 == 0xFD` (AOC GKM100), keeping `at5 == 0x00` asleep and `charging_known = False`.
+
+### 京造 JZ990 Pro V2 (`0C45:FEF9`, `#1755`, 用户实机验证 — grade C)
+- User hardware probe on `0C45:FEF9` (`"JZ990 Pro"`, `FF60:0061`, 65B unnumbered) confirmed exact NUT75 query `00 AA 10 30 00 00 00 01` returns `55 10 30 00 ... payload[25]=87` (87%, matching keyboard). Added `"JZ990 Pro": "京造 JZ990 Pro"` to `engine/providers/weikav_nut75.py`, `engine/topology.py`, and `engine/server.py` (keeping shared `0C45:FEF9` strictly product-name gated so non-NUT75 receivers like `#1780` X87 V2 are never probed with NUT75 frames).
+
+### ASTRO A50 Gen 4 (`9886:002C`, `#343`, 用户实机验证 — grade C)
+- User `@Plaudern` verified on hardware (base `40372.40` / headset `39964.43`: 83% & 84% charging, 87% discharging) that `parse_gen4_battery()` decodes bit 7 accurately. Enabled `charging_known=True` in `engine/providers/astro.py`.
+
+### Ausdom 阿斯盾 G02–G04 & M05–M06 (`363C:FF9B` et al., `#1819`, grade C)
+- Verified directly from live official WebHID bundle `https://ausdomhub.com/assets/device-mKHbf-2L.js`: 23 Ausdom `363C` wired/dongle PIDs (`EA00/EA01/EA03`, `FD01..FD0A`, `FF92..FF9F`, including `#1819` `363C:FF9B` G04 Pro Dongle) on `FFA0:0002` use identical Report `0x0B` `[19, 0, 0]` (`0B 13 00`) and identical reply offsets (`e[17]=raw[18]` power, `e[16]=raw[17]` charging, `e[19]=raw[20]` wireless_connected) as `engine/families/builtin/ajazz_aj200.json`. Added all 23 PIDs to `ajazz_aj200.json`.
+
+### LEOBOG GM5 / GM5 Pro (`04F3:026F`, `#1817`, zero-write passive — grade C)
+- Verified directly from live official WebHID bundle `https://hid-driver.top/leobog/GM5/assets/index-CkTp_iOQ.js`: `04F3:026F` (`2.4G`) reports `batteryLevel` at payload byte 3 (`raw[4]` with Report ID `0x04`) via passive `oninputreport` on `000A:0000`, identical to `engine/providers/eweadn_x23.py`. Extended `eweadn_x23.py` to accept `"2.4G Wireless Receiver"` strictly on the unique `MI_01` `000A:0000` collection whose runtime descriptor proves Report ID `0x04` (32 bytes), rejecting `0%` asleep frames, zero writes.
+
+### Diagnostics & Hardening (`#1842`/`#1843`/`#1821`, `#1753`, `#912`)
+- `engine/providers/aula_sc360se.py`: appended privacy-safe `report_proof_summary(info, "input", include_declared=True)` on unproven `249A/248A` collections so field diagnostics expose the exact descriptor proof error.
+- `engine/providers/mchose.py`: tightened `parse_g7` charging check from `bool(r[9])` to `r[9] == 1` to prevent non-1 status bytes from triggering false charging (`#1753`).
+- `engine/compatibility.json`: recorded user hardware validation (`#912`) on `am_infinity_97`.

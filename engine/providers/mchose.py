@@ -357,7 +357,9 @@ def parse_g7(resp, *, allow_f0: bool = False) -> Optional[Tuple[int, bool]]:
     level = r[G7_LEVEL_BYTE]
     if level > 100:
         return None
-    return level, bool(r[G7_CHARGE_BYTE])
+    # Documented G7 capture (#8) uses 0x00=not charging and 0x01=charging; avoid
+    # treating arbitrary non-1 status flags as charging (#1753).
+    return level, r[G7_CHARGE_BYTE] == 1
 
 
 def _is_eweadn_freq_c_proven(info: dict) -> bool:

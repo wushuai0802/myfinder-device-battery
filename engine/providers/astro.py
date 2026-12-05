@@ -291,7 +291,7 @@ class AstroProvider(Provider):
                 out.append(DeviceStatus(
                     f"astro:{physical}", name, level, charging, True, "astro",
                     kind="headset", physical_id=physical,
-                    connection_known=True, charging_known=False,
+                    connection_known=True, charging_known=True,
                     verification_level="C",
                 ))
         return out

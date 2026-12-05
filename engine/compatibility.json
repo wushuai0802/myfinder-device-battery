@@ -427,24 +427,24 @@
     },
     {
       "provider": "eweadn_x23",
-      "name": "前行者 X23 Pro 2.4G",
+      "name": "前行者 X23 Pro / LEOBOG GM5 Pro（04F3:026F 2.4G）",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/eweadn_x23.py",
-      "matchScope": "04F3:026F，精确产品名、MI_01 的 Col04、000A:0000、单一 32 字节输入报告，零写入持久句柄被动监听接收器约 5 秒周期推送（排空队列取最新值，静默保留历史读数至拔出，修复 1.2s 窗口漏接 #1252）；充电未知，待本版实机反馈",
+      "matchScope": "04F3:026F，零写入持久句柄被动监听 000A:0000 的 32 字节输入报告（排空队列取最新值，静默保留历史读数至拔出，修复 #1252）：前行者 X23 Pro 限精确产品名 X23 Pro Receiver + MI_01 Col04；LEOBOG GM5 / GM5 Pro（#1817，官方网页驱动 hid-driver.top/leobog/GM5）限精确产品名 2.4G Wireless Receiver + MI_01 唯一证明 Report ID 0x04（32B）集合且忽略 0% 休眠占位；充电未知，待本版实机反馈",
       "reference": "engine/upstream-protocols.md#batch-11-29-wave-6-darkrim-shadow-razer-barracuda-x-2022-and-eweadn-x23-pro-retained-passive-handle"
     },
     {
       "provider": "weikav_nut75",
-      "name": "WEIKAV NUT75 2.4G",
+      "name": "WEIKAV NUT75 / 京造 JZ990 Pro 2.4G",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/weikav_nut75.py",
-      "matchScope": "0C45:FEF9 精确产品名 NUT75 2.4G，FF60:0061，双向无编号 64 字节载荷；只打开电量集合，充电未知；部分设备可能只在其他集合也打开时回复",
+      "matchScope": "0C45:FEF9 精确产品名 NUT75 2.4G 或 JZ990 Pro（用户实机验证，#1755，payload[25]=87%），FF60:0061，双向无编号 65 字节报告（64 字节载荷）；只打开电量集合，充电未知",
       "reference": "engine/upstream-protocols.md#weikav-nut75-24g"
     },
     {
@@ -897,7 +897,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/astro.py",
-      "matchScope": "Gen 5（046D:0B1C / FF32:0074，报告02 64B，查询06）；Gen 4（9886:002C，#1287，仅在解析匹配pnp:usb父设备、唯一FF32:0074且运行时证明双向报告02=64B后先查0x54在线链路位再查0x7C只读电量，防底座返回关机陈旧缓存；充电态暂标未知，待实机验证）",
+      "matchScope": "Gen 5（046D:0B1C / FF32:0074，报告02 64B，查询06）；Gen 4（9886:002C，用户实机验证，#343 / #1287，底座 40372.40 / 耳机 39964.43 实测 83%/84% 充电与 87% 未充，仅在解析匹配pnp:usb父设备、唯一FF32:0074且运行时证明双向报告02=64B后先查0x54在线链路位再查0x7C只读电量与充电位，防底座返回关机陈旧缓存）",
       "reference": "engine/upstream-protocols.md#batch-11-30-devices-misiom-scorpio-hardening-pmo-wave75-33b-logitech-g522-lightspeed-and-astro-a50-gen-4"
     },
     {
@@ -960,7 +960,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/am_infinity_97.py",
-      "matchScope": "仅0E8D:0703 / FF13:0001且产品名为AM Infinity .97；要求原生pnp:usb父设备、每个父设备唯一目标集合，以及描述符证明OUT 06、IN 07均含报告ID恰62字节（支持固定用法数组与多报告集合），否则不打开。发送前排空旧输入，每接收器每轮仅一次62字节06 06 80 05 5A 02 00 CF 30 RACE只读电量查询（0x30CF）；有界读取IN 07并重组RACE帧，跳过ACK，仅接受充电0/1、电量0..100；鼠标不在线（mouse_exists=0）时不显示百分比并保留休眠缓存。不使用FF14/FF15，不发送接收器电量、FOTA、配置、灯效或DPI命令。官方AM Master 1.3.9静态分析候选，本项目未实机验证",
+      "matchScope": "仅0E8D:0703 / FF13:0001且产品名为AM Infinity .97；要求原生pnp:usb父设备、每个父设备唯一目标集合，以及描述符证明OUT 06、IN 07均含报告ID恰62字节（支持固定用法数组与多报告集合），否则不打开。发送前排空旧输入，每接收器每轮仅一次62字节06 06 80 05 5A 02 00 CF 30 RACE只读电量查询（0x30CF）；有界读取IN 07并重组RACE帧，跳过ACK，仅接受充电0/1、电量0..100；鼠标不在线（mouse_exists=0）时不显示百分比并保留休眠缓存。不使用FF14/FF15，不发送接收器电量、FOTA、配置、灯效或DPI命令。官方AM Master 1.3.9静态分析，用户实机验证，#912",
       "reference": "engine/upstream-protocols.md#angry-miao-am-infinity-97-0e8d0703"
     },
     {
