@@ -568,7 +568,10 @@ class Fa6xPassiveTests(unittest.TestCase):
     def test_exact_web_model_table_and_events(self):
         expected = {0xFA60: {0x07, 0x76, 0x77, 0x78, 0x79, 0xE8},
                     0xFA65: {0x71, 0x76, 0x77, 0x78, 0x79, 0x90}}
-        self.assertEqual(F.MODELS, {**expected, 0xFA60: expected[0xFA60] | {0x8E}})
+        self.assertEqual(
+            F.MODELS,
+            {0xFA60: expected[0xFA60] | {0x8E}, 0xFA65: expected[0xFA65] | {0x74}},
+        )
         for pid, models in expected.items():
             for model in range(256):
                 for event in (0x40, 0x41):

@@ -605,8 +605,8 @@ class RazerProvider(Provider):
                 # providers/barracuda.py reads.
                 self._diag.append("  skipped: read by the barracuda provider (own PA protocol)")
                 continue
-            if pid in (0x0576, 0x0577, 0x0579, 0x057A, 0x0A4E, 0x0A55):
-                # BlackShark V3 / V3 Pro (PC / Xbox, dongle & USB-C) use their own
+            if pid in (0x0576, 0x0577, 0x0579, 0x057A, 0x0A4E, 0x0A55, 0x101B):
+                # BlackShark V3 / V3 Pro (PC / PS / Xbox, dongle & USB-C) use their own
                 # FF14:0001 protocol; never probe them with legacy Feature/PA frames.
                 self._diag.append("  skipped: read by families BlackShark V3 reader")
                 continue
