@@ -87,7 +87,7 @@ namespace AtkBatteryTray {
 
         internal static List<PopupControl> Build(TrayContext owner,PopupNavigation nav,bool headset,WirelessLayout wireless=null) {
             var rows=new List<PopupControl>();var pref=DeviceSettings.Current;var audio=nav.AudioDeviceKey!=null&&!owner.AudioControlsAvailable?null:owner.Audio;
-            if(nav.Page==PopupPage.Main&&(owner.UseWirelessLayout||VisualDesign.GridLayout))return WithIdentity(BuildWireless(owner,wireless??WirelessLayout.Build(owner,nav.DeviceScroll,520),nav),nav,owner);
+            if(nav.Page==PopupPage.Main&&(owner.UseWirelessLayout||VisualDesign.GridLayout))return WithIdentity(BuildWireless(owner,wireless??WirelessLayout.Build(owner,nav.DeviceScroll,520,false,0,true),nav),nav,owner);
             if(nav.Page==PopupPage.Main) {
                 var audioCard=VisualDesign.AudioCardFor(owner.Headset,audio);bool secondCard=headset||audioCard!=null;
                 string mouseTitle=owner.EffectiveNativeMouseName(pref);
@@ -363,7 +363,56 @@ namespace AtkBatteryTray {
             AddReaderNotice(rows,owner,layout);
             if(layout.Paged){rows.Add(new PopupControl {Id=902,Text="上一组设备",Rect=VisualDesign.FooterPageRect(layout.Footer,false),Enabled=layout.Start>0});rows.Add(new PopupControl {Id=903,Text="下一组设备",Rect=VisualDesign.FooterPageRect(layout.Footer,true),Enabled=layout.End<layout.All.Count});}
             if(layout.HasVolume)AddMainVolume(rows,owner,nav,layout.VolumeRect,layout.VolumeCollapsed);
+            AddInlineAppRows(rows,owner,nav,layout);
             return rows;
+        }
+        static void AddInlineAppRows(List<PopupControl> rows,TrayContext owner,PopupNavigation nav,WirelessLayout layout) {
+            if(layout==null||!layout.InlineApps)return;
+            rows.Add(new PopupControl {Id=-1,Text="应用音量",Rect=layout.InlineHeaderRect,Information=true,ActionKey="inline:app-heading"});
+            rows.Add(new PopupControl {Id=VolumeMixerRefreshId,Text="刷新正在发声的应用",Rect=layout.InlineRefreshRect});
+            for(int i=0;i<layout.InlineRows.Count;i++) {
+                var item=layout.InlineRows[i];
+                var s=item.Session;
+                if(s==null||String.IsNullOrEmpty(s.Key))continue;
+                int displayVol=item.Volume;
+                bool displayMuted=item.Muted;
+                if(nav!=null&&nav.SessionVolumePreviewValue>=0&&String.Equals(nav.SessionVolumePreviewKey,s.Key,StringComparison.OrdinalIgnoreCase)) {
+                    displayVol=nav.SessionVolumePreviewValue;
+                    displayMuted=displayVol>0?false:displayMuted;
+                }
+                var mute=new PopupControl {
+                    Id=SessionMuteIdBase+i,
+                    Text=(String.IsNullOrWhiteSpace(s.DisplayName)?"未知应用":s.DisplayName)+"，"+(displayMuted?"取消静音":"静音"),
+                    Rect=AppSessionMuteRect(item.Rect),
+                    Enabled=owner.AudioControlsAvailable&&!String.IsNullOrEmpty(s.EndpointId),
+                    EndpointId=s.EndpointId,
+                    SessionKey=s.Key,
+                    SessionExePath=s.ExecutablePath,
+                    SessionMuted=displayMuted,
+                    SessionVolumePercent=displayVol,
+                    SessionCount=Math.Max(1,s.SessionCount)
+                };
+                rows.Add(mute);
+                rows.Add(new PopupControl {
+                    Id=SessionSliderIdBase+i,
+                    Text=String.IsNullOrWhiteSpace(s.DisplayName)?"未知应用":s.DisplayName,
+                    Value=displayMuted?"已静音":displayVol+"%",
+                    Detail=s.SessionCount>1?"已合并 "+s.SessionCount+" 个音频会话":null,
+                    Slider=true,
+                    Rect=item.Rect,
+                    Enabled=owner.AudioControlsAvailable&&!String.IsNullOrEmpty(s.EndpointId),
+                    EndpointId=s.EndpointId,
+                    SessionKey=s.Key,
+                    SessionExePath=s.ExecutablePath,
+                    SessionMuted=displayMuted,
+                    SessionVolumePercent=displayVol,
+                    SessionCount=Math.Max(1,s.SessionCount),
+                    ActionKey="session:volume:"+s.Key
+                });
+            }
+            if(layout.InlineMoreRect.Height>0) {
+                rows.Add(new PopupControl {Id=VolumeMixerEntryId,Text="更多应用",Rect=layout.InlineMoreRect,ActionKey="volume:mixer"});
+            }
         }
         internal static float WirelessFooterWidth(WirelessLayout layout){return VisualDesign.FooterTextRight(layout.Paged);}
         internal static RectangleF ReaderNoticeLink(WirelessLayout layout){return VisualDesign.FooterTextRect(layout.Footer,WirelessFooterWidth(layout));}

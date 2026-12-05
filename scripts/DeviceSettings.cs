@@ -231,6 +231,7 @@ namespace AtkBattery {
         [DataMember(Order=55, EmitDefaultValue=false)] public bool AutoStartInitialized;
         [DataMember(Order=56, EmitDefaultValue=false)] public string PrimaryTrayGroupName;
         [DataMember(Order=57)] public string AutoSwitchHeadsetAudio = "off";
+        [DataMember(Order=58, EmitDefaultValue=false)] public bool InlineAppVolume;
         internal static string NormalizeAutoSwitchHeadsetAudio(string mode) {
             if(String.Equals(mode,"connect",StringComparison.OrdinalIgnoreCase))return "connect";
             if(String.Equals(mode,"connect_and_restore",StringComparison.OrdinalIgnoreCase))return "connect_and_restore";
@@ -292,6 +293,7 @@ namespace AtkBattery {
             copy.AutoStartInitialized=AutoStartInitialized;
             copy.PrimaryTrayGroupName=PrimaryTrayGroupName;
             copy.AutoSwitchHeadsetAudio=AutoSwitchHeadsetAudio;
+            copy.InlineAppVolume=InlineAppVolume;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -316,7 +318,7 @@ namespace AtkBattery {
             return trimmed;
         }
         public static bool IsValidCustomWarningThreshold(int value) {
-            return value==10||value==15||value==20||value==30;
+            return value==10||value==15||value==20||value==30||value==34;
         }
         public static bool IsValidCriticalThreshold(int value) {
             return value==5||value==10||value==15;
@@ -331,7 +333,12 @@ namespace AtkBattery {
         }
         public int EffectiveWarningThreshold(string deviceKey) {
             int? custom=CustomWarningThreshold(deviceKey);
-            return custom.HasValue?custom.Value:WarningThreshold;
+            int effective=custom.HasValue?custom.Value:WarningThreshold;
+            // The ATK gamepad reports only 0/33/67/100. Treat its reminder
+            // threshold as 34% so the 33% bucket is the first low reading.
+            if (deviceKey != null && deviceKey.StartsWith("atk_axe_gamepad:", StringComparison.OrdinalIgnoreCase))
+                effective=Math.Max(34,effective);
+            return effective;
         }
         public int EffectiveCriticalThreshold(string deviceKey) {
             int warn=EffectiveWarningThreshold(deviceKey);

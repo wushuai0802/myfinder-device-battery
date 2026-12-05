@@ -130,11 +130,52 @@ namespace AtkBatteryTray {
         internal GridLayout Grid;
         internal float VolumeTop;
         internal RectangleF VolumeRect {get{return new RectangleF(0,VolumeTop,VisualDesign.PanelWidth,VisualDesign.SystemVolumeHeightFor(VolumeCollapsed));}}
+        internal bool InlineApps;
+        internal bool InlineLoaded;
+        internal int InlineTotal;
+        internal float InlineAppsTop, InlineAppsBottom;
+        internal RectangleF InlineHeaderRect, InlineHeaderTextRect, InlineRefreshRect, InlineEmptyRect, InlineMoreRect;
+        internal readonly List<InlineAppRow> InlineRows = new List<InlineAppRow>();
+        internal sealed class InlineAppRow {
+            internal AudioAppSession Session;
+            internal RectangleF Rect;
+            internal int Volume;
+            internal bool Muted;
+        }
         internal bool Paged {get{return Start>0||End<All.Count;}}
         internal Size Size {get{return new Size(VisualDesign.PanelWidth,(int)Footer+VisualDesign.FooterHeight+(ReaderNotice?ReaderNoticeHeight:0));}}
-        internal static WirelessLayout Build(TrayContext owner,int offset,int maximumHeight,bool includeHidden=false,int controlOffset=0) {
+        internal const float InlineAppRowHeight=54f;
+        internal const float InlineAppHeaderHeight=26f;
+        internal const float InlineAppMoreHeight=26f;
+        internal const float InlineAppEmptyHeight=32f;
+        internal const float InlineAppPadding=6f;
+        internal static float InlineAppSectionHeight(int count) {
+            float body=count<=0?InlineAppEmptyHeight:Math.Min(2,count)*InlineAppRowHeight+(count>2?InlineAppMoreHeight:0);
+            return InlineAppPadding+InlineAppHeaderHeight+body+InlineAppPadding;
+        }
+        internal static List<AudioAppSession> InlineSessionsFor(TrayContext owner) {
+            var list=new List<AudioAppSession>();
+            if(owner==null||owner.Audio==null||owner.Audio.AppSessions==null)return list;
+            foreach(var session in owner.Audio.AppSessions) {
+                if(session==null||String.IsNullOrEmpty(session.Key))continue;
+                list.Add(session);
+                if(list.Count>=2)break;
+            }
+            return list;
+        }
+        internal static int InlineSessionTotal(TrayContext owner) {
+            if(owner==null||owner.Audio==null||owner.Audio.AppSessions==null)return 0;
+            int count=0;
+            foreach(var session in owner.Audio.AppSessions)if(session!=null&&!String.IsNullOrEmpty(session.Key))count++;
+            return count;
+        }
+        internal static WirelessLayout Build(TrayContext owner,int offset,int maximumHeight,bool includeHidden=false,int controlOffset=0,bool includeInlineAppVolume=false) {
             var layout=new WirelessLayout();var pref=DeviceSettings.Current;var now=owner.ClockNow;
             layout.VolumeCollapsed=pref.VolumeCollapsed;string folded=null;
+            layout.InlineApps=includeInlineAppVolume&&pref.InlineAppVolume&&owner.AudioControlsAvailable&&VisualDesign.RingLayout&&!VisualDesign.GridLayout;
+            layout.InlineLoaded=owner.Audio!=null&&owner.Audio.AppSessionsLoaded;
+            layout.InlineTotal=layout.InlineApps?InlineSessionTotal(owner):0;
+            float inlineReserve=layout.InlineApps?InlineAppSectionHeight(layout.InlineTotal):0f;
             layout.ReaderNotice=owner.ReaderFailureVisible;
             if(layout.ReaderNotice)maximumHeight-=ReaderNoticeHeight;
             if(owner.NativeMousePresent){
@@ -187,10 +228,36 @@ namespace AtkBatteryTray {
             layout.Start=Math.Max(0,Math.Min(offset,layout.All.Count-1));
             float y=0;int end=layout.Start;
             foreach(var card in layout.All.GetRange(layout.Start,layout.All.Count-layout.Start)) {
-                if(layout.Cards.Count>0&&y+card.Height+VisualDesign.DeviceGap+layout.VolumeRect.Height+VisualDesign.MainFooterGap+VisualDesign.FooterHeight>maximumHeight)break;
+                if(layout.Cards.Count>0&&y+card.Height+VisualDesign.DeviceGap+layout.VolumeRect.Height+inlineReserve+VisualDesign.MainFooterGap+VisualDesign.FooterHeight>maximumHeight)break;
                 card.Top=y;layout.Cards.Add(card);y+=card.Height+VisualDesign.DeviceGap;end++;
             }
-            layout.End=end;layout.VolumeTop=Math.Max(0,y);layout.Footer=layout.VolumeRect.Bottom+VisualDesign.MainFooterGap;return layout;
+            layout.End=end;layout.VolumeTop=Math.Max(0,y);
+            if(layout.InlineApps) {
+                layout.InlineAppsTop=layout.VolumeRect.Bottom;
+                layout.InlineAppsBottom=layout.InlineAppsTop+InlineAppSectionHeight(layout.InlineTotal);
+                layout.InlineHeaderRect=new RectangleF(8f,layout.InlineAppsTop+InlineAppPadding,VisualDesign.PanelWidth-16f,InlineAppHeaderHeight);
+                layout.InlineHeaderTextRect=new RectangleF(32f,layout.InlineHeaderRect.Y+3f,VisualDesign.PanelWidth-88f,InlineAppHeaderHeight-4f);
+                layout.InlineRefreshRect=new RectangleF(VisualDesign.PanelWidth-52f,layout.InlineHeaderRect.Y+1f,42f,InlineAppHeaderHeight-2f);
+                float rowTop=layout.InlineHeaderRect.Bottom;
+                var sessions=InlineSessionsFor(owner);
+                for(int i=0;i<sessions.Count;i++) {
+                    var session=sessions[i];
+                    var row=new InlineAppRow {Session=session,Rect=new RectangleF(8f,rowTop,VisualDesign.PanelWidth-16f,InlineAppRowHeight)};
+                    int? desired=owner.DesiredSessionVolume(session.Key);
+                    bool? muted=owner.DesiredSessionMute(session.Key);
+                    row.Volume=Math.Max(0,Math.Min(100,desired??session.VolumePercent));
+                    row.Muted=muted??session.Muted;
+                    layout.InlineRows.Add(row);
+                    rowTop+=InlineAppRowHeight;
+                }
+                if(layout.InlineTotal==0) {
+                    layout.InlineEmptyRect=new RectangleF(8f,rowTop,VisualDesign.PanelWidth-16f,InlineAppEmptyHeight);
+                }else if(layout.InlineTotal>2) {
+                    layout.InlineMoreRect=new RectangleF(8f,rowTop,VisualDesign.PanelWidth-16f,InlineAppMoreHeight);
+                }
+                layout.Footer=layout.InlineAppsBottom+VisualDesign.MainFooterGap;
+            }else layout.Footer=layout.VolumeRect.Bottom+VisualDesign.MainFooterGap;
+            return layout;
         }
         internal static string EmptyReason(TrayContext owner,bool allHidden) {
             if(allHidden)return "设备已隐藏，可在设备管理中恢复";
@@ -208,7 +275,7 @@ namespace AtkBatteryTray {
             bool system=device.SourceQuality=="system_property";
             bool directFresh=device.Fresh&&device.Online&&device.ConnectionState!="unconfirmed"&&device.ConnectionState!="disconnected"&&!system&&device.MeasurementState!="cached"&&UiState.Recent(device.ConfirmedTime,now,window);
             bool connectedSystemFresh=system&&device.Percent.HasValue&&device.Online&&device.ConnectionState!="disconnected"&&device.ConnectionState!="unconfirmed"&&device.MeasurementState!="cached"&&(device.QueryTime==DateTime.MinValue||UiState.Recent(device.QueryTime,now,window));
-            bool passiveWindowFresh=!system&&sessionConfirmed&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&UiState.Recent(device.ConfirmedTime,now,window);
+            bool passiveWindowFresh=!system&&device.Kind!="gamepad"&&sessionConfirmed&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&UiState.Recent(device.ConfirmedTime,now,window);
             bool activeInputFresh=!system&&sessionConfirmed&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&(device.Kind=="mouse"||device.Kind=="keyboard")&&UiState.Recent(device.ConfirmedTime,now,UiState.ActiveInputHoldCapSeconds)&&UiState.Recent(lastActiveInputUtc,now,window);
             bool fresh=directFresh||connectedSystemFresh||passiveWindowFresh||activeInputFresh;
             DateTime chargeTime;bool chargeKnown=DateTime.TryParse(device.ChargingCheckedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out chargeTime);
@@ -224,15 +291,16 @@ namespace AtkBatteryTray {
                     return "设备休眠省电中 · 上次 "+value.TimeText;
                 return value.Percent.HasValue&&!String.IsNullOrEmpty(value.TimeText)?"已断开 · 上次 "+value.TimeText:"设备已断开";
             }
-            if(value.ExternalChargeSpike&&value.Fresh)return "外接充电中 · 电压虚高（拔线后更新真实电量）";
-            if(value.WiredCharging&&value.Fresh)return "有线连接 · 充电中";
+            if(device.Kind=="gamepad"&&device.ConnectionState=="unconfirmed")return "连接待确认";
+            if(value.ExternalChargeSpike&&value.Fresh&&device.Kind!="gamepad")return "外接充电中 · 电压虚高（拔线后更新真实电量）";
+            if(value.WiredCharging&&value.Fresh&&device.Kind!="gamepad")return "有线连接 · 充电中";
             if(value.SystemProvided&&value.Percent.HasValue)return "系统提供"+(String.IsNullOrEmpty(value.QueryText)?"":" · 最近查询 "+value.QueryText);
             if(value.Percent.HasValue&&!value.Fresh){
                 if(device.Online&&(device.Kind=="mouse"||device.Kind=="keyboard")&&!String.IsNullOrEmpty(value.TimeText))
                     return "设备休眠省电中 · 上次 "+value.TimeText;
                 return String.IsNullOrEmpty(value.TimeText)?"历史读数 · 时间未知":"上次确认 "+value.TimeText;
             }
-            return value.Fresh?device.Transport+" · 已连接":device.Online?"电量暂不可读":"连接待确认";
+            return value.Fresh?"已连接":device.Online?"电量暂不可读":"连接待确认";
         }
         internal static string RefreshText(WirelessDevice device){return device!=null&&device.RefreshScope=="provider"?"同步同组设备":"同步此设备";}
         internal static int DpiStageCount(WirelessDevice device){return DeviceSettings.Current.DpiControlEnabled&&device!=null&&device.Kind=="mouse"&&device.Dpi!=null&&device.Dpi.Supported&&device.Dpi.Stages!=null?Math.Min(8,device.Dpi.Stages.Length):0;}
