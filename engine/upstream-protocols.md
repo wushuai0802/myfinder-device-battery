@@ -5367,3 +5367,29 @@ Clean-room implementations referencing `ferloom/Wireless-Device-Battery-Monitor`
   - `0C45:FEF9` (`engine/providers/weikav_nut75.py` + `engine/topology.py`, `#1780` X87 V2): preserved exact 65B `00 AA 10 30` path for `NUT75 2.4G` and `JZ990 Pro` (`#1755`), and added `MI_03` `FF60:0061` `"2.4G Dongle"` support (33B 3-frame Sonix device-info read `AA 10 18 00` / `18 18` / `08 30 00 00 01` and 65B `AA 10 38` fallback; neutral name `"2.4G 无线键盘（0C45:FEF9）"`, Grade C).
   - `372E:106C` (`engine/providers/eweadn_x98_8k.py`, `#1749` isolation): added passive Wireless8K `FE 05 <level> <flags>` push decoding (from BatteryHub `aula_hero.rs` facts) on `FF60:0061` 20B while preserving strict collection isolation from `#1749` `FF05:0002` / `FF02..FF04`.
   - `391D:1A05` (`#1667`, `pulsar.py` CompX Report `08`) and `vgn_beiying` (`258A:024F/027F/027B`, `391D:2A01/2A02`, `FF02:0002` Report `0x13` 20B): cross-checked against BatteryHub `compx.rs` and `vgn_beiying.rs`; all VID:PIDs, framing, and `topology.py` descriptor proofs match.
+
+
+## 2026-12-05 Evolution Wave B2 (`evo-20261205-b2-devices-airpods-phonelink-audio`)
+
+Clean-room implementations referencing `ferloom/Wireless-Device-Battery-Monitor` (BatteryHub v2.6, GPL-3.0) and `AirPodsDesktop` (`AppleCP.h`, MIT), attributed in `THIRD_PARTY_NOTICES.md`:
+
+- **Apple AirPods / Beats BLE Continuity Passive Reader (`engine/providers/airpods_ble.py`, Grade C, `PASSIVE_READ_ONLY_PROVIDERS`)**:
+  - Strictly zero-write passive BLE advertisement listener (`Company ID 0x004C`, TLV walker locating type `0x07`, len `0x19`, subtype `0x01`, model `0x20xx` LE16).
+  - Gated by Windows `cfgmgr32.dll` `BTHENUM` present/connected Apple audio enumeration (`_VID&0001004C` + `_PID&20xx` or connected AirPods/Beats name): when no Apple audio device is connected to this PC, the BLE scanner is never invoked (0% overhead, never leaks nearby strangers' AirPods).
+  - Dual-bud AirPods emit Contract B `kind="earbuds"` and `buds={left, right, case, leftCharging, rightCharging, caseCharging, leftInCase, rightInCase}`; compatible top-level `percent` selects the lowest active (out-of-case) bud and falls back to charging case when both buds are in case. Single-battery AirPods Max / Beats models emit `kind="headset"` without `buds`.
+  - Multi-packet side merge (`SIDE_KEEP_SECONDS=60`, `RSSI_SPREAD=15` dBm, bounded `MAX_ADDRESSES=64`) prevents rotating BLE MACs or weaker nearby pairs from corrupting state; scheduled in `server.py` at `AIRPODS_BLE_POLL_SECONDS=10`.
+- **Microsoft Phone Link Start Menu Card Reader (`engine/providers/phone_link.py`, Grade C, `PASSIVE_READ_ONLY_PROVIDERS`)**:
+  - Strictly read-only local JSON file reader (`%LOCALAPPDATA%\Packages\Microsoft.YourPhone_8wekyb3d8bbwe\LocalState\StartMenu\StartMenuCompanion.json`, 2 MiB size cap, UTF-8 BOM safe, bounded depth `16` / nodes `512`).
+  - Parses localized connected `speak` suffixes (`- 已连接到你的电脑`, `- Connected to your PC`, `- PC に接続しました`) and battery `tooltip` strings across zh-CN / en-US / ja-JP; disconnected cards are ignored.
+  - Enforces 30-minute (`1800s`) mtime expiry fallback: stale cards emit `level=None, level_unavailable=True, charging_known=False` so outdated phone percentages are never fabricated. Emits Contract B `kind="phone"`; scheduled at `PHONE_LINK_POLL_SECONDS=15`.
+
+### 社区高热度外设引入评估（2026-12-05，供后续波次排期）
+
+| 外设族 | 传输与协议形态 | 证据确定性 | 风险与前置约束 | 建议排期结论 |
+| --- | --- | --- | --- | --- |
+| **墨将 BIGBIG WON**（`413D:2104` 2.4G/有线，空载 `413D:2106` 跳过） | USB HID `MI_02` `FF7A:0001` 64B 无报告 ID；`A5 04 04 AD` → `A5 06 04 <level> <chg> <sum>`（padtune + BatteryHub 实机验证 79%） | **高（确定性最高）** | 协议帧极简、带校验和、仅读状态；电压估算充电期略有上冲，充电位准确 | **优先纳入下一批（Tier 1 声明式/独立 C 级）** |
+| **盖世小鸡 GameSir**（`3537:1098` Nova 2 / `3537:100B` Cyclone 2 / `3537:10C5/10C6` G7 Pro） | USB HID `FF7A:0001` 65B（`00 01 01` → `raw[19]`，充电 `0xFF`）与 `FFF0:0040` Report `12`（`0F 03` / `0F 0B`）；已获 BrimDeck / HaloBattery / 实机佐证 | **高** | `3537:0575` 与 G7 空载接收器共用 PID，必须加产品名包含 `Cyclone` 门控并避开流式 `F4` 帧 | **优先纳入下一批（分型号严格描述符门控，C 级）** |
+| **卓威 BenQ ZOWIE DW / U2**（`04A5:800A` DW / `04A5:8008` U2） | 双集合 HID：`FF03` Output `08 B4 15 00...`（16B）→ `FF04` Input `09 HH LL 00 C8` 电压换算；源自 `zowie-battery-tray` (MIT) | **高** | **存在同族高危指令（重启/解绑接收器）**，必须在 `hid_guard.py` 写入精确字节白名单仅放行 `08 B4 15 00...` 且锁双集合描述符证明 | **纳入下一批（强白名单 + 仅电压估算标注，C 级）** |
+| **Royal Kludge RK MG6 Pro**（`2E3C:00A6/00E6` 2.4G，`00A5/00E5` 有线） | USB HID `FF00:0001` / `FFF2:0001` 64B Output `00 01 01 02 01` → `reply[3]` 在线位、`[6]` 电量、`[10]` USB 充电 | **中高** | BatteryHub 尚未实机验证；需等待至少 1 份本仓用户诊断描述符确认 64B 长度后快速接入 | **候补队列（有工单描述符即刻落地，C 级）** |
+| **Samsung Galaxy Buds 系列**（Buds / Buds+ / Pro / FE） | 经典蓝牙 RFCOMM/SPP（`2E73A4AD-...` / `00001102-...`）打开串口后**零写入被动监听** `FD/FE` 帧（CRC-16/XMODEM）解析左/右/盒三电量 | **中高** | 需新建 Python Winsock `AF_BTH` RFCOMM 会话层（精简运行库需确认 ctypes `ws2_32.dll` 可行，且与三星官方 Buds 应用互斥抢占通道），限频 `>=300s` | **单列 Wave C/D 蓝牙音频专项（复用 Contract B `buds`）** |
+| **Sony WH/WF MDR 蓝牙耳机**（XM4/XM5/LinkBuds 等） | 经典蓝牙 RFCOMM（双私有 UUID）MDR 帧 `3E type seq len payload sum 3C` 主动请求 `10 00/01/0A` 或 `22 00`（XM5 实机确认） | **中高** | 主动发起 RFCOMM 音频链路会话有历史反馈称过频可能引起视频暂停；需严格复用 `>=300s` 退避门控与音频类 CoD 过滤（隔离 PS5 手柄 `054C`） | **与 Galaxy Buds 合并单列蓝牙 RFCOMM 专项（限频 >=300s）** |

@@ -59,6 +59,8 @@ PASSIVE_READ_ONLY_PROVIDERS: FrozenSet[str] = frozenset({
     "standard_hid",
     "bluetooth",
     "xinput",
+    "airpods_ble",
+    "phone_link",
 })
 
 FrameCheck = Callable[[bytes], Optional[str]]

@@ -251,7 +251,10 @@ class OssHarvestTests(unittest.TestCase):
             ("input", "output"),
         )
         index = known_ids.build_index()
-        self.assertTrue(set(index["unparsed"]).issubset({"bluetooth", "xinput"}), index["unparsed"])
+        self.assertTrue(
+            set(index["unparsed"]).issubset({"bluetooth", "xinput", "airpods_ble", "phone_link"}),
+            index["unparsed"],
+        )
 
 
 class TopologyStallBreakerTests(unittest.TestCase):
