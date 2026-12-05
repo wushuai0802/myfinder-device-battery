@@ -129,6 +129,8 @@ PROVIDERS = (
     ("incott", "IncottProvider"),
     ("bluetooth", "BluetoothProvider"),
     ("xinput", "XInputProvider"),
+    ("airpods_ble", "AirPodsBleProvider"),
+    ("phone_link", "PhoneLinkProvider"),
     ("families", "FamiliesProvider"),
 )
 PROVIDER_VIDS = {
@@ -220,7 +222,9 @@ MAX_READER_TASKS = 96
 BLUETOOTH_EMPTY_POLL_THRESHOLD = 3
 BLUETOOTH_POLL_SECONDS = 60
 BLUETOOTH_EMPTY_POLL_SECONDS = 300
-SYSTEM_PROVIDERS = frozenset({"bluetooth", "xinput"})
+AIRPODS_BLE_POLL_SECONDS = 8
+PHONE_LINK_POLL_SECONDS = 12
+SYSTEM_PROVIDERS = frozenset({"bluetooth", "xinput", "airpods_ble", "phone_link"})
 GAMEPAD_PROVIDERS = frozenset({"flydigi", "betop", "sony_gamepad", "nintendo_switch", "eightbitdo", "bluetooth", "xinput"})
 # Providers whose per-physical query is gated by recognized_candidate_count()
 # so unrecognised PIDs under a shared vendor ID never spawn empty queries.
@@ -241,7 +245,7 @@ IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
 IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "dareu_headset", "incott", "standard_hid"}) | SYSTEM_PROVIDERS
 NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "atk_mercury", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3", "dareu_hs", "dareu_headset"}
-READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "xinput"}
+READER_DIAGNOSTICS = {"families", "betop", "sony_inzone", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "xinput", "airpods_ble", "phone_link"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
@@ -578,7 +582,7 @@ def physical_topology(paths, physical_id):
 
 
 def kind_of(status):
-    if status.kind in ("mouse", "headset", "keyboard", "gamepad"):
+    if status.kind in ("mouse", "headset", "keyboard", "gamepad", "earbuds", "phone"):
         return status.kind
     name = status.name.lower()
     if any(s in name for s in ("keyboard", "blackwidow", "deathstalker", "lofree")):
@@ -651,6 +655,34 @@ def normalise_dpi(value, usable=False):
     }
 
 
+def normalise_buds(value):
+    """Contract B: TWS left/right/case battery split; None for non-TWS devices."""
+    if not isinstance(value, dict):
+        return None
+
+    def _pct(raw):
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)) or not math.isfinite(raw):
+            return None
+        iv = int(round(raw))
+        return iv if 0 <= iv <= 100 else None
+
+    left = _pct(value.get("left"))
+    right = _pct(value.get("right"))
+    case = _pct(value.get("case"))
+    if left is None and right is None and case is None:
+        return None
+    return {
+        "left": left,
+        "right": right,
+        "case": case,
+        "leftCharging": bool(value.get("leftCharging")) if left is not None else False,
+        "rightCharging": bool(value.get("rightCharging")) if right is not None else False,
+        "caseCharging": bool(value.get("caseCharging")) if case is not None else False,
+        "leftInCase": bool(value.get("leftInCase")) if left is not None else False,
+        "rightInCase": bool(value.get("rightInCase")) if right is not None else False,
+    }
+
+
 def normalise(status, previous, now, cached=False):
     """Keep measurement evidence: querying history cannot renew sample time."""
     old = previous or {}
@@ -667,7 +699,10 @@ def normalise(status, previous, now, cached=False):
     # invalidates history without pretending to have measured a new level.
     # A Buds reply can explicitly mark one component's percentage unknown (FF)
     # while the receiver and the other components still report current values.
-    part_unavailable = status.source == "sony_inzone" and status.unit_id in ("left", "right", "case")
+    part_unavailable = (
+        (status.source == "sony_inzone" and status.unit_id in ("left", "right", "case"))
+        or status.source == "phone_link"
+    )
     unavailable = (status.level_unavailable and not cached and (status.connection_known is True or part_unavailable)
                    and ((status.source_quality == "device_reply" and not system)
                         or (status.source == "xinput" and system)))
@@ -698,6 +733,13 @@ def normalise(status, previous, now, cached=False):
         from catalog import load_catalog
         verification_level = status.verification_level or "C"
         verification_label = load_catalog()["levels"].get(verification_level, "")
+    raw_buds = getattr(status, "buds", None)
+    buds = None if unavailable else (normalise_buds(raw_buds) if acquired else normalise_buds(raw_buds or old.get("buds")))
+    transport = (
+        "Phone Link" if status.via == "phone_link"
+        else "Bluetooth" if status.via == "bluetooth" or system and status.source != "xinput"
+        else "USB / 2.4G"
+    )
     return {
         "id": public_id(status.key), "legacyId": public_id(status.legacy_key) if status.legacy_key else None,
         "physicalId": public_id(status.physical_id) if status.physical_id else None,
@@ -708,7 +750,8 @@ def normalise(status, previous, now, cached=False):
         "fresh": fresh, "approximate": bool(status.approx), "provider": status.source or "unknown",
         "familyProbe": bool(getattr(status, "family_probe", False)), "canDisable": False,
         **({"unconfirmed": True} if status.unconfirmed or not acquired and old.get("unconfirmed") else {}),
-        "transport": "Bluetooth" if status.via == "bluetooth" or system and status.source != "xinput" else "USB / 2.4G",
+        **({"buds": buds} if buds is not None else {}),
+        "transport": transport,
         "confirmedAtUtc": confirmed, "measuredAtUtc": measured if not system else None,
         "queriedAtUtc": queried,
         "connectionCheckedAtUtc": now if connection_known else old.get("connectionCheckedAtUtc"),
@@ -1887,6 +1930,10 @@ class BatteryEngine:
                 pending.append(("topology", "topology", "", command, 6))
             if "xinput" in self.providers and physical_id is None and (not device_id or target_name == "xinput"):
                 pending.append(("query", "xinput", "", {"action": "query", "provider": "xinput"}, 5))
+            if "airpods_ble" in self.providers and physical_id is None and (not device_id or target_name == "airpods_ble"):
+                pending.append(("query", "airpods_ble", "", {"action": "query", "provider": "airpods_ble"}, 8))
+            if "phone_link" in self.providers and physical_id is None and (not device_id or target_name == "phone_link"):
+                pending.append(("query", "phone_link", "", {"action": "query", "provider": "phone_link"}, 4))
             if self._bluetooth_slot is None and physical_id is None and (not device_id or target_name == "bluetooth"):
                 pending.append(("query", "bluetooth", "", {"action": "query", "provider": "bluetooth"}, 14))
         while pending or active or wait_bluetooth and self._bluetooth_slot is not None:
@@ -1901,6 +1948,10 @@ class BatteryEngine:
                 if name == "bluetooth":
                     minimum = (BLUETOOTH_EMPTY_POLL_SECONDS if self._bluetooth_empty_polls >= BLUETOOTH_EMPTY_POLL_THRESHOLD
                                else BLUETOOTH_POLL_SECONDS)
+                elif name == "airpods_ble":
+                    minimum = AIRPODS_BLE_POLL_SECONDS
+                elif name == "phone_link":
+                    minimum = PHONE_LINK_POLL_SECONDS
                 if action == "query" and not force:
                     if (device_id is None and physical_id is None and physical
                             and public_id(physical) in skip_idle_set):

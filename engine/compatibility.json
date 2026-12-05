@@ -1267,6 +1267,29 @@
       "source": "engine/providers/incott.py",
       "matchScope": "因科特 GHERO / G23 / G24 无线接收器（093A:522C / 622C，#1517），严格要求产品名包含 incott（排除共享 PixArt 093A:522C 的其他品牌鼠标）、已解析原生 USB 父设备、唯一 FF05:0001 集合及运行时描述符证明 Input Report 0x09 为 33 字节；零写入纯被动监听（hid_guard 与 AST 门禁双锁禁止任何写入），解析 Report 0x09 中 raw[2] 电量（1..100%，拒绝 0）与 raw[1] 充电状态（0 放电 / 1 充电），C 级待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-04-v143-beta1-wave-3-official-driver-static-disassembly"
+    },
+    {
+      "provider": "airpods_ble",
+      "name": "Apple AirPods / Beats（BLE 广播纯被动三电量）",
+      "kinds": [
+        "earbuds",
+        "headset"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/airpods_ble.py",
+      "matchScope": "纯被动零写入监听 Apple Continuity BLE Proximity Pairing 广播（Company ID 0x004C，TLV 0x07 0x19 0x01，型号 0x20xx），仅匹配当前已与本机 Windows 蓝牙连接的 Apple 音频设备（过滤附近他人耳机与未连接手机耳机），约 10s 刷新；按 Contract B 输出左/右耳与充电盒三电量、充电态及入盒状态（顶层 percent 取在线单耳较低值，双耳入盒回退充电盒），单电芯 AirPods Max/Beats 输出 headset；登记在 PASSIVE_READ_ONLY_PROVIDERS，C 级待实机验证",
+      "reference": "engine/upstream-protocols.md#2026-12-05-evolution-wave-b2-evo-20261205-b2-devices-airpods-phonelink-audio"
+    },
+    {
+      "provider": "phone_link",
+      "name": "Windows 手机连接（Microsoft Phone Link 只读电量）",
+      "kinds": [
+        "phone"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/phone_link.py",
+      "matchScope": "纯只读本地解析 Microsoft Phone Link 开始菜单 Adaptive Card JSON（%LOCALAPPDATA%\\Packages\\Microsoft.YourPhone_8wekyb3d8bbwe\\LocalState\\StartMenu\\StartMenuCompanion.json，上限 2 MiB，零 HID/蓝牙/网络写入）；支持简中（- 已连接到你的电脑 / 电池电量剩余 XX%）、英文与日文卡片，未连接状态直接忽略，文件修改时间超过 30 分钟自动隐藏过期百分比（level_unavailable=True），按 Contract B 输出 kind='phone'；登记在 PASSIVE_READ_ONLY_PROVIDERS，C 级待实机验证",
+      "reference": "engine/upstream-protocols.md#2026-12-05-evolution-wave-b2-evo-20261205-b2-devices-airpods-phonelink-audio"
     }
   ],
   "observedUnsupported": [
