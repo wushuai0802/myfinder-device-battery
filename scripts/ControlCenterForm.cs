@@ -1033,14 +1033,28 @@ namespace AtkBatteryTray {
             AccessibleRole = AccessibleRole.List;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            items.Add(new RailItem { Page = ControlCenterPage.Devices, Label = "设备", Icon = "devices", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Appearance, Label = "外观", Icon = "look", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Placement, Label = "显示位置", Icon = "place", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.DesktopPlugins, Label = "桌面插件", Icon = "plugins", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Reminders, Label = "提醒", Icon = "remind", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Diagnostics, Label = "诊断与反馈", Icon = "diag", Bottom = true });
-            items.Add(new RailItem { Page = ControlCenterPage.Settings, Label = "设置", Icon = "settings", Bottom = true });
+            items.Add(new RailItem { Page = ControlCenterPage.Devices, Label = Localization.T("nav.devices", "设备"), Icon = "devices", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Appearance, Label = Localization.T("nav.appearance", "外观"), Icon = "look", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Placement, Label = Localization.T("nav.placement", "显示位置"), Icon = "place", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.DesktopPlugins, Label = Localization.T("nav.plugins", "桌面插件"), Icon = "plugins", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Reminders, Label = Localization.T("nav.alerts", "提醒"), Icon = "remind", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Diagnostics, Label = Localization.T("nav.diagnostics", "诊断与反馈"), Icon = "diag", Bottom = true });
+            items.Add(new RailItem { Page = ControlCenterPage.Settings, Label = Localization.T("nav.settings", "设置"), Icon = "settings", Bottom = true });
             BackColor = palette.RailBackground;
+        }
+
+        internal void RefreshLocalizedLabels() {
+            for (int i = 0; i < items.Count; i++) {
+                var it = items[i];
+                if (it.Page == ControlCenterPage.Devices) it.Label = Localization.T("nav.devices", "设备");
+                else if (it.Page == ControlCenterPage.Appearance) it.Label = Localization.T("nav.appearance", "外观");
+                else if (it.Page == ControlCenterPage.Placement) it.Label = Localization.T("nav.placement", "显示位置");
+                else if (it.Page == ControlCenterPage.DesktopPlugins) it.Label = Localization.T("nav.plugins", "桌面插件");
+                else if (it.Page == ControlCenterPage.Reminders) it.Label = Localization.T("nav.alerts", "提醒");
+                else if (it.Page == ControlCenterPage.Diagnostics) it.Label = Localization.T("nav.diagnostics", "诊断与反馈");
+                else if (it.Page == ControlCenterPage.Settings) it.Label = Localization.T("nav.settings", "设置");
+            }
+            Invalidate();
         }
 
         internal void ApplyDpi(float scale) {
@@ -1904,7 +1918,7 @@ namespace AtkBatteryTray {
                     using (var tpen = new Pen(isCharging ? Color.FromArgb(dark ? 95 : 110, chargeCol) : Color.FromArgb(dark ? 45 : 35, palette.Border), 1f)) g.DrawPath(tpen, tp);
                 }
                 Color symCol = isCharging ? chargeCol : (isFresh && ThemePalette.IsLow(item.Battery, warningThreshold) ? ThemePalette.LevelColor(10, dark) : (isOffline ? Color.FromArgb(160, secondary) : palette.Foreground));
-                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4.5f, iconBox.Y + 4.5f, 15f, 15f), symCol);
+                CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4.5f, iconBox.Y + 4.5f, 15f, 15f), symCol, isOffline);
                 CompactRenderer.DrawLabel(g, item.Name, new RectangleF(iconBox.Right + 7f, titleY + 1f, Math.Max(40f, lw - iconBox.Right - 14f), 22f), 13.5f, true, isOffline ? secondary : palette.Foreground, StringAlignment.Near);
 
                 // Status pill / offline recency + MyFinder DPI badge
@@ -5475,7 +5489,7 @@ namespace AtkBatteryTray {
                     float reasonW = Math.Min(76f, Math.Max(0f, lw - 48f));
                     float reasonX = lw - reasonW - 10f;
                     float nameW = Math.Max(0f, reasonX - 32f - 6f);
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(12f, (lh - 14f) / 2f, 14f, 14f), iconCol);
+                    CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(12f, (lh - 14f) / 2f, 14f, 14f), iconCol, false);
                     if (nameW > 4f) CompactRenderer.DrawLabel(g, item.Name, new RectangleF(32f, 0f, nameW, lh), 12f, isSelected, nameCol, StringAlignment.Near);
                     if (reasonW > 4f) CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(reasonX, 0f, reasonW, lh), 12f, false, reasonCol, StringAlignment.Far);
                 } finally { g.Restore(st); }
@@ -5562,7 +5576,7 @@ namespace AtkBatteryTray {
                         : (isFresh && ThemePalette.IsLow(item.Battery, DeviceSettings.Current.EffectiveWarningThreshold(item.Key))
                             ? ThemePalette.LevelColor(10, dark)
                             : (isOffline ? Color.FromArgb(165, secondary) : (isSelected ? palette.Foreground : ThemePalette.Blend(secondary, palette.Foreground, 110))));
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor);
+                    CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor, isOffline);
 
                     Color nameCol = isOffline && !isSelected ? ThemePalette.Blend(palette.Foreground, secondary, 130) : palette.Foreground;
                     CompactRenderer.DrawLabel(g, item.Name, new RectangleF(58, 12, 148, 20), 13.5f, true, nameCol, StringAlignment.Near);
@@ -5708,6 +5722,38 @@ namespace AtkBatteryTray {
                     }
                     pickerMenu.Items.Add(mergeMenu);
                 }
+            }
+
+            pickerMenu.Items.Add(new ToolStripSeparator());
+            var pickIconItem = new ToolStripMenuItem(Localization.T("menu.custom_icon.pick", "自定义图标 (.ico / .png)…"));
+            pickIconItem.Click += delegate {
+                using (var dlg = new OpenFileDialog()) {
+                    dlg.Title = Localization.T("icon.dialog.title", "选择设备自定义图标（.ico 或 .png）");
+                    dlg.Filter = Localization.T("icon.dialog.filter", "图标与图片 (*.ico;*.png)|*.ico;*.png");
+                    dlg.CheckFileExists = true;
+                    dlg.Multiselect = false;
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    string iconErr;
+                    if (!CustomDeviceIconStore.ValidateIconFile(dlg.FileName, out iconErr)) {
+                        ShowNotice(iconErr ?? Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效"));
+                        return;
+                    }
+                    string chosenPath = CustomDeviceIconStore.NormalizeIconPath(dlg.FileName);
+                    CustomDeviceIconStore.InvalidatePath(chosenPath);
+                    UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomIcon(item.Key, chosenPath); });
+                    ShowNotice(Localization.Format("menu.custom_icon.applied", "已为「{0}」设置自定义图标", item.Name));
+                }
+            };
+            pickerMenu.Items.Add(pickIconItem);
+            string existingCustomIcon = DeviceSettings.Current.CustomIconForDevice(item.Key);
+            if (!String.IsNullOrEmpty(existingCustomIcon)) {
+                var resetIconItem = new ToolStripMenuItem(Localization.T("menu.custom_icon.reset", "恢复默认图标"));
+                resetIconItem.Click += delegate {
+                    CustomDeviceIconStore.InvalidatePath(existingCustomIcon);
+                    UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomIcon(item.Key, null); });
+                    ShowNotice(Localization.Format("menu.custom_icon.reset_done", "已恢复「{0}」的默认图标", item.Name));
+                };
+                pickerMenu.Items.Add(resetIconItem);
             }
 
             if (item.CanPinTray || item.CanHide) pickerMenu.Items.Add(new ToolStripSeparator());
@@ -7856,7 +7902,9 @@ namespace AtkBatteryTray {
 
         // ==================== PAGE 6: SETTINGS ====================
         Control BuildSettingsPage() {
-            var root = CreatePageRoot("设置", "管理后台同步节奏、自动识别与更新策略，以及本机只读开放接口");
+            var root = CreatePageRoot(
+                Localization.T("settings.title", "设置"),
+                Localization.T("settings.subtitle", "管理后台同步节奏、自动识别与更新策略，以及本机只读开放接口"));
             var pref = DeviceSettings.Current;
 
             // Group 1: General & Devices
@@ -7913,9 +7961,83 @@ namespace AtkBatteryTray {
                 UpdatePreference(delegate(AudioBindings p) { p.DpiControlEnabled = next; });
                 ShowNotice(next ? "已开启鼠标 DPI 切换" : "已关闭鼠标 DPI 切换，不再发送 DPI 修改指令");
             };
-            var dpiControlRow = CreateSettingRow("悬浮卡显示并允许调节鼠标 DPI", "关闭后隐藏悬浮卡、控制中心与桌面小组件中的 DPI 档位条，且不再向鼠标查询或发送 DPI 修改指令", dpiControlToggle, true);
+            var dpiControlRow = CreateSettingRow(
+                Localization.T("settings.dpi.title", "悬浮卡显示并允许调节鼠标 DPI"),
+                Localization.T("settings.dpi.desc", "关闭后隐藏悬浮卡、控制中心与桌面小组件中的 DPI 档位条，且不再向鼠标查询或发送 DPI 修改指令"),
+                dpiControlToggle, true);
             dpiControlRow.Name = "DpiControlSettingRow";
             genRows.Add(dpiControlRow);
+
+            var pinCardToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.PinHoverCardOnClick };
+            pinCardToggle.Name = "PinHoverCardOnClickToggle";
+            pinCardToggle.Toggled += delegate {
+                bool next = pinCardToggle.Checked;
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PinHoverCardOnClick = next; });
+                ShowNotice(next
+                    ? Localization.T("settings.pin_card.notice_on", "已开启「点击固定悬浮卡」，点击托盘或任务栏打开后将固定显示")
+                    : Localization.T("settings.pin_card.notice_off", "已关闭「点击固定悬浮卡」，恢复点击外部自动收起"));
+            };
+            var pinCardRow = CreateSettingRow(
+                Localization.T("settings.pin_card.title", "点击固定悬浮卡 (Card on click)"),
+                Localization.T("settings.pin_card.desc", "开启后，左键点击托盘或任务栏电量打开悬浮卡时将保持固定，不受鼠标移出或点击窗口外影响；再次点击或按 Esc 收起"),
+                pinCardToggle, true);
+            pinCardRow.Name = "PinHoverCardOnClickRow";
+            genRows.Add(pinCardRow);
+
+            var discoveredLangs = Localization.DiscoverLanguages();
+            string activeLang = Localization.NormalizeLanguageCode(pref.Language);
+            if (!discoveredLangs.Exists(delegate(string c) { return String.Equals(c, activeLang, StringComparison.OrdinalIgnoreCase); })) {
+                discoveredLangs.Add(activeLang);
+            }
+            // Cap visible segmented pills to 4 (keeping zh-CN, en-US, active language, and first extra pack) so Settings row never overflows.
+            var shownLangs = new List<string>();
+            for (int li = 0; li < discoveredLangs.Count && shownLangs.Count < 4; li++) {
+                shownLangs.Add(discoveredLangs[li]);
+            }
+            if (!shownLangs.Exists(delegate(string c) { return String.Equals(c, activeLang, StringComparison.OrdinalIgnoreCase); })) {
+                if (shownLangs.Count >= 4) shownLangs[3] = activeLang;
+                else shownLangs.Add(activeLang);
+            }
+            string[] langCodes = shownLangs.ToArray();
+            string[] langLabels = new string[langCodes.Length];
+            int langIdx = 0;
+            for (int li = 0; li < langCodes.Length; li++) {
+                langLabels[li] = Localization.DisplayNameForLanguage(langCodes[li]);
+                if (String.Equals(langCodes[li], activeLang, StringComparison.OrdinalIgnoreCase)) langIdx = li;
+            }
+            var langSeg = CreateSegmentedChoices(langLabels, langIdx, delegate(int idx) {
+                string chosen = langCodes[idx];
+                Localization.SetLanguage(chosen);
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.Language = chosen; });
+                Text = Localization.T("app.title", "MyFinder 控制中心");
+                if (rail != null && !rail.IsDisposed) rail.RefreshLocalizedLabels();
+                ShowNotice(Localization.Format("settings.language.switched", "界面语言已切换为：{0}", Localization.DisplayNameForLanguage(chosen)));
+                RebuildCurrentPage();
+            });
+            langSeg.Name = "LanguageSelectorSegments";
+            var langRow = CreateSettingRow(
+                Localization.T("settings.language.title", "界面语言（外部语言包）"),
+                Localization.T("settings.language.desc", "支持内置简体中文 / English，也可在用户数据目录 lang\\ 下放入自定义 .lang 文件即时生效"),
+                langSeg, true);
+            langRow.Name = "LanguageSettingRow";
+            genRows.Add(langRow);
+
+            var exportLangBtn = CreateActionButton(Localization.T("settings.language.export_btn", "生成自定义语言模板"), delegate {
+                try {
+                    string outPath = Localization.ExportCustomTemplate();
+                    ShowNotice(Localization.Format("settings.language.exported", "已导出语言模板：{0}", outPath));
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("localization", "export_ui_err:" + ex.GetType().Name);
+                    ShowNotice("导出失败：" + ex.Message);
+                }
+            });
+            exportLangBtn.Name = "ExportLanguageTemplateButton";
+            var exportLangRow = CreateSettingRow(
+                Localization.T("settings.language.export_btn", "生成自定义语言模板"),
+                Localization.T("settings.language.export_desc", "在用户配置目录导出 key = value 模板文件（custom-template.lang），修改并重命名即可扩展新语言"),
+                exportLangBtn, true);
+            exportLangRow.Name = "ExportLanguageTemplateRow";
+            genRows.Add(exportLangRow);
 
             var stopped = owner.StoppedFamilyDevices;
             if (stopped.Count > 0) {

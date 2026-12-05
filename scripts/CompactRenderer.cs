@@ -415,6 +415,14 @@ namespace AtkBatteryTray {
             return 1;
             }finally{g.PixelOffsetMode=previousOffset;}
         }
+        public static void DrawDeviceIcon(Graphics g,string deviceKey,string fallbackSymbol,RectangleF rect,Color color,bool dimmed=false) {
+            if(InteractionLayout.Measuring){DrawSymbol(g,fallbackSymbol,rect,color);return;}
+            if(!String.IsNullOrEmpty(deviceKey)&&CustomDeviceIconStore.TryDrawCustomIcon(g,deviceKey,rect,dimmed)){
+                if(SymbolObserver!=null)SymbolObserver(fallbackSymbol,rect);
+                return;
+            }
+            DrawSymbol(g,fallbackSymbol,rect,color);
+        }
         public static void DrawSymbol(Graphics g,string name,RectangleF rect,Color color) {
             if(InteractionLayout.Measuring){InteractionLayout.Include(InteractionLayout.SymbolBounds(name,rect));return;}
             if(SymbolObserver!=null)SymbolObserver(name,rect);
@@ -541,10 +549,10 @@ namespace AtkBatteryTray {
             }else Fill(g,track,Track(dark),VisualDesign.BatteryBarRadius);
             if(fill.Width>0)Fill(g,fill,view.Fresh?(view.Charging?ThemePalette.Current(dark).Charging:ThemePalette.LevelColor(view.Percent,dark)):Muted(dark),VisualDesign.BatteryBarRadius);
         }
-        static void Header(Graphics g,string name,string subtitle,string icon,float top,float height,bool dark,PanelFeedback feedback,int action,bool audioOnly=false) {
+        static void Header(Graphics g,string name,string subtitle,string icon,float top,float height,bool dark,PanelFeedback feedback,int action,bool audioOnly=false,string deviceKey=null) {
             InteractionLayout.Paint(g,VisualDesign.PanelCardRect(top,height),audioOnly?VisualDesign.AudioHeaderHitRect(top):VisualDesign.HeaderNameHitRect(top),action,feedback,dark,false,delegate{
             Fill(g,VisualDesign.IconTileRect(top),Track(dark),VisualDesign.IconTileRadius);
-            DrawSymbol(g,icon,VisualDesign.HeaderIconRect(top),Fg(dark));
+            DrawDeviceIcon(g,deviceKey,icon,VisualDesign.HeaderIconRect(top),Fg(dark));
             bool reveal=audioOnly&&feedback!=null&&(feedback.HoverAction==action||feedback.KeyboardFocus==action);
             var title=VisualDesign.HeaderTextRect(top,false,audioOnly,reveal);
             DrawLabel(g,name,title,VisualDesign.DeviceNameFontSize,true,Fg(dark),StringAlignment.Near);
@@ -654,7 +662,7 @@ namespace AtkBatteryTray {
             if(feedback!=null&&feedback.ShowPendingHints&&feedback.MicrophonePending)Outline(g,mic,Blue(dark),1.2f);
             InteractionLayout.Paint(g,surface??VisualDesign.PanelCardRect(top,VisualDesign.HeadsetCardHeight),mic,102,micFeedback,dark,false,delegate{DrawSymbol(g,muted?"mic-off":"mic",VisualDesign.CenteredRect(mic,14,16),uncertain?Muted(dark):muted?red:Fg(dark));},true,1,1,null,group==null?null:(RectangleF?)group.Viewport);
         }
-        internal static void RingGauge(Graphics g,BatteryView view,string icon,float top,bool dark,bool sleeping=false,float batteryProgress=1) {
+        internal static void RingGauge(Graphics g,BatteryView view,string icon,float top,bool dark,bool sleeping=false,float batteryProgress=1,string deviceKey=null) {
             var palette=ThemePalette.Current(dark);var outer=VisualDesign.BatteryRingRect(top);float width=VisualDesign.BatteryRingWidth;var circle=outer;circle.Inflate(-width/2,-width/2);
             using(var pen=new Pen(VisualDesign.HighContrast?SystemColors.WindowText:palette.Track,VisualDesign.HighContrast?1:width))g.DrawEllipse(pen,circle);
             bool reading=view!=null&&view.Percent.HasValue&&!sleeping;float percent=(reading?Math.Max(0,Math.Min(100,view.Percent.Value)):0)*VisualDesign.BatteryFillProgress(batteryProgress);
@@ -662,7 +670,7 @@ namespace AtkBatteryTray {
             if(percent==100){using(var pen=new Pen(ink,width))g.DrawEllipse(pen,circle);}
             else if(percent>0&&percent<=3){using(var brush=new SolidBrush(ink))g.FillEllipse(brush,outer.X+outer.Width/2-width/2,outer.Y,width,width);}
             else if(percent>3)using(var pen=new Pen(ink,width) {StartCap=LineCap.Round,EndCap=LineCap.Round})g.DrawArc(pen,circle,-90,percent*3.6f);
-            DrawSymbol(g,icon,VisualDesign.HeaderIconRect(top),reading?palette.Muted:palette.Tertiary);
+            DrawDeviceIcon(g,deviceKey,icon,VisualDesign.HeaderIconRect(top),reading?palette.Muted:palette.Tertiary,!reading);
             if(reading&&view.Charging){var badge=VisualDesign.RingChargeBadgeRect(top);using(var brush=new SolidBrush(palette.Card))g.FillEllipse(brush,badge);DrawSymbol(g,"bolt",VisualDesign.CenteredRect(badge,8,10),palette.Charging);}
         }
         static RectangleF RingNumber(Graphics g,BatteryView view,float top,bool dark,bool sleeping,bool draw) {
@@ -675,10 +683,10 @@ namespace AtkBatteryTray {
             if(draw){DrawLabel(g,text,digits,size,true,!reading?ThemePalette.Current(dark).Tertiary:!view.Fresh?Muted(dark):ThemePalette.IsLow(view,DeviceSettings.Current.WarningThreshold)?ThemePalette.LevelColor(0,dark):Fg(dark),StringAlignment.Far,StringTrimming.None);if(reading)DrawLabel(g,"%",VisualDesign.BatteryPercentRect(top),VisualDesign.BatteryPercentSize,true,Muted(dark),StringAlignment.Near,StringTrimming.None);}
             return number;
         }
-        static void RingHeader(Graphics g,string name,string subtitle,string icon,BatteryView view,float top,bool dark,PanelFeedback feedback,int action,bool audioOnly=false,bool sleeping=false,float batteryProgress=1) {
+        static void RingHeader(Graphics g,string name,string subtitle,string icon,BatteryView view,float top,bool dark,PanelFeedback feedback,int action,bool audioOnly=false,bool sleeping=false,float batteryProgress=1,string deviceKey=null) {
             var row=VisualDesign.HeaderRowRect(top);bool hover=feedback!=null&&(feedback.HoverAction==action||feedback.PressedAction==action),reveal=hover||feedback!=null&&feedback.KeyboardFocus==action;
             if(hover){if(VisualDesign.HighContrast)FocusRing(g,row,Blue(dark),6,1);else Fill(g,row,ThemePalette.Current(dark).SegmentHover,0);}
-            RingGauge(g,view,icon,top,dark,sleeping,batteryProgress);
+            RingGauge(g,view,icon,top,dark,sleeping,batteryProgress,deviceKey);
             var number=audioOnly?new RectangleF(VisualDesign.PanelWidth-12,top,0,0):RingNumber(g,view,top,dark,sleeping,false);
             var focus=row;focus.Inflate(-2,-2);
             InteractionLayout.Paint(g,row,row,action,feedback,dark,false,delegate{
@@ -703,9 +711,9 @@ namespace AtkBatteryTray {
             bool visible=VisualDesign.ShouldShowHeadset(headset)||audioCard!=null;float progress=visible?Math.Max(0,Math.Min(1,headsetProgress)):0;
             float top=VisualDesign.MouseCardHeight(dpi)+VisualDesign.DeviceGap;var volume=new RectangleF(0,VisualDesign.MouseCardHeight(dpi)+VisualDesign.SecondCardStep*progress+VisualDesign.DeviceGap,VisualDesign.PanelWidth,VisualDesign.CurrentSystemVolumeHeight);
             var saved=BeginRingPanel(g,volume.Bottom,dark);
-            RingHeader(g,pref.MouseAlias,MouseSubtitle(mouse,dpi,dpiError),"mouse",mouse,0,dark,feedback,2,false,false,batteryProgress);NativeDpiControls(g,dpi,0,dark,feedback);
+            RingHeader(g,pref.MouseAlias,MouseSubtitle(mouse,dpi,dpiError),"mouse",mouse,0,dark,feedback,2,false,false,batteryProgress,"native:mouse");NativeDpiControls(g,dpi,0,dark,feedback);
             if(progress>0){RingSeparator(g,top,dark);var clip=g.Save();g.SetClip(new RectangleF(0,top,VisualDesign.PanelWidth,VisualDesign.HeadsetCardHeight*progress),CombineMode.Intersect);
-                RingHeader(g,audioCard==null?pref.HeadsetAlias:(audioCard.Title??"耳机"),audioCard==null?HeadsetSubtitle(ear):audioCard.Subtitle,audioCard==null?"headset":(audioCard.Kind??"headset"),audioCard==null?ear:null,top,dark,feedback,audioCard==null?3:200,audioCard!=null,false,batteryProgress);AudioControls(g,top,audio,audioCard,dark,feedback);g.Restore(clip);
+                RingHeader(g,audioCard==null?pref.HeadsetAlias:(audioCard.Title??"耳机"),audioCard==null?HeadsetSubtitle(ear):audioCard.Subtitle,audioCard==null?"headset":(audioCard.Kind??"headset"),audioCard==null?ear:null,top,dark,feedback,audioCard==null?3:200,audioCard!=null,false,batteryProgress,audioCard==null?"native:headset":null);AudioControls(g,top,audio,audioCard,dark,feedback);g.Restore(clip);
             }
             RingSeparator(g,volume.Top,dark);SystemVolume(g,volume,audio,dark,feedback,false);g.Restore(saved);
             string failure=feedback.DpiFailure??feedback.AudioFailure;
@@ -735,9 +743,10 @@ namespace AtkBatteryTray {
             var focus=surface;focus.Inflate(-2,-2);
             InteractionLayout.Paint(g,tile,tile,action,feedback,dark,false,delegate{
                 string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                string iconKey=card.NativeMouse?"native:mouse":card.NativeHeadset?"native:headset":card.AudioOnly?null:card.Id;
                 bool wide=tile.Width>GridLayout.TileWidth;
                 if(wide&&!VisualDesign.HighContrast){Fill(g,GridLayout.WideIconTile(tile),palette.RaisedSurface,8f);}
-                DrawSymbol(g,icon,GridLayout.Icon(tile),sleeping?palette.Tertiary:(wide?Fg(dark):Muted(dark)));
+                DrawDeviceIcon(g,iconKey,icon,GridLayout.Icon(tile),sleeping?palette.Tertiary:(wide?Fg(dark):Muted(dark)),sleeping);
                 var number=GridNumber(g,card,dark,true);var name=GridLayout.Name(tile);if(wide)name.Width=Math.Max(1,Math.Min(name.Right,number.Left-6)-name.Left);
                 DrawLabel(g,card.Name,name,wide?(VisualDesign.LargeFont?15:13.5f):(VisualDesign.LargeFont?13:11),wide,wide?Fg(dark):Muted(dark),StringAlignment.Near);
                 if(wide){
@@ -796,13 +805,13 @@ namespace AtkBatteryTray {
             feedback=feedback??new PanelFeedback();var saved=BeginRingPanel(g,layout.VolumeRect.Bottom,dark);
             foreach(var card in layout.Cards){
                 if(card.Top>0)RingSeparator(g,card.Top,dark);int index=layout.All.IndexOf(card);string subtitle=card.Subtitle;var view=card.Battery;
-                if(card.NativeMouse){subtitle=MouseSubtitle(view,owner.Dpi,owner.DpiError);RingHeader(g,card.Name,subtitle,"mouse",view,card.Top,dark,feedback,2,false,false,batteryProgress);NativeDpiControls(g,owner.Dpi,card.Top,dark,feedback);}
-                else if(card.NativeHeadset||card.AudioOnly){RingHeader(g,card.Name,card.AudioOnly?card.Subtitle:HeadsetSubtitle(view),card.AudioOnly?(card.Kind??"headset"):"headset",view,card.Top,dark,feedback,card.AudioOnly?200:3,card.AudioOnly,false,batteryProgress);AudioControls(g,card.Top,owner.Audio,card.AudioOnly?UiState.AudioCard(owner.Audio,DeviceSettings.Current,owner.Headset,owner.WirelessDevices):null,dark,feedback);}
+                if(card.NativeMouse){subtitle=MouseSubtitle(view,owner.Dpi,owner.DpiError);RingHeader(g,card.Name,subtitle,"mouse",view,card.Top,dark,feedback,2,false,false,batteryProgress,"native:mouse");NativeDpiControls(g,owner.Dpi,card.Top,dark,feedback);}
+                else if(card.NativeHeadset||card.AudioOnly){RingHeader(g,card.Name,card.AudioOnly?card.Subtitle:HeadsetSubtitle(view),card.AudioOnly?(card.Kind??"headset"):"headset",view,card.Top,dark,feedback,card.AudioOnly?200:3,card.AudioOnly,false,batteryProgress,card.NativeHeadset?"native:headset":null);AudioControls(g,card.Top,owner.Audio,card.AudioOnly?UiState.AudioCard(owner.Audio,DeviceSettings.Current,owner.Headset,owner.WirelessDevices):null,dark,feedback);}
                 else {
                     if(subtitle==null)subtitle=WirelessLayout.Subtitle(card.Device,view);
                     if(WirelessLayout.DpiStageCount(card.Device)>0)subtitle=WirelessLayout.DpiSubtitle(card.Device,owner.DesiredWirelessDpi(card.Id,card.Device.Dpi.TargetToken),owner.WirelessDpiFailure(card.Id,card.Device.Dpi.TargetToken)??card.Device.Dpi.Error);
                     string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
-                    RingHeader(g,card.Name,subtitle,icon,view,card.Top,dark,feedback,1000+index,false,RingSleeping(card.Device),batteryProgress);WirelessDpiControls(g,owner,card,index,dark,feedback);
+                    RingHeader(g,card.Name,subtitle,icon,view,card.Top,dark,feedback,1000+index,false,RingSleeping(card.Device),batteryProgress,card.Id);WirelessDpiControls(g,owner,card,index,dark,feedback);
                 }
             }
             if(layout.HasVolume){RingSeparator(g,layout.VolumeTop,dark);SystemVolume(g,layout.VolumeRect,owner.Audio,dark,feedback,false);}g.Restore(saved);
@@ -821,7 +830,7 @@ namespace AtkBatteryTray {
             string dpiText=preferences.DpiControlEnabled?"DPI未读取":"2.4 GHz · 已连接";
             if(preferences.DpiControlEnabled&&dpi!=null&&dpi.Stages!=null&&dpi.ActiveStage>=0&&dpi.ActiveStage<dpi.Stages.Count)dpiText=(String.IsNullOrEmpty(dpiError)?"当前 ":"上次 ")+dpi.Stages[dpi.ActiveStage].XDpi+" DPI";
             string subtitle=mouse.Percent.HasValue&&!mouse.Fresh?"上次确认 "+mouse.TimeText:!mouse.Percent.HasValue?"等待设备回读":dpiText;
-            Header(g,preferences.MouseAlias,subtitle,"mouse",0,mouseHeight,dark,feedback,2);Meter(g,mouse,0,mouseHeight,dark,feedback,4,batteryProgress);
+            Header(g,preferences.MouseAlias,subtitle,"mouse",0,mouseHeight,dark,feedback,2,false,"native:mouse");Meter(g,mouse,0,mouseHeight,dark,feedback,4,batteryProgress);
             NativeDpiControls(g,dpi,0,dark,feedback,hoverStage);
             float top=mouseHeight+VisualDesign.CardGap;
             float scaleX,scaleY;
@@ -832,7 +841,7 @@ namespace AtkBatteryTray {
                     drawing.ScaleTransform(scaleX,scaleY);
                     drawing.Clear(Color.Transparent);drawing.SmoothingMode=SmoothingMode.AntiAlias;drawing.PixelOffsetMode=PixelOffsetMode.HighQuality;drawing.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
                     DrawPanelCard(drawing,0,headsetHeight,dark,audioCard==null?ear:null);
-                    if(audioCard==null){Header(drawing,preferences.HeadsetAlias,ear.Percent.HasValue&&!ear.Fresh?"上次确认 "+ear.TimeText:ear.Percent.HasValue?"已连接":"电量未读取","headset",0,headsetHeight,dark,feedback,3);Meter(drawing,ear,0,headsetHeight,dark,feedback,5,batteryProgress);}
+                    if(audioCard==null){Header(drawing,preferences.HeadsetAlias,ear.Percent.HasValue&&!ear.Fresh?"上次确认 "+ear.TimeText:ear.Percent.HasValue?"已连接":"电量未读取","headset",0,headsetHeight,dark,feedback,3,false,"native:headset");Meter(drawing,ear,0,headsetHeight,dark,feedback,5,batteryProgress);}
                     else Header(drawing,audioCard.Title??"耳机",audioCard.Subtitle,audioCard.Kind??"headset",0,headsetHeight,dark,feedback,200,true);
                     AudioControls(drawing,0,audio,audioCard,dark,feedback,hoverAudio);
                 }
@@ -877,7 +886,7 @@ namespace AtkBatteryTray {
                     int dpiCount=WirelessLayout.DpiStageCount(card.Device);
                     if(dpiCount>0)subtitle=WirelessLayout.DpiSubtitle(card.Device,owner.DesiredWirelessDpi(card.Id,card.Device.Dpi.TargetToken),owner.WirelessDpiFailure(card.Id,card.Device.Dpi.TargetToken)??card.Device.Dpi.Error);
                     string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
-                    Header(g,card.Name,subtitle,icon,card.Top,card.Height,dark,feedback,1000+index);Meter(g,card.Battery,card.Top,card.Height,dark,feedback,2000+index,batteryProgress);
+                    Header(g,card.Name,subtitle,icon,card.Top,card.Height,dark,feedback,1000+index,false,card.Id);Meter(g,card.Battery,card.Top,card.Height,dark,feedback,2000+index,batteryProgress);
                     if(dpiCount>0) {
                         var dpi=card.Device.Dpi;bool enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken);int? pending=owner.DesiredWirelessDpi(card.Id,dpi.TargetToken);bool confirmed=WirelessLayout.DpiFresh(card.Device)&&String.IsNullOrEmpty(owner.WirelessDpiFailure(card.Id,dpi.TargetToken));
                         Fill(g,VisualDesign.StageTrackRect(card.Top,dpiCount),Track(dark),9);

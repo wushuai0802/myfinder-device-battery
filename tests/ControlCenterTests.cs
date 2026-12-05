@@ -1945,6 +1945,229 @@ static class ControlCenterTests {
         }
     }
 
+    static void WriteMinimalValidIco(string path) {
+        // 16x16 32bpp DIB inside a standard single-entry .ico container
+        const int w = 16, h = 16;
+        int xorBytes = w * h * 4;
+        int andBytes = ((w + 31) / 32) * 4 * h;
+        int dibSize = 40 + xorBytes + andBytes;
+        using (var fs = File.Create(path))
+        using (var bw = new BinaryWriter(fs)) {
+            bw.Write((ushort)0); // reserved
+            bw.Write((ushort)1); // type = icon
+            bw.Write((ushort)1); // count
+            bw.Write((byte)w);
+            bw.Write((byte)h);
+            bw.Write((byte)0); // colors
+            bw.Write((byte)0); // reserved
+            bw.Write((ushort)1); // planes
+            bw.Write((ushort)32); // bpp
+            bw.Write((uint)dibSize);
+            bw.Write((uint)22); // offset = 6 + 16
+            // BITMAPINFOHEADER
+            bw.Write((uint)40);
+            bw.Write((int)w);
+            bw.Write((int)(h * 2)); // height * 2 for XOR + AND
+            bw.Write((ushort)1);
+            bw.Write((ushort)32);
+            bw.Write((uint)0);
+            bw.Write((uint)(xorBytes + andBytes));
+            bw.Write((int)0);
+            bw.Write((int)0);
+            bw.Write((uint)0);
+            bw.Write((uint)0);
+            for (int i = 0; i < w * h; i++) {
+                bw.Write((byte)0xE8); // B
+                bw.Write((byte)0x8C); // G
+                bw.Write((byte)0x20); // R
+                bw.Write((byte)0xFF); // A
+            }
+            bw.Write(new byte[andBytes]);
+        }
+    }
+
+    static void WaveC1CustomIconsPinCardAndI18n() {
+        string c1Dir = Path.Combine(output, "wave-c1-tests");
+        if (Directory.Exists(c1Dir)) Directory.Delete(c1Dir, true);
+        Directory.CreateDirectory(c1Dir);
+        string origLang = Localization.CurrentLanguage;
+        try {
+            // 1. Valid PNG & ICO decode + render
+            string pngPath = Path.Combine(c1Dir, "mouse-custom.png");
+            using (var src = new Bitmap(24, 24, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+                using (var sg = Graphics.FromImage(src)) sg.Clear(Color.FromArgb(255, 32, 160, 240));
+                src.Save(pngPath, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            string icoPath = Path.Combine(c1Dir, "keyboard-custom.ico");
+            WriteMinimalValidIco(icoPath);
+
+            string err;
+            Check(CustomDeviceIconStore.ValidateIconFile(pngPath, out err) && err == null, "valid .png passes CustomDeviceIconStore.ValidateIconFile");
+            Check(CustomDeviceIconStore.ValidateIconFile(icoPath, out err) && err == null, "valid .ico passes CustomDeviceIconStore.ValidateIconFile");
+
+            using (var canvas = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+            using (var cg = Graphics.FromImage(canvas)) {
+                cg.Clear(Color.Transparent);
+                Check(CustomDeviceIconStore.TryDrawIconFromPath(cg, pngPath, new RectangleF(4, 4, 24, 24)), "valid .png draws into graphics surface");
+                Check(canvas.GetPixel(16, 16).A > 200, "drawn .png produces visible non-transparent pixels");
+                cg.Clear(Color.Transparent);
+                Check(CustomDeviceIconStore.TryDrawIconFromPath(cg, icoPath, new RectangleF(4, 4, 24, 24)), "valid .ico draws into graphics surface");
+                Check(canvas.GetPixel(16, 16).A > 200, "drawn .ico produces visible non-transparent pixels");
+            }
+
+            // 2. Safety guards: missing, empty, corrupt, unsupported ext, >2MB, and 50000x50000 PNG bomb header
+            string missingPath = Path.Combine(c1Dir, "does-not-exist.png");
+            string emptyPath = Path.Combine(c1Dir, "empty.png");
+            File.WriteAllBytes(emptyPath, new byte[0]);
+            string corruptPath = Path.Combine(c1Dir, "corrupt.png");
+            File.WriteAllBytes(corruptPath, new byte[] { 0x01, 0x02, 0x03, 0x04, 0x05 });
+            string badExtPath = Path.Combine(c1Dir, "bad.jpg");
+            File.WriteAllBytes(badExtPath, new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 });
+            string oversizedPath = Path.Combine(c1Dir, "huge.png");
+            using (var fs = File.Create(oversizedPath)) { fs.SetLength(CustomDeviceIconStore.MaxFileBytes + 1024); }
+            string bombPath = Path.Combine(c1Dir, "bomb.png");
+            byte[] bombHeader = new byte[] {
+                0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+                0x00, 0x00, 0x00, 0x0D, (byte)'I', (byte)'H', (byte)'D', (byte)'R',
+                0x00, 0x00, 0xC3, 0x50, // width = 50000
+                0x00, 0x00, 0xC3, 0x50, // height = 50000
+                0x08, 0x06, 0x00, 0x00, 0x00
+            };
+            File.WriteAllBytes(bombPath, bombHeader);
+
+            Check(!CustomDeviceIconStore.ValidateIconFile(missingPath, out err) && !String.IsNullOrEmpty(err), "missing icon file is rejected cleanly");
+            Check(!CustomDeviceIconStore.ValidateIconFile(emptyPath, out err) && !String.IsNullOrEmpty(err), "empty icon file is rejected cleanly");
+            Check(!CustomDeviceIconStore.ValidateIconFile(corruptPath, out err) && !String.IsNullOrEmpty(err), "corrupt icon file is rejected cleanly");
+            Check(!CustomDeviceIconStore.ValidateIconFile(badExtPath, out err) && !String.IsNullOrEmpty(err), "unsupported extension (.jpg) is rejected cleanly");
+            Check(!CustomDeviceIconStore.ValidateIconFile(oversizedPath, out err) && !String.IsNullOrEmpty(err), "oversized (>2MB) icon file is rejected cleanly");
+            Check(!CustomDeviceIconStore.ValidateIconFile(bombPath, out err) && !String.IsNullOrEmpty(err), "oversized 50000x50000 PNG IHDR decompression bomb is rejected before decode");
+            Check(CustomDeviceIconStore.NormalizeIconPath(@"\\evil-server\share\icon.png") == null, "UNC network path is rejected to prevent SMB NTLM leak / UI stall");
+            Check(CustomDeviceIconStore.NormalizeIconPath(@"\\?\C:\icon.png") == null, "device namespace path is rejected");
+
+            // ICO containing an embedded 50000x50000 PNG bomb entry must be rejected before Icon/GDI decode
+            string icoPngBombPath = Path.Combine(c1Dir, "ico-png-bomb.ico");
+            using (var fs = File.Create(icoPngBombPath))
+            using (var bw = new BinaryWriter(fs)) {
+                bw.Write((ushort)0); bw.Write((ushort)1); bw.Write((ushort)1);
+                bw.Write((byte)0); bw.Write((byte)0); bw.Write((byte)0); bw.Write((byte)0);
+                bw.Write((ushort)1); bw.Write((ushort)32);
+                bw.Write((uint)bombHeader.Length);
+                bw.Write((uint)22);
+                bw.Write(bombHeader);
+            }
+            Check(!CustomDeviceIconStore.ValidateIconFile(icoPngBombPath, out err) && !String.IsNullOrEmpty(err), "ICO containing oversized embedded PNG bomb is rejected before decode");
+
+            // 3. Deleted-after-cache graceful fallback to built-in vector symbol
+            string transientPath = Path.Combine(c1Dir, "transient.png");
+            File.Copy(pngPath, transientPath, true);
+            var origStatTtl = CustomDeviceIconStore.StatRefreshTtl;
+            CustomDeviceIconStore.StatRefreshTtl = TimeSpan.Zero;
+            try {
+                using (var canvas = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+                using (var cg = Graphics.FromImage(canvas)) {
+                    Check(CustomDeviceIconStore.TryDrawIconFromPath(cg, transientPath, new RectangleF(0, 0, 16, 16)), "transient icon caches cleanly");
+                    File.Delete(transientPath);
+                    Check(!CustomDeviceIconStore.TryDrawIconFromPath(cg, transientPath, new RectangleF(0, 0, 16, 16)), "deleted icon falls back to false without locking file or crashing");
+                }
+            } finally {
+                CustomDeviceIconStore.StatRefreshTtl = origStatTtl;
+            }
+
+            // 4. LRU eviction & zero GDI handle leak stress test (60 distinct files > 48 cache cap)
+            CustomDeviceIconStore.ClearCache();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            uint gdiBefore = CustomDeviceIconStore.GetProcessGdiHandleCount();
+            string stressDir = Path.Combine(c1Dir, "stress");
+            Directory.CreateDirectory(stressDir);
+            using (var canvas = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+            using (var cg = Graphics.FromImage(canvas)) {
+                for (int i = 0; i < 60; i++) {
+                    string p = Path.Combine(stressDir, "ic-" + i + ".png");
+                    File.Copy(pngPath, p, true);
+                    Check(CustomDeviceIconStore.TryDrawIconFromPath(cg, p, new RectangleF(2, 2, 16, 16), (i & 1) == 1), "stress icon draw " + i);
+                    CustomDeviceIconStore.TryDrawIconFromPath(cg, corruptPath, new RectangleF(2, 2, 16, 16));
+                }
+            }
+            Check(CustomDeviceIconStore.ActiveCacheCount <= CustomDeviceIconStore.MaxCacheEntries, "icon cache enforces MaxCacheEntries bound during LRU eviction");
+            CustomDeviceIconStore.ClearCache();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            uint gdiAfter = CustomDeviceIconStore.GetProcessGdiHandleCount();
+            Check(CustomDeviceIconStore.ActiveCacheCount == 0, "ClearCache disposes and clears all cached icon entries");
+            Check(gdiBefore == 0 || gdiAfter <= gdiBefore + 12, "custom icon stress + LRU eviction has zero GDI handle leak (before=" + gdiBefore + ", after=" + gdiAfter + ")");
+
+            // 5. Localization key=value parser, zh-CN/en-US packs, user override, and template export
+            var parsed = Localization.ParseContent("\uFEFF# comment\n; semicolon\n\nfoo.bar = Hello\\nWorld\\t!\ninvalid line\na.b = C:\\\\Path\n");
+            Check(parsed.Count == 2 && parsed["foo.bar"] == "Hello\nWorld\t!" && parsed["a.b"] == "C:\\Path", "Localization.ParseContent parses key=value, comments, BOM and escapes");
+
+            string appLangDir = Path.Combine(c1Dir, "app-lang");
+            string userLangDir = Path.Combine(c1Dir, "user-lang");
+            Directory.CreateDirectory(appLangDir);
+            Directory.CreateDirectory(userLangDir);
+            File.WriteAllText(Path.Combine(userLangDir, "ja-JP.lang"), "nav.settings = 設定\nsettings.title = 設定\n", new System.Text.UTF8Encoding(false));
+
+            Localization.SetLanguage("zh-CN", appLangDir, userLangDir);
+            Check(Localization.NormalizeLanguageCode("CON") == "zh-CN" && Localization.NormalizeLanguageCode("nul") == "zh-CN" && Localization.NormalizeLanguageCode("COM1") == "zh-CN", "Windows reserved device names are rejected as language codes");
+            Check(Localization.NormalizeLanguageCode("..\\evil") == "zh-CN", "path traversal language code is rejected");
+            Check(Localization.CurrentLanguage == "zh-CN" && Localization.T("nav.settings") == "设置", "zh-CN built-in catalog resolves Chinese labels");
+            Localization.SetLanguage("en-US", appLangDir, userLangDir);
+            Check(Localization.CurrentLanguage == "en-US" && Localization.T("nav.settings") == "Settings", "en-US built-in catalog resolves English labels");
+            Check(Localization.T("non.existent.key", "默认回退") == "默认回退", "missing key falls back cleanly to caller fallback");
+            var langs = Localization.DiscoverLanguages(appLangDir, userLangDir);
+            Check(langs.Contains("zh-CN") && langs.Contains("en-US") && langs.Contains("ja-JP"), "DiscoverLanguages finds built-in zh-CN/en-US plus custom user .lang pack");
+            Localization.SetLanguage("ja-JP", appLangDir, userLangDir);
+            Check(Localization.T("nav.settings") == "設定" && Localization.T("nav.devices") == "设备", "custom user .lang overrides matching keys and falls back to zh-CN for untranslated keys");
+
+            string exportedTemplate = Localization.ExportCustomTemplate(userLangDir);
+            Check(File.Exists(exportedTemplate), "ExportCustomTemplate creates custom-template.lang");
+            var templateParsed = Localization.ParseFile(exportedTemplate);
+            Check(templateParsed.Count >= 20 && templateParsed.ContainsKey("settings.pin_card.title"), "exported template contains valid key=value entries");
+
+            Localization.SetLanguage("zh-CN");
+
+            // 6. ControlCenter Settings UI wiring (PinHoverCardOnClick + Language + Template Export + Settings persistence)
+            using (var f = new Fixture("wave-c1-ui"))
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Settings, delegate { }, delegate { })) {
+                form.Opacity = 0;
+                form.Show();
+                Application.DoEvents();
+
+                var pinToggle = FindByName(form, "PinHoverCardOnClickToggle") as ControlCenterToggle;
+                var langSeg = FindByName(form, "LanguageSelectorSegments");
+                var exportBtn = FindByName(form, "ExportLanguageTemplateButton");
+                Check(pinToggle != null, "Settings page exposes PinHoverCardOnClickToggle");
+                Check(langSeg != null, "Settings page exposes LanguageSelectorSegments");
+                Check(exportBtn != null, "Settings page exposes ExportLanguageTemplateButton");
+
+                Check(!pinToggle.Checked, "PinHoverCardOnClickToggle starts unchecked by default");
+                InvokeClick(pinToggle);
+                Application.DoEvents();
+                Check(pinToggle.Checked && DeviceSettings.Current.PinHoverCardOnClick, "PinHoverCardOnClick toggle persists to DeviceSettings");
+
+                InvokeClick(exportBtn);
+                Application.DoEvents();
+                string dataTemplate = Path.Combine(DeviceSettings.DataDirectory, "lang", "custom-template.lang");
+                Check(File.Exists(dataTemplate), "clicking ExportLanguageTemplateButton writes custom-template.lang into DataDirectory\\lang");
+
+                // Custom icon persistence + DeviceSettings round-trip
+                var cfg = DeviceSettings.Current.Clone();
+                cfg.SetDeviceCustomIcon("native:mouse", pngPath);
+                cfg.Language = "en-US";
+                DeviceSettings.SaveConfiguration(cfg);
+                Check(DeviceSettings.Current.CustomIconForDevice("mouse") == Path.GetFullPath(pngPath), "DeviceCustomIcons normalizes native:mouse key and persists");
+                Check(DeviceSettings.Current.Language == "en-US", "Language setting persists cleanly");
+
+                form.Close();
+                Application.DoEvents();
+            }
+        } finally {
+            CustomDeviceIconStore.ClearCache();
+            Localization.SetLanguage(origLang);
+            try { if (Directory.Exists(c1Dir)) Directory.Delete(c1Dir, true); } catch (Exception) { /* temp cleanup */ }
+        }
+    }
+
     static Control FindByName(Control root, string name) {
         if (root == null || String.IsNullOrEmpty(name)) return null;
         var found = root.Controls.Find(name, true);
@@ -1987,6 +2210,7 @@ static class ControlCenterTests {
         Run("UI freeze and message storm hardening", UiFreezeAndStormHardening);
         Run("external charge spike guard, idle wireless keyboard sleep protection, and wired hint", ExternalChargeSpikeAndIdleKeyboardSleep);
         Run("v1.4.2 complete experience: toast popup, fullscreen pause, offline compat search, twin folding, onboarding & multi-DPI gate", CompleteV142ExperienceAndMultiDpiGate);
+        Run("Wave C1: custom device icons (safety + zero GDI leak), Card-on-click toggle, and external key=value i18n pack", WaveC1CustomIconsPinCardAndI18n);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

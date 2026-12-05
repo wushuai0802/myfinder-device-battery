@@ -418,6 +418,9 @@ namespace AtkBattery {
         [DataMember(Order=60, EmitDefaultValue=false)] public List<string> DismissedMergePromptKeys = new List<string>();
         [DataMember(Order=61, EmitDefaultValue=false)] public GamepadVibrationAlertSettings GamepadVibrationAlert = new GamepadVibrationAlertSettings();
         [DataMember(Order=62, EmitDefaultValue=false)] public LowBatterySoundAlertSettings LowBatterySoundAlert = new LowBatterySoundAlertSettings();
+        [DataMember(Order=63, EmitDefaultValue=false)] public Dictionary<string,string> DeviceCustomIcons = new Dictionary<string,string>();
+        [DataMember(Order=64, EmitDefaultValue=false)] public bool PinHoverCardOnClick;
+        [DataMember(Order=65)] public string Language = "zh-CN";
         internal static string NormalizeAutoSwitchHeadsetAudio(string mode) {
             if(String.Equals(mode,"connect",StringComparison.OrdinalIgnoreCase))return "connect";
             if(String.Equals(mode,"connect_and_restore",StringComparison.OrdinalIgnoreCase))return "connect_and_restore";
@@ -432,6 +435,7 @@ namespace AtkBattery {
             PausePollingInFullscreen=true;OnboardingDismissed=false;AutoStartInitialized=false;AutoSwitchHeadsetAudio="off";
             SuggestDuplicateMerge=true;ManualMergedPairs=new List<DeviceMergePair>();DismissedMergePromptKeys=new List<string>();
             GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
+            DeviceCustomIcons=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -487,6 +491,9 @@ namespace AtkBattery {
             copy.DismissedMergePromptKeys=DismissedMergePromptKeys==null?new List<string>():new List<string>(DismissedMergePromptKeys);
             copy.GamepadVibrationAlert=GamepadVibrationAlert==null?new GamepadVibrationAlertSettings():GamepadVibrationAlert.Clone();
             copy.LowBatterySoundAlert=LowBatterySoundAlert==null?new LowBatterySoundAlertSettings():LowBatterySoundAlert.Clone();
+            copy.DeviceCustomIcons=DeviceCustomIcons==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomIcons);
+            copy.PinHoverCardOnClick=PinHoverCardOnClick;
+            copy.Language=Language;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -558,6 +565,27 @@ namespace AtkBattery {
             MutedNotificationDeviceIds.Remove(normalized);
             if(!String.IsNullOrWhiteSpace(deviceKey))MutedNotificationDeviceIds.Remove(deviceKey.Trim());
             if(muted)MutedNotificationDeviceIds.Add(normalized);
+        }
+        public string CustomIconForDevice(string deviceKey) {
+            if(DeviceCustomIcons==null||DeviceCustomIcons.Count==0)return null;
+            string normalized=NormalizeDevicePreferenceKey(deviceKey);
+            string value;
+            if(normalized!=null&&DeviceCustomIcons.TryGetValue(normalized,out value)&&!String.IsNullOrWhiteSpace(value))return value;
+            if(!String.IsNullOrWhiteSpace(deviceKey)&&DeviceCustomIcons.TryGetValue(deviceKey.Trim(),out value)&&!String.IsNullOrWhiteSpace(value))return value;
+            return null;
+        }
+        public void SetDeviceCustomIcon(string deviceKey,string iconPath) {
+            string normalized=NormalizeDevicePreferenceKey(deviceKey);
+            if(normalized==null)return;
+            if(DeviceCustomIcons==null)DeviceCustomIcons=new Dictionary<string,string>();
+            if(String.IsNullOrWhiteSpace(iconPath)) {
+                DeviceCustomIcons.Remove(normalized);
+                if(!String.IsNullOrWhiteSpace(deviceKey))DeviceCustomIcons.Remove(deviceKey.Trim());
+                return;
+            }
+            string clean=AtkBatteryTray.CustomDeviceIconStore.NormalizeIconPath(iconPath);
+            if(clean==null)throw new InvalidDataException("Invalid custom icon path");
+            DeviceCustomIcons[normalized]=clean;
         }
         public string EndpointFor(string role) {
             if(role=="speaker")return SpeakerEndpointId;
@@ -748,6 +776,20 @@ namespace AtkBattery {
             settings.GamepadVibrationAlert.Normalize();
             if(settings.LowBatterySoundAlert==null)settings.LowBatterySoundAlert=new LowBatterySoundAlertSettings();
             settings.LowBatterySoundAlert.Normalize();
+            settings.Language=AtkBatteryTray.Localization.NormalizeLanguageCode(settings.Language);
+            if(settings.DeviceCustomIcons==null)settings.DeviceCustomIcons=new Dictionary<string,string>();
+            var cleanIcons=new Dictionary<string,string>(StringComparer.Ordinal);
+            foreach(var kv in settings.DeviceCustomIcons) {
+                if(cleanIcons.Count>=64)break;
+                string normKey=AudioBindings.NormalizeDevicePreferenceKey(kv.Key);
+                if(normKey==null||normKey.Length>64)continue;
+                bool keyOk=true;
+                foreach(char c in normKey)if(Char.IsControl(c)){keyOk=false;break;}
+                if(!keyOk)continue;
+                string normPath=AtkBatteryTray.CustomDeviceIconStore.NormalizeIconPath(kv.Value);
+                if(normPath!=null)cleanIcons[normKey]=normPath;
+            }
+            settings.DeviceCustomIcons=cleanIcons;
             if(settings.KnownAdaptedDeviceIds==null)settings.KnownAdaptedDeviceIds=new List<string>();
             var cleanKnown=new List<string>();
             var seenKnown=new HashSet<string>(StringComparer.Ordinal);

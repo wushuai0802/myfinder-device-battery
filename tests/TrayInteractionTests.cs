@@ -362,6 +362,30 @@ static class TrayInteractionTests {
             Check(f.Current==details&&!details.IsDisposed&&!details.IsClosing&&details.Visible,"an already queued deferred callback cannot dismiss a later reveal");
         }
     }
+    static void PinHoverCardOnClickLifecycle() {
+        using(var f=new Fixture()) {
+            var prevCfg=DeviceSettings.Current;
+            var pinnedCfg=prevCfg.Clone();
+            pinnedCfg.PinHoverCardOnClick=true;
+            DeviceSettings.UseTransientConfiguration(pinnedCfg);
+            try {
+                var details=f.Open();
+                Check(details.IsPinnedOpen,"opening popup with PinHoverCardOnClick=true sets IsPinnedOpen");
+                Deactivate(details);
+                PumpFor(220);
+                Check(!details.IsDisposed&&!details.IsClosing&&!details.DeferredDeactivationPending&&details.Visible,"pinned popup remains open across deactivation/blur");
+                f.Click();
+                Until(delegate{return details.IsDisposed;},"clicking tray icon toggles pinned popup closed");
+
+                var details2=f.Open();
+                Check(details2.IsPinnedOpen,"second open with PinHoverCardOnClick=true is also pinned");
+                f.Context.ShowDetailsFromOverlay();
+                Until(delegate{return details2.IsDisposed;},"ShowDetailsFromOverlay toggles pinned popup closed");
+            } finally {
+                DeviceSettings.UseTransientConfiguration(prevCfg);
+            }
+        }
+    }
     static void DragOutWithoutMouseUp() {
         using(var f=new Fixture()) {
             var details=f.Open();f.Down();Deactivate(details);PumpFor(220);
@@ -403,6 +427,7 @@ static class TrayInteractionTests {
             Run("tray callbacks delayed beyond physical release",DelayedReleasedTrayCallbacks);
             Run("queued deferred close cancellation",StaleDeferredClose);
             Run("drag out without tray mouse-up",DragOutWithoutMouseUp);
+            Run("pin hover card on click lifecycle",PinHoverCardOnClickLifecycle);
             Console.WriteLine("PASS "+checks+" tray interaction checks across "+cases+" scenarios; real NotifyIcon callbacks and owned test forms, fake hardware/audio/physical-button readers, no settings writes");
             Console.WriteLine("Boundary: Explorer delivery and physical taskbar clicks are simulated through Framework callbacks; no installed instance was operated.");
             if(activationChecksUnavailable>0)Console.WriteLine("Boundary: "+activationChecksUnavailable+" actual activation assertion unavailable because the owned control form could not activate in this desktop session.");

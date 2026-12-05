@@ -948,7 +948,7 @@ namespace AtkBatteryTray {
                             : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Icon);
                         float iconSize = size.Width < 40f ? 11.5f : 13f;
                         float iconX = (size.Width - iconSize) / 2f;
-                        CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg);
+                        CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg, !it.Fresh);
                         if (charging) {
                             float boltSize = 7.5f;
                             float boltX = Math.Min(size.Width - boltSize - 1.5f, iconX + iconSize - 0.5f);
@@ -1002,7 +1002,7 @@ namespace AtkBatteryTray {
                     Color iconFg = VisualDesign.HighContrast
                         ? SystemColors.WindowText
                         : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Icon);
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg);
+                    CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg, !it.Fresh);
                     textX = x + 21f;
                     textW = itemW - 21f;
                 }
@@ -1794,11 +1794,14 @@ namespace AtkBatteryTray {
               .Append(flatStyle ?? "").Append('|').Append(layoutMode ?? "").Append('|').Append(earbudsMode ?? "").Append('|').Append(semanticMode ?? "").Append('|')
               .Append(surfaceMode ?? "").Append('|').Append(opacityPct).Append('|')
               .Append(customBgHex ?? "").Append('|').Append(customTextHex ?? "").Append('|')
-              .Append(backdrop != null ? backdrop.AverageColor.ToArgb() : 0).Append(':').Append(backdrop != null && backdrop.IsHighVariance).Append('|');
+              .Append(backdrop != null ? backdrop.AverageColor.ToArgb() : 0).Append(':').Append(backdrop != null && backdrop.IsHighVariance).Append('|')
+              .Append(CustomDeviceIconStore.CacheRevision).Append('|');
+            var curPref = DeviceSettings.Current;
             if (list != null) {
                 for (int i = 0; i < list.Count; i++) {
                     var it = list[i];
-                    sb.Append(it.Id ?? "").Append(':').Append(it.Kind).Append(':').Append(it.Percent.HasValue ? it.Percent.Value.ToString() : "-").Append(':').Append(it.Fresh).Append(':').Append(it.Charging).Append(':').Append(it.Buds != null ? it.Buds.Key : "").Append(';');
+                    string iconPath = curPref == null ? null : curPref.CustomIconForDevice(it.Id);
+                    sb.Append(it.Id ?? "").Append(':').Append(it.Kind).Append(':').Append(it.Percent.HasValue ? it.Percent.Value.ToString() : "-").Append(':').Append(it.Fresh).Append(':').Append(it.Charging).Append(':').Append(it.Buds != null ? it.Buds.Key : "").Append(':').Append(iconPath ?? "").Append(';');
                 }
             }
             return sb.ToString();
