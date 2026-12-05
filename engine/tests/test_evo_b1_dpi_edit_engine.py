@@ -326,5 +326,75 @@ class FamiliesDpiContractATests(unittest.TestCase):
             self.assertEqual(res["error"], "dpi_device_readonly")
 
 
+class ServerSetDpiKeepUsableTests(unittest.TestCase):
+    def test_out_of_range_and_readonly_preserve_clean_device_dpi_for_stage_switch(self):
+        eng = server.BatteryEngine()
+        did = "device-" + ("1" * 24)
+        tok = "a" * 64
+        dpi_obj = {
+            "supported": True,
+            "canSet": True,
+            "canEditValue": True,
+            "current": 1600,
+            "stages": [400, 800, 1600, 3200],
+            "activeStageIndex": 2,
+            "minDpi": 100,
+            "maxDpi": 20000,
+            "stepDpi": 50,
+            "stageSource": "onboard",
+            "checkedAtUtc": server.utcnow(),
+            "targetToken": tok,
+            "error": None,
+        }
+        dev_entry = {
+            "id": did,
+            "name": "Razer Viper",
+            "kind": "mouse",
+            "provider": "razer",
+            "physicalId": "device-" + ("2" * 24),
+            "percent": 80,
+            "online": True,
+            "connectionState": "connected",
+            "dpi": dict(dpi_obj),
+        }
+        eng.previous[did] = dict(dev_entry)
+        eng.by_provider["razer"] = {did: dict(dev_entry)}
+        eng.physical_by_id[did] = dev_entry["physicalId"]
+        eng.provider_by_id[did] = "razer"
+        eng.dpi_targets[did] = {"vendor_id": 0x1532}
+
+        # Out-of-range value edit keeps device.dpi clean (error=None) and canEditValue=True
+        snap_oor = eng.set_dpi(did, 99999, tok, 1600, mode="value", stage_index=2)
+        self.assertFalse(snap_oor["dpiResult"]["success"])
+        self.assertEqual(snap_oor["dpiResult"]["error"], "dpi_out_of_range")
+        self.assertIsNone(eng.previous[did]["dpi"]["error"])
+        self.assertTrue(eng.previous[did]["dpi"]["canSet"])
+        self.assertTrue(eng.previous[did]["dpi"]["canEditValue"])
+        self.assertEqual(eng.previous[did]["dpi"]["targetToken"], tok)
+        self.assertIn(did, eng.dpi_targets)
+
+        # Readonly value edit keeps device.dpi clean (error=None) & canSet=True, while setting canEditValue=False
+        eng.previous[did]["dpi"]["canEditValue"] = False
+        eng.by_provider["razer"][did]["dpi"]["canEditValue"] = False
+        snap_ro = eng.set_dpi(did, 1800, tok, 1600, mode="value", stage_index=2)
+        self.assertFalse(snap_ro["dpiResult"]["success"])
+        self.assertEqual(snap_ro["dpiResult"]["error"], "dpi_device_readonly")
+        self.assertIsNone(eng.previous[did]["dpi"]["error"])
+        self.assertTrue(eng.previous[did]["dpi"]["canSet"])
+        self.assertFalse(eng.previous[did]["dpi"]["canEditValue"])
+        self.assertEqual(eng.previous[did]["dpi"]["targetToken"], tok)
+        self.assertIn(did, eng.dpi_targets)
+
+        # Pre-existing real error on old device.dpi must NOT be laundered to None
+        eng.previous[did]["dpi"]["error"] = "read_failed"
+        eng.previous[did]["dpi"]["canEditValue"] = True
+        eng.by_provider["razer"][did]["dpi"]["error"] = "read_failed"
+        eng.by_provider["razer"][did]["dpi"]["canEditValue"] = True
+        snap_err = eng.set_dpi(did, 99999, tok, 1600, mode="value", stage_index=2)
+        self.assertFalse(snap_err["dpiResult"]["success"])
+        self.assertIsNotNone(eng.previous[did]["dpi"]["error"])
+        self.assertFalse(eng.previous[did]["dpi"]["canSet"])
+
+
 if __name__ == "__main__":
     unittest.main()

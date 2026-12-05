@@ -784,7 +784,7 @@ namespace AtkBattery {
                             bool stepAdjusted=valueMode&&result.Error=="dpi_step_adjusted"&&result.ConfirmedDpi.HasValue&&WirelessDpi.ValidValue(result.ConfirmedDpi.Value);
                             bool confirmedMatches=stepAdjusted||(String.IsNullOrEmpty(result.Error)&&result.ConfirmedDpi==write.RequestedDpi);
                             bool valueConfirmedOnDevice=device!=null&&device.Dpi!=null&&(device.Dpi.Current==result.ConfirmedDpi||(valueMode&&stageIndex.HasValue&&stageIndex.Value>=0&&device.Dpi.Stages!=null&&stageIndex.Value<device.Dpi.Stages.Length&&device.Dpi.Stages[stageIndex.Value]==result.ConfirmedDpi));
-                            bool deviceDpiOk=device!=null&&device.Provider==expectedProvider&&device.Kind=="mouse"&&device.Dpi!=null&&valueConfirmedOnDevice&&device.Dpi.TargetToken==write.TargetToken&&device.Dpi.CanWrite(device,write.TargetToken)&&(valueMode||device.Dpi.HasStage(write.RequestedDpi));
+                            bool deviceDpiOk=device!=null&&device.Provider==expectedProvider&&device.Kind=="mouse"&&device.Dpi!=null&&valueConfirmedOnDevice&&(valueMode?(WirelessDpi.ValidToken(device.Dpi.TargetToken)&&device.Dpi.CanWrite(device,device.Dpi.TargetToken)):(device.Dpi.TargetToken==write.TargetToken&&device.Dpi.CanWrite(device,write.TargetToken)&&device.Dpi.HasStage(write.RequestedDpi)));
                             if(result.OutcomeUnknown||!resultFresh||!confirmedMatches||!deviceDpiOk){Stop();return DpiFailure(write,"DPI重新读取未能确认目标值。",true);}
                         }else foreach(var device in snapshot.Devices)if(device.Id==write.DeviceId){
                             if(result.Error=="dpi_device_readonly"&&device.Dpi!=null)device.Dpi.CanEditValue=false;
