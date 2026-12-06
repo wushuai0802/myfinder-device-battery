@@ -48,7 +48,7 @@ BRAND_PROVIDERS = frozenset((
     "hyperx", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se", "keychron", "pulsar", "rapoo", "rapoo_mt560", "rapoo_vt9", "jbl", "logitech", "steelseries", "barracuda",
     "asus", "asus_omni", "asus_azoth", "asus_headset", "gwolves", "lofree", "astro", "corsair", "lamzu", "am_infinity",
     "steelseries_elite", "logitech_centurion", "hyperx_cloud3s", "nzxt", "xiaomi_mouse", "lunafury",
-    "atk_mercury", "vgn_zhou", "bloody_r72pro", "acer_okr239", "machenike_l7mix",
+    "atk_mercury", "vgn_zhou", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink",
 ))
 
 

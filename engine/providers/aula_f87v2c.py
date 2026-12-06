@@ -38,6 +38,9 @@ from providers.base import DeviceStatus
 
 PRODUCT_PREFIX = "aula f87prov2"
 NAME = "AULA F87 Pro V2 C"
+LANGTU_T87_PRODUCT = "t87ultra-2.4g"
+LANGTU_T87_NAME = "LANGTU T87 Ultra"
+LANGTU_T87_INTERFACE = 3
 
 # ---- endpoint A: 38A6:2712, FF68:0061, 65-byte unnumbered reports ----
 VID = 0x38A6
@@ -67,14 +70,14 @@ def _valid_parent(physical, vid, pid):
 
 
 def is_candidate_info(info):
-    """True when an enumerated HID interface belongs to either AULA F87 Pro V2 C endpoint."""
+    """True when an enumerated HID interface belongs to either AULA F87 Pro V2 C or LANGTU T87 Ultra."""
     vid = info.get("vendor_id")
     pid = info.get("product_id")
     product = str(info.get("product_string") or "").strip().casefold()
     if vid == VID and pid == 0x2712:
         return product.startswith(PRODUCT_PREFIX) and "dongle" not in product
     if vid == DONGLE_VENDOR and pid == 0xFEFC:
-        return product.startswith(PRODUCT_PREFIX) and "dongle" in product
+        return (product.startswith(PRODUCT_PREFIX) and "dongle" in product) or product == LANGTU_T87_PRODUCT
     return False
 
 
@@ -97,12 +100,12 @@ def make_dongle_request():
     return [0x00, 0xAA, 0x10, 0x18, 0x00] + [0] * 28
 
 
-def parse_dongle_reply(reply):
+def parse_dongle_reply(reply, *, require_aula_id=True):
     if (not isinstance(reply, (bytes, bytearray, list, tuple))
             or len(reply) != 32
             or any(type(n) is not int or not 0 <= n <= 255 for n in reply)
             or list(reply[:4]) != [0x55, 0x10, 0x18, 0x00]
-            or list(reply[12:16]) != [0xA6, 0x38, 0x12, 0x27]
+            or (require_aula_id and list(reply[12:16]) != [0xA6, 0x38, 0x12, 0x27])
             or not 1 <= reply[25] <= 100):
         return None
     return reply[25], False, ""
@@ -124,18 +127,29 @@ class AulaF87V2CProvider(BatteryHidProvider):
         self._mode = None
 
     def device_name(self, info):
+        product = str(info.get("product_string") or "").strip().casefold()
+        if (info.get("vendor_id") == DONGLE_VENDOR and info.get("product_id") == 0xFEFC
+                and product == LANGTU_T87_PRODUCT):
+            return LANGTU_T87_NAME
         return NAME
 
     def _match(self, info):
         if info.get("vendor_id") == VID and info.get("product_id") == 0x2712:
             return "A" if (info.get("usage_page"), info.get("usage")) == COLLECTION else None
         if info.get("vendor_id") == DONGLE_VENDOR and info.get("product_id") == 0xFEFC:
-            return "B" if (info.get("usage_page"), info.get("usage")) == DONGLE_COLLECTION else None
+            if (info.get("usage_page"), info.get("usage")) != DONGLE_COLLECTION:
+                return None
+            product = str(info.get("product_string") or "").strip().casefold()
+            if product == LANGTU_T87_PRODUCT:
+                return "C"
+            if product.startswith(PRODUCT_PREFIX) and "dongle" in product:
+                return "B"
+            return None
         return None
 
     def _pick(self, infos):
-        """Require exact VID/PID, parent, MI_02, product prefix, and proven unnumbered sizes."""
-        for mode in ("A", "B"):
+        """Require exact VID/PID, parent, MI interface, product string, and proven unnumbered sizes."""
+        for mode in ("A", "B", "C"):
             candidates = [i for i in infos if self._match(i) == mode]
             if len(candidates) != 1:
                 continue
@@ -149,24 +163,24 @@ class AulaF87V2CProvider(BatteryHidProvider):
             if not _valid_parent(info.get("physical_id"), vid, pid):
                 self._diag.append("AULA F87 Pro V2 C USB parent unresolved: nothing sent")
                 return None
-            interface = INTERFACE if mode == "A" else DONGLE_INTERFACE
+            interface = INTERFACE if mode == "A" else (LANGTU_T87_INTERFACE if mode == "C" else DONGLE_INTERFACE)
             want_in = INPUT_BOUNDS[0] if mode == "A" else DONGLE_INPUT_BOUNDS[0]
             want_out = OUTPUT_BYTES if mode == "A" else DONGLE_OUTPUT_BYTES
             if type(info.get("interface_number")) is not int or info["interface_number"] != interface:
-                self._diag.append("AULA F87 Pro V2 C interface not proven: nothing sent")
+                self._diag.append("HFD keyboard interface not proven: nothing sent")
                 return None
             if (type(info.get("input_report_length")) is not int
                     or info["input_report_length"] != want_in
                     or type(info.get("output_report_length")) is not int
                     or info["output_report_length"] != want_out):
-                self._diag.append("AULA F87 Pro V2 C caps not proven: nothing sent")
+                self._diag.append("HFD keyboard caps not proven: nothing sent")
                 return None
             for direction, expected in (("input", want_in), ("output", want_out)):
                 sizes = info.get(direction + "_report_sizes")
                 if (not isinstance(sizes, dict) or sizes != {"0": expected}
                         or type(sizes.get("0")) is not int):
                     self._diag.append(
-                        "AULA F87 Pro V2 C " + direction + " report 0/" + str(expected)
+                        "HFD keyboard " + direction + " report 0/" + str(expected)
                         + " unproven" + report_proof_summary(info, direction, include_declared=True)
                         + ": nothing sent"
                     )
@@ -176,17 +190,26 @@ class AulaF87V2CProvider(BatteryHidProvider):
                 if not product.startswith(PRODUCT_PREFIX) or "dongle" in product:
                     self._diag.append("unverified AULA receiver product string: nothing sent")
                     return None
-            elif not product.startswith(PRODUCT_PREFIX) or "dongle" not in product:
-                self._diag.append("unverified AULA dongle product string: nothing sent")
+            elif mode == "B":
+                if not product.startswith(PRODUCT_PREFIX) or "dongle" not in product:
+                    self._diag.append("unverified AULA dongle product string: nothing sent")
+                    return None
+            elif product != LANGTU_T87_PRODUCT:
+                self._diag.append("unverified LANGTU T87 dongle product string: nothing sent")
                 return None
             self._mode = mode
             return info
-        self._diag.append("missing or ambiguous AULA F87 Pro V2 C collection: nothing sent")
+        self._diag.append("missing or ambiguous HFD keyboard collection: nothing sent")
         return None
 
     def _query_mode(self, dev, info, mode):
-        request = make_dongle_request() if mode == "B" else make_request()
-        parser = parse_dongle_reply if mode == "B" else parse_reply
+        request = make_dongle_request() if mode in ("B", "C") else make_request()
+        if mode == "B":
+            parser = parse_dongle_reply
+        elif mode == "C":
+            parser = lambda raw: parse_dongle_reply(raw, require_aula_id=False)
+        else:
+            parser = parse_reply
         if dev.write(request) != len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None

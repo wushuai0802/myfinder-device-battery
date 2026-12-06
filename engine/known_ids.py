@@ -111,6 +111,7 @@ TABLES = {
     "bloody_r72pro": ("PIDS",),
     "acer_okr239": ("PIDS",),
     "machenike_l7mix": ("PIDS",),
+    "atk_nearlink": ("PIDS",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2"}
 # Receiver IDs shared by unrelated device models.
@@ -306,7 +307,7 @@ def build_index(root=None, *, engine_root=None):
                 # Second receiver (Sonix/HFD dongle) shares this reader but has
                 # its own vendor and product ID, so index it explicitly.
                 vendors[module].add(0x0C45)
-                add(module, 0x0C45, 0xFEFC, "AULA F87 Pro V2 C 2.4G 接收器", "keyboard")
+                add(module, 0x0C45, 0xFEFC, "AULA F87 Pro V2 C / LANGTU T87 Ultra 2.4G 接收器", "keyboard")
             elif module in SINGLE:
                 vid = next(iter(vendors[module]))
                 name = (readers[module]["name"] if module == "barracuda" else source.get("NAME"))
