@@ -108,6 +108,8 @@ TABLES = {
     "hyperx_flight2": ("PIDS",),
     "edifier_audio": ("PIDS",),
     "sony_inzone_h9": ("PIDS",),
+    "bloody_r72pro": ("PIDS",),
+    "acer_okr239": ("PIDS",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2"}
 # Receiver IDs shared by unrelated device models.
@@ -283,6 +285,8 @@ def build_index(root=None, *, engine_root=None):
                         name = source.get("NAME")  # PIDS values describe transport.
                     elif module == "dareu_hs":
                         kind = "keyboard" if pid == 0x0037 else "mouse"
+                    elif module == "acer_okr239":
+                        kind = "keyboard" if pid == 0x3351 else "mouse"
                     elif module == "steelseries":
                         kind = "mouse" if table == "MOUSE_MODELS" else "headset"
                     elif module == "corsair":

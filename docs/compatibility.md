@@ -188,6 +188,8 @@ V9 PRO / V9 Turbo+ 的接电状态由读取器输出（Turbo+ 的充电和关机
 | 极度未知 HyperX Cloud Flight 2 Wireless 耳机 | headset | C | 协议已接入，待本项目实机验证；精确 03F0:0AC1，唯一 FF90:FF00 64B 输入集合（纯被动零写入监听） |
 | 漫步者花再 Halo Space D1 与 HECATE GX03 Ultra TWS 耳机 | headset | C | 协议已接入，待本项目实机验证；精确 2D99:E049（FF14:0001 64B Report 0x2E/0x2F）与 35BB:A217（FF02:0002 64B Report 0xD0 双耳分离电量） |
 | 索尼 Sony INZONE H9 / H7 无线耳机（初代接收器） | headset | C | 协议已接入，待本项目实机验证；精确 USB\VID_054C&PID_0E53 对应 Windows COM 虚拟串口（115200 8N1，不触碰其他串口） |
+| 血手幽灵 Bloody R72 Pro Duo 无线鼠标（1956:3064 / 3031） | mouse | C | 协议已接入，待本项目实机验证；精确匹配 1956:3064（Duo 充电基站）与 1956:3031（微型接收器），要求同物理 pnp:usb 父设备下唯一 FF02:0001（Feature 9B）写集合与 FF01:0001（Input 8B）读集合；通过 hid_guard 双帧白名单仅发只读 Feature 查询 00 80 FF 00 00 00 00 00 80（缓存 06 56 <pct>）与回退 00 8B 00 00 00 00 00 00 74（直读 8B <pct>，<=1 视未连接），严禁 Output 写，充电未知；源自社区 PR #1994 (@unmmx) USBPcap 抓包与实机验证（80% 一致），保持 C 级待维护者复验 |
+| 宏碁 Acer OKR239 无线键鼠套装（A8A6:3353 / 3351 / 3352） | keyboard, mouse, device | C | 协议已接入，待本项目实机验证；精确匹配 A8A6:3353（2.4G 套装接收器）、A8A6:3351（键盘有线）、A8A6:3352（鼠标有线），MI_02 / FF01:0010 唯一集合及运行时 caps 65/65 无编号报告对；经 hid_guard 单帧白名单仅发 65B 只读查询 00 55 30 A5 0B 2E 01 01 01，解析多单元 AA 30 A5 <unit> 01 01 01 <1..100> <chg 0|1> 回复并按角色复用卡片键避免重配对/插线多卡；源自社区 PR #2004 (@200737914-oss) Windows 11 实机验证（鼠标 81%/63% 充电、键盘 100% 充电），保持 C 级待维护者复验 |
 | INFI75-1.1 / RKGK890 | keyboard | D | 已发现但未取得电量，不列为兼容 |
 | 西伯利亚 XIBERIA K03S / K02BS（Actions 芯片接收器，10D6:4801） | headset | D | 已发现但未取得电量，不列为兼容 |
 | iKF-V11 Pro (7.1)（0E6A:0110 仅 000C:0001 媒体键） | headset | D | 已发现但未取得电量，不列为兼容 |

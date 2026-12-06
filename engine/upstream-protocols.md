@@ -5406,3 +5406,23 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
 - **Sony INZONE H9 / H7 (`054C:0E53`)**: Reference `janit88/InZoneH9Tray`, `s0ng1v/Octans` (GPL-3.0, `sony_h9.c`), and `ferloom/Wireless-Device-Battery-Monitor` (GPL-3.0, `inzone.rs`), corroborated by #1439/#1594/#1767/#1769/#1776. Scoped SetupAPI COM serial `115200 8N1` read-only Sony HCI GET.
 - **Existing-provider PID expansions**: HECATE G3/G4 Max Dock (`35BB:A22B/A22C/A22D`, #1652/#1891), HECATE G3M PRO / G5M Ultra CompX (`35BB:D3FB/D017`, #681/#925/#1872/#1894), MCHOSE V9 Turbo (`3837:600D`, #1457/#1883), Valkyrie VK S1 (`10D6:B011`, #115/#1412/#1597), MCHOSE A7 Pro (`5253:1021`, #1973), BETOP Kunpeng 70C (`20BC:5174`, #1971), Rapoo VT9 Air / VT9 (`24AE:1200/1214/1244`, #1182/#1639/#1736/#1889), Dareu EK75 Pro / A980 Pro wired (`260D:0042/0046/1148`, #1736).
 - **Logitech HERO 2 (`0x2202`) DPI list cap fix (`#1986`)**: Raised `parse_dpi_list` range expansion limit from 4096 to 65536 so HERO 2 sensors (`100..44000` step 5/1 on GPW4 / PRO X SUPERLIGHT 2c `046D:C09F`) expose inline DPI switching cleanly.
+
+
+## 2026-12-06 Morning Triage Wave 1 (`v1.4.3-beta.4` target)
+
+1. **MCHOSE G87 V3 (`3837:1015`, `#1883` / `#1999` / `#2016`, Grade C)**:
+   - Three independent user diagnostics confirmed `"MCHOSE G87 V3 2.4G"` exposes the exact same `MI_02 FF80:0001` 64-byte Report `0x4D` IN/OUT collection as `MCHOSE G98 V3` / `K87 V3`. Added `"MCHOSE G87 V3 2.4G"` to `mchose_qhw_keyboard.py` and `topology.py` QHW caps whitelist.
+2. **ATK ZERO / Phantom Ultimate (`373B:1155` / `124F` / `12CD`, `#2002`, Grade C)**:
+   - `#2002` descriptor (`MI_03 FF05:0001`, 64-byte Report `0x08` IN/OUT) matches `ferloom/Wireless-Device-Battery-Monitor` `atk_zero.rs` (GPL-3.0) and existing BITMOUSE `08 7D 72 02 00 01 07 01` reader in `pulsar.py` (`NANO_PIDS[0x373B]`) + `topology.py`.
+3. **HyperX Cloud Stinger 2 Wireless (`03F0:0D93`, `#2016`, Grade C)**:
+   - Corroborated by `davidsantanaalves/HyperBatteryMonitor` (MIT, `CloudStinger2WirelessDevice.cs`), `ferloom/Wireless-Device-Battery-Monitor` (`hyperx_legacy.rs`), and `#2016` descriptor (`MI_03 Col03 FF90:0303`, 20B Report `0x06` IN/OUT). Extended `hyperx.py` to honor descriptor `output_report_length` (20B for `0x0D93`, preserving 52B default for Cloud II Wireless) and wired `ReceiverRateGate` on `0x0D93` to prevent audio disruption.
+4. **Razer Kraken V4 (`1532:056C` / `056B`, `#1847` / `#1849`, Grade C)**:
+   - Cross-checked against `HeyOkay/HaloBattery` (`providers/kraken_v4.py`, MIT) and `ferloom/Wireless-Device-Battery-Monitor` (`kraken_v4.rs`, GPL-3.0): relaxed `razer_blackshark_v2_hs_rx.json` and `razer_blackshark_v2_hs_wired.json` reply checks to match `r[2] & 0x1F == 0x00` (seq bits only), `count` span `01..30`, and added `battery-query-payload-xor` (`xor(1..63)==00`) with 60s cooldown so firmware excluding report ID `0x02` from XOR no longer fails with `reads exhausted`.
+5. **EXX Alpha 6 (`3554:FB5F`, `#1987`, Grade C)**:
+   - EWEADN sub-brand mouse exposing standard CompX `FF02:0002` collection; added `0xFB5F` to `pulsar.PIDS[0x3554]`, `STRICT_COMPX_IDS`, and `topology.py` (strict 17-byte Report `0x08` guard).
+6. **Valkyrie VK99 / VK99 Pro (`05AC:024F` `"VK99Pro Wireless Receiver"`, PR `#1994` `@unmmx`, hardware-verified 87%, Grade C)**:
+   - Same Sonix/HFD 33B `20 01` query (`20 01 00 57 ... 78` = 87%) as AULA F108; added to `aula_keyboard.py` and `topology.py`.
+7. **Bloody R72 Pro Duo (`1956:3064` / `1956:3031`, PR `#1994` `@unmmx`, USBPcap + hardware-verified 80%, Grade C)**:
+   - Hardened Clean-Room `engine/providers/bloody_r72pro.py` using `hid_guard.open_device()`, `hidlist.enumerate`, `pnp:usb` parent & unique `FF02:0001` (Feature 9B) / `FF01:0001` (Input 8B) checks, strict 2-frame Feature allowlist in `hid_guard.py` (Output write forbidden), and privacy-safe diagnostics.
+8. **Acer OKR239 3-Mode Wireless Combo (`A8A6:3353` / `3351` / `3352`, PR `#2004` `@200737914-oss`, Win11 hardware-verified 81% / 100% charging, Grade C)**:
+   - Hardened Clean-Room `engine/providers/acer_okr239.py` registered as a first-class provider (no `standard_hid` wrapper), using `hid_guard.open_device()`, strict 1-frame 65B Output allowlist in `hid_guard.py` (Feature write forbidden), safe Windows-only state persistence, and privacy-safe diagnostics.

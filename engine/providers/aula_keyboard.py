@@ -44,7 +44,12 @@ GANSS_PRODUCTS = {
     "GS3104T-PRO 2.4G": "GANSS GS3104T-PRO",
     "GS3108T-PRO 2.4G": "GANSS GS3108T-PRO",
 }
-F108_PRODUCTS = (F108_PRODUCT, F108_GENERIC, *GANSS_PRODUCTS)
+# VALKYRIE VK99 / VK99 Pro (05AC:024F). Same Sonix/HFD 33-byte 20 01 query and
+# 20 01 00 <pct> reply as the F108 family; hardware-verified 2026-12-05 by @unmmx
+# (PR #1994, reply 20 01 00 57 ... 78, percent at reply[3] = 87%).
+VK99_PRODUCT = "VK99Pro Wireless Receiver"
+VK99_NAME = "瓦尔基里 VK99 Pro"
+F108_PRODUCTS = (F108_PRODUCT, F108_GENERIC, VK99_PRODUCT, *GANSS_PRODUCTS)
 F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
 
@@ -109,6 +114,8 @@ class AulaF108ProProvider(BatteryHidProvider):
             return GANSS_PRODUCTS[product]
         if product == F108_GENERIC:
             return F108_GENERIC_NAME
+        if product == VK99_PRODUCT:
+            return VK99_NAME
         return self.pids[info["product_id"]]
 
     def _pick(self, infos):
@@ -117,8 +124,8 @@ class AulaF108ProProvider(BatteryHidProvider):
             if i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
             and (i.get("usage_page"), i.get("usage")) == self.collection
         ]
-        if any(i.get("product_string") in (F108_GENERIC, *GANSS_PRODUCTS) for i in vendor_cols):
-            allowed_mi3 = (F108_GENERIC, *GANSS_PRODUCTS)
+        if any(i.get("product_string") in (F108_GENERIC, VK99_PRODUCT, *GANSS_PRODUCTS) for i in vendor_cols):
+            allowed_mi3 = (F108_GENERIC, VK99_PRODUCT, *GANSS_PRODUCTS)
             if any(i.get("product_string") not in allowed_mi3 for i in vendor_cols):
                 self._diag.append("unverified AULA F108 product: nothing sent")
                 return None
@@ -142,7 +149,7 @@ class AulaF108ProProvider(BatteryHidProvider):
         product = info.get("product_string")
         if product == F108_PRODUCT:
             return info
-        if product == F108_GENERIC or product in GANSS_PRODUCTS:
+        if product == VK99_PRODUCT or product == F108_GENERIC or product in GANSS_PRODUCTS:
             if type(info.get("interface_number")) is not int or info["interface_number"] != INTERFACE:
                 self._diag.append("unverified AULA F108 product: nothing sent")
                 return None

@@ -428,6 +428,28 @@ def _eightbitdo_write_validator(frame: bytes) -> Optional[str]:
     return "8BitDo non-readonly command forbidden (allowlist: 81 04 00 01 / 81 04 21 01 00 00 06)"
 
 
+_ACER_OKR239_QUERY: bytes = bytes((0x00, 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01)) + bytes(56)
+_ACER_OKR239_FORBID_FEATURE = _forbid_feature_write("Acer OKR239")
+
+_BLOODY_R72PRO_ALLOWED_FEATURES: FrozenSet[bytes] = frozenset({
+    bytes((0x00, 0x80, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80)),
+    bytes((0x00, 0x8B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x74)),
+})
+_BLOODY_R72PRO_FORBID_WRITE = _forbid_output_write("Bloody R72 Pro")
+
+
+def _acer_okr239_write_validator(frame: bytes) -> Optional[str]:
+    if frame != _ACER_OKR239_QUERY:
+        return "Acer OKR239 non-battery command forbidden (allowlist: 65B 00 55 30 A5 0B 2E 01 01 01)"
+    return None
+
+
+def _bloody_r72pro_feature_validator(frame: bytes) -> Optional[str]:
+    if frame not in _BLOODY_R72PRO_ALLOWED_FEATURES:
+        return "Bloody R72 Pro non-battery feature forbidden (allowlist: 9B 00 80 FF / 00 8B)"
+    return None
+
+
 def _flydigi_write_validator(frame: bytes) -> Optional[str]:
     if (not 32 <= len(frame) <= 65
             or frame[0] not in (0x00, 0x03)
@@ -620,6 +642,26 @@ def policy_for(
             allow_any_path=allow_any,
             write_validator=_weikav_nut75_write_validator,
             feature_validator=_NUT75_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "acer_okr239":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_acer_okr239_write_validator,
+            feature_validator=_ACER_OKR239_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "bloody_r72pro":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_BLOODY_R72PRO_FORBID_WRITE,
+            feature_validator=_bloody_r72pro_feature_validator,
             max_writes_per_scope=max_writes_per_scope,
         )
     known = _known_registered_providers()

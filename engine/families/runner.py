@@ -38,9 +38,10 @@ def _checksum_ok(data, checksum):
     if checksum is None:
         return True
     span = data[checksum.start:checksum.end]
+    allowed = checksum.equals_any or (checksum.equals,)
     if checksum.kind == "xor":
-        return reduce(xor, span, 0) == checksum.equals
-    return sum(span) & 0xFF == checksum.equals
+        return reduce(xor, span, 0) in allowed
+    return (sum(span) & 0xFF) in allowed
 
 
 def _envelope(data, match, spans=(), checksum=None, length=None):

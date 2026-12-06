@@ -26,6 +26,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+from rate_gate import ReceiverRateGate
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -42,15 +43,24 @@ WRITE_TIMEOUT = 0.1          # HeadsetControl waits 100 ms between request and r
 READ_TIMEOUT_MS = 1000
 REPLY_LEN = 20
 
-# Cloud II Wireless. 0x0696 is the older dongle revision, 0x018b the newer one.
+# Cloud II Wireless (0x0696 older / 0x018B newer) and Cloud Stinger 2 Wireless (0x0D93, #2016).
+# Protocol corroborated across HeadsetControl (GPL-3.0), HyperBatteryMonitor (MIT,
+# Devices/CloudStinger2WirelessDevice.cs), and BatteryHub (GPL-3.0, hyperx_legacy.rs).
 PIDS = {
     0x0696: "HyperX Cloud II Wireless",
     0x018B: "HyperX Cloud II Wireless",
+    0x0D93: "HyperX Cloud Stinger 2 Wireless",
 }
+RATE_GATED_PIDS = frozenset({0x0D93})
+SHORT_REQUEST_PIDS = frozenset({0x0D93})
+SHORT_REQUEST_LEN = 20
+DEFAULT_REQUEST_LEN = 52
 
 
-def make_request(cmd: int) -> List[int]:
-    return [0x06, 0xFF, 0xBB, cmd, 0x00] + [0x00] * 47
+def make_request(cmd: int, length: int = DEFAULT_REQUEST_LEN) -> List[int]:
+    if type(length) is not int or length < 5 or length > 64:
+        length = DEFAULT_REQUEST_LEN
+    return [0x06, 0xFF, 0xBB, cmd] + [0x00] * (length - 4)
 
 
 def parse_level(r) -> Optional[int]:
@@ -75,6 +85,7 @@ class HyperXProvider(Provider):
 
     def __init__(self):
         self._diag: List[str] = []
+        self._rate_gate = ReceiverRateGate()
 
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         """The battery collection by usage page/usage. Without it nothing is written:
@@ -87,7 +98,13 @@ class HyperXProvider(Provider):
         self._diag.append(f"  no usage {USAGE_PAGE:04x}:{USAGE:04x} collection (found: {offered})")
         return None
 
-    def _query(self, path: bytes, cmd: int) -> Optional[List[int]]:
+    def _request_length(self, pid: int, info: dict) -> int:
+        out_len = info.get("output_report_length")
+        if type(out_len) is int and 5 <= out_len <= 64:
+            return out_len
+        return SHORT_REQUEST_LEN if pid in SHORT_REQUEST_PIDS else DEFAULT_REQUEST_LEN
+
+    def _query(self, path: bytes, cmd: int, request_len: int = DEFAULT_REQUEST_LEN) -> Optional[List[int]]:
         dev = hid.device()
         try:
             dev.open_path(path)
@@ -95,7 +112,7 @@ class HyperXProvider(Provider):
             self._diag.append(f"  open: {e}")
             return None
         try:
-            dev.write(make_request(cmd))
+            dev.write(make_request(cmd, request_len))
             time.sleep(WRITE_TIMEOUT)
             r = dev.read(REPLY_LEN, READ_TIMEOUT_MS)
             if not r:
@@ -132,13 +149,29 @@ class HyperXProvider(Provider):
                 continue
             seen.add(d["path"])
             name = PIDS[pid]
+            req_len = self._request_length(pid, d)
             self._diag.append(f"[HyperX] pid={pid:04x} '{name}' "
                               f"iface={d.get('interface_number')} "
                               f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
-            level = parse_level(self._query(d["path"], CMD_LEVEL))
+            if pid in RATE_GATED_PIDS:
+                slot_id = f"hyperx:{pid:04x}:{d.get('physical_id') or d['path']}"
+                def _query_gated(path=d["path"], rlen=req_len, p=pid, n=name):
+                    lv = parse_level(self._query(path, CMD_LEVEL, rlen))
+                    if lv is None:
+                        return None
+                    chg = parse_charging(self._query(path, CMD_CHARGING, rlen))
+                    return DeviceStatus(
+                        f"hyperx:{p:04x}", n, lv, bool(chg), True,
+                        "hyperx", kind="headset", charging_known=chg is not None,
+                    )
+                status = self._rate_gate.run(slot_id, _query_gated)
+                if status is not None:
+                    out.append(status)
+                continue
+            level = parse_level(self._query(d["path"], CMD_LEVEL, req_len))
             if level is None:
                 continue
-            charging = parse_charging(self._query(d["path"], CMD_CHARGING))
+            charging = parse_charging(self._query(d["path"], CMD_CHARGING, req_len))
             out.append(DeviceStatus(f"hyperx:{pid:04x}", name, level, charging, True,
                                     "hyperx", kind="headset", charging_known=charging is not None))
         return out
