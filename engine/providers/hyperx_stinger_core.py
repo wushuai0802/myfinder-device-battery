@@ -32,11 +32,16 @@ KINGSTON_VID = 0x0951
 PIDS = {
     (HP_VID, 0x0A8E): "HyperX Cloud Stinger Core Wireless DTS",
     (HP_VID, 0x0A93): "HyperX Cloud Stinger Core Wireless DTS",
+    (HP_VID, 0x0B93): "HyperX Cloud Stinger Core Wireless",
     (KINGSTON_VID, 0x170B): "HyperX Cloud Stinger Core Wireless DTS",
+    (KINGSTON_VID, 0x1713): "HyperX Cloud Stinger Core Wireless",
     (KINGSTON_VID, 0x173F): "HyperX Cloud Core Wireless",
     (KINGSTON_VID, 0x1740): "HyperX Cloud Core Wireless",
 }
 CLOUD_CORE_PIDS = frozenset({0x173F, 0x1740})
+# PlayStation / HP Stinger Core receivers can hand back stale Feature 0xFF
+# reports and require the retrying FF 12 05 read (HyperBatteryMonitor / ferloom).
+PS_RETRY_PIDS = frozenset({0x0A8E, 0x0A93, 0x0B93, 0x1713})
 COLLECTION = (0xFF00, 0x0001)
 REPORT_ID = 0xFF
 MIN_FEATURE_LEN = 32
@@ -255,7 +260,7 @@ class HyperXStingerCoreProvider(Provider):
                 self._diag.append("Stinger Core no valid battery reply within read budget")
             return None
 
-        is_hp = vid == HP_VID
+        is_hp = vid == HP_VID or pid in PS_RETRY_PIDS
         max_reads = HP_MAX_READS if is_hp else KINGSTON_MAX_READS
 
         conn_req = make_request(CONNECTION_PREFIX, feat_len)

@@ -243,7 +243,7 @@ class Cloud3Issue186(Base):
         for index in (build_index(), build_index(engine_root=Path(H.__file__).parents[1])):
             rows = [row for row in index["devices"] if row["provider"] == "hyperx_cloud3"]
             self.assertEqual({(row["vendorId"], row["productId"]) for row in rows},
-                             {(0x03F0, pid) for pid in (0x05B7, 0x0C9D, 0x0FCC, 0x0795, 0x0995)})
+                             {(0x03F0, pid) for pid in (0x05B7, 0x0C9D, 0x0FCC, 0x069F, 0x0795, 0x0995)})
             row, = [row for row in rows if row["productId"] == 0x0FCC]
             self.assertEqual((row["name"], row["kind"]), ("HyperX Cloud III Wireless", "headset"))
         reader, = [reader for reader in load_catalog()["readers"] if reader["provider"] == H.HyperXCloud3Provider.name]

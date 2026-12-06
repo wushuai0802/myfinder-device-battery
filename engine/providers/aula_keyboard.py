@@ -17,8 +17,10 @@ string, interface number and report sizes are required before any write.
 Battery only: no configuration, RGB or key-mapping command, and no charging
 field is claimed.
 """
-from battery_hid import BatteryHidProvider, hidlist
+from battery_hid import BatteryHidProvider, MAX_READS, READ_TIMEOUT_MS, hidlist
 from providers.aula_f99max import AulaF99MaxProvider
+import math
+import time
 
 VID = 0x0C45
 PIDS = {0xFEFE: "AULA F87ProV2"}
@@ -49,7 +51,11 @@ GANSS_PRODUCTS = {
 # (PR #1994, reply 20 01 00 57 ... 78, percent at reply[3] = 87%).
 VK99_PRODUCT = "VK99Pro Wireless Receiver"
 VK99_NAME = "瓦尔基里 VK99 Pro"
-F108_PRODUCTS = (F108_PRODUCT, F108_GENERIC, VK99_PRODUCT, *GANSS_PRODUCTS)
+# LANGTU LT95 Pro (05AC:024F, #2026): identical MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix layout.
+LT95PRO_PRODUCT = "LT95PRO-2.4G"
+LT95PRO_NAME = "狼途 LT95 Pro"
+SONIX_AA1018_FALLBACK_PRODUCTS = frozenset({*GANSS_PRODUCTS, LT95PRO_PRODUCT})
+F108_PRODUCTS = (F108_PRODUCT, F108_GENERIC, VK99_PRODUCT, LT95PRO_PRODUCT, *GANSS_PRODUCTS)
 F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
 
@@ -116,6 +122,8 @@ class AulaF108ProProvider(BatteryHidProvider):
             return F108_GENERIC_NAME
         if product == VK99_PRODUCT:
             return VK99_NAME
+        if product == LT95PRO_PRODUCT:
+            return LT95PRO_NAME
         return self.pids[info["product_id"]]
 
     def _pick(self, infos):
@@ -124,8 +132,8 @@ class AulaF108ProProvider(BatteryHidProvider):
             if i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
             and (i.get("usage_page"), i.get("usage")) == self.collection
         ]
-        if any(i.get("product_string") in (F108_GENERIC, VK99_PRODUCT, *GANSS_PRODUCTS) for i in vendor_cols):
-            allowed_mi3 = (F108_GENERIC, VK99_PRODUCT, *GANSS_PRODUCTS)
+        if any(i.get("product_string") in (F108_GENERIC, VK99_PRODUCT, LT95PRO_PRODUCT, *GANSS_PRODUCTS) for i in vendor_cols):
+            allowed_mi3 = (F108_GENERIC, VK99_PRODUCT, LT95PRO_PRODUCT, *GANSS_PRODUCTS)
             if any(i.get("product_string") not in allowed_mi3 for i in vendor_cols):
                 self._diag.append("unverified AULA F108 product: nothing sent")
                 return None
@@ -149,13 +157,49 @@ class AulaF108ProProvider(BatteryHidProvider):
         product = info.get("product_string")
         if product == F108_PRODUCT:
             return info
-        if product == VK99_PRODUCT or product == F108_GENERIC or product in GANSS_PRODUCTS:
+        if product in (VK99_PRODUCT, LT95PRO_PRODUCT, F108_GENERIC) or product in GANSS_PRODUCTS:
             if type(info.get("interface_number")) is not int or info["interface_number"] != INTERFACE:
                 self._diag.append("unverified AULA F108 product: nothing sent")
                 return None
             return info
         self._diag.append("unverified AULA F108 product: nothing sent")
         return None
+
+    def _query_aa1018(self, dev):
+        """Stateless read-only AA 10 18 00 fallback on an already-opened 33B MI_03 handle."""
+        request = make_request()
+        if dev.write(request) != len(request):
+            return None
+        deadline = time.monotonic() + self.read_timeout_ms / 1000
+        for _ in range(MAX_READS):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
+            reply = dev.read(32, max(1, math.ceil(remaining * 1000)))
+            if not reply:
+                return None
+            parsed = parse_reply(reply)
+            if parsed is not None and parsed[0] >= 1:
+                return parsed
+        return None
+
+    def _query(self, dev, info):
+        before = len(self._diag)
+        parsed = super()._query(dev, info)
+        if parsed is not None:
+            return parsed
+        if (info.get("vendor_id") != F108_VID or info.get("product_id") != F108_PID
+                or info.get("interface_number") != INTERFACE
+                or info.get("product_string") not in SONIX_AA1018_FALLBACK_PRODUCTS):
+            return None
+        # Real-hardware captures (ferloom/sonix.rs #968 + MyFinder #2013) show
+        # GANSS GS3104T-PRO / Sonix 05AC:024F variants answering the read-only
+        # AA 10 18 00 device-info query (55 10 18 00 ... reply[25]=pct) on the
+        # exact same MI_03 FF60:0061 33-byte endpoint when 20 01 is rejected.
+        fallback = self._query_aa1018(dev)
+        if fallback is not None:
+            del self._diag[before:]
+        return fallback
 
 
 class AulaKeyboardProvider(BatteryHidProvider):

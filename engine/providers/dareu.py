@@ -13,9 +13,13 @@ from battery_hid import BatteryHidProvider, MAX_READS
 from .pulsar import make_request
 
 VID = 0x260D
-PIDS = {0x1074: "Dareu EM901"}
+PIDS = {
+    0x1074: "Dareu EM901",
+    0x1090: "Dareu EM901X (wired)",
+    0x1125: "Sharkoon Skiller SGM50W",
+}
 CM610_STRINGS = ("Compx", "2.4G Wireless Receiver")
-CM610_PARENT = re.compile(r"pnp:usb\\vid_260d&pid_1074(?:&rev_[0-9a-f]{4})?\\[^\\\s]+", re.I)
+CM610_PARENT = re.compile(r"pnp:usb\\vid_260d&pid_(?:1074|1090|1125)(?:&rev_[0-9a-f]{4})?\\[^\\\s]+", re.I)
 
 
 def cm610_identity(info):
@@ -48,7 +52,9 @@ class DareuProvider(BatteryHidProvider):
     charging_known = True
 
     def device_name(self, info):
-        return "Dareu CM610 Pro" if "rx_path" in info else super().device_name(info)
+        if "rx_path" in info and info.get("product_id") == 0x1074 and cm610_identity(info):
+            return "Dareu CM610 Pro"
+        return super().device_name(info)
 
     def _pick(self, infos):
         candidates = [info for info in infos
@@ -74,13 +80,16 @@ class DareuProvider(BatteryHidProvider):
         # Only a complete per-ID map can rule out 09 on the sending collection.
         canonical_ids = all(isinstance(key, str) and re.fullmatch(r"0|[1-9][0-9]{0,2}", key)
                             and int(key) <= 255 for key in inputs)
+        needs_cm610_strings = info["product_id"] == 0x1074
         if (not canonical_ids or ("0" in inputs and len(inputs) != 1)
-                or not cm610_identity(info) or not CM610_PARENT.fullmatch(parent) or len(siblings) != 1):
+                or (needs_cm610_strings and not cm610_identity(info))
+                or not CM610_PARENT.fullmatch(parent) or len(siblings) != 1):
             self._diag.append("split receiver identity or collection unproven: nothing sent")
             return None
         rx = siblings[0]
         if (rx.get("vendor_id") != VID or rx.get("product_id") != info["product_id"]
-                or rx.get("physical_id") != parent or not cm610_identity(rx)
+                or rx.get("physical_id") != parent
+                or (needs_cm610_strings and not cm610_identity(rx))
                 or not rx.get("path") or rx["path"] == info["path"]
                 or rx.get("input_report_length") != 17
                 or (reported_sizes(rx, "input") or {}).get("9") != 17):

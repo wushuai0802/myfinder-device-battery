@@ -72,6 +72,7 @@ PIDS = {
     0x05B7: "HyperX Cloud III Wireless",
     0x0C9D: "HyperX Cloud III Wireless",
     0x0FCC: "HyperX Cloud III Wireless",
+    0x069F: "HyperX Cloud II Core Wireless",
     0x0795: "HyperX Cloud II Core Wireless",
     0x0995: "HyperX Cloud II Core Wireless",
 }
@@ -85,6 +86,7 @@ PIDS = {
 CANONICAL = {
     0x05B7: 0x05B7, 0x0C9D: 0x05B7,     # Cloud III Wireless (0C9D is its alternate id)
     0x0FCC: 0x05B7,                     # #186: same headset and icon
+    0x069F: 0x0995,                     # Cloud II Core Wireless alternate dongle (ferloom/hyperx_legacy)
     0x0995: 0x0995, 0x0795: 0x0995,     # Cloud II Core Wireless and its charging mode
 }
 

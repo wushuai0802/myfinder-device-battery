@@ -136,6 +136,7 @@ PROVIDERS = (
     ("sony_inzone_h9", "SonyInzoneH9Provider"),
     ("bloody_r72pro", "BloodyR72ProProvider"),
     ("acer_okr239", "AcerOkr239Provider"),
+    ("machenike_l7mix", "MachenikeL7MixProvider"),
     ("bluetooth", "BluetoothProvider"),
     ("xinput", "XInputProvider"),
     ("airpods_ble", "AirPodsBleProvider"),
@@ -227,6 +228,7 @@ PROVIDER_VIDS = {
     "sony_inzone_h9": (0x054C,),
     "bloody_r72pro": (0x1956,),
     "acer_okr239": (0xA8A6,),
+    "machenike_l7mix": (0x248A,),
 }
 # Architecture v2: declarative families (engine/families) declare their own vendors.
 from families import vendor_ids as _family_vendor_ids  # noqa: E402
@@ -254,7 +256,7 @@ CANDIDATE_GATED_PROVIDERS = frozenset({
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eightbitdo", "atk_mercury", "vgn_zhou", "incott",
     "aula_sc580se", "bigbigwon", "gamesir", "zowie", "hyperx_flight2", "edifier_audio", "sony_inzone_h9",
-    "bloody_r72pro", "acer_okr239",
+    "bloody_r72pro", "acer_okr239", "machenike_l7mix",
 })
 # Automatic polls of a device-scoped reader that keeps finding its device but no
 # reading (asleep, off, out of range) back off: 60, 120, then 300 seconds, so an
@@ -265,7 +267,7 @@ IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
 IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "dareu_headset", "incott", "hyperx_flight2", "standard_hid"}) | SYSTEM_PROVIDERS
 NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "atk_mercury", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3", "dareu_hs", "dareu_headset", "bloody_r72pro"}
-READER_DIAGNOSTICS = {"families", "betop", "bigbigwon", "gamesir", "sony_inzone", "sony_inzone_h9", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "aula_sc580se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "edifier_audio", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "zowie", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "bloody_r72pro", "acer_okr239", "xinput", "airpods_ble", "phone_link"}
+READER_DIAGNOSTICS = {"families", "betop", "bigbigwon", "gamesir", "sony_inzone", "sony_inzone_h9", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "aula_sc580se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "edifier_audio", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "zowie", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "xinput", "airpods_ble", "phone_link"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),

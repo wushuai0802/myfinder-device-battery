@@ -125,7 +125,7 @@ FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
     "cherry_mw5500", "lunafury", "vgn_ry_ms", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eweadn_x98_8k", "eightbitdo", "incott",
-    "atk_mercury", "vgn_zhou", "keychron", "bloody_r72pro", "acer_okr239", "xinput", "airpods_ble", "phone_link",
+    "atk_mercury", "vgn_zhou", "keychron", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "xinput", "airpods_ble", "phone_link",
 })
 
 _MCHOSE_HEADSET_REASONS = (

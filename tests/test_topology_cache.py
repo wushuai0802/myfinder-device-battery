@@ -844,7 +844,7 @@ class DescriptorCacheTests(unittest.TestCase):
         self.kernel.WriteFile.assert_not_called()
 
     def test_dareu_descriptor_proof_is_not_enabled_for_other_ids_or_collections(self):
-        for identity, collection in (((0x260D, 0x1090), (0xFF02, 2)),
+        for identity, collection in (((0x260D, 0x10FF), (0xFF02, 2)),
                                      ((0x260D, 0x1075), (0xFF02, 2)),
                                      ((0x3554, 0x1074), (0xFF02, 2)),
                                      ((0x260D, 0x1074), (0xFF04, 2)),

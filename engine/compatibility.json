@@ -1391,6 +1391,17 @@
       "source": "engine/providers/acer_okr239.py",
       "matchScope": "精确匹配 A8A6:3353（2.4G 套装接收器）、A8A6:3351（键盘有线）、A8A6:3352（鼠标有线），MI_02 / FF01:0010 唯一集合及运行时 caps 65/65 无编号报告对；经 hid_guard 单帧白名单仅发 65B 只读查询 00 55 30 A5 0B 2E 01 01 01，解析多单元 AA 30 A5 <unit> 01 01 01 <1..100> <chg 0|1> 回复并按角色复用卡片键避免重配对/插线多卡；源自社区 PR #2004 (@200737914-oss) Windows 11 实机验证（鼠标 81%/63% 充电、键盘 100% 充电），保持 C 级待维护者复验",
       "reference": "engine/upstream-protocols.md#2026-12-06-morning-triage-wave-1"
+    },
+    {
+      "provider": "machenike_l7mix",
+      "name": "机械师 Machenike L7 Mix（248A:FF4C / 248A:FF4E）",
+      "kinds": [
+        "mouse"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/machenike_l7mix.py",
+      "matchScope": "严格限定 Telink 248A:FF4C（2.4G MI_01）与 248A:FF4E（USB 有线 MI_02），要求产品名含 L7 Mix、原生 pnp:usb 父设备、唯一 008C:0001 及描述符证明的 Feature 0x51（21..65B）；经 hid_guard 单帧白名单仅发只读 51 06 查询（严禁 Output 写），校验回复内鼠标 ID 8A 24 4E FF 与链路位（未联机不复用旧电量），有线与无线自动合并单卡；源自 TaskbarVitals / BatteryHub 开源实机资料 Clean-Room 实现，C 级待实机复核",
+      "reference": "engine/upstream-protocols.md#2026-12-06-triage-wave-2"
     }
   ],
   "observedUnsupported": [

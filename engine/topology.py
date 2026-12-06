@@ -644,7 +644,8 @@ def discover(paths, excluded=(), *, full=False):
                     caps_complete = caps.feature == 65 and info.get("feature_report_sizes") == {"0": 65}
             if (caps_complete
                     and (attrs.vendor, attrs.product) in (
-                        (0x03F0, 0x0A8E), (0x03F0, 0x0A93), (0x0951, 0x170B),
+                        (0x03F0, 0x0A8E), (0x03F0, 0x0A93), (0x03F0, 0x0B93),
+                        (0x0951, 0x170B), (0x0951, 0x1713),
                         (0x0951, 0x173F), (0x0951, 0x1740))
                     and (caps.page, caps.usage) == (0xFF00, 0x0001)):
                 from battery_hid import byte_report_sizes
@@ -1122,23 +1123,25 @@ def discover(paths, excluded=(), *, full=False):
                              (0x1D57, 0xFA2A, 0x000A, 0x0000)) or is_sc680_8k)
                              and info["input_report_sizes"] == {"0": 5}
                              and info.get("input_report_proof") == "descriptor")))
-            if caps_complete and (attrs.vendor, attrs.product) == (0x260D, 0x1074):
+            if caps_complete and attrs.vendor == 0x260D and attrs.product in (0x1074, 0x1090, 0x1125):
                 from battery_hid import byte_report_sizes
                 from providers.dareu import cm610_identity
+                split_ok = attrs.product in (0x1090, 0x1125) or cm610_identity(info)
                 if (caps.page, caps.usage) == (0xFF02, 2):
                     info.update(feature_report_length=caps.feature,
                                 feature_report_sizes=byte_report_sizes(hid, data, caps, 2),
                                 input_report_sizes=byte_report_sizes(hid, data, caps, 0))
-                    if cm610_identity(info):
+                    if split_ok:
                         if not (caps.input or caps.ib or caps.iv):
                             info["input_report_sizes"] = {}
                         _descriptor_fallback(info, caps, ("feature", "input"))
                     caps_complete = all(info[key] is not None for key in ("feature_report_sizes", "input_report_sizes"))
-                elif (caps.page, caps.usage) == (0xFF01, 0) and cm610_identity(info):
+                elif (caps.page, caps.usage) == (0xFF01, 0) and split_ok:
                     info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0)
                     _descriptor_fallback(info, caps, ("input",))
                     caps_complete = info["input_report_sizes"] is not None
-                if ((caps.page, caps.usage) in ((0xFF02, 2), (0xFF01, 0))
+                if (attrs.product == 0x1074
+                        and (caps.page, caps.usage) in ((0xFF02, 2), (0xFF01, 0))
                         and info["product_string"] == "2.4G Wireless Receiver" and not info["manufacturer_string"]):
                     caps_complete = False
             if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
@@ -1372,7 +1375,7 @@ def discover(paths, excluded=(), *, full=False):
                     and (info["product_string"] == "F108Pro Dongle"
                          or (info["product_string"] in (
                                  "2.4G Dongle", "GS3104T-PRO 2.4G", "GS3108T-PRO 2.4G",
-                                 "VK99Pro Wireless Receiver")
+                                 "VK99Pro Wireless Receiver", "LT95PRO-2.4G")
                              and info.get("interface_number") == 3))
                     and caps.input == caps.output == 33):
                 from battery_hid import battery_caps
@@ -1661,11 +1664,25 @@ def discover(paths, excluded=(), *, full=False):
                 else:
                     info["input_report_length"] = caps.input
             if (caps_complete and info.get("output_report_length") is None
-                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x03F0, 0x0D93, 0xFF90, 0x0303)
+                    and attrs.vendor == 0x03F0 and attrs.product in (0x0C8C, 0x0D93)
+                    and (caps.page, caps.usage) == (0xFF90, 0x0303)
                     and 20 <= caps.output <= 64 and 20 <= caps.input <= 64):
-                # HyperX Cloud Stinger 2 Wireless (03F0:0D93 FF90:0303, #2016): expose 20B Report 0x06 caps.
+                # HyperX Cloud Stinger 2 Wireless (03F0:0D93) / Cloud Flight PS (03F0:0C8C): expose 20B Report 0x06 caps.
                 info["input_report_length"] = caps.input
                 info["output_report_length"] = caps.output
+            if (caps_complete and info.get("feature_report_sizes") is None
+                    and attrs.vendor == 0x248A and attrs.product in (0xFF4C, 0xFF4E)
+                    and (caps.page, caps.usage) == (0x008C, 0x0001)
+                    and "l7 mix" in str(info.get("product_string") or "").casefold()
+                    and 21 <= caps.feature <= 65):
+                # Machenike L7 Mix (248A:FF4C/FF4E 008C:0001): prove Feature Report 0x51 (>=21B).
+                from battery_hid import byte_report_sizes
+                info["feature_report_sizes"] = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                _descriptor_fallback(info, caps, ("feature",))
+                if info.get("feature_report_sizes") is not None:
+                    info["feature_report_length"] = caps.feature
+                else:
+                    caps_complete = False
             if caps_complete and info.get("input_report_sizes") is None:
                 # Architecture v2: a declarative family asks for per-report
                 # proof only on its own identities and vendor-page collections.
