@@ -5519,3 +5519,17 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - Restated cleanly from `ferloom/Wireless-Device-Battery-Monitor@c9173980` (`eweadn_s9.rs`, `piao.rs`) plus `#2084`/`#2090` live descriptor (`372E:10F9 MI_03 FF00:0001 f:03=64`). Supports `seq=0` and `seq=2` Feature `03/64` requests, parses both standard `reply[6]&0x7F` and PIAO/雾 `reply[5]==0x4F -> reply[7]&0x7F` frames, with single `seq=2` fallback on `10F9` if `seq=0` is silent. Zero overlap with `eweadn_beiyin.json`.
 - **SXS W910 (`B6A4:4101`, `engine/providers/langtu_m8led.py` + `topology.py`, Grade C)** & **Darmoshark M3 PRO (`1915:0725/0734/072D`, `waizowl_ogm_8k.json` & `darmoshark_n5_wired.json`, Grade C)**:
   - Restated cleanly from `ferloom/Wireless-Device-Battery-Monitor@c9173980` (`sxs_w910.rs` & `darmoshark_m3pro.rs`).
+
+## 2026-12-06 Wave 7 New Issues & Official AULA G9 Disassembly
+
+- **AULA G9 Wireless Headset (`#1818`, `38A6:0021` / `38A6:0030`, `engine/families/builtin/aula_g9.json`, Grade C)**:
+  - Static disassembly of official `AULA_Driver_v0.9.45.exe` (`0x1400b1079` query builder `AB 47 4D 06 01 00` + `0x1400a74d0..0x1400a7714` `AB 47 4D 86` parser, never executed, no code copied) + `#1818` live descriptor (`38A6:0030 "AULA G9"`, `FFAB:0000`).
+  - Sends 64B Output Report `0xAB`: `AB 47 4D 06 01 00`, parses `AB 47 4D 86 <len>`: `len=03` (`01 <connected 0/1> <pct 1..100>`) or `len=04` (`<connected 0/1> <pct 1..100> <charge 0|1|2> <full>`), with `connected=0` treated as asleep/offline.
+- **Inphic `2.4G 8K Receiver` (`#2101`, `1D57:FA65`, `ver=0116`, `engine/providers/fa6x_passive.py` + `engine/topology.py`, Grade C)**:
+  - Live `#2101` diagnostic confirms `"Inphic 2.4G 8K Receiver"` (`ver=0116`) uses the same unnumbered 5-byte `000A:0000` (`in:00/5`) passive route as `"Inphic KP 8K"` (`#2086`). Added `"Inphic 2.4G 8K Receiver"` to `INPHIC_8K_LEGACY_PRODUCTS` (allowing `FA65` models + `0x93`, `guard_lone_100=True`, zero writes) and enrolled both `ver=0116` products in `topology.py` `is_fa65_000a_unnumbered`.
+- **AJAZZ AK992 (`#2100`, `320F:50C3`, `"2.4G Receiver"`, `FF1C:0092`, `engine/families/builtin/akko_ff1c.json`, Grade C)**:
+  - Enrolled `320F:50C3` (`productString: "2.4G Receiver"`, `kind: "keyboard"`) on EVision/Telink `FF1C:0092` Report `0x04` 64B.
+- **Razer Kraken V4 / Barracuda X Chroma / BlackShark V2 HS Passive Listen Fix (`#1847`/`#1849`, `razer_blackshark_v2_hs_rx.json` & `razer_blackshark_v2_hs_wired.json`)**:
+  - `battery-listen` previously matched `{"at": 2, "mask": "1F", "eq": "00"}`, dropping 31/32 unsolicited headset pushes with non-zero sequence numbers. Changed to `{"at": 2, "mask": "E0", "eq": "60"}` so all valid unsolicited pushes are accepted before falling back to the 60s-throttled active query.
+- **Honest hardware revision record on `#1947` (`VGN 周听 Pro Max`, `372E:10BB`, `Jieli Technology`)**:
+  - Live `#1947` descriptor reveals a Jieli 32-byte revision (`000C:0001 len=[32,32,16]`, `i:FD=32, o:FD=32, o:FF=16, f:ED=16`) with no 64-byte Report `0x55` channel. `vgn_zhou.py` rejecting `0x55` on this revision is intentional fail-closed behavior; requires a Jieli-revision capture/driver study.
