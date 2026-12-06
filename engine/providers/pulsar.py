@@ -167,8 +167,11 @@ HECATE_STRICT_IDS = frozenset((
     (0x35BB, 0xD3FB),  # #681/#925/#1872 HECATE G3M PRO/ULTRA 2.4G receiver (Octans FAM_COMPX + HECATE 1.2.0 HIDUsb.dll); strict Report 08/17B
     (0x35BB, 0xD017),  # #1894-#1897 HECATE G5M Ultra 2.4G receiver (Octans FAM_COMPX); strict Report 08/17B
 ))
+IROK_STRICT_IDS = frozenset((
+    (0x3554, 0xF5E1),  # #2093 IROK HE3 (Compx MI_01 FF02:0002 i/o:08=17B); strict Report 08/17B
+))
 STRICT_REPORT8_PREFIXES = {
-    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in (VGN_Y2_STRICT_IDS | THUNDEROBOT_STRICT_IDS | AULA_STRICT_IDS | MPANDA_STRICT_IDS | AKKO_STRICT_IDS | HECATE_STRICT_IDS)},
+    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in (VGN_Y2_STRICT_IDS | THUNDEROBOT_STRICT_IDS | AULA_STRICT_IDS | MPANDA_STRICT_IDS | AKKO_STRICT_IDS | HECATE_STRICT_IDS | IROK_STRICT_IDS)},
     FB3E_ID: FB3E_KEY_PREFIX,
     FB49_ID: FB49_KEY_PREFIX,
     FB50_ID: FB50_KEY_PREFIX,
@@ -178,7 +181,7 @@ _GENERIC_RECEIVER_NAMES = frozenset((
     "vgn usb receiver", "2.4g wireless receiver", "2.4g wireless 8k receiver", "wireless receiver",
 ))
 # Exact N9 identities use serial/Bolutek, never the broad ATK mouse fallback.
-ATK_HEADSET_PIDS = {0x11CA, 0x11CB, 0x1203, 0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6}
+ATK_HEADSET_PIDS = {0x11CA, 0x11CB, 0x1203, 0x1204, 0x1261, 0x1262, 0x12D3, 0x12D4, 0x12D5, 0x12D6}
 # Dedicated ATK HECHI mouse (FFA0:0002), HFD keyboard (FF60:0061), and Holtek mouse (FF10:0001) PIDs
 # must never enter the broad CompX FF02:0002 fallback.
 ATK_DEDICATED_PIDS = {
@@ -267,6 +270,7 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xF54F: "Thunderobot ML6PRO",  # #1234 / #607; strict FF02/report-8 17B candidate; C / 待实机验证
         0xF5A2: "玄熊猫 P1",  # #1451 user capture (100%/4163mV); strict FF02/report-8 17B; C / 用户实机验证
         0xF5D5: "AULA V3 SE",  # #165/#486/#503 & user capture (75%->70%/3981mV); strict FF02/report-8 17B; C / 用户实机验证
+        0xF5E1: "IROK HE3",  # #2093 Compx MI_01 FF02:0002 i/o:08=17B; strict FF02/report-8 17B; C / 待实机验证
         0xFB2A: "Akko Pulse01 8K Receiver",  # #1419 user hardware verified (50% vs official 47%); strict FF02/report-8 17B; C / 用户实机验证
         0xFB3E: "VGN 2.4G 接收器 (FB3E)",  # Shared by multiple mouse models, #733 / #802.
         0xFB49: "VGN DragonFly F2 Ultra+",  # #1217; official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证

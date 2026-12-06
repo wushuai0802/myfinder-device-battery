@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "id": "cherry_m50",
+  "name": "CHERRY XTRFY M50 Wireless (FFA0:0002)",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "Wireless-Device-Battery-Monitor",
+    "url": "https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/c91739807df27e727ebc72d049300aaf89ab688a/src/drivers/cherry_m50.rs",
+    "revision": "c91739807df27e727ebc72d049300aaf89ab688a",
+    "license": "GPL-3.0 (Wireless-Device-Battery-Monitor); independently restated protocol facts, no third-party code copied",
+    "origin": "ferloom/Wireless-Device-Battery-Monitor@c9173980 (cherry_m50.rs, USBPcap capture of CHERRY software #1044); MyFinder #2085 (046A:01D3 M50 Wireless Dongle live descriptor).",
+    "evidence": "046A:01D3 FFA0:0002 numbered 64B Output 0xA0 / Input 0xA1: read-only request A0 02 -> reply A1 02 ... 02 25 <percent 1..100> at offset 20..22. Charging state unknown. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {
+      "vendorId": "046A",
+      "productId": "01D3",
+      "name": "CHERRY XTRFY M50 Wireless"
+    }
+  ],
+  "collections": [
+    {
+      "usagePage": "FFA0",
+      "usage": "0002"
+    }
+  ],
+  "reports": {
+    "input": {
+      "id": "A1",
+      "length": 64
+    },
+    "output": {
+      "id": "A0",
+      "length": 64
+    }
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "cherry-m50-status",
+      "transport": "output",
+      "request": "A0 02",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "A1"},
+          {"at": 1, "eq": "02"},
+          {"at": 20, "eq": "02"},
+          {"at": 21, "eq": "25"}
+        ],
+        "percent": {"at": 22, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

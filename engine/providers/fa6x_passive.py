@@ -28,6 +28,9 @@ M800_MINI_FA2A_PRODUCT = "USB Gaming Mouse"
 M800_MINI_FA2A_INTERFACE = 2
 SC680_8K_PRODUCT = "2.4G 8K HS Receiver"
 SC680_8K_MODEL = 0x10
+KP_8K_PRODUCT = "Inphic KP 8K"
+KP_8K_LEGACY_RELEASE = 0x0116
+KP_8K_MODEL = 0x74
 # Delux Gaming Driver 20251112 (DELUX.exe static disassembly 0x41a160..0x41ad70,
 # 0x4cf05c..0x4cf3ad, 0x4d89dc, 0x4ec3fa): 1D57:FA65 "2.4G 8K HS Receiver" 000A:0000
 # passive 5-byte frames [0x03, model, 0x40, state, pct], rejecting synthetic states 0x02/0x03.
@@ -153,6 +156,18 @@ def parse_sc680_8k_battery(raw):
     return raw[4]
 
 
+def parse_kp_8k_unnumbered_battery(raw):
+    """Exact Inphic KP 8K (1D57:FA65 ver=0116, #2086) unnumbered 5-byte 000A:0000 frame.
+
+    Same passive 5-byte telemetry layout as KP 8K ver=0118 (#1919, model 0x74, event 0x41/0x40,
+    normal state 0x01, rejecting synthetic states 0x02/0x03). Zero writes.
+    """
+    if (len(raw) != 5 or raw[0] != INPUT_ID or raw[1] != KP_8K_MODEL
+            or raw[2] not in (0x40, 0x41) or raw[3] != 0x01 or not 1 <= raw[4] <= 100):
+        return None
+    return raw[4]
+
+
 def is_sc680_8k_receiver(info):
     return (info.get("vendor_id") == VID and info.get("product_id") == 0xFA65
             and info.get("product_string") == SC680_8K_PRODUCT)
@@ -220,6 +235,17 @@ class Fa6xPassiveProvider(Provider):
                 self._diag.append("legacy FA65 unnumbered frame proof incomplete; not opened")
                 return None
             return dict(info, fa6x_variant="legacy_in10_unnumbered")
+        if (info.get("fa6x_variant") == "legacy_in10"
+                and info.get("product_string") == KP_8K_PRODUCT
+                and info.get("release_number") == KP_8K_LEGACY_RELEASE
+                and isinstance(sizes, dict) and "0" in sizes):
+            # #2086 live Inphic KP 8K (1D57:FA65 ver=0116) descriptor proves unnumbered 5-byte 000A:0000.
+            if (type(maximum) is not int or maximum != 5 or sizes != {"0": 5}
+                    or type(sizes["0"]) is not int
+                    or info.get("input_report_proof") != "descriptor"):
+                self._diag.append("KP 8K unnumbered frame proof incomplete; not opened")
+                return None
+            return dict(info, fa6x_variant="kp_8k_unnumbered")
         if info.get("fa6x_variant") == "sc680_8k":
             if (isinstance(sizes, dict) and "0" in sizes):
                 if (type(maximum) is not int or maximum != 5 or sizes != {"0": 5}
@@ -302,7 +328,10 @@ class Fa6xPassiveProvider(Provider):
     def _receive(self, dev, info, newly_opened):
         """Brief first listen; thereafter drain only, keeping the latest value."""
         variant = info.get("fa6x_variant")
-        unnumbered = variant in ("unnumbered_8e", "wired_fa2a_2a", "sc680_8k_unnumbered", "legacy_in10_unnumbered")
+        unnumbered = variant in (
+            "unnumbered_8e", "wired_fa2a_2a", "sc680_8k_unnumbered",
+            "legacy_in10_unnumbered", "kp_8k_unnumbered",
+        )
         expected_length = 5 if unnumbered else info["input_report_sizes"]["3"]
         deadline = time.monotonic() + READ_WINDOW_MS / 1000
         readings = []
@@ -330,6 +359,8 @@ class Fa6xPassiveProvider(Provider):
                 continue
             if variant == "unnumbered_8e":
                 parsed = parse_unnumbered_8e_battery(raw)
+            elif variant == "kp_8k_unnumbered":
+                parsed = parse_kp_8k_unnumbered_battery(raw)
             else:
                 parsed = (parse_legacy_battery(raw) if variant in ("legacy_in10", "legacy_in10_unnumbered")
                           else parse_battery(raw, info["product_id"]))

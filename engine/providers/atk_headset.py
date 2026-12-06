@@ -13,8 +13,11 @@ from battery_hid import BatteryHidProvider
 
 VID = 0x373B
 PIDS = {
+    0x1261: "ATK N9 V2 Ultimate",
     0x1262: "ATK N9 V2 Ultimate",
+    0x12D3: "ATK N9 V2 PRO",
     0x12D4: "ATK N9 V2 PRO",
+    0x12D5: "ATK N9 V2 ULTRA",
     0x12D6: "ATK N9 V2 ULTRA",
 }
 

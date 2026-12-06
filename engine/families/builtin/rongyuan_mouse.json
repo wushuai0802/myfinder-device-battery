@@ -20,6 +20,11 @@
     },
     {
       "vendorId": "3151",
+      "productId": "5031",
+      "name": "EWEADN GS01"
+    },
+    {
+      "vendorId": "3151",
       "productId": "504B",
       "name": "2.4G 鼠标接收器"
     },

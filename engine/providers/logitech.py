@@ -509,10 +509,10 @@ def parse_dpi_list(reply):
             step = word & 0x1FFF
             last = (reply[offset] << 8) | reply[offset + 1]
             offset += 2
-            if not step or last <= values[-1] or (last - values[-1]) % step:
+            if not step or last <= values[-1]:
                 break
             count = (last - values[-1]) // step
-            if len(values) + count > 65536:
+            if count < 1 or len(values) + count > 65536:
                 break
             first = values[-1]
             values.extend(first + step * index for index in range(1, count + 1))
@@ -557,28 +557,55 @@ def _dpi_current(ch, slot, feature, feature_id=F_DPI, *, has_y=False, has_lod=Fa
     return value, 0
 
 
+def _read_extended_dpi_list(ch, slot, feature, direction=0):
+    """Read multi-page 0x2202 getSensorDpiList (Solaar / OpenMouse fn 2, 3B prefix)."""
+    raw_bytes = []
+    terminated = False
+    for page in range(16):
+        reply = _dpi_reply(ch, slot, feature, 2, [0, direction, page], minimum=5)
+        if reply[0] != 0 or reply[1] != direction:
+            raise ValueError("dpi_invalid_supported_list")
+        raw_bytes.extend(reply[3:])
+        # Stop as soon as a 16-bit 0x0000 terminator appears on an even word boundary.
+        for idx in range(0, len(raw_bytes) - 1, 2):
+            if raw_bytes[idx] == 0 and raw_bytes[idx + 1] == 0:
+                terminated = True
+                break
+        if terminated:
+            break
+    if not terminated:
+        raise ValueError("dpi_invalid_supported_list")
+    return parse_dpi_list([0] + raw_bytes)
+
+
 def _dpi_state(ch, slot, target):
     feature_id = F_DPI
     feature = ch.feature_index(slot, F_DPI)
     has_y = False
     has_lod = False
+    legacy_error = None
     if feature:
-        sensors = _dpi_reply(ch, slot, feature, 0)
-        if sensors[0] < 1:      # sensor 0 is always the one used
-            raise ValueError("dpi_sensor_not_supported")
-        supported = parse_dpi_list(_dpi_reply(ch, slot, feature, 1, [0], minimum=3))
-        current, lod = _dpi_current(ch, slot, feature, feature_id=F_DPI)
-    else:
+        try:
+            sensors = _dpi_reply(ch, slot, feature, 0)
+            if sensors[0] < 1:      # sensor 0 is always the one used
+                raise ValueError("dpi_sensor_not_supported")
+            supported = parse_dpi_list(_dpi_reply(ch, slot, feature, 1, [0], minimum=3))
+            current, lod = _dpi_current(ch, slot, feature, feature_id=F_DPI)
+        except (ValueError, TypeError, IndexError) as err:
+            legacy_error = err
+            feature = 0
+    if not feature:
         feature_id = F_EXTENDED_DPI
         feature = ch.feature_index(slot, F_EXTENDED_DPI)
         if not feature:
+            if legacy_error is not None:
+                raise legacy_error
             raise ValueError("dpi_not_supported")
-        # Solaar ExtendedAdjustableDpi (0x2202): fn 1 caps, fn 2 dpi list (3-byte prefix), fn 5 read
+        # Solaar / OpenMouse ExtendedAdjustableDpi (0x2202): fn 1 caps, fn 2 paged dpi list (3B prefix), fn 5 read
         caps = _dpi_reply(ch, slot, feature, 1, [0], minimum=3)
         has_y = bool(caps[2] & 0x01)
         has_lod = bool(caps[2] & 0x02)
-        list_reply = _dpi_reply(ch, slot, feature, 2, [0, 0], minimum=5)
-        supported = parse_dpi_list([0] + list(list_reply[3:]))
+        supported = _read_extended_dpi_list(ch, slot, feature, direction=0)
         current, lod = _dpi_current(ch, slot, feature, feature_id=F_EXTENDED_DPI, has_y=has_y, has_lod=has_lod)
     if current not in supported:
         raise ValueError("dpi_current_unsupported")
@@ -945,6 +972,8 @@ class LogitechProvider(Provider):
                 if getattr(self, "_read_dpi_enabled", True) and kind == "mouse" and _dpi_slot_allowed(pid, idx):
                     dpi, target = _capture_dpi(ch, pid, idx, instance, paths, name, kind, unit, identity_live,
                                                _OnboardCache(self._onboard, slot))
+                    if isinstance(dpi, dict) and dpi.get("error"):
+                        self._diag.append(f"  idx={idx} '{name}': dpi={dpi['error']}")
                 return DeviceStatus(key, name, level, chg, True, "logitech", approx=approx,
                                     kind=kind, via="bluetooth" if _is_bt_hidpp_pid(pid) else "",
                                     dpi=dpi, dpi_target=target,
