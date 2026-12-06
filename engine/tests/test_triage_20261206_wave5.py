@@ -51,6 +51,49 @@ class Logitech2202Wave5Tests(unittest.TestCase):
         with self.assertRaises(ValueError):
             logitech.parse_dpi_list(reply)
 
+    def test_parse_dpi_list_accepts_continuous_and_repeated_boundary_multiranges(self):
+        # Issue #2123 PRO X2 SUPERSTRIKE: 100..200/1, 200..500/2, 500..800/5
+        continuous = [
+            0,
+            0x00, 0x64, 0xE0, 0x01, 0x00, 0xC8,
+            0xE0, 0x02, 0x01, 0xF4,
+            0xE0, 0x05, 0x03, 0x20,
+            0x00, 0x00,
+        ]
+        repeated = [
+            0,
+            0x00, 0x64, 0xE0, 0x01, 0x00, 0xC8,
+            0x00, 0xC8, 0xE0, 0x02, 0x01, 0xF4,
+            0x01, 0xF4, 0xE0, 0x05, 0x03, 0x20,
+            0x00, 0x00,
+        ]
+        expected = tuple(list(range(100, 201, 1)) + list(range(202, 501, 2)) + list(range(505, 801, 5)))
+        self.assertEqual(logitech.parse_dpi_list(continuous), expected)
+        self.assertEqual(logitech.parse_dpi_list(repeated), expected)
+
+    def test_2202_issue_2123_superstrike_cross_page_multirange(self):
+        # Exact Page 0 capture from #2123 (PRO X2 SUPERSTRIKE 046D:C54D) splits 0x0320 (800)
+        # across the 13-byte page boundary (0x03 at page0[15], 0x20 at page1[3]).
+        page0 = [0x00, 0x00, 0x00, 0x00, 0x64, 0xE0, 0x01, 0x00, 0xC8, 0xE0, 0x02, 0x01, 0xF4, 0xE0, 0x05, 0x03]
+        page1 = [0x00, 0x00, 0x01, 0x20, 0xE0, 0x05, 0xAB, 0xE0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00]
+        ch = _FakeExtendedDpiChannel(
+            {logitech.F_EXTENDED_DPI: 9},
+            {
+                (9, 1, (0,)): [0, 0, 0x03],
+                (9, 2, (0, 0, 0)): page0,
+                (9, 2, (0, 0, 1)): page1,
+                (9, 5, (0,)): [0, 0x03, 0xE8, 0x03, 0xE8, 0x03, 0xE8, 0x03, 0xE8, 0x02],  # 1000
+            },
+        )
+        target = {"pid": 0xC54D, "slot": 1, "unit": "B2E03F39", "name": "PRO X2 SUPERSTRIKE",
+                  "instance": "inst", "sensor": 0, "long_path": b"long"}
+        view, _feat, supported, fid, _hy, _hl, _lod = logitech._dpi_state(ch, 1, target)
+        self.assertEqual(fid, logitech.F_EXTENDED_DPI)
+        self.assertTrue(view["canSet"])
+        self.assertEqual(view["current"], 1000)
+        for sample in (100, 101, 200, 202, 500, 505, 800, 1000, 44000):
+            self.assertIn(sample, supported)
+
     def test_2202_multipage_list_accumulates_across_odd_13_byte_pages(self):
         # Simulate HERO 2 / PRO X SUPERLIGHT 2c multi-page 0x2202 fn 2 (13 payload bytes per page)
         # Words: 100, 200, 400, 800, 1200, 1600, 2400, 3200, 0x0000 (18 bytes -> spans 2 pages!)

@@ -516,8 +516,10 @@ def parse_dpi_list(reply):
                 break
             first = values[-1]
             values.extend(first + step * index for index in range(1, count + 1))
-        elif values and word <= values[-1]:
+        elif values and word < values[-1]:
             break
+        elif values and word == values[-1]:
+            continue
         else:
             values.append(word)
     # a full reply page of discrete values may end without the 0 terminator (Solaar reads
