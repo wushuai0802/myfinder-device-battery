@@ -421,6 +421,8 @@ namespace AtkBattery {
         [DataMember(Order=63, EmitDefaultValue=false)] public Dictionary<string,string> DeviceCustomIcons = new Dictionary<string,string>();
         [DataMember(Order=64, EmitDefaultValue=false)] public bool PinHoverCardOnClick;
         [DataMember(Order=65)] public string Language = "zh-CN";
+        [DataMember(Order=66, EmitDefaultValue=false)] public Dictionary<string,int[]> DeviceCustomDpiStages = new Dictionary<string,int[]>();
+        [DataMember(Order=67, EmitDefaultValue=false)] public Dictionary<string,string> AppAudioRoutes = new Dictionary<string,string>();
         internal static string NormalizeAutoSwitchHeadsetAudio(string mode) {
             if(String.Equals(mode,"connect",StringComparison.OrdinalIgnoreCase))return "connect";
             if(String.Equals(mode,"connect_and_restore",StringComparison.OrdinalIgnoreCase))return "connect_and_restore";
@@ -436,6 +438,7 @@ namespace AtkBattery {
             SuggestDuplicateMerge=true;ManualMergedPairs=new List<DeviceMergePair>();DismissedMergePromptKeys=new List<string>();
             GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
             DeviceCustomIcons=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
+            DeviceCustomDpiStages=new Dictionary<string,int[]>();AppAudioRoutes=new Dictionary<string,string>();
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -494,6 +497,9 @@ namespace AtkBattery {
             copy.DeviceCustomIcons=DeviceCustomIcons==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomIcons);
             copy.PinHoverCardOnClick=PinHoverCardOnClick;
             copy.Language=Language;
+            copy.DeviceCustomDpiStages=new Dictionary<string,int[]>();
+            if(DeviceCustomDpiStages!=null)foreach(var kv in DeviceCustomDpiStages)if(!String.IsNullOrEmpty(kv.Key)&&kv.Value!=null)copy.DeviceCustomDpiStages[kv.Key]=(int[])kv.Value.Clone();
+            copy.AppAudioRoutes=AppAudioRoutes==null?new Dictionary<string,string>():new Dictionary<string,string>(AppAudioRoutes);
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -586,6 +592,65 @@ namespace AtkBattery {
             string clean=AtkBatteryTray.CustomDeviceIconStore.NormalizeIconPath(iconPath);
             if(clean==null)throw new InvalidDataException("Invalid custom icon path");
             DeviceCustomIcons[normalized]=clean;
+        }
+        public static int[] NormalizeCustomDpiStages(int[] raw) {
+            if(raw==null||raw.Length==0)return null;
+            var list=new List<int>();
+            var seen=new HashSet<int>();
+            for(int i=0;i<raw.Length&&list.Count<6;i++) {
+                int v=raw[i];
+                if(v>=50&&v<=65535&&seen.Add(v))list.Add(v);
+            }
+            return list.Count>0?list.ToArray():null;
+        }
+        public int[] CustomDpiStagesForDevice(string deviceKey) {
+            if(DeviceCustomDpiStages==null||DeviceCustomDpiStages.Count==0)return null;
+            string normalized=NormalizeDevicePreferenceKey(deviceKey);
+            int[] value;
+            if(normalized!=null&&DeviceCustomDpiStages.TryGetValue(normalized,out value)) {
+                var clean=NormalizeCustomDpiStages(value);
+                if(clean!=null)return clean;
+            }
+            if(!String.IsNullOrWhiteSpace(deviceKey)&&DeviceCustomDpiStages.TryGetValue(deviceKey.Trim(),out value)) {
+                var clean=NormalizeCustomDpiStages(value);
+                if(clean!=null)return clean;
+            }
+            return null;
+        }
+        public void SetDeviceCustomDpiStages(string deviceKey,int[] stages) {
+            string normalized=NormalizeDevicePreferenceKey(deviceKey);
+            if(normalized==null)return;
+            if(DeviceCustomDpiStages==null)DeviceCustomDpiStages=new Dictionary<string,int[]>();
+            int[] clean=NormalizeCustomDpiStages(stages);
+            if(clean==null) {
+                DeviceCustomDpiStages.Remove(normalized);
+                if(!String.IsNullOrWhiteSpace(deviceKey))DeviceCustomDpiStages.Remove(deviceKey.Trim());
+                return;
+            }
+            DeviceCustomDpiStages[normalized]=clean;
+        }
+        public string AppAudioRouteFor(string appKey) {
+            if(AppAudioRoutes==null||AppAudioRoutes.Count==0)return null;
+            string norm=AppAudioPolicy.NormalizeRouteKey(appKey);
+            if(norm==null)return null;
+            string ep;
+            if(AppAudioRoutes.TryGetValue(norm,out ep)&&AppAudioPolicy.IsValidEndpointId(ep))return ep.Trim();
+            return null;
+        }
+        public void SetAppAudioRoute(string appKey,string endpointId) {
+            string norm=AppAudioPolicy.NormalizeRouteKey(appKey);
+            if(norm==null)return;
+            if(AppAudioRoutes==null)AppAudioRoutes=new Dictionary<string,string>();
+            if(String.IsNullOrWhiteSpace(endpointId)) {
+                AppAudioRoutes.Remove(norm);
+                return;
+            }
+            if(!AppAudioPolicy.IsValidEndpointId(endpointId))throw new InvalidDataException("Invalid app audio route endpoint");
+            if(!AppAudioRoutes.ContainsKey(norm)&&AppAudioRoutes.Count>=64)throw new InvalidDataException("Too many app audio routes");
+            AppAudioRoutes[norm]=endpointId.Trim();
+        }
+        public void ClearAppAudioRoutes() {
+            if(AppAudioRoutes!=null)AppAudioRoutes.Clear();
         }
         public string EndpointFor(string role) {
             if(role=="speaker")return SpeakerEndpointId;
@@ -790,6 +855,28 @@ namespace AtkBattery {
                 if(normPath!=null)cleanIcons[normKey]=normPath;
             }
             settings.DeviceCustomIcons=cleanIcons;
+            if(settings.DeviceCustomDpiStages==null)settings.DeviceCustomDpiStages=new Dictionary<string,int[]>();
+            var cleanDpiStages=new Dictionary<string,int[]>(StringComparer.Ordinal);
+            foreach(var kv in settings.DeviceCustomDpiStages) {
+                if(cleanDpiStages.Count>=64)break;
+                string normKey=AudioBindings.NormalizeDevicePreferenceKey(kv.Key);
+                if(normKey==null||normKey.Length>64)continue;
+                bool keyOk=true;
+                foreach(char c in normKey)if(Char.IsControl(c)){keyOk=false;break;}
+                if(!keyOk)continue;
+                int[] normStages=AudioBindings.NormalizeCustomDpiStages(kv.Value);
+                if(normStages!=null)cleanDpiStages[normKey]=normStages;
+            }
+            settings.DeviceCustomDpiStages=cleanDpiStages;
+            if(settings.AppAudioRoutes==null)settings.AppAudioRoutes=new Dictionary<string,string>();
+            var cleanAppRoutes=new Dictionary<string,string>(StringComparer.Ordinal);
+            foreach(var kv in settings.AppAudioRoutes) {
+                if(cleanAppRoutes.Count>=64)break;
+                string normKey=AppAudioPolicy.NormalizeRouteKey(kv.Key);
+                if(normKey==null)continue;
+                if(AppAudioPolicy.IsValidEndpointId(kv.Value))cleanAppRoutes[normKey]=kv.Value.Trim();
+            }
+            settings.AppAudioRoutes=cleanAppRoutes;
             if(settings.KnownAdaptedDeviceIds==null)settings.KnownAdaptedDeviceIds=new List<string>();
             var cleanKnown=new List<string>();
             var seenKnown=new HashSet<string>(StringComparer.Ordinal);
@@ -890,6 +977,8 @@ namespace AtkBattery {
                 while(document.DocumentElement["DeviceCustomIcons"]!=null&&document.DocumentElement["DeviceCustomIcons"].GetAttribute("type")!="array"&&document.DocumentElement["DeviceCustomIcons"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceCustomIcons"]);
                 while(document.DocumentElement["PinHoverCardOnClick"]!=null&&document.DocumentElement["PinHoverCardOnClick"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["PinHoverCardOnClick"]);
                 while(document.DocumentElement["Language"]!=null&&document.DocumentElement["Language"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["Language"]);
+                while(document.DocumentElement["DeviceCustomDpiStages"]!=null&&document.DocumentElement["DeviceCustomDpiStages"].GetAttribute("type")!="array"&&document.DocumentElement["DeviceCustomDpiStages"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceCustomDpiStages"]);
+                while(document.DocumentElement["AppAudioRoutes"]!=null&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="array"&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["AppAudioRoutes"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;

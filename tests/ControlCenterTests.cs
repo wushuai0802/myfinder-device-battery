@@ -2202,6 +2202,99 @@ static class ControlCenterTests {
         }
     }
 
+    static void CustomDpiStagesAndAppAudioRoutesControlCenter() {
+        var origPref = DeviceSettings.Current.Clone();
+        string epSpk = "{0.0.0.00000000}.{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}";
+        string epHst = "{0.0.0.00000000}.{bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb}";
+        string mouseId = "device-11223344556677889900ccdd";
+        var pref = DeviceSettings.Current.Clone();
+        pref.DpiControlEnabled = true;
+        pref.SetDeviceCustomDpiStages(mouseId, new[] { 800, 1600, 3200 });
+        pref.SetAppAudioRoute("exe:d:\\games\\offlinegame.exe", epHst);
+        DeviceSettings.UseTransientConfiguration(pref);
+
+        var ctx = new TrayContext(
+            false,
+            delegate(bool inc) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 80, TimestampUtc = DateTime.UtcNow } }; },
+            null, null,
+            delegate {
+                return new AudioReading {
+                    ActiveOutput = "speaker",
+                    SpeakerAvailable = true, HeadsetAvailable = true,
+                    SpeakerId = epSpk, SpeakerName = "扬声器 (Realtek)",
+                    HeadsetId = epHst, HeadsetName = "耳机 (HECATE G4 S)",
+                    VolumeEndpointId = epSpk, OutputVolumePercent = 70, OperationSucceeded = true, TimestampUtc = DateTime.UtcNow,
+                    Devices = new[] {
+                        new AudioDeviceChoice { Id = epSpk, Name = "扬声器 (Realtek)", Flow = 0, FormFactor = 1 },
+                        new AudioDeviceChoice { Id = epHst, Name = "耳机 (HECATE G4 S)", Flow = 0, FormFactor = 5 }
+                    },
+                    AppSessionsLoaded = true,
+                    AppSessions = new[] {
+                        new AudioAppSession { Key = "exe:d:\\games\\starrail.exe", DisplayName = "崩坏：星穹铁道", ExecutablePath = @"D:\Games\StarRail.exe", VolumePercent = 75, Muted = false, Active = true, SessionCount = 1, EndpointId = epHst, EndpointName = "耳机 (HECATE G4 S)", RoutedEndpointId = epHst }
+                    }
+                };
+            },
+            false, null, null, null, null, null, null, null, null, null, false);
+        try {
+            ctx.Audio = new AudioReading {
+                ActiveOutput = "speaker",
+                SpeakerAvailable = true, HeadsetAvailable = true,
+                SpeakerId = epSpk, SpeakerName = "扬声器 (Realtek)",
+                HeadsetId = epHst, HeadsetName = "耳机 (HECATE G4 S)",
+                VolumeEndpointId = epSpk, OutputVolumePercent = 70, OperationSucceeded = true, TimestampUtc = DateTime.UtcNow,
+                Devices = new[] {
+                    new AudioDeviceChoice { Id = epSpk, Name = "扬声器 (Realtek)", Flow = 0, FormFactor = 1 },
+                    new AudioDeviceChoice { Id = epHst, Name = "耳机 (HECATE G4 S)", Flow = 0, FormFactor = 5 }
+                },
+                AppSessionsLoaded = true,
+                AppSessions = new[] {
+                    new AudioAppSession { Key = "exe:d:\\games\\starrail.exe", DisplayName = "崩坏：星穹铁道", ExecutablePath = @"D:\Games\StarRail.exe", VolumePercent = 75, Muted = false, Active = true, SessionCount = 1, EndpointId = epHst, EndpointName = "耳机 (HECATE G4 S)", RoutedEndpointId = epHst }
+                }
+            };
+            ctx.WirelessDevices = new[] {
+                new WirelessDevice {
+                    Id = mouseId, Name = "GPW4 Custom DPI Fixture", Kind = "mouse", Provider = "logitech",
+                    Transport = "2.4 GHz", Percent = 92, Fresh = true, Online = true, ConnectionState = "connected",
+                    ConfirmedAtUtc = DateTime.UtcNow.ToString("o"),
+                    Dpi = new WirelessDpi {
+                        Supported = true, CanSet = true, CanEditValue = true, Current = 1600,
+                        Stages = new[] { 400, 800, 1600, 3200 }, MinDpi = 100, MaxDpi = 20000, StepDpi = 50,
+                        StageSource = "quick", CheckedAtUtc = DateTime.UtcNow.ToString("o"),
+                        TargetToken = new string('a', 64)
+                    }
+                }
+            };
+
+            // Search index discovers both new capabilities
+            var routeHits = ControlCenterSearchIndex.Search("分应用 路由");
+            Check(routeHits.Exists(delegate(ControlCenterSearchSettingItem s) { return s.Title.Contains("应用独立输出路由"); }),
+                "#1984: ControlCenterSearchIndex matches per-app audio routing");
+            var dpiHits = ControlCenterSearchIndex.Search("自定义 3档 dpi");
+            Check(dpiHits.Exists(delegate(ControlCenterSearchSettingItem s) { return s.Title.Contains("自定义档位"); }),
+                "#1985: ControlCenterSearchIndex matches custom DPI stages");
+
+            // Settings page exposes per-app audio routing controls (active app picker + saved offline app row + clear button)
+            using (var settingsForm = new ControlCenterForm(ctx, ControlCenterPage.Settings, delegate { }, delegate { })) {
+                Check(FindByName(settingsForm, "AudioAppRoutesRow") != null, "#1984: Settings exposes AudioAppRoutesRow");
+                Check(FindByName(settingsForm, "AudioAppRoutesRefreshButton") != null, "#1984: Settings exposes AudioAppRoutesRefreshButton");
+                Check(FindByName(settingsForm, "AudioAppRoutesClearButton") != null, "#1984: Settings exposes AudioAppRoutesClearButton when saved rules exist");
+                Check(FindByName(settingsForm, "AudioAppRoutePickButton_0") != null, "#1984: Settings exposes per-app route selector button for active app");
+                Check(FindByName(settingsForm, "AudioAppRouteSavedRow_0") != null, "#1984: Settings exposes saved offline app route row");
+            }
+
+            // Devices detail page exposes custom 3-stage DPI button & sync button
+            using (var devForm = new ControlCenterForm(ctx, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                SetField(devForm, "selectedDeviceKey", mouseId);
+                devForm.SelectPage(ControlCenterPage.Devices);
+                Check(FindByName(devForm, "CustomizeDpiStagesButton") != null, "#1985: Devices detail exposes CustomizeDpiStagesButton");
+                Check(FindByName(devForm, "SyncMouseDpiButton") != null, "#1985: Devices detail exposes SyncMouseDpiButton");
+            }
+        } finally {
+            ctx.Dispose();
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
     static Control FindByName(Control root, string name) {
         if (root == null || String.IsNullOrEmpty(name)) return null;
         var found = root.Controls.Find(name, true);
@@ -2245,6 +2338,7 @@ static class ControlCenterTests {
         Run("external charge spike guard, idle wireless keyboard sleep protection, and wired hint", ExternalChargeSpikeAndIdleKeyboardSleep);
         Run("v1.4.2 complete experience: toast popup, fullscreen pause, offline compat search, twin folding, onboarding & multi-DPI gate", CompleteV142ExperienceAndMultiDpiGate);
         Run("Wave C1: custom device icons (safety + zero GDI leak), Card-on-click toggle, and external key=value i18n pack", WaveC1CustomIconsPinCardAndI18n);
+        Run("#1985 custom DPI stages & #1984 per-app audio routing Control Center controls", CustomDpiStagesAndAppAudioRoutesControlCenter);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

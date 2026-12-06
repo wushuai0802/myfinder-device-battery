@@ -721,10 +721,10 @@ namespace AtkBatteryTray {
             float footer=volume.Bottom+VisualDesign.MainFooterGap;DrawFooterCard(g,footer,dark);DrawSync(g,status,footer,VisualDesign.FooterTextRight(false),dark,!String.IsNullOrEmpty(failure),feedback);DrawMore(g,footer,dark,feedback);
         }
         static void WirelessDpiControls(Graphics g,TrayContext owner,WirelessCard card,int index,bool dark,PanelFeedback feedback,WirelessLayout layout=null) {
-            int count=WirelessLayout.DpiStageCount(card.Device);if(count==0)return;
+            int[] stages=WirelessLayout.EffectiveDpiStages(card.Device);int count=stages.Length;if(count==0)return;
             var dpi=card.Device.Dpi;bool enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken),confirmed=WirelessLayout.DpiFresh(card.Device)&&String.IsNullOrEmpty(owner.WirelessDpiFailure(card.Id,dpi.TargetToken));int? pending=owner.DesiredWirelessDpi(card.Id,dpi.TargetToken);
             Fill(g,layout!=null&&layout.Grid!=null?layout.Grid.Group(card).Track:VisualDesign.StageTrackRect(card.Top,count),Track(dark),9);
-            for(int i=0;i<count;i++){var rect=WirelessLayout.DpiRect(card,i);int id=WirelessLayout.DpiActionId(index,i);bool selected=confirmed&&dpi.Current==dpi.Stages[i];Selection(g,rect,dpi.Stages[i].ToString(),null,selected,enabled||selected&&pending.HasValue,enabled&&feedback.HoverAction==id,enabled&&feedback.PressedAction==id,pending==dpi.Stages[i],dark,feedback.KeyboardFocus==id,layout!=null&&layout.Grid!=null?layout.Grid.GroupSurface:VisualDesign.PanelCardRect(card.Top,card.Height),id,null,layout!=null&&layout.Grid!=null?(RectangleF?)layout.Grid.Viewport:null);}
+            for(int i=0;i<count;i++){var rect=WirelessLayout.DpiRect(card,i);int id=WirelessLayout.DpiActionId(index,i);bool selected=confirmed&&dpi.Current==stages[i];Selection(g,rect,stages[i].ToString(),null,selected,enabled||selected&&pending.HasValue,enabled&&feedback.HoverAction==id,enabled&&feedback.PressedAction==id,pending==stages[i],dark,feedback.KeyboardFocus==id,layout!=null&&layout.Grid!=null?layout.Grid.GroupSurface:VisualDesign.PanelCardRect(card.Top,card.Height),id,null,layout!=null&&layout.Grid!=null?(RectangleF?)layout.Grid.Viewport:null);}
         }
         static RectangleF GridNumber(Graphics g,WirelessCard card,bool dark,bool draw) {
             var tile=card.Tile;var view=card.Battery;bool sleeping=RingSleeping(card.Device),reading=view!=null&&view.Percent.HasValue&&!sleeping;
@@ -883,7 +883,8 @@ namespace AtkBatteryTray {
                     DrawPanelCard(g,card.Top,card.Height,dark,card.Battery);
                     string subtitle=card.Subtitle;
                     if(subtitle==null)subtitle=WirelessLayout.Subtitle(card.Device,card.Battery);
-                    int dpiCount=WirelessLayout.DpiStageCount(card.Device);
+                    int[] effectiveStages=WirelessLayout.EffectiveDpiStages(card.Device);
+                    int dpiCount=effectiveStages.Length;
                     if(dpiCount>0)subtitle=WirelessLayout.DpiSubtitle(card.Device,owner.DesiredWirelessDpi(card.Id,card.Device.Dpi.TargetToken),owner.WirelessDpiFailure(card.Id,card.Device.Dpi.TargetToken)??card.Device.Dpi.Error);
                     string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
                     Header(g,card.Name,subtitle,icon,card.Top,card.Height,dark,feedback,1000+index,false,card.Id);Meter(g,card.Battery,card.Top,card.Height,dark,feedback,2000+index,batteryProgress);
@@ -891,8 +892,8 @@ namespace AtkBatteryTray {
                         var dpi=card.Device.Dpi;bool enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken);int? pending=owner.DesiredWirelessDpi(card.Id,dpi.TargetToken);bool confirmed=WirelessLayout.DpiFresh(card.Device)&&String.IsNullOrEmpty(owner.WirelessDpiFailure(card.Id,dpi.TargetToken));
                         Fill(g,VisualDesign.StageTrackRect(card.Top,dpiCount),Track(dark),9);
                         for(int i=0;i<dpiCount;i++) {
-                            var rect=WirelessLayout.DpiRect(card,i);int id=WirelessLayout.DpiActionId(index,i);bool waiting=pending==dpi.Stages[i],selected=confirmed&&dpi.Current==dpi.Stages[i];
-                            Selection(g,rect,dpi.Stages[i].ToString(),null,selected,enabled||selected&&pending.HasValue,enabled&&feedback.HoverAction==id,enabled&&feedback.PressedAction==id,waiting,dark,feedback.KeyboardFocus==id,VisualDesign.PanelCardRect(card.Top,card.Height),id);
+                            var rect=WirelessLayout.DpiRect(card,i);int id=WirelessLayout.DpiActionId(index,i);bool waiting=pending==effectiveStages[i],selected=confirmed&&dpi.Current==effectiveStages[i];
+                            Selection(g,rect,effectiveStages[i].ToString(),null,selected,enabled||selected&&pending.HasValue,enabled&&feedback.HoverAction==id,enabled&&feedback.PressedAction==id,waiting,dark,feedback.KeyboardFocus==id,VisualDesign.PanelCardRect(card.Top,card.Height),id);
                         }
                     }
                 }

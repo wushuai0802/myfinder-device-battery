@@ -16,6 +16,7 @@ namespace AtkBattery {
         [DataMember] internal int Percent;
         [DataMember] internal bool Mute;
         [DataMember] internal string SessionKey;
+        [DataMember(EmitDefaultValue=false)] internal string TargetEndpoint;
         [DataMember] internal bool IncludeSessions;
         [DataMember] internal AudioBindings Settings;
     }
@@ -37,6 +38,7 @@ namespace AtkBattery {
         internal static AudioReading Volume(string endpoint,int value){return shared.Query(new AudioCommand {Operation="volume",Endpoint=endpoint,Percent=value});}
         internal static AudioReading SessionVolume(string endpoint,string sessionKey,int value){return shared.Query(new AudioCommand {Operation="session-volume",Endpoint=endpoint,SessionKey=sessionKey,Percent=value,IncludeSessions=true});}
         internal static AudioReading SessionMute(string endpoint,string sessionKey,bool mute){return shared.Query(new AudioCommand {Operation="session-mute",Endpoint=endpoint,SessionKey=sessionKey,Mute=mute,IncludeSessions=true});}
+        internal static AudioReading SessionRoute(string endpoint,string sessionKey,string targetEndpoint){return shared.Query(new AudioCommand {Operation="session-route",Endpoint=endpoint,SessionKey=sessionKey,TargetEndpoint=targetEndpoint,IncludeSessions=true});}
         internal static AudioReading Execute(AudioCommand command){return shared.Query(command);}
         internal static void BeginShutdown(){shared.shuttingDown=true;var owned=Interlocked.Exchange(ref shared.job,null);if(owned!=null)owned.Dispose();ThreadPool.QueueUserWorkItem(delegate{shared.StopForShutdown();});}
         internal static void CancelShutdown(){lock(shared.gate){if(!shared.disposed)shared.shuttingDown=false;}}
@@ -49,7 +51,7 @@ namespace AtkBattery {
             if(disposed||shuttingDown||isSystemShuttingDown())return Unknown("音频组件已退出。",false);
             var bindings=command.Settings??DeviceSettings.Current;
             var captured=new AudioBindings {SpeakerEndpointId=bindings.SpeakerEndpointId,HeadsetEndpointId=bindings.HeadsetEndpointId,MicrophoneEndpointId=bindings.MicrophoneEndpointId,ExplicitAudioBindingsOnly=bindings.ExplicitAudioBindingsOnly};
-            command=new AudioCommand {Operation=command.Operation,Target=command.Target,Endpoint=command.Endpoint,Percent=command.Percent,Mute=command.Mute,SessionKey=command.SessionKey,IncludeSessions=command.IncludeSessions,Settings=captured};
+            command=new AudioCommand {Operation=command.Operation,Target=command.Target,Endpoint=command.Endpoint,Percent=command.Percent,Mute=command.Mute,SessionKey=command.SessionKey,TargetEndpoint=command.TargetEndpoint,IncludeSessions=command.IncludeSessions,Settings=captured};
             lock(gate){
             if(disposed||shuttingDown||isSystemShuttingDown())return Unknown("音频组件已退出。",false);
             try{
@@ -98,6 +100,7 @@ namespace AtkBattery {
                         else if(command.Operation=="volume")result=AudioControl.SetOutputVolume(command.Endpoint,command.Percent);
                         else if(command.Operation=="session-volume")result=AudioControl.SetAppSessionVolume(command.Endpoint,command.SessionKey,command.Percent);
                         else if(command.Operation=="session-mute")result=AudioControl.SetAppSessionMute(command.Endpoint,command.SessionKey,command.Mute);
+                        else if(command.Operation=="session-route")result=AudioControl.SetAppSessionOutput(command.Endpoint,command.SessionKey,command.TargetEndpoint);
                         else result=Unknown("无效的音频请求。",false);
                     }catch(Exception){result=Unknown("音频请求失败。",command.Operation!="read");}
                     output.WriteLine(Encode(new AudioResponse {Id=command.Id,Reading=result}));

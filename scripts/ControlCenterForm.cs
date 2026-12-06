@@ -166,6 +166,8 @@ namespace AtkBatteryTray {
         internal int DpiMax = 20000;
         internal int DpiStep = 50;
         internal int[] DpiStages;
+        internal int[] HardwareDpiStages;
+        internal bool HasCustomDpiStages;
         internal int ActiveDpiIndex;
         internal int? CurrentDpi;
         internal string DpiTargetToken;
@@ -199,7 +201,8 @@ namespace AtkBatteryTray {
             new ControlCenterSearchSettingItem { Title = "低电量提醒与阈值", Subtitle = "提醒 · 电量低于阈值时气泡/弹窗提示", Keywords = "低电量 提醒 阈值 通知 弹窗 充满提醒 low battery notify alert tx", Page = ControlCenterPage.Reminders },
             new ControlCenterSearchSettingItem { Title = "全屏游戏免打扰 / 暂停轮询", Subtitle = "提醒 · 全屏游戏或观影时自动静默省电", Keywords = "全屏 游戏 免打扰 暂停轮询 省电 fullscreen game pause qp", Page = ControlCenterPage.Reminders },
             new ControlCenterSearchSettingItem { Title = "音频输出与麦克风快捷键", Subtitle = "设置 · 扬声器/耳机切换与麦克风静音热键", Keywords = "音频 扬声器 耳机 麦克风 静音 快捷键 热键 混音 audio speaker mic hotkey yp", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换", Subtitle = "设置 · 在托盘和小组件直接切换鼠标 DPI", Keywords = "dpi 灵敏度 档位 鼠标切换", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "应用独立输出路由", Subtitle = "设置 · 为游戏、音乐等程序分别指定耳机或扬声器输出", Keywords = "分应用 独立输出 路由 游戏 耳机 听歌 音响 混音 app route audio output ly", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换与自定义档位", Subtitle = "设置 / 设备 · 自定义 1–6 个快捷 DPI 档位与实时同步", Keywords = "dpi 灵敏度 档位 鼠标切换 自定义 3档 数量 同步 custom stages", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "记住上次电量与刷新频率", Subtitle = "设置 · 休眠缓存显示与后台轮询秒数", Keywords = "记住 缓存 休眠 离线 刷新 轮询 间隔 cache remember interval", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "检查更新与包含测试版更新", Subtitle = "设置 · 在线检查更新、开启包含测试版更新与网盘下载", Keywords = "更新 版本 测试版 beta 包含测试版更新 提醒测试版更新 检查更新 正式版 网盘 夸克 百度 uc update download gx", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "托盘弹窗布局与字号", Subtitle = "外观 · 紧凑/网格布局与大字号辅助模式", Keywords = "布局 紧凑 网格 列表 字号 大字体 layout grid font", Page = ControlCenterPage.Appearance },
@@ -4342,6 +4345,28 @@ namespace AtkBatteryTray {
                     sb.Append(ad.Id ?? "").Append(':').Append(ad.Name ?? "").Append(':').Append(ad.Flow).Append(':').Append(ad.FormFactor).Append(';');
                 }
             }
+            if (currentPage == ControlCenterPage.Settings) {
+                if (pref.AppAudioRoutes != null && pref.AppAudioRoutes.Count > 0) {
+                    var rKeys = new List<string>(pref.AppAudioRoutes.Keys);
+                    rKeys.Sort(StringComparer.OrdinalIgnoreCase);
+                    foreach (string rk in rKeys) sb.Append("ar:").Append(rk).Append('=').Append(pref.AppAudioRoutes[rk] ?? "").Append(';');
+                }
+                if (owner.Audio != null && owner.Audio.AppSessions != null) {
+                    sb.Append("asess:").Append(owner.Audio.AppSessionsLoaded).Append(':').Append(owner.Audio.AppSessions.Length).Append(':');
+                    foreach (var s in owner.Audio.AppSessions) {
+                        if (s == null) continue;
+                        sb.Append(s.Key ?? "").Append('=').Append(s.EndpointId ?? "").Append('/').Append(s.RoutedEndpointId ?? "").Append(';');
+                    }
+                }
+            }
+            if (pref.DeviceCustomDpiStages != null && pref.DeviceCustomDpiStages.Count > 0) {
+                var dKeys = new List<string>(pref.DeviceCustomDpiStages.Keys);
+                dKeys.Sort(StringComparer.OrdinalIgnoreCase);
+                foreach (string dk in dKeys) {
+                    int[] arr = pref.DeviceCustomDpiStages[dk];
+                    sb.Append("cdpi:").Append(dk).Append('=').Append(arr == null ? "" : String.Join(",", Array.ConvertAll(arr, delegate(int v) { return v.ToString(); }))).Append(';');
+                }
+            }
             sb.Append(pref.UpdateInstallDirectory ?? "").Append('|').Append(owner.IsStableInstalled).Append('|');
             if (pref.DesktopWidget != null) {
                 var w = pref.DesktopWidget;
@@ -4502,11 +4527,16 @@ namespace AtkBatteryTray {
                     item.CanStopFamily = dev.CanDisable;
                     item.Buds = dev.Buds;
                     if (pref.DpiControlEnabled && dev.Dpi != null && dev.Dpi.Supported && dev.Dpi.Stages != null && dev.Dpi.Stages.Length > 0) {
-                        item.DpiStages = dev.Dpi.Stages;
+                        int[] effectiveStages = WirelessLayout.EffectiveDpiStages(dev, pref);
+                        item.DpiStages = effectiveStages.Length > 0 ? effectiveStages : dev.Dpi.Stages;
+                        item.HardwareDpiStages = dev.Dpi.Stages;
+                        item.HasCustomDpiStages = WirelessLayout.HasCustomDpiStages(dev, pref);
                         item.CurrentDpi = dev.Dpi.Current;
-                        item.ActiveDpiIndex = dev.Dpi.ActiveStageIndex.HasValue
-                            ? dev.Dpi.ActiveStageIndex.Value
-                            : (dev.Dpi.Current.HasValue ? Array.IndexOf(dev.Dpi.Stages, dev.Dpi.Current.Value) : -1);
+                        item.ActiveDpiIndex = item.HasCustomDpiStages
+                            ? (dev.Dpi.Current.HasValue ? Array.IndexOf(item.DpiStages, dev.Dpi.Current.Value) : -1)
+                            : (dev.Dpi.ActiveStageIndex.HasValue
+                                ? dev.Dpi.ActiveStageIndex.Value
+                                : (dev.Dpi.Current.HasValue ? Array.IndexOf(item.DpiStages, dev.Dpi.Current.Value) : -1));
                         item.HasWritableDpi = owner.CanSetWirelessDpi(dev.Id, dev.Dpi.TargetToken);
                         item.CanEditDpiValue = owner.CanEditWirelessDpiValue(dev.Id, dev.Dpi.TargetToken);
                         item.DpiMin = dev.Dpi.EffectiveMinDpi;
@@ -5918,25 +5948,49 @@ namespace AtkBatteryTray {
                     ShowNotice("已请求切换 DPI 至 " + item.DpiStages[idx]);
                 });
                 Control dpiRightCtrl = dpiCtrl;
-                string dpiHint = item.CanEditDpiValue
-                    ? "点击切档；点「改值」或右键悬浮卡芯片可自定义修改 (" + item.DpiMin + "–" + item.DpiMax + ")"
-                    : (item.HasWritableDpi ? "点击切换板载档位" : "当前仅支持读取 DPI");
-                if (item.CanEditDpiValue) {
+                string livePrefix = item.CurrentDpi.HasValue ? ("当前 " + item.CurrentDpi.Value + " DPI · ") : "";
+                string customSuffix = item.HasCustomDpiStages ? ("（已自定义 " + item.DpiStages.Length + " 档）") : "";
+                string dpiHint = livePrefix + (item.CanEditDpiValue
+                    ? "点击切档，支持自定义 1–6 个快捷档位或「改值」(" + item.DpiMin + "–" + item.DpiMax + ")" + customSuffix
+                    : (item.HasWritableDpi ? "点击切换档位；可自定义展示档位数量" + customSuffix : "当前仅支持读取 DPI" + customSuffix));
+                if (!item.IsNativeMouse) {
                     var wrap = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty };
-                    var editBtn = CreateActionButton("改值", delegate {
-                        var anchor = dpiCtrl.RectangleToScreen(dpiCtrl.ClientRectangle);
-                        int curVal = item.CurrentDpi ?? item.DpiStages[Math.Max(0, item.ActiveDpiIndex)];
-                        int? stageIdx = item.ActiveDpiIndex >= 0 ? (int?)item.ActiveDpiIndex : null;
-                        var pop = new InlineDpiEditPopup(anchor, curVal, item.DpiMin, item.DpiMax, item.DpiStep, dark, uiScale, delegate(int val, bool snapped) {
-                            owner.EditWirelessDpiValue(item.Key, item.DpiTargetToken, val, stageIdx);
-                            ShowNotice(snapped ? ("已对齐并请求设置 DPI 至 " + val) : ("已请求设置 DPI 至 " + val));
-                        }, null);
-                        pop.Show(this);
-                    });
-                    editBtn.Name = "EditCustomDpiButton";
-                    editBtn.Margin = Sp(6, 0, 0, 0);
                     wrap.Controls.Add(dpiCtrl);
-                    wrap.Controls.Add(editBtn);
+                    var customBtn = CreateActionButton("自定义档位", delegate {
+                        using (var dlg = new CustomDpiStagesDialog(item.Name, item.DpiStages, item.HardwareDpiStages ?? item.DpiStages, item.CanEditDpiValue, item.DpiMin, item.DpiMax, item.DpiStep)) {
+                            if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                            int[] nextStages = dlg.ResetRequested ? null : dlg.ResultStages;
+                            if (UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomDpiStages(item.Key, nextStages); })) {
+                                ShowNotice(nextStages == null ? "已恢复设备默认 DPI 档位" : ("已保存 " + nextStages.Length + " 个自定义 DPI 档位"));
+                            }
+                        }
+                    });
+                    customBtn.Name = "CustomizeDpiStagesButton";
+                    customBtn.Margin = Sp(6, 0, 0, 0);
+                    wrap.Controls.Add(customBtn);
+                    if (item.CanEditDpiValue) {
+                        var editBtn = CreateActionButton("改值", delegate {
+                            var anchor = dpiCtrl.RectangleToScreen(dpiCtrl.ClientRectangle);
+                            int curVal = item.CurrentDpi ?? item.DpiStages[Math.Max(0, item.ActiveDpiIndex)];
+                            int hwIdx = item.HardwareDpiStages != null ? Array.IndexOf(item.HardwareDpiStages, curVal) : -1;
+                            int? stageIdx = hwIdx >= 0 ? (int?)hwIdx : null;
+                            var pop = new InlineDpiEditPopup(anchor, curVal, item.DpiMin, item.DpiMax, item.DpiStep, dark, uiScale, delegate(int val, bool snapped) {
+                                owner.EditWirelessDpiValue(item.Key, item.DpiTargetToken, val, stageIdx);
+                                ShowNotice(snapped ? ("已对齐并请求设置 DPI 至 " + val) : ("已请求设置 DPI 至 " + val));
+                            }, null);
+                            pop.Show(this);
+                        });
+                        editBtn.Name = "EditCustomDpiButton";
+                        editBtn.Margin = Sp(6, 0, 0, 0);
+                        wrap.Controls.Add(editBtn);
+                    }
+                    var syncDpiBtn = CreateActionButton("同步", delegate {
+                        owner.RefreshWireless(item.Key);
+                        ShowNotice("正在同步当前鼠标 DPI…");
+                    });
+                    syncDpiBtn.Name = "SyncMouseDpiButton";
+                    syncDpiBtn.Margin = Sp(6, 0, 0, 0);
+                    wrap.Controls.Add(syncDpiBtn);
                     dpiRightCtrl = wrap;
                 }
                 rows.Add(CreateSettingRow("DPI 档位", dpiHint, dpiRightCtrl, true, false, 96));
@@ -8126,6 +8180,127 @@ namespace AtkBatteryTray {
             var autoSwRow = CreateSettingRow("连接耳机自动切换音源", "默认关闭；开启后检测到无线/蓝牙耳机上线时自动切换默认输出，也可在断开后自动切回扬声器", autoSwSeg, true);
             autoSwRow.Name = "AudioAutoSwitchHeadsetRow";
             audioRows.Add(autoSwRow);
+
+            var routeHeaderBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
+            var refreshAppsBtn = CreateActionButton("刷新发声应用", delegate {
+                owner.RefreshAudioSessions();
+                ShowNotice("正在扫描当前发声的应用…");
+            }, false, false, "refresh");
+            refreshAppsBtn.Name = "AudioAppRoutesRefreshButton";
+            routeHeaderBtns.Controls.Add(refreshAppsBtn);
+            if (pref.AppAudioRoutes != null && pref.AppAudioRoutes.Count > 0) {
+                var clearRoutesBtn = CreateActionButton("清除已保存规则", delegate {
+                    if (UpdatePreference(delegate(AudioBindings p) { p.ClearAppAudioRoutes(); })) {
+                        ShowNotice("已清空程序内保存的应用路由记录（正在运行的应用请在混音器切回默认）");
+                    }
+                });
+                clearRoutesBtn.Name = "AudioAppRoutesClearButton";
+                clearRoutesBtn.Margin = Sp(8, 0, 0, 0);
+                routeHeaderBtns.Controls.Add(clearRoutesBtn);
+            }
+            var routeHeaderRow = CreateSettingRow(
+                "应用独立输出路由",
+                "可为游戏、音乐等程序分别指定耳机或扬声器输出（无需区分设备类型，任意声卡均可选）；托盘混音器亦支持一键切换",
+                routeHeaderBtns,
+                true);
+            routeHeaderRow.Name = "AudioAppRoutesRow";
+            audioRows.Add(routeHeaderRow);
+
+            var activeRenderDevs = AppAudioPolicy.ActiveRenderDevices(owner.Audio);
+            var activeSessionKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (owner.Audio != null && owner.Audio.AppSessions != null && owner.Audio.AppSessions.Length > 0) {
+                int shown = Math.Min(owner.Audio.AppSessions.Length, 12);
+                for (int sIdx = 0; sIdx < shown; sIdx++) {
+                    var sess = owner.Audio.AppSessions[sIdx];
+                    if (sess == null || String.IsNullOrEmpty(sess.Key)) continue;
+                    activeSessionKeys.Add(sess.Key);
+                    string routedId = String.IsNullOrWhiteSpace(sess.RoutedEndpointId) ? null : sess.RoutedEndpointId.Trim();
+                    string currentLabel = routedId == null
+                        ? "跟随系统默认"
+                        : AppAudioPolicy.ShortEndpointLabel(sess.EndpointName, routedId, owner.Audio);
+                    string subText = routedId == null
+                        ? ("当前播放：" + (String.IsNullOrWhiteSpace(sess.EndpointName) ? "系统默认输出" : sess.EndpointName))
+                        : ("已独立指定输出：" + (String.IsNullOrWhiteSpace(sess.EndpointName) ? currentLabel : sess.EndpointName));
+                    string capturedSrc = sess.EndpointId;
+                    string capturedKey = sess.Key;
+                    string capturedName = String.IsNullOrWhiteSpace(sess.DisplayName) ? "未知应用" : sess.DisplayName;
+                    string capturedRouted = routedId;
+                    Control pickBtn = null;
+                    pickBtn = CreateActionButton(currentLabel + " ▾", delegate {
+                        if (activeRenderDevs.Length == 0) {
+                            ShowNotice("未检测到可用的音频输出设备");
+                            return;
+                        }
+                        var menu = new ContextMenuStrip();
+                        var defMi = new ToolStripMenuItem("跟随系统默认") { Checked = capturedRouted == null };
+                        defMi.Click += delegate {
+                            owner.SelectAppSessionOutput(capturedSrc, capturedKey, null);
+                            ShowNotice("已请求恢复「" + capturedName + "」跟随系统默认输出");
+                        };
+                        menu.Items.Add(defMi);
+                        menu.Items.Add(new ToolStripSeparator());
+                        for (int dIdx = 0; dIdx < activeRenderDevs.Length; dIdx++) {
+                            var rd = activeRenderDevs[dIdx];
+                            string rdId = rd.Id;
+                            string rdLabel = String.IsNullOrWhiteSpace(rd.Name) ? rdId : rd.Name;
+                            if (owner.Audio != null && !String.IsNullOrEmpty(owner.Audio.HeadsetId) && AudioControl.SameId(owner.Audio.HeadsetId, rdId)) rdLabel += "（耳机）";
+                            else if (owner.Audio != null && !String.IsNullOrEmpty(owner.Audio.SpeakerId) && AudioControl.SameId(owner.Audio.SpeakerId, rdId)) rdLabel += "（扬声器）";
+                            bool sel = capturedRouted != null && AudioControl.SameId(capturedRouted, rdId);
+                            var mi = new ToolStripMenuItem(rdLabel) { Checked = sel };
+                            mi.Click += delegate {
+                                owner.SelectAppSessionOutput(capturedSrc, capturedKey, rdId);
+                                ShowNotice("已请求将「" + capturedName + "」输出切换至 " + rdLabel);
+                            };
+                            menu.Items.Add(mi);
+                        }
+                        ThemedContextMenu.Apply(menu);
+                        menu.Closed += delegate {
+                            if (!IsDisposed && IsHandleCreated) {
+                                try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
+                                catch (Exception ex) { SafeDiagnostic.Transition("cc_route_menu", "close_invoke:" + ex.GetType().Name); }
+                            }
+                            try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("cc_route_menu", "dispose:" + ex.GetType().Name); }
+                        };
+                        if (pickBtn != null && !pickBtn.IsDisposed) {
+                            try { menu.Show(pickBtn, new Point(0, pickBtn.Height + 2)); }
+                            catch (Exception ex) {
+                                SafeDiagnostic.Transition("cc_route_menu", "show:" + ex.GetType().Name);
+                                try { menu.Dispose(); } catch (Exception dex) { SafeDiagnostic.Transition("cc_route_menu", "dispose_err:" + dex.GetType().Name); }
+                            }
+                        } else {
+                            menu.Dispose();
+                        }
+                    });
+                    pickBtn.Name = "AudioAppRoutePickButton_" + sIdx;
+                    var appRouteRow = CreateSettingRow("  " + capturedName, subText, pickBtn, true);
+                    appRouteRow.Name = "AudioAppRouteItemRow_" + sIdx;
+                    audioRows.Add(appRouteRow);
+                }
+            }
+            if (pref.AppAudioRoutes != null && pref.AppAudioRoutes.Count > 0) {
+                int savedShown = 0;
+                foreach (var kv in pref.AppAudioRoutes) {
+                    if (savedShown >= 8) break;
+                    if (String.IsNullOrWhiteSpace(kv.Key) || activeSessionKeys.Contains(kv.Key)) continue;
+                    string savedKey = kv.Key;
+                    string epLabel = AppAudioPolicy.ShortEndpointLabel(null, kv.Value, owner.Audio);
+                    string friendlyApp = savedKey;
+                    if (friendlyApp.StartsWith("exe:", StringComparison.OrdinalIgnoreCase)) {
+                        try { friendlyApp = Path.GetFileName(friendlyApp.Substring(4)); }
+                        catch (ArgumentException ex) { SafeDiagnostic.Transition("app_audio_route", "fmt_exe:" + ex.GetType().Name); }
+                    }
+                    var rmBtn = CreateActionButton("移除记录", delegate {
+                        if (UpdatePreference(delegate(AudioBindings p) { p.SetAppAudioRoute(savedKey, null); })) {
+                            ShowNotice("已移除「" + friendlyApp + "」的路由记录");
+                        }
+                    });
+                    rmBtn.Name = "AudioAppRouteRemoveButton_" + savedShown;
+                    var savedRow = CreateSettingRow("  " + friendlyApp, "当前未发声 · 上次指定：" + epLabel, rmBtn, true);
+                    savedRow.Name = "AudioAppRouteSavedRow_" + savedShown;
+                    audioRows.Add(savedRow);
+                    savedShown++;
+                }
+            }
 
             var scopeKeys = new List<string> { null };
             var scopeLabels = new List<string> { "全局默认" };

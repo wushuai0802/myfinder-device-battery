@@ -243,7 +243,7 @@ namespace AtkBatteryTray {
         internal bool CanSetDpi;
         internal bool IsNativeDpi;
         internal string DpiTargetToken;
-        internal bool HasWritableDpi { get { return CanSetDpi && DpiStages != null && DpiStages.Length > 1; } }
+        internal bool HasWritableDpi { get { return CanSetDpi && DpiStages != null && DpiStages.Length >= 1; } }
     }
 
     internal sealed class DesktopWidgetAudioState {
@@ -1920,25 +1920,24 @@ namespace AtkBatteryTray {
                     }
                 } else if (dpiEnabled && card.Device != null && card.Device.Kind == "mouse" && card.Device.Dpi != null && card.Device.Dpi.Supported) {
                     var wd = card.Device.Dpi;
-                    if (wd.Stages != null && wd.Stages.Length > 0) {
-                        int stageCount = Math.Min(8, wd.Stages.Length);
-                        var stages = new int[stageCount];
+                    int[] effectiveStages = WirelessLayout.EffectiveDpiStages(card.Device, pref);
+                    if (effectiveStages.Length > 0) {
+                        int stageCount = effectiveStages.Length;
                         int activeIdx = -1;
                         int? pendingIdx = null;
                         int? desired = owner.DesiredWirelessDpi(card.Device.Id, wd.TargetToken);
                         for (int s = 0; s < stageCount; s++) {
-                            stages[s] = wd.Stages[s];
-                            if (wd.Current.HasValue && wd.Stages[s] == wd.Current.Value) activeIdx = s;
-                            if (desired.HasValue && wd.Stages[s] == desired.Value) pendingIdx = s;
+                            if (wd.Current.HasValue && effectiveStages[s] == wd.Current.Value) activeIdx = s;
+                            if (desired.HasValue && effectiveStages[s] == desired.Value) pendingIdx = s;
                         }
-                        entry.DpiStages = stages;
+                        entry.DpiStages = effectiveStages;
                         entry.ActiveDpiIndex = activeIdx;
                         entry.PendingDpiIndex = pendingIdx;
                         entry.IsNativeDpi = false;
                         entry.DpiTargetToken = wd.TargetToken;
-                        entry.CanSetDpi = stageCount > 1 && owner.CanSetWirelessDpi(card.Device.Id, wd.TargetToken);
+                        entry.CanSetDpi = stageCount >= 1 && owner.CanSetWirelessDpi(card.Device.Id, wd.TargetToken);
                     }
-                    if (!entry.HasWritableDpi && wd.Current.HasValue && WirelessDpi.ValidValue(wd.Current.Value)) {
+                    if ((!entry.HasWritableDpi || entry.ActiveDpiIndex < 0) && wd.Current.HasValue && WirelessDpi.ValidValue(wd.Current.Value)) {
                         entry.Subtitle = (entry.Subtitle ?? "") + " · " + wd.Current.Value + " DPI";
                     }
                 }

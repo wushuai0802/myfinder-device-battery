@@ -18,6 +18,9 @@ namespace AtkBattery {
         [DataMember(Order = 5)] public bool Active;
         [DataMember(Order = 6)] public int SessionCount = 1;
         [DataMember(Order = 7)] public string EndpointId;
+        [DataMember(Order = 8, EmitDefaultValue = false)] public string EndpointName;
+        [DataMember(Order = 9, EmitDefaultValue = false)] public string RoutedEndpointId;
+        [DataMember(Order = 10, EmitDefaultValue = false)] public uint[] ProcessIds;
     }
 
     internal sealed class RawAudioSession {
@@ -171,6 +174,29 @@ namespace AtkBattery {
             });
         }
 
+        static bool IsActiveRenderEndpoint(AudioReading reading, string endpointId) {
+            if (reading == null || String.IsNullOrWhiteSpace(endpointId)) return false;
+            if (!String.IsNullOrEmpty(reading.VolumeEndpointId) && SameId(reading.VolumeEndpointId, endpointId)) return true;
+            if (reading.Devices != null) {
+                for (int i = 0; i < reading.Devices.Length; i++) {
+                    var d = reading.Devices[i];
+                    if (d != null && d.Flow == 0 && SameId(d.Id, endpointId)) return true;
+                }
+            }
+            return false;
+        }
+
+        static string FindRenderEndpointName(AudioReading reading, string endpointId) {
+            if (reading == null || String.IsNullOrWhiteSpace(endpointId)) return "";
+            if (reading.Devices != null) {
+                for (int i = 0; i < reading.Devices.Length; i++) {
+                    var d = reading.Devices[i];
+                    if (d != null && d.Flow == 0 && SameId(d.Id, endpointId)) return d.Name ?? "";
+                }
+            }
+            return "";
+        }
+
         public static AudioReading SetAppSessionVolume(string expectedEndpointId, string sessionKey, int percent) {
             if (String.IsNullOrWhiteSpace(expectedEndpointId) || String.IsNullOrWhiteSpace(sessionKey) || percent < 0 || percent > 100) {
                 return FailedReading("无效的应用音量参数。");
@@ -178,7 +204,7 @@ namespace AtkBattery {
             return OnAudioThread(delegate {
                 using (var session = new AudioSession()) {
                     AudioReading before = ReadCore(session);
-                    if (String.IsNullOrEmpty(before.VolumeEndpointId) || !SameId(before.VolumeEndpointId, expectedEndpointId)) {
+                    if (!IsActiveRenderEndpoint(before, expectedEndpointId)) {
                         PopulateActiveSessions(session, before);
                         before.Error = AddError(before.Error, "默认输出设备已改变，未调整应用音量。");
                         before.OperationSucceeded = false;
@@ -186,7 +212,7 @@ namespace AtkBattery {
                     }
                     int matched;
                     string applyError;
-                    bool ok = ApplySessionMutation(session, before.VolumeEndpointId, sessionKey, percent, null, out matched, out applyError);
+                    bool ok = ApplySessionMutation(session, expectedEndpointId, sessionKey, percent, null, out matched, out applyError);
                     AudioReading after = ReadCore(session);
                     PopulateActiveSessions(session, after);
                     if (!ok) {
@@ -210,7 +236,7 @@ namespace AtkBattery {
             return OnAudioThread(delegate {
                 using (var session = new AudioSession()) {
                     AudioReading before = ReadCore(session);
-                    if (String.IsNullOrEmpty(before.VolumeEndpointId) || !SameId(before.VolumeEndpointId, expectedEndpointId)) {
+                    if (!IsActiveRenderEndpoint(before, expectedEndpointId)) {
                         PopulateActiveSessions(session, before);
                         before.Error = AddError(before.Error, "默认输出设备已改变，未更改应用静音状态。");
                         before.OperationSucceeded = false;
@@ -218,7 +244,7 @@ namespace AtkBattery {
                     }
                     int matched;
                     string applyError;
-                    bool ok = ApplySessionMutation(session, before.VolumeEndpointId, sessionKey, null, mute, out matched, out applyError);
+                    bool ok = ApplySessionMutation(session, expectedEndpointId, sessionKey, null, mute, out matched, out applyError);
                     AudioReading after = ReadCore(session);
                     PopulateActiveSessions(session, after);
                     if (!ok) {
@@ -235,13 +261,168 @@ namespace AtkBattery {
             });
         }
 
+        public static AudioReading SetAppSessionOutput(string sourceEndpointId, string sessionKey, string targetEndpointId) {
+            if (String.IsNullOrWhiteSpace(sessionKey)) {
+                return FailedReading("无效的应用输出路由参数。");
+            }
+            string normalizedTarget = String.IsNullOrWhiteSpace(targetEndpointId) ? null : targetEndpointId.Trim();
+            return OnAudioThread(delegate {
+                using (var session = new AudioSession()) {
+                    AudioReading before = ReadCore(session);
+                    if (normalizedTarget != null && !IsActiveRenderEndpoint(before, normalizedTarget)) {
+                        PopulateActiveSessions(session, before);
+                        before.Error = AddError(before.Error, "所选音频输出设备已断开或不可用。");
+                        before.OperationSucceeded = false;
+                        return before;
+                    }
+
+                    var targetPids = CollectMatchingSessionPids(session, before, sourceEndpointId, sessionKey);
+                    if (targetPids.Count == 0) {
+                        PopulateActiveSessions(session, before);
+                        before.SessionNotice = "该应用当前未发声，无法立即切换输出。";
+                        before.OperationSucceeded = !before.HasOperationalError;
+                        return before;
+                    }
+
+                    int appliedCount = 0;
+                    int lastHr = 0;
+                    using (var policy = AppAudioPolicy.TryCreate()) {
+                        if (policy == null || !policy.Available) {
+                            PopulateActiveSessions(session, before);
+                            before.Error = AddError(before.Error, "当前 Windows 版本不支持按应用独立路由音频。");
+                            before.OperationSucceeded = false;
+                            return before;
+                        }
+                        for (int i = 0; i < targetPids.Count; i++) {
+                            int hr;
+                            bool ok = normalizedTarget == null
+                                ? policy.TryClearPersistedRenderEndpoint(targetPids[i], out hr)
+                                : policy.TrySetPersistedRenderEndpoint(targetPids[i], normalizedTarget, out hr);
+                            if (ok) {
+                                appliedCount++;
+                            } else if (hr != 0) {
+                                lastHr = hr;
+                            }
+                        }
+                    }
+
+                    AudioReading after = ReadCore(session);
+                    PopulateActiveSessions(session, after);
+                    if (appliedCount == 0) {
+                        string reason = lastHr == AppAudioPolicy.HrAccessDenied
+                            ? "该应用以管理员权限运行，Windows 拒绝修改其音频输出。"
+                            : (lastHr == AppAudioPolicy.HrProcessNoAudio
+                                ? "该应用音频会话已结束，未能切换输出。"
+                                : ("Windows 拒绝更改应用输出设备 (0x" + lastHr.ToString("X8") + ")。"));
+                        after.Error = AddError(after.Error, reason);
+                        after.OperationSucceeded = false;
+                        return after;
+                    }
+                    string targetName = normalizedTarget == null
+                        ? "系统默认输出"
+                        : FindRenderEndpointName(after, normalizedTarget);
+                    if (String.IsNullOrWhiteSpace(targetName)) targetName = "指定输出设备";
+                    after.SessionNotice = normalizedTarget == null
+                        ? "已恢复该应用跟随系统默认输出。"
+                        : ("已将该应用输出切换至 " + targetName + "。");
+                    after.OperationSucceeded = !after.HasOperationalError;
+                    return after;
+                }
+            });
+        }
+
+        static List<uint> CollectMatchingSessionPids(AudioSession audioSession, AudioReading reading, string preferredEndpointId, string targetKey) {
+            var pids = new List<uint>();
+            var seenPids = new HashSet<uint>();
+            var endpointsToScan = new List<string>();
+            if (!String.IsNullOrWhiteSpace(preferredEndpointId)) endpointsToScan.Add(preferredEndpointId.Trim());
+            if (reading != null && !String.IsNullOrWhiteSpace(reading.VolumeEndpointId) && !endpointsToScan.Exists(delegate(string s) { return SameId(s, reading.VolumeEndpointId); })) {
+                endpointsToScan.Add(reading.VolumeEndpointId);
+            }
+            if (reading != null && reading.Devices != null) {
+                for (int i = 0; i < reading.Devices.Length; i++) {
+                    var d = reading.Devices[i];
+                    if (d != null && d.Flow == 0 && !String.IsNullOrWhiteSpace(d.Id) && !endpointsToScan.Exists(delegate(string s) { return SameId(s, d.Id); })) {
+                        endpointsToScan.Add(d.Id);
+                    }
+                }
+            }
+            for (int e = 0; e < endpointsToScan.Count; e++) {
+                var raw = EnumerateActiveRawSessions(audioSession, endpointsToScan[e]);
+                for (int i = 0; i < raw.Count; i++) {
+                    var item = raw[i];
+                    if (item == null || item.ProcessId == 0 || !item.Active || item.IsSystemSounds) continue;
+                    string key = BuildSessionGroupKey(item.ExecutablePath, item.GroupingParam, item.ProcessId, item.SessionIdentifier);
+                    if (String.Equals(key, targetKey, StringComparison.OrdinalIgnoreCase) && seenPids.Add(item.ProcessId)) {
+                        pids.Add(item.ProcessId);
+                        if (pids.Count >= 32) return pids;
+                    }
+                }
+                if (pids.Count > 0 && e == 0 && !String.IsNullOrWhiteSpace(preferredEndpointId)) {
+                    // Found active sessions on the preferred endpoint; still check others only if none found or continue?
+                    // Continue scanning all active endpoints so multi-process apps with audio split across devices move cleanly.
+                }
+            }
+            return pids;
+        }
+
         static void PopulateActiveSessions(AudioSession session, AudioReading reading) {
             if (reading == null) return;
             reading.AppSessions = new AudioAppSession[0];
             reading.AppSessionsLoaded = true;
-            if (String.IsNullOrEmpty(reading.VolumeEndpointId)) return;
-            var raw = EnumerateActiveRawSessions(session, reading.VolumeEndpointId);
-            reading.AppSessions = AggregateActiveSessions(raw, reading.VolumeEndpointId);
+            var endpointOrder = new List<string>();
+            if (!String.IsNullOrEmpty(reading.VolumeEndpointId)) endpointOrder.Add(reading.VolumeEndpointId);
+            if (reading.Devices != null) {
+                for (int i = 0; i < reading.Devices.Length; i++) {
+                    var d = reading.Devices[i];
+                    if (d != null && d.Flow == 0 && !String.IsNullOrWhiteSpace(d.Id) && !endpointOrder.Exists(delegate(string s) { return SameId(s, d.Id); })) {
+                        endpointOrder.Add(d.Id);
+                    }
+                }
+            }
+            if (endpointOrder.Count == 0) return;
+
+            var merged = new List<AudioAppSession>();
+            var seenKeys = new Dictionary<string, AudioAppSession>(StringComparer.OrdinalIgnoreCase);
+            using (var policy = AppAudioPolicy.TryCreate()) {
+                for (int e = 0; e < endpointOrder.Count && e < 16; e++) {
+                    string epId = endpointOrder[e];
+                    string epName = FindRenderEndpointName(reading, epId);
+                    var raw = EnumerateActiveRawSessions(session, epId);
+                    if (raw.Count == 0) continue;
+                    var grouped = AggregateActiveSessions(raw, epId);
+                    for (int i = 0; i < grouped.Length; i++) {
+                        var g = grouped[i];
+                        if (g == null || String.IsNullOrEmpty(g.Key)) continue;
+                        g.EndpointName = epName;
+                        if (policy != null && policy.Available && g.ProcessIds != null && g.ProcessIds.Length > 0) {
+                            string routed;
+                            if (policy.TryGetPersistedRenderEndpoint(g.ProcessIds[0], out routed)) {
+                                g.RoutedEndpointId = routed;
+                            }
+                        }
+                        AudioAppSession existing;
+                        if (!seenKeys.TryGetValue(g.Key, out existing)) {
+                            seenKeys[g.Key] = g;
+                            merged.Add(g);
+                        } else {
+                            // Prefer the session currently playing on its explicitly routed endpoint.
+                            bool gMatchesRoute = !String.IsNullOrEmpty(g.RoutedEndpointId) && SameId(g.RoutedEndpointId, g.EndpointId);
+                            bool existingMatchesRoute = !String.IsNullOrEmpty(existing.RoutedEndpointId) && SameId(existing.RoutedEndpointId, existing.EndpointId);
+                            if (gMatchesRoute && !existingMatchesRoute) {
+                                int idx = merged.IndexOf(existing);
+                                if (idx >= 0) merged[idx] = g;
+                                seenKeys[g.Key] = g;
+                            }
+                        }
+                    }
+                }
+            }
+            merged.Sort(delegate(AudioAppSession a, AudioAppSession b) {
+                int cmp = StringComparer.CurrentCultureIgnoreCase.Compare(a.DisplayName ?? "", b.DisplayName ?? "");
+                return cmp != 0 ? cmp : StringComparer.OrdinalIgnoreCase.Compare(a.Key ?? "", b.Key ?? "");
+            });
+            reading.AppSessions = merged.ToArray();
         }
 
         static List<RawAudioSession> EnumerateActiveRawSessions(AudioSession audioSession, string endpointId) {
@@ -593,6 +774,7 @@ namespace AtkBattery {
             var map = new Dictionary<string, AudioAppSession>(StringComparer.OrdinalIgnoreCase);
             var primaryDescByKey = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var primaryPidByKey = new Dictionary<string, uint>(StringComparer.OrdinalIgnoreCase);
+            var pidsByKey = new Dictionary<string, List<uint>>(StringComparer.OrdinalIgnoreCase);
             var order = new List<AudioAppSession>();
             for (int i = 0; i < rawSessions.Count; i++) {
                 var item = rawSessions[i];
@@ -615,6 +797,9 @@ namespace AtkBattery {
                     map[key] = group;
                     primaryDescByKey[key] = cleanDesc;
                     primaryPidByKey[key] = item.ProcessId;
+                    var plist = new List<uint>();
+                    if (item.ProcessId > 0) plist.Add(item.ProcessId);
+                    pidsByKey[key] = plist;
                     order.Add(group);
                 } else {
                     group.SessionCount++;
@@ -630,9 +815,19 @@ namespace AtkBattery {
                     if (primaryPidByKey[key] == 0 && item.ProcessId > 0) {
                         primaryPidByKey[key] = item.ProcessId;
                     }
+                    List<uint> plist;
+                    if (item.ProcessId > 0 && pidsByKey.TryGetValue(key, out plist) && plist.Count < 32 && !plist.Contains(item.ProcessId)) {
+                        plist.Add(item.ProcessId);
+                    }
                     if (group.DisplayName.StartsWith("应用 #", StringComparison.Ordinal) && !friendly.StartsWith("应用 #", StringComparison.Ordinal)) {
                         group.DisplayName = friendly;
                     }
+                }
+            }
+            for (int i = 0; i < order.Count; i++) {
+                List<uint> plist;
+                if (pidsByKey.TryGetValue(order[i].Key, out plist) && plist.Count > 0) {
+                    order[i].ProcessIds = plist.ToArray();
                 }
             }
 
