@@ -1,12 +1,11 @@
 """M HUB MC battery GET for the V9 Pro 2 and R9 2.4 GHz headsets."""
+import re
+
 from battery_hid import BatteryHidProvider
 
 VID = 0x3837
 PIDS = {0x6011: "MCHOSE V9 Pro 2", 0x6013: "MCHOSE R9"}
-_PARENTS = {
-    0x6011: "pnp:usb\\vid_3837&pid_6011\\",
-    0x6013: "pnp:usb\\vid_3837&pid_6013\\",
-}
+_VALID_TOPICS = (b"\x00\x01\x0B", b"\x00\x04\x22")
 
 
 def make_request() -> bytes:
@@ -27,7 +26,7 @@ def parse_reply(frame: bytes) -> tuple[int | None, bool, str] | None:
 
     if flags not in (0, 1) or length < 3 or checksum_index >= len(payload):
         return None
-    if payload[4:7] != b"\x00\x01\x0B":
+    if payload[4:7] not in _VALID_TOPICS:
         return None
 
     if flags == 0:
@@ -71,11 +70,10 @@ class MchoseV9Pro2Provider(BatteryHidProvider):
             return None
         pid = info["product_id"]
         parent = info.get("physical_id") or ""
-        prefix = _PARENTS[pid]
+        parent_re = rf"pnp:usb\\vid_3837&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\\s]+"
         if ((pid == 0x6011 and info.get("interface_number") != 3)
                 or (info.get("product_string") or "").casefold() != PIDS[pid].casefold()
-                or not parent.lower().startswith(prefix)
-                or not parent[len(prefix):] or "\\" in parent[len(prefix):]):
+                or re.fullmatch(parent_re, parent, re.I | re.ASCII) is None):
             return None
         if pid == 0x6013 and sum((item.get("usage_page"), item.get("usage")) == self.collection
                                  for item in infos) != 1:

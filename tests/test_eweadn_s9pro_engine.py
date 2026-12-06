@@ -28,9 +28,10 @@ class EweadnS9ProBridgeTests(unittest.TestCase):
         self.assertEqual(validate_catalog()["errors"], [])
         index = build_index()
         self.assertNotIn(E.P.name, index["unparsed"])
-        row, = [r for r in index["devices"] if r["provider"] == E.P.name]
-        self.assertEqual((row["vendorId"], row["productId"], row["name"], row["kind"]),
-                         (0x372E, 0x1026, "EWEADN S9 PRO 8K", "mouse"))
+        rows = [r for r in index["devices"] if r["provider"] == E.P.name]
+        by_pid = {(r["vendorId"], r["productId"]): (r["name"], r["kind"]) for r in rows}
+        self.assertEqual(by_pid[(0x372E, 0x1026)], ("EWEADN S9 PRO 8K", "mouse"))
+        self.assertEqual(by_pid[(0x372E, 0x10F9)], ("IPI 雾", "mouse"))
         legacy, = [r for r in index["devices"] if r["provider"] == "eweadn"]
         self.assertEqual((legacy["vendorId"], legacy["productId"]), (0x089D, 0x062F))
 

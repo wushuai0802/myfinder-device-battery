@@ -14,8 +14,10 @@
     "evidence": "1915:0723/0728 FF0A:0001 unnumbered 65B in/out (64B payload): read-only output 00 41 00 81 01 .. DE (sum 0..63 & FF == A1), reply (byte[0]&3F==01, byte[3]==01, sum 0..63 & FF == A1), percent at byte 11 when bytes 6..7 == 15 19 else byte 6 (1..100). Charging unknown; Grade C pending MyFinder validation."
   },
   "devices": [
-    {"vendorId": "1915", "productId": "0723", "name": "Darmoshark N5 / NRF 鼠标"},
-    {"vendorId": "1915", "productId": "0728", "name": "Waizowl OGM 8K"}
+    {"vendorId": "1915", "productId": "0723", "name": "Darmoshark N5 / M3 PRO 鼠标"},
+    {"vendorId": "1915", "productId": "0725", "name": "Darmoshark M3 PRO (2.4G)"},
+    {"vendorId": "1915", "productId": "0728", "name": "Waizowl OGM 8K"},
+    {"vendorId": "1915", "productId": "0734", "name": "Darmoshark M3 PRO (4K)"}
   ],
   "collections": [{"usagePage": "FF0A", "usage": "0001"}],
   "reports": {

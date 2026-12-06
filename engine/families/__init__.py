@@ -36,7 +36,12 @@ _RECEIVER_PARENTS = {
     ("dareu_jm_24g", 0x260D, 0x1261),
 }
 _XIBERIA_FF90_ONLY_TARGETS = frozenset({(0x36F9, 0xF002)})
-_XIBERIA_CONSTANT_OUTPUT_FAMILIES = frozenset({"xiberia", "xiberia_k03s_c001", "xiberia_actions_4801"})
+_XIBERIA_CONSTANT_OUTPUT_FAMILIES = frozenset({
+    "xiberia",
+    "xiberia_k03s_c001",
+    "xiberia_actions_4801",
+    "aula_headset_38a6",
+})
 
 
 def load(directory: Path = BUILTIN) -> Dict[str, Family]:

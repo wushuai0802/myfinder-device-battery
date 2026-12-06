@@ -168,7 +168,7 @@ class Beta2Wave1Tests(unittest.TestCase):
             "usage": 0x0000,
             "path": rb"\\?\hid#vid_249a&pid_5c2f&mi_02#1",
             "physical_id": r"pnp:usb\vid_249a&pid_5c2f\xctech1",
-            "input_report_length": 33,
+            "input_report_length": 64,
             "output_report_length": 33,
             "input_report_sizes": None,
             "output_report_sizes": None,

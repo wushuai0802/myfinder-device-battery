@@ -139,7 +139,7 @@ class AulaSc360SeTests(unittest.TestCase):
     def test_rejects_wrong_interface_unproven_reports_or_ambiguous_collection(self):
         bad_inventories = [
             [_sc_info(interface_number=0)],
-            [_sc_info(input_report_sizes=None)],
+            [_sc_info(input_report_length=64, input_report_sizes=None)],
             [_sc_info(output_report_sizes={"1": 33})],
             [_sc_info(physical_id="collection:unresolved")],
             [_sc_info(usage_page=0xFF01, usage=0x0010), _sc_info(usage_page=0x0001, usage=0x0000)],

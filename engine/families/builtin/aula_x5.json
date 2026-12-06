@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "id": "aula_x5",
+  "name": "AULA X5 Wireless Headset (FFA8:0002)",
+  "kind": "headset",
+  "verificationLevel": "C",
+  "source": {
+    "project": "Wireless-Device-Battery-Monitor",
+    "url": "https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/c91739807df27e727ebc72d049300aaf89ab688a/src/drivers/aula_x5.rs",
+    "revision": "c91739807df27e727ebc72d049300aaf89ab688a",
+    "license": "GPL-3.0 (Wireless-Device-Battery-Monitor); independently restated protocol facts, no third-party code copied",
+    "origin": "ferloom/Wireless-Device-Battery-Monitor@c9173980 (aula_x5.rs, 38A6:28F9 FFA8:0002).",
+    "evidence": "38A6:28F9 FFA8:0002 Report 0x0B out / 0x0A in (64B): link gate 0B D0 -> 0A D0 .. 00 <link 0/1>, then read-only battery 0B 81 -> 0A 81 .. 00 ... byte[17]=charging(0/1), byte[18]=percent(1..100). Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "38A6", "productId": "28F9", "name": "AULA X5"}
+  ],
+  "collections": [
+    {"usagePage": "FFA8", "usage": "0002"}
+  ],
+  "reports": {
+    "input": {"id": "0A", "length": 64},
+    "output": {"id": "0B", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "aula-x5-battery",
+      "transport": "output",
+      "gate": {
+        "request": "0B D0",
+        "match": [
+          {"at": 0, "eq": "0A"},
+          {"at": 1, "eq": "D0"},
+          {"at": 3, "eq": "00"}
+        ],
+        "online": {"at": 4, "eq": "01"},
+        "offline": {"at": 4, "eq": "00"}
+      },
+      "request": "0B 81",
+      "timeoutMs": 500,
+      "maxReads": 12,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "0A"},
+          {"at": 1, "eq": "81"},
+          {"at": 3, "eq": "00"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 17, "eq": "00"}],
+            "percent": {"at": 18, "min": 1, "max": 100}
+          },
+          {
+            "when": [{"at": 17, "eq": "01"}],
+            "percent": {"at": 18, "min": 1, "max": 100},
+            "chargingAlways": true
+          }
+        ]
+      }
+    }
+  ]
+}
