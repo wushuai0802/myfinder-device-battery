@@ -944,6 +944,169 @@ static class VolumeMixerTests {
         }
     }
 
+    static void PerAppAudioRoutingEndToEnd() {
+        // 1. Pure token format/unpack & label helpers
+        string epSpk = "{0.0.0.00000000}.{11111111-1111-1111-1111-111111111111}";
+        string epHst = "{0.0.0.00000000}.{22222222-2222-2222-2222-222222222222}";
+        string epUsb = "{0.0.0.00000000}.{33333333-3333-3333-3333-333333333333}";
+        string token = AppAudioPolicy.FormatRenderEndpointToken(epHst);
+        Check(token == AppAudioPolicy.MmDevApiPrefix + epHst + AppAudioPolicy.RenderInterfaceSuffix,
+            "#1984: FormatRenderEndpointToken produces exact SWD#MMDEVAPI render device interface token");
+        Check(AppAudioPolicy.UnpackRenderEndpointToken(token) == epHst,
+            "#1984: UnpackRenderEndpointToken round-trips render token back to endpoint ID");
+        Check(AppAudioPolicy.FormatRenderEndpointToken("bad\nid") == "",
+            "#1984: FormatRenderEndpointToken rejects control characters");
+
+        var sampleReading = new AudioReading {
+            ActiveOutput = "speaker",
+            SpeakerAvailable = true, HeadsetAvailable = true,
+            SpeakerId = epSpk, SpeakerName = "扬声器 (Realtek Audio)",
+            HeadsetId = epHst, HeadsetName = "耳机 (HECATE G4 S)",
+            VolumeEndpointId = epSpk, OutputVolumePercent = 66,
+            Devices = new[] {
+                new AudioDeviceChoice { Id = epSpk, Name = "扬声器 (Realtek Audio)", Flow = 0, FormFactor = 1 },
+                new AudioDeviceChoice { Id = epHst, Name = "耳机 (HECATE G4 S)", Flow = 0, FormFactor = 5 },
+                new AudioDeviceChoice { Id = epUsb, Name = "USB Audio (Desk DAC)", Flow = 0, FormFactor = 1 },
+                new AudioDeviceChoice { Id = "mic-1", Name = "麦克风", Flow = 1, FormFactor = 4 }
+            }
+        };
+        Check(AppAudioPolicy.ActiveRenderDevices(sampleReading).Length == 3,
+            "#1984: ActiveRenderDevices returns active Flow=0 render endpoints only");
+        Check(AppAudioPolicy.ShortEndpointLabel(null, epHst, sampleReading) == "耳机",
+            "#1984: ShortEndpointLabel maps bound headset endpoint to 耳机");
+        Check(AppAudioPolicy.ShortEndpointLabel(null, epSpk, sampleReading) == "扬声器",
+            "#1984: ShortEndpointLabel maps bound speaker endpoint to 扬声器");
+        Check(AppAudioPolicy.ShortEndpointLabel(null, epUsb, sampleReading) == "USB Audio",
+            "#1984: ShortEndpointLabel extracts clean short prefix for arbitrary sound card");
+        Check(AppAudioPolicy.ShortEndpointLabel(null, "", sampleReading) == "默认",
+            "#1984: empty routed endpoint maps to 默认");
+
+        // 2. AudioCommand & AudioAppSession JSON round-trip + ProcessIds aggregation
+        var raw = new List<RawAudioSession> {
+            new RawAudioSession { ProcessId = 4001, ExecutablePath = @"D:\Games\Valorant.exe", FileDescription = "Valorant", VolumePercent = 80, Muted = false, Active = true },
+            new RawAudioSession { ProcessId = 4002, ExecutablePath = @"D:\Games\Valorant.exe", FileDescription = "Valorant", VolumePercent = 60, Muted = false, Active = true }
+        };
+        var agg = AudioControl.AggregateActiveSessions(raw, epHst);
+        Check(agg.Length == 1 && agg[0].ProcessIds != null && agg[0].ProcessIds.Length == 2 && agg[0].ProcessIds[0] == 4001 && agg[0].ProcessIds[1] == 4002,
+            "#1984: AggregateActiveSessions collects deduped ProcessIds for multi-process app routing");
+
+        var routeCmd = new AudioCommand { Operation = "session-route", Endpoint = epSpk, SessionKey = agg[0].Key, TargetEndpoint = epHst, IncludeSessions = true };
+        var routeCmdBack = AudioBrokerClient.Decode<AudioCommand>(AudioBrokerClient.Encode(routeCmd));
+        Check(routeCmdBack != null && routeCmdBack.Operation == "session-route" && routeCmdBack.TargetEndpoint == epHst && routeCmdBack.SessionKey == agg[0].Key,
+            "#1984: AudioCommand round-trips session-route TargetEndpoint through broker JSON codec");
+
+        // 3. DeviceSettings AppAudioRoutes persistence & XML type guard
+        string cfgPath = Path.Combine(outputDir, "app-audio-routes-settings.json");
+        var cfg = new AudioBindings();
+        cfg.SetAppAudioRoute(agg[0].Key, epHst);
+        DeviceSettings.SaveBindings(cfgPath, cfg);
+        var reloaded = DeviceSettings.LoadBindings(cfgPath);
+        Check(reloaded.AppAudioRouteFor(agg[0].Key) == epHst && reloaded.Clone().AppAudioRouteFor(agg[0].Key) == epHst,
+            "#1984: AppAudioRoutes persists across SaveBindings/LoadBindings and Clone");
+        File.WriteAllText(cfgPath, "{\"SchemaVersion\":1,\"AppAudioRoutes\":\"bad-type\"}");
+        Check(DeviceSettings.LoadBindings(cfgPath).AppAudioRoutes.Count == 0,
+            "#1984: malformed AppAudioRoutes JSON value is stripped safely without losing settings");
+
+        // 4. VolumeMixer UI renders clickable route pills & SelectAppSessionOutput dispatches session-route and adjusts non-default endpoint volume
+        DeviceSettings.UseTransientConfiguration(new AudioBindings { Theme = "dark", ThemeStyle = "graphite" });
+        string currentGameEp = epSpk;
+        string currentGameRoute = "";
+        int currentGameVol = 75;
+        int routeCalls = 0;
+        int secondaryVolCalls = 0;
+        string lastTargetEp = null;
+
+        Func<bool, AudioReading> makeMultiEpReading = delegate(bool includeSessions) {
+            var r = new AudioReading {
+                ActiveOutput = "speaker",
+                SpeakerAvailable = true, HeadsetAvailable = true, MicrophoneAvailable = true, MicrophoneMuted = false,
+                SpeakerId = epSpk, SpeakerName = "扬声器 (Realtek Audio)",
+                HeadsetId = epHst, HeadsetName = "耳机 (HECATE G4 S)",
+                ConsoleOutputId = epSpk, MultimediaOutputId = epSpk, VolumeEndpointId = epSpk,
+                OutputVolumePercent = 65, OperationSucceeded = true, TimestampUtc = DateTime.UtcNow,
+                Devices = sampleReading.Devices
+            };
+            if (includeSessions) {
+                r.AppSessionsLoaded = true;
+                r.AppSessions = new[] {
+                    new AudioAppSession { Key = "exe:d:\\games\\valorant.exe", DisplayName = "Valorant", ExecutablePath = @"D:\Games\Valorant.exe", VolumePercent = currentGameVol, Muted = false, Active = true, SessionCount = 1, EndpointId = currentGameEp, EndpointName = currentGameEp == epHst ? "耳机 (HECATE G4 S)" : "扬声器 (Realtek Audio)", RoutedEndpointId = currentGameRoute, ProcessIds = new uint[] { 4001 } },
+                    new AudioAppSession { Key = "exe:d:\\music\\cloudmusic.exe", DisplayName = "网易云音乐", ExecutablePath = @"D:\Music\cloudmusic.exe", VolumePercent = 50, Muted = false, Active = true, SessionCount = 1, EndpointId = epSpk, EndpointName = "扬声器 (Realtek Audio)", RoutedEndpointId = "", ProcessIds = new uint[] { 5001 } }
+                };
+            }
+            return r;
+        };
+
+        var ctx = new TrayContext(
+            false,
+            delegate(bool inc) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 88, TimestampUtc = DateTime.UtcNow } }; },
+            null,
+            delegate { return new HeadsetReading { Connected = true, Percent = 90, TimestampUtc = DateTime.UtcNow }; },
+            delegate { return makeMultiEpReading(false); },
+            false,
+            null, null, null, null,
+            delegate(AudioCommand cmd) {
+                if (cmd.Operation == "session-route") {
+                    routeCalls++;
+                    lastTargetEp = cmd.TargetEndpoint;
+                    currentGameRoute = cmd.TargetEndpoint ?? "";
+                    currentGameEp = String.IsNullOrEmpty(currentGameRoute) ? epSpk : currentGameRoute;
+                    var r = makeMultiEpReading(true);
+                    r.SessionNotice = String.IsNullOrEmpty(currentGameRoute) ? "已恢复该应用跟随系统默认输出。" : "已将该应用输出切换至 耳机 (HECATE G4 S)。";
+                    return r;
+                }
+                if (cmd.Operation == "session-volume" && AudioControl.SameId(cmd.Endpoint, epHst)) {
+                    secondaryVolCalls++;
+                    currentGameVol = cmd.Percent;
+                    return makeMultiEpReading(true);
+                }
+                return makeMultiEpReading(cmd.IncludeSessions);
+            },
+            null, null, null, null, false);
+        try {
+            ctx.RefreshAudioSessions();
+            WaitUntil(delegate { return !ctx.IsAudioBusy && ctx.Audio != null && ctx.Audio.AppSessionsLoaded; }, 2000);
+
+            var nav = new PopupNavigation();
+            nav.Go(PopupPage.VolumeMixer, PopupPages.VolumeMixerEntryId);
+            var ctrls = PopupPages.Build(ctx, nav, true);
+            var routeCtrl = ctrls.Find(delegate(PopupControl c) { return c.Id >= PopupPages.SessionRouteIdBase && c.Id < PopupPages.SessionRouteIdBase + 64 && c.SessionKey == "exe:d:\\games\\valorant.exe"; });
+            Check(routeCtrl != null && routeCtrl.SessionRouteLabel == "默认",
+                "#1984: VolumeMixer exposes clickable route pill showing 默认 before custom routing");
+
+            // Route game to Headset while system default remains Speaker
+            ctx.SelectAppSessionOutput(epSpk, "exe:d:\\games\\valorant.exe", epHst);
+            WaitUntil(delegate { return !ctx.IsAudioBusy && routeCalls == 1; }, 2000);
+            Check(routeCalls == 1 && lastTargetEp == epHst, "#1984: SelectAppSessionOutput dispatches session-route with headset endpoint ID");
+            Check(DeviceSettings.Current.AppAudioRouteFor("exe:d:\\games\\valorant.exe") == epHst, "#1984: SelectAppSessionOutput persists route rule in DeviceSettings");
+
+            var ctrlsAfter = PopupPages.Build(ctx, nav, true);
+            var routedPill = ctrlsAfter.Find(delegate(PopupControl c) { return c.Id >= PopupPages.SessionRouteIdBase && c.Id < PopupPages.SessionRouteIdBase + 64 && c.SessionKey == "exe:d:\\games\\valorant.exe"; });
+            Check(routedPill != null && routedPill.SessionRouteLabel == "耳机" && routedPill.SessionRoutedEndpointId == epHst,
+                "#1984: VolumeMixer route pill updates to 耳机 after routing");
+
+            // Paint routed VolumeMixer row cleanly without exceptions
+            Size sz = PopupPages.SizeFor(ctrlsAfter);
+            using (var bmp = new Bitmap(sz.Width, sz.Height, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp)) {
+                PopupPages.Paint(g, ctx, nav, ctrlsAfter, true, routedPill.Id, -1, -1);
+            }
+
+            // Adjust volume of the game now playing on secondary (non-default) headset endpoint
+            ctx.SelectAppSessionVolume(epHst, "exe:d:\\games\\valorant.exe", 42);
+            WaitUntil(delegate { return !ctx.IsAudioBusy && secondaryVolCalls == 1; }, 2000);
+            Check(secondaryVolCalls == 1 && currentGameVol == 42,
+                "#1984: routed app on secondary render endpoint can still be volume-controlled while system default stays on speaker");
+
+            // Reset route back to system default
+            ctx.SelectAppSessionOutput(epHst, "exe:d:\\games\\valorant.exe", null);
+            WaitUntil(delegate { return !ctx.IsAudioBusy && routeCalls == 2; }, 2000);
+            Check(lastTargetEp == null && DeviceSettings.Current.AppAudioRouteFor("exe:d:\\games\\valorant.exe") == null,
+                "#1984: resetting app route to system default clears persisted rule cleanly");
+        } finally {
+            ctx.Dispose();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--audio-broker") { FakeBroker(); return 0; }
@@ -959,6 +1122,7 @@ static class VolumeMixerTests {
         Run("VolumeMixer sub-page navigation, mute/volume actions, widget quick entry, and visual screenshots", MixerPopupNavigationDragMuteAndWidgetEntry);
         Run("AudioBroker failure no-spin guard, output-switch session barrier, and cross-surface parity", BrokerFailureNoSpinAndCrossSurfaceParity);
         Run("Chinese-path AudioBroker UTF-8 stdin, SYSTEM path fallback, Plan A disambiguation, and live refresh", ChinesePathBrokerEncodingPathFallbackDisambiguationAndLiveRefresh);
+        Run("#1984 per-app audio output routing (token codec, persistence, VolumeMixer pill & secondary endpoint control)", PerAppAudioRoutingEndToEnd);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;

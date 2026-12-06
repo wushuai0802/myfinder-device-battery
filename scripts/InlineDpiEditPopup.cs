@@ -220,4 +220,141 @@ namespace AtkBatteryTray {
             }
         }
     }
+
+    // Themed dialog allowing the user to customize 1–6 quick DPI stages per wireless mouse
+    // (or reset back to hardware defaults). Validates against editable range/step or onboard fixed stages.
+    internal sealed class CustomDpiStagesDialog : ThemedDialog {
+        internal readonly TextBox Input;
+        internal readonly Label HintLabel;
+        internal int[] ResultStages { get; private set; }
+        internal bool ResetRequested { get; private set; }
+        readonly int minDpi, maxDpi, stepDpi;
+        readonly int[] fixedAllowed;
+        readonly ThemedButton saveButton;
+
+        internal CustomDpiStagesDialog(
+            string deviceName,
+            int[] currentStages,
+            int[] hardwareStages,
+            bool canEditValue,
+            int minDpi,
+            int maxDpi,
+            int stepDpi) {
+            this.minDpi = Math.Max(50, Math.Min(20000, minDpi));
+            this.maxDpi = Math.Max(this.minDpi, Math.Min(65535, maxDpi));
+            this.stepDpi = Math.Max(1, Math.Min(1000, stepDpi));
+            this.fixedAllowed = canEditValue ? null : hardwareStages;
+
+            Text = "自定义快捷 DPI 档位";
+            Name = "CustomDpiStagesDialog";
+            ClientSize = new Size(440, 210);
+
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var card = new ThemedSection(Theme) { Name = "CustomDpiCard", Dock = DockStyle.Fill };
+            var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty };
+            content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            string descText = canEditValue
+                ? String.Format("为「{0}」设置 1–6 个快捷 DPI 档位（用逗号或空格分隔，范围 {1}–{2}），留空恢复默认。", deviceName ?? "鼠标", this.minDpi, this.maxDpi)
+                : String.Format("从「{0}」板载档位（{1}）中选择 1–6 个展示，留空恢复全部档位。", deviceName ?? "鼠标", hardwareStages != null ? String.Join(" / ", Array.ConvertAll(hardwareStages, delegate(int v) { return v.ToString(); })) : "");
+            var descLabel = Caption(descText, false, false, false);
+            descLabel.Margin = new Padding(0, 0, 0, 8);
+
+            string initial = currentStages != null && currentStages.Length > 0
+                ? String.Join(", ", Array.ConvertAll(currentStages, delegate(int v) { return v.ToString(); }))
+                : "";
+            Input = new TextBox { Name = "CustomDpiStagesInput", AccessibleName = "自定义 DPI 档位列表", Text = initial, MaxLength = 64 };
+            var inputBox = new ThemedTextBox(Theme, Input) { Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 6) };
+
+            HintLabel = Caption("", true, false, false);
+            HintLabel.Name = "CustomDpiStagesHint";
+            HintLabel.Margin = Padding.Empty;
+
+            content.Controls.Add(descLabel, 0, 0);
+            content.Controls.Add(inputBox, 0, 1);
+            content.Controls.Add(HintLabel, 0, 2);
+            card.Controls.Add(content);
+
+            var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false, Margin = Padding.Empty };
+            saveButton = new ThemedButton(Theme, ThemedButtonKind.Primary) { Name = "CustomDpiSaveButton", Text = "保存", AutoSize = true, TabIndex = 3 };
+            var resetButton = new ThemedButton(Theme, ThemedButtonKind.Secondary) { Name = "CustomDpiResetButton", Text = "恢复默认", AutoSize = true, TabIndex = 2 };
+            var cancelButton = new ThemedButton(Theme, ThemedButtonKind.Secondary) { Name = "CustomDpiCancelButton", Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true, TabIndex = 1 };
+
+            saveButton.Click += delegate {
+                string trimmed = (Input.Text ?? "").Trim();
+                if (trimmed.Length == 0) {
+                    ResetRequested = true;
+                    ResultStages = null;
+                    DialogResult = DialogResult.OK;
+                    Close();
+                    return;
+                }
+                int[] parsed;
+                bool adjusted;
+                string err;
+                if (!WirelessLayout.TryParseCustomDpiStages(trimmed, this.minDpi, this.maxDpi, this.stepDpi, this.fixedAllowed, out parsed, out adjusted, out err)) {
+                    RefreshValidation();
+                    return;
+                }
+                ResetRequested = false;
+                ResultStages = parsed;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+            resetButton.Click += delegate {
+                ResetRequested = true;
+                ResultStages = null;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+
+            buttons.Controls.AddRange(new Control[] { saveButton, resetButton, cancelButton });
+            layout.Controls.Add(card, 0, 0);
+            layout.Controls.Add(buttons, 0, 1);
+            Controls.Add(layout);
+            AcceptButton = saveButton;
+            CancelButton = cancelButton;
+            ActiveControl = Input;
+
+            Input.TextChanged += delegate { RefreshValidation(); };
+            RefreshValidation();
+
+            ConfigureLayout(layout, buttons, delegate(int width) {
+                int innerW = Math.Max(120, width - card.Padding.Horizontal);
+                int hDesc = descLabel.GetPreferredSize(new Size(innerW, 0)).Height;
+                int hHint = Math.Max(22, HintLabel.GetPreferredSize(new Size(innerW, 0)).Height);
+                return card.Padding.Vertical + card.Margin.Vertical + hDesc + inputBox.Height + hHint + 22;
+            });
+        }
+
+        void RefreshValidation() {
+            string trimmed = (Input.Text ?? "").Trim();
+            if (trimmed.Length == 0) {
+                HintLabel.ForeColor = Theme.Muted;
+                HintLabel.Text = "留空保存将恢复设备默认 DPI 档位";
+                saveButton.Enabled = true;
+                return;
+            }
+            int[] parsed;
+            bool adjusted;
+            string err;
+            if (WirelessLayout.TryParseCustomDpiStages(trimmed, minDpi, maxDpi, stepDpi, fixedAllowed, out parsed, out adjusted, out err)) {
+                HintLabel.ForeColor = Theme.Muted;
+                string preview = String.Join(" · ", Array.ConvertAll(parsed, delegate(int v) { return v.ToString(); }));
+                HintLabel.Text = String.Format("将展示 {0} 个档位：{1}{2}", parsed.Length, preview, adjusted ? "（已自动对齐/去重）" : "");
+                saveButton.Enabled = true;
+            } else {
+                HintLabel.ForeColor = ThemePalette.LevelColor(10, Theme.Dark);
+                HintLabel.Text = err ?? "格式无效";
+                saveButton.Enabled = false;
+            }
+        }
+    }
 }

@@ -189,12 +189,92 @@ static class WirelessDpiUiTests {
         }
         Check(owner.CanSetWirelessDpi(gpw.Id,gpw.Dpi.TargetToken)&&WirelessLayout.DpiStageCount(gpw)==4,"re-enabling DPI control restores stages and writability");
     }
+    static void CustomDpiStagesAndSync(TrayContext owner,string output) {
+        // 1. Parser accepts 1-6 custom values with comma/Chinese comma/space/slash, snaps step, rejects >6 or out of range
+        int[] parsed; bool adjusted; string err;
+        Check(WirelessLayout.TryParseCustomDpiStages("800，1600 / 3200",100,20000,50,null,out parsed,out adjusted,out err)&&parsed.Length==3&&parsed[0]==800&&parsed[1]==1600&&parsed[2]==3200&&!adjusted,
+            "#1985: TryParseCustomDpiStages parses 3 custom stages across mixed separators");
+        Check(WirelessLayout.TryParseCustomDpiStages("824, 1600, 1600",100,20000,50,null,out parsed,out adjusted,out err)&&parsed.Length==2&&parsed[0]==800&&parsed[1]==1600&&adjusted,
+            "#1985: TryParseCustomDpiStages snaps to step and deduplicates");
+        Check(!WirelessLayout.TryParseCustomDpiStages("100,200,300,400,500,600,700",100,20000,50,null,out parsed,out adjusted,out err),
+            "#1985: TryParseCustomDpiStages rejects >6 custom stages");
+        Check(!WirelessLayout.TryParseCustomDpiStages("400, 900",100,20000,50,new[]{400,800,1600,3200},out parsed,out adjusted,out err),
+            "#1985: TryParseCustomDpiStages restricts read-only-stage mice to hardware onboard stages");
+        Check(WirelessLayout.TryParseCustomDpiStages("800, 1600, 3200",100,20000,50,new[]{400,800,1600,3200},out parsed,out adjusted,out err)&&parsed.Length==3,
+            "#1985: TryParseCustomDpiStages allows choosing a 3-stage subset on onboard-only mice");
+
+        // 2. EffectiveDpiStages resolves custom 3 stages across editable & onboard mice and restores defaults when cleared
+        var editable=Device("a","quick",new[]{400,800,1600,3200});
+        editable.Dpi.CanEditValue=true;
+        editable.Dpi.MinDpi=100;editable.Dpi.MaxDpi=20000;editable.Dpi.StepDpi=50;
+        owner.WirelessDevices=new[]{editable};
+        var pref=DeviceSettings.Current.Clone();
+        try {
+            pref.SetDeviceCustomDpiStages(editable.Id,new[]{800,1200,2400});
+            DeviceSettings.UseTransientConfiguration(pref);
+            int[] eff=WirelessLayout.EffectiveDpiStages(editable,pref);
+            Check(eff.Length==3&&eff[0]==800&&eff[1]==1200&&eff[2]==2400&&WirelessLayout.DpiStageCount(editable)==3&&WirelessLayout.DpiLabel(editable)=="自定义DPI",
+                "#1985: EffectiveDpiStages exposes user's 3 custom stages (including arbitrary 1200/2400 on editable mouse)");
+
+            var rows=Controls(owner);
+            Check(Stage(rows,editable.Id,1200)!=null&&Stage(rows,editable.Id,400)==null,
+                "#1985: PopupPages renders custom 1200 DPI chip and omits removed 400 DPI chip");
+
+            // Clicking custom value 1200 (not in hardware [400,800,1600,3200]) routes through mode="value"
+            var pendingField=typeof(TrayContext).GetField("pendingWirelessDpi",BindingFlags.NonPublic|BindingFlags.Instance);
+            var queue=(Queue<WirelessDpiRequest>)pendingField.GetValue(owner);
+            var busyField=typeof(TrayContext).GetField("genericBusy",BindingFlags.NonPublic|BindingFlags.Instance);
+            var workerField=typeof(TrayContext).GetField("genericWorker",BindingFlags.NonPublic|BindingFlags.Instance);
+            int prevBusy=(int)busyField.GetValue(owner);
+            object prevWorker=workerField.GetValue(owner);
+            string fakeEng=Path.Combine(output,"fake-engine");
+            Directory.CreateDirectory(Path.Combine(fakeEng,"runtime"));
+            File.WriteAllText(Path.Combine(fakeEng,"server.py"),"");
+            File.WriteAllText(Path.Combine(fakeEng,"runtime","python.exe"),"");
+            using(var stubWorker=new GenericBatteryWorker(fakeEng,false)) {
+                workerField.SetValue(owner,stubWorker);
+                busyField.SetValue(owner,1);
+                try {
+                    queue.Clear();
+                    owner.SelectWirelessDpi(editable.Id,editable.Dpi.TargetToken,1200);
+                    Check(queue.Count==1,"#1985: SelectWirelessDpi enqueues custom DPI value not in hardware stages when CanEditValue=true");
+                    var req=queue.Peek();
+                    Check(req.Mode=="value"&&req.Dpi==1200,"#1985: custom DPI click routes through Contract A value mode cleanly");
+                } finally {
+                    queue.Clear();
+                    busyField.SetValue(owner,prevBusy);
+                    workerField.SetValue(owner,prevWorker);
+                }
+            }
+
+            // Persistence & XML type guard
+            string cfgPath=Path.Combine(output,"custom-dpi-settings.json");
+            DeviceSettings.SaveBindings(cfgPath,pref);
+            var reloaded=DeviceSettings.LoadBindings(cfgPath);
+            int[] savedStages=reloaded.CustomDpiStagesForDevice(editable.Id);
+            Check(savedStages!=null&&savedStages.Length==3&&savedStages[1]==1200,"#1985: DeviceCustomDpiStages survives SaveBindings/LoadBindings");
+            File.WriteAllText(cfgPath,"{\"SchemaVersion\":1,\"DeviceCustomDpiStages\":\"bad\"}");
+            Check(DeviceSettings.LoadBindings(cfgPath).DeviceCustomDpiStages.Count==0,"#1985: malformed DeviceCustomDpiStages JSON is stripped safely");
+
+            // CustomDpiStagesDialog constructs and validates live
+            using(var dlg=new CustomDpiStagesDialog("GPW4",new[]{800,1200,2400},editable.Dpi.Stages,true,100,20000,50)) {
+                Check(dlg.Input.Text=="800, 1200, 2400"&&dlg.HintLabel.Text.Contains("3 个档位"),"#1985: CustomDpiStagesDialog initializes with current custom stages");
+                dlg.Input.Text="100,200,300,400,500,600,700";
+                Check(dlg.HintLabel.Text.Contains("最多支持设置 6 个"),"#1985: CustomDpiStagesDialog displays live validation error for >6 stages");
+            }
+        } finally {
+            pref.SetDeviceCustomDpiStages(editable.Id,null);
+            DeviceSettings.UseTransientConfiguration(pref);
+        }
+        Check(WirelessLayout.DpiStageCount(editable)==4&&!WirelessLayout.HasCustomDpiStages(editable),
+            "#1985: clearing custom DPI stages restores hardware defaults");
+    }
     [STAThread] static int Main(string[] args) {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.NonPublic|BindingFlags.Static);object previous=cached.GetValue(null);TrayContext owner=null;
         try {
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();owner=Owner();
             string root=args.Length==0?AppDomain.CurrentDomain.BaseDirectory:Path.GetFullPath(args[0]);string output=Path.Combine(root,"wireless-dpi-ui-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(output);
-            CapabilityAndGeometry(owner);FreshnessAndSource(owner);IdentityAndAccessibility(owner);PendingPresentation(owner,output);Rendering(owner,output);DpiControlToggle(owner,output);
+            CapabilityAndGeometry(owner);FreshnessAndSource(owner);IdentityAndAccessibility(owner);PendingPresentation(owner,output);Rendering(owner,output);DpiControlToggle(owner,output);CustomDpiStagesAndSync(owner,output);
             Console.WriteLine("PASS "+checks+" generic DPI UI checks; isolated fake snapshots, hidden owned accessibility host, no hardware or settings writes");Console.WriteLine("Generic DPI previews: "+output);return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally {VisualDesign.HighContrastOverride=null;if(owner!=null){owner.ExitThread();owner.Dispose();}cached.SetValue(null,previous);}

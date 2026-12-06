@@ -1,0 +1,323 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+
+namespace AtkBattery {
+    // Clean-room WinRT/COM interop for Windows 10 (1803+) / Windows 11 per-application
+    // persistent audio endpoint routing via Windows.Media.Internal.AudioPolicyConfig.
+    // Only the two EarTrumpet/SoundSwitch-verified 19-slot interfaces are activated
+    // (Win10 21H2 / Win11 21H2-26H2 ab3d4648 & Win10 1803-21H1 2a59116d); older builds fail closed.
+    // Always invoked inside the isolated --audio-broker child process so OS ABI changes
+    // can never impact the main tray process.
+    internal sealed class AppAudioPolicy : IDisposable {
+        internal const string MmDevApiPrefix = @"\\?\SWD#MMDEVAPI#";
+        internal const string RenderInterfaceSuffix = "#{e6327cad-dcec-4949-ae8a-991e976a79d2}";
+        internal const string CaptureInterfaceSuffix = "#{2eef81be-33fa-4800-9670-1cd474972c3f}";
+        const string ActivatableClassId = "Windows.Media.Internal.AudioPolicyConfig";
+        internal const int HrProcessNoAudio = unchecked((int)0x80070057); // E_INVALIDARG
+        internal const int HrAccessDenied = unchecked((int)0x80070005); // E_ACCESSDENIED
+        const int DataFlowRender = 0;
+        const int RoleConsole = 0;
+        const int RoleMultimedia = 1;
+
+        [DllImport("combase.dll", PreserveSig = true)]
+        static extern int RoGetActivationFactory(IntPtr activatableClassId, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object factory);
+
+        [DllImport("combase.dll", PreserveSig = true)]
+        static extern int WindowsCreateString([MarshalAs(UnmanagedType.LPWStr)] string sourceString, uint length, out IntPtr hstring);
+
+        [DllImport("combase.dll", PreserveSig = true)]
+        static extern int WindowsDeleteString(IntPtr hstring);
+
+        [DllImport("combase.dll", PreserveSig = true)]
+        static extern IntPtr WindowsGetStringRawBuffer(IntPtr hstring, out uint length);
+
+        [ComImport, Guid("ab3d4648-e242-459f-b02f-541c70306324"), InterfaceType(ComInterfaceType.InterfaceIsIInspectable)]
+        interface IAudioPolicyConfig21H2 {
+            int _01(); int _02(); int _03(); int _04(); int _05();
+            int _06(); int _07(); int _08(); int _09(); int _10();
+            int _11(); int _12(); int _13(); int _14(); int _15();
+            int _16(); int _17(); int _18(); int _19();
+            [PreserveSig] int SetPersistedDefaultAudioEndpoint(uint processId, int flow, int role, IntPtr deviceId);
+            [PreserveSig] int GetPersistedDefaultAudioEndpoint(uint processId, int flow, int role, out IntPtr deviceId);
+            [PreserveSig] int ClearAllPersistedApplicationDefaultEndpoints();
+        }
+
+        [ComImport, Guid("2a59116d-6c4f-45e0-a74f-707e3fef9258"), InterfaceType(ComInterfaceType.InterfaceIsIInspectable)]
+        interface IAudioPolicyConfigDownlevel {
+            int _01(); int _02(); int _03(); int _04(); int _05();
+            int _06(); int _07(); int _08(); int _09(); int _10();
+            int _11(); int _12(); int _13(); int _14(); int _15();
+            int _16(); int _17(); int _18(); int _19();
+            [PreserveSig] int SetPersistedDefaultAudioEndpoint(uint processId, int flow, int role, IntPtr deviceId);
+            [PreserveSig] int GetPersistedDefaultAudioEndpoint(uint processId, int flow, int role, out IntPtr deviceId);
+            [PreserveSig] int ClearAllPersistedApplicationDefaultEndpoints();
+        }
+
+        object comFactory;
+        IAudioPolicyConfig21H2 factory21H2;
+        IAudioPolicyConfigDownlevel factoryDownlevel;
+        bool disposed;
+
+        internal bool Available {
+            get { return !disposed && (factory21H2 != null || factoryDownlevel != null); }
+        }
+
+        internal static AppAudioPolicy TryCreate() {
+            var policy = new AppAudioPolicy();
+            if (!policy.Activate()) {
+                policy.Dispose();
+                return null;
+            }
+            return policy;
+        }
+
+        bool Activate() {
+            IntPtr hClass = IntPtr.Zero;
+            try {
+                int hrStr = WindowsCreateString(ActivatableClassId, (uint)ActivatableClassId.Length, out hClass);
+                if (hrStr < 0 || hClass == IntPtr.Zero) return false;
+
+                Guid iid21 = typeof(IAudioPolicyConfig21H2).GUID;
+                object obj;
+                if (RoGetActivationFactory(hClass, ref iid21, out obj) >= 0 && obj != null) {
+                    comFactory = obj;
+                    factory21H2 = obj as IAudioPolicyConfig21H2;
+                    if (factory21H2 != null) return true;
+                }
+
+                Guid iidDown = typeof(IAudioPolicyConfigDownlevel).GUID;
+                if (RoGetActivationFactory(hClass, ref iidDown, out obj) >= 0 && obj != null) {
+                    comFactory = obj;
+                    factoryDownlevel = obj as IAudioPolicyConfigDownlevel;
+                    if (factoryDownlevel != null) return true;
+                }
+                return false;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("app_audio_routing", "activate_error:" + ex.GetType().Name);
+                return false;
+            } finally {
+                if (hClass != IntPtr.Zero) {
+                    try { WindowsDeleteString(hClass); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("app_audio_routing", "del_hstr_error:" + ex.GetType().Name); }
+                }
+            }
+        }
+
+        internal bool TryGetPersistedRenderEndpoint(uint processId, out string endpointId) {
+            endpointId = "";
+            if (!Available || processId == 0) return false;
+            if (TryReadRoleEndpoint(processId, RoleMultimedia, out endpointId)) return true;
+            return TryReadRoleEndpoint(processId, RoleConsole, out endpointId);
+        }
+
+        bool TryReadRoleEndpoint(uint processId, int role, out string endpointId) {
+            endpointId = "";
+            IntPtr hResult = IntPtr.Zero;
+            try {
+                int hr = CallGet(processId, DataFlowRender, role, out hResult);
+                if (hr < 0 || hResult == IntPtr.Zero) return false;
+                uint length;
+                IntPtr buffer = WindowsGetStringRawBuffer(hResult, out length);
+                if (buffer == IntPtr.Zero || length == 0) return false;
+                string raw = Marshal.PtrToStringUni(buffer, (int)length);
+                endpointId = UnpackRenderEndpointToken(raw);
+                return !String.IsNullOrEmpty(endpointId);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("app_audio_routing", "get_error:" + ex.GetType().Name);
+                endpointId = "";
+                return false;
+            } finally {
+                if (hResult != IntPtr.Zero) {
+                    try { WindowsDeleteString(hResult); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("app_audio_routing", "del_res_error:" + ex.GetType().Name); }
+                }
+            }
+        }
+
+        internal bool TryClearPersistedRenderEndpoint(uint processId, out int lastHr) {
+            lastHr = 0;
+            if (!Available || processId == 0) {
+                lastHr = unchecked((int)0x80004001);
+                return false;
+            }
+            try {
+                int hrMedia = CallSet(processId, DataFlowRender, RoleMultimedia, IntPtr.Zero);
+                int hrConsole = CallSet(processId, DataFlowRender, RoleConsole, IntPtr.Zero);
+                if (hrMedia == 0 && hrConsole == 0) {
+                    lastHr = 0;
+                    return true;
+                }
+                if (hrMedia == 0 || hrConsole == 0) {
+                    SafeDiagnostic.Transition("app_audio_routing", "clear_partial:" + hrMedia.ToString("X8") + "/" + hrConsole.ToString("X8"));
+                    lastHr = 0;
+                    return true;
+                }
+                lastHr = hrMedia != 0 ? hrMedia : hrConsole;
+                return false;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("app_audio_routing", "clear_error:" + ex.GetType().Name);
+                lastHr = unchecked((int)0x80004005);
+                return false;
+            }
+        }
+
+        internal bool TrySetPersistedRenderEndpoint(uint processId, string targetEndpointId, out int lastHr) {
+            lastHr = 0;
+            if (!Available || processId == 0) {
+                lastHr = unchecked((int)0x80004001); // E_NOTIMPL
+                return false;
+            }
+            string token = FormatRenderEndpointToken(targetEndpointId);
+            if (String.IsNullOrEmpty(token)) {
+                lastHr = HrProcessNoAudio;
+                return false;
+            }
+            IntPtr hToken = IntPtr.Zero;
+            try {
+                int hrStr = WindowsCreateString(token, (uint)token.Length, out hToken);
+                if (hrStr < 0 || hToken == IntPtr.Zero) {
+                    lastHr = hrStr != 0 ? hrStr : HrProcessNoAudio;
+                    return false;
+                }
+                int hrMedia = CallSet(processId, DataFlowRender, RoleMultimedia, hToken);
+                int hrConsole = CallSet(processId, DataFlowRender, RoleConsole, hToken);
+                if (hrMedia == 0 && hrConsole == 0) {
+                    lastHr = 0;
+                    return true;
+                }
+                if (hrMedia == 0 || hrConsole == 0) {
+                    SafeDiagnostic.Transition("app_audio_routing", "set_partial:" + hrMedia.ToString("X8") + "/" + hrConsole.ToString("X8"));
+                    lastHr = 0;
+                    return true;
+                }
+                lastHr = hrMedia != 0 ? hrMedia : hrConsole;
+                return false;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("app_audio_routing", "set_error:" + ex.GetType().Name);
+                lastHr = unchecked((int)0x80004005);
+                return false;
+            } finally {
+                if (hToken != IntPtr.Zero) {
+                    try { WindowsDeleteString(hToken); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("app_audio_routing", "del_tok_error:" + ex.GetType().Name); }
+                }
+            }
+        }
+
+        int CallGet(uint processId, int flow, int role, out IntPtr hstring) {
+            if (factory21H2 != null) return factory21H2.GetPersistedDefaultAudioEndpoint(processId, flow, role, out hstring);
+            if (factoryDownlevel != null) return factoryDownlevel.GetPersistedDefaultAudioEndpoint(processId, flow, role, out hstring);
+            hstring = IntPtr.Zero;
+            return unchecked((int)0x80004001);
+        }
+
+        int CallSet(uint processId, int flow, int role, IntPtr hstring) {
+            if (factory21H2 != null) return factory21H2.SetPersistedDefaultAudioEndpoint(processId, flow, role, hstring);
+            if (factoryDownlevel != null) return factoryDownlevel.SetPersistedDefaultAudioEndpoint(processId, flow, role, hstring);
+            return unchecked((int)0x80004001);
+        }
+
+        public void Dispose() {
+            if (disposed) return;
+            disposed = true;
+            factory21H2 = null;
+            factoryDownlevel = null;
+            if (comFactory != null) {
+                try {
+                    if (Marshal.IsComObject(comFactory)) Marshal.FinalReleaseComObject(comFactory);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("app_audio_routing", "release_error:" + ex.GetType().Name);
+                }
+                comFactory = null;
+            }
+        }
+
+        // Pure testable static helpers
+        internal static string FormatRenderEndpointToken(string endpointId) {
+            if (String.IsNullOrWhiteSpace(endpointId)) return "";
+            string clean = endpointId.Trim();
+            if (clean.Length > 512) return "";
+            for (int i = 0; i < clean.Length; i++) {
+                if (Char.IsControl(clean[i])) return "";
+            }
+            if (clean.StartsWith(MmDevApiPrefix, StringComparison.OrdinalIgnoreCase)) {
+                return clean;
+            }
+            return MmDevApiPrefix + clean + RenderInterfaceSuffix;
+        }
+
+        internal static string UnpackRenderEndpointToken(string rawToken) {
+            if (String.IsNullOrWhiteSpace(rawToken)) return "";
+            string s = rawToken.Trim();
+            if (s.StartsWith(MmDevApiPrefix, StringComparison.OrdinalIgnoreCase)) {
+                s = s.Substring(MmDevApiPrefix.Length);
+            }
+            if (s.EndsWith(RenderInterfaceSuffix, StringComparison.OrdinalIgnoreCase)) {
+                s = s.Substring(0, s.Length - RenderInterfaceSuffix.Length);
+            } else if (s.EndsWith(CaptureInterfaceSuffix, StringComparison.OrdinalIgnoreCase)) {
+                s = s.Substring(0, s.Length - CaptureInterfaceSuffix.Length);
+            }
+            return s.Trim();
+        }
+
+        internal static string NormalizeRouteKey(string key) {
+            if (String.IsNullOrWhiteSpace(key)) return null;
+            string trimmed = key.Trim();
+            if (trimmed.Length == 0 || trimmed.Length > 320) return null;
+            for (int i = 0; i < trimmed.Length; i++) {
+                if (Char.IsControl(trimmed[i])) return null;
+            }
+            return trimmed.ToLowerInvariant();
+        }
+
+        internal static bool IsValidEndpointId(string endpointId) {
+            if (String.IsNullOrWhiteSpace(endpointId)) return false;
+            string trimmed = endpointId.Trim();
+            if (trimmed.Length == 0 || trimmed.Length > 512) return false;
+            for (int i = 0; i < trimmed.Length; i++) {
+                if (Char.IsControl(trimmed[i])) return false;
+            }
+            return true;
+        }
+
+        internal static string ShortEndpointLabel(string endpointName, string endpointId, AudioReading reading) {
+            if (String.IsNullOrWhiteSpace(endpointId)) return "默认";
+            if (reading != null) {
+                if (!String.IsNullOrEmpty(reading.HeadsetId) && AudioControl.SameId(reading.HeadsetId, endpointId)) return "耳机";
+                if (!String.IsNullOrEmpty(reading.SpeakerId) && AudioControl.SameId(reading.SpeakerId, endpointId)) return "扬声器";
+            }
+            string name = (endpointName ?? "").Trim();
+            if (name.Length == 0 && reading != null && reading.Devices != null) {
+                for (int i = 0; i < reading.Devices.Length; i++) {
+                    var d = reading.Devices[i];
+                    if (d != null && d.Flow == 0 && AudioControl.SameId(d.Id, endpointId)) {
+                        name = (d.Name ?? "").Trim();
+                        break;
+                    }
+                }
+            }
+            if (name.Length == 0) return "指定设备";
+            int paren = name.IndexOf('(');
+            if (paren > 1) {
+                string prefix = name.Substring(0, paren).Trim();
+                if (prefix.Length >= 2 && prefix.Length <= 10) return prefix;
+            }
+            return name.Length <= 8 ? name : name.Substring(0, 7).TrimEnd() + "…";
+        }
+
+        internal static AudioDeviceChoice[] ActiveRenderDevices(AudioReading reading) {
+            if (reading == null || reading.Devices == null || reading.Devices.Length == 0) {
+                return new AudioDeviceChoice[0];
+            }
+            var list = new List<AudioDeviceChoice>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < reading.Devices.Length; i++) {
+                var d = reading.Devices[i];
+                if (d == null || d.Flow != 0 || String.IsNullOrWhiteSpace(d.Id)) continue;
+                if (seen.Add(d.Id)) list.Add(d);
+            }
+            return list.ToArray();
+        }
+    }
+}

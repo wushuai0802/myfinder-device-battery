@@ -286,8 +286,80 @@ namespace AtkBatteryTray {
             return value.Fresh?device.Transport+" · 已连接":device.Online?"电量暂不可读":"连接待确认";
         }
         internal static string RefreshText(WirelessDevice device){return device!=null&&device.RefreshScope=="provider"?"同步同组设备":"同步此设备";}
-        internal static int DpiStageCount(WirelessDevice device){return DeviceSettings.Current.DpiControlEnabled&&device!=null&&device.Kind=="mouse"&&device.Dpi!=null&&device.Dpi.Supported&&device.Dpi.Stages!=null?Math.Min(8,device.Dpi.Stages.Length):0;}
-        internal static string DpiLabel(WirelessDevice device){return device!=null&&device.Dpi!=null&&device.Dpi.StageSource=="quick"?"快捷DPI":"DPI";}
+        internal static int[] EffectiveDpiStages(WirelessDevice device,AudioBindings pref=null){
+            var cfg=pref??DeviceSettings.Current;
+            if(cfg==null||!cfg.DpiControlEnabled||device==null||device.Kind!="mouse"||device.Dpi==null||!device.Dpi.Supported||device.Dpi.Stages==null||device.Dpi.Stages.Length==0)return new int[0];
+            int[] custom=cfg.CustomDpiStagesForDevice(device.Id);
+            if(custom==null){
+                string partner=DeviceMergeHelper.PartnerId(cfg,device.Id);
+                if(!String.IsNullOrEmpty(partner))custom=cfg.CustomDpiStagesForDevice(partner);
+            }
+            if(custom!=null&&custom.Length>0){
+                var resolved=new List<int>();
+                var seen=new HashSet<int>();
+                if(device.Dpi.CanEditValue){
+                    for(int i=0;i<custom.Length&&resolved.Count<6;i++){
+                        int snapped=device.Dpi.SnapToStep(custom[i]);
+                        if(WirelessDpi.ValidValue(snapped)&&seen.Add(snapped))resolved.Add(snapped);
+                    }
+                }else{
+                    for(int i=0;i<custom.Length&&resolved.Count<6;i++){
+                        int val=custom[i];
+                        if(device.Dpi.HasStage(val)&&seen.Add(val))resolved.Add(val);
+                    }
+                }
+                if(resolved.Count>0)return resolved.ToArray();
+            }
+            int cap=Math.Min(8,device.Dpi.Stages.Length);
+            var fallback=new int[cap];
+            Array.Copy(device.Dpi.Stages,fallback,cap);
+            return fallback;
+        }
+        internal static bool HasCustomDpiStages(WirelessDevice device,AudioBindings pref=null){
+            var cfg=pref??DeviceSettings.Current;
+            if(cfg==null||device==null)return false;
+            if(cfg.CustomDpiStagesForDevice(device.Id)!=null)return true;
+            string partner=DeviceMergeHelper.PartnerId(cfg,device.Id);
+            return !String.IsNullOrEmpty(partner)&&cfg.CustomDpiStagesForDevice(partner)!=null;
+        }
+        internal static bool TryParseCustomDpiStages(string raw,int minDpi,int maxDpi,int stepDpi,int[] fixedAllowedStages,out int[] stages,out bool adjusted,out string error){
+            stages=null;adjusted=false;error=null;
+            string text=(raw??"").Trim();
+            if(text.Length==0){error="请输入 1–6 个 DPI 数值（如 800, 1600, 3200）";return false;}
+            string[] tokens=text.Split(new[] {',','，','、','/',';','；',' ','\t','\r','\n'},StringSplitOptions.RemoveEmptyEntries);
+            if(tokens.Length==0){error="请输入 1–6 个 DPI 数值";return false;}
+            if(tokens.Length>6){error="最多支持设置 6 个快捷档位";return false;}
+            int lo=Math.Max(50,Math.Min(20000,minDpi));
+            int hi=Math.Max(lo,Math.Min(65535,maxDpi));
+            int step=Math.Max(1,Math.Min(1000,stepDpi));
+            var list=new List<int>();
+            var seen=new HashSet<int>();
+            for(int i=0;i<tokens.Length;i++){
+                int parsed;
+                if(!Int32.TryParse(tokens[i].Trim(),System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out parsed)){
+                    error="无效数值：「"+tokens[i].Trim()+"」（仅支持正整数，逗号或空格分隔）";return false;
+                }
+                if(fixedAllowedStages!=null&&fixedAllowedStages.Length>0){
+                    if(Array.IndexOf(fixedAllowedStages,parsed)<0){
+                        error="该鼠标仅支持从板载档位中选择（"+String.Join(" / ",Array.ConvertAll(fixedAllowedStages,delegate(int v){return v.ToString();}))+"）";
+                        return false;
+                    }
+                    if(seen.Add(parsed))list.Add(parsed);
+                    else adjusted=true;
+                }else{
+                    if(parsed<lo||parsed>hi){error="数值 "+parsed+" 超出范围（"+lo+"–"+hi+" DPI）";return false;}
+                    int snapped=step>1?Math.Max(lo,Math.Min(hi,lo+(int)Math.Round((parsed-lo)/(double)step)*step)):parsed;
+                    if(snapped!=parsed)adjusted=true;
+                    if(seen.Add(snapped))list.Add(snapped);
+                    else adjusted=true;
+                }
+            }
+            if(list.Count==0){error="请至少保留 1 个有效 DPI 档位";return false;}
+            stages=list.ToArray();
+            return true;
+        }
+        internal static int DpiStageCount(WirelessDevice device){return EffectiveDpiStages(device).Length;}
+        internal static string DpiLabel(WirelessDevice device){return HasCustomDpiStages(device)?"自定义DPI":(device!=null&&device.Dpi!=null&&device.Dpi.StageSource=="quick"?"快捷DPI":"DPI");}
         internal static bool DpiFresh(WirelessDevice device) {
             return device!=null&&device.Dpi!=null&&device.Dpi.Supported&&device.Dpi.Current.HasValue&&WirelessDpi.ValidValue(device.Dpi.Current.Value)&&String.IsNullOrEmpty(device.Dpi.Error)&&(!device.Dpi.CanSet||WirelessDpi.ValidToken(device.Dpi.TargetToken))&&device.Online&&device.ConnectionState=="connected"&&UiState.Recent(device.Dpi.CheckedTime,DateTime.UtcNow,90);
         }
