@@ -5533,3 +5533,16 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - `battery-listen` previously matched `{"at": 2, "mask": "1F", "eq": "00"}`, dropping 31/32 unsolicited headset pushes with non-zero sequence numbers. Changed to `{"at": 2, "mask": "E0", "eq": "60"}` so all valid unsolicited pushes are accepted before falling back to the 60s-throttled active query.
 - **Honest hardware revision record on `#1947` (`VGN 周听 Pro Max`, `372E:10BB`, `Jieli Technology`)**:
   - Live `#1947` descriptor reveals a Jieli 32-byte revision (`000C:0001 len=[32,32,16]`, `i:FD=32, o:FD=32, o:FF=16, f:ED=16`) with no 64-byte Report `0x55` channel. `vgn_zhou.py` rejecting `0x55` on this revision is intentional fail-closed behavior; requires a Jieli-revision capture/driver study.
+
+## 2026-12-06 Wave 8 Late-Evening New Issues (#2105–#2112)
+
+- **ATK 烈空 魂 Ghost (`#2112`, `373B:11D9`, `engine/providers/pulsar.py`)**:
+  - Live `#2112` diagnostic confirms `pulsar` already reads `95%` on `373B:11D9 "Wireless mouse 8k dongle-L"` (`MI_01 col05 FF02:0002 i:08=17 o:08=17`). Enrolled `0x11D9: "ATK 烈空 魂 Ghost"` in `PIDS[0x373B]` so the card displays the proper model name instead of the generic dongle string.
+- **XIBERIA K03 超竞版 / K03S (`#2106`, `36F9:F016`, `engine/families/builtin/xiberia.json`, Grade C)**:
+  - Live `#2106` failed `xiberia: reads exhausted` because `xiberia.json` only tried `55 65 00 00` and `55 10 01` without the `55 65 01` (`55 65 <pct> <02|03|00|04|1A>`) Actions/C-Media variant used by K03S / K03 超竞版. Added `battery_55_65_01` read fallback to `xiberia.json`.
+- **Royal Kludge MG6 Pro (`2E3C:00A5/00A6/00E5/00E6`, `engine/families/builtin/royal_kludge_mg6.json`, Grade C)**:
+  - Clean-Room declarative family restated from `ferloom/Wireless-Device-Battery-Monitor@c9173980` (`src/drivers/royal_kludge.rs`, GPL-3.0).
+- **Honest status records on remaining `#2105`–`#2111` issues**:
+  - `#2105` (`20BC:5174` Betop KP70C): user on `1.4.2`; already fixed in `v1.4.3-beta.3`.
+  - `#2107` (`362D:D028` SKN 青龙 4.0 Ultra): Keychron stock 2.4G keyboard firmware does not report battery through the dongle (`ferloom/keychron.rs`; user also confirmed official software cannot read battery).
+  - `#2109` (`1A2C:7FFF` AULA GK65), `#2110` (`258A:0143` RK BY Tech keyboard), `#2111` (`3837:3033` MCHOSE K87S non-GLW `MI_03 FF70:0071` protocol): no public open-source battery protocol exists yet (`ferloom/mchose_glw.rs` explicitly notes K87S speaks a separate protocol); tracked for future vendor driver/capture analysis.

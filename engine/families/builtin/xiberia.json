@@ -67,6 +67,44 @@
           }
         ]
       }
+    },
+    {
+      "name": "battery_55_65_01",
+      "transport": "output",
+      "request": "55 65 01",
+      "timeoutMs": 800,
+      "maxReads": 32,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "55"},
+          {"at": 1, "eq": "65"}
+        ],
+        "asleep": [
+          {"at": 3, "eq": "1A"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 3, "eq": "02"}],
+            "percent": {"at": 2, "min": 1, "max": 100}
+          },
+          {
+            "when": [{"at": 3, "eq": "03"}],
+            "percent": {"at": 2, "min": 1, "max": 100},
+            "chargingAlways": true
+          },
+          {
+            "when": [{"at": 3, "eq": "00"}],
+            "percent": {"at": 2, "min": 1, "max": 100},
+            "chargingAlways": true
+          },
+          {
+            "when": [{"at": 3, "eq": "04"}],
+            "percent": {"at": 2, "min": 100, "max": 100},
+            "chargingAlways": true
+          }
+        ]
+      }
     }
   ],
   "standAsideFor": ["xiberia hub.exe", "xiberia x hub.exe"]

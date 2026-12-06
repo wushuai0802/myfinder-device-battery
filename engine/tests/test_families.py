@@ -378,7 +378,8 @@ class IntegrationTests(unittest.TestCase):
         )
         # Runner directly checks battery_mchose variants (55 65 <pct> <state>) in dedicated family
         fam = families.load()["xiberia_k03s_c001"]
-        self.assertEqual([r.name for r in families.load()["xiberia"].reads], ["battery", "t10_status"])
+        self.assertEqual([r.name for r in families.load()["xiberia"].reads],
+                         ["battery", "t10_status", "battery_55_65_01"])
         mchose_read = fam.reads[0]
         dev = FakeDevice([frame("55 65 01 00"), frame("55 65 57 02")])
         out = runner.run(dev, fam, mchose_read)
@@ -1312,7 +1313,7 @@ class CooldownAndForceRetryTests(unittest.TestCase):
         with patch.object(provider_module.hidlist, "enumerate", side_effect=lambda vid=0: [collection()] if vid == 0x36F9 else []), \
                 patch.object(provider_module.hid, "device", return_value=dev_f1):
             p2.poll(force=True)
-        self.assertEqual(len(dev_f1.writes), 1)
+        self.assertEqual(len(dev_f1.writes), 2)
         now2[0] = 210.0  # <30s since last force unlock: ignored
         dev_f2 = FakeDevice([])
         with patch.object(provider_module.hidlist, "enumerate", side_effect=lambda vid=0: [collection()] if vid == 0x36F9 else []), \
