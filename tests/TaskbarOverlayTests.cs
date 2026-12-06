@@ -1109,6 +1109,83 @@ static class TaskbarOverlayTests {
         checks++;
     }
 
+    static void Win1126H2TaskbarFlyoutAndBlankClickStability() {
+        // 1. Win11 24H2/26H2 flyout class & process recognition (#1701) — generic UWP/XAML classes must NOT bypass fullscreen gating
+        Check(DesktopDisplayWatch.IsShellFlyoutClassName("ControlCenterWindow"), "#1701: recognizes ControlCenterWindow as shell flyout");
+        Check(DesktopDisplayWatch.IsShellFlyoutClassName("XamlExplorerHostIslandWindow"), "#1701: recognizes XamlExplorerHostIslandWindow as shell flyout");
+        Check(!DesktopDisplayWatch.IsShellFlyoutClassName("TopLevelWindowForXamlIsland") && !DesktopDisplayWatch.IsShellFlyoutClassName("PopupHost"), "#1701: generic UWP/XAML island classes are NOT unconditionally treated as shell flyouts");
+        Check(DesktopDisplayWatch.IsShellFlyoutProcessName("ShellHost.exe"), "#1701: recognizes ShellHost.exe as shell flyout host");
+        Check(DesktopDisplayWatch.IsShellFlyoutProcessName("ShellExperienceHost.exe"), "#1701: recognizes ShellExperienceHost.exe as shell flyout host");
+        Check(DesktopDisplayWatch.IsShellFlyoutProcessName("StartMenuExperienceHost.exe"), "#1701: recognizes StartMenuExperienceHost.exe as shell flyout host");
+        Check(!DesktopDisplayWatch.IsShellFlyoutProcessName("notepad.exe"), "#1701: ordinary app process is not treated as shell flyout");
+        Check(DesktopDisplayWatch.IsTaskbarClassName("Shell_TrayWnd") && DesktopDisplayWatch.IsTaskbarClassName("Shell_SecondaryTrayWnd"), "#1701: recognizes primary & secondary taskbar classes");
+
+        // 2. Opening Control Center / Notification Center and then clicking blank taskbar must NEVER burn recreate budget, degrade to zorder_occluded, or trigger redundant pixel commits (#1701)
+        var settings = new AudioBindings();
+        settings.TaskbarOverlay.Enabled = true;
+        settings.TaskbarOverlay.HideOfflineDevices = false;
+        DeviceSettings.UseTransientConfiguration(settings);
+
+        bool behind = false;
+        bool flyoutActive = false;
+        bool taskbarFg = false;
+        int commitCount = 0;
+        int recreateRequests = 0;
+        var snapFactory = new Func<TaskbarEnvironmentSnapshot>(delegate {
+            return new TaskbarEnvironmentSnapshot {
+                HasTaskbarWindow = true,
+                TaskbarVisible = true,
+                AutoHideEnabled = false,
+                TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+                TaskbarRect = new Rectangle(0, 1032, 1920, 48),
+                HasTrayNotifyRect = true,
+                TrayNotifyRect = new Rectangle(1720, 1032, 200, 48),
+                PrimaryMonitorBounds = new Rectangle(0, 0, 1920, 1080),
+                Obstruction = DisplayObstruction.None,
+                NotificationState = 5,
+                SelfBehindTaskbar = behind,
+                ShellFlyoutActive = flyoutActive,
+                TaskbarForeground = taskbarFg,
+                OccupiedRects = new List<Rectangle>()
+            };
+        });
+        var commitFunc = new TaskbarOverlayCommitFunc(delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+            commitCount++;
+            err = 0;
+            return true;
+        });
+
+        using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 82, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+            var policy = new TaskbarOverlayRecoveryPolicy();
+            using (var form = new TaskbarBatteryOverlayForm(owner, snapFactory, commitFunc, policy, delegate(string reason) { recreateRequests++; })) {
+                form.StartWatching();
+                Application.DoEvents();
+                Check(form.OverlayVisible && commitCount == 1, "#1701: initial overlay renders once");
+
+                // Simulate Control Center / Notification Center opened (flyout active, taskbar elevated above overlay)
+                behind = true;
+                flyoutActive = true;
+                taskbarFg = false;
+                for (int i = 0; i < 6; i++) form.RefreshNow(false);
+                Check(form.OverlayVisible && policy.ConsecutiveBehindTaskbar == 0 && recreateRequests == 0 && commitCount == 1, "#1701: shell flyout open pauses occlusion budget with zero redundant pixel commits");
+
+                // Simulate user clicking blank taskbar to dismiss flyout (flyout closes, Shell_TrayWnd holds foreground)
+                flyoutActive = false;
+                taskbarFg = true;
+                for (int i = 0; i < 6; i++) form.RefreshNow(false);
+                Check(form.OverlayVisible && policy.ConsecutiveBehindTaskbar == 0 && recreateRequests == 0 && !policy.IsPersistentlyDegraded && commitCount == 1, "#1701: clicking blank taskbar after flyout never degrades or triggers flicker repaints");
+
+                // Simulate non-shell occlusion on consecutive ticks: tick 1 gentle lift, tick 2 Z-bounce WITHOUT redundant pixel commit
+                taskbarFg = false;
+                form.RefreshNow(false);
+                int commitsAfterTick1 = commitCount;
+                form.RefreshNow(false);
+                Check(commitCount == commitsAfterTick1 && form.ZBounceCount >= 1, "#1701: Z-order bounce lifts existing layered surface without forcing redundant CommitPixels repaint");
+            }
+            owner.ExitThread();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -1125,6 +1202,7 @@ static class TaskbarOverlayTests {
         Run("Taskbar overlay secondary monitor selection and primary-game resilience", SecondaryMonitorSelectionAndFullscreenResilience);
         Run("Taskbar overlay stacked narrow, crowd fallback, and independent multi-monitor", StackedNarrowAndCrowdFallbackAndMultiMonitor);
         Run("Taskbar overlay TWS earbuds dual display and phone icon rendering", TwsEarbudsAndPhoneRendering);
+        Run("Win11 26H2 taskbar flyout & blank click zero-flicker/zero-degrade (#1701)", Win1126H2TaskbarFlyoutAndBlankClickStability);
         Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
