@@ -817,8 +817,11 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = all(info[d + "_report_sizes"] is not None for d in ("input", "output"))
 
             if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                    (0x373B, 0x1261, 0xFF90, 0x0001),
                     (0x373B, 0x1262, 0xFF90, 0x0001),
+                    (0x373B, 0x12D3, 0xFF90, 0x0001),
                     (0x373B, 0x12D4, 0xFF90, 0x0001),
+                    (0x373B, 0x12D5, 0xFF90, 0x0001),
                     (0x373B, 0x12D6, 0xFF90, 0x0001)):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
@@ -881,6 +884,7 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3554, 0xF54F, 0xFF02, 0x0002),
                     (0x3554, 0xF5A2, 0xFF02, 0x0002),
                     (0x3554, 0xF5D5, 0xFF02, 0x0002),
+                    (0x3554, 0xF5E1, 0xFF02, 0x0002),
                     (0x3554, 0xFB2A, 0xFF02, 0x0002),
                     (0x35BB, 0xD3FB, 0xFF02, 0x0002),
                     (0x35BB, 0xD017, 0xFF02, 0x0002),
@@ -926,6 +930,7 @@ def discover(paths, excluded=(), *, full=False):
                         (0x3554, 0xF54F),
                         (0x3554, 0xF5A2),
                         (0x3554, 0xF5D5),
+                        (0x3554, 0xF5E1),
                         (0x3554, 0xFB2A),
                         (0x35BB, 0xD3FB),
                         (0x35BB, 0xD017),
@@ -989,6 +994,7 @@ def discover(paths, excluded=(), *, full=False):
             # Fixed-usage arrays are enabled only for VGN HUB's exact beiying
             # receiver pairs/collection, never for M HUB's FF04 BY endpoint.
             if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                    (0x258A, 0x0233, 0xFF02, 0x0002),
                     (0x258A, 0x024F, 0xFF02, 0x0002),
                     (0x258A, 0x027F, 0xFF02, 0x0002),
                     (0x258A, 0x027B, 0xFF02, 0x0002),

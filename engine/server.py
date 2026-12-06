@@ -338,6 +338,9 @@ CHARGING_TWINS = {
     (0x046D, 0xC0A9): (0x046D, 0xC54F),   # Logitech PRO X3 SUPERSTRIKE: cable / receiver (#256)
     (0x391D, 0x1005): (0x391D, 0x1A05),   # VGN Dragonfly 3 Master: cable / receiver (#1403)
     (0x19F5, 0x1037): (0x19F5, 0x2620),   # NuPhy Node 100 LP: cable / receiver (#1489)
+    (0x373B, 0x1261): (0x373B, 0x1262),   # ATK N9 V2 Ultimate: cable / receiver (ATK Hub 3.2.31)
+    (0x373B, 0x12D3): (0x373B, 0x12D4),   # ATK N9 V2 PRO: cable / receiver (#1814)
+    (0x373B, 0x12D5): (0x373B, 0x12D6),   # ATK N9 V2 ULTRA: cable / receiver (ATK Hub 3.2.31)
 }
 
 

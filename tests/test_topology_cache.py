@@ -1008,8 +1008,9 @@ class DescriptorCacheTests(unittest.TestCase):
                                      ((0x373B, 0x12D6), (0xFF82, 1)),
                                      ((0x373B, 0x1262), (0xFF90, 2)),
                                      ((0x373B, 0x1204), (0xFF90, 1)),
+                                     ((0x373B, 0x12D3), (0xFF82, 1)),
+                                     ((0x373B, 0x1203), (0xFF90, 1)),
                                      ((0x373B, 0x1258), (0xFF60, 0x61)),
-                                     ((0x373B, 0x12D3), (0xFF90, 1)),
                                      ((0x291D, 0x1262), (0xFF90, 1))):
             with self.subTest(identity=identity, collection=collection):
                 self.cache.clear()

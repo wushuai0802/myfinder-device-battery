@@ -29,7 +29,7 @@ class VgnBeiyingBridgeTests(unittest.TestCase):
         self.assertEqual(server.PROVIDER_VIDS[P.name], (0x258A, 0x391D))
         self.assertIn(P.name, BRAND_PROVIDERS)
         self.assertEqual(verification_for(P.name)[0], "C")
-        pairs = {(0x258A, 0x024F), (0x258A, 0x027F), (0x258A, 0x027B), (0x258A, 0x01BB),
+        pairs = {(0x258A, 0x0233), (0x258A, 0x024F), (0x258A, 0x027F), (0x258A, 0x027B), (0x258A, 0x01BB),
                  (0x391D, 0x2A01), (0x391D, 0x2A02)}
         for index in (build_index(), build_index(engine_root=ENGINE)):
             self.assertNotIn(P.name, index["unparsed"])
