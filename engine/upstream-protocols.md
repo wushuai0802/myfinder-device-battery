@@ -5461,3 +5461,22 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
    - `#2027` AULA S100 (`1A2C:7FFF`): absent from `hub.aulacn.com` WebHID JS (only `1A2C:9902` is listed) and open-source repos; 2.4G battery protocol remains unknown (Bluetooth works natively).
    - `#1947` VGN Zhou Pro Max Jieli revision (`372E:10BB`, `000C:0001 i:FD=32, o:FD=32, f:ED=16`): absent from `hub.vgnlab.com` WebHID JS; requires Jieli audio desktop driver or USBPcap.
    - `#1955`/`#1958` Dareu EM901 (`260D:1026`) & EK810 (`25A7:FA70`): absent from `dr.dareu.com` v1.3.26 WebHID JS; legacy models pending user wired/official driver evidence.
+
+## 2026-12-06 Triage Wave 4 (`v1.4.3-beta.4` target)
+
+1. **AirPods BLE WinRT in-process scanner fix (`#2031` / `#2070`, `engine/providers/airpods_ble.py`)**:
+   - Live Windows PowerShell 5.1 reproduction proved two fatal crashes in the original PowerShell BLE watcher script: `$watcher.AdvertisementFilter.Advertisement.ManufacturerData.Add(...)` threw `MethodNotFound` on `System.__ComObject` AND `Register-ObjectEvent -InputObject $watcher -EventName Received` threw `INVALID_REGISTRATION` ("Windows PowerShell cannot subscribe to Windows RT events"), causing 100% of Windows machines to silently receive zero BLE packets.
+   - Replaced the PowerShell subprocess with a live-verified, zero-subprocess, pure Python `ctypes` WinRT COM implementation (`combase.dll` `RoInitialize(1)` / `RoActivateInstance("Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher")` / `put_ScanningMode(0)` / `add_Received` / `IBluetoothLEAdvertisement::get_ManufacturerData` slot 11 / `IBufferByteAccess::Buffer`) running in a bounded MTA worker thread. Also widened `_APPLE_VID_PID_RE` to `_VID&000[12]004C` (covering both Bluetooth SIG `0001` and USB-IF `0002` PnP forms).
+2. **Phone Link + Bluetooth duplicate iPhone 3-card collapse (`#2039`, `engine/providers/bluetooth.py` + `engine/server.py`)**:
+   - `#2039` showed one connected iPhone producing 3 cards (`iPhone` 93% + bogus `iPhone` 100% via Bluetooth + `iPhone666` 93% via Phone Link).
+   - `bluetooth.py` now reads `DEVPKEY_Device_ContainerId` in `_read_pnp_cfgmgr32`, collapses same-container Classic+BLE duplicates (preferring fresh non-100% HFP over static 100% BLE), and suppresses a stuck `100%` generic `"iPhone"`/`"Android"` twin when a `1..99%` twin exists.
+   - `server.py` adds `suppress_bluetooth_phone_link_duplicates()` right after `suppress_bluetooth_hidpp_duplicates()` so redundant online Bluetooth `device`/`phone` entries are collapsed into `hiddenDuplicates` (`reason: "bluetooth_phone_link_duplicate"`) when `phone_link` is actively reporting the phone.
+3. **Inphic IN10 `ver=0016` unnumbered `in:00/5` fix (`#2039` / `#264` / `#356` / `#470`, `engine/providers/fa6x_passive.py` + `engine/topology.py`)**:
+   - `#2039` supplied the first real Windows descriptor for `1D57:FA65 "Inphic IN10"` (`ver=0016`, `MI_02 col03 000A:0000 len=[5,0,0]`, `in:00/5`). Enabled descriptor-proven unnumbered `{"0": 5}` (`legacy_in10_unnumbered`) alongside numbered `in:03` for `legacy_in10`, keeping zero writes and exact `03 93 40` parsing.
+4. **AULA `F108Pro Dongle` (`05AC:024F`) dual `FF60:0061` disambiguation (`#2076`, `engine/providers/aula_keyboard.py`)**:
+   - `#2076` exposed two `FF60:0061` collections on `"F108Pro Dongle"` (`MI_03` 33B + `MI_04` 65B), causing `collection missing or ambiguous`. Added `F108_PRODUCT` to `MI_03` narrowing when `interface_number == 3` is present while preserving fail-closed duplicate-`MI_03` rejection.
+5. **XIBERIA `K02S PRO` (`36F9:C001`, `#2035`/`#2072`) & `10D6:4801` (`XIBERIA K03S` / `K02BS`, `#2053`/`#2074`, Grade C)**:
+   - Added `K02S PRO` (`36F9:C001`, `"K02S PRO"`) to `engine/families/builtin/xiberia_k03s_c001.json`.
+   - Added `10D6:4801` (`"XIBERIA K03S"` & `"K02BS"`, Actions `FF90:0001 i:55=64/64` constant-only output) and read-only `55 65 01` fallback to `engine/families/builtin/xiberia.json`; updated `engine/families/__init__.py` to check `vid = proved[0][0].vendor_id` instead of hardcoded `0x36F9`.
+6. **Honest open-source check on `35BB:A008` (HECATE G5 wireless Jieli, `#2038`/`#2046`/`#2047`/`#2068`)**:
+   - Verified `35BB:A008` uses a Jieli `FF02:0002 i:02=64 o:02=64` stack (distinct from `hecate_g5max`'s `0xD0`/`0xE0` `35 BB 01 00`) and has no public battery protocol in `battery-hub` or other open-source repos; remains waiting for official HECATE Gaming Center USBPcap.

@@ -67,6 +67,15 @@ def _make_devpropkey(d1: int, d2: int, d3: int, d4: Tuple[int, ...], pid: int) -
 _KEY_BATTERY = _make_devpropkey(0x104EA319, 0x6EE2, 0x4701, (0xBD, 0x47, 0x8D, 0xDB, 0xF4, 0x25, 0xBB, 0xE5), 2)
 _KEY_CONNECTED = _make_devpropkey(0x83DA6326, 0x97A6, 0x4088, (0x94, 0x53, 0xA1, 0x92, 0x3F, 0x57, 0x3B, 0x29), 15)
 _KEY_NAME = _make_devpropkey(0xB725F130, 0x47EF, 0x101A, (0xA5, 0xF1, 0x02, 0x60, 0x8C, 0x9E, 0xEB, 0xAC), 10)
+_KEY_CONTAINER_ID = _make_devpropkey(0x8C7ED206, 0x3F8A, 0x4827, (0xB3, 0xAB, 0xAE, 0x9E, 0x1F, 0xAE, 0xFC, 0x6C), 2)
+_DEVPROP_TYPE_GUID = 0x0000000D
+_GENERIC_PHONE_DUPLICATE_NAMES = frozenset({"iphone", "android"})
+# Null GUID and Windows base system ContainerId ({00000000-0000-0000-FFFF-FFFFFFFFFFFF})
+# must never be used to merge unrelated Bluetooth devices.
+_IGNORED_CONTAINER_IDS = frozenset({
+    "00000000000000000000000000000000",
+    "0000000000000000ffffffffffffffff",
+})
 
 
 def _decode_devprop(prop_type: int, raw: bytes):
@@ -78,6 +87,8 @@ def _decode_devprop(prop_type: int, raw: bytes):
         return raw[0] != 0
     if prop_type == _DEVPROP_TYPE_STRING:
         return raw.decode("utf-16-le", errors="replace").rstrip("\x00")
+    if prop_type == _DEVPROP_TYPE_GUID and len(raw) >= 16:
+        return raw[:16].hex()
     return None
 
 
@@ -177,7 +188,11 @@ def _read_pnp_cfgmgr32(system_root: str) -> Optional[dict]:
             if problem.value == 0:
                 ok_status = "OK"
         name = _read_devprop(cfgmgr, devinst.value, _KEY_NAME)
-        devs.append({"id": inst_id, "name": name if isinstance(name, str) else "", "status": ok_status})
+        container = _read_devprop(cfgmgr, devinst.value, _KEY_CONTAINER_ID)
+        dev_row = {"id": inst_id, "name": name if isinstance(name, str) else "", "status": ok_status}
+        if isinstance(container, str) and container:
+            dev_row["container"] = container
+        devs.append(dev_row)
 
         bat = _read_devprop(cfgmgr, devinst.value, _KEY_BATTERY)
         if isinstance(bat, int) and not isinstance(bat, bool):
@@ -545,7 +560,7 @@ def group_devices(data: dict, diag: List[str],
         return by_mac.setdefault(mac, {"level": None, "gatt_level": None, "pnp_conn": None, "aep_conn": None,
                                        "name": None, "root_name": None, "aep_name": None,
                                        "status_ok": False, "aep_err": False,
-                                       "kind": "", "audio": False})
+                                       "kind": "", "audio": False, "container": ""})
 
     for d in devs:
         mac = mac_of(d.get("id"))
@@ -553,6 +568,8 @@ def group_devices(data: dict, diag: List[str],
             g = slot(mac)
             if _is_root(d.get("id")) and d.get("name"):
                 g["root_name"] = d["name"]
+            if d.get("container") and not g["container"]:
+                g["container"] = str(d["container"]).strip().lower()
             if any(u in (d.get("id") or "").lower() for u in AUDIO_SERVICES):
                 g["audio"] = True
 
@@ -600,7 +617,7 @@ def group_devices(data: dict, diag: List[str],
                 and int(raw_gatt) == raw_gatt):
             g["gatt_level"] = int(raw_gatt)
 
-    out: List[DeviceStatus] = []
+    shown_entries: List[Tuple[str, DeviceStatus]] = []
     for mac, g in by_mac.items():
         # battery: fresh PnP value first, else read-only BLE GATT 0x180F fallback, else last known cached
         level, cached, via = g["level"], False, ""
@@ -631,10 +648,49 @@ def group_devices(data: dict, diag: List[str],
                     f"connected: WinRT={g['aep_conn']} PnP={g['pnp_conn']} "
                     f"-> {'shown' if shown else 'hidden'} [{src}], kind: {kind or 'unknown'}")
         if shown:
-            out.append(DeviceStatus(f"bt:{mac}", name, level, False, True, "bluetooth", kind=kind,
-                                    via=via, cached=cached, source_quality="system_property",
-                                    connection_known=g["aep_conn"] is not None or g["pnp_conn"] is not None,
-                                    charging_known=False))
+            shown_entries.append((
+                g["container"],
+                DeviceStatus(f"bt:{mac}", name, level, False, True, "bluetooth", kind=kind,
+                             via=via, cached=cached, source_quality="system_property",
+                             connection_known=g["aep_conn"] is not None or g["pnp_conn"] is not None,
+                             charging_known=False),
+            ))
+
+    # Collapse dual Classic+BLE entries for one physical Bluetooth device (#2039):
+    # 1) Same valid non-system PnP ContainerId AND same normalized device name:
+    #    prefer fresh non-BLE-GATT HFP over cached/BLE-GATT/static-100% twin, without
+    #    collapsing distinct components (e.g., separate Left/Right TWS cards) or null/base containers.
+    def _rank(st: DeviceStatus) -> Tuple[int, int, int]:
+        return (1 if st.cached else 0, 1 if st.via == "BLE GATT 0x180F" else 0, 1 if st.level == 100 else 0)
+
+    by_container: Dict[Tuple[str, str], DeviceStatus] = {}
+    deduped: List[DeviceStatus] = []
+    for cid, st in shown_entries:
+        norm_cid = cid.replace("-", "").replace("{", "").replace("}", "").strip().lower()
+        if not norm_cid or norm_cid in _IGNORED_CONTAINER_IDS:
+            deduped.append(st)
+            continue
+        ckey = (norm_cid, st.name.strip().casefold())
+        prev = by_container.get(ckey)
+        if prev is None or _rank(st) < _rank(prev):
+            by_container[ckey] = st
+    deduped.extend(by_container.values())
+
+    # 2) Same generic phone name ("iPhone"/"Android") with both a real 1..99% card and a stuck 100% twin.
+    real_phone_names = {
+        st.name.strip().casefold() for st in deduped
+        if st.kind in ("", "device", "phone")
+        and st.name.strip().casefold() in _GENERIC_PHONE_DUPLICATE_NAMES
+        and type(st.level) is int and 1 <= st.level < 100
+    }
+    out = [
+        st for st in deduped
+        if not (
+            st.kind in ("", "device", "phone")
+            and st.name.strip().casefold() in real_phone_names
+            and st.level == 100
+        )
+    ]
     if not by_mac:
         diag.append("[Bluetooth] no Bluetooth devices found")
     return out

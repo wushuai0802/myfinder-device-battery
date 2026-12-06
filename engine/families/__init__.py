@@ -26,6 +26,7 @@ _probe_enabled = False
 _RECEIVER_PARENTS = {
     ("xiberia", 0x36F9, 0xF001),
     ("xiberia_k03s_c001", 0x36F9, 0xC001),
+    ("xiberia_actions_4801", 0x10D6, 0x4801),
     ("machenike_l7_air", 0x320F, 0x226F),
     ("razer_blackshark_v3_pro_rx", 0x1532, 0x0577),
     ("razer_blackshark_v3_pro_xbox_rx", 0x1532, 0x0A55),
@@ -34,8 +35,8 @@ _RECEIVER_PARENTS = {
     ("dareu_jm_24g", 0x260D, 0x1175),
     ("dareu_jm_24g", 0x260D, 0x1261),
 }
-_XIBERIA_FF90_ONLY_PIDS = {0xF002}
-_XIBERIA_CONSTANT_OUTPUT_FAMILIES = frozenset({"xiberia", "xiberia_k03s_c001"})
+_XIBERIA_FF90_ONLY_TARGETS = frozenset({(0x36F9, 0xF002)})
+_XIBERIA_CONSTANT_OUTPUT_FAMILIES = frozenset({"xiberia", "xiberia_k03s_c001", "xiberia_actions_4801"})
 
 
 def load(directory: Path = BUILTIN) -> Dict[str, Family]:
@@ -215,19 +216,20 @@ def select(infos: List[dict]):
                 expected = rf"pnp:usb\\vid_{device.vendor_id:04x}&pid_{device.product_id:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\/\s\x00-\x1f]+"
                 if not isinstance(parent, str) or not re.fullmatch(expected, parent, re.I | re.ASCII):
                     continue
-            if family.id == "xiberia" and device.vendor_id == 0x36F9 and device.product_id in _XIBERIA_FF90_ONLY_PIDS:
-                # #846 (K06S F002) and #1035 (K03S C001) identify FF90 as the battery
-                # interface. Count all FF90 rows on this receiver, even without name/caps.
-                pid = device.product_id
-                if pid not in ff90_by_pid:
-                    ff90_by_pid[pid] = [
+            if family.id == "xiberia" and (device.vendor_id, device.product_id) in _XIBERIA_FF90_ONLY_TARGETS:
+                # #846 (K06S F002), #1035 (K03S C001) and #2053/#2074 (10D6:4801) identify FF90 as the
+                # battery interface. Count all FF90 rows on this receiver, even without name/caps.
+                vid, pid = device.vendor_id, device.product_id
+                target_key = (vid, pid)
+                if target_key not in ff90_by_pid:
+                    ff90_by_pid[target_key] = [
                         row for row in infos
                         if (row.get("vendor_id"), row.get("product_id"),
-                            row.get("usage_page"), row.get("usage")) == (0x36F9, pid, 0xFF90, 1)
+                            row.get("usage_page"), row.get("usage")) == (vid, pid, 0xFF90, 1)
                     ]
-                    if len(ff90_by_pid[pid]) != 1:
-                        notes.append(f"xiberia: {len(ff90_by_pid[pid])} {pid:04X} FF90 collections, expected one")
-                if len(ff90_by_pid[pid]) != 1 or info is not ff90_by_pid[pid][0]:
+                    if len(ff90_by_pid[target_key]) != 1:
+                        notes.append(f"xiberia: {len(ff90_by_pid[target_key])} {pid:04X} FF90 collections, expected one")
+                if len(ff90_by_pid[target_key]) != 1 or info is not ff90_by_pid[target_key][0]:
                     continue
             matches.append((device, info))
         if not matches:
@@ -235,10 +237,10 @@ def select(infos: List[dict]):
         proved = [(d, i) for d, i in matches if proven(family, i) and i.get("path")]
         if (len(proved) == 1 and family.id in _XIBERIA_CONSTANT_OUTPUT_FAMILIES
                 and _xiberia_constant_output_proven(family, proved[0][1])):
-            pid = proved[0][0].product_id
+            vid, pid = proved[0][0].vendor_id, proved[0][0].product_id
             ff90_rows = [row for row in infos
                          if (row.get("vendor_id"), row.get("product_id"),
-                             row.get("usage_page"), row.get("usage")) == (0x36F9, pid, 0xFF90, 1)]
+                             row.get("usage_page"), row.get("usage")) == (vid, pid, 0xFF90, 1)]
             if len(ff90_rows) != 1:
                 notes.append(f"xiberia: {len(ff90_rows)} {pid:04X} FF90 collections, expected one")
                 continue

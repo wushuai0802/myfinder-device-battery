@@ -458,6 +458,73 @@ def suppress_bluetooth_hidpp_duplicates(devices):
     return [d for d in devices if d["id"] not in hidden_ids], suppressed
 
 
+_PHONE_LINK_GENERIC_BT_NAMES = frozenset({"iphone", "android", "phone", "smartphone"})
+
+
+def suppress_bluetooth_phone_link_duplicates(devices):
+    """Hide redundant Windows Bluetooth phone cards when Phone Link already reads the phone (#2039).
+
+    Windows Phone Link (Link to Windows) pairs a phone over both Classic HFP and BLE RPA,
+    often surfacing generic 'iPhone' Bluetooth entries (including a stuck 100% BLE entry)
+    alongside the rich Phone Link card. Restrict strictly to Bluetooth `device`/`phone`
+    cards matching either:
+      1) exact Phone Link name (`len >= 2`, `abs(bt_pct - pl_pct) <= 10`, 1-to-1 per keeper), or
+      2) generic phone label (`iphone`/`android`/`phone`/`smartphone`) contained in the Phone Link
+         name (allowing `abs(bt_pct - pl_pct) <= 10` or a stuck `100%` BLE companion).
+    Never uses arbitrary substring matching and never touches headsets/earbuds/mice/keyboards.
+    """
+    pl_phones = [
+        d for d in devices
+        if d.get("provider") == "phone_link"
+        and d.get("online")
+        and d.get("kind") == "phone"
+        and type(d.get("percent")) is int
+        and len(str(d.get("name") or "").strip()) >= 2
+    ]
+    if not pl_phones:
+        return devices, []
+    hidden_ids = set()
+    used_exact_keepers = set()
+    suppressed = []
+    for d in devices:
+        if d.get("provider") != "bluetooth" or not d.get("online"):
+            continue
+        if d.get("kind") not in ("device", "phone", ""):
+            continue
+        bt_name = str(d.get("name") or "").strip().casefold()
+        if len(bt_name) < 2:
+            continue
+        bt_pct = d.get("percent")
+        if type(bt_pct) is not int:
+            continue
+        is_generic_bt = bt_name in _PHONE_LINK_GENERIC_BT_NAMES
+        matched_keeper = None
+        for keeper in pl_phones:
+            pl_name = str(keeper.get("name") or "").strip().casefold()
+            pl_pct = keeper.get("percent")
+            if is_generic_bt:
+                if bt_name in pl_name and (abs(bt_pct - pl_pct) <= 10 or bt_pct == 100):
+                    matched_keeper = keeper
+                    break
+            elif bt_name == pl_name and keeper["id"] not in used_exact_keepers:
+                if abs(bt_pct - pl_pct) <= 10:
+                    matched_keeper = keeper
+                    used_exact_keepers.add(keeper["id"])
+                    break
+        if matched_keeper is not None:
+            hidden_ids.add(d["id"])
+            suppressed.append({
+                "id": d["id"],
+                "name": d.get("name", ""),
+                "provider": d.get("provider", ""),
+                "reason": "bluetooth_phone_link_duplicate",
+                "keptId": matched_keeper["id"],
+            })
+    if not hidden_ids:
+        return devices, []
+    return [d for d in devices if d["id"] not in hidden_ids], suppressed
+
+
 def suppress_old_connections(devices):
     """Presentation only. Complete-link groups protect current cards and slots."""
     def same(a, b):
@@ -1484,8 +1551,9 @@ class BatteryEngine:
             public_devices.append(device)
         public_devices, twins = fold_charging_twins(public_devices)
         public_devices, bt_dups = suppress_bluetooth_hidpp_duplicates(public_devices)
+        public_devices, pl_dups = suppress_bluetooth_phone_link_duplicates(public_devices)
         devices, suppressed = suppress_old_connections(public_devices)
-        suppressed = (suppressed + twins + bt_dups)[:16]
+        suppressed = (suppressed + twins + bt_dups + pl_dups)[:16]
         health = [dict(value, physicalId=public_id(key.split("|", 1)[1]) if "|" in key else
                        key[len("topology:"):] if key.startswith("topology:device-")
                        and valid_public_target(key[len("topology:"):]) else None)
