@@ -273,6 +273,7 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xFB52: "VGN Y2 Master",  # #792; official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB54: "VGN Y2 Pro Max",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB58: "VGN Dragonfly 3 Master",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
+        0xFB5F: "EXX Alpha 6",  # #1987 EXX/EWEADN CompX FF02/report-8 17B receiver; C / 待实机验证
     },
     0x35BB: {
         0xD3FB: "HECATE G3M PRO",  # #681/#925/#1872; strict FF02/report-8 17B; C / 待实机验证
@@ -310,8 +311,11 @@ NANO_PIDS = {
         0xD017: "HECATE G5M Ultra",  # #1894-#1897; strict FF02/report-8 17B; C / 待实机验证
     },
     0x373B: {
+        0x1155: "ATK Zero",  # #2002 Wireless mouse 8k dongle-L1, FF05:0001 report 08 64B BITMOUSE; C / 待实机验证
         0x11DC: "ATK / VXE 8K NANO receiver",
         0x1216: "ATK / VXE NANO receiver",
+        0x124F: "ATK Zero",  # BatteryHub atk_zero.rs FF05:0001 report 08 64B BITMOUSE; C / 待实机验证
+        0x12CD: "ATK Phantom Ultimate",  # BatteryHub atk_zero.rs FF05:0001 report 08 64B BITMOUSE; C / 待实机验证
         0x12F5: "ATK 8K dongle-M1",
     },
 }
@@ -498,7 +502,8 @@ class AtkNanoProvider(BatteryHidProvider):
 # Exact IDs with strict descriptor guards, including the maintainer-tested F505.
 # Unlike legacy entries, never fall back to a sibling or unknown-length path.
 STRICT_COMPX_IDS = frozenset({(0x3554, 0xF517), (0x3554, 0xFB56), (0x3554, 0xF58E),
-                             (0x3554, 0xF505), (0x3554, 0xF503), (0x3554, 0xF506)})
+                             (0x3554, 0xF505), (0x3554, 0xF503), (0x3554, 0xF506),
+                             (0x3554, 0xFB5F)})
 
 # Exact USB + live CID/MID (or OpenMouse-verified USB layout) gates, never the broad battery protocol-family gate.
 # OpenMouse 93c4cc601d448ea481eb59d7b785eec75ae16ec2; see upstream-protocols.md.

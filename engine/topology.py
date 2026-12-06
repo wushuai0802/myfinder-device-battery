@@ -677,6 +677,7 @@ def discover(paths, excluded=(), *, full=False):
                     (attrs.product, info["product_string"], caps.page, caps.usage) in (
                         (0x1015, "MCHOSE G98 V3 2.4G", 0xFF80, 1),
                         (0x1015, "MCHOSE K87 V3 2.4G", 0xFF80, 1),
+                        (0x1015, "MCHOSE G87 V3 2.4G", 0xFF80, 1),
                         (0x3033, "MCHOSE G87 V2 2.4G", 1, 0),
                         (0x3033, "MCHOSE G75 V2 2.4G", 1, 0))):
                 from mchose_keyboard_hid import keyboard_caps
@@ -843,8 +844,11 @@ def discover(paths, excluded=(), *, full=False):
                                   0x4032, 0x4033, 0x4034, 0x4035, 0x4037, 0x4038, 0x403A, 0x403B,
                                   0x403D, 0x403E, 0x4041)
                       for page, usage in ((0xFF01, 0x0001), (0xFF0B, 0x00C4))),
+                    (0x373B, 0x1155, 0xFF05, 0x0001),
                     (0x373B, 0x11DC, 0xFF05, 0x0001),
                     (0x373B, 0x1216, 0xFF05, 0x0001),
+                    (0x373B, 0x124F, 0xFF05, 0x0001),
+                    (0x373B, 0x12CD, 0xFF05, 0x0001),
                     (0x373B, 0x12F5, 0xFF05, 0x0001),
                     (0x35D8, 0x0133, 0xFF02, 0x0002),
                     (0x35D8, 0x0133, 0x000C, 0x0001),
@@ -858,6 +862,7 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3554, 0xFB52, 0xFF02, 0x0002),
                     (0x3554, 0xFB54, 0xFF02, 0x0002),
                     (0x3554, 0xFB58, 0xFF02, 0x0002),
+                    (0x3554, 0xFB5F, 0xFF02, 0x0002),
                     (0x3554, 0xF54F, 0xFF02, 0x0002),
                     (0x3554, 0xF5A2, 0xFF02, 0x0002),
                     (0x3554, 0xF5D5, 0xFF02, 0x0002),
@@ -893,10 +898,11 @@ def discover(paths, excluded=(), *, full=False):
                             0x101C, 0x4026, 0x4027, 0x4028, 0x4029, 0x402A, 0x4030, 0x4031,
                             0x4032, 0x4033, 0x4034, 0x4035, 0x4037, 0x4038, 0x403A, 0x403B,
                             0x403D, 0x403E, 0x4041)),
-                        (0x373B, 0x11DC), (0x373B, 0x1216), (0x373B, 0x12F5),
+                        (0x373B, 0x1155), (0x373B, 0x11DC), (0x373B, 0x1216),
+                        (0x373B, 0x124F), (0x373B, 0x12CD), (0x373B, 0x12F5),
                         (0x41E4, 0x2001), (0x41E4, 0x2004), (0x3554, 0xFA09), (0x3554, 0xFB26),
                         (0x3554, 0xFB3E), (0x3554, 0xFB49),
-                        (0x3554, 0xFB4A), (0x3554, 0xFB4B), (0x3554, 0xFB50), (0x3554, 0xFB52), (0x3554, 0xFB54), (0x3554, 0xFB58),
+                        (0x3554, 0xFB4A), (0x3554, 0xFB4B), (0x3554, 0xFB50), (0x3554, 0xFB52), (0x3554, 0xFB54), (0x3554, 0xFB58), (0x3554, 0xFB5F),
                         (0x3554, 0xF54F),
                         (0x3554, 0xF5A2),
                         (0x3554, 0xF5D5),
@@ -1365,7 +1371,8 @@ def discover(paths, excluded=(), *, full=False):
                     (0x05AC, 0x024F, 0xFF60, 0x0061)
                     and (info["product_string"] == "F108Pro Dongle"
                          or (info["product_string"] in (
-                                 "2.4G Dongle", "GS3104T-PRO 2.4G", "GS3108T-PRO 2.4G")
+                                 "2.4G Dongle", "GS3104T-PRO 2.4G", "GS3108T-PRO 2.4G",
+                                 "VK99Pro Wireless Receiver")
                              and info.get("interface_number") == 3))
                     and caps.input == caps.output == 33):
                 from battery_hid import battery_caps
@@ -1638,6 +1645,27 @@ def discover(paths, excluded=(), *, full=False):
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and info.get("input_report_length") is None
+                    and attrs.vendor == 0xA8A6 and attrs.product in (0x3351, 0x3352, 0x3353)
+                    and (caps.page, caps.usage) == (0xFF01, 0x0010)
+                    and caps.input == 65 and caps.output == 65):
+                # Acer OKR239 (A8A6:3353/3351/3352 MI_02 FF01:0010, PR #2004): expose 65/65B unnumbered pair.
+                info["input_report_length"] = caps.input
+                info["output_report_length"] = caps.output
+            if (caps_complete and attrs.vendor == 0x1956 and attrs.product in (0x3064, 0x3031)
+                    and (((caps.page, caps.usage) == (0xFF02, 0x0001) and caps.feature == 9)
+                         or ((caps.page, caps.usage) == (0xFF01, 0x0001) and caps.input >= 8))):
+                # Bloody R72 Pro Duo (1956:3064/3031, PR #1994): expose Feature 9B / Input 8B+ caps.
+                if (caps.page, caps.usage) == (0xFF02, 0x0001):
+                    info["feature_report_length"] = caps.feature
+                else:
+                    info["input_report_length"] = caps.input
+            if (caps_complete and info.get("output_report_length") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x03F0, 0x0D93, 0xFF90, 0x0303)
+                    and 20 <= caps.output <= 64 and 20 <= caps.input <= 64):
+                # HyperX Cloud Stinger 2 Wireless (03F0:0D93 FF90:0303, #2016): expose 20B Report 0x06 caps.
+                info["input_report_length"] = caps.input
+                info["output_report_length"] = caps.output
             if caps_complete and info.get("input_report_sizes") is None:
                 # Architecture v2: a declarative family asks for per-report
                 # proof only on its own identities and vendor-page collections.

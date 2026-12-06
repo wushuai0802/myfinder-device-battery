@@ -1367,6 +1367,30 @@
       "source": "engine/providers/sony_inzone_h9.py",
       "matchScope": "精确 USB\\VID_054C&PID_0E53 对应 Windows COM 虚拟串口（115200 8N1，不触碰其他串口）",
       "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
+    },
+    {
+      "provider": "bloody_r72pro",
+      "name": "血手幽灵 Bloody R72 Pro Duo 无线鼠标（1956:3064 / 3031）",
+      "kinds": [
+        "mouse"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/bloody_r72pro.py",
+      "matchScope": "精确匹配 1956:3064（Duo 充电基站）与 1956:3031（微型接收器），要求同物理 pnp:usb 父设备下唯一 FF02:0001（Feature 9B）写集合与 FF01:0001（Input 8B）读集合；通过 hid_guard 双帧白名单仅发只读 Feature 查询 00 80 FF 00 00 00 00 00 80（缓存 06 56 <pct>）与回退 00 8B 00 00 00 00 00 00 74（直读 8B <pct>，<=1 视未连接），严禁 Output 写，充电未知；源自社区 PR #1994 (@unmmx) USBPcap 抓包与实机验证（80% 一致），保持 C 级待维护者复验",
+      "reference": "engine/upstream-protocols.md#2026-12-06-morning-triage-wave-1"
+    },
+    {
+      "provider": "acer_okr239",
+      "name": "宏碁 Acer OKR239 无线键鼠套装（A8A6:3353 / 3351 / 3352）",
+      "kinds": [
+        "keyboard",
+        "mouse",
+        "device"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/acer_okr239.py",
+      "matchScope": "精确匹配 A8A6:3353（2.4G 套装接收器）、A8A6:3351（键盘有线）、A8A6:3352（鼠标有线），MI_02 / FF01:0010 唯一集合及运行时 caps 65/65 无编号报告对；经 hid_guard 单帧白名单仅发 65B 只读查询 00 55 30 A5 0B 2E 01 01 01，解析多单元 AA 30 A5 <unit> 01 01 01 <1..100> <chg 0|1> 回复并按角色复用卡片键避免重配对/插线多卡；源自社区 PR #2004 (@200737914-oss) Windows 11 实机验证（鼠标 81%/63% 充电、键盘 100% 充电），保持 C 级待维护者复验",
+      "reference": "engine/upstream-protocols.md#2026-12-06-morning-triage-wave-1"
     }
   ],
   "observedUnsupported": [

@@ -120,11 +120,12 @@ class Span:
 
 @dataclass(frozen=True)
 class Checksum:
-    """Sum modulo 256, or XOR, of bytes[start:end] must equal equals."""
+    """Sum modulo 256, or XOR, of bytes[start:end] must match equals (or equals_any)."""
     start: int
     end: int
     equals: int
     kind: str = "sum"
+    equals_any: Tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -291,7 +292,14 @@ def _checksum(obj, where):
     _check(isinstance(span, list) and len(span) == 2, f"{span_where}: [start, end] expected")
     start = _int(span[0], 0, MAX_REPORT - 1, span_where + "[0]")
     end = _int(span[1], start + 1, MAX_REPORT, span_where + "[1]")
-    return Checksum(start, end, _byte(obj["equals"], where + ".equals"), kind)
+    eq_raw = obj["equals"]
+    if isinstance(eq_raw, list):
+        _check(1 <= len(eq_raw) <= 2, f"{where}.equals: 1..2 hex bytes expected")
+        vals = tuple(_byte(v, f"{where}.equals[{i}]") for i, v in enumerate(eq_raw))
+        _check(len(set(vals)) == len(vals), f"{where}.equals: duplicate byte")
+        return Checksum(start, end, vals[0], kind, vals if len(vals) > 1 else ())
+    val = _byte(eq_raw, where + ".equals")
+    return Checksum(start, end, val, kind)
 
 
 def _variant(obj, where):

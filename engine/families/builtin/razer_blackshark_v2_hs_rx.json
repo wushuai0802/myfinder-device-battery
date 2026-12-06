@@ -32,12 +32,12 @@
         "length": 64,
         "match": [
           {"at": 0, "eq": "02"},
-          {"at": 2, "mask": "E0", "eq": "60"},
+          {"at": 2, "mask": "1F", "eq": "00"},
           {"at": 9, "eq": "80"},
-          {"at": 10, "eq": "21"},
-          {"at": 12, "eq": "01"}
+          {"at": 10, "eq": "21"}
         ],
-        "checksum": {"xor": [0, 63], "equals": "00"},
+        "spans": [{"at": 12, "count": 1, "min": "01", "max": "30"}],
+        "checksum": {"xor": [0, 63], "equals": ["00", "02"]},
         "asleep": [{"at": 13, "eq": "FF"}, {"at": 13, "eq": "00"}],
         "variants": [
           {"when": [{"at": 11, "eq": "01"}], "percent": {"at": 13, "min": 1, "max": 100}},
@@ -49,18 +49,18 @@
       "name": "battery-query",
       "transport": "output",
       "request": "02 00 60 00 00 00 04 00 00 80 21 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 C7 00",
-      "timeoutMs": 500,
-      "maxReads": 8,
+      "timeoutMs": 600,
+      "maxReads": 12,
       "reply": {
         "length": 64,
         "match": [
           {"at": 0, "eq": "02"},
-          {"at": 2, "mask": "E0", "eq": "60"},
+          {"at": 2, "mask": "1F", "eq": "00"},
           {"at": 9, "eq": "80"},
-          {"at": 10, "eq": "21"},
-          {"at": 12, "eq": "01"}
+          {"at": 10, "eq": "21"}
         ],
-        "checksum": {"xor": [0, 63], "equals": "00"},
+        "spans": [{"at": 12, "count": 1, "min": "01", "max": "30"}],
+        "checksum": {"xor": [0, 63], "equals": ["00", "02"]},
         "asleep": [{"at": 13, "eq": "FF"}, {"at": 13, "eq": "00"}],
         "variants": [
           {"when": [{"at": 11, "eq": "01"}], "percent": {"at": 13, "min": 1, "max": 100}},
