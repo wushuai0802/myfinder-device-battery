@@ -35,6 +35,8 @@ _ACTIVE_COOLDOWN_SECONDS = {
     ("razer_blackshark_v2_hs_wired", "battery-query"): 60.0,
 }
 _FORCE_UNLOCK_MIN_SECONDS = 30.0
+_PRELUDE_COOLDOWN_SECONDS = 120.0
+_PRELUDE_FORCE_MIN_SECONDS = 15.0
 
 
 class FamiliesProvider(Provider):
@@ -50,6 +52,7 @@ class FamiliesProvider(Provider):
         self._active_cooldown = {}
         self._cooldown_status = {}
         self._force_unlock_at = {}
+        self._prelude_cooldown = {}
         self._force_poll = False
 
     def _inventory(self):
@@ -81,6 +84,8 @@ class FamiliesProvider(Provider):
             self._cooldown_status.pop(key, None)
         for key in [k for k in self._force_unlock_at if k[1] not in present_units]:
             self._force_unlock_at.pop(key, None)
+        for key in [k for k in self._prelude_cooldown if k[1] not in present_units]:
+            self._prelude_cooldown.pop(key, None)
         result = []
         for physical, infos in groups.items():
             chosen, notes = families.select(infos)
@@ -170,7 +175,18 @@ class FamiliesProvider(Provider):
                     # all honor the minimum interval.
                     self._active_cooldown[(family.id, unit, name)] = now
                 kwargs = {"clock": self._clock} if self._clock else {}
-                outcome = runner.run(dev, family, reads[name], **kwargs)
+                read_obj = reads[name]
+                if read_obj.prelude:
+                    last_prelude = self._prelude_cooldown.get((family.id, unit, name))
+                    min_gap = _PRELUDE_FORCE_MIN_SECONDS if force else _PRELUDE_COOLDOWN_SECONDS
+                    allow_prelude = last_prelude is None or (now - last_prelude) >= min_gap
+                    kwargs["allow_prelude"] = allow_prelude
+                outcome = runner.run(dev, family, read_obj, **kwargs)
+                if read_obj.prelude:
+                    if outcome.kind == "reading":
+                        self._prelude_cooldown.pop((family.id, unit, name), None)
+                    elif outcome.kind in ("asleep", "anomaly") and kwargs.get("allow_prelude", True):
+                        self._prelude_cooldown[(family.id, unit, name)] = now
                 self.memory.record(family.id, unit, name, outcome.kind)
                 self._diag.append(f"{family.id}.{name}: {outcome.kind}" + (f" ({outcome.note})" if outcome.note else ""))
                 if outcome.kind == "reading":

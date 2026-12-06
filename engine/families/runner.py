@@ -191,12 +191,72 @@ def _exchange(dev, family: Family, read: Read, request: bytes, accept, clock):
     return result, True
 
 
-def run(dev, family: Family, read: Read, clock=time.monotonic) -> Outcome:
+def _drain(dev, family: Family, budget: int = 8) -> None:
+    """Drop stale input frames left behind by a warm-up write."""
+    if family.input_report is None:
+        return
+    length = family.input_report.length - (family.input_report.report_id == 0)
+    for _ in range(budget):
+        if not dev.read(length, 30):
+            return
+
+
+def _send_prelude(dev, family: Family, read: Read) -> bool:
+    """Write the warm-up frames; False when this transport cannot carry them."""
+    if read.transport == "output":
+        if family.output_report is None:
+            return False
+        for item in read.prelude:
+            padded = _padded(item, family.output_report.length)
+            if dev.write(list(padded)) != len(padded):
+                return False
+        return True
+    if read.transport == "feature":
+        if family.feature_report is None:
+            return False
+        for item in read.prelude:
+            padded = _padded(item, family.feature_report.length)
+            if dev.send_feature_report(list(padded)) != len(padded):
+                return False
+        return True
+    return False
+
+
+def _wake_and_retry(dev, family: Family, read: Read, outcome: Outcome, ask, sleep=None):
+    """Send documented warm-up frames once only when a read explicitly replies asleep."""
+    if outcome.kind != "asleep" or not read.prelude or read.gate is not None:
+        return outcome
+    if not _send_prelude(dev, family, read):
+        return outcome
+    if read.prelude_delay_ms:
+        (time.sleep if sleep is None else sleep)(read.prelude_delay_ms / 1000.0)
+    if read.transport == "output":
+        _drain(dev, family)
+    again, sent = ask()
+    if not sent:
+        return outcome
+    if again is not None and again.kind in ("reading", "anomaly"):
+        return again
+    return outcome
+
+
+def run(
+    dev,
+    family: Family,
+    read: Read,
+    clock=time.monotonic,
+    sleep=None,
+    allow_prelude: bool = True,
+) -> Outcome:
     try:
+        def take(frame):
+            outcome = parse(read.reply, frame)
+            return outcome, outcome.kind in ("reading", "asleep")
+
+        def ask():
+            return _exchange(dev, family, read, read.request, take, clock)
+
         if read.transport == "listen":
-            def take(frame):
-                outcome = parse(read.reply, frame)
-                return outcome, outcome.kind in ("reading", "asleep")
             return _read_inputs(dev, family, read, clock, b"", take) or Outcome("silent", note="no report within deadline")
         if read.gate is not None:
             def gate_answer(frame):
@@ -209,13 +269,13 @@ def run(dev, family: Family, read: Read, clock=time.monotonic) -> Outcome:
                 return Outcome("asleep", note="gate: device offline")
             if answer is not True:
                 return Outcome("silent", note="gate unanswered; read not sent")
-        def take(frame):
-            outcome = parse(read.reply, frame)
-            return outcome, outcome.kind in ("reading", "asleep")
-        outcome, sent = _exchange(dev, family, read, read.request, take, clock)
+        outcome, sent = ask()
         if not sent:
             return Outcome("anomaly", note="short write")
-        return outcome or Outcome("silent", note="no reply within deadline")
+        first = outcome or Outcome("silent", note="no reply within deadline")
+        if not allow_prelude:
+            return first
+        return _wake_and_retry(dev, family, read, first, ask, sleep)
     except (OSError, ValueError):
         # Backend text can carry device paths; keep only the category.
         return Outcome("anomaly", note="I/O error")

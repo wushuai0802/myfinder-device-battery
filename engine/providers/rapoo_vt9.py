@@ -39,9 +39,10 @@ VID = 0x24AE
 PIDS = {
     0x1200: "Rapoo VT9 Air",
     0x1205: "Rapoo VT9 PRO",
-    0x1214: "Rapoo VT9",
+    0x1214: "Rapoo Wireless Mouse",
     0x1221: "Rapoo VT9 PRO Dual 8K",
-    0x1244: "Rapoo VT9",
+    0x1244: "Rapoo Wireless Mouse",
+    0x185A: "Rapoo VT9 PRO",
     0x4405: "Rapoo VT9 PRO",
     0x1601: "Rapoo VT9 PRO",
 }
@@ -50,7 +51,13 @@ FEATURE_ID = 0x2A
 MIN_FEATURE_LEN = 10
 
 INPUT_COLLECTION = (0xFF00, 0x000E)
-PASSIVE_ONLY_COLLECTIONS = {0x1601: (0xFF00, 0x0002)}
+PASSIVE_ONLY_COLLECTIONS = {
+    0x1200: (0xFF00, 0x0002),
+    0x1214: (0xFF00, 0x0002),
+    0x1244: (0xFF00, 0x0002),
+    0x1601: (0xFF00, 0x0002),
+    0x185A: (0xFF00, 0x0002),
+}
 INPUT_ID = 0xBB
 MIN_INPUT_LEN = 7
 

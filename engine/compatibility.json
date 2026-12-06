@@ -786,13 +786,13 @@
     },
     {
       "provider": "rapoo_vt9",
-      "name": "雷柏 VT9 / VT9 PRO / VT9 Air 无线鼠标",
+      "name": "雷柏 VT9 / VT9 PRO / VT3 PRO MAX 无线鼠标",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/rapoo_vt9.py",
-      "matchScope": "仅24AE:1221（VT9 PRO双8K 2.4G）、24AE:1205（VT9 PRO 2.4G）、24AE:4405（VT9 PRO 有线）与24AE:1601（VT9 PRO 2.4G），须匹配USB父设备与HID路径且无歧义；1221/1205/4405主通道为唯一FF0B:0104集合（经描述符证明Feature 0x2A不少于10字节且GET_FEATURE返回等长）读取raw[9]电量，无有效读数时回退唯一FF00:000E集合（经描述符证明Input BB不少于7字节）被动接收BB B0...01/02 <0..100>；1601仅纯被动监听唯一证明包含Input BB（7字节）的FF00:0002集合（#1172实机抓包96%印证官方A HUB，不打开FF00:0002 0xBC / FF00:000E / FF0B:0104，任一同族兄弟未证明均拒绝打开）；全程纯只读零写入，绝不发送0xBA控制包，充电始终未知；不扩展至185A/1849等未验证PID，不开放DPI",
+      "matchScope": "仅24AE:1221（VT9 PRO双8K 2.4G）、24AE:1205（VT9 PRO 2.4G）、24AE:4405（VT9 PRO 有线）与纯被动接收器24AE:1601/185A/1200/1214/1244（VT9/VT9 PRO/VT9 Air/VT3 PRO MAX 等，须匹配USB父设备与HID路径且无歧义）；1221/1205/4405主通道为唯一FF0B:0104集合（经描述符证明Feature 0x2A不少于10字节且GET_FEATURE返回等长）读取raw[9]电量，无有效读数时回退唯一FF00:000E集合（经描述符证明Input BB不少于7字节）被动接收BB B0...01/02 <0..100>；1601/185A/1200/1214/1244仅纯被动监听唯一证明包含Input BB（7字节）的FF00:0002集合（#1172/#2117/#2113，绝不查询FF0B:0104 Feature 0x2A以避免卡固定值，亦不打开0xBC或FF00:000E，任一同族兄弟未证明均拒绝打开）；全程纯只读零写入，绝不发送0xBA控制包，充电始终未知；不扩展至1849等未验证PID，不开放DPI",
       "reference": "engine/upstream-protocols.md#rapoo-vt9-pro-read-only-statusnotification-24ae1221-1205-4405-1601"
     },
     {

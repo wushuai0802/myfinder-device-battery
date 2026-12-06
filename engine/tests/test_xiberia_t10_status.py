@@ -161,13 +161,19 @@ class T10StatusTests(unittest.TestCase):
             ("header", wrong_header, "rejected"),
             ("legacy reply", frame("55 65 00 64"), "rejected"),
         )
+        prelude_request = bytes.fromhex("55 AA 55 AA 55").ljust(64, b"\0")
         for label, reply, kind in cases:
             with self.subTest(case=label):
                 self.assertEqual(runner.parse(self.status.reply, reply).kind, kind)
                 dev = FakeDevice([reply, [], frame("55 65 00 64")])
-                statuses, _ = poll([t10_collection()], dev)
+                with patch.object(runner.time, "sleep"):
+                    statuses, _ = poll([t10_collection()], dev)
                 self.assertEqual(statuses, [])
-                self.assertEqual(dev.writes, [STATUS_REQUEST])
+                self.assertNotIn(LEGACY_REQUEST, dev.writes)
+                if kind == "asleep":
+                    self.assertEqual(dev.writes, [STATUS_REQUEST, prelude_request, STATUS_REQUEST])
+                else:
+                    self.assertEqual(dev.writes, [STATUS_REQUEST])
 
     def test_echoes_are_not_fresh_status(self):
         dev = FakeDevice([list(STATUS_REQUEST), [], frame("55 65 00 64")])
