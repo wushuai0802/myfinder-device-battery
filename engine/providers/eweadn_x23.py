@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
+import re
 import time
 
 try:
@@ -33,6 +34,10 @@ PRODUCTS = {
 }
 USB_PARENT = "pnp:usb\\vid_04f3&pid_026f\\"
 HID_PATH = "\\\\?\\hid#vid_04f3&pid_026f&mi_01&col04#"
+PRODUCT_HID_PATH_RE = re.compile(
+    r"^\\\\\?\\hid#vid_04f3&pid_026f&mi_01&col[0-9a-f]{2}#.+",
+    re.I | re.ASCII,
+)
 GENERIC_HID_PATH = "\\\\?\\hid#vid_04f3&pid_026f&mi_01&col"
 WINDOWS_LENGTH = 32
 READ_WINDOW_MS = 1200
@@ -54,7 +59,7 @@ def matches_collection(info):
         return False
     lowered = path.lower()
     if product == PRODUCT:
-        return lowered.startswith(HID_PATH) and len(path) > len(HID_PATH)
+        return PRODUCT_HID_PATH_RE.match(lowered) is not None
     if product == GENERIC_PRODUCT:
         return lowered.startswith(GENERIC_HID_PATH) and len(path) > len(GENERIC_HID_PATH)
     return False
@@ -103,19 +108,42 @@ class EweadnX23Provider(Provider):
 
     def _pick(self, infos):
         matches = [info for info in infos if matches_collection(info)]
-        if matches and all(info.get("product_string") == GENERIC_PRODUCT for info in matches):
-            # Shared 04F3:026F receivers (e.g. LEOBOG GM5 Pro #1817) expose two
-            # 000A:0000 collections on MI_01; select strictly the unique collection
-            # whose runtime descriptor proves Input Report ID 0x04 (32 bytes).
-            proven_id4 = [info for info in matches if report_id(info) == 4]
-            if len(proven_id4) == 1:
-                matches = proven_id4
-            elif len(proven_id4) > 1:
-                self._diag.append("X23 Pro MI_01 Col04 000A:0000 missing or ambiguous; not opened")
-                return None
-            elif len(matches) != 1:
-                self._diag.append("X23 Pro 32-byte input report unproven; not opened")
-                return None
+        if len(matches) > 1:
+            if all(info.get("product_string") == GENERIC_PRODUCT for info in matches):
+                # Shared 04F3:026F receivers (e.g. LEOBOG GM5 Pro #1817) expose two
+                # 000A:0000 collections on MI_01; select strictly the unique collection
+                # whose runtime descriptor proves Input Report ID 0x04 (32 bytes).
+                proven = [info for info in matches if report_id(info) == 4]
+                if len(proven) == 1:
+                    matches = proven
+                elif len(proven) > 1:
+                    self._diag.append("X23 Pro MI_01 Col04 000A:0000 missing or ambiguous; not opened")
+                    return None
+                else:
+                    self._diag.append("X23 Pro 32-byte input report unproven; not opened")
+                    return None
+            elif (all(info.get("product_string") == PRODUCT for info in matches)
+                  and len({info.get("physical_id") for info in matches}) == 1):
+                # Prefer legacy Col04 when it is an input-capable collection; when
+                # Col04 is explicitly feature-only (input_report_length == 0, as seen
+                # in #2018/#2020 where the 32B input report lives on Col03), narrow to
+                # the remaining input-capable collections and still fail closed on ambiguity.
+                def _is_col04(info):
+                    raw_path = info.get("path")
+                    text = raw_path.decode("utf-8", errors="replace") if isinstance(raw_path, bytes) else str(raw_path or "")
+                    return text.lower().startswith(HID_PATH)
+
+                def _has_input(info):
+                    length = info.get("input_report_length")
+                    return type(length) is int and length > 0
+
+                col04_in = [info for info in matches if _is_col04(info) and _has_input(info)]
+                if col04_in:
+                    matches = col04_in
+                else:
+                    input_capable = [info for info in matches if _has_input(info)]
+                    if input_capable:
+                        matches = input_capable
         if len(matches) != 1:
             self._diag.append("X23 Pro MI_01 Col04 000A:0000 missing or ambiguous; not opened")
             return None

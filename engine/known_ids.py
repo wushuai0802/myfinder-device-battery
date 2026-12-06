@@ -110,6 +110,7 @@ TABLES = {
     "sony_inzone_h9": ("PIDS",),
     "bloody_r72pro": ("PIDS",),
     "acer_okr239": ("PIDS",),
+    "machenike_l7mix": ("PIDS",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2"}
 # Receiver IDs shared by unrelated device models.

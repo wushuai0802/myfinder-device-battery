@@ -238,6 +238,7 @@ EWEADN_FREQ_C_PRODUCTS = frozenset({
     "eweadn a6", "eweadn e11", "eweadn e11 pro",
     "eweadn e7", "eweadn e7 pro", "eweadn g2se a",
     "eweadn s2", "eweadn s9se", "s7 plus",
+    "v3pro 2.4g",
 })
 
 # The first-generation A5 Pro Max: a third exchange on vendor id 0x2023 (see the module

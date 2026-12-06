@@ -31,7 +31,10 @@ class HyperXStingerCoreEngineTests(unittest.TestCase):
         }
         self.assertEqual(
             indexed,
-            {(0x03F0, 0x0A8E), (0x03F0, 0x0A93), (0x0951, 0x170B), (0x0951, 0x173F), (0x0951, 0x1740)},
+            {
+                (0x03F0, 0x0A8E), (0x03F0, 0x0A93), (0x03F0, 0x0B93),
+                (0x0951, 0x170B), (0x0951, 0x1713), (0x0951, 0x173F), (0x0951, 0x1740),
+            },
         )
 
     def test_server_catalog_includes_stinger_core_and_vgn_ry_ms_wired(self):

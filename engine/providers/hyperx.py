@@ -49,10 +49,11 @@ REPLY_LEN = 20
 PIDS = {
     0x0696: "HyperX Cloud II Wireless",
     0x018B: "HyperX Cloud II Wireless",
+    0x0C8C: "HyperX Cloud Flight (PlayStation)",
     0x0D93: "HyperX Cloud Stinger 2 Wireless",
 }
-RATE_GATED_PIDS = frozenset({0x0D93})
-SHORT_REQUEST_PIDS = frozenset({0x0D93})
+RATE_GATED_PIDS = frozenset({0x0C8C, 0x0D93})
+SHORT_REQUEST_PIDS = frozenset({0x0C8C, 0x0D93})
 SHORT_REQUEST_LEN = 20
 DEFAULT_REQUEST_LEN = 52
 

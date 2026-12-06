@@ -201,7 +201,7 @@ class DareuTests(unittest.TestCase):
         self.assertFalse(any("error" in line or "failed" in line for line in provider.diagnostics()))
 
     def test_wrong_identity_collection_and_ambiguous_paths_never_open(self):
-        changes = [dict(product_id=pid) for pid in (0x1090, 0x1073, 0x1075)]
+        changes = [dict(product_id=pid) for pid in (0x10FF, 0x1073, 0x1075)]
         changes += [dict(vendor_id=0x3554), dict(usage=1), dict(path=b""),
                     dict(physical_id="collection:unknown")]
         changes += [dict(usage_page=page) for page in (1, 0xFF01, 0xFF04, 0xFF05)]
@@ -280,11 +280,13 @@ class DareuTests(unittest.TestCase):
         self.assertEqual(server.PROVIDER_VIDS["dareu"], (0x260D,))
         self.assertNotIn("dareu", server.DPI_PROVIDERS)
         self.assertEqual(server.recognized_candidate_count("dareu", [entry()]), 1)
-        self.assertEqual(server.recognized_candidate_count("dareu", [entry(product_id=0x1090)]), 0)
+        self.assertEqual(server.recognized_candidate_count("dareu", [entry(product_id=0x10FF)]), 0)
         index = build_index()
         rows = [row for row in index["devices"] if row["provider"] == "dareu"]
-        self.assertEqual([(row["vendorId"], row["productId"], row["name"], row["kind"]) for row in rows],
-                         [(0x260D, 0x1074, "Dareu EM901", "mouse")])
+        self.assertEqual({(row["vendorId"], row["productId"], row["name"], row["kind"]) for row in rows},
+                         {(0x260D, 0x1074, "Dareu EM901", "mouse"),
+                          (0x260D, 0x1090, "Dareu EM901X (wired)", "mouse"),
+                          (0x260D, 0x1125, "Sharkoon Skiller SGM50W", "mouse")})
         self.assertNotIn("dareu", index["unparsed"])
         reader, = [row for row in load_catalog()["readers"] if row["provider"] == "dareu"]
         self.assertEqual((reader["verificationLevel"], reader["kinds"]), ("C", ["mouse"]))

@@ -14,7 +14,9 @@
     "evidence": "1A2C:8FFF FF02:0002 unnumbered 65B in/out (64B payload after hidapi strips report ID 00): read-only query 00 AA 55 CC 33 0E returns AA 55 CC 33 <0E|FD> <percent@5> (1..100, 00 asleep). Charging semantics at byte 6 unconfirmed -> charging omitted. Grade C pending broader MyFinder user validation."
   },
   "devices": [
-    {"vendorId": "1A2C", "productId": "8FFF", "name": "2.4G 无线键盘（1A2C:8FFF）"}
+    {"vendorId": "1A2C", "productId": "8FFF", "name": "2.4G 无线键盘（1A2C:8FFF）"},
+    {"vendorId": "1A2C", "productId": "A034", "name": "Attack Shark X98"},
+    {"vendorId": "1A2C", "productId": "A036", "name": "AJAZZ AK820 Max Plus"}
   ],
   "collections": [{"usagePage": "FF02", "usage": "0002"}],
   "reports": {

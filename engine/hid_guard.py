@@ -436,6 +436,13 @@ _BLOODY_R72PRO_ALLOWED_FEATURES: FrozenSet[bytes] = frozenset({
     bytes((0x00, 0x8B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x74)),
 })
 _BLOODY_R72PRO_FORBID_WRITE = _forbid_output_write("Bloody R72 Pro")
+_MACHENIKE_L7MIX_FORBID_WRITE = _forbid_output_write("Machenike L7 Mix")
+
+
+def _machenike_l7mix_feature_validator(frame: bytes) -> Optional[str]:
+    if not 21 <= len(frame) <= 65 or frame[0] != 0x51 or frame[1] != 0x06 or any(frame[2:]):
+        return "Machenike L7 Mix non-battery Feature command forbidden (allowlist: 21..65B 51 06 00...)"
+    return None
 
 
 def _acer_okr239_write_validator(frame: bytes) -> Optional[str]:
@@ -662,6 +669,16 @@ def policy_for(
             allow_any_path=allow_any,
             write_validator=_BLOODY_R72PRO_FORBID_WRITE,
             feature_validator=_bloody_r72pro_feature_validator,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "machenike_l7mix":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_MACHENIKE_L7MIX_FORBID_WRITE,
+            feature_validator=_machenike_l7mix_feature_validator,
             max_writes_per_scope=max_writes_per_scope,
         )
     known = _known_registered_providers()
