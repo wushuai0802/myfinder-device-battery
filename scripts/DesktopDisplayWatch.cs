@@ -59,6 +59,23 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
         [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, uint processId);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr hProcess, uint flags, StringBuilder exeName, ref uint size);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr hObject);
+        const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        static readonly object FlyoutPidCacheGate = new object();
+        static readonly System.Collections.Generic.Dictionary<uint, long> FlyoutPidCache = new System.Collections.Generic.Dictionary<uint, long>();
+        static readonly string SystemWindowsRoot = ResolveWindowsRoot();
+
+        static string ResolveWindowsRoot() {
+            try {
+                string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+                if (!String.IsNullOrWhiteSpace(win)) return win.TrimEnd('\\') + "\\";
+            } catch (Exception) {
+                return null;
+            }
+            return null;
+        }
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int maxCount);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
         [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
@@ -114,6 +131,12 @@ namespace AtkBatteryTray {
                 IsShellFlyoutClassName(className) || className == "MultitaskingViewFrame";
         }
 
+        internal static bool IsTaskbarClassName(string className) {
+            if (String.IsNullOrEmpty(className)) return false;
+            return String.Equals(className, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(className, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static bool IsShellFlyoutClassName(string className) {
             if (String.IsNullOrEmpty(className)) return false;
             return className == "Windows.UI.Core.CoreWindow" ||
@@ -125,15 +148,80 @@ namespace AtkBatteryTray {
                 className == "Shell_InputSwitchDismissOverlayWindow";
         }
 
+        internal static bool IsShellFlyoutProcessName(string processName) {
+            if (String.IsNullOrEmpty(processName)) return false;
+            return String.Equals(processName, "ShellExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(processName, "ShellHost.exe", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(processName, "StartMenuExperienceHost.exe", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(processName, "SearchHost.exe", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static bool IsShellFlyoutProcess(IntPtr hwnd) {
+            if (hwnd == IntPtr.Zero) return false;
+            uint pid = 0;
+            GetWindowThreadProcessId(hwnd, out pid);
+            if (pid == 0 || (int)pid == OwnProcessId) return false;
+            long nowTicks = DateTime.UtcNow.Ticks;
+            lock (FlyoutPidCacheGate) {
+                long cached;
+                if (FlyoutPidCache.TryGetValue(pid, out cached)) {
+                    long ageTicks = nowTicks - Math.Abs(cached);
+                    if (ageTicks >= 0 && ageTicks < TimeSpan.TicksPerSecond * 3) {
+                        return cached > 0;
+                    }
+                }
+            }
+            bool matched = false;
+            IntPtr hProc = IntPtr.Zero;
+            try {
+                hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                if (hProc != IntPtr.Zero) {
+                    var sb = new StringBuilder(1024);
+                    uint size = (uint)sb.Capacity;
+                    if (QueryFullProcessImageName(hProc, 0, sb, ref size) && size > 0) {
+                        string fullPath = sb.ToString(0, (int)size);
+                        int slash = fullPath.LastIndexOf('\\');
+                        string fileName = slash >= 0 ? fullPath.Substring(slash + 1) : fullPath;
+                        bool inWindowsDir = String.IsNullOrEmpty(SystemWindowsRoot) || fullPath.StartsWith(SystemWindowsRoot, StringComparison.OrdinalIgnoreCase);
+                        matched = inWindowsDir && IsShellFlyoutProcessName(fileName);
+                    }
+                }
+            } catch (Exception) {
+                matched = false;
+            } finally {
+                if (hProc != IntPtr.Zero) CloseHandle(hProc);
+            }
+            lock (FlyoutPidCacheGate) {
+                if (FlyoutPidCache.Count >= 64) FlyoutPidCache.Clear();
+                FlyoutPidCache[pid] = matched ? nowTicks : -nowTicks;
+            }
+            return matched;
+        }
+
+        internal static bool IsTaskbarForeground() {
+            IntPtr fg = GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            var cls = new StringBuilder(128);
+            if (GetClassName(fg, cls, cls.Capacity) > 0 && IsTaskbarClassName(cls.ToString())) return true;
+            IntPtr rootOwner = GetAncestor(fg, GA_ROOTOWNER);
+            if (rootOwner != IntPtr.Zero && rootOwner != fg) {
+                cls.Length = 0;
+                if (GetClassName(rootOwner, cls, cls.Capacity) > 0 && IsTaskbarClassName(cls.ToString())) return true;
+            }
+            return false;
+        }
+
         internal static bool IsShellFlyoutForeground() {
             IntPtr fg = GetForegroundWindow();
             if (fg == IntPtr.Zero) return false;
             var cls = new StringBuilder(128);
             if (GetClassName(fg, cls, cls.Capacity) > 0 && IsShellFlyoutClassName(cls.ToString())) return true;
+            if (IsShellFlyoutProcess(fg)) return true;
             IntPtr rootOwner = GetAncestor(fg, GA_ROOTOWNER);
             if (rootOwner != IntPtr.Zero && rootOwner != fg) {
                 cls.Length = 0;
                 if (GetClassName(rootOwner, cls, cls.Capacity) > 0 && IsShellFlyoutClassName(cls.ToString())) return true;
+                if (IsShellFlyoutProcess(rootOwner)) return true;
             }
             return false;
         }
@@ -208,7 +296,7 @@ namespace AtkBatteryTray {
             if (snap.IsOwnProcess) return snap;
 
             var cls = new StringBuilder(128);
-            if (GetClassName(fg, cls, cls.Capacity) > 0 && IsShellClassName(cls.ToString())) {
+            if ((GetClassName(fg, cls, cls.Capacity) > 0 && IsShellClassName(cls.ToString())) || IsShellFlyoutProcess(fg)) {
                 snap.IsShellOrDesktop = true;
                 return snap;
             }

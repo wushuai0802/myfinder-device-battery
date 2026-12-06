@@ -2150,13 +2150,47 @@ static class ControlCenterTests {
                 string dataTemplate = Path.Combine(DeviceSettings.DataDirectory, "lang", "custom-template.lang");
                 Check(File.Exists(dataTemplate), "clicking ExportLanguageTemplateButton writes custom-template.lang into DataDirectory\\lang");
 
-                // Custom icon persistence + DeviceSettings round-trip
+                // #1912: Settings page exposes header CheckUpdate quick button and unified "包含测试版更新" toggle
+                var headerUpdateBtn = FindByName(form, "SettingsHeaderCheckUpdateButton");
+                var includeBetaToggle = FindByName(form, "IncludeBetaUpdatesToggle") as ControlCenterToggle;
+                var includeBetaRow = FindByName(form, "IncludeBetaUpdatesRow");
+                Check(headerUpdateBtn != null && headerUpdateBtn.Visible, "#1912: Settings page exposes top-level SettingsHeaderCheckUpdateButton without scrolling");
+                Check(includeBetaToggle != null && includeBetaRow != null, "#1912: Settings page exposes IncludeBetaUpdatesToggle row");
+
+                // #2006: ImportIconForDevice persists clean 64x64 PNG inside DataDirectory\custom-icons\ so icon survives source deletion & full app restart
+                string tempSourcePng = Path.Combine(c1Dir, "temp-download-source.png");
+                File.Copy(pngPath, tempSourcePng, true);
+                string managedIconPath, importErr;
+                Check(CustomDeviceIconStore.ImportIconForDevice("device-11223344556677889900aabb", tempSourcePng, out managedIconPath, out importErr) && importErr == null, "#2006: ImportIconForDevice imports valid PNG into managed local store");
+                Check(CustomDeviceIconStore.IsManagedIconPath(managedIconPath) && File.Exists(managedIconPath), "#2006: imported icon resides in managed custom-icons directory");
+                File.Delete(tempSourcePng);
+
                 var cfg = DeviceSettings.Current.Clone();
                 cfg.SetDeviceCustomIcon("native:mouse", pngPath);
+                cfg.SetDeviceCustomIcon("device-11223344556677889900aabb", managedIconPath);
                 cfg.Language = "en-US";
                 DeviceSettings.SaveConfiguration(cfg);
                 Check(DeviceSettings.Current.CustomIconForDevice("mouse") == Path.GetFullPath(pngPath), "DeviceCustomIcons normalizes native:mouse key and persists");
                 Check(DeviceSettings.Current.Language == "en-US", "Language setting persists cleanly");
+
+                // Simulate full software restart: clear in-memory DeviceSettings & icon cache, reload from disk
+                typeof(DeviceSettings).GetField("current", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, null);
+                CustomDeviceIconStore.ClearCache();
+                Check(!DeviceSettings.UsingDefaults, "#2006: simulated restart reloads settings cleanly without falling back to defaults");
+                Check(DeviceSettings.Current.CustomIconForDevice("device-11223344556677889900aabb") == managedIconPath, "#2006: custom icon mapping survives full restart from disk");
+                using (var restartCanvas = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+                using (var rg = Graphics.FromImage(restartCanvas)) {
+                    rg.Clear(Color.Transparent);
+                    Check(CustomDeviceIconStore.TryDrawCustomIcon(rg, "device-11223344556677889900aabb", new RectangleF(4, 4, 24, 24)), "#2006: imported custom icon draws after restart even after original source file was deleted");
+                    Check(restartCanvas.GetPixel(16, 16).A > 200, "#2006: imported custom icon renders visible pixels after restart");
+                }
+
+                // Cleanup unreferenced managed icon on reset
+                var resetCfg = DeviceSettings.Current.Clone();
+                resetCfg.SetDeviceCustomIcon("device-11223344556677889900aabb", null);
+                DeviceSettings.SaveConfiguration(resetCfg);
+                CustomDeviceIconStore.DeleteManagedIconIfUnreferenced(managedIconPath, DeviceSettings.Current);
+                Check(!File.Exists(managedIconPath), "#2006: DeleteManagedIconIfUnreferenced removes orphaned managed icon file on reset");
 
                 form.Close();
                 Application.DoEvents();

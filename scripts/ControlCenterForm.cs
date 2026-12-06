@@ -201,7 +201,7 @@ namespace AtkBatteryTray {
             new ControlCenterSearchSettingItem { Title = "音频输出与麦克风快捷键", Subtitle = "设置 · 扬声器/耳机切换与麦克风静音热键", Keywords = "音频 扬声器 耳机 麦克风 静音 快捷键 热键 混音 audio speaker mic hotkey yp", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换", Subtitle = "设置 · 在托盘和小组件直接切换鼠标 DPI", Keywords = "dpi 灵敏度 档位 鼠标切换", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "记住上次电量与刷新频率", Subtitle = "设置 · 休眠缓存显示与后台轮询秒数", Keywords = "记住 缓存 休眠 离线 刷新 轮询 间隔 cache remember interval", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "检查更新与网盘下载", Subtitle = "设置 · GitHub 更新通道与 UC/夸克/百度网盘", Keywords = "更新 版本 测试版 beta 正式版 网盘 夸克 百度 uc update download gx", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "检查更新与包含测试版更新", Subtitle = "设置 · 在线检查更新、开启包含测试版更新与网盘下载", Keywords = "更新 版本 测试版 beta 包含测试版更新 提醒测试版更新 检查更新 正式版 网盘 夸克 百度 uc update download gx", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "托盘弹窗布局与字号", Subtitle = "外观 · 紧凑/网格布局与大字号辅助模式", Keywords = "布局 紧凑 网格 列表 字号 大字体 layout grid font", Page = ControlCenterPage.Appearance },
             new ControlCenterSearchSettingItem { Title = "设备总览与电量续航趋势", Subtitle = "设备 · 24 小时 / 7 天曲线与设备改名", Keywords = "设备 电量 趋势 续航 改名 名称 鼠标 键盘 耳机 手柄 device sb", Page = ControlCenterPage.Devices },
             new ControlCenterSearchSettingItem { Title = "诊断日志与外设适配资料导出", Subtitle = "诊断与反馈 · 脱敏 HID 报告与读取器健康状态", Keywords = "诊断 日志 导出 hid 适配资料 读取器 diagnostics zd", Page = ControlCenterPage.Diagnostics },
@@ -4866,7 +4866,7 @@ namespace AtkBatteryTray {
             return btn;
         }
 
-        void UpdatePreference(Action<AudioBindings> mutate, bool refreshAudio = false, bool refreshTheme = false) {
+        bool UpdatePreference(Action<AudioBindings> mutate, bool refreshAudio = false, bool refreshTheme = false) {
             var pref = DeviceSettings.Current;
             mutate(pref);
             try {
@@ -4874,8 +4874,10 @@ namespace AtkBatteryTray {
                 owner.ConfigurationChanged(refreshAudio);
                 if (refreshTheme) RefreshTheme();
                 else RebuildCurrentPage();
+                return true;
             } catch (Exception ex) {
                 ShowNotice("设置未保存：" + ex.Message);
+                return false;
             }
         }
 
@@ -5725,6 +5727,7 @@ namespace AtkBatteryTray {
             }
 
             pickerMenu.Items.Add(new ToolStripSeparator());
+            string existingCustomIcon = DeviceSettings.Current.CustomIconForDevice(item.Key);
             var pickIconItem = new ToolStripMenuItem(Localization.T("menu.custom_icon.pick", "自定义图标 (.ico / .png)…"));
             pickIconItem.Click += delegate {
                 using (var dlg = new OpenFileDialog()) {
@@ -5733,25 +5736,31 @@ namespace AtkBatteryTray {
                     dlg.CheckFileExists = true;
                     dlg.Multiselect = false;
                     if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                    string iconErr;
-                    if (!CustomDeviceIconStore.ValidateIconFile(dlg.FileName, out iconErr)) {
+                    string managedPath, iconErr;
+                    if (!CustomDeviceIconStore.ImportIconForDevice(item.Key, dlg.FileName, out managedPath, out iconErr)) {
                         ShowNotice(iconErr ?? Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效"));
                         return;
                     }
-                    string chosenPath = CustomDeviceIconStore.NormalizeIconPath(dlg.FileName);
-                    CustomDeviceIconStore.InvalidatePath(chosenPath);
-                    UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomIcon(item.Key, chosenPath); });
-                    ShowNotice(Localization.Format("menu.custom_icon.applied", "已为「{0}」设置自定义图标", item.Name));
+                    string prevIcon = DeviceSettings.Current.CustomIconForDevice(item.Key);
+                    if (UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomIcon(item.Key, managedPath); })) {
+                        if (!String.IsNullOrEmpty(prevIcon) && !String.Equals(prevIcon, managedPath, StringComparison.OrdinalIgnoreCase)) {
+                            CustomDeviceIconStore.DeleteManagedIconIfUnreferenced(prevIcon, DeviceSettings.Current);
+                        }
+                        ShowNotice(Localization.Format("menu.custom_icon.applied", "已为「{0}」设置自定义图标", item.Name));
+                    } else {
+                        CustomDeviceIconStore.DeleteManagedIconIfUnreferenced(managedPath, DeviceSettings.Current);
+                    }
                 }
             };
             pickerMenu.Items.Add(pickIconItem);
-            string existingCustomIcon = DeviceSettings.Current.CustomIconForDevice(item.Key);
             if (!String.IsNullOrEmpty(existingCustomIcon)) {
                 var resetIconItem = new ToolStripMenuItem(Localization.T("menu.custom_icon.reset", "恢复默认图标"));
                 resetIconItem.Click += delegate {
                     CustomDeviceIconStore.InvalidatePath(existingCustomIcon);
-                    UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomIcon(item.Key, null); });
-                    ShowNotice(Localization.Format("menu.custom_icon.reset_done", "已恢复「{0}」的默认图标", item.Name));
+                    if (UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomIcon(item.Key, null); })) {
+                        CustomDeviceIconStore.DeleteManagedIconIfUnreferenced(existingCustomIcon, DeviceSettings.Current);
+                        ShowNotice(Localization.Format("menu.custom_icon.reset_done", "已恢复「{0}」的默认图标", item.Name));
+                    }
                 };
                 pickerMenu.Items.Add(resetIconItem);
             }
@@ -7902,9 +7911,19 @@ namespace AtkBatteryTray {
 
         // ==================== PAGE 6: SETTINGS ====================
         Control BuildSettingsPage() {
+            var headerCheckUpdateBtn = CreateActionButton(owner.UpdateAvailable ? "查看新版本" : "检查更新", delegate {
+                if (owner.UpdateAvailable) {
+                    owner.OpenUpdate();
+                } else {
+                    owner.CheckUpdates();
+                    ShowNotice("正在检查软件更新…");
+                }
+            }, false, owner.UpdateAvailable);
+            headerCheckUpdateBtn.Name = "SettingsHeaderCheckUpdateButton";
             var root = CreatePageRoot(
                 Localization.T("settings.title", "设置"),
-                Localization.T("settings.subtitle", "管理后台同步节奏、自动识别与更新策略，以及本机只读开放接口"));
+                Localization.T("settings.subtitle", "管理后台同步节奏、自动识别与更新策略，以及本机只读开放接口"),
+                headerCheckUpdateBtn);
             var pref = DeviceSettings.Current;
 
             // Group 1: General & Devices
@@ -8244,8 +8263,11 @@ namespace AtkBatteryTray {
             extRows.Add(CreateSettingRow("托盘图标显示更新角标", null, badgeToggle, true));
 
             var betaToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.IncludeBetaUpdates };
+            betaToggle.Name = "IncludeBetaUpdatesToggle";
             betaToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.IncludeBetaUpdates = betaToggle.Checked; }); };
-            extRows.Add(CreateSettingRow("提醒测试版更新", "接收 1.4 测试版新设备与功能更新通知", betaToggle, true));
+            var betaRow = CreateSettingRow("包含测试版更新", "开启后「检查更新」会包含 1.4 测试版（Beta）新设备与功能更新", betaToggle, true);
+            betaRow.Name = "IncludeBetaUpdatesRow";
+            extRows.Add(betaRow);
 
             string currentInstallDir = owner.CurrentInstallDirectory ?? "";
             bool stableInstall = owner.IsStableInstalled;

@@ -23,6 +23,26 @@ namespace AtkBatteryTray {
         static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
         [DllImport("kernel32.dll")]
         static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern uint GetFinalPathNameByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle hFile, System.Text.StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
+        const uint FILE_NAME_NORMALIZED = 0x0;
+
+        static bool IsOpenedHandleLocalNonNetwork(Microsoft.Win32.SafeHandles.SafeFileHandle handle) {
+            if (handle == null || handle.IsInvalid) return false;
+            try {
+                var sb = new System.Text.StringBuilder(512);
+                uint len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
+                if (len == 0 || len >= sb.Capacity) return false;
+                string finalPath = sb.ToString(0, (int)len);
+                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return false;
+                if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal)) finalPath = finalPath.Substring(4);
+                if (finalPath.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+                return IsLocalNonNetworkDrive(finalPath);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("custom_icon", "final_path_err:" + ex.GetType().Name);
+                return false;
+            }
+        }
 
         sealed class CacheEntry {
             internal string PathKey;
@@ -127,6 +147,92 @@ namespace AtkBatteryTray {
             }
         }
 
+        internal static string ManagedIconsDirectory {
+            get {
+                try { return Path.Combine(DeviceSettings.DataDirectory, "custom-icons"); }
+                catch (Exception ex) { SafeDiagnostic.Transition("custom_icon", "managed_dir_err:" + ex.GetType().Name); return null; }
+            }
+        }
+
+        internal static bool IsManagedIconPath(string path) {
+            string norm = NormalizeIconPath(path);
+            string dir = ManagedIconsDirectory;
+            if (String.IsNullOrEmpty(norm) || String.IsNullOrEmpty(dir)) return false;
+            try {
+                string fullDir = Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                return norm.StartsWith(fullDir, StringComparison.OrdinalIgnoreCase);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("custom_icon", "managed_check_err:" + ex.GetType().Name);
+                return false;
+            }
+        }
+
+        static string ComputeSafeIconFileName(string deviceKey) {
+            string normKey = AudioBindings.NormalizeDevicePreferenceKey(deviceKey) ?? "device";
+            using (var sha = System.Security.Cryptography.SHA256.Create()) {
+                byte[] hash = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(normKey));
+                var sb = new System.Text.StringBuilder(20);
+                for (int i = 0; i < 10; i++) sb.Append(hash[i].ToString("x2"));
+                return "icon-" + sb.ToString() + ".png";
+            }
+        }
+
+        // Validates, decodes, and persists a clean 64x64 local PNG inside <DataDirectory>\custom-icons\
+        // so user custom icons survive restarts even if the original file is moved, deleted, or OneDrive-dehydrated (#2006).
+        internal static bool ImportIconForDevice(string deviceKey, string sourcePath, out string managedPath, out string error) {
+            managedPath = null;
+            error = null;
+            string norm = NormalizeIconPath(sourcePath);
+            if (norm == null) {
+                error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
+                return false;
+            }
+            string dir = ManagedIconsDirectory;
+            if (String.IsNullOrEmpty(dir)) {
+                error = Localization.T("icon.err.read", "无法读取所选图标文件");
+                return false;
+            }
+            Bitmap bmp = null;
+            try {
+                if (!TryDecodeScaledBitmap(norm, out bmp, out error, true) || bmp == null) return false;
+                Directory.CreateDirectory(dir);
+                string target = Path.Combine(dir, ComputeSafeIconFileName(deviceKey));
+                string temp = Path.Combine(dir, ".icon-" + Guid.NewGuid().ToString("N") + ".tmp");
+                try {
+                    bmp.Save(temp, ImageFormat.Png);
+                    if (File.Exists(target)) File.Replace(temp, target, null);
+                    else File.Move(temp, target);
+                } finally {
+                    try { if (File.Exists(temp)) File.Delete(temp); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("custom_icon", "import_tmp_clean_err:" + ex.GetType().Name); }
+                }
+                managedPath = NormalizeIconPath(target);
+                InvalidatePath(managedPath);
+                return managedPath != null;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("custom_icon", "import_err:" + ex.GetType().Name);
+                error = Localization.T("icon.err.read", "无法读取所选图标文件");
+                return false;
+            } finally {
+                if (bmp != null) bmp.Dispose();
+            }
+        }
+
+        internal static void DeleteManagedIconIfUnreferenced(string iconPath, AudioBindings currentBindings) {
+            if (!IsManagedIconPath(iconPath)) return;
+            string norm = NormalizeIconPath(iconPath);
+            if (norm == null) return;
+            if (currentBindings != null && currentBindings.DeviceCustomIcons != null) {
+                foreach (var kv in currentBindings.DeviceCustomIcons) {
+                    string other = NormalizeIconPath(kv.Value);
+                    if (other != null && String.Equals(other, norm, StringComparison.OrdinalIgnoreCase)) return;
+                }
+            }
+            InvalidatePath(norm);
+            try { if (File.Exists(norm)) File.Delete(norm); }
+            catch (Exception ex) { SafeDiagnostic.Transition("custom_icon", "managed_delete_err:" + ex.GetType().Name); }
+        }
+
         internal static bool ValidateIconFile(string path, out string error) {
             error = null;
             string norm = NormalizeIconPath(path);
@@ -136,7 +242,7 @@ namespace AtkBatteryTray {
             }
             Bitmap bmp = null;
             try {
-                if (!TryDecodeScaledBitmap(norm, out bmp, out error)) return false;
+                if (!TryDecodeScaledBitmap(norm, out bmp, out error, false)) return false;
                 return bmp != null;
             } finally {
                 if (bmp != null) bmp.Dispose();
@@ -149,6 +255,10 @@ namespace AtkBatteryTray {
             try { pref = DeviceSettings.Current; }
             catch (Exception ex) { SafeDiagnostic.Transition("custom_icon", "pref_err:" + ex.GetType().Name); return false; }
             string iconPath = pref == null ? null : pref.CustomIconForDevice(deviceKey);
+            if (String.IsNullOrEmpty(iconPath) && pref != null) {
+                string partner = DeviceMergeHelper.PartnerId(pref, deviceKey);
+                if (!String.IsNullOrEmpty(partner)) iconPath = pref.CustomIconForDevice(partner);
+            }
             if (String.IsNullOrEmpty(iconPath)) return false;
             return TryDrawIconFromPath(g, iconPath, rect, dimmed);
         }
@@ -315,7 +425,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        static bool TryReadBoundedBytes(string path, out byte[] data, out string error) {
+        static bool TryReadBoundedBytes(string path, out byte[] data, out string error, bool allowCloudFileReparse = false) {
             data = null;
             error = null;
             try {
@@ -328,7 +438,11 @@ namespace AtkBatteryTray {
                     return false;
                 }
                 var fi = new FileInfo(path);
-                if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) {
+                if ((fi.Attributes & FileAttributes.Directory) != 0) {
+                    error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
+                    return false;
+                }
+                if (!allowCloudFileReparse && (fi.Attributes & FileAttributes.ReparsePoint) != 0) {
                     error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
                     return false;
                 }
@@ -341,7 +455,11 @@ namespace AtkBatteryTray {
                     return false;
                 }
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var ms = new MemoryStream((int)Math.Min(fi.Length, MaxFileBytes))) {
+                using (var ms = new MemoryStream((int)Math.Min(Math.Max(fi.Length, 4096), MaxFileBytes))) {
+                    if (allowCloudFileReparse && (fi.Attributes & FileAttributes.ReparsePoint) != 0 && !IsOpenedHandleLocalNonNetwork(fs.SafeFileHandle)) {
+                        error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
+                        return false;
+                    }
                     byte[] buf = new byte[8192];
                     int read;
                     while ((read = fs.Read(buf, 0, buf.Length)) > 0) {
@@ -507,10 +625,10 @@ namespace AtkBatteryTray {
             }
         }
 
-        static bool TryDecodeScaledBitmap(string normPath, out Bitmap scaled, out string error) {
+        static bool TryDecodeScaledBitmap(string normPath, out Bitmap scaled, out string error, bool allowCloudFileReparse = false) {
             scaled = null;
             byte[] bytes;
-            if (!TryReadBoundedBytes(normPath, out bytes, out error)) return false;
+            if (!TryReadBoundedBytes(normPath, out bytes, out error, allowCloudFileReparse)) return false;
 
             string ext = Path.GetExtension(normPath);
             bool isIco = String.Equals(ext, ".ico", StringComparison.OrdinalIgnoreCase);

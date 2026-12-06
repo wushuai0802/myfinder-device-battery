@@ -883,6 +883,13 @@ namespace AtkBattery {
                 while(document.DocumentElement["AutoStartInitialized"]!=null&&document.DocumentElement["AutoStartInitialized"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["AutoStartInitialized"]);
                 while(document.DocumentElement["DpiControlEnabled"]!=null&&document.DocumentElement["DpiControlEnabled"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["DpiControlEnabled"]);
                 while(document.DocumentElement["AutoSwitchHeadsetAudio"]!=null&&document.DocumentElement["AutoSwitchHeadsetAudio"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["AutoSwitchHeadsetAudio"]);
+                while(document.DocumentElement["ManualMergedPairs"]!=null&&document.DocumentElement["ManualMergedPairs"].GetAttribute("type")!="array")document.DocumentElement.RemoveChild(document.DocumentElement["ManualMergedPairs"]);
+                while(document.DocumentElement["DismissedMergePromptKeys"]!=null&&document.DocumentElement["DismissedMergePromptKeys"].GetAttribute("type")!="array")document.DocumentElement.RemoveChild(document.DocumentElement["DismissedMergePromptKeys"]);
+                while(document.DocumentElement["GamepadVibrationAlert"]!=null&&document.DocumentElement["GamepadVibrationAlert"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["GamepadVibrationAlert"]);
+                while(document.DocumentElement["LowBatterySoundAlert"]!=null&&document.DocumentElement["LowBatterySoundAlert"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["LowBatterySoundAlert"]);
+                while(document.DocumentElement["DeviceCustomIcons"]!=null&&document.DocumentElement["DeviceCustomIcons"].GetAttribute("type")!="array"&&document.DocumentElement["DeviceCustomIcons"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceCustomIcons"]);
+                while(document.DocumentElement["PinHoverCardOnClick"]!=null&&document.DocumentElement["PinHoverCardOnClick"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["PinHoverCardOnClick"]);
+                while(document.DocumentElement["Language"]!=null&&document.DocumentElement["Language"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["Language"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;
@@ -919,8 +926,19 @@ namespace AtkBattery {
                     new DataContractJsonSerializer(typeof(AudioBindings)).WriteObject(output,bindings);
                     if(output.Length>65536)throw new InvalidDataException("Audio settings file is too large");
                 }
-                if(File.Exists(path))File.Replace(temporary,path,null);
-                else File.Move(temporary,path);
+                for(int attempt=0;attempt<3;attempt++) {
+                    try {
+                        if(File.Exists(path))File.Replace(temporary,path,null);
+                        else File.Move(temporary,path);
+                        break;
+                    } catch(IOException) {
+                        if(attempt==2)throw;
+                        System.Threading.Thread.Sleep(attempt==0?25:60);
+                    } catch(UnauthorizedAccessException) {
+                        if(attempt==2)throw;
+                        System.Threading.Thread.Sleep(attempt==0?25:60);
+                    }
+                }
             } finally {if(File.Exists(temporary))File.Delete(temporary);}
         }
     }

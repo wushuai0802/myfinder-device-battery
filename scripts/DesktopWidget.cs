@@ -600,7 +600,10 @@ namespace AtkBatteryTray {
             CompactRenderer.DrawLabel(g, text, rect, px, bold, fg, align);
         }
 
-        static void DrawContrastSymbol(Graphics g, string symbol, RectangleF rect, Color fg, bool useHalo, Color halo) {
+        static void DrawContrastSymbol(Graphics g, string symbol, RectangleF rect, Color fg, bool useHalo, Color halo, string deviceKey = null, bool dimmed = false) {
+            if (!String.IsNullOrEmpty(deviceKey) && CustomDeviceIconStore.TryDrawCustomIcon(g, deviceKey, rect, dimmed)) {
+                return;
+            }
             if (useHalo && halo.A > 0) {
                 var sr = new RectangleF(rect.X, rect.Y + 0.9f, rect.Width, rect.Height);
                 CompactRenderer.DrawSymbol(g, symbol, sr, halo);
@@ -1100,7 +1103,7 @@ namespace AtkBatteryTray {
                     DrawRingMicroOverlay(g, ring, evKind, evProg, level, palette.Accent, lightText);
                 }
                 float symSize = Math.Min(VisualDesign.LargeFont ? 11f : 10f, Math.Max(4f, ringSize * 0.5f));
-                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(ring.X + (ring.Width - symSize) / 2f, ring.Y + (ring.Height - symSize) / 2f, symSize, symSize), charging || sem.Low ? level : inkFg, useHalo, halo);
+                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(ring.X + (ring.Width - symSize) / 2f, ring.Y + (ring.Height - symSize) / 2f, symSize, symSize), charging || sem.Low ? level : inkFg, useHalo, halo, e.Id, !e.Fresh);
 
                 string txt = e.Percent.HasValue ? (e.Percent.Value + "%") : "--";
                 float labelX = ring.Right + 3f;
@@ -1222,7 +1225,7 @@ namespace AtkBatteryTray {
                 float textX = charging ? (boltRect.Right + 1.5f) : (iconRect.Right + 3f);
                 var textRect = new RectangleF(textX, slot.Y - 0.5f, Math.Max(14f, slot.Right - barPadX - textX), topRowH + 1f);
 
-                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), iconRect, iconCol, useHalo, halo);
+                DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), iconRect, iconCol, useHalo, halo, e.Id, !e.Fresh);
                 if (charging) DrawContrastSymbol(g, "bolt", boltRect, level, useHalo, halo);
                 DrawContrastLabel(g, txt, textRect, fontPx, true, textCol, StringAlignment.Far, useHalo, halo);
 
@@ -1304,7 +1307,7 @@ namespace AtkBatteryTray {
                             using (var pen = new Pen(Color.FromArgb(ma, mc), 1.4f)) g.DrawPath(pen, tp);
                         }
                     }
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), charging || sem.Low ? level : palette.Foreground);
+                    CompactRenderer.DrawDeviceIcon(g, e.Id, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), charging || sem.Low ? level : palette.Foreground, !e.Fresh);
                     if (hasMicroEv && evKind == DesktopWidgetMicroAnimKind.BatteryFull && !VisualDesign.HighContrast) {
                         DrawRingMicroOverlay(g, tile, evKind, evProg, level, palette.Accent, dark);
                     }

@@ -24,6 +24,7 @@ namespace AtkBatteryTray {
 
     internal sealed class TaskbarEnvironmentSnapshot {
         internal bool HasTaskbarWindow;
+        internal IntPtr TaskbarHwnd;
         internal bool IsSecondaryTaskbar;
         internal string MonitorDeviceName;
         internal bool TaskbarVisible;
@@ -39,6 +40,7 @@ namespace AtkBatteryTray {
         internal bool SelfBehindTaskbar; // True when selfHandle sits below Shell_TrayWnd in EnumWindows top-to-bottom Z-order
         internal bool SelfCloaked; // True when DWMWA_CLOAKED reports non-zero on selfHandle
         internal bool ShellFlyoutActive; // True when a transient Windows shell flyout (Quick Settings WiFi/Volume, Start, Overflow) owns foreground
+        internal bool TaskbarForeground; // True when Shell_TrayWnd / Shell_SecondaryTrayWnd currently owns foreground focus (#1701)
         internal int AppButtonsRightEdgePx; // Right edge of horizontal taskbar app buttons (0 = unknown/use default 1/3 guard)
         internal List<Rectangle> OccupiedRects;
     }
@@ -264,7 +266,7 @@ namespace AtkBatteryTray {
                     if (pid == currentPid) return true;
                     if (!IsWindowVisible(hwnd) || IsIconic(hwnd) || IsWindowCloaked(hwnd)) return true;
                     string cls = ReadClassName(hwnd);
-                    if (ShellWindowClasses.Contains(cls) || DesktopDisplayWatch.IsShellClassName(cls)) return true;
+                    if (ShellWindowClasses.Contains(cls) || DesktopDisplayWatch.IsShellClassName(cls) || DesktopDisplayWatch.IsShellFlyoutProcess(hwnd)) return true;
                     Rectangle r;
                     if (!TryReadVisibleRect(hwnd, out r)) return true;
 
@@ -358,6 +360,7 @@ namespace AtkBatteryTray {
             IntPtr trayWnd = FindTaskbarWindow(monitorDeviceName, out isSecondary);
             if (trayWnd == IntPtr.Zero) return snap;
             snap.HasTaskbarWindow = true;
+            snap.TaskbarHwnd = trayWnd;
             snap.IsSecondaryTaskbar = isSecondary;
             snap.TaskbarVisible = IsWindowVisible(trayWnd);
 
@@ -423,6 +426,7 @@ namespace AtkBatteryTray {
             snap.SelfBehindTaskbar = selfBehindTaskbar;
             snap.SelfCloaked = selfHandle != IntPtr.Zero && IsWindowCloaked(selfHandle);
             snap.ShellFlyoutActive = DesktopDisplayWatch.IsShellFlyoutForeground();
+            snap.TaskbarForeground = DesktopDisplayWatch.IsTaskbarForeground();
 
             return snap;
         }
@@ -1198,8 +1202,11 @@ namespace AtkBatteryTray {
         readonly LayeredSurface surface = new LayeredSurface();
         readonly System.Windows.Forms.Timer watchTimer = new System.Windows.Forms.Timer { Interval = 400 };
         readonly System.Windows.Forms.Timer startupVerifyTimer = new System.Windows.Forms.Timer { Interval = 1500 };
-        readonly System.Windows.Forms.Timer flyoutSettleTimer = new System.Windows.Forms.Timer { Interval = 65 };
+        readonly System.Windows.Forms.Timer flyoutSettleTimer = new System.Windows.Forms.Timer { Interval = 25 };
         readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        static readonly int[] FlyoutSettleIntervalsMs = new int[] { 20, 70, 180 };
+        int flyoutSettleStep;
+        IntPtr lastKnownTaskbarHwnd;
         readonly bool useNativeForegroundHook;
         readonly WinEventDelegate foregroundHookProc;
         IntPtr foregroundHookHandle;
@@ -1277,7 +1284,13 @@ namespace AtkBatteryTray {
             };
             flyoutSettleTimer.Tick += delegate {
                 flyoutSettleTimer.Stop();
-                TryImmediateLiftAboveTaskbar();
+                bool flyoutOpen = DesktopDisplayWatch.IsShellFlyoutForeground();
+                TryImmediateLiftAboveTaskbar(!flyoutOpen);
+                flyoutSettleStep++;
+                if (!IsDisposed && !Disposing && overlayVisible && !dragging && flyoutSettleStep < FlyoutSettleIntervalsMs.Length) {
+                    flyoutSettleTimer.Interval = FlyoutSettleIntervalsMs[flyoutSettleStep];
+                    flyoutSettleTimer.Start();
+                }
             };
             animTimer.Tick += delegate { StepMicroAnimation(); };
             MouseDown += HandleMouseDown;
@@ -1401,12 +1414,17 @@ namespace AtkBatteryTray {
 
         bool IsTaskbarAboveSelf() {
             if (!IsHandleCreated || IsDisposed) return false;
+            IntPtr knownBar = lastKnownTaskbarHwnd;
             IntPtr cur = GetWindow(Handle, GW_HWNDPREV);
-            for (int step = 0; step < 32 && cur != IntPtr.Zero; step++) {
+            // Walk up to 512 top-level windows: Win11 24H2/26H2 keeps 40+ cloaked XAML/InputSite windows
+            // ahead of topmost overlays; a 32-step cap missed Shell_TrayWnd and delayed lifts until watchTimer (#1701).
+            for (int step = 0; step < 512 && cur != IntPtr.Zero; step++) {
+                if (knownBar != IntPtr.Zero && cur == knownBar) {
+                    return IsWindowVisible(cur);
+                }
                 if (IsWindowVisible(cur)) {
                     string cls = ReadWindowClass(cur);
-                    if (String.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
-                        String.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase)) {
+                    if (DesktopDisplayWatch.IsTaskbarClassName(cls)) {
                         return true;
                     }
                 }
@@ -1415,32 +1433,37 @@ namespace AtkBatteryTray {
             return false;
         }
 
-        void TryImmediateLiftAboveTaskbar() {
+        void TryImmediateLiftAboveTaskbar(bool allowAtomicBounce = false) {
             if (IsDisposed || Disposing || !overlayVisible || dragging || !IsHandleCreated) return;
             if (!IsTaskbarAboveSelf()) return;
             DateTime now = DateTime.UtcNow;
-            if ((now - lastImmediateLiftUtc).TotalMilliseconds < 30.0) return;
+            if ((now - lastImmediateLiftUtc).TotalMilliseconds < 18.0) return;
             lastImmediateLiftUtc = now;
             PromoteAboveTaskbar(false, false);
+            if (allowAtomicBounce && IsTaskbarAboveSelf()) {
+                // Win11 26H2 active Shell_TrayWnd can resist a plain HWND_TOPMOST no-op when Handle
+                // already carries WS_EX_TOPMOST; one atomic NOTOPMOST->TOPMOST without CommitPixels lifts cleanly (#1701).
+                PromoteAboveTaskbar(true, false);
+            }
         }
 
         void HandleForegroundWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime) {
             try {
                 if (IsDisposed || Disposing || !overlayVisible || dragging || !IsHandleCreated) return;
                 string cls = ReadWindowClass(hwnd);
-                bool isTaskbarOrFlyout =
-                    String.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
-                    String.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase) ||
-                    DesktopDisplayWatch.IsShellFlyoutClassName(cls);
-                if (!isTaskbarOrFlyout) {
+                bool isTaskbar = DesktopDisplayWatch.IsTaskbarClassName(cls);
+                bool isFlyout = DesktopDisplayWatch.IsShellFlyoutClassName(cls) || DesktopDisplayWatch.IsShellFlyoutProcess(hwnd);
+                if (!isTaskbar && !isFlyout) {
                     // Win10/11 maximized-window focus transitions after clicking the taskbar can also bump
                     // Shell_TrayWnd ahead of our overlay (#1815). Only lift when Shell_TrayWnd actually jumped
                     // above us (0-cost no-op otherwise, and never lifts over exclusive fullscreen windows).
                     if (!IsTaskbarAboveSelf()) return;
                 }
-                TryImmediateLiftAboveTaskbar();
+                TryImmediateLiftAboveTaskbar(!isFlyout);
                 if (!IsDisposed && !Disposing && overlayVisible && !dragging) {
+                    flyoutSettleStep = 0;
                     flyoutSettleTimer.Stop();
+                    flyoutSettleTimer.Interval = FlyoutSettleIntervalsMs[0];
                     flyoutSettleTimer.Start();
                 }
             } catch (Exception ex) {
@@ -1613,6 +1636,7 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             var cfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
             TaskbarEnvironmentSnapshot snap = probeFunc();
+            if (snap != null && snap.TaskbarHwnd != IntPtr.Zero) lastKnownTaskbarHwnd = snap.TaskbarHwnd;
             float baseDpi = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
             bool vertical = snap != null && TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
             isVerticalLayout = vertical;
@@ -1830,6 +1854,7 @@ namespace AtkBatteryTray {
             var collected = TaskbarOverlayRenderer.CollectItems(owner, cfg.MaxDevices, cfg.HideOfflineDevices, monOrder);
 
             TaskbarEnvironmentSnapshot snap = probeFunc();
+            if (snap != null && snap.TaskbarHwnd != IntPtr.Zero) lastKnownTaskbarHwnd = snap.TaskbarHwnd;
             float baseDpi = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
             bool vertical = snap != null && TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
             isVerticalLayout = vertical;
@@ -1884,16 +1909,19 @@ namespace AtkBatteryTray {
             }
 
             bool shellFlyoutActive = snap != null && snap.ShellFlyoutActive;
+            bool taskbarForeground = snap != null && snap.TaskbarForeground;
             bool behindTaskbar = overlayVisible && snap != null && snap.SelfBehindTaskbar;
             bool forceZBounce = !overlayVisible || (lastPlacement != null && lastPlacement.StatusCode == "dwm_cloaked");
             bool gentleLiftOnly = false;
             if (behindTaskbar) {
-                if (shellFlyoutActive) {
-                    // Win11 temporarily elevates Shell_TrayWnd while Quick Settings (WiFi/Volume),
-                    // Notification Center, Start, or tray overflow flyouts are open. Pause occlusion
-                    // counting so we never burn recreate budget or trigger NOTOPMOST bounce, while
-                    // gently lifting above Shell_TrayWnd (flyouts reside in higher DWM Z-bands — #1701).
+                if (shellFlyoutActive || taskbarForeground) {
+                    // Win11 24H2/26H2 temporarily elevates Shell_TrayWnd while Quick Settings (Control Center),
+                    // Notification Center, Start, tray overflow flyouts, or a freshly clicked blank taskbar hold focus (#1701).
+                    // Never burn recreate/degrade budget during shell focus transitions; lift in-place without repainting pixels.
                     PromoteAboveTaskbar(false, false);
+                    if (!shellFlyoutActive && taskbarForeground && IsTaskbarAboveSelf()) {
+                        PromoteAboveTaskbar(true, false);
+                    }
                     UpdatePlacement(placement);
                     return;
                 }
@@ -1913,12 +1941,11 @@ namespace AtkBatteryTray {
                     return;
                 }
                 if (recoveryPolicy.ConsecutiveBehindTaskbar <= 1) {
-                    // First tick behind taskbar (e.g. user hovered/clicked a taskbar app icon):
-                    // lift gently with HWND_TOPMOST only (no NOTOPMOST bounce, no redundant repaint) to prevent blink.
+                    // First tick behind taskbar: lift gently with HWND_TOPMOST only (no bounce, no redundant repaint).
                     gentleLiftOnly = true;
                 } else {
+                    // Lift Z-order atomically without forcing CommitPixels bitmap redraw when pixels are unchanged (#1701).
                     forceZBounce = true;
-                    lastRenderKey = null;
                 }
             } else if (overlayVisible) {
                 recoveryPolicy.ObserveVisibility(true, false);
@@ -1984,9 +2011,11 @@ namespace AtkBatteryTray {
 
             IntPtr currentHandle = IsHandleCreated ? Handle : IntPtr.Zero;
             bool nativeVisible = currentHandle != IntPtr.Zero && IsWindowVisible(currentHandle);
-            if (!forceZBounce && overlayVisible && Visible && nativeVisible &&
+            if (overlayVisible && Visible && nativeVisible &&
                 currentHandle == lastCommittedHandle && renderKey != null && renderKey == lastRenderKey) {
-                if (gentleLiftOnly) {
+                if (forceZBounce) {
+                    PromoteAboveTaskbar(true, true);
+                } else if (gentleLiftOnly) {
                     PromoteAboveTaskbar(false, true);
                 } else {
                     recoveryPolicy.RecordHealthyFrame();
