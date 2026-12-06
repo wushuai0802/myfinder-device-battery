@@ -17,14 +17,11 @@ ferloom/Wireless-Device-Battery-Monitor (BatteryHub v2.6, GPL-3.0).
 """
 from __future__ import annotations
 
-import base64
 import ctypes
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import json
 import os
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -79,8 +76,9 @@ MIN_NAME_ONLY_RSSI = -65
 RSSI_SPREAD = 15  # dB spread to filter out weaker nearby pairs
 MAX_ADDRESSES = 64
 MAX_TLV_ITERATIONS = 32
-MAX_PS_STDOUT_BYTES = 65536
 SCAN_FAILURE_BACKOFF_SECONDS = 60.0
+BLE_SCAN_DURATION_SECONDS = 2.2
+BLE_SCAN_MAX_RECORDS = 32
 
 _SCAN_SINGLE_FLIGHT = threading.Lock()
 
@@ -93,65 +91,9 @@ _DEVPROP_TYPE_BOOLEAN = 0x00000011
 _DEVPROP_TYPE_STRING = 0x00000012
 _DEVPROP_TYPE_GUID = 0x0000000D
 
-_APPLE_VID_PID_RE = re.compile(r"_VID&0001004C.*?_PID&([0-9A-F]{4})", re.I)
-
-_PS_BLE_SCAN_SCRIPT = r"""
-$ErrorActionPreference = 'Stop'
-[void][Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher, Windows.Devices.Bluetooth.Advertisement, ContentType=WindowsRuntime]
-[void][Windows.Devices.Bluetooth.Advertisement.BluetoothLEScanningMode, Windows.Devices.Bluetooth.Advertisement, ContentType=WindowsRuntime]
-[void][Windows.Devices.Bluetooth.Advertisement.BluetoothLEManufacturerData, Windows.Devices.Bluetooth.Advertisement, ContentType=WindowsRuntime]
-[void][Windows.Storage.Streams.DataReader, Windows.Storage.Streams, ContentType=WindowsRuntime]
-
-$records = New-Object 'System.Collections.Concurrent.ConcurrentQueue[object]'
-$watcher = New-Object Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher
-$watcher.ScanningMode = [Windows.Devices.Bluetooth.Advertisement.BluetoothLEScanningMode]::Passive
-$mdFilter = New-Object Windows.Devices.Bluetooth.Advertisement.BluetoothLEManufacturerData
-$mdFilter.CompanyId = [uint16]0x004C
-$watcher.AdvertisementFilter.Advertisement.ManufacturerData.Add($mdFilter)
-
-$job = Register-ObjectEvent -InputObject $watcher -EventName Received -MessageData $records -Action {
-    try {
-        $q = $Event.MessageData
-        $ev = $EventArgs
-        $addr = [uint64]$ev.BluetoothAddress
-        $rssi = [int]$ev.RawSignalStrengthInDBm
-        $mdata = $ev.Advertisement.GetManufacturerDataByCompanyId([uint16]0x004C)
-        for ($i = 0; $i -lt $mdata.Count; $i++) {
-            $buf = $mdata[$i].Data
-            if ($null -eq $buf -or $buf.Length -lt 27) { continue }
-            $reader = [Windows.Storage.Streams.DataReader]::FromBuffer($buf)
-            $bytes = New-Object byte[] $buf.Length
-            $reader.ReadBytes($bytes)
-            $hex = [BitConverter]::ToString($bytes).Replace('-', '')
-            $q.Enqueue(@{ addr = $addr; rssi = $rssi; data = $hex })
-        }
-    } catch {
-        # Best-effort passive callback; ignore transient WinRT marshalling faults.
-    }
-}
-
-try {
-    $watcher.Start()
-    $deadline = [DateTime]::UtcNow.AddMilliseconds(2200)
-    while ([DateTime]::UtcNow -lt $deadline) {
-        Start-Sleep -Milliseconds 150
-        if ($records.Count -ge 12) { break }
-    }
-} finally {
-    try { $watcher.Stop() } catch {}
-    if ($job) {
-        Unregister-Event -SubscriptionId $job.Id -ErrorAction SilentlyContinue
-        Remove-Job -Id $job.Id -Force -ErrorAction SilentlyContinue
-    }
-}
-
-$out = @()
-$item = $null
-while ($out.Count -lt 32 -and $records.TryDequeue([ref]$item)) {
-    $out += $item
-}
-ConvertTo-Json -InputObject $out -Compress
-"""
+# Match both Bluetooth SIG (0001) and USB-IF (0002) Apple Vendor ID PnP forms.
+_APPLE_VID_PID_RE = re.compile(r"_VID&000[12]004C.*?_PID&([0-9A-F]{4})", re.I)
+_APPLE_VID_MARKER_RE = re.compile(r"_VID&000[12]004C", re.I)
 
 
 @dataclass(frozen=True)
@@ -503,7 +445,7 @@ def paired_apple_audio_devices() -> List[AppleAudioDevice]:
                 entry["pid"] = int(m.group(1), 16)
             except ValueError:
                 entry["pid"] = 0
-        elif "_VID&0001004C" in upper:
+        elif _APPLE_VID_MARKER_RE.search(upper):
             entry["apple"] = True
         if upper.startswith("BTHENUM\\DEV_"):
             friendly = _read_devprop(cfgmgr, devinst.value, _KEY_FRIENDLY_NAME)
@@ -530,62 +472,346 @@ def paired_apple_audio_devices() -> List[AppleAudioDevice]:
     return out
 
 
+def _guid_from_str(text: str) -> _GUID:
+    s = text.strip("{}").replace("-", "")
+    return _GUID(
+        int(s[0:8], 16),
+        int(s[8:12], 16),
+        int(s[12:16], 16),
+        (ctypes.c_ubyte * 8)(*[int(s[i:i + 2], 16) for i in range(16, 32, 2)]),
+    )
+
+
+def _guid_eq(a: _GUID, b: _GUID) -> bool:
+    return ctypes.string_at(ctypes.byref(a), 16) == ctypes.string_at(ctypes.byref(b), 16)
+
+
+def _com_vcall(ptr: int, slot: int, restype, *argtypes_and_vals):
+    vtbl = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+    argtypes = [ctypes.c_void_p] + [a for a, _ in argtypes_and_vals]
+    vals = [ptr] + [v for _, v in argtypes_and_vals]
+    fn = ctypes.WINFUNCTYPE(restype, *argtypes)(vtbl[slot])
+    return fn(*vals)
+
+
+_WINRT_IID_IUNKNOWN = "{00000000-0000-0000-C000-000000000046}"
+_WINRT_IID_IAGILE = "{94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90}"
+_WINRT_IID_IWATCHER = "{A6AC336F-F3D3-4297-8D6C-C81EA6623F40}"
+_WINRT_IID_HANDLER = "{90EB4ECA-D465-5EA0-A61C-033C8C5ECEF2}"
+_WINRT_IID_IBUF_ACCESS = "{905A0FEF-BC53-11DF-8C49-001E4FC686DA}"
+
+# Process-lifetime singleton COM handler state so WinRT MTA callbacks can never
+# hit a garbage-collected ctypes thunk/vtbl after watcher.Stop()/remove_Received().
+_WINRT_HANDLER_LOCK = threading.Lock()
+_WINRT_ACTIVE_SCAN_LOCK = threading.Lock()
+_WINRT_ACTIVE_SESSION: Optional[Tuple[List[Tuple[int, int, bytes]], int, threading.Event]] = None
+_WINRT_WORKER_RUNNING = False
+_WINRT_SINGLETON_STATE: Dict[str, object] = {}
+
+
+def _get_winrt_handler_singleton():
+    """Create once and pin for process lifetime the COM TypedEventHandler object."""
+    with _WINRT_HANDLER_LOCK:
+        if "hobj" in _WINRT_SINGLETON_STATE:
+            return _WINRT_SINGLETON_STATE["hobj"]
+
+        iid_iunknown = _guid_from_str(_WINRT_IID_IUNKNOWN)
+        iid_iagile = _guid_from_str(_WINRT_IID_IAGILE)
+        iid_handler = _guid_from_str(_WINRT_IID_HANDLER)
+        iid_ibuf_access = _guid_from_str(_WINRT_IID_IBUF_ACCESS)
+
+        qi_type = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p))
+        ar_type = ctypes.WINFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p)
+        inv_type = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p)
+        ref_lock = threading.Lock()
+        ref_count = [1]
+
+        def _cb_qi(this, riid, ppv):
+            if not riid or not ppv:
+                return -2147467261  # E_POINTER
+            g = riid.contents
+            if _guid_eq(g, iid_iunknown) or _guid_eq(g, iid_handler) or _guid_eq(g, iid_iagile):
+                with ref_lock:
+                    ref_count[0] += 1
+                ppv[0] = this
+                return 0
+            ppv[0] = None
+            return -2147467262  # E_NOINTERFACE
+
+        def _cb_addref(_this):
+            with ref_lock:
+                ref_count[0] += 1
+                return ref_count[0]
+
+        def _cb_release(_this):
+            with ref_lock:
+                if ref_count[0] <= 1:
+                    # Keep singleton pinned at >=1 for process lifetime.
+                    return 1
+                ref_count[0] -= 1
+                return ref_count[0]
+
+        def _cb_invoke(_this, _sender, args):
+            if not args:
+                return 0
+            with _WINRT_ACTIVE_SCAN_LOCK:
+                session = _WINRT_ACTIVE_SESSION
+            if session is None:
+                return 0
+            records, max_records, done_evt = session
+            if done_evt.is_set():
+                return 0
+            adv = ctypes.c_void_p()
+            try:
+                # IBluetoothLEAdvertisementReceivedEventArgs: 6=RSSI, 7=BluetoothAddress, 10=Advertisement
+                rssi = ctypes.c_int16(-127)
+                addr = ctypes.c_uint64(0)
+                if _com_vcall(args, 6, ctypes.c_long, (ctypes.POINTER(ctypes.c_int16), ctypes.byref(rssi))) != 0:
+                    return 0
+                if _com_vcall(args, 7, ctypes.c_long, (ctypes.POINTER(ctypes.c_uint64), ctypes.byref(addr))) != 0:
+                    return 0
+                if _com_vcall(args, 10, ctypes.c_long, (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(adv))) != 0 or not adv.value:
+                    return 0
+                vec = ctypes.c_void_p()
+                # IBluetoothLEAdvertisement slot 11: get_ManufacturerData(IVector**)
+                if _com_vcall(adv.value, 11, ctypes.c_long, (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(vec))) != 0 or not vec.value:
+                    return 0
+                try:
+                    # IVectorView: 6=GetAt, 7=get_Size
+                    sz = ctypes.c_uint32(0)
+                    if _com_vcall(vec.value, 7, ctypes.c_long, (ctypes.POINTER(ctypes.c_uint32), ctypes.byref(sz))) != 0:
+                        return 0
+                    for i in range(min(sz.value, 16)):
+                        md = ctypes.c_void_p()
+                        if _com_vcall(vec.value, 6, ctypes.c_long, (ctypes.c_uint32, i), (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(md))) != 0 or not md.value:
+                            continue
+                        try:
+                            # IBluetoothLEManufacturerData: 6=get_CompanyId, 8=get_Data
+                            cid = ctypes.c_uint16(0)
+                            if _com_vcall(md.value, 6, ctypes.c_long, (ctypes.POINTER(ctypes.c_uint16), ctypes.byref(cid))) != 0:
+                                continue
+                            if cid.value != APPLE_COMPANY_ID:
+                                continue
+                            ibuf = ctypes.c_void_p()
+                            if _com_vcall(md.value, 8, ctypes.c_long, (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(ibuf))) != 0 or not ibuf.value:
+                                continue
+                            try:
+                                # IBuffer slot 7: get_Length; IBufferByteAccess slot 3: Buffer
+                                blen = ctypes.c_uint32(0)
+                                if _com_vcall(ibuf.value, 7, ctypes.c_long, (ctypes.POINTER(ctypes.c_uint32), ctypes.byref(blen))) != 0:
+                                    continue
+                                if not 27 <= blen.value <= 256:
+                                    continue
+                                bba = ctypes.c_void_p()
+                                if _com_vcall(
+                                    ibuf.value, 0, ctypes.c_long,
+                                    (ctypes.POINTER(_GUID), ctypes.byref(iid_ibuf_access)),
+                                    (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(bba)),
+                                ) != 0 or not bba.value:
+                                    continue
+                                try:
+                                    bptr = ctypes.c_void_p()
+                                    if _com_vcall(bba.value, 3, ctypes.c_long, (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(bptr))) == 0 and bptr.value:
+                                        raw = ctypes.string_at(bptr.value, blen.value)
+                                        with _WINRT_ACTIVE_SCAN_LOCK:
+                                            if _WINRT_ACTIVE_SESSION is session:
+                                                if len(records) < max_records:
+                                                    records.append((int(addr.value), int(rssi.value), raw))
+                                                if len(records) >= max_records:
+                                                    done_evt.set()
+                                finally:
+                                    _com_vcall(bba.value, 2, ctypes.c_uint32)
+                            finally:
+                                _com_vcall(ibuf.value, 2, ctypes.c_uint32)
+                        finally:
+                            _com_vcall(md.value, 2, ctypes.c_uint32)
+                finally:
+                    _com_vcall(vec.value, 2, ctypes.c_uint32)
+            except (OSError, ValueError, RuntimeError):
+                return 0
+            finally:
+                if adv.value:
+                    _com_vcall(adv.value, 2, ctypes.c_uint32)
+            return 0
+
+        class _HandlerVtbl(ctypes.Structure):
+            _fields_ = [("QueryInterface", qi_type), ("AddRef", ar_type), ("Release", ar_type), ("Invoke", inv_type)]
+
+        class _HandlerObj(ctypes.Structure):
+            _fields_ = [("lpVtbl", ctypes.POINTER(_HandlerVtbl))]
+
+        cb_qi_fn = qi_type(_cb_qi)
+        cb_ar_fn = ar_type(_cb_addref)
+        cb_rel_fn = ar_type(_cb_release)
+        cb_inv_fn = inv_type(_cb_invoke)
+        vtbl = _HandlerVtbl(cb_qi_fn, cb_ar_fn, cb_rel_fn, cb_inv_fn)
+        hobj = _HandlerObj(ctypes.pointer(vtbl))
+        _WINRT_SINGLETON_STATE.update({
+            "fns": (cb_qi_fn, cb_ar_fn, cb_rel_fn, cb_inv_fn),
+            "vtbl": vtbl,
+            "hobj": hobj,
+            "guids": (iid_iunknown, iid_iagile, iid_handler, iid_ibuf_access),
+        })
+        return hobj
+
+
+def _winrt_scan_apple_inproc(duration_s: float = BLE_SCAN_DURATION_SECONDS,
+                             max_records: int = BLE_SCAN_MAX_RECORDS) -> List[Tuple[int, int, bytes]]:
+    """Run one bounded passive WinRT BLE advertisement scan in-process via combase.dll.
+
+    Pure zero-subprocess WinRT COM activation of
+    `Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher`
+    on a dedicated MTA worker thread using a process-lifetime singleton handler
+    so in-flight WinRT callbacks can never use-after-free ctypes thunks.
+    """
+    global _WINRT_ACTIVE_SESSION, _WINRT_WORKER_RUNNING
+    if sys.platform != "win32" or not hasattr(ctypes, "WinDLL") or not hasattr(ctypes, "WINFUNCTYPE"):
+        return []
+    with _WINRT_ACTIVE_SCAN_LOCK:
+        if _WINRT_WORKER_RUNNING:
+            return []
+        _WINRT_WORKER_RUNNING = True
+
+    sysroot = os.environ.get("SystemRoot") or r"C:\Windows"
+    combase_path = os.path.join(sysroot, "System32", "combase.dll")
+    combase = ctypes.WinDLL(combase_path, winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
+    combase.RoInitialize.argtypes = [ctypes.c_int]
+    combase.RoInitialize.restype = ctypes.c_long
+    combase.RoUninitialize.argtypes = []
+    combase.RoUninitialize.restype = None
+    combase.WindowsCreateString.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+    combase.WindowsCreateString.restype = ctypes.c_long
+    combase.WindowsDeleteString.argtypes = [ctypes.c_void_p]
+    combase.WindowsDeleteString.restype = ctypes.c_long
+    combase.RoActivateInstance.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    combase.RoActivateInstance.restype = ctypes.c_long
+
+    iid_iwatcher = _guid_from_str(_WINRT_IID_IWATCHER)
+    hobj = _get_winrt_handler_singleton()
+
+    records: List[Tuple[int, int, bytes]] = []
+    done_evt = threading.Event()
+    err_holder: List[str] = []
+    session = (records, max_records, done_evt)
+
+    def _worker() -> None:
+        global _WINRT_ACTIVE_SESSION, _WINRT_WORKER_RUNNING
+        ro_init_ok = False
+        watcher_ptr = 0
+        token_val = 0
+        token_registered = False
+        started = False
+        try:
+            with _WINRT_ACTIVE_SCAN_LOCK:
+                _WINRT_ACTIVE_SESSION = session
+            # Fresh worker thread normally gets S_OK; RPC_E_CHANGED_MODE (0x80010106) is kept for safety.
+            hr = combase.RoInitialize(1)  # RO_INIT_MULTITHREADED
+            if hr in (0, 1):
+                ro_init_ok = True
+            elif (hr & 0xFFFFFFFF) != 0x80010106:
+                err_holder.append(f"RoInitialize failed: 0x{hr & 0xFFFFFFFF:08X}")
+                return
+
+            class_name = "Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher"
+            hstr = ctypes.c_void_p()
+            hr = combase.WindowsCreateString(class_name, len(class_name), ctypes.byref(hstr))
+            if hr != 0 or not hstr.value:
+                err_holder.append(f"WindowsCreateString failed: 0x{hr & 0xFFFFFFFF:08X}")
+                return
+            insp = ctypes.c_void_p()
+            try:
+                hr = combase.RoActivateInstance(hstr, ctypes.byref(insp))
+            finally:
+                combase.WindowsDeleteString(hstr)
+            if hr != 0 or not insp.value:
+                err_holder.append(f"RoActivateInstance failed: 0x{hr & 0xFFFFFFFF:08X}")
+                return
+            watcher = ctypes.c_void_p()
+            try:
+                hr = _com_vcall(
+                    insp.value, 0, ctypes.c_long,
+                    (ctypes.POINTER(_GUID), ctypes.byref(iid_iwatcher)),
+                    (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(watcher)),
+                )
+            finally:
+                _com_vcall(insp.value, 2, ctypes.c_uint32)
+            if hr != 0 or not watcher.value:
+                err_holder.append(f"QI IBluetoothLEAdvertisementWatcher failed: 0x{hr & 0xFFFFFFFF:08X}")
+                return
+            watcher_ptr = watcher.value
+
+            # Passive scanning mode (0) — pure receive-only, zero scan requests sent.
+            _com_vcall(watcher_ptr, 12, ctypes.c_long, (ctypes.c_int32, 0))
+            token = ctypes.c_int64(0)
+            hr = _com_vcall(
+                watcher_ptr, 19, ctypes.c_long,
+                (ctypes.c_void_p, ctypes.byref(hobj)),
+                (ctypes.POINTER(ctypes.c_int64), ctypes.byref(token)),
+            )
+            if hr != 0:
+                err_holder.append(f"add_Received failed: 0x{hr & 0xFFFFFFFF:08X}")
+                return
+            token_val = token.value
+            token_registered = True
+
+            hr = _com_vcall(watcher_ptr, 17, ctypes.c_long)  # Start()
+            if hr != 0:
+                err_holder.append(f"BLE watcher Start failed: 0x{hr & 0xFFFFFFFF:08X}")
+                return
+            started = True
+            done_evt.wait(timeout=max(0.2, min(duration_s, 4.0)))
+        finally:
+            done_evt.set()
+            with _WINRT_ACTIVE_SCAN_LOCK:
+                if _WINRT_ACTIVE_SESSION is session:
+                    _WINRT_ACTIVE_SESSION = None
+            if watcher_ptr:
+                if started:
+                    try:
+                        stop_hr = _com_vcall(watcher_ptr, 18, ctypes.c_long)  # Stop()
+                        if stop_hr != 0:
+                            log.debug("airpods_ble: BLE watcher Stop returned 0x%08X", stop_hr & 0xFFFFFFFF)
+                    except OSError:
+                        log.debug("airpods_ble: BLE watcher Stop failed")
+                if token_registered:
+                    try:
+                        rem_hr = _com_vcall(watcher_ptr, 20, ctypes.c_long, (ctypes.c_int64, token_val))  # remove_Received()
+                        if rem_hr != 0:
+                            log.debug("airpods_ble: BLE watcher remove_Received returned 0x%08X", rem_hr & 0xFFFFFFFF)
+                    except OSError:
+                        log.debug("airpods_ble: BLE watcher remove_Received failed")
+                try:
+                    _com_vcall(watcher_ptr, 2, ctypes.c_uint32)  # Release()
+                except OSError:
+                    log.debug("airpods_ble: BLE watcher Release failed")
+            if ro_init_ok:
+                combase.RoUninitialize()
+            with _WINRT_ACTIVE_SCAN_LOCK:
+                _WINRT_WORKER_RUNNING = False
+
+    thread = threading.Thread(target=_worker, name="airpods-ble-scan", daemon=True)
+    thread.start()
+    thread.join(timeout=max(1.0, min(duration_s + 2.0, 6.0)))
+    if thread.is_alive():
+        done_evt.set()
+        raise RuntimeError("BLE passive scan timed out")
+    if err_holder:
+        raise RuntimeError(err_holder[0])
+    with _WINRT_ACTIVE_SCAN_LOCK:
+        return list(records)
+
+
 def scan_apple_ble_adverts_windows(timeout_s: float = 5.0) -> List[Tuple[int, int, bytes]]:
     """Run a bounded single-flight passive WinRT BLE advertisement capture for Company ID 0x004C."""
     if sys.platform != "win32":
         return []
-    sysroot = os.environ.get("SystemRoot") or r"C:\Windows"
-    sys32 = os.path.join(sysroot, "System32")
-    ps_exe = os.path.join(sys32, "WindowsPowerShell", "v1.0", "powershell.exe")
-    if not os.path.isfile(ps_exe):
-        return []
     if not _SCAN_SINGLE_FLIGHT.acquire(blocking=False):
         return []
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    encoded = base64.b64encode(_PS_BLE_SCAN_SCRIPT.encode("utf-16-le")).decode("ascii")
     try:
-        proc = subprocess.run(
-            [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            cwd=sys32 if os.path.isdir(sys32) else None,
-            timeout=timeout_s,
-            creationflags=flags,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return []
+        duration_s = min(BLE_SCAN_DURATION_SECONDS, max(0.5, float(timeout_s) - 1.0))
+        return _winrt_scan_apple_inproc(duration_s=duration_s, max_records=BLE_SCAN_MAX_RECORDS)
     finally:
         _SCAN_SINGLE_FLIGHT.release()
-    raw_out = (proc.stdout or "").strip()
-    if proc.returncode != 0 or not raw_out or len(raw_out) > MAX_PS_STDOUT_BYTES:
-        return []
-    try:
-        parsed = json.loads(raw_out)
-    except (ValueError, RecursionError):
-        return []
-    if isinstance(parsed, dict):
-        parsed = [parsed]
-    if not isinstance(parsed, list):
-        return []
-    out: List[Tuple[int, int, bytes]] = []
-    for item in parsed[:32]:
-        if not isinstance(item, dict):
-            continue
-        hex_str = item.get("data", "")
-        if not isinstance(hex_str, str) or len(hex_str) < 54 or len(hex_str) > 512 or (len(hex_str) % 2) != 0:
-            continue
-        try:
-            addr = int(item.get("addr", 0))
-            rssi = int(item.get("rssi", -127))
-            raw = bytes.fromhex(hex_str)
-        except (TypeError, ValueError):
-            continue
-        if len(raw) >= 27:
-            out.append((addr, rssi, raw))
-    return out
 
 
 class AirPodsBleProvider(Provider):

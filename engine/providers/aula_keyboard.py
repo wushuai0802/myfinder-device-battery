@@ -146,6 +146,17 @@ class AulaF108ProProvider(BatteryHidProvider):
                         and (i.get("usage_page"), i.get("usage")) == self.collection)
                 or (type(i.get("interface_number")) is int and i["interface_number"] == INTERFACE)
             ]
+        elif (len(vendor_cols) > 1
+              and all(i.get("product_string") == F108_PRODUCT for i in vendor_cols)
+              and any(type(i.get("interface_number")) is int and i["interface_number"] == INTERFACE for i in vendor_cols)):
+            # #2076: F108Pro Dongle can expose both MI_03 (33B) and MI_04 (65B) FF60:0061;
+            # narrow strictly to MI_03 while preserving duplicate-MI_03 fail-closed checks.
+            infos = [
+                i for i in infos
+                if not (i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
+                        and (i.get("usage_page"), i.get("usage")) == self.collection)
+                or (type(i.get("interface_number")) is int and i["interface_number"] == INTERFACE)
+            ]
         info = super()._pick(infos)
         if info is None:
             return None

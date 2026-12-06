@@ -209,6 +209,17 @@ class Fa6xPassiveProvider(Provider):
                 return None
             info = candidates[0]
         maximum, sizes = info.get("input_report_length"), info.get("input_report_sizes")
+        if (info.get("fa6x_variant") == "legacy_in10"
+                and info.get("product_string") == "Inphic IN10"
+                and info.get("release_number") == 0x0016
+                and isinstance(sizes, dict) and "0" in sizes):
+            # #2039 live Inphic IN10 (1D57:FA65 ver=0016) descriptor proves unnumbered 5-byte 000A:0000.
+            if (type(maximum) is not int or maximum != 5 or sizes != {"0": 5}
+                    or type(sizes["0"]) is not int
+                    or info.get("input_report_proof") != "descriptor"):
+                self._diag.append("legacy FA65 unnumbered frame proof incomplete; not opened")
+                return None
+            return dict(info, fa6x_variant="legacy_in10_unnumbered")
         if info.get("fa6x_variant") == "sc680_8k":
             if (isinstance(sizes, dict) and "0" in sizes):
                 if (type(maximum) is not int or maximum != 5 or sizes != {"0": 5}
@@ -291,7 +302,7 @@ class Fa6xPassiveProvider(Provider):
     def _receive(self, dev, info, newly_opened):
         """Brief first listen; thereafter drain only, keeping the latest value."""
         variant = info.get("fa6x_variant")
-        unnumbered = variant in ("unnumbered_8e", "wired_fa2a_2a", "sc680_8k_unnumbered")
+        unnumbered = variant in ("unnumbered_8e", "wired_fa2a_2a", "sc680_8k_unnumbered", "legacy_in10_unnumbered")
         expected_length = 5 if unnumbered else info["input_report_sizes"]["3"]
         deadline = time.monotonic() + READ_WINDOW_MS / 1000
         readings = []
@@ -320,14 +331,14 @@ class Fa6xPassiveProvider(Provider):
             if variant == "unnumbered_8e":
                 parsed = parse_unnumbered_8e_battery(raw)
             else:
-                parsed = (parse_legacy_battery(raw) if variant == "legacy_in10"
+                parsed = (parse_legacy_battery(raw) if variant in ("legacy_in10", "legacy_in10_unnumbered")
                           else parse_battery(raw, info["product_id"]))
             if parsed is not None:
                 readings.append((parsed, raw[1], False, False, raw[3]))
         physical = info.get("physical_id", "")
         guard_lone_100 = (
             info.get("product_id") == 0xFA65
-            and variant not in ("legacy_in10", "sc680_8k", "sc680_8k_unnumbered")
+            and variant not in ("legacy_in10", "legacy_in10_unnumbered", "sc680_8k", "sc680_8k_unnumbered")
             and bool(readings)
             and readings[-1][1] in FA65_SPIKE_GUARD_MODELS
         )

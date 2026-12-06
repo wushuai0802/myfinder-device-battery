@@ -1131,15 +1131,17 @@ def discover(paths, excluded=(), *, full=False):
                     info["input_report_proof"] = "caps"
                 is_fa2a = (attrs.vendor, attrs.product, caps.page, caps.usage) == (
                     0x1D57, 0xFA2A, 0x000A, 0x0000)
-                is_sc680_8k = ((attrs.vendor, attrs.product, caps.page, caps.usage)
-                               == (0x1D57, 0xFA65, 0x000A, 0x0000)
-                               and info.get("product_string") == "2.4G 8K HS Receiver")
+                is_fa65_000a_unnumbered = (
+                    (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x1D57, 0xFA65, 0x000A, 0x0000)
+                    and (info.get("product_string") == "2.4G 8K HS Receiver"
+                         or (attrs.release == 0x0016 and info.get("product_string") == "Inphic IN10"))
+                )
                 caps_complete = bool(
                     info["input_report_sizes"]
                     and ((not is_fa2a and info["input_report_sizes"].get("3", 0) >= 5)
                          or (((attrs.vendor, attrs.product, caps.page, caps.usage) in (
                              (0x1D57, 0xFA60, 0x000A, 0x0000),
-                             (0x1D57, 0xFA2A, 0x000A, 0x0000)) or is_sc680_8k)
+                             (0x1D57, 0xFA2A, 0x000A, 0x0000)) or is_fa65_000a_unnumbered)
                              and info["input_report_sizes"] == {"0": 5}
                              and info.get("input_report_proof") == "descriptor")))
             if caps_complete and attrs.vendor == 0x260D and attrs.product in (0x1074, 0x1090, 0x1125):
