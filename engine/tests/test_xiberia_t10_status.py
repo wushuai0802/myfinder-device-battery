@@ -233,8 +233,9 @@ class T10StatusTests(unittest.TestCase):
                     statuses, _ = poll([row], dev, provider)
                 self.assertEqual(len(statuses), 1)
                 self.assertEqual(dev.writes, [LEGACY_REQUEST])
+                expected_plan = ["battery", "battery_55_65_01"] if product_id == 0xF016 else ["battery"]
                 plan.assert_called_once_with(
-                    "xiberia", families.memory_key(row["physical_id"]), ["battery"])
+                    "xiberia", families.memory_key(row["physical_id"]), expected_plan)
 
     def test_io_anomalies_do_not_try_legacy(self):
         class ShortWrite(FakeDevice):

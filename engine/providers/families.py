@@ -108,12 +108,18 @@ class FamiliesProvider(Provider):
         reads = {r.name: r for r in family.reads}
         if family.id == "xiberia":
             # Keep the legacy read/index and memory keys. Only the exact listed
-            # T10 gets the status trial first; a remembered legacy read still wins.
+            # T10 gets the status trial first, and only K03S (F016) gets the
+            # 55 65 01 fallback; a remembered legacy read still wins.
             status_read = reads.pop("t10_status", None)
+            k03s_read = reads.pop("battery_55_65_01", None)
             if status_read is not None and (
                     device.vendor_id, device.product_id, device.product_string
             ) == (0x36F9, 0xF001, "XIBERIA T10 Wireless"):
                 reads = {status_read.name: status_read, **reads}
+            if k03s_read is not None and (
+                    device.vendor_id, device.product_id, device.product_string
+            ) == (0x36F9, 0xF016, "XIBERIA K03S"):
+                reads[k03s_read.name] = k03s_read
         now = self._clock() if self._clock else time.monotonic()
         entry = self.memory._devices.get((family.id, unit))
         if entry is not None and not entry.disabled and entry.working is None:
