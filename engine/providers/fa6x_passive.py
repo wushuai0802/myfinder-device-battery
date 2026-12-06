@@ -28,6 +28,13 @@ M800_MINI_FA2A_PRODUCT = "USB Gaming Mouse"
 M800_MINI_FA2A_INTERFACE = 2
 SC680_8K_PRODUCT = "2.4G 8K HS Receiver"
 SC680_8K_MODEL = 0x10
+# Delux Gaming Driver 20251112 (DELUX.exe static disassembly 0x41a160..0x41ad70,
+# 0x4cf05c..0x4cf3ad, 0x4d89dc, 0x4ec3fa): 1D57:FA65 "2.4G 8K HS Receiver" 000A:0000
+# passive 5-byte frames [0x03, model, 0x40, state, pct], rejecting synthetic states 0x02/0x03.
+DELUX_8K_HS_MODELS = frozenset((
+    0x21, 0x29, 0x30, 0x32, 0x34, 0x37, 0x38, 0x39, 0x3A, 0x3D, 0x3F, 0x50, 0x56,
+))
+HS_8K_RECEIVER_MODELS = frozenset((SC680_8K_MODEL,)) | DELUX_8K_HS_MODELS
 PIDS = {
     0xFA2A: M800_MINI_NAME,
     0xFA60: "2.4G 无线鼠标（1D57:FA60）",
@@ -131,14 +138,16 @@ def parse_wired_fa2a_battery(raw):
 
 
 def parse_sc680_8k_battery(raw):
-    """Exact AULA SC680 8K OEM telemetry on 1D57:FA65 000A:0000 (#1619/#1531).
+    """Exact 2.4G 8K HS Receiver OEM telemetry on 1D57:FA65 000A:0000 (#1619/#1531/#1963).
 
-    Verified in jinseob-dev/aula-sc680-mac docs/protocol.md (hiddriver_8k.dll 0x10002630
-    + Mouse.exe 0x413A40 + v1.0.9 hardware capture `03 10 40 01 63` -> 99%):
-    - Input 03, LE event 0x4010 (`10 40`), state `0x01` (normal), byte 4 = 1..100%.
-    - State `0x02` is charging and does not carry a measured percentage (rejected).
+    Verified in:
+    - jinseob-dev/aula-sc680-mac docs/protocol.md (model `0x10`, capture `03 10 40 01 63` -> 99%)
+    - Official DELUX Gaming Driver 20251112 (`DELUX.exe` static disassembly `0x41a160..0x41ad70`
+      + `0x4cf05c..0x4cf3ad`, models `0x21, 0x29, 0x30, 0x32, 0x34, 0x37..0x3A, 0x3D, 0x3F, 0x50, 0x56`):
+      Input 03, LE event `0x40<model>` (`<model> 40`), state `0x01` (normal), byte 4 = 1..100%.
+      States `0x02` (synthetic 100%) and `0x03` (charging animation) are rejected.
     """
-    if (len(raw) < 5 or raw[0] != INPUT_ID or raw[1] != SC680_8K_MODEL
+    if (len(raw) < 5 or raw[0] != INPUT_ID or raw[1] not in HS_8K_RECEIVER_MODELS
             or (raw[2], raw[3]) != (0x40, 0x01) or not 1 <= raw[4] <= 100):
         return None
     return raw[4]
@@ -176,18 +185,21 @@ class Fa6xPassiveProvider(Provider):
         states = [d for d in infos
                   if (d.get("vendor_id"), d.get("product_id"), d.get("usage_page"), d.get("usage"))
                   == (VID, 0xFA65, 0x000A, 0)]
-        # A proven release-16 marker on either side blocks web fallback even
-        # if its peer or proof is missing; a bare state collection does not.
-        if any(legacy_release(d) for d in companions + states):
-            info = self._pick_legacy(companions, states)
-            if info is None:
-                return None
-        elif any(is_sc680_8k_receiver(d) for d in states):
+        # Match exact "2.4G 8K HS Receiver" (AULA SC680 8K & Delux M900 Pro 8K #1963)
+        # before legacy_release: some LXDDZ 8K receivers also carry bcdDevice 0x0016
+        # with an unnumbered 5-byte 000A:0000 report (in:00/5).
+        if any(is_sc680_8k_receiver(d) for d in states):
             sc_states = [d for d in states if is_sc680_8k_receiver(d)]
             if len(sc_states) != 1 or not sc_states[0].get("path"):
                 self._diag.append("SC680 8K state collection missing or ambiguous; not opened")
                 return None
             info = dict(sc_states[0], fa6x_variant="sc680_8k")
+        # A proven release-16 marker on either side blocks web fallback even
+        # if its peer or proof is missing; a bare state collection does not.
+        elif any(legacy_release(d) for d in companions + states):
+            info = self._pick_legacy(companions, states)
+            if info is None:
+                return None
         else:
             candidates = [d for d in infos
                           if d.get("vendor_id") == VID and d.get("product_id") in PIDS
@@ -303,7 +315,7 @@ class Fa6xPassiveProvider(Provider):
             if variant in ("sc680_8k", "sc680_8k_unnumbered"):
                 parsed = parse_sc680_8k_battery(raw)
                 if parsed is not None:
-                    readings.append((parsed, SC680_8K_MODEL, False, False, raw[3]))
+                    readings.append((parsed, raw[1], False, False, raw[3]))
                 continue
             if variant == "unnumbered_8e":
                 parsed = parse_unnumbered_8e_battery(raw)

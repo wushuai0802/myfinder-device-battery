@@ -849,8 +849,22 @@ def discover(paths, excluded=(), *, full=False):
                     (0x373B, 0x11DC, 0xFF05, 0x0001),
                     (0x373B, 0x1216, 0xFF05, 0x0001),
                     (0x373B, 0x124F, 0xFF05, 0x0001),
+                    (0x373B, 0x1290, 0xFF05, 0x0001),
+                    (0x373B, 0x1291, 0xFF05, 0x0001),
                     (0x373B, 0x12CD, 0xFF05, 0x0001),
+                    (0x373B, 0x12D1, 0xFF05, 0x0001),
+                    (0x373B, 0x12EA, 0xFF05, 0x0001),
                     (0x373B, 0x12F5, 0xFF05, 0x0001),
+                    (0x373B, 0x1302, 0xFF05, 0x0001),
+                    (0x373B, 0x1315, 0xFF05, 0x0001),
+                    (0x373B, 0x1332, 0xFF05, 0x0001),
+                    (0x373B, 0x133E, 0xFF05, 0x0001),
+                    (0x373B, 0x133F, 0xFF05, 0x0001),
+                    (0x373B, 0x1346, 0xFF05, 0x0001),
+                    (0x373B, 0x1347, 0xFF05, 0x0001),
+                    (0x373B, 0x1348, 0xFF05, 0x0001),
+                    (0x373B, 0x134B, 0xFF05, 0x0001),
+                    (0x373B, 0x1375, 0xFF05, 0x0001),
                     (0x35D8, 0x0133, 0xFF02, 0x0002),
                     (0x35D8, 0x0133, 0x000C, 0x0001),
                     (0x3710, 0x5501, 0xFF02, 0x0002),
@@ -900,7 +914,12 @@ def discover(paths, excluded=(), *, full=False):
                             0x4032, 0x4033, 0x4034, 0x4035, 0x4037, 0x4038, 0x403A, 0x403B,
                             0x403D, 0x403E, 0x4041)),
                         (0x373B, 0x1155), (0x373B, 0x11DC), (0x373B, 0x1216),
-                        (0x373B, 0x124F), (0x373B, 0x12CD), (0x373B, 0x12F5),
+                        (0x373B, 0x124F), (0x373B, 0x1290), (0x373B, 0x1291),
+                        (0x373B, 0x12CD), (0x373B, 0x12D1), (0x373B, 0x12EA),
+                        (0x373B, 0x12F5), (0x373B, 0x1302), (0x373B, 0x1315),
+                        (0x373B, 0x1332), (0x373B, 0x133E), (0x373B, 0x133F),
+                        (0x373B, 0x1346), (0x373B, 0x1347), (0x373B, 0x1348),
+                        (0x373B, 0x134B), (0x373B, 0x1375),
                         (0x41E4, 0x2001), (0x41E4, 0x2004), (0x3554, 0xFA09), (0x3554, 0xFB26),
                         (0x3554, 0xFB3E), (0x3554, 0xFB49),
                         (0x3554, 0xFB4A), (0x3554, 0xFB4B), (0x3554, 0xFB50), (0x3554, 0xFB52), (0x3554, 0xFB54), (0x3554, 0xFB58), (0x3554, 0xFB5F),
@@ -1294,18 +1313,43 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = (info.get("input_report_sizes") == {"0": 65}
                                  and info.get("output_report_sizes") == {"0": 65})
             if (caps_complete
-                    and info.get("interface_number") == 2
-                    and str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2")
                     and (((attrs.vendor, attrs.product, caps.page, caps.usage) == (
-                              0x38A6, 0x2712, 0xFF68, 0x0061) and caps.input == caps.output == 65)
+                              0x38A6, 0x2712, 0xFF68, 0x0061)
+                          and info.get("interface_number") == 2
+                          and str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2")
+                          and caps.input == caps.output == 65)
                          or ((attrs.vendor, attrs.product, caps.page, caps.usage) == (
-                              0x0C45, 0xFEFC, 0xFF80, 0x0001) and caps.input == caps.output == 33))):
+                              0x0C45, 0xFEFC, 0xFF80, 0x0001)
+                          and caps.input == caps.output == 33
+                          and ((info.get("interface_number") == 2
+                                and str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2"))
+                               or (info.get("interface_number") == 3
+                                   and str(info.get("product_string") or "").strip().casefold() == "t87ultra-2.4g"))))):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
                 _descriptor_fallback(info, caps, ("input", "output"))
                 expected = caps.input
                 caps_complete = (info.get("input_report_sizes") == {"0": expected}
                                  and info.get("output_report_sizes") == {"0": expected})
+            if (caps_complete
+                    and attrs.vendor == 0x373B
+                    and attrs.product in (0x108B, 0x108C, 0x1156, 0x1179, 0x11B5)
+                    and (caps.page, caps.usage) == (0xFFB2, 0x0001)):
+                # ATK NearLink EVISION (373B:108C/1179 wireless report 05; 108B/1156/11B5 wired report 04):
+                # prove 64-byte Input and Output report sizes for the declared Report ID.
+                from battery_hid import byte_report_sizes
+                info.update(
+                    input_report_sizes=byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True),
+                    output_report_sizes=byte_report_sizes(hid, data, caps, 1, allow_fixed_usage=True),
+                )
+                _descriptor_fallback(info, caps, ("input", "output"))
+                in_sizes = info.get("input_report_sizes")
+                out_sizes = info.get("output_report_sizes")
+                allowed_rids = ("5",) if attrs.product in (0x108C, 0x1179) else ("4",)
+                caps_complete = bool(
+                    isinstance(in_sizes, dict) and isinstance(out_sizes, dict)
+                    and any(in_sizes.get(rid) == 64 and out_sizes.get(rid) == 64 for rid in allowed_rids)
+                )
             if (caps_complete
                     and attrs.vendor == 0x7768 and attrs.product in (0x642C, 0x6D2C)
                     and (caps.page, caps.usage) == (0xFFB2, 0x0001)

@@ -437,6 +437,18 @@ _BLOODY_R72PRO_ALLOWED_FEATURES: FrozenSet[bytes] = frozenset({
 })
 _BLOODY_R72PRO_FORBID_WRITE = _forbid_output_write("Bloody R72 Pro")
 _MACHENIKE_L7MIX_FORBID_WRITE = _forbid_output_write("Machenike L7 Mix")
+_ATK_NEARLINK_FORBID_FEATURE = _forbid_feature_write("ATK NearLink")
+
+
+def _atk_nearlink_write_validator(frame: bytes) -> Optional[str]:
+    if (len(frame) != 64
+            or frame[0] not in (0x04, 0x05)
+            or not 1 <= frame[1] <= 0xFE
+            or frame[2] != 0x00
+            or frame[3] != 0x1A
+            or any(frame[4:])):
+        return "ATK NearLink non-battery command forbidden (allowlist: 64B 04|05 <1..FE> 00 1A 00...)"
+    return None
 
 
 def _machenike_l7mix_feature_validator(frame: bytes) -> Optional[str]:
@@ -679,6 +691,16 @@ def policy_for(
             allow_any_path=allow_any,
             write_validator=_MACHENIKE_L7MIX_FORBID_WRITE,
             feature_validator=_machenike_l7mix_feature_validator,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "atk_nearlink":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_atk_nearlink_write_validator,
+            feature_validator=_ATK_NEARLINK_FORBID_FEATURE,
             max_writes_per_scope=max_writes_per_scope,
         )
     known = _known_registered_providers()

@@ -759,7 +759,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/fa6x_passive.py",
-      "matchScope": "只接收不发送，也不GET_FEATURE；原网页路径仅1D57:FA60 / 唯一000A:0000、1D57:FA65 / 唯一FF00:0001；前缀03 <型号> 40/41 <状态> <百分比>，原网页FA60型号仅07/76/77/78/79/E8，FA65仅71/76/77/78/79/90（十六进制）；新增#1919/#1914用户实机抓包FA65型号74（英菲克KP 8K / IN10-MAX）与73（IN10R MAX）仅收窄接受03 <73|74> 41 01 <1..100>前缀（样本03 74 41 01 2A=42%对照官方驱动），并引入连续两帧一致防重连首帧假100%机制，拒绝40、其他状态及FA60/73/74；新增#490用户报告SC650候选仅FA60的03 8E 40 01前缀，样本5B/31为91/49%，拒绝8E的41或其他状态及FA65/8E，不代表所有SC650或官方验收，本地aula_sc650是用户自有分支；无编号FA60路径（000A:0000经原始Report Descriptor证明恰好00/5）同时接受精确5字节03 8E 40 01 <1..100>、03 95 40 01 <1..100>（贡献者英菲克IN9 PRO实测89%）与03 2A 40 01 <1..100>（#1340 多彩 M800 mini 实测 89%/95%，在 bcdDevice 0x1108 且产品名 2.4G Wireless Device 时归名 Delux M800 mini 以便同机双连接自动折叠），拒绝41、其他状态及编号/FA65回退；新增有线充电路径仅精确匹配1D57:FA2A（bcdDevice 0x0104、产品名 USB Gaming Mouse、MI_02 / 000A:0000、原始Report Descriptor证明无编号00/5），仅解析精确5字节03 2A 40 03 <1..100>（#1340 多彩 M800 mini 插线充电实测92%并置充电中，其余路径充电仍未知）；仅精确1D57:FA60/000A:0000、FA2A/000A:0000、FA65/FF00:0001及release低字节16的FA65/000A:0000先按原caps证明，Input证明缺失才复用严格原始Report Descriptor补证，已证明HidP结果不覆盖，完整解析须匹配collection、全部方向最大长度及已有caps，重复TLC、跨collection共享、矛盾或截断仍拒绝；Physical Descriptor失败不证明Report Descriptor不可读，后者也不可得时黑盒集合仍以固定原因拒绝监听，无max-only或opt-in绕过，不扩展其他身份、集合或release；新增旧款FA65 IN10路径仅同一已证明物理接收器的唯一FF00:0001同伴和唯一000A:0000状态集合，双侧release_number均须为0至65535整数且低字节16；同伴仅作拓扑元数据，只打开状态集合，仅接受03 93 40且状态非02/03，不使用原生合成满电或充电动画；所有路径须运行时逐报告描述符证明Input 03为5至4096字节（或上述FA60/FA2A无编号5字节）且实收长度完全匹配，5字节仅为前缀，任一侧有有效release低字节16标识即严格校验旧款，歧义或证明失败不回退网页接口；双侧均无有效16标识时沿用原网页规则，忽略额外000A集合（含release低字节18、缺失或非法）；仅显示1至100%，0及越界忽略，卡片kind=mouse；首开最多监听1500ms，句柄常开、排空取最新，变体/身份/证明变化重验，静默不报错并保留原时间历史至移除；健康诊断仅固定安全原因、proof及数字declared长度，摘要不超过48字符，不增加失败或退避；#264官方软件能显示IN10电量、#356报告FA65 IN10集合及另一独立FA93身份、#470仍停于Input03未证明，尚无真实FA65描述符，回退与诊断为候选补强待新反馈确认，均非本项目读通验证，FA93未启用；共享ID和型号字节不证明品牌或跨品牌语义，新增路径待本项目实机验证；新增 AULA SC680 8K（#1619/#1531）零写入被动路径：仅精确匹配 1D57:FA65 且产品名为 2.4G 8K HS Receiver 的唯一 000A:0000 集合，须运行时描述符证明 Input 03（5..4096B）或严格原始描述符无编号 00/5，仅解析 OEM 实机验证帧 03 10 40 01 <1..100>（事件码 LE 0x4010，状态 02 充电无百分比直接拒绝），C 级待实机验证",
+      "matchScope": "只接收不发送，也不GET_FEATURE；原网页路径仅1D57:FA60 / 唯一000A:0000、1D57:FA65 / 唯一FF00:0001；前缀03 <型号> 40/41 <状态> <百分比>，原网页FA60型号仅07/76/77/78/79/E8，FA65仅71/76/77/78/79/90（十六进制）；新增#1919/#1914用户实机抓包FA65型号74（英菲克KP 8K / IN10-MAX）与73（IN10R MAX）仅收窄接受03 <73|74> 41 01 <1..100>前缀（样本03 74 41 01 2A=42%对照官方驱动），并引入连续两帧一致防重连首帧假100%机制，拒绝40、其他状态及FA60/73/74；新增#490用户报告SC650候选仅FA60的03 8E 40 01前缀，样本5B/31为91/49%，拒绝8E的41或其他状态及FA65/8E，不代表所有SC650或官方验收，本地aula_sc650是用户自有分支；无编号FA60路径（000A:0000经原始Report Descriptor证明恰好00/5）同时接受精确5字节03 8E 40 01 <1..100>、03 95 40 01 <1..100>（贡献者英菲克IN9 PRO实测89%）与03 2A 40 01 <1..100>（#1340 多彩 M800 mini 实测 89%/95%，在 bcdDevice 0x1108 且产品名 2.4G Wireless Device 时归名 Delux M800 mini 以便同机双连接自动折叠），拒绝41、其他状态及编号/FA65回退；新增有线充电路径仅精确匹配1D57:FA2A（bcdDevice 0x0104、产品名 USB Gaming Mouse、MI_02 / 000A:0000、原始Report Descriptor证明无编号00/5），仅解析精确5字节03 2A 40 03 <1..100>（#1340 多彩 M800 mini 插线充电实测92%并置充电中，其余路径充电仍未知）；仅精确1D57:FA60/000A:0000、FA2A/000A:0000、FA65/FF00:0001及release低字节16的FA65/000A:0000先按原caps证明，Input证明缺失才复用严格原始Report Descriptor补证，已证明HidP结果不覆盖，完整解析须匹配collection、全部方向最大长度及已有caps，重复TLC、跨collection共享、矛盾或截断仍拒绝；Physical Descriptor失败不证明Report Descriptor不可读，后者也不可得时黑盒集合仍以固定原因拒绝监听，无max-only或opt-in绕过，不扩展其他身份、集合或release；新增旧款FA65 IN10路径仅同一已证明物理接收器的唯一FF00:0001同伴和唯一000A:0000状态集合，双侧release_number均须为0至65535整数且低字节16；同伴仅作拓扑元数据，只打开状态集合，仅接受03 93 40且状态非02/03，不使用原生合成满电或充电动画；所有路径须运行时逐报告描述符证明Input 03为5至4096字节（或上述FA60/FA2A无编号5字节）且实收长度完全匹配，5字节仅为前缀，任一侧有有效release低字节16标识即严格校验旧款，歧义或证明失败不回退网页接口；双侧均无有效16标识时沿用原网页规则，忽略额外000A集合（含release低字节18、缺失或非法）；仅显示1至100%，0及越界忽略，卡片kind=mouse；首开最多监听1500ms，句柄常开、排空取最新，变体/身份/证明变化重验，静默不报错并保留原时间历史至移除；健康诊断仅固定安全原因、proof及数字declared长度，摘要不超过48字符，不增加失败或退避；#264官方软件能显示IN10电量、#356报告FA65 IN10集合及另一独立FA93身份、#470仍停于Input03未证明，尚无真实FA65描述符，回退与诊断为候选补强待新反馈确认，均非本项目读通验证，FA93未启用；共享ID和型号字节不证明品牌或跨品牌语义，新增路径待本项目实机验证；新增 2.4G 8K HS Receiver（AULA SC680 8K #1619/#1531 及多彩 Delux M900 Pro 8K 等 13 型号 #1963，静态反汇编 DELUX Gaming Driver 20251112 实证）零写入被动路径：优先于 legacy_release 精确匹配 1D57:FA65 且产品名为 2.4G 8K HS Receiver 的唯一 000A:0000 集合（避免 ver=0016 误入 legacy_in10），须运行时描述符证明 Input 03（5..4096B）或严格原始描述符无编号 00/5，仅解析 03 <10|21|29|30|32|34|37|38|39|3A|3D|3F|50|56> 40 01 <1..100>（拒绝状态 02 伪满电与 03 充电动画），C 级待实机验证",
       "reference": "engine/upstream-protocols.md#shared-1d57fa60--fa65-receivers-receive-only-battery"
     },
     {
@@ -1102,13 +1102,13 @@
     },
     {
       "provider": "aula_f87v2c",
-      "name": "狼蛛 AULA F87 Pro V2 C（38A6:2712 / 0C45:FEFC）",
+      "name": "狼蛛 AULA F87 Pro V2 C / 狼途 LANGTU T87 Ultra（38A6:2712 / 0C45:FEFC）",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/aula_f87v2c.py",
-      "matchScope": "仅限匹配物理 USB 父设备与产品名 AULA F87ProV2* 的两路端点：38A6:2712（有线/接收器，MI_02 / FF68:0061，运行时证明双向无编号 65 字节报告 0，发 AA 10 38 00 00 00 01 收 55 10 38 00）与 0C45:FEFC（2.4G 接收器，产品名含 Dongle，MI_02 / FF80:0001，运行时证明双向无编号 33 字节报告 0，发 AA 10 18 00 收 55 10 18 00）。两者均要求回帧身份 38A6:2712 匹配且 reply[25] 位于 1..100（拒绝 0% 休眠占位），充电状态未知；PR #1325 贡献者实机 16% / 100%，待本项目实机验证",
+      "matchScope": "严格按物理 USB 父设备与精确产品名路由：1) 38A6:2712（AULA F87ProV2* 有线/接收器，MI_02 / FF68:0061，双向无编号 65B，发 AA 10 38 00 00 00 01 收 55 10 38 00）；2) 0C45:FEFC（AULA F87ProV2* Dongle，MI_02 / FF80:0001，双向无编号 33B，发 AA 10 18 00 收 55 10 18 00，均要求回帧 38A6:2712 身份字节）；3) 新增 #2012 狼途 LANGTU T87 Ultra（0C45:FEFC，精确产品名 T87Ultra-2.4G，MI_03 / FF80:0001，双向无编号 33B，发 AA 10 18 00 收 55 10 18 00，reply[25] 为 1..100% 拒绝 0%）。充电状态未知，C 级待实机验证",
       "reference": "engine/upstream-protocols.md#aula-f87-pro-v2-c-38a62712--0c45fefc"
     },
     {
@@ -1402,6 +1402,17 @@
       "source": "engine/providers/machenike_l7mix.py",
       "matchScope": "严格限定 Telink 248A:FF4C（2.4G MI_01）与 248A:FF4E（USB 有线 MI_02），要求产品名含 L7 Mix、原生 pnp:usb 父设备、唯一 008C:0001 及描述符证明的 Feature 0x51（21..65B）；经 hid_guard 单帧白名单仅发只读 51 06 查询（严禁 Output 写），校验回复内鼠标 ID 8A 24 4E FF 与链路位（未联机不复用旧电量），有线与无线自动合并单卡；源自 TaskbarVitals / BatteryHub 开源实机资料 Clean-Room 实现，C 级待实机复核",
       "reference": "engine/upstream-protocols.md#2026-12-06-triage-wave-2"
+    },
+    {
+      "provider": "atk_nearlink",
+      "name": "ATK 星闪 EVISION 鼠标家族（X1 / F1 / A9 Ultimate NearLink，373B:108C / 1179 / 108B / 1156 / 11B5）",
+      "kinds": [
+        "mouse"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/atk_nearlink.py",
+      "matchScope": "基于官方 ATK HUB v3.2.35 WebHID 协议 Clean-Room 实现：严格限定 373B:108C（ATK X1 NearLink 8K 接收器，#1972）、1179（ATK F1 NearLink 8K 接收器）及 108B / 1156 / 11B5（有线 8K），要求原生 pnp:usb 父设备、唯一 FFB2:0001 集合及运行时描述符证明 64B 双向报告 0x05（无线）或 0x04（有线）；经 hid_guard 单帧白名单仅发 64B 只读 power_info（04|05 <seq> 00 1A，严禁 Feature 与配对/重置指令），严格匹配序列号回显、拒绝全零离线帧与 0xFF 错误帧，解析 raw[8]（1..100%）与 raw[9]（0/1 充电状态），已加入 pulsar.ATK_DEDICATED_PIDS 隔离，C 级待实机验证",
+      "reference": "engine/upstream-protocols.md#2026-12-06-triage-wave-3"
     }
   ],
   "observedUnsupported": [

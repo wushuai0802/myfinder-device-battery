@@ -181,7 +181,10 @@ _GENERIC_RECEIVER_NAMES = frozenset((
 ATK_HEADSET_PIDS = {0x11CA, 0x11CB, 0x1203, 0x1204, 0x1262, 0x12D3, 0x12D4, 0x12D6}
 # Dedicated ATK HECHI mouse (FFA0:0002), HFD keyboard (FF60:0061), and Holtek mouse (FF10:0001) PIDs
 # must never enter the broad CompX FF02:0002 fallback.
-ATK_DEDICATED_PIDS = {0x10D8, 0x10F0, 0x10F1, 0x111F, 0x1147, 0x1148, 0x114E, 0x1178, 0x1196}
+ATK_DEDICATED_PIDS = {
+    0x108B, 0x108C, 0x10D8, 0x10F0, 0x10F1, 0x111F, 0x1147, 0x1148,
+    0x114E, 0x1156, 0x1178, 0x1179, 0x1196, 0x11B5,
+}
 
 
 class _HIDP_CAPS(ctypes.Structure):
@@ -315,8 +318,22 @@ NANO_PIDS = {
         0x11DC: "ATK / VXE 8K NANO receiver",
         0x1216: "ATK / VXE NANO receiver",
         0x124F: "ATK Zero",  # BatteryHub atk_zero.rs FF05:0001 report 08 64B BITMOUSE; C / 待实机验证
+        0x1290: "ATK 8K dongle-M1",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
+        0x1291: "ATK 8K NANO dongle-M1",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
         0x12CD: "ATK Phantom Ultimate",  # BatteryHub atk_zero.rs FF05:0001 report 08 64B BITMOUSE; C / 待实机验证
+        0x12D1: "ATK 8K TOWER dongle",  # ATK HUB v3.2.35 BITMOUSE NearLink receiver FF05:0001; C / 待实机验证
+        0x12EA: "ATK 8K dongle-G",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
         0x12F5: "ATK 8K dongle-M1",
+        0x1302: "ATK 8K dongle-O",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
+        0x1315: "ATK 8K NANO dongle-M1",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
+        0x1332: "ATK 8K dongle-G",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
+        0x133E: "ATK 8K NANO dongle-A1",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
+        0x133F: "ATK / VXE NANO receiver",  # ATK HUB v3.2.35 BITMOUSE NearLink receiver FF05:0001; C / 待实机验证
+        0x1346: "ATK 8K dongle-M2",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
+        0x1347: "ATK 8K NANO dongle-M1",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
+        0x1348: "ATK 8K NANO dongle-M1",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
+        0x134B: "ATK 8K dongle",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
+        0x1375: "ATK 8K dongle-O",  # ATK HUB v3.2.35 BITMOUSE receiver FF05:0001; C / 待实机验证
     },
 }
 NANO_REPORT_ID = 0x08
