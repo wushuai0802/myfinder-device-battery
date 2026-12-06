@@ -1031,7 +1031,7 @@ def discover(paths, excluded=(), *, full=False):
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))
                 caps_complete = bool(info["input_report_sizes"])
-            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1200, 0x1205, 0x1214, 0x1221, 0x1244, 0x4405):
+            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1205, 0x1221, 0x4405):
                 # Rapoo VT9 PRO read-only status (Feature 0x2A on FF0B:0104)
                 # and passive fallback (Input 0xBB on FF00:000E); zero writes.
                 if (caps.page, caps.usage) == (0xFF0B, 0x0104):
@@ -1045,10 +1045,9 @@ def discover(paths, excluded=(), *, full=False):
                     info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                     _descriptor_fallback(info, caps, ("input",))
                     caps_complete = bool(info["input_report_sizes"] and "187" in info["input_report_sizes"])
-            if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
-                    0x24AE, 0x1601, 0xFF00, 0x0002):
-                # VT9 PRO 1601 passive input only: prove both BB (Col05) and sibling BC (Col06)
-                # FF00:0002 collections so only the unique BB collection may open.
+            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1200, 0x1214, 0x1244, 0x1601, 0x185A) and (caps.page, caps.usage) == (0xFF00, 0x0002):
+                # VT9/VT3 passive-only 2.4G receivers (#1172/#2113/#2117): prove FF00:0002 BB vs BC
+                # collections so only the unique Input 0xBB collection opens (never Feature 0x2A).
                 from battery_hid import byte_report_sizes
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))

@@ -258,10 +258,10 @@ class RapooVT9ProviderTests(unittest.TestCase):
 
     def test_unproven_identity_descriptor_and_excluded_pids_not_opened(self):
         bad_cases = [
-            ("excluded_pid_185a", [_vt9_feature_info(pid=0x185A, path="\\\\?\\hid#vid_24ae&pid_185a&col08#1")]),
+            ("excluded_pid_1849", [_vt9_feature_info(pid=0x1849, path="\\\\?\\hid#vid_24ae&pid_1849&col08#1")]),
             ("collection_physical", [_vt9_feature_info(physical="collection:123")]),
-            ("wrong_usb_pid", [_vt9_feature_info(physical="pnp:usb\\vid_24ae&pid_185a\\5&1&0&1")]),
-            ("wrong_hid_path", [_vt9_feature_info(path="\\\\?\\hid#vid_24ae&pid_185a&col08#1")]),
+            ("wrong_usb_pid", [_vt9_feature_info(physical="pnp:usb\\vid_24ae&pid_1849\\5&1&0&1")]),
+            ("wrong_hid_path", [_vt9_feature_info(path="\\\\?\\hid#vid_24ae&pid_1849&col08#1")]),
             ("unproven_sizes", [_vt9_feature_info(sizes={})]),
             ("wrong_max_length", [_vt9_feature_info(sizes={"42": 11}, maximum=12)]),
             ("short_feature_size", [_vt9_feature_info(sizes={"42": 9}, maximum=9)]),
@@ -365,20 +365,21 @@ class RapooVT9IntegrationTests(unittest.TestCase):
                     {"vendor_id": 0x24AE, "product_id": 0x4405},
                     {"vendor_id": 0x24AE, "product_id": 0x1601},
                     {"vendor_id": 0x24AE, "product_id": 0x185A},
+                    {"vendor_id": 0x24AE, "product_id": 0x1849},
                     {"vendor_id": 0x24AE, "product_id": 0x1411},
                     {"vendor_id": 0x24AE, "product_id": 0x1872},
                 ],
             ),
-            4,
+            5,
         )
 
     def test_catalog_and_device_pack_include_vt9_only(self):
         self.assertEqual(catalog.validate_catalog()["errors"], [])
         index = known_ids.build_index()
         by_key = {(r["vendorId"], r["productId"]): r for r in index["devices"]}
-        for pid in (0x1221, 0x1205, 0x4405, 0x1601):
+        for pid in (0x1221, 0x1205, 0x4405, 0x1601, 0x185A, 0x1200, 0x1214, 0x1244):
             self.assertEqual(by_key[(0x24AE, pid)]["provider"], "rapoo_vt9")
-        self.assertNotIn((0x24AE, 0x185A), by_key)
+        self.assertNotIn((0x24AE, 0x1849), by_key)
 
 
 if __name__ == "__main__":

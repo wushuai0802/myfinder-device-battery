@@ -179,6 +179,8 @@ class Read:
     gate: Optional[Gate] = None
     wait_ms: int = 0
     sequence_at: Optional[int] = None
+    prelude: Tuple[bytes, ...] = ()   # write-only warm-up, sent once when the reply says asleep
+    prelude_delay_ms: int = 0         # settle time between the warm-up and the second question
 
 
 @dataclass(frozen=True)
@@ -369,7 +371,8 @@ def _gate(obj, where, transport, reports):
 
 
 def _read(obj, where, reports):
-    _fields(obj, ("name", "transport", "reply"), ("request", "timeoutMs", "maxReads", "gate", "waitMs", "sequenceAt"), where)
+    _fields(obj, ("name", "transport", "reply"),
+            ("request", "timeoutMs", "maxReads", "gate", "waitMs", "sequenceAt", "prelude", "preludeDelayMs"), where)
     transport = obj["transport"]
     _check(transport in TRANSPORTS, f"{where}.transport: one of {TRANSPORTS}")
     request = _hex_bytes(obj["request"], where + ".request") if "request" in obj else b""
@@ -402,13 +405,32 @@ def _read(obj, where, reports):
     if "gate" in obj:
         _check(transport in ("output", "feature"), f"{where}.gate: only for output or feature reads")
         gate = _gate(obj["gate"], where + ".gate", transport, reports)
+    prelude, prelude_delay_ms = (), 0
+    if "prelude" in obj:
+        _check(transport in ("output", "feature"), f"{where}.prelude: only for output or feature reads")
+        _check(gate is None, f"{where}.prelude: cannot combine with gate")
+        frames = obj["prelude"]
+        _check(isinstance(frames, list) and 1 <= len(frames) <= 4, f"{where}.prelude: 1..4 frames expected")
+        report = reports["output"] if transport == "output" else reports["feature"]
+        parsed = []
+        for i, item in enumerate(frames):
+            w = f"{where}.prelude[{i}]"
+            frame = _hex_bytes(item, w)
+            _check(frame[0] == report.report_id and len(frame) <= report.length,
+                   f"{w}: frame must start with the report ID and fit its length")
+            parsed.append(frame)
+        prelude = tuple(parsed)
+        prelude_delay_ms = _int(obj.get("preludeDelayMs", 0), 0, 5000, where + ".preludeDelayMs")
+    else:
+        _check("preludeDelayMs" not in obj, f"{where}.preludeDelayMs: prelude required")
     return Read(
         name=_text(obj["name"], where + ".name", 64),
         transport=transport, request=request,
         timeout_ms=_int(obj.get("timeoutMs", 1000), 50, MAX_TIMEOUT_MS, where + ".timeoutMs"),
         max_reads=_int(obj.get("maxReads", 32), 1, MAX_READS, where + ".maxReads"),
         reply=_reply(obj["reply"], where + ".reply"), gate=gate,
-        wait_ms=wait_ms, sequence_at=sequence_at)
+        wait_ms=wait_ms, sequence_at=sequence_at,
+        prelude=prelude, prelude_delay_ms=prelude_delay_ms)
 
 
 MAX_DPI_STAGES = 8
