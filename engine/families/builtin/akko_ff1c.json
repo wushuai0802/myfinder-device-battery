@@ -14,7 +14,8 @@
   },
   "devices": [
     {"vendorId": "38EE", "productId": "0024", "name": "Akko V9 MAX"},
-    {"vendorId": "38EE", "productId": "000F", "name": "Akko / Wobkey 2.4G"}
+    {"vendorId": "38EE", "productId": "000F", "name": "Akko / Wobkey 2.4G"},
+    {"vendorId": "320F", "productId": "50C3", "name": "AJAZZ AK992", "kind": "keyboard", "productString": "2.4G Receiver"}
   ],
   "collections": [{"usagePage": "FF1C", "usage": "0092"}],
   "reports": {

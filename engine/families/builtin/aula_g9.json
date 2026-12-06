@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "id": "aula_g9",
+  "name": "AULA G9 Wireless Headset (38A6 FFAB:0000)",
+  "kind": "headset",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "AULA_Driver_v0.9.45 (static disassembly)",
+    "url": "https://github.com/wushuai0802/myfinder-device-battery/issues/1818",
+    "revision": "AULA_Driver_v0.9.45",
+    "license": "Protocol facts only (static disassembly of official AULA_Driver_v0.9.45.exe; never executed, no code copied)",
+    "origin": "Static disassembly of official AULA_Driver_v0.9.45.exe (0x1400b1079 AB 47 4D 06 01 00 query + 0x1400a74d0..0x1400a7714 AB 47 4D 86 reply parser, VID 38A6 PIDs 0021/0030) + MyFinder #1818 live descriptor (38A6:0030 AULA G9 FFAB:0000).",
+    "evidence": "38A6:0021/0030 FFAB:0000 Report 0xAB/64B: read-only Output AB 47 4D 06 01 00, reply AB 47 4D 86 <len>: len=03 (01 <connected 0/1> <pct 1..100>) or len=04 (<connected 0/1> <pct 1..100> <charge 0|1|2> <full>). Connected=0 means asleep/offline. Grade C pending MyFinder hardware verification."
+  },
+  "devices": [
+    {"vendorId": "38A6", "productId": "0021", "name": "AULA G9"},
+    {"vendorId": "38A6", "productId": "0030", "name": "AULA G9"}
+  ],
+  "collections": [
+    {"usagePage": "FFAB", "usage": "0000"}
+  ],
+  "reports": {
+    "input": {"id": "AB", "length": 64},
+    "output": {"id": "AB", "length": 64}
+  },
+  "standAsideFor": ["aula-headset-driver.exe", "aula headset.exe"],
+  "reads": [
+    {
+      "name": "aula-g9-battery",
+      "transport": "output",
+      "request": "AB 47 4D 06 01 00",
+      "timeoutMs": 800,
+      "maxReads": 24,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "AB"},
+          {"at": 1, "eq": "47"},
+          {"at": 2, "eq": "4D"},
+          {"at": 3, "eq": "86"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 4, "eq": "03"}, {"at": 5, "eq": "01"}],
+            "asleep": [{"at": 6, "eq": "00"}],
+            "require": [{"at": 6, "eq": "01"}],
+            "percent": {"at": 7, "min": 1, "max": 100}
+          },
+          {
+            "when": [{"at": 4, "eq": "04"}, {"at": 7, "eq": "00"}],
+            "asleep": [{"at": 5, "eq": "00"}],
+            "require": [{"at": 5, "eq": "01"}],
+            "percent": {"at": 6, "min": 1, "max": 100}
+          },
+          {
+            "when": [{"at": 4, "eq": "04"}, {"at": 7, "eq": "01"}],
+            "asleep": [{"at": 5, "eq": "00"}],
+            "require": [{"at": 5, "eq": "01"}],
+            "percent": {"at": 6, "min": 1, "max": 100},
+            "chargingAlways": true
+          },
+          {
+            "when": [{"at": 4, "eq": "04"}, {"at": 7, "eq": "02"}],
+            "asleep": [{"at": 5, "eq": "00"}],
+            "require": [{"at": 5, "eq": "01"}],
+            "percent": {"at": 6, "min": 1, "max": 100},
+            "chargingAlways": true
+          }
+        ]
+      }
+    }
+  ]
+}

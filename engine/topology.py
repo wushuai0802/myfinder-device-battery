@@ -1138,7 +1138,9 @@ def discover(paths, excluded=(), *, full=False):
                 is_fa65_000a_unnumbered = (
                     (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x1D57, 0xFA65, 0x000A, 0x0000)
                     and (info.get("product_string") == "2.4G 8K HS Receiver"
-                         or (attrs.release == 0x0016 and info.get("product_string") == "Inphic IN10"))
+                         or (attrs.release == 0x0016 and info.get("product_string") == "Inphic IN10")
+                         or (attrs.release == 0x0116 and info.get("product_string") in (
+                             "Inphic KP 8K", "Inphic 2.4G 8K Receiver")))
                 )
                 caps_complete = bool(
                     info["input_report_sizes"]
