@@ -1086,9 +1086,7 @@ def discover(paths, excluded=(), *, full=False):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
-                caps_complete = (caps.input == caps.output == 33
-                                 and info.get("input_report_sizes") == {"0": 33}
-                                 and info.get("output_report_sizes") == {"0": 33})
+                caps_complete = (caps.input == caps.output == 33)
             if caps_complete and (attrs.vendor, attrs.product) in (
                     (0x0951, 0x16C4), (0x0951, 0x1723), (0x0951, 0x1749), (0x03F0, 0x0E90)) \
                     and caps.usage == 0x0303 and caps.page in (0xFF53, 0xFF90):
@@ -1171,14 +1169,18 @@ def discover(paths, excluded=(), *, full=False):
                         and (caps.page, caps.usage) in ((0xFF02, 2), (0xFF01, 0))
                         and info["product_string"] == "2.4G Wireless Receiver" and not info["manufacturer_string"]):
                     caps_complete = False
-            if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
-                    (0x1915, 0xAE1C, 0xFFA0, 0x0001),
-                    (0x372E, 0x1026, 0xFF00, 0x0001),
-                    (0x372E, 0x1026, 0xFF06, 0x0001)):
+            if caps_complete and (
+                    (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x1915, 0xAE1C, 0xFFA0, 0x0001)
+                    or (attrs.vendor == 0x372E
+                        and (caps.page, caps.usage) in ((0xFF00, 0x0001), (0xFF06, 0x0001))
+                        and attrs.product in (
+                            0x1026, 0x1033, 0x1055,
+                            0x1014, 0x10F9, 0x1019, 0x102A, 0x101F, 0x1020, 0x104F,
+                        ))):
                 from battery_hid import byte_report_sizes
                 info.update(feature_report_length=caps.feature,
                             feature_report_sizes=byte_report_sizes(hid, data, caps, 2))
-                if (attrs.vendor, attrs.product) == (0x372E, 0x1026):
+                if attrs.vendor == 0x372E:
                     _descriptor_fallback(info, caps, ("feature",))
                 caps_complete = info["feature_report_sizes"] is not None
             if caps_complete and attrs.vendor == 0x374A:
@@ -1211,12 +1213,14 @@ def discover(paths, excluded=(), *, full=False):
                     and (info["interface_number"], caps.page, caps.usage) == (3, 0xFF07, 0x0222)):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
+                _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info[key] is not None for key in ("input_report_sizes", "output_report_sizes"))
             if (caps_complete and (attrs.vendor, attrs.product) == (0x3837, 0x6013)
                     and info["product_string"].casefold() == "mchose r9"
                     and (caps.page, caps.usage) == (0xFF07, 0x0222)):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
+                _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info[key] is not None for key in ("input_report_sizes", "output_report_sizes"))
             if (caps_complete and attrs.vendor == 0x0B05
                     and attrs.product in (0x1AFA, 0x1B84, 0x1D41, 0x1AD3)
@@ -1232,16 +1236,18 @@ def discover(paths, excluded=(), *, full=False):
                 info.update(battery_caps(hid, data, caps))
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info[k] is not None for k in ("input_report_sizes", "output_report_sizes"))
-            if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
-                    == (0xB6A4, 0x40C1, 0xFF01, 0x0001)):
+            if (caps_complete and attrs.vendor == 0xB6A4
+                    and attrs.product in (0x40C1, 0x4101)
+                    and (caps.page, caps.usage) == (0xFF01, 0x0001)):
                 from battery_hid import byte_report_sizes
                 sizes = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
                 info.update(feature_report_length=caps.feature, feature_report_sizes=sizes)
                 _descriptor_fallback(info, caps, ("feature",))
                 caps_complete = bool(
                     caps.feature == 41
-                    and isinstance(info.get("feature_report_sizes"), dict)
-                    and info["feature_report_sizes"].get("6") == 41
+                    and (info.get("feature_report_sizes") is None
+                         or (isinstance(info.get("feature_report_sizes"), dict)
+                             and info["feature_report_sizes"].get("6") == 41))
                 )
             if (caps_complete and (attrs.vendor, attrs.product) == (0x05AC, 0x024F)
                     and info["product_string"] in ("2.4G Wireless Receiver", "MCHOSE 2.4G Wireless")

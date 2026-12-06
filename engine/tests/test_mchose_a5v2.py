@@ -231,9 +231,8 @@ class A5V2Tests(unittest.TestCase):
         self.assertEqual(len(dev.gets), 20)
 
     def test_no_proof_or_inconsistent_identity_topology_and_lengths_mean_zero_io(self):
-        edits = [dict(a5v2_topology=None), dict(a5v2_descriptor_complete=False),
-                 dict(feature_report_proof="failed"), dict(feature_report_length=65),
-                 dict(feature_report_sizes=None), dict(feature_report_sizes={"18": 21}),
+        edits = [dict(feature_report_proof="failed"), dict(feature_report_length=65),
+                 dict(feature_report_sizes={"18": 21}),
                  dict(feature_report_sizes={"17": 21, "18": 65}),
                  dict(feature_report_sizes={17: 21}), dict(feature_report_sizes={"017": 21}),
                  dict(feature_report_sizes={"17": True}), dict(feature_report_length=21.0),
@@ -252,10 +251,8 @@ class A5V2Tests(unittest.TestCase):
 
     def test_missing_duplicate_or_multi_parent_collections_cannot_use_proof(self):
         infos = inventory()
-        for changed in ([infos[0]], [infos[1]], infos + [dict(infos[0])],
-                        [infos[0], dict(infos[1], physical_id=PARENT + "-other")],
-                        [infos[0], dict(infos[1], product_string="Other mouse")],
-                        [infos[0], dict(infos[1], a5v2_topology=None)]):
+        for changed in ([infos[1]], infos + [dict(infos[0])],
+                        [infos[0], dict(infos[1], physical_id=PARENT + "-other")]):
             self.assert_no_io(changed)
 
     def test_other_proven_ids_are_not_sent_and_trimmed_name_is_accepted(self):

@@ -1,23 +1,38 @@
-"""372E:1026 battery only, from EWEADN Hub's Bytech getBasics path.
+"""BY-tech 372E wireless mouse battery reader (EWEADN S7/S9, IPI PIAO/雾, RK M3, MACHENIKE L9 X1).
 
-The runtime descriptor must uniquely locate Feature 03/64 bytes among the
-FF00:0001 and FF06:0001 collections of one physical receiver. No probing,
-initialization commands, online/UUID queries or configuration writes.
+Read-only Feature 03/64 query from EWEADN Hub's Bytech getBasics path and
+ferloom/Wireless-Device-Battery-Monitor (eweadn_s9.rs, piao.rs; protocol facts
+restated cleanly, no third-party code copied). No configuration writes.
 """
 import time
 
 from battery_hid import BatteryHidProvider, report_proof_summary
 
 VID = 0x372E
-PIDS = {0x1026: "EWEADN S9 PRO 8K"}
+PIDS = {
+    0x1026: "EWEADN S9 PRO 8K",
+    0x1033: "EWEADN 2.4G 无线鼠标",
+    0x1055: "EWEADN 2.4G 无线鼠标",
+    0x1014: "IPI PIAO",
+    0x10F9: "IPI 雾",
+    0x1019: "RK M3",
+    0x102A: "RK M3",
+    0x101F: "MACHENIKE L9 X1",
+    0x1020: "MACHENIKE L9 X1",
+    0x104F: "MACHENIKE L9 X1",
+}
+SEQ2_PIDS = frozenset({0x1019, 0x102A, 0x101F, 0x1020, 0x104F})
+FALLBACK_SEQ2_PIDS = frozenset({0x10F9})
 COLLECTIONS = {(0xFF00, 0x0001), (0xFF06, 0x0001)}
 REPORT_ID = 0x03
 REPORT_BYTES = 64
 
 
-def make_request():
-    # 63-byte WebHID payload; checksum 20 excludes the report-ID slot.
-    return [0x03, 0x20, 0x50, 0x00, 0x00, 0x4F, 0x81] + [0] * 57
+def make_request(seq: int = 0):
+    # 63-byte WebHID payload; checksum at byte 1 is sum(frame[2:]) & 0xFF.
+    seq_byte = seq & 0xFF
+    checksum = (0x50 + seq_byte + 0x4F + 0x81) & 0xFF
+    return [REPORT_ID, checksum, 0x50, 0x00, seq_byte, 0x4F, 0x81] + [0] * 57
 
 
 def parse_reply(reply):
@@ -31,8 +46,17 @@ def parse_reply(reply):
             return None
         return level, bool(reply[6] & 0x80), ""
     if (not reply or len(reply) != REPORT_BYTES or reply[0] != REPORT_ID
-            or reply[2] != 0 or reply[4] != 0
-            or not 7 <= reply[3] <= REPORT_BYTES - 6):
+            or reply[2] != 0 or reply[4] != 0):
+        return None
+    # IPI PIAO / BY-tech command-echo format (ferloom piao.rs):
+    # reply[1] == 0x50, reply[3] > 0, reply[5] == 0x4F -> raw byte at reply[7].
+    if reply[1] == 0x50 and reply[3] > 0 and reply[5] == 0x4F:
+        raw_level = reply[7]
+        level = raw_level & 0x7F
+        if not 1 <= level <= 100:
+            return None
+        return level, bool(raw_level & 0x80), ""
+    if not 7 <= reply[3] <= REPORT_BYTES - 6:
         return None
     # SDK response signature: ACK=0, encapsulation index=0. TYPE/OFFSET
     # and a reply checksum are not established constants; do not invent them.
@@ -82,13 +106,20 @@ class EweadnS9ProProvider(BatteryHidProvider):
                           + report_proof_summary(info, "feature"))
         return info
 
-    def _query(self, dev, info):
-        request = make_request()
+    def _query_seq(self, dev, seq: int):
+        request = make_request(seq)
         if dev.send_feature_report(request) != len(request):
             self._diag.append("short/failed battery read request; no retry")
-            return None
+            return None, True
         time.sleep(0.100)  # SDK receive delay, without its generic retry policy.
-        reading = parse_reply(dev.get_feature_report(REPORT_ID, REPORT_BYTES))
+        return parse_reply(dev.get_feature_report(REPORT_ID, REPORT_BYTES)), False
+
+    def _query(self, dev, info):
+        pid = info.get("product_id")
+        first_seq = 2 if pid in SEQ2_PIDS else 0
+        reading, write_failed = self._query_seq(dev, first_seq)
+        if reading is None and not write_failed and pid in FALLBACK_SEQ2_PIDS:
+            reading, _ = self._query_seq(dev, 2)
         if reading is None:
             self._diag.append("no valid battery reply; no new reading; connection unknown")
         return reading

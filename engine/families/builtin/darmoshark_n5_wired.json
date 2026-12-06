@@ -13,6 +13,7 @@
     "evidence": "1915:073C FF0A:0001 unnumbered 65B in/out (64B payload): read-only output 00 01 00 81 01 .. 1E (sum 0..63 & FF == A1), same Nordic reply layout as 1915:0723. Grade C pending MyFinder validation."
   },
   "devices": [
+    {"vendorId": "1915", "productId": "072D", "name": "Darmoshark M3 PRO (USB)"},
     {"vendorId": "1915", "productId": "073C", "name": "Darmoshark N5"}
   ],
   "collections": [{"usagePage": "FF0A", "usage": "0001"}],

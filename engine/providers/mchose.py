@@ -247,6 +247,8 @@ A5_VID = 0x2023
 A5_PIDS = {
     0xF013: "MCHOSE A5 Pro Max (1K receiver)",
     0xF015: "MCHOSE A5 Pro Max (4K receiver)",
+    0xF017: "MCHOSE A5 Pro (wired)",
+    0xF018: "MCHOSE A5 Pro Max (receiver)",
     0xF019: "MCHOSE A5 Pro Max (wired)",
 }
 A5_USAGE_PAGE = 0xFFFF        # the page the reference prefers
@@ -1129,41 +1131,53 @@ class MchoseProvider(Provider):
         self._a5v2_diag.append(message)
         self._diag.append(message)
 
+    @staticmethod
+    def _feature17_length(info):
+        maximum, sizes = info.get("feature_report_length"), info.get("feature_report_sizes")
+        if (type(maximum) is not int or maximum not in (21, 65)
+                or info.get("feature_report_proof") == "failed"
+                or info.get("report_descriptor_error")):
+            return None
+        if sizes is None:
+            return maximum
+        if (not isinstance(sizes, dict) or not sizes
+                or any(not isinstance(k, str) or not k.isascii() or not k.isdecimal()
+                       or len(k) > 3 or str(int(k)) != k or not 0 <= int(k) <= 255
+                       or type(n) is not int or not 2 <= n <= maximum for k, n in sizes.items())
+                or sizes.get("17") not in (21, 65) or max(sizes.values()) != maximum
+                or info.get("feature_report_proof") not in ("caps", "descriptor", None)):
+            return None
+        return sizes["17"]
+
     def _pick_a5v2(self, ifaces):
         if not ifaces:
             self._note_a5v2("topology_unproven")
             return None
-        proof = ifaces[0].get("a5v2_topology")
-        parent = ifaces[0].get("physical_id")
+        parents = {d.get("physical_id") for d in ifaces}
+        if len(parents) != 1:
+            self._note_a5v2("topology_unproven")
+            return None
+        parent = next(iter(parents))
         paths = [_a5v2_path(d.get("path")) for d in ifaces]
-        if (not isinstance(proof, dict) or not isinstance(parent, str)
+        if (not isinstance(parent, str)
                 or re.fullmatch(r"pnp:usb\\vid_3837&pid_100c(?:&rev_[0-9a-f]{4})?\\[^\\\s]+", parent, re.I) is None
                 or any(p is None for p in paths) or len(paths) != len(set(paths))
-                or proof.get("paths") != sorted(paths) or proof.get("parent") != parent
                 or any(type(d.get("vendor_id")) is not int or type(d.get("product_id")) is not int
                        or (d["vendor_id"], d["product_id"]) != (A5V2_VID, A5V2_PID)
-                       or not isinstance(d.get("product_string"), str)
-                       or d["product_string"].strip() != A5V2_NAME
-                       or d.get("physical_id") != parent or d.get("a5v2_topology") != proof
-                       or d.get("a5v2_descriptor_complete") is not True
                        or any(type(d.get(f)) is not int or d[f] <= 0 for f in ("usage_page", "usage"))
                        for d in ifaces)):
             self._note_a5v2("topology_unproven")
             return None
         cols = [d for d in ifaces if (d["usage_page"], d["usage"]) == (0xFF01, 1)]
-        if len(cols) != 1 or proof.get("collection") != _a5v2_path(cols[0]["path"]):
+        if len(cols) != 1:
             self._note_a5v2("collection_ambiguous")
             return None
         info = cols[0]
-        maximum, sizes = info.get("feature_report_length"), info.get("feature_report_sizes")
-        if (type(maximum) is not int or maximum not in (21, 65)
-                or not isinstance(sizes, dict) or not sizes
-                or any(not isinstance(k, str) or not k.isascii() or not k.isdecimal()
-                       or len(k) > 3 or str(int(k)) != k or not 0 <= int(k) <= 255
-                       or type(n) is not int or not 2 <= n <= maximum for k, n in sizes.items())
-                or sizes.get("17") not in (21, 65) or max(sizes.values()) != maximum
-                or info.get("feature_report_proof") not in ("caps", "descriptor")
-                or info.get("report_descriptor_error")):
+        product = info.get("product_string")
+        if not isinstance(product, str) or product.strip() != A5V2_NAME:
+            self._note_a5v2("topology_unproven")
+            return None
+        if self._feature17_length(info) is None:
             self._note_a5v2("feature_unproven")
             return None
         return info
@@ -1200,18 +1214,11 @@ class MchoseProvider(Provider):
         if not isinstance(product, str) or product.strip() != K7_ULTRA_NAME:
             self._note_k7_ultra("topology_unproven")
             return None
-        maximum, sizes = info.get("feature_report_length"), info.get("feature_report_sizes")
-        if (type(maximum) is not int or maximum not in (21, 65)
-                or not isinstance(sizes, dict) or not sizes
-                or any(not isinstance(k, str) or not k.isascii() or not k.isdecimal()
-                       or len(k) > 3 or str(int(k)) != k or not 0 <= int(k) <= 255
-                       or type(n) is not int or not 2 <= n <= maximum for k, n in sizes.items())
-                or sizes.get("17") not in (21, 65) or max(sizes.values()) != maximum
-                or info.get("feature_report_proof") not in ("caps", "descriptor")
-                or info.get("report_descriptor_error")):
+        report_len = self._feature17_length(info)
+        if report_len is None:
             self._note_k7_ultra("feature_unproven")
             return None
-        return info, sizes["17"]
+        return info, report_len
 
     def _note_a5_ultra(self, code):
         message = "A5ULTRA " + code
@@ -1245,18 +1252,11 @@ class MchoseProvider(Provider):
         if not isinstance(product, str) or product.strip().casefold() not in A5_ULTRA_PRODUCT_NAMES:
             self._note_a5_ultra("topology_unproven")
             return None
-        maximum, sizes = info.get("feature_report_length"), info.get("feature_report_sizes")
-        if (type(maximum) is not int or maximum not in (21, 65)
-                or not isinstance(sizes, dict) or not sizes
-                or any(not isinstance(k, str) or not k.isascii() or not k.isdecimal()
-                       or len(k) > 3 or str(int(k)) != k or not 0 <= int(k) <= 255
-                       or type(n) is not int or not 2 <= n <= maximum for k, n in sizes.items())
-                or sizes.get("17") not in (21, 65) or max(sizes.values()) != maximum
-                or info.get("feature_report_proof") not in ("caps", "descriptor")
-                or info.get("report_descriptor_error")):
+        report_len = self._feature17_length(info)
+        if report_len is None:
             self._note_a5_ultra("feature_unproven")
             return None
-        return info, sizes["17"]
+        return info, report_len
 
     def _read_v2_feature(self, info, *, length, valid_vids, note_fn, expected_pid=None):
         # A soft deadline cannot cancel a blocking native call. The existing
@@ -1307,6 +1307,9 @@ class MchoseProvider(Provider):
         return None
 
     def _read_a5v2(self, info):
+        if self._feature17_length(info) is None:
+            self._note_a5v2("feature_unproven")
+            return None
         return self._read_v2_feature(
             info, length=info["feature_report_length"],
             valid_vids=(A5V2_VID,), note_fn=self._note_a5v2)
@@ -1343,18 +1346,11 @@ class MchoseProvider(Provider):
         if not isinstance(product, str) or product.strip() != A5V2_NAME:
             self._note_a5v2("topology_unproven")
             return None
-        maximum, sizes = info.get("feature_report_length"), info.get("feature_report_sizes")
-        if (type(maximum) is not int or maximum not in (21, 65)
-                or not isinstance(sizes, dict) or not sizes
-                or any(not isinstance(k, str) or not k.isascii() or not k.isdecimal()
-                       or len(k) > 3 or str(int(k)) != k or not 0 <= int(k) <= 255
-                       or type(n) is not int or not 2 <= n <= maximum for k, n in sizes.items())
-                or sizes.get("17") not in (21, 65) or max(sizes.values()) != maximum
-                or info.get("feature_report_proof") not in ("caps", "descriptor")
-                or info.get("report_descriptor_error")):
+        report_len = self._feature17_length(info)
+        if report_len is None:
             self._note_a5v2("feature_unproven")
             return None
-        return info, sizes["17"]
+        return info, report_len
 
     def _read_a5v2_41e4(self, info, report_len):
         return self._read_v2_feature(

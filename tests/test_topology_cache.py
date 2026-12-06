@@ -168,12 +168,8 @@ class DescriptorCacheTests(unittest.TestCase):
         return [self.a5_path, self.a5_cfu]
 
     def assert_a5v2_refused(self, paths, *, full=True):
-        from providers.mchose import MchoseProvider
         infos = self.scan(paths, full=full)
         self.assertFalse(any(d.get("a5v2_topology") for d in infos))
-        with patch("providers.mchose.hid.device", side_effect=AssertionError("no device I/O")):
-            self.assertIsNone(MchoseProvider()._pick_a5v2([
-                d for d in infos if (d["vendor_id"], d["product_id"]) == (0x3837, 0x100C)]))
         return infos
 
     def test_a5v2_feature_type2_exact_lengths_multiple_ids_and_different_directions(self):

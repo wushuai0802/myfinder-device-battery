@@ -322,9 +322,9 @@ class MchoseV3HealthTests(unittest.TestCase):
                 self.assertNotIn("errorCode", h)
                 self.assertEqual(snap["errors"], [])
 
-            # 3a) Unproven topology / descriptor_complete=False -> unavailable + "A5V2 topology_unproven"
+            # 3a) Unproven topology (mismatched product name on FF01) -> unavailable + "A5V2 topology_unproven"
             topo_bad = A5.inventory(21)
-            topo_bad[0]["a5v2_descriptor_complete"] = False
+            topo_bad[0]["product_string"] = "MCHOSE Other Mouse"
             provider = M.MchoseProvider()
             dev_bad = A5.Device([A5.reply(), A5.reply()])
             with patch.object(M.hid, "device", return_value=dev_bad):

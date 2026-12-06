@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "id": "aula_headset_38a6",
+  "name": "AULA Wireless Headsets (38A6 FF90:0001)",
+  "kind": "headset",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "AULA_Driver_v0.9.45 (static disassembly); Wireless-Device-Battery-Monitor",
+    "url": "https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/c91739807df27e727ebc72d049300aaf89ab688a/src/drivers/headsets_55.rs",
+    "revision": "AULA_Driver_v0.9.45 + c91739807df27e727ebc72d049300aaf89ab688a",
+    "license": "GPL-3.0 (Wireless-Device-Battery-Monitor) + protocol facts from static disassembly of official AULA_Driver_v0.9.45 (never executed, no code copied)",
+    "origin": "Static disassembly of official AULA_Driver_v0.9.45.exe (0x1400a6da0 G7/A7 battery parser + VID 0x38A6 PIDs 001A/0025/0027/0029) and ferloom/Wireless-Device-Battery-Monitor@c9173980 (headsets_55.rs AULA-A7Pro 38A6:0001).",
+    "evidence": "38A6:0001/001A/0025/0027/0029 FF90:0001 Report 0x55/64B: read-only Output 55 65 01, reply 55 65 <percent> <state>: 0x02=discharging (1..100), 0x03/0x00=charging (1..100), 0x04=full (100), 0x1A=disconnected/asleep. Grade C pending MyFinder hardware verification."
+  },
+  "devices": [
+    {"vendorId": "38A6", "productId": "0001", "name": "AULA A7Pro"},
+    {"vendorId": "38A6", "productId": "001A", "name": "AULA G7Pro V2 / A7Max"},
+    {"vendorId": "38A6", "productId": "0025", "name": "AULA G7 V2"},
+    {"vendorId": "38A6", "productId": "0027", "name": "AULA G7Max"},
+    {"vendorId": "38A6", "productId": "0029", "name": "AULA G7L"}
+  ],
+  "collections": [
+    {"usagePage": "FF90", "usage": "0001"}
+  ],
+  "reports": {
+    "input": {"id": "55", "length": 64},
+    "output": {"id": "55", "length": 64}
+  },
+  "standAsideFor": ["aula-headset-driver.exe", "aula headset.exe"],
+  "reads": [
+    {
+      "name": "aula-55-65-battery",
+      "transport": "output",
+      "request": "55 65 01",
+      "timeoutMs": 800,
+      "maxReads": 32,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "55"},
+          {"at": 1, "eq": "65"}
+        ],
+        "asleep": [
+          {"at": 3, "eq": "1A"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 3, "eq": "02"}],
+            "percent": {"at": 2, "min": 1, "max": 100}
+          },
+          {
+            "when": [{"at": 3, "eq": "03"}],
+            "percent": {"at": 2, "min": 1, "max": 100},
+            "chargingAlways": true
+          },
+          {
+            "when": [{"at": 3, "eq": "00"}],
+            "percent": {"at": 2, "min": 1, "max": 100},
+            "chargingAlways": true
+          },
+          {
+            "when": [{"at": 3, "eq": "04"}],
+            "percent": {"at": 2, "min": 100, "max": 100},
+            "chargingAlways": true
+          }
+        ]
+      }
+    }
+  ]
+}

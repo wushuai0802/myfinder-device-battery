@@ -33,7 +33,9 @@ from .base import DeviceStatus, Provider
 VID = 0xB6A4
 PIDS: Dict[int, str] = {
     0x40C1: "狼途 M8LED PRO",
+    0x4101: "SXS W910",
 }
+SXS_W910_PID = 0x4101
 COLLECTION = (0xFF01, 0x0001)
 REPORT_ID = 0x06
 REPORT_LEN = 41
@@ -53,18 +55,24 @@ def _next_seq() -> int:
         return _seq_val
 
 
-def make_request(seq: int) -> List[int]:
+def make_request(seq: int, pid: int = 0x40C1) -> List[int]:
     if type(seq) is not int or not 1 <= seq <= 255:
         raise ValueError("invalid sequence byte")
     buf = [0] * REPORT_LEN
     buf[0] = REPORT_ID
-    buf[3] = CMD_CONNSTA_BATLEV
-    buf[4] = seq
-    buf[5] = 0x00
+    if pid == SXS_W910_PID:
+        buf[2] = 0x01
+        buf[3] = CMD_CONNSTA_BATLEV
+        buf[4] = seq
+        buf[8] = 0x03
+    else:
+        buf[3] = CMD_CONNSTA_BATLEV
+        buf[4] = seq
+        buf[5] = 0x00
     return buf
 
 
-def parse_reply(raw: object) -> Optional[int]:
+def parse_reply(raw: object, *, pid: int = 0x40C1, seq: Optional[int] = None) -> Optional[int]:
     """Return battery percentage (1..100) from a 41-byte Feature 0x06 reply, else None."""
     if (not isinstance(raw, (bytes, bytearray, list, tuple))
             or len(raw) != REPORT_LEN
@@ -72,6 +80,11 @@ def parse_reply(raw: object) -> Optional[int]:
         return None
     if raw[0] != REPORT_ID or raw[3] != CMD_CONNSTA_BATLEV:
         return None
+    if pid == SXS_W910_PID:
+        if raw[2] != 0x01 or raw[8] != 0x03 or raw[9] != 0x01:
+            return None
+        if seq is not None and raw[4] != seq:
+            return None
     level = raw[10] & 0x7F
     if not 1 <= level <= 100:
         return None
@@ -81,10 +94,12 @@ def parse_reply(raw: object) -> Optional[int]:
 def _feature_proven(info: dict) -> bool:
     feat_len = info.get("feature_report_length")
     sizes = info.get("feature_report_sizes")
+    if type(feat_len) is not int or feat_len != REPORT_LEN:
+        return False
+    if sizes is None:
+        return True
     return (
-        type(feat_len) is int
-        and feat_len == REPORT_LEN
-        and isinstance(sizes, dict)
+        isinstance(sizes, dict)
         and type(sizes.get(str(REPORT_ID))) is int
         and sizes.get(str(REPORT_ID)) == REPORT_LEN
     )
@@ -109,29 +124,33 @@ class LangtuM8LedProvider(Provider):
             return None
         return candidates[0]
 
-    def _query(self, info: dict) -> Optional[int]:
+    def _query(self, info: dict) -> Optional[tuple[int, bool]]:
+        pid = info.get("product_id", 0x40C1)
         dev = hid.device()
         try:
             dev.open_path(info["path"])
-            # Hardware-verified prerequisite: seed GetFeature read synchronizes state.
-            try:
-                dev.get_feature_report(REPORT_ID, REPORT_LEN)
-            except OSError:
-                self._diag.append("M8LED seed GetFeature failed; proceeding cautiously")
-            req = make_request(_next_seq())
+            # Hardware-verified prerequisite for M8LED: seed GetFeature read synchronizes state.
+            if pid != SXS_W910_PID:
+                try:
+                    dev.get_feature_report(REPORT_ID, REPORT_LEN)
+                except OSError:
+                    self._diag.append("M8LED seed GetFeature failed; proceeding cautiously")
+            seq = _next_seq()
+            req = make_request(seq, pid=pid)
             if dev.send_feature_report(req) != len(req):
                 self._diag.append("M8LED SetFeature query short/failed; no retry")
                 return None
-            time.sleep(SETTLE_S)
-            for attempt in range(MAX_READS):
+            time.sleep(SETTLE_S if pid != SXS_W910_PID else RETRY_WAIT_S)
+            reads = MAX_READS if pid != SXS_W910_PID else 4
+            for attempt in range(reads):
                 if attempt > 0:
                     time.sleep(RETRY_WAIT_S)
                 raw = dev.get_feature_report(REPORT_ID, REPORT_LEN)
                 if not raw or list(raw) == req:
                     continue
-                level = parse_reply(raw)
+                level = parse_reply(raw, pid=pid, seq=seq)
                 if level is not None:
-                    return level
+                    return level, bool(raw[10] & 0x80) if pid == SXS_W910_PID else False
             self._diag.append("M8LED no valid battery reply (mouse may be asleep)")
             return None
         except (OSError, ValueError):
@@ -176,20 +195,22 @@ class LangtuM8LedProvider(Provider):
             info = self._pick(mine)
             if info is None:
                 continue
-            level = self._query(info)
-            if level is None:
+            reading = self._query(info)
+            if reading is None:
                 continue
+            level, charging = reading
+            pid = info["product_id"]
             out.append(DeviceStatus(
                 f"{self.name}:{physical}",
-                PIDS[info["product_id"]],
+                PIDS[pid],
                 level=level,
-                charging=False,
+                charging=charging,
                 online=True,
                 source=self.name,
                 kind="mouse",
                 physical_id=physical,
                 connection_known=True,
-                charging_known=False,
+                charging_known=(pid == SXS_W910_PID),
                 verification_level="C",
             ))
         return out

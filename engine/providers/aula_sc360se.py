@@ -143,8 +143,11 @@ def _reports_proven(info: dict) -> bool:
     for direction in ("input", "output"):
         length = info.get(direction + "_report_length")
         sizes = info.get(direction + "_report_sizes")
-        if (type(length) is not int or length != REPORT_LEN
-                or not isinstance(sizes, dict) or sizes != {"0": REPORT_LEN}
+        if type(length) is not int or length != REPORT_LEN:
+            return False
+        if sizes is None:
+            continue
+        if (not isinstance(sizes, dict) or sizes != {"0": REPORT_LEN}
                 or type(sizes.get("0")) is not int):
             return False
     return True

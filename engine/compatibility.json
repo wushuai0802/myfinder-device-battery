@@ -281,13 +281,13 @@
     },
     {
       "provider": "eweadn_s9pro",
-      "name": "EWEADN S9 PRO 8K",
+      "name": "BY-tech 372E 无线鼠标（EWEADN S9 PRO 8K / IPI PIAO / IPI 雾 / RK M3 / 机械师 L9 X1）",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/eweadn_s9pro.py",
-      "matchScope": "仅372E:1026；每个物理接收器在FF00:0001与FF06:0001中，唯一被运行时描述符证明Feature 03为64字节的集合才打开，零个或多个匹配不打开、不发送；HidP逐ID证明失败时回退解析get_report_descriptor，所有集合最大长度须与HidP一致，失败仍拒绝并导出原因；只发送03 20 50 00 00 4F 81加57个零，等100ms后GET_FEATURE 03；回复须64字节、ID/ACK/分包索引有效、数据至少7字节且百分比不超过100，bit7为充电；无有效回复不产生新读数、不报错，沿用引擎历史保留策略；同ID型号无法区分，实机电量/充电、休眠缓存、冷启动及重连未验证",
+      "matchScope": "覆盖 BY-tech 372E 鼠标（1026/1033/1055 EWEADN、1014 IPI PIAO、10F9 IPI 雾、1019/102A RK M3、101F/1020/104F 机械师 L9 X1）；每个物理接收器在 FF00:0001 与 FF06:0001 中唯一经运行时描述符证明 Feature 03 为 64 字节的集合才打开；仅发送只读 Feature 03 查询（按型号选 seq=0 或 seq=2，10F9 支持 seq=0 静默时单次 seq=2 回退），解析标准 byte[6]&7F 与 PIAO/雾 byte[5]==4F->byte[7] 电量及 bit7 充电位；无有效回复不报错，保持 C 级待实机验证",
       "reference": "engine/upstream-protocols.md#eweadn-s9-pro-8k-372e1026"
     },
     {
@@ -411,7 +411,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/mchose_v9pro2.py",
-      "matchScope": "3837:6011 精确产品名、接口 3 的 FF07:0222 与双向报告 55/64；仅查询电量和充电，静默或休眠时等待下轮。R9 仅原装 3837:6013、精确产品名 MCHOSE R9 和对应 USB 父设备，同一父设备下 FF07:0222 须唯一。接口号未知，以双向报告 55 各 64 字节证明代替。依据为 M HUB 官方 bundle（MC profile）和 #373/#495/#496/#497 诊断。无实机回复，充电和休眠未验证",
+      "matchScope": "3837:6011（接口 3）与 3837:6013（唯一 FF07:0222）精确产品名、允许可选 &rev_xxxx 的 USB 父设备与双向报告 55/64（含描述符回退证明）；仅查询电量和充电，同时接受 00 01 0B 查询回复与 00 04 22 异步电量推送，静默或休眠时等待下轮；保持 C 级待实机验证",
       "reference": "engine/upstream-protocols.md#mchose-v9-pro-2-wireless"
     },
     {
@@ -624,13 +624,13 @@
     },
     {
       "provider": "langtu_m8led",
-      "name": "狼途 M8LED PRO（B6A4:40C1 2.4G）",
+      "name": "狼途 M8LED PRO / SXS W910（B6A4:40C1 / 4101）",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/langtu_m8led.py",
-      "matchScope": "仅 B6A4:40C1 唯一 FF01:0001 集合且描述符证明 Feature 报告 0x06 精确 41 字节；严格按实机三步只读时序（先 GetFeature 同步 → SetFeature 06 00 00 81 <seq> 00 → 等待 300ms → GetFeature 解析 byte[10]&0x7F 1..100%，0 视休眠丢弃），充电位暂标未知；已有 2026-12-03 用户实机验证（75%），保持 C 级",
+      "matchScope": "覆盖 B6A4:40C1（狼途 M8LED PRO）与 B6A4:4101（SXS W910），唯一 FF01:0001 集合且 Feature 报告 0x06 为 41 字节（未解析出逐 ID 尺寸表时按 41B 长度放行）；只读 SetFeature 0x81 <seq> 后 GetFeature 解析 byte[10]&0x7F（1..100%，0 视休眠丢弃），W910 同时解析 byte[10]&0x80 充电位；保持 C 级待实机验证",
       "reference": "engine/upstream-protocols.md#batch-12-03-user-hardware-capture-protocols-langtu--betop-kp20eb"
     },
     {
@@ -652,7 +652,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/aula_sc360se.py",
-      "matchScope": "仅 249A:5C2F（2.4G 共享 OEM 接收器，覆盖 #1385 狼蛛 SC360SE 与 #1486/#1487/#1495 瓦尔基里 M3-Lite，采用中性命名）与 248A:5D2E（有线），须解析匹配 USB 父设备、MI_02 唯一 FF01:0010 或 0001:0000 集合且运行时严格证明双向无编号报告 00 恰为 33 字节；官方驱动 AULA SC360SE.exe 运行时自动避让；优先被动监听 32B C0 01 电量与充电推送，静默时单发只读状态查询 00 10 解析 reply[1]==00 / [14]在线位 / [13]电量(1..100%) / [12]充电位，绝不发配置/DPI/灯光写命令；源自官方驱动静态反汇编，保持 C 级待实机验证",
+      "matchScope": "仅 249A:5C2F（2.4G 共享 OEM 接收器，覆盖 #1385 狼蛛 SC360SE、#1486/#1487/#1495 瓦尔基里 M3-Lite 及 #1821/#1842/#1843 同款 249A:5C2F 接收器）与 248A:5D2E（有线），须解析匹配 USB 父设备、MI_02 唯一 FF01:0010 或 0001:0000 集合且双向报告长度恰为 33 字节（支持无逐 ID 描述符表的 33B 设备放行，仍拒绝冲突编号报告）；官方驱动 AULA SC360SE.exe 运行时自动避让；优先被动监听 32B C0 01 推送，静默时单发只读 00 10 查询；保持 C 级待实机验证",
       "reference": "engine/upstream-protocols.md#batch-12-03-wave-1-devices-aula-sc360se-249a5c2f-mpanda-p1-3554f5a2-hyperx-cloud-ii-kingston-09511718--zhuaudio-zg4-descriptor-fallback"
     },
     {
@@ -1098,7 +1098,7 @@
       "verificationLevel": "C",
       "source": "engine/providers/families.py",
       "reference": "docs/design/architecture-v2.md",
-      "matchScope": "仅 engine/families/builtin 中逐项列出的 VID/PID（有产品名的须产品名一致，有接口号的须接口一致），且候选厂商集合在同一物理设备上唯一、按 Windows 报告能力证明了规格书声明的报告 ID 与长度后才发送；只发送规格书中的只读请求（可带只读前置在线查询），按字节、校验和与布局规则校验回复。方案族：XIBERIA（BrimDeck→Voltide→XIBERIA HUB；含 T7 F008、K03S F016、K03S/K02S PRO 36F9:C001［#1226/#2035/#2072，走 FF90 唯一集合 55 65 01 布局，0x02 放电/0x04 满电/0x1A 离线］、K03S/K02BS 10D6:4801［#2053/#2074 Actions 同构 FF90 0x55/64］、K06S F002 与 T10 F001）、Lofree Flow Lite84（BrimDeck→HaloBattery，05AC:024F 仅产品名 2.4G Wireless Receiver、接口1、FF02 报告08/17）、EWEADN beiyin 接收器（BrimDeck→vigil-watt）、容源接收器 F7 状态查询（BrimDeck→HaloBattery/mousedock/vigil-watt/YesCharge）、西伯利亚 T10、机械师 L7 Air 1K（320F:226F）、雷蛇 BlackShark V3 / V3 Pro / V3 Pro PS / V3 Pro Xbox（1532:0576 / 0577 / 0579 / 057A / 101B #1892 / 0A55）、达尔优 2.4G 鼠标接收器（260D:1156 / 1175 / 1261 #1858）、EPOS H3PRO Hybrid（1395:0303 无线接收器与 1395:0101 有线，#1390，源自 HeadsetControl）、AKKO 灵动 V9 MAX / Wobkey FF1C 鼠标（38EE:0024 #1479 与 38EE:000F）、CHERRY XTRFY K63W Pro（046A:0144）与 CHERRY MX 3.0S Wireless（046A:00EA #1111 / 046A:00E3）、CHERRY XTRFY M50 Wireless（046A:01D3 #2085，FFA0:0002 64B Output A0 02 / Input A1 02，源自 ferloom/Wireless-Device-Battery-Monitor cherry_m50.rs）、容源 2.4G 鼠标新增 EWEADN GS01（3151:5031 #2081，new-hub.eweadn.cn + ferloom rongyuan.rs）、以及 Sony PULSE 3D / Gold / Platinum 无线耳机（054C:0D5E / 12BA:0035 / 12BA:0050 纯被动零发送监听）。均待本项目实机验证。整品牌试读族默认关闭。"
+      "matchScope": "仅 engine/families/builtin 中逐项列出的 VID/PID（有产品名的须产品名一致，有接口号的须接口一致），且候选厂商集合在同一物理设备上唯一、按 Windows 报告能力证明了规格书声明的报告 ID 与长度后才发送；只发送规格书中的只读请求（可带只读前置在线查询），按字节、校验和与布局规则校验回复。方案族：XIBERIA（BrimDeck→Voltide→XIBERIA HUB；含 T7 F008、K03S F016、K03S/K02S PRO 36F9:C001［#1226/#2035/#2072，走 FF90 唯一集合 55 65 01 布局，0x02 放电/0x04 满电/0x1A 离线］、K03S/K02BS 10D6:4801［#2053/#2074 Actions 同构 FF90 0x55/64］、K06S F002 与 T10 F001）、Lofree Flow Lite84（BrimDeck→HaloBattery，05AC:024F 仅产品名 2.4G Wireless Receiver、接口1、FF02 报告08/17）、EWEADN beiyin 接收器（BrimDeck→vigil-watt）、容源接收器 F7 状态查询（BrimDeck→HaloBattery/mousedock/vigil-watt/YesCharge）、西伯利亚 T10、机械师 L7 Air 1K（320F:226F）、雷蛇 BlackShark V3 / V3 Pro / V3 Pro PS / V3 Pro Xbox（1532:0576 / 0577 / 0579 / 057A / 101B #1892 / 0A55）、达尔优 2.4G 鼠标接收器（260D:1156 / 1175 / 1261 #1858）、EPOS H3PRO Hybrid（1395:0303 无线接收器与 1395:0101 有线，#1390，源自 HeadsetControl）、AKKO 灵动 V9 MAX / Wobkey FF1C 鼠标（38EE:0024 #1479 与 38EE:000F）、CHERRY XTRFY K63W Pro（046A:0144）与 CHERRY MX 3.0S Wireless（046A:00EA #1111 / 046A:00E3）、CHERRY XTRFY M50 Wireless（046A:01D3 #2085，FFA0:0002 64B Output A0 02 / Input A1 02，源自 ferloom/Wireless-Device-Battery-Monitor cherry_m50.rs）、容源 2.4G 鼠标新增 EWEADN GS01（3151:5031 #2081，new-hub.eweadn.cn + ferloom rongyuan.rs）、野蛮部落 SAVAGE SG5/SG6/SG7 Pro / SG5 Ultra Dock（38C4:C795/C746/C747/C748/C750 #1388，ESAPI.dll 静态反汇编 FF02:0001 65B Output 00 8B .. 74）、狼蛛 38A6 无线耳机系列（A7Pro 0001 / G7Pro V2 & A7Max 001A / G7 V2 0025 / G7Max 0027 / G7L 0029，AULA_Driver_v0.9.45 静态反汇编 + ferloom headsets_55.rs FF90:0001 55 65 01）、狼蛛 AULA X5（38A6:28F9，ferloom aula_x5.rs FFA8:0002 0B D0/0B 81）、达摩鲨 Darmoshark M3 PRO（1915:0725/0734/072D，ferloom darmoshark_m3pro.rs）、以及 Sony PULSE 3D / Gold / Platinum 无线耳机（054C:0D5E / 12BA:0035 / 12BA:0050 纯被动零发送监听）。均待本项目实机验证。整品牌试读族默认关闭。"
     },
     {
       "provider": "aula_f87v2c",

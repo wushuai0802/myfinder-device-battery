@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "id": "savage_sg",
+  "name": "SAVAGE SG5/SG6/SG7 Pro (FF02:0001)",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "SAVAGE Wireless 8KM Esport official driver (static disassembly)",
+    "url": "https://github.com/wushuai0802/myfinder-device-battery/issues/1388",
+    "revision": "SAVAGE_Wireless_8KM_Esport_20260807",
+    "license": "Protocol facts only (static disassembly of ESAPI.dll GetBatteryValue; never executed, no code copied)",
+    "origin": "Static disassembly of official SAVAGE_Wireless_8KM_Esport_20260807.exe (ESAPI.dll GetBatteryValue @ 0x10002f60 + config SHARED_DONGLE 38C4:C795 and wired C746/C747/C748/C750) + MyFinder #1388 live descriptor (38C4:C795 MI_02 FF02:0001 i:00=65/65 o:00=65/65).",
+    "evidence": "38C4:C795/C746/C747/C748/C750 FF02:0001 unnumbered 65B Output/Input (64B payload): read-only Output 00 8B 00 00 00 00 00 00 74 (checksum 0xFF-0x8B=0x74), reply payload[0]==0x8B, payload[1]=percent (1..100). Charging unknown; Grade C pending hardware verification."
+  },
+  "devices": [
+    {"vendorId": "38C4", "productId": "C795", "name": "SAVAGE SG5/SG6/SG7 Pro (2.4G)"},
+    {"vendorId": "38C4", "productId": "C746", "name": "SAVAGE SG5 Pro"},
+    {"vendorId": "38C4", "productId": "C747", "name": "SAVAGE SG6 Pro"},
+    {"vendorId": "38C4", "productId": "C748", "name": "SAVAGE SG7 Pro"},
+    {"vendorId": "38C4", "productId": "C750", "name": "SAVAGE SG5 Ultra Dock"}
+  ],
+  "collections": [
+    {"usagePage": "FF02", "usage": "0001"}
+  ],
+  "reports": {
+    "input": {"id": "00", "length": 65},
+    "output": {"id": "00", "length": 65}
+  },
+  "standAsideFor": ["savage.exe", "savage_wireless_8km_esport.exe"],
+  "reads": [
+    {
+      "name": "savage-get-battery",
+      "transport": "output",
+      "request": "00 8B 00 00 00 00 00 00 74",
+      "timeoutMs": 600,
+      "maxReads": 12,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "8B"}
+        ],
+        "percent": {"at": 1, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

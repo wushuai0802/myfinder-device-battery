@@ -149,7 +149,7 @@ class PollTest(unittest.TestCase):
         self.assertNotIn(FFA0, {p for p, _ in fake.sent})
 
     def test_another_2023_pid_is_left_alone(self):
-        ents = entries(pid=0xF017)       # an A5 Pro receiver, not a Pro Max identity
+        ents = entries(pid=0xF099)       # an unmapped 2023 PID, not an A5 identity
         fake = FakeMchose(level=58, charging=False, answer_path=FF_F1)
         out, diag = self.poll(fake, ents)
         self.assertEqual(out, [])
