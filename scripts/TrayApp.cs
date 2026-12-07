@@ -1756,10 +1756,7 @@ namespace AtkBatteryTray {
         }
         void ShowDetails(bool fromLauncher=false) {
             if(details!=null&&!details.IsDisposed){details.Reveal();TriggerPopupOpenDpiSync();return;}
-            details=new Details(this);
-            // Launcher/startup re-open should also align with the tray anchor rather than top-right.
-            if(fromLauncher)details.OpenAtTrayAnchor(TrayPanelPlacement.ForSettings(tray,DeviceSettings.Current.LastTrayIconPosition));
-            else details.OpenAnimated(false);
+            details=new Details(this);details.OpenAnimated(fromLauncher);
             TriggerPopupOpenDpiSync();
         }
         void TriggerPopupOpenDpiSync() {
