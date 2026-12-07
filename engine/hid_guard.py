@@ -383,11 +383,12 @@ def _dareu_hs_feature_validator(frame: bytes) -> Optional[str]:
 
 
 def _build_x98_allowed_data_frames() -> FrozenSet[bytes]:
-    body = bytearray(63)
-    body[0] = 0x87
-    body[3] = 0x01
-    body[62] = (255 - (sum(body[:62]) & 0xFF)) & 0xFF
-    chunks = [bytes(body[i:i + 14]) for i in range(0, 63, 14)]
+    body = bytearray(64)
+    body[0] = 0x09
+    body[1] = 0x87
+    body[4] = 0x01
+    body[63] = (255 - (sum(body[:63]) & 0xFF)) & 0xFF
+    chunks = [bytes(body[i:i + 14]) for i in range(0, 64, 14)]
     allowed = set()
     for start_sync in range(8):
         sync = start_sync
@@ -410,8 +411,8 @@ def _eweadn_x98_write_validator(frame: bytes) -> Optional[str]:
         return "EWEADN X98 non-readonly command forbidden (allowlist: 20B 09 66 battery/ACK)"
     if frame in _X98_ALLOWED_DATA_FRAMES:
         return None
-    # Allow Wireless8K ACK frame: [09, 66, total, cur, len|0x80, sum(1..4), 00*14]
-    if ((frame[4] & 0x80) != 0 and (frame[4] & 0x7F) <= 14
+    # Allow Wireless8K ACK frame: [09, 66, total, cur, len=0|sync, sum(1..4), 00*14]
+    if ((frame[4] & 0x7F) == 0
             and 1 <= (frame[2] & 0x7F) <= 8 and 1 <= (frame[3] & 0x7F) <= 8
             and frame[5] == (sum(frame[1:5]) & 0xFF) and not any(frame[6:])):
         return None

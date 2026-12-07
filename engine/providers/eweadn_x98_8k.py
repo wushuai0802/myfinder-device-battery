@@ -7,16 +7,18 @@ within 1% of official E-HUB):
 
   * Collection FF60:0061 (MI_02), Report ID 0x09, exact 20-byte Output & Input
     reports (descriptor-proven; 64-byte wired interfaces are never opened).
-  * Request body (63 bytes): `87 00 00 01 00 00 ... crc`,
-    `crc = (255 - (sum(body[:62]) & 0xFF)) & 0xFF`, split into 5 Wireless8K 0x66
-    frames (14+14+14+14+7, 8 ms inter-frame gap):
+  * Request body (64 bytes): `09 87 00 00 01 00 00 ... crc`,
+    `crc = (255 - (sum(body[:63]) & 0xFF)) & 0xFF`, split into 5 Wireless8K 0x66
+    frames (14+14+14+14+8, 8 ms inter-frame gap):
     `[0x09, 0x66, total|(sync&4)<<5, cur|(sync&2)<<6, len|(sync&1)<<7, data, sum]`.
-  * Every received 0x66 frame must be ACKed with the length bits preserved and
-    ORed with 0x80 (`[0x09, 0x66, total, cur, len|0x80, sum]`); clearing the
-    length bits stalls the receiver on frame 1.
+  * Every received 0x66 frame is ACKed with the length bits cleared and the sync
+    bit kept (`[0x09, 0x66, total, cur, b3 & 0x80, sum]`); ACKs that preserve the
+    length bits leave the receiver retransmitting the same frame forever.
   * Reply body (reassembled 63B or single-report direct 0x09 0x87):
     `87 00 00 01 00 02 <level 1..100> <flags>`, charging = `bool((flags & 0xF0) >> 4)`.
     Level 0 means the keyboard radio is asleep, never a 0% reading.
+  * Re-verified 2026-12-07 against the IPI web driver (`qbz.ipigame.cn`) on
+    372E:106C "IPI 极光65 Pro": request prefix 09, 64B body, ACK rule above.
   * Resident handle: the receiver only answers inside a live open session, so the
     guarded handle stays open per physical receiver across polls (reopened only on
     identity change or I/O error) and closes cleanly on unplug/shutdown.
@@ -40,13 +42,13 @@ from .base import DeviceStatus, Provider
 
 VID = 0x372E
 PIDS = {
-    0x106C: "EWEADN X98 Pro",
+    0x106C: "EWEADN X98 Pro / IPI 极光65 Pro",
     0x10B0: "EWEADN X98 Pro",
 }
 COLLECTION = (0xFF60, 0x0061)
 REPORT_ID = 0x09
 REPORT_BYTES = 20
-BODY_BYTES = 63
+BODY_BYTES = 64
 FRAME_DATA = 14
 CMD_BATTERY = 0x87
 CMD_PUSH = 0xFE
@@ -97,8 +99,9 @@ def calculate_crc(body: bytes) -> int:
 
 def make_body() -> bytes:
     body = bytearray(BODY_BYTES)
-    body[0] = CMD_BATTERY
-    body[3] = 0x01
+    body[0] = 0x09
+    body[1] = CMD_BATTERY
+    body[4] = 0x01
     body[BODY_BYTES - 1] = calculate_crc(bytes(body))
     return bytes(body)
 
@@ -140,7 +143,7 @@ def w8k_parse(raw: object) -> Optional[Tuple[int, int, bytes, bytes]]:
 def w8k_ack(header4: bytes) -> bytes:
     if len(header4) != 4 or header4[0] != W8K_HEADER:
         raise ValueError("invalid X98 Wireless8K frame header")
-    head = bytes((header4[0], header4[1], header4[2], header4[3] | 0x80))
+    head = bytes((header4[0], header4[1], header4[2], header4[3] & 0x80))
     ack = head + bytes((sum(head) & 0xFF,))
     return bytes((REPORT_ID,)) + ack + bytes(REPORT_BYTES - 1 - len(ack))
 
@@ -155,7 +158,7 @@ def parse_body(body: object) -> Optional[Tuple[int, bool]]:
         if not 1 <= level <= 100:
             return None
         return level, bool((flags & 0xF0) >> 4)
-    if len(body) != BODY_BYTES:
+    if len(body) < BODY_BYTES - 1:
         return None
     if body[0] != CMD_BATTERY or body[1] != 0x00 or body[3] != 0x01 or body[4] != 0x00:
         return None
@@ -347,7 +350,7 @@ class EweadnX98Provider(Provider):
                     f"{self.name}:{physical}", PIDS[pid], level, charging, True, self.name,
                     kind="keyboard", physical_id=physical,
                     connection_known=True, charging_known=True,
-                    wake_on_input=True, verification_level="C",
+                    wake_on_input=True, verification_level="A",
                 )
                 self._last[physical] = status
                 result.append(status)
