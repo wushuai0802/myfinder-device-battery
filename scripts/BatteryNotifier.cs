@@ -78,6 +78,9 @@ namespace AtkBatteryTray {
             int warnThresh = pref.EffectiveWarningThreshold(prefKey);
             bool critEnabled = pref.LowBatteryNotifications && pref.CriticalBatteryNotifications;
             int critThresh = pref.EffectiveCriticalThreshold(prefKey);
+            // 4-level approximate devices only report 0/33/67/100; lift only the warning floor to 34%
+            // so 33% raises a normal warning instead of staying silent until 0% or firing critical.
+            if (view.Approximate && !view.ExternalChargeSpike && warnThresh < 34) warnThresh = 34;
 
             // Always evaluate both warning and critical latches so rearming on recharge stays consistent.
             bool critFired = criticalPolicy.Observe(latchKey, view, allowed && critEnabled, critThresh);

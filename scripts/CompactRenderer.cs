@@ -761,7 +761,7 @@ namespace AtkBatteryTray {
                 }
                 if(!String.IsNullOrEmpty(status)){
                     var tag=GridLayout.Tag(tile,status);
-                    bool chargingTag=status=="充电"||status=="插线充";
+                    bool chargingTag=status=="充电"||status=="插线充"||status=="外接充";
                     Color ink=chargingTag?palette.Charging:status=="电量低"?ThemePalette.LevelColor(0,dark):Muted(dark);
                     Fill(g,tag,palette.StatusFill(ink),tag.Height/2);
                     if(chargingTag){
@@ -802,7 +802,7 @@ namespace AtkBatteryTray {
             DrawFooterCard(g,layout.Footer,dark);DrawSync(g,status,layout.Footer,VisualDesign.FooterTextRight(false),dark,!String.IsNullOrEmpty(failure),feedback);DrawMore(g,layout.Footer,dark,feedback);
         }
         static void PaintRingWireless(Graphics g,TrayContext owner,WirelessLayout layout,bool dark,PanelFeedback feedback,float batteryProgress) {
-            feedback=feedback??new PanelFeedback();var saved=BeginRingPanel(g,layout.VolumeRect.Bottom,dark);
+            feedback=feedback??new PanelFeedback();var saved=BeginRingPanel(g,layout.InlineApps?layout.InlineAppsBottom:layout.VolumeRect.Bottom,dark);
             foreach(var card in layout.Cards){
                 if(card.Top>0)RingSeparator(g,card.Top,dark);int index=layout.All.IndexOf(card);string subtitle=card.Subtitle;var view=card.Battery;
                 if(card.NativeMouse){subtitle=MouseSubtitle(view,owner.Dpi,owner.DpiError);RingHeader(g,card.Name,subtitle,"mouse",view,card.Top,dark,feedback,2,false,false,batteryProgress,"native:mouse");NativeDpiControls(g,owner.Dpi,card.Top,dark,feedback);}
@@ -814,8 +814,74 @@ namespace AtkBatteryTray {
                     RingHeader(g,card.Name,subtitle,icon,view,card.Top,dark,feedback,1000+index,false,RingSleeping(card.Device),batteryProgress,card.Id);WirelessDpiControls(g,owner,card,index,dark,feedback);
                 }
             }
-            if(layout.HasVolume){RingSeparator(g,layout.VolumeTop,dark);SystemVolume(g,layout.VolumeRect,owner.Audio,dark,feedback,false);}g.Restore(saved);
+            if(layout.HasVolume){RingSeparator(g,layout.VolumeTop,dark);SystemVolume(g,layout.VolumeRect,owner.Audio,dark,feedback,false);}
+            if(layout.InlineApps){RingSeparator(g,layout.InlineAppsTop,dark);InlineAppVolume(g,owner,layout,dark,feedback);}
+            g.Restore(saved);
             WirelessFooter(g,owner,layout,dark,feedback);
+        }
+        static void InlineAppVolume(Graphics g,TrayContext owner,WirelessLayout layout,bool dark,PanelFeedback feedback) {
+            if(layout==null||!layout.InlineApps)return;
+            feedback=feedback??new PanelFeedback();
+            var palette=ThemePalette.Current(dark);
+            var header=layout.InlineHeaderRect;
+            DrawSymbol(g,"mixer",new RectangleF(header.X+2,header.Y+6,14,14),Muted(dark));
+            DrawLabel(g,"应用音量",layout.InlineHeaderTextRect,VisualDesign.DeviceNameFontSize,false,Fg(dark),StringAlignment.Near);
+            if(layout.InlineRefreshRect.Width>0){
+                Highlight(g,layout.InlineRefreshRect,PopupPages.VolumeMixerRefreshId,feedback,dark,6);
+                DrawLabel(g,"刷新",layout.InlineRefreshRect,VisualDesign.SubtitleFontSize,false,Muted(dark),StringAlignment.Center);
+            }
+            if(layout.InlineTotal==0||layout.InlineRows.Count==0){
+                var empty=layout.InlineEmptyRect;
+                if(empty.Height>0)DrawLabel(g,layout.InlineLoaded?"暂无正在发声的应用":"正在读取应用…",empty,VisualDesign.SubtitleFontSize,false,Muted(dark),StringAlignment.Center);
+            }else{
+                for(int i=0;i<layout.InlineRows.Count;i++){
+                    var item=layout.InlineRows[i];var s=item.Session;if(s==null)continue;
+                    var row=item.Rect;int mutedId=PopupPages.SessionMuteIdBase+i;int sliderId=PopupPages.SessionSliderIdBase+i;
+                    bool muted=item.Muted;int val=Math.Max(0,Math.Min(100,item.Volume));
+                    if(feedback.SessionVolumePreviewValue>=0&&String.Equals(feedback.SessionVolumePreviewKey,s.Key,StringComparison.OrdinalIgnoreCase)){
+                        val=Math.Max(0,Math.Min(100,feedback.SessionVolumePreviewValue));
+                        if(val>0)muted=false;
+                    }
+                    bool enabled=owner!=null&&owner.AudioControlsAvailable&&!String.IsNullOrEmpty(s.EndpointId);
+                    var muteRect=PopupPages.AppSessionMuteRect(row);
+                    bool muteHot=feedback.HoverAction==mutedId||feedback.PressedAction==mutedId||feedback.KeyboardFocus==mutedId;
+                    if(!VisualDesign.HighContrast){
+                        Color tileBg=muted?Color.FromArgb(dark?72:54,ThemePalette.LevelColor(10,dark)):Color.FromArgb(dark?24:16,palette.Foreground);
+                        if(muteHot&&!muted)tileBg=palette.Interaction(feedback.PressedAction==mutedId);
+                        Fill(g,muteRect,tileBg,7f);
+                    }
+                    if(feedback.KeyboardFocus==mutedId)FocusRing(g,muteRect,Blue(dark),7f,1.5f);
+                    else if(muteHot)Outline(g,muteRect,VisualDesign.HighContrast?Blue(dark):Color.FromArgb(dark?110:85,muted?ThemePalette.LevelColor(10,dark):Blue(dark)),1f);
+                    var appIcon=AppSessionIconCache.Get16(s.ExecutablePath);
+                    var iconRect=VisualDesign.CenteredRect(muteRect,16,16);
+                    if(appIcon!=null){
+                        g.DrawImage(appIcon,iconRect);
+                        if(muted){
+                            using(var wash=new SolidBrush(Color.FromArgb(145,palette.Card)))g.FillRectangle(wash,iconRect);
+                            using(var slash=new Pen(ThemePalette.LevelColor(10,dark),1.8f)){slash.StartCap=LineCap.Round;slash.EndCap=LineCap.Round;g.DrawLine(slash,iconRect.Left+1,iconRect.Top+1,iconRect.Right-1,iconRect.Bottom-1);}
+                        }
+                    }else DrawSymbol(g,muted?"speaker-off":"speaker",iconRect,muted?ThemePalette.LevelColor(10,dark):(enabled?Fg(dark):Muted(dark)));
+                    string name=String.IsNullOrWhiteSpace(s.DisplayName)?"未知应用":s.DisplayName;
+                    float valueWidth=VisualDesign.LargeFont?52:44;
+                    var titleRect=new RectangleF(row.X+46,row.Y+4,Math.Max(24,row.Width-46-valueWidth-8),VisualDesign.LargeFont?24:22);
+                    DrawLabel(g,name,titleRect,VisualDesign.DeviceNameFontSize,false,muted?Muted(dark):Fg(dark),StringAlignment.Near);
+                    DrawLabel(g,muted?"已静音":val+"%",new RectangleF(row.Right-valueWidth-6,row.Y+4,valueWidth,VisualDesign.LargeFont?24:22),VisualDesign.SubtitleFontSize,muted,muted?ThemePalette.LevelColor(10,dark):Muted(dark),StringAlignment.Far);
+                    var track=PopupPages.AppSessionTrack(row);
+                    Color fillColor=!enabled||muted?Muted(dark):Blue(dark);
+                    DrawVolumeTrack(g,track,dark,muted?0f:val/100f,0,fillColor);
+                    float fill=track.Width*(muted?0:val)/100f;
+                    float diameter=sliderId==feedback.HoverAction||sliderId==feedback.PressedAction?14:12;
+                    var knob=new RectangleF(track.X+fill-diameter/2,track.Y+track.Height/2-diameter/2,diameter,diameter);
+                    using(var brush=new SolidBrush(muted?palette.Card:palette.Knob))g.FillEllipse(brush,knob);
+                    using(var pen=new Pen(fillColor,1.1f))g.DrawEllipse(pen,knob);
+                    if(feedback.KeyboardFocus==sliderId)FocusRing(g,row,Blue(dark),7);
+                }
+                if(layout.InlineMoreRect.Height>0){
+                    Highlight(g,layout.InlineMoreRect,PopupPages.VolumeMixerEntryId,feedback,dark,6);
+                    DrawLabel(g,"更多应用",new RectangleF(layout.InlineMoreRect.X+4,layout.InlineMoreRect.Y,layout.InlineMoreRect.Width-24,layout.InlineMoreRect.Height),VisualDesign.SubtitleFontSize,false,Muted(dark),StringAlignment.Near);
+                    DrawSymbol(g,"chevron",new RectangleF(layout.InlineMoreRect.Right-18,layout.InlineMoreRect.Y+(layout.InlineMoreRect.Height-12)/2,12,12),Muted(dark));
+                }
+            }
         }
         public static void Paint(Graphics g,BatteryReading current,BatteryReading lastGood,string error,bool busy,DpiConfig dpi,string dpiError,bool dpiBusy,bool dark,HeadsetReading headset,AudioReading audio,float openProgress=1,int hoverStage=-1,bool hoverRefresh=false,float headsetProgress=1,int hoverAudio=-1,PanelFeedback feedback=null,bool hoverSettings=false,float batteryProgress=1) {
             if(g==null)return;

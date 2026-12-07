@@ -163,6 +163,9 @@ static class WirelessTests {
             var stale=Device("5","keyboard",33);stale.Fresh=false;stale.ConfirmedAtUtc=null;
             Check(WirelessLayout.View(stale).Tooltip.Contains("时间未知"),"history without an original timestamp does not invent a confirmation time");
             stale.ConnectionState="unconfirmed";Check(WirelessLayout.Subtitle(stale,WirelessLayout.View(stale))=="连接待确认","cached presence does not claim a confirmed wireless link");
+            var gpUnconfirmed=new WirelessDevice {Id="gp-unconfirmed",Name="Xbox Pad",Kind="gamepad",Transport="2.4G",Percent=67,Fresh=false,Online=false,ConnectionState="unconfirmed",ConfirmedAtUtc=DateTime.UtcNow.ToString("o")};
+            var gpView=WirelessLayout.View(gpUnconfirmed,DateTime.UtcNow,true,DateTime.UtcNow);
+            Check(!gpView.Fresh&&WirelessLayout.Subtitle(gpUnconfirmed,gpView)=="连接待确认","unconfirmed gamepad does not stay fresh from passive window and shows 连接待确认");
             stale.RefreshScope="provider";Check(WirelessLayout.RefreshText(stale).Contains("同组"),"provider-wide refresh scope is disclosed");
             var many=new List<WirelessDevice>();for(int i=1;i<=9;i++)many.Add(Device(i.ToString(),"keyboard",60));owner.WirelessDevices=many.ToArray();layout=WirelessLayout.Build(owner,0,260);
             Check(layout.Paged&&layout.Size.Height<=260,"many devices fit inside a bounded popup");

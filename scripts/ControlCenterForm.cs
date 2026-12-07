@@ -202,6 +202,7 @@ namespace AtkBatteryTray {
             new ControlCenterSearchSettingItem { Title = "全屏游戏免打扰 / 暂停轮询", Subtitle = "提醒 · 全屏游戏或观影时自动静默省电", Keywords = "全屏 游戏 免打扰 暂停轮询 省电 fullscreen game pause qp", Page = ControlCenterPage.Reminders },
             new ControlCenterSearchSettingItem { Title = "音频输出与麦克风快捷键", Subtitle = "设置 · 扬声器/耳机切换与麦克风静音热键", Keywords = "音频 扬声器 耳机 麦克风 静音 快捷键 热键 混音 audio speaker mic hotkey yp", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "应用独立输出路由", Subtitle = "设置 · 为游戏、音乐等程序分别指定耳机或扬声器输出", Keywords = "分应用 独立输出 路由 游戏 耳机 听歌 音响 混音 app route audio output ly", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "主面板常驻应用音量", Subtitle = "设置 · 在托盘主面板底部直接常驻最多 2 个发声应用滑块", Keywords = "常驻 应用音量 混音器 滑块 主面板 inline mixer volume yyyl", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换与自定义档位", Subtitle = "设置 / 设备 · 自定义 1–6 个快捷 DPI 档位与实时同步", Keywords = "dpi 灵敏度 档位 鼠标切换 自定义 3档 数量 同步 custom stages", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "记住上次电量与刷新频率", Subtitle = "设置 · 休眠缓存显示与后台轮询秒数", Keywords = "记住 缓存 休眠 离线 刷新 轮询 间隔 cache remember interval", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "检查更新与包含测试版更新", Subtitle = "设置 · 在线检查更新、开启包含测试版更新与网盘下载", Keywords = "更新 版本 测试版 beta 包含测试版更新 提醒测试版更新 检查更新 正式版 网盘 夸克 百度 uc update download gx", Page = ControlCenterPage.Settings },
@@ -8227,6 +8228,15 @@ namespace AtkBatteryTray {
 
             string[] autoSwKeys = { "off", "connect", "connect_and_restore" };
             string[] autoSwLabels = { "关闭", "连入切耳机", "连入切换 · 断开切回" };
+            var inlineMixerToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "AudioInlineMixerToggle", Checked = pref.InlineAppVolume };
+            inlineMixerToggle.Toggled += delegate {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.InlineAppVolume = inlineMixerToggle.Checked; });
+                if (inlineMixerToggle.Checked) owner.RefreshAudioSessions();
+            };
+            var inlineMixerRow = CreateSettingRow("在主面板常驻应用音量", "默认关闭；开启后在环形主面板底部直接显示最活跃的 2 个发声应用滑块，更多应用仍可进入完整混音器", inlineMixerToggle, true);
+            inlineMixerRow.Name = "AudioInlineMixerRow";
+            audioRows.Add(inlineMixerRow);
+
             int autoSwIdx = Math.Max(0, Array.IndexOf(autoSwKeys, AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio)));
             var autoSwSeg = CreateSegmentedChoices(autoSwLabels, autoSwIdx, delegate(int idx) {
                 string nextMode = autoSwKeys[idx];

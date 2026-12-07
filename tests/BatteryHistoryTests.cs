@@ -44,6 +44,7 @@ static class BatteryHistoryTests {
             TestManualDualConnectionMergeAndSplit(outDir);
             TestGamepadVibrationAndLowBatterySound(outDir);
             TestDailyHabitBatteryEstimate2195(outDir);
+            TestApproximateLowThresholdAndChargingBolts(outDir);
 
             Console.WriteLine("BatteryHistoryTests passed (" + checks + " checks).");
             return 0;
@@ -918,6 +919,57 @@ static class BatteryHistoryTests {
             }
         } finally {
             DeviceSettings.UseTransientConfiguration(prevPref);
+        }
+    }
+
+    static void TestApproximateLowThresholdAndChargingBolts(string outDir) {
+        // 1. Coarse 4-level approximate devices (0/33/67/100) lift warning floor to 34% without triggering critical
+        var approx33 = new BatteryView { Name = "CoarsePad", Percent = 33, Fresh = true, Approximate = true };
+        var approx67 = new BatteryView { Name = "CoarsePad", Percent = 67, Fresh = true, Approximate = true };
+        var exact33 = new BatteryView { Name = "PreciseMouse", Percent = 33, Fresh = true, Approximate = false };
+        var spike33 = new BatteryView { Name = "SpikeMouse", Percent = 33, Fresh = true, Approximate = true, ExternalChargeSpike = true };
+
+        Check(ThemePalette.IsLow(approx33, 20), "coarse 33% approximate reading is marked low under default 20% threshold");
+        Check(!ThemePalette.IsLow(approx67, 20), "coarse 67% approximate reading is not marked low");
+        Check(!ThemePalette.IsLow(exact33, 20), "exact 33% reading is not marked low under 20% threshold");
+        Check(!ThemePalette.IsLow(spike33, 20), "external charge spike reading is excluded from 34% low-battery lift");
+
+        var notifier = new BatteryNotifier(new LowBatteryPolicy());
+        var pref = new AudioBindings { LowBatteryNotifications = true, CriticalBatteryNotifications = true, WarningThreshold = 20, CriticalThreshold = 10 };
+        var batch = new BatteryAlertBatch();
+        var now = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
+        var sevApprox = notifier.ObserveDevice("gp-1", "gp-1", "CoarsePad", approx33, true, pref, null, now, batch, "gamepad", "xinput");
+        Check(sevApprox == BatteryAlertSeverity.Warning, "coarse 33% triggers Warning rather than Critical or silent");
+        Check(batch.Items.Count == 1 && batch.Items[0].Kind == "gamepad" && batch.Items[0].Provider == "xinput" && batch.Items[0].Approximate,
+            "BatteryAlertItem preserves Wave A3 Kind/Provider metadata alongside 34% coarse warning");
+
+        var batchExact = new BatteryAlertBatch();
+        var sevExact = notifier.ObserveDevice("ms-1", "ms-1", "PreciseMouse", exact33, true, pref, null, now, batchExact, "mouse", "logitech");
+        Check(sevExact == BatteryAlertSeverity.None && batchExact.Items.Count == 0, "precise 33% device stays silent under 20% threshold");
+
+        // 2. #2229: TWS inline taskbar pill draws distinct charging lightning bolts for LeftCharging / RightCharging
+        var engineNoCharge = new MicroAnimationController();
+        var engineCharge = new MicroAnimationController();
+        var itemNoCharge = new TaskbarOverlayRenderer.Item {
+            Id = "buds-1", Name = "AirPods", Kind = "earbuds", Percent = 75, Fresh = true, Charging = false,
+            Buds = new WirelessBudsInfo { Left = 80, Right = 75, LeftCharging = false, RightCharging = false }
+        };
+        var itemCharge = new TaskbarOverlayRenderer.Item {
+            Id = "buds-1", Name = "AirPods", Kind = "earbuds", Percent = 75, Fresh = true, Charging = true,
+            Buds = new WirelessBudsInfo { Left = 80, Right = 75, LeftCharging = true, RightCharging = true }
+        };
+        engineNoCharge.ResetImmediate(new List<TaskbarOverlayRenderer.Item> { itemNoCharge }, "native", true, "standard", "inline");
+        engineCharge.ResetImmediate(new List<TaskbarOverlayRenderer.Item> { itemCharge }, "native", true, "standard", "inline");
+        var backdrop = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30));
+        using (var bmpPlain = new Bitmap(100, 28, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+        using (var bmpChg = new Bitmap(100, 28, System.Drawing.Imaging.PixelFormat.Format32bppPArgb)) {
+            using (var g1 = Graphics.FromImage(bmpPlain))
+                engineNoCharge.PaintHorizontalTaskbarPill(g1, new RectangleF(0, 0, 100, 28), "native", "tricolor", true, backdrop, "card", 100, 1000L, 0f, 0f, null, null, "standard", "inline");
+            using (var g2 = Graphics.FromImage(bmpChg))
+                engineCharge.PaintHorizontalTaskbarPill(g2, new RectangleF(0, 0, 100, 28), "native", "tricolor", true, backdrop, "card", 100, 1000L, 0f, 0f, null, null, "standard", "inline");
+            int diffPx = 0;
+            for (int y = 0; y < 28; y++) for (int x = 0; x < 100; x++) if (bmpPlain.GetPixel(x, y) != bmpChg.GetPixel(x, y)) diffPx++;
+            Check(diffPx > 20, "#2229: TWS inline taskbar pill renders visible charging bolt indicators when earbuds are charging");
         }
     }
 

@@ -59,7 +59,11 @@ namespace AtkBatteryTray {
         internal static Color LevelColor(int? percent,bool dark) {
             return LevelColorFor(DeviceSettings.Current.ThemeStyle,percent,dark);
         }
-        internal static bool IsLow(BatteryView reading,int threshold){return reading!=null&&reading.Fresh&&reading.Percent.HasValue&&reading.Percent.Value<threshold;}
+        internal static bool IsLow(BatteryView reading,int threshold){
+            if(reading==null||!reading.Fresh||!reading.Percent.HasValue)return false;
+            int effective=reading.Approximate&&!reading.ExternalChargeSpike&&threshold<34?34:threshold;
+            return reading.Percent.Value<effective;
+        }
         internal static Color WarningOverlay(bool dark){return VisualDesign.HighContrast?Color.Transparent:Color.FromArgb(dark?26:16,LevelColor(0,dark));}
         internal static Color Blend(Color background,Color foreground,int alpha) {
             return Color.FromArgb((background.R*(255-alpha)+foreground.R*alpha+127)/255,(background.G*(255-alpha)+foreground.G*alpha+127)/255,(background.B*(255-alpha)+foreground.B*alpha+127)/255);

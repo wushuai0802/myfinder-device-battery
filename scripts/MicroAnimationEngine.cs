@@ -844,8 +844,18 @@ namespace AtkBatteryTray {
                                 CompactRenderer.DrawLabel(g, rTxt + (buds.RightCharging ? "⚡" : ""), new RectangleF(tx, topY + 13.5f, tw, 12.5f), 9.2f, true, MicroAnimationEngine.WithAlpha(rightCol, slotAlpha), StringAlignment.Center);
                             } else {
                                 float halfW = tw / 2f;
-                                CompactRenderer.DrawLabel(g, lTxt, new RectangleF(tx, topY + 2f, halfW, 18f), 10.2f, true, MicroAnimationEngine.WithAlpha(leftCol, slotAlpha), StringAlignment.Center);
-                                CompactRenderer.DrawLabel(g, rTxt, new RectangleF(tx + halfW, topY + 2f, halfW, 18f), 10.2f, true, MicroAnimationEngine.WithAlpha(rightCol, slotAlpha), StringAlignment.Center);
+                                if (buds.LeftCharging) {
+                                    MicroAnimationEngine.DrawFlatBolt(g, tx + 3.5f, topY + 11f, 6.8f, chInk, slotAlpha);
+                                    CompactRenderer.DrawLabel(g, lTxt, new RectangleF(tx + 7f, topY + 2f, Math.Max(14f, halfW - 7f), 18f), 9.6f, true, MicroAnimationEngine.WithAlpha(leftCol, slotAlpha), StringAlignment.Center);
+                                } else {
+                                    CompactRenderer.DrawLabel(g, lTxt, new RectangleF(tx, topY + 2f, halfW, 18f), 10.2f, true, MicroAnimationEngine.WithAlpha(leftCol, slotAlpha), StringAlignment.Center);
+                                }
+                                if (buds.RightCharging) {
+                                    MicroAnimationEngine.DrawFlatBolt(g, tx + halfW + 3.5f, topY + 11f, 6.8f, chInk, slotAlpha);
+                                    CompactRenderer.DrawLabel(g, rTxt, new RectangleF(tx + halfW + 7f, topY + 2f, Math.Max(14f, halfW - 7f), 18f), 9.6f, true, MicroAnimationEngine.WithAlpha(rightCol, slotAlpha), StringAlignment.Center);
+                                } else {
+                                    CompactRenderer.DrawLabel(g, rTxt, new RectangleF(tx + halfW, topY + 2f, halfW, 18f), 10.2f, true, MicroAnimationEngine.WithAlpha(rightCol, slotAlpha), StringAlignment.Center);
+                                }
                                 MicroAnimationEngine.DrawFlatBarWithMotes(g, tx + 2f, topY + 22f, Math.Max(16f, tw - 4f), 2.0f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                             }
                         } else if (isRingCompact) {

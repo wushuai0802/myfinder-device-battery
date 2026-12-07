@@ -1107,6 +1107,91 @@ static class VolumeMixerTests {
         }
     }
 
+    static void InlineMainPanelAppVolumeAndControls() {
+        string cfgPath = Path.Combine(outputDir, "inline-app-volume-settings.json");
+        var pref = new AudioBindings { BatteryEstimateMode = "active" };
+        Check(!pref.InlineAppVolume, "InlineAppVolume defaults to false so default tray popup stays compact");
+        pref.InlineAppVolume = true;
+        DeviceSettings.SaveBindings(cfgPath, pref);
+        var loaded = DeviceSettings.LoadBindings(cfgPath);
+        Check(loaded.InlineAppVolume && loaded.Clone().InlineAppVolume && loaded.BatteryEstimateMode == "active",
+            "InlineAppVolume round-trips and clones cleanly alongside Order=68 BatteryEstimateMode");
+
+        var prev = DeviceSettings.Current;
+        string epSpk = "{0.0.0.00000000}.{inline-spk-001}";
+        var s1 = new AudioAppSession { Key = "exe:c:\\music.exe", DisplayName = "网易云音乐", VolumePercent = 65, Muted = false, EndpointId = epSpk, SessionCount = 1 };
+        var s2 = new AudioAppSession { Key = "exe:c:\\browser.exe", DisplayName = "Chrome", VolumePercent = 40, Muted = true, EndpointId = epSpk, SessionCount = 2 };
+        var s3 = new AudioAppSession { Key = "exe:c:\\game.exe", DisplayName = "Valorant", VolumePercent = 80, Muted = false, EndpointId = epSpk, SessionCount = 1 };
+        var reading = new AudioReading {
+            TimestampUtc = DateTime.UtcNow,
+            SpeakerAvailable = true,
+            HeadsetAvailable = true,
+            ActiveOutput = "speaker",
+            SpeakerId = epSpk,
+            VolumeEndpointId = epSpk,
+            OutputVolumePercent = 55,
+            AppSessionsLoaded = true,
+            AppSessions = new[] { s1, s2, s3 },
+            OperationSucceeded = true
+        };
+        try {
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { PanelLayout = "ring", InlineAppVolume = false, RememberReadings = false, ReducedMotion = true });
+            using (var ctx = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; }, null, delegate { return reading; }, false, null, null, null, null, delegate(AudioCommand cmd) { return reading; })) {
+                ctx.Audio = reading;
+                ctx.WirelessDevices = new[] { new WirelessDevice { Id = "mouse-1", Name = "ATK Mouse", Kind = "mouse", Transport = "2.4G", Percent = 88, Fresh = true, Online = true, ConnectionState = "connected", ConfirmedAtUtc = DateTime.UtcNow.ToString("o") } };
+
+                var offLayout = WirelessLayout.Build(ctx, 0, 560, false, 0, true);
+                Check(!offLayout.InlineApps && offLayout.InlineRows.Count == 0, "InlineApps remains disabled when InlineAppVolume toggle is off");
+
+                DeviceSettings.UseTransientConfiguration(new AudioBindings { PanelLayout = "ring", InlineAppVolume = true, RememberReadings = false, ReducedMotion = true });
+                var on3Layout = WirelessLayout.Build(ctx, 0, 560, false, 0, true);
+                Check(on3Layout.InlineApps && on3Layout.InlineRows.Count == 2 && on3Layout.InlineTotal == 3 && on3Layout.InlineMoreRect.Height > 0,
+                    "Ring layout with InlineAppVolume=true shows 2 active apps and a More Apps entry when 3 apps are active");
+                var nav = new PopupNavigation();
+                var ctrls3 = PopupPages.Build(ctx, nav, false, on3Layout);
+                Check(ctrls3.Exists(delegate(PopupControl c) { return c.Id == PopupPages.VolumeMixerRefreshId; }), "inline section exposes Refresh button");
+                Check(ctrls3.Exists(delegate(PopupControl c) { return c.Id == PopupPages.SessionSliderIdBase && c.SessionKey == s1.Key; }), "inline section exposes first app slider");
+                Check(ctrls3.Exists(delegate(PopupControl c) { return c.Id == PopupPages.SessionMuteIdBase + 1 && c.SessionKey == s2.Key; }), "inline section exposes second app mute button");
+                Check(ctrls3.Exists(delegate(PopupControl c) { return c.Id == PopupPages.VolumeMixerEntryId && c.Text == "更多应用"; }), "inline section exposes More Apps button opening VolumeMixer");
+
+                using (var bmp = new Bitmap(on3Layout.Size.Width, on3Layout.Size.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp)) {
+                    CompactRenderer.PaintWireless(g, ctx, on3Layout, true, new PanelFeedback { SessionVolumePreviewKey = s1.Key, SessionVolumePreviewValue = 72 }, 1f);
+                }
+
+                // 2 active apps -> no More Apps row; 0 active apps -> empty state rect
+                reading.AppSessions = new[] { s1, s2 };
+                var on2Layout = WirelessLayout.Build(ctx, 0, 560, false, 0, true);
+                Check(on2Layout.InlineApps && on2Layout.InlineRows.Count == 2 && on2Layout.InlineMoreRect.Height == 0,
+                    "2 active apps render cleanly without redundant More Apps row");
+
+                reading.AppSessions = new AudioAppSession[0];
+                var on0Layout = WirelessLayout.Build(ctx, 0, 560, false, 0, true);
+                Check(on0Layout.InlineApps && on0Layout.InlineRows.Count == 0 && on0Layout.InlineEmptyRect.Height > 0,
+                    "0 active apps render empty-state notice inside inline card");
+
+                // Grid layout does not enable inline app volume card
+                DeviceSettings.UseTransientConfiguration(new AudioBindings { PanelLayout = "grid", InlineAppVolume = true, RememberReadings = false, ReducedMotion = true });
+                var gridLayout = WirelessLayout.Build(ctx, 0, 560, false, 0, true);
+                Check(!gridLayout.InlineApps, "Grid layout keeps InlineApps disabled");
+
+                // Control Center Settings exposes AudioInlineMixerRow & search hits it
+                DeviceSettings.UseTransientConfiguration(new AudioBindings { PanelLayout = "ring", InlineAppVolume = true, RememberReadings = false, ReducedMotion = true });
+                using (var cc = new ControlCenterForm(ctx, ControlCenterPage.Settings, delegate(string s) { }, delegate(string s) { })) {
+                    var unused = cc.Handle;
+                    Check(cc.Controls.Find("AudioInlineMixerRow", true).Length == 1 && cc.Controls.Find("AudioInlineMixerToggle", true).Length == 1,
+                        "Control Center Settings exposes AudioInlineMixerRow and AudioInlineMixerToggle");
+                }
+                var searchHits = ControlCenterSearchIndex.Search("常驻应用音量");
+                Check(searchHits.Exists(delegate(ControlCenterSearchSettingItem it) { return it.Title.Contains("常驻应用音量"); }),
+                    "Control Center Ctrl+K search discovers inline app volume setting");
+                ctx.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--audio-broker") { FakeBroker(); return 0; }
@@ -1123,6 +1208,7 @@ static class VolumeMixerTests {
         Run("AudioBroker failure no-spin guard, output-switch session barrier, and cross-surface parity", BrokerFailureNoSpinAndCrossSurfaceParity);
         Run("Chinese-path AudioBroker UTF-8 stdin, SYSTEM path fallback, Plan A disambiguation, and live refresh", ChinesePathBrokerEncodingPathFallbackDisambiguationAndLiveRefresh);
         Run("#1984 per-app audio output routing (token codec, persistence, VolumeMixer pill & secondary endpoint control)", PerAppAudioRoutingEndToEnd);
+        Run("PR #2222 opt-in main panel inline app volume (layout, controls, painting, Grid guard & Control Center toggle)", InlineMainPanelAppVolumeAndControls);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
