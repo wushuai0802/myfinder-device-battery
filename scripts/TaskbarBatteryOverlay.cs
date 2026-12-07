@@ -1140,6 +1140,10 @@ namespace AtkBatteryTray {
             }
         }
 
+        internal void ResetTransientOcclusion() {
+            consecutiveBehindTaskbar = 0;
+        }
+
         internal void ResetForManualRecreate() {
             consecutiveCommitFailures = 0;
             consecutiveBehindTaskbar = 0;
@@ -1203,9 +1207,16 @@ namespace AtkBatteryTray {
         readonly System.Windows.Forms.Timer watchTimer = new System.Windows.Forms.Timer { Interval = 400 };
         readonly System.Windows.Forms.Timer startupVerifyTimer = new System.Windows.Forms.Timer { Interval = 1500 };
         readonly System.Windows.Forms.Timer flyoutSettleTimer = new System.Windows.Forms.Timer { Interval = 25 };
+        readonly System.Windows.Forms.Timer fullscreenSettleTimer = new System.Windows.Forms.Timer { Interval = 140 };
         readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = 16 };
         static readonly int[] FlyoutSettleIntervalsMs = new int[] { 20, 70, 180 };
+        static readonly int[] FullscreenSettleIntervalsMs = new int[] { 35, 110, 260, 500 };
+        internal const int FullscreenExitGraceMs = 1500;
+        int[] activeSettleIntervals = FlyoutSettleIntervalsMs;
         int flyoutSettleStep;
+        bool fullscreenExitConfirmed;
+        DateTime fullscreenExitPendingSinceUtc = DateTime.MinValue;
+        DateTime fullscreenExitGraceUntilUtc = DateTime.MinValue;
         IntPtr lastKnownTaskbarHwnd;
         readonly bool useNativeForegroundHook;
         readonly WinEventDelegate foregroundHookProc;
@@ -1287,10 +1298,17 @@ namespace AtkBatteryTray {
                 bool flyoutOpen = DesktopDisplayWatch.IsShellFlyoutForeground();
                 TryImmediateLiftAboveTaskbar(!flyoutOpen);
                 flyoutSettleStep++;
-                if (!IsDisposed && !Disposing && overlayVisible && !dragging && flyoutSettleStep < FlyoutSettleIntervalsMs.Length) {
-                    flyoutSettleTimer.Interval = FlyoutSettleIntervalsMs[flyoutSettleStep];
+                var intervals = activeSettleIntervals ?? FlyoutSettleIntervalsMs;
+                if (!IsDisposed && !Disposing && overlayVisible && !dragging && flyoutSettleStep < intervals.Length) {
+                    flyoutSettleTimer.Interval = intervals[flyoutSettleStep];
                     flyoutSettleTimer.Start();
                 }
+            };
+            fullscreenSettleTimer.Tick += delegate {
+                fullscreenSettleTimer.Stop();
+                if (IsDisposed || Disposing || dragging) return;
+                fullscreenExitConfirmed = true;
+                EvaluateAndRender();
             };
             animTimer.Tick += delegate { StepMicroAnimation(); };
             MouseDown += HandleMouseDown;
@@ -1350,6 +1368,8 @@ namespace AtkBatteryTray {
         internal int ZPromoteCount { get { return zPromoteCount; } }
         internal int ZBounceCount { get { return zBounceCount; } }
         internal IntPtr LastCommittedHandle { get { return lastCommittedHandle; } }
+        internal bool IsInFullscreenExitGrace { get { return DateTime.UtcNow < fullscreenExitGraceUntilUtc; } }
+        internal void ExpireFullscreenExitGraceForTest() { fullscreenExitGraceUntilUtc = DateTime.MinValue; }
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -1364,11 +1384,15 @@ namespace AtkBatteryTray {
             if (animTimer.Enabled) animTimer.Stop();
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
             if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
+            if (fullscreenSettleTimer.Enabled) fullscreenSettleTimer.Stop();
             UninstallForegroundHook();
             backdropDebouncer.Cancel();
             lastCommittedHandle = IntPtr.Zero;
             lastRenderKey = null;
             overlayVisible = false;
+            fullscreenExitConfirmed = false;
+            fullscreenExitPendingSinceUtc = DateTime.MinValue;
+            fullscreenExitGraceUntilUtc = DateTime.MinValue;
             base.OnHandleDestroyed(e);
         }
 
@@ -1379,6 +1403,22 @@ namespace AtkBatteryTray {
                 if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
                 backdropDebouncer.Cancel();
             }
+        }
+
+        void ArmSettleTimer(int[] intervals) {
+            if (IsDisposed || Disposing || !overlayVisible || dragging) return;
+            activeSettleIntervals = intervals != null && intervals.Length > 0 ? intervals : FlyoutSettleIntervalsMs;
+            flyoutSettleStep = 0;
+            flyoutSettleTimer.Stop();
+            flyoutSettleTimer.Interval = activeSettleIntervals[0];
+            flyoutSettleTimer.Start();
+        }
+
+        void ScheduleFullscreenSettle() {
+            if (IsDisposed || Disposing || dragging) return;
+            fullscreenSettleTimer.Stop();
+            fullscreenSettleTimer.Interval = 140;
+            fullscreenSettleTimer.Start();
         }
 
         void InstallForegroundHook() {
@@ -1449,7 +1489,16 @@ namespace AtkBatteryTray {
 
         void HandleForegroundWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime) {
             try {
-                if (IsDisposed || Disposing || !overlayVisible || dragging || !IsHandleCreated) return;
+                if (IsDisposed || Disposing || dragging || !IsHandleCreated) return;
+                if (!overlayVisible) {
+                    string st = lastPlacement != null ? lastPlacement.StatusCode : null;
+                    if (watching && (st == "fullscreen_hidden" || st == "taskbar_hidden")) {
+                        // Exiting fullscreen to a windowed app fires foreground changes while Explorer
+                        // restores Shell_TrayWnd asynchronously; coalesce a short settle check instead of ignoring it.
+                        ScheduleFullscreenSettle();
+                    }
+                    return;
+                }
                 string cls = ReadWindowClass(hwnd);
                 bool isTaskbar = DesktopDisplayWatch.IsTaskbarClassName(cls);
                 bool isFlyout = DesktopDisplayWatch.IsShellFlyoutClassName(cls) || DesktopDisplayWatch.IsShellFlyoutProcess(hwnd);
@@ -1460,12 +1509,7 @@ namespace AtkBatteryTray {
                     if (!IsTaskbarAboveSelf()) return;
                 }
                 TryImmediateLiftAboveTaskbar(!isFlyout);
-                if (!IsDisposed && !Disposing && overlayVisible && !dragging) {
-                    flyoutSettleStep = 0;
-                    flyoutSettleTimer.Stop();
-                    flyoutSettleTimer.Interval = FlyoutSettleIntervalsMs[0];
-                    flyoutSettleTimer.Start();
-                }
+                ArmSettleTimer(FlyoutSettleIntervalsMs);
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("taskbar_overlay", "fg_event_err:" + ex.GetType().Name);
             }
@@ -1490,9 +1534,16 @@ namespace AtkBatteryTray {
                     if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_DPICHANGED) {
                         recoveryPolicy.ResetForManualRecreate();
                         lastCrowdTier = TaskbarCrowdTier.Normal;
+                        fullscreenExitConfirmed = false;
                     }
                     backdropDebouncer.Request(DateTime.UtcNow);
-                    EvaluateAndRender();
+                    if (m.Msg == WM_DISPLAYCHANGE && useNativeForegroundHook) {
+                        // Exclusive fullscreen <-> windowed switches fire WM_DISPLAYCHANGE while Shell_TrayWnd
+                        // is still repositioning; coalesce via settle timer to avoid mid-transition flicker.
+                        ScheduleFullscreenSettle();
+                    } else {
+                        EvaluateAndRender();
+                    }
                 }
             }
         }
@@ -1761,9 +1812,13 @@ namespace AtkBatteryTray {
 
         void HideOverlayWindow() {
             overlayVisible = false;
+            fullscreenExitConfirmed = false;
+            fullscreenExitPendingSinceUtc = DateTime.MinValue;
+            fullscreenExitGraceUntilUtc = DateTime.MinValue;
             if (animTimer.Enabled) animTimer.Stop();
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
             if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
+            if (fullscreenSettleTimer.Enabled) fullscreenSettleTimer.Stop();
             backdropDebouncer.Cancel();
             lastCommittedHandle = IntPtr.Zero;
             lastRenderKey = null;
@@ -1908,18 +1963,45 @@ namespace AtkBatteryTray {
                 return;
             }
 
+            bool wasHidden = !overlayVisible;
+            string prevStatusCode = lastPlacement != null ? lastPlacement.StatusCode : null;
+            bool recoveringFromFullscreen = wasHidden && (prevStatusCode == "fullscreen_hidden" || prevStatusCode == "taskbar_hidden");
+            bool recoveringFromCloak = prevStatusCode == "dwm_cloaked";
+
+            if (recoveringFromFullscreen && useNativeForegroundHook && !fullscreenExitConfirmed) {
+                // Fullscreen -> windowed transitions often oscillate TaskbarVisible/NotificationState for 50-150ms.
+                // Confirm stability via a single 140ms settle tick before revealing so the overlay never blinks on/off.
+                // Enforce a 350ms hard ceiling so delayed/coalesced timers can never strand the overlay hidden.
+                DateTime nowCheck = DateTime.UtcNow;
+                if (fullscreenExitPendingSinceUtc == DateTime.MinValue) {
+                    fullscreenExitPendingSinceUtc = nowCheck;
+                    if (!fullscreenSettleTimer.Enabled) ScheduleFullscreenSettle();
+                    return;
+                }
+                if ((nowCheck - fullscreenExitPendingSinceUtc).TotalMilliseconds < 350.0) {
+                    if (!fullscreenSettleTimer.Enabled) ScheduleFullscreenSettle();
+                    return;
+                }
+            }
+            if (recoveringFromFullscreen) {
+                fullscreenExitConfirmed = false;
+                fullscreenExitPendingSinceUtc = DateTime.MinValue;
+                recoveryPolicy.ResetTransientOcclusion();
+            }
+
             bool shellFlyoutActive = snap != null && snap.ShellFlyoutActive;
             bool taskbarForeground = snap != null && snap.TaskbarForeground;
+            bool inFullscreenExitGrace = DateTime.UtcNow < fullscreenExitGraceUntilUtc;
             bool behindTaskbar = overlayVisible && snap != null && snap.SelfBehindTaskbar;
-            bool forceZBounce = !overlayVisible || (lastPlacement != null && lastPlacement.StatusCode == "dwm_cloaked");
+            bool forceZBounce = recoveringFromCloak;
             bool gentleLiftOnly = false;
             if (behindTaskbar) {
-                if (shellFlyoutActive || taskbarForeground) {
-                    // Win11 24H2/26H2 temporarily elevates Shell_TrayWnd while Quick Settings (Control Center),
-                    // Notification Center, Start, tray overflow flyouts, or a freshly clicked blank taskbar hold focus (#1701).
-                    // Never burn recreate/degrade budget during shell focus transitions; lift in-place without repainting pixels.
+                if (shellFlyoutActive || taskbarForeground || inFullscreenExitGrace) {
+                    // Win11 24H2/26H2 temporarily elevates Shell_TrayWnd during shell flyouts, taskbar clicks (#1701),
+                    // and for ~1.5s right after exiting fullscreen to a small window while Explorer restores the taskbar.
+                    // Never burn recreate/degrade budget during these transient Shell_TrayWnd re-elevations.
                     PromoteAboveTaskbar(false, false);
-                    if (!shellFlyoutActive && taskbarForeground && IsTaskbarAboveSelf()) {
+                    if (!shellFlyoutActive && (taskbarForeground || inFullscreenExitGrace) && useNativeForegroundHook && IsTaskbarAboveSelf()) {
                         PromoteAboveTaskbar(true, false);
                     }
                     UpdatePlacement(placement);
@@ -2024,9 +2106,8 @@ namespace AtkBatteryTray {
                 return;
             }
 
-            // Show via WinForms (ShowWithoutActivation=true + WS_EX_LAYERED has zero flash) so
-            // managed Form.Visible stays synced with native HWND visibility, then commit pixels atomically.
-            if (!Visible) Show();
+            // Commit fresh pixels to the layered HWND offscreen BEFORE revealing the window so
+            // restoring from fullscreen or initial startup renders atomically with zero stale-frame flash.
             if (IsDisposed || Disposing) return;
             IntPtr commitHandle = Handle;
             int commitErr;
@@ -2058,11 +2139,42 @@ namespace AtkBatteryTray {
 
             lastCommitError = 0;
             recoveryPolicy.ObserveCommitResult(true, 0);
+            if (!Visible) Show();
+            if (IsDisposed || Disposing) return;
+            IntPtr postShowHandle = Handle;
+            if (postShowHandle != commitHandle) {
+                // Guard against handle recreation during Show(): re-commit pixels to the new handle before showing.
+                commitHandle = postShowHandle;
+                int retryErr;
+                CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
+                    if (!vertical) {
+                        microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode);
+                    } else {
+                        TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor);
+                    }
+                }, out retryErr);
+                if (IsDisposed || Disposing) return;
+            }
             if (!IsWindowVisible(commitHandle)) ShowWindow(commitHandle, SW_SHOWNOACTIVATE);
-            PromoteAboveTaskbar(forceZBounce, gentleLiftOnly);
+            if (forceZBounce) {
+                PromoteAboveTaskbar(true, gentleLiftOnly);
+            } else {
+                // Lift gently with HWND_TOPMOST first; avoid blind NOTOPMOST->TOPMOST bounce flash on show/fullscreen restore.
+                PromoteAboveTaskbar(false, gentleLiftOnly);
+                if (wasHidden && useNativeForegroundHook && IsTaskbarAboveSelf()) {
+                    PromoteAboveTaskbar(true, false);
+                }
+            }
             overlayVisible = true;
             lastCommittedHandle = commitHandle;
             lastRenderKey = renderKey;
+            if (recoveringFromFullscreen) {
+                fullscreenExitGraceUntilUtc = DateTime.UtcNow.AddMilliseconds(FullscreenExitGraceMs);
+                backdropDebouncer.Request(DateTime.UtcNow);
+                if (useNativeForegroundHook) {
+                    ArmSettleTimer(FullscreenSettleIntervalsMs);
+                }
+            }
             if (!behindTaskbar) recoveryPolicy.RecordHealthyFrame();
             UpdatePlacement(placement);
         }
@@ -2076,6 +2188,8 @@ namespace AtkBatteryTray {
                 startupVerifyTimer.Dispose();
                 flyoutSettleTimer.Stop();
                 flyoutSettleTimer.Dispose();
+                fullscreenSettleTimer.Stop();
+                fullscreenSettleTimer.Dispose();
                 animTimer.Stop();
                 animTimer.Dispose();
                 contextMenu.Dispose();
@@ -2297,24 +2411,56 @@ namespace AtkBatteryTray {
             form.StartWatching();
             if (probeOverride == null && !cfg.MirrorOtherMonitors && targets.Count > 1) {
                 for (int i = 1; i < targets.Count; i++) {
-                    var sec = new TaskbarBatteryOverlayForm(owner, null, commitOverride, new TaskbarOverlayRecoveryPolicy(), null, targets[i]);
+                    string secMon = targets[i];
+                    var sec = new TaskbarBatteryOverlayForm(owner, null, commitOverride, new TaskbarOverlayRecoveryPolicy(), delegate(string reason) {
+                        RecreateSecondaryForm(secMon, reason);
+                    }, secMon);
                     secondaryForms.Add(sec);
                     sec.StartWatching();
                 }
             }
         }
 
-        void SyncSecondaryForms(TaskbarOverlaySettings cfg) {
+        void RecreateSecondaryForm(string monitorDeviceName, string reason) {
+            if (disposed || recreating || String.IsNullOrEmpty(monitorDeviceName)) return;
+            Action runRebuild = delegate {
+                if (disposed || recreating) return;
+                var cfg = DeviceSettings.Current.TaskbarOverlay;
+                if (cfg == null || !cfg.Enabled || cfg.MirrorOtherMonitors) return;
+                recreating = true;
+                try {
+                    SafeDiagnostic.Transition("taskbar_overlay", "recreate_secondary:" + (reason ?? "auto"));
+                    SyncSecondaryForms(cfg, true);
+                } finally {
+                    recreating = false;
+                }
+            };
+            // Defer off the calling secondary form's render stack so we never Dispose() a form synchronously inside its own Tick.
+            if (form != null && !form.IsDisposed && form.IsHandleCreated) {
+                try {
+                    form.BeginInvoke((MethodInvoker)delegate { runRebuild(); });
+                    return;
+                } catch (InvalidOperationException ex) {
+                    SafeDiagnostic.Transition("taskbar_overlay", "sec_defer_err:" + ex.GetType().Name);
+                }
+            }
+            runRebuild();
+        }
+
+        void SyncSecondaryForms(TaskbarOverlaySettings cfg, bool forceRebuild = false) {
             if (probeOverride != null || cfg == null || cfg.MirrorOtherMonitors) {
                 CloseSecondaryForms();
                 return;
             }
             var targets = ResolveTargetMonitors(cfg, Screen.AllScreens);
             int expectedSecondary = Math.Max(0, targets.Count - 1);
-            if (secondaryForms.Count != expectedSecondary) {
+            if (forceRebuild || secondaryForms.Count != expectedSecondary) {
                 CloseSecondaryForms();
                 for (int i = 1; i < targets.Count; i++) {
-                    var sec = new TaskbarBatteryOverlayForm(owner, null, commitOverride, new TaskbarOverlayRecoveryPolicy(), null, targets[i]);
+                    string secMon = targets[i];
+                    var sec = new TaskbarBatteryOverlayForm(owner, null, commitOverride, new TaskbarOverlayRecoveryPolicy(), delegate(string reason) {
+                        RecreateSecondaryForm(secMon, reason);
+                    }, secMon);
                     secondaryForms.Add(sec);
                     sec.StartWatching();
                 }

@@ -73,6 +73,14 @@ static class BackdropAndMicroAnimTests {
         Check(!blendAutoDark.DarkInk, "dark backdrop yields light ink");
         Check(blendAutoDark.PlateFill.A > 0, "auto_blend dark produces subtle plate");
 
+        var blendAuto50 = BackdropColorSampler.ComputeBlendedPlate(darkSample, "auto_blend", 50, false);
+        var blendAuto25 = BackdropColorSampler.ComputeBlendedPlate(darkSample, "auto_blend", 25, false);
+        var blendAuto0 = BackdropColorSampler.ComputeBlendedPlate(darkSample, "auto_blend", 0, false);
+        Check(blendAuto25.PlateFill.A > 0 && blendAuto25.PlateFill.A < blendAuto50.PlateFill.A && blendAuto50.PlateFill.A < blendAutoDark.PlateFill.A,
+            "auto_blend mode scales plate alpha proportionally with opacity percent");
+        Check(blendAuto0.PlateFill.A == 0, "auto_blend at 0% opacity falls back to true transparent plate");
+        Check(blendAuto25.NeedsTextScrim, "auto_blend at low opacity enables protective scrim");
+
         var blendAutoLight = BackdropColorSampler.ComputeBlendedPlate(lightSample, "auto_blend", 100, false);
         Check(blendAutoLight.DarkInk, "light backdrop yields dark ink");
 

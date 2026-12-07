@@ -535,10 +535,18 @@ namespace AtkBatteryTray {
             return expanded ? Math.Max(82, raw) : raw;
         }
 
+        static bool HasExplicitThemeLock() {
+            var pref = DeviceSettings.Current;
+            if (pref == null) return false;
+            return String.Equals(pref.Theme, "light", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(pref.Theme, "dark", StringComparison.OrdinalIgnoreCase);
+        }
+
         static void ResolveTransparentInk(ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, BackdropSample backdrop, out Color fg, out Color muted, out Color halo, out bool useHalo) {
             string surfaceMode = cfg != null ? BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode) : "card";
             bool autoBlend = surfaceMode == "auto_blend" && bgOpacity > 0;
-            useHalo = !VisualDesign.HighContrast && (bgOpacity <= 45 || (autoBlend && backdrop != null && backdrop.IsHighVariance));
+            bool themeLocked = HasExplicitThemeLock();
+            useHalo = !VisualDesign.HighContrast && (bgOpacity <= 45 || (autoBlend && !themeLocked && backdrop != null && backdrop.IsHighVariance));
             Color customFg = Color.Empty;
             if (!VisualDesign.HighContrast && cfg != null && BackdropColorSampler.TryParseHexColor(cfg.CustomTextColor, out customFg)) {
                 fg = customFg;
@@ -564,7 +572,7 @@ namespace AtkBatteryTray {
                 }
                 return;
             }
-            if (!useHalo && !autoBlend) {
+            if (!useHalo && (!autoBlend || themeLocked)) {
                 fg = palette.Foreground;
                 muted = palette.Muted;
                 halo = Color.Transparent;
@@ -574,6 +582,7 @@ namespace AtkBatteryTray {
             bool lightInk;
             if (tone == "light") lightInk = true;
             else if (tone == "dark") lightInk = false;
+            else if (autoBlend && themeLocked) lightInk = dark;
             else if (backdrop != null) lightInk = backdrop.IsDarkBackdrop;
             else lightInk = dark;
             if (lightInk) {
@@ -661,7 +670,7 @@ namespace AtkBatteryTray {
                 if (!clickThrough) {
                     CompactRenderer.Fill(g, rect, Color.FromArgb(1, 0, 0, 0), radius);
                 }
-            } else if (!expanded && surfaceMode == "auto_blend" && !VisualDesign.HighContrast && (backdrop != null || hasCustomBg)) {
+            } else if (!expanded && surfaceMode == "auto_blend" && !VisualDesign.HighContrast && (backdrop != null || hasCustomBg) && (hasCustomBg || !HasExplicitThemeLock())) {
                 BackdropSample effSample = backdrop ?? BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 25, 29) : Color.FromArgb(246, 247, 249));
                 SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(effSample, "auto_blend", clampedBg, false, hasCustomBg ? cfg.CustomBackgroundColor : null);
                 MicroAnimationEngine.DrawPrecisionSurface(g, rect.X, rect.Y, rect.Width, rect.Height, radius, blend.PlateFill, blend.PlateBorder, blend.TopRim, true);
@@ -672,7 +681,7 @@ namespace AtkBatteryTray {
                     ? SystemColors.Window
                     : (hasCustomBg
                         ? Color.FromArgb(fillA, customBg)
-                        : (dark ? Color.FromArgb(fillA, 27, 29, 34) : Color.FromArgb(fillA, palette.Card)));
+                        : Color.FromArgb(fillA, palette.Card));
                 bool darkCard = hasCustomBg
                     ? BackdropColorSampler.ComputeRelativeLuminance(customBg) < BackdropColorSampler.DarkLuminanceThreshold
                     : dark;
@@ -1509,6 +1518,10 @@ namespace AtkBatteryTray {
         bool hasCommittedFrame;
         DateTime lastCursorInsideUtc = DateTime.UtcNow;
         WidgetVisibilityMode visibilityMode = WidgetVisibilityMode.Normal;
+        bool compactedByMaximized;
+        bool refreshing;
+        bool backdropDirty;
+        string lastAppliedSurfaceMode;
         Point dragStartCursor, dragStartLocation, dragPhysicalLocation;
         int dragGrabOffsetX, dragGrabOffsetY;
         float dragGrabDpiScale = 1f;
@@ -1750,14 +1763,36 @@ namespace AtkBatteryTray {
 
                 if (addedQuickSection) menu.Items.Add(new ToolStripSeparator());
 
-                var styleMenu = new ToolStripMenuItem("收起形态");
+                var styleMenu = new ToolStripMenuItem(compactedByMaximized ? "收起形态（最大化时自动缩为细条）" : "收起形态");
                 for (int i = 0; i < DesktopWidgetGeometry.StyleKeys.Length; i++) {
                     string key = DesktopWidgetGeometry.StyleKeys[i];
                     var item = new ToolStripMenuItem(DesktopWidgetGeometry.StyleNames[i]) { Checked = DesktopWidgetGeometry.NormalizeStyle(cfg.Style) == key };
-                    item.Click += delegate { UpdateWidgetConfig(delegate(DesktopWidgetSettings w) { w.Style = key; }); };
+                    item.Click += delegate {
+                        UpdateWidgetConfig(delegate(DesktopWidgetSettings w) {
+                            w.Style = key;
+                            if (compactedByMaximized && key != "strip") w.CompactOnMaximized = false;
+                        });
+                    };
                     styleMenu.DropDownItems.Add(item);
                 }
                 menu.Items.Add(styleMenu);
+
+                var surfaceMenu = new ToolStripMenuItem("外观融合模式");
+                string curSurface = BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode);
+                for (int i = 0; i < BackdropColorSampler.SurfaceModeKeys.Length; i++) {
+                    string key = BackdropColorSampler.SurfaceModeKeys[i];
+                    var item = new ToolStripMenuItem(BackdropColorSampler.SurfaceModeNames[i]) { Checked = curSurface == key };
+                    item.Click += delegate {
+                        UpdateWidgetConfig(delegate(DesktopWidgetSettings w) {
+                            w.SurfaceMode = key;
+                            if (key != "transparent" && w.BackgroundOpacityPercent <= 0) {
+                                w.BackgroundOpacityPercent = 100;
+                            }
+                        });
+                    };
+                    surfaceMenu.DropDownItems.Add(item);
+                }
+                menu.Items.Add(surfaceMenu);
 
                 var edgeMenu = new ToolStripMenuItem("贴边位置");
                 for (int i = 0; i < DesktopWidgetGeometry.EdgeKeys.Length; i++) {
@@ -1781,16 +1816,30 @@ namespace AtkBatteryTray {
                 }
                 menu.Items.Add(hiddenStyleMenu);
 
+                var compactMax = new ToolStripMenuItem("窗口最大化时缩为指示条") { Checked = cfg.CompactOnMaximized };
+                compactMax.Click += delegate { UpdateWidgetConfig(delegate(DesktopWidgetSettings w) { w.CompactOnMaximized = !w.CompactOnMaximized; }); };
+                menu.Items.Add(compactMax);
+
                 var topMost = new ToolStripMenuItem("总在最前") { Checked = cfg.TopMost };
                 topMost.Click += delegate { UpdateWidgetConfig(delegate(DesktopWidgetSettings w) { w.TopMost = !w.TopMost; }); };
                 menu.Items.Add(topMost);
 
                 var bgMenu = new ToolStripMenuItem("背景不透明度");
-                int curBgIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(cfg.BackgroundOpacityPercent);
+                int effectiveBg = DesktopWidgetRenderer.ResolveEffectiveBackgroundOpacity(cfg, false);
+                int curBgIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(effectiveBg);
                 for (int i = 0; i < DesktopWidgetGeometry.BackgroundOpacitySteps.Length; i++) {
                     int pct = DesktopWidgetGeometry.BackgroundOpacitySteps[i];
                     var item = new ToolStripMenuItem(DesktopWidgetGeometry.BackgroundOpacityNames[i]) { Checked = i == curBgIdx };
-                    item.Click += delegate { UpdateWidgetConfig(delegate(DesktopWidgetSettings w) { w.BackgroundOpacityPercent = pct; }); };
+                    item.Click += delegate {
+                        UpdateWidgetConfig(delegate(DesktopWidgetSettings w) {
+                            w.BackgroundOpacityPercent = pct;
+                            if (pct <= 0) {
+                                w.SurfaceMode = "transparent";
+                            } else if (BackdropColorSampler.NormalizeSurfaceMode(w.SurfaceMode) == "transparent") {
+                                w.SurfaceMode = "card";
+                            }
+                        });
+                    };
                     bgMenu.DropDownItems.Add(item);
                 }
                 menu.Items.Add(bgMenu);
@@ -2132,9 +2181,12 @@ namespace AtkBatteryTray {
                 : (t < 0.22 && Math.Min(frameLogical.Width, frameLogical.Height) <= 18);
 
             var physSize = LayeredSurface.ComputePhysicalSize(frameLogical, currentDpiScale);
+            string semMode = DeviceSettings.Current != null ? DeviceSettings.Current.BatterySemanticColorMode : "neutral";
+            long nowMs = microAnimClock.ElapsedMilliseconds;
+            var animState = microAnim.HasActive ? microAnim : null;
             try {
                 surface.Commit(Handle, framePos, frameLogical, currentDpiScale, frameAlpha, delegate(Graphics g, SizeF sz) {
-                    DesktopWidgetRenderer.Paint(g, sz, cachedEntries, palette, dark, cfg, animTargetExpanded && !drawHiddenTab, animTargetStripMode, drawHiddenTab, cachedAudio, hoverHit, tempUnlockActive);
+                    DesktopWidgetRenderer.Paint(g, sz, cachedEntries, palette, dark, cfg, animTargetExpanded && !drawHiddenTab, animTargetStripMode, drawHiddenTab, cachedAudio, hoverHit, tempUnlockActive, currentBackdrop, semMode, animState, nowMs);
                 });
                 logicalSize = frameLogical;
                 currentPhysicalPos = framePos;
@@ -2150,42 +2202,55 @@ namespace AtkBatteryTray {
         bool pendingSnapAnim;
 
         internal void RefreshFromSettingsOrData(bool force) {
-            if (disposed || IsDisposed || Disposing) return;
+            if (disposed || IsDisposed || Disposing || refreshing) return;
             if (InvokeRequired) {
                 if (!IsHandleCreated) return;
                 try { BeginInvoke((MethodInvoker)delegate { RefreshFromSettingsOrData(force); }); }
                 catch (InvalidOperationException) { }
                 return;
             }
-            var cfg = DeviceSettings.Current.DesktopWidget;
-            if (TopMost != cfg.TopMost) TopMost = cfg.TopMost;
-            if (cfg.ClickThrough && expanded) expanded = false;
-            bool docked = DesktopWidgetGeometry.NormalizeEdge(cfg.DockEdge) != "none";
-            bool wasHidden = autoHiddenOnEdge;
-            if (!docked || !cfg.AutoHideOnEdge || cfg.ClickThrough) {
-                autoHiddenOnEdge = false;
-            } else if (!expanded && !dragging && !autoHiddenOnEdge) {
-                if (IsPointNearWidget(Cursor.Position, 8)) lastCursorInsideUtc = DateTime.UtcNow;
-            }
-            SyncClickThroughStyle();
-            SyncHoverWatch();
+            refreshing = true;
+            try {
+                var cfg = DeviceSettings.Current.DesktopWidget;
+                string curSurfaceMode = BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode);
+                if (force && curSurfaceMode != lastAppliedSurfaceMode) {
+                    lastAppliedSurfaceMode = curSurfaceMode;
+                    backdropDirty = true;
+                }
+                if (TopMost != cfg.TopMost) TopMost = cfg.TopMost;
+                if (cfg.ClickThrough && expanded) expanded = false;
+                bool docked = DesktopWidgetGeometry.NormalizeEdge(cfg.DockEdge) != "none";
+                bool wasHidden = autoHiddenOnEdge;
+                if (!docked || !cfg.AutoHideOnEdge || cfg.ClickThrough) {
+                    autoHiddenOnEdge = false;
+                } else if (!expanded && !dragging && !autoHiddenOnEdge) {
+                    if (IsPointNearWidget(Cursor.Position, 8)) lastCursorInsideUtc = DateTime.UtcNow;
+                }
+                SyncClickThroughStyle();
+                SyncHoverWatch();
+                if (force && !dragging) {
+                    EvaluateDisplayState();
+                }
 
-            if (pendingSnapAnim) {
-                pendingSnapAnim = false;
-                TransitionToCurrentState(260, true, 1.35);
-                return;
+                if (pendingSnapAnim) {
+                    pendingSnapAnim = false;
+                    TransitionToCurrentState(260, true, 1.35);
+                    return;
+                }
+                if (wasHidden && !autoHiddenOnEdge) {
+                    TransitionToCurrentState(270, true, 1.40);
+                    return;
+                }
+                if (animating) {
+                    int maxDev = expanded ? DesktopWidgetSettings.MaxAllowedDevices : Math.Max(1, Math.Min(DesktopWidgetSettings.MaxAllowedDevices, cfg.MaxDevices));
+                    cachedEntries = CollectEntries(maxDev);
+                    cachedAudio = CollectAudioState();
+                    return;
+                }
+                RenderNow(force);
+            } finally {
+                refreshing = false;
             }
-            if (wasHidden && !autoHiddenOnEdge) {
-                TransitionToCurrentState(270, true, 1.40);
-                return;
-            }
-            if (animating) {
-                int maxDev = expanded ? DesktopWidgetSettings.MaxAllowedDevices : Math.Max(1, Math.Min(DesktopWidgetSettings.MaxAllowedDevices, cfg.MaxDevices));
-                cachedEntries = CollectEntries(maxDev);
-                cachedAudio = CollectAudioState();
-                return;
-            }
-            RenderNow(force);
         }
 
         void EvaluateDisplayState() {
@@ -2195,7 +2260,9 @@ namespace AtkBatteryTray {
             var snap = DesktopDisplayWatch.Capture(screen);
             var obs = DesktopDisplayWatch.Evaluate(snap);
             var nextMode = DesktopDisplayWatch.ResolveMode(obs, cfg.FullscreenPolicy, cfg.CompactOnMaximized);
+            compactedByMaximized = nextMode == WidgetVisibilityMode.EdgeStrip && obs == DisplayObstruction.Maximized && cfg.CompactOnMaximized;
             if (nextMode != visibilityMode) {
+                bool wasHiddenByDisplay = visibilityMode == WidgetVisibilityMode.Hidden;
                 visibilityMode = nextMode;
                 if (visibilityMode == WidgetVisibilityMode.Hidden) {
                     StopAnimation();
@@ -2204,6 +2271,14 @@ namespace AtkBatteryTray {
                     return;
                 }
                 if (visibilityMode == WidgetVisibilityMode.EdgeStrip) expanded = false;
+                if (wasHiddenByDisplay) {
+                    // Commit fresh pixels offscreen BEFORE revealing the layered window to avoid a 1-frame pre-fullscreen flash.
+                    backdropDirty = true;
+                    RenderNow(true);
+                    if (!Visible) Show();
+                    SyncHoverWatch();
+                    return;
+                }
                 if (!Visible) Show();
                 TransitionToCurrentState(220, false, 1.0);
             }
@@ -2218,12 +2293,13 @@ namespace AtkBatteryTray {
             var physSize = LayeredSurface.ComputePhysicalSize(targetLogical, currentDpiScale);
 
             DateTime nowUtc = DateTime.UtcNow;
-            bool needBackdrop = currentBackdrop == null || backdropDebouncer.TryConsume(nowUtc);
+            bool needBackdrop = currentBackdrop == null || backdropDirty || backdropDebouncer.TryConsume(nowUtc);
             if (!needBackdrop && lastBackdropPos != physPos) {
                 lastBackdropPos = physPos;
                 backdropDebouncer.Request(nowUtc);
             }
             if (needBackdrop) {
+                backdropDirty = false;
                 lastBackdropPos = physPos;
                 bool? prevDark = currentBackdrop != null ? (bool?)currentBackdrop.IsDarkBackdrop : null;
                 currentBackdrop = BackdropColorSampler.SampleAdjacentStrip(new Rectangle(physPos, physSize), workArea, false, dark, prevDark);
@@ -2249,13 +2325,23 @@ namespace AtkBatteryTray {
         }
 
         string BuildRenderSignature(DesktopWidgetSettings cfg, bool dark, bool hiddenTab, bool stripMode, Point pos, Size size) {
+            var curPref = DeviceSettings.Current;
             var sb = new StringBuilder();
-            sb.Append(dark).Append('|').Append(DeviceSettings.Current.ThemeStyle).Append('|').Append(DeviceSettings.Current.TaskbarOverlayStyle).Append('|').Append(DeviceSettings.Current.BatterySemanticColorMode).Append('|').Append(VisualDesign.LargeFont).Append('|').Append(VisualDesign.HighContrast).Append('|');
+            sb.Append(dark).Append('|').Append(curPref != null ? (curPref.Theme ?? "") : "").Append('|').Append(curPref != null ? (curPref.ThemeStyle ?? "") : "").Append('|').Append(curPref != null ? (curPref.TaskbarOverlayStyle ?? "") : "").Append('|').Append(curPref != null ? (curPref.BatterySemanticColorMode ?? "") : "").Append('|').Append(VisualDesign.LargeFont).Append('|').Append(VisualDesign.HighContrast).Append('|').Append(CustomDeviceIconStore.CacheRevision).Append('|');
             sb.Append(cfg.Style).Append('|').Append(cfg.SurfaceMode).Append('|').Append(cfg.DockEdge).Append('|').Append(cfg.HiddenStyle).Append('|').Append(cfg.OpacityPercent).Append('|').Append(cfg.BackgroundOpacityPercent).Append('|').Append(cfg.ClickThrough).Append('|').Append(cfg.TransparentTextTone ?? "").Append('|').Append(cfg.CustomBackgroundColor ?? "").Append('|').Append(cfg.CustomTextColor ?? "").Append('|').Append(currentBackdrop != null ? currentBackdrop.AverageColor.ToArgb() : 0).Append(':').Append(currentBackdrop != null && currentBackdrop.IsHighVariance).Append('|').Append(tempUnlockActive).Append('|').Append(expanded).Append('|').Append(hiddenTab).Append('|').Append(stripMode).Append('|');
             sb.Append((int)hoverHit.Kind).Append(':').Append(hoverHit.RowIndex).Append(':').Append(hoverHit.StageIndex).Append('|').Append(pos.X).Append(',').Append(pos.Y).Append('|').Append(size.Width).Append('x').Append(size.Height).Append('|');
             foreach (var e in cachedEntries) {
+                string iconPath = curPref != null ? curPref.CustomIconForDevice(e.Id) : null;
                 sb.Append(e.Id).Append(':').Append(e.Name).Append(':').Append(e.Subtitle ?? "").Append(':').Append(e.Percent).Append(':').Append(e.Fresh).Append(':').Append(e.Charging).Append(':').Append(e.WiredCharging).Append(':')
-                  .Append(e.CanSetDpi).Append(':').Append(e.ActiveDpiIndex).Append(':').Append(e.PendingDpiIndex).Append(';');
+                  .Append(e.CanSetDpi).Append(':').Append(e.ActiveDpiIndex).Append(':').Append(e.PendingDpiIndex).Append(':').Append(iconPath ?? "");
+                if (e.DpiStages != null && e.DpiStages.Length > 0) {
+                    sb.Append(':');
+                    for (int di = 0; di < e.DpiStages.Length; di++) {
+                        if (di > 0) sb.Append(',');
+                        sb.Append(e.DpiStages[di]);
+                    }
+                }
+                sb.Append(';');
             }
             if (cachedAudio != null) {
                 sb.Append("A:").Append(cachedAudio.SpeakerAvailable).Append(',').Append(cachedAudio.HeadsetAvailable).Append(',')
@@ -2335,8 +2421,12 @@ namespace AtkBatteryTray {
             base.OnVisibleChanged(e);
             if (!Visible) {
                 StopAnimation();
+                if (microAnimTimer.Enabled) microAnimTimer.Stop();
+                if (hoverWatchTimer.Enabled) hoverWatchTimer.Stop();
                 backdropDebouncer.Cancel();
                 ClearWidgetTip();
+            } else {
+                SyncHoverWatch();
             }
         }
 
@@ -2570,8 +2660,12 @@ namespace AtkBatteryTray {
                 var form = new DesktopWidgetForm(owner);
                 form.FormClosed += delegate { if (active == form) active = null; };
                 active = form;
-                form.Show();
+                // Commit first layered frame offscreen before revealing to prevent a 1-frame empty flash.
+                var unused = form.Handle;
                 form.StartWatching();
+                if (form.CurrentVisibilityMode != WidgetVisibilityMode.Hidden && !form.Visible) {
+                    form.Show();
+                }
             } else {
                 active.RefreshFromSettingsOrData(true);
             }

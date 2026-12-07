@@ -323,15 +323,20 @@ namespace AtkBatteryTray {
             }
 
             // Default: auto_blend — harmonious translucent plate slightly elevated from sampled backdrop
+            if (clampedOpacity <= 0) {
+                return ComputeBlendedPlate(effective, "transparent", 0, false, null);
+            }
             Color avg = effective.AverageColor;
             Color tintTarget = hasCustomBg
                 ? customBg
                 : (effective.IsDarkBackdrop
                     ? Color.FromArgb(255, Math.Min(255, avg.R + 24), Math.Min(255, avg.G + 26), Math.Min(255, avg.B + 32))
                     : Color.FromArgb(255, Math.Min(255, avg.R + 18), Math.Min(255, avg.G + 18), Math.Min(255, avg.B + 20)));
-            int blendAlpha = hasCustomBg
+            int baseBlendAlpha = hasCustomBg
                 ? (effective.IsHighVariance ? 204 : 184)
                 : (effective.IsHighVariance ? 148 : (effective.IsDarkBackdrop ? 124 : 132));
+            double opFactor = clampedOpacity / 100.0;
+            int blendAlpha = Math.Max(1, Math.Min(255, (int)Math.Round(baseBlendAlpha * opFactor)));
             double ba = blendAlpha / 255.0;
             Color comp = Color.FromArgb(255,
                 (int)Math.Round(tintTarget.R * ba + avg.R * (1.0 - ba)),
@@ -340,10 +345,14 @@ namespace AtkBatteryTray {
             bool autoDarkInk = ComputeContrastRatio(Color.FromArgb(20, 23, 31), comp) > ComputeContrastRatio(Color.FromArgb(243, 244, 246), comp);
             return new SurfaceBlendColors {
                 PlateFill = Color.FromArgb(blendAlpha, tintTarget),
-                PlateBorder = autoDarkInk ? Color.FromArgb(36, 15, 23, 42) : Color.FromArgb(40, 255, 255, 255),
-                TopRim = autoDarkInk ? Color.FromArgb(165, 255, 255, 255) : Color.FromArgb(26, 255, 255, 255),
+                PlateBorder = autoDarkInk
+                    ? Color.FromArgb((int)Math.Round(36.0 * opFactor), 15, 23, 42)
+                    : Color.FromArgb((int)Math.Round(40.0 * opFactor), 255, 255, 255),
+                TopRim = autoDarkInk
+                    ? Color.FromArgb((int)Math.Round(165.0 * opFactor), 255, 255, 255)
+                    : Color.FromArgb((int)Math.Round(26.0 * opFactor), 255, 255, 255),
                 DarkInk = autoDarkInk,
-                NeedsTextScrim = !hasCustomBg && effective.IsHighVariance,
+                NeedsTextScrim = !hasCustomBg && (effective.IsHighVariance || clampedOpacity <= 45),
                 ScrimColor = autoDarkInk ? Color.FromArgb(128, 255, 255, 255) : Color.FromArgb(140, 10, 12, 16)
             };
         }
