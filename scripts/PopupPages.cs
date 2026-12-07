@@ -55,7 +55,7 @@ namespace AtkBatteryTray {
     }
 
     internal static class PopupPages {
-        internal const int VolumeMixerEntryId=242,VolumeMixerRefreshId=243,SessionSliderIdBase=400,SessionMuteIdBase=500,SessionRouteIdBase=600;
+        internal const int VolumeMixerEntryId=242,VolumeMixerRefreshId=243,SessionSliderIdBase=400,SessionMuteIdBase=500,SessionRouteIdBase=600,InputDeviceIdBase=700;
         internal const int ControlCenterEntryId=208,DesktopPlacementEntryId=209;
         internal const int DismissReaderNotice=263;
         internal static Color Foreground(bool dark){return ThemePalette.Current(dark).Foreground;}
@@ -133,6 +133,25 @@ namespace AtkBatteryTray {
                 a=Row(101,"耳机",null,"headset");a.Detail=audio==null?"未检测到":audio.HeadsetName;a.Enabled=audio!=null&&audio.HeadsetAvailable;a.Selected=audio!=null&&audio.ActiveOutput=="headset";rows.Add(a);
                 a=Row(240,"系统输出音量");a.Slider=true;a.Enabled=audio!=null&&audio.OutputVolumePercent.HasValue&&!String.IsNullOrEmpty(audio.VolumeEndpointId);a.Value=a.Enabled?(nav.VolumePreview>=0?nav.VolumePreview:owner.DesiredVolume??audio.OutputVolumePercent.Value)+"%":"不可用";rows.Add(a);
                 a=Toggle(102,"Windows麦克风静音",audio!=null&&audio.MicrophoneMuted==true);a.Enabled=audio!=null&&audio.MicrophoneAvailable&&audio.MicrophoneMuted.HasValue;rows.Add(a);
+                var captureDevs=AudioControl.ActiveCaptureDevices(audio);
+                if(captureDevs.Length>0) {
+                    string currentInputId=AudioControl.CurrentInputId(audio);
+                    string pendingInputId=owner.PendingAudioInput;
+                    rows.Add(Section("音频输入（麦克风）"));
+                    int inputLimit=Math.Min(captureDevs.Length,16);
+                    for(int i=0;i<inputLimit;i++) {
+                        var cap=captureDevs[i];
+                        bool isCurrent=AudioControl.SameId(currentInputId,cap.Id);
+                        bool isPending=!String.IsNullOrEmpty(pendingInputId)&&AudioControl.SameId(pendingInputId,cap.Id);
+                        var inp=Row(InputDeviceIdBase+i,String.IsNullOrWhiteSpace(cap.Name)?"麦克风":cap.Name,isPending?"切换中…":(isCurrent?"当前默认":"切换"),"mic");
+                        inp.Selected=isCurrent;
+                        inp.Busy=isPending;
+                        inp.Enabled=owner.AudioControlsAvailable&&audio!=null;
+                        inp.EndpointId=cap.Id;
+                        inp.ActionKey="audio:input:"+cap.Id;
+                        rows.Add(inp);
+                    }
+                }
                 rows.Add(Row(203,"在控制中心更换按钮绑定",null,"settings"));
                 bool audioCardHidden=pref.HiddenDeviceIds.Contains("native:audio");
                 if(nav.AudioDeviceKey==null&&(audioCardHidden||(!VisualDesign.ShouldShowHeadset(owner.Headset)&&UiState.AudioCard(owner.Audio,pref,owner.Headset,owner.WirelessDevices)!=null))){
@@ -199,7 +218,7 @@ namespace AtkBatteryTray {
                 }
             }
 
-            int visible=nav.Page==PopupPage.More?Math.Max(8,nav.VisibleChoices):Math.Max(2,nav.VisibleChoices);
+            int visible=nav.Page==PopupPage.More?Math.Max(8,nav.VisibleChoices):(nav.Page==PopupPage.Audio&&nav.VisibleChoices==7?10:Math.Max(2,nav.VisibleChoices));
             if(nav.MaximumHeight>0&&(rows.Count>visible||PageHeight(rows,0,rows.Count,0)>nav.MaximumHeight))rows=BoundedRows(rows,nav,visible);
             else if(rows.Count>visible) {
                 int total=rows.Count;nav.Offset=Math.Max(0,Math.Min(nav.Offset,total-visible));
