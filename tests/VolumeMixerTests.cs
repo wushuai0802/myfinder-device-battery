@@ -1192,6 +1192,115 @@ static class VolumeMixerTests {
         }
     }
 
+    static void DefaultAudioInputSwitching2239() {
+        string epSpk = "{0.0.0.00000000}.{2239-spk-001}";
+        string epMic1 = "{0.0.1.00000000}.{2239-mic-k20}";
+        string epMic2 = "{0.0.1.00000000}.{2239-mic-v9pro2}";
+        string currentInput = epMic1;
+        int inputSwitchCalls = 0;
+        string lastInputTarget = null;
+
+        Func<AudioReading> makeReading = delegate {
+            return new AudioReading {
+                TimestampUtc = DateTime.UtcNow,
+                SpeakerAvailable = true,
+                HeadsetAvailable = false,
+                MicrophoneAvailable = true,
+                MicrophoneMuted = false,
+                ActiveOutput = "speaker",
+                SpeakerId = epSpk,
+                SpeakerName = "扬声器 (MCHOSE K20)",
+                MicrophoneId = currentInput,
+                MicrophoneName = currentInput == epMic1 ? "麦克风 (MCHOSE K20)" : "麦克风 (MCHOSE V9 Pro 2)",
+                ConsoleOutputId = epSpk,
+                MultimediaOutputId = epSpk,
+                ConsoleInputId = currentInput,
+                MultimediaInputId = currentInput,
+                CommunicationsInputId = currentInput,
+                VolumeEndpointId = epSpk,
+                OutputVolumePercent = 60,
+                Devices = new[] {
+                    new AudioDeviceChoice { Id = epSpk, Name = "扬声器 (MCHOSE K20)", Flow = 0, FormFactor = 1 },
+                    new AudioDeviceChoice { Id = epMic1, Name = "麦克风 (MCHOSE K20)", Flow = 1, FormFactor = 4 },
+                    new AudioDeviceChoice { Id = epMic2, Name = "麦克风 (MCHOSE V9 Pro 2)", Flow = 1, FormFactor = 3 }
+                },
+                OperationSucceeded = true
+            };
+        };
+
+        var r0 = makeReading();
+        var caps = AudioControl.ActiveCaptureDevices(r0);
+        Check(caps.Length == 2 && AudioControl.CurrentInputId(r0) == epMic1 && AudioControl.CurrentInputName(r0) == "麦克风 (MCHOSE K20)",
+            "#2239: ActiveCaptureDevices filters Flow==1 endpoints and resolves current default input name");
+
+        var prev = DeviceSettings.Current;
+        try {
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { PanelLayout = "ring", RememberReadings = false, ReducedMotion = true });
+            using (var ctx = new TrayContext(
+                false,
+                delegate(bool b) { return new MouseSnapshot(); },
+                delegate(int s) { return null; },
+                null,
+                makeReading,
+                false,
+                null,
+                null,
+                null,
+                null,
+                delegate(AudioCommand cmd) {
+                    if (cmd != null && cmd.Operation == "input") {
+                        inputSwitchCalls++;
+                        lastInputTarget = cmd.Endpoint;
+                        currentInput = cmd.Endpoint;
+                    }
+                    return makeReading();
+                })) {
+                ctx.Audio = makeReading();
+                var nav = new PopupNavigation();
+                nav.Go(PopupPage.Audio, 200);
+                var ctrls = PopupPages.Build(ctx, nav, false);
+                var mic1Ctrl = ctrls.Find(delegate(PopupControl c) { return c.Id == PopupPages.InputDeviceIdBase && c.EndpointId == epMic1; });
+                var mic2Ctrl = ctrls.Find(delegate(PopupControl c) { return c.Id == PopupPages.InputDeviceIdBase + 1 && c.EndpointId == epMic2; });
+                Check(mic1Ctrl != null && mic1Ctrl.Selected && mic1Ctrl.Value == "当前默认", "#2239: PopupPage.Audio marks current default mic");
+                Check(mic2Ctrl != null && !mic2Ctrl.Selected && mic2Ctrl.Value == "切换" && mic2Ctrl.Enabled, "#2239: PopupPage.Audio lists alternate mic for one-click switch");
+
+                // Reject non-capture (render) endpoint ID
+                ctx.SelectAudioInput(epSpk);
+                Check(inputSwitchCalls == 0, "#2239: SelectAudioInput rejects render-only Flow==0 endpoint");
+
+                // Switch default input to second mic (2.4G headset mic)
+                ctx.SelectAudioInput(epMic2);
+                WaitUntil(delegate { return !ctx.IsAudioBusy && inputSwitchCalls == 1; }, 2000);
+                Check(inputSwitchCalls == 1 && lastInputTarget == epMic2 && AudioControl.CurrentInputId(ctx.Audio) == epMic2,
+                    "#2239: SelectAudioInput dispatches input command and updates active capture endpoint");
+
+                var ctrlsAfter = PopupPages.Build(ctx, nav, false);
+                var mic2After = ctrlsAfter.Find(delegate(PopupControl c) { return c.EndpointId == epMic2; });
+                Check(mic2After != null && mic2After.Selected && mic2After.Value == "当前默认", "#2239: PopupPage.Audio updates selection after input switch");
+
+                // Paint PopupPage.Audio cleanly without exceptions
+                Size sz = PopupPages.SizeFor(ctrlsAfter);
+                using (var bmp = new Bitmap(sz.Width, sz.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp)) {
+                    PopupPages.Paint(g, ctx, nav, ctrlsAfter, true, mic2After.Id, -1, -1);
+                }
+
+                // Control Center Settings exposes AudioDefaultInputRow & search index finds it
+                using (var cc = new ControlCenterForm(ctx, ControlCenterPage.Settings, delegate(string s) { }, delegate(string s) { })) {
+                    var unused = cc.Handle;
+                    Check(cc.Controls.Find("AudioDefaultInputRow", true).Length == 1 && cc.Controls.Find("AudioDefaultInputButton", true).Length == 1,
+                        "#2239: Control Center Settings exposes AudioDefaultInputRow and AudioDefaultInputButton");
+                }
+                var hits = ControlCenterSearchIndex.Search("音频输入");
+                Check(hits.Exists(delegate(ControlCenterSearchSettingItem it) { return it.Title.Contains("音频输入"); }),
+                    "#2239: Control Center Ctrl+K search discovers audio input switcher");
+                ctx.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--audio-broker") { FakeBroker(); return 0; }
@@ -1209,6 +1318,7 @@ static class VolumeMixerTests {
         Run("Chinese-path AudioBroker UTF-8 stdin, SYSTEM path fallback, Plan A disambiguation, and live refresh", ChinesePathBrokerEncodingPathFallbackDisambiguationAndLiveRefresh);
         Run("#1984 per-app audio output routing (token codec, persistence, VolumeMixer pill & secondary endpoint control)", PerAppAudioRoutingEndToEnd);
         Run("PR #2222 opt-in main panel inline app volume (layout, controls, painting, Grid guard & Control Center toggle)", InlineMainPanelAppVolumeAndControls);
+        Run("#2239 default audio input (microphone) switching across PopupPage.Audio, Broker IPC & Control Center", DefaultAudioInputSwitching2239);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;

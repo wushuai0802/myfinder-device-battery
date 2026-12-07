@@ -29,6 +29,9 @@ namespace AtkBattery {
         public string ConsoleOutputId;
         public string MultimediaOutputId;
         public string CommunicationsOutputId;
+        public string ConsoleInputId;
+        public string MultimediaInputId;
+        public string CommunicationsInputId;
         public bool OutputRolesDiffer;
         public bool OperationSucceeded;
         internal bool HasOperationalError { get; set; }
@@ -170,6 +173,101 @@ namespace AtkBattery {
             });
         }
 
+        // Switch the default capture (microphone) endpoint across Console, Multimedia, and Communications
+        // so both system recording and voice/game communication apps switch immediately.
+        internal static AudioReading SwitchInput(string targetEndpointId) {
+            string targetId = String.IsNullOrWhiteSpace(targetEndpointId) ? null : targetEndpointId.Trim();
+            if (String.IsNullOrEmpty(targetId))
+                return FailedReading("请选择要切换的麦克风设备。");
+            return OnAudioThread(delegate {
+                using (var session = new AudioSession()) {
+                    AudioReading before = ReadCore(session);
+                    bool found = false;
+                    if (before.Devices != null) {
+                        for (int i = 0; i < before.Devices.Length; i++) {
+                            var dev = before.Devices[i];
+                            if (dev != null && dev.Flow == 1 && SameId(dev.Id, targetId)) { found = true; break; }
+                        }
+                    }
+                    if (!found) {
+                        before.Error = AddError(before.Error, "未找到所选麦克风设备，未更改默认输入。");
+                        before.OperationSucceeded = false;
+                        return before;
+                    }
+                    object policyObject = null;
+                    bool attempted = false;
+                    try {
+                        policyObject = new PolicyConfigClient();
+                        var policy = (IPolicyConfig)policyObject;
+                        if (!SameId(before.ConsoleInputId, targetId)) {
+                            attempted = true;
+                            Check(policy.SetDefaultEndpoint(targetId, Role.Console), "切换系统麦克风");
+                        }
+                        if (!SameId(before.MultimediaInputId, targetId)) {
+                            attempted = true;
+                            Check(policy.SetDefaultEndpoint(targetId, Role.Multimedia), "切换媒体麦克风");
+                        }
+                        if (!SameId(before.CommunicationsInputId, targetId)) {
+                            attempted = true;
+                            Check(policy.SetDefaultEndpoint(targetId, Role.Communications), "切换通讯麦克风");
+                        }
+                        AudioReading after = null;
+                        for (int attempt = 0; attempt < 5; attempt++) {
+                            after = ReadCore(session);
+                            if (SameId(after.ConsoleInputId, targetId) && SameId(after.MultimediaInputId, targetId) && SameId(after.CommunicationsInputId, targetId)) break;
+                            if (attempt < 4) Thread.Sleep(35);
+                        }
+                        if (!SameId(after.ConsoleInputId, targetId) || !SameId(after.MultimediaInputId, targetId) || !SameId(after.CommunicationsInputId, targetId))
+                            throw new InvalidOperationException("默认麦克风切换后核验不一致。");
+                        after.OperationSucceeded = true;
+                        return after;
+                    } catch (Exception ex) {
+                        string rollbackError = null;
+                        if (attempted && policyObject != null) {
+                            rollbackError = RestoreInputs((IPolicyConfig)policyObject, session, before);
+                        }
+                        AudioReading after = ReadCore(session);
+                        after.OperationSucceeded = false;
+                        after.Error = AddError(after.Error, Describe(ex));
+                        if (attempted)
+                            after.Error = AddError(after.Error, rollbackError == null ? "已恢复原默认麦克风。" : rollbackError);
+                        return after;
+                    } finally {
+                        ReleaseCom(policyObject);
+                    }
+                }
+            });
+        }
+
+        internal static AudioDeviceChoice[] ActiveCaptureDevices(AudioReading audio) {
+            var list = new List<AudioDeviceChoice>();
+            if (audio == null || audio.Devices == null) return list.ToArray();
+            for (int i = 0; i < audio.Devices.Length; i++) {
+                var d = audio.Devices[i];
+                if (d != null && d.Flow == 1 && !String.IsNullOrWhiteSpace(d.Id)) list.Add(d);
+            }
+            return list.ToArray();
+        }
+
+        internal static string CurrentInputId(AudioReading audio) {
+            if (audio == null) return null;
+            if (!String.IsNullOrEmpty(audio.ConsoleInputId)) return audio.ConsoleInputId;
+            if (!String.IsNullOrEmpty(audio.MultimediaInputId)) return audio.MultimediaInputId;
+            if (!String.IsNullOrEmpty(audio.CommunicationsInputId)) return audio.CommunicationsInputId;
+            return null;
+        }
+
+        internal static string CurrentInputName(AudioReading audio) {
+            string id = CurrentInputId(audio);
+            if (!String.IsNullOrEmpty(id) && audio != null && audio.Devices != null) {
+                for (int i = 0; i < audio.Devices.Length; i++) {
+                    var d = audio.Devices[i];
+                    if (d != null && d.Flow == 1 && SameId(d.Id, id) && !String.IsNullOrWhiteSpace(d.Name)) return d.Name;
+                }
+            }
+            return audio != null && !String.IsNullOrWhiteSpace(audio.MicrophoneName) ? audio.MicrophoneName : "未检测到";
+        }
+
         // This is Windows endpoint mute, not the headset's physical mute state.
         // It targets the configured capture endpoint without changing any defaults.
         public static AudioReading SetHeadsetMicrophoneMute(bool mute) {
@@ -297,6 +395,9 @@ namespace AtkBattery {
             result.ConsoleOutputId = session.DefaultOutput(Role.Console);
             result.MultimediaOutputId = session.DefaultOutput(Role.Multimedia);
             result.CommunicationsOutputId = session.DefaultOutput(Role.Communications);
+            result.ConsoleInputId = session.DefaultInput(Role.Console);
+            result.MultimediaInputId = session.DefaultInput(Role.Multimedia);
+            result.CommunicationsInputId = session.DefaultInput(Role.Communications);
             bool ambiguous, headsetAmbiguous;
             var headset = FindEndpoint(endpoints, "headset", bindings, out headsetAmbiguous);
             var speaker = SpeakerMemory.FindSpeaker(endpoints, bindings, result.ConsoleOutputId, headset == null ? null : headset.Id, out ambiguous);
@@ -462,6 +563,24 @@ namespace AtkBattery {
             } catch (Exception ex) { errors.Add(Describe(ex)); }
         }
 
+        static string RestoreInputs(IPolicyConfig policy, AudioSession session, AudioReading before) {
+            var errors = new List<string>();
+            RestoreInputRole(policy, session, Role.Console, before.ConsoleInputId, errors);
+            RestoreInputRole(policy, session, Role.Multimedia, before.MultimediaInputId, errors);
+            RestoreInputRole(policy, session, Role.Communications, before.CommunicationsInputId, errors);
+            return errors.Count == 0 ? null : "恢复原麦克风失败：" + String.Join("；", errors.ToArray());
+        }
+
+        static void RestoreInputRole(IPolicyConfig policy, AudioSession session, Role role, string id, List<string> errors) {
+            try {
+                string actual = session.DefaultInput(role);
+                if (SameId(id, actual)) return;
+                if (String.IsNullOrEmpty(id)) return;
+                Check(policy.SetDefaultEndpoint(id, role), "恢复 " + role + " 麦克风");
+                if (!SameId(id, session.DefaultInput(role))) throw new InvalidOperationException(role + " 麦克风恢复后核验不一致。");
+            } catch (Exception ex) { errors.Add(Describe(ex)); }
+        }
+
         internal static bool SameId(string left, string right) { return String.Equals(left, right, StringComparison.OrdinalIgnoreCase); }
         static bool Exact(string left, string right) { return String.Equals(left, right, StringComparison.OrdinalIgnoreCase); }
         static string AddError(string current, string next) { return String.IsNullOrEmpty(current) ? next : current + "；" + next; }
@@ -513,6 +632,17 @@ namespace AtkBattery {
                     Check(hr, "读取默认音源");
                     string id;
                     Check(device.GetId(out id), "读取默认音源 ID");
+                    return id;
+                } finally { ReleaseCom(device); }
+            }
+            internal string DefaultInput(Role role) {
+                IMMDevice device = null;
+                try {
+                    int hr = Enumerator.GetDefaultAudioEndpoint(1, role, out device);
+                    if (hr == unchecked((int)0x80070490)) return null;
+                    Check(hr, "读取默认麦克风");
+                    string id;
+                    Check(device.GetId(out id), "读取默认麦克风 ID");
                     return id;
                 } finally { ReleaseCom(device); }
             }

@@ -431,6 +431,7 @@ namespace AtkBatteryTray {
             if(id>=3000&&control.DpiValue>0){owner.SelectWirelessDpi(control.DeviceKey,control.TargetToken,control.DpiValue);SchedulePendingHint();return;}
             if(id==100||id==101){owner.SelectAudioOutput(id==100?"speaker":"headset");SchedulePendingHint();return;}
             if(id==102){owner.ToggleMicrophoneMute();SchedulePendingHint();return;}
+            if(id>=PopupPages.InputDeviceIdBase&&id<PopupPages.InputDeviceIdBase+16&&!String.IsNullOrEmpty(control.EndpointId)){owner.SelectAudioInput(control.EndpointId);SchedulePendingHint();return;}
             if(id==2){OpenControlCenterAndClose(ControlCenterPage.Devices,"native:mouse");return;}
             if(id==3){OpenControlCenterAndClose(ControlCenterPage.Devices,"native:headset");return;}
             if(id==200){navigation.AudioDeviceKey=null;navigation.AudioDeviceName=null;Go(PopupPage.Audio);owner.RefreshAudioDevices();return;}
@@ -908,7 +909,7 @@ namespace AtkBatteryTray {
             if(owner.Dpi!=null){visible.Append('|').Append(owner.Dpi.ActiveStage);foreach(var stage in owner.Dpi.Stages)visible.Append('|').Append(stage.XDpi).Append('/').Append(stage.YDpi);}
             visible.Append('|').Append(headsetProgress.ToString("F4",System.Globalization.CultureInfo.InvariantCulture));
             if(displayHeadset!=null)visible.Append('|').Append(displayHeadset.Connected).Append('|').Append(displayHeadset.ConnectionVerified).Append('|').Append(displayHeadset.Percent).Append('|').Append(displayHeadset.Charging);
-            if(displayAudio!=null)visible.Append('|').Append(displayAudio.ActiveOutput).Append('|').Append(displayAudio.ConsoleOutputId).Append('|').Append(displayAudio.SpeakerId).Append('|').Append(displayAudio.SpeakerName).Append('|').Append(displayAudio.HeadsetId).Append('|').Append(displayAudio.HeadsetName).Append('|').Append(displayAudio.MicrophoneMuted).Append('|').Append(displayAudio.SpeakerAvailable).Append('|').Append(displayAudio.HeadsetAvailable).Append('|').Append(displayAudio.Error);
+            if(displayAudio!=null)visible.Append('|').Append(displayAudio.ActiveOutput).Append('|').Append(displayAudio.ConsoleOutputId).Append('|').Append(displayAudio.ConsoleInputId).Append('|').Append(displayAudio.MultimediaInputId).Append('|').Append(displayAudio.CommunicationsInputId).Append('|').Append(owner.PendingAudioInput).Append('|').Append(displayAudio.SpeakerId).Append('|').Append(displayAudio.SpeakerName).Append('|').Append(displayAudio.HeadsetId).Append('|').Append(displayAudio.HeadsetName).Append('|').Append(displayAudio.MicrophoneMuted).Append('|').Append(displayAudio.SpeakerAvailable).Append('|').Append(displayAudio.HeadsetAvailable).Append('|').Append(displayAudio.Error);
             visible.Append('|').Append(hoverAudio);
             visible.Append('|').Append(hoverSettings).Append('|').Append(feedback.Key);
             var preferences=DeviceSettings.Current;
@@ -1527,13 +1528,13 @@ namespace AtkBatteryTray {
         DateTime audioOperationStarted;
         bool pendingHeadsetRefresh,manualRefresh;
         int stageInFlight=-1;
-        string audioTargetInFlight,dpiActionFailure,audioActionFailure,sessionActionNotice;
+        string audioTargetInFlight,inputTargetInFlight,dpiActionFailure,audioActionFailure,sessionActionNotice;
         DateTime dpiFailureAt,audioFailureAt,sessionNoticeAt;
         bool pendingAudioRefresh;
         int headsetBusy,audioBusy,headsetFailures;
         DateTime headsetCheckedUtc=DateTime.MinValue,audioCheckedUtc=DateTime.MinValue;
         HeadsetReading lastKnownHeadset;
-        string pendingAudioOutput;
+        string pendingAudioOutput,pendingAudioInput;
         int pendingAudioHotkeyId;
         DateTime pendingAudioHotkeyAtUtc;
         DateTime lastAudioHotkeyNoticeUtc=DateTime.MinValue;
@@ -1558,7 +1559,7 @@ namespace AtkBatteryTray {
         int? sessionVolumeInFlight;
         bool? sessionMuteInFlight;
         readonly List<PendingSessionOp> pendingSessionOps=new List<PendingSessionOp>();
-        AudioCommand pendingOutputCommand,pendingMuteCommand,pendingVolumeCommand;
+        AudioCommand pendingOutputCommand,pendingInputCommand,pendingMuteCommand,pendingVolumeCommand;
         int audioGeneration;
         string audioScopeDeviceId;
         DateTime actionRequestedAt;
@@ -1863,7 +1864,7 @@ namespace AtkBatteryTray {
             refresh.Interval=sessionLocked?Math.Max(300000,DeviceSettings.Current.BackgroundSeconds*1000):DeviceSettings.Current.BackgroundSeconds*1000;
             if(refreshAudio){
                 Interlocked.Increment(ref audioGeneration);ClearPendingAudioCommands();audioNeedsReconcile=true;
-                audioTargetInFlight=null;microphoneTargetInFlight=null;volumeTargetInFlight=null;audioActionFailure=null;
+                audioTargetInFlight=null;inputTargetInFlight=null;microphoneTargetInFlight=null;volumeTargetInFlight=null;audioActionFailure=null;
                 if(audioEvents!=null)audioEvents.SetMicrophoneTarget(null);RequestAudioRead(true);
             }
             UpdateIcon();
@@ -2829,10 +2830,10 @@ namespace AtkBatteryTray {
             }
         }
         void ClearPendingAudioCommands() {
-            pendingAudioOutput=null;pendingMicrophoneMute=null;pendingVolume=null;pendingVolumeEndpoint=null;
+            pendingAudioOutput=null;pendingAudioInput=null;pendingMicrophoneMute=null;pendingVolume=null;pendingVolumeEndpoint=null;
             pendingAudioHotkeyId=0;pendingAudioHotkeyAtUtc=DateTime.MinValue;
             pendingSessionRead=false;pendingSessionOps.Clear();
-            pendingOutputCommand=null;pendingMuteCommand=null;pendingVolumeCommand=null;
+            pendingOutputCommand=null;pendingInputCommand=null;pendingMuteCommand=null;pendingVolumeCommand=null;
         }
         AudioCommand AudioRequest(string operation,string endpoint) {
             return new AudioCommand {Operation=operation,Endpoint=endpoint,Settings=AudioScopeSettings};
@@ -2869,7 +2870,7 @@ namespace AtkBatteryTray {
                         if(audioEvents!=null)audioEvents.SetMicrophoneTarget(result.MicrophoneId);
                         if(result.OperationSucceeded&&!result.OutcomeUnknown&&details!=null&&!details.IsDisposed&&(details.IsVolumeMixerOpen||details.IsInlineAppVolumeOpen)&&!result.AppSessionsLoaded)pendingSessionRead=true;
                     }
-                    microphoneTargetInFlight=null;audioTargetInFlight=null;volumeTargetInFlight=null;sessionKeyInFlight=null;sessionVolumeInFlight=null;sessionMuteInFlight=null;audioCheckedUtc=DateTime.UtcNow;
+                    microphoneTargetInFlight=null;audioTargetInFlight=null;inputTargetInFlight=null;volumeTargetInFlight=null;sessionKeyInFlight=null;sessionVolumeInFlight=null;sessionMuteInFlight=null;audioCheckedUtc=DateTime.UtcNow;
                     int queuedHotkey=pendingAudioHotkeyId;DateTime queuedHotkeyAt=pendingAudioHotkeyAtUtc;
                     if(queuedHotkey!=0) {
                         pendingAudioHotkeyId=0;pendingAudioHotkeyAtUtc=DateTime.MinValue;
@@ -2904,6 +2905,23 @@ namespace AtkBatteryTray {
                     UpdateIcon();RunPendingAudio();
                 });}catch(ObjectDisposedException){}catch(InvalidOperationException){}
             });
+        }
+        internal string PendingAudioInput {get{return pendingAudioInput??inputTargetInFlight;}}
+        public void SelectAudioInput(string endpointId) {
+            string targetId=String.IsNullOrWhiteSpace(endpointId)?null:endpointId.Trim();
+            if(disposed||audioNeedsReconcile||String.IsNullOrEmpty(targetId)||(writeAudioCommand==null&&writeOutput==null))return;
+            if(Audio==null||Audio.Devices==null)return;
+            bool exists=false;
+            for(int i=0;i<Audio.Devices.Length;i++){
+                var d=Audio.Devices[i];
+                if(d!=null&&d.Flow==1&&AudioControl.SameId(d.Id,targetId)){exists=true;break;}
+            }
+            if(!exists)return;
+            if(AudioControl.SameId(targetId,pendingAudioInput)||(AudioControl.SameId(targetId,inputTargetInFlight)&&pendingAudioInput==null))return;
+            audioActionFailure=null;actionRequestedAt=DateTime.UtcNow;
+            pendingAudioInput=targetId;pendingInputCommand=AudioRequest("input",targetId);
+            RunPendingAudio();
+            if(details!=null&&!details.IsDisposed)details.Invalidate();
         }
         public void SelectAudioOutput(string target) {
             pendingAutoAudioTarget=null;pendingAutoAudioAtUtc=DateTime.MinValue;
@@ -3078,6 +3096,9 @@ namespace AtkBatteryTray {
             if(pendingAudioOutput!=null) {
                 string target=pendingAudioOutput;var command=pendingOutputCommand;pendingAudioOutput=null;pendingOutputCommand=null;audioTargetInFlight=target;
                 RunAudioOperation(delegate {return writeOutput(target);},command);
+            } else if(pendingAudioInput!=null) {
+                string target=pendingAudioInput;var command=pendingInputCommand;pendingAudioInput=null;pendingInputCommand=null;inputTargetInFlight=target;
+                RunAudioOperation(delegate {return writeAudioCommand!=null?writeAudioCommand(command):AudioControl.SwitchInput(target);},command);
             } else if(pendingMicrophoneMute.HasValue) {
                 bool mute=pendingMicrophoneMute.Value;var command=pendingMuteCommand;pendingMicrophoneMute=null;pendingMuteCommand=null;
                 microphoneTargetInFlight=mute;

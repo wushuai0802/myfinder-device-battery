@@ -96,6 +96,7 @@ namespace AtkBattery {
                         DeviceSettings.UseTransientConfiguration(command.Settings??new AudioBindings());
                         if(command.Operation=="read")result=command.IncludeSessions?AudioControl.ReadWithSessions():AudioControl.Read();
                         else if(command.Operation=="output")result=AudioControl.SwitchOutput(command.Target,command.Endpoint);
+                        else if(command.Operation=="input")result=AudioControl.SwitchInput(command.Endpoint);
                         else if(command.Operation=="mute")result=AudioControl.SetHeadsetMicrophoneMute(command.Mute,command.Endpoint);
                         else if(command.Operation=="volume")result=AudioControl.SetOutputVolume(command.Endpoint,command.Percent);
                         else if(command.Operation=="session-volume")result=AudioControl.SetAppSessionVolume(command.Endpoint,command.SessionKey,command.Percent);

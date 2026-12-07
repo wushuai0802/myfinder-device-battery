@@ -202,6 +202,7 @@ namespace AtkBatteryTray {
             new ControlCenterSearchSettingItem { Title = "全屏游戏免打扰 / 暂停轮询", Subtitle = "提醒 · 全屏游戏或观影时自动静默省电", Keywords = "全屏 游戏 免打扰 暂停轮询 省电 fullscreen game pause qp", Page = ControlCenterPage.Reminders },
             new ControlCenterSearchSettingItem { Title = "音频输出与麦克风快捷键", Subtitle = "设置 · 扬声器/耳机切换与麦克风静音热键", Keywords = "音频 扬声器 耳机 麦克风 静音 快捷键 热键 混音 audio speaker mic hotkey yp", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "应用独立输出路由", Subtitle = "设置 · 为游戏、音乐等程序分别指定耳机或扬声器输出", Keywords = "分应用 独立输出 路由 游戏 耳机 听歌 音响 混音 app route audio output ly", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "切换默认音频输入 / 麦克风", Subtitle = "设置 · 在耳机麦、桌面麦等音频输入设备间一键切换", Keywords = "音频输入 麦克风 切换 输入设备 麦 语音 input microphone mic qh", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "主面板常驻应用音量", Subtitle = "设置 · 在托盘主面板底部直接常驻最多 2 个发声应用滑块", Keywords = "常驻 应用音量 混音器 滑块 主面板 inline mixer volume yyyl", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换与自定义档位", Subtitle = "设置 / 设备 · 自定义 1–6 个快捷 DPI 档位与实时同步", Keywords = "dpi 灵敏度 档位 鼠标切换 自定义 3档 数量 同步 custom stages", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "记住上次电量与刷新频率", Subtitle = "设置 · 休眠缓存显示与后台轮询秒数", Keywords = "记住 缓存 休眠 离线 刷新 轮询 间隔 cache remember interval", Page = ControlCenterPage.Settings },
@@ -8225,6 +8226,60 @@ namespace AtkBatteryTray {
             var openMixerRow = CreateSettingRow("应用音量混音器", "单独调节或静音当前输出设备上正在发声的应用", openMixerBtn, false);
             openMixerRow.Name = "AudioVolumeMixerRow";
             audioRows.Add(openMixerRow);
+
+            var captureDevs = AudioControl.ActiveCaptureDevices(owner.Audio);
+            string curInputName = AudioControl.CurrentInputName(owner.Audio);
+            string curInputId = AudioControl.CurrentInputId(owner.Audio);
+            string inputBtnText = curInputName.Length > 18 ? curInputName.Substring(0, 17) + "…" : curInputName;
+            Control inputPickBtn = null;
+            inputPickBtn = CreateActionButton((captureDevs.Length > 0 ? inputBtnText : "未检测到") + " ▾", delegate {
+                var freshCaps = AudioControl.ActiveCaptureDevices(owner.Audio);
+                if (freshCaps.Length == 0) {
+                    ShowNotice("未检测到可用的音频输入（麦克风）设备");
+                    return;
+                }
+                string activeIn = AudioControl.CurrentInputId(owner.Audio);
+                var menu = new ContextMenuStrip();
+                for (int cIdx = 0; cIdx < freshCaps.Length; cIdx++) {
+                    var cap = freshCaps[cIdx];
+                    string capId = cap.Id;
+                    string capName = String.IsNullOrWhiteSpace(cap.Name) ? "麦克风" : cap.Name;
+                    var mi = new ToolStripMenuItem(capName) { Checked = AudioControl.SameId(activeIn, capId) };
+                    mi.Click += delegate {
+                        owner.SelectAudioInput(capId);
+                        if (inputPickBtn != null && !inputPickBtn.IsDisposed) {
+                            inputPickBtn.Text = (capName.Length > 18 ? capName.Substring(0, 17) + "…" : capName) + " ▾";
+                        }
+                        ShowNotice("已请求切换默认麦克风至「" + capName + "」");
+                    };
+                    menu.Items.Add(mi);
+                }
+                ThemedContextMenu.Apply(menu);
+                menu.Closed += delegate {
+                    if (!IsDisposed && IsHandleCreated) {
+                        try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
+                        catch (Exception ex) { SafeDiagnostic.Transition("cc_input_menu", "close_invoke:" + ex.GetType().Name); }
+                    }
+                    try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("cc_input_menu", "dispose:" + ex.GetType().Name); }
+                };
+                if (inputPickBtn != null && !inputPickBtn.IsDisposed) {
+                    try { menu.Show(inputPickBtn, new Point(0, inputPickBtn.Height + 2)); }
+                    catch (Exception ex) {
+                        SafeDiagnostic.Transition("cc_input_menu", "show:" + ex.GetType().Name);
+                        try { menu.Dispose(); } catch (Exception dEx) { SafeDiagnostic.Transition("cc_input_menu", "show_dispose:" + dEx.GetType().Name); }
+                    }
+                } else {
+                    menu.Dispose();
+                }
+            });
+            inputPickBtn.Name = "AudioDefaultInputButton";
+            var defaultInputRow = CreateSettingRow(
+                "默认音频输入（麦克风）",
+                "一键切换 Windows 系统与通讯默认麦克风（如在耳机麦与桌面/有线麦之间切换）；托盘「音源与麦克风」页亦支持直切",
+                inputPickBtn,
+                true);
+            defaultInputRow.Name = "AudioDefaultInputRow";
+            audioRows.Add(defaultInputRow);
 
             string[] autoSwKeys = { "off", "connect", "connect_and_restore" };
             string[] autoSwLabels = { "关闭", "连入切耳机", "连入切换 · 断开切回" };
