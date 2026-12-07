@@ -14,7 +14,11 @@
   },
   "devices": [
     {"vendorId": "046A", "productId": "00EA", "name": "CHERRY MX 3.0S Wireless"},
-    {"vendorId": "046A", "productId": "00E3", "name": "CHERRY MX 3.0S Wireless"}
+    {"vendorId": "046A", "productId": "00E3", "name": "CHERRY MX 3.0S Wireless"},
+    {"vendorId": "046A", "productId": "01C3", "name": "CHERRY MX 8.2 Xaga"},
+    {"vendorId": "046A", "productId": "01CF", "name": "CHERRY MX 3.0S Pokemon"},
+    {"vendorId": "046A", "productId": "01DA", "name": "CHERRY MX 8.3"},
+    {"vendorId": "046A", "productId": "01DB", "name": "CHERRY MX 8.3"}
   ],
   "collections": [{"usagePage": "FF1C", "usage": "0092"}],
   "reports": {

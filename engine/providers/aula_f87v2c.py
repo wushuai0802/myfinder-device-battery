@@ -41,6 +41,11 @@ NAME = "AULA F87 Pro V2 C"
 LANGTU_T87_PRODUCT = "t87ultra-2.4g"
 LANGTU_T87_NAME = "LANGTU T87 Ultra"
 LANGTU_T87_INTERFACE = 3
+MODE_C_PRODUCTS = {
+    LANGTU_T87_PRODUCT: LANGTU_T87_NAME,
+    "mini60he max dongle": "AULA MINI60HE MAX",
+    "aula nova98 dongle": "AULA NOVA98",
+}
 
 # ---- endpoint A: 38A6:2712, FF68:0061, 65-byte unnumbered reports ----
 VID = 0x38A6
@@ -77,7 +82,7 @@ def is_candidate_info(info):
     if vid == VID and pid == 0x2712:
         return product.startswith(PRODUCT_PREFIX) and "dongle" not in product
     if vid == DONGLE_VENDOR and pid == 0xFEFC:
-        return (product.startswith(PRODUCT_PREFIX) and "dongle" in product) or product == LANGTU_T87_PRODUCT
+        return (product.startswith(PRODUCT_PREFIX) and "dongle" in product) or product in MODE_C_PRODUCTS
     return False
 
 
@@ -129,8 +134,8 @@ class AulaF87V2CProvider(BatteryHidProvider):
     def device_name(self, info):
         product = str(info.get("product_string") or "").strip().casefold()
         if (info.get("vendor_id") == DONGLE_VENDOR and info.get("product_id") == 0xFEFC
-                and product == LANGTU_T87_PRODUCT):
-            return LANGTU_T87_NAME
+                and product in MODE_C_PRODUCTS):
+            return MODE_C_PRODUCTS[product]
         return NAME
 
     def _match(self, info):
@@ -140,7 +145,7 @@ class AulaF87V2CProvider(BatteryHidProvider):
             if (info.get("usage_page"), info.get("usage")) != DONGLE_COLLECTION:
                 return None
             product = str(info.get("product_string") or "").strip().casefold()
-            if product == LANGTU_T87_PRODUCT:
+            if product in MODE_C_PRODUCTS:
                 return "C"
             if product.startswith(PRODUCT_PREFIX) and "dongle" in product:
                 return "B"
@@ -194,8 +199,8 @@ class AulaF87V2CProvider(BatteryHidProvider):
                 if not product.startswith(PRODUCT_PREFIX) or "dongle" not in product:
                     self._diag.append("unverified AULA dongle product string: nothing sent")
                     return None
-            elif product != LANGTU_T87_PRODUCT:
-                self._diag.append("unverified LANGTU T87 dongle product string: nothing sent")
+            elif product not in MODE_C_PRODUCTS:
+                self._diag.append("unverified Sonix FEFC MI_03 dongle product string: nothing sent")
                 return None
             self._mode = mode
             return info

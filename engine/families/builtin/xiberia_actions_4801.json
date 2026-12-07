@@ -14,7 +14,8 @@
   },
   "devices": [
     {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA K03S", "productString": "XIBERIA K03S"},
-    {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA K02BS", "productString": "K02BS"}
+    {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA K02BS", "productString": "K02BS"},
+    {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA WG500S", "productString": "XIBERIA WG500S"}
   ],
   "collections": [
     {"usagePage": "FF90", "usage": "0001"}

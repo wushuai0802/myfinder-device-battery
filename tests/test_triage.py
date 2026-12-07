@@ -609,7 +609,9 @@ class TriageTests(unittest.TestCase):
     def test_real_issue_fixtures_ignore_cards_and_noise(self):
         known = known_ids.build_index()
         for number, unknown_id, expected_label, ignored_ids, card_ids in (
-            (29, "25A7:FA70", "triage:new-vendor", ("00FF:BACC", "06CB:CE7D"), ("A8A5:2255",)),
+            # VGN F1 CompX (vgn_f1_compx) now reads 25A7:FA7C, so 25A7 is a supported
+            # vendor and the unlisted FA70 is a pack candidate rather than a new vendor.
+            (29, "25A7:FA70", "triage:pack-candidate", ("00FF:BACC", "06CB:CE7D"), ("A8A5:2255",)),
             # NuPhy IO (nuphy_io) now reads other 19F5 keyboards, so 19F5 is a supported
             # vendor and the unlisted 3247 is a pack candidate rather than a new vendor.
             (30, "19F5:3247", "triage:pack-candidate", ("04F3:31C0",), ("373B:1031", "046D:C547")),

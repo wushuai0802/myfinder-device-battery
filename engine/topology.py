@@ -900,6 +900,7 @@ def discover(paths, excluded=(), *, full=False):
                     (0x41E4, 0x2001, 0xFF04, 0x0002),
                     (0x41E4, 0x2001, 0xFF02, 0x0002),
                     (0x41E4, 0x2004, 0xFF02, 0x0002),
+                    (0x3837, 0x201B, 0xFF02, 0x0002),
                     (0x3554, 0xFA09, 0xFF02, 0x0002),
                     (0x320F, 0x706E, 0xFF1C, 0x0092),
                     (0x320F, 0x5088, 0xFF1C, 0x0092),
@@ -924,7 +925,7 @@ def discover(paths, excluded=(), *, full=False):
                         (0x373B, 0x1332), (0x373B, 0x133E), (0x373B, 0x133F),
                         (0x373B, 0x1346), (0x373B, 0x1347), (0x373B, 0x1348),
                         (0x373B, 0x134B), (0x373B, 0x1375),
-                        (0x41E4, 0x2001), (0x41E4, 0x2004), (0x3554, 0xFA09), (0x3554, 0xFB26),
+                        (0x41E4, 0x2001), (0x41E4, 0x2004), (0x3837, 0x201B), (0x3554, 0xFA09), (0x3554, 0xFB26),
                         (0x3554, 0xFB3E), (0x3554, 0xFB49),
                         (0x3554, 0xFB4A), (0x3554, 0xFB4B), (0x3554, 0xFB50), (0x3554, 0xFB52), (0x3554, 0xFB54), (0x3554, 0xFB58), (0x3554, 0xFB5F),
                         (0x3554, 0xF54F),
@@ -1149,10 +1150,16 @@ def discover(paths, excluded=(), *, full=False):
                              (0x1D57, 0xFA2A, 0x000A, 0x0000)) or is_fa65_000a_unnumbered)
                              and info["input_report_sizes"] == {"0": 5}
                              and info.get("input_report_proof") == "descriptor")))
-            if caps_complete and attrs.vendor == 0x260D and attrs.product in (0x1016, 0x1026, 0x1074, 0x1090, 0x1125):
+            if caps_complete and (
+                    (attrs.vendor == 0x260D and attrs.product in (0x1016, 0x1026, 0x1074, 0x1090, 0x1125))
+                    or (attrs.vendor == 0x25A7 and attrs.product == 0xFA7C
+                        and info.get("manufacturer_string") == "Compx"
+                        and info.get("product_string") == "VGN F1")):
                 from battery_hid import byte_report_sizes
                 from providers.dareu import cm610_identity
-                split_ok = attrs.product in (0x1016, 0x1026, 0x1090, 0x1125) or cm610_identity(info)
+                split_ok = (attrs.vendor == 0x25A7
+                            or attrs.product in (0x1016, 0x1026, 0x1090, 0x1125)
+                            or cm610_identity(info))
                 if (caps.page, caps.usage) == (0xFF02, 2):
                     info.update(feature_report_length=caps.feature,
                                 feature_report_sizes=byte_report_sizes(hid, data, caps, 2),
@@ -1287,7 +1294,7 @@ def discover(paths, excluded=(), *, full=False):
                     caps_complete = report_id(info) is not None
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
                     (0x0C45, 0xFEF9, 0xFF60, 0x0061)
-                    and ((info["product_string"] in ("NUT75 2.4G", "JZ990 Pro")
+                    and ((info["product_string"] in ("NUT75 2.4G", "JZ990 Pro", "T87UItra-2.4G", "T87Ultra-2.4G")
                           and caps.input == caps.output == 65)
                          or (info["product_string"] == "2.4G Dongle"
                              and info.get("interface_number") == 3
@@ -1341,7 +1348,8 @@ def discover(paths, excluded=(), *, full=False):
                           and ((info.get("interface_number") == 2
                                 and str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2"))
                                or (info.get("interface_number") == 3
-                                   and str(info.get("product_string") or "").strip().casefold() == "t87ultra-2.4g"))))):
+                                   and str(info.get("product_string") or "").strip().casefold() in (
+                                       "t87ultra-2.4g", "mini60he max dongle", "aula nova98 dongle")))))):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
                 _descriptor_fallback(info, caps, ("input", "output"))
@@ -1436,7 +1444,8 @@ def discover(paths, excluded=(), *, full=False):
                     and (info["product_string"] == "F108Pro Dongle"
                          or (info["product_string"] in (
                                  "2.4G Dongle", "GS3104T-PRO 2.4G", "GS3108T-PRO 2.4G",
-                                 "VK99Pro Wireless Receiver", "LT95PRO-2.4G")
+                                 "VK99Pro Wireless Receiver", "VK 75 Wireless Receiver",
+                                 "LT95PRO-2.4G", "LT75PRO-2.4G", "PD100M 2.4G")
                              and info.get("interface_number") == 3))
                     and caps.input == caps.output == 33):
                 from battery_hid import battery_caps
@@ -1465,7 +1474,7 @@ def discover(paths, excluded=(), *, full=False):
                                  and info.get("output_report_sizes") == {"0": 33})
             if (caps_complete and info.get("input_report_sizes") is None
                     and attrs.vendor == 0x260D
-                    and attrs.product in (0x1175, 0x1261)
+                    and attrs.product in (0x1175, 0x1257, 0x1261)
                     and (caps.page, caps.usage) == (0xFF02, 0x0002)
                     and info.get("interface_number") == 1
                     and info.get("product_string") == "DAREU Receiver"

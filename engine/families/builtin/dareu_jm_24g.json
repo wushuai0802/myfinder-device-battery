@@ -28,6 +28,12 @@
     },
     {
       "vendorId": "260D",
+      "productId": "1257",
+      "name": "Dareu 2.4G 鼠标",
+      "productString": "DAREU Receiver"
+    },
+    {
+      "vendorId": "260D",
       "productId": "1261",
       "name": "Dareu TM290",
       "productString": "DAREU Receiver"
