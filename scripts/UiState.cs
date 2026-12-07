@@ -44,7 +44,9 @@ namespace AtkBatteryTray {
         public int HoverAction=-1,PressedAction=-1;
         public int KeyboardFocus=-1;
         public int VolumePreview=-1;
-        public string Key {get {return PendingStage+"|"+PendingOutput+"|"+MicrophonePending+"|"+ManualRefreshing+"|"+AudioBlocked+"|"+DpiFailure+"|"+AudioFailure+"|"+SessionNotice+"|"+KeyboardFocus+"|"+ShowPendingHints+"|"+HoverAction+"|"+PressedAction+"|"+VolumePreview+"|"+UpdatedNotice;}}
+        public string SessionVolumePreviewKey;
+        public int SessionVolumePreviewValue=-1;
+        public string Key {get {return PendingStage+"|"+PendingOutput+"|"+MicrophonePending+"|"+ManualRefreshing+"|"+AudioBlocked+"|"+DpiFailure+"|"+AudioFailure+"|"+SessionNotice+"|"+KeyboardFocus+"|"+ShowPendingHints+"|"+HoverAction+"|"+PressedAction+"|"+VolumePreview+"|"+SessionVolumePreviewKey+"|"+SessionVolumePreviewValue+"|"+UpdatedNotice;}}
     }
     public static class UiState {
         // Receiver audio endpoints can remain active after the wireless headset disconnects.

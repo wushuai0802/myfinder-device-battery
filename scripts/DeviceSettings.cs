@@ -424,6 +424,7 @@ namespace AtkBattery {
         [DataMember(Order=66, EmitDefaultValue=false)] public Dictionary<string,int[]> DeviceCustomDpiStages = new Dictionary<string,int[]>();
         [DataMember(Order=67, EmitDefaultValue=false)] public Dictionary<string,string> AppAudioRoutes = new Dictionary<string,string>();
         [DataMember(Order=68)] public string BatteryEstimateMode = "daily";
+        [DataMember(Order=69, EmitDefaultValue=false)] public bool InlineAppVolume;
         internal static string NormalizeBatteryEstimateMode(string mode) {
             if(mode!=null&&String.Equals(mode.Trim(),"active",StringComparison.OrdinalIgnoreCase))return "active";
             return "daily";
@@ -444,7 +445,7 @@ namespace AtkBattery {
             GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
             DeviceCustomIcons=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
             DeviceCustomDpiStages=new Dictionary<string,int[]>();AppAudioRoutes=new Dictionary<string,string>();
-            BatteryEstimateMode="daily";
+            BatteryEstimateMode="daily";InlineAppVolume=false;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -507,6 +508,7 @@ namespace AtkBattery {
             if(DeviceCustomDpiStages!=null)foreach(var kv in DeviceCustomDpiStages)if(!String.IsNullOrEmpty(kv.Key)&&kv.Value!=null)copy.DeviceCustomDpiStages[kv.Key]=(int[])kv.Value.Clone();
             copy.AppAudioRoutes=AppAudioRoutes==null?new Dictionary<string,string>():new Dictionary<string,string>(AppAudioRoutes);
             copy.BatteryEstimateMode=BatteryEstimateMode;
+            copy.InlineAppVolume=InlineAppVolume;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
