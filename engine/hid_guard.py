@@ -274,6 +274,24 @@ def _forbid_feature_write(label: str) -> FrameCheck:
     return lambda _frame: msg
 
 
+_ATK_AXE_ALLOWED_QUERIES = frozenset((
+    bytes.fromhex("66be40709c3598732ed859"),
+    bytes.fromhex("643af2b7a0986b63bd97fa"),
+))
+_ATK_AXE_FORBID_FEATURE = _forbid_feature_write("ATK AXE gamepad")
+
+
+def _atk_axe_gamepad_write_validator(frame: bytes) -> Optional[str]:
+    # Strict Tier-1 allowlist: only the two documented 64-byte read-only battery queries:
+    # 80 F9 <seq> 00 0B <11-byte query> 00...
+    if (len(frame) != 64 or frame[:2] != b"\x80\xf9"
+            or frame[2] == 0 or frame[3:5] != b"\x00\x0b"
+            or frame[5:16] not in _ATK_AXE_ALLOWED_QUERIES
+            or any(frame[16:])):
+        return "ATK AXE gamepad only permits the 64B 0x80 0xF9 read-only battery queries"
+    return None
+
+
 def _vaxee_feature_validator(frame: bytes) -> Optional[str]:
     if (len(frame) != 64 or frame[0] != 0x0E or frame[1] != 0xA5
             or frame[2] not in (0x0B, 0x10) or frame[3:5] != b"\x01\x01" or any(frame[5:])):
@@ -650,6 +668,16 @@ def policy_for(
             allow_any_path=allow_any,
             write_validator=_flydigi_write_validator,
             feature_validator=_FLYDIGI_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "atk_axe_gamepad":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_atk_axe_gamepad_write_validator,
+            feature_validator=_ATK_AXE_FORBID_FEATURE,
             max_writes_per_scope=max_writes_per_scope,
         )
     if name == "atk_mercury":

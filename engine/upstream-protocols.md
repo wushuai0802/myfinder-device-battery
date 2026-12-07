@@ -5607,4 +5607,27 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - `#2217` (`054C:0E4C` Sony INZONE H9/H7 HID-only variant, distinct from `054C:0E53` COM serial), `#2170` (`362D:D101`), `#2173` (`3837:200E` MCHOSE K87S), `#2211` (`0E6A:0110` THS326), `#2215` (`2717:50D2` Xiaomi Combo 3), `#2192` (`342D:E51A` NUT65), `#2185` (`2023:F024` MCHOSE AX5), `#2207` (`20BC:501B` legacy 2019 Betop Sparta 2), `#2177` (`37D7:1002` Flydigi Apex 5), `#2172` (`373B:1278` ATK A9 mini+/Air+ shared native PID), `#2153` (`046D:C086` Logitech G903 HID++ 0x1001 voltage curve): tracked pending hardware captures or upstream protocol disclosures.
   - `#2195` (remaining-time estimate UI) and `#2206` (tray icon visibility): UI/host scope (`[myfinder:ui]`).
 
+## 2026-12-07 Wave 3 Evening Deep Triage (PR #1881 & #2221–#2230)
+
+- **Community PR `#1881` Absorbed & Hardened (`@xiaoshuxiaofu`, `atk_axe_gamepad.py`, `413D:2131` & `373B:10FC`, Grade C)**:
+  - Author removed all closed-source DLL dependencies and rewrote ATK 战斧 / AXE gamepad battery decoding in pure Python (64B `FF10:0001` Output `0x80` / Input `0x81`, verified against USBPcap `hub2_battery.pcap` packet 16590 = 67% matching ATK HUB 3.2.34).
+  - Absorbed with `Co-Authored-By: xiaoshuxiaofu`, tightened `hid_guard._atk_axe_gamepad_write_validator` to whitelist ONLY the two exact 11-byte read-only queries (`66be40709c3598732ed859` & `643af2b7a0986b63bd97fa`), added `atk_axe_gamepad` to `CANDIDATE_GATED_PROVIDERS`, and included `suppress_dedicated_gamepad_xinput()` to fold duplicate generic XInput cards.
+- **Logitech HERO 2 / GPW4 Onboard-Mode DPI Stage Switch (`#2228`, `046D:C54D` PRO X SUPERLIGHT 2c, `engine/providers/logitech.py`)**:
+  - Live `v1.4.3-beta.4` `#2228` reported hover-card DPI buttons displayed properly on `PRO X SUPERLIGHT 2c` (`046D:C54D`) via `0x2202`, but clicking a DPI preset showed `"dpi请求切换中 -> 原dpi -> dpi待确认或只读状态"`.
+  - Root cause confirmed against Solaar (`settings_templates.py` `DpiExtended`) and OpenMouse (`hidpp.ts` `ensureHostControl`): Logitech firmware rejects volatile `0x2202 fn 6` writes when `0x8100` (`ONBOARD_PROFILES`) is in `PROFILE_MODE_ONBOARD (1)`. Added read-only active-profile inspection + volatile RAM `0x8100 fn 12 (0xC0)` (`setCurrentDPIIndex`, per `libratbag/src/hidpp20.c`) fallback when the requested DPI matches one of the active onboard profile's 5 slots — zero flash writes, zero mode changes, with mandatory strict `_dpi_current` + `_fresh_unit` readback confirmation.
+- **ATK `373B:11D9` Shared Model Naming (`#2228`, `engine/providers/pulsar.py`)**:
+  - User `#2228` confirmed `ATK 烈空 F1 V2` shares `373B:11D9` with `ATK 烈空 魂 Ghost` (battery & DPI both work). Updated display name to `"ATK 烈空 F1 V2 / 魂 Ghost"`.
+- **GameSir Nova 2 Lite / Nova Vision (`#2214`, `3537:10BD`) & Cyclone 2 Offline `0%` Fix (`#2210`, `engine/providers/gamesir.py` + `topology.py`)**:
+  - `ferloom/Wireless-Device-Battery-Monitor` (`src/drivers/gamesir.rs`) confirms the `3537:2106` idle dongle switches to **`3537:10BD`** (`FF7A:0001`, 65B unnumbered) once linked (same `00 01 01` status protocol as `3537:1098`). Enrolled `0x10BD` in `gamesir.py` and `topology.py`.
+  - Fixed `#2210` false `0%` on sleeping/disconnected `GameSir Cyclone 2` (`0x12` report): reject `buf[36] == 0` when not charging (`not (buf[35] & 1)`).
+- **XIBERIA S21GS (`#2230`, `10D6:4801 "S21GS"`, `engine/families/builtin/xiberia_actions_4801.json`, Grade C)**:
+  - Live `#2230` exposes identical `10D6:4801 FF90:0001` Actions headset layout; enrolled `"S21GS"` -> `"XIBERIA S21GS"`.
+- **Flydigi Direwolf 4 (`37D7:2414` / `37D7:2601`, `engine/providers/flydigi.py` + `topology.py`, Grade C)**:
+  - Enrolled unnumbered `FFA0:0001` Direwolf 4 PIDs from `ferloom/flydigi.rs` / `SDL` / `Octans`.
+- **Honest status records on remaining `#2181`–`#2230` issues & PR `#2222`**:
+  - **PR `#2222`** (`feat/ui-inline-app-volume`, `@xiaoshuxiaofu`) & **`#2229`** (charging lightning icon suggestion): pure UI/host scope (`[myfinder:ui]`).
+  - **`#2221`** (`320F:2260` DELUX 4K Receive): already enrolled in Wave 2 (`PR #2226` `akko_ff1c.json`); **`#2230`** second device (`2717:5111` Mi Gaming Mouse 2): already enrolled in Wave 1 (`PR #2155` `xiaomi_gaming2.json`).
+  - **`#2218`** (`1532:0555` BlackShark V2 Pro 2023 already supported; `1532:02B4` BWV4 PRO 75% not yet in OpenRazer/ferloom), **`#2216`** (`0B05:1C7D` ROG Falchion Ace 75 HE, `33E4:3854` G-Wolves Receiver RS already in `gwolves.py`), **`#2227`** (`391D:200F` VGN Neon75 Air wired / VGN 周听 on `1.4.2`), **`#2225`** (`291D:385D` MCHOSE G9 Pro — user confirmed official software cannot read battery), **`#2223`/`#2205`/`#2181`** (Hexgears X5 `062A:38CF` / X4 `276D:1101` — official software cannot read battery), **`#2213`** (`2F24:0135`), **`#2212`** (`373B:11CB` ATK N9 PRO dongle on `1.4.2`), **`#2202`** (`3151:5007` AM Infinity 8K on `1.4.2`), **`#2190`** (`1A2C:7FFF` AULA S99 — official software cannot read battery), **`#2188`** (`05AC:024F` `"2.4G"` EWEADN V102 on `1.4.1`, no descriptor attached), **`#2184`** (`09DA:0025` A4tech FB45CS Air 2), **`#2182`** (`A8A5:2255 "USB Receiver"` SMAILWOLF M3 `FF03:0000` `i/o:0A=33`, distinct from `FF01:0010` EWEADN freq-c): tracked pending captures or upstream protocol proof.
+
+
 

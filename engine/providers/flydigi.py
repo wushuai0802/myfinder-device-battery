@@ -22,9 +22,11 @@ VID = 0x37D7
 PIDS = {
     0x2501: "Flydigi APEX5",
     0x2401: "Flydigi Vader 4/5 Pro",
+    0x2414: "Flydigi Direwolf 4",
     0x2502: "Flydigi APEX 6",
+    0x2601: "Flydigi Direwolf 4",
 }
-UNNUMBERED_PIDS = frozenset((0x2401, 0x2502))
+UNNUMBERED_PIDS = frozenset((0x2401, 0x2414, 0x2502, 0x2601))
 
 
 def make_request():

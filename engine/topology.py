@@ -573,6 +573,18 @@ def discover(paths, excluded=(), *, full=False):
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info.get(k) is not None
                                     for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete
+                    and (attrs.vendor, attrs.product) in ((0x413D, 0x2131), (0x373B, 0x10FC))
+                    and (caps.page, caps.usage) == (0xFF10, 0x0001)):
+                # ATK 战斧 / AXE gamepad: prove 64B Output 0x80 / Input 0x81 on FF10:0001.
+                from providers.atk_axe_gamepad import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(input_report_length=caps.input,
+                                output_report_length=caps.output)
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
             if caps_complete and attrs.vendor == 0x054C and caps.page == 0xFF04:
                 from providers.sony_inzone import matches_collection, reports_proven
                 if matches_collection(info):
@@ -1593,7 +1605,9 @@ def discover(paths, excluded=(), *, full=False):
             if (caps_complete and info.get("input_report_sizes") is None
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
                         (0x37D7, 0x2401, 0xFFA0, 0x0001),
-                        (0x37D7, 0x2502, 0xFFA0, 0x0001))
+                        (0x37D7, 0x2414, 0xFFA0, 0x0001),
+                        (0x37D7, 0x2502, 0xFFA0, 0x0001),
+                        (0x37D7, 0x2601, 0xFFA0, 0x0001))
                     and 32 <= caps.input <= 65 and 32 <= caps.output <= 65):
                 # Flydigi Vader 4/5 Pro (2401, #1596) & APEX 6 (2502): prove unnumbered FFA0:0001.
                 from battery_hid import battery_caps
@@ -1692,7 +1706,7 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = all(info.get(k) is not None for k in ("input_report_sizes", "output_report_sizes"))
             if (caps_complete and info.get("input_report_sizes") is None
                     and attrs.vendor == 0x3537
-                    and ((attrs.product == 0x1098 and (caps.page, caps.usage) == (0xFF7A, 0x0001) and caps.input == 65 and caps.output == 65)
+                    and ((attrs.product in (0x1098, 0x10BD) and (caps.page, caps.usage) == (0xFF7A, 0x0001) and caps.input == 65 and caps.output == 65)
                          or (attrs.product in (0x100E, 0x103E, 0x1050) and caps.page == 0xFFA0 and caps.input == 64 and caps.output == 32)
                          or (attrs.product in (0x0575, 0x100B, 0x1035, 0x10C5, 0x10C6, 0x10B7, 0x10B9, 0x10C7, 0x10C8, 0x10C9, 0x10CA, 0x10CB, 0x10CC, 0x10CD, 0x10CE, 0x10FD, 0x10FE)
                              and (caps.page, caps.usage) == (0xFFF0, 0x0040) and caps.input >= 64 and caps.output >= 64))):
