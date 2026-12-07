@@ -34,7 +34,7 @@ class MchoseByKeyboardBridgeTests(unittest.TestCase):
 
     def test_registration_level_and_offline_index_remain_narrow(self):
         self.assertIn((P.name, "MchoseByKeyboardProvider"), server.PROVIDERS)
-        self.assertEqual(server.PROVIDER_VIDS[P.name], (0x05AC, 0x3554, 0x41E4))
+        self.assertEqual(server.PROVIDER_VIDS[P.name], (0x05AC, 0x3554, 0x3837, 0x41E4))
         self.assertIn(P.name, BRAND_PROVIDERS)
         self.assertEqual(verification_for(P.name)[0], "C")
         # Also exercise offline snapshot parsing: no reader import is needed.
@@ -43,9 +43,9 @@ class MchoseByKeyboardBridgeTests(unittest.TestCase):
             self.assertNotIn(P.name, index["partial"])
             rows = [row for row in index["devices"] if row["provider"] == P.name]
             self.assertEqual({(row["vendorId"], row["productId"], row["kind"]) for row in rows},
-                             {(0x3554, 0xFA09, "keyboard"), (0x41E4, 0x2001, "keyboard"),
-                              (0x41E4, 0x2004, "keyboard")})
-            self.assertEqual(index["vendors"][P.name], [0x05AC, 0x3554, 0x41E4])
+                             {(0x3554, 0xFA09, "keyboard"), (0x3837, 0x201B, "keyboard"),
+                              (0x41E4, 0x2001, "keyboard"), (0x41E4, 0x2004, "keyboard")})
+            self.assertEqual(index["vendors"][P.name], [0x05AC, 0x3554, 0x3837, 0x41E4])
             self.assertEqual([row["provider"] for row in index["devices"]
                               if (row["vendorId"], row["productId"]) == (0x3554, 0xFA09)], [P.name])
         rejected = [entry(vendor_id=0x3554, product_id=0x2001),

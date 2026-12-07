@@ -340,6 +340,14 @@ _EIGHTBITDO_FORBID_FEATURE = _forbid_feature_write("8BitDo")
 _FLYDIGI_FORBID_FEATURE = _forbid_feature_write("Flydigi")
 _ATK_MERCURY_FORBID_WRITE = _forbid_output_write("ATK Mercury")
 _VGN_ZHOU_FORBID_FEATURE = _forbid_feature_write("VGN ZHOU")
+_VGN_F1_COMPX_FORBID_WRITE = _forbid_output_write("VGN F1 CompX")
+_VGN_F1_COMPX_FEATURE_FRAME: bytes = bytes((0x08, 0x04)) + bytes(14) + bytes((0x49,))
+
+
+def _vgn_f1_compx_feature_validator(frame: bytes) -> Optional[str]:
+    if frame != _VGN_F1_COMPX_FEATURE_FRAME:
+        return "VGN F1 CompX non-readonly feature command forbidden (allowlist: 17B 08 04 ... 49)"
+    return None
 _NUT75_FORBID_FEATURE = _forbid_feature_write("WEIKAV/Sonix FEF9")
 _NUT75_ALLOWED_WRITES: FrozenSet[bytes] = frozenset({
     bytes.fromhex("00 AA 10 30 00 00 00 01").ljust(65, b"\x00"),
@@ -383,11 +391,12 @@ def _dareu_hs_feature_validator(frame: bytes) -> Optional[str]:
 
 
 def _build_x98_allowed_data_frames() -> FrozenSet[bytes]:
-    body = bytearray(63)
-    body[0] = 0x87
-    body[3] = 0x01
-    body[62] = (255 - (sum(body[:62]) & 0xFF)) & 0xFF
-    chunks = [bytes(body[i:i + 14]) for i in range(0, 63, 14)]
+    body = bytearray(64)
+    body[0] = 0x09
+    body[1] = 0x87
+    body[4] = 0x01
+    body[63] = (255 - (sum(body[:63]) & 0xFF)) & 0xFF
+    chunks = [bytes(body[i:i + 14]) for i in range(0, 64, 14)]
     allowed = set()
     for start_sync in range(8):
         sync = start_sync
@@ -410,8 +419,8 @@ def _eweadn_x98_write_validator(frame: bytes) -> Optional[str]:
         return "EWEADN X98 non-readonly command forbidden (allowlist: 20B 09 66 battery/ACK)"
     if frame in _X98_ALLOWED_DATA_FRAMES:
         return None
-    # Allow Wireless8K ACK frame: [09, 66, total, cur, len|0x80, sum(1..4), 00*14]
-    if ((frame[4] & 0x80) != 0 and (frame[4] & 0x7F) <= 14
+    # Allow Wireless8K ACK frame: [09, 66, total, cur, len=0|sync, sum(1..4), 00*14]
+    if ((frame[4] & 0x7F) == 0
             and 1 <= (frame[2] & 0x7F) <= 8 and 1 <= (frame[3] & 0x7F) <= 8
             and frame[5] == (sum(frame[1:5]) & 0xFF) and not any(frame[6:])):
         return None
@@ -611,6 +620,16 @@ def policy_for(
             allow_any_path=allow_any,
             write_validator=_eweadn_x98_write_validator,
             feature_validator=_X98_FORBID_FEATURE,
+            max_writes_per_scope=max_writes_per_scope,
+        )
+    if name == "vgn_f1_compx":
+        return WritePolicy(
+            provider=name,
+            read_only=False,
+            allowed_paths=paths,
+            allow_any_path=allow_any,
+            write_validator=_VGN_F1_COMPX_FORBID_WRITE,
+            feature_validator=_vgn_f1_compx_feature_validator,
             max_writes_per_scope=max_writes_per_scope,
         )
     if name == "eightbitdo":

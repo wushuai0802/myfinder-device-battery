@@ -72,13 +72,15 @@ class DareuJm24gTests(unittest.TestCase):
         self.assertEqual(self.family.level, "C")
         self.assertEqual(self.family.kind, "mouse")
         self.assertFalse(self.family.probe)
-        self.assertEqual(len(self.family.devices), 3)
+        self.assertEqual(len(self.family.devices), 4)
         by_pid = {d.product_id: d for d in self.family.devices}
-        self.assertEqual(set(by_pid), {0x1156, 0x1175, 0x1261})
+        self.assertEqual(set(by_pid), {0x1156, 0x1175, 0x1257, 0x1261})
         self.assertEqual((by_pid[0x1156].vendor_id, by_pid[0x1156].product_string),
                          (0x260D, "2.4G Wireless Receiver"))
         self.assertEqual((by_pid[0x1175].vendor_id, by_pid[0x1175].name, by_pid[0x1175].product_string),
                          (0x260D, "Dareu A950 Air", "DAREU Receiver"))
+        self.assertEqual((by_pid[0x1257].vendor_id, by_pid[0x1257].name, by_pid[0x1257].product_string),
+                         (0x260D, "Dareu 2.4G 鼠标", "DAREU Receiver"))
         self.assertEqual((by_pid[0x1261].vendor_id, by_pid[0x1261].name, by_pid[0x1261].product_string),
                          (0x260D, "Dareu TM290", "DAREU Receiver"))
         self.assertEqual(self.family.collections, ((0xFF02, 0x0002),))

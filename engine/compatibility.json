@@ -1215,14 +1215,14 @@
     },
     {
       "provider": "eweadn_x98_8k",
-      "name": "前行者 EWEADN X98 Pro 2.4G（372E:106C / 10B0）",
+      "name": "前行者 EWEADN X98 Pro / IPI 极光65 Pro 2.4G（372E:106C / 10B0）",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/eweadn_x98_8k.py",
-      "matchScope": "仅 372E:106C（用户实机验证 45/51/64/99%，与官方 E-HUB 差 1%）及同型 372E:10B0，严格要求原生 USB 父设备、唯一 FF60:0061 集合与双向 Report 0x09 恰 20 字节描述符证明（天然排除 64B 有线口及 #1749 非 FF60 集合）；跨轮持有受控常驻句柄，通过 Wireless8K 0x66 分片（ACK 保留长度位 |0x80）发只读 0x87 查询，兼容解析 0x87 回复与被动 FE 05 电量推送（1..100% 电量与充电位，0% 视为射频睡眠保留历史缓存），由 hid_guard 帧级白名单约束，保持 C 级",
-      "reference": "engine/upstream-protocols.md#2026-12-03-beta10-p3-community-hardware-and-oss-harvest"
+      "matchScope": "仅 372E:106C（用户实机验证 45/51/64/99% 及 IPI 极光65 Pro 81%/82%，PR #2200）及同型 372E:10B0，严格要求原生 USB 父设备、唯一 FF60:0061 集合与双向 Report 0x09 恰 20 字节描述符证明（天然排除 64B 有线口及 #1749 非 FF60 集合）；跨轮持有受控常驻句柄，通过 Wireless8K 0x66 分片（64B 09 87 请求体 + 清零长度位保留同步位 ACK）发只读 0x87 查询，兼容解析 63B 0x87 回复与被动 FE 05 电量推送（1..100% 电量与充电位，0% 视为射频睡眠保留历史缓存），由 hid_guard 帧级白名单约束，保持 C 级",
+      "reference": "engine/upstream-protocols.md#2026-12-07-wave-2-evening-triage-pr-2200--21532220"
     },
     {
       "provider": "eightbitdo",
@@ -1413,6 +1413,28 @@
       "source": "engine/providers/atk_nearlink.py",
       "matchScope": "基于官方 ATK HUB v3.2.35 WebHID 协议 Clean-Room 实现：严格限定 373B:108C（ATK X1 NearLink 8K 接收器，#1972）、1179（ATK F1 NearLink 8K 接收器）及 108B / 1156 / 11B5（有线 8K），要求原生 pnp:usb 父设备、唯一 FFB2:0001 集合及运行时描述符证明 64B 双向报告 0x05（无线）或 0x04（有线）；经 hid_guard 单帧白名单仅发 64B 只读 power_info（04|05 <seq> 00 1A，严禁 Feature 与配对/重置指令），严格匹配序列号回显、拒绝全零离线帧与 0xFF 错误帧，解析 raw[8]（1..100%）与 raw[9]（0/1 充电状态），已加入 pulsar.ATK_DEDICATED_PIDS 隔离，C 级待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-06-triage-wave-3"
+    },
+    {
+      "provider": "razer_kraken_v3pro",
+      "name": "雷蛇北海巨妖 V3 专业版 Razer Kraken V3 Pro（1532:052C USB 串口）",
+      "kinds": [
+        "headset"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/razer_kraken_v3pro.py",
+      "matchScope": "仅限 SetupAPI 严格匹配 USB\\VID_1532&PID_052C 的 USB CDC 虚拟串口（9600 8N1），检测到 Razer Synapse 运行或串口被占用时自动礼让跳过，绝不打开其他串口；只发 28B 只读电量查询（01 F3 FF 18 02 20 24 ...）并解析 31B 回包（byte[10]&0x04 充电位、byte[13] 1..100% 电量，0 视为离线），无灯光/触觉/写配置指令；基于公开协议资料 Clean-Room 实现，C 级待实机验证",
+      "reference": "engine/upstream-protocols.md#2026-12-07-wave-2-evening-triage-pr-2200--21532220"
+    },
+    {
+      "provider": "vgn_f1_compx",
+      "name": "VGN F1（25A7:FA7C Compx 拆分路由）",
+      "kinds": [
+        "mouse"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/vgn_f1_compx.py",
+      "matchScope": "严格限定 25A7:FA7C 且厂商串 Compx、产品串 VGN F1 及原生 pnp:usb 父设备（隔离同 PID 的 Pulsar Areson 等第三方鼠标），要求同父设备下唯一证明 FF02:0002 Feature 0x08=17B 与 FF01:0000 Input 0x09=17B；经 hid_guard 单帧白名单仅发 17B 只读 08 04 ... 49（严禁 Output 写），校验回复 09 04 00 与校验和 0x55 及 1..100% 电量与充电位，C 级待实机验证",
+      "reference": "engine/upstream-protocols.md#2026-12-07-wave-2-evening-triage-pr-2200--21532220"
     }
   ],
   "observedUnsupported": [

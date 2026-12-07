@@ -54,9 +54,10 @@ class DareuCommunityPackTests(unittest.TestCase):
 
 
 class EweadnX98ProTests(unittest.TestCase):
-    def test_w8k_framing_ack_preserves_length_bits_and_guard(self):
+    def test_w8k_framing_ack_clears_length_bits_and_guard(self):
         body = eweadn_x98_8k.make_body()
-        self.assertEqual(len(body), 63)
+        self.assertEqual(len(body), 64)
+        self.assertEqual((body[0], body[1], body[4]), (0x09, 0x87, 0x01))
         frames = eweadn_x98_8k.w8k_split(body, start_sync=0)
         self.assertEqual(len(frames), 5)
 
@@ -77,11 +78,15 @@ class EweadnX98ProTests(unittest.TestCase):
         direct = bytes([0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02, 99, 0x00]) + bytes(11)
         self.assertEqual(eweadn_x98_8k.parse_direct(direct), (99, False))
 
-        # ACK preserves length bits | 0x80 and passes hid_guard
+        # ACK clears length bits and preserves only sync bit7 (PR #2200) and passes hid_guard
         hdr4 = bytes([0x66, 0x05, 0x01, 0x0E])
         ack = eweadn_x98_8k.w8k_ack(hdr4)
-        self.assertEqual(ack[4], 0x8E)
+        self.assertEqual(ack[4], 0x00)
         self.assertIsNone(policy.write_validator(ack))
+        hdr4_sync = bytes([0x66, 0x05, 0x01, 0x8E])
+        ack_sync = eweadn_x98_8k.w8k_ack(hdr4_sync)
+        self.assertEqual(ack_sync[4], 0x80)
+        self.assertIsNone(policy.write_validator(ack_sync))
         # Non-battery write or feature write is blocked
         self.assertIsNotNone(policy.write_validator(bytes([0x09, 0x66, 0x01, 0x01, 0x02, 0xAA, 0xBB]) + bytes(13)))
         self.assertIsNotNone(policy.feature_validator(b"\x09" + bytes(19)))

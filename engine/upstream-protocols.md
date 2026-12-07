@@ -5575,3 +5575,36 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - `#2131` (`2717:503A` Xiaomi Wireless Mouse Lite 2 / 3): exposes only standard mouse/consumer HID collections with no vendor or HID Battery Service interface.
   - `#2150` (`3554:FA09` KZZI K75): user confirmed official software cannot read battery; `#2145` (`249A:5C2F` VK-M3 lite) and `#2133` (`3837:6011` V9 Pro 2) were filed from `1.4.2` prior to `v1.4.3-beta.4` fixes.
 
+## 2026-12-07 Wave 2 Evening Triage (PR #2200 & #2153–#2220)
+
+- **Community PR `#2200` Absorbed & Hardened (`@lanksdh`, `eweadn_x98_8k.py` + `hid_guard.py`, `372E:106C`, Grade C)**:
+  - Real-hardware capture on `372E:106C` (`IPI 极光65 Pro` via `qbz.ipigame.cn`, Windows 11, 81% vs 82%) proved the Wireless8K request body is 64 bytes prefixed with Report ID `0x09` (`09 87 00 00 01 ... crc`, split 14+14+14+14+8) and frame ACKs clear the length bits while keeping only sync bit7 (`header4[3] & 0x80`).
+  - Absorbed framing, `hid_guard` allowlist, and `PIDS[0x106C]` display name (`"EWEADN X98 Pro / IPI 极光65 Pro"`) with `Co-Authored-By: lanksdh`, hardened `parse_body` length check to `len(body) in (63, 64)`, and kept `verification_level="C"` per project policy (user hardware verification recorded as `用户实机验证，PR #2200`).
+- **LEOBOG GM3 / AULA SC380 Pro Short Feature Reply Fix (`#2167`, `258A:0138`, `leobog_gm3.py`, Grade C)**:
+  - User hardware log showed Windows `hidapi` `get_feature_report(0x09, 520)` returning actual payload length (14B for identity `05 01`, 9B for link `07 00` and battery `09 01`). Relaxed `parse_reply_payload` to accept `HEADER_LEN + length <= len(raw) <= REPORT_LEN` while retaining every header/command/length check.
+- **AJAZZ AJ200 Input `0x0A` Descriptor Proof Fix (`#2204`, `363C:ED05`, `engine/families/__init__.py`, Grade C)**:
+  - Live `#2204` descriptor (`363C:ED05 "AJAZZ 2.4G"` `FFA0:0002`) exposes `i:0A=64` paired with `o:0B=64`, whereas `ajazz_aj200.json` declared `input: 0B/64` (even though `reply.match` already accepted `0A/0B` via `mask: FE`). Added `_ajazz_aj200_input_0a_proven()` scoped strictly to `ajazz_aj200` `FFA0:0002` with Output `0x0B=64B` + Input `0x0A=64B`.
+- **MCHOSE G87 V2 (`#2168`, `3837:201B`, `mchose_by_keyboard.py` + `topology.py` + `server.py`, Grade C)**:
+  - Live `#2168` descriptor (`3837:201B "MCHOSE 2.4G Wireless"`, `MI_01 Col01 FF02:0002 i:13=20 o:13=20` + `Col06/07 FF00:0001`) matches `41E4:2004` (`_pick_ua_2004`) verbatim, and `G87_V2` (`0a0000000034`) was already in `MODEL_CODES`. Enrolled `(0x3837, 0x201B)`.
+- **LEOBOG GM5 SE Passive Listen (`#2163`, `248A:5B4A`, `engine/families/builtin/leobog_gm5_se.json`, Grade C)**:
+  - Clean-Room zero-write declarative family restated from `ferloom/Wireless-Device-Battery-Monitor` (`leobog_gm5_se.rs`, GPL-3.0, upstream capture `#1042` 89%->97%) and `#2163` live descriptor (`MI_02 FF05:0001 i:09=9`).
+- **Razer Kraken V3 Pro USB CDC COM Reader (`#2165`/`#2166`, `1532:052C`, `engine/providers/razer_kraken_v3pro.py`, Grade C)**:
+  - Clean-Room SetupAPI COM serial reader restated from `ferloom/Wireless-Device-Battery-Monitor` (`kraken_v3pro.rs`, GPL-3.0) / `immortalbob/razer-peripherals-protocol` / `OmaKraken` (MIT): strictly matches `USB\VID_1532&PID_052C` at 9600 8N1, stands aside when Razer Synapse runs, sends read-only 28B `01 F3 FF 18 02 20 24 ...`, parses 31B reply (`V0 & 0x04` charging, `V3` 1..100%).
+- **VGN F1 Split CompX Reader (`#2203`, `25A7:FA7C`, `engine/providers/vgn_f1_compx.py` + `hid_guard.py` + `topology.py`, Grade C)**:
+  - Clean-Room guarded split Feature `08=17B` (`FF02:0002`) -> Input `09=17B` (`FF01:0000`) reader restated from `ferloom/dareu_em901x.rs` and `#2203` descriptor; strictly gated on `manufacturer_string == "Compx"` and `product_string == "VGN F1"` to isolate shared `25A7:FA7C` mice.
+- **Sonix / EVISION / CompX / Actions Enrollment Expansions (All Grade C)**:
+  - `#2162` (`0C45:FEFC "MINI60HE MAX Dongle"`) & `#2171` (`0C45:FEFC "AULA NOVA98 Dongle"`): enrolled in `aula_f87v2c.py` Mode C (`MI_03 FF80:0001 33B`) + `topology.py`.
+  - `#2156` (`05AC:024F "LT75PRO-2.4G"`) & `#2199` (`05AC:024F "PD100M 2.4G"`): enrolled in `aula_keyboard.py` (`F108_PRODUCTS` + `SONIX_AA1018_FALLBACK_PRODUCTS`) + `topology.py` (also added Wave 1 `"VK 75 Wireless Receiver"` to `topology.py` L1438).
+  - `#2191` (`0C45:FEF9 "T87UItra-2.4G"` / `"T87Ultra-2.4G"`): enrolled in `weikav_nut75.py` + `topology.py`.
+  - `#2180` (`260D:1257 "DAREU Receiver"`, Compx `MI_01 FF02:0002 i:08=17 o:08=17`): enrolled in `dareu_jm_24g.json` + `_RECEIVER_PARENTS` + `topology.py`.
+  - `#2194` (`046A:01CF` CHERRY MX 3.0S Pokemon) + `046A:01C3` (MX 8.2 Xaga) + `046A:01DA/01DB` (MX 8.3): enrolled in `cherry_mx3s_ff1c.json` (`ferloom/cherry.rs`).
+  - `#2174` (`320F:2260 "DELUX 4K Receive"` `FF1C:0092 i:04=64 o:04=64`): enrolled in `akko_ff1c.json`.
+  - `#2179` (`10D6:4801 "XIBERIA WG500S"` `FF90:0001 i:55=64`): enrolled in `xiberia_actions_4801.json`.
+- **Honest status records on remaining `#2153`–`#2220` issues**:
+  - `#2209`/`#2196`/`#2183` (`260D:1026` Dareu EM901) and `#2208` (`05AC:024F` VK 75 Wireless Receiver): already merged in Wave 1 (`PR #2155`), awaiting `v1.4.3-beta.5` release.
+  - `#2219`/`#2160`/`#2158`/`#2186`: submitted on older builds (`1.4.2` / `1.4.2-beta.7`) before `v1.4.3-beta.3`/`beta.4` support landed.
+  - `#2197`/`#2178` (`291D:385D` MCHOSE V9 PRO fw < 0008) & `#2220` (`4C4A:4155` AULA-G7Pro): confirmed official/hardware unsupported.
+  - `#2217` (`054C:0E4C` Sony INZONE H9/H7 HID-only variant, distinct from `054C:0E53` COM serial), `#2170` (`362D:D101`), `#2173` (`3837:200E` MCHOSE K87S), `#2211` (`0E6A:0110` THS326), `#2215` (`2717:50D2` Xiaomi Combo 3), `#2192` (`342D:E51A` NUT65), `#2185` (`2023:F024` MCHOSE AX5), `#2207` (`20BC:501B` legacy 2019 Betop Sparta 2), `#2177` (`37D7:1002` Flydigi Apex 5), `#2172` (`373B:1278` ATK A9 mini+/Air+ shared native PID), `#2153` (`046D:C086` Logitech G903 HID++ 0x1001 voltage curve): tracked pending hardware captures or upstream protocol disclosures.
+  - `#2195` (remaining-time estimate UI) and `#2206` (tray icon visibility): UI/host scope (`[myfinder:ui]`).
+
+

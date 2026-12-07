@@ -119,9 +119,9 @@ def parse_reply_payload(
     allowed_arguments: Tuple[int, ...],
     length: int,
 ) -> Optional[Tuple[int, ...]]:
-    """Validate a 520-byte Feature Report 0x09 reply and return its payload bytes."""
+    """Validate a Feature Report 0x09 reply (exact 520B or actual-length short frame, #2167)."""
     if (not isinstance(raw, (bytes, bytearray, list, tuple))
-            or len(raw) != REPORT_LEN
+            or not (HEADER_LEN + length <= len(raw) <= REPORT_LEN)
             or any(type(b) is not int or not 0 <= b <= 255 for b in raw)):
         return None
     if raw[0] != REPORT_ID:

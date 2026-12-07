@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "id": "leobog_gm5_se",
+  "name": "LEOBOG GM5 SE (248A:5B4A)",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "Wireless-Device-Battery-Monitor",
+    "url": "https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/main/src/drivers/leobog_gm5_se.rs",
+    "revision": "main-2026-12-07",
+    "license": "GPL-3.0 (Wireless-Device-Battery-Monitor); independently restated protocol facts, no upstream code copied",
+    "origin": "Wireless-Device-Battery-Monitor leobog_gm5_se.rs (upstream issue #1042 hardware capture 89%->97% on 248A:5B4A MI_02 FF05:0001) corroborated by MyFinder diagnostic #2163 (248A:5B4A MI_02 FF05:0001 len=[9,33,9] i:09=9).",
+    "evidence": "Zero-write passive listen on MI_02 FF05:0001 Input Report 0x09 (9 bytes): byte[0]==0x09, byte[1] battery percent 1..100 (0x00 treated as asleep/ignored). No Output or Feature writes. Grade C pending MyFinder user validation."
+  },
+  "devices": [
+    {"vendorId": "248A", "productId": "5B4A", "name": "LEOBOG GM5 SE"}
+  ],
+  "interface": 2,
+  "collections": [{"usagePage": "FF05", "usage": "0001"}],
+  "reports": {"input": {"id": "09", "length": 9}},
+  "reads": [
+    {
+      "name": "battery-listen",
+      "transport": "listen",
+      "timeoutMs": 600,
+      "reply": {
+        "length": 9,
+        "match": [{"at": 0, "eq": "09"}],
+        "asleep": [{"at": 1, "eq": "00"}],
+        "percent": {"at": 1, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

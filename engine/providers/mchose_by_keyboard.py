@@ -11,6 +11,7 @@ VID = 0x3554
 # Exact pairs, never a cross product of vendor and product IDs.
 PIDS = {
     (0x3554, 0xFA09): "2.4G 无线键盘（3554:FA09）",
+    (0x3837, 0x201B): "MCHOSE BY keyboard (model identification required)",
     (0x41E4, 0x2001): "MCHOSE BY keyboard (model identification required)",
     (0x41E4, 0x2004): "MCHOSE BY keyboard (model identification required)",
     (0x05AC, 0x024F): "MCHOSE BY keyboard (model identification required)",
@@ -164,7 +165,7 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
         if len(pids) > 1:
             self._diag.append("missing or ambiguous eligible collection: nothing sent")
             return None
-        if self.vid == 0x41E4 and pids == {0x2004}:
+        if (self.vid, next(iter(pids), None)) in ((0x41E4, 0x2004), (0x3837, 0x201B)):
             return self._pick_ua_2004(receiver)
         candidates = [info for info in receiver
                       if (info.get("usage_page"), info.get("usage")) == self.collection]

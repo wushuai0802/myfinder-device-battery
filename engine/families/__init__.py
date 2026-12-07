@@ -33,6 +33,7 @@ _RECEIVER_PARENTS = {
     ("razer_blackshark_v3", 0x1532, 0x101B),
     ("dareu_jm_24g", 0x260D, 0x1156),
     ("dareu_jm_24g", 0x260D, 0x1175),
+    ("dareu_jm_24g", 0x260D, 0x1257),
     ("dareu_jm_24g", 0x260D, 0x1261),
 }
 _XIBERIA_FF90_ONLY_TARGETS = frozenset({(0x36F9, 0xF002)})
@@ -190,11 +191,28 @@ def _xiberia_constant_output_proven(family: Family, info: dict) -> bool:
             and _proves(info, "feature", family.feature_report))
 
 
+def _ajazz_aj200_input_0a_proven(family: Family, info: dict) -> bool:
+    """Allow 363C FFA0:0002 receivers exposing Input 0x0A=64B + Output 0x0B=64B (#2204)."""
+    if (family.id != "ajazz_aj200"
+            or (info.get("usage_page"), info.get("usage")) != (0xFFA0, 0x0002)
+            or family.input_report is None or family.output_report is None
+            or (family.input_report.report_id, family.input_report.length) != (0x0B, 64)
+            or (family.output_report.report_id, family.output_report.length) != (0x0B, 64)):
+        return False
+    in_len = info.get("input_report_length")
+    in_sizes = info.get("input_report_sizes")
+    return (type(in_len) is int and in_len == 64
+            and isinstance(in_sizes, dict) and in_sizes.get("10") == 64
+            and _proves(info, "output", family.output_report)
+            and _proves(info, "feature", family.feature_report))
+
+
 def proven(family: Family, info: dict) -> bool:
     return ((_proves(info, "input", family.input_report)
              and _proves(info, "output", family.output_report)
              and _proves(info, "feature", family.feature_report))
-            or _xiberia_constant_output_proven(family, info))
+            or _xiberia_constant_output_proven(family, info)
+            or _ajazz_aj200_input_0a_proven(family, info))
 
 
 def select(infos: List[dict]):
