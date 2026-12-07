@@ -393,6 +393,17 @@
       "reference": "engine/upstream-protocols.md#batch-11-29-wave-2-mchose-g75-v2-atk-hechi-and-atk-hfd-keyboard"
     },
     {
+      "provider": "atk_axe_gamepad",
+      "name": "ATK 战斧 / AXE 手柄（413D:2131 / 373B:10FC）",
+      "kinds": [
+        "gamepad"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/atk_axe_gamepad.py",
+      "matchScope": "仅 413D:2131（2.4G 接收器）与 373B:10FC（USB 直连）的 FF10:0001 唯一集合，运行时须严格证明 64 字节 Output 0x80 / Input 0x81；仅发送 80 F9 <seq> 00 0B 的两条只读查询，禁止 Feature 与配置写入；纯 Python 解析 15 字节回复的 4 位电量档位（1..4 充电、5..8 放电），按 ATK HUB 的 0/33/67/100 映射显示，未知码失败关闭；实机抓包 67% 已验证，待本版复验",
+      "reference": "engine/upstream-protocols.md#atk-axe-gamepad-413d2131--373b10fc"
+    },
+    {
       "provider": "mchose_qhw_keyboard",
       "name": "MCHOSE G98 V3 / K87 V3",
       "kinds": [

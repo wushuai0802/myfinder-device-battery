@@ -5575,3 +5575,10 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - `#2131` (`2717:503A` Xiaomi Wireless Mouse Lite 2 / 3): exposes only standard mouse/consumer HID collections with no vendor or HID Battery Service interface.
   - `#2150` (`3554:FA09` KZZI K75): user confirmed official software cannot read battery; `#2145` (`249A:5C2F` VK-M3 lite) and `#2133` (`3837:6011` V9 Pro 2) were filed from `1.4.2` prior to `v1.4.3-beta.4` fixes.
 
+## 2026-12-07 ATK 战斧 / AXE gamepad (`413D:2131` / `373B:10FC`, `v1.4.3-beta.4` rebase)
+
+### 64-byte `FF10:0001` read-only battery protocol (grade C, local USBPcap)
+- **Identity and topology**: 2.4G receiver `413D:2131` and USB wired controller `373B:10FC` expose a unique `FF10:0001` vendor collection. `engine/topology.py` now requires a runtime descriptor proof of exactly `{128: 64}` Output and `{129: 64}` Input (0x80/0x81) before the reader may open the collection. No Feature report and no configuration/lighting/remap report is sent.
+- **Read-only query**: 64-byte Output `80 F9 <seq> 00 0B <11-byte query> 00...`; two queries are used, `66be40709c3598732ed859` and `643af2b7a0986b63bd97fa`. Reply is 64-byte Input `81 F9 <seq> 00 0F <15-byte payload> 00...`. `engine/hid_guard.py` enforces the exact 64-byte `0x80 0xF9` frame and a zero `frame[16:]` tail.
+- **Pure Python decode**: USBPcap `hub2_battery.pcap` packet 16590 contains payload `c5 03 af 98 37 9a 30 d4 17 18 a2 5f f7 10 39`; ATK HUB 3.2.34 displays 67%. The high nibble of payload byte 8 (`0x17 -> code 0x1`) is the protocol's 4-bit battery bucket code; the table `{0x0:3, 0x1:7, 0x2:1, 0x5:5, 0x6:2, 0x7:6, 0xC:4, 0xD:8}` was checked against the HUB decoder's four-bit code space. Buckets 1..4 are charging, 5..8 discharging; the HUB displays them as 0/33/67/100. Unknown codes fail closed. No `ctypes` or vendor DLL is loaded, scanned or shipped.
+- **Verification**: the captured 67% reply is a unit test; `reports_proven()` requires exact 64-byte report IDs; `known_ids.py`, `compatibility.json`, `device_pack.py` and `diagnostics_projection.py` register the reader. Hardware re-test is still required, so this remains grade C.

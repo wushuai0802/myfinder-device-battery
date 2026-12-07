@@ -573,6 +573,20 @@ def discover(paths, excluded=(), *, full=False):
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info.get(k) is not None
                                     for k in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete
+                    and (attrs.vendor, attrs.product) in ((0x413D, 0x2131), (0x373B, 0x10FC))
+                    and (caps.page, caps.usage) == (0xFF10, 0x0001)):
+                # ATK 战斧 / AXE gamepad: prove the 64-byte read-only
+                # Output 0x80 / Input 0x81 protocol on FF10:0001 before the
+                # reader is allowed to open the vendor collection.
+                from providers.atk_axe_gamepad import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(input_report_length=caps.input,
+                                output_report_length=caps.output)
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
             if caps_complete and attrs.vendor == 0x054C and caps.page == 0xFF04:
                 from providers.sony_inzone import matches_collection, reports_proven
                 if matches_collection(info):
