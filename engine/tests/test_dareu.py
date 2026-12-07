@@ -284,7 +284,9 @@ class DareuTests(unittest.TestCase):
         index = build_index()
         rows = [row for row in index["devices"] if row["provider"] == "dareu"]
         self.assertEqual({(row["vendorId"], row["productId"], row["name"], row["kind"]) for row in rows},
-                         {(0x260D, 0x1074, "Dareu EM901", "mouse"),
+                         {(0x260D, 0x1016, "Dareu EM901 (wired)", "mouse"),
+                          (0x260D, 0x1026, "Dareu EM901", "mouse"),
+                          (0x260D, 0x1074, "Dareu EM901", "mouse"),
                           (0x260D, 0x1090, "Dareu EM901X (wired)", "mouse"),
                           (0x260D, 0x1125, "Sharkoon Skiller SGM50W", "mouse")})
         self.assertNotIn("dareu", index["unparsed"])

@@ -1149,10 +1149,10 @@ def discover(paths, excluded=(), *, full=False):
                              (0x1D57, 0xFA2A, 0x000A, 0x0000)) or is_fa65_000a_unnumbered)
                              and info["input_report_sizes"] == {"0": 5}
                              and info.get("input_report_proof") == "descriptor")))
-            if caps_complete and attrs.vendor == 0x260D and attrs.product in (0x1074, 0x1090, 0x1125):
+            if caps_complete and attrs.vendor == 0x260D and attrs.product in (0x1016, 0x1026, 0x1074, 0x1090, 0x1125):
                 from battery_hid import byte_report_sizes
                 from providers.dareu import cm610_identity
-                split_ok = attrs.product in (0x1090, 0x1125) or cm610_identity(info)
+                split_ok = attrs.product in (0x1016, 0x1026, 0x1090, 0x1125) or cm610_identity(info)
                 if (caps.page, caps.usage) == (0xFF02, 2):
                     info.update(feature_report_length=caps.feature,
                                 feature_report_sizes=byte_report_sizes(hid, data, caps, 2),
@@ -1171,7 +1171,9 @@ def discover(paths, excluded=(), *, full=False):
                         and info["product_string"] == "2.4G Wireless Receiver" and not info["manufacturer_string"]):
                     caps_complete = False
             if caps_complete and (
-                    (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x1915, 0xAE1C, 0xFFA0, 0x0001)
+                    (attrs.vendor == 0x1915
+                     and attrs.product in (0xAE1C, 0xAE8A, 0xAE8C, 0xAE11, 0xAE12, 0xAE13, 0xAE14, 0xAE15, 0xAE16)
+                     and (caps.page, caps.usage) == (0xFFA0, 0x0001))
                     or (attrs.vendor == 0x372E
                         and (caps.page, caps.usage) in ((0xFF00, 0x0001), (0xFF06, 0x0001))
                         and attrs.product in (
@@ -1502,7 +1504,7 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = bool(info.get("feature_report_sizes"))
             if (caps_complete and info.get("input_report_sizes") is None
                     and attrs.vendor == 0x19F5
-                    and attrs.product in (0x1037, 0x2620, 0x8F01, 0xA011)
+                    and attrs.product in (0x1037, 0x2620, 0x8F01, 0x8F0B, 0xA011)
                     and (caps.page, caps.usage) == (0x0001, 0x0000)
                     and caps.input == 65 and caps.output == 65):
                 # NuPhy IO keyboards (#1489 Node 100 LP, #1512 WH80): prove unnumbered 65B in/out.

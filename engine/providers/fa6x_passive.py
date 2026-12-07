@@ -33,7 +33,7 @@ INPHIC_8K_RECEIVER_PRODUCT = "Inphic 2.4G 8K Receiver"
 INPHIC_8K_LEGACY_PRODUCTS = frozenset((KP_8K_PRODUCT, INPHIC_8K_RECEIVER_PRODUCT))
 KP_8K_LEGACY_RELEASE = 0x0116
 KP_8K_MODEL = 0x74
-INPHIC_8K_UNNUMBERED_MODELS = frozenset((0x71, 0x73, 0x74, 0x76, 0x77, 0x78, 0x79, 0x90, 0x93))
+INPHIC_8K_UNNUMBERED_MODELS = frozenset((0x71, 0x73, 0x74, 0x76, 0x77, 0x78, 0x79, 0x90, 0x93, 0x95))
 # Delux Gaming Driver 20251112 (DELUX.exe static disassembly 0x41a160..0x41ad70,
 # 0x4cf05c..0x4cf3ad, 0x4d89dc, 0x4ec3fa): 1D57:FA65 "2.4G 8K HS Receiver" 000A:0000
 # passive 5-byte frames [0x03, model, 0x40, state, pct], rejecting synthetic states 0x02/0x03.
@@ -160,15 +160,18 @@ def parse_sc680_8k_battery(raw):
 
 
 def parse_kp_8k_unnumbered_battery(raw, *, allow_in10_models=False):
-    """Exact Inphic KP 8K / Inphic 2.4G 8K Receiver (1D57:FA65 ver=0116, #2086/#2101)
+    """Exact Inphic KP 8K / Inphic 2.4G 8K Receiver (1D57:FA65 ver=0116, #2086/#2101/#2146)
     unnumbered 5-byte 000A:0000 passive frame.
 
-    Same passive 5-byte telemetry layout as KP 8K ver=0118 (#1919, event 0x41/0x40,
-    normal state 0x01, rejecting synthetic states 0x02/0x03). Zero writes.
+    Official INPHIC web product table maps six 8K models (0x71/0x76/0x77/0x78/0x79/0x90)
+    to productName "Inphic KP 8K" alongside 0x73/0x74/0x93/0x95. Normal discharging
+    states are 0x00 and 0x01; synthetic states 0x02 (forced 100%) and 0x03 (charging
+    animation) remain strictly rejected. Zero writes.
     """
     allowed = INPHIC_8K_UNNUMBERED_MODELS if allow_in10_models else (KP_8K_MODEL,)
     if (len(raw) != 5 or raw[0] != INPUT_ID or raw[1] not in allowed
-            or raw[2] not in (0x40, 0x41) or raw[3] != 0x01 or not 1 <= raw[4] <= 100):
+            or raw[2] not in (0x40, 0x41) or raw[3] not in (0x00, 0x01)
+            or not 1 <= raw[4] <= 100):
         return None
     return raw[4]
 
@@ -366,9 +369,7 @@ class Fa6xPassiveProvider(Provider):
             if variant == "unnumbered_8e":
                 parsed = parse_unnumbered_8e_battery(raw)
             elif variant == "kp_8k_unnumbered":
-                parsed = parse_kp_8k_unnumbered_battery(
-                    raw, allow_in10_models=(info.get("product_string") == INPHIC_8K_RECEIVER_PRODUCT)
-                )
+                parsed = parse_kp_8k_unnumbered_battery(raw, allow_in10_models=True)
             else:
                 parsed = (parse_legacy_battery(raw) if variant in ("legacy_in10", "legacy_in10_unnumbered")
                           else parse_battery(raw, info["product_id"]))
