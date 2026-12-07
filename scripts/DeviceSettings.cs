@@ -423,6 +423,11 @@ namespace AtkBattery {
         [DataMember(Order=65)] public string Language = "zh-CN";
         [DataMember(Order=66, EmitDefaultValue=false)] public Dictionary<string,int[]> DeviceCustomDpiStages = new Dictionary<string,int[]>();
         [DataMember(Order=67, EmitDefaultValue=false)] public Dictionary<string,string> AppAudioRoutes = new Dictionary<string,string>();
+        [DataMember(Order=68)] public string BatteryEstimateMode = "daily";
+        internal static string NormalizeBatteryEstimateMode(string mode) {
+            if(mode!=null&&String.Equals(mode.Trim(),"active",StringComparison.OrdinalIgnoreCase))return "active";
+            return "daily";
+        }
         internal static string NormalizeAutoSwitchHeadsetAudio(string mode) {
             if(String.Equals(mode,"connect",StringComparison.OrdinalIgnoreCase))return "connect";
             if(String.Equals(mode,"connect_and_restore",StringComparison.OrdinalIgnoreCase))return "connect_and_restore";
@@ -439,6 +444,7 @@ namespace AtkBattery {
             GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
             DeviceCustomIcons=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
             DeviceCustomDpiStages=new Dictionary<string,int[]>();AppAudioRoutes=new Dictionary<string,string>();
+            BatteryEstimateMode="daily";
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -500,6 +506,7 @@ namespace AtkBattery {
             copy.DeviceCustomDpiStages=new Dictionary<string,int[]>();
             if(DeviceCustomDpiStages!=null)foreach(var kv in DeviceCustomDpiStages)if(!String.IsNullOrEmpty(kv.Key)&&kv.Value!=null)copy.DeviceCustomDpiStages[kv.Key]=(int[])kv.Value.Clone();
             copy.AppAudioRoutes=AppAudioRoutes==null?new Dictionary<string,string>():new Dictionary<string,string>(AppAudioRoutes);
+            copy.BatteryEstimateMode=BatteryEstimateMode;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -807,6 +814,7 @@ namespace AtkBattery {
             settings.TaskbarOverlayStyle=AtkBatteryTray.MicroAnimationEngine.NormalizeStyle(settings.TaskbarOverlayStyle);
             settings.BatterySemanticColorMode=AtkBatteryTray.MicroAnimationEngine.NormalizeSemanticMode(settings.BatterySemanticColorMode);
             settings.AutoSwitchHeadsetAudio=AudioBindings.NormalizeAutoSwitchHeadsetAudio(settings.AutoSwitchHeadsetAudio);
+            settings.BatteryEstimateMode=AudioBindings.NormalizeBatteryEstimateMode(settings.BatteryEstimateMode);
             if(settings.ManualMergedPairs==null)settings.ManualMergedPairs=new List<DeviceMergePair>();
             var cleanMerges=new List<DeviceMergePair>();
             var mergedIds=new HashSet<string>(StringComparer.Ordinal);

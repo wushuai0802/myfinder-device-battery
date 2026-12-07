@@ -1184,9 +1184,10 @@ namespace AtkBatteryTray {
         internal string EstimatedRemainingText(string deviceKey,BatteryView view,bool compact){
             if(String.IsNullOrEmpty(deviceKey)||view==null||!view.Fresh||view.Charging||!view.Percent.HasValue)return null;
             var pts=GetDeviceHistory(deviceKey,168);
-            var sum=BatteryEstimate.Summarize(pts,view.Percent,false);
+            string mode=DeviceSettings.Current!=null?DeviceSettings.Current.BatteryEstimateMode:BatteryEstimate.ModeDaily;
+            var sum=BatteryEstimate.Summarize(pts,view.Percent,false,mode);
             if(!sum.EstimatedHoursLeft.HasValue)return null;
-            return compact?BatteryEstimate.FormatCompactRemaining(sum.EstimatedHoursLeft):BatteryEstimate.FormatRemaining(sum.EstimatedHoursLeft,false,view.Percent);
+            return compact?BatteryEstimate.FormatSummaryCompactRemaining(sum):BatteryEstimate.FormatSummaryRemaining(sum);
         }
         internal List<MergeCandidateInfo> KnownMergeCandidates(string excludeDeviceKey){
             var list=new List<MergeCandidateInfo>();

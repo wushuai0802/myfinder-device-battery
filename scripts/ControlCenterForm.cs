@@ -4321,7 +4321,7 @@ namespace AtkBatteryTray {
                 muteKeys.Sort(StringComparer.OrdinalIgnoreCase);
                 foreach (string mk in muteKeys) sb.Append("pm:").Append(mk).Append(';');
             }
-            sb.Append('|').Append(owner.MuteStateSignature()).Append('|').Append(owner.BatteryHistoryVersion).Append('|').Append(pref.BackgroundSeconds).Append('|');
+            sb.Append('|').Append(owner.MuteStateSignature()).Append('|').Append(owner.BatteryHistoryVersion).Append('|').Append(pref.BackgroundSeconds).Append('|').Append(pref.BatteryEstimateMode ?? "").Append('|');
             sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.DpiControlEnabled).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
@@ -5833,8 +5833,8 @@ namespace AtkBatteryTray {
             if (isCharging) card.AccentBorderColor = ThemePalette.LevelColor(100, dark);
 
             var allHistory = owner.GetDeviceHistory(item.Key, 168);
-            var estimate = BatteryEstimate.Summarize(allHistory, item.Battery != null ? item.Battery.Percent : (int?)null, isCharging);
-            string remText = estimate.EstimatedHoursLeft.HasValue ? BatteryEstimate.FormatRemaining(estimate.EstimatedHoursLeft, false, item.Battery != null ? item.Battery.Percent : (int?)null) : null;
+            var estimate = BatteryEstimate.Summarize(allHistory, item.Battery != null ? item.Battery.Percent : (int?)null, isCharging, pref.BatteryEstimateMode);
+            string remText = estimate.EstimatedHoursLeft.HasValue ? BatteryEstimate.FormatSummaryRemaining(estimate) : null;
 
             var hero = new Panel { Dock = DockStyle.Top, Height = S(116), BackColor = palette.Card, Padding = Sp(8, 4, 8, 8) };
             var ring = new ControlCenterHeroRing(palette, dark, uiScale) { Location = new Point(S(8), S(6)) };
@@ -6244,14 +6244,17 @@ namespace AtkBatteryTray {
             head.Resize += delegate { placeHead(); };
             placeHead();
 
-            string remVal = isCharging ? "充电中" : (estimate.EstimatedHoursLeft.HasValue ? BatteryEstimate.FormatRemaining(estimate.EstimatedHoursLeft, false, item.Battery != null ? item.Battery.Percent : (int?)null) : "样本收集中");
-            string rateVal = estimate.DrainPerHour.HasValue ? BatteryEstimate.FormatDrainRate(estimate.DrainPerHour) : "样本收集中";
+            bool dailyEffective = estimate.EffectiveMode == BatteryEstimate.ModeDaily;
+            string remPrefix = dailyEffective ? "日常续航：" : "连续续航：";
+            string ratePrefix = dailyEffective ? "日均耗电：" : "耗电：";
+            string remVal = isCharging ? "充电中" : BatteryEstimate.FormatSummaryRemaining(estimate);
+            string rateVal = BatteryEstimate.FormatSummaryDrainRate(estimate);
             string chgVal = estimate.LastChargedUtc.HasValue ? BatteryEstimate.FormatTimeAgo(estimate.LastChargedUtc.Value, nowUtc) : "暂无";
             var statsLbl = new Label {
                 Name = "DeviceBatteryHistoryStats",
                 Dock = DockStyle.Top,
                 Height = S(22),
-                Text = "续航：" + remVal + "  ·  耗电：" + rateVal + "  ·  上次充电：" + chgVal,
+                Text = remPrefix + remVal + "  ·  " + ratePrefix + rateVal + "  ·  上次充电：" + chgVal,
                 Font = subFont,
                 ForeColor = secondary,
                 BackColor = palette.Card,
@@ -8183,6 +8186,19 @@ namespace AtkBatteryTray {
             genRows.Add(CreateSettingRow("后台同步间隔", "托盘面板收起时的后台轮询频率", CreateSegmentedChoices(new[] { "1 分钟", "2 分钟", "5 分钟" }, bgIdx, delegate(int idx) {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BackgroundSeconds = idx == 0 ? 60 : idx == 1 ? 120 : 300; });
             }), true));
+
+            int estModeIdx = String.Equals(AudioBindings.NormalizeBatteryEstimateMode(pref.BatteryEstimateMode), BatteryEstimate.ModeActive, StringComparison.Ordinal) ? 1 : 0;
+            var estModeSeg = CreateSegmentedChoices(new[] { "按日均习惯", "按连续使用" }, estModeIdx, delegate(int idx) {
+                string nextMode = idx == 1 ? BatteryEstimate.ModeActive : BatteryEstimate.ModeDaily;
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatteryEstimateMode = nextMode; });
+                ShowNotice(nextMode == BatteryEstimate.ModeDaily
+                    ? "已切换为按日均耗电与使用习惯预估续航（样本不足 1 天时自动按连续使用估算）"
+                    : "已切换为按活跃耗电速率预估连续使用时长");
+            });
+            estModeSeg.Name = "BatteryEstimateModeSegments";
+            var estModeRow = CreateSettingRow("续航预估方式", "按近 7 天日均耗电与使用时长估算还能用几天，或切换为按连续使用时长估算", estModeSeg, true);
+            estModeRow.Name = "BatteryEstimateModeRow";
+            genRows.Add(estModeRow);
 
             var rememberToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.RememberReadings };
             rememberToggle.Toggled += delegate {
