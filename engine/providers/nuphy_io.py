@@ -35,6 +35,7 @@ PIDS: Dict[int, str] = {
     0x1037: "NuPhy Node 100 LP",
     0x2620: "NuPhy Node 100 LP Dongle",
     0x8F01: "NuPhy WH80 Dongle",
+    0x8F0B: "RK T98 2.4G",
     0xA011: "NuPhy Keyboard",
 }
 COLLECTION = (0x0001, 0x0000)
@@ -45,7 +46,7 @@ MAX_READS = 8
 DRAIN_LIMIT = 16
 
 _PARENT = re.compile(
-    r"pnp:usb\\vid_19f5&pid_(?:1037|2620|8f01|a011)(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
+    r"pnp:usb\\vid_19f5&pid_(?:1037|2620|8f01|8f0b|a011)(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
     re.I,
 )
 

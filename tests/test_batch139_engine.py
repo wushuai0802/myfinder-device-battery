@@ -40,7 +40,11 @@ class Batch139BridgeTests(unittest.TestCase):
             self.assertEqual(verification_for(name)[0], "C")
             self.assertNotIn(name, index["unparsed"])
             rows = [row for row in index["devices"] if row["provider"] == name]
-            expected_pids = {0x1A01, 0x1A03} if module is V else {pid}
+            expected_pids = (
+                {0x1A01, 0x1A03}
+                if module is V
+                else {0xAE1C, 0xAE8A, 0xAE8C, 0xAE11, 0xAE12, 0xAE13, 0xAE14, 0xAE15, 0xAE16}
+            )
             self.assertEqual({(r["vendorId"], r["productId"], r["kind"]) for r in rows},
                              {(vid, p, "mouse") for p in expected_pids})
 
@@ -152,7 +156,7 @@ class Batch139BridgeTests(unittest.TestCase):
                 key = "input_report_sizes" if module is V else "feature_report_sizes"
                 self.assertIsNone(first[key])
                 self.assertNotIn(T.PATH_A, case.cache)
-                case.identities[T.PATH_A] = (vid, 0x1003 if module is V else 0xAE8C)
+                case.identities[T.PATH_A] = (vid, 0x1003 if module is V else 0xAE99)
                 getter.reset_mock()
                 other, = case.scan([T.PATH_A])
                 getter.assert_not_called()

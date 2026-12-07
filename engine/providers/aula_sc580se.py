@@ -29,7 +29,18 @@ COLLECTION = (0xFF00, 0x0001)
 REPORT_ID = 0x0C
 REPORT_LEN = 33
 MODEL_TAG = b"M057"
+MODEL_NAMES = {
+    b"M057": "AULA SC580SE",
+    b"M137": "AULA SC580",
+}
 READ_ATTEMPTS = 3
+
+
+def _is_valid_model_tag(tag: bytes) -> bool:
+    """Accept 4-byte ASCII XC TECH mouse model tags ('M' + 3 alnum, e.g. M057 / M137)."""
+    if len(tag) != 4 or tag[0] != ord("M"):
+        return False
+    return all((48 <= b <= 57) or (65 <= b <= 90) or (97 <= b <= 122) for b in tag[1:])
 
 
 def make_request() -> bytes:
@@ -45,7 +56,7 @@ def parse_reply(raw: object) -> Optional[Tuple[int, bool, str]]:
             return None
     buf = bytes(raw)
     if (buf[0] != REPORT_ID or buf[2] != 0x20 or buf[3] != 0x00
-            or buf[6] == 0 or buf[8:12] != MODEL_TAG
+            or buf[6] == 0 or not _is_valid_model_tag(buf[8:12])
             or buf[18] > 100 or buf[19] > 2 or buf[21] == 0):
         return None
     return buf[18], (buf[19] == 1), ""
@@ -58,6 +69,22 @@ class AulaSc580seProvider(BatteryHidProvider):
     kind = "mouse"
     charging_known = True
     verification_level = "C"
+
+    def __init__(self):
+        super().__init__()
+        self._model_tags: dict = {}
+
+    @staticmethod
+    def _device_key(info) -> str:
+        return str(info.get("physical_id") or repr(info.get("path")))
+
+    def device_name(self, info):
+        tag = self._model_tags.get(self._device_key(info))
+        if tag in MODEL_NAMES:
+            return MODEL_NAMES[tag]
+        if tag is not None:
+            return "AULA SC580"
+        return super().device_name(info)
 
     def _pick(self, infos):
         candidates = [
@@ -89,6 +116,7 @@ class AulaSc580seProvider(BatteryHidProvider):
         except OSError as error:
             self._diag.append(f"feature write failed: {error}")
             return None
+        key = self._device_key(info)
         for _ in range(READ_ATTEMPTS):
             time.sleep(0.02)
             try:
@@ -97,6 +125,8 @@ class AulaSc580seProvider(BatteryHidProvider):
                 continue
             parsed = parse_reply(raw)
             if parsed is not None:
+                self._model_tags[key] = bytes(raw[8:12])
                 return parsed
-        self._diag.append("no M057 battery reply (mouse asleep or different vendor on shared ID)")
+        self._model_tags.pop(key, None)
+        self._diag.append("no XC TECH M-series battery reply (mouse asleep or different vendor on shared ID)")
         return None

@@ -51,11 +51,14 @@ GANSS_PRODUCTS = {
 # (PR #1994, reply 20 01 00 57 ... 78, percent at reply[3] = 87%).
 VK99_PRODUCT = "VK99Pro Wireless Receiver"
 VK99_NAME = "瓦尔基里 VK99 Pro"
+# VALKYRIE VK 75 (05AC:024F, #2136): identical MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix layout.
+VK75_PRODUCT = "VK 75 Wireless Receiver"
+VK75_NAME = "瓦尔基里 VK75"
 # LANGTU LT95 Pro (05AC:024F, #2026): identical MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix layout.
 LT95PRO_PRODUCT = "LT95PRO-2.4G"
 LT95PRO_NAME = "狼途 LT95 Pro"
-SONIX_AA1018_FALLBACK_PRODUCTS = frozenset({*GANSS_PRODUCTS, LT95PRO_PRODUCT})
-F108_PRODUCTS = (F108_PRODUCT, F108_GENERIC, VK99_PRODUCT, LT95PRO_PRODUCT, *GANSS_PRODUCTS)
+SONIX_AA1018_FALLBACK_PRODUCTS = frozenset({*GANSS_PRODUCTS, LT95PRO_PRODUCT, VK75_PRODUCT})
+F108_PRODUCTS = (F108_PRODUCT, F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT, LT95PRO_PRODUCT, *GANSS_PRODUCTS)
 F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
 
@@ -122,6 +125,8 @@ class AulaF108ProProvider(BatteryHidProvider):
             return F108_GENERIC_NAME
         if product == VK99_PRODUCT:
             return VK99_NAME
+        if product == VK75_PRODUCT:
+            return VK75_NAME
         if product == LT95PRO_PRODUCT:
             return LT95PRO_NAME
         return self.pids[info["product_id"]]
@@ -132,8 +137,8 @@ class AulaF108ProProvider(BatteryHidProvider):
             if i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
             and (i.get("usage_page"), i.get("usage")) == self.collection
         ]
-        if any(i.get("product_string") in (F108_GENERIC, VK99_PRODUCT, LT95PRO_PRODUCT, *GANSS_PRODUCTS) for i in vendor_cols):
-            allowed_mi3 = (F108_GENERIC, VK99_PRODUCT, LT95PRO_PRODUCT, *GANSS_PRODUCTS)
+        if any(i.get("product_string") in (F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT, LT95PRO_PRODUCT, *GANSS_PRODUCTS) for i in vendor_cols):
+            allowed_mi3 = (F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT, LT95PRO_PRODUCT, *GANSS_PRODUCTS)
             if any(i.get("product_string") not in allowed_mi3 for i in vendor_cols):
                 self._diag.append("unverified AULA F108 product: nothing sent")
                 return None
@@ -168,7 +173,7 @@ class AulaF108ProProvider(BatteryHidProvider):
         product = info.get("product_string")
         if product == F108_PRODUCT:
             return info
-        if product in (VK99_PRODUCT, LT95PRO_PRODUCT, F108_GENERIC) or product in GANSS_PRODUCTS:
+        if product in (VK99_PRODUCT, VK75_PRODUCT, LT95PRO_PRODUCT, F108_GENERIC) or product in GANSS_PRODUCTS:
             if type(info.get("interface_number")) is not int or info["interface_number"] != INTERFACE:
                 self._diag.append("unverified AULA F108 product: nothing sent")
                 return None

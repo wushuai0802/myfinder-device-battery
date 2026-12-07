@@ -14,12 +14,14 @@ from .pulsar import make_request
 
 VID = 0x260D
 PIDS = {
+    0x1016: "Dareu EM901 (wired)",
+    0x1026: "Dareu EM901",
     0x1074: "Dareu EM901",
     0x1090: "Dareu EM901X (wired)",
     0x1125: "Sharkoon Skiller SGM50W",
 }
 CM610_STRINGS = ("Compx", "2.4G Wireless Receiver")
-CM610_PARENT = re.compile(r"pnp:usb\\vid_260d&pid_(?:1074|1090|1125)(?:&rev_[0-9a-f]{4})?\\[^\\\s]+", re.I)
+CM610_PARENT = re.compile(r"pnp:usb\\vid_260d&pid_(?:1016|1026|1074|1090|1125)(?:&rev_[0-9a-f]{4})?\\[^\\\s]+", re.I)
 
 
 def cm610_identity(info):
