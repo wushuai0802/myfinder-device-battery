@@ -34,6 +34,10 @@ from .base import DeviceStatus, Provider
 
 VID = 0x3537
 STATUS_PAD_PID = 0x1098
+STATUS_PAD_PIDS = {
+    0x1098: "GameSir Nova 2",
+    0x10BD: "GameSir Nova 2 Lite / Nova Vision",
+}
 SAPJOY_PIDS = {
     0x100E: "GameSir NovaPro",
     0x103E: "GameSir Super Nova",
@@ -60,6 +64,7 @@ REPORT12_PIDS: Dict[int, Tuple[str, int]] = {
 }
 PIDS: Dict[int, str] = {
     0x1098: "GameSir Nova 2",
+    0x10BD: "GameSir Nova 2 Lite / Nova Vision",
     0x100E: "GameSir NovaPro",
     0x103E: "GameSir Super Nova",
     0x1050: "GameSir Tarantula Pro",
@@ -152,7 +157,12 @@ def parse_report12_reply(raw: object) -> Optional[Tuple[int, bool]]:
     buf = bytes(raw)
     if buf[0] != 0x12 or buf[36] > 100 or not any(buf[1:]):
         return None
-    return buf[36], bool(buf[35] & 1)
+    charging = bool(buf[35] & 1)
+    # Sleeping/disconnected dongles (e.g. Cyclone 2 switched to DS4 mode, #2210)
+    # can return 0% while not charging; reject false 0% unless charging.
+    if buf[36] == 0 and not charging:
+        return None
+    return buf[36], charging
 
 
 def _proven_status_pad(info: dict) -> bool:
@@ -240,10 +250,10 @@ class GameSirProvider(Provider):
         out: List[DeviceStatus] = []
         for physical, group in physical_groups(infos).items():
             pid = group[0].get("product_id")
-            if pid == STATUS_PAD_PID:
+            if pid in STATUS_PAD_PIDS:
                 proven = [d for d in group if _proven_status_pad(d) and d.get("path")]
                 if len(proven) != 1:
-                    self._diag.append("3537:1098 FF7A:0001 65B unproven; skipped")
+                    self._diag.append(f"3537:{pid:04X} FF7A:0001 65B unproven; skipped")
                     continue
                 res = self._exchange(proven[0]["path"], make_status_pad_request(), 65, parse_status_pad_reply)
                 if res is None:

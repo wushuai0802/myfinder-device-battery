@@ -80,11 +80,12 @@ GPW_DPI_MODELS = {(0xC547, "PRO X Wireless")} | {
 QUICK_DPI = (400, 800, 1600, 3200)
 DPI_MIN, DPI_MAX = 50, 65535
 
-# 0x8100 ONBOARD PROFILES, read only. Function numbers (OpenMouse PROFILE_FN @ 93c4cc6,
-# Logitech spec): 0 getInfo, 2 getMode, 4 getCurrentProfile, 5 memoryRead. Functions 1/3
-# (set mode / set current profile) and 6/7/8 (memory address/write/end) are NEVER sent;
-# 6 and 7 are flash-write steps, not a DPI-index getter/setter, so no 0x8100 DPI write exists.
+# 0x8100 ONBOARD PROFILES. Function numbers (OpenMouse PROFILE_FN @ 93c4cc6,
+# libratbag src/hidpp20.c): 0 getInfo, 2 getMode, 4 getCurrentProfile, 5 memoryRead,
+# 11 getCurrentDPIIndex, 12 setCurrentDPIIndex (volatile RAM stage switch, no flash write).
+# Functions 1/3 (set mode / set current profile) and 6/7/8 (memory write) are NEVER sent.
 PROFILE_FN_INFO, PROFILE_FN_GET_MODE, PROFILE_FN_GET_CURRENT, PROFILE_FN_MEMORY_READ = 0, 2, 4, 5
+PROFILE_FN_GET_DPI_INDEX, PROFILE_FN_SET_DPI_INDEX = 11, 12
 PROFILE_MODE_ONBOARD, PROFILE_MODE_HOST = 1, 2
 # profile formats whose DPI block was confirmed on hardware with a CRC-valid sector
 # (OpenMouse VERIFIED_FORMATS): 2-4 use the v1 scalar table, 7-8 the v6 X/Y/lift-off table
@@ -753,6 +754,44 @@ def _nearest_supported(value, supported, min_dpi, max_dpi):
     return min(eligible, key=lambda v: (abs(v - value), v))
 
 
+def _try_onboard_dpi_stage_switch(channel, slot, target_value):
+    """Volatile 0x8100 fn 12 (setCurrentDPIIndex) fallback when onboard mode blocks 0x2201/0x2202 (#2228).
+
+    Never switches onboard/host mode (fn 1) and never writes flash (fn 6/7/8).
+    Only switches RAM stage index 0..4 when the active onboard profile is verified
+    in PROFILE_MODE_ONBOARD and already contains `target_value` in one of its 5 slots.
+    """
+    prof_feat = channel.feature_index(slot, F_PROFILES)
+    if not prof_feat:
+        return False
+    mode_reply = channel.request(slot, prof_feat, PROFILE_FN_GET_MODE)
+    if not mode_reply or mode_reply[0] != PROFILE_MODE_ONBOARD:
+        return False
+    cur_prof = channel.request(slot, prof_feat, PROFILE_FN_GET_CURRENT)
+    if not cur_prof or len(cur_prof) < 2:
+        return False
+    sector = (cur_prof[0] << 8) | cur_prof[1]
+    if sector in (0, 0xFFFF):
+        return False
+    info = channel.request(slot, prof_feat, PROFILE_FN_INFO)
+    if not info or len(info) < 9:
+        return False
+    size = (info[7] << 8) | info[8]
+    if not 0x40 <= size <= 1024:
+        size = 255
+    try:
+        slots, _default = parse_onboard_dpi(_read_profile_sector(channel, slot, prof_feat, sector, size), info[1])
+    except (OSError, IOError, ValueError, TypeError, IndexError):
+        return False
+    try:
+        stage_idx = slots.index(target_value)
+    except ValueError:
+        return False
+    if not 0 <= stage_idx < PROFILE_SLOTS:
+        return False
+    return channel.request(slot, prof_feat, PROFILE_FN_SET_DPI_INDEX, [stage_idx]) is not None
+
+
 def set_device_dpi(inventory, target, value, expected_dpi, target_token,
                    *, mode="stage", stage_index=None):
     """Single volatile 0x2201 / 0x2202 write to a freshly revalidated exact mouse target.
@@ -858,6 +897,23 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
             return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=confirmed)
         if not lod_ok:
             return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
+        if confirmed == expected_dpi and _try_onboard_dpi_stage_switch(channel, slot, target_value):
+            try:
+                confirmed, after_lod = _dpi_current(
+                    channel, slot, feature, feature_id=feature_id, has_y=has_y, has_lod=has_lod, strict=True
+                )
+                if _fresh_unit(channel, slot) != target["unit"]:
+                    return result("dpi_target_changed", unknown=True)
+            except (OSError, IOError, ValueError):
+                return result("dpi_readback_unconfirmed", unknown=True)
+            view = _dpi_view(target, confirmed, supported, can_set=confirmed in supported)
+            lod_ok = (not has_lod) or (after_lod == live_lod)
+            if confirmed == target_value and lod_ok:
+                return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=confirmed)
+            if not lod_ok:
+                return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
+            if confirmed != expected_dpi:
+                return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
         if not acknowledged and confirmed == expected_dpi:
             return result("dpi_device_readonly" if mode == "value" else "dpi_readback_mismatch",
                           unknown=(mode == "stage"), confirmed=confirmed)

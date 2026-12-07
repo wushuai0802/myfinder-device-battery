@@ -54,6 +54,7 @@ PROVIDERS = (
     ("atk_n9_serial", "AtkN9SerialProvider"),
     ("atk_hechi", "AtkHechiProvider"),
     ("atk_hfd_keyboard", "AtkHfdKeyboardProvider"),
+    ("atk_axe_gamepad", "AtkAxeGamepadProvider"),
     ("moondrop", "MoondropProvider"),
     ("sony_inzone", "SonyInzoneProvider"),
     ("misiom_scorpio", "MisiomScorpioProvider"),
@@ -160,6 +161,7 @@ PROVIDER_VIDS = {
     "atk_n9_serial": (0x373B,),
     "atk_hechi": (0x373B,),
     "atk_hfd_keyboard": (0x373B,),
+    "atk_axe_gamepad": (0x413D, 0x373B),
     "moondrop": (0x35D8,),
     "sony_inzone": (0x054C,),
     "misiom_scorpio": (0x3206,),
@@ -251,7 +253,7 @@ BLUETOOTH_EMPTY_POLL_SECONDS = 300
 AIRPODS_BLE_POLL_SECONDS = 8
 PHONE_LINK_POLL_SECONDS = 12
 SYSTEM_PROVIDERS = frozenset({"bluetooth", "xinput", "airpods_ble", "phone_link"})
-GAMEPAD_PROVIDERS = frozenset({"flydigi", "betop", "bigbigwon", "gamesir", "sony_gamepad", "nintendo_switch", "eightbitdo", "bluetooth", "xinput"})
+GAMEPAD_PROVIDERS = frozenset({"flydigi", "betop", "bigbigwon", "gamesir", "sony_gamepad", "nintendo_switch", "eightbitdo", "bluetooth", "xinput", "atk_axe_gamepad"})
 # Providers whose per-physical query is gated by recognized_candidate_count()
 # so unrecognised PIDs under a shared vendor ID never spawn empty queries.
 CANDIDATE_GATED_PROVIDERS = frozenset({
@@ -262,7 +264,7 @@ CANDIDATE_GATED_PROVIDERS = frozenset({
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eightbitdo", "atk_mercury", "vgn_zhou", "incott",
     "aula_sc580se", "bigbigwon", "gamesir", "zowie", "hyperx_flight2", "edifier_audio", "sony_inzone_h9",
-    "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink", "razer_kraken_v3pro", "vgn_f1_compx",
+    "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink", "atk_axe_gamepad", "razer_kraken_v3pro", "vgn_f1_compx",
 })
 # Automatic polls of a device-scoped reader that keeps finding its device but no
 # reading (asleep, off, out of range) back off: 60, 120, then 300 seconds, so an
@@ -271,9 +273,9 @@ CANDIDATE_GATED_PROVIDERS = frozenset({
 # Passive and system readers send nothing or run their own schedule.
 IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
-IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "dareu_headset", "incott", "hyperx_flight2", "standard_hid"}) | SYSTEM_PROVIDERS
+IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "dareu_headset", "incott", "hyperx_flight2", "atk_axe_gamepad", "standard_hid"}) | SYSTEM_PROVIDERS
 NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "atk_mercury", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3", "dareu_hs", "dareu_headset", "bloody_r72pro"}
-READER_DIAGNOSTICS = {"families", "betop", "bigbigwon", "gamesir", "sony_inzone", "sony_inzone_h9", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "aula_sc580se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "edifier_audio", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "zowie", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink", "razer_kraken_v3pro", "vgn_f1_compx", "xinput", "airpods_ble", "phone_link"}
+READER_DIAGNOSTICS = {"families", "betop", "bigbigwon", "gamesir", "sony_inzone", "sony_inzone_h9", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "aula_sc580se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_axe_gamepad", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud_flight", "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "edifier_audio", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "zowie", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink", "razer_kraken_v3pro", "vgn_f1_compx", "xinput", "airpods_ble", "phone_link"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
@@ -325,6 +327,27 @@ def suppress_bluetooth_xinput(devices):
         key = public_id(f"xinput:{slot}")
         value = devices.get(key, {})
         if count and value.get("provider") == "xinput" and value.get("online") and value.get("approximate"):
+            hidden.add(key)
+            count -= 1
+    return {key: value for key, value in devices.items() if key not in hidden}
+
+
+DEDICATED_GAMEPAD_PROVIDERS = frozenset({"atk_axe_gamepad"})
+
+
+def suppress_dedicated_gamepad_xinput(devices):
+    """Prefer a dedicated 2.4G gamepad reader over its generic XInput card."""
+    count = sum(1 for v in devices.values()
+                if v.get("provider") in DEDICATED_GAMEPAD_PROVIDERS
+                and v.get("kind") == "gamepad" and v.get("online")
+                and v.get("percent") is not None)
+    hidden = set()
+    for slot in range(4):
+        if not count:
+            break
+        key = public_id(f"xinput:{slot}")
+        value = devices.get(key, {})
+        if value.get("provider") == "xinput" and value.get("online") and value.get("percent") is None:
             hidden.add(key)
             count -= 1
     return {key: value for key, value in devices.items() if key not in hidden}
@@ -1266,7 +1289,7 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
                                    and d.get("product_string") in allowed})
-    if name == "sony_gamepad":
+    if name in ("sony_gamepad", "atk_axe_gamepad"):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if module.matches_collection(d)})
     if name in ("moondrop", "valkyrie", "asus_omni", "sony_inzone", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "asus_headset",
@@ -1546,6 +1569,7 @@ class BatteryEngine:
         # Presentation only, after history is merged: no cached duplicate, and
         # retain refresh routing if the Bluetooth counterpart later disappears.
         visible = suppress_bluetooth_xinput(self.previous)
+        visible = suppress_dedicated_gamepad_xinput(visible)
         devices = sorted(visible.values(), key=lambda d: ({"mouse": 0, "keyboard": 1, "headset": 2}.get(d["kind"], 3), d["name"], d["id"]))
         # Metadata is derived only from the already discovered inventory, and
         # added to outgoing copies. Ambiguous models have no public VID:PID.

@@ -23,7 +23,7 @@ from providers import pulsar
 
 class Wave8Tests(unittest.TestCase):
     def test_atk_ghost_373b_11d9_named_in_pulsar(self):
-        self.assertEqual(pulsar.PIDS[0x373B][0x11D9], "ATK 烈空 魂 Ghost")
+        self.assertEqual(pulsar.PIDS[0x373B][0x11D9], "ATK 烈空 F1 V2 / 魂 Ghost")
 
     def test_xiberia_55_65_01_fallback_parses_k03s_f016_states(self):
         loaded = families.load()
