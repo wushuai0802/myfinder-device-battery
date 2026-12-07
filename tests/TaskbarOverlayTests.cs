@@ -1186,6 +1186,84 @@ static class TaskbarOverlayTests {
         }
     }
 
+    static void FullscreenToWindowedZeroFlickerAndGraceRecovery() {
+        bool isFullscreen = false;
+        bool behind = false;
+        int commitCount = 0;
+        int recreateRequests = 0;
+        bool visibleDuringCommit = false;
+        TaskbarBatteryOverlayForm formRef = null;
+
+        Func<TaskbarEnvironmentSnapshot> snapFactory = delegate {
+            return new TaskbarEnvironmentSnapshot {
+                HasTaskbarWindow = true,
+                TaskbarVisible = true,
+                AutoHideEnabled = false,
+                TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+                TaskbarRect = new Rectangle(0, 1032, 1920, 48),
+                HasTrayNotifyRect = true,
+                TrayNotifyRect = new Rectangle(1680, 1032, 240, 48),
+                PrimaryMonitorBounds = new Rectangle(0, 0, 1920, 1080),
+                Obstruction = isFullscreen ? DisplayObstruction.Fullscreen : DisplayObstruction.None,
+                TaskbarCoveredByFullscreen = isFullscreen,
+                NotificationState = isFullscreen ? 3 : 5,
+                SelfBehindTaskbar = behind,
+                ShellFlyoutActive = false,
+                TaskbarForeground = false,
+                OccupiedRects = new List<Rectangle>()
+            };
+        };
+
+        TaskbarOverlayCommitFunc commitFunc = delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+            commitCount++;
+            if (formRef != null && !formRef.OverlayVisible && formRef.Visible) {
+                visibleDuringCommit = true;
+            }
+            err = 0;
+            return true;
+        };
+
+        using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 76, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+            var policy = new TaskbarOverlayRecoveryPolicy();
+            using (var form = new TaskbarBatteryOverlayForm(owner, snapFactory, commitFunc, policy, delegate(string reason) { recreateRequests++; })) {
+                formRef = form;
+                form.StartWatching();
+                Application.DoEvents();
+                Check(form.OverlayVisible && form.Visible && commitCount == 1, "fullscreen regression: initial overlay displays cleanly");
+                Check(!visibleDuringCommit, "fullscreen regression: CommitPixels executes offscreen BEFORE Form.Visible becomes true");
+                int bouncesInitial = form.ZBounceCount;
+
+                // Enter fullscreen: overlay hides cleanly
+                isFullscreen = true;
+                behind = false;
+                form.RefreshNow(false);
+                Check(!form.OverlayVisible && !form.Visible && form.LastPlacement.StatusCode == "fullscreen_hidden", "fullscreen regression: fullscreen hides overlay cleanly");
+
+                // Exit fullscreen -> small window: commits pixels before showing, zero blind NOTOPMOST bounce, enters grace window
+                visibleDuringCommit = false;
+                isFullscreen = false;
+                form.RefreshNow(false);
+                Check(form.OverlayVisible && form.Visible && form.LastPlacement.StatusCode == "ready", "fullscreen regression: exiting fullscreen to small window restores overlay");
+                Check(!visibleDuringCommit, "fullscreen regression: restoring from fullscreen commits pixels BEFORE Form.Show() (zero stale-frame flash)");
+                Check(form.ZBounceCount == bouncesInitial, "fullscreen regression: restoring from fullscreen does NOT trigger blind NOTOPMOST->TOPMOST Z-bounce flicker");
+                Check(form.IsInFullscreenExitGrace, "fullscreen regression: restoring from fullscreen arms transient Shell_TrayWnd grace window");
+
+                // Simulate Explorer re-elevating Shell_TrayWnd immediately after fullscreen -> windowed transition
+                behind = true;
+                int commitsAfterRestore = commitCount;
+                for (int i = 0; i < 6; i++) form.RefreshNow(false);
+                Check(form.OverlayVisible && form.LastPlacement.StatusCode == "ready" && policy.ConsecutiveBehindTaskbar == 0 && recreateRequests == 0 && !policy.IsPersistentlyDegraded && commitCount == commitsAfterRestore,
+                    "fullscreen regression: transient Shell_TrayWnd re-elevation after fullscreen exit lifts cleanly without burning recreate budget or degrading to zorder_occluded");
+
+                // Once grace window expires, genuine persistent occlusion still engages normal bounded recovery
+                form.ExpireFullscreenExitGraceForTest();
+                form.RefreshNow(false); // behind tick 1 -> gentle lift
+                Check(policy.ConsecutiveBehindTaskbar == 1, "fullscreen regression: after grace expires, persistent occlusion resumes bounded recovery");
+            }
+            owner.ExitThread();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -1203,6 +1281,7 @@ static class TaskbarOverlayTests {
         Run("Taskbar overlay stacked narrow, crowd fallback, and independent multi-monitor", StackedNarrowAndCrowdFallbackAndMultiMonitor);
         Run("Taskbar overlay TWS earbuds dual display and phone icon rendering", TwsEarbudsAndPhoneRendering);
         Run("Win11 26H2 taskbar flyout & blank click zero-flicker/zero-degrade (#1701)", Win1126H2TaskbarFlyoutAndBlankClickStability);
+        Run("Fullscreen to windowed zero-flicker commit order and grace recovery", FullscreenToWindowedZeroFlickerAndGraceRecovery);
         Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 

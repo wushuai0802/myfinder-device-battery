@@ -860,6 +860,97 @@ static class DesktopWidgetTests {
         }
     }
 
+    static void AppearanceSurfaceOpacityAndThemeLock() {
+        var prevBindings = DeviceSettings.Current;
+        try {
+            var entries = new List<DesktopWidgetEntry> {
+                new DesktopWidgetEntry { Id = "m1", Name = "ATK A9", Kind = "mouse", Percent = 86, Fresh = true }
+            };
+            var darkBackdrop = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 28, 36));
+            var sz = DesktopWidgetGeometry.CollapsedLogicalSize("capsule", 1, false, "none", false);
+
+            // 1. Default auto_blend mode must visually respond to BackgroundOpacityPercent (25% / 50% / 100% / 0%)
+            var autoPref = new AudioBindings { Theme = "auto", ThemeStyle = "ocean" };
+            DeviceSettings.UseTransientConfiguration(autoPref);
+            int alpha100, alpha50, alpha25, alpha0;
+            using (var b100 = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                DesktopWidgetRenderer.Paint(g, s, entries, ThemePalette.For("ocean", true), true,
+                    new DesktopWidgetSettings { Style = "capsule", SurfaceMode = "auto_blend", BackgroundOpacityPercent = 100 },
+                    false, false, false, null, DesktopWidgetExpandedHit.Empty, false, darkBackdrop, "neutral");
+            })) {
+                alpha100 = b100.GetPixel(b100.Width / 2, 4).A;
+            }
+            using (var b50 = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                DesktopWidgetRenderer.Paint(g, s, entries, ThemePalette.For("ocean", true), true,
+                    new DesktopWidgetSettings { Style = "capsule", SurfaceMode = "auto_blend", BackgroundOpacityPercent = 50 },
+                    false, false, false, null, DesktopWidgetExpandedHit.Empty, false, darkBackdrop, "neutral");
+            })) {
+                alpha50 = b50.GetPixel(b50.Width / 2, 4).A;
+            }
+            using (var b25 = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                DesktopWidgetRenderer.Paint(g, s, entries, ThemePalette.For("ocean", true), true,
+                    new DesktopWidgetSettings { Style = "capsule", SurfaceMode = "auto_blend", BackgroundOpacityPercent = 25 },
+                    false, false, false, null, DesktopWidgetExpandedHit.Empty, false, darkBackdrop, "neutral");
+            })) {
+                alpha25 = b25.GetPixel(b25.Width / 2, 4).A;
+            }
+            using (var b0 = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                DesktopWidgetRenderer.Paint(g, s, entries, ThemePalette.For("ocean", true), true,
+                    new DesktopWidgetSettings { Style = "capsule", SurfaceMode = "auto_blend", BackgroundOpacityPercent = 0, ClickThrough = true },
+                    false, false, false, null, DesktopWidgetExpandedHit.Empty, false, darkBackdrop, "neutral");
+            })) {
+                alpha0 = b0.GetPixel(b0.Width / 2, 4).A;
+            }
+            Check(alpha0 == 0 && alpha25 > 0 && alpha25 < alpha50 && alpha50 < alpha100,
+                "auto_blend desktop widget visibly changes plate alpha across 0%/25%/50%/100% (" + alpha0 + "," + alpha25 + "," + alpha50 + "," + alpha100 + ")");
+
+            // 2. Explicit Theme lock ("light" vs "dark") must visibly change auto_blend surface even over dark wallpaper
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { Theme = "light", ThemeStyle = "ocean" });
+            Color lightLockedPx;
+            using (var bLight = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                DesktopWidgetRenderer.Paint(g, s, entries, ThemePalette.For("ocean", false), false,
+                    new DesktopWidgetSettings { Style = "capsule", SurfaceMode = "auto_blend", BackgroundOpacityPercent = 100 },
+                    false, false, false, null, DesktopWidgetExpandedHit.Empty, false, darkBackdrop, "neutral");
+            })) {
+                lightLockedPx = bLight.GetPixel(bLight.Width / 2, 4);
+            }
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { Theme = "dark", ThemeStyle = "ocean" });
+            Color darkLockedPx;
+            using (var bDark = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                DesktopWidgetRenderer.Paint(g, s, entries, ThemePalette.For("ocean", true), true,
+                    new DesktopWidgetSettings { Style = "capsule", SurfaceMode = "auto_blend", BackgroundOpacityPercent = 100 },
+                    false, false, false, null, DesktopWidgetExpandedHit.Empty, false, darkBackdrop, "neutral");
+            })) {
+                darkLockedPx = bDark.GetPixel(bDark.Width / 2, 4);
+            }
+            Check(lightLockedPx.R > 220 && lightLockedPx.G > 220 && darkLockedPx.R < 70,
+                "explicit light/dark theme lock overrides wallpaper tint in auto_blend mode");
+
+            // 3. Dark card mode honors ThemeStyle palette.Card (ocean vs amber) instead of hardcoded charcoal
+            Color oceanCardPx, amberCardPx;
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { Theme = "dark", ThemeStyle = "ocean" });
+            using (var bOcean = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                DesktopWidgetRenderer.Paint(g, s, entries, ThemePalette.For("ocean", true), true,
+                    new DesktopWidgetSettings { Style = "capsule", SurfaceMode = "card", BackgroundOpacityPercent = 100 },
+                    false, false, false, null, DesktopWidgetExpandedHit.Empty, false, darkBackdrop, "neutral");
+            })) {
+                oceanCardPx = bOcean.GetPixel(bOcean.Width / 2, 4);
+            }
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { Theme = "dark", ThemeStyle = "amber" });
+            using (var bAmber = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) {
+                DesktopWidgetRenderer.Paint(g, s, entries, ThemePalette.For("amber", true), true,
+                    new DesktopWidgetSettings { Style = "capsule", SurfaceMode = "card", BackgroundOpacityPercent = 100 },
+                    false, false, false, null, DesktopWidgetExpandedHit.Empty, false, darkBackdrop, "neutral");
+            })) {
+                amberCardPx = bAmber.GetPixel(bAmber.Width / 2, 4);
+            }
+            Check(oceanCardPx.B > oceanCardPx.R && amberCardPx.R > amberCardPx.B,
+                "dark card mode reflects selected ThemeStyle palette (ocean cool blue vs amber warm brown)");
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prevBindings);
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-widget-tests");
@@ -875,6 +966,7 @@ static class DesktopWidgetTests {
         Run("live widget lifecycle and LayeredSurface commits", LiveWidgetLifecycleAndSurface);
         Run("expanded widget DPI/audio quick actions and hot-unplug fallback", QuickActionsHitTestAndLiveDispatch);
         Run("transparent background and click-through zero-lockout behavior", TransparentAndClickThroughBehavior);
+        Run("appearance surface opacity, theme lock and palette fidelity", AppearanceSurfaceOpacityAndThemeLock);
         Run("finite micro-animations and zero-idle expiry", MicroAnimationStateAndZeroIdle);
         Run("rendered widget showcase PNG", RenderWidgetShowcase);
 

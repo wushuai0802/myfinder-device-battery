@@ -2855,7 +2855,10 @@ namespace AtkBatteryTray {
                         else if (edge == "top") { wx = (lw - drawW) * 0.5f; wy = 10f; }
                         else if (edge == "bottom") { wx = (lw - drawW) * 0.5f; wy = Math.Max(10f, desktopH - drawH - 8f); }
 
-                        var dwPal = ThemePalette.Current(wallSample.IsDarkBackdrop);
+                        bool previewWidgetDark = String.Equals(pref.Theme, "dark", StringComparison.OrdinalIgnoreCase)
+                            ? true
+                            : (String.Equals(pref.Theme, "light", StringComparison.OrdinalIgnoreCase) ? false : wallSample.IsDarkBackdrop);
+                        var dwPal = ThemePalette.Current(previewWidgetDark);
                         var dwState = g.Save();
                         g.TranslateTransform(wx, wy);
                         if (fitScale < 0.999f) g.ScaleTransform(fitScale, fitScale);
@@ -2864,7 +2867,7 @@ namespace AtkBatteryTray {
                             new SizeF(collapsed.Width, collapsed.Height),
                             entries,
                             dwPal,
-                            wallSample.IsDarkBackdrop,
+                            previewWidgetDark,
                             dwCfg,
                             false,
                             false,
@@ -4370,7 +4373,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.UpdateInstallDirectory ?? "").Append('|').Append(owner.IsStableInstalled).Append('|');
             if (pref.DesktopWidget != null) {
                 var w = pref.DesktopWidget;
-                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|').Append(w.SurfaceMode ?? "").Append('|').Append(w.CustomBackgroundColor ?? "").Append('|').Append(w.CustomTextColor ?? "").Append('|');
+                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.HiddenStyle ?? "").Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|').Append(w.SurfaceMode ?? "").Append('|').Append(w.CustomBackgroundColor ?? "").Append('|').Append(w.CustomTextColor ?? "").Append('|');
             }
             sb.Append(pref.LocalApi != null && pref.LocalApi.Enabled).Append('|').Append(owner.LocalApiRunning).Append('|').Append(owner.LocalApiPort).Append('|');
             if (currentPage == ControlCenterPage.DesktopPlugins) {
@@ -6480,7 +6483,13 @@ namespace AtkBatteryTray {
                 string dwSurface = BackdropColorSampler.NormalizeSurfaceMode(w.SurfaceMode);
                 int dwSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, dwSurface));
                 var dwSurfaceSeg = CreateSegmentedChoices(surfaceLabels, dwSurfaceIdx, delegate(int idx) {
-                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.SurfaceMode = surfaceKeys[idx]; });
+                    string nextSurface = surfaceKeys[idx];
+                    UpdatePreference(delegate(AudioBindings p) {
+                        p.DesktopWidget.SurfaceMode = nextSurface;
+                        if (nextSurface != "transparent" && p.DesktopWidget.BackgroundOpacityPercent <= 0) {
+                            p.DesktopWidget.BackgroundOpacityPercent = 100;
+                        }
+                    });
                 });
                 dwSurfaceSeg.Name = "WidgetSurfaceModeSegments";
                 rows.Add(CreateSettingRow("外观融合模式", "自动融合根据背后壁纸明暗自适应文字与轻柔底板，花纹壁纸下自动加保护幕", dwSurfaceSeg, true));
@@ -6488,7 +6497,15 @@ namespace AtkBatteryTray {
                 if (dwSurface != "transparent") {
                     int bgOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(w.BackgroundOpacityPercent);
                     var bgOpRow = CreateSettingRow("背景不透明度", "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
-                        UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.BackgroundOpacityPercent = DesktopWidgetGeometry.BackgroundOpacitySteps[idx]; });
+                        int nextPct = DesktopWidgetGeometry.BackgroundOpacitySteps[idx];
+                        UpdatePreference(delegate(AudioBindings p) {
+                            p.DesktopWidget.BackgroundOpacityPercent = nextPct;
+                            if (nextPct <= 0) {
+                                p.DesktopWidget.SurfaceMode = "transparent";
+                            } else if (BackdropColorSampler.NormalizeSurfaceMode(p.DesktopWidget.SurfaceMode) == "transparent") {
+                                p.DesktopWidget.SurfaceMode = "card";
+                            }
+                        });
                     }), true);
                     bgOpRow.Name = "WidgetBackgroundOpacityRow";
                     rows.Add(bgOpRow);
@@ -6509,7 +6526,12 @@ namespace AtkBatteryTray {
                     dark ? Color.FromArgb(27, 29, 34) : Color.FromArgb(255, 255, 255),
                     dark ? Color.FromArgb(248, 250, 252) : Color.FromArgb(20, 24, 32),
                     delegate(string hex) {
-                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.CustomBackgroundColor = hex; }, refreshPreview);
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                            p.DesktopWidget.CustomBackgroundColor = hex;
+                            if (!String.IsNullOrEmpty(hex) && p.DesktopWidget.BackgroundOpacityPercent <= 0) {
+                                p.DesktopWidget.BackgroundOpacityPercent = 100;
+                            }
+                        }, refreshPreview);
                     },
                     delegate(string hex) {
                         UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.CustomTextColor = hex; }, refreshPreview);
@@ -6609,7 +6631,13 @@ namespace AtkBatteryTray {
                 string tbSurface = BackdropColorSampler.NormalizeSurfaceMode(tb.SurfaceMode);
                 int tbSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, tbSurface));
                 var tbSurfaceSeg = CreateSegmentedChoices(surfaceLabels, tbSurfaceIdx, delegate(int idx) {
-                    UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.SurfaceMode = surfaceKeys[idx]; });
+                    string nextSurface = surfaceKeys[idx];
+                    UpdatePreference(delegate(AudioBindings p) {
+                        p.TaskbarOverlay.SurfaceMode = nextSurface;
+                        if (nextSurface != "transparent" && p.TaskbarOverlay.OpacityPercent <= 0) {
+                            p.TaskbarOverlay.OpacityPercent = 100;
+                        }
+                    });
                 });
                 tbSurfaceSeg.Name = "TaskbarSurfaceModeSegments";
                 rows.Add(CreateSettingRow("外观融合模式", "自动融合实时贴合任务栏主题色与明暗，全透明隐藏底板，纯平卡片可自定义不透明度", tbSurfaceSeg, true));
@@ -6617,7 +6645,15 @@ namespace AtkBatteryTray {
                 if (tbSurface == "card") {
                     int tbOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(tb.OpacityPercent);
                     var tbOpSeg = CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, tbOpIdx, delegate(int idx) {
-                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OpacityPercent = DesktopWidgetGeometry.BackgroundOpacitySteps[idx]; }, refreshPreview);
+                        int nextPct = DesktopWidgetGeometry.BackgroundOpacitySteps[idx];
+                        if (nextPct <= 0) {
+                            UpdatePreference(delegate(AudioBindings p) {
+                                p.TaskbarOverlay.OpacityPercent = 0;
+                                p.TaskbarOverlay.SurfaceMode = "transparent";
+                            });
+                        } else {
+                            UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OpacityPercent = nextPct; }, refreshPreview);
+                        }
                     });
                     tbOpSeg.Name = "TaskbarOpacitySegments";
                     rows.Add(CreateSettingRow("卡片不透明度", "调节纯平卡片底板的不透明度，上方实时预览", tbOpSeg, true));
@@ -6629,7 +6665,12 @@ namespace AtkBatteryTray {
                     dark ? Color.FromArgb(35, 37, 43) : Color.FromArgb(255, 255, 255),
                     dark ? Color.FromArgb(243, 244, 246) : Color.FromArgb(20, 23, 31),
                     delegate(string hex) {
-                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.CustomBackgroundColor = hex; }, refreshPreview);
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                            p.TaskbarOverlay.CustomBackgroundColor = hex;
+                            if (!String.IsNullOrEmpty(hex) && p.TaskbarOverlay.OpacityPercent <= 0) {
+                                p.TaskbarOverlay.OpacityPercent = 100;
+                            }
+                        }, refreshPreview);
                     },
                     delegate(string hex) {
                         UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.CustomTextColor = hex; }, refreshPreview);
@@ -8766,6 +8807,7 @@ namespace AtkBatteryTray {
                 EnsureSearchOutsideFilter(false);
                 if (searchMotionHandle != null) { SharedMotionDriver.Unsubscribe(searchMotionHandle); searchMotionHandle = null; }
                 StopHotkeyCapture(false);
+                noticeTimer.Stop();
                 noticeTimer.Dispose();
                 ClearPickerMenu();
                 pickerMenu.Dispose();
