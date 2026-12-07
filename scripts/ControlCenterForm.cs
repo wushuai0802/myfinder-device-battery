@@ -56,7 +56,7 @@ namespace AtkBatteryTray {
         }
 
         internal static string SymbolForKind(string kind) {
-            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad" || kind == "earbuds" || kind == "phone") return kind;
+            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad") return kind;
             return "power";
         }
 
@@ -161,17 +161,10 @@ namespace AtkBatteryTray {
         internal bool PinnedTray;
         internal bool CanStopFamily;
         internal bool HasWritableDpi;
-        internal bool CanEditDpiValue;
-        internal int DpiMin = 100;
-        internal int DpiMax = 20000;
-        internal int DpiStep = 50;
         internal int[] DpiStages;
-        internal int[] HardwareDpiStages;
-        internal bool HasCustomDpiStages;
         internal int ActiveDpiIndex;
         internal int? CurrentDpi;
         internal string DpiTargetToken;
-        internal WirelessBudsInfo Buds;
         internal bool IsNativeMouse;
         internal bool IsNativeHeadset;
         internal bool IsAudioOnly;
@@ -201,10 +194,9 @@ namespace AtkBatteryTray {
             new ControlCenterSearchSettingItem { Title = "低电量提醒与阈值", Subtitle = "提醒 · 电量低于阈值时气泡/弹窗提示", Keywords = "低电量 提醒 阈值 通知 弹窗 充满提醒 low battery notify alert tx", Page = ControlCenterPage.Reminders },
             new ControlCenterSearchSettingItem { Title = "全屏游戏免打扰 / 暂停轮询", Subtitle = "提醒 · 全屏游戏或观影时自动静默省电", Keywords = "全屏 游戏 免打扰 暂停轮询 省电 fullscreen game pause qp", Page = ControlCenterPage.Reminders },
             new ControlCenterSearchSettingItem { Title = "音频输出与麦克风快捷键", Subtitle = "设置 · 扬声器/耳机切换与麦克风静音热键", Keywords = "音频 扬声器 耳机 麦克风 静音 快捷键 热键 混音 audio speaker mic hotkey yp", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "应用独立输出路由", Subtitle = "设置 · 为游戏、音乐等程序分别指定耳机或扬声器输出", Keywords = "分应用 独立输出 路由 游戏 耳机 听歌 音响 混音 app route audio output ly", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换与自定义档位", Subtitle = "设置 / 设备 · 自定义 1–6 个快捷 DPI 档位与实时同步", Keywords = "dpi 灵敏度 档位 鼠标切换 自定义 3档 数量 同步 custom stages", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换", Subtitle = "设置 · 在托盘和小组件直接切换鼠标 DPI", Keywords = "dpi 灵敏度 档位 鼠标切换", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "记住上次电量与刷新频率", Subtitle = "设置 · 休眠缓存显示与后台轮询秒数", Keywords = "记住 缓存 休眠 离线 刷新 轮询 间隔 cache remember interval", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "检查更新与包含测试版更新", Subtitle = "设置 · 在线检查更新、开启包含测试版更新与网盘下载", Keywords = "更新 版本 测试版 beta 包含测试版更新 提醒测试版更新 检查更新 正式版 网盘 夸克 百度 uc update download gx", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "检查更新与网盘下载", Subtitle = "设置 · GitHub 更新通道与 UC/夸克/百度网盘", Keywords = "更新 版本 测试版 beta 正式版 网盘 夸克 百度 uc update download gx", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "托盘弹窗布局与字号", Subtitle = "外观 · 紧凑/网格布局与大字号辅助模式", Keywords = "布局 紧凑 网格 列表 字号 大字体 layout grid font", Page = ControlCenterPage.Appearance },
             new ControlCenterSearchSettingItem { Title = "设备总览与电量续航趋势", Subtitle = "设备 · 24 小时 / 7 天曲线与设备改名", Keywords = "设备 电量 趋势 续航 改名 名称 鼠标 键盘 耳机 手柄 device sb", Page = ControlCenterPage.Devices },
             new ControlCenterSearchSettingItem { Title = "诊断日志与外设适配资料导出", Subtitle = "诊断与反馈 · 脱敏 HID 报告与读取器健康状态", Keywords = "诊断 日志 导出 hid 适配资料 读取器 diagnostics zd", Page = ControlCenterPage.Diagnostics },
@@ -1036,28 +1028,14 @@ namespace AtkBatteryTray {
             AccessibleRole = AccessibleRole.List;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            items.Add(new RailItem { Page = ControlCenterPage.Devices, Label = Localization.T("nav.devices", "设备"), Icon = "devices", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Appearance, Label = Localization.T("nav.appearance", "外观"), Icon = "look", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Placement, Label = Localization.T("nav.placement", "显示位置"), Icon = "place", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.DesktopPlugins, Label = Localization.T("nav.plugins", "桌面插件"), Icon = "plugins", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Reminders, Label = Localization.T("nav.alerts", "提醒"), Icon = "remind", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Diagnostics, Label = Localization.T("nav.diagnostics", "诊断与反馈"), Icon = "diag", Bottom = true });
-            items.Add(new RailItem { Page = ControlCenterPage.Settings, Label = Localization.T("nav.settings", "设置"), Icon = "settings", Bottom = true });
+            items.Add(new RailItem { Page = ControlCenterPage.Devices, Label = "设备", Icon = "devices", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Appearance, Label = "外观", Icon = "look", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Placement, Label = "显示位置", Icon = "place", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.DesktopPlugins, Label = "桌面插件", Icon = "plugins", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Reminders, Label = "提醒", Icon = "remind", Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Diagnostics, Label = "诊断与反馈", Icon = "diag", Bottom = true });
+            items.Add(new RailItem { Page = ControlCenterPage.Settings, Label = "设置", Icon = "settings", Bottom = true });
             BackColor = palette.RailBackground;
-        }
-
-        internal void RefreshLocalizedLabels() {
-            for (int i = 0; i < items.Count; i++) {
-                var it = items[i];
-                if (it.Page == ControlCenterPage.Devices) it.Label = Localization.T("nav.devices", "设备");
-                else if (it.Page == ControlCenterPage.Appearance) it.Label = Localization.T("nav.appearance", "外观");
-                else if (it.Page == ControlCenterPage.Placement) it.Label = Localization.T("nav.placement", "显示位置");
-                else if (it.Page == ControlCenterPage.DesktopPlugins) it.Label = Localization.T("nav.plugins", "桌面插件");
-                else if (it.Page == ControlCenterPage.Reminders) it.Label = Localization.T("nav.alerts", "提醒");
-                else if (it.Page == ControlCenterPage.Diagnostics) it.Label = Localization.T("nav.diagnostics", "诊断与反馈");
-                else if (it.Page == ControlCenterPage.Settings) it.Label = Localization.T("nav.settings", "设置");
-            }
-            Invalidate();
         }
 
         internal void ApplyDpi(float scale) {
@@ -1481,25 +1459,6 @@ namespace AtkBatteryTray {
             return new RectangleF(38f, 12f, Math.Max(40f, lw - 50f), Math.Max(36f, lh - 34f));
         }
 
-        internal static List<List<int>> SplitSegmentIndices(IList<BatteryHistoryPoint> src, long gapBreakMs) {
-            var segments = new List<List<int>>();
-            if (src == null || src.Count == 0) return segments;
-            var curSeg = new List<int> { 0 };
-            for (int i = 1; i < src.Count; i++) {
-                bool breakHere = src[i] == null || src[i - 1] == null
-                    || src[i].IsSegmentStart
-                    || (src[i].TimestampMs - src[i - 1].TimestampMs) > gapBreakMs;
-                if (breakHere) {
-                    segments.Add(curSeg);
-                    curSeg = new List<int> { i };
-                } else {
-                    curSeg.Add(i);
-                }
-            }
-            segments.Add(curSeg);
-            return segments;
-        }
-
         PointF[] ComputePlotPoints(RectangleF plot) {
             int n = points.Count;
             if (n == 0) return new PointF[0];
@@ -1610,17 +1569,29 @@ namespace AtkBatteryTray {
                     CompactRenderer.DrawLabel(g, warningThreshold + "%", new RectangleF(plot.Right - 30f, ty - 13f, 28f, 12f), 8.5f, true, warnCol, StringAlignment.Far);
                 }
 
-                // 3. Contract C: split polyline strictly at IsSegmentStart (START) flags or offline gaps — NEVER draw lines across gaps.
-                var segIndices = SplitSegmentIndices(points, gapBreakMs);
+                // 3. Segment polyline by offline/sleep gaps (solid + gradient fill for continuous spans, faint dashed bridge across gaps)
+                var segments = new List<List<PointF>>();
+                var curSeg = new List<PointF> { coords[0] };
+                for (int i = 1; i < coords.Length; i++) {
+                    if (points[i].TimestampMs - points[i - 1].TimestampMs > gapBreakMs) {
+                        segments.Add(curSeg);
+                        curSeg = new List<PointF> { coords[i] };
+                    } else {
+                        curSeg.Add(coords[i]);
+                    }
+                }
+                segments.Add(curSeg);
 
                 using (var linePen = new Pen(stroke, 2f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
-                using (var startRingPen = new Pen(stroke, 1.5f))
-                using (var cardFill = new SolidBrush(palette.Card)) {
-                    for (int s = 0; s < segIndices.Count; s++) {
-                        var idxs = segIndices[s];
-                        if (idxs.Count >= 2) {
-                            var arr = new PointF[idxs.Count];
-                            for (int k = 0; k < idxs.Count; k++) arr[k] = coords[idxs[k]];
+                using (var gapPen = new Pen(VisualDesign.HighContrast ? palette.Border : Color.FromArgb(dark ? 88 : 96, muted), 1.2f) { DashStyle = DashStyle.Dash }) {
+                    for (int s = 0; s < segments.Count; s++) {
+                        var seg = segments[s];
+                        if (s > 0) {
+                            var prevSeg = segments[s - 1];
+                            g.DrawLine(gapPen, prevSeg[prevSeg.Count - 1], seg[0]);
+                        }
+                        if (seg.Count >= 2) {
+                            var arr = seg.ToArray();
                             if (!VisualDesign.HighContrast) {
                                 using (var area = new GraphicsPath()) {
                                     area.AddLines(arr);
@@ -1633,14 +1604,8 @@ namespace AtkBatteryTray {
                                 }
                             }
                             g.DrawLines(linePen, arr);
-                            if (s > 0 && points[idxs[0]].IsSegmentStart) {
-                                var sp = arr[0];
-                                g.FillEllipse(cardFill, sp.X - 2.6f, sp.Y - 2.6f, 5.2f, 5.2f);
-                                g.DrawEllipse(startRingPen, sp.X - 2.6f, sp.Y - 2.6f, 5.2f, 5.2f);
-                            }
-                        } else if (idxs.Count == 1) {
-                            var sp = coords[idxs[0]];
-                            using (var dot = new SolidBrush(stroke)) g.FillEllipse(dot, sp.X - 2.5f, sp.Y - 2.5f, 5f, 5f);
+                        } else if (seg.Count == 1) {
+                            using (var dot = new SolidBrush(stroke)) g.FillEllipse(dot, seg[0].X - 2.5f, seg[0].Y - 2.5f, 5f, 5f);
                         }
                     }
                 }
@@ -1921,7 +1886,7 @@ namespace AtkBatteryTray {
                     using (var tpen = new Pen(isCharging ? Color.FromArgb(dark ? 95 : 110, chargeCol) : Color.FromArgb(dark ? 45 : 35, palette.Border), 1f)) g.DrawPath(tpen, tp);
                 }
                 Color symCol = isCharging ? chargeCol : (isFresh && ThemePalette.IsLow(item.Battery, warningThreshold) ? ThemePalette.LevelColor(10, dark) : (isOffline ? Color.FromArgb(160, secondary) : palette.Foreground));
-                CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4.5f, iconBox.Y + 4.5f, 15f, 15f), symCol, isOffline);
+                CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4.5f, iconBox.Y + 4.5f, 15f, 15f), symCol);
                 CompactRenderer.DrawLabel(g, item.Name, new RectangleF(iconBox.Right + 7f, titleY + 1f, Math.Max(40f, lw - iconBox.Right - 14f), 22f), 13.5f, true, isOffline ? secondary : palette.Foreground, StringAlignment.Near);
 
                 // Status pill / offline recency + MyFinder DPI badge
@@ -1971,13 +1936,27 @@ namespace AtkBatteryTray {
                         pts[i] = new PointF(sparkR.Left + fx * sparkR.Width, sparkR.Top + 2f + fy * (sparkR.Height - 4f));
                     }
                     const long SparkGapMs = 4L * 3600 * 1000;
-                    var segIdxs = ControlCenterHistoryChart.SplitSegmentIndices(sparkPoints, SparkGapMs);
-                    using (var spPen = new Pen(Color.FromArgb(isOffline ? 120 : 225, sparkCol), 1.8f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                        for (int s = 0; s < segIdxs.Count; s++) {
-                            var segIds = segIdxs[s];
-                            if (segIds.Count >= 2) {
-                                var arr = new PointF[segIds.Count];
-                                for (int k = 0; k < segIds.Count; k++) arr[k] = pts[segIds[k]];
+                    var segs = new List<List<PointF>>();
+                    var cur = new List<PointF> { pts[0] };
+                    for (int i = 1; i < pts.Length; i++) {
+                        if (sparkPoints[i].TimestampMs - sparkPoints[i - 1].TimestampMs > SparkGapMs) {
+                            segs.Add(cur);
+                            cur = new List<PointF> { pts[i] };
+                        } else {
+                            cur.Add(pts[i]);
+                        }
+                    }
+                    segs.Add(cur);
+                    using (var spPen = new Pen(Color.FromArgb(isOffline ? 120 : 225, sparkCol), 1.8f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                    using (var gapPen = new Pen(Color.FromArgb(dark ? 82 : 88, secondary), 1.1f) { DashStyle = DashStyle.Dash }) {
+                        for (int s = 0; s < segs.Count; s++) {
+                            var seg = segs[s];
+                            if (s > 0) {
+                                var prev = segs[s - 1];
+                                g.DrawLine(gapPen, prev[prev.Count - 1], seg[0]);
+                            }
+                            if (seg.Count >= 2) {
+                                var arr = seg.ToArray();
                                 if (!VisualDesign.HighContrast) {
                                     using (var area = new GraphicsPath()) {
                                         area.AddLines(arr);
@@ -1989,10 +1968,9 @@ namespace AtkBatteryTray {
                                     }
                                 }
                                 g.DrawLines(spPen, arr);
-                            } else if (segIds.Count == 1) {
-                                var p0 = pts[segIds[0]];
+                            } else if (seg.Count == 1) {
                                 using (var dot = new SolidBrush(Color.FromArgb(isOffline ? 120 : 225, sparkCol))) {
-                                    g.FillEllipse(dot, p0.X - 2f, p0.Y - 2f, 4f, 4f);
+                                    g.FillEllipse(dot, seg[0].X - 2f, seg[0].Y - 2f, 4f, 4f);
                                 }
                             }
                         }
@@ -2587,7 +2565,6 @@ namespace AtkBatteryTray {
             var pref = previewSettings ?? new AudioBindings();
             var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
             string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
-            string layoutMode = TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode);
             double nowMs = animClock.Elapsed.TotalMilliseconds;
             int maxDev = Math.Max(1, Math.Min(TaskbarOverlaySettings.MaxAllowedDevices, tb.MaxDevices));
             int step = animCycleIndex % 5;
@@ -2595,34 +2572,34 @@ namespace AtkBatteryTray {
 
             if (step == 0) {
                 var baseItems = BuildSampleTaskbarItems(maxDev, true, false, 65);
-                previewAnim.ResetImmediate(baseItems, style, tb.ShowIcons, layoutMode);
+                previewAnim.ResetImmediate(baseItems, style, tb.ShowIcons);
                 var chargeItems = BuildSampleTaskbarItems(maxDev, true, true, 65);
-                previewAnim.SyncItems(chargeItems, style, tb.ShowIcons, true, nowMs, null, layoutMode);
+                previewAnim.SyncItems(chargeItems, style, tb.ShowIcons, true, nowMs);
                 activeAnimCaption = "演示 · 插入充电";
             } else if (step == 1) {
                 int pairCount = Math.Max(2, maxDev);
                 var twoItems = BuildSampleTaskbarItems(pairCount, true, false, 88);
-                previewAnim.ResetImmediate(twoItems, style, tb.ShowIcons, layoutMode);
+                previewAnim.ResetImmediate(twoItems, style, tb.ShowIcons);
                 var oneItem = BuildSampleTaskbarItems(pairCount, false, false, 88);
-                previewAnim.SyncItems(oneItem, style, tb.ShowIcons, true, nowMs, null, layoutMode);
+                previewAnim.SyncItems(oneItem, style, tb.ShowIcons, true, nowMs);
                 activeAnimCaption = "演示 · 设备断开收起";
             } else if (step == 2) {
                 int pairCount = Math.Max(2, maxDev);
                 var oneItem = BuildSampleTaskbarItems(pairCount, false, false, 88);
-                previewAnim.ResetImmediate(oneItem, style, tb.ShowIcons, layoutMode);
+                previewAnim.ResetImmediate(oneItem, style, tb.ShowIcons);
                 var twoItems = BuildSampleTaskbarItems(pairCount, true, false, 88);
-                previewAnim.SyncItems(twoItems, style, tb.ShowIcons, true, nowMs, null, layoutMode);
+                previewAnim.SyncItems(twoItems, style, tb.ShowIcons, true, nowMs);
                 activeAnimCaption = "演示 · 外设重新连接";
             } else if (step == 3) {
                 var items = BuildSampleTaskbarItems(maxDev, true, false, 92);
-                previewAnim.ResetImmediate(items, style, tb.ShowIcons, layoutMode);
+                previewAnim.ResetImmediate(items, style, tb.ShowIcons);
                 previewAnim.TriggerEvent(MicroAnimEventType.FirstAdapt, "demo_mouse", nowMs);
                 activeAnimCaption = "演示 · 新设备首次适配";
             } else {
                 var chargingItems = BuildSampleTaskbarItems(maxDev, true, true, 99);
-                previewAnim.ResetImmediate(chargingItems, style, tb.ShowIcons, layoutMode);
+                previewAnim.ResetImmediate(chargingItems, style, tb.ShowIcons);
                 var fullItems = BuildSampleTaskbarItems(maxDev, true, true, 100);
-                previewAnim.SyncItems(fullItems, style, tb.ShowIcons, true, nowMs, null, layoutMode);
+                previewAnim.SyncItems(fullItems, style, tb.ShowIcons, true, nowMs);
                 activeAnimCaption = "演示 · 电量已充满";
             }
 
@@ -2633,7 +2610,7 @@ namespace AtkBatteryTray {
                 animTimer.Start();
             } else {
                 // Allow headless unit tests to advance a frame without a message loop.
-                previewAnim.Step(0.016f, nowMs + 16.0, style, tb.ShowIcons, out lastSpotP, out lastEventT, layoutMode);
+                previewAnim.Step(0.016f, nowMs + 16.0, style, tb.ShowIcons, out lastSpotP, out lastEventT);
             }
             Invalidate();
             return activeAnimCaption;
@@ -2645,11 +2622,10 @@ namespace AtkBatteryTray {
             int maxDev = Math.Max(1, Math.Min(TaskbarOverlaySettings.MaxAllowedDevices, tb.MaxDevices));
             var items = BuildSampleTaskbarItems(maxDev, true, false, 100, !tb.HideOfflineDevices);
             string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
-            string layoutMode = TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode);
             if (animate) {
-                previewAnim.SyncItems(items, style, tb.ShowIcons, true, animClock.Elapsed.TotalMilliseconds, null, layoutMode);
+                previewAnim.SyncItems(items, style, tb.ShowIcons, true, animClock.Elapsed.TotalMilliseconds);
             } else {
-                previewAnim.ResetImmediate(items, style, tb.ShowIcons, layoutMode);
+                previewAnim.ResetImmediate(items, style, tb.ShowIcons);
                 lastSpotP = 0f;
                 lastEventT = 0f;
             }
@@ -2663,11 +2639,10 @@ namespace AtkBatteryTray {
             var pref = previewSettings ?? new AudioBindings();
             var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
             string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
-            string layoutMode = TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode);
             double nowMs = animClock.Elapsed.TotalMilliseconds;
             float dt = (float)((nowMs - lastAnimMs) / 1000.0);
             lastAnimMs = nowMs;
-            previewAnim.Step(dt, nowMs, style, tb.ShowIcons, out lastSpotP, out lastEventT, layoutMode);
+            previewAnim.Step(dt, nowMs, style, tb.ShowIcons, out lastSpotP, out lastEventT);
             if (!previewAnim.IsAnimating) {
                 animTimer.Stop();
                 activeAnimCaption = null;
@@ -2855,10 +2830,7 @@ namespace AtkBatteryTray {
                         else if (edge == "top") { wx = (lw - drawW) * 0.5f; wy = 10f; }
                         else if (edge == "bottom") { wx = (lw - drawW) * 0.5f; wy = Math.Max(10f, desktopH - drawH - 8f); }
 
-                        bool previewWidgetDark = String.Equals(pref.Theme, "dark", StringComparison.OrdinalIgnoreCase)
-                            ? true
-                            : (String.Equals(pref.Theme, "light", StringComparison.OrdinalIgnoreCase) ? false : wallSample.IsDarkBackdrop);
-                        var dwPal = ThemePalette.Current(previewWidgetDark);
+                        var dwPal = ThemePalette.Current(wallSample.IsDarkBackdrop);
                         var dwState = g.Save();
                         g.TranslateTransform(wx, wy);
                         if (fitScale < 0.999f) g.ScaleTransform(fitScale, fitScale);
@@ -2867,7 +2839,7 @@ namespace AtkBatteryTray {
                             new SizeF(collapsed.Width, collapsed.Height),
                             entries,
                             dwPal,
-                            previewWidgetDark,
+                            wallSample.IsDarkBackdrop,
                             dwCfg,
                             false,
                             false,
@@ -2928,16 +2900,15 @@ namespace AtkBatteryTray {
                     if (selectedMode == 2) {
                         var tbCfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
                         string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
-                        string layoutMode = TaskbarOverlaySettings.NormalizeLayoutMode(tbCfg.LayoutMode);
                         string semMode = MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode);
                         string surfaceMode = BackdropColorSampler.NormalizeSurfaceMode(tbCfg.SurfaceMode);
-                        float pillW = Math.Max(layoutMode == "stacked" ? 48f : 74f, previewAnim.CurrentPillWidth);
+                        float pillW = Math.Max(74f, previewAnim.CurrentPillWidth);
                         float maxAvailW = Math.Max(90f, lw - 102f);
                         bool isLarge = String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(tbCfg.ScaleMode), "large", StringComparison.Ordinal);
                         float desiredScale = isLarge ? 1.18f : 1f;
                         float pillScale = Math.Min(desiredScale, maxAvailW / pillW);
                         float scaledW = pillW * pillScale;
-                        float pillH = layoutMode == "stacked" ? 30f : 28f;
+                        float pillH = 28f;
                         float pillX = lw - 86f - scaledW;
                         float pillY = lh - 20f - (pillH * pillScale) * 0.5f;
 
@@ -2957,8 +2928,7 @@ namespace AtkBatteryTray {
                             lastSpotP,
                             lastEventT,
                             tbCfg.CustomBackgroundColor,
-                            tbCfg.CustomTextColor,
-                            layoutMode);
+                            tbCfg.CustomTextColor);
                         g.Restore(pState);
                     } else if (selectedMode == 0) {
                         // 5. Tray icon live preview (Tab 0) adapting to simulated taskbar backdrop
@@ -4348,32 +4318,10 @@ namespace AtkBatteryTray {
                     sb.Append(ad.Id ?? "").Append(':').Append(ad.Name ?? "").Append(':').Append(ad.Flow).Append(':').Append(ad.FormFactor).Append(';');
                 }
             }
-            if (currentPage == ControlCenterPage.Settings) {
-                if (pref.AppAudioRoutes != null && pref.AppAudioRoutes.Count > 0) {
-                    var rKeys = new List<string>(pref.AppAudioRoutes.Keys);
-                    rKeys.Sort(StringComparer.OrdinalIgnoreCase);
-                    foreach (string rk in rKeys) sb.Append("ar:").Append(rk).Append('=').Append(pref.AppAudioRoutes[rk] ?? "").Append(';');
-                }
-                if (owner.Audio != null && owner.Audio.AppSessions != null) {
-                    sb.Append("asess:").Append(owner.Audio.AppSessionsLoaded).Append(':').Append(owner.Audio.AppSessions.Length).Append(':');
-                    foreach (var s in owner.Audio.AppSessions) {
-                        if (s == null) continue;
-                        sb.Append(s.Key ?? "").Append('=').Append(s.EndpointId ?? "").Append('/').Append(s.RoutedEndpointId ?? "").Append(';');
-                    }
-                }
-            }
-            if (pref.DeviceCustomDpiStages != null && pref.DeviceCustomDpiStages.Count > 0) {
-                var dKeys = new List<string>(pref.DeviceCustomDpiStages.Keys);
-                dKeys.Sort(StringComparer.OrdinalIgnoreCase);
-                foreach (string dk in dKeys) {
-                    int[] arr = pref.DeviceCustomDpiStages[dk];
-                    sb.Append("cdpi:").Append(dk).Append('=').Append(arr == null ? "" : String.Join(",", Array.ConvertAll(arr, delegate(int v) { return v.ToString(); }))).Append(';');
-                }
-            }
             sb.Append(pref.UpdateInstallDirectory ?? "").Append('|').Append(owner.IsStableInstalled).Append('|');
             if (pref.DesktopWidget != null) {
                 var w = pref.DesktopWidget;
-                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.HiddenStyle ?? "").Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|').Append(w.SurfaceMode ?? "").Append('|').Append(w.CustomBackgroundColor ?? "").Append('|').Append(w.CustomTextColor ?? "").Append('|');
+                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|').Append(w.SurfaceMode ?? "").Append('|').Append(w.CustomBackgroundColor ?? "").Append('|').Append(w.CustomTextColor ?? "").Append('|');
             }
             sb.Append(pref.LocalApi != null && pref.LocalApi.Enabled).Append('|').Append(owner.LocalApiRunning).Append('|').Append(owner.LocalApiPort).Append('|');
             if (currentPage == ControlCenterPage.DesktopPlugins) {
@@ -4383,16 +4331,7 @@ namespace AtkBatteryTray {
             }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
-            }
-            sb.Append(pref.SuggestDuplicateMerge).Append('|').Append(pref.ManualMergedPairs != null ? pref.ManualMergedPairs.Count : 0).Append('|').Append(pref.DismissedMergePromptKeys != null ? pref.DismissedMergePromptKeys.Count : 0).Append('|');
-            if (pref.GamepadVibrationAlert != null) {
-                var gv = pref.GamepadVibrationAlert;
-                sb.Append("gv:").Append(gv.Enabled).Append(':').Append(gv.PulseCount).Append(':').Append(gv.IntensityPercent).Append(':').Append(gv.DurationMs).Append('|');
-            }
-            if (pref.LowBatterySoundAlert != null) {
-                var ls = pref.LowBatterySoundAlert;
-                sb.Append("ls:").Append(ls.Enabled).Append(':').Append(ls.Mode ?? "").Append(':').Append(ls.CustomWavPath ?? "").Append(':').Append(ls.TriggerAtWarning).Append(':').Append(ls.TriggerAtCritical).Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
             }
             sb.Append(pref.PrimaryTrayGroupName ?? "").Append('|');
             sb.Append(pref.TaskbarOverlayStyle ?? "").Append('|').Append(pref.BatterySemanticColorMode ?? "").Append('|').Append(pref.EnableMicroAnimations).Append('|');
@@ -4528,23 +4467,11 @@ namespace AtkBatteryTray {
                         item.VerificationText += " · 硬件按档位/电压估算";
                     }
                     item.CanStopFamily = dev.CanDisable;
-                    item.Buds = dev.Buds;
                     if (pref.DpiControlEnabled && dev.Dpi != null && dev.Dpi.Supported && dev.Dpi.Stages != null && dev.Dpi.Stages.Length > 0) {
-                        int[] effectiveStages = WirelessLayout.EffectiveDpiStages(dev, pref);
-                        item.DpiStages = effectiveStages.Length > 0 ? effectiveStages : dev.Dpi.Stages;
-                        item.HardwareDpiStages = dev.Dpi.Stages;
-                        item.HasCustomDpiStages = WirelessLayout.HasCustomDpiStages(dev, pref);
+                        item.DpiStages = dev.Dpi.Stages;
                         item.CurrentDpi = dev.Dpi.Current;
-                        item.ActiveDpiIndex = item.HasCustomDpiStages
-                            ? (dev.Dpi.Current.HasValue ? Array.IndexOf(item.DpiStages, dev.Dpi.Current.Value) : -1)
-                            : (dev.Dpi.ActiveStageIndex.HasValue
-                                ? dev.Dpi.ActiveStageIndex.Value
-                                : (dev.Dpi.Current.HasValue ? Array.IndexOf(item.DpiStages, dev.Dpi.Current.Value) : -1));
+                        item.ActiveDpiIndex = dev.Dpi.Current.HasValue ? Array.IndexOf(dev.Dpi.Stages, dev.Dpi.Current.Value) : -1;
                         item.HasWritableDpi = owner.CanSetWirelessDpi(dev.Id, dev.Dpi.TargetToken);
-                        item.CanEditDpiValue = owner.CanEditWirelessDpiValue(dev.Id, dev.Dpi.TargetToken);
-                        item.DpiMin = dev.Dpi.EffectiveMinDpi;
-                        item.DpiMax = dev.Dpi.EffectiveMaxDpi;
-                        item.DpiStep = dev.Dpi.EffectiveStepDpi;
                         item.DpiTargetToken = dev.Dpi.TargetToken;
                     }
                 } else {
@@ -4899,7 +4826,7 @@ namespace AtkBatteryTray {
             return btn;
         }
 
-        bool UpdatePreference(Action<AudioBindings> mutate, bool refreshAudio = false, bool refreshTheme = false) {
+        void UpdatePreference(Action<AudioBindings> mutate, bool refreshAudio = false, bool refreshTheme = false) {
             var pref = DeviceSettings.Current;
             mutate(pref);
             try {
@@ -4907,10 +4834,8 @@ namespace AtkBatteryTray {
                 owner.ConfigurationChanged(refreshAudio);
                 if (refreshTheme) RefreshTheme();
                 else RebuildCurrentPage();
-                return true;
             } catch (Exception ex) {
                 ShowNotice("设置未保存：" + ex.Message);
-                return false;
             }
         }
 
@@ -5006,61 +4931,6 @@ namespace AtkBatteryTray {
                 return root;
             }
 
-            var liveLayoutForMerge = WirelessLayout.Build(owner, 0, 100000, false);
-            var dupSuggestion = DeviceMergeHelper.FindDuplicateOnlinePair(liveLayoutForMerge.All, pref);
-            if (dupSuggestion != null) {
-                var mergeBanner = CreateCard(new Padding(14, 10, 14, 10));
-                mergeBanner.Name = "DuplicateMergeHintBanner";
-                mergeBanner.Dock = DockStyle.Top;
-                var mbTitle = new Label {
-                    Text = "检测到两个同名在线连接（" + dupSuggestion.PrimaryName + " / " + dupSuggestion.SecondaryName + "）",
-                    Font = boldFont,
-                    ForeColor = palette.Foreground,
-                    BackColor = palette.Card,
-                    Dock = DockStyle.Top,
-                    AutoSize = true
-                };
-                var mbSub = new Label {
-                    Text = "如果它们是同一台外设的 2.4G 与蓝牙双连接，可合并为一张卡片共用提醒与电量历史（随时可右键解除）。",
-                    Font = subFont,
-                    ForeColor = secondary,
-                    BackColor = palette.Card,
-                    Dock = DockStyle.Top,
-                    AutoSize = true,
-                    Padding = Sp(0, 3, 0, 6)
-                };
-                var mbActions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, BackColor = palette.Card, Margin = Padding.Empty };
-                var doMergeBtn = CreateActionButton("合并为同一设备", delegate {
-                    UpdatePreference(delegate(AudioBindings p) {
-                        DeviceMergeHelper.MergeDevices(p, dupSuggestion.PrimaryId, dupSuggestion.SecondaryId, dupSuggestion.PrimaryName, dupSuggestion.SecondaryName);
-                    });
-                    ShowNotice("已合并双连接为同一设备卡片");
-                }, true);
-                doMergeBtn.Name = "AcceptDuplicateMergeButton";
-                var skipMergeBtn = CreateActionButton("暂不合并", delegate {
-                    UpdatePreference(delegate(AudioBindings p) {
-                        DeviceMergeHelper.DismissPrompt(p, dupSuggestion.PromptKey);
-                    });
-                });
-                var muteMergeBtn = CreateActionButton("不再提示", delegate {
-                    UpdatePreference(delegate(AudioBindings p) {
-                        p.SuggestDuplicateMerge = false;
-                    });
-                    ShowNotice("已关闭同名双连接合并提示");
-                });
-                mbActions.Controls.Add(doMergeBtn);
-                mbActions.Controls.Add(skipMergeBtn);
-                mbActions.Controls.Add(muteMergeBtn);
-                mergeBanner.Controls.Add(mbActions);
-                mergeBanner.Controls.Add(mbSub);
-                mergeBanner.Controls.Add(mbTitle);
-                root.Controls.Add(mergeBanner);
-                root.Controls.SetChildIndex(mergeBanner, 0);
-                var mbSpacer = CreateSpacer(10);
-                root.Controls.Add(mbSpacer);
-                root.Controls.SetChildIndex(mbSpacer, 0);
-            }
-
             if (String.IsNullOrEmpty(selectedDeviceKey) || !items.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })) {
                 selectedDeviceKey = items[0].Key;
             }
@@ -5076,7 +4946,7 @@ namespace AtkBatteryTray {
                 if (it.Battery != null && it.Battery.Fresh) {
                     onlineCount++;
                     if (it.Battery.Charging) chargingCount++;
-                    else if (ThemePalette.IsLow(it.Battery, pref.EffectiveWarningThreshold(it.Key))) lowCount++;
+                    else if (ThemePalette.IsLow(it.Battery, EffectiveWarningThresholdFor(it, pref))) lowCount++;
                 }
             }
             var summaryParts = new List<string> { supported.Count + " 台设备" };
@@ -5146,7 +5016,7 @@ namespace AtkBatteryTray {
                     var spark = owner.GetDeviceHistory(it.Key, 24);
                     string eta = owner.EstimatedRemainingText(it.Key, it.Battery, false);
                     string muteLbl = owner.DeviceMuteLabel(it.Key);
-                    int devThresh = pref.EffectiveWarningThreshold(it.Key);
+                    int devThresh = EffectiveWarningThresholdFor(it, pref);
                     var cardCtrl = new ControlCenterOverviewCard(it, palette, dark, uiScale, devThresh, eta, muteLbl, spark, nowUtc,
                         delegate(ControlCenterDeviceItem clicked) {
                             selectedDeviceKey = clicked.Key;
@@ -5524,7 +5394,7 @@ namespace AtkBatteryTray {
                     float reasonW = Math.Min(76f, Math.Max(0f, lw - 48f));
                     float reasonX = lw - reasonW - 10f;
                     float nameW = Math.Max(0f, reasonX - 32f - 6f);
-                    CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(12f, (lh - 14f) / 2f, 14f, 14f), iconCol, false);
+                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(12f, (lh - 14f) / 2f, 14f, 14f), iconCol);
                     if (nameW > 4f) CompactRenderer.DrawLabel(g, item.Name, new RectangleF(32f, 0f, nameW, lh), 12f, isSelected, nameCol, StringAlignment.Near);
                     if (reasonW > 4f) CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(reasonX, 0f, reasonW, lh), 12f, false, reasonCol, StringAlignment.Far);
                 } finally { g.Restore(st); }
@@ -5608,10 +5478,10 @@ namespace AtkBatteryTray {
                     }
                     Color symColor = isCharging
                         ? chargeCol
-                        : (isFresh && ThemePalette.IsLow(item.Battery, DeviceSettings.Current.EffectiveWarningThreshold(item.Key))
+                        : (isFresh && ThemePalette.IsLow(item.Battery, EffectiveWarningThresholdFor(item, DeviceSettings.Current))
                             ? ThemePalette.LevelColor(10, dark)
                             : (isOffline ? Color.FromArgb(165, secondary) : (isSelected ? palette.Foreground : ThemePalette.Blend(secondary, palette.Foreground, 110))));
-                    CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor, isOffline);
+                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor);
 
                     Color nameCol = isOffline && !isSelected ? ThemePalette.Blend(palette.Foreground, secondary, 130) : palette.Foreground;
                     CompactRenderer.DrawLabel(g, item.Name, new RectangleF(58, 12, 148, 20), 13.5f, true, nameCol, StringAlignment.Near);
@@ -5720,84 +5590,6 @@ namespace AtkBatteryTray {
                 }
             }
 
-            if (item.Capability == DeviceBatteryCapability.Supported) {
-                pickerMenu.Items.Add(new ToolStripSeparator());
-                var prefNow = DeviceSettings.Current;
-                bool isMergedPrimary;
-                var existingPair = DeviceMergeHelper.FindPairFor(prefNow, item.Key, out isMergedPrimary);
-                if (existingPair != null) {
-                    string partnerLabel = isMergedPrimary
-                        ? (String.IsNullOrWhiteSpace(existingPair.SecondaryName) ? existingPair.SecondaryId : existingPair.SecondaryName)
-                        : (String.IsNullOrWhiteSpace(existingPair.PrimaryName) ? existingPair.PrimaryId : existingPair.PrimaryName);
-                    var unmergeItem = new ToolStripMenuItem("解除双连接合并（" + partnerLabel + "）");
-                    unmergeItem.Click += delegate {
-                        UpdatePreference(delegate(AudioBindings p) { DeviceMergeHelper.UnmergeDevice(p, item.Key); });
-                        ShowNotice("已解除「" + item.Name + "」的双连接合并，历史曲线与卡片已分别恢复");
-                    };
-                    pickerMenu.Items.Add(unmergeItem);
-                } else {
-                    var mergeMenu = new ToolStripMenuItem("与另一连接合并");
-                    var cands = owner.KnownMergeCandidates(item.Key);
-                    if (cands.Count == 0) {
-                        var noneItem = new ToolStripMenuItem("暂无可合并的其他连接") { Enabled = false };
-                        mergeMenu.DropDownItems.Add(noneItem);
-                    } else {
-                        for (int ci = 0; ci < cands.Count; ci++) {
-                            var cand = cands[ci];
-                            string candLabel = cand.Name + "（" + cand.Transport + (cand.Online ? "" : " · 当前离线") + "）";
-                            var mi = new ToolStripMenuItem(candLabel);
-                            mi.Click += delegate {
-                                UpdatePreference(delegate(AudioBindings p) {
-                                    DeviceMergeHelper.MergeDevices(p, item.Key, cand.DeviceId, item.Name, cand.Name);
-                                });
-                                ShowNotice("已将「" + item.Name + "」与「" + cand.Name + "」合并为同一设备");
-                            };
-                            mergeMenu.DropDownItems.Add(mi);
-                        }
-                    }
-                    pickerMenu.Items.Add(mergeMenu);
-                }
-            }
-
-            pickerMenu.Items.Add(new ToolStripSeparator());
-            string existingCustomIcon = DeviceSettings.Current.CustomIconForDevice(item.Key);
-            var pickIconItem = new ToolStripMenuItem(Localization.T("menu.custom_icon.pick", "自定义图标 (.ico / .png)…"));
-            pickIconItem.Click += delegate {
-                using (var dlg = new OpenFileDialog()) {
-                    dlg.Title = Localization.T("icon.dialog.title", "选择设备自定义图标（.ico 或 .png）");
-                    dlg.Filter = Localization.T("icon.dialog.filter", "图标与图片 (*.ico;*.png)|*.ico;*.png");
-                    dlg.CheckFileExists = true;
-                    dlg.Multiselect = false;
-                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                    string managedPath, iconErr;
-                    if (!CustomDeviceIconStore.ImportIconForDevice(item.Key, dlg.FileName, out managedPath, out iconErr)) {
-                        ShowNotice(iconErr ?? Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效"));
-                        return;
-                    }
-                    string prevIcon = DeviceSettings.Current.CustomIconForDevice(item.Key);
-                    if (UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomIcon(item.Key, managedPath); })) {
-                        if (!String.IsNullOrEmpty(prevIcon) && !String.Equals(prevIcon, managedPath, StringComparison.OrdinalIgnoreCase)) {
-                            CustomDeviceIconStore.DeleteManagedIconIfUnreferenced(prevIcon, DeviceSettings.Current);
-                        }
-                        ShowNotice(Localization.Format("menu.custom_icon.applied", "已为「{0}」设置自定义图标", item.Name));
-                    } else {
-                        CustomDeviceIconStore.DeleteManagedIconIfUnreferenced(managedPath, DeviceSettings.Current);
-                    }
-                }
-            };
-            pickerMenu.Items.Add(pickIconItem);
-            if (!String.IsNullOrEmpty(existingCustomIcon)) {
-                var resetIconItem = new ToolStripMenuItem(Localization.T("menu.custom_icon.reset", "恢复默认图标"));
-                resetIconItem.Click += delegate {
-                    CustomDeviceIconStore.InvalidatePath(existingCustomIcon);
-                    if (UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomIcon(item.Key, null); })) {
-                        CustomDeviceIconStore.DeleteManagedIconIfUnreferenced(existingCustomIcon, DeviceSettings.Current);
-                        ShowNotice(Localization.Format("menu.custom_icon.reset_done", "已恢复「{0}」的默认图标", item.Name));
-                    }
-                };
-                pickerMenu.Items.Add(resetIconItem);
-            }
-
             if (item.CanPinTray || item.CanHide) pickerMenu.Items.Add(new ToolStripSeparator());
             if (item.CanPinTray) {
                 var pinItem = new ToolStripMenuItem(item.PinnedTray ? "取消固定为托盘图标" : "设为托盘主图标");
@@ -5823,10 +5615,20 @@ namespace AtkBatteryTray {
             pickerMenu.Show(anchor, location);
         }
 
+        static int EffectiveWarningThresholdFor(ControlCenterDeviceItem item, AudioBindings pref) {
+            if (item == null || pref == null) return pref == null ? 20 : pref.EffectiveWarningThreshold(null);
+            int threshold = pref.EffectiveWarningThreshold(item.Key);
+            string name = item.Card != null && item.Card.Device != null ? (item.Card.Device.Name ?? "") : (item.Name ?? "");
+            bool coarseGamepad = item.Kind == "gamepad" && ((item.Battery != null && item.Battery.Approximate)
+                || name.IndexOf("战斧", StringComparison.OrdinalIgnoreCase) >= 0
+                || name.IndexOf("ATK", StringComparison.OrdinalIgnoreCase) >= 0);
+            return coarseGamepad ? Math.Max(34, threshold) : threshold;
+        }
+
         Control BuildDeviceDetailCard(ControlCenterDeviceItem item) {
             var card = CreateCard(new Padding(16, 16, 16, 14));
             var pref = DeviceSettings.Current;
-            int effectiveThresh = pref.EffectiveWarningThreshold(item.Key);
+            int effectiveThresh = EffectiveWarningThresholdFor(item, pref);
             bool isFresh = item.Battery != null && item.Battery.Fresh;
             bool isCharging = isFresh && item.Battery.Charging;
             bool isLow = isFresh && !isCharging && ThemePalette.IsLow(item.Battery, effectiveThresh);
@@ -5910,9 +5712,6 @@ namespace AtkBatteryTray {
             layoutHero();
 
             var rows = new List<Control>();
-            if (item.Buds != null && item.Buds.HasAnyReading) {
-                rows.Add(CreateTwsBudsSection(item.Buds));
-            }
             if (item.Capability == DeviceBatteryCapability.Supported) {
                 rows.Add(CreateBatteryHistorySection(item, estimate, effectiveThresh));
             }
@@ -5950,53 +5749,7 @@ namespace AtkBatteryTray {
                     else owner.SelectWirelessDpi(item.Key, item.DpiTargetToken, item.DpiStages[idx]);
                     ShowNotice("已请求切换 DPI 至 " + item.DpiStages[idx]);
                 });
-                Control dpiRightCtrl = dpiCtrl;
-                string livePrefix = item.CurrentDpi.HasValue ? ("当前 " + item.CurrentDpi.Value + " DPI · ") : "";
-                string customSuffix = item.HasCustomDpiStages ? ("（已自定义 " + item.DpiStages.Length + " 档）") : "";
-                string dpiHint = livePrefix + (item.CanEditDpiValue
-                    ? "点击切档，支持自定义 1–6 个快捷档位或「改值」(" + item.DpiMin + "–" + item.DpiMax + ")" + customSuffix
-                    : (item.HasWritableDpi ? "点击切换档位；可自定义展示档位数量" + customSuffix : "当前仅支持读取 DPI" + customSuffix));
-                if (!item.IsNativeMouse) {
-                    var wrap = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty };
-                    wrap.Controls.Add(dpiCtrl);
-                    var customBtn = CreateActionButton("自定义档位", delegate {
-                        using (var dlg = new CustomDpiStagesDialog(item.Name, item.DpiStages, item.HardwareDpiStages ?? item.DpiStages, item.CanEditDpiValue, item.DpiMin, item.DpiMax, item.DpiStep)) {
-                            if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                            int[] nextStages = dlg.ResetRequested ? null : dlg.ResultStages;
-                            if (UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomDpiStages(item.Key, nextStages); })) {
-                                ShowNotice(nextStages == null ? "已恢复设备默认 DPI 档位" : ("已保存 " + nextStages.Length + " 个自定义 DPI 档位"));
-                            }
-                        }
-                    });
-                    customBtn.Name = "CustomizeDpiStagesButton";
-                    customBtn.Margin = Sp(6, 0, 0, 0);
-                    wrap.Controls.Add(customBtn);
-                    if (item.CanEditDpiValue) {
-                        var editBtn = CreateActionButton("改值", delegate {
-                            var anchor = dpiCtrl.RectangleToScreen(dpiCtrl.ClientRectangle);
-                            int curVal = item.CurrentDpi ?? item.DpiStages[Math.Max(0, item.ActiveDpiIndex)];
-                            int hwIdx = item.HardwareDpiStages != null ? Array.IndexOf(item.HardwareDpiStages, curVal) : -1;
-                            int? stageIdx = hwIdx >= 0 ? (int?)hwIdx : null;
-                            var pop = new InlineDpiEditPopup(anchor, curVal, item.DpiMin, item.DpiMax, item.DpiStep, dark, uiScale, delegate(int val, bool snapped) {
-                                owner.EditWirelessDpiValue(item.Key, item.DpiTargetToken, val, stageIdx);
-                                ShowNotice(snapped ? ("已对齐并请求设置 DPI 至 " + val) : ("已请求设置 DPI 至 " + val));
-                            }, null);
-                            pop.Show(this);
-                        });
-                        editBtn.Name = "EditCustomDpiButton";
-                        editBtn.Margin = Sp(6, 0, 0, 0);
-                        wrap.Controls.Add(editBtn);
-                    }
-                    var syncDpiBtn = CreateActionButton("同步", delegate {
-                        owner.RefreshWireless(item.Key);
-                        ShowNotice("正在同步当前鼠标 DPI…");
-                    });
-                    syncDpiBtn.Name = "SyncMouseDpiButton";
-                    syncDpiBtn.Margin = Sp(6, 0, 0, 0);
-                    wrap.Controls.Add(syncDpiBtn);
-                    dpiRightCtrl = wrap;
-                }
-                rows.Add(CreateSettingRow("DPI 档位", dpiHint, dpiRightCtrl, true, false, 96));
+                rows.Add(CreateSettingRow("DPI 档位", item.HasWritableDpi ? "点击切换板载档位" : "当前仅支持读取 DPI", dpiCtrl, true, false, 96));
             }
 
             if (item.CanHide) {
@@ -6067,18 +5820,20 @@ namespace AtkBatteryTray {
                 int overrideVal = 0;
                 string normKey = AudioBindings.NormalizeDevicePreferenceKey(item.Key);
                 bool hasOverride = normKey != null && pref.DeviceThresholds != null && pref.DeviceThresholds.TryGetValue(normKey, out overrideVal);
-                int thSel = !hasOverride ? 0 : (overrideVal == 10 ? 1 : overrideVal == 15 ? 2 : overrideVal == 20 ? 3 : 4);
-                var devThSeg = CreateSegmentedChoices(new[] { "跟随全局", "10%", "15%", "20%", "30%" }, thSel, delegate(int idx) {
+                int thSel = !hasOverride ? 0 : (overrideVal == 10 ? 1 : overrideVal == 15 ? 2 : overrideVal == 20 ? 3 : overrideVal == 30 ? 4 : 5);
+                var devThSeg = CreateSegmentedChoices(new[] { "跟随全局", "10%", "15%", "20%", "30%", "34%" }, thSel, delegate(int idx) {
                     UpdatePreference(delegate(AudioBindings p) {
-                        p.SetDeviceWarningThreshold(item.Key, idx == 0 ? (int?)null : (idx == 1 ? 10 : idx == 2 ? 15 : idx == 3 ? 20 : 30));
+                        p.SetDeviceWarningThreshold(item.Key, idx == 0 ? (int?)null : (idx == 1 ? 10 : idx == 2 ? 15 : idx == 3 ? 20 : idx == 4 ? 30 : 34));
                     });
                 });
                 devThSeg.Name = "DeviceThresholdSegments";
-                string threshDesc = hasOverride ? "已单独覆盖阈值" : "跟随全局（" + pref.WarningThreshold + "%）";
+
+                string threshDesc = hasOverride ? "已单独覆盖阈值（" + overrideVal + "%）" : "跟随全局（" + EffectiveWarningThresholdFor(item, pref) + "%）";
                 if (item.Battery != null && item.Battery.SystemProvided) {
                     threshDesc += " · Windows 系统缓存电量暂不触发低电弹窗以防误报";
                 }
                 rows.Add(CreateSettingRow("低电量提醒阈值", threshDesc, devThSeg, true, false, 110));
+
 
                 string muteLbl = owner.DeviceMuteLabel(item.Key);
                 Control muteCtrl;
@@ -6143,55 +5898,6 @@ namespace AtkBatteryTray {
             return card;
         }
 
-        Control CreateTwsBudsSection(WirelessBudsInfo buds) {
-            var panel = new TableLayoutPanel {
-                Name = "TwsBudsTriplePanel",
-                Dock = DockStyle.Top,
-                ColumnCount = 3,
-                RowCount = 1,
-                Height = S(78),
-                BackColor = palette.Card,
-                Padding = Sp(0, 8, 0, 8),
-                Margin = Padding.Empty
-            };
-            for (int c = 0; c < 3; c++) panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.333f));
-            panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            Func<string, int?, bool, bool, Control> makeTile = delegate(string label, int? pct, bool chg, bool inCase) {
-                var tile = new Panel { Dock = DockStyle.Fill, BackColor = palette.RaisedSurface, Margin = Sp(4, 0, 4, 0) };
-                tile.Paint += delegate(object sender, PaintEventArgs e) {
-                    var g = e.Graphics;
-                    g.Clear(palette.Card);
-                    float sc = uiScale;
-                    var st = g.Save();
-                    g.ScaleTransform(sc, sc);
-                    try {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                        float lw = tile.Width / sc, lh = tile.Height / sc;
-                        var rect = new RectangleF(0.5f, 0.5f, Math.Max(10f, lw - 1f), Math.Max(10f, lh - 1f));
-                        CompactRenderer.Fill(g, rect, palette.RaisedSurface, 8f);
-                        bool dimmed = !pct.HasValue || inCase;
-                        Color fgCol = dimmed ? secondary : palette.Foreground;
-                        Color accentCol = !pct.HasValue ? palette.Muted : (chg ? ThemePalette.LevelColor(100, dark) : (inCase ? secondary : ThemePalette.LevelColor(pct, dark)));
-                        string stateTag = chg ? " ⚡充电" : (inCase ? " · 入盒" : (!pct.HasValue ? " · 离线" : ""));
-                        CompactRenderer.DrawLabel(g, label + stateTag, new RectangleF(8f, 6f, lw - 16f, 16f), 11f, false, dimmed ? secondary : palette.Muted, StringAlignment.Near);
-                        CompactRenderer.DrawLabel(g, pct.HasValue ? (pct.Value + "%") : "--", new RectangleF(8f, 22f, lw - 16f, 24f), 17f, true, fgCol, StringAlignment.Near);
-                        var bar = new RectangleF(8f, lh - 10f, Math.Max(12f, lw - 16f), 3.5f);
-                        CompactRenderer.Fill(g, bar, palette.Track, 1.75f);
-                        if (pct.HasValue && pct.Value > 0) {
-                            float fw = bar.Width * Math.Max(0, Math.Min(100, pct.Value)) / 100f;
-                            if (fw > 1f) CompactRenderer.Fill(g, new RectangleF(bar.X, bar.Y, fw, bar.Height), accentCol, 1.75f);
-                        }
-                    } finally { g.Restore(st); }
-                };
-                return tile;
-            };
-            panel.Controls.Add(makeTile("左耳 L", buds.Left, buds.LeftCharging, buds.LeftInCase), 0, 0);
-            panel.Controls.Add(makeTile("右耳 R", buds.Right, buds.RightCharging, buds.RightInCase), 1, 0);
-            panel.Controls.Add(makeTile("充电盒", buds.Case, buds.CaseCharging, false), 2, 0);
-            return panel;
-        }
-
         Control CreateBatteryHistorySection(ControlCenterDeviceItem item, BatteryRuntimeSummary estimate, int warningThreshold) {
             float secScale = uiScale;
             var section = new Panel {
@@ -6244,8 +5950,8 @@ namespace AtkBatteryTray {
             head.Resize += delegate { placeHead(); };
             placeHead();
 
-            string remVal = isCharging ? "充电中" : (estimate.EstimatedHoursLeft.HasValue ? BatteryEstimate.FormatRemaining(estimate.EstimatedHoursLeft, false, item.Battery != null ? item.Battery.Percent : (int?)null) : "样本收集中");
-            string rateVal = estimate.DrainPerHour.HasValue ? BatteryEstimate.FormatDrainRate(estimate.DrainPerHour) : "样本收集中";
+            string remVal = isCharging ? "充电中" : (estimate.EstimatedHoursLeft.HasValue ? BatteryEstimate.FormatRemaining(estimate.EstimatedHoursLeft, false, item.Battery != null ? item.Battery.Percent : (int?)null) : "积累中");
+            string rateVal = estimate.DrainPerHour.HasValue ? BatteryEstimate.FormatDrainRate(estimate.DrainPerHour) : "积累中";
             string chgVal = estimate.LastChargedUtc.HasValue ? BatteryEstimate.FormatTimeAgo(estimate.LastChargedUtc.Value, nowUtc) : "暂无";
             var statsLbl = new Label {
                 Name = "DeviceBatteryHistoryStats",
@@ -6483,13 +6189,7 @@ namespace AtkBatteryTray {
                 string dwSurface = BackdropColorSampler.NormalizeSurfaceMode(w.SurfaceMode);
                 int dwSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, dwSurface));
                 var dwSurfaceSeg = CreateSegmentedChoices(surfaceLabels, dwSurfaceIdx, delegate(int idx) {
-                    string nextSurface = surfaceKeys[idx];
-                    UpdatePreference(delegate(AudioBindings p) {
-                        p.DesktopWidget.SurfaceMode = nextSurface;
-                        if (nextSurface != "transparent" && p.DesktopWidget.BackgroundOpacityPercent <= 0) {
-                            p.DesktopWidget.BackgroundOpacityPercent = 100;
-                        }
-                    });
+                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.SurfaceMode = surfaceKeys[idx]; });
                 });
                 dwSurfaceSeg.Name = "WidgetSurfaceModeSegments";
                 rows.Add(CreateSettingRow("外观融合模式", "自动融合根据背后壁纸明暗自适应文字与轻柔底板，花纹壁纸下自动加保护幕", dwSurfaceSeg, true));
@@ -6497,15 +6197,7 @@ namespace AtkBatteryTray {
                 if (dwSurface != "transparent") {
                     int bgOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(w.BackgroundOpacityPercent);
                     var bgOpRow = CreateSettingRow("背景不透明度", "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
-                        int nextPct = DesktopWidgetGeometry.BackgroundOpacitySteps[idx];
-                        UpdatePreference(delegate(AudioBindings p) {
-                            p.DesktopWidget.BackgroundOpacityPercent = nextPct;
-                            if (nextPct <= 0) {
-                                p.DesktopWidget.SurfaceMode = "transparent";
-                            } else if (BackdropColorSampler.NormalizeSurfaceMode(p.DesktopWidget.SurfaceMode) == "transparent") {
-                                p.DesktopWidget.SurfaceMode = "card";
-                            }
-                        });
+                        UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.BackgroundOpacityPercent = DesktopWidgetGeometry.BackgroundOpacitySteps[idx]; });
                     }), true);
                     bgOpRow.Name = "WidgetBackgroundOpacityRow";
                     rows.Add(bgOpRow);
@@ -6526,12 +6218,7 @@ namespace AtkBatteryTray {
                     dark ? Color.FromArgb(27, 29, 34) : Color.FromArgb(255, 255, 255),
                     dark ? Color.FromArgb(248, 250, 252) : Color.FromArgb(20, 24, 32),
                     delegate(string hex) {
-                        UpdatePreferenceInPlace(delegate(AudioBindings p) {
-                            p.DesktopWidget.CustomBackgroundColor = hex;
-                            if (!String.IsNullOrEmpty(hex) && p.DesktopWidget.BackgroundOpacityPercent <= 0) {
-                                p.DesktopWidget.BackgroundOpacityPercent = 100;
-                            }
-                        }, refreshPreview);
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.CustomBackgroundColor = hex; }, refreshPreview);
                     },
                     delegate(string hex) {
                         UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.CustomTextColor = hex; }, refreshPreview);
@@ -6631,13 +6318,7 @@ namespace AtkBatteryTray {
                 string tbSurface = BackdropColorSampler.NormalizeSurfaceMode(tb.SurfaceMode);
                 int tbSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, tbSurface));
                 var tbSurfaceSeg = CreateSegmentedChoices(surfaceLabels, tbSurfaceIdx, delegate(int idx) {
-                    string nextSurface = surfaceKeys[idx];
-                    UpdatePreference(delegate(AudioBindings p) {
-                        p.TaskbarOverlay.SurfaceMode = nextSurface;
-                        if (nextSurface != "transparent" && p.TaskbarOverlay.OpacityPercent <= 0) {
-                            p.TaskbarOverlay.OpacityPercent = 100;
-                        }
-                    });
+                    UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.SurfaceMode = surfaceKeys[idx]; });
                 });
                 tbSurfaceSeg.Name = "TaskbarSurfaceModeSegments";
                 rows.Add(CreateSettingRow("外观融合模式", "自动融合实时贴合任务栏主题色与明暗，全透明隐藏底板，纯平卡片可自定义不透明度", tbSurfaceSeg, true));
@@ -6645,15 +6326,7 @@ namespace AtkBatteryTray {
                 if (tbSurface == "card") {
                     int tbOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(tb.OpacityPercent);
                     var tbOpSeg = CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, tbOpIdx, delegate(int idx) {
-                        int nextPct = DesktopWidgetGeometry.BackgroundOpacitySteps[idx];
-                        if (nextPct <= 0) {
-                            UpdatePreference(delegate(AudioBindings p) {
-                                p.TaskbarOverlay.OpacityPercent = 0;
-                                p.TaskbarOverlay.SurfaceMode = "transparent";
-                            });
-                        } else {
-                            UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OpacityPercent = nextPct; }, refreshPreview);
-                        }
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OpacityPercent = DesktopWidgetGeometry.BackgroundOpacitySteps[idx]; }, refreshPreview);
                     });
                     tbOpSeg.Name = "TaskbarOpacitySegments";
                     rows.Add(CreateSettingRow("卡片不透明度", "调节纯平卡片底板的不透明度，上方实时预览", tbOpSeg, true));
@@ -6665,12 +6338,7 @@ namespace AtkBatteryTray {
                     dark ? Color.FromArgb(35, 37, 43) : Color.FromArgb(255, 255, 255),
                     dark ? Color.FromArgb(243, 244, 246) : Color.FromArgb(20, 23, 31),
                     delegate(string hex) {
-                        UpdatePreferenceInPlace(delegate(AudioBindings p) {
-                            p.TaskbarOverlay.CustomBackgroundColor = hex;
-                            if (!String.IsNullOrEmpty(hex) && p.TaskbarOverlay.OpacityPercent <= 0) {
-                                p.TaskbarOverlay.OpacityPercent = 100;
-                            }
-                        }, refreshPreview);
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.CustomBackgroundColor = hex; }, refreshPreview);
                     },
                     delegate(string hex) {
                         UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.CustomTextColor = hex; }, refreshPreview);
@@ -6710,29 +6378,6 @@ namespace AtkBatteryTray {
                 rows.Add(CreateSettingRow("显示样式", "水平任务栏横向排布，左/右侧边任务栏自动切换纵向紧凑排布", CreateSegmentedChoices(new[] { "图标 + 数字", "仅数字" }, tb.ShowIcons ? 0 : 1, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; }, refreshPreview);
                 }), true));
-
-                string[] tbLayoutKeys = { "standard", "stacked" };
-                int tbLayoutIdx = String.Equals(TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode), "stacked", StringComparison.Ordinal) ? 1 : 0;
-                var tbLayoutSeg = CreateSegmentedChoices(new[] { "标准横排", "上下窄版（省宽）" }, tbLayoutIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.LayoutMode = tbLayoutKeys[idx]; }, refreshPreview);
-                });
-                tbLayoutSeg.Name = "TaskbarLayoutModeSegments";
-                rows.Add(CreateSettingRow("排版密度", "上下窄版将图标置于百分比上方，横向宽度约减半，适合应用图标较多的任务栏", tbLayoutSeg, true));
-
-                var tbCrowdToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarCrowdFallbackToggle", Checked = tb.AutoCrowdFallback };
-                tbCrowdToggle.Toggled += delegate {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.AutoCrowdFallback = tbCrowdToggle.Checked; }, refreshPreview);
-                };
-                rows.Add(CreateSettingRow("拥挤自动分级退避", "任务栏空间紧张时自动从常规 → 上下窄版 → 极简微环 → 隐藏并回落托盘图标，空出后自动恢复", tbCrowdToggle, true));
-
-                string[] tbBudKeys = { "inline", "stacked", "lowest" };
-                string curBudMode = TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(tb.EarbudsDisplayMode);
-                int tbBudIdx = Math.Max(0, Array.IndexOf(tbBudKeys, curBudMode));
-                var tbBudSeg = CreateSegmentedChoices(new[] { "单行 L/R", "上下两行", "仅显较低值" }, tbBudIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.EarbudsDisplayMode = tbBudKeys[idx]; }, refreshPreview);
-                });
-                tbBudSeg.Name = "TaskbarEarbudsModeSegments";
-                rows.Add(CreateSettingRow("真无线双耳排版", "AirPods / TWS 双耳在任务栏的显示方式；入盒或离线单耳自动置灰", tbBudSeg, true));
 
                 string[] tbScaleKeys = { "standard", "large" };
                 int tbScaleIdx = String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(tb.ScaleMode), "large", StringComparison.Ordinal) ? 1 : 0;
@@ -6789,30 +6434,6 @@ namespace AtkBatteryTray {
                     });
                     tbMonSeg.Name = "TaskbarOverlayMonitorSegments";
                     rows.Add(CreateSettingRow("显示屏幕", monDesc, tbMonSeg, true));
-
-                    var tbMirrorToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarMirrorMonitorsToggle", Checked = tb.MirrorOtherMonitors };
-                    tbMirrorToggle.Toggled += delegate {
-                        UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.MirrorOtherMonitors = tbMirrorToggle.Checked; });
-                    };
-                    rows.Add(CreateSettingRow("镜像其他屏幕", "关闭后可在多块屏幕任务栏独立配置位置偏移、排版模式与风格", tbMirrorToggle, true));
-
-                    if (!tb.MirrorOtherMonitors && screens.Length > 0) {
-                        for (int mi = 0; mi < screens.Length && mi < 4; mi++) {
-                            var sc = screens[mi];
-                            if (sc == null) continue;
-                            string devName = sc.DeviceName;
-                            string scrLabel = sc.Primary ? "主屏独立排版" : ("副屏 " + mi + " 独立排版");
-                            string curLm = tb.EffectiveLayoutMode(devName);
-                            int lmIdx = curLm == "stacked" ? 1 : 0;
-                            var monLmSeg = CreateSegmentedChoices(new[] { "标准", "上下窄版" }, lmIdx, delegate(int idx) {
-                                UpdatePreference(delegate(AudioBindings p) {
-                                    var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(devName);
-                                    if (ov != null) ov.LayoutMode = idx == 1 ? "stacked" : "standard";
-                                });
-                            });
-                            rows.Add(CreateSettingRow(scrLabel, devName + " · 拖动该屏浮层可独立保存偏移量", monLmSeg, true));
-                        }
-                    }
                 }
 
                 rows.Add(CreateSettingRow("位置偏移微调", "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调", CreateTaskbarOffsetStepper(tb.OffsetX), true, false, 300));
@@ -7784,128 +7405,6 @@ namespace AtkBatteryTray {
             card.Controls.Add(rowCritToggle);
             card.Controls.Add(row2);
             card.Controls.Add(row1);
-
-            // Low-battery sound alert card (Wave A3)
-            var soundCfg = pref.LowBatterySoundAlert ?? new LowBatterySoundAlertSettings();
-            var soundCard = CreateCard(new Padding(16, 8, 16, 8));
-            soundCard.Name = "LowBatterySoundCard";
-            soundCard.Dock = DockStyle.Top;
-            var soundToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "LowBatterySoundToggle", Checked = soundCfg.Enabled };
-            soundToggle.Toggled += delegate {
-                UpdatePreference(delegate(AudioBindings p) { p.LowBatterySoundAlert.Enabled = soundToggle.Checked; });
-            };
-            var sRow1 = CreateSettingRow("低电量提示音", "电量低于 20% / 10% 阈值时播放提示音（+5% 回差防刷屏，充电中不触发）", soundToggle, false);
-            int sModeIdx = LowBatterySoundAlertSettings.NormalizeMode(soundCfg.Mode) == "custom_wav" ? 1 : 0;
-            var sModeSeg = CreateSegmentedChoices(new[] { "系统默认音", "自选 .wav" }, sModeIdx, delegate(int idx) {
-                UpdatePreference(delegate(AudioBindings p) { p.LowBatterySoundAlert.Mode = idx == 1 ? "custom_wav" : "system"; });
-            });
-            sModeSeg.Name = "LowBatterySoundModeSegments";
-            var sRow2 = CreateSettingRow("提示音来源", "使用 Windows 默认提示音或选择自定义 .wav 音频文件", sModeSeg, true);
-
-            var wavWrap = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty };
-            var pickWavBtn = CreateActionButton("选择 .wav", delegate {
-                using (var dlg = new OpenFileDialog { Title = "选择低电量提示音 (.wav)", Filter = "WAV 音频 (*.wav)|*.wav", CheckFileExists = true, Multiselect = false }) {
-                    if (dlg.ShowDialog(this) == DialogResult.OK) {
-                        if (!LowBatterySoundEngine.IsValidWavFile(dlg.FileName)) {
-                            ShowNotice("所选文件不是有效的 WAV 音频（需标准 RIFF/WAVE 且不超过 4 MB）");
-                            return;
-                        }
-                        UpdatePreference(delegate(AudioBindings p) {
-                            p.LowBatterySoundAlert.Mode = "custom_wav";
-                            p.LowBatterySoundAlert.CustomWavPath = dlg.FileName;
-                        });
-                        ShowNotice("已选择自定义低电提示音：" + Path.GetFileName(dlg.FileName));
-                    }
-                }
-            });
-            var testSoundBtn = CreateActionButton("试听", delegate {
-                if (owner.TestLowBatterySound(DeviceSettings.Current.LowBatterySoundAlert)) ShowNotice("已试听低电量提示音");
-                else ShowNotice("播放提示音失败，请检查音频文件或系统音量");
-            });
-            testSoundBtn.Name = "TestLowBatterySoundButton";
-            wavWrap.Controls.Add(pickWavBtn);
-            wavWrap.Controls.Add(testSoundBtn);
-            string wavDesc = !String.IsNullOrEmpty(soundCfg.CustomWavPath) ? ("当前文件：" + Path.GetFileName(soundCfg.CustomWavPath)) : "未选择自定义文件（自动使用系统默认提示音）";
-            var sRow3 = CreateSettingRow("音频文件与试听", wavDesc, wavWrap, true);
-
-            int trigIdx = soundCfg.TriggerAtWarning && soundCfg.TriggerAtCritical ? 0 : (soundCfg.TriggerAtCritical ? 1 : 2);
-            var sTrigSeg = CreateSegmentedChoices(new[] { "20% 与 10%", "仅 10% 严重", "仅 20% 常规" }, trigIdx, delegate(int idx) {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) {
-                    p.LowBatterySoundAlert.TriggerAtWarning = idx == 0 || idx == 2;
-                    p.LowBatterySoundAlert.TriggerAtCritical = idx == 0 || idx == 1;
-                });
-            });
-            var sRow4 = CreateSettingRow("触发级别", "选择在常规低电量或严重低电量告警时发声", sTrigSeg, true);
-            soundCard.Controls.Add(sRow4);
-            soundCard.Controls.Add(sRow3);
-            soundCard.Controls.Add(sRow2);
-            soundCard.Controls.Add(sRow1);
-
-            // XInput gamepad low-battery vibration card (Wave A3)
-            var vibeCfg = pref.GamepadVibrationAlert ?? new GamepadVibrationAlertSettings();
-            var vibeCard = CreateCard(new Padding(16, 8, 16, 8));
-            vibeCard.Name = "GamepadVibrationCard";
-            vibeCard.Dock = DockStyle.Top;
-            var vibeToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "GamepadVibrateToggle", Checked = vibeCfg.Enabled };
-            vibeToggle.Toggled += delegate {
-                UpdatePreference(delegate(AudioBindings p) { p.GamepadVibrationAlert.Enabled = vibeToggle.Checked; });
-            };
-            var vRow1 = CreateSettingRow("手柄低电量震动提醒（XInput）", "默认关闭；手柄触发低电告警时通过 XInputSetState 脉冲震动提示（充电中不触发）", vibeToggle, false);
-
-            int[] pulseOpts = { 1, 2, 3, 4, 5 };
-            int pulseIdx = Math.Max(0, Array.IndexOf(pulseOpts, vibeCfg.PulseCount));
-            var vPulseSeg = CreateSegmentedChoices(new[] { "1 次", "2 次", "3 次", "4 次", "5 次" }, pulseIdx, delegate(int idx) {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.GamepadVibrationAlert.PulseCount = pulseOpts[idx]; });
-            });
-            var vRow2 = CreateSettingRow("震动次数", "单次低电提醒连续脉冲震动的次数", vPulseSeg, true);
-
-            int[] intOpts = { 30, 60, 85, 100 };
-            int intIdx = 1;
-            int bestIntDiff = 999;
-            for (int ii = 0; ii < intOpts.Length; ii++) {
-                int d = Math.Abs(intOpts[ii] - vibeCfg.IntensityPercent);
-                if (d < bestIntDiff) { bestIntDiff = d; intIdx = ii; }
-            }
-            var vIntSeg = CreateSegmentedChoices(new[] { "30%", "60%", "85%", "100%" }, intIdx, delegate(int idx) {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.GamepadVibrationAlert.IntensityPercent = intOpts[idx]; });
-            });
-            var vRow3 = CreateSettingRow("震动强度", "马达输出百分比（10%–100%）", vIntSeg, true);
-
-            int[] durOpts = { 150, 250, 400, 600 };
-            int durIdx = 1;
-            int bestDurDiff = 999;
-            for (int di = 0; di < durOpts.Length; di++) {
-                int d = Math.Abs(durOpts[di] - vibeCfg.DurationMs);
-                if (d < bestDurDiff) { bestDurDiff = d; durIdx = di; }
-            }
-            var vDurSeg = CreateSegmentedChoices(new[] { "150ms", "250ms", "400ms", "600ms" }, durIdx, delegate(int idx) {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.GamepadVibrationAlert.DurationMs = durOpts[idx]; });
-            });
-            var vRow4 = CreateSettingRow("单次脉冲时长", "每次震动持续毫秒数", vDurSeg, true);
-
-            var testVibeBtn = CreateActionButton("测试震动", delegate {
-                owner.TestGamepadVibration(DeviceSettings.Current.GamepadVibrationAlert);
-                ShowNotice("已向已连接的 XInput 手柄发送测试震动");
-            });
-            testVibeBtn.Name = "TestGamepadVibrateButton";
-            var vRow5 = CreateSettingRow("实机测试", "立即按当前次数、强度与时长脉冲震动已连接手柄", testVibeBtn, true);
-
-            vibeCard.Controls.Add(vRow5);
-            vibeCard.Controls.Add(vRow4);
-            vibeCard.Controls.Add(vRow3);
-            vibeCard.Controls.Add(vRow2);
-            vibeCard.Controls.Add(vRow1);
-
-            root.Controls.Add(vibeCard);
-            root.Controls.SetChildIndex(vibeCard, 0);
-            var spVibe = CreateSpacer(12);
-            root.Controls.Add(spVibe);
-            root.Controls.SetChildIndex(spVibe, 0);
-            root.Controls.Add(soundCard);
-            root.Controls.SetChildIndex(soundCard, 0);
-            var spSound = CreateSpacer(12);
-            root.Controls.Add(spSound);
-            root.Controls.SetChildIndex(spSound, 0);
             root.Controls.Add(card);
             root.Controls.SetChildIndex(card, 0);
             return root;
@@ -8006,19 +7505,7 @@ namespace AtkBatteryTray {
 
         // ==================== PAGE 6: SETTINGS ====================
         Control BuildSettingsPage() {
-            var headerCheckUpdateBtn = CreateActionButton(owner.UpdateAvailable ? "查看新版本" : "检查更新", delegate {
-                if (owner.UpdateAvailable) {
-                    owner.OpenUpdate();
-                } else {
-                    owner.CheckUpdates();
-                    ShowNotice("正在检查软件更新…");
-                }
-            }, false, owner.UpdateAvailable);
-            headerCheckUpdateBtn.Name = "SettingsHeaderCheckUpdateButton";
-            var root = CreatePageRoot(
-                Localization.T("settings.title", "设置"),
-                Localization.T("settings.subtitle", "管理后台同步节奏、自动识别与更新策略，以及本机只读开放接口"),
-                headerCheckUpdateBtn);
+            var root = CreatePageRoot("设置", "管理后台同步节奏、自动识别与更新策略，以及本机只读开放接口");
             var pref = DeviceSettings.Current;
 
             // Group 1: General & Devices
@@ -8075,83 +7562,9 @@ namespace AtkBatteryTray {
                 UpdatePreference(delegate(AudioBindings p) { p.DpiControlEnabled = next; });
                 ShowNotice(next ? "已开启鼠标 DPI 切换" : "已关闭鼠标 DPI 切换，不再发送 DPI 修改指令");
             };
-            var dpiControlRow = CreateSettingRow(
-                Localization.T("settings.dpi.title", "悬浮卡显示并允许调节鼠标 DPI"),
-                Localization.T("settings.dpi.desc", "关闭后隐藏悬浮卡、控制中心与桌面小组件中的 DPI 档位条，且不再向鼠标查询或发送 DPI 修改指令"),
-                dpiControlToggle, true);
+            var dpiControlRow = CreateSettingRow("鼠标 DPI 切换", "关闭后隐藏主面板、控制中心与桌面小组件中的 DPI 档位条，且不发送任何 DPI 修改指令", dpiControlToggle, true);
             dpiControlRow.Name = "DpiControlSettingRow";
             genRows.Add(dpiControlRow);
-
-            var pinCardToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.PinHoverCardOnClick };
-            pinCardToggle.Name = "PinHoverCardOnClickToggle";
-            pinCardToggle.Toggled += delegate {
-                bool next = pinCardToggle.Checked;
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PinHoverCardOnClick = next; });
-                ShowNotice(next
-                    ? Localization.T("settings.pin_card.notice_on", "已开启「点击固定悬浮卡」，点击托盘或任务栏打开后将固定显示")
-                    : Localization.T("settings.pin_card.notice_off", "已关闭「点击固定悬浮卡」，恢复点击外部自动收起"));
-            };
-            var pinCardRow = CreateSettingRow(
-                Localization.T("settings.pin_card.title", "点击固定悬浮卡 (Card on click)"),
-                Localization.T("settings.pin_card.desc", "开启后，左键点击托盘或任务栏电量打开悬浮卡时将保持固定，不受鼠标移出或点击窗口外影响；再次点击或按 Esc 收起"),
-                pinCardToggle, true);
-            pinCardRow.Name = "PinHoverCardOnClickRow";
-            genRows.Add(pinCardRow);
-
-            var discoveredLangs = Localization.DiscoverLanguages();
-            string activeLang = Localization.NormalizeLanguageCode(pref.Language);
-            if (!discoveredLangs.Exists(delegate(string c) { return String.Equals(c, activeLang, StringComparison.OrdinalIgnoreCase); })) {
-                discoveredLangs.Add(activeLang);
-            }
-            // Cap visible segmented pills to 4 (keeping zh-CN, en-US, active language, and first extra pack) so Settings row never overflows.
-            var shownLangs = new List<string>();
-            for (int li = 0; li < discoveredLangs.Count && shownLangs.Count < 4; li++) {
-                shownLangs.Add(discoveredLangs[li]);
-            }
-            if (!shownLangs.Exists(delegate(string c) { return String.Equals(c, activeLang, StringComparison.OrdinalIgnoreCase); })) {
-                if (shownLangs.Count >= 4) shownLangs[3] = activeLang;
-                else shownLangs.Add(activeLang);
-            }
-            string[] langCodes = shownLangs.ToArray();
-            string[] langLabels = new string[langCodes.Length];
-            int langIdx = 0;
-            for (int li = 0; li < langCodes.Length; li++) {
-                langLabels[li] = Localization.DisplayNameForLanguage(langCodes[li]);
-                if (String.Equals(langCodes[li], activeLang, StringComparison.OrdinalIgnoreCase)) langIdx = li;
-            }
-            var langSeg = CreateSegmentedChoices(langLabels, langIdx, delegate(int idx) {
-                string chosen = langCodes[idx];
-                Localization.SetLanguage(chosen);
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.Language = chosen; });
-                Text = Localization.T("app.title", "MyFinder 控制中心");
-                if (rail != null && !rail.IsDisposed) rail.RefreshLocalizedLabels();
-                ShowNotice(Localization.Format("settings.language.switched", "界面语言已切换为：{0}", Localization.DisplayNameForLanguage(chosen)));
-                RebuildCurrentPage();
-            });
-            langSeg.Name = "LanguageSelectorSegments";
-            var langRow = CreateSettingRow(
-                Localization.T("settings.language.title", "界面语言（外部语言包）"),
-                Localization.T("settings.language.desc", "支持内置简体中文 / English，也可在用户数据目录 lang\\ 下放入自定义 .lang 文件即时生效"),
-                langSeg, true);
-            langRow.Name = "LanguageSettingRow";
-            genRows.Add(langRow);
-
-            var exportLangBtn = CreateActionButton(Localization.T("settings.language.export_btn", "生成自定义语言模板"), delegate {
-                try {
-                    string outPath = Localization.ExportCustomTemplate();
-                    ShowNotice(Localization.Format("settings.language.exported", "已导出语言模板：{0}", outPath));
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("localization", "export_ui_err:" + ex.GetType().Name);
-                    ShowNotice("导出失败：" + ex.Message);
-                }
-            });
-            exportLangBtn.Name = "ExportLanguageTemplateButton";
-            var exportLangRow = CreateSettingRow(
-                Localization.T("settings.language.export_btn", "生成自定义语言模板"),
-                Localization.T("settings.language.export_desc", "在用户配置目录导出 key = value 模板文件（custom-template.lang），修改并重命名即可扩展新语言"),
-                exportLangBtn, true);
-            exportLangRow.Name = "ExportLanguageTemplateRow";
-            genRows.Add(exportLangRow);
 
             var stopped = owner.StoppedFamilyDevices;
             if (stopped.Count > 0) {
@@ -8209,6 +7622,14 @@ namespace AtkBatteryTray {
             openMixerRow.Name = "AudioVolumeMixerRow";
             audioRows.Add(openMixerRow);
 
+            var inlineMixerToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "AudioInlineMixerToggle", Checked = pref.InlineAppVolume };
+            inlineMixerToggle.Toggled += delegate {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.InlineAppVolume = inlineMixerToggle.Checked; });
+            };
+            var inlineMixerRow = CreateSettingRow("在主面板常驻应用音量", "开启后，主面板底部直接显示最活跃的 2 个应用滑块；更多应用仍可打开混音器", inlineMixerToggle, true);
+            inlineMixerRow.Name = "AudioInlineMixerRow";
+            audioRows.Add(inlineMixerRow);
+
             string[] autoSwKeys = { "off", "connect", "connect_and_restore" };
             string[] autoSwLabels = { "关闭", "连入切耳机", "连入切换 · 断开切回" };
             int autoSwIdx = Math.Max(0, Array.IndexOf(autoSwKeys, AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio)));
@@ -8221,127 +7642,6 @@ namespace AtkBatteryTray {
             var autoSwRow = CreateSettingRow("连接耳机自动切换音源", "默认关闭；开启后检测到无线/蓝牙耳机上线时自动切换默认输出，也可在断开后自动切回扬声器", autoSwSeg, true);
             autoSwRow.Name = "AudioAutoSwitchHeadsetRow";
             audioRows.Add(autoSwRow);
-
-            var routeHeaderBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
-            var refreshAppsBtn = CreateActionButton("刷新发声应用", delegate {
-                owner.RefreshAudioSessions();
-                ShowNotice("正在扫描当前发声的应用…");
-            }, false, false, "refresh");
-            refreshAppsBtn.Name = "AudioAppRoutesRefreshButton";
-            routeHeaderBtns.Controls.Add(refreshAppsBtn);
-            if (pref.AppAudioRoutes != null && pref.AppAudioRoutes.Count > 0) {
-                var clearRoutesBtn = CreateActionButton("清除已保存规则", delegate {
-                    if (UpdatePreference(delegate(AudioBindings p) { p.ClearAppAudioRoutes(); })) {
-                        ShowNotice("已清空程序内保存的应用路由记录（正在运行的应用请在混音器切回默认）");
-                    }
-                });
-                clearRoutesBtn.Name = "AudioAppRoutesClearButton";
-                clearRoutesBtn.Margin = Sp(8, 0, 0, 0);
-                routeHeaderBtns.Controls.Add(clearRoutesBtn);
-            }
-            var routeHeaderRow = CreateSettingRow(
-                "应用独立输出路由",
-                "可为游戏、音乐等程序分别指定耳机或扬声器输出（无需区分设备类型，任意声卡均可选）；托盘混音器亦支持一键切换",
-                routeHeaderBtns,
-                true);
-            routeHeaderRow.Name = "AudioAppRoutesRow";
-            audioRows.Add(routeHeaderRow);
-
-            var activeRenderDevs = AppAudioPolicy.ActiveRenderDevices(owner.Audio);
-            var activeSessionKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            if (owner.Audio != null && owner.Audio.AppSessions != null && owner.Audio.AppSessions.Length > 0) {
-                int shown = Math.Min(owner.Audio.AppSessions.Length, 12);
-                for (int sIdx = 0; sIdx < shown; sIdx++) {
-                    var sess = owner.Audio.AppSessions[sIdx];
-                    if (sess == null || String.IsNullOrEmpty(sess.Key)) continue;
-                    activeSessionKeys.Add(sess.Key);
-                    string routedId = String.IsNullOrWhiteSpace(sess.RoutedEndpointId) ? null : sess.RoutedEndpointId.Trim();
-                    string currentLabel = routedId == null
-                        ? "跟随系统默认"
-                        : AppAudioPolicy.ShortEndpointLabel(sess.EndpointName, routedId, owner.Audio);
-                    string subText = routedId == null
-                        ? ("当前播放：" + (String.IsNullOrWhiteSpace(sess.EndpointName) ? "系统默认输出" : sess.EndpointName))
-                        : ("已独立指定输出：" + (String.IsNullOrWhiteSpace(sess.EndpointName) ? currentLabel : sess.EndpointName));
-                    string capturedSrc = sess.EndpointId;
-                    string capturedKey = sess.Key;
-                    string capturedName = String.IsNullOrWhiteSpace(sess.DisplayName) ? "未知应用" : sess.DisplayName;
-                    string capturedRouted = routedId;
-                    Control pickBtn = null;
-                    pickBtn = CreateActionButton(currentLabel + " ▾", delegate {
-                        if (activeRenderDevs.Length == 0) {
-                            ShowNotice("未检测到可用的音频输出设备");
-                            return;
-                        }
-                        var menu = new ContextMenuStrip();
-                        var defMi = new ToolStripMenuItem("跟随系统默认") { Checked = capturedRouted == null };
-                        defMi.Click += delegate {
-                            owner.SelectAppSessionOutput(capturedSrc, capturedKey, null);
-                            ShowNotice("已请求恢复「" + capturedName + "」跟随系统默认输出");
-                        };
-                        menu.Items.Add(defMi);
-                        menu.Items.Add(new ToolStripSeparator());
-                        for (int dIdx = 0; dIdx < activeRenderDevs.Length; dIdx++) {
-                            var rd = activeRenderDevs[dIdx];
-                            string rdId = rd.Id;
-                            string rdLabel = String.IsNullOrWhiteSpace(rd.Name) ? rdId : rd.Name;
-                            if (owner.Audio != null && !String.IsNullOrEmpty(owner.Audio.HeadsetId) && AudioControl.SameId(owner.Audio.HeadsetId, rdId)) rdLabel += "（耳机）";
-                            else if (owner.Audio != null && !String.IsNullOrEmpty(owner.Audio.SpeakerId) && AudioControl.SameId(owner.Audio.SpeakerId, rdId)) rdLabel += "（扬声器）";
-                            bool sel = capturedRouted != null && AudioControl.SameId(capturedRouted, rdId);
-                            var mi = new ToolStripMenuItem(rdLabel) { Checked = sel };
-                            mi.Click += delegate {
-                                owner.SelectAppSessionOutput(capturedSrc, capturedKey, rdId);
-                                ShowNotice("已请求将「" + capturedName + "」输出切换至 " + rdLabel);
-                            };
-                            menu.Items.Add(mi);
-                        }
-                        ThemedContextMenu.Apply(menu);
-                        menu.Closed += delegate {
-                            if (!IsDisposed && IsHandleCreated) {
-                                try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
-                                catch (Exception ex) { SafeDiagnostic.Transition("cc_route_menu", "close_invoke:" + ex.GetType().Name); }
-                            }
-                            try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("cc_route_menu", "dispose:" + ex.GetType().Name); }
-                        };
-                        if (pickBtn != null && !pickBtn.IsDisposed) {
-                            try { menu.Show(pickBtn, new Point(0, pickBtn.Height + 2)); }
-                            catch (Exception ex) {
-                                SafeDiagnostic.Transition("cc_route_menu", "show:" + ex.GetType().Name);
-                                try { menu.Dispose(); } catch (Exception dex) { SafeDiagnostic.Transition("cc_route_menu", "dispose_err:" + dex.GetType().Name); }
-                            }
-                        } else {
-                            menu.Dispose();
-                        }
-                    });
-                    pickBtn.Name = "AudioAppRoutePickButton_" + sIdx;
-                    var appRouteRow = CreateSettingRow("  " + capturedName, subText, pickBtn, true);
-                    appRouteRow.Name = "AudioAppRouteItemRow_" + sIdx;
-                    audioRows.Add(appRouteRow);
-                }
-            }
-            if (pref.AppAudioRoutes != null && pref.AppAudioRoutes.Count > 0) {
-                int savedShown = 0;
-                foreach (var kv in pref.AppAudioRoutes) {
-                    if (savedShown >= 8) break;
-                    if (String.IsNullOrWhiteSpace(kv.Key) || activeSessionKeys.Contains(kv.Key)) continue;
-                    string savedKey = kv.Key;
-                    string epLabel = AppAudioPolicy.ShortEndpointLabel(null, kv.Value, owner.Audio);
-                    string friendlyApp = savedKey;
-                    if (friendlyApp.StartsWith("exe:", StringComparison.OrdinalIgnoreCase)) {
-                        try { friendlyApp = Path.GetFileName(friendlyApp.Substring(4)); }
-                        catch (ArgumentException ex) { SafeDiagnostic.Transition("app_audio_route", "fmt_exe:" + ex.GetType().Name); }
-                    }
-                    var rmBtn = CreateActionButton("移除记录", delegate {
-                        if (UpdatePreference(delegate(AudioBindings p) { p.SetAppAudioRoute(savedKey, null); })) {
-                            ShowNotice("已移除「" + friendlyApp + "」的路由记录");
-                        }
-                    });
-                    rmBtn.Name = "AudioAppRouteRemoveButton_" + savedShown;
-                    var savedRow = CreateSettingRow("  " + friendlyApp, "当前未发声 · 上次指定：" + epLabel, rmBtn, true);
-                    savedRow.Name = "AudioAppRouteSavedRow_" + savedShown;
-                    audioRows.Add(savedRow);
-                    savedShown++;
-                }
-            }
 
             var scopeKeys = new List<string> { null };
             var scopeLabels = new List<string> { "全局默认" };
@@ -8479,11 +7779,8 @@ namespace AtkBatteryTray {
             extRows.Add(CreateSettingRow("托盘图标显示更新角标", null, badgeToggle, true));
 
             var betaToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.IncludeBetaUpdates };
-            betaToggle.Name = "IncludeBetaUpdatesToggle";
             betaToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.IncludeBetaUpdates = betaToggle.Checked; }); };
-            var betaRow = CreateSettingRow("包含测试版更新", "开启后「检查更新」会包含 1.4 测试版（Beta）新设备与功能更新", betaToggle, true);
-            betaRow.Name = "IncludeBetaUpdatesRow";
-            extRows.Add(betaRow);
+            extRows.Add(CreateSettingRow("提醒测试版更新", "接收 1.4 测试版新设备与功能更新通知", betaToggle, true));
 
             string currentInstallDir = owner.CurrentInstallDirectory ?? "";
             bool stableInstall = owner.IsStableInstalled;
@@ -8807,7 +8104,6 @@ namespace AtkBatteryTray {
                 EnsureSearchOutsideFilter(false);
                 if (searchMotionHandle != null) { SharedMotionDriver.Unsubscribe(searchMotionHandle); searchMotionHandle = null; }
                 StopHotkeyCapture(false);
-                noticeTimer.Stop();
                 noticeTimer.Dispose();
                 ClearPickerMenu();
                 pickerMenu.Dispose();

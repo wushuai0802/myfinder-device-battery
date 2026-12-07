@@ -17,9 +17,6 @@ namespace AtkBatteryTray {
         public BatteryAlertSeverity Severity;
         public int? Percent;
         public bool Approximate;
-        public string Kind;
-        public string Provider;
-        public bool Charging;
     }
 
     public sealed class BatteryAlertBatch {
@@ -66,9 +63,7 @@ namespace AtkBatteryTray {
             AudioBindings pref,
             NotificationMuteTracker tempMute,
             DateTime utcNow,
-            BatteryAlertBatch batch,
-            string deviceKind = null,
-            string deviceProvider = null) {
+            BatteryAlertBatch batch) {
             if (String.IsNullOrEmpty(latchKey) || view == null || pref == null) return BatteryAlertSeverity.None;
             string prefKey = String.IsNullOrEmpty(preferenceKey) ? latchKey : preferenceKey;
             bool muted = IsMuted(prefKey, pref, tempMute, utcNow);
@@ -78,6 +73,9 @@ namespace AtkBatteryTray {
             int warnThresh = pref.EffectiveWarningThreshold(prefKey);
             bool critEnabled = pref.LowBatteryNotifications && pref.CriticalBatteryNotifications;
             int critThresh = pref.EffectiveCriticalThreshold(prefKey);
+            // 4-level devices only report 0/33/67/100; only the warning threshold
+            // is lifted, so 33% is a normal warning rather than a critical alert.
+            if (view.Approximate && warnThresh < 34) warnThresh = 34;
 
             // Always evaluate both warning and critical latches so rearming on recharge stays consistent.
             bool critFired = criticalPolicy.Observe(latchKey, view, allowed && critEnabled, critThresh);
@@ -88,20 +86,20 @@ namespace AtkBatteryTray {
             if (critFired) {
                 if (batch != null) {
                     batch.CriticalMessages.Add(pctLabel);
-                    batch.Items.Add(new BatteryAlertItem { DeviceKey = prefKey, DisplayName = displayLabel, Severity = BatteryAlertSeverity.Critical, Percent = view.Percent, Approximate = view.Approximate, Kind = deviceKind, Provider = deviceProvider, Charging = view.Charging });
+                    batch.Items.Add(new BatteryAlertItem { DeviceKey = prefKey, DisplayName = displayLabel, Severity = BatteryAlertSeverity.Critical, Percent = view.Percent, Approximate = view.Approximate });
                 }
-                ObserveChargeTransitions(prefKey, displayLabel, view, allowed, pref, utcNow, batch, deviceKind, deviceProvider);
+                ObserveChargeTransitions(prefKey, displayLabel, view, allowed, pref, utcNow, batch);
                 return BatteryAlertSeverity.Critical;
             }
             if (warnFired) {
                 if (batch != null) {
                     batch.WarningMessages.Add(pctLabel);
-                    batch.Items.Add(new BatteryAlertItem { DeviceKey = prefKey, DisplayName = displayLabel, Severity = BatteryAlertSeverity.Warning, Percent = view.Percent, Approximate = view.Approximate, Kind = deviceKind, Provider = deviceProvider, Charging = view.Charging });
+                    batch.Items.Add(new BatteryAlertItem { DeviceKey = prefKey, DisplayName = displayLabel, Severity = BatteryAlertSeverity.Warning, Percent = view.Percent, Approximate = view.Approximate });
                 }
-                ObserveChargeTransitions(prefKey, displayLabel, view, allowed, pref, utcNow, batch, deviceKind, deviceProvider);
+                ObserveChargeTransitions(prefKey, displayLabel, view, allowed, pref, utcNow, batch);
                 return BatteryAlertSeverity.Warning;
             }
-            return ObserveChargeTransitions(prefKey, displayLabel, view, allowed, pref, utcNow, batch, deviceKind, deviceProvider);
+            return ObserveChargeTransitions(prefKey, displayLabel, view, allowed, pref, utcNow, batch);
         }
 
         BatteryAlertSeverity ObserveChargeTransitions(
@@ -111,14 +109,12 @@ namespace AtkBatteryTray {
             bool allowed,
             AudioBindings pref,
             DateTime utcNow,
-            BatteryAlertBatch batch,
-            string deviceKind = null,
-            string deviceProvider = null) {
+            BatteryAlertBatch batch) {
             bool fullFired = fullChargePolicy.Observe(prefKey, view, allowed && pref.FullChargeNotifications, utcNow);
             if (fullFired) {
                 if (batch != null) {
                     batch.FullChargeMessages.Add(displayLabel);
-                    batch.Items.Add(new BatteryAlertItem { DeviceKey = prefKey, DisplayName = displayLabel, Severity = BatteryAlertSeverity.FullCharge, Percent = view.Percent, Approximate = view.Approximate, Kind = deviceKind, Provider = deviceProvider, Charging = view.Charging });
+                    batch.Items.Add(new BatteryAlertItem { DeviceKey = prefKey, DisplayName = displayLabel, Severity = BatteryAlertSeverity.FullCharge, Percent = view.Percent, Approximate = view.Approximate });
                 }
                 UpdateChargingTrack(prefKey, view);
                 return BatteryAlertSeverity.FullCharge;
@@ -127,7 +123,7 @@ namespace AtkBatteryTray {
             if (startedFired) {
                 if (batch != null) {
                     batch.ChargingStartedMessages.Add(displayLabel + " (" + (view.Percent.HasValue ? view.Percent.Value + "%" : "--") + ")");
-                    batch.Items.Add(new BatteryAlertItem { DeviceKey = prefKey, DisplayName = displayLabel, Severity = BatteryAlertSeverity.StartedCharging, Percent = view.Percent, Approximate = view.Approximate, Kind = deviceKind, Provider = deviceProvider, Charging = view.Charging });
+                    batch.Items.Add(new BatteryAlertItem { DeviceKey = prefKey, DisplayName = displayLabel, Severity = BatteryAlertSeverity.StartedCharging, Percent = view.Percent, Approximate = view.Approximate });
                 }
                 return BatteryAlertSeverity.StartedCharging;
             }
