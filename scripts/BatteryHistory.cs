@@ -50,7 +50,12 @@ namespace AtkBatteryTray {
 
     public sealed class BatteryRuntimeSummary {
         public double? DrainPerHour;
+        public double? DrainPerDay;
+        public double? AverageActiveHoursPerDay;
         public double? EstimatedHoursLeft;
+        public double? EstimatedDaysLeft;
+        public string EffectiveMode;
+        public bool UsedActiveFallback;
         public DateTime? LastChargedUtc;
         public int SampleCount;
         public bool IsCharging;
@@ -364,11 +369,141 @@ namespace AtkBatteryTray {
     public static class BatteryEstimate {
         // Tolerates up to +15% upward bounce on coarse 10%-step sensors while splitting genuine unnoticed charges.
         // Contract C: requires >= 1.0 hour continuous discharge and >= 5% net drop across non-START segments.
+        public const string ModeDaily = "daily";
+        public const string ModeActive = "active";
         public const int WobbleTolerance = 15;
         public const double MaxGapHours = 72.0;
         public const double MinDropPercent = 5.0;
         public const double MinDurationHours = 1.0;
+        public const double MinDailySpanHours = 20.0;
+        public const double MaxOvernightChargeCreditHours = 12.0;
+        public const double MaxStandbyStepDrop = 25.0;
         public const double MaxEstimatedHours = 60.0 * 24.0;
+
+        public static string NormalizeMode(string mode) {
+            if (mode != null && String.Equals(mode.Trim(), ModeActive, StringComparison.OrdinalIgnoreCase)) return ModeActive;
+            return ModeDaily;
+        }
+
+        public static bool ComputeDailyUsage(IList<BatteryHistoryPoint> points, out double? drainPerDay, out double? averageActiveHoursPerDay) {
+            drainPerDay = null;
+            averageActiveHoursPerDay = null;
+            if (points == null || points.Count < 2) return false;
+
+            long firstTs = 0;
+            long lastTs = 0;
+            double activeDrop = 0.0;
+            double activeHours = 0.0;
+            double standbyPosDrop = 0.0;
+            double standbyNegBounce = 0.0;
+            double excludedChargeHours = 0.0;
+            double excludedHugeGapHours = 0.0;
+
+            BatteryHistoryPoint prevValid = null;
+            BatteryHistoryPoint runStart = null;
+            BatteryHistoryPoint runEnd = null;
+            bool inChargeRun = false;
+            double chargeRunHours = 0.0;
+
+            for (int i = 0; i < points.Count; i++) {
+                var cur = points[i];
+                if (cur == null || cur.TimestampMs <= 0) continue;
+                if (firstTs == 0) firstTs = cur.TimestampMs;
+                if (cur.TimestampMs < lastTs) continue;
+
+                double stepGapHours = prevValid != null ? (cur.TimestampMs - prevValid.TimestampMs) / 3600000.0 : 0.0;
+                bool hugeGap = prevValid != null && stepGapHours > MaxGapHours;
+                if (hugeGap) {
+                    excludedHugeGapHours += stepGapHours;
+                }
+                lastTs = cur.TimestampMs;
+
+                if (cur.Charging) {
+                    AccumulateRun(runStart, runEnd, ref activeDrop, ref activeHours);
+                    runStart = null;
+                    runEnd = null;
+                    if (!inChargeRun) {
+                        inChargeRun = true;
+                        chargeRunHours = 0.0;
+                    } else if (hugeGap) {
+                        // Split charging stretches across >MaxGapHours gaps so huge gaps are never double-subtracted.
+                        if (chargeRunHours > MaxOvernightChargeCreditHours) {
+                            excludedChargeHours += (chargeRunHours - MaxOvernightChargeCreditHours);
+                        }
+                        chargeRunHours = 0.0;
+                    } else if (stepGapHours > 0) {
+                        chargeRunHours += stepGapHours;
+                    }
+                    prevValid = cur;
+                    continue;
+                }
+
+                if (inChargeRun) {
+                    if (chargeRunHours > MaxOvernightChargeCreditHours) {
+                        excludedChargeHours += (chargeRunHours - MaxOvernightChargeCreditHours);
+                    }
+                    inChargeRun = false;
+                    chargeRunHours = 0.0;
+                }
+
+                if (runStart == null) {
+                    runStart = cur;
+                    runEnd = cur;
+                    prevValid = cur;
+                    continue;
+                }
+
+                double gapHours = (cur.TimestampMs - runEnd.TimestampMs) / 3600000.0;
+                bool unnoticedCharge = (cur.Percent - runEnd.Percent) > WobbleTolerance;
+                if (cur.IsSegmentStart || gapHours < 0 || gapHours > MaxGapHours || unnoticedCharge) {
+                    AccumulateRun(runStart, runEnd, ref activeDrop, ref activeHours);
+                    if (gapHours > 0 && gapHours <= MaxGapHours) {
+                        if (unnoticedCharge) {
+                            if (gapHours > MaxOvernightChargeCreditHours) {
+                                excludedChargeHours += (gapHours - MaxOvernightChargeCreditHours);
+                            }
+                        } else {
+                            int delta = runEnd.Percent - cur.Percent;
+                            if (delta > 0 && delta <= MaxStandbyStepDrop) {
+                                standbyPosDrop += delta;
+                            } else if (delta > MaxStandbyStepDrop) {
+                                // Discarded anomalous step drop: exclude its interval so zero-drop time does not dilute daily drain.
+                                excludedHugeGapHours += gapHours;
+                            } else if (delta < 0 && (-delta) <= WobbleTolerance) {
+                                standbyNegBounce += (-delta);
+                            }
+                        }
+                    }
+                    runStart = cur;
+                    runEnd = cur;
+                    prevValid = cur;
+                    continue;
+                }
+
+                runEnd = cur;
+                prevValid = cur;
+            }
+
+            AccumulateRun(runStart, runEnd, ref activeDrop, ref activeHours);
+            if (inChargeRun && chargeRunHours > MaxOvernightChargeCreditHours) {
+                excludedChargeHours += (chargeRunHours - MaxOvernightChargeCreditHours);
+            }
+
+            double spanHours = (lastTs - firstTs) / 3600000.0;
+            double effectiveSpanHours = spanHours - excludedChargeHours - excludedHugeGapHours;
+            double totalDailyDrop = activeDrop + Math.Max(0.0, standbyPosDrop - standbyNegBounce);
+            if (effectiveSpanHours < MinDailySpanHours || totalDailyDrop < MinDropPercent) return false;
+
+            double spanDays = effectiveSpanHours / 24.0;
+            double perDay = totalDailyDrop / spanDays;
+            if (Double.IsNaN(perDay) || Double.IsInfinity(perDay) || perDay <= 0.05 || perDay > 2400.0) return false;
+
+            drainPerDay = perDay;
+            if (activeHours >= 0.25) {
+                averageActiveHoursPerDay = Math.Min(24.0, activeHours / spanDays);
+            }
+            return true;
+        }
 
         public static double? DrainRatePerHour(IList<BatteryHistoryPoint> points) {
             if (points == null || points.Count < 2) return null;
@@ -433,19 +568,93 @@ namespace AtkBatteryTray {
         }
 
         public static BatteryRuntimeSummary Summarize(IList<BatteryHistoryPoint> points, int? currentPercent, bool isCharging) {
+            return Summarize(points, currentPercent, isCharging, ModeActive);
+        }
+
+        public static BatteryRuntimeSummary Summarize(IList<BatteryHistoryPoint> points, int? currentPercent, bool isCharging, string estimateMode) {
+            string normMode = NormalizeMode(estimateMode);
             var summary = new BatteryRuntimeSummary {
                 SampleCount = points == null ? 0 : points.Count,
                 IsCharging = isCharging,
                 CurrentPercent = currentPercent,
-                LastChargedUtc = LastChargedUtc(points)
+                LastChargedUtc = LastChargedUtc(points),
+                EffectiveMode = ModeActive
             };
             double? rate = DrainRatePerHour(points);
             summary.DrainPerHour = rate;
+            double? perDay;
+            double? avgActiveHrs;
+            if (ComputeDailyUsage(points, out perDay, out avgActiveHrs)) {
+                summary.DrainPerDay = perDay;
+                summary.AverageActiveHoursPerDay = avgActiveHrs;
+            }
+
+            if (normMode == ModeDaily) {
+                if (summary.DrainPerDay.HasValue && summary.DrainPerDay.Value > 0.05) {
+                    summary.EffectiveMode = ModeDaily;
+                    summary.UsedActiveFallback = false;
+                    if (!isCharging && currentPercent.HasValue && currentPercent.Value > 0) {
+                        double days = currentPercent.Value / summary.DrainPerDay.Value;
+                        double hours = days * 24.0;
+                        if (hours > 0 && hours <= MaxEstimatedHours) {
+                            summary.EstimatedDaysLeft = days;
+                            summary.EstimatedHoursLeft = hours;
+                        }
+                    }
+                    return summary;
+                }
+                summary.UsedActiveFallback = true;
+            }
+
+            summary.EffectiveMode = ModeActive;
             if (!isCharging && currentPercent.HasValue && currentPercent.Value > 0 && rate.HasValue && rate.Value > 0.001) {
                 double est = currentPercent.Value / rate.Value;
                 if (est > 0 && est <= MaxEstimatedHours) summary.EstimatedHoursLeft = est;
             }
             return summary;
+        }
+
+        static string FormatDaysValue(double days) {
+            if (days >= 9.95) {
+                return ((int)Math.Round(days)).ToString(CultureInfo.InvariantCulture);
+            }
+            double rounded = Math.Round(days, 1);
+            if (Math.Abs(rounded - Math.Round(rounded)) < 0.05) {
+                return ((int)Math.Round(rounded)).ToString(CultureInfo.InvariantCulture);
+            }
+            return rounded.ToString("0.0", CultureInfo.InvariantCulture);
+        }
+
+        public static string FormatSummaryRemaining(BatteryRuntimeSummary summary) {
+            if (summary == null) return "样本收集中";
+            if (summary.IsCharging) return summary.CurrentPercent.HasValue && summary.CurrentPercent.Value >= 100 ? "已充满" : "正在充电";
+            if (!summary.EstimatedHoursLeft.HasValue) return "样本收集中";
+            if (summary.EffectiveMode == ModeDaily && summary.EstimatedDaysLeft.HasValue && summary.EstimatedDaysLeft.Value >= 1.0) {
+                return "约 " + FormatDaysValue(summary.EstimatedDaysLeft.Value) + " 天";
+            }
+            return FormatRemaining(summary.EstimatedHoursLeft, false, summary.CurrentPercent);
+        }
+
+        public static string FormatSummaryCompactRemaining(BatteryRuntimeSummary summary) {
+            if (summary == null || summary.IsCharging || !summary.EstimatedHoursLeft.HasValue) return null;
+            if (summary.EffectiveMode == ModeDaily && summary.EstimatedDaysLeft.HasValue && summary.EstimatedDaysLeft.Value >= 1.0) {
+                return "约剩" + FormatDaysValue(summary.EstimatedDaysLeft.Value) + "天";
+            }
+            return FormatCompactRemaining(summary.EstimatedHoursLeft);
+        }
+
+        public static string FormatSummaryDrainRate(BatteryRuntimeSummary summary) {
+            if (summary == null) return "样本收集中";
+            if (summary.EffectiveMode == ModeDaily && summary.DrainPerDay.HasValue) {
+                string baseText = summary.DrainPerDay.Value.ToString("0.0", CultureInfo.InvariantCulture) + "% / 天";
+                if (summary.AverageActiveHoursPerDay.HasValue && summary.AverageActiveHoursPerDay.Value >= 0.5) {
+                    return baseText + "（日均用 " + summary.AverageActiveHoursPerDay.Value.ToString("0.0", CultureInfo.InvariantCulture) + "h）";
+                }
+                return baseText;
+            }
+            if (!summary.DrainPerHour.HasValue) return "样本收集中";
+            string activeRate = FormatDrainRate(summary.DrainPerHour);
+            return summary.UsedActiveFallback ? (activeRate + "（不足 1 天，暂按连续使用）") : activeRate;
         }
 
         public static string FormatRemaining(double? hours, bool charging, int? percent) {

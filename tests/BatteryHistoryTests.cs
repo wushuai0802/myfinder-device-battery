@@ -43,6 +43,7 @@ static class BatteryHistoryTests {
             TestContractCSegmentStartAndLowSampleGuard(outDir);
             TestManualDualConnectionMergeAndSplit(outDir);
             TestGamepadVibrationAndLowBatterySound(outDir);
+            TestDailyHabitBatteryEstimate2195(outDir);
 
             Console.WriteLine("BatteryHistoryTests passed (" + checks + " checks).");
             return 0;
@@ -799,6 +800,135 @@ static class BatteryHistoryTests {
             if (File.Exists(validWav)) File.Delete(validWav);
             if (File.Exists(badWav)) File.Delete(badWav);
         }
+    }
+
+    static void TestDailyHabitBatteryEstimate2195(string outDir) {
+        var t0 = new DateTime(2026, 12, 1, 1, 0, 0, DateTimeKind.Utc);
+
+        // 1. Typical 3-day user: 8h/day active (12%/day) + 1%/night standby over 56h (2.333 days), 62% remaining
+        var threeDay = new List<BatteryHistoryPoint> {
+            PtSeg(t0.AddHours(0), 100, false, true),
+            PtSeg(t0.AddHours(4), 94, false, false),
+            PtSeg(t0.AddHours(8), 88, false, false),
+            PtSeg(t0.AddHours(24), 87, false, true),
+            PtSeg(t0.AddHours(28), 81, false, false),
+            PtSeg(t0.AddHours(32), 75, false, false),
+            PtSeg(t0.AddHours(48), 74, false, true),
+            PtSeg(t0.AddHours(52), 68, false, false),
+            PtSeg(t0.AddHours(56), 62, false, false)
+        };
+        var dailySum = BatteryEstimate.Summarize(threeDay, 62, false, BatteryEstimate.ModeDaily);
+        var activeSum = BatteryEstimate.Summarize(threeDay, 62, false, BatteryEstimate.ModeActive);
+        Check(dailySum.EffectiveMode == BatteryEstimate.ModeDaily && !dailySum.UsedActiveFallback, "#2195: 56h history activates daily habit mode");
+        Check(dailySum.DrainPerDay.HasValue && Math.Abs(dailySum.DrainPerDay.Value - (38.0 / (56.0 / 24.0))) < 0.15, "#2195: daily drain rate reflects actual daily consumption (~16.3%/day)");
+        Check(dailySum.AverageActiveHoursPerDay.HasValue && dailySum.AverageActiveHoursPerDay.Value > 9.5 && dailySum.AverageActiveHoursPerDay.Value < 11.0, "#2195: computes average active hours per day");
+        Check(dailySum.EstimatedDaysLeft.HasValue && dailySum.EstimatedDaysLeft.Value > 3.5 && dailySum.EstimatedDaysLeft.Value < 4.2, "#2195: 62% left predicts ~3.8 calendar days instead of 24h continuous drain");
+        Check(activeSum.EffectiveMode == BatteryEstimate.ModeActive && activeSum.EstimatedHoursLeft.HasValue && activeSum.EstimatedHoursLeft.Value < 45.0, "#2195: active mode preserves continuous active-hour prediction (~41h)");
+        Check(dailySum.EstimatedHoursLeft.Value > activeSum.EstimatedHoursLeft.Value * 2.0, "#2195: daily mode calendar ETA exceeds 24h continuous ETA for 8h/day user");
+        Check(BatteryEstimate.FormatSummaryRemaining(dailySum).Contains("天"), "#2195: daily mode formats remaining in calendar days");
+        Check(BatteryEstimate.FormatSummaryCompactRemaining(dailySum).EndsWith("天"), "#2195: compact daily ETA ends with 天");
+        Check(BatteryEstimate.FormatSummaryDrainRate(dailySum).Contains("% / 天") && BatteryEstimate.FormatSummaryDrainRate(dailySum).Contains("日均用"), "#2195: daily drain summary displays %/day and average daily active hours");
+
+        // 2. Short (< 20h) history gracefully falls back to active-use estimate without losing ETA
+        var shortSpan = new List<BatteryHistoryPoint> {
+            PtSeg(t0.AddHours(0), 100, false, true),
+            PtSeg(t0.AddHours(4), 92, false, false),
+            PtSeg(t0.AddHours(8), 84, false, false)
+        };
+        var fallbackSum = BatteryEstimate.Summarize(shortSpan, 84, false, BatteryEstimate.ModeDaily);
+        Check(fallbackSum.EffectiveMode == BatteryEstimate.ModeActive && fallbackSum.UsedActiveFallback && fallbackSum.EstimatedHoursLeft.HasValue, "#2195: <20h history seamlessly falls back to active rate");
+        Check(BatteryEstimate.FormatSummaryDrainRate(fallbackSum).Contains("不足 1 天"), "#2195: fallback rate clearly notes <1 day sample");
+
+        // 3. Long continuous wired/charging stretch (> 12h) is subtracted so daily drain is not diluted
+        var longWired = new List<BatteryHistoryPoint> {
+            PtSeg(t0.AddHours(0), 100, true, true),
+            PtSeg(t0.AddHours(48), 100, true, false), // 48h wired -> 36h excess subtracted
+            PtSeg(t0.AddHours(49), 100, false, true),
+            PtSeg(t0.AddHours(57), 80, false, false),
+            PtSeg(t0.AddHours(73), 79, false, true),
+            PtSeg(t0.AddHours(81), 60, false, false)  // total 81h - 36h = 45h (~1.875d), drop 40% -> ~21.3%/day
+        };
+        var wiredSum = BatteryEstimate.Summarize(longWired, 60, false, BatteryEstimate.ModeDaily);
+        Check(wiredSum.EffectiveMode == BatteryEstimate.ModeDaily && wiredSum.DrainPerDay.HasValue && wiredSum.DrainPerDay.Value > 18.0 && wiredSum.DrainPerDay.Value < 26.0,
+            "#2195: multi-day continuous charging does not dilute daily drain rate");
+
+        // 4. Coarse 10%-step sensor oscillation across idle breaks does not inflate daily drain (including negative-first order)
+        var idleWobble = new List<BatteryHistoryPoint> {
+            PtSeg(t0.AddHours(0), 70, false, true),
+            PtSeg(t0.AddHours(4), 70, false, false),
+            PtSeg(t0.AddHours(20), 80, false, true), // +10% bounce first
+            PtSeg(t0.AddHours(24), 80, false, false),
+            PtSeg(t0.AddHours(40), 70, false, true), // -10% return -> path-independent net 0 standby drop
+            PtSeg(t0.AddHours(44), 70, false, false)
+        };
+        double? wobPerDay, wobActive;
+        Check(!BatteryEstimate.ComputeDailyUsage(idleWobble, out wobPerDay, out wobActive), "#2195: coarse +-10% idle wobble cancels out path-independently");
+
+        // 4b. Huge (>72h) gap between two charging points must NOT be double-subtracted
+        var chargeHugeGap = new List<BatteryHistoryPoint> {
+            PtSeg(t0.AddHours(0), 100, true, true),
+            PtSeg(t0.AddHours(80), 100, true, false), // 80h huge gap between charging points -> subtract 80h once, not 80 + 68
+            PtSeg(t0.AddHours(81), 100, false, true),
+            PtSeg(t0.AddHours(89), 80, false, false),
+            PtSeg(t0.AddHours(105), 80, false, true),
+            PtSeg(t0.AddHours(113), 60, false, false) // effective span = 113 - 80 = 33h (1.375d), drop 40% -> ~29.1%/day
+        };
+        var chargeGapSum = BatteryEstimate.Summarize(chargeHugeGap, 60, false, BatteryEstimate.ModeDaily);
+        Check(chargeGapSum.EffectiveMode == BatteryEstimate.ModeDaily && chargeGapSum.DrainPerDay.HasValue && chargeGapSum.DrainPerDay.Value > 25.0 && chargeGapSum.DrainPerDay.Value < 33.0,
+            "#2195: >72h gap inside charging points is subtracted once without collapsing effectiveSpanHours");
+
+        // 4c. Multi-day unnoticed charge (>12h) subtracts excess beyond 12h credit
+        var longUnnoticedCharge = new List<BatteryHistoryPoint> {
+            PtSeg(t0.AddHours(0), 60, false, true),
+            PtSeg(t0.AddHours(8), 40, false, false),  // drop 20%
+            PtSeg(t0.AddHours(56), 100, false, true), // 48h unnoticed charge -> 36h excess excluded
+            PtSeg(t0.AddHours(64), 80, false, false)  // drop 20%; total 64 - 36 = 28h (1.167d), drop 40% -> ~34.3%/day
+        };
+        var unnotSum = BatteryEstimate.Summarize(longUnnoticedCharge, 80, false, BatteryEstimate.ModeDaily);
+        Check(unnotSum.EffectiveMode == BatteryEstimate.ModeDaily && unnotSum.DrainPerDay.HasValue && unnotSum.DrainPerDay.Value > 30.0 && unnotSum.DrainPerDay.Value < 39.0,
+            "#2195: long unnoticed charge (>12h) subtracts excess hours beyond overnight credit");
+
+        // 5. DeviceSettings persistence, clone, legacy default and whitespace/malformed normalization
+        Check(BatteryEstimate.NormalizeMode(" Active ") == BatteryEstimate.ModeActive, "#2195: NormalizeMode trims whitespace and ignores case");
+        string cfgPath = Path.Combine(outDir, "battery-estimate-mode-2195.json");
+        var pref = new AudioBindings();
+        Check(pref.BatteryEstimateMode == "daily", "#2195: AudioBindings.BatteryEstimateMode defaults to daily");
+        pref.BatteryEstimateMode = "active";
+        DeviceSettings.SaveBindings(cfgPath, pref);
+        var loaded = DeviceSettings.LoadBindings(cfgPath);
+        Check(loaded.BatteryEstimateMode == "active" && loaded.Clone().BatteryEstimateMode == "active", "#2195: active mode round-trips and clones cleanly");
+        string legacyJson = File.ReadAllText(cfgPath).Replace("\"BatteryEstimateMode\":\"active\",", "").Replace(",\"BatteryEstimateMode\":\"active\"", "");
+        File.WriteAllText(cfgPath, legacyJson);
+        Check(DeviceSettings.LoadBindings(cfgPath).BatteryEstimateMode == "daily", "#2195: legacy JSON without BatteryEstimateMode defaults to daily");
+        loaded.BatteryEstimateMode = "unknown_mode";
+        DeviceSettings.SaveBindings(cfgPath, loaded);
+        Check(DeviceSettings.LoadBindings(cfgPath).BatteryEstimateMode == "daily", "#2195: malformed BatteryEstimateMode normalizes to daily");
+
+        // 6. Live ControlCenter Settings UI exposes BatteryEstimateModeRow & segments
+        var prevPref = DeviceSettings.Current;
+        try {
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { BatteryEstimateMode = "daily", RememberReadings = false, ReducedMotion = true });
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; })) {
+                using (var cc = new ControlCenterForm(owner, ControlCenterPage.Settings, delegate(string s) { }, delegate(string s) { })) {
+                    var unused = cc.Handle;
+                    Check(cc.Controls.Find("BatteryEstimateModeRow", true).Length == 1, "#2195: Control Center Settings renders BatteryEstimateModeRow");
+                    Check(cc.Controls.Find("BatteryEstimateModeSegments", true).Length == 1, "#2195: Control Center Settings renders BatteryEstimateModeSegments");
+                }
+                owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prevPref);
+        }
+    }
+
+    static BatteryHistoryPoint PtSeg(DateTime utc, int pct, bool chg, bool segStart) {
+        return new BatteryHistoryPoint {
+            TimestampMs = BatteryHistoryStore.ToUnixMs(utc),
+            TimestampSec = BatteryHistoryStore.ToUnixMs(utc) / 1000L,
+            Percent = pct,
+            Charging = chg,
+            IsSegmentStart = segStart
+        };
     }
 
     static BatteryHistoryPoint Pt(DateTime utc, int pct, bool chg) {
