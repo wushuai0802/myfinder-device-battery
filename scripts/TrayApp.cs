@@ -1482,6 +1482,8 @@ namespace AtkBatteryTray {
             return skip==null||skip.Count==0?null:skip.ToArray();
         }
         readonly HashSet<string> sessionConfirmedDevices=new HashSet<string>(StringComparer.Ordinal);
+        readonly HashSet<string> idleSkippedKeyboardPhysicalIds=new HashSet<string>(StringComparer.Ordinal);
+        DateTime idleSkippedStampUtc=DateTime.MinValue;
         readonly HashSet<string> knownAdaptedRuntime=new HashSet<string>(StringComparer.Ordinal);
         bool knownAdaptedSeeded;
         internal DateTime ClockNow {get{return activityClock();}}
@@ -1516,12 +1518,24 @@ namespace AtkBatteryTray {
             if(String.IsNullOrEmpty(physicalId)||String.IsNullOrEmpty(kind))return DateTime.MinValue;
             DateTime stamp;return activeInputUtc.TryGetValue(physicalId+":"+kind,out stamp)?stamp:DateTime.MinValue;
         }
+        int CountWirelessKeyboards() {
+            int count=0;
+            for(int i=0;i<WirelessDevices.Length;i++) {
+                var d=WirelessDevices[i];
+                if(d!=null&&d.Kind=="keyboard"&&d.SourceQuality!="system_property")count++;
+            }
+            return count;
+        }
         internal BatteryView ViewWirelessDevice(WirelessDevice device,DateTime? nowOverride=null) {
             if(device==null)return new BatteryView {Name="无线设备"};
             DateTime now=nowOverride??activityClock();
+            if(nowOverride==null)SyncKeyboardActivityClock();
             bool confirmed=sessionConfirmedDevices.Contains(device.Id);
             DateTime inputAt=LastActiveInputUtc(device.PhysicalId,device.Kind);
-            return WirelessLayout.View(device,now,confirmed,inputAt);
+            if(inputAt==DateTime.MinValue&&device.Kind=="keyboard"&&device.SourceQuality!="system_property"&&CountWirelessKeyboards()==1)
+                inputAt=lastAnyKeyboardInputUtc;
+            bool skippedIdleKb=device.Kind=="keyboard"&&!String.IsNullOrEmpty(device.PhysicalId)&&idleSkippedKeyboardPhysicalIds.Contains(device.PhysicalId)&&UiState.Recent(idleSkippedStampUtc,now,UiState.FreshWindowSeconds()+30.0);
+            return WirelessLayout.View(device,now,confirmed,inputAt,skippedIdleKb);
         }
         readonly Action<AudioBindings> saveConfiguration;
         internal Func<Point> CursorPosition=delegate{return Cursor.Position;};
@@ -2279,6 +2293,7 @@ namespace AtkBatteryTray {
             // Non-destructive hotplug invalidation: protect DPI targets & raw-input maps
             // without wiping sessionConfirmedDevices / activeInputUtc of other unaffected online devices.
             Interlocked.Increment(ref nativeEpoch);pendingNativeDpi=null;pendingStage=-1;nativeNeedsReconcile=true;
+            idleSkippedKeyboardPhysicalIds.Clear();idleSkippedStampUtc=DateTime.MinValue;
             if(mouseActivity!=null)mouseActivity.InvalidateTopology();
             activityRefresh.TopologyChanged();
             nativeActivityInFlight=null;genericActivityInFlight=null;activityTimer.Stop();
@@ -2286,7 +2301,7 @@ namespace AtkBatteryTray {
         internal void ActivityTopologyChanged(){
             if(disposed)return;Interlocked.Increment(ref nativeEpoch);pendingNativeDpi=null;pendingStage=-1;nativeNeedsReconcile=true;
             DpiError="设备连接已变化，等待重新确认";
-            sessionConfirmedDevices.Clear();activeInputUtc.Clear();nativeMouseInputUtc=DateTime.MinValue;
+            sessionConfirmedDevices.Clear();idleSkippedKeyboardPhysicalIds.Clear();idleSkippedStampUtc=DateTime.MinValue;activeInputUtc.Clear();nativeMouseInputUtc=DateTime.MinValue;
             if(mouseActivity!=null)mouseActivity.InvalidateTopology();activityRefresh.TopologyChanged();nativeActivityInFlight=null;genericActivityInFlight=null;activityTimer.Stop();UpdateIcon();
         }
         bool FreshActivitySource(string physicalId,bool native){
@@ -2557,6 +2572,17 @@ namespace AtkBatteryTray {
             string[] skipIdle=(!force&&!panelOpen&&deviceId==null&&physicalId==null)
                 ?CollectIdleKeyboardPhysicalIds(WirelessDevices,delegate(string pid){return LastActiveInputUtc(pid,"keyboard");},lastAnyKeyboardInputUtc,activityClock())
                 :null;
+            if(deviceId==null&&physicalId==null) {
+                idleSkippedKeyboardPhysicalIds.Clear();
+                if(skipIdle!=null&&skipIdle.Length>0){
+                    for(int i=0;i<skipIdle.Length;i++)if(!String.IsNullOrEmpty(skipIdle[i]))idleSkippedKeyboardPhysicalIds.Add(skipIdle[i]);
+                    idleSkippedStampUtc=activityClock();
+                }else{
+                    idleSkippedStampUtc=DateTime.MinValue;
+                }
+            }else if(!String.IsNullOrEmpty(physicalId)){
+                idleSkippedKeyboardPhysicalIds.Remove(physicalId);
+            }
             genericBusy=1;genericTarget=deviceId;genericPhysicalTarget=physicalId;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;var activity=genericActivityInFlight;
             ThreadPool.QueueUserWorkItem(delegate {
                 var snapshot=genericWorker.Poll(force,deviceId,delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,physicalId!=null);});}catch(InvalidOperationException){}},parkEmptyReaders,physicalId,skipIdle);if(disposed)return;
