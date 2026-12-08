@@ -164,6 +164,14 @@ AEROX_ECHO = 0xD2
 AEROX_STEPS = 21          # 1..21, step 21 = full; above that the byte is a percentage
 AEROX_CHARGING = 0x80     # bit in the level byte
 
+# Sensei Pro / Rival Pro UWB base station (1038:1880, #2264; protocol facts from
+# ferloom/Wireless-Device-Battery-Monitor steelseries.rs rival_pro, GPL-3.0,
+# independently restated): MI_02 FFC0:0001 65B unnumbered Output 00 92 ->
+# Reply 92 00 <mouse % 1..100> <flag> <spare battery %>.
+RIVAL_PRO_REQUEST = [0x00, 0x92]
+RIVAL_PRO_ECHO = 0x92
+RIVAL_PRO_WRITE_LEN = 65
+
 
 def parse_rival3(r) -> Reading:
     """Rival 3 Wireless: either aa <level> <?> <charging> ... or <level> <?> <charging>.
@@ -224,6 +232,23 @@ def parse_aerox3(r) -> Reading:
     return level, bool(b & AEROX_CHARGING), True
 
 
+def parse_rival_pro(r) -> Reading:
+    """Sensei Pro / Rival Pro UWB base station (1038:1880): 92 00 <mouse %> ...
+
+    Optional leading 0x00 report ID byte is skipped. Byte[2] == 0 means the mouse
+    is asleep/off on the base station and yields no reading rather than 0%.
+    """
+    if not r:
+        return None, False, False
+    m = 1 if r[0] == 0x00 and len(r) > 1 else 0
+    if len(r) < m + 3 or r[m] != RIVAL_PRO_ECHO or r[m + 1] != 0x00:
+        return None, False, False
+    level = r[m + 2]
+    if not 1 <= level <= 100:
+        return None, False, False
+    return level, False, True
+
+
 # Rival 3 Wireless / Rival 650 exchange, as listed by steel-mouse. None of these has
 # been on hardware here; the reply layout is the open question in issue #5.
 MOUSE_MODELS = {
@@ -241,11 +266,12 @@ MOUSE_MODELS = {
     0x1860: ("SteelSeries Aerox 5 Wireless Diablo IV Edition", parse_aerox3),
     0x1858: ("SteelSeries Aerox 9 Wireless", parse_aerox3),
     0x1874: ("SteelSeries Aerox 9 Wireless WOW Edition", parse_aerox3),
+    0x1880: ("SteelSeries Sensei Pro / Rival Pro", parse_rival_pro),
 }
 
 # Which exchange a mouse answers: the Rival 3 family takes 00 aa 01, the Aerox 3 family the
-# receiver's 00 d2 battery query (Aerox 3 / 5 / 9 Wireless). Everything else keeps the Rival 3
-# exchange.
+# receiver's 00 d2 battery query (Aerox 3 / 5 / 9 Wireless), and Sensei Pro / Rival Pro
+# (1038:1880) takes 00 92 on MI_02 FFC0:0001. Everything else keeps the Rival 3 exchange.
 MOUSE_EXCHANGE = {
     0x1838: (AEROX_REQUEST, AEROX_ECHO),
     0x1878: (AEROX_REQUEST, AEROX_ECHO),
@@ -254,6 +280,7 @@ MOUSE_EXCHANGE = {
     0x1860: (AEROX_REQUEST, AEROX_ECHO),
     0x1858: (AEROX_REQUEST, AEROX_ECHO),
     0x1874: (AEROX_REQUEST, AEROX_ECHO),
+    0x1880: (RIVAL_PRO_REQUEST, RIVAL_PRO_ECHO),
 }
 
 
@@ -452,15 +479,21 @@ class SteelSeriesProvider(Provider):
             self._diag.append(f"  open: {e}")
             return None
         try:
+            write_len = RIVAL_PRO_WRITE_LEN if echo == RIVAL_PRO_ECHO else 64
             for _ in range(MOUSE_WRITE_ATTEMPTS):
                 try:
-                    dev.write(request + [0x00] * (64 - len(request)))   # 64 bytes
+                    dev.write(request + [0x00] * (write_len - len(request)))
                 except (OSError, IOError, ValueError) as e:
                     self._diag.append(f"  write: {e}")
                     continue
                 for _ in range(MOUSE_READ_ATTEMPTS):
                     r = list(dev.read(64, MOUSE_READ_TIMEOUT_MS) or [])
                     if not r:
+                        continue
+                    if echo == RIVAL_PRO_ECHO:
+                        if parse is not None and parse(r)[2]:
+                            self._diag.append(f"  reply ({echo:02x} echo): {hexdump(r, 8)}")
+                            return r
                         continue
                     if r[0] == echo or (r[0] == 0x00 and len(r) > 1 and r[1] == echo):
                         self._diag.append(f"  reply ({echo:02x} echo): {hexdump(r, 8)}")

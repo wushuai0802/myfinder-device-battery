@@ -5631,3 +5631,28 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
 
 
 
+
+## 2026-12-08 Morning Triage Wave 1 (#2241–#2269, `v1.4.3-beta.6` target)
+
+- **P0 Hardware Side-Effect Fix — AULA G9 Wireless Headset (`#2257` / `#2258`, `38A6:0021` / `38A6:0030`, `engine/families/builtin/aula_g9.json`)**:
+  - Two independent `v1.4.3-beta.5` users reported that every battery refresh toggled off spatial audio ("关闭全境模式") and falsely showed charging on the swappable-battery AULA G9.
+  - Static re-disassembly of official `AULA_Driver_v0.9.45.exe` (`0x1400b1079` + UTF-8 log `0x140574430` `'G9 音效命令已写入: AB 47 4D 06 01 %1'`, `0x140567b40` `'等待 0x86 周期状态校正'`, `0x1405741f0` `'G9 电量推送超过 12 秒未刷新，判定耳机已离线'`, and `0x1400a7694..0x1400a7733` + `0x140574148` `'G9 音效状态值无效: effect=0x%1 spatial=0x%2'`; never executed) proved two root causes:
+    1. `AB 47 4D 06 01 <val>` is the **sound-effect / spatial-audio write command** (`00` = turn off spatial audio), NOT a battery query. The receiver periodically pushes `AB 47 4D 86` unsolicited.
+    2. In `len=04` (`AB 47 4D 86 04 <connected> <pct> <effect> <spatial>`), bytes 7 and 8 are audio `effect`/`spatial` states (`1|2`), NOT charging flags.
+  - Switched `aula_g9.json` to **zero-write passive `"transport": "listen"`** (`aula-g9-battery-listen`, `timeoutMs: 3000`, `reports.input` only — `output` report removed) and removed `chargingAlways: true` from the `len=04` variant.
+- **Gamepad XInput Deduplication & Wired/Wireless Twin Folding (`#2248`, `#2250`, `engine/server.py`)**:
+  - User `#2248` confirmed `gamesir` reads accurate `100%` matching GameSir Connect on both `3537:10B9` (2.4G) and `3537:10B7` (wired).
+  - Expanded `DEDICATED_GAMEPAD_PROVIDERS` to include `"gamesir"`, `"flydigi"`, `"bigbigwon"`, and `"betop"` alongside `"atk_axe_gamepad"` so unknown-battery `Xbox 手柄` XInput cards are cleanly suppressed whenever a dedicated gamepad reader reports a live percentage.
+  - Added wired/wireless twin pairs `(0x3537, 0x10B7): (0x3537, 0x10B9)` (GameSir G7 Pro), `(0x3537, 0x10C5): (0x3537, 0x10C6)` (GameSir G7 Pro 8K), and name-guarded `(0x3837, 0x402A): (0x3837, 0x1016)` (MCHOSE V7 `#2250`) to `CHARGING_TWINS`.
+- **AUSDOM G04 Pro 8K Dongle `256B` Output Proof (`#2257`, `363C:FF9B`, `engine/families/__init__.py` + `runner.py` + `providers/families.py`)**:
+  - Live `#2257` descriptor shows `363C:FF9B` `MI_01 col05 FFA0:0002` with `len=[64, 256, 0]` (`i:0A`, `o:0B`, plus sibling 256B OTA `o:A2`). Extended `_ajazz_aj200_input_0a_proven` to accept proven `output_report_sizes["11"] == 64` when collection `output_report_length` is `128`/`256`, and padded `ajazz_aj200` Output writes to the collection's proven `output_report_length` so Windows `hidapi` `WriteFile` receives exact report-length buffers.
+- **LANGTU T88 (`#2269`, `05AC:024F "T88-2.4G"`) & `LT75PRO-2.4G`/`PD100M 2.4G` Gate Fix (`#2156`/`#2199`, `engine/providers/aula_keyboard.py` + `topology.py`, Grade C)**:
+  - Live `#2269` descriptor matches the exact `MI_03 FF60:0061 len=[33,33,0] + MI_04 FF60:0061 len=[65,65,0]` Sonix/HFD layout. Enrolled `T88-2.4G` (`"狼途 T88"`) and fixed `aula_keyboard.py` line 193 to check `product in allowed_mi3` so `LT75PRO-2.4G`, `PD100M 2.4G`, and `T88-2.4G` all pass the final interface gate cleanly.
+- **SteelSeries Sensei Pro / Rival Pro (`#2264`, `1038:1880`, `engine/providers/steelseries.py`, Grade C)**:
+  - Restated cleanly from `ferloom/Wireless-Device-Battery-Monitor` (`src/drivers/steelseries.rs` `rival_pro`, GPL-3.0; no code copied) corroborated by `#2264` live descriptor (`1038:1880 "Sensei Pro"`, `MI_02 FFC0:0001 len=[65,65,513]`). Sends 65-byte unnumbered `00 92`, accepts `92 00 <pct 1..100>` (`0` treated as asleep/off), and skips non-battery `0x92` frames.
+- **Honest Triage Records on Remaining `#2241`–`#2269` Issues**:
+  - **`#2254`** (`1D57:FA65` `"2.4G 8K HS Receiver"` AULA SC680 8K `ver=0016` on `v1.4.3-beta.4`): already fixed in `v1.4.3-beta.5` (`sc680_8k_unnumbered` in `fa6x_passive.py` + `topology.py`).
+  - **`#2259`** (`36F9:F008` XIBERIA T7 always showing `100%`, user notes official software cannot read): firmware responds `55 65 00 64` (100); no alternate upstream query exists (`BrimDeck`/`ferloom` both use `55 65 00`). Retained existing T7 reader pending USB capture.
+  - **`#2268`** (`10D6:B011` `"S9 Gaming Headset"`, Actions reference VID:PID shared with Valkyrie VK S1): `mchose_headset` `55 65 01` returned `unavailable`; tracked pending capture / official driver analysis.
+  - **`#2260`** (`04F3:026F` MCHOSE AX5 4K on `1.4.2`), **`#2253`** (`35BB:A009` HECATE G2 Wireless 7.1 Jieli `i/o:02=64` distinct from `0xD0` G5 Max), **`#2252`** (`320F:2284` L8 Max `FF1C:0092` & `258A:02D7` LB Hi87 Pro), **`#2249`** (`0C45:80BB` wired X87 V2), **`#2247`** (`1D57:FA65` Inphic IN10 raw firmware voltage-sag bounce 88%–83%), **`#2265`** (`291D:385D` MCHOSE V9 PRO fw < 0008 official unsupported), **`#2267`** (`1EA7:0066` Lenovo CM10 official unsupported / `25A7:FA70` Redragon TL84), **`#2261`/`#2262`** (`054C:0E53` Sony INZONE Bluetooth mode official unsupported; 2.4G COM already supported), **`#2255`/`#2241`/`#2242`/`#2243`/`#2251`/`#2263`**: tracked honestly as unsupported or awaiting captures/upstream proof.
+  - **`#2266`** (`python.exe` launch failure / AV block) and **`#2256`** (taskbar auto-hide): UI/host scope (`[myfinder:ui]`).

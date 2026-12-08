@@ -192,7 +192,12 @@ def _xiberia_constant_output_proven(family: Family, info: dict) -> bool:
 
 
 def _ajazz_aj200_input_0a_proven(family: Family, info: dict) -> bool:
-    """Allow 363C FFA0:0002 receivers exposing Input 0x0A=64B + Output 0x0B=64B (#2204)."""
+    """Allow 363C FFA0:0002 receivers exposing Input 0x0A=64B + Output 0x0B=64B (#2204/#2257).
+
+    Some 8K dongles (e.g. AUSDOM G04 Pro 8K 363C:FF9B, #2257) also declare a 256B OTA
+    output report (0xA2) in the same FFA0:0002 collection, raising output_report_length
+    to 256 while Report 0x0B remains 64B in output_report_sizes.
+    """
     if (family.id != "ajazz_aj200"
             or (info.get("usage_page"), info.get("usage")) != (0xFFA0, 0x0002)
             or family.input_report is None or family.output_report is None
@@ -201,9 +206,18 @@ def _ajazz_aj200_input_0a_proven(family: Family, info: dict) -> bool:
         return False
     in_len = info.get("input_report_length")
     in_sizes = info.get("input_report_sizes")
+    out_len = info.get("output_report_length")
+    out_sizes = info.get("output_report_sizes")
+    out_ok = _proves(info, "output", family.output_report) or (
+        type(out_len) is int and out_len in (64, 128, 256)
+        and isinstance(out_sizes, dict) and bool(out_sizes)
+        and all(type(n) is int and 2 <= n <= out_len for n in out_sizes.values())
+        and max(out_sizes.values()) == out_len
+        and out_sizes.get(str(family.output_report.report_id)) == family.output_report.length
+    )
     return (type(in_len) is int and in_len == 64
             and isinstance(in_sizes, dict) and in_sizes.get("10") == 64
-            and _proves(info, "output", family.output_report)
+            and out_ok
             and _proves(info, "feature", family.feature_report))
 
 
