@@ -598,7 +598,8 @@ class V3ProtocolTests(unittest.TestCase):
 
     def test_checksum_free_reply_and_nonzero_charging(self):
         self.assertEqual(M.parse_v3(edited(**{"2": 0})), (87, False))
-        self.assertEqual(M.parse_v3(edited(**{"19": 2})), (87, True))
+        # Only data[11] == 1 is actively charging; value 2 (full/idle) must not false-charge (#2307).
+        self.assertEqual(M.parse_v3(edited(**{"19": 2})), (87, False))
 
     def test_invalid_frames_and_disconnected_mouse_are_not_readings(self):
         broken_checksum = bytearray(DISCHARGING)

@@ -923,6 +923,7 @@ def discover(paths, excluded=(), *, full=False):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
                 if (attrs.vendor, attrs.product) in (
+                        (0x089D, 0x062F),
                         (0x35D8, 0x0133), (0x3837, 0x1018), (0x3837, 0x101D),
                         (0x3837, 0x1014),
                         (0x3837, 0x1016),
@@ -1306,7 +1307,7 @@ def discover(paths, excluded=(), *, full=False):
                     caps_complete = report_id(info) is not None
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
                     (0x0C45, 0xFEF9, 0xFF60, 0x0061)
-                    and ((info["product_string"] in ("NUT75 2.4G", "JZ990 Pro", "T87UItra-2.4G", "T87Ultra-2.4G")
+                    and ((info["product_string"] in ("NUT75 2.4G", "NUT87 2.4G", "JZ990 Pro", "T87UItra-2.4G", "T87Ultra-2.4G")
                           and caps.input == caps.output == 65)
                          or (info["product_string"] == "2.4G Dongle"
                              and info.get("interface_number") == 3
@@ -1349,13 +1350,16 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = (info.get("input_report_sizes") == {"0": 65}
                                  and info.get("output_report_sizes") == {"0": 65})
             if (caps_complete
-                    and (((attrs.vendor, attrs.product, caps.page, caps.usage) == (
-                              0x38A6, 0x2712, 0xFF68, 0x0061)
+                    and (((((attrs.vendor, attrs.product, caps.page, caps.usage) == (
+                                0x38A6, 0x2712, 0xFF68, 0x0061)
+                            and str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2"))
+                           or ((attrs.vendor, attrs.product, caps.page, caps.usage) == (
+                                0x38A6, 0x273B, 0xFF68, 0x0061)
+                               and str(info.get("product_string") or "").strip().casefold() == "aula nova98"))
                           and info.get("interface_number") == 2
-                          and str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2")
                           and caps.input == caps.output == 65)
                          or ((attrs.vendor, attrs.product, caps.page, caps.usage) == (
-                              0x0C45, 0xFEFC, 0xFF80, 0x0001)
+                               0x0C45, 0xFEFC, 0xFF80, 0x0001)
                           and caps.input == caps.output == 33
                           and ((info.get("interface_number") == 2
                                 and str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2"))

@@ -47,9 +47,12 @@ MODE_C_PRODUCTS = {
     "aula nova98 dongle": "AULA NOVA98",
 }
 
-# ---- endpoint A: 38A6:2712, FF68:0061, 65-byte unnumbered reports ----
+# ---- endpoint A: 38A6:2712 / 38A6:273B, FF68:0061, 65-byte unnumbered reports ----
 VID = 0x38A6
-PIDS = {0x2712: NAME}
+PIDS = {
+    0x2712: NAME,
+    0x273B: "AULA NOVA98",
+}
 COLLECTION = (0xFF68, 0x0061)
 INTERFACE = 2
 INPUT_BOUNDS = (65, 65)
@@ -75,12 +78,14 @@ def _valid_parent(physical, vid, pid):
 
 
 def is_candidate_info(info):
-    """True when an enumerated HID interface belongs to either AULA F87 Pro V2 C or LANGTU T87 Ultra."""
+    """True when an enumerated HID interface belongs to supported AULA/LANGTU HFD endpoints."""
     vid = info.get("vendor_id")
     pid = info.get("product_id")
     product = str(info.get("product_string") or "").strip().casefold()
     if vid == VID and pid == 0x2712:
         return product.startswith(PRODUCT_PREFIX) and "dongle" not in product
+    if vid == VID and pid == 0x273B:
+        return product == "aula nova98"
     if vid == DONGLE_VENDOR and pid == 0xFEFC:
         return (product.startswith(PRODUCT_PREFIX) and "dongle" in product) or product in MODE_C_PRODUCTS
     return False
@@ -90,12 +95,13 @@ def make_request():
     return [0x00, 0xAA, 0x10, 0x38, 0x00, 0x00, 0x00, 0x01] + [0] * 57
 
 
-def parse_reply(reply):
+def parse_reply(reply, *, expected_pid=0x2712):
+    expected_id = [VID & 0xFF, (VID >> 8) & 0xFF, expected_pid & 0xFF, (expected_pid >> 8) & 0xFF]
     if (not isinstance(reply, (bytes, bytearray, list, tuple))
             or len(reply) != 64
             or any(type(n) is not int or not 0 <= n <= 255 for n in reply)
             or list(reply[:4]) != [0x55, 0x10, 0x38, 0x00]
-            or list(reply[12:16]) != [0xA6, 0x38, 0x12, 0x27]
+            or list(reply[12:16]) != expected_id
             or not 1 <= reply[25] <= 100):
         return None
     return reply[25], False, ""
@@ -136,10 +142,12 @@ class AulaF87V2CProvider(BatteryHidProvider):
         if (info.get("vendor_id") == DONGLE_VENDOR and info.get("product_id") == 0xFEFC
                 and product in MODE_C_PRODUCTS):
             return MODE_C_PRODUCTS[product]
+        if info.get("vendor_id") == VID and info.get("product_id") in PIDS:
+            return PIDS[info["product_id"]]
         return NAME
 
     def _match(self, info):
-        if info.get("vendor_id") == VID and info.get("product_id") == 0x2712:
+        if info.get("vendor_id") == VID and info.get("product_id") in PIDS:
             return "A" if (info.get("usage_page"), info.get("usage")) == COLLECTION else None
         if info.get("vendor_id") == DONGLE_VENDOR and info.get("product_id") == 0xFEFC:
             if (info.get("usage_page"), info.get("usage")) != DONGLE_COLLECTION:
@@ -164,7 +172,7 @@ class AulaF87V2CProvider(BatteryHidProvider):
                 self._diag.append("AULA F87 Pro V2 C path unresolved: nothing sent")
                 return None
             vid = VID if mode == "A" else DONGLE_VENDOR
-            pid = 0x2712 if mode == "A" else 0xFEFC
+            pid = info.get("product_id") if mode == "A" else 0xFEFC
             if not _valid_parent(info.get("physical_id"), vid, pid):
                 self._diag.append("AULA F87 Pro V2 C USB parent unresolved: nothing sent")
                 return None
@@ -192,7 +200,11 @@ class AulaF87V2CProvider(BatteryHidProvider):
                     return None
             product = str(info.get("product_string") or "").strip().casefold()
             if mode == "A":
-                if not product.startswith(PRODUCT_PREFIX) or "dongle" in product:
+                valid_a = (
+                    (pid == 0x2712 and product.startswith(PRODUCT_PREFIX) and "dongle" not in product)
+                    or (pid == 0x273B and product == "aula nova98")
+                )
+                if not valid_a:
                     self._diag.append("unverified AULA receiver product string: nothing sent")
                     return None
             elif mode == "B":
@@ -214,7 +226,8 @@ class AulaF87V2CProvider(BatteryHidProvider):
         elif mode == "C":
             parser = lambda raw: parse_dongle_reply(raw, require_aula_id=False)
         else:
-            parser = parse_reply
+            expected_pid = info.get("product_id", 0x2712)
+            parser = lambda raw: parse_reply(raw, expected_pid=expected_pid)
         if dev.write(request) != len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None

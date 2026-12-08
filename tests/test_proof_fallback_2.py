@@ -326,7 +326,7 @@ class ProofFallback2Tests(unittest.TestCase):
                 ((0x3837, 0x1018), (0xFF01, 2)), ((0x3837, 0x1014), (1, 6)),
                 ((0x372E, 0x1027), (0xFF00, 1)), ((0x372F, 0x1026), (0xFF06, 1)),
                 ((0x372E, 0x1026), (0xFF06, 2)), ((0x372E, 0x1026), (0xFF60, 1)),
-                ((0x1915, 0xAE1C), (0xFFA0, 1)), ((0x089D, 0x062F), (0xFF01, 0x10))):
+                ((0x1915, 0xAE1C), (0xFFA0, 1)), ((0x089D, 0x062F), (0xFF02, 0x00))):
             with self.subTest(identity=identity, collection=collection):
                 self.configure(identity=identity, collection=collection, failed=(0, 1, 2))
                 self.scan()
