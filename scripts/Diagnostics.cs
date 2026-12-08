@@ -131,6 +131,7 @@ namespace AtkBattery {
         }
         const string ShortcutFileName="MyFinder 设备电量.lnk";
         const string ApprovalRegistryPath=@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+        const string CompatLayersRegistryPath=@"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
         static readonly object CacheLock=new object();
         static DateTime checkedAt;static string cached;
         static int stateVersion;
@@ -139,6 +140,7 @@ namespace AtkBattery {
         internal static Func<string> ExecutablePathOverride {get;set;}
         internal static Func<string,byte[]> ApprovalReaderOverride {get;set;}
         internal static Action<string> ApprovalClearOverride {get;set;}
+        internal static Func<string,string> CompatLayerReaderOverride {get;set;}
         internal static void InvalidateCache(){lock(CacheLock){cached=null;}System.Threading.Interlocked.Increment(ref stateVersion);}
         internal static bool IsEnabled(){return Describe()=="已启用";}
         static string ResolveStartupDirectory(){return StartupDirectoryOverride!=null?StartupDirectoryOverride():Environment.GetFolderPath(Environment.SpecialFolder.Startup);}
@@ -151,7 +153,8 @@ namespace AtkBattery {
                 var link=(IShellLinkW)native;
                 var value=new StringBuilder(32768);
                 link.GetPath(value,value.Capacity,IntPtr.Zero,4);
-                target=value.ToString();
+                string rawTarget=value.ToString();
+                target=String.IsNullOrEmpty(rawTarget)?"":Environment.ExpandEnvironmentVariables(rawTarget);
                 value.Length=0;
                 link.GetArguments(value,value.Capacity);
                 args=value.ToString();
@@ -245,6 +248,60 @@ namespace AtkBattery {
                 SafeDiagnostic.Transition("startup","toggle_error:"+rootEx.GetType().Name);
                 InvalidateCache();status=Describe();
                 message="切换开机自启失败，请检查启动目录权限";
+                return false;
+            }
+        }
+        static string ReadCompatLayerValue(string fullExe) {
+            if(CompatLayerReaderOverride!=null)return CompatLayerReaderOverride(fullExe);
+            try {
+                using(var hkcu=Registry.CurrentUser.OpenSubKey(CompatLayersRegistryPath)){
+                    object raw=hkcu==null?null:hkcu.GetValue(fullExe);
+                    if(raw is string&&!String.IsNullOrWhiteSpace((string)raw))return (string)raw;
+                }
+            }catch(Exception ex){SafeDiagnostic.Transition("startup","compat_hkcu_err:"+Unwrap(ex).GetType().Name);}
+            try {
+                using(var hklm=Registry.LocalMachine.OpenSubKey(CompatLayersRegistryPath)){
+                    object raw=hklm==null?null:hklm.GetValue(fullExe);
+                    if(raw is string&&!String.IsNullOrWhiteSpace((string)raw))return (string)raw;
+                }
+            }catch(Exception ex){SafeDiagnostic.Transition("startup","compat_hklm_err:"+Unwrap(ex).GetType().Name);}
+            return null;
+        }
+        internal static bool HasRunAsAdminCompatFlag(string exePath) {
+            if(String.IsNullOrWhiteSpace(exePath))return false;
+            string fullExe;
+            try{fullExe=Path.GetFullPath(exePath);}catch(Exception){return false;}
+            string raw=ReadCompatLayerValue(fullExe);
+            if(String.IsNullOrWhiteSpace(raw))return false;
+            string[] tokens=raw.Split(new[]{' ','\t'},StringSplitOptions.RemoveEmptyEntries);
+            for(int i=0;i<tokens.Length;i++)if(String.Equals(tokens[i],"RUNASADMIN",StringComparison.OrdinalIgnoreCase))return true;
+            return false;
+        }
+        internal static string DescribeWarning() {
+            if(HasRunAsAdminCompatFlag(ResolveExecutablePath()))
+                return "检测到程序已勾选「以管理员身份运行」，Windows 开机自启会静默跳过管理员程序；请右键程序属性 → 兼容性取消勾选";
+            return null;
+        }
+        internal static bool TryRepairStaleShortcut() {
+            try {
+                if(Describe()!="目标失效")return false;
+                string dir=ResolveStartupDirectory();
+                string exe=ResolveExecutablePath();
+                if(String.IsNullOrWhiteSpace(dir)||String.IsNullOrWhiteSpace(exe)||!File.Exists(exe))return false;
+                string path=Path.Combine(dir,ShortcutFileName);
+                if(!File.Exists(path))return false;
+                string target,args;
+                ReadShortcut(path,out target,out args);
+                if(!String.IsNullOrEmpty(args)||String.IsNullOrWhiteSpace(target))return false;
+                if(!String.Equals(Path.GetFileName(target),"AtkMouseBattery.exe",StringComparison.OrdinalIgnoreCase))return false;
+                byte[] approval;
+                if(!TryReadApproval(ShortcutFileName,out approval))return false;
+                if(approval!=null&&(approval.Length==0||(approval[0]!=2&&approval[0]!=6)))return false;
+                WriteShortcut(path,Path.GetFullPath(exe));
+                InvalidateCache();
+                return Describe()=="已启用";
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("startup","repair_error:"+Unwrap(ex).GetType().Name);
                 return false;
             }
         }

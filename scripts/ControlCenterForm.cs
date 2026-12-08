@@ -8032,9 +8032,10 @@ namespace AtkBatteryTray {
             var genRows = new List<Control>();
 
             string startupState = StartupDiagnostics.Describe();
+            string startupWarn = StartupDiagnostics.DescribeWarning();
             bool startupEnabled = startupState == "已启用";
             string startupSub = startupState == "已启用"
-                ? "当前：已启用 · 开机后自动在托盘静默运行"
+                ? (!String.IsNullOrEmpty(startupWarn) ? startupWarn : "当前：已启用 · 开机后自动在托盘静默运行")
                 : startupState == "Windows 已禁用"
                     ? "当前：Windows 已禁用 · 请在任务管理器「启动应用」中重新启用"
                     : startupState == "目标失效"
