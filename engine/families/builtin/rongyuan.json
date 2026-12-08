@@ -237,7 +237,8 @@
     {
       "vendorId": "374A",
       "productId": "A322",
-      "name": "2.4G 接收器"
+      "name": "2.4G 接收器",
+      "kind": "mouse"
     },
     {
       "vendorId": "38EE",

@@ -19,6 +19,7 @@ GENERIC_PRODUCT = "2.4G Dongle"
 # 65-byte 00 AA 10 30 00 00 00 01 frame on FF60:0061 with 55 10 30 00 ... payload[25]=87%.
 PRODUCTS = {
     PRODUCT: "WEIKAV NUT75",
+    "NUT87 2.4G": "WEIKAV NUT87",
     "JZ990 Pro": "京造 JZ990 Pro",
     "T87UItra-2.4G": "狼途 T87 Ultra",
     "T87Ultra-2.4G": "狼途 T87 Ultra",

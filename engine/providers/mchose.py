@@ -488,7 +488,9 @@ def parse_v3(resp) -> Optional[Tuple[int, bool]]:
     data = r[8:end]
     if int.from_bytes(data[:2], "little") != V3_VID or data[10] == 0 or data[12] > 100:
         return None
-    return data[12], bool(data[11])
+    # Only data[11] == 1 means actively charging (ferloom mchose_modern.rs / M HUB);
+    # non-1 values such as 2 (full/idle) must not trigger false charging (#2307).
+    return data[12], data[11] == 1
 
 
 def parse_v7(resp) -> Optional[Tuple[int, bool]]:

@@ -2,21 +2,25 @@
 
 Protocol facts referenced cleanly from vigil-watt (docs/hardware/brands/hyperx-cf2.md)
 and ferloom/Wireless-Device-Battery-Monitor (GPL-3.0, src/drivers/hyperx_flight2.rs;
-no upstream code copied), corroborated by user diagnostics (#111, #612, #1421):
+no upstream code copied), corroborated by user diagnostics (#111, #612, #1421, #2286, #2316):
 - Target: 03F0:0AC1, vendor collection FF90:FF00 (64-byte Input reports).
 - Strictly read-only / zero writes: the dongle pushes state frames spontaneously
-  and takes NO request. Keeps the HID handle open between polls so Windows queues
-  pushed frames, draining them on each poll:
+  and takes NO request. Because the dongle emits `45 02 ...` heartbeat frames at
+  ~70 Hz, draining only during 60-second polls overflows the Windows HID input ring
+  buffer and drops `FB 0A 01` (power-on) and `51 02 <LL>` (reconnect battery) frames
+  (#2316/#2286). A lightweight read-only daemon thread keeps the collection open
+  and continuously discards `0x45` heartbeats while recording real state updates.
   * `FB 13 00 <LL>` or `51 02 <LL>`: battery percent `0..100`
   * `FB 09 <00|01>`: charging off / on
   * `FB 0A <00|01>`: headset off / on
-  * `45 02 ...`: heartbeat frames (ignored)
+  * `45 02 ...`: heartbeat frames (~70/s, ignored)
 Never calls write() or send_feature_report().
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import threading
 import time
 from typing import Dict, List, Optional
 
@@ -36,8 +40,10 @@ PIDS = {
 }
 COLLECTION = (0xFF90, 0xFF00)
 REPORT_LEN = 64
-MAX_DRAIN = 256
-FIRST_LISTEN_MS = 120
+READ_TIMEOUT_MS = 500
+MAX_FAST_FAILS = 10
+STALE_SECONDS = 120.0
+FIRST_LISTEN_S = 0.12
 
 
 def _now_utc() -> str:
@@ -83,23 +89,101 @@ def apply_pushed_frame(state: _HeadsetState, raw: object, now_utc: Optional[str]
     return False
 
 
+class _ListenerSlot:
+    """One background read-only HID drain thread bound to one active dongle path."""
+
+    def __init__(self, provider_name: str, path, state: _HeadsetState, lock: threading.Lock):
+        self.provider_name = provider_name
+        self.path = path
+        self.state = state
+        self.lock = lock
+        self.stop_event = threading.Event()
+        self.first_update = threading.Event()
+        self.last_seen = time.monotonic()
+        self.alive = False
+        self.error: Optional[str] = None
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        self.alive = True
+        self._thread = threading.Thread(
+            target=self._run,
+            name="hyperx-flight2-listen",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def touch(self) -> None:
+        self.last_seen = time.monotonic()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+
+    def _run(self) -> None:
+        dev = None
+        try:
+            dev = open_hid_device(self.provider_name, allowed_paths=(self.path,))
+            dev.open_path(self.path)
+            fast_fails = 0
+            while not self.stop_event.is_set():
+                if (time.monotonic() - self.last_seen) >= STALE_SECONDS:
+                    break
+                started = time.monotonic()
+                try:
+                    raw = dev.read(REPORT_LEN, READ_TIMEOUT_MS)
+                except Exception as error:
+                    self.error = f"read failed: {error}"
+                    break
+                if raw:
+                    fast_fails = 0
+                    if raw[0] != 0x45:
+                        try:
+                            with self.lock:
+                                updated = apply_pushed_frame(self.state, raw)
+                        except Exception as error:
+                            self.error = f"frame parse error: {error}"
+                            updated = False
+                        if updated:
+                            self.first_update.set()
+                else:
+                    elapsed_ms = (time.monotonic() - started) * 1000.0
+                    if elapsed_ms < READ_TIMEOUT_MS * 0.25:
+                        fast_fails += 1
+                        if fast_fails >= MAX_FAST_FAILS:
+                            self.error = "read stopped: repeated empty fast returns"
+                            break
+                        self.stop_event.wait(0.05)
+                    else:
+                        fast_fails = 0
+        except Exception as error:
+            self.error = f"open failed: {error}"
+        finally:
+            self.alive = False
+            self.first_update.set()
+            if dev is not None:
+                try:
+                    dev.close()
+                except Exception as error:
+                    self.error = self.error or f"close failed: {error}"
+
+
 class HyperxFlight2Provider(Provider):
     name = "hyperx_flight2"
 
     def __init__(self):
         self._diag: List[str] = []
-        self._handles: Dict[str, object] = {}
-        self._paths: Dict[str, object] = {}
+        self._lock = threading.Lock()
+        self._slots: Dict[str, _ListenerSlot] = {}
         self._states: Dict[str, _HeadsetState] = {}
 
-    def _close_key(self, physical: str):
-        dev = self._handles.pop(physical, None)
-        self._paths.pop(physical, None)
-        if dev is not None:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("close failed")
+    def _stop_key(self, physical: str):
+        slot = self._slots.pop(physical, None)
+        if slot is not None:
+            slot.stop()
+
+    def close(self) -> None:
+        for key in list(self._slots):
+            self._stop_key(key)
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -111,10 +195,11 @@ class HyperxFlight2Provider(Provider):
             self._diag.append(f"enumerate failed: {error}")
             return []
         groups = physical_groups(infos)
-        for stale in list(self._handles):
+        for stale in list(self._slots):
             if stale not in groups:
-                self._close_key(stale)
-                self._states.pop(stale, None)
+                self._stop_key(stale)
+                with self._lock:
+                    self._states.pop(stale, None)
 
         out: List[DeviceStatus] = []
         for physical, group in groups.items():
@@ -128,54 +213,40 @@ class HyperxFlight2Provider(Provider):
                 self._diag.append("03F0:0AC1 FF90:FF00 64B collection not uniquely present")
                 continue
             path = candidates[0]["path"]
-            state = self._states.setdefault(physical, _HeadsetState())
-            if self._paths.get(physical) != path:
-                self._close_key(physical)
-                dev = open_hid_device(self.name, allowed_paths=(path,))
-                try:
-                    dev.open_path(path)
-                    self._handles[physical] = dev
-                    self._paths[physical] = path
-                except OSError as error:
-                    self._diag.append(f"open failed: {error}")
-                    continue
-                # Brief initial listen on first open
-                deadline = time.monotonic() + FIRST_LISTEN_MS / 1000
-                for _ in range(16):
-                    rem = deadline - time.monotonic()
-                    if rem <= 0:
-                        break
-                    try:
-                        raw = dev.read(REPORT_LEN, max(1, int(rem * 1000)))
-                    except OSError:
-                        self._close_key(physical)
-                        break
-                    if not raw:
-                        break
-                    apply_pushed_frame(state, raw)
+            with self._lock:
+                state = self._states.setdefault(physical, _HeadsetState())
+            slot = self._slots.get(physical)
+            if slot is None or slot.path != path or not slot.alive:
+                if slot is not None and slot.error:
+                    self._diag.append(slot.error)
+                self._stop_key(physical)
+                slot = _ListenerSlot(self.name, path, state, self._lock)
+                self._slots[physical] = slot
+                slot.start()
+                slot.first_update.wait(FIRST_LISTEN_S)
             else:
-                dev = self._handles[physical]
-                for _ in range(MAX_DRAIN):
-                    try:
-                        raw = dev.read(REPORT_LEN, 1)
-                    except OSError:
-                        self._close_key(physical)
-                        break
-                    if not raw:
-                        break
-                    apply_pushed_frame(state, raw)
+                slot.touch()
+            if slot.error:
+                self._diag.append(slot.error)
 
-            if state.off:
+            with self._lock:
+                snap_off = state.off
+                snap_level = state.level
+                snap_charging = state.charging
+                snap_charging_known = state.charging_known
+                snap_measured = state.measured_at
+
+            if snap_off:
                 out.append(DeviceStatus(
                     f"hyperx_flight2:{physical}", PIDS[0x0AC1], None, False, False, self.name,
                     kind="headset", connection_known=True, charging_known=False,
                     physical_id=physical, verification_level="C", level_unavailable=True,
                 ))
-            elif state.level is not None:
+            elif snap_level is not None:
                 out.append(DeviceStatus(
-                    f"hyperx_flight2:{physical}", PIDS[0x0AC1], state.level, state.charging, True,
-                    self.name, kind="headset", measured_at_utc=state.measured_at,
-                    connection_known=True, charging_known=state.charging_known,
+                    f"hyperx_flight2:{physical}", PIDS[0x0AC1], snap_level, snap_charging, True,
+                    self.name, kind="headset", measured_at_utc=snap_measured,
+                    connection_known=True, charging_known=snap_charging_known,
                     physical_id=physical, verification_level="C",
                 ))
         return out

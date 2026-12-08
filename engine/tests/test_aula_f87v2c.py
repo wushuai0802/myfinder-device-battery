@@ -176,7 +176,7 @@ class ProviderGateTests(unittest.TestCase):
     def test_identity_constants(self):
         self.assertEqual(self.provider.name, "aula_f87v2c")
         self.assertEqual(self.provider.vid, 0x38A6)
-        self.assertEqual(self.provider.pids, {0x2712: "AULA F87 Pro V2 C"})
+        self.assertEqual(self.provider.pids, {0x2712: "AULA F87 Pro V2 C", 0x273B: "AULA NOVA98"})
         self.assertEqual(self.provider.kind, "keyboard")
         self.assertFalse(self.provider.charging_known)
         self.assertEqual(self.provider.verification_level, "C")

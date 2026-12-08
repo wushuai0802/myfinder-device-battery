@@ -249,9 +249,27 @@ class CorsairProvider(Provider):
         self._diag: List[str] = []
 
     def _pick(self, infos: List[dict]) -> Optional[dict]:
-        for d in infos:
-            if d.get("interface_number") == CONTROL_INTERFACE:
-                return d
+        # Prefer FF42:0001 on interface 4 (e.g. HS80 MAX 1B1C:0A97 exposes both
+        # col01 FF42:0001 i:01/o:02=64 and input-only col02 FF42:0002 i:03=64, #2315).
+        on_iface = [d for d in infos if d.get("interface_number") == CONTROL_INTERFACE]
+        if on_iface:
+            for d in on_iface:
+                if (d.get("usage_page"), d.get("usage")) == (BRAGI_VENDOR_PAGE, BRAGI_USAGE):
+                    return d
+            for d in on_iface:
+                if (d.get("usage_page") or 0) >= 0xFF00 and int(d.get("output_report_length") or 0) > 0:
+                    return d
+            for d in on_iface:
+                if (d.get("usage_page") or 0) >= 0xFF00:
+                    return d
+            for d in on_iface:
+                if not d.get("usage_page") and int(d.get("output_report_length") or 0) > 0:
+                    return d
+            for d in on_iface:
+                if not d.get("usage_page"):
+                    return d
+            self._diag.append(f"  interface {CONTROL_INTERFACE} has no vendor collection; refusing write")
+            return None
         self._diag.append(f"  no interface {CONTROL_INTERFACE} collection; "
                           f"falling back to the first of {len(infos)}")
         return infos[0] if infos else None
@@ -435,9 +453,26 @@ class CorsairProvider(Provider):
             except Exception:
                 pass
 
-    def _write(self, dev, endpoint: int, sub: int, command: int) -> bool:
-        dev.write(make_request(endpoint, sub, command))
-        return True
+    def _write(self, dev, endpoint: int, sub: int, command: int, *, bare: bool = False) -> Optional[bool]:
+        """Write one request; returns True if bare 64B Report-ID-02 form was used, False if 65B framed, None on failure."""
+        req = make_request(endpoint, sub, command)
+        forms = [(req[1:], True)] if bare else [(req, False), (req[1:], True)]
+        last_error = None
+        for buf, is_bare in forms:
+            try:
+                wrote = dev.write(buf)
+            except (OSError, ValueError) as e:
+                last_error = e
+                continue
+            if wrote is None or (isinstance(wrote, int) and wrote > 0):
+                if is_bare and not bare:
+                    self._diag.append("  (65B framed write refused; fell back to bare 64B Report 02)")
+                return is_bare
+            last_error = None
+        if last_error is not None:
+            raise last_error
+        self._diag.append(f"  cmd {command:02x}: write refused")
+        return None
 
     def _drain(self, dev) -> None:
         """Drop replies that are still queued, so the next read is ours."""
@@ -454,10 +489,14 @@ class CorsairProvider(Provider):
             return None
         try:
             # The handshake that wakes a sleeping headset without an audible pop.
-            self._write(dev, RECEIVER_ENDPOINT, FW_SUB, CMD_FIRMWARE)
-            self._write(dev, RECEIVER_ENDPOINT, HB_SUB, CMD_HEARTBEAT)
+            bare = self._write(dev, RECEIVER_ENDPOINT, FW_SUB, CMD_FIRMWARE)
+            if bare is None:
+                return None
+            if self._write(dev, RECEIVER_ENDPOINT, HB_SUB, CMD_HEARTBEAT, bare=bare) is None:
+                return None
             self._drain(dev)
-            self._write(dev, HEADSET_ENDPOINT, HB_SUB, CMD_HEARTBEAT)
+            if self._write(dev, HEADSET_ENDPOINT, HB_SUB, CMD_HEARTBEAT, bare=bare) is None:
+                return None
             if not dev.read(MSG_SIZE_READ, READ_TIMEOUT_MS):
                 self._diag.append("  headset heartbeat: no reply "
                                   "(headset off or asleep)")
@@ -465,7 +504,8 @@ class CorsairProvider(Provider):
             self._drain(dev)
 
             for attempt in range(ATTEMPTS):
-                self._write(dev, HEADSET_ENDPOINT, BATTERY_SUB, CMD_BATTERY)
+                if self._write(dev, HEADSET_ENDPOINT, BATTERY_SUB, CMD_BATTERY, bare=bare) is None:
+                    return None
                 r = dev.read(MSG_SIZE_READ, READ_TIMEOUT_MS)
                 if not r:
                     self._diag.append(f"  attempt {attempt + 1}: no reply")
