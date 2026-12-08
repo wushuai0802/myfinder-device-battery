@@ -792,6 +792,39 @@ static class ControlCenterTests {
                 autoToggleBlocked.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(autoToggleBlocked, new object[] { EventArgs.Empty });
                 Application.DoEvents();
                 Check(!StartupDiagnostics.IsEnabled(), "AutoStartToggle refuses to enable when existing shortcut is disabled by Windows");
+
+                // #2325: Stale shortcut after portable folder move/upgrade auto-repairs cleanly when not disabled by Windows
+                string movedDir = Path.Combine(Path.GetDirectoryName(startupDir), "moved-v143");
+                Directory.CreateDirectory(movedDir);
+                string movedExe = Path.Combine(movedDir, "AtkMouseBattery.exe");
+                File.WriteAllText(movedExe, "moved-exe");
+                fakeApproval = new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                StartupDiagnostics.ExecutablePathOverride = delegate { return movedExe; };
+                StartupDiagnostics.InvalidateCache();
+                Check(StartupDiagnostics.Describe() == "目标失效", "#2325: moved portable folder detects stale startup shortcut target");
+                Check(StartupDiagnostics.TryRepairStaleShortcut() && StartupDiagnostics.IsEnabled(), "#2325: TryRepairStaleShortcut repairs stale AtkMouseBattery.exe shortcut to new location");
+
+                // #2325: TryRepairStaleShortcut must NEVER override Windows Task Manager disabled state
+                string movedDir2 = Path.Combine(Path.GetDirectoryName(startupDir), "moved-v144");
+                Directory.CreateDirectory(movedDir2);
+                string movedExe2 = Path.Combine(movedDir2, "AtkMouseBattery.exe");
+                File.WriteAllText(movedExe2, "moved-exe-2");
+                fakeApproval = new byte[] { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                StartupDiagnostics.ExecutablePathOverride = delegate { return movedExe2; };
+                StartupDiagnostics.InvalidateCache();
+                Check(!StartupDiagnostics.TryRepairStaleShortcut(), "#2325: TryRepairStaleShortcut respects Windows Task Manager disabled approval");
+
+                // #2325: RUNASADMIN compatibility flag warning surfaces cleanly
+                StartupDiagnostics.CompatLayerReaderOverride = delegate(string p) { return "~ RUNASADMIN HIGHDPIAWARE"; };
+                Check(StartupDiagnostics.HasRunAsAdminCompatFlag(movedExe2) && !String.IsNullOrEmpty(StartupDiagnostics.DescribeWarning()),
+                    "#2325: RUNASADMIN compat flag is detected and surfaced as startup warning");
+                StartupDiagnostics.CompatLayerReaderOverride = delegate(string p) { return "~ HIGHDPIAWARE"; };
+                Check(!StartupDiagnostics.HasRunAsAdminCompatFlag(movedExe2) && StartupDiagnostics.DescribeWarning() == null,
+                    "#2325: benign compat flags without RUNASADMIN emit no warning");
+                StartupDiagnostics.CompatLayerReaderOverride = null;
+                StartupDiagnostics.ExecutablePathOverride = delegate { return fakeExe; };
+                fakeApproval = null;
+                StartupDiagnostics.InvalidateCache();
                 var autoToggleSnapped = form.Controls.Find("AutoStartToggle", true)[0] as ControlCenterToggle;
                 Check(autoToggleSnapped != null && !autoToggleSnapped.Checked, "AutoStartToggle snaps back to unchecked when blocked by Windows");
 
@@ -825,6 +858,7 @@ static class ControlCenterTests {
             StartupDiagnostics.ExecutablePathOverride = null;
             StartupDiagnostics.ApprovalReaderOverride = null;
             StartupDiagnostics.ApprovalClearOverride = null;
+            StartupDiagnostics.CompatLayerReaderOverride = null;
             StartupDiagnostics.InvalidateCache();
             SkinPluginLauncher.ExecutableOverride = null;
             SkinPluginLauncher.RunningStateOverride = null;

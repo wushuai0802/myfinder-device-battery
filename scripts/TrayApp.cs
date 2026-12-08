@@ -1038,19 +1038,24 @@ namespace AtkBatteryTray {
             #if !MYFINDER_TESTS
             if (!DiagnosticsEnabled || DeviceSettings.UsingDefaults) return;
             var pref = DeviceSettings.Current;
-            if (pref == null || pref.AutoStartInitialized) return;
-            try {
-                bool changed = ApplyDefaultAutoStartPolicy(
-                    pref,
-                    StartupDiagnostics.Describe,
-                    delegate(bool enable) {
-                        string nextState, msg;
-                        return StartupDiagnostics.TrySetEnabled(enable, out nextState, out msg);
-                    },
-                    delegate(AudioBindings p) { SavePreferencesIfLoaded(p); });
-                SafeDiagnostic.Transition("autostart_default", changed ? "enabled" : "initialized_unchanged");
-            } catch (Exception) {
-                SafeDiagnostic.Transition("autostart_default", "init_failed");
+            if (pref == null) return;
+            if (!pref.AutoStartInitialized) {
+                try {
+                    bool changed = ApplyDefaultAutoStartPolicy(
+                        pref,
+                        StartupDiagnostics.Describe,
+                        delegate(bool enable) {
+                            string nextState, msg;
+                            return StartupDiagnostics.TrySetEnabled(enable, out nextState, out msg);
+                        },
+                        delegate(AudioBindings p) { SavePreferencesIfLoaded(p); });
+                    SafeDiagnostic.Transition("autostart_default", changed ? "enabled" : "initialized_unchanged");
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("autostart_default", "init_failed:" + ex.GetType().Name);
+                }
+            }
+            if (StartupDiagnostics.TryRepairStaleShortcut()) {
+                SafeDiagnostic.Transition("autostart_repair", "repaired_stale_target");
             }
             #endif
         }
@@ -2759,10 +2764,11 @@ namespace AtkBatteryTray {
             var wHeadset=!nativeHeadsetShown&&(Headset==null||!Headset.ReceiverPresent)?PrimaryWirelessHeadset():null;
             string headsetSummary=wHeadset!=null?ViewWirelessDevice(wHeadset,now).Tooltip:headset.Tooltip;
             bool headsetConnected=nativeHeadsetShown||(wHeadset!=null&&wHeadset.Online&&wHeadset.ConnectionState=="connected");
+            string startupWarn=StartupDiagnostics.DescribeWarning();
             var text="MyFinder Device Battery "+AppRuntime.Version+"\r\nWindows "+WindowsVersion.Read()+"\r\n当前实例："+processId+" / "+processStartedAtUtc.ToString("o")+"\r\n诊断写入："+StorageHealthText+"\r\n鼠标："+mouseSummary+"\r\n耳机："+headsetSummary+
                 "\r\n耳机无线："+(headsetConnected?"已确认连接":"未确认连接")+"\r\n音源："+(Audio==null?"未确认":Audio.ActiveOutput)+
                 "\r\n鼠标DPI控制："+(DeviceSettings.Current.DpiControlEnabled?"已开启":"已关闭")+
-                "\r\n后台间隔："+DeviceSettings.Current.BackgroundSeconds+"秒\r\n自启："+PopupPages.StartupState();
+                "\r\n后台间隔："+DeviceSettings.Current.BackgroundSeconds+"秒\r\n自启："+PopupPages.StartupState()+(String.IsNullOrEmpty(startupWarn)?"":"（"+startupWarn+"）");
             text+="\r\n软件更新："+UpdateStatus;if(!String.IsNullOrEmpty(UpdateFailure))text+="\r\n上次更新失败："+UpdateFailure;
             text+="\r\n"+DevicePackDiagnostic;
             text+="\r\n"+FeedbackReplies.Store.Diagnostic;
