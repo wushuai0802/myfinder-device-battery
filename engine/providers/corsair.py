@@ -111,6 +111,7 @@ def make_request(endpoint: int, sub: int, command: int) -> List[int]:
 # dongle is read.
 BRAGI_PIDS = {
     0x1B7F: "Corsair Dark Core RGB Pro SE",
+    0x2B07: "Corsair K65 PLUS Wireless",
     0x0A40: "Corsair Virtuoso RGB Wireless SE",
     0x0A3E: "Corsair Virtuoso RGB Wireless SE",
     0x0A3D: "Corsair Virtuoso RGB Wireless SE",
@@ -120,11 +121,16 @@ BRAGI_PIDS = {
 # one icon per product: a headset's receiver and cable ids share the key
 BRAGI_KEYS = {
     0x1B7F: "corsair:1b7f",
+    0x2B07: "corsair:k65-plus",
     0x0A40: "corsair:virtuoso-se",
     0x0A3E: "corsair:virtuoso-se",
     0x0A3D: "corsair:virtuoso-se",
     0x0A64: "corsair:virtuoso-xt",
     0x0A62: "corsair:virtuoso-xt",
+}
+BRAGI_KINDS = {
+    0x1B7F: "mouse",
+    0x2B07: "keyboard",
 }
 BRAGI_VENDOR_PAGE = 0xFF42       # the dongle's two vendor collections, from the #56 dump
 BRAGI_USAGE = 0x0001             # the one that answers; 0x0002 is its notice channel
@@ -571,7 +577,7 @@ class CorsairProvider(Provider):
                     continue
                 level, charging = got
                 key = BRAGI_KEYS[pid]
-                kind = "mouse" if pid == 0x1B7F else "headset"
+                kind = BRAGI_KINDS.get(pid, "headset")
                 kept = found.get(key)
                 # a receiver and a cable of one headset are one icon; when both
                 # answer, the one that reports charging wins (the cable state)

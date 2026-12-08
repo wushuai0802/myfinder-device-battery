@@ -85,7 +85,7 @@
     },
     {
       "provider": "aula_keyboard",
-      "name": "狼蛛 AULA F87ProV2 / MINI 60 HE PRO / F99 MAX / F108 Pro / 瓦尔基里 VK99 Pro & VK75 / 狼途 LT95 Pro & LT75 Pro & T88 / 高斯 GANSS GS3104T-PRO & GS3108T-PRO / 05AC:024F 通用 2.4G 键盘接收器",
+      "name": "狼蛛 AULA F87ProV2 / MINI 60 HE PRO / F99 MAX / F108 Pro / F-NB98 / 瓦尔基里 VK99 Pro & VK75 / 狼途 LT95 Pro & LT75 Pro & T88 / 高斯 GANSS GS3104T-PRO & GS3108T-PRO / 05AC:024F 通用 2.4G 键盘接收器",
       "kinds": [
         "keyboard"
       ],
@@ -903,9 +903,10 @@
     },
     {
       "provider": "corsair",
-      "name": "Corsair 已列明鼠标与耳机",
+      "name": "Corsair 已列明鼠标、键盘与耳机",
       "kinds": [
         "mouse",
+        "keyboard",
         "headset"
       ],
       "verificationLevel": "C",

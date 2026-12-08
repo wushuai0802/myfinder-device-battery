@@ -1203,8 +1203,7 @@ def discover(paths, excluded=(), *, full=False):
                 from battery_hid import byte_report_sizes
                 info.update(feature_report_length=caps.feature,
                             feature_report_sizes=byte_report_sizes(hid, data, caps, 2))
-                if attrs.vendor == 0x372E:
-                    _descriptor_fallback(info, caps, ("feature",))
+                _descriptor_fallback(info, caps, ("feature",))
                 caps_complete = info["feature_report_sizes"] is not None
             if caps_complete and attrs.vendor == 0x374A:
                 from providers.valkyrie import matches_collection
@@ -1461,7 +1460,7 @@ def discover(paths, excluded=(), *, full=False):
                          or (info["product_string"] in (
                                  "2.4G Dongle", "GS3104T-PRO 2.4G", "GS3108T-PRO 2.4G",
                                  "VK99Pro Wireless Receiver", "VK 75 Wireless Receiver",
-                                 "LT95PRO-2.4G", "LT75PRO-2.4G", "PD100M 2.4G", "T88-2.4G")
+                                 "LT95PRO-2.4G", "LT75PRO-2.4G", "PD100M 2.4G", "T88-2.4G", "KB98 Dongle")
                              and info.get("interface_number") == 3))
                     and caps.input == caps.output == 33):
                 from battery_hid import battery_caps
