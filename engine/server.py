@@ -332,7 +332,13 @@ def suppress_bluetooth_xinput(devices):
     return {key: value for key, value in devices.items() if key not in hidden}
 
 
-DEDICATED_GAMEPAD_PROVIDERS = frozenset({"atk_axe_gamepad"})
+DEDICATED_GAMEPAD_PROVIDERS = frozenset({
+    "atk_axe_gamepad",
+    "gamesir",
+    "flydigi",
+    "bigbigwon",
+    "betop",
+})
 
 
 def suppress_dedicated_gamepad_xinput(devices):
@@ -368,7 +374,16 @@ CHARGING_TWINS = {
     (0x373B, 0x1261): (0x373B, 0x1262),   # ATK N9 V2 Ultimate: cable / receiver (ATK Hub 3.2.31)
     (0x373B, 0x12D3): (0x373B, 0x12D4),   # ATK N9 V2 PRO: cable / receiver (#1814)
     (0x373B, 0x12D5): (0x373B, 0x12D6),   # ATK N9 V2 ULTRA: cable / receiver (ATK Hub 3.2.31)
+    (0x3537, 0x10B7): (0x3537, 0x10B9),   # GameSir G7 Pro: cable / 2.4G dongle (#2248)
+    (0x3537, 0x10C5): (0x3537, 0x10C6),   # GameSir G7 Pro 8K: cable / 2.4G dongle (#2248)
+    (0x3837, 0x402A): (0x3837, 0x1016),   # MCHOSE V7: cable / shared 1K receiver (#2250, name-guarded)
 }
+
+# Pairs whose receiver PID is shared across multiple models must also match exact card names.
+_NAME_GUARDED_CHARGING_TWINS = frozenset({
+    (0x1D57, 0xFA2A),
+    (0x3837, 0x402A),
+})
 
 
 def fold_charging_twins(devices):
@@ -389,10 +404,10 @@ def fold_charging_twins(devices):
         if len(cables) != 1:
             continue
         cable = cables[0]
-        # 1D57:FA60 is a shared receiver PID: only pair a receiver already
-        # identified as the exact same model name ("Delux M800 mini").
+        # Shared receiver PIDs (e.g. 1D57:FA60, 3837:1016): only pair a receiver already
+        # identified with the exact same model name.
         receivers = [d for d in devices if model(d) == receiver_id
-                     and (cable_id != (0x1D57, 0xFA2A) or d.get("name") == cable.get("name"))]
+                     and (cable_id not in _NAME_GUARDED_CHARGING_TWINS or d.get("name") == cable.get("name"))]
         if len(receivers) != 1:
             continue
         receiver = receivers[0]

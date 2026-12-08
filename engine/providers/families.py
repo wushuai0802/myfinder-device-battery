@@ -176,6 +176,11 @@ class FamiliesProvider(Provider):
                     self._active_cooldown[(family.id, unit, name)] = now
                 kwargs = {"clock": self._clock} if self._clock else {}
                 read_obj = reads[name]
+                if (family.id == "ajazz_aj200" and family.output_report is not None
+                        and type(info.get("output_report_length")) is int
+                        and info["output_report_length"] in (128, 256)
+                        and info["output_report_length"] > family.output_report.length):
+                    kwargs["output_length"] = info["output_report_length"]
                 if read_obj.prelude:
                     last_prelude = self._prelude_cooldown.get((family.id, unit, name))
                     min_gap = _PRELUDE_FORCE_MIN_SECONDS if force else _PRELUDE_COOLDOWN_SECONDS

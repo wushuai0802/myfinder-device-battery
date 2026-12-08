@@ -148,12 +148,14 @@ def _next_feature_seq() -> int:
         return _feature_seq
 
 
-def _exchange(dev, family: Family, read: Read, request: bytes, accept, clock):
+def _exchange(dev, family: Family, read: Read, request: bytes, accept, clock, output_length: Optional[int] = None):
     """Send one request on the read's transport; returns (result, sent_ok)."""
     if read.transport == "output":
         if family.output_report is None:
             return None, False
-        padded = _padded(request, family.output_report.length)
+        target_len = (output_length if isinstance(output_length, int) and output_length > family.output_report.length
+                      else family.output_report.length)
+        padded = _padded(request, target_len)
         if dev.write(list(padded)) != len(padded):
             return None, False
         return _read_inputs(dev, family, read, clock, padded, accept), True
@@ -247,6 +249,7 @@ def run(
     clock=time.monotonic,
     sleep=None,
     allow_prelude: bool = True,
+    output_length: Optional[int] = None,
 ) -> Outcome:
     try:
         def take(frame):
@@ -254,7 +257,7 @@ def run(
             return outcome, outcome.kind in ("reading", "asleep")
 
         def ask():
-            return _exchange(dev, family, read, read.request, take, clock)
+            return _exchange(dev, family, read, read.request, take, clock, output_length=output_length)
 
         if read.transport == "listen":
             return _read_inputs(dev, family, read, clock, b"", take) or Outcome("silent", note="no report within deadline")
@@ -262,7 +265,7 @@ def run(
             def gate_answer(frame):
                 answer = parse_gate(read.gate, frame)
                 return answer, answer is not None
-            answer, sent = _exchange(dev, family, read, read.gate.request, gate_answer, clock)
+            answer, sent = _exchange(dev, family, read, read.gate.request, gate_answer, clock, output_length=output_length)
             if not sent:
                 return Outcome("anomaly", note="short gate write")
             if answer is False:

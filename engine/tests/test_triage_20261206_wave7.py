@@ -28,6 +28,9 @@ class Wave7Tests(unittest.TestCase):
         spec = loaded["aula_g9"]
         pids = {(d.vendor_id, d.product_id) for d in spec.devices}
         self.assertEqual(pids, {(0x38A6, 0x0021), (0x38A6, 0x0030)})
+        # #2257/#2258: zero-write passive listen only (never send AB 47 4D 06 sound-effect command)
+        self.assertEqual(spec.reads[0].transport, "listen")
+        self.assertIsNone(spec.output_report)
         reply = spec.reads[0].reply
 
         # len=03: AB 47 4D 86 03 01 <connected=1> <pct=77>
@@ -39,19 +42,14 @@ class Wave7Tests(unittest.TestCase):
         f_len3_off = bytes([0xAB, 0x47, 0x4D, 0x86, 0x03, 0x01, 0x00, 77]) + bytes(56)
         self.assertEqual(family_runner.parse(reply, f_len3_off).kind, "asleep")
 
-        # len=04 discharging (charge=00)
-        f_len4_dis = bytes([0xAB, 0x47, 0x4D, 0x86, 0x04, 0x01, 64, 0x00, 0x00]) + bytes(55)
-        o4d = family_runner.parse(reply, f_len4_dis)
-        self.assertEqual((o4d.kind, o4d.level, o4d.charging), ("reading", 64, False))
-
-        # len=04 charging (charge=01 and 02)
-        for chg in (0x01, 0x02):
-            f_len4_chg = bytes([0xAB, 0x47, 0x4D, 0x86, 0x04, 0x01, 88, chg, 0x00]) + bytes(55)
-            o4c = family_runner.parse(reply, f_len4_chg)
-            self.assertEqual((o4c.kind, o4c.level, o4c.charging, o4c.charging_known), ("reading", 88, True, True))
+        # len=04: bytes 7..8 are audio effect/spatial flags (0/1/2), NEVER charging (#2257)
+        for effect in (0x00, 0x01, 0x02):
+            f_len4 = bytes([0xAB, 0x47, 0x4D, 0x86, 0x04, 0x01, 64, effect, 0x01]) + bytes(55)
+            o4 = family_runner.parse(reply, f_len4)
+            self.assertEqual((o4.kind, o4.level, o4.charging, o4.charging_known), ("reading", 64, False, False))
 
         # len=04 disconnected
-        f_len4_off = bytes([0xAB, 0x47, 0x4D, 0x86, 0x04, 0x00, 88, 0x00, 0x00]) + bytes(55)
+        f_len4_off = bytes([0xAB, 0x47, 0x4D, 0x86, 0x04, 0x00, 88, 0x01, 0x01]) + bytes(55)
         self.assertEqual(family_runner.parse(reply, f_len4_off).kind, "asleep")
 
     def test_inphic_24g_8k_receiver_ver0116_unnumbered_passive(self):

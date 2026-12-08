@@ -85,7 +85,7 @@
     },
     {
       "provider": "aula_keyboard",
-      "name": "狼蛛 AULA F87ProV2 / MINI 60 HE PRO / F99 MAX / F108 Pro / 瓦尔基里 VK99 Pro & VK75 / 狼途 LT95 Pro / 高斯 GANSS GS3104T-PRO & GS3108T-PRO / 05AC:024F 通用 2.4G 键盘接收器",
+      "name": "狼蛛 AULA F87ProV2 / MINI 60 HE PRO / F99 MAX / F108 Pro / 瓦尔基里 VK99 Pro & VK75 / 狼途 LT95 Pro & LT75 Pro & T88 / 高斯 GANSS GS3104T-PRO & GS3108T-PRO / 05AC:024F 通用 2.4G 键盘接收器",
       "kinds": [
         "keyboard"
       ],
@@ -817,7 +817,8 @@
         "headset"
       ],
       "verificationLevel": "C",
-      "source": "engine/providers/steelseries.py"
+      "source": "engine/providers/steelseries.py",
+      "matchScope": "限代码内既有耳机与鼠标匹配表；新增 SteelSeries Sensei Pro / Rival Pro（1038:1880 #2264，MI_02 FFC0:0001 65B 只读 00 92 → 92 00 <pct>，C 级待实机验证）"
     },
     {
       "provider": "barracuda",
@@ -1098,7 +1099,7 @@
       "verificationLevel": "C",
       "source": "engine/providers/families.py",
       "reference": "docs/design/architecture-v2.md",
-      "matchScope": "仅 engine/families/builtin 中逐项列出的 VID/PID（有产品名的须产品名一致，有接口号的须接口一致），且候选厂商集合在同一物理设备上唯一、按 Windows 报告能力证明了规格书声明的报告 ID 与长度后才发送；只发送规格书中的只读请求（可带只读前置在线查询），按字节、校验和与布局规则校验回复。方案族：XIBERIA（BrimDeck→Voltide→XIBERIA HUB；含 T7 F008、K03S F016、K03S/K02S PRO 36F9:C001［#1226/#2035/#2072，走 FF90 唯一集合 55 65 01 布局，0x02 放电/0x04 满电/0x1A 离线］、K03S/K02BS 10D6:4801［#2053/#2074 Actions 同构 FF90 0x55/64］、K06S F002 与 T10 F001）、Lofree Flow Lite84（BrimDeck→HaloBattery，05AC:024F 仅产品名 2.4G Wireless Receiver、接口1、FF02 报告08/17）、EWEADN beiyin 接收器（BrimDeck→vigil-watt）、容源接收器 F7 状态查询（BrimDeck→HaloBattery/mousedock/vigil-watt/YesCharge）、西伯利亚 T10、机械师 L7 Air 1K（320F:226F）、雷蛇 BlackShark V3 / V3 Pro / V3 Pro PS / V3 Pro Xbox（1532:0576 / 0577 / 0579 / 057A / 101B #1892 / 0A55）、达尔优 2.4G 鼠标接收器（260D:1156 / 1175 / 1261 #1858）、EPOS H3PRO Hybrid（1395:0303 无线接收器与 1395:0101 有线，#1390，源自 HeadsetControl）、AKKO 灵动 V9 MAX / Wobkey FF1C 鼠标（38EE:0024 #1479 与 38EE:000F）、CHERRY XTRFY K63W Pro（046A:0144）与 CHERRY MX 3.0S Wireless（046A:00EA #1111 / 046A:00E3）、CHERRY XTRFY M50 Wireless（046A:01D3 #2085，FFA0:0002 64B Output A0 02 / Input A1 02，源自 ferloom/Wireless-Device-Battery-Monitor cherry_m50.rs）、容源 2.4G 鼠标新增 EWEADN GS01（3151:5031 #2081，new-hub.eweadn.cn + ferloom rongyuan.rs）、野蛮部落 SAVAGE SG5/SG6/SG7 Pro / SG5 Ultra Dock（38C4:C795/C746/C747/C748/C750 #1388，ESAPI.dll 静态反汇编 FF02:0001 65B Output 00 8B .. 74）、狼蛛 38A6 无线耳机系列（A7Pro 0001 / G7Pro V2 & A7Max 001A / G7 V2 0025 / G7Max 0027 / G7L 0029，AULA_Driver_v0.9.45 静态反汇编 + ferloom headsets_55.rs FF90:0001 55 65 01）、狼蛛 AULA X5（38A6:28F9，ferloom aula_x5.rs FFA8:0002 0B D0/0B 81）、狼蛛 AULA G9（38A6:0021/0030 #1818，AULA_Driver_v0.9.45 静态反汇编 FFAB:0000 AB 47 4D 06→86）、黑爵 AJAZZ AK992（320F:50C3 #2100，FF1C:0092 Report 04）、Royal Kludge MG6 Pro（2E3C:00A5/00A6/00E5/00E6，ferloom royal_kludge.rs）、达摩鲨 Darmoshark M3 PRO（1915:0725/0734/072D，ferloom darmoshark_m3pro.rs）、以及 Sony PULSE 3D / Gold / Platinum 无线耳机（054C:0D5E / 12BA:0035 / 12BA:0050 纯被动零发送监听）。均待本项目实机验证。整品牌试读族默认关闭。"
+      "matchScope": "仅 engine/families/builtin 中逐项列出的 VID/PID（有产品名的须产品名一致，有接口号的须接口一致），且候选厂商集合在同一物理设备上唯一、按 Windows 报告能力证明了规格书声明的报告 ID 与长度后才发送；只发送规格书中的只读请求（可带只读前置在线查询），按字节、校验和与布局规则校验回复。方案族：XIBERIA（BrimDeck→Voltide→XIBERIA HUB；含 T7 F008、K03S F016、K03S/K02S PRO 36F9:C001［#1226/#2035/#2072，走 FF90 唯一集合 55 65 01 布局，0x02 放电/0x04 满电/0x1A 离线］、K03S/K02BS 10D6:4801［#2053/#2074 Actions 同构 FF90 0x55/64］、K06S F002 与 T10 F001）、Lofree Flow Lite84（BrimDeck→HaloBattery，05AC:024F 仅产品名 2.4G Wireless Receiver、接口1、FF02 报告08/17）、EWEADN beiyin 接收器（BrimDeck→vigil-watt）、容源接收器 F7 状态查询（BrimDeck→HaloBattery/mousedock/vigil-watt/YesCharge）、西伯利亚 T10、机械师 L7 Air 1K（320F:226F）、雷蛇 BlackShark V3 / V3 Pro / V3 Pro PS / V3 Pro Xbox（1532:0576 / 0577 / 0579 / 057A / 101B #1892 / 0A55）、达尔优 2.4G 鼠标接收器（260D:1156 / 1175 / 1261 #1858）、EPOS H3PRO Hybrid（1395:0303 无线接收器与 1395:0101 有线，#1390，源自 HeadsetControl）、AKKO 灵动 V9 MAX / Wobkey FF1C 鼠标（38EE:0024 #1479 与 38EE:000F）、CHERRY XTRFY K63W Pro（046A:0144）与 CHERRY MX 3.0S Wireless（046A:00EA #1111 / 046A:00E3）、CHERRY XTRFY M50 Wireless（046A:01D3 #2085，FFA0:0002 64B Output A0 02 / Input A1 02，源自 ferloom/Wireless-Device-Battery-Monitor cherry_m50.rs）、容源 2.4G 鼠标新增 EWEADN GS01（3151:5031 #2081，new-hub.eweadn.cn + ferloom rongyuan.rs）、野蛮部落 SAVAGE SG5/SG6/SG7 Pro / SG5 Ultra Dock（38C4:C795/C746/C747/C748/C750 #1388，ESAPI.dll 静态反汇编 FF02:0001 65B Output 00 8B .. 74）、狼蛛 38A6 无线耳机系列（A7Pro 0001 / G7Pro V2 & A7Max 001A / G7 V2 0025 / G7Max 0027 / G7L 0029，AULA_Driver_v0.9.45 静态反汇编 + ferloom headsets_55.rs FF90:0001 55 65 01）、狼蛛 AULA X5（38A6:28F9，ferloom aula_x5.rs FFA8:0002 0B D0/0B 81）、狼蛛 AULA G9（38A6:0021/0030 #1818/#2257/#2258，AULA_Driver_v0.9.45 静态反汇编 FFAB:0000 纯被动零发送监听周期推送 AB 47 4D 86，绝不发送音效写入命令 06 且不误报充电）、黑爵 AJAZZ AK992（320F:50C3 #2100，FF1C:0092 Report 04）、Royal Kludge MG6 Pro（2E3C:00A5/00A6/00E5/00E6，ferloom royal_kludge.rs）、达摩鲨 Darmoshark M3 PRO（1915:0725/0734/072D，ferloom darmoshark_m3pro.rs）、以及 Sony PULSE 3D / Gold / Platinum 无线耳机（054C:0D5E / 12BA:0035 / 12BA:0050 纯被动零发送监听）。均待本项目实机验证。整品牌试读族默认关闭。"
     },
     {
       "provider": "aula_f87v2c",

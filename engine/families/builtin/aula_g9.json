@@ -10,8 +10,8 @@
     "url": "https://github.com/wushuai0802/myfinder-device-battery/issues/1818",
     "revision": "AULA_Driver_v0.9.45",
     "license": "Protocol facts only (static disassembly of official AULA_Driver_v0.9.45.exe; never executed, no code copied)",
-    "origin": "Static disassembly of official AULA_Driver_v0.9.45.exe (0x1400b1079 AB 47 4D 06 01 00 query + 0x1400a74d0..0x1400a7714 AB 47 4D 86 reply parser, VID 38A6 PIDs 0021/0030) + MyFinder #1818 live descriptor (38A6:0030 AULA G9 FFAB:0000).",
-    "evidence": "38A6:0021/0030 FFAB:0000 Report 0xAB/64B: read-only Output AB 47 4D 06 01 00, reply AB 47 4D 86 <len>: len=03 (01 <connected 0/1> <pct 1..100>) or len=04 (<connected 0/1> <pct 1..100> <charge 0|1|2> <full>). Connected=0 means asleep/offline. Grade C pending MyFinder hardware verification."
+    "origin": "Static disassembly of official AULA_Driver_v0.9.45.exe (0x1400a74d0..0x1400a7733 AB 47 4D 86 passive push parser, 0x140574148 effect/spatial log, 0x1405741f0 12s push timeout, 0x1400b1079 + 0x140574430 confirming AB 47 4D 06 01 xx is a sound-effect/spatial write command that MUST NOT be sent; never executed, no code copied) + MyFinder #1818/#2257/#2258 live descriptors (38A6:0030 AULA G9 FFAB:0000).",
+    "evidence": "Zero-write passive listen on 38A6:0021/0030 FFAB:0000 Input Report 0xAB/64B (#2257/#2258): receiver periodically pushes AB 47 4D 86 <len> unsolicited (12s offline timeout in official driver). len=03 (01 <connected 0/1> <pct 1..100>) or len=04 (<connected 0/1> <pct 1..100> <effect 1|2> <spatial 1|2>); bytes 7-8 are audio effect/spatial flags, never charging (G9 uses swappable batteries). Active AB 47 4D 06 01 00 is strictly forbidden because it disables spatial audio. Grade C pending MyFinder hardware verification."
   },
   "devices": [
     {"vendorId": "38A6", "productId": "0021", "name": "AULA G9"},
@@ -21,17 +21,15 @@
     {"usagePage": "FFAB", "usage": "0000"}
   ],
   "reports": {
-    "input": {"id": "AB", "length": 64},
-    "output": {"id": "AB", "length": 64}
+    "input": {"id": "AB", "length": 64}
   },
   "standAsideFor": ["aula-headset-driver.exe", "aula headset.exe"],
   "reads": [
     {
-      "name": "aula-g9-battery",
-      "transport": "output",
-      "request": "AB 47 4D 06 01 00",
-      "timeoutMs": 800,
-      "maxReads": 24,
+      "name": "aula-g9-battery-listen",
+      "transport": "listen",
+      "timeoutMs": 3000,
+      "maxReads": 32,
       "reply": {
         "length": 64,
         "match": [
@@ -48,24 +46,10 @@
             "percent": {"at": 7, "min": 1, "max": 100}
           },
           {
-            "when": [{"at": 4, "eq": "04"}, {"at": 7, "eq": "00"}],
+            "when": [{"at": 4, "eq": "04"}],
             "asleep": [{"at": 5, "eq": "00"}],
             "require": [{"at": 5, "eq": "01"}],
             "percent": {"at": 6, "min": 1, "max": 100}
-          },
-          {
-            "when": [{"at": 4, "eq": "04"}, {"at": 7, "eq": "01"}],
-            "asleep": [{"at": 5, "eq": "00"}],
-            "require": [{"at": 5, "eq": "01"}],
-            "percent": {"at": 6, "min": 1, "max": 100},
-            "chargingAlways": true
-          },
-          {
-            "when": [{"at": 4, "eq": "04"}, {"at": 7, "eq": "02"}],
-            "asleep": [{"at": 5, "eq": "00"}],
-            "require": [{"at": 5, "eq": "01"}],
-            "percent": {"at": 6, "min": 1, "max": 100},
-            "chargingAlways": true
           }
         ]
       }
