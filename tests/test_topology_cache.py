@@ -1154,6 +1154,36 @@ class DescriptorCacheTests(unittest.TestCase):
                 self.assertNotIn("feature_report_sizes", info)
                 self.assertNotIn(2, [c.args[0] for c in self.hid.HidP_GetValueCaps.call_args_list])
 
+    def test_f99_max_dongle_mi03_ff60_0061_33b_proves_sizes_and_rejects_mi04(self):
+        path_mi03 = r"\\?\hid#vid_05ac&pid_024f&mi_03#fixture-f99max"
+        path_mi04 = r"\\?\hid#vid_05ac&pid_024f&mi_04#fixture-f99max"
+        for path, length, expected in (
+            (path_mi03, 33, {"0": 33}),
+            (path_mi04, 33, None),
+            (path_mi03, 65, None),
+        ):
+            with self.subTest(path=path, length=length):
+                self.cache.clear()
+                self.identities[path] = (0x05AC, 0x024F)
+                self.products[path] = "F99 MAX Dongle"
+
+                def caps(data, pointer, length=length):
+                    value = ctypes.cast(pointer, ctypes.POINTER(Caps)).contents
+                    value.page, value.usage = 0xFF60, 0x0061
+                    value.input, value.output, value.feature = length, length, 0
+                    value.iv, value.ov = 1, 1
+                    return 0x00110000
+
+                def values(kind, rows, count, data, length=length):
+                    rows[0].report, rows[0].bits, rows[0].count = 0, 8, length - 1
+                    return 0x00110000
+
+                self.hid.HidP_GetCaps.side_effect = caps
+                self.hid.HidP_GetValueCaps.side_effect = values
+                info, = self.scan([path])
+                self.assertEqual(info.get("input_report_sizes"), expected)
+                self.assertEqual(info.get("output_report_sizes"), expected)
+
     def test_41e4_single_byte_selector_arrays_are_proven_without_device_commands(self):
         self.by_single_byte_selector_arrays((0x41E4, 0x2001))
 
