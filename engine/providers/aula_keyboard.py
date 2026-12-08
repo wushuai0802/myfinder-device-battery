@@ -65,12 +65,15 @@ PD100M_PRODUCT = "PD100M 2.4G"
 PD100M_NAME = "PD100M 2.4G"
 T88_PRODUCT = "T88-2.4G"
 T88_NAME = "狼途 T88"
+# AULA F-NB98 (05AC:024F, #2322): identical MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix layout.
+FNB98_PRODUCT = "KB98 Dongle"
+FNB98_NAME = "狼蛛 F-NB98"
 SONIX_AA1018_FALLBACK_PRODUCTS = frozenset({
-    *GANSS_PRODUCTS, LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, VK75_PRODUCT, T88_PRODUCT,
+    *GANSS_PRODUCTS, LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, VK75_PRODUCT, T88_PRODUCT, FNB98_PRODUCT,
 })
 F108_PRODUCTS = (
     F108_PRODUCT, F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT,
-    LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, *GANSS_PRODUCTS,
+    LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, *GANSS_PRODUCTS,
 )
 F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
@@ -148,6 +151,8 @@ class AulaF108ProProvider(BatteryHidProvider):
             return PD100M_NAME
         if product == T88_PRODUCT:
             return T88_NAME
+        if product == FNB98_PRODUCT:
+            return FNB98_NAME
         return self.pids[info["product_id"]]
 
     def _pick(self, infos):
@@ -158,7 +163,7 @@ class AulaF108ProProvider(BatteryHidProvider):
         ]
         allowed_mi3 = (
             F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT,
-            LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, *GANSS_PRODUCTS,
+            LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, *GANSS_PRODUCTS,
         )
         if any(i.get("product_string") in allowed_mi3 for i in vendor_cols):
             if any(i.get("product_string") not in allowed_mi3 for i in vendor_cols):

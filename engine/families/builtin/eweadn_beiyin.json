@@ -77,6 +77,7 @@
       "name": "battery",
       "transport": "feature",
       "request": "03 22 50 00 02 4F 81",
+      "waitMs": 100,
       "reply": {
         "length": 64,
         "match": [
@@ -98,7 +99,8 @@
           },
           {
             "at": 4,
-            "eq": "02"
+            "mask": "FD",
+            "eq": "00"
           },
           {
             "at": 5,
