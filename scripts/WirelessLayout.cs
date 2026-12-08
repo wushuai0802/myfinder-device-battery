@@ -322,14 +322,15 @@ namespace AtkBatteryTray {
         internal static BatteryView View(WirelessDevice device) {
             return View(device,DateTime.UtcNow,false,DateTime.MinValue);
         }
-        internal static BatteryView View(WirelessDevice device,DateTime now,bool sessionConfirmed,DateTime lastActiveInputUtc) {
+        internal static BatteryView View(WirelessDevice device,DateTime now,bool sessionConfirmed,DateTime lastActiveInputUtc,bool pollSkippedForIdleKeyboard=false) {
             double window=UiState.FreshWindowSeconds();
             bool system=device.SourceQuality=="system_property";
             bool directFresh=device.Fresh&&device.Online&&device.ConnectionState!="unconfirmed"&&device.ConnectionState!="disconnected"&&!system&&device.MeasurementState!="cached"&&UiState.Recent(device.ConfirmedTime,now,window);
             bool connectedSystemFresh=system&&device.Percent.HasValue&&device.Online&&device.ConnectionState!="disconnected"&&device.ConnectionState!="unconfirmed"&&device.MeasurementState!="cached"&&(device.QueryTime==DateTime.MinValue||UiState.Recent(device.QueryTime,now,window));
             bool passiveWindowFresh=!system&&device.Kind!="gamepad"&&sessionConfirmed&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&UiState.Recent(device.ConfirmedTime,now,window);
             bool activeInputFresh=!system&&sessionConfirmed&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&(device.Kind=="mouse"||device.Kind=="keyboard")&&UiState.Recent(device.ConfirmedTime,now,UiState.ActiveInputHoldCapSeconds)&&UiState.Recent(lastActiveInputUtc,now,window);
-            bool fresh=directFresh||connectedSystemFresh||passiveWindowFresh||activeInputFresh;
+            bool idleKeyboardHold=pollSkippedForIdleKeyboard&&!system&&sessionConfirmed&&device.Kind=="keyboard"&&device.Online&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&device.ConnectionState!="unconfirmed"&&device.ConnectionState!="sleeping"&&device.MeasurementState!="sleeping"&&UiState.Recent(device.ConfirmedTime,now,1800.0);
+            bool fresh=directFresh||connectedSystemFresh||passiveWindowFresh||activeInputFresh||idleKeyboardHold;
             DateTime chargeTime;bool chargeKnown=DateTime.TryParse(device.ChargingCheckedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out chargeTime);
             bool charging=fresh&&!system&&device.Charging==true&&chargeKnown&&UiState.Recent(chargeTime.ToUniversalTime(),now,window);
             bool wiredCharging=charging&&(!String.IsNullOrEmpty(device.ChargingTwinId)||device.ChargingSource=="wired_twin"||device.ChargingSource=="wired");

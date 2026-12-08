@@ -1264,6 +1264,40 @@ static class TaskbarOverlayTests {
         }
     }
 
+    static void AutoHideTaskbarRevealSupport2256() {
+        var mon = new Rectangle(0, 0, 1920, 1080);
+        // Geometry detector distinguishes retracted (2px sliver), mid-slide (18px), and fully revealed (48px)
+        Check(!TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, 1078, 1920, 48), mon, TaskbarEnvironmentProbe.EdgeBottom),
+            "#2256: retracted bottom auto-hide bar (2px sliver) is not revealed");
+        Check(!TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, 1062, 1920, 48), mon, TaskbarEnvironmentProbe.EdgeBottom),
+            "#2256: mid-animation bottom auto-hide bar (18px) waits until fully revealed");
+        Check(TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, 1032, 1920, 48), mon, TaskbarEnvironmentProbe.EdgeBottom),
+            "#2256: fully slid-out bottom auto-hide bar is revealed");
+        Check(TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, 0, 1920, 48), mon, TaskbarEnvironmentProbe.EdgeTop),
+            "#2256: fully slid-out top auto-hide bar is revealed");
+        Check(!TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, -46, 1920, 48), mon, TaskbarEnvironmentProbe.EdgeTop),
+            "#2256: retracted top auto-hide bar is not revealed");
+        Check(TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, 0, 62, 1080), mon, TaskbarEnvironmentProbe.EdgeLeft),
+            "#2256: fully slid-out left auto-hide bar is revealed");
+        Check(!TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(-60, 0, 62, 1080), mon, TaskbarEnvironmentProbe.EdgeLeft),
+            "#2256: retracted left auto-hide bar is not revealed");
+
+        Size overlaySize = new Size(220, 28);
+        var retracted = MakeValidBottomBar();
+        retracted.AutoHideEnabled = true;
+        retracted.AutoHideRevealed = false;
+        var rRetracted = TaskbarOverlayEvaluator.Evaluate(retracted, overlaySize, 0);
+        Check(!rRetracted.CanDisplay && rRetracted.StatusCode == "auto_hide_taskbar",
+            "#2256: retracted auto-hide taskbar stays cleanly hidden without floating");
+
+        var revealed = MakeValidBottomBar();
+        revealed.AutoHideEnabled = true;
+        revealed.AutoHideRevealed = true;
+        var rRevealed = TaskbarOverlayEvaluator.Evaluate(revealed, overlaySize, 0);
+        Check(rRevealed.CanDisplay && rRevealed.StatusCode == "ready",
+            "#2256: revealed auto-hide taskbar renders overlay cleanly on the slid-out bar");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -1283,6 +1317,7 @@ static class TaskbarOverlayTests {
         Run("Win11 26H2 taskbar flyout & blank click zero-flicker/zero-degrade (#1701)", Win1126H2TaskbarFlyoutAndBlankClickStability);
         Run("Fullscreen to windowed zero-flicker commit order and grace recovery", FullscreenToWindowedZeroFlickerAndGraceRecovery);
         Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
+        Run("Auto-hide taskbar reveal/retract dynamic display (#2256)", AutoHideTaskbarRevealSupport2256);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

@@ -29,6 +29,7 @@ namespace AtkBatteryTray {
         internal string MonitorDeviceName;
         internal bool TaskbarVisible;
         internal bool AutoHideEnabled;
+        internal bool AutoHideRevealed;
         internal int TaskbarEdge; // Win32 ABE_LEFT=0, ABE_TOP=1, ABE_RIGHT=2, ABE_BOTTOM=3, -1=unknown
         internal Rectangle TaskbarRect;
         internal bool HasTrayNotifyRect;
@@ -198,6 +199,23 @@ namespace AtkBatteryTray {
 
         internal static bool IsHorizontalEdge(int edge) {
             return edge == EdgeBottom || edge == EdgeTop;
+        }
+
+        internal static bool IsAutoHideBarRevealed(Rectangle taskbarRect, Rectangle monitorBounds, int taskbarEdge) {
+            if (taskbarRect.Width <= 0 || taskbarRect.Height <= 0 || monitorBounds.Width <= 0 || monitorBounds.Height <= 0) return false;
+            Rectangle visible = Rectangle.Intersect(taskbarRect, monitorBounds);
+            if (visible.Width <= 0 || visible.Height <= 0) return false;
+            if (IsHorizontalEdge(taskbarEdge)) {
+                int barThickness = taskbarRect.Height;
+                int visThickness = visible.Height;
+                return barThickness >= 24 && visThickness >= 24 && visThickness >= barThickness - 4;
+            }
+            if (IsVerticalEdge(taskbarEdge)) {
+                int barThickness = taskbarRect.Width;
+                int visThickness = visible.Width;
+                return barThickness >= 40 && visThickness >= 40 && visThickness >= barThickness - 4;
+            }
+            return false;
         }
 
         internal static int ResolveTaskbarEdge(int appBarEdge, Rectangle taskbarRect, Rectangle monitorBounds) {
@@ -412,6 +430,9 @@ namespace AtkBatteryTray {
             if (snap.TaskbarRect.Width > 0 && snap.TaskbarRect.Height > 0) {
                 snap.TaskbarEdge = ResolveTaskbarEdge(snap.TaskbarEdge, snap.TaskbarRect, snap.PrimaryMonitorBounds);
             }
+            if (snap.AutoHideEnabled) {
+                snap.AutoHideRevealed = snap.TaskbarVisible && !IsWindowCloaked(trayWnd) && IsAutoHideBarRevealed(snap.TaskbarRect, snap.PrimaryMonitorBounds, snap.TaskbarEdge);
+            }
 
             try {
                 var fg = DesktopDisplayWatch.Capture(taskbarScreen);
@@ -467,8 +488,8 @@ namespace AtkBatteryTray {
                 failure = Fail("taskbar_hidden", "当前任务栏不可见，叠加层已自动隐藏。");
                 return false;
             }
-            if (snap.AutoHideEnabled) {
-                failure = Fail("auto_hide_taskbar", "当前系统启用了自动隐藏任务栏，为避免悬空遮挡已自动降级隐藏。");
+            if (snap.AutoHideEnabled && !snap.AutoHideRevealed) {
+                failure = Fail("auto_hide_taskbar", "系统已开启自动隐藏任务栏，任务栏收起时已避让隐藏；鼠标移至边缘滑出任务栏时将自动显示。");
                 return false;
             }
             bool horizontal = TaskbarEnvironmentProbe.IsHorizontalEdge(snap.TaskbarEdge);
@@ -1687,6 +1708,8 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             var cfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
             TaskbarEnvironmentSnapshot snap = probeFunc();
+            int desiredWatchMs = (snap != null && snap.AutoHideEnabled && snap.AutoHideRevealed) ? 160 : 400;
+            if (watchTimer.Interval != desiredWatchMs) watchTimer.Interval = desiredWatchMs;
             if (snap != null && snap.TaskbarHwnd != IntPtr.Zero) lastKnownTaskbarHwnd = snap.TaskbarHwnd;
             float baseDpi = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
             bool vertical = snap != null && TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
@@ -1909,6 +1932,8 @@ namespace AtkBatteryTray {
             var collected = TaskbarOverlayRenderer.CollectItems(owner, cfg.MaxDevices, cfg.HideOfflineDevices, monOrder);
 
             TaskbarEnvironmentSnapshot snap = probeFunc();
+            int desiredWatchMs = (snap != null && snap.AutoHideEnabled && snap.AutoHideRevealed) ? 160 : 400;
+            if (watchTimer.Interval != desiredWatchMs) watchTimer.Interval = desiredWatchMs;
             if (snap != null && snap.TaskbarHwnd != IntPtr.Zero) lastKnownTaskbarHwnd = snap.TaskbarHwnd;
             float baseDpi = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
             bool vertical = snap != null && TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
@@ -1992,16 +2017,17 @@ namespace AtkBatteryTray {
             bool shellFlyoutActive = snap != null && snap.ShellFlyoutActive;
             bool taskbarForeground = snap != null && snap.TaskbarForeground;
             bool inFullscreenExitGrace = DateTime.UtcNow < fullscreenExitGraceUntilUtc;
+            bool autoHideRevealed = snap != null && snap.AutoHideEnabled && snap.AutoHideRevealed;
             bool behindTaskbar = overlayVisible && snap != null && snap.SelfBehindTaskbar;
             bool forceZBounce = recoveringFromCloak;
             bool gentleLiftOnly = false;
             if (behindTaskbar) {
-                if (shellFlyoutActive || taskbarForeground || inFullscreenExitGrace) {
+                if (shellFlyoutActive || taskbarForeground || inFullscreenExitGrace || autoHideRevealed) {
                     // Win11 24H2/26H2 temporarily elevates Shell_TrayWnd during shell flyouts, taskbar clicks (#1701),
-                    // and for ~1.5s right after exiting fullscreen to a small window while Explorer restores the taskbar.
+                    // auto-hide taskbar slide-in (#2256), and for ~1.5s right after exiting fullscreen while Explorer restores the taskbar.
                     // Never burn recreate/degrade budget during these transient Shell_TrayWnd re-elevations.
                     PromoteAboveTaskbar(false, false);
-                    if (!shellFlyoutActive && (taskbarForeground || inFullscreenExitGrace) && useNativeForegroundHook && IsTaskbarAboveSelf()) {
+                    if (!shellFlyoutActive && (taskbarForeground || inFullscreenExitGrace || autoHideRevealed) && useNativeForegroundHook && IsTaskbarAboveSelf()) {
                         PromoteAboveTaskbar(true, false);
                     }
                     UpdatePlacement(placement);

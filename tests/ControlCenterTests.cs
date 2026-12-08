@@ -1678,6 +1678,28 @@ static class ControlCenterTests {
         var skipStale = TrayContext.CollectIdleKeyboardPhysicalIds(staleKb, null, DateTime.MinValue, now);
         Check(skipStale == null, "CollectIdleKeyboardPhysicalIds probes once after 30-min max skip TTL");
 
+        // 3b. #2250: Intentionally poll-skipped online wireless keyboard must stay Fresh within 30-min skip TTL
+        // instead of flipping between "休眠" and online every 150s, while true sleep/disconnect still goes stale immediately.
+        var skippedKb = new WirelessDevice {
+            Id = "kb-2250", Name = "MCHOSE K99 V3 2.4G", Kind = "keyboard", PhysicalId = idleKbPid,
+            Percent = 100, Online = true, Fresh = false, ConnectionState = "connected", MeasurementState = "current",
+            SourceQuality = "device_reply", ConfirmedAtUtc = now.AddMinutes(-6).ToString("o")
+        };
+        Check(!WirelessLayout.View(skippedKb, now, true, DateTime.MinValue, false).Fresh,
+            "#2250: without poll-skip hold or input, 6-min stale keyboard still expires normally");
+        Check(WirelessLayout.View(skippedKb, now, true, DateTime.MinValue, true).Fresh,
+            "#2250: poll-skipped online wireless keyboard stays Fresh within 30-min skip TTL (no false 休眠 flip-flop)");
+        skippedKb.ConnectionState = "disconnected";
+        Check(!WirelessLayout.View(skippedKb, now, true, DateTime.MinValue, true).Fresh,
+            "#2250: disconnected keyboard is never held Fresh even if previously poll-skipped");
+        skippedKb.ConnectionState = "sleeping";
+        Check(!WirelessLayout.View(skippedKb, now, true, DateTime.MinValue, true).Fresh,
+            "#2250: explicitly sleeping keyboard is never held Fresh");
+        skippedKb.ConnectionState = "connected";
+        skippedKb.ConfirmedAtUtc = now.AddMinutes(-31).ToString("o");
+        Check(!WirelessLayout.View(skippedKb, now, true, DateTime.MinValue, true).Fresh,
+            "#2250: poll-skip hold expires cleanly after 30-min max skip TTL");
+
         // 4. ControlCenterForm surfaces external-charge spike state and same-vendor unadapted wired cable hint
         using (var f = new Fixture("spike-and-wired-hint")) {
             f.Owner.WirelessDevices = new[] {
