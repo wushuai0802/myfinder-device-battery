@@ -135,6 +135,7 @@ MODELS = {
     0x223A: ("Arctis Nova 7 Diablo IV", parse_nova7_discrete),
     0x22A9: ("Arctis Nova 7 Diablo IV", parse_nova7),
     0x227A: ("Arctis Nova 7 WoW Edition", parse_nova7_discrete),
+    0x22AB: ("Arctis Nova 7 WoW Edition", parse_nova7),
     0x2232: ("Arctis Nova 5", parse_nova5),
     0x2253: ("Arctis Nova 5X", parse_nova5),
     0x220A: ("Arctis Nova 7P", parse_nova7_discrete),
@@ -252,6 +253,8 @@ def parse_rival_pro(r) -> Reading:
 # Rival 3 Wireless / Rival 650 exchange, as listed by steel-mouse. None of these has
 # been on hardware here; the reply layout is the open question in issue #5.
 MOUSE_MODELS = {
+    0x1726: ("SteelSeries Rival 650 Wireless", parse_rival3),
+    0x172B: ("SteelSeries Rival 650 Wireless", parse_rival3),
     0x1830: ("SteelSeries Rival 3 Wireless", parse_rival3),
     0x1872: ("SteelSeries Rival 3 Wireless Gen 2", parse_rival3),
     0x1838: ("SteelSeries Aerox 3 Wireless", parse_aerox3),

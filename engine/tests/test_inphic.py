@@ -231,7 +231,7 @@ class InphicTests(unittest.TestCase):
         self.assertEqual(server.recognized_candidate_count("inphic", [entry(0x642C)]), 1)
         self.assertEqual(server.recognized_candidate_count("inphic", [entry(0x642E)]), 0)
         rows = [d for d in known_ids.build_index()["devices"] if d["provider"] == "inphic"]
-        self.assertEqual({d["productId"] for d in rows}, {0x642C, 0x6D2C})
+        self.assertEqual({d["productId"] for d in rows}, {0x6426, 0x642C, 0x6D2C})
         self.assertEqual(catalog.validate_catalog()["errors"], [])
 
 
