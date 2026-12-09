@@ -198,7 +198,7 @@ static class FeedbackRepliesTests {
         {
             var store=Store(Record());
             var http=new Http {Reply=delegate(Uri uri,byte[] body,CancellationToken token){
-                if(uri.Host!="fb2.ugnas.cc")throw new FeedbackNotSentException(new WebException("blocked",WebExceptionStatus.ConnectFailure));
+                if(uri.Host!="myfinder-fb.pages.dev")throw new FeedbackNotSentException(new WebException("blocked",WebExceptionStatus.ConnectFailure));
                 return Replies(Item(42,Comment("77")));
             }};
             ShippedService(store,http).Poll(false,null,CancellationToken.None);

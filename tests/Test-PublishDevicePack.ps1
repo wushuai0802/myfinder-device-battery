@@ -51,14 +51,14 @@ function gh {
 }
 function Invoke-WebRequest {
     param([switch]$UseBasicParsing,[string]$Uri,[string]$OutFile,[int]$TimeoutSec)
-    Assert ($Uri.StartsWith('https://github.com/test-owner/test-repo/releases/download/device-pack/') -or $Uri.StartsWith('https://myfinder-feedback-relay.wushuai0802.deno.net/device-pack/v1/')) 'only expected source URLs downloaded'
+    Assert ($Uri.StartsWith('https://github.com/test-owner/test-repo/releases/download/device-pack/') -or $Uri.StartsWith('https://fb.ugnas.cc/device-pack/v1/')) 'only expected source URLs downloaded'
     $global:downloads.Add($Uri);$name=$Uri.Split('/')[-1]
     Copy-Item -LiteralPath (Join-Path $global:remoteRoot $name) -Destination $OutFile
-    if($global:stale -and $Uri -like '*deno.net*latest.json'){
+    if($global:stale -and $Uri -like '*fb.ugnas.cc*latest.json'){
         $value=Get-Content -Raw -LiteralPath $OutFile | ConvertFrom-Json
         $value.packVersion--;$value.file='device-pack-v1-'+$value.packVersion+'.json';Write-Json $OutFile $value
     }
-    if($global:tamper -and $Uri -like '*deno.net*' -and $name.EndsWith($global:tamper)){[IO.File]::WriteAllText($OutFile,'corrupt',$utf8)}
+    if($global:tamper -and $Uri -like '*fb.ugnas.cc*' -and $name.EndsWith($global:tamper)){[IO.File]::WriteAllText($OutFile,'corrupt',$utf8)}
 }
 function Publish([switch]$DryRun){
     $oldTemp=$env:TEMP;$oldTmp=$env:TMP

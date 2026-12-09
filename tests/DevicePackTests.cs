@@ -325,7 +325,7 @@ internal static class DevicePackTests {
     }
     static void MirrorFailover(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
         const string name="device-pack-v1-latest.json";
-        string cloud=DevicePackTrust.CloudflareMirror,pages=DevicePackTrust.PagesMirror,denoCustom=DevicePackTrust.DenoCustomMirror,deno=DevicePackTrust.Mirror;
+        string cloud=DevicePackTrust.CloudflareMirror,pages=DevicePackTrust.PagesMirror,github=DevicePackTrust.GitHub;
         var http=new Http();
         var manager=Manager(Path.Combine(root,"cloudflare-source"),http,new Activation(),keys);
         Feed(http,key,1);
@@ -363,21 +363,20 @@ internal static class DevicePackTests {
                 http.Add(cloud+name,new byte[0],Int32.Parse(failure));
             }
             http.Add(pages+name,delegate{throw new IOException("offline fixture");});
-            http.Add(denoCustom+name,delegate{throw new IOException("offline fixture");});
-            Feed(http,key,1,deno);
+            Feed(http,key,1,github);
             var watch=Stopwatch.StartNew();
             manager.Check(false,Now,CancellationToken.None);
-            int denoIndex=(failure=="signature"?3:1)+2;
-            Check(http.Requests.Count==denoIndex+3&&http.Requests[0].AbsoluteUri==cloud+name&&
-                http.Requests[denoIndex].AbsoluteUri==deno+name&&activation.Commits==1&&
-                manager.Diagnostic.Contains("来源：Deno"),"Cloudflare "+failure+" tries Pages and Deno mirrors before GitHub");
+            int githubIndex=(failure=="signature"?3:1)+1;
+            Check(http.Requests.Count==githubIndex+3&&http.Requests[0].AbsoluteUri==cloud+name&&
+                http.Requests[githubIndex].AbsoluteUri==github+name&&activation.Commits==1&&
+                manager.Diagnostic.Contains("来源：GitHub"),"Cloudflare "+failure+" tries Pages then GitHub without Deno");
             if(failure=="deadline")Check(deadlineSeen&&watch.Elapsed.TotalSeconds>=4&&watch.Elapsed.TotalSeconds<10,"Cloudflare attempt has a five-second deadline");
             if(failure=="signature")Check(manager.StateForTests.LastRejection=="pack_signature_invalid"&&
                 manager.StateForTests.Current.MirrorSource==null,"invalid Cloudflare signature cannot activate");
             var reload=Manager(path,new Http(),new Activation(),keys);
-            using(var lease=reload.OpenForStart())Check(lease!=null&&lease.Document.Version==1&&reload.Diagnostic.Contains("来源：Deno"),"legacy mirror state still loads as Deno");
+            using(var lease=reload.OpenForStart())Check(lease!=null&&lease.Document.Version==1&&reload.Diagnostic.Contains("来源：GitHub"),"reloaded GitHub state preserves origin");
         }
-        foreach(string location in new[]{deno+name,cloud+"unrelated.json",cloud+name+"?redirect=1"}){
+        foreach(string location in new[]{pages+name,cloud+"unrelated.json",cloud+name+"?redirect=1"}){
             http=new Http();
             http.Add(cloud+name,new byte[0],302,location);
             Reject(()=>DevicePackNetwork.Fetch(http,cloud,name,4096,CancellationToken.None),"Cloudflare mirror refuses redirect outside its exact asset");

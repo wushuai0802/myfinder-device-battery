@@ -33,7 +33,6 @@ DAILY_CAP = 200
 FEEDBACK_PROBE_ROUTES = (
     ("primary", "https://fb.ugnas.cc/feedback/supplement"),
     ("pages", "https://myfinder-fb.pages.dev/feedback/supplement"),
-    ("backup", "https://fb2.ugnas.cc/feedback/supplement"),
 )
 FEEDBACK_PROBE_URL = FEEDBACK_PROBE_ROUTES[0][1]
 FEEDBACK_PROBE_ISSUE = 999999
