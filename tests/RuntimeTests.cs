@@ -33,6 +33,7 @@ static class RuntimeTests {
             using(var broker=new AudioBrokerClient(binary,1200)){var initial=broker.Query(new AudioCommand {Operation="read"});Check(initial.OperationSucceeded,"audio broker uses local JSON with fake endpoints: "+initial.Error);watch.Restart();var timeout=broker.Query(new AudioCommand {Operation="output",Target="hang"});Check(timeout.OutcomeUnknown&&!timeout.OperationSucceeded&&watch.ElapsedMilliseconds<4500,"hanging write cannot be reported successful");Check(broker.Query(new AudioCommand {Operation="read"}).OperationSucceeded,"audio state can be reread after contained timeout");}
             string path=Path.Combine(root,"atomic.json");using(var writer=new SnapshotWriter()){for(int i=0;i<100;i++)writer.Enqueue(path,"{\"sequence\":"+i+"}");Check(writer.Flush(5000),"coalesced writer completes");Check(File.ReadAllText(path)=="{\"sequence\":99}","atomic writer retains newest pending snapshot");}Check(Directory.GetFiles(root,"*.tmp").Length==0,"atomic writes leave no staging files");
             SnapshotRegressions(root);
+            AtomicReplaceAndDedupRegressions(root);
             Check(StartupDiagnostics.Evaluate(binary,"",binary,null)=="已启用","missing approval follows Windows default");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[]{3})=="Windows 已禁用","disabled startup is visible");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[0])=="无法确认","empty approval stays unknown");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[]{9})=="无法确认","unrecognized approval stays unknown");Check(StartupDiagnostics.Evaluate(binary,"--bad",binary,null)=="目标失效","invalid startup arguments are detected");
             bool limited=false;try{AppRuntime.ReadLineBounded(new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes("12345\n"))),4);}catch(InvalidDataException){limited=true;}Check(limited,"IPC line length is bounded before parsing");
             Console.WriteLine("PASS "+checks+" runtime isolation/IPC/atomic-write checks; no hardware accessed");return 0;
@@ -60,5 +61,95 @@ static class RuntimeTests {
             Check(writer.Flush(3000)&&File.ReadAllText(path)=="new","retry never replaces a newer queued snapshot");
         }
         Check(new SnapshotHealth {InFlight=true,LastAttemptUtc=DateTime.UtcNow.AddSeconds(-6)}.Describe(DateTime.UtcNow)=="写入响应较慢","stalled writes remain busy and observable without starting overlapping workers");
+    }
+    static void AtomicReplaceAndDedupRegressions(string root) {
+        string dir=Path.Combine(root,"replace-check");
+        Directory.CreateDirectory(dir);
+        string target=Path.Combine(dir,"status.json");
+        for(int i=0;i<20;i++)AtomicText.Write(target,"{\"n\":"+i+"}");
+        Check(File.ReadAllText(target)=="{\"n\":19}","repeated atomic writes preserve newest payload");
+        Check(Directory.GetFiles(dir,"*.tmp").Length==0&&Directory.GetFiles(dir,"*~RF*").Length==0,"MoveFileExW replacement creates no .tmp or ReplaceFileW ~RF backup artifacts");
+
+        string freshSrc=Path.Combine(dir,"src.tmp");
+        string freshDst=Path.Combine(dir,"created.json");
+        File.WriteAllText(freshSrc,"v1");
+        AtomicText.ReplaceFile(freshSrc,freshDst);
+        Check(!File.Exists(freshSrc)&&File.ReadAllText(freshDst)=="v1","ReplaceFile moves cleanly when destination does not yet exist");
+
+        bool missingCaught=false;
+        try{AtomicText.ReplaceFile(Path.Combine(dir,"missing.tmp"),freshDst);}catch(FileNotFoundException){missingCaught=true;}
+        Check(missingCaught,"missing source maps to FileNotFoundException");
+
+        string readonlyDst=Path.Combine(dir,"readonly.json");
+        string src2=Path.Combine(dir,"src2.tmp");
+        File.WriteAllText(readonlyDst,"locked");
+        File.SetAttributes(readonlyDst,FileAttributes.ReadOnly);
+        File.WriteAllText(src2,"new");
+        bool deniedCaught=false;
+        try{AtomicText.ReplaceFile(src2,readonlyDst);}catch(UnauthorizedAccessException){deniedCaught=true;}
+        finally{File.SetAttributes(readonlyDst,FileAttributes.Normal);if(File.Exists(src2))File.Delete(src2);}
+        Check(deniedCaught,"read-only target maps ERROR_ACCESS_DENIED to UnauthorizedAccessException");
+
+        DateTime t1=DateTime.UtcNow.AddMinutes(-2),t2=DateTime.UtcNow.AddSeconds(-5);
+        var d1a=new WirelessDevice {Id="dev:a",Name="Mouse A",Kind="mouse",Provider="pulsar",PhysicalId="p1",VendorId=0x373B,ProductId=0x10C9,Percent=60,ConfirmedAtUtc=t1.ToString("o")};
+        var d1b=new WirelessDevice {Id="dev:b",Name="Headset B",Kind="headset",Provider="bluetooth",PhysicalId="p2",Percent=90,ConfirmedAtUtc=t1.ToString("o")};
+        var d2a=new WirelessDevice {Id="dev:a",Name="Mouse A",Kind="mouse",Provider="pulsar",PhysicalId="p1",VendorId=0x373B,ProductId=0x10C9,Percent=60,ConfirmedAtUtc=t2.ToString("o")};
+        var d2b=new WirelessDevice {Id="dev:b",Name="Headset B",Kind="headset",Provider="bluetooth",PhysicalId="p2",Percent=90,ConfirmedAtUtc=t2.ToString("o")};
+        string sig1=ReadingCache.WirelessCacheSignature(new[]{d1a,d1b});
+        string sig2=ReadingCache.WirelessCacheSignature(new[]{d2b,d2a});
+        Check(sig1==sig2,"wireless cache signature ignores timestamp-only updates and collection order");
+        d2a.Percent=59;
+        Check(ReadingCache.WirelessCacheSignature(new[]{d2a,d2b})!=sig1,"wireless cache signature detects battery percent change immediately");
+        Check(ReadingCache.WirelessCacheSignature(new[]{d2b})!=sig1,"wireless cache signature detects device removal immediately");
+
+        string n1=ReadingCache.NativeCacheSignature(new BatteryReading {Percent=80,TimestampUtc=t1},new HeadsetReading {Percent=45,BatteryTimestampUtc=t1});
+        string n2=ReadingCache.NativeCacheSignature(new BatteryReading {Percent=80,TimestampUtc=t2},new HeadsetReading {Percent=45,BatteryTimestampUtc=t2});
+        string n3=ReadingCache.NativeCacheSignature(new BatteryReading {Percent=79,TimestampUtc=t2},new HeadsetReading {Percent=45,BatteryTimestampUtc=t2});
+        Check(n1==n2&&n1!=n3,"native cache signature ignores timestamp-only updates and detects percent changes");
+
+        DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=true,ReducedMotion=true});
+        string dataDir=Path.Combine(root,"tray-dedup");
+        Directory.CreateDirectory(dataDir);
+        using(var owner=new AtkBatteryTray.TrayContext(false,delegate{return new MouseSnapshot();},delegate{return null;},null,null,dataDirectory:dataDir)) {
+            string keyA,keyB;
+            string jsonA=owner.BuildStatusJsonWithKey(out keyA);
+            Thread.Sleep(15);
+            string jsonB=owner.BuildStatusJsonWithKey(out keyB);
+            Check(jsonA!=jsonB&&keyA==keyB,"status semantic key stays identical when only snapshotGeneratedAtUtc advances");
+
+            var applyMethod=typeof(AtkBatteryTray.TrayContext).GetMethod("ApplyWireless",BindingFlags.NonPublic|BindingFlags.Instance);
+            var saveStatusMethod=typeof(AtkBatteryTray.TrayContext).GetMethod("SaveStatus",BindingFlags.NonPublic|BindingFlags.Instance);
+            var persistField=typeof(AtkBatteryTray.TrayContext).GetField("persistStatus",BindingFlags.NonPublic|BindingFlags.Instance);
+            var writerField=typeof(AtkBatteryTray.TrayContext).GetField("fileWriter",BindingFlags.NonPublic|BindingFlags.Instance);
+            var writer=(SnapshotWriter)writerField.GetValue(owner);
+            string cachePath=Path.Combine(dataDir,"wireless-cache.json");
+            applyMethod.Invoke(owner,new object[]{new WirelessSnapshot {Complete=true,NativeMousePresent=false,Devices=new[]{new WirelessDevice {Id="dev:a",Name="Mouse A",Kind="mouse",Provider="pulsar",Percent=60,Online=true,Fresh=true,ConnectionState="connected",ConfirmedAtUtc=t1.ToString("o")}}},true});
+            Check(writer.Flush(3000)&&File.Exists(cachePath),"first wireless snapshot writes wireless-cache.json");
+            DateTime firstSuccess=writer.GetHealth(cachePath).LastSuccessUtc;
+            Thread.Sleep(25);
+            applyMethod.Invoke(owner,new object[]{new WirelessSnapshot {Complete=true,NativeMousePresent=false,Devices=new[]{new WirelessDevice {Id="dev:a",Name="Mouse A",Kind="mouse",Provider="pulsar",Percent=60,Online=true,Fresh=true,ConnectionState="connected",ConfirmedAtUtc=t2.ToString("o")}}},true});
+            Check(writer.Flush(3000),"second identical-percent snapshot settles cleanly");
+            Check(writer.GetHealth(cachePath).LastSuccessUtc==firstSuccess,"unchanged wireless battery percent skips redundant wireless-cache.json write");
+            Thread.Sleep(25);
+            applyMethod.Invoke(owner,new object[]{new WirelessSnapshot {Complete=true,NativeMousePresent=false,Devices=new[]{new WirelessDevice {Id="dev:a",Name="Mouse A",Kind="mouse",Provider="pulsar",Percent=59,Online=true,Fresh=true,ConnectionState="connected",ConfirmedAtUtc=DateTime.UtcNow.ToString("o")}}},true});
+            Check(writer.Flush(3000),"changed-percent snapshot settles cleanly");
+            Check(writer.GetHealth(cachePath).LastSuccessUtc>firstSuccess&&File.ReadAllText(cachePath).Contains("\"percent\":59"),"changed wireless battery percent writes wireless-cache.json immediately");
+            Check(Directory.GetFiles(dataDir,"*.tmp").Length==0&&Directory.GetFiles(dataDir,"*~RF*").Length==0,"tray data directory contains zero .tmp or ~RF backup files");
+
+            string statusPath=Path.Combine(DeviceSettings.DataDirectory,"status.json");
+            persistField.SetValue(owner,true);
+            saveStatusMethod.Invoke(owner,null);
+            Check(writer.Flush(3000)&&File.Exists(statusPath),"first SaveStatus writes status.json");
+            DateTime firstStatusWrite=writer.GetHealth(statusPath).LastSuccessUtc;
+            Thread.Sleep(25);
+            saveStatusMethod.Invoke(owner,null);
+            Check(writer.Flush(3000),"second unchanged SaveStatus settles cleanly");
+            Check(writer.GetHealth(statusPath).LastSuccessUtc==firstStatusWrite,"unchanged status semantic key skips redundant status.json write");
+            Thread.Sleep(25);
+            applyMethod.Invoke(owner,new object[]{new WirelessSnapshot {Complete=true,NativeMousePresent=false,Devices=new[]{new WirelessDevice {Id="dev:a",Name="Mouse A",Kind="mouse",Provider="pulsar",Percent=58,Online=true,Fresh=true,ConnectionState="connected",ConfirmedAtUtc=DateTime.UtcNow.ToString("o")}}},true});
+            Check(writer.Flush(3000),"state-changing SaveStatus settles cleanly");
+            Check(writer.GetHealth(statusPath).LastSuccessUtc>firstStatusWrite&&File.ReadAllText(statusPath).Contains("\"percent\":58"),"semantic state change writes status.json immediately");
+            Check(Directory.GetFiles(DeviceSettings.DataDirectory,"*.tmp").Length==0&&Directory.GetFiles(DeviceSettings.DataDirectory,"*~RF*").Length==0,"isolated data directory contains zero .tmp or ~RF backup files");
+        }
     }
 }

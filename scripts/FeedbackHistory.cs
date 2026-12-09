@@ -177,7 +177,7 @@ namespace AtkBattery {
             Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
             try{
                 using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){file.Write(bytes,0,bytes.Length);file.Flush(true);}
-                if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+                AtomicText.ReplaceFile(temp,path);
             }finally{if(File.Exists(temp))File.Delete(temp);}
         }
         static void Trim(FeedbackData value){

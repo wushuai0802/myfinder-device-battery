@@ -200,8 +200,7 @@ namespace AtkBatteryTray {
                 string temp = Path.Combine(dir, ".icon-" + Guid.NewGuid().ToString("N") + ".tmp");
                 try {
                     bmp.Save(temp, ImageFormat.Png);
-                    if (File.Exists(target)) File.Replace(temp, target, null);
-                    else File.Move(temp, target);
+                    AtkBattery.AtomicText.ReplaceFile(temp, target);
                 } finally {
                     try { if (File.Exists(temp)) File.Delete(temp); }
                     catch (Exception ex) { SafeDiagnostic.Transition("custom_icon", "import_tmp_clean_err:" + ex.GetType().Name); }

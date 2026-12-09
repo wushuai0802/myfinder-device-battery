@@ -213,11 +213,7 @@ namespace AtkBattery {
                 for (int attempt = 0; attempt < 3; attempt++) {
                     try {
                         NoSymlinkOrJunction(targetPath);
-                        if (File.Exists(targetPath)) {
-                            File.Replace(tempFile, targetPath, null);
-                        } else {
-                            File.Move(tempFile, targetPath);
-                        }
+                        AtomicText.ReplaceFile(tempFile, targetPath);
                         return true;
                     } catch (UnauthorizedAccessException) {
                         if (attempt >= 2) {
