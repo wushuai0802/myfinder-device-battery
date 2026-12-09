@@ -708,7 +708,7 @@ namespace AtkBatteryTray {
 
             // Tier 0: Try desired layout with ALL items (with recovery buffer if previously degraded).
             var fullItems = allItems != null ? new List<TaskbarOverlayRenderer.Item>(allItems) : new List<TaskbarOverlayRenderer.Item>();
-            Size normalLogical = TaskbarOverlayRenderer.ComputeLogicalSize(fullItems, showIcons, false, taskbarLogicalThickness, normLayout);
+            Size normalLogical = TaskbarOverlayRenderer.ComputeLogicalSize(fullItems, showIcons, false, taskbarLogicalThickness, normLayout, normStyle);
             Size normalPhys = LayeredSurface.ComputePhysicalSize(normalLogical, safeScale);
             Size normalProbePhys = previousTier > TaskbarCrowdTier.Normal
                 ? new Size(normalPhys.Width + CrowdRecoveryHysteresisPx, normalPhys.Height)
@@ -881,7 +881,7 @@ namespace AtkBatteryTray {
             return ComputeLogicalSize(items, showIcons, false, 56f, "standard");
         }
 
-        internal static Size ComputeLogicalSize(List<Item> items, bool showIcons, bool vertical, float taskbarLogicalThickness, string layoutMode = "standard") {
+        internal static Size ComputeLogicalSize(List<Item> items, bool showIcons, bool vertical, float taskbarLogicalThickness, string layoutMode = "standard", string style = null) {
             int count = items == null || items.Count == 0 ? 1 : items.Count;
             if (vertical) {
                 int maxAllowed = Math.Max(26, (int)Math.Floor(taskbarLogicalThickness) - 4);
@@ -909,6 +909,13 @@ namespace AtkBatteryTray {
             }
             int stdItemW = showIcons ? 66 : 46;
             int stdPadX = 8;
+            if (!String.IsNullOrEmpty(style)) {
+                string normStyle = MicroAnimationEngine.NormalizeStyle(style);
+                stdItemW = showIcons
+                    ? (normStyle == "ring" ? 66 : (normStyle == "matrix" ? 72 : 68))
+                    : (normStyle == "matrix" ? 50 : 48);
+                stdPadX = normStyle == "ring" ? 11 : 9;
+            }
             int stdGap = 6;
             string ebMode = DeviceSettings.Current != null && DeviceSettings.Current.TaskbarOverlay != null
                 ? TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(DeviceSettings.Current.TaskbarOverlay.EarbudsDisplayMode)
@@ -983,12 +990,12 @@ namespace AtkBatteryTray {
                     }
 
                     string pct = !it.Fresh ? "休眠" : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
-                    float itemFont = !it.Fresh ? Math.Max(8.5f, fontSize - 0.8f) : fontSize;
+                    float itemFont = !it.Fresh ? Math.Max(8.5f, fontSize - 0.8f) : (pct.Length >= 4 && !showIcons && charging ? Math.Max(8.0f, fontSize - 1.2f) : fontSize);
                     if (!showIcons && charging) {
                         MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
-                        CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, size.Width - 10f, 16f), itemFont, true, fg, StringAlignment.Center);
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, size.Width - 10f, 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                     } else {
-                        CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, size.Width - 2f, 16f), itemFont, true, fg, StringAlignment.Center);
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, size.Width - 2f, 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                     }
 
                     float barY = showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f);
@@ -1033,14 +1040,14 @@ namespace AtkBatteryTray {
                 }
 
                 string pct = !it.Fresh ? "休眠" : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
-                float itemFont = !it.Fresh ? 10.5f : 11.5f;
+                float itemFont = !it.Fresh ? 10.5f : (charging && pct.Length >= 4 ? 10.8f : 11.5f);
                 if (charging) {
                     float boltSize = 8.5f;
                     float boltX = showIcons ? (textX - 1f) : (textX + 1f);
                     MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, 6.5f + boltSize / 2f, boltSize, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
-                    CompactRenderer.DrawLabel(g, pct, new RectangleF(boltX + boltSize, 2f, Math.Max(22f, (textX + textW) - (boltX + boltSize)), 18f), itemFont, true, fg, StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, pct, new RectangleF(boltX + boltSize, 2f, Math.Max(22f, (textX + textW) - (boltX + boltSize)), 18f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                 } else {
-                    CompactRenderer.DrawLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), itemFont, true, fg, StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                 }
 
                 var barRect = new RectangleF(textX + 4f, 22f, Math.Max(16f, textW - 8f), 2.5f);
@@ -2094,21 +2101,22 @@ namespace AtkBatteryTray {
                         lastAnimMs = nowMs;
                         animTimer.Start();
                     }
-                    int animW = Math.Max(logicalSize.Width, (int)Math.Ceiling(microAnim.CurrentPillWidth));
-                    if (animW != logicalSize.Width) {
-                        Size animLogical = new Size(animW, Math.Max(30, logicalSize.Height));
-                        Size animPhys = LayeredSurface.ComputePhysicalSize(animLogical, dpiScale);
-                        var animPlace = TaskbarOverlayEvaluator.Evaluate(snap, animPhys, effectiveOffset);
-                        if (animPlace.CanDisplay) {
-                            logicalSize = animLogical;
-                            physicalSize = animPhys;
-                            physicalLocation = animPlace.PhysicalLocation;
-                        }
-                    }
                 } else {
                     if (animTimer.Enabled) animTimer.Stop();
                     lastSpotP = 0f;
                     lastEventT = 0f;
+                }
+                int targetPillW = Math.Max(logicalSize.Width, (int)Math.Ceiling(microAnim.CurrentPillWidth));
+                if (targetPillW != logicalSize.Width) {
+                    int targetPillH = (animateAllowed && microAnim.IsAnimating) ? Math.Max(30, logicalSize.Height) : logicalSize.Height;
+                    Size pillLogical = new Size(targetPillW, targetPillH);
+                    Size pillPhys = LayeredSurface.ComputePhysicalSize(pillLogical, dpiScale);
+                    var pillPlace = TaskbarOverlayEvaluator.Evaluate(snap, pillPhys, effectiveOffset);
+                    if (pillPlace.CanDisplay) {
+                        logicalSize = pillLogical;
+                        physicalSize = pillPhys;
+                        physicalLocation = pillPlace.PhysicalLocation;
+                    }
                 }
             } else if (animTimer.Enabled) {
                 animTimer.Stop();

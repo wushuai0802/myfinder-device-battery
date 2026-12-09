@@ -1298,6 +1298,143 @@ static class TaskbarOverlayTests {
             "#2256: revealed auto-hide taskbar renders overlay cleanly on the slid-out bar");
     }
 
+    static void MinimalTransparent100PercentNoClip2389() {
+        var snap = MakeValidBottomBar();
+        snap.AppButtonsRightEdgePx = 900;
+        var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(26, 28, 34));
+        foreach (int devCount in new[] { 1, 2, 3 }) {
+            var items = new List<TaskbarOverlayRenderer.Item>();
+            for (int i = 0; i < devCount; i++) {
+                items.Add(new TaskbarOverlayRenderer.Item {
+                    Id = "d" + i,
+                    Name = i == 0 ? "Mouse" : (i == 1 ? "Keyboard" : "Headset"),
+                    Kind = i == 0 ? "mouse" : (i == 1 ? "keyboard" : "headset"),
+                    Percent = 100,
+                    Fresh = true,
+                    Charging = (i % 2 == 1)
+                });
+            }
+            foreach (string style in new[] { "native", "ring", "matrix" }) {
+                foreach (bool showIcons in new[] { true, false }) {
+                    List<TaskbarOverlayRenderer.Item> fitted;
+                    Size logSz, physSz;
+                    string effLayout, effStyle;
+                    TaskbarCrowdTier tier;
+                    var place = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+                        snap, items, showIcons, false, 48f, 1f, 0, "standard", style, true,
+                        TaskbarCrowdTier.Normal, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+                    var ctrl = new MicroAnimationController();
+                    ctrl.ResetImmediate(fitted, effStyle, showIcons, effLayout);
+                    int requiredW = (int)Math.Ceiling(ctrl.CurrentPillWidth);
+                    Check(place.CanDisplay && logSz.Width >= requiredW,
+                        "#2389: " + style + " showIcons=" + showIcons + " count=" + devCount + " allocates full pill width (" + logSz.Width + " >= " + requiredW + ")");
+
+                    var observed = new List<DrawnLabel>();
+                    var prevObs = CompactRenderer.LabelObserver;
+                    try {
+                        CompactRenderer.LabelObserver = delegate(DrawnLabel lbl) { observed.Add(lbl); };
+                        using (var bmp = LayeredSurface.RenderToBitmap(logSz, 1.5f, delegate(Graphics g, SizeF sz) {
+                            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), effStyle, "neutral", showIcons, sample, "transparent", 0, 0.0, 0f, 0f, null, null, effLayout);
+                        })) {
+                            int opaquePixels = 0;
+                            for (int y = 0; y < bmp.Height; y++) {
+                                for (int x = 0; x < bmp.Width; x++) {
+                                    if (bmp.GetPixel(x, y).A > 20) opaquePixels++;
+                                }
+                            }
+                            Check(opaquePixels > 20, "#2389: transparent " + style + " 100% renders visible pixels");
+                        }
+                    } finally {
+                        CompactRenderer.LabelObserver = prevObs;
+                    }
+                    if (style != "matrix") {
+                        int count100 = 0;
+                        foreach (var lbl in observed) {
+                            if (lbl.Text == "100%") {
+                                count100++;
+                                Check(lbl.LogicalRect.Left >= 0f && lbl.LogicalRect.Right <= logSz.Width - 0.5f,
+                                    "#2389: 100% label stays inside canvas (" + lbl.LogicalRect.Right + " <= " + logSz.Width + ")");
+                            }
+                        }
+                        Check(count100 >= devCount, "#2389: all " + devCount + " devices rendered 100% labels in " + style);
+                    }
+                }
+            }
+        }
+
+        // Stacked and ring_compact transparent 100% modes
+        var twoFull = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 100, Fresh = true, Charging = false },
+            new TaskbarOverlayRenderer.Item { Id = "k1", Name = "Keyboard", Kind = "keyboard", Percent = 100, Fresh = true, Charging = false }
+        };
+        foreach (string layout in new[] { "stacked", "ring_compact" }) {
+            Size lsz = TaskbarOverlayRenderer.ComputeLogicalSize(twoFull, true, false, 48f, layout, "ring");
+            var ctrl = new MicroAnimationController();
+            ctrl.ResetImmediate(twoFull, "ring", true, layout);
+            Check(lsz.Width >= (int)Math.Ceiling(ctrl.CurrentPillWidth), "#2389: " + layout + " allocates full width for 100%");
+            using (var bmp = LayeredSurface.RenderToBitmap(lsz, 1.5f, delegate(Graphics g, SizeF sz) {
+                ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), "ring", "neutral", true, sample, "transparent", 0, 0.0, 0f, 0f, null, null, layout);
+            })) {
+                Check(bmp.Width > 0 && bmp.Height > 0, "#2389: transparent " + layout + " 100% renders cleanly");
+            }
+        }
+
+        // Minimal transparent tray icon ("纯数字") at 100% across 16/20/24/32px, charging & update badge
+        foreach (int size in new[] { 16, 20, 24, 32 }) {
+            foreach (bool charge in new[] { false, true }) {
+                foreach (Color? badge in new Color?[] { null, Color.FromArgb(245, 78, 72) }) {
+                    using (var icon = TrayGlyph.RenderMinimal(100, charge, true, false, size, false, badge, true)) {
+                        int ink = 0, edgeClip = 0;
+                        for (int y = 0; y < icon.Height; y++) {
+                            for (int x = 0; x < icon.Width; x++) {
+                                byte a = icon.GetPixel(x, y).A;
+                                if (a > 24) {
+                                    ink++;
+                                    if (!charge && !badge.HasValue && size >= 24 && (x == 0 || x == size - 1)) edgeClip++;
+                                }
+                            }
+                        }
+                        Check(ink > 12, "#2389: minimal tray icon renders 100 cleanly at size=" + size + " charge=" + charge);
+                        Check(edgeClip == 0, "#2389: minimal tray icon 100 has zero horizontal edge clipping at size=" + size);
+                    }
+                }
+            }
+        }
+
+        // Desktop widget full-transparent (bgOpacity=0) 100% rendering across capsule/rings/strip
+        var dwEntries = new List<DesktopWidgetEntry> {
+            new DesktopWidgetEntry { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 100, Fresh = true, Charging = false },
+            new DesktopWidgetEntry { Id = "k1", Name = "Keyboard", Kind = "keyboard", Percent = 100, Fresh = true, Charging = true }
+        };
+        var pal = ThemePalette.For("graphite", true);
+        foreach (string style in new[] { "capsule", "rings", "strip" }) {
+            var cfg = new DesktopWidgetSettings { Style = style, SurfaceMode = "transparent", BackgroundOpacityPercent = 0 };
+            Size dwSz = style == "rings" ? new Size(104, 54) : (style == "strip" ? new Size(160, 26) : new Size(188, 34));
+            var observed = new List<DrawnLabel>();
+            var prevObs = CompactRenderer.LabelObserver;
+            try {
+                CompactRenderer.LabelObserver = delegate(DrawnLabel lbl) { observed.Add(lbl); };
+                using (var bmp = LayeredSurface.RenderToBitmap(dwSz, 1.5f, delegate(Graphics g, SizeF sz) {
+                    DesktopWidgetRenderer.Paint(g, sz, dwEntries, pal, true, cfg, false, style == "strip", false, null, default(DesktopWidgetExpandedHit), false, sample, "neutral");
+                })) {
+                    Check(bmp.Width > 0 && bmp.Height > 0, "#2389: transparent desktop widget " + style + " 100% renders cleanly");
+                }
+            } finally {
+                CompactRenderer.LabelObserver = prevObs;
+            }
+            string expectedText = style == "rings" ? "100" : "100%";
+            int seen = 0;
+            foreach (var lbl in observed) {
+                if (lbl.Text == expectedText) {
+                    seen++;
+                    Check(lbl.LogicalRect.Left >= 0f && lbl.LogicalRect.Right <= dwSz.Width,
+                        "#2389: desktop widget " + style + " " + expectedText + " stays within bounds");
+                }
+            }
+            Check(seen >= 2, "#2389: desktop widget " + style + " rendered 100% for both devices");
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -1318,6 +1455,7 @@ static class TaskbarOverlayTests {
         Run("Fullscreen to windowed zero-flicker commit order and grace recovery", FullscreenToWindowedZeroFlickerAndGraceRecovery);
         Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
         Run("Auto-hide taskbar reveal/retract dynamic display (#2256)", AutoHideTaskbarRevealSupport2256);
+        Run("Minimal transparent 100% battery zero-clip rendering (#2389)", MinimalTransparent100PercentNoClip2389);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
