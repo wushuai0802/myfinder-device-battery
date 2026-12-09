@@ -30,6 +30,7 @@ percentage.
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import List, Optional
 
@@ -48,9 +49,19 @@ WIRED_PID = 0x10FC
 PIDS = frozenset((0x2131, WIRED_PID))
 DEVICES = frozenset(((VID, 0x2131), (WIRED_VID, WIRED_PID)))
 IDENTITIES = {
-    (VID, 0x2131): "ATK 战斧手柄 2.4G 接收器",
+    (VID, 0x2131): "2.4G 无线手柄（413D）",
     (WIRED_VID, WIRED_PID): "ATK 战斧手柄 USB 有线",
 }
+_GENERIC_PRODUCT_STRINGS = frozenset({
+    "controller",
+    "controller (xbox 360 for windows)",
+    "gamepad",
+    "usb gamepad",
+    "wireless controller",
+    "wireless gamepad",
+    "2.4g wireless receiver",
+    "wireless receiver",
+})
 COLLECTION = (0xFF10, 0x0001)
 
 QUERIES = (
@@ -134,6 +145,19 @@ def matches_collection(info: dict) -> bool:
     )
 
 
+def display_name(info: dict) -> str:
+    """Use neutral naming on shared OEM 413D:2131; keep ATK name on ATK's 373B:10FC."""
+    identity = (info.get("vendor_id"), info.get("product_id"))
+    if identity == (WIRED_VID, WIRED_PID):
+        return "ATK 战斧手柄"
+    raw_product = info.get("product_string")
+    if isinstance(raw_product, str):
+        cleaned = " ".join(raw_product.split()).strip()
+        if cleaned and cleaned.casefold() not in _GENERIC_PRODUCT_STRINGS:
+            return cleaned[:64]
+    return IDENTITIES.get(identity, "2.4G 无线手柄（413D）")
+
+
 def _next_sequence() -> int:
     global _sequence
     _sequence = _sequence % 255 + 1
@@ -185,11 +209,12 @@ class AtkAxeGamepadProvider(Provider):
             if not isinstance(path, (bytes, str)) or not path:
                 self._diag.append("ATK AXE gamepad collection without path: not opened")
                 continue
+            name = display_name(info)
             level = self._read_level(path)
             if level is None:
                 self._diag.append("ATK AXE gamepad no valid battery reply within window")
                 result.append(DeviceStatus(
-                    f"{self.name}:{physical}", "ATK 战斧手柄", None,
+                    f"{self.name}:{physical}", name, None,
                     online=True, source=self.name, kind="gamepad",
                     physical_id=physical, connection_known=False,
                     charging_known=False, level_unavailable=True,
@@ -200,7 +225,7 @@ class AtkAxeGamepadProvider(Provider):
                 self._diag.append(f"ATK AXE gamepad unknown level {level}: ignored")
                 continue
             result.append(DeviceStatus(
-                f"{self.name}:{physical}", "ATK 战斧手柄", percent,
+                f"{self.name}:{physical}", name, percent,
                 charging=charging, online=True, source=self.name,
                 kind="gamepad", physical_id=physical,
                 connection_known=True, charging_known=True,
@@ -224,13 +249,15 @@ class AtkAxeGamepadProvider(Provider):
                 sequence = _next_sequence()
                 frame = bytes([REPORT_ID_OUT, 0xF9, sequence, 0x00, len(query)]) + query
                 frame += bytes(REPORT_BYTES - len(frame))
-                dev.write(list(frame))
+                if dev.write(list(frame)) != len(frame):
+                    self._diag.append("ATK AXE gamepad short/failed query write")
+                    continue
                 deadline = time.monotonic() + READ_WINDOW_MS / 1000
                 for _ in range(MAX_READS):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    raw = dev.read(REPORT_BYTES, max(1, int(remaining * 1000)))
+                    raw = dev.read(REPORT_BYTES, max(1, min(READ_WINDOW_MS, int(math.ceil(remaining * 1000)))))
                     if not raw or len(raw) < REPLY_HEADER + REPLY_PAYLOAD:
                         continue
                     reply = bytes(raw)
