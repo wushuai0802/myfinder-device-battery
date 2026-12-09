@@ -545,7 +545,9 @@ def _a5v2_path(path):
         except UnicodeDecodeError:
             return None
     if (not isinstance(path, str)
-            or re.fullmatch(r"\\\\\?\\hid#vid_3837&pid_100c(?:&[a-z0-9_]+)*#[^\\\s]+", path, re.I) is None):
+            or re.fullmatch(
+                r"\\\\\?\\hid#vid_3837&pid_100c(?:&[a-z0-9_]+)*#[^\\\s\x00]+(?:\\[a-z0-9_]+)?",
+                path, re.I | re.ASCII) is None):
         return None
     return path.lower()
 
