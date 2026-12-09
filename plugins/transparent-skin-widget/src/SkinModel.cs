@@ -12,6 +12,28 @@ using Microsoft.Win32.SafeHandles;
 
 namespace MyFinderSkinWidget {
     [DataContract]
+    internal sealed class ApiBudsSnapshot {
+        [DataMember(Name = "left")] public int? Left;
+        [DataMember(Name = "right")] public int? Right;
+        [DataMember(Name = "case")] public int? Case;
+        [DataMember(Name = "leftCharging")] public bool LeftCharging;
+        [DataMember(Name = "rightCharging")] public bool RightCharging;
+        [DataMember(Name = "caseCharging")] public bool CaseCharging;
+        [DataMember(Name = "leftInCase")] public bool LeftInCase;
+        [DataMember(Name = "rightInCase")] public bool RightInCase;
+
+        internal bool HasAnyReading {
+            get { return Left.HasValue || Right.HasValue || Case.HasValue; }
+        }
+    }
+
+    [DataContract]
+    internal sealed class ApiDpiSnapshot {
+        // Strictly read-only display value from LocalApiServer Contract A/B.
+        [DataMember(Name = "current")] public int? Current;
+    }
+
+    [DataContract]
     internal sealed class ApiDeviceSnapshot {
         [DataMember(Name = "id")] public string Id;
         [DataMember(Name = "name")] public string Name;
@@ -26,6 +48,8 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "online")] public bool Online;
         [DataMember(Name = "connectionState")] public string ConnectionState;
         [DataMember(Name = "confirmedAtUtc")] public string ConfirmedAtUtc;
+        [DataMember(Name = "buds")] public ApiBudsSnapshot Buds;
+        [DataMember(Name = "dpi")] public ApiDpiSnapshot Dpi;
     }
 
     [DataContract]
@@ -549,7 +573,7 @@ namespace MyFinderSkinWidget {
         static readonly string[] ValidLayoutModes = { "horizontal", "vertical", "grid", "absolute" };
         static readonly string[] ValidElementTypes = { "rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots" };
         static readonly string[] ValidAnchors = { "topleft", "topright", "bottomleft", "bottomright" };
-        static readonly string[] ValidVisibleWhen = { "any", "online", "offline", "charging", "notcharging", "low", "notfirst" };
+        static readonly string[] ValidVisibleWhen = { "any", "online", "offline", "charging", "notcharging", "low", "notfirst", "hasbuds", "nobuds", "hasdpi", "nodpi" };
 
         internal static bool TryLoadFromFile(string path, out LoadedSkin skin, out string error) {
             skin = null;
@@ -848,6 +872,10 @@ namespace MyFinderSkinWidget {
             if (mode == "charging") return dev.Charging;
             if (mode == "notcharging") return !dev.Charging;
             if (mode == "low") return dev.Low || (dev.Percent.HasValue && dev.Percent.Value <= 15);
+            if (mode == "hasbuds") return dev.Buds != null && dev.Buds.HasAnyReading;
+            if (mode == "nobuds") return dev.Buds == null || !dev.Buds.HasAnyReading;
+            if (mode == "hasdpi") return dev.Dpi != null && dev.Dpi.Current.HasValue && dev.Dpi.Current.Value > 0;
+            if (mode == "nodpi") return dev.Dpi == null || !dev.Dpi.Current.HasValue || dev.Dpi.Current.Value <= 0;
             return true;
         }
 
@@ -928,8 +956,59 @@ namespace MyFinderSkinWidget {
                 case "minPercentText": return minPercent.HasValue ? (minPercent.Value.ToString(CultureInfo.InvariantCulture) + "%") : "--";
                 case "index": return (deviceIndex + 1).ToString("00", CultureInfo.InvariantCulture);
                 case "appVersion": return snap != null ? SkinSecurity.SanitizeUntrustedText(snap.AppVersion ?? "", 24) : "";
+                case "budsLeft": return FormatBudPercent(dev != null ? dev.Buds : null, 0);
+                case "budsRight": return FormatBudPercent(dev != null ? dev.Buds : null, 1);
+                case "budsCase": return FormatBudPercent(dev != null ? dev.Buds : null, 2);
+                case "budsSummary": return FormatBudsSummary(dev != null ? dev.Buds : null);
+                case "dpi": return FormatDpi(dev != null ? dev.Dpi : null, false);
+                case "dpiText": return FormatDpi(dev != null ? dev.Dpi : null, true);
+                case "detailLine": return FormatDetailLine(dev, transportShort, status);
                 default: return "{" + key + "}";
             }
+        }
+
+        static string FormatBudPercent(ApiBudsSnapshot buds, int slot) {
+            if (buds == null) return "--";
+            int? val = slot == 0 ? buds.Left : slot == 1 ? buds.Right : buds.Case;
+            if (!val.HasValue) return "--";
+            int clamped = Math.Max(0, Math.Min(100, val.Value));
+            return clamped.ToString(CultureInfo.InvariantCulture) + "%";
+        }
+
+        static string FormatBudsSummary(ApiBudsSnapshot buds) {
+            if (buds == null || !buds.HasAnyReading) return "";
+            var parts = new List<string>(3);
+            if (buds.Left.HasValue) {
+                int v = Math.Max(0, Math.Min(100, buds.Left.Value));
+                parts.Add("L" + v.ToString(CultureInfo.InvariantCulture) + (buds.LeftCharging ? "⚡" : ""));
+            }
+            if (buds.Right.HasValue) {
+                int v = Math.Max(0, Math.Min(100, buds.Right.Value));
+                parts.Add("R" + v.ToString(CultureInfo.InvariantCulture) + (buds.RightCharging ? "⚡" : ""));
+            }
+            if (buds.Case.HasValue) {
+                int v = Math.Max(0, Math.Min(100, buds.Case.Value));
+                parts.Add("C" + v.ToString(CultureInfo.InvariantCulture) + (buds.CaseCharging ? "⚡" : ""));
+            }
+            return String.Join(" ", parts.ToArray());
+        }
+
+        static string FormatDpi(ApiDpiSnapshot dpi, bool withUnit) {
+            if (dpi == null || !dpi.Current.HasValue || dpi.Current.Value <= 0) return "";
+            int clamped = Math.Min(100000, dpi.Current.Value);
+            string num = clamped.ToString(CultureInfo.InvariantCulture);
+            return withUnit ? (num + " DPI") : num;
+        }
+
+        static string FormatDetailLine(ApiDeviceSnapshot dev, string transportShort, string status) {
+            if (dev != null && dev.Buds != null && dev.Buds.HasAnyReading) {
+                return FormatBudsSummary(dev.Buds);
+            }
+            string dpiText = FormatDpi(dev != null ? dev.Dpi : null, true);
+            if (!String.IsNullOrEmpty(dpiText)) {
+                return transportShort + " · " + dpiText;
+            }
+            return transportShort + " · " + status;
         }
 
         static string FormatShortTransport(string raw) {

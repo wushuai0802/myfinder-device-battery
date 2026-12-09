@@ -8,14 +8,15 @@
   - 布局支持 `horizontal` / `vertical` / `grid` / `absolute`，支持 `headerHeight` / `footerHeight` 自适应卡片页眉页脚与四角锚点（`anchor: topLeft / topRight / bottomLeft / bottomRight`）。
   - 图元支持 `rect` / `pill` / `text` / `bar`（支持分段 `segments` + `segmentGap`）/ `ring`（支持机械刻度 `ticks`）/ `line` / `brackets`（HUD 四角取景框）/ `dots`（点阵纹理）/ `icon` / `image`，支持画布线性渐变（`backgroundEnd` / `gradientAngle`）与玻璃内高光描边（`innerHighlightColor`）。
   - 自带 `skins/skin.schema.json`（VS Code 自动补全与校验），严格 100% 向后兼容旧版 `schema: 1` 皮肤。
-- **10 套内置开箱皮肤（6 套常驻桌面卡片 + 4 套经典紧凑皮肤）**：
-  - **常驻桌面卡片（6 套）**：
+- **11 套内置开箱皮肤（7 套常驻桌面卡片 + 4 套经典紧凑皮肤）**：
+  - **常驻桌面卡片（7 套）**：
     1. `bento-glass.json`（液态玻璃便当盒 · 默认皮肤，macOS / Bento 2×2 卡片圆环）
     2. `daylight-glass.json`（晨雾浅色玻璃卡 · Fluent 浅色壁纸专属白玻璃进度条）
     3. `nothing-matrix.json`（点阵工业仪表卡 · Nothing OS 炭黑点阵 + 12 段工业条）
     4. `analog-rack.json`（博朗 / TE 机架仪 · 米白铝合金机械刻度表盘 + 信号橙指针）
     5. `cyber-telemetry.json`（战术遥测 HUD · 深空暗底 + 青色四角取景框与高反差遥测）
     6. `mond-minimal.json`（杂志排版海报 · 0% 纯透明无底板大字号壁纸融合排版）
+    7. `pro-telemetry-dock.json`（全能遥测坞 · TWS 三电量与只读 DPI 纵向玻璃卡片）
   - **经典紧凑皮肤（4 套）**：`glass-minimal.json`、`neon-hud-rings.json`、`vertical-bars-card.json`、`desktop-corner-grid.json`。
 - **逐像素真透明与全壁纸防吃字**：采用 `CreateDIBSection` 32bpp 预乘 BGRA + `UpdateLayeredWindow`，支持 `0%` 完全无底板透明与 `haloColor` / `haloWidth` 5 向反差描边。
 - **热重载与零崩溃回退**：直接编辑 `skins/*.json` 保存后 220ms 自动生效；若 JSON 语法有误，保留上次有效皮肤并在右上角提示「皮肤错误」。
@@ -52,8 +53,8 @@
 在 `skins/` 目录复制任意内置 `.json` 文件即可开始定制，颜色统一使用 CSS 格式 `#RRGGBB` / `#RRGGBBAA`、`transparent` 或语义色（`auto` / `level` / `charging` / `low`）：
 
 - **文本占位符**：
-  - 设备级：`{name}`、`{shortName}`、`{nameUpper}`、`{percent}`、`{percentText}`（无读数时为 `--`）、`{kind}`、`{kindLabel}`、`{kindUpper}`、`{transport}`、`{transportShort}`、`{status}`、`{chargingIcon}`（充电时 `⚡`）、`{index}`（`01..08`）
+  - 设备级：`{name}`、`{shortName}`、`{nameUpper}`、`{percent}`、`{percentText}`（无读数时为 `--`）、`{kind}`、`{kindLabel}`、`{kindUpper}`、`{transport}`、`{transportShort}`、`{status}`、`{chargingIcon}`（充电时 `⚡`）、`{budsLeft}`、`{budsRight}`、`{budsCase}`、`{budsSummary}`（TWS 三电量摘要）、`{dpi}`、`{dpiText}`（只读当前 DPI）、`{detailLine}`（自动优先显示 TWS 三电量或 `传输 · DPI` 副标题）、`{index}`（`01..08`）
   - 全局级：`{deviceCount}`、`{onlineCount}`、`{onlineCount2}`、`{chargingCount}`、`{minPercentText}`、`{appVersion}`；字面大括号用 `{{` / `}}` 转义。
-- **条件显隐**：元素支持 `visibleWhen`（`any` / `online` / `offline` / `charging` / `notCharging` / `low` / `notFirst`）。
+- **条件显隐**：元素支持 `visibleWhen`（`any` / `online` / `offline` / `charging` / `notCharging` / `low` / `notFirst` / `hasBuds` / `noBuds` / `hasDpi` / `noDpi`）。
 - **电量分段色**：`bar` / `ring` / `text` 支持 `colorStops: [{ "at": 15, "color": "#EF4444FF" }, { "at": 100, "color": "#22C55EFF" }]`。
 - **安全预算**：单皮肤 JSON `≤ 256 KiB`、元素模板 `≤ 64`、展开图元 `≤ 256`、展开子图元（分段条/刻度/点阵/取景框）总预算 `≤ 1024`、所有数值坐标严禁 `NaN/Infinity`；`image` 仅允许皮肤目录内合法 PNG（无 `..`/重解析点/ADS，单图 `≤ 2 MiB`、`≤ 2048×2048`、总解码内存 `≤ 32 MB`）。
