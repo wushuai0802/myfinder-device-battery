@@ -47,8 +47,8 @@ static class FeedbackFormTests {
         Check(uri.Scheme==Uri.UriSchemeHttps,"shipped relay uses HTTPS");
         Check(uri.Host=="fb.ugnas.cc","shipped relay uses the primary custom domain");
         Check(FeedbackRelay.Url=="https://fb.ugnas.cc","shipped relay is the exact base URL without a trailing slash");
-        Check(FeedbackRelay.PagesUrl=="https://myfinder-fb.pages.dev"&&FeedbackRelay.BackupUrl=="https://fb2.ugnas.cc","shipped relay includes Pages and heterogeneous Deno backup");
-        Check(String.Join(",",FeedbackRelay.Routes(FeedbackRelay.Url,false))=="https://fb.ugnas.cc,https://myfinder-fb.pages.dev,https://fb2.ugnas.cc","text routes try primary, Pages, then Deno backup");
+        Check(FeedbackRelay.PagesUrl=="https://myfinder-fb.pages.dev","shipped relay includes Pages backup");
+        Check(String.Join(",",FeedbackRelay.Routes(FeedbackRelay.Url,false))=="https://fb.ugnas.cc,https://myfinder-fb.pages.dev","text routes try primary then Pages backup");
         Check(String.Join(",",FeedbackRelay.Routes(FeedbackRelay.Url,true))=="https://fb.ugnas.cc,https://myfinder-fb.pages.dev","image routes only target R2-backed Cloudflare gateways");
         Check(FeedbackRelay.Endpoint(FeedbackRelay.Url).AbsoluteUri==FeedbackRelay.Url+"/feedback","shipped relay builds the feedback endpoint");
         var http=new FakeHttp();using(var form=Form(http,null)){
@@ -65,19 +65,19 @@ static class FeedbackFormTests {
         seen.Clear();
         var routeHttp=new RouteFakeHttp(delegate(Uri target){
             seen.Add(target.AbsoluteUri);
-            if(seen.Count<3)throw new FeedbackNotSentException(new WebException("blocked",WebExceptionStatus.ConnectFailure));
+            if(seen.Count<2)throw new FeedbackNotSentException(new WebException("blocked",WebExceptionStatus.ConnectFailure));
             return Success();
         });
         var routed=new FeedbackClient(FeedbackRelay.Url,routeHttp,new FeedbackSession()).Submit("device","valid description",null,CancellationToken.None);
-        Check(routed.Kind==FeedbackResultKind.Success&&String.Join(",",seen.ToArray())=="https://fb.ugnas.cc/feedback,https://myfinder-fb.pages.dev/feedback,https://fb2.ugnas.cc/feedback",
-            "pre-send connection blocks fail over across primary, Pages, and Deno backup without duplicating issues");
+        Check(routed.Kind==FeedbackResultKind.Success&&String.Join(",",seen.ToArray())=="https://fb.ugnas.cc/feedback,https://myfinder-fb.pages.dev/feedback",
+            "pre-send connection blocks fail over across primary and Pages backup without duplicating issues");
     }
     sealed class RouteFakeHttp:IConnectTimeoutFeedbackTransport {
         readonly Func<Uri,UpdateResponse> handler;
         internal RouteFakeHttp(Func<Uri,UpdateResponse> reply){handler=reply;}
         public UpdateResponse Post(Uri uri,byte[] body,CancellationToken token){return handler(uri);}
         public UpdateResponse Post(Uri uri,byte[] body,int connectTimeoutMilliseconds,CancellationToken token){
-            Check(uri.Host=="fb2.ugnas.cc"?connectTimeoutMilliseconds==0:connectTimeoutMilliseconds==FeedbackRelay.FastConnectTimeoutMs,"fast connect timeout applied only when fallback route exists");
+            Check(uri.Host=="myfinder-fb.pages.dev"?connectTimeoutMilliseconds==0:connectTimeoutMilliseconds==FeedbackRelay.FastConnectTimeoutMs,"fast connect timeout applied only when fallback route exists");
             return handler(uri);
         }
     }

@@ -24,7 +24,7 @@ def http_error(url, status, body):
 
 
 class FeedbackRelayProbeTest(unittest.TestCase):
-    def test_expected_denial_probes_all_three_shipped_routes_with_isolated_missing_issue(self):
+    def test_expected_denial_probes_all_shipped_routes_with_isolated_missing_issue(self):
         opener = Mock()
         opener.open.side_effect = [
             http_error(url, 403, b'{"error":"denied"}') for _, url in FEEDBACK_PROBE_ROUTES
@@ -33,14 +33,13 @@ class FeedbackRelayProbeTest(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertFalse(result["degraded"])
         self.assertEqual((result["status"], result["error"]), (403, "denied"))
-        self.assertEqual(len(result["routes"]), 3)
+        self.assertEqual(len(result["routes"]), 2)
         self.assertEqual(FEEDBACK_PROBE_URL, "https://fb.ugnas.cc/feedback/supplement")
         self.assertEqual(
             [r["url"] for r in result["routes"]],
             [
                 "https://fb.ugnas.cc/feedback/supplement",
                 "https://myfinder-fb.pages.dev/feedback/supplement",
-                "https://fb2.ugnas.cc/feedback/supplement",
             ],
         )
         request_ids = set()
@@ -54,26 +53,25 @@ class FeedbackRelayProbeTest(unittest.TestCase):
             self.assertEqual(len(base64.urlsafe_b64decode(body["replyKey"] + "=")), 32)
             self.assertEqual(uuid.UUID(body["requestId"]).version, 4)
             request_ids.add(body["requestId"])
-        self.assertEqual(len(request_ids), 3)
+        self.assertEqual(len(request_ids), 2)
         summary = feedback_relay_summary(result)
         self.assertIn("创建权限", summary)
         self.assertNotIn("降级", summary)
         self.assertEqual(summary.encode("gbk").decode("gbk"), summary)
 
-    def test_backup_route_degradation_keeps_primary_ok_with_explicit_degraded_notice(self):
+    def test_pages_route_degradation_keeps_primary_ok_with_explicit_degraded_notice(self):
         opener = Mock()
         opener.open.side_effect = [
             http_error(FEEDBACK_PROBE_ROUTES[0][1], 403, b'{"error":"denied"}'),
-            http_error(FEEDBACK_PROBE_ROUTES[1][1], 403, b'{"error":"denied"}'),
-            http_error(FEEDBACK_PROBE_ROUTES[2][1], 502, b'{"error":"unavailable"}'),
+            http_error(FEEDBACK_PROBE_ROUTES[1][1], 502, b'{"error":"unavailable"}'),
         ]
         result = probe_feedback_relay(opener)
         self.assertTrue(result["ok"])
         self.assertTrue(result["degraded"])
-        self.assertEqual([r["ok"] for r in result["routes"]], [True, True, False])
+        self.assertEqual([r["ok"] for r in result["routes"]], [True, False])
         summary = feedback_relay_summary(result)
         self.assertIn("降级", summary)
-        self.assertIn("backup HTTP 502 unavailable", summary)
+        self.assertIn("pages HTTP 502 unavailable", summary)
         self.assertIn("创建权限", summary)
         self.assertEqual(summary.encode("gbk").decode("gbk"), summary)
 
@@ -89,7 +87,6 @@ class FeedbackRelayProbeTest(unittest.TestCase):
                 opener.open.side_effect = [
                     http_error(FEEDBACK_PROBE_ROUTES[0][1], status, body),
                     http_error(FEEDBACK_PROBE_ROUTES[1][1], 403, b'{"error":"denied"}'),
-                    http_error(FEEDBACK_PROBE_ROUTES[2][1], 403, b'{"error":"denied"}'),
                 ]
                 result = probe_feedback_relay(opener)
                 self.assertFalse(result["ok"])

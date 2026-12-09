@@ -12,10 +12,9 @@ namespace AtkBattery {
         internal const string Prefix="MyFinderDevicePack/v1\n";
         internal const string CloudflareMirror="https://fb.ugnas.cc/device-pack/v1/";
         internal const string PagesMirror="https://myfinder-fb.pages.dev/device-pack/v1/";
-        internal const string DenoCustomMirror="https://fb2.ugnas.cc/device-pack/v1/";
-        internal const string Mirror="https://myfinder-feedback-relay.wushuai0802.deno.net/device-pack/v1/";
+        internal const string Mirror=CloudflareMirror;
         internal const string GitHub="https://github.com/wushuai0802/myfinder-device-battery/releases/download/device-pack/";
-        internal static readonly string[] Sources={CloudflareMirror,PagesMirror,DenoCustomMirror,Mirror,GitHub};
+        internal static readonly string[] Sources={CloudflareMirror,PagesMirror,GitHub};
         internal static bool IsCloudflare(string source){return source==CloudflareMirror||source==PagesMirror;}
         internal static bool IsAllowedSource(string source){return Array.IndexOf(Sources,source)>=0;}
         internal static Dictionary<string,string> Keys(){return new Dictionary<string,string>(StringComparer.Ordinal) {
