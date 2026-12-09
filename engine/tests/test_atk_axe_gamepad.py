@@ -4,21 +4,25 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ENGINE_DIR = Path(__file__).resolve().parents[1]
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
 from providers.atk_axe_gamepad import (  # noqa: E402
+    AtkAxeGamepadProvider,
     COLLECTION,
     DEVICES,
     QUERIES,
     REPORT_BYTES,
     _level_to_percent,
     decode_battery_level,
+    display_name,
     matches_collection,
     reports_proven,
 )
+from providers import atk_axe_gamepad  # noqa: E402
 import diagnostics_projection  # noqa: E402
 import hid_guard  # noqa: E402
 import known_ids  # noqa: E402
@@ -138,6 +142,96 @@ class AtkAxeGamepadTests(unittest.TestCase):
         self.assertEqual(rows, {(0x413D, 0x2131), (0x373B, 0x10FC)})
         self.assertIn("atk_axe_gamepad", diagnostics_projection.PROJECTED_DIAGNOSTIC_PROVIDERS)
         self.assertIn("atk_axe_gamepad", diagnostics_projection.FIXED_FIRST_DIAGNOSTIC_PROVIDERS)
+
+    def test_shared_413d_uses_neutral_name_while_atk_wired_keeps_brand_name(self):
+        """#2421: 413D:2131 is a shared OEM receiver (ATK Axe, 炽壳魔术师, etc.)."""
+        for generic in ("Controller", "Controller (XBOX 360 For Windows)", "Gamepad", "", "   ", None):
+            with self.subTest(product=generic):
+                self.assertEqual(
+                    display_name({"vendor_id": 0x413D, "product_id": 0x2131, "product_string": generic}),
+                    "2.4G 无线手柄（413D）",
+                )
+        self.assertEqual(
+            display_name({"vendor_id": 0x413D, "product_id": 0x2131, "product_string": "  Magic Gamepad Pro  "}),
+            "Magic Gamepad Pro",
+        )
+        self.assertEqual(
+            display_name({"vendor_id": 0x373B, "product_id": 0x10FC, "product_string": "Controller"}),
+            "ATK 战斧手柄",
+        )
+
+    def test_poll_names_and_short_write_skips_read_wait(self):
+        payload = bytes.fromhex("c503af98379a30d41718a25ff71039")
+
+        class FakeDev:
+            def __init__(self, fail_first_write=False):
+                self.fail_first_write = fail_first_write
+                self.writes = 0
+                self.read_timeouts = []
+                self.last_seq = 0
+                self.closed = 0
+
+            def open_path(self, path):
+                pass
+
+            def write(self, data):
+                self.writes += 1
+                self.last_seq = data[2]
+                if self.fail_first_write and self.writes == 1:
+                    return -1
+                return len(data)
+
+            def read(self, size, timeout_ms=0):
+                self.read_timeouts.append(timeout_ms)
+                if timeout_ms == 1:
+                    return b""
+                return bytes([0x81, 0xF9, self.last_seq, 0x00, len(payload)]) + payload + bytes(REPORT_BYTES - 20)
+
+            def close(self):
+                self.closed += 1
+
+        shared_info = {
+            "vendor_id": 0x413D,
+            "product_id": 0x2131,
+            "usage_page": COLLECTION[0],
+            "usage": COLLECTION[1],
+            "product_string": "Controller",
+            "physical_id": r"pnp:usb\vid_413d&pid_2131\shared1",
+            "path": rb"\\?\hid#vid_413d&pid_2131&mi_01#shared1",
+            "output_report_sizes": {"128": REPORT_BYTES},
+            "input_report_sizes": {"129": REPORT_BYTES},
+            "output_report_length": REPORT_BYTES,
+            "input_report_length": REPORT_BYTES,
+        }
+        dev = FakeDev(fail_first_write=True)
+        prov = AtkAxeGamepadProvider()
+        with patch.object(atk_axe_gamepad, "hid", object()), \
+             patch.object(atk_axe_gamepad.hidlist, "enumerate", side_effect=lambda v: [shared_info] if v == 0x413D else []), \
+             patch.object(atk_axe_gamepad.hid_guard, "open_device", return_value=dev):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].charging, statuses[0].approx),
+                         ("2.4G 无线手柄（413D）", 67, False, "coarse"))
+        self.assertEqual(dev.writes, 2)
+        # First attempt failed write -> must NOT block waiting on a query read (>1ms).
+        self.assertEqual(len([t for t in dev.read_timeouts if t > 1]), 1)
+        self.assertLessEqual(max(dev.read_timeouts), atk_axe_gamepad.READ_WINDOW_MS)
+        self.assertEqual(dev.closed, 2)
+
+        wired_info = dict(
+            shared_info,
+            vendor_id=0x373B,
+            product_id=0x10FC,
+            physical_id=r"pnp:usb\vid_373b&pid_10fc\atk1",
+            path=rb"\\?\hid#vid_373b&pid_10fc&mi_01#atk1",
+        )
+        dev2 = FakeDev()
+        with patch.object(atk_axe_gamepad, "hid", object()), \
+             patch.object(atk_axe_gamepad.hidlist, "enumerate", side_effect=lambda v: [wired_info] if v == 0x373B else []), \
+             patch.object(atk_axe_gamepad.hid_guard, "open_device", return_value=dev2):
+            wired_statuses = AtkAxeGamepadProvider().poll()
+        self.assertEqual(len(wired_statuses), 1)
+        self.assertEqual(wired_statuses[0].name, "ATK 战斧手柄")
 
 
 if __name__ == "__main__":

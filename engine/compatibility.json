@@ -1440,13 +1440,13 @@
     },
     {
       "provider": "atk_axe_gamepad",
-      "name": "ATK 战斧 / AXE 手柄（413D:2131 / 373B:10FC）",
+      "name": "2.4G 无线手柄（413D:2131 共用接收器）/ ATK 战斧有线（373B:10FC）",
       "kinds": [
         "gamepad"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/atk_axe_gamepad.py",
-      "matchScope": "仅 413D:2131（2.4G 接收器）与 373B:10FC（USB 直连）的 FF10:0001 唯一集合，运行时须严格证明 64 字节 Output 0x80 / Input 0x81；经 hid_guard 严格双帧白名单仅发 80 F9 <seq> 00 0B 的两条只读电量查询（禁止 Feature 与配置写入）；纯 Python 解析 15 字节回复的 4 位电量档位（1..4 充电、5..8 放电），按 ATK HUB 0/33/67/100 映射显示，未知码失败关闭；社区 PR #1881 USBPcap 实机抓包 67% 已固化单测，保持 C 级待实机复验",
+      "matchScope": "仅 413D:2131（多品牌共用 2.4G 接收器，如 ATK 战斧、炽壳魔术师等，产品串为通用 Controller 时使用中性名「2.4G 无线手柄（413D）」）与 373B:10FC（ATK 自有 VID USB 直连，保留「ATK 战斧手柄」）的 FF10:0001 唯一集合，运行时须严格证明 64 字节 Output 0x80 / Input 0x81；经 hid_guard 严格双帧白名单仅发 80 F9 <seq> 00 0B 的两条只读电量查询（禁止 Feature 与配置写入）；纯 Python 解析 15 字节回复的 4 位电量档位（1..4 充电、5..8 放电），按 ATK HUB 0/33/67/100 映射显示，未知码失败关闭；社区 PR #1881 USBPcap 实机抓包 67% 已固化单测，保持 C 级待实机复验",
       "reference": "engine/upstream-protocols.md#2026-12-07-wave-3-evening-deep-triage-pr-1881--22212230"
     }
   ],
