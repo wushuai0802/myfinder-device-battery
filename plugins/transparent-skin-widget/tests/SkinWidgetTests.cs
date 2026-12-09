@@ -55,6 +55,7 @@ static class SkinWidgetTests {
     static void SkinSchemaAndSecurity() {
         string[] expectedSkins = {
             "bento-glass.json", "daylight-glass.json", "nothing-matrix.json", "analog-rack.json", "cyber-telemetry.json", "mond-minimal.json",
+            "pro-telemetry-dock.json",
             "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json"
         };
         for (int i = 0; i < expectedSkins.Length; i++) {
@@ -898,6 +899,59 @@ static class SkinWidgetTests {
         }
     }
 
+    static void TwsBudsAndReadOnlyDpiSkinTokens() {
+        string json =
+            "{\"schema\":1,\"appVersion\":\"1.4.3-beta.6\",\"deviceCount\":3,\"devices\":[" +
+            "{\"id\":\"m1\",\"name\":\"PRO X 2\",\"kind\":\"mouse\",\"transport\":\"2.4 GHz\",\"capability\":\"battery\",\"percent\":88,\"fresh\":true,\"charging\":false,\"online\":true,\"dpi\":{\"current\":1600}}," +
+            "{\"id\":\"b1\",\"name\":\"AirPods Pro\",\"kind\":\"headset\",\"transport\":\"Bluetooth\",\"capability\":\"battery\",\"percent\":75,\"fresh\":true,\"charging\":false,\"online\":true,\"buds\":{\"left\":85,\"right\":75,\"case\":60,\"leftCharging\":true,\"rightCharging\":false,\"caseCharging\":false,\"leftInCase\":false,\"rightInCase\":false}}," +
+            "{\"id\":\"k1\",\"name\":\"Rainy75\",\"kind\":\"keyboard\",\"transport\":\"2.4 GHz\",\"capability\":\"battery\",\"percent\":42,\"fresh\":true,\"charging\":false,\"online\":true}" +
+            "]}";
+        ApiSnapshot snap;
+        using (var ms = new MemoryStream(Encoding.UTF8.GetBytes(json))) {
+            var ser = new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(ApiSnapshot));
+            snap = (ApiSnapshot)ser.ReadObject(ms);
+        }
+        Check(snap != null && snap.Devices != null && snap.Devices.Count == 3, "deserializes Contract A/B buds and read-only dpi.current cleanly");
+        var mouse = snap.Devices[0];
+        var buds = snap.Devices[1];
+        var kb = snap.Devices[2];
+
+        Check(mouse.Dpi != null && mouse.Dpi.Current == 1600 && mouse.Buds == null, "mouse carries read-only dpi.current without buds");
+        Check(buds.Buds != null && buds.Buds.HasAnyReading && buds.Buds.Left == 85 && buds.Buds.Right == 75 && buds.Buds.Case == 60 && buds.Buds.LeftCharging, "TWS headset carries left/right/case battery and charging flags");
+        Check(kb.Dpi == null && kb.Buds == null, "plain keyboard omits optional buds and dpi cleanly");
+
+        Check(SkinTemplateEngine.Expand("{dpi}|{dpiText}|{detailLine}", mouse, snap, 0) == "1600|1600 DPI|2.4G · 1600 DPI", "DPI placeholders and detailLine expand for gaming mouse");
+        Check(SkinTemplateEngine.Expand("{budsLeft}/{budsRight}/{budsCase}|{budsSummary}|{detailLine}", buds, snap, 1) == "85%/75%/60%|L85⚡ R75 C60|L85⚡ R75 C60", "TWS buds placeholders and detailLine expand accurately");
+        Check(SkinTemplateEngine.Expand("{dpi}|{dpiText}|{budsLeft}|{budsSummary}|{detailLine}", kb, snap, 2) == "||--||2.4G · 在线", "fallback tokens stay clean when optional buds/dpi are absent");
+
+        Check(SkinTemplateEngine.MatchesCondition("hasDpi", mouse) && !SkinTemplateEngine.MatchesCondition("noDpi", mouse), "hasDpi/noDpi match mouse with dpi.current");
+        Check(SkinTemplateEngine.MatchesCondition("noBuds", mouse) && !SkinTemplateEngine.MatchesCondition("hasBuds", mouse), "hasBuds/noBuds match mouse without buds");
+        Check(SkinTemplateEngine.MatchesCondition("hasBuds", buds) && !SkinTemplateEngine.MatchesCondition("noBuds", buds), "hasBuds/noBuds match TWS earbuds");
+        Check(SkinTemplateEngine.MatchesCondition("noDpi", kb) && SkinTemplateEngine.MatchesCondition("noBuds", kb), "plain keyboard matches noDpi and noBuds");
+
+        LoadedSkin dockSkin;
+        string err;
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "pro-telemetry-dock.json"), out dockSkin, out err), "pro-telemetry-dock.json loads cleanly: " + err);
+        Check(dockSkin.Warnings.Count == 0, "pro-telemetry-dock.json has zero schema warnings");
+        try {
+            Size logical = SkinRenderer.ComputeLogicalSize(dockSkin.Document, snap, ApiConnectionState.Connected);
+            Check(logical.Width >= 260 && logical.Height >= 210, "pro-telemetry-dock logical canvas fits header and 3 vertical telemetry cards");
+            using (var bmp = new Bitmap(logical.Width, logical.Height, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp)) {
+                SkinRenderer.Paint(g, logical, dockSkin, snap, ApiConnectionState.Connected, "", false, false, "");
+                int opaque = 0;
+                for (int y = 0; y < bmp.Height; y += 3) {
+                    for (int x = 0; x < bmp.Width; x += 3) {
+                        if (bmp.GetPixel(x, y).A > 40) opaque++;
+                    }
+                }
+                Check(opaque > 200, "pro-telemetry-dock renders visible anti-aliased pixels for mixed mouse/TWS/keyboard snapshot");
+            }
+        } finally {
+            dockSkin.Dispose();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-skin-widget-tests");
@@ -915,6 +969,7 @@ static class SkinWidgetTests {
         Run("visualPreferences DTO and live SSE micro_event parsing", VisualPreferencesAndMicroEventSse);
         Run("semanticColorMode (neutral / tricolor / mono) bar & text differentiation", SemanticColorModeDifferentiation);
         Run("finite-duration micro-animations and 0% idle CPU timer stop", FiniteMicroAnimationsAndIdleZeroCpuTimer);
+        Run("TWS buds triple battery and read-only dpi.current skin tokens", TwsBudsAndReadOnlyDpiSkinTokens);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;

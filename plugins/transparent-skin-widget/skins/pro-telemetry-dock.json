@@ -1,0 +1,198 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "pro-telemetry-dock",
+  "name": "全能遥测坞",
+  "category": "card",
+  "tag": "TWS & DPI",
+  "author": "MyFinder",
+  "description": "面向鼠标与真无线耳机的纵向玻璃卡片：自动呈现只读 DPI 徽章、TWS 左/右耳/充电仓三电量与 10 段电量条。",
+  "canvas": {
+    "padding": 12,
+    "cornerRadius": 18,
+    "background": "#121A2CE0",
+    "backgroundEnd": "#0B111FED",
+    "gradientAngle": 155,
+    "innerHighlightColor": "#FFFFFF38",
+    "borderColor": "#FFFFFF2C",
+    "borderWidth": 1.0,
+    "shadowOpacity": 54
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 264,
+    "itemHeight": 58,
+    "gap": 8,
+    "headerHeight": 28,
+    "maxDevices": 4,
+    "emptyText": "暂无在线外设"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 14,
+      "y": 17,
+      "width": 6,
+      "height": 6,
+      "fill": "#38BDF8FF"
+    },
+    {
+      "type": "text",
+      "x": 25,
+      "y": 10,
+      "width": 116,
+      "height": 20,
+      "text": "外设遥测",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12,
+      "bold": true,
+      "align": "left",
+      "color": "#F8FAFCF5"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 12,
+      "y": 10,
+      "width": 112,
+      "height": 20,
+      "fill": "#38BDF820",
+      "stroke": "#7DD3FC44",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 12,
+      "y": 10,
+      "width": 112,
+      "height": 20,
+      "text": "{onlineCount} 台在线 · {minPercentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10,
+      "bold": true,
+      "align": "center",
+      "color": "#BAE6FDFF"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 264,
+      "height": 58,
+      "cornerRadius": 13,
+      "fill": "#FFFFFF16",
+      "fillEnd": "#FFFFFF08",
+      "gradientAngle": 170,
+      "stroke": "#FFFFFF20",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 11,
+      "y": 11,
+      "width": 18,
+      "height": 18,
+      "color": "auto"
+    },
+    {
+      "type": "text",
+      "x": 35,
+      "y": 9,
+      "width": 134,
+      "height": 18,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 11.5,
+      "bold": true,
+      "align": "left",
+      "color": "#F8FAFCFF"
+    },
+    {
+      "type": "pill",
+      "x": 172,
+      "y": 10,
+      "width": 44,
+      "height": 16,
+      "fill": "#0EA5E928",
+      "stroke": "#38BDF855",
+      "strokeWidth": 0.8,
+      "visibleWhen": "hasDpi"
+    },
+    {
+      "type": "text",
+      "x": 172,
+      "y": 10,
+      "width": 44,
+      "height": 16,
+      "text": "{dpi}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9,
+      "bold": true,
+      "align": "center",
+      "color": "#7DD3FCFF",
+      "visibleWhen": "hasDpi"
+    },
+    {
+      "type": "text",
+      "x": 212,
+      "y": 8,
+      "width": 44,
+      "height": 19,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12.5,
+      "bold": true,
+      "align": "right",
+      "color": "#F8FAFCFF",
+      "colorStops": [
+        { "at": 15, "color": "#FB7185FF" }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 35,
+      "y": 27,
+      "width": 220,
+      "height": 14,
+      "text": "左 {budsLeft} · 右 {budsRight} · 仓 {budsCase}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9.5,
+      "bold": false,
+      "align": "left",
+      "color": "#CBD5E1EB",
+      "visibleWhen": "hasBuds"
+    },
+    {
+      "type": "text",
+      "x": 35,
+      "y": 27,
+      "width": 220,
+      "height": 14,
+      "text": "{detailLine}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9.5,
+      "bold": false,
+      "align": "left",
+      "color": "#94A3B8EB",
+      "visibleWhen": "noBuds"
+    },
+    {
+      "type": "bar",
+      "x": 11,
+      "y": 46,
+      "width": 242,
+      "height": 5,
+      "cornerRadius": 2.5,
+      "segments": 10,
+      "segmentGap": 2.5,
+      "trackColor": "#FFFFFF1E",
+      "fill": "auto",
+      "chargingColor": "#38BDF8FF",
+      "lowColor": "#FB7185FF"
+    }
+  ]
+}

@@ -88,7 +88,7 @@
         "lowColor": { "type": "string" },
         "chargingColor": { "type": "string" },
         "colorStops": { "type": "array", "items": { "$ref": "#/definitions/colorStop" } },
-        "text": { "type": "string", "description": "Placeholders: {name}, {nameUpper}, {shortName}, {percent}, {percentText}, {kind}, {kindLabel}, {kindUpper}, {transport}, {transportShort}, {status}, {chargingIcon}, {deviceCount}, {onlineCount}, {onlineCount2}, {chargingCount}, {minPercentText}, {index}, {appVersion}" },
+        "text": { "type": "string", "description": "Placeholders: {name}, {nameUpper}, {shortName}, {percent}, {percentText}, {kind}, {kindLabel}, {kindUpper}, {transport}, {transportShort}, {status}, {chargingIcon}, {budsLeft}, {budsRight}, {budsCase}, {budsSummary}, {dpi}, {dpiText}, {detailLine}, {deviceCount}, {onlineCount}, {onlineCount2}, {chargingCount}, {minPercentText}, {index}, {appVersion}" },
         "fontFamily": { "type": "string", "default": "Segoe UI" },
         "fontSize": { "type": "number", "minimum": 7, "maximum": 96, "default": 13 },
         "bold": { "type": "boolean", "default": false },
@@ -108,7 +108,7 @@
         "dotGap": { "type": "number", "minimum": 1, "maximum": 16, "default": 4 },
         "icon": { "type": "string", "enum": ["auto", "mouse", "keyboard", "headset", "speaker", "gamepad", "bolt", "device"] },
         "src": { "type": "string", "description": "Relative PNG path inside the skin folder (<= 2 MiB, <= 2048x2048)" },
-        "visibleWhen": { "type": "string", "enum": ["any", "online", "offline", "charging", "notCharging", "low", "notFirst"], "default": "any" },
+        "visibleWhen": { "type": "string", "enum": ["any", "online", "offline", "charging", "notCharging", "low", "notFirst", "hasBuds", "noBuds", "hasDpi", "noDpi"], "default": "any" },
         "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 }
       }
     }
