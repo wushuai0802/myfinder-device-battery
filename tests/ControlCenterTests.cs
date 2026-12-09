@@ -2258,6 +2258,114 @@ static class ControlCenterTests {
         }
     }
 
+    static string FindBundledLangDir() {
+        string[] roots = new[] { AppDomain.CurrentDomain.BaseDirectory, Directory.GetCurrentDirectory() };
+        for (int r = 0; r < roots.Length; r++) {
+            string dir = roots[r];
+            for (int depth = 0; depth < 8 && !String.IsNullOrEmpty(dir); depth++) {
+                string candidate = Path.Combine(dir, "lang");
+                if (File.Exists(Path.Combine(candidate, "zh-CN.lang")) && File.Exists(Path.Combine(candidate, "en-US.lang"))) {
+                    return candidate;
+                }
+                dir = Path.GetDirectoryName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            }
+        }
+        return null;
+    }
+
+    static bool HasSamePlaceholders(string a, string b) {
+        for (int i = 0; i < 4; i++) {
+            string tok = "{" + i + "}";
+            if ((a.IndexOf(tok, StringComparison.Ordinal) >= 0) != (b.IndexOf(tok, StringComparison.Ordinal) >= 0)) return false;
+        }
+        return true;
+    }
+
+    static void LanguagePackParityAndLiveUiSwitch() {
+        string tmpDir = Path.Combine(output, "i18n-parity-tests");
+        if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true);
+        Directory.CreateDirectory(tmpDir);
+        string emptyDir = Path.Combine(tmpDir, "empty");
+        Directory.CreateDirectory(emptyDir);
+        string origLang = Localization.CurrentLanguage;
+        try {
+            string bundledLangDir = FindBundledLangDir();
+            Check(bundledLangDir != null, "repo bundled lang/ directory with zh-CN.lang and en-US.lang is discoverable");
+
+            string exportedPath = Localization.ExportCustomTemplate(tmpDir);
+            var builtinZh = Localization.ParseFile(exportedPath);
+            var zhFile = Localization.ParseFile(Path.Combine(bundledLangDir, "zh-CN.lang"));
+            var enFile = Localization.ParseFile(Path.Combine(bundledLangDir, "en-US.lang"));
+
+            Check(builtinZh.Count >= 100, "expanded built-in catalog covers >= 100 UI keys (actual=" + builtinZh.Count + ")");
+            Check(zhFile.Count == builtinZh.Count, "lang/zh-CN.lang key count matches built-in zh-CN catalog (" + zhFile.Count + " vs " + builtinZh.Count + ")");
+            Check(enFile.Count == builtinZh.Count, "lang/en-US.lang key count matches built-in zh-CN catalog (" + enFile.Count + " vs " + builtinZh.Count + ")");
+
+            Localization.SetLanguage("en-US", emptyDir, emptyDir);
+            foreach (var kv in builtinZh) {
+                string zhVal, enVal;
+                Check(zhFile.TryGetValue(kv.Key, out zhVal) && zhVal == kv.Value, "lang/zh-CN.lang matches built-in value for key: " + kv.Key);
+                Check(enFile.TryGetValue(kv.Key, out enVal) && !String.IsNullOrEmpty(enVal), "lang/en-US.lang defines non-empty value for key: " + kv.Key);
+                Check(Localization.T(kv.Key) == enVal, "built-in en-US catalog matches lang/en-US.lang for key: " + kv.Key);
+                Check(HasSamePlaceholders(kv.Value, enVal), "placeholder tokens match between zh-CN and en-US for key: " + kv.Key);
+            }
+
+            // Live UI switch: Control Center title, all 7 page headers, Settings autostart row, and Tray menu
+            using (var f = new Fixture("graphite", "dark")) {
+                Localization.SetLanguage("en-US", bundledLangDir, emptyDir);
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                    form.Opacity = 0;
+                    form.Show();
+                    Application.DoEvents();
+                    Check(form.Text == "MyFinder Control Center", "ControlCenterForm constructor honors active en-US window title");
+
+                    var expectedHeaders = new Dictionary<ControlCenterPage, string> {
+                        { ControlCenterPage.Devices, "Devices" },
+                        { ControlCenterPage.Appearance, "Appearance" },
+                        { ControlCenterPage.Placement, "Placement" },
+                        { ControlCenterPage.DesktopPlugins, "Desktop Plugins" },
+                        { ControlCenterPage.Reminders, "Alerts" },
+                        { ControlCenterPage.Diagnostics, "Diagnostics & Feedback" },
+                        { ControlCenterPage.Settings, "Settings" }
+                    };
+                    foreach (var pair in expectedHeaders) {
+                        form.SelectPage(pair.Key);
+                        Application.DoEvents();
+                        var titleLbl = FindByName(form, "PageHeaderTitle") as Label;
+                        Check(titleLbl != null && titleLbl.Text == pair.Value, "en-US page header renders '" + pair.Value + "' for " + pair.Key);
+                    }
+
+                    var autoStartRow = FindByName(form, "AutoStartSettingRow");
+                    var autoLabels = new List<Control>();
+                    CollectControls(autoStartRow, delegate(Control c) { return c is Label; }, autoLabels);
+                    Check(autoLabels.Exists(delegate(Control c) { return c.Text == "Launch at startup"; }), "Settings AutoStartSettingRow resolves settings.autostart.title in en-US");
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+
+                // Tray context menu dynamically reflects active language on Opening without restart
+                var tray = (NotifyIcon)Field(f.Owner, "tray");
+                var onOpening = typeof(ContextMenuStrip).GetMethod("OnOpening", BindingFlags.Instance | BindingFlags.NonPublic);
+                onOpening.Invoke(tray.ContextMenuStrip, new object[] { new System.ComponentModel.CancelEventArgs() });
+                var enMenuTexts = new List<string>();
+                foreach (ToolStripItem mi in tray.ContextMenuStrip.Items) enMenuTexts.Add(mi.Text ?? "");
+                Check(enMenuTexts.Contains("Devices & Audio") && enMenuTexts.Contains("Control Center") && enMenuTexts.Contains("Refresh") && enMenuTexts.Contains("Settings") && enMenuTexts.Contains("Exit"),
+                    "tray menu refreshes dynamically to en-US on Opening");
+
+                Localization.SetLanguage("zh-CN", bundledLangDir, emptyDir);
+                onOpening.Invoke(tray.ContextMenuStrip, new object[] { new System.ComponentModel.CancelEventArgs() });
+                var zhMenuTexts = new List<string>();
+                foreach (ToolStripItem mi in tray.ContextMenuStrip.Items) zhMenuTexts.Add(mi.Text ?? "");
+                Check(zhMenuTexts.Contains("设备电量与音频") && zhMenuTexts.Contains("控制中心") && zhMenuTexts.Contains("刷新") && zhMenuTexts.Contains("设置") && zhMenuTexts.Contains("退出"),
+                    "tray menu reverts dynamically to zh-CN on Opening");
+            }
+        } finally {
+            Localization.SetLanguage(origLang);
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch (Exception) { /* temp cleanup */ }
+        }
+    }
+
     static void CustomDpiStagesAndAppAudioRoutesControlCenter() {
         var origPref = DeviceSettings.Current.Clone();
         string epSpk = "{0.0.0.00000000}.{aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}";
@@ -2394,6 +2502,7 @@ static class ControlCenterTests {
         Run("external charge spike guard, idle wireless keyboard sleep protection, and wired hint", ExternalChargeSpikeAndIdleKeyboardSleep);
         Run("v1.4.2 complete experience: toast popup, fullscreen pause, offline compat search, twin folding, onboarding & multi-DPI gate", CompleteV142ExperienceAndMultiDpiGate);
         Run("Wave C1: custom device icons (safety + zero GDI leak), Card-on-click toggle, and external key=value i18n pack", WaveC1CustomIconsPinCardAndI18n);
+        Run("i18n language pack parity and live Control Center / Tray UI switch", LanguagePackParityAndLiveUiSwitch);
         Run("#1985 custom DPI stages & #1984 per-app audio routing Control Center controls", CustomDpiStagesAndAppAudioRoutesControlCenter);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
