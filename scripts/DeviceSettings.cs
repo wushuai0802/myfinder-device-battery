@@ -1027,8 +1027,7 @@ namespace AtkBattery {
                 }
                 for(int attempt=0;attempt<3;attempt++) {
                     try {
-                        if(File.Exists(path))File.Replace(temporary,path,null);
-                        else File.Move(temporary,path);
+                        AtomicText.ReplaceFile(temporary,path);
                         break;
                     } catch(IOException) {
                         if(attempt==2)throw;

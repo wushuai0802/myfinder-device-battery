@@ -1331,6 +1331,9 @@ namespace AtkBatteryTray {
         readonly System.Windows.Forms.Timer hotplugDebounce=new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer expiryTimer=new System.Windows.Forms.Timer(),audioDebounce=new System.Windows.Forms.Timer(),operationTimer=new System.Windows.Forms.Timer();
         readonly SnapshotWriter fileWriter=new SnapshotWriter();
+        const double StatusHeartbeatSeconds=60.0,CacheHeartbeatSeconds=300.0;
+        string lastStatusSemanticKey,lastWirelessCacheSignature,lastNativeCacheSignature;
+        DateTime lastStatusEnqueueUtc=DateTime.MinValue,lastWirelessCacheWriteUtc=DateTime.MinValue,lastNativeCacheWriteUtc=DateTime.MinValue;
         readonly LowBatteryPolicy lowBattery=new LowBatteryPolicy();
         readonly BatteryNotifier notifier;
         readonly BatteryHistoryStore batteryHistory=new BatteryHistoryStore();
@@ -2174,18 +2177,50 @@ namespace AtkBatteryTray {
         void SaveStatus() {
             if(!persistStatus)return;
             try {
+                DateTime now=DateTime.UtcNow;
                 if(!clearingHistory&&DeviceSettings.Current.RememberReadings) {
-                    fileWriter.Enqueue(Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),ReadingCache.EncodeNative(Current??LastGood,Headset??lastKnownHeadset));
+                    var nativeMouse=Current??LastGood;var nativeHeadset=Headset??lastKnownHeadset;
+                    string nativePath=Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json");
+                    string nativeSig=ReadingCache.NativeCacheSignature(nativeMouse,nativeHeadset);
+                    var nativeHealth=fileWriter.GetHealth(nativePath);
+                    bool hasNative=nativeSig!="|";
+                    if(lastNativeCacheWriteUtc==DateTime.MinValue||lastNativeCacheSignature!=nativeSig||!String.IsNullOrEmpty(nativeHealth.ErrorCode)||(hasNative&&(now-lastNativeCacheWriteUtc).TotalSeconds>=CacheHeartbeatSeconds)) {
+                        lastNativeCacheSignature=nativeSig;
+                        lastNativeCacheWriteUtc=now;
+                        fileWriter.Enqueue(nativePath,ReadingCache.EncodeNative(nativeMouse,nativeHeadset));
+                    }
                     if(batteryHistory.IsDirty) {
                         int histVer=batteryHistory.Version;
                         fileWriter.Enqueue(batteryHistoryPath,batteryHistory.EncodeJson(activityClock()));
                         batteryHistory.MarkSaved(histVer);
                     }
                 }
-                fileWriter.Enqueue(Path.Combine(DeviceSettings.DataDirectory,"status.json"),BuildStatusJson());
+                string statusPath=Path.Combine(DeviceSettings.DataDirectory,"status.json");
+                string semanticKey;
+                string statusJson=BuildStatusJsonWithKey(out semanticKey);
+                var statusHealth=fileWriter.GetHealth(statusPath);
+                if(lastStatusEnqueueUtc==DateTime.MinValue||lastStatusSemanticKey!=semanticKey||!String.IsNullOrEmpty(statusHealth.ErrorCode)||(now-lastStatusEnqueueUtc).TotalSeconds>=StatusHeartbeatSeconds) {
+                    lastStatusSemanticKey=semanticKey;
+                    lastStatusEnqueueUtc=now;
+                    fileWriter.Enqueue(statusPath,statusJson);
+                }
             } catch(IOException) {}catch(UnauthorizedAccessException){}
         }
+        void EnqueueWirelessCache(bool force=false) {
+            if(clearingHistory||!persistWirelessCache||!DeviceSettings.Current.RememberReadings)return;
+            string signature=ReadingCache.WirelessCacheSignature(wirelessCache.Values);
+            DateTime now=DateTime.UtcNow;
+            var health=fileWriter.GetHealth(wirelessCachePath);
+            if(!force&&lastWirelessCacheWriteUtc!=DateTime.MinValue&&lastWirelessCacheSignature==signature&&String.IsNullOrEmpty(health.ErrorCode)&&(wirelessCache.Count==0||(now-lastWirelessCacheWriteUtc).TotalSeconds<CacheHeartbeatSeconds))return;
+            lastWirelessCacheSignature=signature;
+            lastWirelessCacheWriteUtc=now;
+            fileWriter.Enqueue(wirelessCachePath,ReadingCache.EncodeWireless(wirelessCache.Values));
+        }
         internal string BuildStatusJson() {
+            string ignored;
+            return BuildStatusJsonWithKey(out ignored);
+        }
+        internal string BuildStatusJsonWithKey(out string semanticKey) {
                 string path=Path.Combine(DeviceSettings.DataDirectory,"status.json");
                 var persistence=fileWriter.GetHealth(path);
                 DateTime now=DateTime.UtcNow;
@@ -2212,34 +2247,58 @@ namespace AtkBatteryTray {
                     if(i>0)stages.Append(',');stages.Append("{\"x\":").Append(dpi.Stages[i].XDpi).Append(",\"y\":").Append(dpi.Stages[i].YDpi).Append('}');
                 }
                 stages.Append(']');
-                string json="{\"version\":\""+Escape(AppRuntime.Version)+"\",\"instanceId\":\""+instanceId+"\",\"processId\":"+processId+",\"processStartedAtUtc\":\""+processStartedAtUtc.ToString("o")+"\",\"snapshotGeneratedAtUtc\":\""+now.ToString("o")+"\",\"page\":\""+(details==null||details.IsDisposed?"closed":details.CurrentPage)+"\",\"liveVerified\":"+(liveVerified?"true":"false")+
+                string pageName=details==null||details.IsDisposed?"closed":details.CurrentPage;
+                string dpiJson=dpi!=null&&dpi.Stages!=null&&dpi.ActiveStage>=0&&dpi.ActiveStage<dpi.Stages.Count?dpi.Stages[dpi.ActiveStage].XDpi.ToString():"null";
+                string activeStageJson=dpi!=null?dpi.ActiveStage.ToString():"null";
+                string syncInterval=panelOpen?"2000":refresh.Interval.ToString();
+                string audioOutput=Escape(audio==null?"unknown":audio.ActiveOutput);
+                string audioVol=audio!=null&&audio.OutputVolumePercent.HasValue?audio.OutputVolumePercent.Value.ToString():"null";
+                string audioMute=audio!=null&&audio.MicrophoneMuted.HasValue?audio.MicrophoneMuted.Value.ToString().ToLowerInvariant():"null";
+                string audioErr=Escape(audio==null?"":SafeDiagnostic.Clean(audio.Error));
+                string genericErr=Escape(SafeDiagnostic.Clean(GenericError));
+                string readerHealth=Escape(GenericHealthSummary);
+                string dpiErr=Escape(DpiError);
+                string hDetailEsc=Escape(hDetail);
+                string lastDpiReq=lastWirelessDpi==null?"null":lastWirelessDpi.RequestedDpi.ToString();
+                string lastDpiConf=lastWirelessDpi!=null&&lastWirelessDpi.ConfirmedDpi.HasValue?lastWirelessDpi.ConfirmedDpi.Value.ToString():"null";
+                string lastDpiOk=lastWirelessDpi==null?"null":lastWirelessDpi.Success.ToString().ToLowerInvariant();
+                string lastDpiUnk=lastWirelessDpi==null?"null":lastWirelessDpi.OutcomeUnknown.ToString().ToLowerInvariant();
+                string lastDpiErr=Escape(lastWirelessDpi==null?"":SafeDiagnostic.Clean(lastWirelessDpi.Error));
+                string lastDpiAt=Escape(lastWirelessDpi==null?"":lastWirelessDpi.CheckedAtUtc);
+                semanticKey=pageName+"|"+liveVerified+"|"+percentJson+"|"+chargingJson+"|"+NativeDpiVerified+"|"+nativeNeedsReconcile+"|"+discardedNativeResults
+                    +"|"+dpiJson+"|"+activeStageJson+"|"+stages+"|"+panelOpen+"|"+syncInterval+"|"+pendingStage+"|"+completedSwitches
+                    +"|"+safe+"|"+dpiErr+"|"+hReceiver+"|"+hVerified+"|"+hConnected+"|"+hPercent+"|"+hDetailEsc
+                    +"|"+audioOutput+"|"+(audio!=null&&audio.HeadsetAvailable)+"|"+(audio!=null&&audio.SpeakerAvailable)+"|"+audioVol+"|"+audioMute+"|"+audioErr
+                    +"|"+GenericReady+"|"+wireless.Length+"|"+genericErr+"|"+readerHealth+"|"+GenericFailureCount+"|"+GenericIdleCount+"|"+audioNeedsReconcile
+                    +"|"+(wirelessDpiInFlight!=null)+"|"+pendingWirelessDpi.Count+"|"+wirelessDpiNeedsReconcile+"|"+lastDpiReq+"|"+lastDpiConf+"|"+lastDpiOk+"|"+lastDpiUnk+"|"+lastDpiErr+"|"+lastDpiAt;
+                string json="{\"version\":\""+Escape(AppRuntime.Version)+"\",\"instanceId\":\""+instanceId+"\",\"processId\":"+processId+",\"processStartedAtUtc\":\""+processStartedAtUtc.ToString("o")+"\",\"snapshotGeneratedAtUtc\":\""+now.ToString("o")+"\",\"page\":\""+pageName+"\",\"liveVerified\":"+(liveVerified?"true":"false")+
                     ",\"percent\":"+percentJson+
                     ",\"charging\":"+chargingJson+
                     ",\"dpiLiveVerified\":"+NativeDpiVerified.ToString().ToLowerInvariant()+",\"nativeDpiReconcilePending\":"+nativeNeedsReconcile.ToString().ToLowerInvariant()+",\"discardedNativeResults\":"+discardedNativeResults+
-                    ",\"dpi\":"+(dpi!=null&&dpi.Stages!=null&&dpi.ActiveStage>=0&&dpi.ActiveStage<dpi.Stages.Count?dpi.Stages[dpi.ActiveStage].XDpi.ToString():"null")+
-                    ",\"activeStage\":"+(dpi!=null?dpi.ActiveStage.ToString():"null")+
+                    ",\"dpi\":"+dpiJson+
+                    ",\"activeStage\":"+activeStageJson+
                     ",\"stages\":"+stages+
-                    ",\"panelOpen\":"+panelOpen.ToString().ToLowerInvariant()+",\"syncIntervalMs\":"+(panelOpen?"2000":refresh.Interval.ToString())+
+                    ",\"panelOpen\":"+panelOpen.ToString().ToLowerInvariant()+",\"syncIntervalMs\":"+syncInterval+
                     ",\"busy\":"+(busy!=0?"true":"false")+",\"pendingStage\":"+pendingStage+
                     ",\"completedReads\":"+(completedReads+completedWirelessReads)+",\"completedSwitches\":"+completedSwitches+
                     ",\"iconUpdates\":"+iconUpdates+
                     ",\"batteryCheckedAtUtc\":"+batteryCheckedJson+
                     ",\"dpiCheckedAtUtc\":"+(dpi!=null?"\""+dpi.TimestampUtc.ToString("o")+"\"":"null")+
-                    ",\"checkedAtUtc\":\""+syncAt.ToString("o")+"\",\"detail\":\""+safe+"\",\"dpiDetail\":\""+Escape(DpiError)+"\""+
+                    ",\"checkedAtUtc\":\""+syncAt.ToString("o")+"\",\"detail\":\""+safe+"\",\"dpiDetail\":\""+dpiErr+"\""+
                     ",\"headset\":{\"receiverPresent\":"+(hReceiver?"true":"false")+
                     ",\"connectionVerified\":"+(hVerified?"true":"false")+
                     ",\"connected\":"+hConnected+
                     ",\"percent\":"+hPercent+
-                    ",\"detail\":\""+Escape(hDetail)+"\"}"+
-                    ",\"audio\":{\"activeOutput\":\""+Escape(audio==null?"unknown":audio.ActiveOutput)+"\",\"headsetAvailable\":"+(audio!=null&&audio.HeadsetAvailable?"true":"false")+
+                    ",\"detail\":\""+hDetailEsc+"\"}"+
+                    ",\"audio\":{\"activeOutput\":\""+audioOutput+"\",\"headsetAvailable\":"+(audio!=null&&audio.HeadsetAvailable?"true":"false")+
                     ",\"speakerAvailable\":"+(audio!=null&&audio.SpeakerAvailable?"true":"false")+
-                    ",\"volumePercent\":"+(audio!=null&&audio.OutputVolumePercent.HasValue?audio.OutputVolumePercent.Value.ToString():"null")+
-                    ",\"microphoneMuted\":"+(audio!=null&&audio.MicrophoneMuted.HasValue?audio.MicrophoneMuted.Value.ToString().ToLowerInvariant():"null")+
-                    ",\"error\":\""+Escape(audio==null?"":SafeDiagnostic.Clean(audio.Error))+"\"},\"universalReady\":"+GenericReady.ToString().ToLowerInvariant()+",\"universalDeviceCount\":"+wireless.Length+",\"universalError\":\""+Escape(SafeDiagnostic.Clean(GenericError))+"\",\"readerHealth\":\""+Escape(GenericHealthSummary)+"\",\"readerFailures\":"+GenericFailureCount+",\"readerIdle\":"+GenericIdleCount+",\"audioReconcilePending\":"+audioNeedsReconcile.ToString().ToLowerInvariant()+
+                    ",\"volumePercent\":"+audioVol+
+                    ",\"microphoneMuted\":"+audioMute+
+                    ",\"error\":\""+audioErr+"\"},\"universalReady\":"+GenericReady.ToString().ToLowerInvariant()+",\"universalDeviceCount\":"+wireless.Length+",\"universalError\":\""+genericErr+"\",\"readerHealth\":\""+readerHealth+"\",\"readerFailures\":"+GenericFailureCount+",\"readerIdle\":"+GenericIdleCount+",\"audioReconcilePending\":"+audioNeedsReconcile.ToString().ToLowerInvariant()+
                     ",\"genericDpi\":{\"busy\":"+(wirelessDpiInFlight!=null).ToString().ToLowerInvariant()+",\"pendingCount\":"+pendingWirelessDpi.Count+",\"reconcilePending\":"+wirelessDpiNeedsReconcile.ToString().ToLowerInvariant()+
-                    ",\"lastRequestedDpi\":"+(lastWirelessDpi==null?"null":lastWirelessDpi.RequestedDpi.ToString())+",\"lastConfirmedDpi\":"+(lastWirelessDpi!=null&&lastWirelessDpi.ConfirmedDpi.HasValue?lastWirelessDpi.ConfirmedDpi.Value.ToString():"null")+
-                    ",\"lastSuccess\":"+(lastWirelessDpi==null?"null":lastWirelessDpi.Success.ToString().ToLowerInvariant())+",\"outcomeUnknown\":"+(lastWirelessDpi==null?"null":lastWirelessDpi.OutcomeUnknown.ToString().ToLowerInvariant())+
-                    ",\"error\":\""+Escape(lastWirelessDpi==null?"":SafeDiagnostic.Clean(lastWirelessDpi.Error))+"\",\"checkedAtUtc\":\""+Escape(lastWirelessDpi==null?"":lastWirelessDpi.CheckedAtUtc)+"\"},\"activityRefresh\":{\"listener\":\""+activityListenerState+"\",\"registered\":"+(mouseActivity!=null&&mouseActivity.Registered).ToString().ToLowerInvariant()+",\"rawInputMessages\":"+(mouseActivity==null?0:mouseActivity.RawInputMessages)+",\"mousePackets\":"+(mouseActivity==null?0:mouseActivity.MousePackets)+",\"headerReadFailures\":"+(mouseActivity==null?0:mouseActivity.HeaderReadFailures)+",\"resolvedSources\":"+(mouseActivity==null?0:mouseActivity.ResolvedSourceCount)+",\"unresolvedSources\":"+(mouseActivity==null?0:mouseActivity.UnresolvedSourceCount)+",\"events\":"+activityRefresh.Events+",\"freshSkipped\":"+activityRefresh.FreshSkipped+",\"coalesced\":"+activityRefresh.Coalesced+",\"cooldownSkipped\":"+activityRefresh.CooldownSkipped+",\"unsupportedSkipped\":"+activityRefresh.UnsupportedSkipped+",\"reads\":"+activityRefresh.Reads+",\"retries\":"+activityRefresh.Retries+",\"failures\":"+activityRefresh.Failures+",\"deferred\":"+activityRefresh.Deferred+",\"pendingSources\":"+activityRefresh.Pending+"}}";
+                    ",\"lastRequestedDpi\":"+lastDpiReq+",\"lastConfirmedDpi\":"+lastDpiConf+
+                    ",\"lastSuccess\":"+lastDpiOk+",\"outcomeUnknown\":"+lastDpiUnk+
+                    ",\"error\":\""+lastDpiErr+"\",\"checkedAtUtc\":\""+lastDpiAt+"\"},\"activityRefresh\":{\"listener\":\""+activityListenerState+"\",\"registered\":"+(mouseActivity!=null&&mouseActivity.Registered).ToString().ToLowerInvariant()+",\"rawInputMessages\":"+(mouseActivity==null?0:mouseActivity.RawInputMessages)+",\"mousePackets\":"+(mouseActivity==null?0:mouseActivity.MousePackets)+",\"headerReadFailures\":"+(mouseActivity==null?0:mouseActivity.HeaderReadFailures)+",\"resolvedSources\":"+(mouseActivity==null?0:mouseActivity.ResolvedSourceCount)+",\"unresolvedSources\":"+(mouseActivity==null?0:mouseActivity.UnresolvedSourceCount)+",\"events\":"+activityRefresh.Events+",\"freshSkipped\":"+activityRefresh.FreshSkipped+",\"coalesced\":"+activityRefresh.Coalesced+",\"cooldownSkipped\":"+activityRefresh.CooldownSkipped+",\"unsupportedSkipped\":"+activityRefresh.UnsupportedSkipped+",\"reads\":"+activityRefresh.Reads+",\"retries\":"+activityRefresh.Retries+",\"failures\":"+activityRefresh.Failures+",\"deferred\":"+activityRefresh.Deferred+",\"pendingSources\":"+activityRefresh.Pending+"}}";
                 json=json.Substring(0,json.Length-1)+",\"persistence\":{\"lastSuccessfulStatusWriteUtc\":"+JsonTime(persistence.LastSuccessUtc)+",\"lastFailureUtc\":"+JsonTime(persistence.LastFailureUtc)+",\"failureCount\":"+persistence.FailureCount+",\"errorCode\":\""+Escape(persistence.ErrorCode)+"\",\"inFlight\":"+persistence.InFlight.ToString().ToLower()+"}}";
                 return json;
         }
@@ -2512,8 +2571,7 @@ namespace AtkBatteryTray {
                     WirelessDevices=Array.FindAll(WirelessDevices,delegate(WirelessDevice d){return d!=null&&d.Id!=deviceId;});
                     wirelessCache.Remove(deviceId);
                     wirelessDpiFailures.Remove(deviceId);
-                    var pref=DeviceSettings.Current;
-                    if(!clearingHistory&&pref.RememberReadings&&persistWirelessCache)fileWriter.Enqueue(wirelessCachePath,ReadingCache.EncodeWireless(wirelessCache.Values));
+                    EnqueueWirelessCache(true);
                     UpdateIcon();
                     if(completed!=null)completed(true,"已停止读取");
                 });}catch(InvalidOperationException){}
@@ -2639,7 +2697,7 @@ namespace AtkBatteryTray {
                     if(device.Percent.HasValue)wirelessCache[device.Id]=device.BatteryCacheCopy();
                 }
                 foreach(string key in new List<string>(wirelessCache.Keys))if((DateTime.UtcNow-wirelessCache[key].ConfirmedTime).TotalDays>7)wirelessCache.Remove(key);
-                if(complete&&!clearingHistory&&pref.RememberReadings&&persistWirelessCache)fileWriter.Enqueue(wirelessCachePath,ReadingCache.EncodeWireless(wirelessCache.Values));
+                if(complete)EnqueueWirelessCache(false);
                 if(complete&&snapshot.FamilyMemoryJson!=null)familyMemory.MergeFromSnapshot(snapshot.FamilyMemoryJson);
                 if(!applyingPhysicalSnapshot){bool previous=NativeMousePresent;if(snapshot.NativeMousePresent.HasValue)NativeMousePresent=snapshot.NativeMousePresent.Value;if(NativeMousePresent&&!previous)RequestRead(true,false);}
                 if(complete){completedWirelessReads++;if(!NativeMousePresent)lastSyncUtc=DateTime.UtcNow;}
@@ -2750,7 +2808,7 @@ namespace AtkBatteryTray {
         public bool IsDeviceRefreshing(string id){if(genericBusy==0)return false;if(genericPhysicalTarget!=null){var device=FindWirelessDpiDevice(id);return device!=null&&device.PhysicalId==genericPhysicalTarget;}return genericTarget==null||genericTarget==id;}
         public void ClearReadingHistory(){
             double clearWindow=UiState.FreshWindowSeconds();
-            if(clearingHistory)return;clearingHistory=true;Interlocked.Increment(ref historyGeneration);BlockWirelessDpi();wirelessCache.Clear();batteryHistory.Clear();nativeChargeSpikeGuard.Reset();notifier.ClearTransient();sessionConfirmedDevices.Clear();activeInputUtc.Clear();nativeMouseInputUtc=DateTime.MinValue;lastAnyKeyboardInputUtc=DateTime.MinValue;if(Current==null||!UiState.Recent(Current.TimestampUtc,DateTime.UtcNow,clearWindow)){Current=null;LastGood=null;}else LastGood=Current;lastKnownHeadset=null;
+            if(clearingHistory)return;clearingHistory=true;Interlocked.Increment(ref historyGeneration);BlockWirelessDpi();wirelessCache.Clear();lastWirelessCacheSignature=null;lastWirelessCacheWriteUtc=DateTime.MinValue;lastNativeCacheSignature=null;lastNativeCacheWriteUtc=DateTime.MinValue;batteryHistory.Clear();nativeChargeSpikeGuard.Reset();notifier.ClearTransient();sessionConfirmedDevices.Clear();activeInputUtc.Clear();nativeMouseInputUtc=DateTime.MinValue;lastAnyKeyboardInputUtc=DateTime.MinValue;if(Current==null||!UiState.Recent(Current.TimestampUtc,DateTime.UtcNow,clearWindow)){Current=null;LastGood=null;}else LastGood=Current;lastKnownHeadset=null;
             foreach(var device in WirelessDevices)if(!device.Fresh){device.Percent=null;device.ConfirmedAtUtc=null;device.Charging=null;device.SourceQuality="unknown";}
             if(Headset!=null&&!UiState.Recent(Headset.BatteryTimestampUtc,DateTime.UtcNow,clearWindow))Headset.Percent=null;
             ThreadPool.QueueUserWorkItem(delegate{bool ok=fileWriter.Flush(5000);if(ok)foreach(string path in new[]{Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),wirelessCachePath,batteryHistoryPath}){try{fileWriter.Forget(path);if(File.Exists(path))File.Delete(path);}catch(IOException){ok=false;}catch(UnauthorizedAccessException){ok=false;}catch(InvalidOperationException){ok=false;}}

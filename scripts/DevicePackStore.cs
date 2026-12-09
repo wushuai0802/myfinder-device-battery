@@ -116,7 +116,7 @@ namespace AtkBattery {
             DevicePackFiles.NoLinks(path);string directory=Path.GetDirectoryName(path);Directory.CreateDirectory(directory);DevicePackFiles.NoLinks(directory);
             string temp=Path.Combine(directory,".pack-"+Guid.NewGuid().ToString("N")+".tmp");
             try{using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){file.Write(bytes,0,bytes.Length);file.Flush(true);}
-                DevicePackFiles.NoLinks(path);if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+                DevicePackFiles.NoLinks(path);AtomicText.ReplaceFile(temp,path);
             }finally{DevicePackFiles.NoLinks(temp);if(File.Exists(temp))File.Delete(temp);}
         }
         void Pair(string slot,DevicePackRecord record,byte[] raw,byte[] sig){Write(Slot(slot,record),raw);Write(Slot(slot,record)+".sig",sig);}

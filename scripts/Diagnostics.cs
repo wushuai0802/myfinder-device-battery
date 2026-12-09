@@ -42,9 +42,26 @@ namespace AtkBattery {
         }
     }
     internal static class AtomicText {
+        const uint MoveFileReplaceExisting=0x1;
+        [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]
+        static extern bool MoveFileExW(string existingFileName,string newFileName,uint flags);
+        internal static void ReplaceFile(string sourcePath,string destinationPath){
+            if(String.IsNullOrEmpty(sourcePath))throw new ArgumentNullException("sourcePath");
+            if(String.IsNullOrEmpty(destinationPath))throw new ArgumentNullException("destinationPath");
+            string fullSource=Path.GetFullPath(sourcePath);
+            string fullDestination=Path.GetFullPath(destinationPath);
+            if(MoveFileExW(fullSource,fullDestination,MoveFileReplaceExisting))return;
+            int error=Marshal.GetLastWin32Error();
+            if(error==5)throw new UnauthorizedAccessException("Access to the path is denied.");
+            if(error==2)throw new FileNotFoundException("Could not find file.",fullSource);
+            if(error==3)throw new DirectoryNotFoundException("Could not find part of the path.");
+            if(error==123||error==161)throw new ArgumentException("Invalid file path.");
+            throw new IOException("Atomic file replace failed (Win32 error "+error+").",unchecked((int)(0x80070000u|(uint)error)));
+        }
         internal static void Write(string path,string text){
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
-            try{File.WriteAllText(temp,text,new UTF8Encoding(false));if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);}
+            string full=Path.GetFullPath(path);
+            Directory.CreateDirectory(Path.GetDirectoryName(full));string temp=full+"."+Guid.NewGuid().ToString("N")+".tmp";
+            try{File.WriteAllText(temp,text,new UTF8Encoding(false));ReplaceFile(temp,full);}
             finally{try{if(File.Exists(temp))File.Delete(temp);}catch(IOException){}catch(UnauthorizedAccessException){}}
         }
     }

@@ -244,15 +244,11 @@ namespace AtkBatteryTray {
                     ser.WriteObject(ms, dto);
                     File.WriteAllBytes(tmp, ms.ToArray());
                 }
-                if (File.Exists(path)) {
-                    try {
-                        File.Replace(tmp, path, null, true);
-                    } catch (IOException) {
-                        File.Copy(tmp, path, true);
-                        File.Delete(tmp);
-                    }
-                } else {
-                    File.Move(tmp, path);
+                try {
+                    AtkBattery.AtomicText.ReplaceFile(tmp, path);
+                } catch (IOException) {
+                    File.Copy(tmp, path, true);
+                    File.Delete(tmp);
                 }
                 return true;
             } catch (Exception ex) {

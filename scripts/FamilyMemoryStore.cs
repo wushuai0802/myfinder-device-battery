@@ -492,8 +492,7 @@ namespace AtkBattery {
                     stream.Write(bytes,0,bytes.Length);
                     stream.Flush(true);
                 }
-                if(File.Exists(fullPath))File.Replace(temporary,fullPath,null);
-                else File.Move(temporary,fullPath);
+                AtomicText.ReplaceFile(temporary,fullPath);
             }finally{
                 try{if(File.Exists(temporary))File.Delete(temporary);}catch(IOException){}catch(UnauthorizedAccessException){}
             }
