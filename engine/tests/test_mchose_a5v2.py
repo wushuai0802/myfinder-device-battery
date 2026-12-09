@@ -280,6 +280,38 @@ class A5V2Tests(unittest.TestCase):
         self.assertEqual(dev.opens, [PATH.encode()])
         self.assertEqual(self.provider.reader_diagnostics(), ["A5V2 stable_reply_C_pending_hardware"])
 
+    def test_windows_kbd_and_mou_sibling_paths_do_not_fail_topology_unproven(self):
+        """#2394: Windows hidclass appends \\kbd to keyboard siblings on 3837:100C receivers."""
+        guid = "#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        mouse_path = r"\\?\hid#vid_3837&pid_100c&mi_00#7&1a2b3c&0&0000" + guid
+        kbd_path = r"\\?\hid#vid_3837&pid_100c&mi_01&col01#7&1a2b3c&0&0000" + guid + r"\kbd"
+        consumer_path = r"\\?\hid#vid_3837&pid_100c&mi_01&col02#7&1a2b3c&0&0001" + guid
+        cfu_path = r"\\?\hid#vid_3837&pid_100c&mi_02&col01#7&1a2b3c&0&0000" + guid
+        vendor_path = r"\\?\hid#vid_3837&pid_100c&mi_02&col02#7&1a2b3c&0&0001" + guid
+        common = dict(vendor_id=0x3837, product_id=0x100C, product_string=NAME, physical_id=PARENT)
+        infos = [
+            dict(common, path=mouse_path.encode(), usage_page=0x0001, usage=0x0002),
+            dict(common, path=kbd_path.encode(), usage_page=0x0001, usage=0x0006),
+            dict(common, path=consumer_path.encode(), usage_page=0x000C, usage=0x0001),
+            dict(common, path=cfu_path.encode(), usage_page=0xFF0B, usage=0x0104),
+            dict(common, path=vendor_path.encode(), usage_page=0xFF01, usage=0x0001,
+                 feature_report_length=65,
+                 feature_report_sizes={"17": 21, "18": 65, "20": 21},
+                 feature_report_proof="caps"),
+        ]
+        dev = Device([reply(65, level=73, charge=1), reply(65, level=73, charge=1)])
+        status, = self.poll(dev, infos)
+        self.assertEqual((status.key, status.name, status.level, status.charging),
+                         (KEY, NAME, 73, True))
+        self.assertEqual(dev.opens, [vendor_path.encode()])
+        self.assertEqual(dev.gets, [(0x11, 65), (0x11, 65)])
+
+        for bad_suffix in (r"\..", r"\kbd\extra", "\\", "\x00"):
+            with self.subTest(bad_suffix=bad_suffix):
+                bad = [dict(d) for d in infos]
+                bad[1]["path"] = (r"\\?\hid#vid_3837&pid_100c&mi_01&col01#7&1a2b3c&0&0000" + guid + bad_suffix).encode()
+                self.assert_no_io(bad)
+
     def test_catalog_fixed_identity_is_c_level_and_statically_indexed(self):
         import catalog
         import known_ids

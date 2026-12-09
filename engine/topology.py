@@ -274,8 +274,9 @@ def _a5v2_snapshot(inventory, present_paths):
              and len(expected) == len(set(expected)) and sorted(actual) == sorted(expected)
              and all(d.get("a5v2_descriptor_complete") is True
                      and d["product_string"].strip() == "MCHOSE A5 V2 Ultra"
-                     and re.fullmatch(r"\\\\\?\\hid#vid_3837&pid_100c(?:&[a-z0-9_]+)*#[^\\\s]+",
-                                      d["path"].decode("utf-8"), re.I)
+                     and re.fullmatch(
+                         r"\\\\\?\\hid#vid_3837&pid_100c(?:&[a-z0-9_]+)*#[^\\\s\x00]+(?:\\[a-z0-9_]+)?",
+                         d["path"].decode("utf-8"), re.I | re.ASCII)
                      for d in targets))
     parents = {d["physical_id"] for d in targets}
     primary = [d for d in targets if (d["usage_page"], d["usage"]) == (0xFF01, 1)]

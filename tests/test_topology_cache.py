@@ -193,6 +193,29 @@ class DescriptorCacheTests(unittest.TestCase):
         self.kernel.ReadFile.assert_not_called()
         self.kernel.WriteFile.assert_not_called()
         self.assertTrue(all(call.args[1] == 0 for call in self.kernel.CreateFileW.call_args_list))
+
+    def test_a5v2_accepts_windows_kbd_reference_string_and_rejects_traversal(self):
+        from providers.mchose import MchoseProvider
+        guid = "#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        paths = self.a5v2_descriptor({17: 21, 18: 65, 20: 21})
+        kbd_path = r"\\?\hid#vid_3837&pid_100c&mi_01&col01#7&1a2b3c&0&0000" + guid + r"\kbd"
+        self.identities[kbd_path] = (0x3837, 0x100C)
+        self.products[kbd_path] = "MCHOSE A5 V2 Ultra"
+        self.a5_collections[kbd_path] = (0x0001, 0x0006)
+        infos = self.scan(paths + [kbd_path])
+        info = MchoseProvider()._pick_a5v2(infos)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["a5v2_topology"]["paths"], sorted(p.lower() for p in paths + [kbd_path]))
+        self.assertEqual(info["feature_report_sizes"], {"17": 21, "18": 65, "20": 21})
+
+        for bad_suffix in (r"\..", r"\kbd\extra", "\\"):
+            with self.subTest(bad_suffix=bad_suffix):
+                self.cache.clear()
+                bad_path = r"\\?\hid#vid_3837&pid_100c&mi_01&col01#7&1a2b3c&0&0000" + guid + bad_suffix
+                self.identities[bad_path] = (0x3837, 0x100C)
+                self.products[bad_path] = "MCHOSE A5 V2 Ultra"
+                self.a5_collections[bad_path] = (0x0001, 0x0006)
+                self.assert_a5v2_refused(paths + [bad_path])
         self.assertEqual(self.kernel.CloseHandle.call_count, self.kernel.CreateFileW.call_count)
 
     def test_a5v2_missing_id_l_below_f_or_wrong_maximum_stays_uncached(self):
