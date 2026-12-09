@@ -515,11 +515,11 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal static void DrawMonospaceLabel(Graphics g, string text, RectangleF rect, float size, bool bold, Color color, StringAlignment align) {
+        internal static void DrawMonospaceLabel(Graphics g, string text, RectangleF rect, float size, bool bold, Color color, StringAlignment align, StringTrimming trimming = StringTrimming.EllipsisCharacter) {
             if (String.IsNullOrEmpty(text) || color.A == 0 || rect.Width <= 1f || rect.Height <= 1f) return;
             using (var font = new Font("Consolas", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
             using (var brush = new SolidBrush(color))
-            using (var fmt = new StringFormat(StringFormatFlags.NoWrap) { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter }) {
+            using (var fmt = new StringFormat(StringFormatFlags.NoWrap) { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = trimming }) {
                 g.DrawString(text, font, brush, rect, fmt);
             }
         }
@@ -865,7 +865,12 @@ namespace AtkBatteryTray {
                             if (isCharging) {
                                 MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 8.2f, chInk, slotAlpha);
                             } else {
-                                CompactRenderer.DrawLabel(g, shortPct, new RectangleF(cursorX, topY, itemBaseW, bounds.Height), shortPct.Length >= 3 ? 7.8f : 8.8f, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
+                                float compactFont = shortPct.Length >= 3 ? 7.2f : 8.8f;
+                                var compactRect = new RectangleF(cursorX, topY, itemBaseW, bounds.Height);
+                                if (blend.NeedsTextScrim) {
+                                    CompactRenderer.DrawLabel(g, shortPct, new RectangleF(compactRect.X, compactRect.Y + 0.8f, compactRect.Width, compactRect.Height), compactFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                }
+                                CompactRenderer.DrawLabel(g, shortPct, compactRect, compactFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
                             }
                         } else if (isStacked) {
                             // Vertical narrow layout: icon above percentage (~half horizontal width).
@@ -881,12 +886,12 @@ namespace AtkBatteryTray {
                             }
                             float lblTop = showIcons ? (topY + 13f) : (topY + 8f);
                             float lblH = showIcons ? 13f : 15f;
-                            float stackedFont = isSleeping ? 8.8f : (pctStr.Length >= 4 ? 8.6f : 9.6f);
+                            float stackedFont = isSleeping ? 8.8f : (pctStr.Length >= 4 ? 8.4f : 9.6f);
                             var txtRect = new RectangleF(cursorX, lblTop, itemBaseW, lblH);
                             if (blend.NeedsTextScrim) {
-                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 0.8f, txtRect.Width, txtRect.Height), stackedFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center);
+                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 0.8f, txtRect.Width, txtRect.Height), stackedFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
                             }
-                            CompactRenderer.DrawLabel(g, pctStr, txtRect, stackedFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
+                            CompactRenderer.DrawLabel(g, pctStr, txtRect, stackedFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
                             MicroAnimationEngine.DrawFlatBarWithMotes(g, cursorX + 3f, topY + bounds.Height - 3.2f, Math.Max(10f, itemBaseW - 6f), 1.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                         } else if (s == "ring") {
                             if (showIcons) {
@@ -894,13 +899,20 @@ namespace AtkBatteryTray {
                                 MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 8.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                                 if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 7.6f, chInk, slotAlpha);
                                 else CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(rCx - 5f, cy - 5f, 10f, 10f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping);
+                                float ringFont = !isSleeping && pctStr.Length >= 4 ? 11.0f : labelFontSize;
+                                var ringTxtRect = new RectangleF(cursorX + 24f, topY, Math.Max(18f, itemBaseW - 24f), bounds.Height);
                                 if (blend.NeedsTextScrim) {
-                                    CompactRenderer.DrawLabel(g, pctStr, new RectangleF(cursorX + 25f, topY + 1f, Math.Max(18f, itemBaseW - 25f), bounds.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Near);
+                                    CompactRenderer.DrawLabel(g, pctStr, new RectangleF(ringTxtRect.X, ringTxtRect.Y + 1f, ringTxtRect.Width, ringTxtRect.Height), ringFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Near, StringTrimming.None);
                                 }
-                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(cursorX + 25f, topY, Math.Max(18f, itemBaseW - 25f), bounds.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Near);
+                                CompactRenderer.DrawLabel(g, pctStr, ringTxtRect, ringFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Near, StringTrimming.None);
                             } else {
                                 if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, cursorX + 5f, cy, 7.6f, chInk, slotAlpha);
-                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(cursorX + (isCharging ? 10f : 0f), topY, Math.Max(18f, itemBaseW - (isCharging ? 10f : 0f)), bounds.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
+                                float ringFont = !isSleeping && isCharging && pctStr.Length >= 4 ? 10.8f : labelFontSize;
+                                var ringTxtRect = new RectangleF(cursorX + (isCharging ? 10f : 0f), topY, Math.Max(18f, itemBaseW - (isCharging ? 10f : 0f)), bounds.Height);
+                                if (blend.NeedsTextScrim) {
+                                    CompactRenderer.DrawLabel(g, pctStr, new RectangleF(ringTxtRect.X, ringTxtRect.Y + 1f, ringTxtRect.Width, ringTxtRect.Height), ringFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                }
+                                CompactRenderer.DrawLabel(g, pctStr, ringTxtRect, ringFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
                             }
                         } else if (s == "matrix") {
                             float tx = cursorX;
@@ -913,11 +925,11 @@ namespace AtkBatteryTray {
                             if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, tx + 4f, topY + 10.5f, 7.6f, chInk, slotAlpha);
                             var txtRect = new RectangleF(isCharging ? (tx + 9f) : tx, topY + 2f, Math.Max(18f, isCharging ? (tw - 9f) : tw), 17f);
                             if (blend.NeedsTextScrim) {
-                                if (isSleeping) CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center);
-                                else MicroAnimationEngine.DrawMonospaceLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center);
+                                if (isSleeping) CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                else MicroAnimationEngine.DrawMonospaceLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center, StringTrimming.None);
                             }
-                            if (isSleeping) CompactRenderer.DrawLabel(g, pctStr, txtRect, labelFontSize, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center);
-                            else MicroAnimationEngine.DrawMonospaceLabel(g, pctStr, txtRect, labelFontSize, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center);
+                            if (isSleeping) CompactRenderer.DrawLabel(g, pctStr, txtRect, labelFontSize, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                            else MicroAnimationEngine.DrawMonospaceLabel(g, pctStr, txtRect, labelFontSize, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center, StringTrimming.None);
                             MicroAnimationEngine.DrawPrecisionTicks(g, tx, topY + 21f, tw, 3.5f, gaugePct, 7, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                         } else {
                             float tx = cursorX;
@@ -928,11 +940,12 @@ namespace AtkBatteryTray {
                                 tw = Math.Max(24f, itemBaseW - 22f);
                             }
                             if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, tx + 4f, topY + 10.5f, 7.8f, chInk, slotAlpha);
+                            float nativeFont = !isSleeping && isCharging && pctStr.Length >= 4 ? 10.8f : labelFontSize;
                             var txtRect = new RectangleF(isCharging ? (tx + 9f) : tx, topY + 2f, Math.Max(18f, isCharging ? (tw - 9f) : tw), 17f);
                             if (blend.NeedsTextScrim) {
-                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center);
+                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), nativeFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center, StringTrimming.None);
                             }
-                            CompactRenderer.DrawLabel(g, pctStr, txtRect, labelFontSize, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center);
+                            CompactRenderer.DrawLabel(g, pctStr, txtRect, nativeFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center, StringTrimming.None);
                             MicroAnimationEngine.DrawFlatBarWithMotes(g, tx + 1f, topY + 22f, Math.Max(12f, tw - 2f), 2.2f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                         }
 

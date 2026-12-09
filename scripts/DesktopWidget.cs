@@ -596,17 +596,17 @@ namespace AtkBatteryTray {
             }
         }
 
-        static void DrawContrastLabel(Graphics g, string text, RectangleF rect, float px, bool bold, Color fg, StringAlignment align, bool useHalo, Color halo) {
+        static void DrawContrastLabel(Graphics g, string text, RectangleF rect, float px, bool bold, Color fg, StringAlignment align, bool useHalo, Color halo, StringTrimming trimming = StringTrimming.EllipsisCharacter) {
             if (useHalo && halo.A > 0) {
                 float[] ox = { -0.9f, 0.9f, 0f, 0f, 0f };
                 float[] oy = { 0f, 0f, -0.9f, 0.9f, 1.2f };
                 for (int i = 0; i < ox.Length; i++) {
                     var sr = new RectangleF(rect.X + ox[i], rect.Y + oy[i], rect.Width, rect.Height);
                     Color c = i == 4 ? Color.FromArgb(halo.A, halo) : Color.FromArgb(Math.Max(60, (int)halo.A * 2 / 3), halo);
-                    CompactRenderer.DrawLabel(g, text, sr, px, bold, c, align);
+                    CompactRenderer.DrawLabel(g, text, sr, px, bold, c, align, trimming);
                 }
             }
-            CompactRenderer.DrawLabel(g, text, rect, px, bold, fg, align);
+            CompactRenderer.DrawLabel(g, text, rect, px, bold, fg, align, trimming);
         }
 
         static void DrawContrastSymbol(Graphics g, string symbol, RectangleF rect, Color fg, bool useHalo, Color halo, string deviceKey = null, bool dimmed = false) {
@@ -1121,9 +1121,11 @@ namespace AtkBatteryTray {
                     float boltW = 8f;
                     float boltH = 9.5f;
                     DrawContrastSymbol(g, "bolt", new RectangleF(labelX, (size.Height - boltH) / 2f, boltW, boltH), level, useHalo, halo);
-                    DrawContrastLabel(g, txt, new RectangleF(labelX + boltW, 0, Math.Max(12f, labelW - boltW), size.Height), VisualDesign.LargeFont ? 12.5f : 11.5f, true, sem.Text, StringAlignment.Center, useHalo, halo);
+                    float chgFont = txt.Length >= 4 ? (VisualDesign.LargeFont ? 11.5f : 10.5f) : (VisualDesign.LargeFont ? 12.5f : 11.5f);
+                    DrawContrastLabel(g, txt, new RectangleF(labelX + boltW, 0, Math.Max(12f, labelW - boltW), size.Height), chgFont, true, sem.Text, StringAlignment.Center, useHalo, halo, StringTrimming.None);
                 } else {
-                    DrawContrastLabel(g, txt, new RectangleF(labelX, 0, labelW, size.Height), VisualDesign.LargeFont ? 13f : 12f, true, charging || sem.Low ? sem.Text : inkFg, StringAlignment.Center, useHalo, halo);
+                    float pctFont = txt.Length >= 4 ? (VisualDesign.LargeFont ? 12f : 11.2f) : (VisualDesign.LargeFont ? 13f : 12f);
+                    DrawContrastLabel(g, txt, new RectangleF(labelX, 0, labelW, size.Height), pctFont, true, charging || sem.Low ? sem.Text : inkFg, StringAlignment.Center, useHalo, halo, StringTrimming.None);
                 }
             }
         }
@@ -1168,7 +1170,8 @@ namespace AtkBatteryTray {
                     DrawRingMicroOverlay(g, ring, evKind, evProg, level, palette.Accent, lightText);
                 }
                 string digits = e.Percent.HasValue ? e.Percent.Value.ToString() : "--";
-                DrawContrastLabel(g, digits, ring, VisualDesign.LargeFont ? 12f : 10.5f, true, charging || sem.Low ? sem.Text : inkFg, StringAlignment.Center, useHalo, halo);
+                float ringDigitPx = digits.Length >= 3 ? (VisualDesign.LargeFont ? 10.5f : 9.5f) : (VisualDesign.LargeFont ? 12f : 10.5f);
+                DrawContrastLabel(g, digits, ring, ringDigitPx, true, charging || sem.Low ? sem.Text : inkFg, StringAlignment.Center, useHalo, halo, StringTrimming.None);
                 if (charging && ringSize >= 18f) {
                     float badgeSize = 11f;
                     var badge = new RectangleF(ring.Right - badgeSize + 1.5f, ring.Top - 1.5f, badgeSize, badgeSize);
@@ -1236,7 +1239,7 @@ namespace AtkBatteryTray {
 
                 DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), iconRect, iconCol, useHalo, halo, e.Id, !e.Fresh);
                 if (charging) DrawContrastSymbol(g, "bolt", boltRect, level, useHalo, halo);
-                DrawContrastLabel(g, txt, textRect, fontPx, true, textCol, StringAlignment.Far, useHalo, halo);
+                DrawContrastLabel(g, txt, textRect, fontPx, true, textCol, StringAlignment.Far, useHalo, halo, StringTrimming.None);
 
                 // Crisp flat rounded progress bar (zero vertical gradient, zero plastic top gloss)
                 Color trackColor = VisualDesign.HighContrast

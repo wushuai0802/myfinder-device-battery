@@ -205,7 +205,10 @@ namespace AtkBatteryTray {
                     Color fg=VisualDesign.HighContrast?SystemColors.WindowText:LevelColor(stale?(int?)null:percent,effectiveDark);
                     if(size>16){
                         if(updateBadge.HasValue)g.TranslateTransform(0,32f/size);
-                        DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",charge,fg,Color.Transparent,22.4f,18.6f,28.8f,27.8f);
+                        string txt=percent.HasValue?percent.Value.ToString():"--";
+                        float threeW=charge?(updateBadge.HasValue?20.6f:23.4f):(updateBadge.HasValue?25.8f:27.8f);
+                        float? threeCx=txt.Length>=3?(charge?(updateBadge.HasValue?(float?)16.8f:(float?)13.0f):(updateBadge.HasValue?(float?)15.0f:null)):null;
+                        DrawDigits(g,txt,charge,fg,Color.Transparent,22.4f,18.6f,28.8f,threeW,16.2f,threeCx);
                         if(updateBadge.HasValue)g.TranslateTransform(0,-32f/size);
                     }
                     if(charge){
