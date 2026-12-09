@@ -3314,7 +3314,7 @@ namespace AtkBatteryTray {
             this.openLink = openLink;
             currentPage = initialPage;
 
-            Text = "MyFinder 控制中心";
+            Text = Localization.T("app.title", "MyFinder 控制中心");
             Name = "MyFinderControlCenterForm";
             StartPosition = FormStartPosition.Manual;
             FormBorderStyle = FormBorderStyle.Sizable;
@@ -4653,11 +4653,11 @@ namespace AtkBatteryTray {
             var root = new Panel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = palette.WindowBackground };
             int headH = S(String.IsNullOrEmpty(subtitle) ? 54 : 68);
             var head = new Panel { Dock = DockStyle.Top, Height = headH, BackColor = palette.WindowBackground };
-            var lbl = new Label { Text = title, Font = titleFont, ForeColor = palette.Foreground, BackColor = palette.WindowBackground, AutoSize = true, Location = new Point(0, S(2)) };
+            var lbl = new Label { Name = "PageHeaderTitle", Text = title, Font = titleFont, ForeColor = palette.Foreground, BackColor = palette.WindowBackground, AutoSize = true, Location = new Point(0, S(2)) };
             head.Controls.Add(lbl);
             Label sub = null;
             if (!String.IsNullOrEmpty(subtitle)) {
-                sub = new Label { Text = subtitle, Font = subFont, ForeColor = secondary, BackColor = palette.WindowBackground, AutoSize = true, AutoEllipsis = true, Location = new Point(S(1), S(34)) };
+                sub = new Label { Name = "PageHeaderSubtitle", Text = subtitle, Font = subFont, ForeColor = secondary, BackColor = palette.WindowBackground, AutoSize = true, AutoEllipsis = true, Location = new Point(S(1), S(34)) };
                 head.Controls.Add(sub);
             }
             if (headerRight != null) {
@@ -4942,12 +4942,15 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             bool urgentSort = pref.DeviceSortMode == "urgent";
             bool overviewMode = !String.Equals(pref.DevicesOverviewLayout, "list", StringComparison.OrdinalIgnoreCase);
-            var refreshBtn = CreateActionButton("刷新电量", delegate {
+            var refreshBtn = CreateActionButton(Localization.T("devices.refresh_btn", "刷新电量"), delegate {
                 owner.RefreshBattery(true);
-                ShowNotice("正在刷新全部设备电量…");
+                ShowNotice(Localization.T("devices.refresh_notice", "正在刷新全部设备电量…"));
             }, false, false, "refresh");
 
-            var root = CreatePageRoot("设备", "查看外设电量、续航趋势与快捷设置", refreshBtn);
+            var root = CreatePageRoot(
+                Localization.T("devices.title", "设备"),
+                Localization.T("devices.subtitle", "查看外设电量、续航趋势与快捷设置"),
+                refreshBtn);
 
             if (!pref.OnboardingDismissed) {
                 var onboardingCard = BuildOnboardingBanner();
@@ -6272,7 +6275,9 @@ namespace AtkBatteryTray {
 
         // ==================== PAGE 2: APPEARANCE ====================
         Control BuildAppearancePage() {
-            var root = CreatePageRoot("外观", "自定义配色主题、深浅模式、面板布局与字体大小，右侧实时预览");
+            var root = CreatePageRoot(
+                Localization.T("appearance.title", "外观"),
+                Localization.T("appearance.subtitle", "自定义配色主题、深浅模式、面板布局与字体大小，右侧实时预览"));
             var pref = DeviceSettings.Current;
             string currentStyle = ThemePalette.Normalize(pref.ThemeStyle);
 
@@ -6286,7 +6291,7 @@ namespace AtkBatteryTray {
             leftCard.Margin = Sp(0, 0, 14, 0);
 
             var swatchSection = new Panel { Dock = DockStyle.Top, Height = S(112), BackColor = palette.Card, Padding = Sp(10, 4, 10, 6) };
-            var swatchTitle = new Label { Text = "主题配色", Font = bodyFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Dock = DockStyle.Top, Padding = Sp(0, 0, 0, 8) };
+            var swatchTitle = new Label { Text = Localization.T("appearance.palette", "主题配色"), Font = bodyFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Dock = DockStyle.Top, Padding = Sp(0, 0, 0, 8) };
             var swatchGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1, BackColor = palette.Card, Margin = Padding.Empty };
             for (int c = 0; c < 5; c++) swatchGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
             swatchGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
@@ -6306,28 +6311,47 @@ namespace AtkBatteryTray {
             swatchSection.Controls.Add(swatchTitle);
 
             int themeIdx = pref.Theme == "light" ? 1 : pref.Theme == "dark" ? 2 : 0;
-            var themeRow = CreateSettingRow("明暗模式", "跟随系统深浅色或手动锁定", CreateSegmentedChoices(new[] { "跟随系统", "浅色", "深色" }, themeIdx, delegate(int idx) {
-                UpdatePreference(delegate(AudioBindings p) { p.Theme = idx == 1 ? "light" : idx == 2 ? "dark" : "auto"; }, false, true);
-            }), true);
+            var themeRow = CreateSettingRow(
+                Localization.T("appearance.theme.title", "明暗模式"),
+                Localization.T("appearance.theme.desc", "跟随系统深浅色或手动锁定"),
+                CreateSegmentedChoices(new[] {
+                    Localization.T("appearance.theme.auto", "跟随系统"),
+                    Localization.T("appearance.theme.light", "浅色"),
+                    Localization.T("appearance.theme.dark", "深色")
+                }, themeIdx, delegate(int idx) {
+                    UpdatePreference(delegate(AudioBindings p) { p.Theme = idx == 1 ? "light" : idx == 2 ? "dark" : "auto"; }, false, true);
+                }), true);
 
             var preview = new ControlCenterLivePreview(owner, palette, dark, uiScale) { Dock = DockStyle.Top, Height = S(360) };
 
             int layoutIdx = Array.IndexOf(PanelLayouts.Keys, PanelLayouts.Normalize(pref.PanelLayout));
             if (layoutIdx < 0) layoutIdx = 0;
-            var layoutRow = CreateSettingRow("主面板布局", "环形、电量条或网格三种样式", CreateSegmentedChoices(PanelLayouts.Names, layoutIdx, delegate(int idx) {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PanelLayout = PanelLayouts.Keys[idx]; }, delegate { preview.Invalidate(); });
-            }), true);
+            var layoutRow = CreateSettingRow(
+                Localization.T("appearance.layout.title", "主面板布局"),
+                Localization.T("appearance.layout.desc", "环形、电量条或网格三种样式"),
+                CreateSegmentedChoices(PanelLayouts.Names, layoutIdx, delegate(int idx) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PanelLayout = PanelLayouts.Keys[idx]; }, delegate { preview.Invalidate(); });
+                }), true);
 
             int fontIdx = pref.FontSize == "large" ? 1 : 0;
-            var fontRow = CreateSettingRow("字体大小", "同步缩放托盘弹出面板与控制中心文字", CreateSegmentedChoices(new[] { "标准", "偏大" }, fontIdx, delegate(int idx) {
-                UpdatePreference(delegate(AudioBindings p) { p.FontSize = idx == 1 ? "large" : "normal"; }, false, true);
-            }), true);
+            var fontRow = CreateSettingRow(
+                Localization.T("appearance.font.title", "字体大小"),
+                Localization.T("appearance.font.desc", "同步缩放托盘弹出面板与控制中心文字"),
+                CreateSegmentedChoices(new[] {
+                    Localization.T("appearance.font.normal", "标准"),
+                    Localization.T("appearance.font.large", "偏大")
+                }, fontIdx, delegate(int idx) {
+                    UpdatePreference(delegate(AudioBindings p) { p.FontSize = idx == 1 ? "large" : "normal"; }, false, true);
+                }), true);
 
             var motionToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.ReducedMotion };
             motionToggle.Toggled += delegate {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.ReducedMotion = motionToggle.Checked; });
             };
-            var motionRow = CreateSettingRow("减弱动画效果", "减少面板展开、切换与进度条过渡动画", motionToggle, true);
+            var motionRow = CreateSettingRow(
+                Localization.T("appearance.reduced_motion.title", "减弱动画效果"),
+                Localization.T("appearance.reduced_motion.desc", "减少面板展开、切换与进度条过渡动画"),
+                motionToggle, true);
 
             leftCard.Controls.Add(motionRow);
             leftCard.Controls.Add(fontRow);
@@ -6336,7 +6360,7 @@ namespace AtkBatteryTray {
             leftCard.Controls.Add(swatchSection);
 
             var rightWrap = new Panel { Dock = DockStyle.Top, AutoSize = true, BackColor = palette.WindowBackground };
-            var previewLbl = new Label { Text = "实时预览（当前主面板）", Font = subFont, ForeColor = secondary, BackColor = palette.WindowBackground, AutoSize = true, Dock = DockStyle.Top, Padding = Sp(4, 0, 0, 8) };
+            var previewLbl = new Label { Text = Localization.T("appearance.preview", "实时预览（当前主面板）"), Font = subFont, ForeColor = secondary, BackColor = palette.WindowBackground, AutoSize = true, Dock = DockStyle.Top, Padding = Sp(4, 0, 0, 8) };
             rightWrap.Controls.Add(preview);
             rightWrap.Controls.Add(previewLbl);
 
@@ -6349,11 +6373,14 @@ namespace AtkBatteryTray {
 
         // ==================== PAGE 3: PLACEMENT ====================
         Control BuildPlacementPage() {
-            var pluginsJumpBtn = CreateActionButton("常驻桌面插件", delegate {
+            var pluginsJumpBtn = CreateActionButton(Localization.T("placement.plugins_btn", "常驻桌面插件"), delegate {
                 SelectPage(ControlCenterPage.DesktopPlugins);
             });
             pluginsJumpBtn.Name = "PlacementOpenDesktopPluginsButton";
-            var root = CreatePageRoot("显示位置", "选择在系统托盘、桌面悬浮胶囊或任务栏旁查看外设电量", pluginsJumpBtn);
+            var root = CreatePageRoot(
+                Localization.T("placement.title", "显示位置"),
+                Localization.T("placement.subtitle", "选择在系统托盘、桌面悬浮胶囊或任务栏旁查看外设电量"),
+                pluginsJumpBtn);
             var pref = DeviceSettings.Current;
 
             var cardsGrid = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, RowCount = 1, Height = S(128), BackColor = palette.WindowBackground, Margin = Sp(0, 0, 0, 14) };
@@ -6943,12 +6970,15 @@ namespace AtkBatteryTray {
         }
 
         Control BuildDesktopPluginsPage() {
-            var widgetJumpBtn = CreateActionButton("内置悬浮小组件", delegate {
+            var widgetJumpBtn = CreateActionButton(Localization.T("plugins.widget_btn", "内置悬浮小组件"), delegate {
                 selectedPlacementCard = 1;
                 SelectPage(ControlCenterPage.Placement);
             });
             widgetJumpBtn.Name = "DesktopPluginsOpenWidgetButton";
-            var root = CreatePageRoot("桌面插件", "常驻桌面的独立声明式 JSON 透明卡片插件，与内置悬浮小组件互不干扰，支持一键切换与热重载", widgetJumpBtn);
+            var root = CreatePageRoot(
+                Localization.T("plugins.title", "桌面插件"),
+                Localization.T("plugins.subtitle", "常驻桌面的独立声明式 JSON 透明卡片插件，与内置悬浮小组件互不干扰，支持一键切换与热重载"),
+                widgetJumpBtn);
             var pref = DeviceSettings.Current;
             string skinExe = SkinPluginLauncher.FindExecutable();
             bool skinRunning = SkinPluginLauncher.IsRunning();
@@ -7715,7 +7745,9 @@ namespace AtkBatteryTray {
 
         // ==================== PAGE 4: REMINDERS ====================
         Control BuildRemindersPage() {
-            var root = CreatePageRoot("提醒", "配置低电量、严重低电量、开始充电与充满电系统通知，以及全局默认阈值（单设备可在设备页单独覆盖或静音）");
+            var root = CreatePageRoot(
+                Localization.T("alerts.title", "提醒"),
+                Localization.T("alerts.subtitle", "配置低电量、严重低电量、开始充电与充满电系统通知，以及全局默认阈值（单设备可在设备页单独覆盖或静音）"));
             var pref = DeviceSettings.Current;
             var card = CreateCard(new Padding(16, 8, 16, 8));
             card.Dock = DockStyle.Top;
@@ -7725,17 +7757,26 @@ namespace AtkBatteryTray {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.WarningThreshold = idx == 0 ? 10 : idx == 1 ? 15 : 20; });
             });
             threshSeg.Name = "WarningThresholdSegments";
-            var row2 = CreateSettingRow("低电量阈值", "所有无线外设共用此低电量提醒与警示色门槛", threshSeg, true);
+            var row2 = CreateSettingRow(
+                Localization.T("alerts.low_threshold.title", "低电量阈值"),
+                Localization.T("alerts.low_threshold.desc", "所有无线外设共用此低电量提醒与警示色门槛"),
+                threshSeg, true);
 
             int critIdx = pref.CriticalThreshold == 5 ? 0 : pref.CriticalThreshold == 15 ? 2 : 1;
             var critThreshSeg = CreateSegmentedChoices(new[] { "5%", "10%", "15%" }, critIdx, delegate(int idx) {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.CriticalThreshold = idx == 0 ? 5 : idx == 1 ? 10 : 15; });
             });
             critThreshSeg.Name = "CriticalThresholdSegments";
-            var rowCritThresh = CreateSettingRow("严重低电量阈值", "低于常规低电量阈值，用于触发二次高优先级红色告警", critThreshSeg, true);
+            var rowCritThresh = CreateSettingRow(
+                Localization.T("alerts.critical_threshold.title", "严重低电量阈值"),
+                Localization.T("alerts.critical_threshold.desc", "低于常规低电量阈值，用于触发二次高优先级红色告警"),
+                critThreshSeg, true);
 
             var critToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "CriticalBatteryNotifyToggle", Checked = pref.CriticalBatteryNotifications };
-            var rowCritToggle = CreateSettingRow("严重低电量告警", "电量跌至严重阈值时额外弹出红色紧急通知", critToggle, true);
+            var rowCritToggle = CreateSettingRow(
+                Localization.T("alerts.critical.title", "严重低电量告警"),
+                Localization.T("alerts.critical.desc", "电量跌至严重阈值时额外弹出红色紧急通知"),
+                critToggle, true);
 
             Action<Control, bool> setRowDim = delegate(Control row, bool enabled) {
                 Color dimCol = enabled ? palette.Foreground : ThemePalette.Blend(palette.Card, secondary, dark ? 140 : 125);
@@ -7768,20 +7809,29 @@ namespace AtkBatteryTray {
                     applyThresholdDependency(lowToggle.Checked, critToggle.Checked);
                 });
             };
-            var row1 = CreateSettingRow("低电量提醒", "任意外设电量低于阈值时弹出一次系统通知", lowToggle, false);
+            var row1 = CreateSettingRow(
+                Localization.T("alerts.low.title", "低电量提醒"),
+                Localization.T("alerts.low.desc", "任意外设电量低于阈值时弹出一次系统通知"),
+                lowToggle, false);
             applyThresholdDependency(pref.LowBatteryNotifications, pref.CriticalBatteryNotifications);
 
             var fullToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "FullChargeNotifyToggle", Checked = pref.FullChargeNotifications };
             fullToggle.Toggled += delegate {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.FullChargeNotifications = fullToggle.Checked; });
             };
-            var row3 = CreateSettingRow("充满电提醒", "外设充电达到 100% 时弹出一次系统通知，方便及时拔线", fullToggle, true);
+            var row3 = CreateSettingRow(
+                Localization.T("alerts.full.title", "充满电提醒"),
+                Localization.T("alerts.full.desc", "外设充电达到 100% 时弹出一次系统通知，方便及时拔线"),
+                fullToggle, true);
 
             var chargeToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "ChargingNotifyToggle", Checked = pref.ChargingNotifications };
             chargeToggle.Toggled += delegate {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.ChargingNotifications = chargeToggle.Checked; });
             };
-            var row4 = CreateSettingRow("开始充电提醒", "外设接入充电时弹出一次轻提示通知", chargeToggle, true);
+            var row4 = CreateSettingRow(
+                Localization.T("alerts.charging.title", "开始充电提醒"),
+                Localization.T("alerts.charging.desc", "外设接入充电时弹出一次轻提示通知"),
+                chargeToggle, true);
 
             card.Controls.Add(row4);
             card.Controls.Add(row3);
@@ -7799,7 +7849,10 @@ namespace AtkBatteryTray {
             soundToggle.Toggled += delegate {
                 UpdatePreference(delegate(AudioBindings p) { p.LowBatterySoundAlert.Enabled = soundToggle.Checked; });
             };
-            var sRow1 = CreateSettingRow("低电量提示音", "电量低于 20% / 10% 阈值时播放提示音（+5% 回差防刷屏，充电中不触发）", soundToggle, false);
+            var sRow1 = CreateSettingRow(
+                Localization.T("alerts.sound.title", "低电量提示音"),
+                Localization.T("alerts.sound.desc", "电量低于 20% / 10% 阈值时播放提示音（+5% 回差防刷屏，充电中不触发）"),
+                soundToggle, false);
             int sModeIdx = LowBatterySoundAlertSettings.NormalizeMode(soundCfg.Mode) == "custom_wav" ? 1 : 0;
             var sModeSeg = CreateSegmentedChoices(new[] { "系统默认音", "自选 .wav" }, sModeIdx, delegate(int idx) {
                 UpdatePreference(delegate(AudioBindings p) { p.LowBatterySoundAlert.Mode = idx == 1 ? "custom_wav" : "system"; });
@@ -7918,7 +7971,9 @@ namespace AtkBatteryTray {
 
         // ==================== PAGE 5: DIAGNOSTICS & FEEDBACK ====================
         Control BuildDiagnosticsPage() {
-            var root = CreatePageRoot("诊断与反馈", "查看读取组件运行健康度、提交设备适配请求或追踪回复");
+            var root = CreatePageRoot(
+                Localization.T("diagnostics.title", "诊断与反馈"),
+                Localization.T("diagnostics.subtitle", "查看读取组件运行健康度、提交设备适配请求或追踪回复"));
             var card = CreateCard(new Padding(16, 8, 16, 8));
             card.Dock = DockStyle.Top;
 
@@ -7926,10 +7981,13 @@ namespace AtkBatteryTray {
                 !String.IsNullOrEmpty(owner.GenericHealthSummary) ? owner.GenericHealthSummary :
                 owner.GenericReady ? "读取组件运行正常" : "读取组件初始化中";
 
-            var r1 = CreateSettingRow("读取组件状态", healthText + " · 型号数据包：" + owner.DevicePackDiagnostic, CreateActionButton("重新刷新", delegate {
-                owner.RefreshBattery(true);
-                ShowNotice("已触发设备与组件刷新");
-            }, false, false, "refresh"), false);
+            var r1 = CreateSettingRow(
+                Localization.T("diagnostics.engine.title", "读取组件状态"),
+                healthText + " · 型号数据包：" + owner.DevicePackDiagnostic,
+                CreateActionButton(Localization.T("diagnostics.engine.refresh_btn", "重新刷新"), delegate {
+                    owner.RefreshBattery(true);
+                    ShowNotice("已触发设备与组件刷新");
+                }, false, false, "refresh"), false);
 
             var pref = DeviceSettings.Current;
             Control rTaskbar = null;
@@ -7944,32 +8002,51 @@ namespace AtkBatteryTray {
                 }, false, false, "refresh"), true);
             }
 
-            var r2 = CreateSettingRow("反馈问题", "在程序内提交新设备请求或异常，不需要 GitHub 账号", CreateActionButton("写反馈", delegate {
-                owner.OpenFeedbackFromHost(this, false, copyText, openLink);
-            }, false, true), true);
+            var r2 = CreateSettingRow(
+                Localization.T("diagnostics.feedback.title", "反馈问题"),
+                Localization.T("diagnostics.feedback.desc", "在程序内提交新设备请求或异常，不需要 GitHub 账号"),
+                CreateActionButton(Localization.T("diagnostics.feedback.btn", "写反馈"), delegate {
+                    owner.OpenFeedbackFromHost(this, false, copyText, openLink);
+                }, false, true), true);
 
-            var r3 = CreateSettingRow("我的反馈", owner.FeedbackReplies.Store.MenuText, CreateActionButton("查看", delegate {
-                owner.OpenMyFeedback();
-            }), true);
+            var r3 = CreateSettingRow(
+                Localization.T("diagnostics.my_feedback.title", "我的反馈"),
+                owner.FeedbackReplies.Store.MenuText,
+                CreateActionButton(Localization.T("diagnostics.my_feedback.btn", "查看"), delegate {
+                    owner.OpenMyFeedback();
+                }), true);
 
-            var r4 = CreateSettingRow("复制诊断摘要", "已自动脱敏，不含设备序列号与本机路径", CreateActionButton("复制", delegate {
-                copyText(owner.DiagnosticSummary());
-                ShowNotice("已复制诊断摘要（不含序列号和路径）");
-            }), true);
+            var r4 = CreateSettingRow(
+                Localization.T("diagnostics.copy_summary.title", "复制诊断摘要"),
+                Localization.T("diagnostics.copy_summary.desc", "已自动脱敏，不含设备序列号与本机路径"),
+                CreateActionButton(Localization.T("diagnostics.copy_summary.btn", "复制"), delegate {
+                    copyText(owner.DiagnosticSummary());
+                    ShowNotice("已复制诊断摘要（不含序列号和路径）");
+                }), true);
 
-            var exportBtn = CreateActionButton(owner.IsAdaptationExportBusy ? "导出中…" : "导出资料", delegate {
-                owner.ExportAdaptationEvidenceFromHost(this, delegate(string msg) {
-                    if (!IsDisposed) ShowNotice(msg);
-                }, ChooseAdaptationExportPath, AdaptationExportRunner);
-            });
+            var exportBtn = CreateActionButton(
+                owner.IsAdaptationExportBusy
+                    ? Localization.T("diagnostics.export_evidence.busy", "导出中…")
+                    : Localization.T("diagnostics.export_evidence.btn", "导出资料"),
+                delegate {
+                    owner.ExportAdaptationEvidenceFromHost(this, delegate(string msg) {
+                        if (!IsDisposed) ShowNotice(msg);
+                    }, ChooseAdaptationExportPath, AdaptationExportRunner);
+                });
             exportBtn.Name = "ExportAdaptationEvidenceButton";
             exportBtn.Enabled = !owner.IsAdaptationExportBusy;
-            var rExport = CreateSettingRow("导出适配资料", "采集外设 HID 接口元数据（脱敏），用于提交未适配设备排障分析", exportBtn, true);
+            var rExport = CreateSettingRow(
+                Localization.T("diagnostics.export_evidence.title", "导出适配资料"),
+                Localization.T("diagnostics.export_evidence.desc", "采集外设 HID 接口元数据（脱敏），用于提交未适配设备排障分析"),
+                exportBtn, true);
             rExport.Name = "ExportAdaptationEvidenceRow";
 
-            var r5 = CreateSettingRow("查看兼容设备清单", "在浏览器打开项目支持的全部设备与验证等级说明", CreateActionButton("打开清单", delegate {
-                openLink("https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md");
-            }), true);
+            var r5 = CreateSettingRow(
+                Localization.T("diagnostics.compat.title", "查看兼容设备清单"),
+                Localization.T("diagnostics.compat.desc", "在浏览器打开项目支持的全部设备与验证等级说明"),
+                CreateActionButton(Localization.T("diagnostics.compat.btn", "打开清单"), delegate {
+                    openLink("https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md");
+                }), true);
 
             card.Controls.Add(r5);
             card.Controls.Add(rExport);
@@ -7979,7 +8056,7 @@ namespace AtkBatteryTray {
             if (rTaskbar != null) card.Controls.Add(rTaskbar);
             card.Controls.Add(r1);
 
-            var envHeading = CreateSectionHeading("运行环境与开源许可", 16);
+            var envHeading = CreateSectionHeading(Localization.T("diagnostics.env.heading", "运行环境与开源许可"), 16);
             var envCard = CreateCard(new Padding(16, 8, 16, 8));
             envCard.Dock = DockStyle.Top;
             string envSub = "版本 " + AppRuntime.Version +
@@ -7987,14 +8064,14 @@ namespace AtkBatteryTray {
                 " · 配置：" + (DeviceSettings.UsingDefaults ? "读取失败（使用默认）" : "正常") +
                 " · 诊断写入：" + owner.StorageHealthText;
             var verBadge = new ControlCenterBadge(AppRuntime.Version, palette, dark, subFont, ControlCenterBadgeTone.Muted, false, true, uiScale);
-            var e1 = CreateSettingRow("运行环境", envSub, verBadge, false);
+            var e1 = CreateSettingRow(Localization.T("diagnostics.env.title", "运行环境"), envSub, verBadge, false);
             e1.Name = "DiagnosticsEnvRow";
 
-            var sourceBtn = CreateActionButton("查看源码", delegate {
+            var sourceBtn = CreateActionButton(Localization.T("diagnostics.license.btn", "查看源码"), delegate {
                 openLink("https://github.com/wushuai0802/myfinder-device-battery");
             });
             sourceBtn.Name = "DiagnosticsSourceButton";
-            var e2 = CreateSettingRow("开源许可与源码", "AGPL-3.0-only · 按现状提供（无担保）· github.com/wushuai0802/myfinder-device-battery", sourceBtn, true);
+            var e2 = CreateSettingRow(Localization.T("diagnostics.license.title", "开源许可与源码"), "AGPL-3.0-only · 按现状提供（无担保）· github.com/wushuai0802/myfinder-device-battery", sourceBtn, true);
             e2.Name = "DiagnosticsLicenseRow";
 
             envCard.Controls.Add(e2);
@@ -8011,14 +8088,18 @@ namespace AtkBatteryTray {
 
         // ==================== PAGE 6: SETTINGS ====================
         Control BuildSettingsPage() {
-            var headerCheckUpdateBtn = CreateActionButton(owner.UpdateAvailable ? "查看新版本" : "检查更新", delegate {
-                if (owner.UpdateAvailable) {
-                    owner.OpenUpdate();
-                } else {
-                    owner.CheckUpdates();
-                    ShowNotice("正在检查软件更新…");
-                }
-            }, false, owner.UpdateAvailable);
+            var headerCheckUpdateBtn = CreateActionButton(
+                owner.UpdateAvailable
+                    ? Localization.T("settings.update.view_new_btn", "查看新版本")
+                    : Localization.T("settings.update.check_btn", "检查更新"),
+                delegate {
+                    if (owner.UpdateAvailable) {
+                        owner.OpenUpdate();
+                    } else {
+                        owner.CheckUpdates();
+                        ShowNotice(Localization.T("settings.update.checking_notice", "正在检查软件更新…"));
+                    }
+                }, false, owner.UpdateAvailable);
             headerCheckUpdateBtn.Name = "SettingsHeaderCheckUpdateButton";
             var root = CreatePageRoot(
                 Localization.T("settings.title", "设置"),
@@ -8052,7 +8133,7 @@ namespace AtkBatteryTray {
                 ShowNotice(msg);
                 RebuildCurrentPage();
             };
-            var autoStartRow = CreateSettingRow("开机自启", startupSub, autoStartToggle, false);
+            var autoStartRow = CreateSettingRow(Localization.T("settings.autostart.title", "开机自启"), startupSub, autoStartToggle, false);
             autoStartRow.Name = "AutoStartSettingRow";
             genRows.Add(autoStartRow);
 
@@ -8072,7 +8153,10 @@ namespace AtkBatteryTray {
                     RebuildCurrentPage();
                 });
             };
-            genRows.Add(CreateSettingRow("自动识别更多设备", "实验功能 · 只发送读取电量的查询；更改后将重启读取组件", probeToggle, true));
+            genRows.Add(CreateSettingRow(
+                Localization.T("settings.probe.title", "自动识别更多设备"),
+                Localization.T("settings.probe.desc", "实验功能 · 只发送读取电量的查询；更改后将重启读取组件"),
+                probeToggle, true));
 
             var dpiControlToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.DpiControlEnabled };
             dpiControlToggle.Name = "DpiControlToggle";
@@ -8181,17 +8265,30 @@ namespace AtkBatteryTray {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PausePollingInFullscreen = next; });
                 ShowNotice(next ? "已开启全屏游戏暂停主动轮询（退回桌面自动刷新）" : "已关闭全屏暂停轮询");
             };
-            var pauseFullscreenRow = CreateSettingRow("全屏游戏时暂停主动轮询", "全屏独占或无边框游戏期间暂停主动 HID 发包查询，避免高回报率鼠标微顿卡，退回桌面自动刷新", pauseFullscreenToggle, true);
+            var pauseFullscreenRow = CreateSettingRow(
+                Localization.T("settings.fullscreen_pause.title", "全屏游戏时暂停主动轮询"),
+                Localization.T("settings.fullscreen_pause.desc", "全屏独占或无边框游戏期间暂停主动 HID 发包查询，避免高回报率鼠标微顿卡，退回桌面自动刷新"),
+                pauseFullscreenToggle, true);
             pauseFullscreenRow.Name = "PauseFullscreenPollingRow";
             genRows.Add(pauseFullscreenRow);
 
             int bgIdx = pref.BackgroundSeconds == 60 ? 0 : pref.BackgroundSeconds == 120 ? 1 : 2;
-            genRows.Add(CreateSettingRow("后台同步间隔", "托盘面板收起时的后台轮询频率", CreateSegmentedChoices(new[] { "1 分钟", "2 分钟", "5 分钟" }, bgIdx, delegate(int idx) {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BackgroundSeconds = idx == 0 ? 60 : idx == 1 ? 120 : 300; });
-            }), true));
+            genRows.Add(CreateSettingRow(
+                Localization.T("settings.bg_interval.title", "后台同步间隔"),
+                Localization.T("settings.bg_interval.desc", "托盘面板收起时的后台轮询频率"),
+                CreateSegmentedChoices(new[] {
+                    Localization.T("settings.bg_interval.1m", "1 分钟"),
+                    Localization.T("settings.bg_interval.2m", "2 分钟"),
+                    Localization.T("settings.bg_interval.5m", "5 分钟")
+                }, bgIdx, delegate(int idx) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BackgroundSeconds = idx == 0 ? 60 : idx == 1 ? 120 : 300; });
+                }), true));
 
             int estModeIdx = String.Equals(AudioBindings.NormalizeBatteryEstimateMode(pref.BatteryEstimateMode), BatteryEstimate.ModeActive, StringComparison.Ordinal) ? 1 : 0;
-            var estModeSeg = CreateSegmentedChoices(new[] { "按日均习惯", "按连续使用" }, estModeIdx, delegate(int idx) {
+            var estModeSeg = CreateSegmentedChoices(new[] {
+                Localization.T("settings.estimate.daily", "按日均习惯"),
+                Localization.T("settings.estimate.active", "按连续使用")
+            }, estModeIdx, delegate(int idx) {
                 string nextMode = idx == 1 ? BatteryEstimate.ModeActive : BatteryEstimate.ModeDaily;
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatteryEstimateMode = nextMode; });
                 ShowNotice(nextMode == BatteryEstimate.ModeDaily
@@ -8199,7 +8296,10 @@ namespace AtkBatteryTray {
                     : "已切换为按活跃耗电速率预估连续使用时长");
             });
             estModeSeg.Name = "BatteryEstimateModeSegments";
-            var estModeRow = CreateSettingRow("续航预估方式", "按近 7 天日均耗电与使用时长估算还能用几天，或切换为按连续使用时长估算", estModeSeg, true);
+            var estModeRow = CreateSettingRow(
+                Localization.T("settings.estimate.title", "续航预估方式"),
+                Localization.T("settings.estimate.desc", "按近 7 天日均耗电与使用时长估算还能用几天，或切换为按连续使用时长估算"),
+                estModeSeg, true);
             estModeRow.Name = "BatteryEstimateModeRow";
             genRows.Add(estModeRow);
 
@@ -8207,12 +8307,18 @@ namespace AtkBatteryTray {
             rememberToggle.Toggled += delegate {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.RememberReadings = rememberToggle.Checked; });
             };
-            genRows.Add(CreateSettingRow("跨重启保留读数", "关闭保留不删除已有历史，需通过下方按钮单独清除", rememberToggle, true));
+            genRows.Add(CreateSettingRow(
+                Localization.T("settings.remember.title", "跨重启保留读数"),
+                Localization.T("settings.remember.desc", "关闭保留不删除已有历史，需通过下方按钮单独清除"),
+                rememberToggle, true));
 
-            genRows.Add(CreateSettingRow("清除历史读数", "清空本地缓存的上次电量记录", CreateActionButton("清除", delegate {
-                owner.ClearReadingHistory();
-                ShowNotice("正在清除历史读数…");
-            }), true));
+            genRows.Add(CreateSettingRow(
+                Localization.T("settings.clear_history.title", "清除历史读数"),
+                Localization.T("settings.clear_history.desc", "清空本地缓存的上次电量记录"),
+                CreateActionButton(Localization.T("settings.clear_history.btn", "清除"), delegate {
+                    owner.ClearReadingHistory();
+                    ShowNotice("正在清除历史读数…");
+                }), true));
             for (int i = genRows.Count - 1; i >= 0; i--) generalCard.Controls.Add(genRows[i]);
 
             // Group 2: Audio & Volume Mixer
@@ -8220,11 +8326,14 @@ namespace AtkBatteryTray {
             audioCard.Dock = DockStyle.Top;
             audioCard.Name = "AudioBindingsCard";
             var audioRows = new List<Control>();
-            var openMixerBtn = CreateActionButton("打开混音器", delegate {
+            var openMixerBtn = CreateActionButton(Localization.T("settings.audio.mixer_btn", "打开混音器"), delegate {
                 owner.ShowVolumeMixerFromWidget();
             });
             openMixerBtn.Name = "AudioOpenVolumeMixerButton";
-            var openMixerRow = CreateSettingRow("应用音量混音器", "单独调节或静音当前输出设备上正在发声的应用", openMixerBtn, false);
+            var openMixerRow = CreateSettingRow(
+                Localization.T("settings.audio.mixer_title", "应用音量混音器"),
+                Localization.T("settings.audio.mixer_desc", "单独调节或静音当前输出设备上正在发声的应用"),
+                openMixerBtn, false);
             openMixerRow.Name = "AudioVolumeMixerRow";
             audioRows.Add(openMixerRow);
 
@@ -8509,14 +8618,18 @@ namespace AtkBatteryTray {
             string updateSub = "当前版本 " + AppRuntime.Version + " · " + owner.UpdateStatus +
                 (!String.IsNullOrEmpty(owner.UpdateFailure) ? "（上次失败：" + owner.UpdateFailure + "）" : "") +
                 (offerCloudMirrors ? " · 可直接点击「网盘下载」获取" : "");
-            var checkUpdateBtn = CreateActionButton(owner.UpdateAvailable ? "查看新版本" : "检查更新", delegate {
-                if (owner.UpdateAvailable) {
-                    owner.OpenUpdate();
-                } else {
-                    owner.CheckUpdates();
-                    ShowNotice("正在检查软件更新…");
-                }
-            }, false, owner.UpdateAvailable);
+            var checkUpdateBtn = CreateActionButton(
+                owner.UpdateAvailable
+                    ? Localization.T("settings.update.view_new_btn", "查看新版本")
+                    : Localization.T("settings.update.check_btn", "检查更新"),
+                delegate {
+                    if (owner.UpdateAvailable) {
+                        owner.OpenUpdate();
+                    } else {
+                        owner.CheckUpdates();
+                        ShowNotice(Localization.T("settings.update.checking_notice", "正在检查软件更新…"));
+                    }
+                }, false, owner.UpdateAvailable);
             checkUpdateBtn.Name = "CheckUpdatesButton";
             Control updateRightCtrl = checkUpdateBtn;
             if (offerCloudMirrors) {
@@ -8548,22 +8661,28 @@ namespace AtkBatteryTray {
                 updateActions.Controls.Add(checkUpdateBtn);
                 updateRightCtrl = updateActions;
             }
-            var updateStatusRow = CreateSettingRow("软件版本与更新", updateSub, updateRightCtrl, false);
+            var updateStatusRow = CreateSettingRow(Localization.T("settings.update.status_title", "软件版本与更新"), updateSub, updateRightCtrl, false);
             updateStatusRow.Name = "SoftwareUpdateStatusRow";
             extRows.Add(updateStatusRow);
 
             var autoUpdate = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.AutoCheckUpdates };
             autoUpdate.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoCheckUpdates = autoUpdate.Checked; }); };
-            extRows.Add(CreateSettingRow("自动检查更新", "定期检查 GitHub 签名版本更新", autoUpdate, true));
+            extRows.Add(CreateSettingRow(
+                Localization.T("settings.update.auto_title", "自动检查更新"),
+                Localization.T("settings.update.auto_desc", "定期检查 GitHub 签名版本更新"),
+                autoUpdate, true));
 
             var badgeToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.ShowUpdateBadge };
             badgeToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.ShowUpdateBadge = badgeToggle.Checked; }); };
-            extRows.Add(CreateSettingRow("托盘图标显示更新角标", null, badgeToggle, true));
+            extRows.Add(CreateSettingRow(Localization.T("settings.update.badge_title", "托盘图标显示更新角标"), null, badgeToggle, true));
 
             var betaToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.IncludeBetaUpdates };
             betaToggle.Name = "IncludeBetaUpdatesToggle";
             betaToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.IncludeBetaUpdates = betaToggle.Checked; }); };
-            var betaRow = CreateSettingRow("包含测试版更新", "开启后「检查更新」会包含 1.4 测试版（Beta）新设备与功能更新", betaToggle, true);
+            var betaRow = CreateSettingRow(
+                Localization.T("settings.update.beta_title", "包含测试版更新"),
+                Localization.T("settings.update.beta_desc", "开启后「检查更新」会包含 1.4 测试版（Beta）新设备与功能更新"),
+                betaToggle, true);
             betaRow.Name = "IncludeBetaUpdatesRow";
             extRows.Add(betaRow);
 
@@ -8577,7 +8696,7 @@ namespace AtkBatteryTray {
                     ? "当前：" + currentInstallDir + "（自动更新默认沿用此目录）"
                     : "当前：" + currentInstallDir + "（绿色模式 · 自动更新将打开发布页）";
             var installBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
-            var openDirBtn = CreateActionButton("打开目录", delegate {
+            var openDirBtn = CreateActionButton(Localization.T("settings.install.open_btn", "打开目录"), delegate {
                 try {
                     if (!String.IsNullOrWhiteSpace(currentInstallDir) && Directory.Exists(currentInstallDir)) {
                         System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(currentInstallDir) { UseShellExecute = true });
@@ -8592,7 +8711,7 @@ namespace AtkBatteryTray {
             openDirBtn.Margin = Sp(0, 0, 8, 0);
             installBtns.Controls.Add(openDirBtn);
             if (stableInstall) {
-                var changeDirBtn = CreateActionButton("更改目录", delegate {
+                var changeDirBtn = CreateActionButton(Localization.T("settings.install.change_btn", "更改目录"), delegate {
                     string initial = hasPendingMigration ? pendingInstallDir : currentInstallDir;
                     string chosen = null;
                     if (BrowseInstallDirectory != null) {
@@ -8618,7 +8737,7 @@ namespace AtkBatteryTray {
                 changeDirBtn.Margin = Sp(0, 0, hasPendingMigration ? 8 : 0, 0);
                 installBtns.Controls.Add(changeDirBtn);
                 if (hasPendingMigration) {
-                    var resetDirBtn = CreateActionButton("恢复当前", delegate {
+                    var resetDirBtn = CreateActionButton(Localization.T("settings.install.reset_btn", "恢复当前"), delegate {
                         UpdatePreference(delegate(AudioBindings p) { p.UpdateInstallDirectory = null; });
                         ShowNotice("已取消迁移，将继续沿用当前安装目录");
                     });
@@ -8630,7 +8749,7 @@ namespace AtkBatteryTray {
             installBtns.PerformLayout();
             var prefSize = installBtns.GetPreferredSize(Size.Empty);
             installBtns.Size = new Size(Math.Max(S(100), prefSize.Width + S(4)), Math.Max(S(ControlCenterTokens.ButtonHeight), prefSize.Height));
-            var installRow = CreateSettingRow("安装位置", installSubtitle, installBtns, true, true);
+            var installRow = CreateSettingRow(Localization.T("settings.install.title", "安装位置"), installSubtitle, installBtns, true, true);
             installRow.Name = "InstallLocationSettingRow";
             string tipText = hasPendingMigration
                 ? "当前安装目录：" + currentInstallDir + "\r\n下次自动更新迁移目标：" + pendingInstallDir
@@ -8643,39 +8762,42 @@ namespace AtkBatteryTray {
 
             var replyToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.CheckFeedbackReplies };
             replyToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.CheckFeedbackReplies = replyToggle.Checked; }); };
-            extRows.Add(CreateSettingRow("自动检查反馈回复", null, replyToggle, true));
+            extRows.Add(CreateSettingRow(Localization.T("settings.feedback_replies.title", "自动检查反馈回复"), null, replyToggle, true));
 
             var apiToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.LocalApi != null && pref.LocalApi.Enabled };
             apiToggle.Toggled += delegate { UpdatePreference(delegate(AudioBindings p) { p.LocalApi.Enabled = apiToggle.Checked; }); };
             string apiSub = owner.LocalApiRunning
                 ? "已监听 127.0.0.1:" + owner.LocalApiPort + "（仅本机只读 JSON-RPC 2.0 / SSE，凭据仅当前用户可读）"
-                : !String.IsNullOrEmpty(owner.LocalApiError) ? "启动失败：" + owner.LocalApiError : "默认关闭 · 开启后供 MyDockFinder / Rainmeter / OBS 等读取电量";
-            extRows.Add(CreateSettingRow("本机只读开放接口（JSON-RPC 2.0）", apiSub, apiToggle, true));
+                : !String.IsNullOrEmpty(owner.LocalApiError) ? "启动失败：" + owner.LocalApiError : Localization.T("settings.local_api.desc_off", "默认关闭 · 开启后供 MyDockFinder / Rainmeter / OBS 等读取电量");
+            extRows.Add(CreateSettingRow(Localization.T("settings.local_api.title", "本机只读开放接口（JSON-RPC 2.0）"), apiSub, apiToggle, true));
 
             if (owner.LocalApiRunning) {
-                extRows.Add(CreateSettingRow("接口连接信息", "凭据文件仅当前 Windows 用户可读，不含写入权限", CreateActionButton("复制文件路径", delegate {
-                    copyText(owner.LocalApiSessionPath);
-                    ShowNotice("已复制 api-session.json 路径（令牌请从受保护文件读取）");
-                }), true));
+                extRows.Add(CreateSettingRow(
+                    Localization.T("settings.local_api.info_title", "接口连接信息"),
+                    Localization.T("settings.local_api.info_desc", "凭据文件仅当前 Windows 用户可读，不含写入权限"),
+                    CreateActionButton(Localization.T("settings.local_api.copy_path_btn", "复制文件路径"), delegate {
+                        copyText(owner.LocalApiSessionPath);
+                        ShowNotice("已复制 api-session.json 路径（令牌请从受保护文件读取）");
+                    }), true));
             }
 
             bool skinRunningLink = SkinPluginLauncher.IsRunning();
-            var openPluginsBtn = CreateActionButton("前往管理", delegate {
+            var openPluginsBtn = CreateActionButton(Localization.T("settings.plugins_link.open_btn", "前往管理"), delegate {
                 SelectPage(ControlCenterPage.DesktopPlugins);
             });
             openPluginsBtn.Name = "SettingsOpenDesktopPluginsButton";
             string pluginsLinkSub = skinRunningLink
                 ? "运行中 · 前往左侧「桌面插件」专页切换 10 套皮肤或调节穿透与透明度"
                 : "已独立为左侧「桌面插件」专页，支持 6 套桌面卡片与 4 套经典紧凑皮肤";
-            var pluginsLinkRow = CreateSettingRow("常驻桌面插件（透明 JSON 皮肤）", pluginsLinkSub, openPluginsBtn, true);
+            var pluginsLinkRow = CreateSettingRow(Localization.T("settings.plugins_link.title", "常驻桌面插件（透明 JSON 皮肤）"), pluginsLinkSub, openPluginsBtn, true);
             pluginsLinkRow.Name = "SettingsDesktopPluginsLinkRow";
             extRows.Add(pluginsLinkRow);
 
             for (int i = extRows.Count - 1; i >= 0; i--) extCard.Controls.Add(extRows[i]);
 
-            var h1 = CreateSectionHeading("设备与后台同步", 2);
-            var hAudio = CreateSectionHeading("音源与麦克风绑定", 16);
-            var h2 = CreateSectionHeading("更新与开放接口", 16);
+            var h1 = CreateSectionHeading(Localization.T("settings.section.general", "设备与后台同步"), 2);
+            var hAudio = CreateSectionHeading(Localization.T("settings.section.audio", "音源与麦克风绑定"), 16);
+            var h2 = CreateSectionHeading(Localization.T("settings.section.updates_api", "更新与开放接口"), 16);
 
             // DockStyle.Top stacks bottom-to-top in child order
             root.Controls.Add(extCard);

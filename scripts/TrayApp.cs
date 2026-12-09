@@ -1713,10 +1713,10 @@ namespace AtkBatteryTray {
             else if(genericWorker!=null&&familyMemoryStore!=null)genericWorker.UseFamilyMemory(familyMemory);
             var unused=dispatch.Handle;
             var menu=new ContextMenuStrip();
-            var detail=new ToolStripMenuItem("设备电量与音频");detail.Click+=delegate {ShowDetails();};menu.Items.Add(detail);
-            var volumeMixerItem=new ToolStripMenuItem("应用音量混音器"){Name="TrayVolumeMixerMenuItem"};volumeMixerItem.Click+=delegate {ShowVolumeMixerFromWidget();};menu.Items.Add(volumeMixerItem);
-            var controlCenterItem=new ToolStripMenuItem("控制中心");controlCenterItem.Click+=delegate {ShowControlCenter();};menu.Items.Add(controlCenterItem);
-            var unlockWidgetItem=new ToolStripMenuItem("解锁桌面小组件（关闭穿透）"){Visible=false};
+            var detail=new ToolStripMenuItem(Localization.T("tray.detail","设备电量与音频"));detail.Click+=delegate {ShowDetails();};menu.Items.Add(detail);
+            var volumeMixerItem=new ToolStripMenuItem(Localization.T("tray.volume_mixer","应用音量混音器")){Name="TrayVolumeMixerMenuItem"};volumeMixerItem.Click+=delegate {ShowVolumeMixerFromWidget();};menu.Items.Add(volumeMixerItem);
+            var controlCenterItem=new ToolStripMenuItem(Localization.T("tray.control_center","控制中心"));controlCenterItem.Click+=delegate {ShowControlCenter();};menu.Items.Add(controlCenterItem);
+            var unlockWidgetItem=new ToolStripMenuItem(Localization.T("tray.unlock_widget","解锁桌面小组件（关闭穿透）")){Visible=false};
             unlockWidgetItem.Click+=delegate {
                 var p=DeviceSettings.Current;
                 if(p.DesktopWidget!=null&&p.DesktopWidget.ClickThrough){
@@ -1725,19 +1725,35 @@ namespace AtkBatteryTray {
                 }
             };
             menu.Items.Add(unlockWidgetItem);
-            var rescueSkinPluginItem=new ToolStripMenuItem("归位并解锁桌面插件"){Visible=false};
+            var rescueSkinPluginItem=new ToolStripMenuItem(Localization.T("tray.rescue_skin","归位并解锁桌面插件")){Visible=false};
             rescueSkinPluginItem.Click+=delegate {if(SkinPluginLauncher.IsRunning())SkinPluginLauncher.SendRescue();};
             menu.Items.Add(rescueSkinPluginItem);
-            menu.Opening+=delegate {var dw=DeviceSettings.Current.DesktopWidget;unlockWidgetItem.Visible=dw!=null&&dw.Enabled&&dw.ClickThrough;rescueSkinPluginItem.Visible=SkinPluginLauncher.IsRunning();};
-            var update=new ToolStripMenuItem("\u5237\u65b0");update.Click+=delegate {RefreshBattery();};menu.Items.Add(update);
-            menu.Items.Add(audioSettingsMenu);menu.Opening+=delegate {BuildAudioSettingsMenu();};
-            var settingsItem=new ToolStripMenuItem("设置");settingsItem.Click+=delegate {ShowSettings();};menu.Items.Add(settingsItem);
-            var checkUpdates=new ToolStripMenuItem("检查更新");checkUpdates.Click+=delegate{if(UpdateAvailable)OpenUpdate();else CheckUpdates();};menu.Items.Add(checkUpdates);
-            menu.Opening+=delegate{checkUpdates.Text=UpdateAvailable?"查看新版本 "+updates.Version:"检查更新";};
-            var myFeedback=new ToolStripMenuItem("我的反馈");myFeedback.Click+=delegate{OpenMyFeedback();};menu.Items.Add(myFeedback);
-            menu.Opening+=delegate{myFeedback.Text=FeedbackReplies.Store.MenuText;};
+            var update=new ToolStripMenuItem(Localization.T("tray.refresh","刷新"));update.Click+=delegate {RefreshBattery();};menu.Items.Add(update);
+            audioSettingsMenu.Text=Localization.T("tray.audio_settings","音源设置");
+            menu.Items.Add(audioSettingsMenu);
+            var settingsItem=new ToolStripMenuItem(Localization.T("tray.settings","设置"));settingsItem.Click+=delegate {ShowSettings();};menu.Items.Add(settingsItem);
+            var checkUpdates=new ToolStripMenuItem(Localization.T("tray.check_updates","检查更新"));checkUpdates.Click+=delegate{if(UpdateAvailable)OpenUpdate();else CheckUpdates();};menu.Items.Add(checkUpdates);
+            var myFeedback=new ToolStripMenuItem(Localization.T("tray.my_feedback","我的反馈"));myFeedback.Click+=delegate{OpenMyFeedback();};menu.Items.Add(myFeedback);
             menu.Items.Add(new ToolStripSeparator());
-            var exit=new ToolStripMenuItem("\u9000\u51fa");exit.Click+=delegate {ExitThread();};menu.Items.Add(exit);
+            var exit=new ToolStripMenuItem(Localization.T("tray.exit","退出"));exit.Click+=delegate {ExitThread();};menu.Items.Add(exit);
+            menu.Opening+=delegate {
+                detail.Text=Localization.T("tray.detail","设备电量与音频");
+                volumeMixerItem.Text=Localization.T("tray.volume_mixer","应用音量混音器");
+                controlCenterItem.Text=Localization.T("tray.control_center","控制中心");
+                unlockWidgetItem.Text=Localization.T("tray.unlock_widget","解锁桌面小组件（关闭穿透）");
+                rescueSkinPluginItem.Text=Localization.T("tray.rescue_skin","归位并解锁桌面插件");
+                update.Text=Localization.T("tray.refresh","刷新");
+                audioSettingsMenu.Text=Localization.T("tray.audio_settings","音源设置");
+                settingsItem.Text=Localization.T("tray.settings","设置");
+                checkUpdates.Text=UpdateAvailable?Localization.Format("tray.view_update","查看新版本 {0}",updates.Version):Localization.T("tray.check_updates","检查更新");
+                int unread=FeedbackReplies!=null&&FeedbackReplies.Store!=null?FeedbackReplies.Store.Unread:0;
+                myFeedback.Text=unread>0?Localization.Format("tray.my_feedback_unread","我的反馈（{0}）",unread):Localization.T("tray.my_feedback","我的反馈");
+                exit.Text=Localization.T("tray.exit","退出");
+                var dw=DeviceSettings.Current.DesktopWidget;
+                unlockWidgetItem.Visible=dw!=null&&dw.Enabled&&dw.ClickThrough;
+                rescueSkinPluginItem.Visible=SkinPluginLauncher.IsRunning();
+                BuildAudioSettingsMenu();
+            };
             ThemedContextMenu.Apply(menu);
             ConfigureTrayIcon(tray,menu);
             trayIcons=new TrayIconSet(new NativeTrayIcon(tray,diagnostics),delegate(string id){var extra=new NotifyIcon();ConfigureTrayIcon(extra,menu);return new NativeTrayIcon(extra,diagnostics);});
