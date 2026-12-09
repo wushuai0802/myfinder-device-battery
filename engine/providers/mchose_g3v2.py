@@ -71,12 +71,13 @@ class MchoseG3V2Provider(BatteryHidProvider):
 
     def _read_frame(self, dev, header, deadline, label):
         skipped = 0
+        max_timeout_ms = max(1, int(round(self._deadline_seconds * 1000)))
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self._diag.append(label + ' deadline expired; connection unknown')
                 return None
-            raw = dev.read(self._payload_bytes, max(1, int(math.ceil(remaining * 1000))))
+            raw = dev.read(self._payload_bytes, max(1, min(max_timeout_ms, int(math.ceil(remaining * 1000)))))
             if not raw:
                 self._diag.append(label + ' no reply; connection unknown')
                 return None
