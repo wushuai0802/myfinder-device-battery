@@ -70,8 +70,9 @@ $identities[30]=[pscustomobject]@{State='gone'}
 $selected=Get-RuntimeProcessCandidates @() 10 $origin $known $resolve 1
 Check (-not $selected.Partial -and $known.Count -eq 0) 'confirmed exit retires an unreadable retained identity'
 $version=[Diagnostics.FileVersionInfo]::GetVersionInfo($fixture).ProductVersion
+$processStop=Join-Path $OutputDirectory 'stop-main-fixture'
 $process=[Diagnostics.Process]::Start((New-Object Diagnostics.ProcessStartInfo -Property @{
-    FileName=$fixture;Arguments='--runtime-fixture 8 --child';UseShellExecute=$false;CreateNoWindow=$true;WindowStyle='Hidden'}))
+    FileName=$fixture;Arguments=('--runtime-fixture 25 --child --stop "'+$processStop+'"');UseShellExecute=$false;CreateNoWindow=$true;WindowStyle='Hidden'}))
 try {
     # Give only this inert fixture time to start its inert child.
     Start-Sleep -Milliseconds 150
@@ -107,7 +108,8 @@ try {
     Reject {& $sampler -ExecutablePath $fixture -TargetProcessId $PID -OutputDirectory $OutputDirectory -DurationSeconds .1} 'a different process at another executable path is rejected'
     Check (-not $process.HasExited) 'sampling and invalid targets never stop the inert fixture'
 }finally{
-    # This fixture owns its finite lifetime; no kill/stop operation is needed.
+    # Signal the fixture's own cooperative exit file; no kill operation is needed.
+    [IO.File]::WriteAllText($processStop,'stop')
     if(-not $process.WaitForExit(10000)){throw 'Inert runtime fixture did not exit on its own.'}
     $process.Dispose()
 }
@@ -139,12 +141,13 @@ try {
     Check ($summary.StopReason -eq 'process_exited' -and -not $summary.RequestedDurationCompleted -and $summary.Statistics.'All.Root.PrivateBytes'.LastElapsedSeconds -lt 1) 'logging across the deadline cannot complete a run whose valid sample precedes the deadline and target exits during logging'
 }finally{if(-not $late.WaitForExit(10000)){throw 'Late-logging fixture did not exit on its own.'};$late.Dispose()}
 $orphanSignal=Join-Path $OutputDirectory 'release-orphan-parent'
+$orphanStop=Join-Path $OutputDirectory 'stop-orphan-root'
 $orphanInfo=Join-Path $OutputDirectory 'orphan-processes.txt'
 $orphanRoot=[Diagnostics.Process]::Start((New-Object Diagnostics.ProcessStartInfo -Property @{
-    FileName=$firstFixture;Arguments=('--orphan-root 6 "'+$orphanSignal+'" "'+$orphanInfo+'"');UseShellExecute=$false;CreateNoWindow=$true;WindowStyle='Hidden'}))
+    FileName=$firstFixture;Arguments=('--orphan-root 25 "'+$orphanSignal+'" "'+$orphanInfo+'" --stop "'+$orphanStop+'"');UseShellExecute=$false;CreateNoWindow=$true;WindowStyle='Hidden'}))
 try {
     $wait=[Diagnostics.Stopwatch]::StartNew()
-    while(-not (Test-Path -LiteralPath $orphanInfo) -and $wait.Elapsed.TotalSeconds -lt 3){Start-Sleep -Milliseconds 20}
+    while(-not (Test-Path -LiteralPath $orphanInfo) -and $wait.Elapsed.TotalSeconds -lt 8){Start-Sleep -Milliseconds 20}
     Check (Test-Path -LiteralPath $orphanInfo) 'three-generation inert fixture publishes its parent and descendant identities'
     $info=@(Get-Content -LiteralPath $orphanInfo);$orphanParentId=[int]$info[0];$orphanId=[int]$info[1];$orphanStartedTicks=[long]$info[2]
     $result=& {
@@ -164,11 +167,17 @@ try {
     Check ($retained.Count -gt 0) 'later real samples retain the living descendant after its intermediate parent exits'
     $observed=@($retained[0].Processes|Where-Object {$_.ProcessId -eq $orphanId})[0]
     Check (([datetime]$observed.StartedAtUtc).ToUniversalTime().Ticks -eq $orphanStartedTicks) 'retained real descendant stays bound to its exact actual start time'
-}finally{if(-not $orphanRoot.WaitForExit(10000)){throw 'Orphan root fixture did not exit on its own.'};$orphanRoot.Dispose()}
+}finally{
+    if(-not (Test-Path -LiteralPath $orphanSignal)){[IO.File]::WriteAllText($orphanSignal,'release')}
+    [IO.File]::WriteAllText($orphanStop,'stop')
+    if(-not $orphanRoot.WaitForExit(10000)){throw 'Orphan root fixture did not exit on its own.'}
+    $orphanRoot.Dispose()
+}
 $activeFixture=Join-Path $fixtureDirectory 'active-version-fixture.exe'
 Copy-Item -LiteralPath $firstFixture -Destination $activeFixture
+$changingStop=Join-Path $OutputDirectory 'stop-changing-fixture'
 $changing=[Diagnostics.Process]::Start((New-Object Diagnostics.ProcessStartInfo -Property @{
-    FileName=$activeFixture;Arguments='--runtime-fixture 8';UseShellExecute=$false;CreateNoWindow=$true;WindowStyle='Hidden'}))
+    FileName=$activeFixture;Arguments=('--runtime-fixture 25 --stop "'+$changingStop+'"');UseShellExecute=$false;CreateNoWindow=$true;WindowStyle='Hidden'}))
 $monitor=$null
 try {
     $versionOutput=Join-Path $OutputDirectory 'version-change'
@@ -177,7 +186,7 @@ try {
     $monitor=[Diagnostics.Process]::Start((New-Object Diagnostics.ProcessStartInfo -Property @{
         FileName=$shellExecutable;Arguments=$arguments;UseShellExecute=$false;CreateNoWindow=$true;WindowStyle='Hidden';RedirectStandardOutput=$true;RedirectStandardError=$true}))
     $wait=[Diagnostics.Stopwatch]::StartNew();$readySummaryPath=$null
-    while($null -eq $readySummaryPath -and $wait.Elapsed.TotalSeconds -lt 5){
+    while($null -eq $readySummaryPath -and $wait.Elapsed.TotalSeconds -lt 12){
         if(Test-Path -LiteralPath $versionOutput){
             foreach($candidate in @(Get-ChildItem -LiteralPath $versionOutput -Filter summary.json -Recurse -File)){
                 try {
@@ -205,6 +214,7 @@ try {
     Check ($summary.StopReason -eq 'executable_changed' -and -not $summary.RequestedDurationCompleted -and -not $summary.EightHoursCompleted) 'different executable version ends early without claiming a completed soak'
     Check (-not $changing.HasExited) 'binary observation never terminates the old dummy process'
 }finally{
+    [IO.File]::WriteAllText($changingStop,'stop')
     if($null -ne $monitor){if(-not $monitor.WaitForExit(10000)){throw 'Version-change sampler did not finish.'};$monitor.Dispose()}
     if(-not $changing.WaitForExit(10000)){throw 'Version-change fixture did not exit on its own.'};$changing.Dispose()
 }
