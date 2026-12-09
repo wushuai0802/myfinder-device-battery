@@ -36,10 +36,13 @@ from providers.base import DeviceStatus, Provider
 VID = 0x7768
 WIRELESS_PID = 0x642C
 WIRED_PID = 0x6D2C
+AJ159_PID = 0x6426
+AJ159_PRODUCT = "AJAZZ NearLink"
 NAME = "Inphic IN9 SLE"
 PIDS = {
     WIRELESS_PID: NAME,
     WIRED_PID: NAME,
+    AJ159_PID: "AJAZZ AJ159 NearLink",
 }
 COLLECTION = (0xFFB2, 0x0001)
 INTERFACE_NUMBER = 1
@@ -52,11 +55,11 @@ DRAIN_BUDGET_MS = 500
 MAX_DRAIN = 64
 
 _PARENT_RE = re.compile(
-    r"pnp:usb\\vid_7768&pid_(?:642c|6d2c)(?:&rev_[0-9a-f]{4})?\\[^\\\s]+",
+    r"pnp:usb\\vid_7768&pid_(?:6426|642c|6d2c)(?:&rev_[0-9a-f]{4})?\\[^\\\s]+",
     re.I,
 )
 _HARDWARE_RE = re.compile(
-    r"vid_7768&pid_(?:642c|6d2c)(?:&rev_[0-9a-f]{4})?&mi_01(?:&col[0-9a-f]{2})?",
+    r"vid_7768&pid_(?:6426|642c|6d2c)(?:&rev_[0-9a-f]{4})?&mi_01(?:&col[0-9a-f]{2})?",
     re.I,
 )
 
@@ -95,10 +98,11 @@ def _valid_path(path, pid):
 
 
 def matches_collection(info):
-    """Exact IN9 SLE MI_01 FFB2:0001 identity/interface/path gate."""
+    """Exact IN9 SLE / AJ159 NearLink MI_01 FFB2:0001 identity/interface/path gate."""
     pid = info.get("product_id")
     return (info.get("vendor_id") == VID
             and pid in PIDS
+            and (pid != AJ159_PID or info.get("product_string") == AJ159_PRODUCT)
             and (info.get("usage_page"), info.get("usage")) == COLLECTION
             and type(info.get("interface_number")) is int
             and info["interface_number"] == INTERFACE_NUMBER
@@ -323,7 +327,7 @@ class InphicProvider(Provider):
                 received = datetime.now(timezone.utc).isoformat(
                     timespec="milliseconds").replace("+00:00", "Z")
                 status = DeviceStatus(
-                    f"{self.name}:{physical}", NAME, level, False, True,
+                    f"{self.name}:{physical}", PIDS[info["product_id"]], level, False, True,
                     self.name, kind=self.kind, physical_id=physical, connection_known=True,
                     charging_known=False, verification_level=self.verification_level,
                     measured_at_utc=received, queried_at_utc=received, unconfirmed=True)

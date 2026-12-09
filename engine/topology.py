@@ -1391,7 +1391,7 @@ def discover(paths, excluded=(), *, full=False):
                     and any(in_sizes.get(rid) == 64 and out_sizes.get(rid) == 64 for rid in allowed_rids)
                 )
             if (caps_complete
-                    and attrs.vendor == 0x7768 and attrs.product in (0x642C, 0x6D2C)
+                    and attrs.vendor == 0x7768 and attrs.product in (0x6426, 0x642C, 0x6D2C)
                     and (caps.page, caps.usage) == (0xFFB2, 0x0001)
                     and info.get("interface_number") == 1):
                 from battery_hid import byte_report_sizes

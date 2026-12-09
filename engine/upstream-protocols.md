@@ -5701,3 +5701,19 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - `#2324`: `BEITONG T9` (`20BC:5073`, Zeus 2 Elite) exposes `FF00:0003` Report ID `0x05` (not `betop.py` Report `0x02` cmd `0x15`); tracked pending driver/capture analysis.
   - `#2334`: `Delux M900 Pro` (`1D57:FA65 "2.4G 8K HS Receiver"`, `ver=0016`) truncated `declared=out:none,in:00/5,...`; tracked pending full descriptor capture.
   - `#2337`: user confirmed fixed in `1.4.3-beta.5` (`MCHOSE G87 V2`); `#2338`: `xiberia: vendor app running`; `#2341` / `#2325`: UI/autostart scope.
+
+## 2026-12-09 Morning Triage Wave 1 (#2346-#2378)
+
+- **User Hardware Verifications (`v1.4.3-beta.6`, stay Grade C)**:
+  - **AULA G9 (`38A6:0030`, `#2368`)**: User hardware verification confirmed `80%` matches official driver with zero-write passive `aula_g9.json`.
+  - **AUSDOM G04 Pro (`363C:FF9B`, `#2367`)**: User hardware verification confirmed `92%` matches official driver.
+- **AJAZZ AJ159 NearLink (`#2365`, `7768:6426` `"AJAZZ NearLink"`, `engine/providers/inphic.py` + `topology.py`, Grade C)**:
+  - Contributor hardware capture on `7768:6426 MI_01 Col02 FFB2:0001` (zero writes, 12s passive read) received 64-byte `06 FA 03 00 00 03 3C 00 ...` (`60%`, cable flag `0`), byte-for-byte identical to Inphic IN9 SLE (`7768:642C`/`6D2C`). Enrolled `0x6426: "AJAZZ AJ159 NearLink"` in `inphic.py` with exact `product_string == "AJAZZ NearLink"`, `MI_01 FFB2:0001` (any `ColNN`), and `Input 0x06 == 64B` descriptor proof; `charging_known = False`.
+- **SteelSeries Arctis Nova 7 WoW Edition (`#2374`, `1038:22AB`) & Rival 650 Wireless (`#2355`, `1038:1726`/`172B`, `engine/providers/steelseries.py`, Grade C)**:
+  - Cross-checked against `ferloom/Wireless-Device-Battery-Monitor` (`src/drivers/steelseries.rs`, GPL-3.0, protocol facts only) and live `#2374` (`1038:22AB MI_03 FFC0:0001` 65/65B) / `#2355` (`1038:1726 MI_00 FFC0:0001` 65/65B) descriptors. Added `0x22AB` (`parse_nova7`) to `MODELS` and `0x1726`/`0x172B` (`parse_rival3`, `00 AA 01`) to `MOUSE_MODELS`.
+- **XIBERIA K03S (`#2363`, `36F9:C009` `"XIBERIA K03S"`, `engine/families/builtin/xiberia_actions_4801.json` + `engine/families/__init__.py`, Grade C)**:
+  - Live `#2363` descriptor (`mfr="Actions"`, `FF90:0001 i:55=64/64`, companion `FF82:0001 i:41/o:41=64/64`) matches `xiberia_actions_4801.json` (`10D6:4801` / `36F9:F039`). Added device and `_RECEIVER_PARENTS` entry.
+- **Triaged Without Blind Writes (`#2346`–`#2378`)**:
+  - `#2358`/`#2359` (`089D:062F` llTECH `MI_02 FF02:0000` passive `D1 <00|01> 5D ...` without `CBMouse.exe` reference %; `30 02` echo matches asleep reply on `FF02:0000`): tracked pending reference % comparison against `CBMouse.exe` and awake-mouse test.
+  - `#2357` (`054C:0E53` Sony INZONE H9/H7 `COM7` `ERROR_SEM_TIMEOUT(121)` across all baudrates): tracked pending INZONE Hub USBPcap capture (device also exposes `MI_03` HID `FF00/FF01/FF03`).
+  - `#2376` (`372E:10F9` `"WU-mouse"` `eweadn_s9pro` unavailable on `beta.6`), `#2378` (`291D:385D MCHOSE S9 PRO` BLK P1 officially unsupported), `#2370` (Kaspersky AV false positive / DPI — UI/packaging scope), `#2348`/`#2349`/`#2360`/`#2375` (users on `1.4.2`, already covered in `1.4.3-beta.x`).
