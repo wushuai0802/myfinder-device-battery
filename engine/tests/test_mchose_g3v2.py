@@ -294,6 +294,16 @@ class MchoseG3V2Tests(unittest.TestCase):
         self.assertEqual(dev.write.call_args_list, [call(STATUS_REQUEST), call(BATTERY_REQUEST)])
         factory.assert_called_once_with()
 
+    def test_read_timeout_is_clamped_on_large_monotonic_clock(self):
+        # On long-uptime Windows hosts, (t + 0.55) - t rounds above 0.55 in float64
+        # (e.g. 0.5500000000029104 at t=100000.0), which must not ceil to 551 ms.
+        for now in (100000.0, 1000000.0, 2000000.125):
+            with self.subTest(now=now), \
+                 patch('providers.mchose_g3v2.time.monotonic', return_value=now):
+                cards, dev, _ = self._poll([status_frame(0), battery_frame(80, 0)])
+                self.assertEqual(len(cards), 1)
+                self._assert_reads(dev, 2)
+
 
 if __name__ == '__main__':
     unittest.main()
