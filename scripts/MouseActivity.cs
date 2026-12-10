@@ -158,7 +158,7 @@ namespace AtkBatteryTray {
         void ResolveQueued() {
             for(;;) {
                 HandleEntry entry;lock(gate){if(disposed||unresolved.Count==0){resolverRunning=false;return;}entry=unresolved.Dequeue();}
-                MouseActivitySource source=null;try{source=native.Resolve(entry.Handle);}catch(Exception){}
+                MouseActivitySource source=null;try{source=native.Resolve(entry.Handle);}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","resolve:"+ex.GetType().Name);}
                 if(source!=null)source=source.WithKind(entry.InputType==1?"keyboard":"mouse");
                 if(source==null)Interlocked.Increment(ref unresolvedSourceCount);else Interlocked.Increment(ref resolvedSourceCount);
                 Action notification=null;
@@ -186,8 +186,11 @@ namespace AtkBatteryTray {
         }
         internal void InvalidateTopology(){lock(gate){if(disposed)return;epoch++;handles.Clear();physical.Clear();unresolved.Clear();}}
         public void Dispose() {
-            lock(gate){if(disposed)return;disposed=true;epoch++;handles.Clear();physical.Clear();unresolved.Clear();}
-            try{if(registered){registered=false;native.Unregister();}}finally{try{if(window!=null){window.Close();window=null;}}finally{native.Dispose();}}
+            bool wasRegistered;ActivityWindow activeWindow;
+            lock(gate){if(disposed)return;disposed=true;epoch++;handles.Clear();physical.Clear();unresolved.Clear();wasRegistered=registered;registered=false;activeWindow=window;window=null;}
+            try{if(wasRegistered)native.Unregister();}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","unregister:"+ex.GetType().Name);}
+            try{if(activeWindow!=null)activeWindow.Close();}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","close_window:"+ex.GetType().Name);}
+            try{native.Dispose();}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","dispose_native:"+ex.GetType().Name);}
         }
     }
 
@@ -199,10 +202,12 @@ namespace AtkBatteryTray {
         [StructLayout(LayoutKind.Sequential)] struct DeviceInfo {internal int Size;internal Guid Guid;internal uint Instance;internal IntPtr Reserved;}
         static readonly object registrationGate=new object();static MouseActivityNative registrationOwner;
         static readonly uint HeaderSize=(uint)Marshal.SizeOf(typeof(RawHeader));
+        readonly object headerGate=new object();
         readonly bool includeKeyboard;
-        bool registeredKeyboard;
+        bool registeredKeyboard,disposed;
         IntPtr header=Marshal.AllocHGlobal((int)HeaderSize);
         internal MouseActivityNative(bool includeKeyboard=false){this.includeKeyboard=includeKeyboard;}
+        ~MouseActivityNative(){Dispose(false);}
         [DllImport("user32.dll",SetLastError=true)] static extern uint GetRawInputData(IntPtr input,uint command,IntPtr data,ref uint size,uint headerSize);
         [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern uint GetRawInputDeviceInfoW(IntPtr device,uint command,IntPtr data,ref uint size);
         [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern uint GetRawInputDeviceInfoW(IntPtr device,uint command,StringBuilder data,ref uint size);
@@ -218,7 +223,9 @@ namespace AtkBatteryTray {
         internal static Registration KeyboardRegistrationFor(IntPtr target,bool remove){return new Registration {UsagePage=1,Usage=6,Flags=remove?Remove:InputSink|DeviceNotify,Target=remove?IntPtr.Zero:target};}
         internal static Registration[] RegistrationsFor(IntPtr target,bool remove){return new[]{RegistrationFor(target,remove),KeyboardRegistrationFor(target,remove)};}
         public bool Register(IntPtr target) {
+            lock(headerGate){if(disposed)return false;}
             lock(registrationGate){
+                lock(headerGate){if(disposed)return false;}
                 if(registrationOwner!=null||target==IntPtr.Zero)return false;
                 uint sz=(uint)Marshal.SizeOf(typeof(Registration));
                 if(includeKeyboard&&RegisterRawInputDevices(RegistrationsFor(target,false),2,sz)){registeredKeyboard=true;registrationOwner=this;return true;}
@@ -236,10 +243,13 @@ namespace AtkBatteryTray {
             }
         }
         public bool ReadHeader(IntPtr input,out uint type,out IntPtr device) {
-            type=UInt32.MaxValue;device=IntPtr.Zero;if(header==IntPtr.Zero||input==IntPtr.Zero)return false;
-            uint size=HeaderSize;uint copied=GetRawInputData(input,HeaderCommand,header,ref size,HeaderSize);
-            if(copied!=HeaderSize||size<HeaderSize||(uint)Marshal.ReadInt32(header,4)<HeaderSize)return false;
-            type=(uint)Marshal.ReadInt32(header);device=Marshal.ReadIntPtr(header,8);return true;
+            type=UInt32.MaxValue;device=IntPtr.Zero;if(input==IntPtr.Zero)return false;
+            lock(headerGate){
+                if(disposed||header==IntPtr.Zero)return false;
+                uint size=HeaderSize;uint copied=GetRawInputData(input,HeaderCommand,header,ref size,HeaderSize);
+                if(copied!=HeaderSize||size<HeaderSize||(uint)Marshal.ReadInt32(header,4)<HeaderSize)return false;
+                type=(uint)Marshal.ReadInt32(header);device=Marshal.ReadIntPtr(header,8);return true;
+            }
         }
         public MouseActivitySource Resolve(IntPtr device) {
             if(device==IntPtr.Zero)return null;uint count=0;
@@ -269,6 +279,12 @@ namespace AtkBatteryTray {
                 }finally{Marshal.FreeHGlobal(detail);}
             }finally{SetupDiDestroyDeviceInfoList(set);}return null;
         }
-        public void Dispose(){Unregister();if(header!=IntPtr.Zero){Marshal.FreeHGlobal(header);header=IntPtr.Zero;}}
+        public void Dispose(){Dispose(true);GC.SuppressFinalize(this);}
+        void Dispose(bool disposing){
+            IntPtr toFree;
+            lock(headerGate){disposed=true;toFree=header;header=IntPtr.Zero;}
+            if(disposing)Unregister();
+            if(toFree!=IntPtr.Zero)Marshal.FreeHGlobal(toFree);
+        }
     }
 }

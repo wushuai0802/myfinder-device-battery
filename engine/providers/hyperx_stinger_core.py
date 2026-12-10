@@ -24,6 +24,7 @@ except ImportError:  # pragma: no cover
 
 from battery_hid import report_proof_summary
 from rate_gate import ReceiverRateGate
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -336,7 +337,7 @@ class HyperXStingerCoreProvider(Provider):
                 if cached is not None:
                     result.append(cached)
                 continue
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             fresh = None
             try:
                 dev.open_path(info["path"])

@@ -73,6 +73,7 @@ from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import hid
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -431,7 +432,7 @@ class SteelSeriesProvider(Provider):
         return mine[0]
 
     def _read(self, path: bytes) -> Optional[List[int]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -460,7 +461,7 @@ class SteelSeriesProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _read_mouse(self, path: bytes, parse=None, exchange=None) -> Optional[List[int]]:
@@ -475,7 +476,7 @@ class SteelSeriesProvider(Provider):
         refused. Up to three rounds are tried, as steel-mouse does.
         """
         request, echo = exchange or (MOUSE_REQUEST, MOUSE_ECHO)
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -515,7 +516,7 @@ class SteelSeriesProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def poll(self) -> List[DeviceStatus]:
@@ -558,7 +559,7 @@ class SteelSeriesProvider(Provider):
     def _run_exchange(self, path: bytes, exchange: Callable[[Ask], Reading]):
         """Open one collection and run an exchange on it.
         -> (reading, answered): answered is True if any request got an accepted reply."""
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -586,7 +587,7 @@ class SteelSeriesProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _poll_classic(self, infos: List[dict]) -> List[DeviceStatus]:

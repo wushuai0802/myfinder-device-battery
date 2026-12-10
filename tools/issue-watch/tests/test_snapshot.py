@@ -91,6 +91,37 @@ class SnapshotTests(unittest.TestCase):
             snapshot.write_outputs(Path(directory), [], [], [row], {})
             self.assertIn("ABCD:1234", (Path(directory) / "issues.csv").read_text(encoding="utf-8-sig"))
 
+    def test_rows_for_guards_null_state_bool_number_and_pull_requests(self):
+        issues = [
+            {"number": 10, "state": None, "title": "null state"},
+            {"number": True, "state": "open", "title": "bool number"},
+            {"number": 0, "state": "open", "title": "zero number"},
+            {"number": 11, "state": "open", "pull_request": {}, "title": "pr item"},
+            {"number": 12, "state": "open", "title": None, "body": None, "created_at": None},
+            "not-a-dict",
+        ]
+        comments = [
+            {"issue_url": None, "created_at": "2026-11-20T00:01:00Z"},
+            {"issue_url": "https://api.github.com/repos/o/r/issues/12", "id": 1,
+             "created_at": "2026-11-20T00:01:00Z", "author_association": "OWNER", "user": {"type": "User"}},
+            {"issue_url": "https://api.github.com/repos/o/r/issues/12", "id": 2,
+             "created_at": "2026-11-20T00:01:00Z", "user": {"type": "User"}},
+        ]
+        rows = snapshot.rows_for(issues, comments, set(), set(), set())
+        self.assertEqual([r["编号"] for r in rows], [12])
+        self.assertEqual(rows[0]["最后发言"], "用户")
+        self.assertEqual(rows[0]["标题"], "")
+
+    def test_summary_markdown_escapes_untrusted_device_names(self):
+        row = {"编号": 1, "日期": "", "版本": "", "类型": "", "分组": "C", "目标ID": "ABCD:1234",
+               "含型号门禁ID": "否", "最后发言": "用户", "最后发言时间": "", "标题": "测试",
+               "模板格式": False, "诊断名称": {(0xABCD, 0x1234): ["Bad|<b>Name</b>\nLine2"]}}
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot.write_outputs(Path(directory), [], [], [row], {})
+            md = (Path(directory) / "summary.md").read_text(encoding="utf-8")
+            self.assertIn(r"Bad\|&lt;b&gt;Name&lt;/b&gt; Line2", md)
+            self.assertNotIn("<b>Name</b>", md)
+
 
 if __name__ == "__main__":
     unittest.main()

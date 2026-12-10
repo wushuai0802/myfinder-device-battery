@@ -68,6 +68,25 @@ static class TrayGroupsTests {
         TrayConfiguration.Move(pref,"held",c.Id);rejected=false;try{TrayConfiguration.Move(pref,"held",a.Id);}catch(InvalidOperationException){rejected=true;}
         Check(rejected&&c.Members.Contains("held"),"a full target group cannot steal a device from its current group");
         rejected=false;try{TrayConfiguration.Remove(pref,TrayConfiguration.FirstId);}catch(InvalidOperationException){rejected=true;}Check(rejected,"the first group cannot be deleted");
+
+        // Null-safety and bidi sanitization guards
+        Check(TrayConfiguration.CleanName("A\u202EB\u2066C\u200F","fallback")=="ABC","CleanName strips Unicode bidi override/isolate characters");
+        Check(TrayConfiguration.CleanName("\u202E\u0001",null)=="","CleanName tolerates null fallback");
+        TrayConfiguration.Normalize(null);
+        TrayConfiguration.ReadFields(null,null);
+        var nullGroups=new AudioBindings {TrayGroups=null};
+        Check(TrayConfiguration.Find(null,"g2")==null&&TrayConfiguration.Find(nullGroups,"g2")==null,"Find handles null pref and null TrayGroups");
+        Check(TrayConfiguration.Owner(null,"mouse")==TrayConfiguration.FirstId&&TrayConfiguration.Owner(nullGroups,"mouse")==TrayConfiguration.FirstId,"Owner handles null pref and null TrayGroups");
+        var sparse=new AudioBindings {TrayGroups=new List<TrayGroup>{null,new TrayGroup {Id="g2",Name="G2",Members=null}}};
+        Check(TrayConfiguration.Find(sparse,"g2")!=null&&TrayConfiguration.Owner(sparse,"mouse")==TrayConfiguration.FirstId,"Find and Owner skip null group and null Members entries");
+        TrayConfiguration.Move(sparse,"mouse","g2");
+        Check(TrayConfiguration.Owner(sparse,"mouse")=="g2","Move initializes null Members list safely");
+        var addedToNull=TrayConfiguration.Add(nullGroups);
+        Check(addedToNull!=null&&nullGroups.TrayGroups.Count==1,"Add initializes null TrayGroups safely");
+        bool nullAdd=false;try{TrayConfiguration.Add(null);}catch(ArgumentNullException){nullAdd=true;}Check(nullAdd,"Add rejects null pref");
+        bool nullRename=false;try{TrayConfiguration.Rename(null,"g1","x");}catch(ArgumentNullException){nullRename=true;}Check(nullRename,"Rename rejects null pref");
+        bool nullMove=false;try{TrayConfiguration.Move(null,"mouse","g1");}catch(ArgumentNullException){nullMove=true;}Check(nullMove,"Move rejects null pref");
+        bool nullRemove=false;try{TrayConfiguration.Remove(null,"g2");}catch(ArgumentNullException){nullRemove=true;}Check(nullRemove,"Remove rejects null pref");
     }
     static WirelessCard Card(string id,string kind,int? percent,bool fresh=true){return new WirelessCard {Id=id,Name=id,Kind=kind,Battery=new BatteryView {Name=id,Percent=percent,Fresh=fresh},Device=new WirelessDevice {Id=id,Kind=kind,PhysicalId="physical-"+id,Online=true,ConnectionState="connected"}};}
     static void Selection(){
@@ -485,6 +504,39 @@ static class TrayGroupsTests {
         var safeTip=TraySelection.Present(new List<WirelessCard>{longCard},longCard,"十二字符的托盘分组名称测试");
         Check(safeTip.Tooltip.Length<=63&&safeTip.Tooltip.Contains("无线设备"),"blank device name falls back cleanly within 63-char tooltip limit");
     }
+    static void TrayIconsNullSafetyTooltipClampAndDispose(){
+        Check(TraySelection.Select(null,"auto",null,null,false,null)==null,"Select tolerates null candidates");
+        var primary=Card("mouse-1","mouse",72);primary.Name="Logitech Mouse";
+        var nullBattery=new WirelessCard {Id="kb-1",Name="Keyboard Without Battery",Kind="keyboard",Battery=null};
+        var nullCandidatesView=TraySelection.Present(null,primary);
+        Check(nullCandidatesView.Tooltip==primary.Battery.TooltipFor(primary.Name),"Present tolerates null candidates list");
+        var mixedView=TraySelection.Present(new List<WirelessCard>{null,primary,nullBattery},primary);
+        Check(mixedView.Tooltip.Length<=63&&mixedView.Tooltip.Contains("Logitech Mouse"),"Present skips null cards and falls back when a candidate has null Battery");
+        var nullSelectedBatteryView=TraySelection.Present(new List<WirelessCard>{nullBattery},nullBattery,"默认分组");
+        Check(nullSelectedBatteryView.Battery!=null&&nullSelectedBatteryView.Tooltip.Length<=63,"Present handles selected card with null Battery");
+        using(var notify=new NotifyIcon()){
+            var native=new NativeTrayIcon(notify,false);
+            string overlong=new String('A',61)+"😀😀😀";
+            Check(native.Update(new TrayView {Battery=new BatteryView {Name="M",Percent=55,Fresh=true},Tooltip=overlong,DeviceKind="mouse"},"number",true,16),"NativeTrayIcon updates cleanly with overlong surrogate tooltip");
+            Check(notify.Text.Length<=63,"NativeTrayIcon clamps NotifyIcon.Text to 63 chars");
+            for(int i=0;i<notify.Text.Length;i++)if(Char.IsHighSurrogate(notify.Text[i]))Check(i+1<notify.Text.Length&&Char.IsLowSurrogate(notify.Text[++i]),"NativeTrayIcon tooltip clamp preserves surrogate pairs");
+            Check(!native.Update(null,"number",true,16),"NativeTrayIcon ignores null view");
+            Check(native.Update(new TrayView {Battery=null,Tooltip=null,DeviceKind="device"},"number",true,16),"NativeTrayIcon tolerates null Battery and null Tooltip");
+            Check(notify.Text=="","null tooltip maps to empty NotifyIcon.Text");
+            native.Dispose();
+            native.Dispose();
+            native.SetUserVisible(false);
+            native.Recreate();
+            Check(!native.Update(new TrayView {Battery=new BatteryView {Name="M",Percent=90,Fresh=true},Tooltip="after dispose",DeviceKind="mouse"},"number",true,16),"disposed NativeTrayIcon is idempotent and ignores subsequent calls");
+        }
+        var first=new FakeIcon();int creations=0;
+        var icons=new TrayIconSet(first,delegate(string id){creations++;return new FakeIcon();});
+        icons.Sync(null);
+        icons.Sync(new[]{null,new TrayGroup {Id=""},new TrayGroup {Id="g2"},new TrayGroup {Id="g2"}});
+        Check(creations==1&&icons.For("g2")!=null,"TrayIconSet.Sync ignores null/empty/duplicate groups cleanly");
+        icons.Sync(null);
+        icons.Dispose();
+    }
     [STAThread] static int Main(string[] args){
         output=args.Length>0?args[0]:Path.GetDirectoryName(Application.ExecutablePath);
         var previous=DeviceSettings.Current;
@@ -494,6 +546,7 @@ static class TrayGroupsTests {
             Run("approximate tray badge omits tiny tilde prefix (#1139)",ApproximateTrayBadgePolish);
             Run("tray icon style options badge & minimal (#1184)",TrayIconStyleOptions);
             Run("device+number combo style and per-group tray styles (#1112)",DeviceNumberComboAndPerGroupStyles);
+            Run("tray icons null safety, tooltip clamp and dispose guards",TrayIconsNullSafetyTooltipClampAndDispose);
             foreach(int size in new[]{16,20,24,32}){int pixels=size;Run("battery bars at "+pixels+"px",delegate{BatteryBars(pixels);});}
             Console.WriteLine(checks+" checks, "+failures+" failures");return failures==0?0:1;
         }finally{VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}

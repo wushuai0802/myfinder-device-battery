@@ -23,9 +23,10 @@ namespace AtkBattery {
             if(String.IsNullOrWhiteSpace(id)||id.Length>64||id!=id.Trim())return false;
             foreach(char c in id)if(Char.IsControl(c))return false;return true;
         }
+        static bool IsBidiControl(char c){return (c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069')||c=='\u200E'||c=='\u200F';}
         internal static string CleanName(string name,string fallback){
-            var clean=new StringBuilder();foreach(char c in name??"")if(!Char.IsControl(c))clean.Append(c);
-            string value=clean.ToString().Trim();if(value.Length==0)return fallback;
+            var clean=new StringBuilder();foreach(char c in name??"")if(!Char.IsControl(c)&&!IsBidiControl(c))clean.Append(c);
+            string value=clean.ToString().Trim();if(value.Length==0)return fallback??"";
             if(value.Length>12)value=value.Substring(0,Char.IsHighSurrogate(value[11])?11:12);
             return value;
         }
@@ -59,6 +60,7 @@ namespace AtkBattery {
             return normalized==null?"跟随全局（"+TrayIconStyleLabel(globalStyle)+"）":TrayIconStyleLabel(normalized);
         }
         internal static void Normalize(AudioBindings pref){
+            if(pref==null)return;
             pref.TrayIconStyle=NormalizeTrayIconStyle(pref.TrayIconStyle);
             if(String.IsNullOrWhiteSpace(pref.PrimaryTrayGroupName))pref.PrimaryTrayGroupName=null;
             else {
@@ -83,7 +85,9 @@ namespace AtkBattery {
         // Parse only the new fields independently. A wrong JSON type inside one group
         // must not make DataContractJsonSerializer discard unrelated legacy settings.
         internal static void ReadFields(XmlElement root,AudioBindings pref){
+            if(pref==null)return;
             pref.TrayGroups=new List<TrayGroup>();
+            if(root==null){Normalize(pref);return;}
             var groups=root["TrayGroups"];
             if(groups!=null&&groups.GetAttribute("type")=="array")foreach(XmlNode node in groups.ChildNodes){
                 var item=node as XmlElement;if(item==null||item.GetAttribute("type")!="object")continue;
@@ -99,7 +103,10 @@ namespace AtkBattery {
             Normalize(pref);
         }
         static string ReadString(XmlElement node){return node!=null&&node.GetAttribute("type")=="string"?node.InnerText:null;}
-        internal static TrayGroup Find(AudioBindings pref,string id){return pref.TrayGroups.Find(delegate(TrayGroup group){return group.Id==id;});}
+        internal static TrayGroup Find(AudioBindings pref,string id){
+            if(pref==null||pref.TrayGroups==null||String.IsNullOrEmpty(id))return null;
+            return pref.TrayGroups.Find(delegate(TrayGroup group){return group!=null&&group.Id==id;});
+        }
         internal static string PrimaryName(AudioBindings pref){
             if(pref==null||String.IsNullOrWhiteSpace(pref.PrimaryTrayGroupName))return FirstName;
             return CleanName(pref.PrimaryTrayGroupName,FirstName);
@@ -108,14 +115,21 @@ namespace AtkBattery {
             if(id==FirstId)return PrimaryName(pref);
             var group=Find(pref,id);return group==null?PrimaryName(pref):group.Name;
         }
-        internal static string Owner(AudioBindings pref,string deviceId){foreach(var group in pref.TrayGroups)if(group.Members.Contains(deviceId))return group.Id;return FirstId;}
+        internal static string Owner(AudioBindings pref,string deviceId){
+            if(pref==null||pref.TrayGroups==null||String.IsNullOrEmpty(deviceId))return FirstId;
+            foreach(var group in pref.TrayGroups)if(group!=null&&group.Members!=null&&group.Members.Contains(deviceId))return group.Id;
+            return FirstId;
+        }
         internal static TrayGroup Add(AudioBindings pref){
+            if(pref==null)throw new ArgumentNullException("pref");
+            if(pref.TrayGroups==null)pref.TrayGroups=new List<TrayGroup>();
             if(pref.TrayGroups.Count>=3)throw new InvalidOperationException("最多显示 4 个托盘图标");
             int ordinal=pref.TrayGroups.Count+2;
-            if(pref.TrayGroups.Exists(delegate(TrayGroup item){return item.Name=="托盘图标 "+ordinal;})){ordinal=2;while(pref.TrayGroups.Exists(delegate(TrayGroup item){return item.Name=="托盘图标 "+ordinal;}))ordinal++;}
+            if(pref.TrayGroups.Exists(delegate(TrayGroup item){return item!=null&&item.Name=="托盘图标 "+ordinal;})){ordinal=2;while(pref.TrayGroups.Exists(delegate(TrayGroup item){return item!=null&&item.Name=="托盘图标 "+ordinal;}))ordinal++;}
             var group=new TrayGroup {Id="g"+Guid.NewGuid().ToString("N"),Name="托盘图标 "+ordinal};pref.TrayGroups.Add(group);return group;
         }
         internal static void Rename(AudioBindings pref,string id,string name){
+            if(pref==null)throw new ArgumentNullException("pref");
             if(id==FirstId){
                 string next=CleanName(name,PrimaryName(pref));
                 pref.PrimaryTrayGroupName=next==FirstName?null:next;
@@ -125,12 +139,19 @@ namespace AtkBattery {
             group.Name=CleanName(name,group.Name);
         }
         internal static void Move(AudioBindings pref,string deviceId,string groupId){
+            if(pref==null)throw new ArgumentNullException("pref");
             if(!ValidId(deviceId))throw new InvalidDataException("Invalid device identifier");
+            if(pref.TrayGroups==null)pref.TrayGroups=new List<TrayGroup>();
             var target=Find(pref,groupId);if(groupId!=FirstId&&target==null)throw new InvalidOperationException("分组不存在");
+            if(target!=null&&target.Members==null)target.Members=new List<string>();
             if(target!=null&&!target.Members.Contains(deviceId)&&target.Members.Count>=64)throw new InvalidOperationException("每组最多包含 64 台设备");
-            foreach(var group in pref.TrayGroups)if(group.Id!=groupId){group.Members.Remove(deviceId);if(group.DeviceId==deviceId)group.DeviceId=null;}
+            foreach(var group in pref.TrayGroups)if(group!=null&&group.Id!=groupId){if(group.Members!=null)group.Members.Remove(deviceId);if(group.DeviceId==deviceId)group.DeviceId=null;}
             if(target!=null&&!target.Members.Contains(deviceId))target.Members.Add(deviceId);
         }
-        internal static void Remove(AudioBindings pref,string id){var group=Find(pref,id);if(group==null)throw new InvalidOperationException("此图标不能删除");pref.TrayGroups.Remove(group);}
+        internal static void Remove(AudioBindings pref,string id){
+            if(pref==null)throw new ArgumentNullException("pref");
+            var group=Find(pref,id);if(group==null)throw new InvalidOperationException("此图标不能删除");
+            pref.TrayGroups.Remove(group);
+        }
     }
 }

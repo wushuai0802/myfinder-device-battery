@@ -1,4 +1,4 @@
-"""EWEADN / 前行者 X98 Pro (372E:106C / 372E:10B0) 2.4G 8K keyboard battery reader (Grade C).
+"""EWEADN / 前行者 X98 Pro / ES98 (372E:106C / 10B0 / 10D5) 2.4G 8K keyboard battery reader (Grade C).
 
 Protocol decoded from official E-HUB WebHID (`hub.eweadn.cn/by/kb/x98/8k/light/`,
 `vendor-bytech-*.js`: `getBatteryStatus` -> `protocol.encode(135)`) and
@@ -45,6 +45,7 @@ VID = 0x372E
 PIDS = {
     0x106C: "EWEADN X98 Pro / IPI 极光65 Pro",
     0x10B0: "EWEADN X98 Pro",
+    0x10D5: "EWEADN ES98",  # #2473 Beiying Tech MI_02 FF60:0061 i/o:09=20B; C / 待实机验证
 }
 COLLECTION = (0xFF60, 0x0061)
 REPORT_ID = 0x09

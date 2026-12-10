@@ -4716,9 +4716,9 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
 - Read-only protocol (strictly zero writes; no `0xBA` commands, no DPI writes):
   - **Primary Feature channel (`FF0B:0104`, `1221/1205/4405` only)**: `GET_FEATURE` Report ID `0x2A` (`42`), Windows buffer length `>= 10` (with leading report ID `0x2A` at `raw[0]`, e.g. `2a 01 00 00 04 11 20 00 00 62 00` or `2a 01 00 00 04 21 50 00 00 62 00`); `raw[9]` holds battery percent (`0..100`). Works even while the mouse is idle/asleep.
   - **Fallback passive Input channel (`FF00:000E`, `1221/1205/4405` only)**: passive listen for Input Report ID `0xBB` (`187`), length `>= 7`, `raw[0] == 0xBB`, `raw[1] == 0xB0`, `raw[5] in (1, 2)` (1=Wireless, 2=Wired), `raw[6]` holds battery percent (`0..100`).
-  - **Passive-only channel (`FF00:0002`, `24AE:1601`)**: proves `input_report_sizes` across all `FF00:0002` collections under the same USB parent (failing closed if any sibling lacks proven `input_report_sizes`), selects the unique collection proving Input `0xBB` (`>= 7` bytes, ignoring sibling `0xBC` 12B), and never opens `FF0B:0104` or `FF00:000E`.
+  - **Passive-only channel (`FF00:0002`, `24AE:1200/1214/1244/1601/1851/185A`)**: proves `input_report_sizes` across all `FF00:0002` collections under the same USB parent (failing closed if any sibling lacks proven `input_report_sizes`), selects the unique collection proving Input `0xBB` (`>= 7` bytes, ignoring sibling `0xBC` 12B), and never opens `FF0B:0104` or `FF00:000E`. Issue `#2477` (`24AE:1851` Rapoo VT9S, `"Rapoo Gaming Device"`) confirmed the identical `MI_01` descriptor layout (`col04 FF00:000E BA/32`, `col05 FF00:0002 BB/7`, `col06 FF00:0002 BC/12`), enrolled as Grade C zero-write passive pending live hardware verification.
 - Scope exclusions:
-  - Unverified older VT9 PIDs (`24AE:185A`, `24AE:1849`) remain excluded.
+  - Unverified older VT9 PIDs (`24AE:1849`) remain excluded.
   - No DPI support in `rapoo_vt9` (`DPI_PROVIDERS` does not include `rapoo_vt9`).
 
 
@@ -5137,8 +5137,9 @@ Clean-room restatements of three real-hardware-verified protocols contributed vi
 - **AULA SC360SE / Shared OEM `249A:5C2F` (2.4G) & `248A:5D2E` (Wired) (`#1385/#1435/#1486/#1487/#1495`, `engine/providers/aula_sc360se.py` + `engine/topology.py`)**:
   - Clean-room protocol facts derived strictly from static disassembly of the official AULA SC360SE v1.0.0.2 driver (`AULA SC360SE.exe` + `MUI.dll`, never executed): `config.xml` binds `249A:5C2F` (`MI_02`) and `248A:5D2E` (`MI_02`); `HidP_GetCaps` (`0x411246`) accepts `FF01:0010` or `0001:0000`; unnumbered Report ID 0 (`33B` in/out, `32B` payload after hidapi strips leading `0x00` @ `0x44d933`).
   - Passive-first listen (`0x4364f2..0x4367e5`) accepts `32B` push `C0 01 <percent:1..100> <charging:0/1>`; fallback sends one read-only `00 10 ... 00` (`33B`, trailing checksum = `sum(buf[5..31]) & 0xFF`) (`0x44b630`), parsing `32B` reply (`reply[1] == 0x00`, `reply[14] != 0x00` online, `reply[13]` percent `1..100`, `reply[12]` charging `0/1`, verified via `MUI.dll` `BatteryCtrl::SetBatteryInfo` @ `0x1001f8e0` and `OnPaint` @ `0x1001f93f`). Stands aside while `AULA SC360SE.exe` runs; neutral name `"2.4G 无线鼠标（249A）"` avoids brand mislabeling across shared OEM receivers. Grade C.
-- **METAPHYUNI / Mpanda P1 1K (`3554:F5A2`, `#1451`, `engine/providers/pulsar.py` + `engine/topology.py`)**:
-  - User hardware capture confirmed `MI_01 FF02:0002` Report `08` bidirectional `17B` CompX reply `08 04 00 00 00 02 64 00 10 43 00 00 00 00 00 00 90` (`0x55` checksum valid, `100%`, `4163 mV`). Enrolled in strict `MPANDA_STRICT_IDS` (battery-only, no DPI, Grade C).
+- **METAPHYUNI / Mpanda P1 1K (`3554:F5A2`, `#1451`) & MpandaMouse Ultra 4K (`3554:F5AC`, `#2464`, `engine/providers/pulsar.py` + `engine/topology.py`)**:
+  - `3554:F5A2` user hardware capture confirmed `MI_01 FF02:0002` Report `08` bidirectional `17B` CompX reply `08 04 00 00 00 02 64 00 10 43 00 00 00 00 00 00 90` (`0x55` checksum valid, `100%`, `4163 mV`).
+  - `3554:F5AC` (`#2464`, `"MpandaMouse Ultra"`) read-only HID caps diagnostic confirmed the identical CompX 4K receiver layout (`MI_01 / COL05` `FF02:0002` Input 17B / Output 17B alongside `FF05`/`FF03`/`FF04`/`FF06`). Both are enrolled in strict `MPANDA_STRICT_IDS` (unique `MI_01` `FF02:0002` bidirectional Report `08/17B` proof, battery-only, `charging_known=False`, no DPI; `3554:F5AC` Grade C pending live hardware verification).
 - **HyperX Cloud II Wireless Kingston Revision (`0951:1718`, `#1500`, `engine/providers/hyperx_flight_s.py` + `engine/topology.py`)**:
   - Corroborated with `Sapd/HeadsetControl` `hyperx_cloud_2_wireless_kingston.hpp` and `#1500` diagnostics showing unique `FF13:0001`. Uses the exact same read-only Output `06` battery query (`06 00 02 00 9A 00 00 68 4A 8E 0A 00 00 00 BB 02`, padded to proven output length), validating Input `0B` replies with `raw[2] == 0xBB`, `raw[3] == 0x02`, and `1 <= raw[7] <= 100`. Never sends sidetone/auto-shutdown writes; charging unknown, Grade C.
 - **ZhuAudio ZG4 Raw Report Descriptor Fallback (`3654:5055`, `#1498`, `engine/providers/zhuaudio.py` + `engine/topology.py`)**:
@@ -5216,8 +5217,8 @@ All new Python readers use `hid_guard.open_device()` or `BatteryHidProvider` wit
   - Reverse-engineered by community contributor from official DAREU web driver (`dr.dareu.com` v1.3.26 `js/device/tgdevice.js`) and hardware-verified on Windows 11 (`95% -> 90%` mouse, `85% -> 84%` keyboard). Uses 65B Feature report (`0x0A` on MI_01 for `1131`, unnumbered `0x00` on MI_03 for `0037`, `000C:0001`) with descriptor fallback proof and read-only `GET_BAT_STATUS` (`10 03 07 80`). `hid_guard` forbids `write()` and restricts `send_feature_report()` to exact `[00|0A] 10 03 07 80 00...`.
 - **Dareu EH925 Ultra Headset (`260D:2033`, `#1420`, `engine/providers/dareu_headset.py`, Grade C — 用户实机验证，#1420)**:
   - Hardware-verified by community contributor (`65%` matching DAREU-Audio UI with vendor driver stopped). Zero-write passive OHID Input `0x02` (64B, MI_03 `008C:0001`) listener for 30 s push frames (`02 12 01 00 <1..100>`). Enforced zero-write in `hid_guard.PASSIVE_READ_ONLY_PROVIDERS` with thread-safe `stop.set(); join(); close()` teardown.
-- **EWEADN / 前行者 X98 Pro 2.4G (`372E:106C` / `372E:10B0`, `engine/providers/eweadn_x98_8k.py`, Grade C — 用户实机验证)**:
-  - Decoded by community contributor from official E-HUB (`hub.eweadn.cn/by/kb/x98/8k/light/` `vendor-bytech-*.js`) and hardware-verified on `372E:106C` (`45 / 51 / 64 / 99%`, within 1% of E-HUB). Requires exact 20B Report `0x09` bidirectional descriptor proof on `FF60:0061` (excluding 64B wired interfaces); keeps a resident guarded handle per physical receiver, sends Wireless8K `0x66` `0x87` chunks, ACKs every received frame preserving length bits (`len | 0x80`), and parses direct or reassembled 63B replies (`1..100%` + charging nibble). `hid_guard` restricts writes strictly to the 40 precomputed `0x87` chunks and valid `0x66` ACK frames.
+- **EWEADN / 前行者 X98 Pro & ES98 2.4G (`372E:106C` / `372E:10B0` / `372E:10D5`, `engine/providers/eweadn_x98_8k.py`, Grade C)**:
+  - Decoded by community contributor from official E-HUB (`hub.eweadn.cn/by/kb/x98/8k/light/` `vendor-bytech-*.js`) and hardware-verified on `372E:106C` (`45 / 51 / 64 / 99%`, within 1% of E-HUB). `#2473` user diagnostic confirmed EWEADN ES98 (`372E:10D5`, `Beiying Tech`) exposes the identical `MI_02 Col01 FF60:0061` bidirectional 20B Report `0x09` collection alongside sibling `FF05:0002` Feature `0x0C` (20B) and `MI_01 FF02:0002` (17B), enrolled as Grade C pending live hardware verification. Requires exact 20B Report `0x09` bidirectional descriptor proof on `FF60:0061` (excluding 64B wired interfaces and non-`FF60:0061` siblings); keeps a resident guarded handle per physical receiver, sends Wireless8K `0x66` `0x87` chunks, ACKs every received frame clearing length bits while preserving sync bit7 (`b3 & 0x80`), and parses direct or reassembled 63B replies (`1..100%` + charging nibble). `hid_guard` restricts writes strictly to the 40 precomputed `0x87` chunks and valid `0x66` ACK frames.
 - **MCHOSE V3 Extended Mouse Family (`3837:101C, 4026..4041`, incl. `#1587/#1588` K5 Ultra `3837:4038`, `engine/providers/mchose.py` + `engine/topology.py`, Grade C)**:
   - Extended `V3_PIDS` and `topology.py` with the 19 additional M HUB `newMouseFilters` PIDs sharing the exact Report `0x4D` 64B `0900` read-only protocol (`battery-hub@aa5a0840`, MIT).
 - **Flydigi Vader 4/5 Pro (`37D7:2401`, `#1596`) & APEX 6 (`37D7:2502`) (`engine/providers/flydigi.py` + `engine/topology.py` + `engine/hid_guard.py`, Grade C)**:
@@ -5717,3 +5718,53 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - `#2358`/`#2359` (`089D:062F` llTECH `MI_02 FF02:0000` passive `D1 <00|01> 5D ...` without `CBMouse.exe` reference %; `30 02` echo matches asleep reply on `FF02:0000`): tracked pending reference % comparison against `CBMouse.exe` and awake-mouse test.
   - `#2357` (`054C:0E53` Sony INZONE H9/H7 `COM7` `ERROR_SEM_TIMEOUT(121)` across all baudrates): tracked pending INZONE Hub USBPcap capture (device also exposes `MI_03` HID `FF00/FF01/FF03`).
   - `#2376` (`372E:10F9` `"WU-mouse"` `eweadn_s9pro` unavailable on `beta.6`), `#2378` (`291D:385D MCHOSE S9 PRO` BLK P1 officially unsupported), `#2370` (Kaspersky AV false positive / DPI — UI/packaging scope), `#2348`/`#2349`/`#2360`/`#2375` (users on `1.4.2`, already covered in `1.4.3-beta.x`).
+
+## 2026-12-10 Triage Updates (#2478)
+
+- **AULA F87 Pro V2 C Dongle rev 0113 (`#2478`, `0C45:FEFC` -> identity `38A6:2738`, `engine/providers/aula_f87v2c.py`, Grade C — 用户实机验证，#2478)**:
+  - Live hardware capture on `0C45:FEFC` (`AULA F87ProV2C Dongle`, HFD rev `0113`, `MI_02 FF80:0001`, 33/33B unnumbered) returned 5/5 stable replies to read-only `00 AA 10 18 00 ...`: `55 10 18 00 00 00 00 00 00 00 00 12 A6 38 38 27 67 01 00 00 66 01 00 00 02 4D 00 00 00 00 00 00` (`reply[12:16]` = `38A6:2738`, `reply[25]` = `0x4D` = `77%`, verified locally on hardware). Added `[0xA6, 0x38, 0x38, 0x27]` to `DONGLE_AULA_IDENTITIES` alongside `[0xA6, 0x38, 0x12, 0x27]` and surfaced non-private `"unexpected device identity XXXX:YYYY"` diagnostics when valid-shape replies carry an unlisted VID:PID.
+
+## 2026-12-10 Triage Updates (#2475)
+
+- **MCHOSE A5 V3 Ultra+(3955) (`#2475`, `3837:1018`, `engine/providers/mchose.py`, Grade C)**:
+  - Live `v1.4.3-beta.7` `#2475` diagnostic shows `3837:1018` (`MCHOSE A5 V3 Ultra+(3955)`, `MI_02 Col02 FF01:0001`, `len=[64,64,64]`, `declared=out:13/41,in:11/41,...`), matching the exact `newMouse3955` / V3 8K receiver reconstructed-127B `4D` Windows descriptor pattern documented for `A7 V3 Ultra+` / `K7 V2 Ultra+` (`#1320`). Added exact `"MCHOSE A5 V3 Ultra+(3955)"` to `V3_WINDOWS_REPORT_PRODUCTS`, preserving the runtime `HidP_InitializeReportForID` bidirectional `4D/64` confirmation gate. Pending real-hardware verification.
+
+### HECATE G2 Wireless (`35BB:A209`, Grade D `observedUnsupported`)
+
+- Two independent real-hardware investigations on `#1648` (2026-12-03 reporter & 2026-12-09 `@wa2loveqm-dotcom` on Windows 10 22H2 x64 with bundled Python 3.14 + hidapi 0.15.0) plus `#857` Bluetooth check confirm that `35BB:A209` (`"HECATE G2无线版"`) exposes no readable PC battery channel:
+  - `MI_03` exposes only `000C:0001` (In=3 media keys), `FF02:0002` (In=64 / Out=64, accepting only Report ID `0x02` — `hecate_g5max`'s `0xD0`/`0xE0` are rejected by HID with `ERROR_INVALID_PARAMETER`), and `000C:0001` (In=2 / Out=2 / Feature=16, Report ID `0xED`).
+  - Passive listening on `FF02:0002` (8–10 s) yields 0 frames; read-only probes framed with Report ID `0x02` (`35 BB 01 00`, `02 04`, `AA 10 18`) succeed on write with 0 replies and `HidD_GetInputReport` fails on IDs `0x00..0x02`.
+  - Read-only `Feature 0xED` returns a static non-battery frame (`ED 07 00 05 00 01 02 0A 0D 00...`); `ED 01` LED wake is strictly avoided to prevent audio pop.
+  - Official software reports no battery and Windows Bluetooth exposes no Battery property. Recorded in `engine/compatibility.json` `observedUnsupported` (Grade D, zero writes) to avoid duplicate effort unless a new official PC protocol or capture emerges. [Issue #1648](https://github.com/wushuai0802/myfinder-device-battery/issues/1648)
+
+## triage-20261210-wave1
+
+- **Razer DeathAdder V4 Pro Carbon (`1532:00F0`, `#2565`, `engine/providers/razer_profiles.py`, Grade C)**:
+  - Live `#2565` descriptor confirms `MI_03 000C:0001 f:00=91/91(caps_maximum)` matching Razer's 90B Feature battery protocol (`0x07:0x80`, transaction `0x1F`) alongside sibling PIDs `0x00BE/0x00BF`. Added `0x00F0: ("Razer DeathAdder V4 Pro", 0x1F)` to `KNOWN` and updated builtin registry assertions (`85` / `86`).
+- **Edifier Halo Space (`2D99:E048`, `#2565`, `engine/providers/edifier_audio.py` & `engine/topology.py`, Grade C)**:
+  - Corroborated verbatim by `s0ng1v/Octans` (`prototable.h` `VAR_INDEP_EDIFIER_EC` `2D99:E048 FF14:0001` `0x2E`/`0x2F`) and live `#2565` descriptor (`MI_04 Col02 FF14:0001 i:2F=64/64 o:2E=64/64`). Added `(0x2D99, 0xE048): "花再 Halo Space"` with PID-parameterized `_poll_ec` and `topology.py` allowance.
+- **VEGA108 2.4G (`0C45:FEF9`, `#2561`, `engine/providers/weikav_nut75.py` & `engine/topology.py`, Grade C)**:
+  - Live `#2561` descriptor exposes `MI_03 FF60:0061 len=[65,65,0] i:00=65/2 o:00=65/2` identical to `WEIKAV NUT75/NUT87` and `JZ990 Pro`. Added exact `"VEGA108 2.4G"` to `PRODUCTS` and `topology.py`.
+- **XIBERIA K01S (`10D6:4801`, `#2557`, `engine/families/builtin/xiberia_actions_4801.json`, Grade C)**:
+  - Live `#2557` descriptor (`FF90:0001 i:55=64/64`, companion `FF82:0001`) matches the Actions 2.4G layout in `xiberia_actions_4801.json`; enrolled with strict `productString == "K01S"`.
+- **Valkyrie VK 87 Max V2 (`374A:A272`, `#2554`, `engine/families/builtin/rongyuan.json`, Grade C)**:
+  - Live `#2554` descriptor (`MI_02 FFFF:0002 f:00=65/65`) matches the Rongyuan F7 family; added `374A:A272` (`preferProductName: true`).
+- **ASUS ROG Keris II Ace wired (`0B05:1B16`, `#2487`, `engine/providers/asus.py`, Grade C)**:
+  - Confirmed in `seerge/g-helper` (`KerisIIAce.cs`, `MI_00`, report ID `0x00`, `0x12 0x07` 65B) and live `#2487` descriptor (`MI_00 FF01:0001 i:00=65/65 o:00=65/65`). Enrolled `0x1B16` in `KNOWN` while keeping OMNI (`0B05:1ACE`) separate.
+- **ATK AXE Gamepad (`413D:2131`) clone noise mitigation (`#2462`, `engine/providers/atk_axe_gamepad.py`)**:
+  - Issue `#2462` showed a clone 413D:2131 controller echoing random `byte[8]` noise across identical queries. Hardened `_read_level()` to fail closed immediately on any `invalid_payload` matching our active sequence, and require `CONFIRM_READS = 3` identical consecutive readings on the open handle.
+- **Honest deferred triage notes (no speculative writes added)**:
+  - `#2547` / `#2466` (VGN ZHOU `372E:10BB` Jieli `MI_03 000C:0001 0xFD/32B`): does not declare `0x55/64`, `vgn_zhou` safely refuses; pending official driver capture.
+  - `#2542` (VGN Dragonfly F1 V2 SE+ `391D:1A2E`, `FF60:0061 0x09/64B` & `FF04:0001 0x08/21B`): distinct from `vgn_kc2`/`vgn_ldms_64`; pending V Hub USBPcap capture.
+  - `#2564` (HyperX Cloud III S `03F0:06BE`): already enrolled in `hyperx_cloud3s.py`; known dongle post-unplug silence (`HyperHeadset #36`) documented without speculative changes.
+
+## triage-20261210-wave2
+
+- **MCHOSE AX5 2.4G (`2023:F024`, `#2576`, `engine/providers/mchose.py`, Grade C, battery-only)**:
+  - Live `#2576` diagnostic (`v1.4.3-beta.7`) shows `2023:F024` (`"MCHOSE AX5 2.4G"`, `mfr="MCHOSE"`) exposing `MI_01 Col04 FFA0:0001`, `MI_01 Col05 FFFF:0001`, and `MI_02 FFFF:0000 f:00=65/65(caps_maximum)` — matching the first-generation `0x2023` A5 2.4G receiver (`2023:F013`, `#149`) feature-report 0x83 layout.
+  - Enrolled `0xF024: "MCHOSE AX5 (2.4G receiver)"` in `A5_PIDS`, added `(A5_VID, 0xF024)` to `device_key()` so it keeps its isolated `"mchose:2023:f024"` card key, and explicitly excluded `0xF024` from `_a5_dpi_eligible()` so it stays strictly battery-only pending real-hardware verification.
+- **Honest deferred / closed-by-evidence triage records (no speculative writes added)**:
+  - `#2578` (AKG N9 Hybrid `0ECB:20D9`): reporter confirmed AKG has no official PC desktop software (mobile AKG Headphones App only; 2.4G PC battery unreadable) and no public OSS protocol was found.
+  - `#2544` (AULA F87ProV2D Dongle `0C45:FEFE`): diagnostic already shows live `AULA F87ProV2 | aula_keyboard | 94%` card on `1.4.3-beta.7` (also listed in unattributed device summary section due to unrelated collections).
+  - `#2594` (PMO WAVE75 `36B0:3002`): diagnostic reports `pmo_keyboard | timeout` with no HID descriptor summary captured (keyboard likely asleep/disconnected); no protocol change warranted.
+  - `#2568` / `#2546` (竹林鸟朱雀 ZG3 `3537:2106`), `#2575` (`25A7:FA70`), `#2577` (`THS326 0E6A:0110`): no public OSS protocol found; tracked pending official software/capture.

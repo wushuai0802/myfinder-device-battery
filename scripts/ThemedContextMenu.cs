@@ -11,8 +11,21 @@ namespace AtkBatteryTray {
     // and Taskbar Overlay menus with the active ThemePalette, dark/light mode, and Win11 rounded corners.
     internal static class ThemedContextMenu {
         static readonly ThemedMenuRenderer SharedRenderer = new ThemedMenuRenderer();
+        static readonly object FontGate = new object();
         static Font normalMenuFont;
         static Font largeMenuFont;
+
+        static ThemedContextMenu() {
+            AppDomain.CurrentDomain.ProcessExit += delegate { DisposeSharedFonts(); };
+            AppDomain.CurrentDomain.DomainUnload += delegate { DisposeSharedFonts(); };
+        }
+
+        internal static void DisposeSharedFonts() {
+            lock (FontGate) {
+                if (normalMenuFont != null) { normalMenuFont.Dispose(); normalMenuFont = null; }
+                if (largeMenuFont != null) { largeMenuFont.Dispose(); largeMenuFont = null; }
+            }
+        }
 
         static readonly IntPtr HwndTopMost = new IntPtr(-1);
         const uint SwpNoSize = 0x0001;
@@ -43,12 +56,14 @@ namespace AtkBatteryTray {
         static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
 
         static Font MenuFontFor(bool large) {
-            if (large) {
-                if (largeMenuFont == null) largeMenuFont = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Regular, GraphicsUnit.Point);
-                return largeMenuFont;
+            lock (FontGate) {
+                if (large) {
+                    if (largeMenuFont == null) largeMenuFont = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Regular, GraphicsUnit.Point);
+                    return largeMenuFont;
+                }
+                if (normalMenuFont == null) normalMenuFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
+                return normalMenuFont;
             }
-            if (normalMenuFont == null) normalMenuFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
-            return normalMenuFont;
         }
 
         static bool HasCheckableItems(ToolStripItemCollection items) {
@@ -61,7 +76,7 @@ namespace AtkBatteryTray {
         }
 
         internal static void Apply(ContextMenuStrip menu) {
-            if (menu == null) return;
+            if (menu == null || menu.IsDisposed) return;
             menu.ShowImageMargin = false;
             menu.ShowCheckMargin = HasCheckableItems(menu.Items);
             menu.Padding = new Padding(0, 5, 0, 5);
@@ -161,7 +176,7 @@ namespace AtkBatteryTray {
                 var pal = ThemePalette.Current(Style.Dark);
                 int border = ColorTranslator.ToWin32(pal.Border);
                 DwmSetWindowAttribute(hwnd, 34, ref border, 4);
-            } catch (Exception) { }
+            } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "style:" + ex.GetType().Name); }
         }
 
         internal static void SyncMenuTheme(ToolStripDropDown menu) {
@@ -179,7 +194,7 @@ namespace AtkBatteryTray {
             menu.ForeColor = VisualDesign.HighContrast ? SystemColors.MenuText : pal.Foreground;
             var targetFont = MenuFontFor(VisualDesign.LargeFont);
             if (!ReferenceEquals(menu.Font, targetFont)) {
-                try { menu.Font = targetFont; } catch (Exception) { }
+                try { menu.Font = targetFont; } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "font:" + ex.GetType().Name); }
             }
             if (menu.IsHandleCreated) ApplyWin11Corners(menu.Handle);
             foreach (ToolStripItem item in menu.Items) {
@@ -188,16 +203,16 @@ namespace AtkBatteryTray {
         }
 
         static void SyncItem(ToolStripItem item, ThemePalette pal, bool parentHasChecks) {
-            if (item == null) return;
+            if (item == null || item.IsDisposed) return;
             item.ForeColor = VisualDesign.HighContrast ? SystemColors.MenuText : (item.Enabled ? pal.Foreground : pal.Muted);
             var menuItem = item as ToolStripMenuItem;
             if (menuItem != null) {
                 menuItem.Margin = new Padding(0, 1, 0, 1);
                 menuItem.Padding = new Padding(parentHasChecks ? 2 : 8, 5, 14, 5);
-                if (menuItem.HasDropDownItems) {
+                if (menuItem.HasDropDownItems || menuItem.HasDropDown) {
                     var drop = menuItem.DropDown as ToolStripDropDownMenu;
                     bool childChecks = HasCheckableItems(menuItem.DropDownItems);
-                    if (drop != null) {
+                    if (drop != null && !drop.IsDisposed) {
                         drop.ShowImageMargin = false;
                         drop.ShowCheckMargin = childChecks;
                         drop.Padding = new Padding(0, 5, 0, 5);
@@ -243,6 +258,7 @@ namespace AtkBatteryTray {
             }
 
             protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
+                if (e == null || e.Graphics == null) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 Color bg = VisualDesign.HighContrast ? SystemColors.Menu : pal.Card;
@@ -254,6 +270,7 @@ namespace AtkBatteryTray {
             }
 
             protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
+                if (e == null || e.Graphics == null || e.ToolStrip == null || e.ToolStrip.Width < 2 || e.ToolStrip.Height < 2) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 Color border = VisualDesign.HighContrast ? SystemColors.WindowText : pal.Border;
@@ -263,7 +280,7 @@ namespace AtkBatteryTray {
             }
 
             protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
-                if (!e.Item.Enabled) return;
+                if (e == null || e.Graphics == null || e.Item == null || !e.Item.Enabled) return;
                 bool active = e.Item.Selected || e.Item.Pressed;
                 if (!active) return;
 

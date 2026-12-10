@@ -96,7 +96,7 @@ class LeobogGm3Tests(unittest.TestCase):
         fake_hidlist = types.SimpleNamespace(
             enumerate=lambda vid=0: [d for d in inventory if not vid or d.get("vendor_id") == vid]
         )
-        with patch.object(gm3, "hid", fake_hid), \
+        with patch.object(gm3.hid, "device", fake_hid.device), \
              patch.object(gm3, "hidlist", fake_hidlist), \
              patch.object(gm3.time, "sleep", lambda *_: None):
             provider = gm3.LeobogGm3Provider()
@@ -307,7 +307,7 @@ class MchoseV2FeatureLengthRegressionTests(unittest.TestCase):
             "product_string": "MCHOSE A7 Pro",
             "feature_report_length": 65,
         }
-        with patch.object(M, "hid", types.SimpleNamespace(device=lambda: Fake65Hid())), \
+        with patch.object(M.hid, "device", side_effect=lambda: Fake65Hid()), \
              patch.object(M, "hidlist", types.SimpleNamespace(enumerate=lambda vid=0: [cfg] if vid == 0x5253 else [])), \
              patch.object(M.time, "sleep", lambda *_: None):
             provider = M.MchoseProvider(running=lambda *_: False)
@@ -352,7 +352,7 @@ class MchoseV2FeatureLengthRegressionTests(unittest.TestCase):
             "usage": 1,
             "product_string": "MCHOSE A7 V2 Ultra+",
         }
-        with patch.object(M, "hid", types.SimpleNamespace(device=lambda: Fake65OnlyHid())), \
+        with patch.object(M.hid, "device", side_effect=lambda: Fake65OnlyHid()), \
              patch.object(M, "hidlist", types.SimpleNamespace(enumerate=lambda vid=0: [cfg] if vid == 0x3837 else [])), \
              patch.object(M.time, "sleep", lambda *_: None):
             provider = M.MchoseProvider(running=lambda *_: False)

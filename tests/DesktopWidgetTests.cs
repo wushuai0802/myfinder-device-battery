@@ -860,6 +860,68 @@ static class DesktopWidgetTests {
         }
     }
 
+    static void AutostartSettingChangeAndBackdropResample2484() {
+        var prevBindings = DeviceSettings.Current;
+        try {
+            var pref = new AudioBindings { Theme = "auto", ThemeStyle = "graphite", ReducedMotion = true, RememberReadings = false };
+            pref.DesktopWidget.Enabled = true;
+            pref.DesktopWidget.SurfaceMode = "auto_blend";
+            pref.DesktopWidget.DockEdge = "right";
+            pref.DesktopWidget.AutoHideOnEdge = false;
+            DeviceSettings.UseTransientConfiguration(pref);
+
+            using (var owner = new TrayContext(false,
+                delegate(bool battery) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 88, TimestampUtc = DateTime.UtcNow } }; },
+                delegate(int stage) { return null; })) {
+                Application.DoEvents();
+                var form = owner.ActiveDesktopWidget;
+                Check(form != null && !form.IsDisposed, "#2484: desktop widget launches cleanly");
+
+                var startupTimer = (System.Windows.Forms.Timer)Field(form, "startupSettleTimer");
+                Check(startupTimer != null && startupTimer.Enabled, "#2484: StartWatching arms bounded cold-boot startupSettleTimer");
+
+                // Plant a synthetic stale cold-boot backdrop sample (pure magenta sentinel)
+                var stale = BackdropColorSampler.FromSolidColor(Color.FromArgb(255, 255, 0, 255));
+                form.GetType().GetField("currentBackdrop", Private).SetValue(form, stale);
+                Check(Object.ReferenceEquals(Field(form, "currentBackdrop"), stale), "#2484: stale sentinel planted");
+
+                // WM_SETTINGCHANGE (0x001A) must invalidate stale backdrop, resample immediately, and arm follow-up backdropSettleTimer
+                SendMessage(form.Handle, 0x001A, IntPtr.Zero, IntPtr.Zero);
+                Application.DoEvents();
+                var afterSettingChange = Field(form, "currentBackdrop") as BackdropSample;
+                var backdropTimer = (System.Windows.Forms.Timer)Field(form, "backdropSettleTimer");
+                Check(afterSettingChange != null && !Object.ReferenceEquals(afterSettingChange, stale), "#2484: WM_SETTINGCHANGE refreshes stale backdrop immediately");
+                Check(backdropTimer != null && backdropTimer.Enabled, "#2484: WM_SETTINGCHANGE arms one-shot backdropSettleTimer");
+
+                // Controller NotifyThemeChanged() must also invalidate instance currentBackdrop & Style cache
+                var sysDarkField = typeof(Style).GetField("systemDark", BindingFlags.Static | BindingFlags.NonPublic);
+                bool realSysDark = Style.TaskbarDark;
+                sysDarkField.SetValue(null, !realSysDark);
+                form.GetType().GetField("currentBackdrop", Private).SetValue(form, stale);
+                var ctrl = (DesktopWidgetController)Field(owner, "desktopWidget");
+                ctrl.NotifyThemeChanged();
+                Application.DoEvents();
+                Check(!Object.ReferenceEquals(Field(form, "currentBackdrop"), stale), "#2484: NotifyThemeChanged invalidates and resamples currentBackdrop");
+                Check((bool?)sysDarkField.GetValue(null) == realSysDark, "#2484: DesktopWidgetController.NotifyThemeChanged clears and refreshes Style.TaskbarDark cache");
+
+                // Stepping startupSettleTimer through all 3 cold-boot settle checkpoints must stop cleanly (0% steady-state idle CPU)
+                var onTick = typeof(System.Windows.Forms.Timer).GetMethod("OnTick", BindingFlags.Instance | BindingFlags.NonPublic);
+                for (int i = 0; i < 3; i++) {
+                    sysDarkField.SetValue(null, !realSysDark);
+                    form.GetType().GetField("currentBackdrop", Private).SetValue(form, stale);
+                    onTick.Invoke(startupTimer, new object[] { EventArgs.Empty });
+                    Check(!Object.ReferenceEquals(Field(form, "currentBackdrop"), stale), "#2484: startup settle step " + i + " refreshes backdrop");
+                    Check((bool?)sysDarkField.GetValue(null) == realSysDark, "#2484: startup settle step " + i + " refreshes Style.TaskbarDark cache");
+                }
+                Check(!startupTimer.Enabled, "#2484: startupSettleTimer stops permanently after finite cold-boot settle steps");
+                owner.ExitThread();
+            }
+        } finally {
+            Style.InvalidateTheme();
+            DeviceSettings.UseTransientConfiguration(prevBindings);
+        }
+    }
+
     static void AppearanceSurfaceOpacityAndThemeLock() {
         var prevBindings = DeviceSettings.Current;
         try {
@@ -967,10 +1029,33 @@ static class DesktopWidgetTests {
         Run("expanded widget DPI/audio quick actions and hot-unplug fallback", QuickActionsHitTestAndLiveDispatch);
         Run("transparent background and click-through zero-lockout behavior", TransparentAndClickThroughBehavior);
         Run("appearance surface opacity, theme lock and palette fidelity", AppearanceSurfaceOpacityAndThemeLock);
+        Run("autostart WM_SETTINGCHANGE, theme notify, and cold-boot settle (#2484)", AutostartSettingChangeAndBackdropResample2484);
         Run("finite micro-animations and zero-idle expiry", MicroAnimationStateAndZeroIdle);
+        Run("LayeredSurface non-finite DPI, invalid size and dispose guards", LayeredSurfaceBoundaryGuards);
         Run("rendered widget showcase PNG", RenderWidgetShowcase);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
+    }
+
+    static void LayeredSurfaceBoundaryGuards() {
+        var nanSize = LayeredSurface.ComputePhysicalSize(new Size(120, 40), float.NaN);
+        var infSize = LayeredSurface.ComputePhysicalSize(new Size(120, 40), float.PositiveInfinity);
+        var negInfSize = LayeredSurface.ComputePhysicalSize(new Size(120, 40), float.NegativeInfinity);
+        Check(nanSize == new Size(120, 40) && infSize == new Size(120, 40) && negInfSize == new Size(120, 40),
+            "ComputePhysicalSize normalizes NaN/Infinity DPI scales safely to 1x instead of collapsing to 1x1");
+        using (var bmp = LayeredSurface.RenderToBitmap(new Size(80, 32), float.NaN, null)) {
+            Check(bmp.Width == 80 && bmp.Height == 32, "RenderToBitmap normalizes NaN dpiScale to 1x");
+        }
+        bool invalidRejected = false;
+        try { using (LayeredSurface.RenderToBitmap(new Size(0, 32), 1f, null)) { } }
+        catch (ArgumentOutOfRangeException) { invalidRejected = true; }
+        Check(invalidRejected, "RenderToBitmap rejects non-positive logicalSize");
+        var surface = new LayeredSurface();
+        Check(!surface.Commit(IntPtr.Zero, Point.Empty, new Size(80, 32), float.NaN, 255, null), "Commit fails cleanly on null HWND");
+        surface.Dispose();
+        surface.Dispose();
+        Check(!surface.Commit(IntPtr.Zero, Point.Empty, new Size(80, 32), 1f, 255, null) && !surface.LastCommitSucceeded && surface.PhysicalSize.IsEmpty,
+            "disposed LayeredSurface stays idempotent and clears PhysicalSize");
     }
 }

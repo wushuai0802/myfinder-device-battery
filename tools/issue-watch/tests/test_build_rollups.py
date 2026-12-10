@@ -1,5 +1,7 @@
 import importlib.util
+import json
 from pathlib import Path
+import tempfile
 import unittest
 
 
@@ -117,6 +119,30 @@ class RollupTests(unittest.TestCase):
         for wrong in ["22%", "98%", "99%"]:
             self.assertNotIn(wrong, draft)
         self.assertNotIn("#2：", rollups.render_actions(target, rows, raw, comments))
+
+    def test_null_labels_missing_comment_keys_and_multiline_titles_handled_safely(self):
+        raw = {
+            "1": {"state": "open", "title": None, "labels": None, "body": ""},
+            "2": {"state": "open", "title": "[设备汇总] 25A7:FA70", "labels": ["bad-label", {"name": "device-rollup"}]},
+        }
+        rows = [{"编号": "1", "标题": "Line1\n## Injected Heading\r\x07", "目标ID": "25A7:FA70"}]
+        self.assertEqual(rollups.existing_rollup("25A7:FA70", raw), "2")
+        draft = rollups.render_rollup("25A7:FA70", rows, raw, {})
+        self.assertIn("- #1 Line1 ## Injected Heading", draft)
+        self.assertNotIn("\n## Injected Heading", draft)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snap = Path(tmp)
+            (snap / "issues.csv").write_text("编号,标题,目标ID\n1,test,25A7:FA70\n", encoding="utf-8-sig")
+            (snap / "issues-raw.json").write_text(json.dumps([{"number": 1, "state": "open"}]), encoding="utf-8")
+            (snap / "comments-raw.json").write_text(json.dumps([
+                {"issue_url": "https://api.github.com/repos/o/r/issues/1", "created_at": None, "id": None},
+                {"issue_url": "https://api.github.com/repos/o/r/issues/1", "created_at": "2026-12-01T00:00:00Z", "id": 5},
+            ]), encoding="utf-8")
+            loaded_rows, loaded_raw, loaded_comments = rollups.load(snap)
+            self.assertEqual(len(loaded_rows), 1)
+            self.assertIn("1", loaded_raw)
+            self.assertEqual(len(loaded_comments["1"]), 2)
 
 
 if __name__ == "__main__":

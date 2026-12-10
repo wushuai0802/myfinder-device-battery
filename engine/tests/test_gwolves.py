@@ -74,15 +74,15 @@ def issue_82_entries(pid=G.RECEIVER, prefix=b"rx"):
 
 class ProviderTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (G.hid, G.hidlist, G.feature_length, G.time)
+        self._saved = (G.hid.device, G.hidlist, G.feature_length, G.time)
         G.time = types.SimpleNamespace(time=time.time, sleep=lambda s: None)
         self.provider = G.GWolvesProvider()
 
     def tearDown(self):
-        G.hid, G.hidlist, G.feature_length, G.time = self._saved
+        G.hid.device, G.hidlist, G.feature_length, G.time = self._saved
 
     def poll(self, entries, cols):
-        G.hid = types.SimpleNamespace(device=FakeBus(cols).device_class())
+        G.hid.device = FakeBus(cols).device_class()
         G.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         G.feature_length = lambda path: cols[path].feature_len
         return self.provider.poll()
@@ -128,7 +128,7 @@ class PollTest(ProviderTest):
         calls = []
         self.poll(entries, cols)
         G.feature_length = lambda path: calls.append(path) or cols[path].feature_len
-        G.hid = types.SimpleNamespace(device=FakeBus(cols).device_class())
+        G.hid.device = FakeBus(cols).device_class()
         self.provider.poll()
         self.assertEqual(calls, [])
 

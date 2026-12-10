@@ -1,9 +1,9 @@
-"""Edifier Halo Space D1 (2D99:E049) & HECATE GX03 Ultra TWS (35BB:A217) reader (Grade C).
+"""Edifier Halo Space (2D99:E048/E049) & HECATE GX03 Ultra TWS (35BB:A217) reader (Grade C).
 
 Protocol facts referenced cleanly from s0ng1v/Octans (GPL-3.0, engine/family_request.c:
 VAR_INDEP_EDIFIER_EC and VAR_INDEP_HECATE_TWS; no upstream code copied), corroborated
-by user diagnostics (#131, #1004, #1515, #1748, #1894, #1895, #1921):
-1. Edifier Halo Space D1 (2D99:E049):
+by user diagnostics (#131, #1004, #1515, #1748, #1894, #1895, #1921, #2565):
+1. Edifier Halo Space (2D99:E048) & Halo Space D1 (2D99:E049):
    - Collection FF14:0001, Output report 0x2E (64B) / Input report 0x2F (64B).
    - Request: `[0x2E, 0xAA, 0xEC, cmd, 0x00, 0x00, sum(bytes[1:6]) & 0xFF, 0x00...]`.
    - `cmd = 0x65` (unencrypted) queries payload XOR mode (default `0x10` -> `^ 0xA5`).
@@ -35,8 +35,10 @@ from . import hidlist
 from .base import DeviceStatus, Provider
 
 EDIFIER_EC_VID = 0x2D99
+EDIFIER_EC_PIDS = frozenset((0xE048, 0xE049))
 HECATE_VID = 0x35BB
 PIDS: Dict[Tuple[int, int], str] = {
+    (0x2D99, 0xE048): "花再 Halo Space",
     (0x2D99, 0xE049): "花再 Halo Space D1",
     (0x35BB, 0xA217): "HECATE GX03 Ultra",
 }
@@ -202,7 +204,7 @@ class EdifierAudioProvider(Provider):
     def __init__(self):
         self._diag: List[str] = []
 
-    def _poll_ec(self, physical: str, info: dict, in_len: int, out_len: int) -> Optional[DeviceStatus]:
+    def _poll_ec(self, physical: str, pid: int, info: dict, in_len: int, out_len: int) -> Optional[DeviceStatus]:
         dev = open_hid_device(self.name, allowed_paths=(info["path"],))
         try:
             dev.open_path(info["path"])
@@ -227,14 +229,14 @@ class EdifierAudioProvider(Provider):
                     rem = deadline - time.monotonic()
                     if rem <= 0:
                         break
-                    reply = dev.read(in_len, max(1, math.ceil(rem * 1000)))
+                    reply = dev.read(in_len, max(1, min(READ_TIMEOUT_MS, math.ceil(rem * 1000))))
                     if not reply:
                         break
                     parsed = parse_ec_battery(reply, enc_mode=enc_mode)
                     if parsed is not None:
                         level, charging, chg_known = parsed
                         return DeviceStatus(
-                            f"edifier_audio:{physical}", PIDS[(EDIFIER_EC_VID, 0xE049)],
+                            f"edifier_audio:{physical}", PIDS[(EDIFIER_EC_VID, pid)],
                             level, charging, True, self.name, kind="headset",
                             connection_known=True, charging_known=chg_known,
                             physical_id=physical, verification_level="C",
@@ -264,7 +266,7 @@ class EdifierAudioProvider(Provider):
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     break
-                reply = dev.read(in_len, max(1, math.ceil(rem * 1000)))
+                reply = dev.read(in_len, max(1, min(READ_TIMEOUT_MS, math.ceil(rem * 1000))))
                 if not reply:
                     break
                 parsed = parse_tws_reply(reply)
@@ -307,12 +309,12 @@ class EdifierAudioProvider(Provider):
         out: List[DeviceStatus] = []
         for physical, group in physical_groups(infos).items():
             pair = (group[0].get("vendor_id"), group[0].get("product_id"))
-            if pair == (EDIFIER_EC_VID, 0xE049):
+            if pair[0] == EDIFIER_EC_VID and pair[1] in EDIFIER_EC_PIDS:
                 proven = [(d, p) for d in group if d.get("path") for p in (_proven_ec(d),) if p is not None]
                 if len(proven) != 1:
-                    self._diag.append("2D99:E049 FF14:0001 2E/2F unproven; nothing sent")
+                    self._diag.append(f"2D99:{pair[1]:04X} FF14:0001 2E/2F unproven; nothing sent")
                     continue
-                st = self._poll_ec(physical, proven[0][0], proven[0][1][0], proven[0][1][1])
+                st = self._poll_ec(physical, pair[1], proven[0][0], proven[0][1][0], proven[0][1][1])
                 if st is not None:
                     out.append(st)
             elif pair == (HECATE_VID, 0xA217):

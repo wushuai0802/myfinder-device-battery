@@ -98,7 +98,7 @@ function Start-InstalledSmoke([string]$File,[string]$Arguments) {
 }
 
 function Get-SmokeDescendants([int]$ParentId) {
-    $all=@(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,ExecutablePath)
+    $all=@(Get-CimInstance -ClassName Win32_Process -Property ProcessId,ParentProcessId,ExecutablePath,CreationDate)
     $known=New-Object 'System.Collections.Generic.HashSet[int]';$null=$known.Add($ParentId)
     for($round=0;$round -lt 4;$round++) {
         foreach($item in $all){if($known.Contains([int]$item.ParentProcessId)){$null=$known.Add([int]$item.ProcessId)}}
@@ -109,17 +109,33 @@ function Get-SmokeDescendants([int]$ParentId) {
 function Assert-SmokeChildrenExited($Children) {
     foreach($child in @($Children)) {
         $live=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
-        if($live) {
-            if(-not $live.WaitForExit(5000)) {
-                # Only clean up this fixture's exact portable reader path.
-                $livePath = $live.Path
-                $childPath = $child.ExecutablePath
-                if (-not $livePath -or -not $childPath) {
-                    $live.Refresh()
-                    if ($live.HasExited) { $live.Dispose(); continue }
-                } elseif ($livePath -ieq $childPath -and $livePath.StartsWith($target+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){$live.Kill();$null=$live.WaitForExit(5000)}
-                throw 'An installed smoke child survived its parent.'
+        if(-not $live){continue}
+        try {
+            if($live.HasExited){continue}
+            $childPath=$child.ExecutablePath
+            $livePath=$null
+            try{$livePath=$live.Path}catch{}
+            if($live.HasExited){continue}
+            # Windows can recycle an exited child's PID quickly under loaded CI runners.
+            if($childPath -and $livePath -and ($livePath -ine $childPath)){continue}
+            if($child.CreationDate) {
+                $liveStart=$null
+                try{$liveStart=$live.StartTime}catch{}
+                if($liveStart -and ([Math]::Abs(($liveStart.ToUniversalTime() - $child.CreationDate.ToUniversalTime()).TotalSeconds) -gt 5)){continue}
             }
+            if(-not $live.WaitForExit(8000)) {
+                $live.Refresh()
+                if($live.HasExited){continue}
+                # Only clean up this fixture's exact portable reader path.
+                if(-not $livePath){try{$livePath=$live.Path}catch{}}
+                if($childPath -and $livePath -and ($livePath -ine $childPath)){continue}
+                if($livePath -and $childPath -and $livePath -ieq $childPath -and $livePath.StartsWith($target+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
+                    try{$live.Kill();$null=$live.WaitForExit(5000)}catch{}
+                }
+                $diagPath=if($livePath){$livePath}else{$childPath}
+                throw ('An installed smoke child survived its parent (pid='+$child.ProcessId+', path='+$diagPath+').')
+            }
+        } finally {
             $live.Dispose()
         }
     }

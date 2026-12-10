@@ -136,7 +136,8 @@ namespace AtkBattery {
         readonly DateTime firstCheck;readonly int timeoutMilliseconds;
         int polling,supplementing;
         internal FeedbackReplies(FeedbackStore store,IFeedbackTransport transport,string address=null,Func<DateTime> now=null,Func<double> jitter=null,Func<bool> checkEnabled=null,int timeout=20000){
-            Store=store;http=transport;relay=address??FeedbackRelay.Url;clock=now??delegate{return DateTime.UtcNow;};var rng=new Random();random=jitter??rng.NextDouble;
+            Store=store;http=transport;relay=address??FeedbackRelay.Url;clock=now??delegate{return DateTime.UtcNow;};
+            if(jitter!=null){random=jitter;}else{var rng=new Random();var rngGate=new object();random=delegate{lock(rngGate)return rng.NextDouble();};}
             enabled=checkEnabled??delegate{return DeviceSettings.Current.CheckFeedbackReplies&&!DeviceSettings.UsingDefaults;};firstCheck=FeedbackSchedule.First(clock(),random());timeoutMilliseconds=timeout;
         }
         internal static void Merge(FeedbackRecord record,FeedbackReplyItem item,DateTime now,double jitter){

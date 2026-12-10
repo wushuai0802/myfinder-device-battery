@@ -32,6 +32,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+import hid_guard
 from rate_gate import ReceiverRateGate
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -319,7 +320,7 @@ class BarracudaXProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(REPORT_BYTES, max(1, min(timeout_ms, math.ceil(remaining * 1000))))
             if not raw:
                 break
             for frame in assembler.feed(ys_chunk(raw)):
@@ -329,7 +330,7 @@ class BarracudaXProvider(Provider):
         return True, None
 
     def _query(self, path) -> Optional[Tuple[int, bool, bool]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except OSError:

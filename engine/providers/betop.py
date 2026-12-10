@@ -19,6 +19,7 @@ import time
 
 import hid
 
+import hid_guard
 from . import hidlist
 from . import xinput as _xinput
 from .base import DeviceStatus, Provider
@@ -267,7 +268,7 @@ class BetopProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(in_len, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(in_len, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not raw:
                 break
             reading = parse(raw, in_len)
@@ -336,7 +337,7 @@ class BetopProvider(Provider):
                 continue
             dev = None
             try:
-                dev = hid.device()
+                dev = hid_guard.open_device(self.name, allowed_paths=(path,))
                 dev.open_path(path)
                 reading = self._query(dev, info, sizes)
                 if reading is None:

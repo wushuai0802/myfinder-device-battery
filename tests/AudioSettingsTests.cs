@@ -256,6 +256,87 @@ static class AudioSettingsTests {
             File.WriteAllText(path,"{\"SchemaVersion\":1,\"SupporterToken\":123,\"SupporterBadgeStyle\":[\"bad\"],\"HideSupporterBadge\":\"bad\"}");
             var recoveredSup=DeviceSettings.LoadBindings(path);
             Check(recoveredSup.SupporterToken==null&&recoveredSup.SupporterBadgeStyle==null&&!recoveredSup.HideSupporterBadge,"malformed supporter JSON fields fall back safely without throwing");
+
+            // BatteryHistoryStore.LoadFromFile path/reparse/size hardening & Clear() state reset
+            var historyNow=new DateTime(2026,12,10,8,0,0,DateTimeKind.Utc);
+            var historyStore=new BatteryHistoryStore();
+            Check(historyStore.Record("dev-history-guard",82,false,historyNow.AddMinutes(-30)),"history store records valid sample");
+            string histPath=Path.Combine(root,"battery-history-guard.json");
+            File.WriteAllText(histPath,historyStore.EncodeJson(historyNow),new System.Text.UTF8Encoding(true));
+            var historyRestored=new BatteryHistoryStore();
+            Check(historyRestored.LoadFromFile(histPath,historyNow)&&historyRestored.Snapshot("dev-history-guard",historyNow).Count==1,"history LoadFromFile loads UTF-8 BOM JSON cleanly");
+            Check(!historyRestored.LoadFromFile(@"\\invalid-unc-host\share\history.json",historyNow),"history LoadFromFile rejects UNC paths without network access");
+            Check(!historyRestored.LoadFromFile(histPath+"\n",historyNow),"history LoadFromFile rejects control characters in path");
+            Check(!historyRestored.LoadFromFile("C:\\bad:stream:path.json",historyNow),"history LoadFromFile rejects malformed colon paths safely");
+            Check(!historyRestored.LoadFromFile(root,historyNow),"history LoadFromFile rejects directories");
+            string bigHistPath=Path.Combine(root,"battery-history-oversized.json");
+            File.WriteAllBytes(bigHistPath,new byte[BatteryHistoryStore.MaxFileBytes+16]);
+            Check(!historyRestored.LoadFromFile(bigHistPath,historyNow),"history LoadFromFile rejects files exceeding MaxFileBytes");
+            string multibyteOversized=new string('电',200000); // 200k UTF-16 chars, 600k UTF-8 bytes > 512 KB
+            Check(!historyRestored.LoadJson(multibyteOversized,historyNow),"history LoadJson enforces UTF-8 byte cap on multibyte input");
+            historyRestored.Clear();
+            Check(historyRestored.Record("dev-history-guard",79,false,historyNow.AddMinutes(-20))&&historyRestored.Record("dev-history-guard",78,false,historyNow),"history Clear resets series and pendingSessionStart cleanly");
+            var clearedSnap=historyRestored.Snapshot("dev-history-guard",historyNow);
+            Check(clearedSnap.Count==2&&clearedSnap[0].IsSegmentStart&&!clearedSnap[1].IsSegmentStart,"post-Clear continuous samples keep expected segment boundaries");
+
+            // GlobalHotkeys strict F-key parsing & post-Dispose registration guard
+            ParsedHotkey parsedKey;
+            Check(!GlobalHotkeySpec.TryParse("F 1",out parsedKey),"whitespace-padded function key F 1 is rejected");
+            Check(!GlobalHotkeySpec.TryParse("Ctrl+F 2",out parsedKey),"whitespace-padded function key Ctrl+F 2 is rejected");
+            Check(!GlobalHotkeySpec.TryParse("F\t3",out parsedKey),"tab-padded function key F\\t3 is rejected");
+            Check(!GlobalHotkeySpec.TryParse("Ctrl+F+1",out parsedKey),"signed function key Ctrl+F+1 is rejected");
+            Check(GlobalHotkeySpec.TryParse("Ctrl+Alt+F9",out parsedKey)&&parsedKey.Canonical=="Ctrl+Alt+F9","valid function key Ctrl+Alt+F9 parses cleanly");
+            Check(GlobalHotkeySpec.TryParse("Ctrl+Num+",out parsedKey)&&parsedKey.Canonical=="Ctrl+Num+","trailing plus token Ctrl+Num+ still parses cleanly");
+
+            int registerCalls=0;
+            int unregisterCalls=0;
+            var prevReg=GlobalHotkeyManager.RegisterOverride;
+            var prevUnreg=GlobalHotkeyManager.UnregisterOverride;
+            try{
+                GlobalHotkeyManager.RegisterOverride=delegate(IntPtr h,int id,uint mods,uint vk){registerCalls++;return true;};
+                GlobalHotkeyManager.UnregisterOverride=delegate(IntPtr h,int id){unregisterCalls++;return true;};
+                var hotkeys=new GlobalHotkeyManager();
+                var hkSettings=new AudioHotkeySettings {ToggleOutput="Ctrl+Alt+F9"};
+                hotkeys.Apply(new IntPtr(1234),hkSettings);
+                Check(registerCalls==1&&hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"active GlobalHotkeyManager registers configured hotkey");
+                hotkeys.SetSuspended(true);
+                Check(unregisterCalls==1&&!hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"SetSuspended(true) unregisters active hotkey");
+                hotkeys.Dispose();
+                hotkeys.SetSuspended(false);
+                hotkeys.Apply(new IntPtr(1234),hkSettings);
+                Check(registerCalls==1&&!hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"disposed GlobalHotkeyManager ignores SetSuspended(false) and Apply without re-registering");
+                hotkeys.Dispose();
+                Check(unregisterCalls==1,"Dispose is idempotent");
+            }finally{
+                GlobalHotkeyManager.RegisterOverride=prevReg;
+                GlobalHotkeyManager.UnregisterOverride=prevUnreg;
+            }
+
+            // AudioEvents null callback guard, PropertyChangeThrottle rollback, and deferred COM cleanup on Refresh/Dispose race
+            bool nullListenerRejected=false;
+            try{AudioControl.Listen(null);}catch(ArgumentNullException){nullListenerRejected=true;}
+            Check(nullListenerRejected,"AudioControl.Listen rejects null callback before initializing COM");
+
+            var throttle=new AudioControl.PropertyChangeThrottle(1500);
+            Check(throttle.ShouldAllow(5000),"PropertyChangeThrottle allows initial event");
+            Check(!throttle.ShouldAllow(6000),"PropertyChangeThrottle suppresses event inside cooldown window");
+            Check(throttle.ShouldAllow(6500),"PropertyChangeThrottle allows event at cooldown boundary");
+            Check(throttle.ShouldAllow(1000),"PropertyChangeThrottle recovers immediately when timestamp jumps backward");
+            var zeroThrottle=new AudioControl.PropertyChangeThrottle(-5);
+            Check(zeroThrottle.ShouldAllow(100)&&zeroThrottle.ShouldAllow(100),"negative cooldown clamps to 0ms");
+
+            var listener=(AudioControl.NotificationListener)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(AudioControl.NotificationListener));
+            var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+            typeof(AudioControl.NotificationListener).GetField("gate",flags).SetValue(listener,new object());
+            typeof(AudioControl.NotificationListener).GetField("volumes",flags).SetValue(listener,new List<object>());
+            typeof(AudioControl.NotificationListener).GetField("propertyThrottle",flags).SetValue(listener,new AudioControl.PropertyChangeThrottle(0));
+            int callbackInvocations=0;
+            typeof(AudioControl.NotificationListener).GetField("changed",flags).SetValue(listener,(Action)delegate{callbackInvocations++;});
+            listener.Dispose();
+            listener.Dispose();
+            typeof(AudioControl.NotificationListener).GetMethod("Refresh",flags).Invoke(listener,null);
+            Check(listener.OnDeviceStateChanged("ep",1)==0&&listener.OnNotify(IntPtr.Zero)==0&&callbackInvocations==0,"disposed NotificationListener runs Refresh cleanup safely and suppresses callbacks");
+
             Console.WriteLine("PASS "+passed+" audio/settings tests; no audio endpoint opened or changed");
             return 0;
         } catch(Exception error){Console.Error.WriteLine(error.ToString());return 1;}

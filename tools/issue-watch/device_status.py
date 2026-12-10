@@ -4,15 +4,17 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import uuid
 
 
 DEFAULT_STATUS = Path(".github/triage/device-status.json")
 DEVICE_ID = re.compile(r"[0-9A-F]{4}:[0-9A-F]{4}")
 BETA_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+")
-UNSAFE_NOTE = re.compile(r"[@`<>\r\n\v\f\x1c-\x1e\x85\u2028\u2029]|http", re.IGNORECASE)
+UNSAFE_NOTE = re.compile(r"[@`<>\x00-\x1f\x7f\x85\u2028\u2029\u202a-\u202e\u2066-\u2069]|http", re.IGNORECASE)
 STATUSES = {"beta", "researching", "no-evidence", "not-a-device"}
 FIELDS = {"status", "version", "note", "reports", "rank"}
 
@@ -58,9 +60,45 @@ def _unique_object(pairs):
     return result
 
 
+def _invalid_constant(value):
+    raise ValueError(f"non-JSON constant: {value}")
+
+
+def _is_link_or_junction(path):
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(is_junction and is_junction())
+
+
+def _write_atomic(path, text):
+    target = Path(path)
+    if _is_link_or_junction(target):
+        raise ValueError(f"refusing to write linked path: {target}")
+    temp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temp.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+        if _is_link_or_junction(target):
+            raise ValueError(f"refusing to replace linked path: {target}")
+        os.replace(temp, target)
+    finally:
+        try:
+            temp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def load(path):
     try:
-        value = json.loads(Path(path).read_text(encoding="utf-8-sig"), object_pairs_hook=_unique_object)
+        target = Path(path)
+        if _is_link_or_junction(target):
+            raise ValueError("linked path is not allowed")
+        value = json.loads(
+            target.read_text(encoding="utf-8-sig"),
+            object_pairs_hook=_unique_object,
+            parse_constant=_invalid_constant,
+        )
     except (OSError, ValueError) as error:
         raise ValueError(f"document ({path}): {error}") from error
     return validate(value)
@@ -106,8 +144,7 @@ def main(argv=None):
                 raise ValueError("ranking.rows: expected an object containing rows")
             status = update_counts(status, ranking.get("rows"))
             status["devices"] = dict(sorted(status["devices"].items()))
-            with args.status.open("w", encoding="utf-8", newline="\n") as stream:
-                stream.write(json.dumps(status, ensure_ascii=False, indent=2) + "\n")
+            _write_atomic(args.status, json.dumps(status, ensure_ascii=False, indent=2) + "\n")
     except (OSError, ValueError) as error:
         print(error, file=sys.stderr)
         return 1

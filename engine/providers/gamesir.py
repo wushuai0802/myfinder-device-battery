@@ -223,7 +223,7 @@ class GameSirProvider(Provider):
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     break
-                raw = dev.read(read_len, max(1, math.ceil(rem * 1000)))
+                raw = dev.read(read_len, max(1, min(READ_TIMEOUT_MS, math.ceil(rem * 1000))))
                 if not raw:
                     break
                 parsed = parser(raw)

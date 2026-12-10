@@ -1386,6 +1386,26 @@ static class ControlCenterTests {
                         Check((int)Field(form, "selectedPlacementCard") == 2, "Clicking PlacementOptionCard-2 switches active placement tab to TaskbarOverlay");
                         var tbMax = form.Controls.Find("TaskbarOverlayMaxDevicesSegments", true);
                         Check(tbMax.Length == 1 && tbMax[0].Width > 0 && tbMax[0].Right <= tbMax[0].Parent.ClientSize.Width, "TaskbarOverlay exposes 1-6 MaxDevices segmented control without clipping");
+
+                        var tbDockSegs = form.Controls.Find("TaskbarDockSideSegments", true);
+                        Check(tbDockSegs.Length == 1 && tbDockSegs[0].Width > 0 && tbDockSegs[0].Right <= tbDockSegs[0].Parent.ClientSize.Width,
+                            "#2563: TaskbarOverlay exposes TaskbarDockSideSegments without clipping");
+                        DeviceSettings.Current.TaskbarOverlay.OffsetX = -80;
+                        var rectsField = tbDockSegs[0].GetType().GetField("rects", BindingFlags.Instance | BindingFlags.NonPublic);
+                        var segRects = (RectangleF[])rectsField.GetValue(tbDockSegs[0]);
+                        var mouseDown = typeof(Control).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic);
+                        mouseDown.Invoke(tbDockSegs[0], new object[] { new MouseEventArgs(MouseButtons.Left, 1, (int)Math.Round(segRects[1].X + segRects[1].Width / 2f), (int)Math.Round(segRects[1].Y + segRects[1].Height / 2f), 0) });
+                        Application.DoEvents();
+                        Check(DeviceSettings.Current.TaskbarOverlay.DockSide == "left" && DeviceSettings.Current.TaskbarOverlay.OffsetX == 0,
+                            "#2563: Selecting Left dock segment sets DockSide=left and resets OffsetX to 0");
+                        var tbDockSegsAfter = form.Controls.Find("TaskbarDockSideSegments", true);
+                        Check(tbDockSegsAfter.Length == 1 && (int)Field(tbDockSegsAfter[0], "selectedIndex") == 1,
+                            "#2563: Rebuilt Placement page highlights Left dock segment");
+                        var backRects = (RectangleF[])rectsField.GetValue(tbDockSegsAfter[0]);
+                        mouseDown.Invoke(tbDockSegsAfter[0], new object[] { new MouseEventArgs(MouseButtons.Left, 1, (int)Math.Round(backRects[0].X + backRects[0].Width / 2f), (int)Math.Round(backRects[0].Y + backRects[0].Height / 2f), 0) });
+                        Application.DoEvents();
+                        Check(DeviceSettings.Current.TaskbarOverlay.DockSide == "right",
+                            "#2563: Selecting Right dock segment restores DockSide=right");
                     }
 
                     form.Close();
@@ -1866,6 +1886,20 @@ static class ControlCenterTests {
         Check(hitMchose.Count > 0, "CompatibilityCatalog finds MCHOSE by VID:PID 5253:1020");
         var hitDelux = CompatibilityCatalog.Search("258A:002F");
         Check(hitDelux.Count > 0, "CompatibilityCatalog finds Delux M800DB by VID:PID 258A:002F");
+        // Declarative builtin families use "devices" and "verificationLevel" (not "matches"/"verification"):
+        // verify individual device VID:PIDs, model names, productStrings, and FindEntryIdsForVidPid are indexed.
+        var hitAusdomVidPid = CompatibilityCatalog.Search("363C:EA00");
+        Check(hitAusdomVidPid.Exists(delegate(CompatibilityCatalogEntry e) { return e.Id == "family:ajazz_aj200"; }),
+            "CompatibilityCatalog indexes declarative family devices[] VID:PID (363C:EA00 -> family:ajazz_aj200)");
+        var hitAusdomModel = CompatibilityCatalog.Search("AUSDOM M06 Pro");
+        Check(hitAusdomModel.Exists(delegate(CompatibilityCatalogEntry e) { return e.Id == "family:ajazz_aj200"; }),
+            "CompatibilityCatalog indexes declarative family devices[] model names (AUSDOM M06 Pro)");
+        var idsFor363c = CompatibilityCatalog.FindEntryIdsForVidPid(0x363C, 0xEA00);
+        Check(idsFor363c.Contains("family:ajazz_aj200"),
+            "CompatibilityCatalog.FindEntryIdsForVidPid resolves declarative family devices[] VID:PIDs for step-aside matching");
+        var hitXiberiaModel = CompatibilityCatalog.Search("XIBERIA K02BS");
+        Check(hitXiberiaModel.Exists(delegate(CompatibilityCatalogEntry e) { return e.Id == "family:xiberia_actions_4801"; }),
+            "CompatibilityCatalog indexes declarative family product names for xiberia_actions_4801");
 
         // 6. ControlCenter: Onboarding banner dismiss, PausePollingInFullscreen toggle, offline search UI, Toast mute action, and 100%/150%/200% DPI zero-overlap gate
         using (var f = new Fixture("v142-complete-ui")) {
@@ -2315,7 +2349,7 @@ static class ControlCenterTests {
             var zhFile = Localization.ParseFile(Path.Combine(bundledLangDir, "zh-CN.lang"));
             var enFile = Localization.ParseFile(Path.Combine(bundledLangDir, "en-US.lang"));
 
-            Check(builtinZh.Count >= 100, "expanded built-in catalog covers >= 100 UI keys (actual=" + builtinZh.Count + ")");
+            Check(builtinZh.Count >= 300, "expanded built-in catalog covers >= 300 UI keys (actual=" + builtinZh.Count + ")");
             Check(zhFile.Count == builtinZh.Count, "lang/zh-CN.lang key count matches built-in zh-CN catalog (" + zhFile.Count + " vs " + builtinZh.Count + ")");
             Check(enFile.Count == builtinZh.Count, "lang/en-US.lang key count matches built-in zh-CN catalog (" + enFile.Count + " vs " + builtinZh.Count + ")");
 
@@ -2357,6 +2391,45 @@ static class ControlCenterTests {
                     var autoLabels = new List<Control>();
                     CollectControls(autoStartRow, delegate(Control c) { return c is Label; }, autoLabels);
                     Check(autoLabels.Exists(delegate(Control c) { return c.Text == "Launch at startup"; }), "Settings AutoStartSettingRow resolves settings.autostart.title in en-US");
+
+                    form.SelectPage(ControlCenterPage.Placement);
+                    Application.DoEvents();
+                    var placementLabels = new List<Control>();
+                    CollectControls(form, delegate(Control c) { return c is Label; }, placementLabels);
+                    Check(placementLabels.Exists(delegate(Control c) { return c.Text == "Show tray icon"; })
+                        && placementLabels.Exists(delegate(Control c) { return c.Text == "Multi-tray icon groups"; }),
+                        "Placement page resolves en-US labels cleanly");
+
+                    form.SelectPage(ControlCenterPage.DesktopPlugins);
+                    Application.DoEvents();
+                    var pluginLabels = new List<Control>();
+                    CollectControls(form, delegate(Control c) { return c is Label; }, pluginLabels);
+                    Check(pluginLabels.Exists(delegate(Control c) { return c.Text == "Transparent desktop plugin"; })
+                        && pluginLabels.Exists(delegate(Control c) { return c.Text == "Auto-start with app"; })
+                        && pluginLabels.Exists(delegate(Control c) { return c.Text == "Window Behavior & Custom Folder"; }),
+                        "DesktopPlugins page resolves en-US labels cleanly");
+
+                    // PopupPages titles and controls honor active en-US language
+                    var nav = new PopupNavigation();
+                    Check(PopupPages.Title(nav) == "Device Battery", "PopupPages Main title resolves en-US");
+                    nav.Page = PopupPage.More;
+                    Check(PopupPages.Title(nav) == "More Options", "PopupPages More title resolves en-US");
+                    var moreRows = PopupPages.Build(f.Owner, nav, false);
+                    Check(moreRows.Exists(delegate(PopupControl r) { return r.Text == "Open Control Center"; })
+                        && moreRows.Exists(delegate(PopupControl r) { return r.Text == "App Volume Mixer"; })
+                        && moreRows.Exists(delegate(PopupControl r) { return r.Text == "Exit"; }),
+                        "PopupPages More rows resolve en-US");
+                    nav.Page = PopupPage.Audio;
+                    Check(PopupPages.Title(nav) == "Audio & Microphone", "PopupPages Audio title resolves en-US");
+                    var audioRows = PopupPages.Build(f.Owner, nav, false);
+                    Check(audioRows.Exists(delegate(PopupControl r) { return r.Text == "Speaker"; })
+                        && audioRows.Exists(delegate(PopupControl r) { return r.Text == "Windows microphone mute"; }),
+                        "PopupPages Audio rows resolve en-US");
+                    nav.Page = PopupPage.VolumeMixer;
+                    Check(PopupPages.Title(nav) == "App Volume", "PopupPages VolumeMixer title resolves en-US");
+                    var mixerRows = PopupPages.Build(f.Owner, nav, false);
+                    Check(mixerRows.Exists(delegate(PopupControl r) { return r.Text == "System output volume"; }),
+                        "PopupPages VolumeMixer rows resolve en-US");
 
                     form.Close();
                     Application.DoEvents();

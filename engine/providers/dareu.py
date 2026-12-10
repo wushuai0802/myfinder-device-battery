@@ -10,6 +10,7 @@ import time
 
 import battery_hid
 from battery_hid import BatteryHidProvider, MAX_READS
+import hid_guard
 from .pulsar import make_request
 
 VID = 0x260D
@@ -102,7 +103,7 @@ class DareuProvider(BatteryHidProvider):
     def _query(self, dev, info):
         if "rx_path" not in info:
             return self._read_battery(dev, dev, info["input_report_length"], info["input_report_sizes"]["9"], False)
-        rx = battery_hid.hid.device()
+        rx = hid_guard.open_device(self.name, allowed_paths=(info["rx_path"],))
         try:
             rx.open_path(info["rx_path"])
             for _ in range(MAX_READS):
@@ -130,7 +131,7 @@ class DareuProvider(BatteryHidProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = rx.read(maximum, max(1, math.ceil(remaining * 1000)))
+            raw = rx.read(maximum, max(1, min(self.read_timeout_ms, math.ceil(remaining * 1000))))
             if not raw:
                 break
             parsed = parse_reply(raw, reply_length)

@@ -6,6 +6,7 @@ import time
 import hid
 
 from battery_hid import MAX_READS, READ_TIMEOUT_MS
+import hid_guard
 from providers import hidlist
 from providers.base import DeviceStatus, Provider
 
@@ -85,7 +86,7 @@ class SonyInzoneProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            report = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            report = dev.read(REPORT_BYTES, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not report:
                 break
             payload = battery_payload(report, tid, 6 if pid == BUDS else 2)
@@ -133,7 +134,7 @@ class SonyInzoneProvider(Provider):
             if not info.get("path") or not reports_proven(info):
                 self._diag.append("Sony battery report ID or size unconfirmed")
                 continue
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             try:
                 dev.open_path(info["path"])
                 payload = self._read(dev, info["product_id"])

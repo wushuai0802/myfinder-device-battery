@@ -27,6 +27,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 from .wlmouse import (
@@ -80,17 +81,17 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         return None, None
     dev = None
     try:
-        dev = hid.device()
+        dev = hid_guard.open_device("lamzu", allowed_paths=(info["path"],))
         dev.open_path(info["path"])
         view, target, _ = compx_dpi_state(dev, info, "lamzu")
         return view, target if view["canSet"] else None
-    except Exception:
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
         return None, None
     finally:
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -98,7 +99,6 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
     return compx_set_device_dpi(
         inventory, target, value, expected_dpi, target_token,
         provider_name="lamzu", eligible_fn=_dpi_eligible,
-        open_device_fn=(lambda: hid.device()) if hid is not None else None,
     )
 
 
@@ -113,7 +113,7 @@ class LamzuProvider(Provider):
         self._last: Optional[Tuple[int, bool, float]] = None
 
     def _read(self, path: bytes) -> Optional[Reading]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -140,7 +140,7 @@ class LamzuProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def poll(self) -> List[DeviceStatus]:

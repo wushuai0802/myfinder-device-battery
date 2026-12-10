@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -167,7 +168,7 @@ class AtkHfdKeyboardProvider(Provider):
     def _read(self, path) -> Optional[Tuple[Optional[int], bool]]:
         dev = None
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             if dev.write(make_request()) != REPORT_BYTES:
                 self._diag.append("ATK HFD short/failed battery query write; no retry")
@@ -177,7 +178,7 @@ class AtkHfdKeyboardProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(INPUT_PAYLOAD_BYTES, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(INPUT_PAYLOAD_BYTES, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 parsed = parse_reply(raw)

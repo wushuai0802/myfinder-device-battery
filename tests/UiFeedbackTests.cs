@@ -378,5 +378,22 @@ static class UiFeedbackTests {
             }
         }
     }
-    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
+    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
+    static void SpringPhysicsNonFiniteGuards(){
+        var badParams=new SpringParams(float.NaN,float.PositiveInfinity,float.NaN,float.NegativeInfinity);
+        Check(badParams.Stiffness>=1f&&!Single.IsNaN(badParams.Stiffness)&&badParams.DampingRatio>=0.05f&&!Single.IsInfinity(badParams.DampingRatio),"SpringParams sanitizes NaN/Infinity inputs");
+        var ch=new SpringChannel(float.NaN,default(SpringParams));
+        Check(ch.Value==0f&&ch.Target==0f&&ch.Settled,"SpringChannel sanitizes NaN initial value and default(SpringParams)");
+        ch.SetTarget(float.NaN,true);
+        Check(ch.Target==0f,"SetTarget ignores NaN target");
+        ch.SetTarget(100f,true);
+        bool active=ch.Step(float.NaN);
+        Check(active&&!Single.IsNaN(ch.Value)&&!Single.IsInfinity(ch.Value),"Step with NaN dt stays finite and advances cleanly");
+        for(int i=0;i<240&&ch.Step(0.016f);i++){}
+        Check(ch.Settled&&Math.Abs(ch.Value-100f)<0.01f,"default-params SpringChannel converges smoothly to target");
+        Check(SpringChannel.EvaluateStepResponse(float.NaN,default(SpringParams))==0f&&SpringChannel.EvaluateStepResponse(float.PositiveInfinity,default(SpringParams))==1f,"EvaluateStepResponse handles NaN, Infinity, and default(SpringParams)");
+        float mid=SpringChannel.EvaluateStepResponse(0.1f,default(SpringParams));
+        Check(!Single.IsNaN(mid)&&mid>0f&&mid<1.2f,"EvaluateStepResponse with default(SpringParams) yields finite progress");
+        Check(SharedMotionDriver.LerpColor(Color.Red,Color.Blue,float.NaN)==Color.Red&&SharedMotionDriver.LerpColor(Color.Red,Color.Blue,float.PositiveInfinity)==Color.Blue,"SharedMotionDriver.LerpColor handles NaN and Infinity t safely");
+    }
 }

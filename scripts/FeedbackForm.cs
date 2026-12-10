@@ -141,7 +141,7 @@ namespace AtkBattery {
                     int signaled=WaitHandle.WaitAny(new[]{asyncConnect.AsyncWaitHandle,token.WaitHandle},connectTimeoutMilliseconds);
                     if(signaled!=0){
                         request.Abort();
-                        ThreadPool.QueueUserWorkItem(delegate{try{using(request.EndGetRequestStream(asyncConnect)){}}catch{}});
+                        ThreadPool.QueueUserWorkItem(delegate{try{using(request.EndGetRequestStream(asyncConnect)){}}catch(Exception ex){SafeDiagnostic.Transition("feedback_form","abort_stream:"+ex.GetType().Name);}});
                         token.ThrowIfCancellationRequested();
                         throw new WebException("Feedback relay connect timed out.",WebExceptionStatus.Timeout);
                     }
@@ -158,7 +158,7 @@ namespace AtkBattery {
                 try{response=(HttpWebResponse)request.GetResponse();}catch(WebException error){response=error.Response as HttpWebResponse;if(response==null)throw;}
                 return new UpdateResponse((int)response.StatusCode,response.GetResponseStream(),response.ContentLength,null,response.Headers["Retry-After"],delegate{response.Dispose();registration.Dispose();});
             }catch(Exception error){
-                if(response!=null)try{response.Dispose();}catch{}
+                if(response!=null)try{response.Dispose();}catch(Exception ex){SafeDiagnostic.Transition("feedback_form","dispose_response:"+ex.GetType().Name);}
                 registration.Dispose();
                 if(!sending)throw new FeedbackNotSentException(error);
                 throw;
@@ -268,7 +268,7 @@ namespace AtkBattery {
                 token.ThrowIfCancellationRequested();
                 return new FeedbackResult(FeedbackResultKind.Unavailable,failure:failure);
             }
-            finally{if(creation!=null&&!mayHaveCreated)try{store.CancelCreation(creation);}catch(Exception){}}
+            finally{if(creation!=null&&!mayHaveCreated)try{store.CancelCreation(creation);}catch(Exception ex){SafeDiagnostic.Transition("feedback_form","cancel_creation:"+ex.GetType().Name);}}
         }
     }
     internal sealed class FeedbackBrowserSubmission {
@@ -277,7 +277,7 @@ namespace AtkBattery {
         internal FeedbackBrowserSubmission(string text,string url,bool requiresGitHubAccount=true){Text=text;Url=url;requiresAccount=requiresGitHubAccount;}
         internal string Open(Action<string> copy,Action<string> open){
             string review=requiresAccount?"提交前可检查内容；提交需要 GitHub 账号。":"提交前可检查内容；网页端免 GitHub 账号。";bool copied=false;
-            try{copy(Text);copied=true;}catch(Exception){}
+            try{copy(Text);copied=true;}catch(Exception ex){SafeDiagnostic.Transition("feedback_form","copy_text:"+ex.GetType().Name);}
             try{open(Url);return (copied?"完整报告已复制。":"剪贴板不可用，请检查浏览器预填内容。")+review;}
             catch(Exception){return (copied?"无法打开浏览器，完整报告已复制。":"无法打开浏览器或复制报告，请稍后重试。")+review;}
         }
@@ -727,8 +727,8 @@ namespace AtkBatteryTray {
                     }
                     string diagnosticText=AdaptationEvidence.CombineDiagnostics(report.FullText,includeBase,adaptJson,includeAdapt);
                     var result=client.Submit(category,text,diagnosticText,token,attachedImages);
-                    if(!token.IsCancellationRequested)try{BeginInvoke((MethodInvoker)delegate{if(!IsDisposed&&!Disposing&&!token.IsCancellationRequested){if(needsCollectAdapt){cachedAdaptationJson=adaptJson;adaptationCollected=true;}Complete(result);}});}catch(InvalidOperationException){}
-                }catch(OperationCanceledException){}finally{
+                    if(!token.IsCancellationRequested)try{BeginInvoke((MethodInvoker)delegate{if(!IsDisposed&&!Disposing&&!token.IsCancellationRequested){if(needsCollectAdapt){cachedAdaptationJson=adaptJson;adaptationCollected=true;}Complete(result);}});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_form","complete_invoke:"+ex.GetType().Name);}
+                }catch(OperationCanceledException){SafeDiagnostic.Transition("feedback_form","submit_canceled");}finally{
                     for(int i=0;i<attachedImages.Count;i++)attachedImages[i].Dispose();
                     cancellation.Dispose();
                 }
@@ -792,7 +792,7 @@ namespace AtkBatteryTray {
         }
         void ShowDiagnostics(){using(var dialog=CreateDiagnosticsDialog())dialog.ShowDialog(this);}
         void ShowAdaptationEvidence(){using(var dialog=CreateAdaptationEvidenceDialog(true))dialog.ShowDialog(this);}
-        void AbortSubmission(){var cancellation=pending;if(cancellation!=null)try{cancellation.Cancel();}catch(ObjectDisposedException){}}
+        void AbortSubmission(){var cancellation=pending;if(cancellation!=null)try{cancellation.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_form","abort_disposed");}}
         protected override void Dispose(bool disposing){if(disposing)AbortSubmission();base.Dispose(disposing);}
     }
 }

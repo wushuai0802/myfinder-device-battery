@@ -151,7 +151,7 @@ class ZowieProvider(Provider):
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     break
-                raw = in_dev.read(REPORT_LEN, max(1, math.ceil(rem * 1000)))
+                raw = in_dev.read(REPORT_LEN, max(1, min(READ_TIMEOUT_MS, math.ceil(rem * 1000))))
                 if not raw:
                     break
                 mv = parse_voltage_mv(raw)

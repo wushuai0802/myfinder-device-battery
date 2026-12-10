@@ -242,7 +242,7 @@ class VgnZhouProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                reply = dev.read(read_len, max(1, math.ceil(remaining * 1000)))
+                reply = dev.read(read_len, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not reply:
                     break
                 level = parse_reply(reply)

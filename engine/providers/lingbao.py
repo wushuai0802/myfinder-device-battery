@@ -10,6 +10,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -115,7 +116,7 @@ class LingbaoProvider(Provider):
                 continue
             dev, reading = None, None
             try:
-                dev = hid.device()
+                dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 dev.open_path(info["path"])
                 reply = dev.get_feature_report(REPORT_ID, REPORT_BYTES)
                 reading = parse_reply(reply)

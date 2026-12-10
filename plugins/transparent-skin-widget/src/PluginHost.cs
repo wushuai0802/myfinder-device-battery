@@ -260,13 +260,17 @@ namespace MyFinderSkinWidget {
         }
 
         void MarshalToUiThread(Action action) {
-            if (disposed || action == null || window == null || window.IsDisposed || !window.IsHandleCreated) return;
+            var target = window;
+            if (disposed || action == null || target == null || target.IsDisposed || target.Disposing || !target.IsHandleCreated) return;
             try {
-                window.BeginInvoke((MethodInvoker)delegate {
-                    if (!disposed) action();
+                target.BeginInvoke((MethodInvoker)delegate {
+                    if (disposed || target.IsDisposed || target.Disposing) return;
+                    action();
                 });
+            } catch (ObjectDisposedException) {
+                // Window disposed between handle check and BeginInvoke
             } catch (InvalidOperationException) {
-                // Window already closing
+                // Window handle already destroyed while closing
             }
         }
 
@@ -413,62 +417,38 @@ namespace MyFinderSkinWidget {
         void OnSkinDirRenamed(object sender, RenamedEventArgs e) { ScheduleReloadOnUiThread(); }
 
         void ScheduleReloadOnUiThread() {
-            if (disposed || window == null || window.IsDisposed || !window.IsHandleCreated) return;
-            try {
-                window.BeginInvoke((MethodInvoker)delegate {
-                    if (disposed) return;
-                    reloadDebounceTimer.Stop();
-                    reloadDebounceTimer.Start();
-                });
-            } catch (InvalidOperationException) {
-                // Window closing during hot-reload notification
-            }
+            MarshalToUiThread(delegate {
+                reloadDebounceTimer.Stop();
+                reloadDebounceTimer.Start();
+            });
         }
 
         void OnSnapshotReceived(ApiSnapshot snap) {
-            if (disposed || window == null || window.IsDisposed || !window.IsHandleCreated) return;
-            try {
-                window.BeginInvoke((MethodInvoker)delegate {
-                    if (disposed) return;
-                    latestSnapshot = snap;
-                    connectionState = ApiConnectionState.Connected;
-                    statusHint = "已连接";
-                    UpdateTrayTooltip();
-                    PushViewState();
-                });
-            } catch (InvalidOperationException) {
-                // Window already closing
-            }
+            MarshalToUiThread(delegate {
+                latestSnapshot = snap;
+                connectionState = ApiConnectionState.Connected;
+                statusHint = "已连接";
+                UpdateTrayTooltip();
+                PushViewState();
+            });
         }
 
         void OnMicroEventReceived(ApiMicroEvent ev) {
-            var target = window;
-            if (ev == null || disposed || target == null || target.IsDisposed || target.Disposing || !target.IsHandleCreated) return;
-            try {
-                target.BeginInvoke((MethodInvoker)delegate {
-                    if (disposed || target.IsDisposed || target.Disposing) return;
-                    target.ApplyMicroEvent(ev);
-                });
-            } catch (ObjectDisposedException) {
-                // Window disposed between handle check and BeginInvoke
-            } catch (InvalidOperationException) {
-                // Window handle already destroyed while closing
-            }
+            if (ev == null) return;
+            MarshalToUiThread(delegate {
+                if (window != null && !window.IsDisposed && !window.Disposing) {
+                    window.ApplyMicroEvent(ev);
+                }
+            });
         }
 
         void OnConnectionStateChanged(ApiConnectionState state, string hint) {
-            if (disposed || window == null || window.IsDisposed || !window.IsHandleCreated) return;
-            try {
-                window.BeginInvoke((MethodInvoker)delegate {
-                    if (disposed) return;
-                    connectionState = state;
-                    statusHint = hint ?? "";
-                    UpdateTrayTooltip();
-                    PushViewState();
-                });
-            } catch (InvalidOperationException) {
-                // Window already closing
-            }
+            MarshalToUiThread(delegate {
+                connectionState = state;
+                statusHint = hint ?? "";
+                UpdateTrayTooltip();
+                PushViewState();
+            });
         }
 
         void OnPositionCommitted(double rx, double ry, string mon) {
@@ -502,10 +482,25 @@ namespace MyFinderSkinWidget {
             }
         }
 
+        internal static void DisposeMenuItems(ToolStripItemCollection items) {
+            if (items == null) return;
+            while (items.Count > 0) {
+                var item = items[items.Count - 1];
+                var drop = item as ToolStripDropDownItem;
+                if (drop != null && drop.HasDropDown) {
+                    DisposeMenuItems(drop.DropDownItems);
+                }
+                if (item != null) item.Dispose();
+                if (items.Count > 0 && Object.ReferenceEquals(items[items.Count - 1], item)) {
+                    items.RemoveAt(items.Count - 1);
+                }
+            }
+        }
+
         void BuildContextMenu() {
             PluginContextMenu.Apply(menu);
             menu.Opening += delegate {
-                menu.Items.Clear();
+                DisposeMenuItems(menu.Items);
 
                 var skinsSub = new ToolStripMenuItem("切换透明皮肤");
                 string[] allSkins = DiscoverSkins();
@@ -695,6 +690,7 @@ namespace MyFinderSkinWidget {
                     activeSkin.Dispose();
                     activeSkin = null;
                 }
+                DisposeMenuItems(menu.Items);
                 menu.Dispose();
             }
             base.Dispose(disposing);

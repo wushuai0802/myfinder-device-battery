@@ -188,6 +188,34 @@ static class UiAndControllerTests {
                 Check((bool)process.Invoke(details,new object[]{message,Keys.Escape}),"Escape closes the popup through the animation controller");
             }
             context.ExitThread();context=null;
+            {
+                var t0=new DateTime(2026,12,10,12,0,0,DateTimeKind.Utc);
+                var hotplugPolicy=new HotplugDebouncePolicy(350);
+                hotplugPolicy.Observe(t0);
+                var rolled=t0.AddHours(-2);
+                Check(!hotplugPolicy.TryConsume(rolled)&&hotplugPolicy.Pending,"HotplugDebouncePolicy re-anchors on backward clock jump");
+                Check(!hotplugPolicy.TryConsume(rolled.AddMilliseconds(200))&&hotplugPolicy.Pending,"HotplugDebouncePolicy keeps 350ms window after re-anchor");
+                Check(hotplugPolicy.TryConsume(rolled.AddMilliseconds(350))&&!hotplugPolicy.Pending,"HotplugDebouncePolicy fires cleanly after 350ms post-rollback");
+
+                var eventsWin=new DeviceEventsWindow(delegate{});
+                eventsWin.Dispose();
+                eventsWin.Dispose();
+                Check(eventsWin.Handle==IntPtr.Zero&&eventsWin.RegisteredDeviceNotificationCount==0,"DeviceEventsWindow Dispose is idempotent and releases handle");
+
+                using(var fired=new System.Threading.ManualResetEventSlim(false)){
+                    int firstCalls=0,secondCalls=0;
+                    var sig=new ShowPanelSignal("Local\\MyFinderTestSignal."+Guid.NewGuid().ToString("N"));
+                    sig.Listen(delegate{System.Threading.Interlocked.Increment(ref firstCalls);});
+                    sig.Listen(delegate{System.Threading.Interlocked.Increment(ref secondCalls);fired.Set();});
+                    sig.Request();
+                    Check(fired.Wait(3000)&&secondCalls==1&&firstCalls==0,"ShowPanelSignal.Listen unregisters previous wait handle before replacing");
+                    sig.Dispose();
+                    sig.Dispose();
+                    sig.Request();
+                    sig.Listen(delegate{});
+                    Check(true,"ShowPanelSignal is idempotent and safe after Dispose");
+                }
+            }
             Console.WriteLine("PASS "+passed+" UI/controller checks; hardware and real audio writes were replaced with fakes");
             Console.WriteLine("UI previews: "+output);return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}

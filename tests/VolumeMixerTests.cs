@@ -1301,6 +1301,62 @@ static class VolumeMixerTests {
         }
     }
 
+    static bool IsBitmapDisposed(Bitmap bmp) {
+        try {
+            int unused = bmp.Width;
+            return unused < 0;
+        } catch (ArgumentException) {
+            return true;
+        }
+    }
+
+    static void AppSessionIconCacheLruEvictionAndNegativeTtl() {
+        DateTime fakeNow = new DateTime(2026, 12, 10, 6, 0, 0, DateTimeKind.Utc);
+        int extractCalls = 0;
+        bool failTransient = true;
+        AppSessionIconCache.ClearCache();
+        AppSessionIconCache.ClockOverride = delegate { return fakeNow; };
+        AppSessionIconCache.ExtractOverride = delegate(string path) {
+            extractCalls++;
+            if (path.EndsWith("transient.exe", StringComparison.OrdinalIgnoreCase) && failTransient) return null;
+            return new Bitmap(16, 16, PixelFormat.Format32bppArgb);
+        };
+        try {
+            // 1. Negative cache suppresses immediate hot-loop retries, then recovers after TTL expiry
+            string transientPath = @"C:\Apps\transient.exe";
+            Check(AppSessionIconCache.Get16(transientPath) == null && extractCalls == 1, "transient failure returns null on first probe");
+            fakeNow = fakeNow.AddSeconds(10);
+            Check(AppSessionIconCache.Get16(transientPath) == null && extractCalls == 1, "negative cache suppresses duplicate disk probe within 30s TTL");
+            failTransient = false;
+            fakeNow = fakeNow.AddSeconds(25);
+            Bitmap recovered = AppSessionIconCache.Get16(transientPath);
+            Check(recovered != null && !IsBitmapDisposed(recovered) && extractCalls == 2, "negative cache expires after 30s TTL and recovers valid icon");
+
+            // 2. LRU eviction disposes evicted Bitmap GDI handles and retains recently touched entries
+            AppSessionIconCache.ClearCache();
+            Bitmap hotBmp = AppSessionIconCache.Get16(@"C:\Apps\hot.exe");
+            Bitmap coldBmp = AppSessionIconCache.Get16(@"C:\Apps\cold.exe");
+            Check(hotBmp != null && coldBmp != null, "initial hot and cold bitmaps allocated");
+            for (int i = 0; i < AppSessionIconCache.MaxEntries - 2; i++) {
+                Check(AppSessionIconCache.Get16(@"C:\Apps\filler_" + i + ".exe") != null, "fill icon cache #" + i);
+            }
+            // Touch hot.exe so cold.exe becomes the LRU victim
+            Check(Object.ReferenceEquals(AppSessionIconCache.Get16(@"C:\Apps\hot.exe"), hotBmp), "re-touching hot.exe returns cached bitmap and promotes LRU order");
+            Bitmap overflow = AppSessionIconCache.Get16(@"C:\Apps\overflow.exe");
+            Check(overflow != null && AppSessionIconCache.CachedCount == AppSessionIconCache.MaxEntries, "cache stays bounded at MaxEntries after overflow");
+            Check(IsBitmapDisposed(coldBmp), "LRU-evicted Bitmap is explicitly disposed (zero GDI leak)");
+            Check(!IsBitmapDisposed(hotBmp), "recently used Bitmap remains alive after overflow eviction");
+
+            // 3. ClearCache disposes all cached bitmaps
+            AppSessionIconCache.ClearCache();
+            Check(AppSessionIconCache.CachedCount == 0 && IsBitmapDisposed(hotBmp) && IsBitmapDisposed(overflow), "ClearCache disposes all retained bitmaps");
+        } finally {
+            AppSessionIconCache.ClockOverride = null;
+            AppSessionIconCache.ExtractOverride = null;
+            AppSessionIconCache.ClearCache();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         if (args.Length == 1 && args[0] == "--audio-broker") { FakeBroker(); return 0; }
@@ -1319,8 +1375,33 @@ static class VolumeMixerTests {
         Run("#1984 per-app audio output routing (token codec, persistence, VolumeMixer pill & secondary endpoint control)", PerAppAudioRoutingEndToEnd);
         Run("PR #2222 opt-in main panel inline app volume (layout, controls, painting, Grid guard & Control Center toggle)", InlineMainPanelAppVolumeAndControls);
         Run("#2239 default audio input (microphone) switching across PopupPage.Audio, Broker IPC & Control Center", DefaultAudioInputSwitching2239);
+        Run("AppSessionIconCache LRU GDI bitmap disposal and negative-cache TTL recovery", AppSessionIconCacheLruEvictionAndNegativeTtl);
+        Run("AppAudioPolicy token sanitization, surrogate label clamp, and active render filter", AppAudioPolicySanitizationAndSurrogateSafety);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
+    }
+
+    static void AppAudioPolicySanitizationAndSurrogateSafety() {
+        Check(AppAudioPolicy.UnpackRenderEndpointToken(AppAudioPolicy.MmDevApiPrefix + "{0.0.0.00000000}.{abc}\r\n" + AppAudioPolicy.RenderInterfaceSuffix) == "",
+            "UnpackRenderEndpointToken rejects control characters inside unpacked endpoint ID");
+        Check(AppAudioPolicy.UnpackRenderEndpointToken(new string('x', 1100)) == "",
+            "UnpackRenderEndpointToken rejects oversized raw tokens");
+        string emojiLabel = AppAudioPolicy.ShortEndpointLabel("Audio1😀Speaker", "ep-other", null);
+        Check(emojiLabel.EndsWith("…"), "ShortEndpointLabel truncates overlong emoji endpoint name");
+        for (int i = 0; i < emojiLabel.Length; i++) {
+            if (Char.IsHighSurrogate(emojiLabel[i])) {
+                Check(i + 1 < emojiLabel.Length && Char.IsLowSurrogate(emojiLabel[++i]), "ShortEndpointLabel never splits UTF-16 surrogate pairs");
+            }
+        }
+        var active = AppAudioPolicy.ActiveRenderDevices(new AudioReading {
+            Devices = new[] {
+                new AudioDeviceChoice { Id = "ep-good", Flow = 0, Name = "Good" },
+                new AudioDeviceChoice { Id = "ep-bad\n", Flow = 0, Name = "Bad" },
+                new AudioDeviceChoice { Id = new string('a', 600), Flow = 0, Name = "Long" },
+                new AudioDeviceChoice { Id = "ep-cap", Flow = 1, Name = "Mic" }
+            }
+        });
+        Check(active.Length == 1 && active[0].Id == "ep-good", "ActiveRenderDevices filters out control-char, oversized, and capture endpoints");
     }
 }

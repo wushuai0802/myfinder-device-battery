@@ -119,17 +119,17 @@ def device_class(station):
 
 class EliteTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (E.hid, E.hidlist, E.time)
+        self._saved = (E.hid.device, E.hidlist, E.time)
         self.clock = Clock()
         E.time = types.SimpleNamespace(time=self.clock.time, sleep=self.clock.sleep)
         self.provider = E.SteelSeriesEliteProvider()
 
     def tearDown(self):
-        E.hid, E.hidlist, E.time = self._saved
+        E.hid.device, E.hidlist, E.time = self._saved
 
     def poll(self, station, entries=None):
         entries = issue_138_entries() if entries is None else entries
-        E.hid = types.SimpleNamespace(device=device_class(station))
+        E.hid.device = device_class(station)
         E.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return self.provider.poll()
 
@@ -344,11 +344,11 @@ class ExistingProviderTest(unittest.TestCase):
     """The Nova 7 / Nova 5 provider must leave 1038:2244 alone (it would send 00 b0)."""
 
     def setUp(self):
-        self._saved = (S.hid, S.hidlist, S.TIMEOUT)
+        self._saved = (S.hid.device, S.hidlist, S.TIMEOUT)
         S.TIMEOUT = 0.05
 
     def tearDown(self):
-        S.hid, S.hidlist, S.TIMEOUT = self._saved
+        S.hid.device, S.hidlist, S.TIMEOUT = self._saved
 
     def test_the_nova_provider_does_not_touch_the_elite(self):
         station = Station()
@@ -360,7 +360,7 @@ class ExistingProviderTest(unittest.TestCase):
                 opened.append(path)
                 super().open_path(path)
 
-        S.hid = types.SimpleNamespace(device=Tracking)
+        S.hid.device = Tracking
         S.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: issue_138_entries())
         self.assertEqual(S.SteelSeriesProvider().poll(), [])
         self.assertEqual(opened, [])

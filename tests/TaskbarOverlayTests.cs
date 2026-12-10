@@ -1298,6 +1298,64 @@ static class TaskbarOverlayTests {
             "#2256: revealed auto-hide taskbar renders overlay cleanly on the slid-out bar");
     }
 
+    static void AutostartThemeAndStartupBackdropSettle2484() {
+        var settings = new AudioBindings();
+        settings.TaskbarOverlay.Enabled = true;
+        settings.TaskbarOverlay.SurfaceMode = "auto_blend";
+        settings.TaskbarOverlay.HideOfflineDevices = false;
+        DeviceSettings.UseTransientConfiguration(settings);
+
+        int commitCount = 0;
+        var snapFactory = new Func<TaskbarEnvironmentSnapshot>(delegate {
+            return new TaskbarEnvironmentSnapshot {
+                HasTaskbarWindow = true,
+                TaskbarVisible = true,
+                AutoHideEnabled = false,
+                TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+                TaskbarRect = new Rectangle(0, 1032, 1920, 48),
+                HasTrayNotifyRect = true,
+                TrayNotifyRect = new Rectangle(1720, 1032, 200, 48),
+                PrimaryMonitorBounds = new Rectangle(0, 0, 1920, 1080),
+                Obstruction = DisplayObstruction.None,
+                NotificationState = 5,
+                SelfBehindTaskbar = false,
+                OccupiedRects = new List<Rectangle>()
+            };
+        });
+        var commitFunc = new TaskbarOverlayCommitFunc(delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+            commitCount++;
+            err = 0;
+            return true;
+        });
+
+        using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 76, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+            using (var ctrl = new TaskbarBatteryOverlayController(owner, snapFactory, commitFunc)) {
+                ctrl.ApplySettings();
+                Application.DoEvents();
+                var form = ctrl.ActiveForm;
+                Check(form != null && form.OverlayVisible && commitCount == 1, "#2484: taskbar overlay renders initial frame");
+
+                var stale = BackdropColorSampler.FromSolidColor(Color.FromArgb(255, 255, 0, 255));
+                var backdropField = form.GetType().GetField("currentBackdrop", BindingFlags.Instance | BindingFlags.NonPublic);
+                backdropField.SetValue(form, stale);
+                Check(Object.ReferenceEquals(backdropField.GetValue(form), stale), "#2484: taskbar stale sentinel planted");
+
+                // NotifyThemeChanged() must invalidate instance currentBackdrop and re-commit
+                ctrl.NotifyThemeChanged();
+                Application.DoEvents();
+                Check(!Object.ReferenceEquals(backdropField.GetValue(form), stale) && commitCount >= 2, "#2484: TaskbarBatteryOverlayController.NotifyThemeChanged invalidates currentBackdrop and repaints");
+
+                // Startup verify tick must also invalidate stale cold-boot backdrop
+                backdropField.SetValue(form, stale);
+                var startupTimer = (System.Windows.Forms.Timer)form.GetType().GetField("startupVerifyTimer", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                typeof(System.Windows.Forms.Timer).GetMethod("OnTick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(startupTimer, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(!Object.ReferenceEquals(backdropField.GetValue(form), stale), "#2484: taskbar startupVerifyTimer invalidates and resamples cold-boot backdrop");
+            }
+            owner.ExitThread();
+        }
+    }
+
     static void MinimalTransparent100PercentNoClip2389() {
         var snap = MakeValidBottomBar();
         snap.AppButtonsRightEdgePx = 900;
@@ -1435,6 +1493,205 @@ static class TaskbarOverlayTests {
         }
     }
 
+    static void TaskbarLeftDockForCenteredTaskbar2563() {
+        var prevBindings = DeviceSettings.Current;
+        try {
+            // 1. Settings normalization, legacy default, and SaveBindings/LoadBindings round-trip
+            var defaults = new AudioBindings();
+            Check(defaults.TaskbarOverlay.DockSide == "right", "#2563: DockSide defaults to right");
+            Check(TaskbarOverlaySettings.NormalizeDockSide("LEFT") == "left", "#2563: NormalizeDockSide normalizes LEFT");
+            Check(TaskbarOverlaySettings.NormalizeDockSide("unknown") == "right", "#2563: NormalizeDockSide falls back to right");
+
+            string cfgPath = Path.Combine(output, "taskbar-left-dock-2563.json");
+            var leftPref = new AudioBindings { Theme = "auto", ReducedMotion = true, RememberReadings = false };
+            leftPref.TaskbarOverlay.Enabled = true;
+            leftPref.TaskbarOverlay.DockSide = "left";
+            leftPref.TaskbarOverlay.OffsetX = -150;
+            leftPref.TaskbarOverlay.Normalize();
+            Check(leftPref.TaskbarOverlay.OffsetX == 0, "#2563: left dock clamps negative OffsetX to 0");
+            leftPref.TaskbarOverlay.OffsetX = 9999;
+            leftPref.TaskbarOverlay.Normalize();
+            Check(leftPref.TaskbarOverlay.OffsetX == 1200, "#2563: left dock clamps OffsetX upper bound to 1200");
+            leftPref.TaskbarOverlay.OffsetX = 160;
+            leftPref.TaskbarOverlay.MirrorOtherMonitors = false;
+            var monOv = leftPref.TaskbarOverlay.GetOrCreateMonitorOverride(@"\\.\DISPLAY2");
+            monOv.DockSide = "right";
+            monOv.OffsetX = -90;
+            DeviceSettings.SaveBindings(cfgPath, leftPref);
+
+            var reloaded = DeviceSettings.LoadBindings(cfgPath);
+            Check(reloaded.TaskbarOverlay.DockSide == "left" && reloaded.TaskbarOverlay.OffsetX == 160,
+                "#2563: left dock settings and positive OffsetX survive JSON round-trip");
+            Check(reloaded.TaskbarOverlay.EffectiveDockSide(@"\\.\DISPLAY1") == "left",
+                "#2563: monitor without override inherits global left dock");
+            Check(reloaded.TaskbarOverlay.EffectiveDockSide(@"\\.\DISPLAY2") == "right" &&
+                  reloaded.TaskbarOverlay.EffectiveOffsetX(@"\\.\DISPLAY2") == -90,
+                "#2563: secondary monitor retains independent right DockSide override");
+
+            string legacyJson = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(cfgPath), ",?\\s*\"DockSide\"\\s*:\\s*\"[^\"]*\"", "");
+            File.WriteAllText(cfgPath, legacyJson);
+            var legacyLoaded = DeviceSettings.LoadBindings(cfgPath);
+            Check(legacyLoaded.TaskbarOverlay.DockSide == "right",
+                "#2563: legacy config missing DockSide safely defaults to right");
+
+            // 2. Left-dock placement math & LeftReservedRightEdgePx
+            var snap = MakeValidBottomBar();
+            snap.AppButtonsLeftEdgePx = 680;
+            var phys = new Size(160, 28);
+            var p0 = TaskbarOverlayEvaluator.Evaluate(snap, phys, 0, "left");
+            Check(p0.CanDisplay && p0.StatusCode == "ready" && p0.PhysicalLocation.X == 10 && p0.StatusMessage.Contains("左侧边缘"),
+                "#2563: horizontal left dock places flush at bar.Left + 10 with left-edge status message");
+
+            var snapWidgets = MakeValidBottomBar();
+            snapWidgets.AppButtonsLeftEdgePx = 680;
+            snapWidgets.LeftReservedRightEdgePx = 110;
+            var pWidgets = TaskbarOverlayEvaluator.Evaluate(snapWidgets, phys, 0, "left");
+            Check(pWidgets.CanDisplay && pWidgets.PhysicalLocation.X == 118,
+                "#2563: left dock respects LeftReservedRightEdgePx + 8px gap");
+
+            // 3. Positive offset +160 and clamping against AppButtonsLeftEdgePx / right guard
+            var pShift = TaskbarOverlayEvaluator.Evaluate(snap, phys, 160, "left");
+            Check(pShift.CanDisplay && pShift.PhysicalLocation.X == 170,
+                "#2563: left dock applies positive OffsetX=+160 -> X=170");
+            var pClamp = TaskbarOverlayEvaluator.Evaluate(snap, phys, 1200, "left");
+            Check(pClamp.CanDisplay && pClamp.PhysicalLocation.X + phys.Width <= snap.AppButtonsLeftEdgePx - 8,
+                "#2563: left dock clamps extreme positive OffsetX short of centered app buttons");
+            var snapExtremeLeft = MakeValidBottomBar();
+            snapExtremeLeft.AppButtonsLeftEdgePx = 8;
+            var pExtremeLeft = TaskbarOverlayEvaluator.Evaluate(snapExtremeLeft, phys, 0, "left");
+            Check(!pExtremeLeft.CanDisplay && pExtremeLeft.StatusCode == "insufficient_space",
+                "#2563: left dock reports insufficient_space even when AppButtonsLeftEdgePx collapses below leftAnchor");
+
+            var crossZeroLeftBar = new TaskbarEnvironmentSnapshot {
+                HasTaskbarWindow = true,
+                IsSecondaryTaskbar = true,
+                TaskbarVisible = true,
+                TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+                TaskbarRect = new Rectangle(-1000, 1032, 1920, 48),
+                HasTrayNotifyRect = true,
+                TrayNotifyRect = new Rectangle(720, 1032, 200, 48),
+                PrimaryMonitorBounds = new Rectangle(-1000, 0, 1920, 1080),
+                Obstruction = DisplayObstruction.None,
+                OccupiedRects = new List<Rectangle>()
+            };
+            var pCrossZero = TaskbarOverlayEvaluator.Evaluate(crossZeroLeftBar, phys, 0, "left");
+            Check(pCrossZero.CanDisplay && pCrossZero.StatusCode == "ready" && pCrossZero.PhysicalLocation.X == -990,
+                "#2563: left-of-primary monitor spanning x=0 does not confuse null AppButtonsLeftEdgePx with x=0");
+
+            // 4. Left-dock OccupiedRects avoidance pushes right (and conflicts cleanly when out of room)
+            var snapAvoid = MakeValidBottomBar();
+            snapAvoid.AppButtonsLeftEdgePx = 680;
+            snapAvoid.OccupiedRects = new List<Rectangle> { new Rectangle(0, 1032, 120, 48) };
+            var pAvoid = TaskbarOverlayEvaluator.Evaluate(snapAvoid, phys, 0, "left");
+            Check(pAvoid.CanDisplay && pAvoid.StatusCode == "ready_avoided" && pAvoid.PhysicalLocation.X == 128,
+                "#2563: left dock pushes right past left-side plugin band (occ.Right + 8)");
+
+            var snapConflict = MakeValidBottomBar();
+            snapConflict.AppButtonsLeftEdgePx = 280;
+            snapConflict.OccupiedRects = new List<Rectangle> { new Rectangle(0, 1032, 160, 48) };
+            var pConflict = TaskbarOverlayEvaluator.Evaluate(snapConflict, phys, 0, "left");
+            Check(!pConflict.CanDisplay && pConflict.StatusCode == "plugin_conflict",
+                "#2563: left dock reports plugin_conflict when right-ward push hits centered icons");
+
+            // 5. Left-dock graded crowding fallback with recovery hysteresis
+            var items = new List<TaskbarOverlayRenderer.Item> {
+                new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 80, Fresh = true },
+                new TaskbarOverlayRenderer.Item { Id = "k1", Kind = "keyboard", Percent = 55, Fresh = true }
+            };
+            Size logSz, physSz;
+            string effLayout, effStyle;
+            TaskbarCrowdTier tier = TaskbarCrowdTier.Normal;
+            List<TaskbarOverlayRenderer.Item> fitted;
+            var snapCrowd = MakeValidBottomBar();
+            snapCrowd.AppButtonsLeftEdgePx = 140; // ~122px free between x=10 and x=132: fits stacked (~90px), not standard (~160px)
+            var c1 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+                snapCrowd, items, true, false, 48f, 1f, 0, "standard", "native", true, tier,
+                out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier, "left");
+            Check(c1.CanDisplay && c1.StatusCode == "ready_crowded_stacked" && tier == TaskbarCrowdTier.StackedNarrow && c1.PhysicalLocation.X == 10,
+                "#2563: left dock falls back to stacked narrow while staying on left edge");
+
+            snapCrowd.AppButtonsLeftEdgePx = 92; // ~74px free: stacked (~90px) too wide, fits ring_compact (~64px)
+            var c2 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+                snapCrowd, items, true, false, 48f, 1f, 0, "standard", "native", true, tier,
+                out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier, "left");
+            Check(c2.CanDisplay && c2.StatusCode == "ready_crowded_compact" && tier == TaskbarCrowdTier.RingCompact && c2.PhysicalLocation.X == 10,
+                "#2563: left dock falls back to ring_compact while staying on left edge");
+
+            snapCrowd.AppButtonsLeftEdgePx = 30; // too narrow even for 1 compact ring
+            var c3 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+                snapCrowd, items, true, false, 48f, 1f, 0, "standard", "native", true, tier,
+                out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier, "left");
+            Check(!c3.CanDisplay && c3.StatusCode == "crowded_hidden" && tier == TaskbarCrowdTier.HiddenTrayFallback,
+                "#2563: left dock degrades to crowded_hidden when space falls below 1 compact ring");
+
+            // 6. Vertical taskbar ignores DockSide="left"
+            var leftBar = MakeValidLeftBar();
+            var sideSize = new Size(56, 92);
+            var pVertDefault = TaskbarOverlayEvaluator.Evaluate(leftBar, sideSize, 0, "right");
+            var pVertLeft = TaskbarOverlayEvaluator.Evaluate(leftBar, sideSize, 0, "left");
+            Check(pVertLeft.CanDisplay && pVertLeft.PhysicalLocation == pVertDefault.PhysicalLocation && pVertLeft.StatusMessage.Contains("通知区上方"),
+                "#2563: vertical edge taskbar ignores left dock side and stays above notification area");
+
+            // 7. Live controller left dock render + micro-animation width transition stays on left + Style cache invalidation (#2484)
+            var liveSettings = new AudioBindings { Theme = "auto", ReducedMotion = false, EnableMicroAnimations = true, RememberReadings = false };
+            liveSettings.TaskbarOverlay.Enabled = true;
+            liveSettings.TaskbarOverlay.DockSide = "left";
+            liveSettings.TaskbarOverlay.OffsetX = 40;
+            liveSettings.TaskbarOverlay.HideOfflineDevices = false;
+            DeviceSettings.UseTransientConfiguration(liveSettings);
+
+            Point lastCommitLoc = Point.Empty;
+            var snapFactory = new Func<TaskbarEnvironmentSnapshot>(delegate {
+                var s = MakeValidBottomBar();
+                s.AppButtonsLeftEdgePx = 680;
+                return s;
+            });
+            var commitFunc = new TaskbarOverlayCommitFunc(delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+                lastCommitLoc = loc;
+                err = 0;
+                return true;
+            });
+
+            var systemDarkField = typeof(Style).GetField("systemDark", BindingFlags.Static | BindingFlags.NonPublic);
+            bool realSystemDark = Style.TaskbarDark;
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 78, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+                using (var ctrl = new TaskbarBatteryOverlayController(owner, snapFactory, commitFunc)) {
+                    ctrl.ApplySettings();
+                    Application.DoEvents();
+                    var form = ctrl.ActiveForm;
+                    Check(form != null && form.OverlayVisible && lastCommitLoc.X == 50,
+                        "#2563: live controller commits left-docked overlay at X=50 (10 + 40)");
+
+                    // Simulate mid-transition micro-animation wider pill; must stay on left side, never jump to right
+                    var microAnim = form.GetType().GetField("microAnim", Private).GetValue(form);
+                    microAnim.GetType().GetField("pillWidthCur", Private).SetValue(microAnim, 180f);
+                    form.RefreshNow(true);
+                    Application.DoEvents();
+                    Check(lastCommitLoc.X == 50,
+                        "#2563: micro-animation pill width adjustment preserves left dock position without jumping right");
+
+                    // Verify NotifyThemeChanged and startupVerifyTimer clear Style.systemDark cache (#2484)
+                    systemDarkField.SetValue(null, !realSystemDark);
+                    ctrl.NotifyThemeChanged();
+                    Application.DoEvents();
+                    Check((bool?)systemDarkField.GetValue(null) == realSystemDark,
+                        "#2484: TaskbarBatteryOverlayController.NotifyThemeChanged refreshes Style.TaskbarDark cache");
+
+                    systemDarkField.SetValue(null, !realSystemDark);
+                    var startupTimer = (System.Windows.Forms.Timer)form.GetType().GetField("startupVerifyTimer", Private).GetValue(form);
+                    typeof(System.Windows.Forms.Timer).GetMethod("OnTick", Private).Invoke(startupTimer, new object[] { EventArgs.Empty });
+                    Application.DoEvents();
+                    Check((bool?)systemDarkField.GetValue(null) == realSystemDark,
+                        "#2484: TaskbarBatteryOverlay startupVerifyTimer refreshes Style.TaskbarDark cache");
+                }
+                owner.ExitThread();
+            }
+        } finally {
+            Style.InvalidateTheme();
+            DeviceSettings.UseTransientConfiguration(prevBindings);
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -1456,9 +1713,29 @@ static class TaskbarOverlayTests {
         Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
         Run("Auto-hide taskbar reveal/retract dynamic display (#2256)", AutoHideTaskbarRevealSupport2256);
         Run("Minimal transparent 100% battery zero-clip rendering (#2389)", MinimalTransparent100PercentNoClip2389);
+        Run("Autostart theme notify and cold-boot backdrop settle (#2484)", AutostartThemeAndStartupBackdropSettle2484);
+        Run("Taskbar left-side dock for centered taskbar & theme cache reset (#2563/#2484)", TaskbarLeftDockForCenteredTaskbar2563);
+        Run("DesktopDisplayWatch trusted Windows flyout image fail-closed check", DisplayWatchFlyoutImageTrust);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
+    }
+
+    static void DisplayWatchFlyoutImageTrust() {
+        Check(DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe", @"C:\Windows\"),
+            "accepts authentic StartMenuExperienceHost under Windows root");
+        Check(DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", @"C:\Windows"),
+            "normalizes Windows root without trailing backslash");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", null),
+            "fails closed when Windows root cannot be resolved");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", "   "),
+            "fails closed when Windows root is whitespace");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\WindowsFake\ShellHost.exe", @"C:\Windows"),
+            "rejects prefix-spoofed Windows directory");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Users\Alice\ShellExperienceHost.exe", @"C:\Windows\"),
+            "rejects untrusted user-path executable with flyout filename");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\notepad.exe", @"C:\Windows\"),
+            "rejects non-flyout Windows executables");
     }
 }

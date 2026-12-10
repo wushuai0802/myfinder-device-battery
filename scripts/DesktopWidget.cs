@@ -1485,6 +1485,8 @@ namespace AtkBatteryTray {
         const uint SWP_NOZORDER = 0x0004;
         const uint SWP_NOACTIVATE = 0x0010;
         const uint SWP_FRAMECHANGED = 0x0020;
+        const int WM_SETTINGCHANGE = 0x001A;
+        static readonly int[] StartupSettleIntervalsMs = new int[] { 2000, 5000, 10000 };
 
         static IntPtr GetWindowLongPtrCompat(IntPtr hWnd, int nIndex) {
             return IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex) : new IntPtr(GetWindowLong32(hWnd, nIndex));
@@ -1508,11 +1510,14 @@ namespace AtkBatteryTray {
         readonly Timer animTimer = new Timer { Interval = 15 };
         readonly Stopwatch animClock = new Stopwatch();
         readonly Timer microAnimTimer = new Timer { Interval = 16 };
+        readonly Timer backdropSettleTimer = new Timer { Interval = BackdropSampleDebouncer.DefaultDebounceMs + 20 };
+        readonly Timer startupSettleTimer = new Timer { Interval = StartupSettleIntervalsMs[0] };
         readonly Stopwatch microAnimClock = Stopwatch.StartNew();
         readonly DesktopWidgetMicroAnimState microAnim = new DesktopWidgetMicroAnimState();
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly ToolTip widgetTip = new ToolTip { InitialDelay = 350, ReshowDelay = 120, AutoPopDelay = 2500, ShowAlways = true };
         string lastWidgetTip;
+        int startupSettleStep;
 
         bool expanded, hovered, dragging, dragMoved, disposed;
         bool autoHiddenOnEdge;
@@ -1572,6 +1577,26 @@ namespace AtkBatteryTray {
             };
             animTimer.Tick += delegate { StepAnimation(); };
             microAnimTimer.Tick += delegate { StepMicroAnimation(); };
+            backdropSettleTimer.Tick += delegate {
+                backdropSettleTimer.Stop();
+                if (!disposed && !IsDisposed && Visible && !dragging && !animating) {
+                    RenderNow(false);
+                }
+            };
+            startupSettleTimer.Tick += delegate {
+                startupSettleTimer.Stop();
+                if (disposed || IsDisposed) return;
+                if (Visible && !dragging) {
+                    Style.InvalidateTheme();
+                    InvalidateBackdrop();
+                    RefreshFromSettingsOrData(true);
+                }
+                startupSettleStep++;
+                if (!disposed && !IsDisposed && startupSettleStep < StartupSettleIntervalsMs.Length) {
+                    startupSettleTimer.Interval = StartupSettleIntervalsMs[startupSettleStep];
+                    startupSettleTimer.Start();
+                }
+            };
             menu.Closed += delegate {
                 lastCursorInsideUtc = DateTime.UtcNow;
                 hovered = IsPointNearWidget(Cursor.Position, 8);
@@ -1867,7 +1892,8 @@ namespace AtkBatteryTray {
                 toggleTray.Click += delegate {
                     var pref = DeviceSettings.Current;
                     pref.HideTrayIcon = !pref.HideTrayIcon;
-                    try { owner.SavePreferences(pref); owner.ConfigurationChanged(false); } catch (Exception) { }
+                    try { owner.SavePreferences(pref); owner.ConfigurationChanged(false); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("desktop_widget", "toggle_tray_err:" + ex.GetType().Name); }
                 };
                 menu.Items.Add(toggleTray);
 
@@ -1902,7 +1928,9 @@ namespace AtkBatteryTray {
             try {
                 owner.SavePreferences(pref);
                 owner.ConfigurationChanged(false);
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("desktop_widget", "save_pref_err:" + ex.GetType().Name);
+            }
         }
 
         static string ShortAudioLabel(string raw) {
@@ -1926,7 +1954,9 @@ namespace AtkBatteryTray {
             try {
                 var fb = owner.GetFeedback();
                 if (fb != null) state.PendingOutput = fb.PendingOutput;
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("desktop_widget", "feedback_err:" + ex.GetType().Name);
+            }
             return state;
         }
 
@@ -2033,6 +2063,27 @@ namespace AtkBatteryTray {
             RenderNow(true);
             SyncHoverWatch();
             if (!watchTimer.Enabled) watchTimer.Start();
+            // Bounded cold-boot shell/wallpaper settle (#2484): re-evaluate workArea and backdrop
+            // after Explorer finishes initializing taskbar & wallpaper, then stop (0% idle CPU).
+            startupSettleStep = 0;
+            startupSettleTimer.Stop();
+            startupSettleTimer.Interval = StartupSettleIntervalsMs[0];
+            startupSettleTimer.Start();
+        }
+
+        internal void InvalidateBackdrop() {
+            currentBackdrop = null;
+            backdropDirty = true;
+            backdropDebouncer.Reset();
+            lastRenderSignature = null;
+        }
+
+        void ScheduleBackdropResample() {
+            backdropDebouncer.Request(DateTime.UtcNow);
+            if (!disposed && !IsDisposed && Visible) {
+                backdropSettleTimer.Stop();
+                backdropSettleTimer.Start();
+            }
         }
 
         void StopAnimation() {
@@ -2209,7 +2260,7 @@ namespace AtkBatteryTray {
             if (InvokeRequired) {
                 if (!IsHandleCreated) return;
                 try { BeginInvoke((MethodInvoker)delegate { RefreshFromSettingsOrData(force); }); }
-                catch (InvalidOperationException) { }
+                catch (InvalidOperationException ex) { SafeDiagnostic.Transition("desktop_widget", "invoke_refresh_err:" + ex.GetType().Name); }
                 return;
             }
             refreshing = true;
@@ -2299,7 +2350,7 @@ namespace AtkBatteryTray {
             bool needBackdrop = currentBackdrop == null || backdropDirty || backdropDebouncer.TryConsume(nowUtc);
             if (!needBackdrop && lastBackdropPos != physPos) {
                 lastBackdropPos = physPos;
-                backdropDebouncer.Request(nowUtc);
+                ScheduleBackdropResample();
             }
             if (needBackdrop) {
                 backdropDirty = false;
@@ -2382,8 +2433,10 @@ namespace AtkBatteryTray {
                 m.Result = new IntPtr(3); // MA_NOACTIVATE
                 return;
             }
-            if (m.Msg == 0x007E || m.Msg == 0x02E0 || m.Msg == 0x0218 || m.Msg == BackdropColorSampler.WmDwmColorizationColorChanged || m.Msg == BackdropColorSampler.WmThemeChanged) {
-                backdropDebouncer.Request(DateTime.UtcNow);
+            if (m.Msg == 0x007E || m.Msg == WM_SETTINGCHANGE || m.Msg == 0x02E0 || m.Msg == 0x0218 || m.Msg == BackdropColorSampler.WmDwmColorizationColorChanged || m.Msg == BackdropColorSampler.WmThemeChanged) {
+                Style.InvalidateTheme();
+                InvalidateBackdrop();
+                ScheduleBackdropResample();
                 if (m.Msg == 0x02E0) {
                     m.Result = IntPtr.Zero;
                     if (!dragging) { StopAnimation(); lastRenderSignature = null; RenderNow(true); SyncHoverWatch(); }
@@ -2426,6 +2479,7 @@ namespace AtkBatteryTray {
                 StopAnimation();
                 if (microAnimTimer.Enabled) microAnimTimer.Stop();
                 if (hoverWatchTimer.Enabled) hoverWatchTimer.Stop();
+                if (backdropSettleTimer.Enabled) backdropSettleTimer.Stop();
                 backdropDebouncer.Cancel();
                 ClearWidgetTip();
             } else {
@@ -2632,6 +2686,10 @@ namespace AtkBatteryTray {
                 animTimer.Dispose();
                 microAnimTimer.Stop();
                 microAnimTimer.Dispose();
+                backdropSettleTimer.Stop();
+                backdropSettleTimer.Dispose();
+                startupSettleTimer.Stop();
+                startupSettleTimer.Dispose();
                 menu.Dispose();
                 widgetTip.Dispose();
                 surface.Dispose();
@@ -2678,14 +2736,18 @@ namespace AtkBatteryTray {
             var form = active;
             if (!disposed && form != null && !form.IsDisposed && !form.Disposing) {
                 try { form.RefreshFromSettingsOrData(false); }
-                catch (InvalidOperationException) { }
+                catch (InvalidOperationException ex) { SafeDiagnostic.Transition("desktop_widget", "host_refresh_err:" + ex.GetType().Name); }
             }
         }
 
         internal void NotifyThemeChanged() {
             var form = active;
             if (!disposed && form != null && !form.IsDisposed && !form.Disposing) {
-                try { form.RefreshFromSettingsOrData(true); }
+                try {
+                    Style.InvalidateTheme();
+                    form.InvalidateBackdrop();
+                    form.RefreshFromSettingsOrData(true);
+                }
                 catch (InvalidOperationException) { SafeDiagnostic.Transition("desktop_widget", "theme_notify_skipped"); }
             }
         }

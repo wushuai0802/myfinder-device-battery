@@ -22,6 +22,7 @@ import time
 import hid
 
 from battery_hid import report_proof_summary
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -246,7 +247,7 @@ class RapooProvider(Provider):
     def __del__(self):
         try:
             self.close()
-        except Exception:
+        except (OSError, ValueError, AttributeError, TypeError):
             pass
 
     def _listen(self, dev, info):
@@ -309,7 +310,7 @@ class RapooProvider(Provider):
                     entry = None
                 try:
                     if entry is None:
-                        dev = hid.device()
+                        dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                         try:
                             dev.open_path(info["path"])
                         except (OSError, ValueError):

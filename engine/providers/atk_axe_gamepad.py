@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import math
 import time
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 try:
     import hid
@@ -88,6 +88,7 @@ BATTERY_CODE_TO_LEVEL = {
     0xD: 8,
 }
 
+CONFIRM_READS = 3
 READ_WINDOW_MS = 1200
 MAX_READS = 24
 _sequence = 0x40
@@ -233,7 +234,34 @@ class AtkAxeGamepadProvider(Provider):
             ))
         return result
 
+    def _query_once(self, dev, query: bytes) -> Tuple[str, Optional[int]]:
+        sequence = _next_sequence()
+        frame = bytes([REPORT_ID_OUT, 0xF9, sequence, 0x00, len(query)]) + query
+        frame += bytes(REPORT_BYTES - len(frame))
+        if dev.write(list(frame)) != len(frame):
+            return "write_failed", None
+        deadline = time.monotonic() + READ_WINDOW_MS / 1000
+        for _ in range(MAX_READS):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            raw = dev.read(REPORT_BYTES, max(1, min(READ_WINDOW_MS, int(math.ceil(remaining * 1000)))))
+            if not raw or len(raw) < REPLY_HEADER + REPLY_PAYLOAD:
+                continue
+            reply = bytes(raw)
+            if reply[0] != REPORT_ID_IN or reply[1] != 0xF9 or reply[2] != sequence:
+                continue
+            if reply[4] != REPLY_PAYLOAD:
+                continue
+            payload = reply[REPLY_HEADER:REPLY_HEADER + REPLY_PAYLOAD]
+            # A device-info echo or clone noise frame can share 0x0F length;
+            # the code table fails closed on unknown codes.
+            level = decode_battery_level(payload)
+            return ("ok", level) if level is not None else ("invalid_payload", None)
+        return "timeout", None
+
     def _read_level(self, path) -> Optional[int]:
+        seen_levels = set()
         for attempt in range(4):
             query = QUERIES[attempt % len(QUERIES)]
             dev = None
@@ -246,31 +274,37 @@ class AtkAxeGamepadProvider(Provider):
                 for _ in range(8):
                     if not dev.read(REPORT_BYTES, 1):
                         break
-                sequence = _next_sequence()
-                frame = bytes([REPORT_ID_OUT, 0xF9, sequence, 0x00, len(query)]) + query
-                frame += bytes(REPORT_BYTES - len(frame))
-                if dev.write(list(frame)) != len(frame):
+                status, first = self._query_once(dev, query)
+                if status == "write_failed":
                     self._diag.append("ATK AXE gamepad short/failed query write")
                     continue
-                deadline = time.monotonic() + READ_WINDOW_MS / 1000
-                for _ in range(MAX_READS):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    raw = dev.read(REPORT_BYTES, max(1, min(READ_WINDOW_MS, int(math.ceil(remaining * 1000)))))
-                    if not raw or len(raw) < REPLY_HEADER + REPLY_PAYLOAD:
+                if status == "timeout":
+                    continue
+                if status == "invalid_payload":
+                    # Reply echoed our exact sequence & 0x0F length but decoded outside
+                    # the documented bucket table: fail closed immediately across the poll.
+                    self._diag.append("ATK AXE gamepad inconsistent battery replies: ignored")
+                    return None
+                if first is None:
+                    continue
+                seen_levels.add(first)
+                if len(seen_levels) > 1:
+                    self._diag.append("ATK AXE gamepad inconsistent battery replies: ignored")
+                    return None
+                confirmed = True
+                for _ in range(CONFIRM_READS - 1):
+                    c_status, c_level = self._query_once(dev, query)
+                    if c_status == "ok" and c_level == first:
                         continue
-                    reply = bytes(raw)
-                    if reply[0] != REPORT_ID_IN or reply[1] != 0xF9 or reply[2] != sequence:
-                        continue
-                    if reply[4] != REPLY_PAYLOAD:
-                        continue
-                    payload = reply[REPLY_HEADER:REPLY_HEADER + REPLY_PAYLOAD]
-                    # A device-info echo can share the 0x0F length but is not
-                    # a battery reply; the code table fails closed on it.
-                    level = decode_battery_level(payload)
-                    if level is not None:
-                        return level
+                    if c_status == "invalid_payload" or (c_status == "ok" and c_level != first):
+                        self._diag.append("ATK AXE gamepad inconsistent battery replies: ignored")
+                        return None
+                    if c_status == "write_failed":
+                        self._diag.append("ATK AXE gamepad short/failed query write")
+                    confirmed = False
+                    break
+                if confirmed:
+                    return first
             except (OSError, RuntimeError):
                 self._diag.append("ATK AXE gamepad HID open/write/read failed")
             finally:

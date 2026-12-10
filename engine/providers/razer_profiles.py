@@ -83,6 +83,7 @@ KNOWN = {
     0x00B9: ("Razer Basilisk V3 X HyperSpeed", 0x1F),
     0x00BE: ("Razer DeathAdder V4 Pro", 0x1F),
     0x00BF: ("Razer DeathAdder V4 Pro", 0x1F),
+    0x00F0: ("Razer DeathAdder V4 Pro", 0x1F),
     0x00C0: ("Razer Viper V3 Pro", 0x1F),
     0x00C1: ("Razer Viper V3 Pro", 0x1F),
     0x00C2: ("Razer DeathAdder V3 Pro", 0x1F),

@@ -351,6 +351,37 @@ class RapooVT9ProviderTests(unittest.TestCase):
             self.assertEqual(bad_bus.opened_paths, [])
             self.assertEqual(bad_bus.writes, [])
 
+    def test_1851_vt9s_passive_ff00_0002_opens_unique_bb_only_and_never_writes(self):
+        # Issue #2477: 24AE:1851 ("Rapoo Gaming Device") MI_01 col04 BA/32, col05 BB/7, col06 BC/12
+        col04 = _vt9_input_info(pid=0x1851, suffix="mi_01&col04", sizes={"186": 32}, maximum=32)
+        col05 = _vt9_input_info(pid=0x1851, suffix="mi_01&col05", sizes={"187": 7}, maximum=7)
+        col05["usage_page"], col05["usage"] = 0xFF00, 0x0002
+        col06 = _vt9_input_info(pid=0x1851, suffix="mi_01&col06", sizes={"188": 12}, maximum=12)
+        col06["usage_page"], col06["usage"] = 0xFF00, 0x0002
+        bus = _FakeBus({
+            ("input", col05["path"]): [[0xBB, 0xB0, 0x43, 0xDC, 0x05, 0x01, 0x52]],
+        })
+        provider = VT9.RapooVT9Provider()
+        try:
+            with patch.object(VT9.hidlist, "enumerate", return_value=[col04, col06, col05]), \
+                 patch.object(VT9.hid, "device", bus):
+                statuses = provider.poll()
+            self.assertEqual(len(statuses), 1)
+            self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].charging_known, statuses[0].kind),
+                             ("Rapoo VT9S", 82, False, "mouse"))
+            self.assertEqual(bus.opened_paths, [col05["path"]])
+            self.assertEqual(bus.feature_calls, [])
+            self.assertEqual(bus.writes, [])
+        finally:
+            provider.close()
+
+        bad_bus = _FakeBus()
+        with patch.object(VT9.hidlist, "enumerate", return_value=[col05, dict(col06, input_report_sizes=None)]), \
+             patch.object(VT9.hid, "device", bad_bus):
+            self.assertEqual(VT9.RapooVT9Provider().poll(), [])
+        self.assertEqual(bad_bus.opened_paths, [])
+        self.assertEqual(bad_bus.writes, [])
+
 
 class RapooVT9IntegrationTests(unittest.TestCase):
     def test_server_recognition_and_no_dpi(self):
@@ -364,20 +395,21 @@ class RapooVT9IntegrationTests(unittest.TestCase):
                     {"vendor_id": 0x24AE, "product_id": 0x1205},
                     {"vendor_id": 0x24AE, "product_id": 0x4405},
                     {"vendor_id": 0x24AE, "product_id": 0x1601},
+                    {"vendor_id": 0x24AE, "product_id": 0x1851},
                     {"vendor_id": 0x24AE, "product_id": 0x185A},
                     {"vendor_id": 0x24AE, "product_id": 0x1849},
                     {"vendor_id": 0x24AE, "product_id": 0x1411},
                     {"vendor_id": 0x24AE, "product_id": 0x1872},
                 ],
             ),
-            5,
+            6,
         )
 
     def test_catalog_and_device_pack_include_vt9_only(self):
         self.assertEqual(catalog.validate_catalog()["errors"], [])
         index = known_ids.build_index()
         by_key = {(r["vendorId"], r["productId"]): r for r in index["devices"]}
-        for pid in (0x1221, 0x1205, 0x4405, 0x1601, 0x185A, 0x1200, 0x1214, 0x1244):
+        for pid in (0x1221, 0x1205, 0x4405, 0x1601, 0x1851, 0x185A, 0x1200, 0x1214, 0x1244):
             self.assertEqual(by_key[(0x24AE, pid)]["provider"], "rapoo_vt9")
         self.assertNotIn((0x24AE, 0x1849), by_key)
 

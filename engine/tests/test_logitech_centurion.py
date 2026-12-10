@@ -132,17 +132,17 @@ def issue_103_entries(pid=0x0AF7):
 
 class CenturionTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (L.hid, L.hidlist, L.time)
+        self._saved = (L.hid.device, L.hidlist, L.time)
         self.clock = Clock()
         L.time = types.SimpleNamespace(time=self.clock.time, sleep=self.clock.sleep)
         self.provider = L.LogitechCenturionProvider()
 
     def tearDown(self):
-        L.hid, L.hidlist, L.time = self._saved
+        L.hid.device, L.hidlist, L.time = self._saved
 
     def poll(self, rx, entries=None):
         entries = issue_103_entries() if entries is None else entries
-        L.hid = types.SimpleNamespace(device=FakeBus({b"ffa0": rx}).device_class())
+        L.hid.device = FakeBus({b"ffa0": rx}).device_class()
         L.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return self.provider.poll()
 

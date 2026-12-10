@@ -81,11 +81,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Sign-UpdateManifest.
   -Seq 10 `
   -Highlights @('三网盘直连更新与 5 项安装体验优化') `
   -NotesFile .ai\release\notes-1.4.3.md `
-  -PrivateKeyPath C:\Users\Administrator\.myfinder-release\release-signing-private.xml `
+  -PrivateKeyPath C:\Users\Administrator\.myfinder-release\update-signing-private.xml `
   -OutputDirectory D:\AIWorkspace\ops\myfinder-update-stage
 ```
 
-3. 人工核对生成的 `latest.json` 版本号、镜像 URL、提取码与 `seq` 递增无误后，将 `latest.json` 与 `latest.json.sig` 上传到 Cloudflare Worker / R2 / KV 对应 `/update/v2/latest.json` 与 `/update/v2/latest.json.sig` 路由，并建议设置 `ETag` 与 `Cache-Control: public, max-age=120`。
+3. 人工核对生成的 `latest.json` 版本号、镜像 URL、提取码与 `seq` 递增无误后，将 `latest.json` 与 `latest.json.sig` 上传到 Cloudflare Worker / R2 对应 `/update/v2/latest.json` 与 `/update/v2/latest.json.sig` 路由（或直接运行本地 `.ai\release\Publish-UpdateManifestV2.ps1` 完成签名校验与 `wrangler r2 object put` 上传，默认 `Cache-Control: public, max-age=120`）。
 
 ---
 

@@ -212,9 +212,10 @@ class AtkAxeGamepadTests(unittest.TestCase):
         self.assertEqual(len(statuses), 1)
         self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].charging, statuses[0].approx),
                          ("2.4G 无线手柄（413D）", 67, False, "coarse"))
-        self.assertEqual(dev.writes, 2)
-        # First attempt failed write -> must NOT block waiting on a query read (>1ms).
-        self.assertEqual(len([t for t in dev.read_timeouts if t > 1]), 1)
+        self.assertEqual(dev.writes, 4)
+        # First attempt failed write -> must NOT block waiting on a query read (>1ms);
+        # second attempt completes 1 initial + (CONFIRM_READS - 1) agreement reads.
+        self.assertEqual(len([t for t in dev.read_timeouts if t > 1]), 3)
         self.assertLessEqual(max(dev.read_timeouts), atk_axe_gamepad.READ_WINDOW_MS)
         self.assertEqual(dev.closed, 2)
 
@@ -232,6 +233,111 @@ class AtkAxeGamepadTests(unittest.TestCase):
             wired_statuses = AtkAxeGamepadProvider().poll()
         self.assertEqual(len(wired_statuses), 1)
         self.assertEqual(wired_statuses[0].name, "ATK 战斧手柄")
+
+    def test_clone_random_replies_issue_2462_fail_closed(self):
+        """#2462: clone 413D:2131 gamepads return random byte[8] across repeated queries."""
+        shared_info = {
+            "vendor_id": 0x413D,
+            "product_id": 0x2131,
+            "usage_page": COLLECTION[0],
+            "usage": COLLECTION[1],
+            "product_string": "Controller",
+            "physical_id": r"pnp:usb\vid_413d&pid_2131\clone1",
+            "path": rb"\\?\hid#vid_413d&pid_2131&mi_01#clone1",
+            "output_report_sizes": {"128": REPORT_BYTES},
+            "input_report_sizes": {"129": REPORT_BYTES},
+            "output_report_length": REPORT_BYTES,
+            "input_report_length": REPORT_BYTES,
+        }
+
+        class SequenceDev:
+            def __init__(self, byte8_seq):
+                self.byte8_seq = list(byte8_seq)
+                self.last_seq = 0
+                self.queries = 0
+
+            def open_path(self, path):
+                pass
+
+            def write(self, data):
+                self.last_seq = data[2]
+                return len(data)
+
+            def read(self, size, timeout_ms=0):
+                if timeout_ms == 1:
+                    return b""
+                b8 = self.byte8_seq[self.queries % len(self.byte8_seq)]
+                self.queries += 1
+                payload = bytes.fromhex("c503af98379a30d4") + bytes([b8]) + bytes.fromhex("18a25ff71039")
+                return bytes([0x81, 0xF9, self.last_seq, 0x00, len(payload)]) + payload + bytes(REPORT_BYTES - 20)
+
+            def close(self):
+                pass
+
+        for label, seq, expect_queries in (
+            ("full_issue_2462_capture", [0x49, 0x76, 0x3C, 0xD5, 0xD2, 0x92], 1),
+            ("two_matching_d_nibbles_then_92", [0xD5, 0xD2, 0x92], 3),
+            ("differing_valid_nibbles", [0x17, 0x76], 2),
+        ):
+            with self.subTest(case=label):
+                dev = SequenceDev(seq)
+                prov = AtkAxeGamepadProvider()
+                with patch.object(atk_axe_gamepad, "hid", object()), \
+                     patch.object(atk_axe_gamepad.hidlist, "enumerate", side_effect=lambda v: [shared_info] if v == 0x413D else []), \
+                     patch.object(atk_axe_gamepad.hid_guard, "open_device", return_value=dev):
+                    statuses = prov.poll()
+                self.assertEqual(len(statuses), 1)
+                self.assertIsNone(statuses[0].level)
+                self.assertTrue(statuses[0].level_unavailable)
+                self.assertFalse(statuses[0].charging_known)
+                self.assertEqual(dev.queries, expect_queries)
+                self.assertTrue(any("inconsistent battery replies" in d for d in prov.diagnostics()))
+
+        # Cross-attempt disagreement after a confirmation timeout must fail closed,
+        # and stale/wrong-sequence frames must be ignored rather than counted as payload.
+        class MixedTimeoutAndStaleDev:
+            def __init__(self):
+                self.last_seq = 0
+                self.step = 0
+
+            def open_path(self, path):
+                pass
+
+            def write(self, data):
+                self.last_seq = data[2]
+                return len(data)
+
+            def read(self, size, timeout_ms=0):
+                if timeout_ms == 1:
+                    return b""
+                self.step += 1
+                if self.step == 1:
+                    # First query: stale wrong-sequence frame then valid 0x17 (bucket 7)
+                    stale = bytearray(REPORT_BYTES)
+                    stale[0:5] = [0x81, 0xF9, (self.last_seq + 10) & 0xFF, 0x00, 15]
+                    return bytes(stale)
+                if self.step == 2:
+                    b8 = 0x17
+                elif self.step <= 2 + atk_axe_gamepad.MAX_READS:
+                    return b""
+                else:
+                    b8 = 0x76
+                payload = bytes.fromhex("c503af98379a30d4") + bytes([b8]) + bytes.fromhex("18a25ff71039")
+                return bytes([0x81, 0xF9, self.last_seq, 0x00, len(payload)]) + payload + bytes(REPORT_BYTES - 20)
+
+            def close(self):
+                pass
+
+        mixed = MixedTimeoutAndStaleDev()
+        prov_mix = AtkAxeGamepadProvider()
+        with patch.object(atk_axe_gamepad, "hid", object()), \
+             patch.object(atk_axe_gamepad.hidlist, "enumerate", side_effect=lambda v: [shared_info] if v == 0x413D else []), \
+             patch.object(atk_axe_gamepad.hid_guard, "open_device", return_value=mixed):
+            out_mix = prov_mix.poll()
+        self.assertEqual(len(out_mix), 1)
+        self.assertIsNone(out_mix[0].level)
+        self.assertTrue(out_mix[0].level_unavailable)
+        self.assertTrue(any("inconsistent battery replies" in d for d in prov_mix.diagnostics()))
 
 
 if __name__ == "__main__":

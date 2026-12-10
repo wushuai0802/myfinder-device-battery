@@ -38,6 +38,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -348,7 +349,7 @@ class VgnV4KeyboardProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(REPORT_BYTES, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not raw:
                 break
             if isinstance(raw, (bytes, bytearray, list, tuple)) and len(raw) == REPORT_BYTES:
@@ -379,7 +380,7 @@ class VgnV4KeyboardProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(REPORT_BYTES, max(1, min(DIRECT_PROBE_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not raw:
                 break
             env = _validated_battery_envelope(raw, report_id)
@@ -441,7 +442,7 @@ class VgnV4KeyboardProvider(Provider):
                     remaining = ack_deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+                    raw = dev.read(REPORT_BYTES, max(1, min(W8K_ACK_TIMEOUT_MS, math.ceil(remaining * 1000))))
                     if not raw:
                         break
                     parsed_frame = w8k_parse_frame(raw, report_id)
@@ -471,7 +472,7 @@ class VgnV4KeyboardProvider(Provider):
             remaining = overall_deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(REPORT_BYTES, max(1, min(int(round(W8K_TOTAL_DEADLINE_S * 1000)), math.ceil(remaining * 1000))))
             if not raw:
                 continue
             parsed_frame = w8k_parse_frame(raw, report_id)
@@ -487,7 +488,7 @@ class VgnV4KeyboardProvider(Provider):
     def _read(self, path, report_id: int, pid: int = 0x2A03) -> Optional[Tuple[int, bool]]:
         dev = None
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             self._drain(dev)
             if pid in WIRELESS_8K_PIDS:

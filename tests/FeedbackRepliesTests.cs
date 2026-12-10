@@ -890,6 +890,73 @@ static class FeedbackRepliesTests {
             devDialog.Close();
         }
     }
+    static void DefaultRandomThreadSafety(){
+        var service=new FeedbackReplies(Store(),new Http(),Relay,delegate{return Start;},null,delegate{return true;},20000);
+        var field=typeof(FeedbackReplies).GetField("random",BindingFlags.Instance|BindingFlags.NonPublic);
+        var generator=(Func<double>)field.GetValue(service);
+        int nonZero=0,invalid=0;
+        var startGate=new ManualResetEventSlim(false);
+        var threads=new Thread[4];
+        for(int t=0;t<threads.Length;t++){
+            threads[t]=new Thread(new ThreadStart(delegate{
+                startGate.Wait();
+                for(int i=0;i<5000;i++){
+                    double v=generator();
+                    if(Double.IsNaN(v)||v<0.0||v>=1.0)Interlocked.Increment(ref invalid);
+                    if(v>0.0)Interlocked.Increment(ref nonZero);
+                }
+            }));
+            threads[t].Start();
+        }
+        startGate.Set();
+        for(int t=0;t<threads.Length;t++)threads[t].Join();
+        startGate.Dispose();
+        Check(invalid==0&&nonZero>19000,"concurrent default jitter RNG stays in [0,1) without locking to 0.0: invalid="+invalid+" nonZero="+nonZero);
+    }
+    static void CreateJunction(string linkPath,string targetPath){
+        var info=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),@"WindowsPowerShell\v1.0\powershell.exe"));
+        string cmd="New-Item -ItemType Junction -Path '"+linkPath.Replace("'","''")+"' -Target '"+targetPath.Replace("'","''")+"' -ErrorAction Stop | Out-Null";
+        info.Arguments="-NoProfile -Command "+UpdateProcess.Quote(cmd);info.UseShellExecute=false;info.CreateNoWindow=true;info.WindowStyle=System.Diagnostics.ProcessWindowStyle.Hidden;
+        using(var process=System.Diagnostics.Process.Start(info)){Check(process.WaitForExit(10000)&&process.ExitCode==0,"create feedback junction fixture");}
+    }
+    static void ReparsePathProtection(){
+        string root=Path.Combine(output,"feedback-reparse-"+Guid.NewGuid().ToString("N"));
+        string target=Path.Combine(root,"target");
+        string linkedDir=Path.Combine(root,"linked");
+        string danglingTarget=Path.Combine(root,"dangling-target");
+        string danglingDir=Path.Combine(root,"dangling");
+        string lateTarget=Path.Combine(root,"late-target");
+        string lateDir=Path.Combine(root,"late");
+        Directory.CreateDirectory(target);
+        Directory.CreateDirectory(danglingTarget);
+        Directory.CreateDirectory(lateTarget);
+        try{
+            byte[] sentinel={1,2,3,4,5};
+            string targetFile=Path.Combine(target,"feedback.dat");
+            File.WriteAllBytes(targetFile,sentinel);
+            CreateJunction(linkedDir,target);
+            string linkedFile=Path.Combine(linkedDir,"feedback.dat");
+            var linkedStore=new FeedbackStore(linkedFile);
+            Check(linkedStore.Unreadable&&!linkedStore.Writable&&!linkedStore.BackedUp&&linkedStore.LoadFailureKind=="io","reparse ancestor fails closed without quarantine move");
+            Check(File.Exists(targetFile)&&Convert.ToBase64String(File.ReadAllBytes(targetFile))==Convert.ToBase64String(sentinel)&&Directory.GetFiles(target,"*.bad").Length==0,"reparse target file is never moved or overwritten");
+            bool writeBlocked=false;try{linkedStore.Change(delegate(FeedbackData d){d.Records.Add(Record(77));});}catch(IOException){writeBlocked=true;}
+            Check(writeBlocked,"linked store rejects writes");
+
+            CreateJunction(danglingDir,danglingTarget);
+            Directory.Delete(danglingTarget);
+            var danglingStore=new FeedbackStore(Path.Combine(danglingDir,"feedback.dat"));
+            Check(danglingStore.Unreadable&&!danglingStore.Writable&&!danglingStore.BackedUp&&danglingStore.LoadFailureKind=="io","dangling junction fails closed on load");
+
+            string lateFile=Path.Combine(lateDir,"feedback.dat");
+            var lateStore=new FeedbackStore(lateFile);
+            Check(lateStore.Writable,"missing leaf under missing parent starts healthy");
+            CreateJunction(lateDir,lateTarget);
+            bool saveBlocked=false;try{lateStore.Change(delegate(FeedbackData d){d.Records.Add(Record(88));});}catch(IOException){saveBlocked=true;}
+            Check(saveBlocked&&!lateStore.Writable&&Directory.GetFiles(lateTarget).Length==0,"save rejects path swapped to a junction after construction");
+        }finally{
+            foreach(string link in new[]{linkedDir,danglingDir,lateDir})try{if((File.GetAttributes(link)&FileAttributes.ReparsePoint)!=0)Directory.Delete(link,false);}catch(Exception ex){SafeDiagnostic.Transition("feedback_history","test_cleanup:"+ex.GetType().Name);}
+        }
+    }
     [STAThread] static int Main(string[] args){
         output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         Run("store changes and no-op read persistence",StoreChanges);
@@ -901,6 +968,8 @@ static class FeedbackRepliesTests {
         Run("supplement dialog adaptation evidence attachment",SupplementAdaptationEvidence);
         Run("shipped relay direct creation",ShippedCreationDirect);
         Run("shipped relay direct read and supplement",ShippedReadAndSupplementDirect);
+        Run("default jitter RNG thread safety across concurrent callers",DefaultRandomThreadSafety);
+        Run("feedback store reparse path protection",ReparsePathProtection);
         Console.WriteLine(checks+" feedback reply checks, "+failures+" failed groups; fake transport only");return failures==0?0:1;
     }
 }

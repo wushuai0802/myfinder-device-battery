@@ -51,6 +51,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import hid
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -250,13 +251,13 @@ class _Channel:
         self.error_code = 0      # the error code of that reply
         self._swid = 0
         self.last_reply_length = 0
-        self.long = hid.device()
+        self.long = hid_guard.open_device("logitech", allowed_paths=(long_path,))
         self.long.open_path(long_path)
         self.long.set_nonblocking(True)
         self.devs.append(self.long)
         if short_path:           # a receiver sends its error replies as short reports
             try:
-                s = hid.device()
+                s = hid_guard.open_device("logitech", allowed_paths=(short_path,))
                 s.open_path(short_path)
                 s.set_nonblocking(True)
                 self.devs.append(s)
@@ -267,7 +268,7 @@ class _Channel:
         for d in self.devs:
             try:
                 d.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def request(self, idx: int, feat: int, func: int, params=(),

@@ -48,6 +48,10 @@ namespace AtkBatteryTray {
 
         internal bool TryConsume(DateTime nowUtc) {
             if (!pending) return false;
+            if (nowUtc < lastTriggerUtc) {
+                lastTriggerUtc = nowUtc;
+                return false;
+            }
             if ((nowUtc - lastTriggerUtc).TotalMilliseconds < debounceMs) return false;
             pending = false;
             return true;
@@ -478,7 +482,7 @@ namespace AtkBatteryTray {
 
                 byte[] buf = new byte[rect.Width * rect.Height * 4];
                 int lines = GetDIBits(memDc, bmp, 0, (uint)rect.Height, buf, ref bi, 0);
-                if (lines <= 0) return null;
+                if (lines != rect.Height) return null;
 
                 var result = new Color[rect.Width * rect.Height];
                 for (int i = 0; i < result.Length; i++) {
@@ -505,20 +509,31 @@ namespace AtkBatteryTray {
         }
 
         internal static void PublishTaskbarSample(BackdropSample sample) {
+            PublishTaskbarSample(sample, DateTime.UtcNow);
+        }
+
+        internal static void PublishTaskbarSample(BackdropSample sample, DateTime nowUtc) {
             if (sample == null) return;
             lock (cacheGate) {
                 cachedTaskbarSample = sample;
-                cachedTaskbarSampleAtUtc = DateTime.UtcNow;
+                cachedTaskbarSampleAtUtc = nowUtc;
             }
         }
 
         // Feeds real sampled taskbar luminance L into TrayGlyph (minimal/device/device_number) so
         // light wallpaper under TranslucentTB / colored taskbar gets crisp high-contrast ink.
         internal static bool ResolveTaskbarDarkForTray(bool fallbackTaskbarDark) {
+            return ResolveTaskbarDarkForTray(fallbackTaskbarDark, DateTime.UtcNow);
+        }
+
+        internal static bool ResolveTaskbarDarkForTray(bool fallbackTaskbarDark, DateTime nowUtc) {
             if (VisualDesign.HighContrast) return fallbackTaskbarDark;
             lock (cacheGate) {
-                if (cachedTaskbarSample != null && (DateTime.UtcNow - cachedTaskbarSampleAtUtc).TotalMinutes < 10) {
-                    return cachedTaskbarSample.IsDarkBackdrop;
+                if (cachedTaskbarSample != null) {
+                    TimeSpan age = nowUtc - cachedTaskbarSampleAtUtc;
+                    if (age >= TimeSpan.Zero && age.TotalMinutes < 10) {
+                        return cachedTaskbarSample.IsDarkBackdrop;
+                    }
                 }
             }
             BackdropSample fallback = ReadSystemBackdropFallback(fallbackTaskbarDark);

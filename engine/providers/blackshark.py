@@ -23,6 +23,7 @@ from typing import List, Optional, Tuple
 
 import hid
 
+import hid_guard
 from .base import hexdump
 
 REPORT_ID = 0x02
@@ -89,14 +90,14 @@ def is_candidate(info: dict) -> bool:
 
 class PASession:
     def __init__(self, path: bytes, diag: List[str]):
-        self.dev = hid.device()
+        self.dev = hid_guard.open_device("razer", allowed_paths=(path,))
         self.dev.open_path(path)
         self.diag = diag
 
     def close(self):
         try:
             self.dev.close()
-        except Exception:
+        except (OSError, ValueError):
             pass
 
     def _write(self, frame: bytes) -> bool:
@@ -106,7 +107,7 @@ class PASession:
                 err = ""
                 try:
                     err = self.dev.error() or ""       # Windows error text from hidapi
-                except Exception:
+                except (OSError, ValueError, AttributeError):
                     pass
                 self.diag.append(f"    write -> {n} {err}".rstrip())
                 return False

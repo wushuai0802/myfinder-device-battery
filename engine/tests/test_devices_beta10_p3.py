@@ -35,12 +35,81 @@ class DareuCommunityPackTests(unittest.TestCase):
         forwarding[1] = 0x11
         self.assertIsNone(dareu_hs.parse_reply(bytes(forwarding), 0x0A))
 
-        # hid_guard allows exact GET_BAT_STATUS feature frame and blocks write() or other feature cmds
+        # hid_guard allows exact GET_BAT_STATUS feature frames (dongle slot 0x10 and wired slot 0x00)
+        # and blocks write() or undocumented slot/command combinations (#2417)
         policy = hid_guard.policy_for("dareu_hs", allowed_paths=hid_guard.UNRESTRICTED_PATHS)
-        self.assertIsNone(policy.feature_validator(dareu_hs.make_request(0x0A)))
-        self.assertIsNone(policy.feature_validator(dareu_hs.make_request(0x00)))
+        self.assertIsNone(policy.feature_validator(dareu_hs.make_request(0x0A, 0x10)))
+        self.assertIsNone(policy.feature_validator(dareu_hs.make_request(0x0A, 0x00)))
+        self.assertIsNone(policy.feature_validator(dareu_hs.make_request(0x00, 0x10)))
+        self.assertIsNotNone(policy.feature_validator(dareu_hs.make_request(0x00, 0x00)))
+        self.assertIsNotNone(policy.feature_validator(bytes([0x0A, 0x20, 0x03, 0x07, 0x80]) + bytes(60)))
         self.assertIsNotNone(policy.feature_validator(bytes([0x0A, 0x10, 0x03, 0x07, 0x01]) + bytes(60)))
         self.assertIsNotNone(policy.write_validator(b"\x0a\x10\x03\x07\x80"))
+
+    def test_dareu_hs_wired_1148_passes_hid_guard_and_aborts_on_blocked_write(self):
+        path = rb"\\?\hid#vid_260d&pid_1148&mi_01&col09#wired01"
+        info = {
+            "vendor_id": 0x260D,
+            "product_id": 0x1148,
+            "interface_number": 1,
+            "usage_page": 0x000C,
+            "usage": 0x0001,
+            "path": path,
+            "physical_id": r"pnp:usb\vid_260d&pid_1148\wired01",
+            "feature_report_length": 65,
+            "feature_report_sizes": {"10": 65},
+        }
+        reply = bytearray(65)
+        reply[0] = 0x0A
+        reply[1:10] = bytes([0x02, 0x04, 0x07, 0x80, 0x00, 0x00, 0x00, 0x55, 0x64])
+
+        class _RawDev:
+            def __init__(self):
+                self.sent = []
+                self.closed = False
+
+            def open_path(self, _p):
+                pass
+
+            def send_feature_report(self, data):
+                self.sent.append(bytes(data))
+                return len(data)
+
+            def get_feature_report(self, _rid, _size):
+                return list(reply)
+
+            def close(self):
+                self.closed = True
+
+        raw_dev = _RawDev()
+        guarded = hid_guard.GuardedHidDevice(
+            raw_dev,
+            hid_guard.policy_for("dareu_hs", allowed_paths=(path,)),
+        )
+        prov = dareu_hs.DareuHsProvider()
+        with patch("battery_hid.hidlist.enumerate", return_value=[info]), \
+             patch("battery_hid.hid.device", return_value=guarded), \
+             patch.object(dareu_hs.time, "sleep"):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].kind), ("Dareu A980 Pro", 85, "mouse"))
+        self.assertEqual(raw_dev.sent, [dareu_hs.make_request(0x0A, 0x00)])
+        self.assertTrue(raw_dev.closed)
+
+        # If hid_guard blocks a feature request, _query must fail fast instead of retrying 20 times
+        class _BlockedDev:
+            def __init__(self):
+                self.calls = 0
+
+            def send_feature_report(self, _data):
+                self.calls += 1
+                raise hid_guard.HidWriteBlockedError("blocked")
+
+        blocked = _BlockedDev()
+        prov2 = dareu_hs.DareuHsProvider()
+        self.assertIsNone(prov2._query(blocked, info))
+        self.assertEqual(blocked.calls, 1)
+        self.assertIn("feature request blocked by hid_guard", prov2.diagnostics())
 
     def test_dareu_headset_passive_parse_and_zero_write_policy(self):
         # 02 12 01 00 41 -> 65%
@@ -148,6 +217,74 @@ class EweadnX98ProTests(unittest.TestCase):
             self.assertEqual(fake.opens, 1)
             self.assertEqual((statuses2[0].level, statuses2[0].cached, statuses2[0].online), (51, True, False))
         prov.close()
+
+    def test_es98_10d5_polls_ff60_20b_and_ignores_sibling_collections(self):
+        # #2473: 372E:10D5 ("2.4G Wireless Receiver", Beiying Tech) exposes MI_01 FF02:0002 (17B),
+        # MI_02 Col01 FF60:0061 (i/o:09=20B), and MI_02 Col02 FF05:0002 (f:0C=20B).
+        phys = r"pnp:usb\vid_372e&pid_10d5\es98_01"
+        ff02 = {
+            "vendor_id": 0x372E, "product_id": 0x10D5, "usage_page": 0xFF02, "usage": 0x0002,
+            "path": rb"\\?\hid#vid_372e&pid_10d5&mi_01&col05#es98",
+            "physical_id": phys,
+            "input_report_length": 17, "output_report_length": 17,
+            "input_report_sizes": {"8": 17}, "output_report_sizes": {"8": 17},
+        }
+        ff05 = {
+            "vendor_id": 0x372E, "product_id": 0x10D5, "usage_page": 0xFF05, "usage": 0x0002,
+            "path": rb"\\?\hid#vid_372e&pid_10d5&mi_02&col02#es98",
+            "physical_id": phys,
+            "feature_report_length": 20, "feature_report_sizes": {"12": 20},
+        }
+        ff60 = {
+            "vendor_id": 0x372E, "product_id": 0x10D5, "usage_page": 0xFF60, "usage": 0x0061,
+            "path": rb"\\?\hid#vid_372e&pid_10d5&mi_02&col01#es98",
+            "physical_id": phys,
+            "input_report_length": 20, "output_report_length": 20,
+            "input_report_sizes": {"9": 20}, "output_report_sizes": {"9": 20},
+        }
+        self.assertFalse(eweadn_x98_8k.matches_collection(ff02))
+        self.assertFalse(eweadn_x98_8k.matches_collection(ff05))
+        self.assertTrue(eweadn_x98_8k.matches_collection(ff60))
+        self.assertTrue(eweadn_x98_8k.reports_proven(ff60))
+
+        direct_reply = bytes([0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02, 73, 0x10]) + bytes(11)
+
+        class _FakeDev:
+            def __init__(self):
+                self.opened = []
+                self.writes = []
+                self.queue = [b"", direct_reply]
+
+            def open_path(self, p):
+                self.opened.append(p)
+
+            def write(self, data):
+                self.writes.append(bytes(data))
+                return len(data)
+
+            def read(self, _n, _timeout):
+                return self.queue.pop(0) if self.queue else b""
+
+            def close(self):
+                pass
+
+        fake = _FakeDev()
+        prov = eweadn_x98_8k.EweadnX98Provider()
+        try:
+            with patch.object(eweadn_x98_8k.hidlist, "enumerate", return_value=[ff02, ff05, ff60]), \
+                 patch.object(eweadn_x98_8k.hid_guard, "open_device", return_value=fake), \
+                 patch.object(eweadn_x98_8k.time, "sleep"):
+                statuses = prov.poll()
+            self.assertEqual(len(statuses), 1)
+            self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].charging, statuses[0].kind),
+                             ("EWEADN ES98", 73, True, "keyboard"))
+            self.assertEqual(fake.opened, [ff60["path"]])
+            self.assertEqual(len(fake.writes), 5)
+        finally:
+            prov.close()
+
+        idx = {(d["vendorId"], d["productId"]): d["provider"] for d in known_ids.build_index()["devices"]}
+        self.assertEqual(idx[(0x372E, 0x10D5)], "eweadn_x98_8k")
 
 
 class OssHarvestTests(unittest.TestCase):

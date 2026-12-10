@@ -31,6 +31,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -260,7 +261,7 @@ class DarkrimHeadsetProvider(Provider):
         return results
 
     def _query(self, path) -> Optional[Tuple[int, bool]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except OSError:
@@ -276,7 +277,7 @@ class DarkrimHeadsetProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(REPORT_BYTES, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 parsed = parse_battery_reply(raw)

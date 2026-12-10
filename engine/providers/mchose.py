@@ -60,8 +60,9 @@ See the V3 source/license notes in upstream-protocols.md.
 3837:600A is the V9 Turbo+ headset (mchose_headset); 3837:6008 is its lighting
 device. Both are excluded before any mouse I/O (用户实机抓包，#61).
 
-The first-generation A5 Pro Max (0x2023 - the 1K receiver F013, the 4K receiver F015 and the
-wired mouse F019; issue #149) speaks a third exchange, taken from the community web driver
+The first-generation A5 / AX5 series (0x2023 - the 1K receiver F013, the 4K receiver F015,
+the AX5 2.4G receiver F024 [#2576, Grade C battery-only], and the wired mouse F019; issue #149)
+speaks a third exchange, taken from the community web driver
 z750sasr/mchose-a5-pro-max-web-driver (MIT, whose transport the independent Klegus/mchose-macos
 table agrees with for the same ids): 64-byte *feature* reports on the vendor collection, usage
 page 0xFFFF preferred, report id 0. The request carries route 2 (mouse) at byte 2, its own
@@ -90,6 +91,7 @@ from typing import Dict, List, Optional, Tuple
 
 import hid
 
+import hid_guard
 from battery_hid import report_proof_summary
 from families import processes
 from . import hidlist
@@ -187,6 +189,7 @@ V3_PIDS = {
 # name and declaration may use the Windows report confirmation.
 V3_WINDOWS_REPORT_PIDS = (V3_PID, 0x1014)
 V3_WINDOWS_REPORT_PRODUCTS = frozenset({
+    "MCHOSE A5 V3 Ultra+(3955)",
     "MCHOSE A7 V3",
     "MCHOSE A7 V3 Pro",
     "MCHOSE A7 V3 Pro+",
@@ -250,6 +253,7 @@ A5_PIDS = {
     0xF017: "MCHOSE A5 Pro (wired)",
     0xF018: "MCHOSE A5 Pro Max (receiver)",
     0xF019: "MCHOSE A5 Pro Max (wired)",
+    0xF024: "MCHOSE AX5 (2.4G receiver)",
 }
 A5_USAGE_PAGE = 0xFFFF        # the page the reference prefers
 A5_REPORT_ID = 0x00           # what both references report on Windows
@@ -362,7 +366,12 @@ def parse_g7(resp, *, allow_f0: bool = False) -> Optional[Tuple[int, bool]]:
         return None
     # Documented G7 capture (#8) uses 0x00=not charging and 0x01=charging; avoid
     # treating arbitrary non-1 status flags as charging (#1753).
-    return level, r[G7_CHARGE_BYTE] == 1
+    charging = r[G7_CHARGE_BYTE] == 1
+    # Receiver replies with level=0 when the mouse enters power-save sleep (#2453);
+    # treat 0% while not charging as standby/no-reading so the last reading is kept.
+    if level == 0 and not charging:
+        return None
+    return level, charging
 
 
 def _is_eweadn_freq_c_proven(info: dict) -> bool:
@@ -420,7 +429,8 @@ def device_key(vid: int, pid: int) -> str:
     what keeps two MCHOSE devices on one machine off a single shared icon.
     """
     if ((vid, pid) in ((A5V2_VID, A5V2_PID), (K7_ULTRA_VID, K7_ULTRA_PID),
-                       (A5_ULTRA_VID, A5_ULTRA_PID), (V7_VID, V7_PID))
+                       (A5_ULTRA_VID, A5_ULTRA_PID), (V7_VID, V7_PID),
+                       (A5_VID, 0xF024))
             or vid == V3_VID and pid in V3_PIDS):
         return f"mchose:{vid:04x}:{pid:04x}"
     return "mchose" if vid == MEASURED_VID else f"mchose:{vid:04x}"
@@ -704,7 +714,8 @@ def _v2_dpi_eligible(info: dict) -> bool:
 def _a5_dpi_eligible(info: dict) -> bool:
     if not isinstance(info, dict):
         return False
-    if info.get("vendor_id") != A5_VID or info.get("product_id") not in A5_PIDS:
+    pid = info.get("product_id")
+    if info.get("vendor_id") != A5_VID or pid not in A5_PIDS or pid == 0xF024:
         return False
     if info.get("usage_page") != A5_USAGE_PAGE:
         return False
@@ -847,17 +858,17 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         return None, None
     dev = None
     try:
-        dev = hid.device()
+        dev = hid_guard.open_device("mchose", allowed_paths=(info["path"],))
         dev.open_path(info["path"])
         view, target, _, _ = _dpi_state(dev, info)
         return view, target if view["canSet"] else None
-    except Exception:
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
         return None, None
     finally:
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -901,7 +912,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if len(matches) != 1:
             return result("dpi_target_changed")
         info = matches[0]
-        dev = hid.device()
+        dev = hid_guard.open_device("mchose", allowed_paths=(info["path"],), allow_dpi_write=True)
         dev.open_path(info["path"])
         view, fresh, _, payload63 = _dpi_state(dev, info)
         if not view["canSet"] or view["targetToken"] != target_token:
@@ -960,7 +971,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -983,7 +994,7 @@ class MchoseProvider(Provider):
         self._active_feature_len: Optional[int] = None
 
     def _read_collection(self, path: bytes) -> Optional[Tuple[int, int, int, int]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -1032,7 +1043,7 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _read_g7(self, path: bytes, *, freq_c: bool = False) -> Optional[Tuple[int, bool]]:
@@ -1042,7 +1053,7 @@ class MchoseProvider(Provider):
         (non-blocking, in a loop), so that is what this does - with a bounded budget and
         a sleep between reads instead of a spin. Unverified against the hardware.
         """
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -1073,7 +1084,7 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _read_a5(self, path: bytes) -> Optional[Tuple[int, bool]]:
@@ -1081,7 +1092,7 @@ class MchoseProvider(Provider):
         once, wait, then read back up to eight times with one re-send in the middle. The
         mouse only answers while awake, so a silent run reads as no level.
         """
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -1117,7 +1128,7 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _note_v3(self, message):
@@ -1269,7 +1280,7 @@ class MchoseProvider(Provider):
         previous, dev = None, None
         request = make_a5v2_request(length)
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             for _ in range(A5V2_ATTEMPTS):
                 if time.monotonic() >= deadline:
@@ -1306,7 +1317,7 @@ class MchoseProvider(Provider):
             if dev is not None:
                 try:
                     dev.close()
-                except Exception:
+                except (OSError, ValueError):
                     pass
         return None
 
@@ -1513,7 +1524,7 @@ class MchoseProvider(Provider):
 
     def _read_v3(self, path: bytes, parse_power=parse_v3, *, retry_busy: bool = False) -> Optional[Tuple[int, bool]]:
         """Read power once per poll; V7 Pro may retry boundedly only on explicit M HUB 0xFF busy frames."""
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
             if dev.write(make_v3_request()) != V3_REPORT_LEN:
@@ -1557,7 +1568,7 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
         return None
 

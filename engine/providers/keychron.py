@@ -26,6 +26,7 @@ from typing import List, Optional
 
 import hid
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -130,7 +131,7 @@ class KeychronProvider(Provider):
         return None, False
 
     def _query(self, path: bytes, *, use_output: bool = False) -> Optional[List[int]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -180,7 +181,7 @@ class KeychronProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def poll(self) -> List[DeviceStatus]:

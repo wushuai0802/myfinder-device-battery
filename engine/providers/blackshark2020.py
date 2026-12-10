@@ -36,6 +36,8 @@ from __future__ import annotations
 import time
 from typing import List, Optional, Tuple
 
+import hid_guard
+
 import hid
 
 from .base import hexdump
@@ -82,7 +84,7 @@ def read_battery(path: bytes, diag: List[str]) -> Tuple[str, Optional[int], Opti
     0x09 indicates active charging, hide the unreliable level; retain its raw
     byte in diagnostics. Charge-complete state 0x06 uses the reported level.
     """
-    dev = hid.device()
+    dev = hid_guard.open_device("razer", allowed_paths=(path,))
     try:
         dev.open_path(path)
         written = dev.send_feature_report(REQUEST)

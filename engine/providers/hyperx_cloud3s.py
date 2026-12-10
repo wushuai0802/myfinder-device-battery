@@ -44,6 +44,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -116,7 +117,7 @@ class HyperXCloud3SProvider(Provider):
     def _open(self, mine: List[dict]) -> List[Tuple[dict, object]]:
         handles = []
         for d in sorted(mine, key=_order):
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(d["path"],))
             try:
                 dev.open_path(d["path"])
             except (OSError, IOError) as e:
@@ -124,7 +125,7 @@ class HyperXCloud3SProvider(Provider):
                 continue
             try:
                 dev.set_nonblocking(True)
-            except Exception:
+            except (OSError, ValueError, AttributeError):
                 pass
             handles.append((d, dev))
         return handles
@@ -134,7 +135,7 @@ class HyperXCloud3SProvider(Provider):
         for _, dev in handles:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _write(self, dev, cmd: int) -> bool:

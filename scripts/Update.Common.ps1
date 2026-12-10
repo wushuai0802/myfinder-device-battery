@@ -66,18 +66,64 @@ function Start-DeviceBatteryUpdatedApp([string]$Executable) {
     } finally { if($proc){ $proc.Dispose() } }
 }
 
+function Move-DeviceBatteryFileAtomic([string]$SourcePath,[string]$DestinationPath) {
+    if(-not ('DeviceBatteryUpdate.AtomicFile' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Runtime.InteropServices;
+namespace DeviceBatteryUpdate {
+    public static class AtomicFile {
+        const uint MoveFileReplaceExisting = 0x1u;
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+        static extern bool MoveFileExW(string existingFileName, string newFileName, uint flags);
+        public static void Replace(string sourcePath, string destinationPath) {
+            if (String.IsNullOrEmpty(sourcePath)) throw new ArgumentNullException("sourcePath");
+            if (String.IsNullOrEmpty(destinationPath)) throw new ArgumentNullException("destinationPath");
+            string fullSource = Path.GetFullPath(sourcePath);
+            string fullDestination = Path.GetFullPath(destinationPath);
+            if (MoveFileExW(fullSource, fullDestination, MoveFileReplaceExisting)) return;
+            int error = Marshal.GetLastWin32Error();
+            if (error == 5) throw new UnauthorizedAccessException("Access to the path is denied.");
+            if (error == 2) throw new FileNotFoundException("Could not find file.", fullSource);
+            if (error == 3) throw new DirectoryNotFoundException("Could not find part of the path.");
+            if (error == 123 || error == 161) throw new ArgumentException("Invalid file path.");
+            throw new IOException("Atomic file replace failed (Win32 error " + error + ").", unchecked((int)(0x80070000u | (uint)error)));
+        }
+    }
+}
+'@
+    }
+    [DeviceBatteryUpdate.AtomicFile]::Replace($SourcePath,$DestinationPath)
+}
+
+function Write-DeviceBatteryTextAtomic([string]$Path,[string]$Content) {
+    $full=[IO.Path]::GetFullPath($Path)
+    $parent=Split-Path -Parent $full
+    if(-not [string]::IsNullOrEmpty($parent)){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
+    $temporary=$full+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+    try {
+        [IO.File]::WriteAllText($temporary,$Content,(New-Object Text.UTF8Encoding($false)))
+        Move-DeviceBatteryFileAtomic $temporary $full
+    }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue}}
+}
+
+function Write-DeviceBatteryUpdateLogLine([string]$DataDirectory,[string]$Kind,[string]$Version,[string]$Detail) {
+    $utf8=New-Object Text.UTF8Encoding($false)
+    $log=Join-Path $DataDirectory 'update.log'
+    if((Test-Path -LiteralPath $log -PathType Leaf) -and (Get-Item -LiteralPath $log).Length -gt 1048576){[IO.File]::WriteAllText($log,'',$utf8)}
+    $safeDetail=if($null -eq $Detail){''}else{$Detail -replace '[\r\n]',' '}
+    $line=[DateTime]::UtcNow.ToString('o')+' '+$Kind+' '+$Version+' '+$safeDetail+[Environment]::NewLine
+    [IO.File]::AppendAllText($log,$line,$utf8)
+}
+
 function Write-DeviceBatteryUpdateResult([string]$DataDirectory,[string]$Status,[string]$Version,[string]$Reason) {
     New-Item -ItemType Directory -Path $DataDirectory -Force|Out-Null
-    $result=[ordered]@{schema=1;status=$Status;version=$Version;reason=$Reason.Substring(0,[Math]::Min(1500,$Reason.Length));timeUtc=[DateTime]::UtcNow.ToString('o');notified=$false}
-    $temporary=Join-Path $DataDirectory ('update-result-'+[Guid]::NewGuid().ToString('N')+'.tmp')
+    $safeReason=if($null -eq $Reason){''}else{$Reason}
+    $result=[ordered]@{schema=1;status=$Status;version=$Version;reason=$safeReason.Substring(0,[Math]::Min(1500,$safeReason.Length));timeUtc=[DateTime]::UtcNow.ToString('o');notified=$false}
     $path=Join-Path $DataDirectory 'update-result.json'
-    try {
-        [IO.File]::WriteAllText($temporary,($result|ConvertTo-Json),(New-Object Text.UTF8Encoding($false)))
-        if(Test-Path -LiteralPath $path){[IO.File]::Replace($temporary,$path,[NullString]::Value)}else{[IO.File]::Move($temporary,$path)}
-        $log=Join-Path $DataDirectory 'update.log'
-        if((Test-Path -LiteralPath $log) -and (Get-Item -LiteralPath $log).Length -gt 1048576){[IO.File]::WriteAllText($log,'')}
-        [IO.File]::AppendAllText($log,([DateTime]::UtcNow.ToString('o')+' '+$Status+' '+$Version+' '+($Reason -replace '[\r\n]',' ')+[Environment]::NewLine),(New-Object Text.UTF8Encoding($false)))
-    }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
+    Write-DeviceBatteryTextAtomic $path ($result|ConvertTo-Json)
+    Write-DeviceBatteryUpdateLogLine $DataDirectory $Status $Version $safeReason
 }
 
 function Assert-DeviceBatteryUpdateWork([string]$DataDirectory,[string]$WorkDirectory,[string]$Version) {
@@ -165,27 +211,31 @@ function Invoke-DeviceBatteryUpdate {
             try {
                 $cleanup=Remove-DeviceBatteryMigratedInstallation $installDirectory $oldReceipt $targetDirectory
                 if($cleanup -and @($cleanup.Warnings).Count -gt 0) {
-                    $log=Join-Path $DataDirectory 'update.log'
-                    $note=[DateTime]::UtcNow.ToString('o')+' cleanup '+$Version+' '+((@($cleanup.Warnings) -join '; ') -replace '[\r\n]',' ')+[Environment]::NewLine
-                    [IO.File]::AppendAllText($log,$note,(New-Object Text.UTF8Encoding($false)))
+                    Write-DeviceBatteryUpdateLogLine $DataDirectory 'cleanup' $Version (@($cleanup.Warnings) -join '; ')
                 }
-            } catch {}
+            } catch {
+                try { Write-DeviceBatteryUpdateLogLine $DataDirectory 'cleanup-error' $Version $_.Exception.Message } catch {}
+            }
         }
     }catch {
         $reason=$_.Exception.Message
         if(($migrating -or $PortableInstall) -and $installerApplied -and $null -ne $oldReceiptRaw -and (Test-Path -LiteralPath $Executable -PathType Leaf)) {
             try {
-                [IO.File]::WriteAllText($oldReceiptPath,$oldReceiptRaw,(New-Object Text.UTF8Encoding($false)))
-            } catch {}
+                Write-DeviceBatteryTextAtomic $oldReceiptPath $oldReceiptRaw
+            } catch {
+                try { Write-DeviceBatteryUpdateLogLine $DataDirectory 'rollback-error' $Version $_.Exception.Message } catch {}
+            }
         }
         try {
             Write-DeviceBatteryUpdateResult $DataDirectory 'failed' $Version $reason
         }finally{
             if($stopped){
                 # Validation or result writing may be the failure: still try the known executable.
+                $recoveryProc=$null
                 try {
-                    $null=Start-Process -FilePath $Executable -WorkingDirectory ([IO.Path]::GetDirectoryName($Executable)) -PassThru -ErrorAction Stop
+                    $recoveryProc=Start-Process -FilePath $Executable -WorkingDirectory ([IO.Path]::GetDirectoryName($Executable)) -PassThru -ErrorAction Stop
                 }catch {Write-DeviceBatteryUpdateResult $DataDirectory 'failed' $Version ($reason+' Recovery restart failed: '+$_.Exception.Message)}
+                finally{if($recoveryProc -is [IDisposable]){$recoveryProc.Dispose()}}
             }
         }
     }finally{Remove-DeviceBatteryUpdateWork $work}

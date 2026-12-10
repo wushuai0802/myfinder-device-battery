@@ -350,8 +350,27 @@ static class UpdateAnchorTests {
             if(System.IO.Directory.Exists(dir))System.IO.Directory.Delete(dir,true);
         }
     }
+    static void NullAndReentrantDisposeGuards() {
+        Check(PanelStartup.Parse(null)==PanelOpenRequest.None,"PanelStartup.Parse tolerates null args");
+        PanelStartup.Forward(PanelOpenRequest.Launcher,null,null);
+        PanelStartup.Forward(PanelOpenRequest.Updated,null,null);
+        bool badScreens=false;try{TrayPanelPlacement.FindAnchor(null,null,null,false,null,new Rectangle[0],null,TaskbarEdge.Bottom);}catch(ArgumentException){badScreens=true;}
+        Check(badScreens,"FindAnchor rejects null screens array cleanly");
+        bool badWorkingArea=false;try{TrayPanelPlacement.ForIcon(new Rectangle(0,0,16,16),TaskbarEdge.Bottom,null);}catch(ArgumentNullException){badWorkingArea=true;}
+        Check(badWorkingArea,"ForIcon rejects null workingArea delegate");
+        bool badCtor=false;try{using(new UpdatedPanelRequest(null,delegate{return default(TrayPanelAnchor);},delegate{})){}}catch(ArgumentNullException){badCtor=true;}
+        Check(badCtor,"UpdatedPanelRequest rejects null callbacks");
+        var anchor=TrayPanelPlacement.Anchor(null,new Rectangle(0,0,800,600),TaskbarEdge.Bottom);
+        UpdatedPanelRequest selfDisposing=null;
+        int opened=0;
+        selfDisposing=new UpdatedPanelRequest(delegate{return anchor;},delegate{return anchor;},delegate{opened++;selfDisposing.Dispose();});
+        selfDisposing.Start();
+        selfDisposing.Dispose();
+        selfDisposing.Start();
+        Check(opened==1,"UpdatedPanelRequest survives reentrant Dispose inside synchronous open callback and stays idempotent");
+    }
     [STAThread] static int Main() {
-        try{Application.EnableVisualStyles();ArgumentsAndForwarding();TakeoverInstanceStateTests();Positions();AnchorPriority();AutoHiddenTaskbarAreas();ReservedPanelLimits();SettingsMenuPositions();PositionSettings();Retries();OpeningThenDeactivation();PopupRouting();Console.WriteLine("PASS "+checks+" update anchor checks; shell visibility/overflow behavior still requires Explorer verification");return 0;}
+        try{Application.EnableVisualStyles();ArgumentsAndForwarding();TakeoverInstanceStateTests();Positions();AnchorPriority();AutoHiddenTaskbarAreas();ReservedPanelLimits();SettingsMenuPositions();PositionSettings();Retries();OpeningThenDeactivation();PopupRouting();NullAndReentrantDisposeGuards();Console.WriteLine("PASS "+checks+" update anchor checks; shell visibility/overflow behavior still requires Explorer verification");return 0;}
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
 }

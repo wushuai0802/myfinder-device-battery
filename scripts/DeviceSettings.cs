@@ -107,6 +107,7 @@ namespace AtkBattery {
         [DataMember(Order=3, EmitDefaultValue=false)] public string OverlayStyle;
         [DataMember(Order=4, EmitDefaultValue=false)] public List<string> DeviceOrder = new List<string>();
         [DataMember(Order=5)] public bool Enabled = true;
+        [DataMember(Order=6, EmitDefaultValue=false)] public string DockSide;
         [OnDeserializing] void Defaults(StreamingContext context) {
             Enabled = true;
             DeviceOrder = new List<string>();
@@ -118,13 +119,18 @@ namespace AtkBattery {
                 LayoutMode = LayoutMode,
                 OverlayStyle = OverlayStyle,
                 DeviceOrder = DeviceOrder == null ? new List<string>() : new List<string>(DeviceOrder),
-                Enabled = Enabled
+                Enabled = Enabled,
+                DockSide = DockSide
             };
         }
-        internal void Normalize() {
+        internal void Normalize(string fallbackDockSide = null) {
             MonitorDeviceName = String.IsNullOrWhiteSpace(MonitorDeviceName) ? null : MonitorDeviceName.Trim();
             if (MonitorDeviceName != null && MonitorDeviceName.Length > 128) MonitorDeviceName = MonitorDeviceName.Substring(0, 128);
-            OffsetX = Math.Max(-1200, Math.Min(0, OffsetX));
+            DockSide = String.IsNullOrWhiteSpace(DockSide) ? null : TaskbarOverlaySettings.NormalizeDockSide(DockSide);
+            string effectiveSide = DockSide ?? TaskbarOverlaySettings.NormalizeDockSide(fallbackDockSide);
+            OffsetX = effectiveSide == "left"
+                ? Math.Max(0, Math.Min(1200, OffsetX))
+                : Math.Max(-1200, Math.Min(0, OffsetX));
             LayoutMode = String.IsNullOrWhiteSpace(LayoutMode) ? null : TaskbarOverlaySettings.NormalizeLayoutMode(LayoutMode);
             OverlayStyle = String.IsNullOrWhiteSpace(OverlayStyle) ? null : AtkBatteryTray.MicroAnimationEngine.NormalizeStyle(OverlayStyle);
             if (DeviceOrder == null) DeviceOrder = new List<string>();
@@ -209,9 +215,11 @@ namespace AtkBattery {
         [DataMember(Order=13)] public bool MirrorOtherMonitors = true;
         [DataMember(Order=14, EmitDefaultValue=false)] public List<TaskbarMonitorOverride> MonitorOverrides = new List<TaskbarMonitorOverride>();
         [DataMember(Order=15)] public string EarbudsDisplayMode = "inline";
+        [DataMember(Order=16)] public string DockSide = "right";
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
             LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();EarbudsDisplayMode="inline";
+            DockSide="right";
         }
         public TaskbarOverlaySettings Clone(){
             var copy=(TaskbarOverlaySettings)MemberwiseClone();
@@ -229,6 +237,9 @@ namespace AtkBattery {
             if (String.Equals(mode, "stacked", StringComparison.OrdinalIgnoreCase)) return "stacked";
             if (String.Equals(mode, "lowest", StringComparison.OrdinalIgnoreCase)) return "lowest";
             return "inline";
+        }
+        internal static string NormalizeDockSide(string side) {
+            return String.Equals(side, "left", StringComparison.OrdinalIgnoreCase) ? "left" : "right";
         }
         internal TaskbarMonitorOverride FindMonitorOverride(string monitorDeviceName) {
             if(String.IsNullOrWhiteSpace(monitorDeviceName)||MonitorOverrides==null)return null;
@@ -254,6 +265,11 @@ namespace AtkBattery {
             var o=FindMonitorOverride(monitorDeviceName);
             return o!=null?o.OffsetX:OffsetX;
         }
+        internal string EffectiveDockSide(string monitorDeviceName) {
+            if(MirrorOtherMonitors)return NormalizeDockSide(DockSide);
+            var o=FindMonitorOverride(monitorDeviceName);
+            return o!=null&&!String.IsNullOrWhiteSpace(o.DockSide)?NormalizeDockSide(o.DockSide):NormalizeDockSide(DockSide);
+        }
         internal string EffectiveLayoutMode(string monitorDeviceName) {
             if(MirrorOtherMonitors)return NormalizeLayoutMode(LayoutMode);
             var o=FindMonitorOverride(monitorDeviceName);
@@ -276,7 +292,8 @@ namespace AtkBattery {
         }
         internal void Normalize() {
             MaxDevices=Math.Max(1,Math.Min(MaxAllowedDevices,MaxDevices));
-            OffsetX=Math.Max(-1200,Math.Min(0,OffsetX));
+            DockSide=NormalizeDockSide(DockSide);
+            OffsetX=DockSide=="left" ? Math.Max(0,Math.Min(1200,OffsetX)) : Math.Max(-1200,Math.Min(0,OffsetX));
             SurfaceMode=AtkBatteryTray.BackdropColorSampler.NormalizeSurfaceMode(SurfaceMode);
             OpacityPercent=Math.Max(0,Math.Min(100,OpacityPercent));
             ScaleMode=NormalizeScaleMode(ScaleMode);
@@ -295,7 +312,7 @@ namespace AtkBattery {
             for(int i=0;i<MonitorOverrides.Count&&cleanOverrides.Count<16;i++) {
                 var ov=MonitorOverrides[i];
                 if(ov==null)continue;
-                ov.Normalize();
+                ov.Normalize(DockSide);
                 if(String.IsNullOrEmpty(ov.MonitorDeviceName))continue;
                 if(seenMons.Add(ov.MonitorDeviceName))cleanOverrides.Add(ov);
             }

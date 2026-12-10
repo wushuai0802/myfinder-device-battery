@@ -110,17 +110,17 @@ class FakeBus:
 
 class Cloud3STest(unittest.TestCase):
     def setUp(self):
-        self._saved = (H.hid, H.hidlist, H.time)
+        self._saved = (H.hid.device, H.hidlist, H.time)
         self.clock = Clock()
         H.time = types.SimpleNamespace(time=self.clock.time, sleep=self.clock.sleep)
         self.provider = H.HyperXCloud3SProvider()
 
     def tearDown(self):
-        H.hid, H.hidlist, H.time = self._saved
+        H.hid.device, H.hidlist, H.time = self._saved
 
     def poll(self, dongle, entries=None):
         entries = issue_106_entries() if entries is None else entries
-        H.hid = types.SimpleNamespace(device=FakeBus(dongle).device_class())
+        H.hid.device = FakeBus(dongle).device_class()
         H.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return self.provider.poll()
 

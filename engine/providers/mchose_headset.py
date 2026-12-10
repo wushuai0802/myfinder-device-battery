@@ -33,6 +33,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from topology import physical_groups
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
@@ -192,7 +193,7 @@ class MchoseHeadsetProvider(Provider):
     def _read_receiver_firmware(self, path):
         dev = None
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             # audio.blk.readFirmwareVersion, RECEIVER=1. This selects a read
             # target; it is distinct from BLK's OTA control/data reports.
@@ -210,12 +211,12 @@ class MchoseHeadsetProvider(Provider):
             try:
                 if dev is not None:
                     dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
         return None
 
     def _query(self, path, *, allow_full=False):
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
             if dev.write(make_request()) != REPORT_LEN:
@@ -226,7 +227,7 @@ class MchoseHeadsetProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                reply = dev.read(REPORT_LEN, max(1, math.ceil(remaining * 1000)))
+                reply = dev.read(REPORT_LEN, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not reply:
                     break
                 if list(reply[:2]) != [0x55, 0x65]:
@@ -247,7 +248,7 @@ class MchoseHeadsetProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
         return None
 

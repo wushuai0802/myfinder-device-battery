@@ -96,13 +96,13 @@ def issue_81_entries(pid=0x1A72):
 
 class ProviderTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (A.hid, A.hidlist)
+        self._saved = (A.hid.device, A.hidlist)
 
     def tearDown(self):
-        A.hid, A.hidlist = self._saved
+        A.hid.device, A.hidlist = self._saved
 
     def poll(self, entries, mice):
-        A.hid = types.SimpleNamespace(device=FakeBus(mice).device_class())
+        A.hid.device = FakeBus(mice).device_class()
         A.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return A.AsusProvider().poll()
 

@@ -131,7 +131,7 @@ class VgnF1CompxProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = rx.read(REPORT_LEN, max(1, math.ceil(remaining * 1000)))
+                raw = rx.read(REPORT_LEN, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 parsed = parse_reply(raw)

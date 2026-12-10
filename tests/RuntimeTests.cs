@@ -34,6 +34,8 @@ static class RuntimeTests {
             string path=Path.Combine(root,"atomic.json");using(var writer=new SnapshotWriter()){for(int i=0;i<100;i++)writer.Enqueue(path,"{\"sequence\":"+i+"}");Check(writer.Flush(5000),"coalesced writer completes");Check(File.ReadAllText(path)=="{\"sequence\":99}","atomic writer retains newest pending snapshot");}Check(Directory.GetFiles(root,"*.tmp").Length==0,"atomic writes leave no staging files");
             SnapshotRegressions(root);
             AtomicReplaceAndDedupRegressions(root);
+            ReadingCacheHardeningRegressions(root);
+            DiagnosticsHardeningRegressions(root,binary);
             Check(StartupDiagnostics.Evaluate(binary,"",binary,null)=="已启用","missing approval follows Windows default");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[]{3})=="Windows 已禁用","disabled startup is visible");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[0])=="无法确认","empty approval stays unknown");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[]{9})=="无法确认","unrecognized approval stays unknown");Check(StartupDiagnostics.Evaluate(binary,"--bad",binary,null)=="目标失效","invalid startup arguments are detected");
             bool limited=false;try{AppRuntime.ReadLineBounded(new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes("12345\n"))),4);}catch(InvalidDataException){limited=true;}Check(limited,"IPC line length is bounded before parsing");
             Console.WriteLine("PASS "+checks+" runtime isolation/IPC/atomic-write checks; no hardware accessed");return 0;
@@ -150,6 +152,106 @@ static class RuntimeTests {
             Check(writer.Flush(3000),"state-changing SaveStatus settles cleanly");
             Check(writer.GetHealth(statusPath).LastSuccessUtc>firstStatusWrite&&File.ReadAllText(statusPath).Contains("\"percent\":58"),"semantic state change writes status.json immediately");
             Check(Directory.GetFiles(DeviceSettings.DataDirectory,"*.tmp").Length==0&&Directory.GetFiles(DeviceSettings.DataDirectory,"*~RF*").Length==0,"isolated data directory contains zero .tmp or ~RF backup files");
+        }
+    }
+    static void ReadingCacheHardeningRegressions(string root) {
+        string dir=Path.Combine(root,"reading-cache-hardening");
+        Directory.CreateDirectory(dir);
+        DateTime now=DateTime.UtcNow;
+
+        // 1. Null & sparse device collections never throw in EncodeWireless/SaveWireless.
+        Check(ReadingCache.EncodeWireless(null).Contains("\"devices\":[]"),"EncodeWireless handles null device list");
+        string wirelessPath=Path.Combine(dir,"wireless.json");
+        string validId="device-0123456789abcdef01234567";
+        ReadingCache.SaveWireless(wirelessPath,new WirelessDevice[]{null,new WirelessDevice {Id=validId,Name="Mouse RC",Kind="mouse",Provider="pulsar",Percent=77,Online=true,Fresh=true,ConfirmedAtUtc=now.ToString("o")}});
+        Check(File.Exists(wirelessPath)&&Directory.GetFiles(dir,"*.tmp").Length==0,"SaveWireless skips null elements and leaves no temp files");
+        var loaded=ReadingCache.LoadWireless(wirelessPath);
+        Check(loaded.Length==1&&loaded[0].Id==validId&&loaded[0].Percent==77&&!loaded[0].Online&&!loaded[0].Fresh,"LoadWireless round-trips bounded payload and marks cached offline");
+
+        // 2. UTF-8 BOM, oversize, corrupt, and directory paths are safely handled.
+        byte[] validBytes=File.ReadAllBytes(wirelessPath);
+        byte[] bomBytes=new byte[validBytes.Length+3];
+        bomBytes[0]=0xEF;bomBytes[1]=0xBB;bomBytes[2]=0xBF;
+        Buffer.BlockCopy(validBytes,0,bomBytes,3,validBytes.Length);
+        string bomPath=Path.Combine(dir,"wireless-bom.json");
+        File.WriteAllBytes(bomPath,bomBytes);
+        var bomLoaded=ReadingCache.LoadWireless(bomPath);
+        Check(bomLoaded.Length==1&&bomLoaded[0].Percent==77,"LoadWireless accepts UTF-8 BOM cache file");
+
+        string oversizeWireless=Path.Combine(dir,"oversize-wireless.json");
+        File.WriteAllBytes(oversizeWireless,new byte[ReadingCache.MaxWirelessCacheBytes+16]);
+        Check(ReadingCache.LoadWireless(oversizeWireless).Length==0,"LoadWireless rejects files exceeding MaxWirelessCacheBytes");
+
+        string corruptWireless=Path.Combine(dir,"corrupt-wireless.json");
+        File.WriteAllText(corruptWireless,"{{{not-json");
+        Check(ReadingCache.LoadWireless(corruptWireless).Length==0,"LoadWireless returns empty on corrupt JSON");
+        Check(ReadingCache.LoadWireless(dir).Length==0,"LoadWireless ignores directory path safely");
+
+        // 3. Native Save recreates deleted cache file even with identical readings and rejects oversize loads.
+        string nativePath=Path.Combine(dir,"native.json");
+        var mouse=new BatteryReading {Percent=82,TimestampUtc=now};
+        var headset=new HeadsetReading {Connected=true,Percent=64,BatteryTimestampUtc=now};
+        ReadingCache.Save(nativePath,mouse,headset);
+        Check(File.Exists(nativePath)&&Directory.GetFiles(dir,"*.tmp").Length==0,"native ReadingCache.Save creates cache with no .tmp artifacts");
+        BatteryReading outM;HeadsetReading outH;
+        ReadingCache.Load(nativePath,out outM,out outH);
+        Check(outM!=null&&outM.Percent==82&&outH!=null&&outH.Percent==64,"native ReadingCache.Load round-trips mouse and headset readings");
+        File.Delete(nativePath);
+        ReadingCache.Save(nativePath,mouse,headset);
+        Check(File.Exists(nativePath),"native ReadingCache.Save rebuilds file when previously saved cache was removed");
+
+        string oversizeNative=Path.Combine(dir,"oversize-native.json");
+        File.WriteAllBytes(oversizeNative,new byte[ReadingCache.MaxNativeCacheBytes+16]);
+        ReadingCache.Load(oversizeNative,out outM,out outH);
+        Check(outM==null&&outH==null,"native ReadingCache.Load rejects files exceeding MaxNativeCacheBytes");
+        ReadingCache.Save(null,mouse,headset);
+        ReadingCache.SaveWireless(null,null);
+        Check(true,"null paths in Save/SaveWireless are safely ignored");
+    }
+    static void DiagnosticsHardeningRegressions(string root,string binary) {
+        // 1. AtomicText.Write null path/text guards
+        bool badPath=false;try{AtomicText.Write(null,"x");}catch(ArgumentNullException){badPath=true;}
+        Check(badPath,"AtomicText.Write rejects null path");
+        bool badText=false;try{AtomicText.Write(Path.Combine(root,"null-text.json"),null);}catch(ArgumentNullException){badText=true;}
+        Check(badText,"AtomicText.Write rejects null text");
+
+        // 2. SnapshotWriter null-path guards & post-Dispose Flush safety (no ObjectDisposedException)
+        var sw=new SnapshotWriter();
+        sw.Enqueue(null,"x");
+        sw.Enqueue("   ","x");
+        Check(sw.GetHealth(null).LastSuccessUtc==DateTime.MinValue,"SnapshotWriter.GetHealth tolerates null path");
+        sw.Forget(null);
+        sw.Dispose();
+        sw.Dispose();
+        Check(sw.Flush(100),"SnapshotWriter.Flush after Dispose returns safely without ObjectDisposedException");
+
+        // 3. SafeDiagnostic null category & surrogate-safe truncation
+        SafeDiagnostic.Transition(null,"null-category-event");
+        SafeDiagnostic.Transition("surrogate_diag",new string('a',319)+"😀tail");
+        Check(true,"SafeDiagnostic.Transition handles null category and surrogate boundary safely");
+
+        // 4. WindowsVersion.Read null delegates & StartupDiagnostics.Evaluate null/invalid expected path
+        string ver=WindowsVersion.Read(null,null,delegate{return new Version(10,0,19045);});
+        Check(ver=="10.0.19045","WindowsVersion.Read handles null native/registry delegates cleanly");
+        Check(StartupDiagnostics.Evaluate(binary,"",null,null)=="目标失效","StartupDiagnostics.Evaluate handles null expected path safely");
+        Check(StartupDiagnostics.Evaluate(binary,"","bad\0path",null)=="目标失效","StartupDiagnostics.Evaluate handles invalid expected path safely");
+
+        // 5. StartupDiagnostics.Describe cache invalidates when system clock rolls back
+        var prevDir=StartupDiagnostics.StartupDirectoryOverride;
+        var prevExe=StartupDiagnostics.ExecutablePathOverride;
+        var checkedField=typeof(StartupDiagnostics).GetField("checkedAt",BindingFlags.NonPublic|BindingFlags.Static);
+        var cachedField=typeof(StartupDiagnostics).GetField("cached",BindingFlags.NonPublic|BindingFlags.Static);
+        try {
+            string emptyDir=Path.Combine(root,"startup-rollback");Directory.CreateDirectory(emptyDir);
+            StartupDiagnostics.StartupDirectoryOverride=delegate{return emptyDir;};
+            StartupDiagnostics.ExecutablePathOverride=delegate{return binary;};
+            checkedField.SetValue(null,DateTime.UtcNow.AddHours(2));
+            cachedField.SetValue(null,"已启用");
+            Check(StartupDiagnostics.Describe()=="未设置","StartupDiagnostics.Describe ignores future-stamped cache after clock rollback");
+        } finally {
+            StartupDiagnostics.StartupDirectoryOverride=prevDir;
+            StartupDiagnostics.ExecutablePathOverride=prevExe;
+            StartupDiagnostics.InvalidateCache();
         }
     }
 }

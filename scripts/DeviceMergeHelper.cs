@@ -24,6 +24,19 @@ namespace AtkBatteryTray {
     // Supports selecting online or offline connections, unmerging cleanly without losing separate
     // history streams, and detecting duplicate-name online pairs for a one-time gentle prompt.
     internal static class DeviceMergeHelper {
+        internal const int MaxMergedPairs = 64;
+        internal const int MaxDismissedPrompts = 128;
+
+        static string CleanDisplayName(string value) {
+            if (String.IsNullOrWhiteSpace(value)) return null;
+            var sb = new System.Text.StringBuilder(Math.Min(128, value.Length));
+            for (int i = 0; i < value.Length && sb.Length < 128; i++) {
+                if (!Char.IsControl(value[i])) sb.Append(value[i]);
+            }
+            string cleaned = sb.ToString().Trim();
+            return cleaned.Length == 0 ? null : cleaned;
+        }
+
         internal static DeviceMergePair FindPairFor(AudioBindings pref, string deviceId, out bool isPrimary) {
             isPrimary = false;
             if (pref == null || pref.ManualMergedPairs == null || String.IsNullOrWhiteSpace(deviceId)) return null;
@@ -31,7 +44,8 @@ namespace AtkBatteryTray {
             if (norm == null) return null;
             for (int i = 0; i < pref.ManualMergedPairs.Count; i++) {
                 var p = pref.ManualMergedPairs[i];
-                if (p == null) continue;
+                if (p == null || String.IsNullOrEmpty(p.PrimaryId) || String.IsNullOrEmpty(p.SecondaryId)
+                    || String.Equals(p.PrimaryId, p.SecondaryId, StringComparison.Ordinal)) continue;
                 if (String.Equals(p.PrimaryId, norm, StringComparison.Ordinal)) {
                     isPrimary = true;
                     return p;
@@ -70,11 +84,12 @@ namespace AtkBatteryTray {
             pref.ManualMergedPairs.RemoveAll(delegate(DeviceMergePair p) {
                 return p == null || p.PrimaryId == pid || p.SecondaryId == pid || p.PrimaryId == sid || p.SecondaryId == sid;
             });
+            if (pref.ManualMergedPairs.Count >= MaxMergedPairs) return false;
             pref.ManualMergedPairs.Add(new DeviceMergePair {
                 PrimaryId = pid,
                 SecondaryId = sid,
-                PrimaryName = String.IsNullOrWhiteSpace(primaryName) ? null : primaryName.Trim(),
-                SecondaryName = String.IsNullOrWhiteSpace(secondaryName) ? null : secondaryName.Trim()
+                PrimaryName = CleanDisplayName(primaryName),
+                SecondaryName = CleanDisplayName(secondaryName)
             });
             return true;
         }
@@ -91,10 +106,17 @@ namespace AtkBatteryTray {
 
         internal static void DismissPrompt(AudioBindings pref, string promptKey) {
             if (pref == null || String.IsNullOrWhiteSpace(promptKey)) return;
-            if (pref.DismissedMergePromptKeys == null) pref.DismissedMergePromptKeys = new List<string>();
+            for (int i = 0; i < promptKey.Length; i++) {
+                if (Char.IsControl(promptKey[i])) return;
+            }
             string key = promptKey.Trim();
+            if (key.Length == 0 || key.Length > 256) return;
+            if (pref.DismissedMergePromptKeys == null) pref.DismissedMergePromptKeys = new List<string>();
             for (int i = 0; i < pref.DismissedMergePromptKeys.Count; i++) {
                 if (String.Equals(pref.DismissedMergePromptKeys[i], key, StringComparison.OrdinalIgnoreCase)) return;
+            }
+            while (pref.DismissedMergePromptKeys.Count >= MaxDismissedPrompts) {
+                pref.DismissedMergePromptKeys.RemoveAt(0);
             }
             pref.DismissedMergePromptKeys.Add(key);
         }
@@ -160,6 +182,7 @@ namespace AtkBatteryTray {
                 for (int j = i + 1; j < cards.Count; j++) {
                     var b = cards[j];
                     if (!IsEligibleDuplicateCard(b, pref)) continue;
+                    if (String.Equals(a.Id, b.Id, StringComparison.Ordinal)) continue;
                     if (!String.Equals(a.Kind ?? "device", b.Kind ?? "device", StringComparison.OrdinalIgnoreCase)) continue;
                     if (WirelessLayout.NormalizeTwinStem(b.Name) != stemA) continue;
                     string promptKey = (a.Kind ?? "device").ToLowerInvariant() + ":" + stemA;

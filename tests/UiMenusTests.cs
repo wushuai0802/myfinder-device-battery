@@ -604,6 +604,66 @@ static class UiMenusTests {
             f.Key(Keys.Tab);Check((int)Field(f.Popup,"keyboardFocus")==PopupPages.ControlCenterEntryId,"Tab reaches Control Center entry immediately");
         }
     }
+    static void SkinPluginLauncherOrderAndGuards(){
+        string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"skin-launcher-test-"+Guid.NewGuid().ToString("N"));
+        string exeDir=Path.Combine(root,"plugin");
+        string builtInDir=Path.Combine(exeDir,"skins");
+        string userDir=Path.Combine(root,"user-skins");
+        string settingsPath=Path.Combine(root,"settings.json");
+        string fakeExe=Path.Combine(exeDir,"MyFinderSkinWidget.exe");
+        string openedDir=null;
+        Directory.CreateDirectory(builtInDir);
+        Directory.CreateDirectory(userDir);
+        File.WriteAllText(fakeExe,"stub");
+        // Omit "category" to exercise DefaultCategoryFor alongside BuiltInOrder ranking.
+        File.WriteAllText(Path.Combine(builtInDir,"bento-glass.json"),"{\"name\":\"Bento\"}",new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(builtInDir,"pro-telemetry-dock.json"),"{\"name\":\"Pro Dock\"}",new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(builtInDir,"tws-earbuds-studio.json"),"{\"name\":\"TWS Studio\"}",new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(builtInDir,"obsidian-ultra-slim.json"),"{\"name\":\"Obsidian Slim\"}",new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(userDir,"aaa-custom.json"),"{\"name\":\"Custom\"}",new System.Text.UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(builtInDir,"skin.schema.json"),"{\"title\":\"MyFinder Transparent Skin Widget Schema v2\"}",new System.Text.UTF8Encoding(false));
+
+        var prevUser=SkinPluginLauncher.UserSkinsDirectoryOverride;
+        var prevSettings=SkinPluginLauncher.SettingsPathOverride;
+        var prevOpen=SkinPluginLauncher.OpenFolderActionOverride;
+        SkinPluginLauncher.UserSkinsDirectoryOverride=delegate{return userDir;};
+        SkinPluginLauncher.SettingsPathOverride=delegate{return settingsPath;};
+        SkinPluginLauncher.OpenFolderActionOverride=delegate(string dir){openedDir=dir;};
+        try{
+            var skins=SkinPluginLauncher.DiscoverSkins(fakeExe);
+            Check(skins.Count==5,"discovers 4 built-in + 1 custom skin");
+            Check(skins[0].FileName=="bento-glass.json"&&skins[1].FileName=="pro-telemetry-dock.json"&&skins[2].FileName=="tws-earbuds-studio.json"&&skins[3].FileName=="obsidian-ultra-slim.json"&&skins[4].FileName=="aaa-custom.json","newer built-in skins sort ahead of custom skins in deterministic built-in order");
+            Check(skins[1].Category=="card"&&skins[2].Category=="card"&&skins[3].Category=="compact","DefaultCategoryFor classifies pro-telemetry-dock and tws-earbuds-studio as card and obsidian-ultra-slim as compact");
+
+            // Schema copy: initial copy -> refreshes outdated MyFinder schema -> preserves user-authored & oversized (>256KB) files
+            SkinPluginLauncher.OpenUserSkinsFolder(fakeExe);
+            string dstSchema=Path.Combine(userDir,"skin.schema.json");
+            Check(openedDir==userDir&&File.Exists(dstSchema)&&File.ReadAllText(dstSchema).Contains("v2"),"OpenUserSkinsFolder copies built-in schema into empty user directory");
+
+            File.WriteAllText(dstSchema,"{\"title\":\"MyFinder Transparent Skin Widget Schema v1\"}",new System.Text.UTF8Encoding(false));
+            SkinPluginLauncher.OpenUserSkinsFolder(fakeExe);
+            Check(File.ReadAllText(dstSchema).Contains("v2"),"OpenUserSkinsFolder upgrades older MyFinder-owned schema file");
+
+            File.WriteAllText(dstSchema,"{\"title\":\"User Custom Schema\"}",new System.Text.UTF8Encoding(false));
+            SkinPluginLauncher.OpenUserSkinsFolder(fakeExe);
+            Check(File.ReadAllText(dstSchema).Contains("User Custom Schema"),"OpenUserSkinsFolder preserves non-MyFinder user schema file");
+
+            File.WriteAllText(dstSchema,new string('x',270000),new System.Text.UTF8Encoding(false));
+            SkinPluginLauncher.OpenUserSkinsFolder(fakeExe);
+            Check(new FileInfo(dstSchema).Length==270000,"OpenUserSkinsFolder skips unbounded read/overwrite on oversized (>256KB) schema file");
+
+            string err;
+            Check(SkinPluginLauncher.UpdateOptions(delegate(SkinPluginOptions o){o.SkinName="pro-telemetry-dock.json";o.OpacityPercent=90;},out err)&&err==null,"UpdateOptions persists pro-telemetry-dock.json cleanly");
+            var opts=SkinPluginLauncher.ReadOptions();
+            Check(opts.SkinName=="pro-telemetry-dock.json"&&opts.OpacityPercent==90,"ReadOptions round-trips persisted options");
+            Check(Directory.GetFiles(root,"*.tmp.*").Length==0,"SaveSettingsDto leaves zero temp files behind");
+        }finally{
+            SkinPluginLauncher.UserSkinsDirectoryOverride=prevUser;
+            SkinPluginLauncher.SettingsPathOverride=prevSettings;
+            SkinPluginLauncher.OpenFolderActionOverride=prevOpen;
+            try{if(Directory.Exists(root))Directory.Delete(root,true);}catch(IOException){}catch(UnauthorizedAccessException){}
+        }
+    }
     [STAThread] static int Main(string[] args){
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.Static|BindingFlags.NonPublic);object previous=cached.GetValue(null);
         try{
@@ -616,8 +676,32 @@ static class UiMenusTests {
             Run("grid pointer, spatial keyboard, focus and fallback region",GridInputAndRegion);Run("grid whole-row scroll, fixed controls and group height animation",GridScrollAndAnimation);
             if(args.Length==1&&args[0]=="--grid")return failures==0?0:1;
             Run("layout preferences, immediate save and popup heights",PanelLayoutPreferences);
-            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);
+            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);Run("SkinPluginLauncher built-in ordering, schema bounds, and atomic settings",SkinPluginLauncherOrderAndGuards);Run("ThemedContextMenu font lifecycle, dynamic dropdowns, and disposed guards",ThemedContextMenuLifecycleAndGuards);
             Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices, no real clipboard/browser/settings writes");return failures==0?0:1;
         }finally{VisualDesign.HighContrastOverride=null;cached.SetValue(null,previous);}
+    }
+    static void ThemedContextMenuLifecycleAndGuards(){
+        ThemedContextMenu.Apply(null);
+        var disposedMenu=new ContextMenuStrip();
+        disposedMenu.Dispose();
+        ThemedContextMenu.Apply(disposedMenu);
+        ThemedContextMenu.SyncMenuTheme(disposedMenu);
+        Check(true,"Apply and SyncMenuTheme safely no-op on null or disposed ContextMenuStrip");
+
+        using(var menu=new ContextMenuStrip()){
+            var parentItem=new ToolStripMenuItem("动态子菜单");
+            var dynamicDrop=new ToolStripDropDownMenu();
+            parentItem.DropDown=dynamicDrop;
+            menu.Items.Add(parentItem);
+            ThemedContextMenu.Apply(menu);
+            Check(ReferenceEquals(dynamicDrop.Renderer,menu.Renderer)&&!dynamicDrop.ShowImageMargin,"SyncItem styles empty attached DropDown submenus");
+        }
+
+        ThemedContextMenu.DisposeSharedFonts();
+        using(var rebuilt=new ContextMenuStrip()){
+            rebuilt.Items.Add(new ToolStripMenuItem("重建字体测试"));
+            ThemedContextMenu.Apply(rebuilt);
+            Check(rebuilt.Font!=null&&rebuilt.Font.Height>0,"shared menu fonts recreate cleanly after DisposeSharedFonts");
+        }
     }
 }

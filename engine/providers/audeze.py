@@ -96,6 +96,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 import hid
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -321,7 +322,7 @@ class AudezeProvider(Provider):
         """-> (level%, charging). charging is always False: the Maxwell does not
         report a charging flag in the status the dongle exposes."""
         self._last_echo_only = False
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError, ValueError) as e:
@@ -367,7 +368,7 @@ class AudezeProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     # ---- high level ------------------------------------------------------

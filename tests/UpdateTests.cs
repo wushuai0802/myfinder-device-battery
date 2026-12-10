@@ -792,6 +792,79 @@ static class UpdateTests {
         Console.WriteLine("PASS SupporterBadgeOfflineVerification: "+(passed-before)+" checks");
     }
 
+    static void CreateJunction(string linkPath,string targetPath){
+        var info=new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),@"WindowsPowerShell\v1.0\powershell.exe"));
+        string cmd="New-Item -ItemType Junction -Path '"+linkPath.Replace("'","''")+"' -Target '"+targetPath.Replace("'","''")+"' -ErrorAction Stop | Out-Null";
+        info.Arguments="-NoProfile -Command "+UpdateProcess.Quote(cmd);info.UseShellExecute=false;info.CreateNoWindow=true;info.WindowStyle=ProcessWindowStyle.Hidden;
+        using(var process=Process.Start(info)){Check(process.WaitForExit(10000)&&process.ExitCode==0,"create update junction fixture");}
+    }
+    static void DanglingJunctionAndReadBytesProtection(string root){
+        int before=passed;
+        string area=Path.Combine(root,"dangling-guard-"+Guid.NewGuid().ToString("N"));
+        string liveTarget=Path.Combine(area,"live-target");
+        string liveLink=Path.Combine(area,"live-link");
+        string danglingTarget=Path.Combine(area,"dangling-target");
+        string danglingLink=Path.Combine(area,"dangling-link");
+        Directory.CreateDirectory(liveTarget);
+        Directory.CreateDirectory(danglingTarget);
+        try {
+            string secret=Path.Combine(liveTarget,"meta.json");
+            File.WriteAllText(secret,"{\"ok\":true}");
+            CreateJunction(liveLink,liveTarget);
+            CreateJunction(danglingLink,danglingTarget);
+            Directory.Delete(danglingTarget);
+
+            Reject(()=>UpdatePaths.NoLinks(danglingLink),"UpdatePaths.NoLinks rejects a dangling junction directly");
+            Reject(()=>UpdatePaths.NoLinks(Path.Combine(danglingLink,"nested","file.json")),"UpdatePaths.NoLinks rejects descendants under a dangling junction");
+            Reject(()=>UpdatePaths.DeleteTree(danglingLink),"UpdatePaths.DeleteTree refuses a dangling junction");
+            Reject(()=>UpdateJson.ReadBytes(Path.Combine(liveLink,"meta.json"),1024),"UpdateJson.ReadBytes refuses files accessed through a junction");
+            Reject(()=>UpdateJson.ReadBytes(Path.Combine(danglingLink,"meta.json"),1024),"UpdateJson.ReadBytes rejects paths under a dangling junction");
+            bool badLimit=false;
+            try { UpdateJson.ReadBytes(secret,-1); } catch(ArgumentOutOfRangeException) { badLimit=true; }
+            Check(badLimit,"UpdateJson.ReadBytes rejects negative byte limit");
+
+            string normalized,error;
+            bool ok=UpdateInstallPaths.TryValidateTarget(Path.Combine(danglingLink,"app"),Path.Combine(area,"current"),Path.Combine(area,"data"),out normalized,out error,false);
+            Check(!ok&&error!=null&&error.Contains("符号链接"),"UpdateInstallPaths rejects install target beneath a dangling junction");
+        } finally {
+            foreach(string link in new[]{liveLink,danglingLink}) {
+                try { if((File.GetAttributes(link)&FileAttributes.ReparsePoint)!=0)Directory.Delete(link,false); }
+                catch(Exception ex) { SafeDiagnostic.Transition("update_validation","test_cleanup:"+ex.GetType().Name); }
+            }
+        }
+        Console.WriteLine("PASS DanglingJunctionAndReadBytesProtection: "+(passed-before)+" checks");
+    }
+    static void ClientLifecycleAndRollbackGuards(string root){
+        int before=passed;
+        // 1. UpdateResponse.Dispose is strictly idempotent
+        int closeCalls=0;
+        var resp=new UpdateResponse(200,new MemoryStream(new byte[]{1,2}),2,null,null,delegate{closeCalls++;});
+        resp.Dispose();resp.Dispose();
+        Check(closeCalls==1,"UpdateResponse.Dispose invokes close callback once");
+
+        // 2. UpdateNetwork guards null transport, negative limit, null response, and null 200 body
+        var validUri=new Uri(UpdateTrust.ApiUrl+"/latest");
+        Throws<ArgumentNullException>(()=>UpdateNetwork.Fetch(null,validUri,1024,CancellationToken.None,null),"UpdateNetwork.Fetch rejects null transport");
+        Throws<ArgumentOutOfRangeException>(()=>UpdateNetwork.Fetch(new Http(),validUri,-1,CancellationToken.None,null),"UpdateNetwork.Fetch rejects negative limit");
+        var nullRespHttp=new Http();nullRespHttp.Responses.Enqueue(null);
+        Throws<InvalidDataException>(()=>UpdateNetwork.Fetch(nullRespHttp,validUri,1024,CancellationToken.None,null),"UpdateNetwork.Fetch rejects null response cleanly");
+        var nullBodyHttp=new Http();nullBodyHttp.Responses.Enqueue(new UpdateResponse(200,null,0,null,null));
+        Throws<InvalidDataException>(()=>UpdateNetwork.Fetch(nullBodyHttp,validUri,1024,CancellationToken.None,null),"UpdateNetwork.Fetch rejects HTTP 200 with null body as InvalidDataException");
+
+        // 3. UpdateSchedule.CanCheck handles null state and recovers from wall-clock rollback
+        DateTime now=new DateTime(2026,6,1,12,0,0,DateTimeKind.Utc);
+        Check(!UpdateSchedule.CanCheck(null,now,now.AddMinutes(-5),true,true),"UpdateSchedule.CanCheck tolerates null state");
+        var rolledBack=new UpdateState {LastCheckUtc=now.AddHours(3)};
+        Check(UpdateSchedule.CanCheck(rolledBack,now,now.AddMinutes(-5),true,true),"UpdateSchedule.CanCheck recovers when LastCheckUtc is in the future after clock rollback");
+
+        // 4. UpdateDownload guards null release and empty CleanStale path
+        var dl=new UpdateDownload(new Http(),new Installer(),"1.3.4",Path.Combine(root,"null-rel-install"),Path.Combine(root,"null-rel-updates"));
+        Throws<ArgumentNullException>(()=>dl.Install(null,CancellationToken.None,null),"UpdateDownload.Install rejects null release");
+        UpdateDownload.CleanStale(null,now);
+        UpdateDownload.CleanStale("   ",now);
+        Check(true,"UpdateDownload.CleanStale ignores null/blank directory safely");
+        Console.WriteLine("PASS ClientLifecycleAndRollbackGuards: "+(passed-before)+" checks");
+    }
     [STAThread] static int Main(string[] args){
         string root=Path.Combine(Path.GetFullPath(args[0]),"update-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         try {
@@ -948,6 +1021,8 @@ static class UpdateTests {
             SupporterBadgeOfflineVerification();
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
+            DanglingJunctionAndReadBytesProtection(root);
+            ClientLifecycleAndRollbackGuards(root);
             using(var dialog=new UpdateDialog(Release("1.3.6"),true)){
                 var notes=dialog.Controls.Find("ReleaseNotes",true).Single() as TextBoxBase;Check(notes!=null&&notes.ReadOnly&&notes.Multiline&&notes.Text.Contains("<script>bad()</script>"),"malicious release notes shown as literal text by a native edit control");
                 dialog.Opacity=0;dialog.ShowInTaskbar=false;dialog.Show();Application.DoEvents();

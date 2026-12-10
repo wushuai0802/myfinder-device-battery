@@ -45,6 +45,7 @@ static class BatteryHistoryTests {
             TestGamepadVibrationAndLowBatterySound(outDir);
             TestDailyHabitBatteryEstimate2195(outDir);
             TestApproximateLowThresholdAndChargingBolts(outDir);
+            TestBatteryNotifierLabelApproxAndBoundedTrack();
 
             Console.WriteLine("BatteryHistoryTests passed (" + checks + " checks).");
             return 0;
@@ -737,6 +738,14 @@ static class BatteryHistoryTests {
         }
         Check(events.Count > 0 && events[events.Count - 1] == "0:0:0", "Dispose mid-pulse guarantees motors end at zero");
 
+        // Idle Dispose never probes XInput slots when no pulse was active
+        int idleProbes = 0;
+        using (var idleEng = new GamepadVibrationEngine(
+            delegate(uint slot, ushort l, ushort r) { idleProbes++; },
+            delegate(int slot) { idleProbes++; return true; })) {
+        }
+        Check(idleProbes == 0, "idle GamepadVibrationEngine.Dispose performs zero XInput probes");
+
         // 2. Low-battery sound validation, custom WAV header check, and +5% hysteresis via BatteryNotifier
         string validWav = Path.Combine(outDir, "alert-ok-" + Guid.NewGuid().ToString("N") + ".wav");
         string badWav = Path.Combine(outDir, "alert-bad-" + Guid.NewGuid().ToString("N") + ".wav");
@@ -748,6 +757,10 @@ static class BatteryHistoryTests {
             File.WriteAllText(badWav, "not-a-wave-file-at-all-padding-padding-padding-123456");
             Check(LowBatterySoundEngine.IsValidWavFile(validWav), "valid RIFF/WAVE file accepted");
             Check(!LowBatterySoundEngine.IsValidWavFile(badWav), "corrupt .wav header rejected");
+            Check(!LowBatterySoundEngine.IsValidWavFile(@"\\192.0.2.1\share\alert.wav"), "UNC network WAV path rejected without SMB probe");
+            Check(!LowBatterySoundEngine.IsValidWavFile(@"C:\bad|path\alert.wav"), "invalid Windows path chars rejected without throwing ArgumentException");
+            Check(!LowBatterySoundEngine.IsValidWavFile(@"C:\bad:stream\alert.wav"), "colon-malformed path rejected without throwing NotSupportedException");
+            Check(!LowBatterySoundEngine.IsValidWavFile(outDir + ".wav"), "non-existent/directory .wav rejected safely");
 
             var played = new List<string>();
             var soundEng = new LowBatterySoundEngine(delegate(string src, BatteryAlertSeverity sev) { played.Add(src + "|" + sev); });
@@ -971,6 +984,34 @@ static class BatteryHistoryTests {
             for (int y = 0; y < 28; y++) for (int x = 0; x < 100; x++) if (bmpPlain.GetPixel(x, y) != bmpChg.GetPixel(x, y)) diffPx++;
             Check(diffPx > 20, "#2229: TWS inline taskbar pill renders visible charging bolt indicators when earbuds are charging");
         }
+    }
+
+    static void TestBatteryNotifierLabelApproxAndBoundedTrack() {
+        var t0 = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
+        var pref = new AudioBindings { LowBatteryNotifications = true, CriticalBatteryNotifications = true, ChargingNotifications = true, WarningThreshold = 20, CriticalThreshold = 10 };
+        var notifier = new BatteryNotifier(new LowBatteryPolicy());
+        Check(!notifier.IsMuted(null, pref, null, t0), "IsMuted tolerates null deviceKey");
+
+        var batchBlank = new BatteryAlertBatch();
+        var viewLow = new BatteryView { Name = "   ", Percent = 8, Fresh = true, Charging = false };
+        var sev = notifier.ObserveDevice("blank-dev", "blank-dev", "   ", viewLow, true, pref, null, t0, batchBlank);
+        Check(sev == BatteryAlertSeverity.Critical && batchBlank.CriticalMessages.Count == 1 && batchBlank.CriticalMessages[0].StartsWith("无线设备剩余"), "blank displayLabel falls back to 无线设备");
+        Check(batchBlank.LowBatteryLatchChanged, "critical latch change marks LowBatteryLatchChanged");
+
+        var batchApproxCharge = new BatteryAlertBatch();
+        var approxOff = new BatteryView { Name = "Rough Mouse", Percent = 67, Fresh = true, Approximate = true, Charging = false };
+        var approxOn = new BatteryView { Name = "Rough Mouse", Percent = 67, Fresh = true, Approximate = true, Charging = true };
+        notifier.ObserveDevice("approx-chg", "approx-chg", "Rough Mouse", approxOff, true, pref, null, t0, batchApproxCharge);
+        var chgSev = notifier.ObserveDevice("approx-chg", "approx-chg", "Rough Mouse", approxOn, true, pref, null, t0.AddSeconds(10), batchApproxCharge);
+        Check(chgSev == BatteryAlertSeverity.StartedCharging && batchApproxCharge.ChargingStartedMessages.Count == 1 && batchApproxCharge.ChargingStartedMessages[0].Contains("约67%"), "StartedCharging discloses approximate reading with 约 prefix");
+
+        // Bounded charging-state map survives >600 transient device IDs without unbounded growth.
+        for (int i = 0; i < 600; i++) {
+            notifier.ObserveDevice("ephemeral-" + i, "ephemeral-" + i, "Dev", new BatteryView { Name = "Dev", Percent = 80, Fresh = true, Charging = false }, true, pref, null, t0, null);
+        }
+        var field = typeof(BatteryNotifier).GetField("lastChargingState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var map = (System.Collections.IDictionary)field.GetValue(notifier);
+        Check(map.Count <= 512, "lastChargingState map stays bounded across ephemeral device churn: " + map.Count);
     }
 
     static BatteryHistoryPoint PtSeg(DateTime utc, int pct, bool chg, bool segStart) {

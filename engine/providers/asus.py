@@ -20,9 +20,10 @@ G-Helper takes a battery value of 0 without charging as "the mouse is in standby
 not as an empty battery. This provider does the same: no reading.
 
 Not included (they use a different collection, report id or byte position in
-G-Helper, and none was on hand to test): the OMNI receiver (0B05:1ACE), the Harpe II
-Ace, Keris II Ace / Origin, Harpe Ace Mini / Extreme, Strix Carry, Gladius II Wireless
-and the MD200.
+G-Helper, and none was on hand to test): the OMNI receiver (0B05:1ACE, handled separately),
+the Harpe II Ace, Keris II Origin, Harpe Ace Mini / Extreme, Strix Carry,
+Gladius II Wireless and the MD200. ROG Keris II Ace wired (0B05:1B16) uses standard
+MI_00 `0x12 0x07` 65B per G-Helper `KerisIIAce.cs` (#2487, Grade C).
 """
 from __future__ import annotations
 
@@ -37,6 +38,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -71,6 +73,7 @@ KNOWN: Dict[int, Tuple[str, int]] = {
     0x1A92: ("ROG Harpe Ace Aim Lab Edition", PERCENT),
     0x1A68: ("ROG Keris Wireless Aimpoint", PERCENT),
     0x1A66: ("ROG Keris Wireless Aimpoint", PERCENT),
+    0x1B16: ("ROG Keris II Ace", PERCENT),
     0x1979: ("ROG Spatha X", PERCENT),
     0x1977: ("ROG Spatha X", PERCENT),
     0x19F4: ("TUF Gaming M4 Wireless", PERCENT),
@@ -270,17 +273,17 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         return None, None
     dev = None
     try:
-        dev = hid.device()
+        dev = hid_guard.open_device("asus", allowed_paths=(info["path"],))
         dev.open_path(info["path"])
         view, target, _ = _dpi_state(dev, info)
         return view, target if view["canSet"] else None
-    except Exception:
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
         return None, None
     finally:
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -324,7 +327,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if len(matches) != 1:
             return result("dpi_target_changed")
         info = matches[0]
-        dev = hid.device()
+        dev = hid_guard.open_device("asus", allowed_paths=(info["path"],), allow_dpi_write=True)
         dev.open_path(info["path"])
         view, fresh, _ = _dpi_state(dev, info)
         if not view["canSet"] or view["targetToken"] != target_token:
@@ -354,7 +357,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -369,7 +372,7 @@ class AsusProvider(Provider):
         self._failing: Dict[str, bool] = {}
 
     def _read(self, path, scale: int) -> Optional[Reading]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -413,7 +416,7 @@ class AsusProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def poll(self) -> List[DeviceStatus]:

@@ -157,7 +157,7 @@ class Batch2DeclarativeFamiliesTests(unittest.TestCase):
                 self.assertEqual(dev.writes[0][:3], b"\x00\x12\x01")
 
     def test_vgn_ldms_redragon_m690_pro_and_logitech_g325(self):
-        # VGN ldMs (Falcon 3 Extreme+)
+        # VGN ldMs (Falcon 3 Extreme+, 33B A0/A0)
         row_vgn = collection(
             vendor_id=0x391D, product_id=0x1A29, product_string="Falcon 3 Extreme+",
             usage_page=0xFFA0, usage=2, path=b"vgn-ffa0",
@@ -169,6 +169,49 @@ class Batch2DeclarativeFamiliesTests(unittest.TestCase):
         s_vgn, _ = poll([row_vgn], FakeDevice(replies=[rep_vgn]))
         self.assertEqual(len(s_vgn), 1)
         self.assertEqual(s_vgn[0].level, 72)
+
+        # VGN ldMs 64B A0/A1 (#912 Falcon 3 Extreme 391D:1A2A real-hardware capture: A1 02 25 57 -> 87%)
+        row_vgn64 = collection(
+            vendor_id=0x391D, product_id=0x1A2A, product_string="Falcon 3 Extreme",
+            usage_page=0xFFA0, usage=2, path=b"vgn-ffa0-64",
+            physical_id=r"pnp:usb\vid_391d&pid_1a2a\rx1",
+            input_report_length=64, output_report_length=64,
+            input_report_sizes={"161": 64}, output_report_sizes={"160": 64},
+        )
+        rep_vgn64 = bytes([0xA1, 0x02, 0x25, 0x57]) + bytes(60)
+        dev_vgn64 = FakeDevice(replies=[rep_vgn64])
+        s_vgn64, _ = poll([row_vgn64], dev_vgn64)
+        self.assertEqual(len(s_vgn64), 1)
+        self.assertEqual(s_vgn64[0].name, "VGN Falcon 3 Extreme")
+        self.assertEqual(s_vgn64[0].level, 87)
+        self.assertFalse(s_vgn64[0].charging_known)
+        self.assertEqual(len(dev_vgn64.writes), 1)
+        self.assertEqual(len(dev_vgn64.writes[0]), 64)
+        self.assertEqual(dev_vgn64.writes[0][:3], b"\xA0\x02\x25")
+
+        # 33B A0/A0 fallback on 391D:1A2A still works if a unit exposes 33B reports,
+        # and wrong report lengths/IDs send zero bytes.
+        row_vgn33_1a2a = collection(
+            vendor_id=0x391D, product_id=0x1A2A, product_string="Falcon 3 Extreme",
+            usage_page=0xFFA0, usage=2, path=b"vgn-ffa0-33",
+            physical_id=r"pnp:usb\vid_391d&pid_1a2a\rx2",
+            input_report_length=33, output_report_length=33,
+            input_report_sizes={"160": 33}, output_report_sizes={"160": 33},
+        )
+        s_vgn33, _ = poll([row_vgn33_1a2a], FakeDevice(replies=[rep_vgn]))
+        self.assertEqual(len(s_vgn33), 1)
+        self.assertEqual(s_vgn33[0].level, 72)
+        dev_vgn_unproven = FakeDevice(replies=[rep_vgn64])
+        row_vgn_wrong_id = collection(
+            vendor_id=0x391D, product_id=0x1A2A, product_string="Falcon 3 Extreme",
+            usage_page=0xFFA0, usage=2, path=b"vgn-ffa0-bad",
+            physical_id=r"pnp:usb\vid_391d&pid_1a2a\rx3",
+            input_report_length=64, output_report_length=64,
+            input_report_sizes={"160": 64}, output_report_sizes={"160": 64},
+        )
+        s_vgn_bad, _ = poll([row_vgn_wrong_id], dev_vgn_unproven)
+        self.assertEqual(s_vgn_bad, [])
+        self.assertEqual(dev_vgn_unproven.writes, [])
 
         # Redragon M690 PRO (Feature 05 8B gate + read)
         row_rd = collection(

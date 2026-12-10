@@ -469,4 +469,4 @@ AntiAlias=1
 Text=%1
 ```
 
-> 提示：如果希望直接在桌面展示无边框半透明卡片、真无线三电量与 DPI 指示而无需配置第三方工具，也可以直接使用本仓库内置的独立插件 [`plugins/transparent-skin-widget/`](../plugins/transparent-skin-widget/README.md)。
+> 提示：如果希望直接在桌面展示无边框半透明卡片、真无线三电量与 DPI 指示而无需配置第三方工具，也可以直接使用本仓库内置的独立插件 [`plugins/transparent-skin-widget/`](../plugins/transparent-skin-widget/README.md)，或参考 [`docs/skin-authoring.md`](./skin-authoring.md) 编写自定义 JSON 皮肤。

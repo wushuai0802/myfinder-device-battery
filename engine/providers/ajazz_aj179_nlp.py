@@ -7,6 +7,7 @@ import time
 
 import hid
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -126,7 +127,7 @@ class AjazzAj179NlpProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(REPORT_BYTES, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not raw:
                 break
             status = parse_status(raw)
@@ -180,7 +181,7 @@ class AjazzAj179NlpProvider(Provider):
                 continue
             dev = None
             try:
-                dev = hid.device()
+                dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 dev.open_path(info["path"])
                 reading = self._query(dev)
                 if reading is None:

@@ -152,7 +152,7 @@ class BigBigWonProvider(BatteryHidProvider):
                     rem = deadline - time.monotonic()
                     if rem <= 0:
                         break
-                    raw = dev.read(in_len, max(1, math.ceil(rem * 1000)))
+                    raw = dev.read(in_len, max(1, min(250, math.ceil(rem * 1000))))
                     if not raw:
                         break
                     name = parse_model_reply(raw)
@@ -171,7 +171,7 @@ class BigBigWonProvider(BatteryHidProvider):
             rem = deadline - time.monotonic()
             if rem <= 0:
                 break
-            raw = dev.read(in_len, max(1, math.ceil(rem * 1000)))
+            raw = dev.read(in_len, max(1, min(self.read_timeout_ms, math.ceil(rem * 1000))))
             if not raw:
                 break
             parsed = parse_power_reply(raw)

@@ -113,7 +113,7 @@ class FakeHid:
 def fixture(frames=(), inventory=None, **kwargs):
     bus = FakeHid(frames, **kwargs)
     infos = pro_inventory() if inventory is None else inventory
-    with patch.object(M, "hid", bus), \
+    with patch.object(M.hid, "device", side_effect=lambda: bus.device()), \
             patch.object(M.hidlist, "enumerate", side_effect=lambda vid=0: [
                 d for d in infos if not vid or d["vendor_id"] == vid]), \
             patch.object(M, "time", SimpleNamespace(monotonic=lambda: bus.now, sleep=bus.sleep)), \
@@ -319,7 +319,7 @@ class MchoseHeadsetTests(unittest.TestCase):
         lighting = entry("lighting", vendor_id=0x3837, product_id=0x6008,
                          product_string="V9 Turbo", manufacturer_string="wch.cn")
         inventory = [lighting] + list(reversed(turbo_inventory()))
-        with fixture([reply(80), reply(80)], inventory) as bus, patch.object(Mouse, "hid", bus):
+        with fixture([reply(80), reply(80)], inventory) as bus, patch.object(Mouse.hid, "device", side_effect=lambda: bus.device()):
             mouse = Mouse.MchoseProvider()
             for _ in range(2):
                 self.assertEqual(mouse.poll(), [])
@@ -342,7 +342,7 @@ class MchoseHeadsetTests(unittest.TestCase):
             inventory = turbo_inventory()
             next(d for d in inventory if d["usage_page"] == 0xFF90).update(changes)
             with self.subTest(changes=changes), fixture([reply(80)], inventory) as bus, \
-                    patch.object(Mouse, "hid", bus):
+                    patch.object(Mouse.hid, "device", side_effect=lambda: bus.device()):
                 self.assertEqual(Mouse.MchoseProvider().poll(), [])
                 self.assertEqual(self.provider.poll(), [])
                 self.assertEqual(bus.opened, [])
@@ -353,7 +353,7 @@ class MchoseHeadsetTests(unittest.TestCase):
         for page in (0xFF01, 0xFF90, 0xFF82):
             inventory = [entry("lighting", vendor_id=0x3837, product_id=0x6008, usage_page=page)]
             with self.subTest(page=page), fixture([reply(80)], inventory) as bus, \
-                    patch.object(Mouse, "hid", bus):
+                    patch.object(Mouse.hid, "device", side_effect=lambda: bus.device()):
                 self.assertEqual(Mouse.MchoseProvider().poll(), [])
                 self.assertEqual(self.provider.poll(), [])
                 self.assertEqual(bus.opened, [])

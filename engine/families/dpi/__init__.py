@@ -144,8 +144,10 @@ def read(dev, family, info, clock=None):
         facade, _ = _budgeted(dev, getattr(adapter, "MAX_QUERY_WRITES", 2))
         try:
             value = adapter.read_stages(facade, info)
-        except Exception:
-            return None, None, "dpi adapter read failed"
+        except WriteBudgetExceeded:
+            return None, None, "dpi adapter exceeded query write budget"
+        except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError, ArithmeticError) as exc:
+            return None, None, f"dpi adapter read failed ({type(exc).__name__})"
         source = "onboard"
         if (not isinstance(value, dict) or type(value.get("current")) is not int
                 or not isinstance(value.get("stages"), list) or not 1 <= len(value["stages"]) <= 8

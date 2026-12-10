@@ -102,7 +102,7 @@ class Bus:
 @contextmanager
 def fixture(inventory, modes):
     bus, clock = Bus(modes), Clock()
-    with patch.object(R, "hid", SimpleNamespace(device=bus.device)), \
+    with patch.object(R.hid, "device", bus.device), \
             patch.object(R.hidlist, "enumerate", return_value=inventory), \
             patch.object(R, "time", clock):
         yield bus, clock

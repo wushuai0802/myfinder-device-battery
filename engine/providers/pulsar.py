@@ -98,6 +98,7 @@ from typing import Dict, List, Optional, Tuple
 
 import hid
 
+import hid_guard
 import battery_hid as _battery_hid
 from battery_hid import BatteryHidProvider
 from . import hidlist
@@ -159,6 +160,7 @@ AULA_STRICT_IDS = frozenset((
 ))
 MPANDA_STRICT_IDS = frozenset((
     (0x3554, 0xF5A2),  # #1451 user hardware capture (100% / 4163mV, CompX 0x55 checksum); strict Report 08/17B
+    (0x3554, 0xF5AC),  # #2464 MpandaMouse Ultra 4K (MI_01 FF02:0002 i/o:08=17B); strict Report 08/17B; C / 待实机验证
 ))
 AKKO_STRICT_IDS = frozenset((
     (0x3554, 0xFB2A),  # #1419 user hardware verified (Akko Pulse01 8K Receiver, 50% vs official 47%); strict Report 08/17B
@@ -269,6 +271,7 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xF506: "VGN F1 MOBA",  # #644; official VGN HUB FF02/report-8 route
         0xF54F: "Thunderobot ML6PRO",  # #1234 / #607; strict FF02/report-8 17B candidate; C / 待实机验证
         0xF5A2: "玄熊猫 P1",  # #1451 user capture (100%/4163mV); strict FF02/report-8 17B; C / 用户实机验证
+        0xF5AC: "玄熊猫 Ultra 4K",  # #2464 MpandaMouse Ultra 4K (MI_01 FF02:0002 i/o:08=17B); strict FF02/report-8 17B; C / 待实机验证
         0xF5D5: "AULA V3 SE",  # #165/#486/#503 & user capture (75%->70%/3981mV); strict FF02/report-8 17B; C / 用户实机验证
         0xF5E1: "IROK HE3",  # #2093 Compx MI_01 FF02:0002 i/o:08=17B; strict FF02/report-8 17B; C / 待实机验证
         0xFB2A: "Akko Pulse01 8K Receiver",  # #1419 user hardware verified (50% vs official 47%); strict FF02/report-8 17B; C / 用户实机验证
@@ -877,7 +880,7 @@ def _capture_dpi(info, cache=None):
     key = _dpi_cache_key(info)
     dev = None
     try:
-        dev = hid.device()
+        dev = hid_guard.open_device("pulsar", allowed_paths=(info["path"],))
         dev.open_path(info["path"])
         cached = cache.get(key) if cache is not None else None
         if cached is not None and time.monotonic() - cached[2] < DPI_CACHE_SECONDS:
@@ -888,7 +891,7 @@ def _capture_dpi(info, cache=None):
                 if system == previous_system:
                     view = _dpi_view(target, active)
                     return view, target if view["canSet"] else None
-            except Exception:
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
                 pass  # A failed cache probe still requires the complete live read.
         view, target, system = _dpi_state(dev, info)
         if cache is not None:
@@ -903,7 +906,7 @@ def _capture_dpi(info, cache=None):
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -937,7 +940,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if len(matches) != 1 or output_length(matches[0]["path"]) != PAYLOAD_LEN:
             return result("dpi_target_changed")
         info = matches[0]
-        dev = hid.device()
+        dev = hid_guard.open_device("pulsar", allowed_paths=(info["path"],), allow_dpi_write=True)
         dev.open_path(info["path"])
         view, fresh, system = _dpi_state(dev, info)
         if not view["canSet"] or view["targetToken"] != target_token:
@@ -974,7 +977,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -1171,7 +1174,7 @@ class PulsarProvider(Provider):
 
     def _query(self, path: bytes, parse_reply=parse_power) -> Optional[List[int]]:
         strict_query = parse_reply in (parse_fb3e_power, parse_fb49_power)
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -1210,7 +1213,7 @@ class PulsarProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _drain(self, dev) -> None:

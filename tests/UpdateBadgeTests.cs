@@ -277,10 +277,24 @@ static class UpdateBadgeTests {
         }
         Console.WriteLine("Exported "+images+" native icons and 8 contact sheets: "+output);
     }
+    static void BoundaryGuards(){
+        Check(UpdateBadge.Bounds(0)==Rectangle.Empty&&UpdateBadge.Bounds(-8)==Rectangle.Empty,"Bounds returns empty for non-positive sizes");
+        var tiny=UpdateBadge.Bounds(2);Check(tiny.X==0&&tiny.Width==2&&tiny.Height==2,"Bounds clamps diameter inside tiny canvases");
+        UpdateBadge.Paint(null,UpdateBadge.Blue,true);
+        using(var narrow=new Bitmap(20,3)){UpdateBadge.Paint(narrow,UpdateBadge.Blue,true);}
+        using(var small=new Bitmap(2,2)){UpdateBadge.Paint(small,UpdateBadge.Blue,false);}
+        string overlong=new string('A',62)+"😀😀";
+        string clamped=UpdateBadge.Tooltip(overlong,"1.4.3");
+        Check(clamped.Length<=63,"Tooltip clamps already-overlong base text to 63 chars");
+        for(int i=0;i<clamped.Length;i++)if(Char.IsHighSurrogate(clamped[i]))Check(i+1<clamped.Length&&Char.IsLowSurrogate(clamped[++i]),"Tooltip preserves surrogate pairs on overlong base text");
+        string sanitized=UpdateBadge.Tooltip("鼠标 80%","1.4.3\r\nInjected");
+        Check(!sanitized.Contains("\r")&&!sanitized.Contains("\n")&&sanitized.Contains("1.4.3Injected"),"Tooltip strips control characters from version string");
+        Check(UpdateBadge.Tooltip("鼠标 80%","\r\n\t")=="鼠标 80%","control-only version omits update suffix");
+    }
     [STAThread] static int Main(string[] args){
         bool render=args[0]=="--render";output=Path.Combine(Path.GetFullPath(args[render?1:0]),"update-badge");Directory.CreateDirectory(output);
         DeviceSettings.UseTransientConfiguration(new AudioBindings());var previous=DeviceSettings.Current;VisualDesign.HighContrastOverride=false;
-        try{if(!render){CompletionStatus();State();AutomaticDiscovery();Tooltips();Ui();}Drawings();Console.WriteLine("PASS "+checks+" update badge checks; fake HTTP/hardware and isolated state only");return 0;}
+        try{if(!render){CompletionStatus();State();AutomaticDiscovery();Tooltips();Ui();BoundaryGuards();}Drawings();Console.WriteLine("PASS "+checks+" update badge checks; fake HTTP/hardware and isolated state only");return 0;}
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{DeviceSettings.UseTransientConfiguration(previous);VisualDesign.HighContrastOverride=null;}
     }

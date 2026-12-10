@@ -189,14 +189,14 @@ class BragiParseTest(unittest.TestCase):
 
 class BragiPollTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (C.hid, C.hidlist)
+        self._saved = (C.hid.device, C.hidlist)
 
     def tearDown(self):
-        C.hid, C.hidlist = self._saved
+        C.hid.device, C.hidlist = self._saved
 
     def poll(self, entries, dongles):
         bus = FakeBus(dongles)
-        C.hid = types.SimpleNamespace(device=bus.device_class())
+        C.hid.device = bus.device_class()
         C.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return C.CorsairProvider().poll(), bus
 
@@ -432,15 +432,15 @@ class VirtuosoFamilyTests(unittest.TestCase):
     exchange, no session, and the target hint flipping for the wired ids."""
 
     def setUp(self):
-        self._saved = (C.hid, C.hidlist)
+        self._saved = (C.hid.device, C.hidlist)
         self.bus = None
 
     def tearDown(self):
-        C.hid, C.hidlist = self._saved
+        C.hid.device, C.hidlist = self._saved
 
     def poll(self, entries, dongles):
         self.bus = FakeBus(dongles)
-        C.hid = types.SimpleNamespace(device=self.bus.device_class())
+        C.hid.device = self.bus.device_class()
         C.hidlist = types.SimpleNamespace(enumerate=lambda vid: list(entries))
         return C.CorsairProvider().poll()
 

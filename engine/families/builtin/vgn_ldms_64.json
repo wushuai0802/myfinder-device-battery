@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "id": "vgn_ldms_64",
+  "name": "VGN Falcon 3 Extreme (64B A0/A1)",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; VGN Web Driver (ldMs); MyFinder Issue #912 hardware capture",
+    "url": "https://github.com/wushuai0802/myfinder-device-battery/issues/912",
+    "revision": "2026-12-10-issue912-rev0129",
+    "license": "MIT (battery-hub); independently restated protocol facts from Issue #912 user hardware verification, no third-party code copied",
+    "origin": "MyFinder Issue #912 real Windows 11 hardware capture on 391D:1A2A ('Falcon 3 Extreme', REV_0129, MI_00 COL03 FFA0:0002): 33B write fails ERROR_INVALID_PARAMETER (87), 64B Output A0 02 25 returns 64B Input A1 02 25 57 (87%). Keeps 33B/A0 vgn_ldms fallback intact.",
+    "evidence": "391D:1A2A ('Falcon 3 Extreme') FFA0:0002 numbered 64B Output A0 / Input A1: read-only query A0 02 25 (64B) returns A1 02 25 <percent@3> (1..100). Charging unknown; Grade C pending maintainer validation."
+  },
+  "devices": [
+    {"vendorId": "391D", "productId": "1A2A", "name": "VGN Falcon 3 Extreme", "productString": "Falcon 3 Extreme"}
+  ],
+  "collections": [{"usagePage": "FFA0", "usage": "0002"}],
+  "reports": {
+    "input": {"id": "A1", "length": 64},
+    "output": {"id": "A0", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "A0 02 25",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "A1"},
+          {"at": 1, "eq": "02"},
+          {"at": 2, "eq": "25"}
+        ],
+        "percent": {"at": 3, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

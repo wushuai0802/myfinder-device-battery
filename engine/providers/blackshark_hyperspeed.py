@@ -11,6 +11,7 @@ from typing import Callable, Iterable, Mapping, Optional
 
 import hid
 
+import hid_guard
 from .base import DeviceStatus
 from .razer_profiles import HYPERSPEED_RX_PID as PID, HYPERSPEED_RX_NAME as NAME
 
@@ -178,14 +179,14 @@ def _set_output_report(path: bytes, frame: bytes) -> bool:
         return False
 
 
-def _reader_factory():
-    return hid.device()
+def _reader_factory(path: Optional[bytes] = None):
+    return hid_guard.open_device("razer", allowed_paths=(path,) if path is not None else None)
 
 
 def _read_one(
     info: Mapping[str, object],
     sequence: int,
-    device_factory: Callable[[], object],
+    device_factory: Optional[Callable[[], object]],
     send_output: Callable[[bytes, bytes], bool],
     clock: Callable[[], float],
 ) -> Optional[int]:
@@ -194,7 +195,7 @@ def _read_one(
         return None
     reader = None
     try:
-        reader = device_factory()
+        reader = device_factory() if device_factory is not None else _reader_factory(path)
         reader.open_path(path)
         request = build_request(sequence)
         if not send_output(path, request):
@@ -209,13 +210,13 @@ def _read_one(
             if percent is not None:
                 return percent
         return None
-    except Exception:
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
         return None
     finally:
         if reader is not None:
             try:
                 reader.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -225,8 +226,6 @@ def poll_devices(
     send_output: Optional[Callable[[bytes, bytes], bool]] = None,
     clock: Optional[Callable[[], float]] = None,
 ) -> list[DeviceStatus]:
-    if device_factory is None:
-        device_factory = _reader_factory
     if send_output is None:
         send_output = _set_output_report
     if clock is None:

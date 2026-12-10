@@ -29,6 +29,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -249,14 +250,14 @@ class SonyGamepadProvider(Provider):
     def _listen(self, path, pid: int, transport: str, read_length: int) -> Optional[Tuple[int, bool]]:
         dev = None
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             deadline = time.monotonic() + READ_WINDOW_MS / 1000
             for _ in range(MAX_READS):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(read_length, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(read_length, max(1, min(READ_WINDOW_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 parsed = parse_report(pid, transport, raw)

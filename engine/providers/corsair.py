@@ -66,6 +66,7 @@ from typing import List, Optional, Tuple
 
 import hid
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -412,7 +413,7 @@ class CorsairProvider(Provider):
         receivers run the measured session first and answer the charge property
         after the level (#204).
         """
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -456,7 +457,7 @@ class CorsairProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _write(self, dev, endpoint: int, sub: int, command: int, *, bare: bool = False) -> Optional[bool]:
@@ -487,7 +488,7 @@ class CorsairProvider(Provider):
                 return
 
     def _query(self, path: bytes) -> Optional[List[int]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -527,7 +528,7 @@ class CorsairProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def poll(self) -> List[DeviceStatus]:

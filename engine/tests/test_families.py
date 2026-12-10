@@ -990,7 +990,17 @@ class DpiAdapterTests(unittest.TestCase):
         device = FakeDevice()
         view, target, note = self.framework.read(device, self.family, collection())
         self.assertIsNone(view)
+        self.assertIn("budget", note)
         self.assertEqual(len(device.writes), 2)   # MAX_QUERY_WRITES default
+
+    def test_read_stages_io_error_surfaces_exception_type(self):
+        def broken(dev, info):
+            raise OSError("hid read timeout")
+        self.adapter.read_stages = broken
+        view, target, note = self.framework.read(FakeDevice(), self.family, collection())
+        self.assertIsNone(view)
+        self.assertIsNone(target)
+        self.assertEqual(note, "dpi adapter read failed (OSError)")
 
     def test_vendor_software_blocks_switch(self):
         _, target = self.capture()
