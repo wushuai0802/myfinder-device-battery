@@ -11,12 +11,12 @@ namespace AtkBatteryTray {
     internal static class PanelStartup {
         internal const string UpdatedSignalName="Local\\MyFinderDeviceBattery.ShowUpdatedPanel";
         internal static PanelOpenRequest Parse(string[] args) {
-            if(args.Length!=1)return PanelOpenRequest.None;
+            if(args==null||args.Length!=1)return PanelOpenRequest.None;
             return args[0]=="--show"?PanelOpenRequest.Launcher:args[0]=="--show-updated"?PanelOpenRequest.Updated:PanelOpenRequest.None;
         }
         internal static void Forward(PanelOpenRequest request,ShowPanelSignal launcher,ShowPanelSignal updated) {
-            if(request==PanelOpenRequest.Launcher)launcher.Request();
-            else if(request==PanelOpenRequest.Updated)updated.Request();
+            if(request==PanelOpenRequest.Launcher&&launcher!=null)launcher.Request();
+            else if(request==PanelOpenRequest.Updated&&updated!=null)updated.Request();
         }
     }
     // Matches ABE_LEFT/TOP/RIGHT/BOTTOM in APPBARDATA.
@@ -59,6 +59,7 @@ namespace AtkBatteryTray {
             return TryTaskbar(out taskbar,out edge)?Reserved(screen.Bounds,screen.WorkingArea,taskbar,edge,TaskbarAutoHide()):screen.WorkingArea;
         }
         internal static TrayPanelAnchor ForIcon(Rectangle icon,TaskbarEdge edge,Func<Point,Rectangle> workingArea) {
+            if(workingArea==null)throw new ArgumentNullException("workingArea");
             return Anchor(icon,workingArea(Center(icon)),edge);
         }
         static TaskbarEdge NearestEdge(Point point,Rectangle bounds){
@@ -71,7 +72,7 @@ namespace AtkBatteryTray {
         // Pure priority resolution. A shell rectangle on an auto-hidden taskbar
         // may describe an invisible Windows icon instead of MDF's visible mirror.
         internal static TrayPanelAnchor? FindAnchor(Point? lastPoint,Rectangle? lastScreen,Rectangle? icon,bool autoHide,Rectangle[] screens,Rectangle[] workAreas,Rectangle? taskbar,TaskbarEdge edge){
-            if(screens.Length!=workAreas.Length)throw new ArgumentException("Screen/work-area mismatch");
+            if(screens==null||workAreas==null||screens.Length!=workAreas.Length)throw new ArgumentException("Screen/work-area mismatch");
             for(int i=0;i<screens.Length;i++)
                 if(lastPoint.HasValue&&lastScreen.HasValue&&lastScreen.Value==screens[i]&&screens[i].Width>0&&screens[i].Height>0&&screens[i].Contains(lastPoint.Value))
                     return new TrayPanelAnchor(lastPoint.Value,Reserved(screens[i],workAreas[i],taskbar,edge,autoHide),NearestEdge(lastPoint.Value,screens[i]));
@@ -174,14 +175,17 @@ namespace AtkBatteryTray {
         readonly Action<TrayPanelAnchor> open;
         bool pending,disposed;
         internal UpdatedPanelRequest(Func<TrayPanelAnchor?> find,Func<TrayPanelAnchor> fallback,Action<TrayPanelAnchor> open) {
+            if(find==null)throw new ArgumentNullException("find");
+            if(fallback==null)throw new ArgumentNullException("fallback");
+            if(open==null)throw new ArgumentNullException("open");
             this.find=find;this.fallback=fallback;this.open=open;timer.Tick+=delegate{TryOpen();};
         }
-        internal void Start(){if(disposed||pending)return;pending=true;clock.Restart();TryOpen();if(pending)timer.Start();}
+        internal void Start(){if(disposed||pending)return;pending=true;clock.Restart();TryOpen();if(!disposed&&pending)timer.Start();}
         void TryOpen() {
             if(disposed||!pending)return;
             var anchor=find();if(!anchor.HasValue&&clock.ElapsedMilliseconds<2000)return;
             pending=false;timer.Stop();clock.Stop();open(anchor??fallback());
         }
-        public void Dispose(){disposed=true;pending=false;timer.Dispose();clock.Stop();}
+        public void Dispose(){if(disposed)return;disposed=true;pending=false;timer.Dispose();clock.Stop();}
     }
 }
