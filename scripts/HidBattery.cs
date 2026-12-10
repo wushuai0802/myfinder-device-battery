@@ -70,12 +70,13 @@ namespace AtkBattery {
         public NativeDpiRequest(DpiConfig display,int stage,int epoch,Func<bool> current) {
             if(display==null||!MouseBattery.ValidDeviceKey(display.DeviceKey)||display.Stages==null)throw new ArgumentException("A current receiver identity is required.");
             MouseBattery.ValidateActiveDpiIndex(stage,display.Stages.Count);
+            if(display.Stages[stage]==null)throw new ArgumentException("A current receiver identity is required.");
             DeviceKey=display.DeviceKey;Stage=stage;StageCount=display.Stages.Count;XDpi=display.Stages[stage].XDpi;YDpi=display.Stages[stage].YDpi;Epoch=epoch;stillCurrent=current;
         }
         public void CheckCurrent(){if(stillCurrent!=null&&!stillCurrent())throw new OperationCanceledException("Mouse connection changed; the old DPI request was cancelled.");}
         public void Validate(DpiConfig actual) {
             CheckCurrent();
-            if(actual==null||actual.DeviceKey!=DeviceKey||actual.Stages==null||actual.Stages.Count!=StageCount||actual.Stages[Stage].XDpi!=XDpi||actual.Stages[Stage].YDpi!=YDpi)
+            if(actual==null||actual.DeviceKey!=DeviceKey||actual.Stages==null||actual.Stages.Count!=StageCount||actual.Stages[Stage]==null||actual.Stages[Stage].XDpi!=XDpi||actual.Stages[Stage].YDpi!=YDpi)
                 throw new IOException("Mouse identity or DPI table changed; refresh before switching.");
         }
     }
@@ -128,7 +129,7 @@ namespace AtkBattery {
                     var data = new InterfaceData(); data.Size = Marshal.SizeOf(typeof(InterfaceData));
                     if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, index, ref data)) break;
                     uint needed; SetupDiGetDeviceInterfaceDetail(set, ref data, IntPtr.Zero, 0, out needed, IntPtr.Zero);
-                    if (needed < 8) continue;
+                    if (needed < 8 || needed > 65536) continue;
                     IntPtr detail = Marshal.AllocHGlobal((int)needed);
                     try {
                         Marshal.WriteInt32(detail, IntPtr.Size == 8 ? 8 : 6);
@@ -141,7 +142,7 @@ namespace AtkBattery {
                             try {
                                 Caps caps; if (HidP_GetCaps(pp, out caps) != 0x00110000) continue;
                                 var bytes = new byte[512]; string product = "ATK receiver";
-                                if (HidD_GetProductString(file, bytes, (uint)bytes.Length)) product = Encoding.Unicode.GetString(bytes).TrimEnd('\0');
+                                if (HidD_GetProductString(file, bytes, (uint)bytes.Length)) product = DecodeUsbProductString(bytes);
                                 result.Add(new HidDevice { Path=path, Product=product, UsagePage=caps.UsagePage, Usage=caps.Usage,
                                     InputLength=caps.InputReportByteLength, OutputLength=caps.OutputReportByteLength, FeatureLength=caps.FeatureReportByteLength });
                             } finally { HidD_FreePreparsedData(pp); }
@@ -150,6 +151,47 @@ namespace AtkBattery {
                 }
             } finally { SetupDiDestroyDeviceInfoList(set); }
             return result;
+        }
+        internal static string DecodeUsbProductString(byte[] bytes) {
+            if(bytes==null||bytes.Length<2)return "ATK receiver";
+            string raw=Encoding.Unicode.GetString(bytes,0,bytes.Length-(bytes.Length&1));
+            int nul=raw.IndexOf('\0');
+            if(nul>=0)raw=raw.Substring(0,nul);
+            var sb=new StringBuilder(raw.Length);
+            for(int i=0;i<raw.Length;i++) {
+                char c=raw[i];
+                if(c<0x20||c==0x7f||(c>=0x80&&c<=0x9f)||(c>=0x202a&&c<=0x202e)||(c>=0x2066&&c<=0x2069)||c==0x200e||c==0x200f||c==0x061c)continue;
+                sb.Append(c);
+            }
+            string clean=sb.ToString().Trim();
+            return clean.Length>0?clean:"ATK receiver";
+        }
+        internal static void ValidateMouseIdentity(byte[] identity) {
+            // RID is byte 0. The paired mouse CID/MID are bytes 6/7;
+            // byte 5 describes the receiver and is not the mouse CID.
+            if(identity==null||identity.Length<17||identity[6]!=1||identity[7]!=54)
+                throw new IOException("Paired device is not the verified ATK A9 Air+");
+        }
+        internal static string EscapeJsonString(string value) {
+            if(value==null)return "";
+            var sb=new StringBuilder(value.Length+8);
+            for(int i=0;i<value.Length;i++) {
+                char c=value[i];
+                switch(c) {
+                    case '\\': sb.Append("\\\\"); break;
+                    case '"': sb.Append("\\\""); break;
+                    case '\b': sb.Append("\\b"); break;
+                    case '\f': sb.Append("\\f"); break;
+                    case '\n': sb.Append("\\n"); break;
+                    case '\r': sb.Append("\\r"); break;
+                    case '\t': sb.Append("\\t"); break;
+                    default:
+                        if(c<0x20)sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        else sb.Append(c);
+                        break;
+                }
+            }
+            return sb.ToString();
         }
         // This allowlist cannot send settings, pairing, reset or firmware commands.
         public static byte[] QueryPacket(byte command, int length) {
@@ -305,13 +347,18 @@ namespace AtkBattery {
                 Query(file,device,1);var system=EepromGet(file,device,0,10);return ReadDpiConfigFromHandle(file,device,system);
             }
         }
-        public static DpiConfig SetDpiStage(int index,int xDpi,int yDpi) { return WithGate<DpiConfig>(delegate { return SetDpiStageUnlocked(index,xDpi,yDpi); }); }
+        public static DpiConfig SetDpiStage(int index,int xDpi,int yDpi) {
+            ValidateActiveDpiIndex(index,8);
+            return WithGate<DpiConfig>(delegate { return SetDpiStageUnlocked(index,xDpi,yDpi); });
+        }
         static DpiConfig SetDpiStageUnlocked(int index,int xDpi,int yDpi) {
             var target=PackPaw3955Stage(xDpi,yDpi);var devices=Enumerate().FindAll(d=>d.UsagePage==0xff02&&d.Usage==2&&d.InputLength==17&&d.OutputLength==17);
             if(devices.Count!=1)throw new IOException("Expected one ATK 17-byte I/O collection");
             var device=devices[0];using(var file=CreateFile(device.Path,READ|WRITE,3,IntPtr.Zero,3,OVERLAPPED,IntPtr.Zero)) {
                 if(file.IsInvalid)throw new IOException("Cannot open receiver");
-                Query(file,device,1);var system=EepromGet(file,device,0,10);int count=system[8];if(index<0||index>=count)throw new ArgumentOutOfRangeException("index");
+                Query(file,device,1);ValidateMouseIdentity(Query(file,device,16));
+                var system=EepromGet(file,device,0,10);var parsedSystem=ParseDpiSystem(system);
+                ValidateActiveDpiIndex(index,parsedSystem.MaxStages);
                 ushort address=(ushort)(0x1b00+index*6);var beforeFrame=EepromGet(file,device,address,6);var before=new byte[6];Array.Copy(beforeFrame,6,before,0,6);ParsePaw3955Stage(before,index,address);
                 EepromSet(file,device,address,target);
                 try {
@@ -343,9 +390,7 @@ namespace AtkBattery {
             using(var file=CreateFile(device.Path,READ|WRITE,3,IntPtr.Zero,3,OVERLAPPED,IntPtr.Zero)) {
                 if(file.IsInvalid)throw new IOException("Cannot open receiver");
                 Query(file,device,1);var identity=Query(file,device,16);
-                // RID is byte 0. The paired mouse CID/MID are bytes 6/7;
-                // byte 5 describes the receiver and is not the mouse CID.
-                if(identity[6]!=1||identity[7]!=54)throw new IOException("Paired device is not the verified ATK A9 Air+");
+                ValidateMouseIdentity(identity);
                 var system=EepromGet(file,device,0,10);var original=ReadDpiConfigFromHandle(file,device,system);
                 ValidateActiveDpiIndex(index,original.MaxStages);
                 if(request!=null)request.Validate(original);
@@ -434,16 +479,16 @@ namespace AtkBattery {
                 if(identity!=null){try{battery=Query(file,device,4);}catch(Exception e){batteryError=e.Message;}}
                 string json="{\"onlineStatus\":"+(online==null?"null":online[6].ToString())+
                     ",\"onlineRaw\":"+(online==null?"null":"\""+Hex(online)+"\"")+
-                    ",\"onlineError\":"+(onlineError==null?"null":"\""+onlineError.Replace("\\","\\\\").Replace("\"","\\\"")+"\"")+
+                    ",\"onlineError\":"+(onlineError==null?"null":"\""+EscapeJsonString(onlineError)+"\"")+
                     ",\"cid\":"+(identity==null?"null":identity[6].ToString())+
                     ",\"mid\":"+(identity==null?"null":identity[7].ToString())+
                     ",\"identityRaw\":"+(identity==null?"null":"\""+Hex(identity)+"\"")+
-                    ",\"identityError\":"+(identityError==null?"null":"\""+identityError.Replace("\\","\\\\").Replace("\"","\\\"")+"\"")+
+                    ",\"identityError\":"+(identityError==null?"null":"\""+EscapeJsonString(identityError)+"\"")+
                     ",\"percent\":"+(battery==null?"null":battery[6].ToString())+
                     ",\"chargeFlag\":"+(battery==null?"null":battery[7].ToString())+
                     ",\"millivolts\":"+(battery==null?"null":((battery[8]<<8)|battery[9]).ToString())+
                     ",\"batteryRaw\":"+(battery==null?"null":"\""+Hex(battery)+"\"")+
-                    ",\"batteryError\":"+(batteryError==null?"null":"\""+batteryError.Replace("\\","\\\\").Replace("\"","\\\"")+"\"")+
+                    ",\"batteryError\":"+(batteryError==null?"null":"\""+EscapeJsonString(batteryError)+"\"")+
                     "}";return json;
             }
         }

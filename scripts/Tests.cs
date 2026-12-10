@@ -151,6 +151,34 @@ static class Tests {
             MustFail(delegate{MouseBattery.ValidateActiveDpiIndex(0,0);},"reject invalid stage count before write");
             MustFail(delegate{MouseBattery.SetActiveDpiStage(-1);},"public switch rejects negative index before HID access");
             MustFail(delegate{MouseBattery.SetActiveDpiStage(8);},"public switch rejects oversized index before HID access");
+            MustFail(delegate{MouseBattery.SetDpiStage(-1,800,800);},"public SetDpiStage rejects negative index before HID access");
+            MustFail(delegate{MouseBattery.SetDpiStage(8,800,800);},"public SetDpiStage rejects oversized index before HID access");
+            var validKey=MouseBattery.DeviceKey(@"\\?\hid#vid_373b&pid_1278#fixture");
+            var nullStageDisplay=new DpiConfig {DeviceKey=validKey,MaxStages=2};
+            nullStageDisplay.Stages.Add(new DpiStage {Index=0,XDpi=800,YDpi=800});
+            nullStageDisplay.Stages.Add(null);
+            bool nullCtorRejected=false;try{new NativeDpiRequest(nullStageDisplay,1,1,null);}catch(ArgumentException){nullCtorRejected=true;}
+            Assert(nullCtorRejected,"NativeDpiRequest ctor rejects null DpiStage entry");
+            var goodDisplay=new DpiConfig {DeviceKey=validKey,MaxStages=2};
+            goodDisplay.Stages.Add(new DpiStage {Index=0,XDpi=800,YDpi=800});
+            goodDisplay.Stages.Add(new DpiStage {Index=1,XDpi=1600,YDpi=1600});
+            var req=new NativeDpiRequest(goodDisplay,1,1,null);
+            bool nullActualRejected=false;try{req.Validate(nullStageDisplay);}catch(IOException){nullActualRejected=true;}
+            Assert(nullActualRejected,"NativeDpiRequest Validate rejects null DpiStage entry");
+            var validId=new byte[17];validId[6]=1;validId[7]=54;
+            MouseBattery.ValidateMouseIdentity(validId);
+            Assert(true,"ValidateMouseIdentity accepts verified ATK A9 Air+ CID/MID");
+            MustFail(delegate{MouseBattery.ValidateMouseIdentity(null);},"ValidateMouseIdentity rejects null frame");
+            MustFail(delegate{MouseBattery.ValidateMouseIdentity(new byte[16]);},"ValidateMouseIdentity rejects truncated frame");
+            var wrongCid=(byte[])validId.Clone();wrongCid[6]=2;
+            MustFail(delegate{MouseBattery.ValidateMouseIdentity(wrongCid);},"ValidateMouseIdentity rejects unexpected CID");
+            var wrongMid=(byte[])validId.Clone();wrongMid[7]=55;
+            MustFail(delegate{MouseBattery.ValidateMouseIdentity(wrongMid);},"ValidateMouseIdentity rejects unexpected MID");
+            byte[] usbRaw=System.Text.Encoding.Unicode.GetBytes("ATK\u202e A9\r\nAir+\0TRAILING_GARBAGE");
+            Assert(MouseBattery.DecodeUsbProductString(usbRaw)=="ATK A9Air+","DecodeUsbProductString truncates at first NUL and strips control/bidi chars");
+            Assert(MouseBattery.DecodeUsbProductString(System.Text.Encoding.Unicode.GetBytes("\0TRAILING"))=="ATK receiver","DecodeUsbProductString falls back when empty before first NUL");
+            Assert(MouseBattery.DecodeUsbProductString(null)=="ATK receiver","DecodeUsbProductString falls back on null buffer");
+            Assert(MouseBattery.EscapeJsonString("a\\\"b\r\n\t\x01")=="a\\\\\\\"b\\r\\n\\t\\u0001","EscapeJsonString escapes quotes, backslashes, and control characters");
             RunWirelessDpiTests();
             Console.WriteLine("PASS "+passed+" offline tests; no HID device opened");return 0;
         }catch(Exception e){Console.Error.WriteLine(e.Message);return 1;}
