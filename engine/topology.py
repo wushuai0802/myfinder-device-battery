@@ -1307,7 +1307,7 @@ def discover(paths, excluded=(), *, full=False):
                     caps_complete = report_id(info) is not None
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
                     (0x0C45, 0xFEF9, 0xFF60, 0x0061)
-                    and ((info["product_string"] in ("NUT75 2.4G", "NUT87 2.4G", "JZ990 Pro", "T87UItra-2.4G", "T87Ultra-2.4G")
+                    and ((info["product_string"] in ("NUT75 2.4G", "NUT87 2.4G", "JZ990 Pro", "T87UItra-2.4G", "T87Ultra-2.4G", "VEGA108 2.4G")
                           and caps.input == caps.output == 65)
                          or (info["product_string"] == "2.4G Dongle"
                              and info.get("interface_number") == 3

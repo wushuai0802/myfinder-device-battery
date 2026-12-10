@@ -255,6 +255,17 @@ class Triage20261208Wave2Tests(unittest.TestCase):
         self.assertIsNotNone(nut_prov._pick([nut_info]))
         self.assertEqual(nut_prov.device_name(nut_info), "WEIKAV NUT87")
 
+        # VEGA108 2.4G (0C45:FEF9 "VEGA108 2.4G", #2561, HFD/Sonix MI_03 FF60:0061 65B)
+        vega_info = dict(
+            nut_info,
+            product_string="VEGA108 2.4G",
+            physical_id=r"pnp:usb\vid_0c45&pid_fef9\vega108",
+            path=rb"\\?\hid#vid_0c45&pid_fef9&mi_03#vega108",
+        )
+        self.assertIsNotNone(nut_prov._pick([vega_info]))
+        self.assertEqual(nut_prov.device_name(vega_info), "VEGA108 2.4G")
+        self.assertIsNone(nut_prov._pick([dict(vega_info, product_string="Unknown 0C45:FEF9")]))
+
         # XIBERIA S21 (36F9:C001) & S21GS (36F9:F039)
         loaded = families.load()
         s21 = loaded["xiberia_k03s_c001"].device_for(0x36F9, 0xC001, "XIBERIA S21 Wireless 7.1")
