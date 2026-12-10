@@ -386,6 +386,8 @@ namespace InstallerTests {
     Install-DeviceBattery @arguments|Out-Null
     $unknown=Join-Path $target 'user note.txt';[IO.File]::WriteAllText($unknown,'keep unknown')
     $unknownData=Join-Path $data 'personal-note.txt';[IO.File]::WriteAllText($unknownData,'keep personal')
+    $extraKnownData=@('battery-history.json','feedback-v1.dat','feedback-v1.dat.bad','update-state.json','update-result.json','update.log')
+    foreach($leaf in $extraKnownData){[IO.File]::WriteAllText((Join-Path $data $leaf),'app data')}
     $modified=Join-Path $target 'engine\providers\base.py';[IO.File]::WriteAllText($modified,'user modified installed file')
     Uninstall-DeviceBatteryStartup -SourceRoot $source -DataDirectory $data -StartupDirectory $startup -ProgramsDirectory $programs -RemoveProgram|Out-Null
     Assert (-not (Test-Path -LiteralPath $installed.InstalledExecutable)) 'explicit program removal deletes unmodified owned files'
@@ -393,8 +395,10 @@ namespace InstallerTests {
     Assert (Test-Path -LiteralPath $unknown) 'program removal preserves unknown files in the install directory'
     Assert ([IO.File]::ReadAllText($modified) -ceq 'user modified installed file') 'program removal preserves user-modified owned files'
     Assert (Test-Path -LiteralPath $settings) 'program removal keeps personal settings by default'
+    foreach($leaf in $extraKnownData){Assert (Test-Path -LiteralPath (Join-Path $data $leaf)) ('program removal keeps known app data file '+$leaf+' by default')}
     Uninstall-DeviceBatteryStartup -SourceRoot $source -DataDirectory $data -StartupDirectory $startup -ProgramsDirectory $programs -RemoveData|Out-Null
     Assert (-not (Test-Path -LiteralPath $settings)) 'explicit data removal deletes known app setting files'
+    foreach($leaf in $extraKnownData){Assert (-not (Test-Path -LiteralPath (Join-Path $data $leaf))) ('explicit data removal deletes known app leaf file '+$leaf)}
     Assert (Test-Path -LiteralPath $unknownData) 'explicit data removal never recursively clears user files'
     Write-Output ('PASS '+$script:passed+' installer tests on PowerShell '+$PSVersionTable.PSVersion+'; real known folders and registry unchanged')
 } finally {
