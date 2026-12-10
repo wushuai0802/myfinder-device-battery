@@ -130,7 +130,7 @@ class DareuProvider(BatteryHidProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = rx.read(maximum, max(1, math.ceil(remaining * 1000)))
+            raw = rx.read(maximum, max(1, min(self.read_timeout_ms, math.ceil(remaining * 1000))))
             if not raw:
                 break
             parsed = parse_reply(raw, reply_length)

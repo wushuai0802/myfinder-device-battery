@@ -198,7 +198,7 @@ class AulaSc360SeProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(PAYLOAD_LEN, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(PAYLOAD_LEN, max(1, min(PASSIVE_WINDOW_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 pushed = parse_notify(raw)
@@ -214,7 +214,7 @@ class AulaSc360SeProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(PAYLOAD_LEN, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(PAYLOAD_LEN, max(1, min(QUERY_WINDOW_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 kind, level, charging = parse_status_reply(raw)

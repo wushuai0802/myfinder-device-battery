@@ -294,7 +294,7 @@ class AjazzAk980Provider(BatteryHidProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(payload_bytes, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(payload_bytes, max(1, min(self.read_timeout_ms, math.ceil(remaining * 1000))))
             if not raw:
                 break
             if len(raw) != payload_bytes:
@@ -325,7 +325,7 @@ class AjazzAk980Provider(BatteryHidProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(SONIX_PAYLOAD_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(SONIX_PAYLOAD_BYTES, max(1, min(self.read_timeout_ms, math.ceil(remaining * 1000))))
             if not raw:
                 break
             if len(raw) != SONIX_PAYLOAD_BYTES:

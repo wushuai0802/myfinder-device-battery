@@ -24,6 +24,14 @@ READ_TIMEOUT_MS = 1000
 MAX_READS = 32
 
 
+def clamp_timeout_ms(remaining_s: float, max_ms: int) -> int:
+    """Convert positive remaining deadline (seconds) to ms clamped to [1, max_ms].
+
+    Prevents IEEE-754 float64 rounding from pushing math.ceil(remaining * 1000)
+    above max_ms by +1 ms on long-uptime hosts."""
+    return max(1, min(int(max_ms), int(math.ceil(remaining_s * 1000))))
+
+
 DESCRIPTOR_FAILURES = frozenset({
     "invalid descriptor bytes", "descriptor length out of bounds", "long item",
     "truncated item", "reserved item", "invalid global item", "invalid report ID",
@@ -370,7 +378,7 @@ class BatteryHidProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(length, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(length, clamp_timeout_ms(remaining, self.read_timeout_ms))
             if not raw:
                 break
             if len(raw) != length:

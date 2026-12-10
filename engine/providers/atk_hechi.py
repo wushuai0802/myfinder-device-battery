@@ -191,7 +191,7 @@ class AtkHechiProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(read_length, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(read_length, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 frame = _valid_frame(raw)

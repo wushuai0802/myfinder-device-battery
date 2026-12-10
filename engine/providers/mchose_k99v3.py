@@ -78,7 +78,7 @@ class MchoseK99V3Provider(BatteryHidProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(read_length, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(read_length, max(1, min(int(round(self.read_timeout_ms * 1.5)), math.ceil(remaining * 1000))))
             if not raw:
                 break
             if len(raw) != read_length:
