@@ -210,7 +210,7 @@ class MchoseHeadsetProvider(Provider):
             try:
                 if dev is not None:
                     dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
         return None
 
@@ -247,7 +247,7 @@ class MchoseHeadsetProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
         return None
 

@@ -102,7 +102,7 @@ class InphicTests(unittest.TestCase):
                 bus = FakeBus({path: [frame(level=level, cable=cable)]})
                 p = P()
                 with patch.object(I.hidlist, "enumerate", return_value=[entry(pid)]), \
-                        patch.object(I, "hid", bus):
+                        patch.object(I.hid, "device", bus.device):
                     statuses = p.poll()
                 self.assertEqual(len(statuses), 1)
                 s, = statuses
@@ -119,7 +119,7 @@ class InphicTests(unittest.TestCase):
         p = P()
         inv = [entry(0x642C)]
         with patch.object(I.hidlist, "enumerate", return_value=inv), \
-                patch.object(I, "hid", bus):
+                patch.object(I.hid, "device", bus.device):
             s1, = p.poll()
             self.assertEqual((s1.level, s1.online, s1.cached), (90, True, False))
             # Second poll drains empty -> returns cached 90%
@@ -139,7 +139,7 @@ class InphicTests(unittest.TestCase):
         bus = FakeBus({RX_PATH: [frame(90), frame(91), frame(92), frame(0)]})
         p = P()
         with patch.object(I.hidlist, "enumerate", return_value=[entry(0x642C)]), \
-                patch.object(I, "hid", bus):
+                patch.object(I.hid, "device", bus.device):
             s1, = p.poll()
             self.assertEqual(s1.level, 90)
             s2, = p.poll()
@@ -153,12 +153,12 @@ class InphicTests(unittest.TestCase):
         rx_info = entry(0x642C)
         p = P()
         bus = FakeBus({WIRE_PATH: [frame(100, cable=1)], RX_PATH: [frame(100, cable=0)]})
-        with patch.object(I, "hid", bus):
+        with patch.object(I.hid, "device", bus.device):
             s_wired = server.scoped_poll(p, [wired_info], WIRE_PARENT)
         engine._accept("inphic|" + WIRE_PARENT, "inphic", s_wired, server.utcnow(), physical=WIRE_PARENT, candidate_count=1)
         engine._snapshot(1, 1, True)
         # Wired turns silent -> historical cached; wireless connects current 100%
-        with patch.object(I, "hid", bus):
+        with patch.object(I.hid, "device", bus.device):
             s_wired_cached = server.scoped_poll(p, [wired_info], WIRE_PARENT)
             s_rx_live = server.scoped_poll(p, [rx_info], RX_PARENT)
         engine._accept("inphic|" + WIRE_PARENT, "inphic", s_wired_cached, server.utcnow(), physical=WIRE_PARENT, candidate_count=1)
@@ -187,7 +187,7 @@ class InphicTests(unittest.TestCase):
             with self.subTest(bad=bad.get("product_id"), iface=bad.get("interface_number"), sizes=bad.get("input_report_sizes")):
                 bus = FakeBus({bad["path"]: [frame(90)]})
                 p = P()
-                with patch.object(I.hidlist, "enumerate", return_value=[bad]), patch.object(I, "hid", bus):
+                with patch.object(I.hidlist, "enumerate", return_value=[bad]), patch.object(I.hid, "device", bus.device):
                     self.assertEqual(p.poll(), [])
                 self.assertEqual(bus.opened, [])
                 p.close()
@@ -196,14 +196,14 @@ class InphicTests(unittest.TestCase):
         inv = [entry(0x642C), entry(0x642C, path=RX_PATH.replace(b"col01", b"col02"))]
         bus = FakeBus({RX_PATH: [frame(90)]})
         p = P()
-        with patch.object(I.hidlist, "enumerate", return_value=inv), patch.object(I, "hid", bus):
+        with patch.object(I.hidlist, "enumerate", return_value=inv), patch.object(I.hid, "device", bus.device):
             self.assertEqual(p.poll(), [])
         self.assertEqual(bus.opened, [])
 
         inv1 = [entry(0x642C)]
-        with patch.object(I.hidlist, "enumerate", return_value=inv1), patch.object(I, "hid", bus):
+        with patch.object(I.hidlist, "enumerate", return_value=inv1), patch.object(I.hid, "device", bus.device):
             self.assertEqual(len(p.poll()), 1)
-        with patch.object(I.hidlist, "enumerate", return_value=[]), patch.object(I, "hid", bus):
+        with patch.object(I.hidlist, "enumerate", return_value=[]), patch.object(I.hid, "device", bus.device):
             self.assertEqual(p.poll(), [])
         self.assertEqual(bus.closed, [RX_PATH])
 

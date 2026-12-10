@@ -96,14 +96,14 @@ class FakeDongle:
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self._saved = (H.hid, H.hidlist, H.time)
+        self._saved = (H.hid.device, H.hidlist, H.time)
         H.time = types.SimpleNamespace(sleep=lambda s: None)
 
     def tearDown(self):
-        H.hid, H.hidlist, H.time = self._saved
+        H.hid.device, H.hidlist, H.time = self._saved
 
     def poll(self, dongle):
-        H.hid = types.SimpleNamespace(device=lambda: dongle)
+        H.hid.device = lambda: dongle
         entry = {"product_id": 0x05B7, "path": PATH, "interface_number": 3,
                  "usage_page": H.USAGE_PAGE, "usage": H.USAGE}
         H.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: [entry])
@@ -112,7 +112,7 @@ class Base(unittest.TestCase):
         return out, p.diagnostics()
 
     def poll_entries(self, dongle, entries):
-        H.hid = types.SimpleNamespace(device=lambda: dongle)
+        H.hid.device = lambda: dongle
         H.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         p = H.HyperXCloud3Provider()
         return p.poll(), p.diagnostics()
@@ -142,7 +142,7 @@ class Base(unittest.TestCase):
             def close(self):
                 pass
 
-        H.hid = types.SimpleNamespace(device=MultiDevice)
+        H.hid.device = MultiDevice
         H.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         p = H.HyperXCloud3Provider()
         return p.poll(), p.diagnostics()

@@ -238,6 +238,59 @@ static class LocalApiTests {
         }
     }
 
+    static void SseFramingAtomicSessionAndDisposeRegressions() {
+        // 1. FormatSseFrame strips CR/LF from event name and payload to prevent SSE frame injection.
+        string frame = LocalApiServer.FormatSseFrame("micro_event\r\nevent: forged", "{\"k\":\"v\"}\r\ndata: forged");
+        string[] lines = frame.Split('\n');
+        Check(lines.Length == 4 && lines[0].StartsWith("event: ", StringComparison.Ordinal) && lines[1].StartsWith("data: ", StringComparison.Ordinal) && lines[2] == "" && lines[3] == "",
+            "FormatSseFrame enforces strict single event+data line framing");
+        Check(lines[0].IndexOf('\r') < 0 && lines[1].IndexOf('\r') < 0,
+            "FormatSseFrame strips carriage returns from event and data lines");
+
+        // 2. WriteProtectedSessionFile atomically replaces existing session file, preserves restricted ACL, and leaves no .tmp files.
+        string dir = Path.Combine(output, "session-atomic-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string sessionFile = Path.Combine(dir, "api-session.json");
+        LocalApiServer.WriteProtectedSessionFile(sessionFile, 54321, "token-alpha");
+        LocalApiServer.WriteProtectedSessionFile(sessionFile, 54322, "token-beta");
+        string text = File.ReadAllText(sessionFile, Encoding.UTF8);
+        Check(text.Contains("\"port\":54322") && text.Contains("\"token\":\"token-beta\"") && !text.Contains("token-alpha"),
+            "atomic session rewrite replaces previous token and port cleanly");
+        Check(Directory.GetFiles(dir, "*.tmp").Length == 0,
+            "atomic session rewrite leaves zero staging .tmp files");
+        var acl = File.GetAccessControl(sessionFile);
+        Check(acl.AreAccessRulesProtected,
+            "atomic session rewrite preserves non-inherited current-user ACL");
+
+        // 3. Stopping/Disposing server while an SSE subscriber is connected unwinds cleanly.
+        string liveSession = Path.Combine(dir, "live-session.json");
+        using (var srv = new LocalApiServer(liveSession)) {
+            srv.UpdateSnapshot("{\"schema\":1,\"devices\":[]}", "[]", "{}");
+            srv.Start(0);
+            int port = srv.Port;
+            string rawSession = File.ReadAllText(liveSession, Encoding.UTF8);
+            string marker = "\"token\":\"";
+            int ts = rawSession.IndexOf(marker, StringComparison.Ordinal) + marker.Length;
+            int te = rawSession.IndexOf('"', ts);
+            string tok = rawSession.Substring(ts, te - ts);
+            using (var sseClient = new TcpClient()) {
+                sseClient.Connect(IPAddress.Loopback, port);
+                sseClient.ReceiveTimeout = 2000;
+                using (var ns = sseClient.GetStream()) {
+                    byte[] req = Encoding.ASCII.GetBytes("GET /events HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nAuthorization: Bearer " + tok + "\r\n\r\n");
+                    ns.Write(req, 0, req.Length);
+                    ns.Flush();
+                    using (var rdr = new StreamReader(ns, Encoding.UTF8)) {
+                        string statusLine = rdr.ReadLine();
+                        Check(statusLine != null && statusLine.Contains("200 OK"), "live SSE connected before server Stop");
+                        srv.Stop();
+                        Check(!srv.IsRunning && !File.Exists(liveSession), "server Stop closes active SSE cleanly and deletes session file");
+                    }
+                }
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-api-tests");
@@ -246,6 +299,7 @@ static class LocalApiTests {
         NativeDisplay.EnableDpiAwareness();
 
         Run("LocalApiServer lifecycle, ACL, security gates, JSON-RPC 2.0 and live SSE", LifecycleAuthAclRpcAndSse);
+        Run("LocalApiServer SSE framing, atomic session ACL rewrite, and concurrent stop", SseFramingAtomicSessionAndDisposeRegressions);
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
     }
