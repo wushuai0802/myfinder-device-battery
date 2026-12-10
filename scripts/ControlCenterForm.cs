@@ -8113,7 +8113,7 @@ namespace AtkBatteryTray {
                     AlipayLabel = SupportDonationAssets.DefaultAlipayLabel
                 };
 
-            var supportCard = CreateCard(new Padding(S(16), S(14), S(16), S(14)));
+            var supportCard = CreateCard(new Padding(16, 14, 16, 14));
             supportCard.Name = "SupportDonationCard";
             supportCard.Dock = DockStyle.Top;
             supportCard.AutoSize = true;
@@ -8167,7 +8167,7 @@ namespace AtkBatteryTray {
                     BackColor = Color.Transparent,
                     AutoSize = true,
                     MaximumSize = new Size(S(680), 0),
-                    Margin = new Padding(0, 0, 0, S(10))
+                    Margin = new Padding(0, 0, 0, S(12))
                 };
                 inner.RowCount++;
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -8184,10 +8184,20 @@ namespace AtkBatteryTray {
                     Padding = Padding.Empty
                 };
                 if (supportAssets.WeChatQr != null) {
-                    qrRow.Controls.Add(CreateSupportQrTile("SupportWeChatQrBox", String.IsNullOrWhiteSpace(cfg.WeChatLabel) ? SupportDonationAssets.DefaultWeChatLabel : cfg.WeChatLabel, supportAssets.WeChatQr));
+                    qrRow.Controls.Add(CreateSupportQrTile(
+                        "SupportWeChatQrBox",
+                        String.IsNullOrWhiteSpace(cfg.WeChatLabel) ? SupportDonationAssets.DefaultWeChatLabel : cfg.WeChatLabel,
+                        "微信扫一扫",
+                        Color.FromArgb(7, 193, 96),
+                        supportAssets.WeChatQr));
                 }
                 if (supportAssets.AlipayQr != null) {
-                    qrRow.Controls.Add(CreateSupportQrTile("SupportAlipayQrBox", String.IsNullOrWhiteSpace(cfg.AlipayLabel) ? SupportDonationAssets.DefaultAlipayLabel : cfg.AlipayLabel, supportAssets.AlipayQr));
+                    qrRow.Controls.Add(CreateSupportQrTile(
+                        "SupportAlipayQrBox",
+                        String.IsNullOrWhiteSpace(cfg.AlipayLabel) ? SupportDonationAssets.DefaultAlipayLabel : cfg.AlipayLabel,
+                        "支付宝扫一扫",
+                        Color.FromArgb(22, 119, 255),
+                        supportAssets.AlipayQr));
                 }
                 inner.RowCount++;
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -8212,49 +8222,174 @@ namespace AtkBatteryTray {
             return supportCard;
         }
 
-        Control CreateSupportQrTile(string boxName, string labelText, Image qrImage) {
+        Control CreateSupportQrTile(string boxName, string labelText, string scanHintText, Color brandAccent, Image qrImage) {
+            Color surfaceColor = VisualDesign.HighContrast ? SystemColors.Window : palette.RaisedSurface;
+            Color cardHostColor = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
+            float scale = uiScale;
+            bool isDark = dark;
+            ThemePalette pal = palette;
+
+            int padX = S(14), padTop = S(14), padBot = S(12);
+            var tileCard = new BufferedPanel {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = surfaceColor,
+                Padding = new Padding(padX, padTop, padX, padBot),
+                Margin = Sp(0, 0, 14, 6)
+            };
+            tileCard.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(cardHostColor);
+                float cs = ControlCenterTokens.ScaleFor(tileCard, scale);
+                var st = g.Save();
+                g.ScaleTransform(cs, cs);
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    float lw = tileCard.Width / cs, lh = tileCard.Height / cs;
+                    var rect = new RectangleF(1f, 1f, Math.Max(4f, lw - 2f), Math.Max(4f, lh - 2f));
+                    float radius = 12f;
+                    CompactRenderer.Fill(g, rect, surfaceColor, radius);
+
+                    if (!VisualDesign.HighContrast) {
+                        using (var accentRim = new Pen(Color.FromArgb(isDark ? 68 : 48, brandAccent), 1f)) {
+                            g.DrawLine(accentRim, rect.Left + radius, rect.Top + 1f, rect.Right - radius, rect.Top + 1f);
+                        }
+                    }
+
+                    using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius)) {
+                        if (VisualDesign.HighContrast || rect.Height < 8f) {
+                            using (var pen = new Pen(pal.Foreground, 1f)) g.DrawPath(pen, path);
+                        } else {
+                            Color topBorder = ThemePalette.Blend(pal.Border, brandAccent, isDark ? 28 : 32);
+                            if (isDark) topBorder = ThemePalette.Blend(topBorder, Color.White, 16);
+                            Color botBorder = Color.FromArgb(isDark ? 155 : 120, pal.Border);
+                            using (var grad = new LinearGradientBrush(rect, topBorder, botBorder, LinearGradientMode.Vertical))
+                            using (var pen = new Pen(grad, 1f)) {
+                                g.DrawPath(pen, path);
+                            }
+                        }
+                    }
+                } finally {
+                    g.Restore(st);
+                }
+            };
+
             var tile = new TableLayoutPanel {
+                Location = new Point(padX, padTop),
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 1,
-                RowCount = 2,
+                RowCount = 3,
                 BackColor = Color.Transparent,
-                Margin = new Padding(0, 0, S(20), S(4)),
+                Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
             tile.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             tile.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             tile.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            tile.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var whiteWrap = new Panel {
+            int plateSize = S(164);
+            int boxSize = S(148);
+            int innerPad = Math.Max(2, (plateSize - boxSize) / 2);
+            var whiteWrap = new BufferedPanel {
                 BackColor = Color.White,
-                Padding = new Padding(S(8)),
-                AutoSize = true,
-                AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Margin = Padding.Empty
+                Size = new Size(plateSize, plateSize),
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            whiteWrap.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(surfaceColor);
+                float cs = ControlCenterTokens.ScaleFor(whiteWrap, scale);
+                var st = g.Save();
+                g.ScaleTransform(cs, cs);
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    float lw = whiteWrap.Width / cs, lh = whiteWrap.Height / cs;
+                    var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, lw - 1f), Math.Max(4f, lh - 1f));
+                    float plateRadius = 10f;
+                    CompactRenderer.Fill(g, rect, Color.White, plateRadius);
+                    Color outline = VisualDesign.HighContrast
+                        ? pal.Foreground
+                        : Color.FromArgb(isDark ? 45 : 28, 0, 0, 0);
+                    using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, plateRadius))
+                    using (var pen = new Pen(outline, 1f)) {
+                        g.DrawPath(pen, path);
+                    }
+                } finally {
+                    g.Restore(st);
+                }
             };
             var box = new PictureBox {
                 Name = boxName,
                 Image = qrImage,
-                Size = new Size(S(160), S(160)),
+                Location = new Point(innerPad, innerPad),
+                Size = new Size(boxSize, boxSize),
                 SizeMode = PictureBoxSizeMode.Zoom,
                 BackColor = Color.White,
                 Margin = Padding.Empty
             };
             whiteWrap.Controls.Add(box);
 
+            var brandRow = new FlowLayoutPanel {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Color.Transparent,
+                Anchor = AnchorStyles.None,
+                Margin = Sp(0, 8, 0, 0),
+                Padding = Padding.Empty
+            };
+            var brandDot = new BufferedPanel {
+                Size = new Size(S(10), S(14)),
+                BackColor = surfaceColor,
+                Margin = Sp(0, 1, 5, 0)
+            };
+            brandDot.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(surfaceColor);
+                float cs = ControlCenterTokens.ScaleFor(brandDot, scale);
+                var st = g.Save();
+                g.ScaleTransform(cs, cs);
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (var brush = new SolidBrush(VisualDesign.HighContrast ? pal.Accent : brandAccent)) {
+                        g.FillEllipse(brush, 1f, 3f, 8f, 8f);
+                    }
+                } finally {
+                    g.Restore(st);
+                }
+            };
             var caption = new Label {
                 Text = labelText,
                 Font = subBoldFont,
-                ForeColor = palette.Foreground,
+                ForeColor = pal.Foreground,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Margin = Padding.Empty
+            };
+            brandRow.Controls.Add(brandDot);
+            brandRow.Controls.Add(caption);
+
+            var scanHint = new Label {
+                Text = scanHintText,
+                Font = subFont,
+                ForeColor = ControlCenterTokens.SecondaryText(pal, isDark),
                 BackColor = Color.Transparent,
                 AutoSize = true,
                 Anchor = AnchorStyles.None,
-                Margin = new Padding(0, S(6), 0, 0)
+                Margin = Sp(0, 2, 0, 0)
             };
+
             tile.Controls.Add(whiteWrap, 0, 0);
-            tile.Controls.Add(caption, 0, 1);
-            return tile;
+            tile.Controls.Add(brandRow, 0, 1);
+            tile.Controls.Add(scanHint, 0, 2);
+            tileCard.Controls.Add(tile);
+            return tileCard;
         }
 
         // ==================== PAGE 6: SETTINGS ====================

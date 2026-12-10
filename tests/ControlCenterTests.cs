@@ -331,8 +331,11 @@ static class ControlCenterTests {
             Check(exportRow.Length == 1 && exportBtnArr.Length == 1, "Diagnostics page exposes Export Adaptation Evidence row and button");
             Check(envRow.Length == 1 && licRow.Length == 1 && srcBtn.Length == 1, "Diagnostics page exposes runtime environment and AGPL license/source rows");
             var supportCard = form.Controls.Find("SupportDonationCard", true);
-            var supportPending = form.Controls.Find("SupportDonationPending", true);
-            Check(supportCard.Length == 1 && supportPending.Length == 1 && form.Controls.Find("SupportWeChatQrBox", true).Length == 0, "Diagnostics page exposes SupportDonationCard in safe unconfigured state without QR images");
+            var supportHint = form.Controls.Find("SupportDonationPayeeHint", true);
+            var supportWx = form.Controls.Find("SupportWeChatQrBox", true);
+            var supportAli = form.Controls.Find("SupportAlipayQrBox", true);
+            Check(supportCard.Length == 1 && supportHint.Length == 1 && supportWx.Length == 1 && supportAli.Length == 1 && form.Controls.Find("SupportDonationPending", true).Length == 0,
+                "Diagnostics page exposes SupportDonationCard with configured WeChat and Alipay QR codes");
 
             // Reject invalid target inside DataDirectory safely without leaving busy flag stuck
             form.ChooseAdaptationExportPath = delegate { return Path.Combine(DeviceSettings.DataDirectory, "blocked.txt"); };
@@ -2481,25 +2484,15 @@ static class ControlCenterTests {
         DeviceSettings.UseTransientConfiguration(pref);
         var ctx = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return new DpiConfig(); }, null, null, false, null, null, null, delegate { return false; });
         try {
-            // 1) Configured PayeeHint + QR bitmaps render both PictureBoxes with white padding in dark & light themes
+            // 1) Real embedded QR assets load cleanly and render dual rounded tiles in light & dark themes
+            using (var embedded = SupportDonationAssets.LoadEmbedded()) {
+                Check(embedded != null && embedded.IsConfigured && embedded.WeChatQr != null && embedded.AlipayQr != null, "embedded support assets load WeChat & Alipay QRs with configured payeeHint");
+            }
+            ControlCenterForm.SupportAssetsLoaderOverride = null;
             foreach (string theme in new[] { "light", "dark" }) {
                 var p = DeviceSettings.Current.Clone();
                 p.Theme = theme;
                 DeviceSettings.UseTransientConfiguration(p);
-                ControlCenterForm.SupportAssetsLoaderOverride = delegate {
-                    using (var wx = new Bitmap(96, 96))
-                    using (var ali = new Bitmap(96, 96)) {
-                        return SupportDonationAssets.CreateForTests(
-                            new SupportDonationConfig {
-                                Schema = 1,
-                                Title = "自愿支持项目维护",
-                                Description = "纯自愿支持测试",
-                                PayeeHint = "收款方核对：测试账户",
-                                WeChatLabel = "微信赞赏",
-                                AlipayLabel = "支付宝赞赏"
-                            }, wx, ali);
-                    }
-                };
                 ctx.ShowControlCenter(ControlCenterPage.Diagnostics);
                 Application.DoEvents();
                 var form = ctx.ActiveControlCenter;
@@ -2508,10 +2501,16 @@ static class ControlCenterTests {
                 var hint = FindByName(form, "SupportDonationPayeeHint") as Label;
                 var wxBox = FindByName(form, "SupportWeChatQrBox") as PictureBox;
                 var aliBox = FindByName(form, "SupportAlipayQrBox") as PictureBox;
-                Check(card != null && hint != null && hint.Text == "收款方核对：测试账户", theme + ": configured support card shows payee hint");
-                Check(wxBox != null && wxBox.Image != null && wxBox.Parent != null && wxBox.Parent.BackColor == Color.White, theme + ": WeChat QR uses white quiet-zone container");
-                Check(aliBox != null && aliBox.Image != null && aliBox.Parent != null && aliBox.Parent.BackColor == Color.White, theme + ": Alipay QR uses white quiet-zone container");
+                Check(card != null && hint != null && hint.Text.Contains("胖子不会水") && hint.Text.Contains("*帅"), theme + ": configured support card shows embedded payee hint");
+                Check(wxBox != null && wxBox.Image != null && wxBox.Parent != null && wxBox.Parent.BackColor == Color.White, theme + ": WeChat QR uses white rounded container");
+                Check(aliBox != null && aliBox.Image != null && aliBox.Parent != null && aliBox.Parent.BackColor == Color.White, theme + ": Alipay QR uses white rounded container");
                 Check(FindByName(form, "SupportDonationPending") == null, theme + ": pending placeholder hidden when QRs are configured");
+                Check(card.Width > 300 && card.Height > 240, theme + ": support card renders with readable dimensions");
+                Application.DoEvents();
+                using (var shot = new Bitmap(card.Width, card.Height)) {
+                    card.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size));
+                    shot.Save(Path.Combine(output, "support-card-" + theme + ".png"), System.Drawing.Imaging.ImageFormat.Png);
+                }
                 form.Close();
                 Application.DoEvents();
             }
