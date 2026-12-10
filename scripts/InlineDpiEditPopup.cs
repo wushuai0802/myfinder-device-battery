@@ -49,7 +49,13 @@ namespace AtkBatteryTray {
         readonly Action<int, bool> onCommit;
         readonly Action onCancel;
         bool finished;
+        bool fontsDisposed;
         bool inputValid = true;
+
+        static float NormalizeDpiScale(float dpiScale) {
+            if (Single.IsNaN(dpiScale) || Single.IsInfinity(dpiScale)) return 1f;
+            return Math.Max(1f, Math.Min(4f, dpiScale));
+        }
 
         internal InlineDpiEditPopup(
             Rectangle screenAnchorBounds,
@@ -69,7 +75,7 @@ namespace AtkBatteryTray {
             this.onCommit = onCommit;
             this.onCancel = onCancel;
 
-            float scale = Math.Max(1f, dpiScale);
+            float scale = NormalizeDpiScale(dpiScale);
             int w = Math.Max((int)Math.Round(124 * scale), Math.Min((int)Math.Round(180 * scale), screenAnchorBounds.Width + (int)Math.Round(42 * scale)));
             int h = (int)Math.Round(48 * scale);
 
@@ -147,6 +153,16 @@ namespace AtkBatteryTray {
 
         internal bool IsInputValid { get { return inputValid; } }
 
+        static string SanitizeDeviceName(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return "鼠标";
+            var sb = new System.Text.StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++) {
+                if (!Char.IsControl(raw[i])) sb.Append(raw[i]);
+            }
+            string cleaned = sb.ToString().Trim();
+            return cleaned.Length > 0 ? cleaned : "鼠标";
+        }
+
         void RefreshValidation() {
             int snapped;
             bool wasSnapped;
@@ -203,15 +219,18 @@ namespace AtkBatteryTray {
         }
 
         protected override void Dispose(bool disposing) {
-            if (disposing) {
-                inputFont.Dispose();
-                hintFont.Dispose();
+            finished = true;
+            if (disposing && !fontsDisposed) {
+                fontsDisposed = true;
+                if (inputFont != null) inputFont.Dispose();
+                if (hintFont != null) hintFont.Dispose();
             }
             base.Dispose(disposing);
         }
 
         protected override void OnPaint(PaintEventArgs e) {
             base.OnPaint(e);
+            if (Width < 2 || Height < 2) return;
             Color borderCol = VisualDesign.HighContrast
                 ? SystemColors.Highlight
                 : (inputValid ? palette.Accent : ThemePalette.LevelColor(10, dark));
@@ -261,14 +280,15 @@ namespace AtkBatteryTray {
             content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
+            string safeName = SanitizeDeviceName(deviceName);
             string descText = canEditValue
-                ? String.Format("为「{0}」设置 1–6 个快捷 DPI 档位（用逗号或空格分隔，范围 {1}–{2}），留空恢复默认。", deviceName ?? "鼠标", this.minDpi, this.maxDpi)
-                : String.Format("从「{0}」板载档位（{1}）中选择 1–6 个展示，留空恢复全部档位。", deviceName ?? "鼠标", hardwareStages != null ? String.Join(" / ", Array.ConvertAll(hardwareStages, delegate(int v) { return v.ToString(); })) : "");
+                ? String.Format("为「{0}」设置 1–6 个快捷 DPI 档位（用逗号或空格分隔，范围 {1}–{2}），留空恢复默认。", safeName, this.minDpi, this.maxDpi)
+                : String.Format("从「{0}」板载档位（{1}）中选择 1–6 个展示，留空恢复全部档位。", safeName, hardwareStages != null ? String.Join(" / ", Array.ConvertAll(hardwareStages, delegate(int v) { return v.ToString(CultureInfo.InvariantCulture); })) : "");
             var descLabel = Caption(descText, false, false, false);
             descLabel.Margin = new Padding(0, 0, 0, 8);
 
             string initial = currentStages != null && currentStages.Length > 0
-                ? String.Join(", ", Array.ConvertAll(currentStages, delegate(int v) { return v.ToString(); }))
+                ? String.Join(", ", Array.ConvertAll(currentStages, delegate(int v) { return v.ToString(CultureInfo.InvariantCulture); }))
                 : "";
             Input = new TextBox { Name = "CustomDpiStagesInput", AccessibleName = "自定义 DPI 档位列表", Text = initial, MaxLength = 64 };
             var inputBox = new ThemedTextBox(Theme, Input) { Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 6) };
@@ -334,6 +354,16 @@ namespace AtkBatteryTray {
             });
         }
 
+        static string SanitizeDeviceName(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return "鼠标";
+            var sb = new System.Text.StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++) {
+                if (!Char.IsControl(raw[i])) sb.Append(raw[i]);
+            }
+            string cleaned = sb.ToString().Trim();
+            return cleaned.Length > 0 ? cleaned : "鼠标";
+        }
+
         void RefreshValidation() {
             string trimmed = (Input.Text ?? "").Trim();
             if (trimmed.Length == 0) {
@@ -347,7 +377,7 @@ namespace AtkBatteryTray {
             string err;
             if (WirelessLayout.TryParseCustomDpiStages(trimmed, minDpi, maxDpi, stepDpi, fixedAllowed, out parsed, out adjusted, out err)) {
                 HintLabel.ForeColor = Theme.Muted;
-                string preview = String.Join(" · ", Array.ConvertAll(parsed, delegate(int v) { return v.ToString(); }));
+                string preview = String.Join(" · ", Array.ConvertAll(parsed, delegate(int v) { return v.ToString(CultureInfo.InvariantCulture); }));
                 HintLabel.Text = String.Format("将展示 {0} 个档位：{1}{2}", parsed.Length, preview, adjusted ? "（已自动对齐/去重）" : "");
                 saveButton.Enabled = true;
             } else {
