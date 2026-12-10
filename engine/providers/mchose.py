@@ -60,8 +60,9 @@ See the V3 source/license notes in upstream-protocols.md.
 3837:600A is the V9 Turbo+ headset (mchose_headset); 3837:6008 is its lighting
 device. Both are excluded before any mouse I/O (用户实机抓包，#61).
 
-The first-generation A5 Pro Max (0x2023 - the 1K receiver F013, the 4K receiver F015 and the
-wired mouse F019; issue #149) speaks a third exchange, taken from the community web driver
+The first-generation A5 / AX5 series (0x2023 - the 1K receiver F013, the 4K receiver F015,
+the AX5 2.4G receiver F024 [#2576, Grade C battery-only], and the wired mouse F019; issue #149)
+speaks a third exchange, taken from the community web driver
 z750sasr/mchose-a5-pro-max-web-driver (MIT, whose transport the independent Klegus/mchose-macos
 table agrees with for the same ids): 64-byte *feature* reports on the vendor collection, usage
 page 0xFFFF preferred, report id 0. The request carries route 2 (mouse) at byte 2, its own
@@ -251,6 +252,7 @@ A5_PIDS = {
     0xF017: "MCHOSE A5 Pro (wired)",
     0xF018: "MCHOSE A5 Pro Max (receiver)",
     0xF019: "MCHOSE A5 Pro Max (wired)",
+    0xF024: "MCHOSE AX5 (2.4G receiver)",
 }
 A5_USAGE_PAGE = 0xFFFF        # the page the reference prefers
 A5_REPORT_ID = 0x00           # what both references report on Windows
@@ -426,7 +428,8 @@ def device_key(vid: int, pid: int) -> str:
     what keeps two MCHOSE devices on one machine off a single shared icon.
     """
     if ((vid, pid) in ((A5V2_VID, A5V2_PID), (K7_ULTRA_VID, K7_ULTRA_PID),
-                       (A5_ULTRA_VID, A5_ULTRA_PID), (V7_VID, V7_PID))
+                       (A5_ULTRA_VID, A5_ULTRA_PID), (V7_VID, V7_PID),
+                       (A5_VID, 0xF024))
             or vid == V3_VID and pid in V3_PIDS):
         return f"mchose:{vid:04x}:{pid:04x}"
     return "mchose" if vid == MEASURED_VID else f"mchose:{vid:04x}"
@@ -710,7 +713,8 @@ def _v2_dpi_eligible(info: dict) -> bool:
 def _a5_dpi_eligible(info: dict) -> bool:
     if not isinstance(info, dict):
         return False
-    if info.get("vendor_id") != A5_VID or info.get("product_id") not in A5_PIDS:
+    pid = info.get("product_id")
+    if info.get("vendor_id") != A5_VID or pid not in A5_PIDS or pid == 0xF024:
         return False
     if info.get("usage_page") != A5_USAGE_PAGE:
         return False
