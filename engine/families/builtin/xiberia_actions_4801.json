@@ -9,12 +9,13 @@
     "url": "https://github.com/wushuai0802/myfinder-device-battery/issues/2053",
     "revision": "issue-2053-2074",
     "license": "Protocol facts only (identical Actions FF90:0001 Report 0x55/64 layout to XIBERIA 36F9:F002 / C001)",
-    "origin": "MyFinder user diagnostics #2053 (XIBERIA K03S 10D6:4801) & #2074 (K02BS 10D6:4801)",
+    "origin": "MyFinder user diagnostics #2053 (XIBERIA K03S 10D6:4801), #2074 (K02BS 10D6:4801), and #2557 (K01S 10D6:4801)",
     "evidence": "Windows caps prove Actions 10D6:4801 FF90:0001 Input 0x55 = 64B with constant-only Output 64B (companion FF82:0001 0x41 = 64B ignored). Sends read-only 55 65 00 00 (standard XIBERIA Actions), 55 65 01 (K03S C001 variant with charging states 03/00/04), and 55 10 01 with 55 AA 55 AA 55 cold-start prelude (#2144/PR #2122). Grade C pending real-hardware verification."
   },
   "devices": [
     {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA K03S", "productString": "XIBERIA K03S"},
     {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA K02BS", "productString": "K02BS"},
+    {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA K01S", "productString": "K01S"},
     {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA WG500S", "productString": "XIBERIA WG500S"},
     {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA S21GS", "productString": "S21GS"},
     {"vendorId": "36F9", "productId": "F039", "name": "XIBERIA S21GS", "productString": "S21GS"},

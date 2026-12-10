@@ -90,6 +90,12 @@ class XiberiaActions4801PreludeTests(unittest.TestCase):
         # Verify t10_status cold/asleep reply (byte[4]=00)
         r_cold = bytes([0x55, 0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00]) + bytes(56)
         self.assertEqual(runner.parse(t10.reply, r_cold).kind, "asleep")
+        # Verify #2557 XIBERIA K01S (10D6:4801 "K01S") enrolled while unrelated 10D6:4801 stays excluded
+        k01s = fam.device_for(0x10D6, 0x4801, "K01S")
+        self.assertIsNotNone(k01s)
+        self.assertEqual(k01s.name, "XIBERIA K01S")
+        self.assertIsNone(fam.device_for(0x10D6, 0x4801, "Baseus AeQur G10"))
+        self.assertIn(("xiberia_actions_4801", 0x10D6, 0x4801), families._RECEIVER_PARENTS)
 
 
 class AulaSc580ModelTagTests(unittest.TestCase):
