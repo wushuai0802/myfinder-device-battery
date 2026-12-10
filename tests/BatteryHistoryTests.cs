@@ -737,6 +737,14 @@ static class BatteryHistoryTests {
         }
         Check(events.Count > 0 && events[events.Count - 1] == "0:0:0", "Dispose mid-pulse guarantees motors end at zero");
 
+        // Idle Dispose never probes XInput slots when no pulse was active
+        int idleProbes = 0;
+        using (var idleEng = new GamepadVibrationEngine(
+            delegate(uint slot, ushort l, ushort r) { idleProbes++; },
+            delegate(int slot) { idleProbes++; return true; })) {
+        }
+        Check(idleProbes == 0, "idle GamepadVibrationEngine.Dispose performs zero XInput probes");
+
         // 2. Low-battery sound validation, custom WAV header check, and +5% hysteresis via BatteryNotifier
         string validWav = Path.Combine(outDir, "alert-ok-" + Guid.NewGuid().ToString("N") + ".wav");
         string badWav = Path.Combine(outDir, "alert-bad-" + Guid.NewGuid().ToString("N") + ".wav");
@@ -748,6 +756,10 @@ static class BatteryHistoryTests {
             File.WriteAllText(badWav, "not-a-wave-file-at-all-padding-padding-padding-123456");
             Check(LowBatterySoundEngine.IsValidWavFile(validWav), "valid RIFF/WAVE file accepted");
             Check(!LowBatterySoundEngine.IsValidWavFile(badWav), "corrupt .wav header rejected");
+            Check(!LowBatterySoundEngine.IsValidWavFile(@"\\192.0.2.1\share\alert.wav"), "UNC network WAV path rejected without SMB probe");
+            Check(!LowBatterySoundEngine.IsValidWavFile(@"C:\bad|path\alert.wav"), "invalid Windows path chars rejected without throwing ArgumentException");
+            Check(!LowBatterySoundEngine.IsValidWavFile(@"C:\bad:stream\alert.wav"), "colon-malformed path rejected without throwing NotSupportedException");
+            Check(!LowBatterySoundEngine.IsValidWavFile(outDir + ".wav"), "non-existent/directory .wav rejected safely");
 
             var played = new List<string>();
             var soundEng = new LowBatterySoundEngine(delegate(string src, BatteryAlertSeverity sev) { played.Add(src + "|" + sev); });
