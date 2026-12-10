@@ -31,18 +31,55 @@ IGNORED_IDS = (runpy.run_path(str(WATCH / "issue_digest.py"))["NO_BATTERY_IDS"] 
                {identity.upper() for identity, item in STATUS.items() if item["status"] == "not-a-device"})
 
 
+def _has_rollup_label(issue):
+    labels = issue.get("labels")
+    if not isinstance(labels, list):
+        return False
+    return any(isinstance(label, dict) and label.get("name") == "device-rollup" for label in labels)
+
+
+def _clean_inline(value):
+    text = " ".join(str(value or "").splitlines())
+    return "".join(ch for ch in text if ord(ch) >= 32 and ord(ch) != 127).strip()
+
+
+def _is_link(path):
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _reject_links(path):
+    candidate = Path(path)
+    for current in (candidate, *candidate.parents):
+        if _is_link(current):
+            raise ValueError(f"Refusing symlink/junction path: {current}")
+
+
 def load(snapshot):
+    snapshot = Path(snapshot)
+    for name in ("issues.csv", "issues-raw.json", "comments-raw.json"):
+        _reject_links(snapshot / name)
     with (snapshot / "issues.csv").open(encoding="utf-8-sig", newline="") as stream:
         rows = list(csv.DictReader(stream))
     issues = json.loads((snapshot / "issues-raw.json").read_text(encoding="utf-8"))
-    raw = {str(issue["number"]): issue for issue in issues if "pull_request" not in issue}
+    raw = {
+        str(issue["number"]): issue
+        for issue in issues
+        if isinstance(issue, dict) and "pull_request" not in issue and issue.get("number") is not None
+    }
     comments = defaultdict(list)
     for comment in json.loads((snapshot / "comments-raw.json").read_text(encoding="utf-8")):
-        number = comment["issue_url"].rsplit("/", 1)[-1]
+        if not isinstance(comment, dict):
+            continue
+        number = str(comment.get("issue_url") or "").rstrip("/").rsplit("/", 1)[-1]
         if number in raw:
             comments[number].append(comment)
     for thread in comments.values():
-        thread.sort(key=lambda comment: (comment["created_at"], comment["id"]))
+        thread.sort(
+            key=lambda comment: (
+                comment.get("created_at") or "",
+                comment.get("id") if type(comment.get("id")) is int else 0,
+            )
+        )
     return rows, raw, comments
 
 
@@ -69,16 +106,14 @@ def describes_multiple_devices(row, issue):
 
 
 def is_rollup(issue):
-    return ((issue.get("title") or "").startswith("[设备汇总]") or
-            any(label["name"] == "device-rollup" for label in issue.get("labels", [])))
+    return (issue.get("title") or "").startswith("[设备汇总]") or _has_rollup_label(issue)
 
 
 def existing_rollup(target, raw):
     pattern = re.compile(r"(?<![0-9a-f])" + re.escape(target) + r"(?![0-9a-f])", re.I)
     matches = [number for number, issue in raw.items() if issue.get("state") == "open"
-               and "pull_request" not in issue and is_rollup(issue) and pattern.search(issue.get("title", ""))
-               and (issue.get("author_association") in MAINTAINERS or
-                    any(label["name"] == "device-rollup" for label in issue.get("labels", [])))]
+               and "pull_request" not in issue and is_rollup(issue) and pattern.search(issue.get("title") or "")
+               and (issue.get("author_association") in MAINTAINERS or _has_rollup_label(issue))]
     if len(matches) > 1:
         raise ValueError(f"{target} 对应多个开放汇总，请核对 {matches}")
     return matches[0] if matches else None
@@ -175,10 +210,10 @@ def render_rollup(target, rows, raw, comments, reviewed=()):
     lines += ["", "## 涉及的反馈（列表，含编号和标题）"]
     for group, sources in groups.items():
         if group:
-            lines += ["", f"### {group}"]
-        lines += [""] + [f"- #{row['编号']} {row['标题']}" for row in sources]
+            lines += ["", f"### {_clean_inline(group)}"]
+        lines += [""] + [f"- #{row['编号']} {_clean_inline(row.get('标题'))}" for row in sources]
     existing = existing_rollup(target, raw)
-    historical = [n for n, issue in raw.items() if issue.get("state") == "closed" and not is_rollup(issue)
+    historical = [n for n, issue in raw.items() if str(n).isdigit() and issue.get("state") == "closed" and not is_rollup(issue)
                   and pointer_status(comments.get(n, []), target, existing)]
     lines += ["", "## 已收集的资料（逐条注明来源 #编号）", ""]
     entries = []
@@ -232,13 +267,24 @@ def main():
     parser.add_argument("--reviewed-notes", type=Path, help="按设备 ID 整理且注明原帖的本地 Markdown 段落（JSON）")
     args = parser.parse_args()
     rows, raw, comments = load(args.snapshot)
-    notes = json.loads(args.reviewed_notes.read_text(encoding="utf-8")) if args.reviewed_notes else {}
+    notes = {}
+    if args.reviewed_notes:
+        _reject_links(args.reviewed_notes)
+        loaded_notes = json.loads(args.reviewed_notes.read_text(encoding="utf-8"))
+        if not isinstance(loaded_notes, dict):
+            raise ValueError("reviewed notes must be a JSON object")
+        notes = loaded_notes
+    _reject_links(args.out)
     args.out.mkdir(parents=True, exist_ok=True)
     for target in TARGETS:
         stem = target.replace(":", "_")
         draft = render_rollup(target, rows, raw, comments, notes.get(target, []))
-        (args.out / (stem + ".md")).write_text(draft, encoding="utf-8")
-        (args.out / (stem + "-actions.md")).write_text(render_actions(target, rows, raw, comments), encoding="utf-8")
+        draft_path = args.out / (stem + ".md")
+        actions_path = args.out / (stem + "-actions.md")
+        _reject_links(draft_path)
+        _reject_links(actions_path)
+        draft_path.write_text(draft, encoding="utf-8")
+        actions_path.write_text(render_actions(target, rows, raw, comments), encoding="utf-8")
 
 
 if __name__ == "__main__":
