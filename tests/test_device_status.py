@@ -170,6 +170,27 @@ class DeviceStatusTests(unittest.TestCase):
                 self.assertEqual(device_status.main(["--status", str(path), "--ranking", str(ranking)]), 1)
                 self.assertEqual(path.read_bytes(), original)
 
+    def test_rejects_control_bidi_notes_non_json_constants_and_links(self):
+        for bad_note in ("abc\x00def", "abc\x1b[31m", "abc\u202edef", "abc\u2066def"):
+            doc = {"schema": 1, "devices": {"1234:5678": {"status": "researching", "note": bad_note}}}
+            with self.assertRaises(ValueError):
+                device_status.validate(doc)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "status.json"
+            path.write_text('{"schema": 1, "devices": {"1234:5678": {"status": "researching", "reports": NaN}}}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                device_status.load(path)
+            path.write_text(json.dumps(BASE), encoding="utf-8")
+            with patch.object(device_status, "_is_link_or_junction", return_value=True):
+                with self.assertRaises(ValueError):
+                    device_status.load(path)
+                with self.assertRaises(ValueError):
+                    device_status._write_atomic(path, "{}\n")
+            ranking = Path(folder) / "ranking.json"
+            ranking.write_text(json.dumps({"rows": [{"id": "1234:5678", "issues": [1, 2]}]}), encoding="utf-8")
+            self.assertEqual(device_status.main(["--status", str(path), "--ranking", str(ranking)]), 0)
+            self.assertEqual(list(Path(folder).glob(".*.tmp")), [])
+
 
 if __name__ == "__main__":
     unittest.main()
