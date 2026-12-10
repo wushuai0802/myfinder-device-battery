@@ -180,7 +180,11 @@ namespace AtkBatteryTray {
                     rect = nr.ToRectangle();
                     return true;
                 }
-            } catch (DllNotFoundException) { } catch (EntryPointNotFoundException) { }
+            } catch (DllNotFoundException ex) {
+                SafeDiagnostic.Transition("taskbar_overlay", "dwm_missing:" + ex.GetType().Name);
+            } catch (EntryPointNotFoundException ex) {
+                SafeDiagnostic.Transition("taskbar_overlay", "dwm_entry:" + ex.GetType().Name);
+            }
             if (!GetWindowRect(hwnd, out nr)) return false;
             rect = nr.ToRectangle();
             return rect.Width > 0 && rect.Height > 0;
@@ -305,7 +309,9 @@ namespace AtkBatteryTray {
                     }
                     return true;
                 }, IntPtr.Zero);
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("taskbar_overlay", "enum_fullscreen_err:" + ex.GetType().Name);
+            }
             taskbarCoveredByFullscreen = reachedTaskbar && covered;
             selfBehindTaskbar = reachedTaskbar && behind;
 
@@ -337,7 +343,9 @@ namespace AtkBatteryTray {
                     }
                     return true;
                 }, IntPtr.Zero);
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("taskbar_overlay", "enum_siblings_err:" + ex.GetType().Name);
+            }
         }
 
         internal static IntPtr FindTaskbarWindow(string monitorDeviceName, out bool isSecondaryTaskbar) {
@@ -438,7 +446,9 @@ namespace AtkBatteryTray {
                 var fg = DesktopDisplayWatch.Capture(taskbarScreen);
                 snap.NotificationState = fg.NotificationState;
                 snap.Obstruction = DesktopDisplayWatch.Evaluate(fg);
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("taskbar_overlay", "obstruction_err:" + ex.GetType().Name);
+            }
 
             bool coveredByFullscreen;
             bool selfBehindTaskbar;
@@ -1648,7 +1658,8 @@ namespace AtkBatteryTray {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
                     p.TaskbarOverlay.ShowIcons = !p.TaskbarOverlay.ShowIcons;
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { }
+                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_icons_err:" + ex.GetType().Name); }
                 };
                 var toggleHideOffline = new ToolStripMenuItem("休眠 / 离线时隐藏设备") { Checked = pref.TaskbarOverlay == null || pref.TaskbarOverlay.HideOfflineDevices };
                 toggleHideOffline.Click += delegate {
@@ -1662,14 +1673,16 @@ namespace AtkBatteryTray {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
                     p.HideTrayIcon = !p.HideTrayIcon;
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { }
+                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_tray_err:" + ex.GetType().Name); }
                 };
                 var disableItem = new ToolStripMenuItem("关闭任务栏电量");
                 disableItem.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
                     p.TaskbarOverlay.Enabled = false;
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { }
+                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "disable_err:" + ex.GetType().Name); }
                 };
                 var exitItem = new ToolStripMenuItem("退出");
                 exitItem.Click += delegate { if (owner != null) owner.ExitThread(); };

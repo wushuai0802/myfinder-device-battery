@@ -85,7 +85,9 @@ namespace AtkBatteryTray {
                         if (extracted != null) { ownsIcon = true; return extracted; }
                     }
                 }
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("control_center", "exe_icon_err:" + ex.GetType().Name);
+            }
 
             try {
                 string dir = AppDomain.CurrentDomain.BaseDirectory;
@@ -97,7 +99,9 @@ namespace AtkBatteryTray {
                     }
                     dir = Path.GetDirectoryName(dir);
                 }
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("control_center", "ico_file_err:" + ex.GetType().Name);
+            }
 
             // Crisp vector fallback matching assets/app-icon.ico when running inside standalone test EXEs
             ownsIcon = true;
@@ -4252,7 +4256,7 @@ namespace AtkBatteryTray {
             if (InvokeRequired) {
                 if (!IsHandleCreated) return;
                 try { BeginInvoke((MethodInvoker)RefreshData); }
-                catch (InvalidOperationException) {}
+                catch (InvalidOperationException ex) { SafeDiagnostic.Transition("control_center", "invoke_data_err:" + ex.GetType().Name); }
                 return;
             }
             if (rebuilding) return;
@@ -4276,7 +4280,7 @@ namespace AtkBatteryTray {
             if (InvokeRequired) {
                 if (!IsHandleCreated) return;
                 try { BeginInvoke((MethodInvoker)RefreshTheme); }
-                catch (InvalidOperationException) {}
+                catch (InvalidOperationException ex) { SafeDiagnostic.Transition("control_center", "invoke_theme_err:" + ex.GetType().Name); }
                 return;
             }
             if (rebuilding) return;
