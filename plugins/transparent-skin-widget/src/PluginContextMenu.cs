@@ -15,6 +15,8 @@ namespace MyFinderSkinWidget {
     // Win11 rounded corners, hairline border, symmetric hover pill, and zero legacy left gutter).
     internal static class PluginContextMenu {
         static readonly PluginMenuRenderer SharedRenderer = new PluginMenuRenderer();
+        static readonly object FontGate = new object();
+        const int MaxSettingsFileBytes = 65536;
         static Font normalMenuFont;
         static Font largeMenuFont;
 
@@ -25,6 +27,26 @@ namespace MyFinderSkinWidget {
 
         internal static bool? DarkOverrideForTest;
         internal static string StyleOverrideForTest;
+        internal static string SettingsPathOverrideForTest;
+
+        static PluginContextMenu() {
+            AppDomain.CurrentDomain.ProcessExit += delegate { DisposeCachedFonts(); };
+            AppDomain.CurrentDomain.DomainUnload += delegate { DisposeCachedFonts(); };
+        }
+
+        static void DisposeCachedFonts() {
+            lock (FontGate) {
+                if (normalMenuFont != null) { normalMenuFont.Dispose(); normalMenuFont = null; }
+                if (largeMenuFont != null) { largeMenuFont.Dispose(); largeMenuFont = null; }
+            }
+        }
+
+        internal static void ResetSettingsCacheForTest() {
+            lastMainSettingsWriteUtc = DateTime.MinValue;
+            cachedTheme = "auto";
+            cachedStyle = "ocean";
+            cachedLargeFont = false;
+        }
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
@@ -48,15 +70,32 @@ namespace MyFinderSkinWidget {
 
         static void RefreshMainSettingsCache() {
             try {
-                string path = Path.Combine(
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderDeviceBattery"),
-                    "audio-settings.json");
-                if (!File.Exists(path)) return;
-                DateTime wt = File.GetLastWriteTimeUtc(path);
+                string path = !String.IsNullOrEmpty(SettingsPathOverrideForTest)
+                    ? SettingsPathOverrideForTest
+                    : Path.Combine(
+                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderDeviceBattery"),
+                        "audio-settings.json");
+                if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+                FileAttributes attrs = File.GetAttributes(path);
+                if ((attrs & FileAttributes.Directory) != 0 || (attrs & FileAttributes.ReparsePoint) != 0) return;
+                var info = new FileInfo(path);
+                if (info.Length <= 0 || info.Length > MaxSettingsFileBytes) return;
+                DateTime wt = info.LastWriteTimeUtc;
                 if (wt == lastMainSettingsWriteUtc) return;
-                lastMainSettingsWriteUtc = wt;
-                byte[] raw = File.ReadAllBytes(path);
-                if (raw.Length == 0 || raw.Length > 65536) return;
+                byte[] raw;
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var ms = new MemoryStream((int)Math.Min(info.Length, MaxSettingsFileBytes))) {
+                    var buf = new byte[4096];
+                    int total = 0;
+                    int read;
+                    while ((read = fs.Read(buf, 0, Math.Min(buf.Length, MaxSettingsFileBytes + 1 - total))) > 0) {
+                        total += read;
+                        if (total > MaxSettingsFileBytes) return;
+                        ms.Write(buf, 0, read);
+                    }
+                    if (total == 0) return;
+                    raw = ms.ToArray();
+                }
                 int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
                 var ser = new DataContractJsonSerializer(typeof(MainThemeProbeDto));
                 using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
@@ -65,6 +104,7 @@ namespace MyFinderSkinWidget {
                         if (!String.IsNullOrWhiteSpace(dto.Theme)) cachedTheme = dto.Theme.Trim().ToLowerInvariant();
                         if (!String.IsNullOrWhiteSpace(dto.ThemeStyle)) cachedStyle = dto.ThemeStyle.Trim().ToLowerInvariant();
                         cachedLargeFont = String.Equals(dto.FontSize, "large", StringComparison.OrdinalIgnoreCase);
+                        lastMainSettingsWriteUtc = wt;
                     }
                 }
             } catch (Exception ex) {
@@ -135,12 +175,14 @@ namespace MyFinderSkinWidget {
         }
 
         static Font MenuFontFor(bool large) {
-            if (large) {
-                if (largeMenuFont == null) largeMenuFont = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Regular, GraphicsUnit.Point);
-                return largeMenuFont;
+            lock (FontGate) {
+                if (large) {
+                    if (largeMenuFont == null) largeMenuFont = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Regular, GraphicsUnit.Point);
+                    return largeMenuFont;
+                }
+                if (normalMenuFont == null) normalMenuFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
+                return normalMenuFont;
             }
-            if (normalMenuFont == null) normalMenuFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
-            return normalMenuFont;
         }
 
         static bool HasCheckableItems(ToolStripItemCollection items) {
@@ -220,10 +262,10 @@ namespace MyFinderSkinWidget {
             if (menuItem != null) {
                 menuItem.Margin = new Padding(0, 1, 0, 1);
                 menuItem.Padding = new Padding(parentHasChecks ? 2 : 8, 5, 14, 5);
-                if (menuItem.HasDropDownItems) {
+                if (menuItem.HasDropDown || menuItem.HasDropDownItems) {
                     var drop = menuItem.DropDown as ToolStripDropDownMenu;
                     bool childChecks = HasCheckableItems(menuItem.DropDownItems);
-                    if (drop != null) {
+                    if (drop != null && !drop.IsDisposed) {
                         drop.ShowImageMargin = false;
                         drop.ShowCheckMargin = childChecks;
                         drop.Padding = new Padding(0, 5, 0, 5);
