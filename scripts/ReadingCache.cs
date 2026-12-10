@@ -43,7 +43,7 @@ namespace AtkBattery {
         }
         internal static WirelessDevice[] LoadWireless(string path) {
             try {if(File.Exists(path)&&new FileInfo(path).Length<=131072){var snapshot=GenericBatteryWorker.Parse(File.ReadAllText(path));if(String.IsNullOrEmpty(snapshot.Error)){foreach(var device in snapshot.Devices){device.Fresh=false;device.Online=false;device.Charging=null;}return snapshot.Devices;}}}
-            catch(IOException){}catch(UnauthorizedAccessException){}
+            catch(IOException ex){SafeDiagnostic.Transition("reading_cache","load_wireless:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","load_wireless:"+ex.GetType().Name);}
             return new WirelessDevice[0];
         }
         internal static void SaveWireless(string path,IEnumerable<WirelessDevice> devices) {
@@ -52,8 +52,8 @@ namespace AtkBattery {
             string temporary=path+".tmp";
             try {Directory.CreateDirectory(Path.GetDirectoryName(path));using(var output=File.Create(temporary))new DataContractJsonSerializer(typeof(WirelessSnapshot)).WriteObject(output,new WirelessSnapshot {Schema=1,Devices=saved.ToArray()});
                 AtomicText.ReplaceFile(temporary,path);}
-            catch(IOException){}catch(UnauthorizedAccessException){}catch(SerializationException){}
-            finally{try{if(File.Exists(temporary))File.Delete(temporary);}catch(IOException){}catch(UnauthorizedAccessException){}}
+            catch(IOException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}catch(SerializationException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
+            finally{try{if(File.Exists(temporary))File.Delete(temporary);}catch(IOException ex){SafeDiagnostic.Transition("reading_cache","cleanup_wireless:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","cleanup_wireless:"+ex.GetType().Name);}}
         }
         static bool Valid(int? percent,DateTime time) {
             var age=DateTime.UtcNow-time;
@@ -69,7 +69,7 @@ namespace AtkBattery {
                 if(Valid(value.MousePercent,value.MouseTime))mouse=new BatteryReading {Percent=value.MousePercent.Value,TimestampUtc=value.MouseTime};
                 // Saved headset data is only merged after a new radio-connected response.
                 if(Valid(value.HeadsetPercent,value.HeadsetTime))headset=new HeadsetReading {Connected=true,Percent=value.HeadsetPercent,BatteryTimestampUtc=value.HeadsetTime};
-            }catch(IOException){}catch(UnauthorizedAccessException){}catch(SerializationException){}catch(ArgumentException){}
+            }catch(IOException ex){SafeDiagnostic.Transition("reading_cache","load_native:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","load_native:"+ex.GetType().Name);}catch(SerializationException ex){SafeDiagnostic.Transition("reading_cache","load_native:"+ex.GetType().Name);}catch(ArgumentException ex){SafeDiagnostic.Transition("reading_cache","load_native:"+ex.GetType().Name);}
         }
         internal static void Save(string path,BatteryReading mouse,HeadsetReading headset) {
             var value=new SavedReadings();
@@ -83,8 +83,8 @@ namespace AtkBattery {
                 using(var stream=File.Create(temp))new DataContractJsonSerializer(typeof(SavedReadings)).WriteObject(stream,value);
                 AtomicText.ReplaceFile(temp,path);
                 lastKey=key;
-            }catch(IOException){}catch(UnauthorizedAccessException){}catch(SerializationException){}
-            finally{try{if(File.Exists(temp))File.Delete(temp);}catch(IOException){}catch(UnauthorizedAccessException){}}
+            }catch(IOException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(SerializationException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}
+            finally{try{if(File.Exists(temp))File.Delete(temp);}catch(IOException ex){SafeDiagnostic.Transition("reading_cache","cleanup_native:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","cleanup_native:"+ex.GetType().Name);}}
         }
     }
 }

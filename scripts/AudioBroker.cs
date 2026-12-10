@@ -81,7 +81,7 @@ namespace AtkBattery {
         bool Stop(){
             if(job!=null){job.Dispose();job=null;}
             if(process==null){DisposeInputWriter();quarantined=false;return true;}
-            try{if(!process.HasExited)process.Kill();if(!process.WaitForExit(2500)){DisposeInputWriter();quarantined=true;return false;}}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){DisposeInputWriter();quarantined=true;return false;}
+            try{if(!process.HasExited)process.Kill();if(!process.WaitForExit(2500)){DisposeInputWriter();quarantined=true;return false;}}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_broker","kill:"+ex.GetType().Name);}catch(System.ComponentModel.Win32Exception){DisposeInputWriter();quarantined=true;return false;}
             DisposeInputWriter();
             process.Dispose();process=null;quarantined=false;return true;
         }

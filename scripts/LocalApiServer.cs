@@ -74,8 +74,8 @@ namespace AtkBatteryTray {
                     queue.Clear();
                     signal.Set();
                 }
-                try { Stream.Dispose(); } catch (Exception) { }
-                try { Tcp.Close(); } catch (Exception) { }
+                try { Stream.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "sse_stream_dispose:" + ex.GetType().Name); }
+                try { Tcp.Close(); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "sse_tcp_close:" + ex.GetType().Name); }
             }
 
             public void Dispose() {
@@ -118,7 +118,7 @@ namespace AtkBatteryTray {
                     listeningPort = ((IPEndPoint)tcp.LocalEndpoint).Port;
                     WriteProtectedSessionFile(sessionFilePath, listeningPort, sessionToken);
                 } catch {
-                    try { tcp.Stop(); } catch (Exception) { }
+                    try { tcp.Stop(); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "start_rollback_stop:" + ex.GetType().Name); }
                     listeningPort = 0;
                     sessionToken = null;
                     throw;
@@ -175,7 +175,7 @@ namespace AtkBatteryTray {
                 clients = new List<SseClient>(sseClients);
                 sseClients.Clear();
             }
-            try { if (tcp != null) tcp.Stop(); } catch (Exception) { }
+            try { if (tcp != null) tcp.Stop(); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "stop_listener:" + ex.GetType().Name); }
             for (int i = 0; i < clients.Count; i++) clients[i].Close();
             TryDeleteSessionFile(sessionFilePath);
         }
@@ -234,8 +234,8 @@ namespace AtkBatteryTray {
 
         static void TryDeleteSessionFile(string path) {
             try { if (!String.IsNullOrEmpty(path) && File.Exists(path)) File.Delete(path); }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
+            catch (IOException ex) { SafeDiagnostic.Transition("local_api", "remove_session:" + ex.GetType().Name); }
+            catch (UnauthorizedAccessException ex) { SafeDiagnostic.Transition("local_api", "remove_session:" + ex.GetType().Name); }
         }
 
         void AcceptLoop() {
@@ -256,7 +256,7 @@ namespace AtkBatteryTray {
 
                 if (Interlocked.Increment(ref activeConnections) > MaxConcurrentConnections) {
                     Interlocked.Decrement(ref activeConnections);
-                    try { client.Close(); } catch (Exception) { }
+                    try { client.Close(); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "reject_close:" + ex.GetType().Name); }
                     continue;
                 }
 
@@ -334,7 +334,7 @@ namespace AtkBatteryTray {
                 // Never leak internal exceptions or stack traces over the socket.
             } finally {
                 if (!keepOpenForSse) {
-                    try { client.Client.Shutdown(SocketShutdown.Send); } catch (Exception) { }
+                    try { client.Client.Shutdown(SocketShutdown.Send); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "socket_shutdown:" + ex.GetType().Name); }
                     try {
                         if (client.Available > 0) {
                             var ns = client.GetStream();
@@ -342,8 +342,8 @@ namespace AtkBatteryTray {
                             byte[] drain = new byte[512];
                             ns.Read(drain, 0, Math.Min(drain.Length, client.Available));
                         }
-                    } catch (Exception) { }
-                    try { client.Close(); } catch (Exception) { }
+                    } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "handle_client:" + ex.GetType().Name); }
+                    try { client.Close(); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "client_close:" + ex.GetType().Name); }
                 }
                 Interlocked.Decrement(ref activeConnections);
             }
@@ -406,7 +406,8 @@ namespace AtkBatteryTray {
                         stream.Flush();
                     }
                 }
-            } catch (Exception) {
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("local_api", "sse_loop:" + ex.GetType().Name);
             } finally {
                 lock (stateGate) sseClients.Remove(sse);
                 sse.Dispose();

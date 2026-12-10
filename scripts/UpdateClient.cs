@@ -469,12 +469,12 @@ namespace AtkBattery {
             lock(gate){
                 if(state.LastCheckUtc!=attempt)return;
                 state.CatalogRetryPending=true;
-                try{Save();}catch(IOException){}catch(UnauthorizedAccessException){}
+                try{Save();}catch(IOException ex){SafeDiagnostic.Transition("update_backoff","save:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("update_backoff","save:"+ex.GetType().Name);}
             }
         }
         internal void Defer(UpdateHttpFailure error,DateTime now){Defer(error,now,UpdateBackoffScope.Asset);}
         internal void Defer(UpdateHttpFailure error,DateTime now,UpdateBackoffScope scope){if(error==null||error.Status!=403&&error.Status!=429)return;lock(gate){ApplyBackoff(scope,error,now);Save();}}
-        internal void Complete(UpdateBackoffScope scope){lock(gate){Clear(scope);try{Save();}catch(Exception){}}}
+        internal void Complete(UpdateBackoffScope scope){lock(gate){Clear(scope);try{Save();}catch(Exception ex){SafeDiagnostic.Transition("update_backoff","complete:"+ex.GetType().Name);}}}
         internal bool DownloadsAllowed(DateTime now){return !Backoff(UpdateBackoffScope.Asset,now).Waiting(now);}
         static DateTime Scoped(UpdateState value,UpdateBackoffScope scope){return Utc(scope==UpdateBackoffScope.Catalog?value.CatalogNotBeforeUtc:value.AssetNotBeforeUtc);}
         static int Failures(UpdateState value,UpdateBackoffScope scope){return scope==UpdateBackoffScope.Catalog?value.CatalogFailureCount:value.AssetFailureCount;}

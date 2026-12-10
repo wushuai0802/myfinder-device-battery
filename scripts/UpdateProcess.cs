@@ -52,7 +52,7 @@ namespace AtkBattery {
             var info=HelperStartInfo(script,new[]{"-Probe","-ExecutablePath",executable,"-DataDirectory",dataDirectory});info.RedirectStandardOutput=true;
             using(var process=Process.Start(info)){
                 var read=process.StandardOutput.ReadToEndAsync();var clock=Stopwatch.StartNew();
-                while(!process.WaitForExit(100)){if(token.IsCancellationRequested||clock.Elapsed.TotalSeconds>30){try{process.Kill();}catch(InvalidOperationException){}token.ThrowIfCancellationRequested();return false;}}
+                while(!process.WaitForExit(100)){if(token.IsCancellationRequested||clock.Elapsed.TotalSeconds>30){try{process.Kill();}catch(InvalidOperationException ex){SafeDiagnostic.Transition("update_process","timeout_kill:"+ex.GetType().Name);}token.ThrowIfCancellationRequested();return false;}}
                 return read.Wait(1000)&&process.ExitCode==0&&read.Result=="stable";
             }
         }

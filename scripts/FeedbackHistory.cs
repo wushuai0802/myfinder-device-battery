@@ -116,7 +116,7 @@ namespace AtkBattery {
         }
         void NotifyChanged(){
             var handlers=Changed;if(handlers==null)return;
-            foreach(EventHandler handler in handlers.GetInvocationList())try{handler(this,EventArgs.Empty);}catch(Exception){}
+            foreach(EventHandler handler in handlers.GetInvocationList())try{handler(this,EventArgs.Empty);}catch(Exception ex){SafeDiagnostic.Transition("feedback_history","handler:"+ex.GetType().Name);}
         }
         internal void MarkRead(long number){
             lock(gate){

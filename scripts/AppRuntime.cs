@@ -35,7 +35,7 @@ namespace AtkBattery {
         [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int kind,ref ExtendedLimits limits,uint length);
         [DllImport("kernel32.dll",SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-        internal ChildProcessJob(Process process){handle=CreateJobObject(IntPtr.Zero,null);var limits=new ExtendedLimits();limits.Basic.Flags=0x2000;if(handle==IntPtr.Zero||!SetInformationJobObject(handle,9,ref limits,(uint)Marshal.SizeOf(typeof(ExtendedLimits)))||!AssignProcessToJobObject(handle,process.Handle)){Dispose();try{if(!process.HasExited)process.Kill();}catch(InvalidOperationException){}throw new IOException("Unable to contain the device reader process.");}}
+        internal ChildProcessJob(Process process){handle=CreateJobObject(IntPtr.Zero,null);var limits=new ExtendedLimits();limits.Basic.Flags=0x2000;if(handle==IntPtr.Zero||!SetInformationJobObject(handle,9,ref limits,(uint)Marshal.SizeOf(typeof(ExtendedLimits)))||!AssignProcessToJobObject(handle,process.Handle)){Dispose();try{if(!process.HasExited)process.Kill();}catch(InvalidOperationException ex){SafeDiagnostic.Transition("app_runtime","job_kill:"+ex.GetType().Name);}throw new IOException("Unable to contain the device reader process.");}}
         public void Dispose(){IntPtr owned=Interlocked.Exchange(ref handle,IntPtr.Zero);if(owned!=IntPtr.Zero)CloseHandle(owned);}
     }
 }
