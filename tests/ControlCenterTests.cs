@@ -2297,7 +2297,7 @@ static class ControlCenterTests {
             var zhFile = Localization.ParseFile(Path.Combine(bundledLangDir, "zh-CN.lang"));
             var enFile = Localization.ParseFile(Path.Combine(bundledLangDir, "en-US.lang"));
 
-            Check(builtinZh.Count >= 100, "expanded built-in catalog covers >= 100 UI keys (actual=" + builtinZh.Count + ")");
+            Check(builtinZh.Count >= 300, "expanded built-in catalog covers >= 300 UI keys (actual=" + builtinZh.Count + ")");
             Check(zhFile.Count == builtinZh.Count, "lang/zh-CN.lang key count matches built-in zh-CN catalog (" + zhFile.Count + " vs " + builtinZh.Count + ")");
             Check(enFile.Count == builtinZh.Count, "lang/en-US.lang key count matches built-in zh-CN catalog (" + enFile.Count + " vs " + builtinZh.Count + ")");
 
@@ -2339,6 +2339,45 @@ static class ControlCenterTests {
                     var autoLabels = new List<Control>();
                     CollectControls(autoStartRow, delegate(Control c) { return c is Label; }, autoLabels);
                     Check(autoLabels.Exists(delegate(Control c) { return c.Text == "Launch at startup"; }), "Settings AutoStartSettingRow resolves settings.autostart.title in en-US");
+
+                    form.SelectPage(ControlCenterPage.Placement);
+                    Application.DoEvents();
+                    var placementLabels = new List<Control>();
+                    CollectControls(form, delegate(Control c) { return c is Label; }, placementLabels);
+                    Check(placementLabels.Exists(delegate(Control c) { return c.Text == "Show tray icon"; })
+                        && placementLabels.Exists(delegate(Control c) { return c.Text == "Multi-tray icon groups"; }),
+                        "Placement page resolves en-US labels cleanly");
+
+                    form.SelectPage(ControlCenterPage.DesktopPlugins);
+                    Application.DoEvents();
+                    var pluginLabels = new List<Control>();
+                    CollectControls(form, delegate(Control c) { return c is Label; }, pluginLabels);
+                    Check(pluginLabels.Exists(delegate(Control c) { return c.Text == "Transparent desktop plugin"; })
+                        && pluginLabels.Exists(delegate(Control c) { return c.Text == "Auto-start with app"; })
+                        && pluginLabels.Exists(delegate(Control c) { return c.Text == "Window Behavior & Custom Folder"; }),
+                        "DesktopPlugins page resolves en-US labels cleanly");
+
+                    // PopupPages titles and controls honor active en-US language
+                    var nav = new PopupNavigation();
+                    Check(PopupPages.Title(nav) == "Device Battery", "PopupPages Main title resolves en-US");
+                    nav.Page = PopupPage.More;
+                    Check(PopupPages.Title(nav) == "More Options", "PopupPages More title resolves en-US");
+                    var moreRows = PopupPages.Build(f.Owner, nav, false);
+                    Check(moreRows.Exists(delegate(PopupControl r) { return r.Text == "Open Control Center"; })
+                        && moreRows.Exists(delegate(PopupControl r) { return r.Text == "App Volume Mixer"; })
+                        && moreRows.Exists(delegate(PopupControl r) { return r.Text == "Exit"; }),
+                        "PopupPages More rows resolve en-US");
+                    nav.Page = PopupPage.Audio;
+                    Check(PopupPages.Title(nav) == "Audio & Microphone", "PopupPages Audio title resolves en-US");
+                    var audioRows = PopupPages.Build(f.Owner, nav, false);
+                    Check(audioRows.Exists(delegate(PopupControl r) { return r.Text == "Speaker"; })
+                        && audioRows.Exists(delegate(PopupControl r) { return r.Text == "Windows microphone mute"; }),
+                        "PopupPages Audio rows resolve en-US");
+                    nav.Page = PopupPage.VolumeMixer;
+                    Check(PopupPages.Title(nav) == "App Volume", "PopupPages VolumeMixer title resolves en-US");
+                    var mixerRows = PopupPages.Build(f.Owner, nav, false);
+                    Check(mixerRows.Exists(delegate(PopupControl r) { return r.Text == "System output volume"; }),
+                        "PopupPages VolumeMixer rows resolve en-US");
 
                     form.Close();
                     Application.DoEvents();
