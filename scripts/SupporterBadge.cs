@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Security.Cryptography;
@@ -81,7 +82,11 @@ namespace AtkBattery {
         internal static string NormalizeTokenInput(string raw) {
             if(String.IsNullOrWhiteSpace(raw))return "";
             string clean=Regex.Replace(raw,@"\s+","");
-            if(clean.Length>MaxTokenLength)return clean.Substring(0,MaxTokenLength);
+            if(clean.Length>MaxTokenLength) {
+                int cut=MaxTokenLength;
+                if(cut>0&&Char.IsHighSurrogate(clean[cut-1]))cut--;
+                return clean.Substring(0,cut);
+            }
             return clean;
         }
 
@@ -141,25 +146,26 @@ namespace AtkBattery {
                 error="感谢码内容为空，无法验证。";
                 return false;
             }
+            if(payloadBytes.Length>=3&&payloadBytes[0]==0xEF&&payloadBytes[1]==0xBB&&payloadBytes[2]==0xBF) {
+                error="感谢码包含无效的 UTF-8 BOM 标记。";
+                return false;
+            }
 
-            SupporterTokenPayload payload;
+            string rawPayload;
             try {
-                new UTF8Encoding(false,true).GetString(payloadBytes);
-                payload=UpdateJson.Read<SupporterTokenPayload>(payloadBytes);
-            }catch(Exception ex) {
-                SafeDiagnostic.Transition("supporter","token_parse_failed:"+ex.GetType().Name);
-                error="感谢码内容无法解析，请检查是否完整复制。";
+                rawPayload=new UTF8Encoding(false,true).GetString(payloadBytes);
+            }catch(DecoderFallbackException ex) {
+                SafeDiagnostic.Transition("supporter","token_utf8_failed:"+ex.GetType().Name);
+                error="感谢码内容编码无效，请检查是否完整复制。";
                 return false;
             }
 
-            if(payload==null||payload.Version!=1||!String.Equals(payload.AppId,UpdateTrust.AppId,StringComparison.Ordinal)) {
-                error="感谢码版本或所属应用不匹配。";
-                return false;
-            }
-
+            bool hasKeyOverride=!String.IsNullOrWhiteSpace(publicKeyOverride)||!String.IsNullOrWhiteSpace(PublicKeyOverride);
+            string preKeyId=null;
+            if(!hasKeyOverride)TryReadTopLevelJsonStringField(rawPayload,"key_id",out preKeyId);
             string effectiveKey=!String.IsNullOrWhiteSpace(publicKeyOverride)
                 ?publicKeyOverride
-                :!String.IsNullOrWhiteSpace(PublicKeyOverride)?PublicKeyOverride:UpdateTrust.ResolvePublicKey(payload.KeyId);
+                :!String.IsNullOrWhiteSpace(PublicKeyOverride)?PublicKeyOverride:UpdateTrust.ResolvePublicKey(preKeyId);
             if(String.IsNullOrWhiteSpace(effectiveKey)) {
                 error="未识别的感谢码签名密钥标识。";
                 return false;
@@ -177,6 +183,24 @@ namespace AtkBattery {
             }catch(Exception ex) {
                 SafeDiagnostic.Transition("supporter","token_verify_failed:"+ex.GetType().Name);
                 error="感谢码签名校验失败。";
+                return false;
+            }
+
+            SupporterTokenPayload payload;
+            try {
+                payload=UpdateJson.Read<SupporterTokenPayload>(payloadBytes);
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter","token_parse_failed:"+ex.GetType().Name);
+                error="感谢码内容无法解析，请检查是否完整复制。";
+                return false;
+            }
+
+            if(payload==null||payload.Version!=1||!String.Equals(payload.AppId,UpdateTrust.AppId,StringComparison.Ordinal)) {
+                error="感谢码版本或所属应用不匹配。";
+                return false;
+            }
+            if(!hasKeyOverride&&!String.Equals(UpdateTrust.ResolvePublicKey(payload.KeyId),effectiveKey,StringComparison.Ordinal)) {
+                error="未识别的感谢码签名密钥标识。";
                 return false;
             }
 
@@ -214,16 +238,129 @@ namespace AtkBattery {
             return "支持者";
         }
 
-        static string CleanSingleLine(string value,int maxLength) {
-            if(String.IsNullOrWhiteSpace(value))return "";
-            var sb=new StringBuilder();
-            foreach(char c in value.Trim()) {
-                if(sb.Length>=maxLength)break;
-                if((c>='\u202a'&&c<='\u202e')||(c>='\u2066'&&c<='\u2069')||Char.IsControl(c)) {
-                    if(sb.Length>0&&sb[sb.Length-1]!=' ')sb.Append(' ');
-                } else {
-                    sb.Append(c);
+        static bool TryReadTopLevelJsonStringField(string json,string fieldName,out string value) {
+            value=null;
+            if(String.IsNullOrEmpty(json))return false;
+            int i=0,len=json.Length;
+            while(i<len&&Char.IsWhiteSpace(json[i]))i++;
+            if(i>=len||json[i]!='{')return false;
+            int depth=0;
+            bool expectingKey=false;
+            for(;i<len;i++) {
+                char c=json[i];
+                if(Char.IsWhiteSpace(c))continue;
+                if(c=='"') {
+                    bool captureKey=depth==1&&expectingKey;
+                    string token;
+                    if(!TryReadJsonString(json,ref i,captureKey?64:0,out token))return false;
+                    if(captureKey) {
+                        expectingKey=false;
+                        int j=i+1;
+                        while(j<len&&Char.IsWhiteSpace(json[j]))j++;
+                        if(j>=len||json[j]!=':')return false;
+                        j++;
+                        while(j<len&&Char.IsWhiteSpace(json[j]))j++;
+                        if(j>=len)return false;
+                        if(String.Equals(token,fieldName,StringComparison.Ordinal)) {
+                            if(json[j]=='"') {
+                                i=j;
+                                return TryReadJsonString(json,ref i,128,out value);
+                            }
+                            if(j+4<=len&&String.CompareOrdinal(json,j,"null",0,4)==0) {
+                                value=null;
+                                return true;
+                            }
+                            return false;
+                        }
+                        i=j-1;
+                    }
+                    continue;
                 }
+                if(c=='{'||c=='[') {
+                    depth++;
+                    if(depth==1&&c=='{')expectingKey=true;
+                } else if(c=='}'||c==']') {
+                    depth--;
+                    expectingKey=false;
+                    if(depth<=0)break;
+                } else if(c==','&&depth==1) {
+                    expectingKey=true;
+                }
+            }
+            return false;
+        }
+
+        static bool TryReadJsonString(string json,ref int index,int maxCapture,out string text) {
+            text=null;
+            int len=json.Length;
+            if(index<0||index>=len||json[index]!='"')return false;
+            StringBuilder sb=maxCapture>0?new StringBuilder():null;
+            bool overflow=false;
+            for(int i=index+1;i<len;i++) {
+                char c=json[i];
+                if(c=='"') {
+                    index=i;
+                    text=sb!=null&&!overflow?sb.ToString():null;
+                    return true;
+                }
+                if(c=='\\') {
+                    i++;
+                    if(i>=len)return false;
+                    char esc=json[i];
+                    char decoded;
+                    if(esc=='"'||esc=='\\'||esc=='/')decoded=esc;
+                    else if(esc=='b')decoded='\b';
+                    else if(esc=='f')decoded='\f';
+                    else if(esc=='n')decoded='\n';
+                    else if(esc=='r')decoded='\r';
+                    else if(esc=='t')decoded='\t';
+                    else if(esc=='u') {
+                        if(i+4>=len)return false;
+                        int code;
+                        if(!Int32.TryParse(json.Substring(i+1,4),NumberStyles.HexNumber,CultureInfo.InvariantCulture,out code))return false;
+                        decoded=(char)code;
+                        i+=4;
+                    } else {
+                        return false;
+                    }
+                    if(sb!=null&&!overflow) {
+                        if(sb.Length<maxCapture)sb.Append(decoded);
+                        else overflow=true;
+                    }
+                } else if(sb!=null&&!overflow) {
+                    if(sb.Length<maxCapture)sb.Append(c);
+                    else overflow=true;
+                }
+            }
+            return false;
+        }
+
+        static string CleanSingleLine(string value,int maxLength) {
+            if(maxLength<=0||String.IsNullOrWhiteSpace(value))return "";
+            string trimmed=value.Trim();
+            var sb=new StringBuilder();
+            for(int i=0;i<trimmed.Length;i++) {
+                char c=trimmed[i];
+                if(c=='\u200e'||c=='\u200f'||c=='\u061c'||(c>='\u202a'&&c<='\u202e')||(c>='\u2066'&&c<='\u2069'))continue;
+                if(c=='\r'||c=='\n'||c=='\t'||c=='\u2028'||c=='\u2029'||Char.IsControl(c)) {
+                    if(sb.Length>0&&sb[sb.Length-1]!=' ') {
+                        if(sb.Length>=maxLength)break;
+                        sb.Append(' ');
+                    }
+                    continue;
+                }
+                if(Char.IsHighSurrogate(c)) {
+                    if(i+1<trimmed.Length&&Char.IsLowSurrogate(trimmed[i+1])) {
+                        if(sb.Length+2>maxLength)break;
+                        sb.Append(c);
+                        sb.Append(trimmed[i+1]);
+                        i++;
+                    }
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c))continue;
+                if(sb.Length>=maxLength)break;
+                sb.Append(c);
             }
             return sb.ToString().Trim();
         }
