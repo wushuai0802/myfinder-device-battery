@@ -64,15 +64,15 @@ def maya_x_entries(pid=L.DONGLE, prefix=b"dongle"):
 
 class PollTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (L.hid, L.hidlist, L.time)
+        self._saved = (L.hid.device, L.hidlist, L.time)
         L.time = types.SimpleNamespace(time=time.time, sleep=lambda s: None)
         self.provider = L.LamzuProvider()
 
     def tearDown(self):
-        L.hid, L.hidlist, L.time = self._saved
+        L.hid.device, L.hidlist, L.time = self._saved
 
     def poll(self, entries, cols):
-        L.hid = types.SimpleNamespace(device=fake_device_class(cols))
+        L.hid.device = fake_device_class(cols)
         L.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return self.provider.poll()
 

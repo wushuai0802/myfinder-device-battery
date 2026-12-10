@@ -98,6 +98,7 @@ from typing import Dict, List, Optional, Tuple
 
 import hid
 
+import hid_guard
 import battery_hid as _battery_hid
 from battery_hid import BatteryHidProvider
 from . import hidlist
@@ -879,7 +880,7 @@ def _capture_dpi(info, cache=None):
     key = _dpi_cache_key(info)
     dev = None
     try:
-        dev = hid.device()
+        dev = hid_guard.open_device("pulsar", allowed_paths=(info["path"],))
         dev.open_path(info["path"])
         cached = cache.get(key) if cache is not None else None
         if cached is not None and time.monotonic() - cached[2] < DPI_CACHE_SECONDS:
@@ -939,7 +940,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if len(matches) != 1 or output_length(matches[0]["path"]) != PAYLOAD_LEN:
             return result("dpi_target_changed")
         info = matches[0]
-        dev = hid.device()
+        dev = hid_guard.open_device("pulsar", allowed_paths=(info["path"],), allow_dpi_write=True)
         dev.open_path(info["path"])
         view, fresh, system = _dpi_state(dev, info)
         if not view["canSet"] or view["targetToken"] != target_token:
@@ -1173,7 +1174,7 @@ class PulsarProvider(Provider):
 
     def _query(self, path: bytes, parse_reply=parse_power) -> Optional[List[int]]:
         strict_query = parse_reply in (parse_fb3e_power, parse_fb49_power)
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:

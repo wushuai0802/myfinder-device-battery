@@ -46,6 +46,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 from .wlmouse import (
@@ -223,7 +224,7 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         return None, None
     dev = None
     try:
-        dev = hid.device()
+        dev = hid_guard.open_device("gwolves", allowed_paths=(info["path"],))
         dev.open_path(info["path"])
         view, target, _ = compx_dpi_state(
             dev, info, "gwolves",
@@ -245,7 +246,6 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         inventory, target, value, expected_dpi, target_token,
         provider_name="gwolves", eligible_fn=_dpi_eligible,
         max_stages=GWOLVES_MAX_STAGES, fixed_profile=GWOLVES_PROFILE,
-        open_device_fn=(lambda: hid.device()) if hid is not None else None,
     )
 
 
@@ -270,7 +270,7 @@ class GWolvesProvider(Provider):
             request, parse, what = old_request(model[3]), parse_old, "0x8f"
         else:
             request, parse, what = QUERY + [0x00] * (64 - len(QUERY)), parse_feature, "0x83"
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:

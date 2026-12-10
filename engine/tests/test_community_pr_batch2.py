@@ -127,7 +127,7 @@ class FakePulsarBus:
 def f3_fixture(replies=(), inventory=None):
     bus = FakePulsarBus(replies)
     inv = [f3_entry()] if inventory is None else list(inventory)
-    with patch.object(P, "hid", bus), \
+    with patch.object(P.hid, "device", bus.device), \
          patch.object(P.hidlist, "enumerate", side_effect=lambda vid=0: [d for d in inv if not vid or d.get("vendor_id") == vid]):
         yield bus, inv
 

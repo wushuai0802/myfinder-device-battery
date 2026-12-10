@@ -336,7 +336,7 @@ class EweadnFreqCAndG9DiagTests(unittest.TestCase):
 
         fake = _FakeHidDev(reads=[mchose.G7_FREQ_C_REQUEST, reply])
         prov = mchose.MchoseProvider()
-        with mock.patch.object(mchose, "hid", SimpleNamespace(device=lambda: fake)), \
+        with mock.patch.object(mchose.hid, "device", return_value=fake), \
                 mock.patch.object(mchose.time, "sleep", return_value=None):
             got = prov._read_g7(info["path"], freq_c=True)
         self.assertEqual(got, (82, True))

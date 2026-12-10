@@ -23,6 +23,7 @@ import time
 
 import hid
 
+import hid_guard
 from battery_hid import report_proof_summary
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -205,7 +206,7 @@ class RapooVT9Provider(Provider):
     def _read_feature(self, info):
         size = info["feature_report_sizes"][str(FEATURE_ID)]
         maximum = info["feature_report_length"]
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
         try:
             dev.open_path(info["path"])
             raw = list(dev.get_feature_report(FEATURE_ID, maximum) or [])
@@ -296,7 +297,7 @@ class RapooVT9Provider(Provider):
             entry = None
         try:
             if entry is None:
-                dev = hid.device()
+                dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 try:
                     dev.open_path(info["path"])
                 except (OSError, ValueError):

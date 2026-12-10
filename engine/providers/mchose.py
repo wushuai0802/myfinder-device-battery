@@ -91,6 +91,7 @@ from typing import Dict, List, Optional, Tuple
 
 import hid
 
+import hid_guard
 from battery_hid import report_proof_summary
 from families import processes
 from . import hidlist
@@ -857,7 +858,7 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         return None, None
     dev = None
     try:
-        dev = hid.device()
+        dev = hid_guard.open_device("mchose", allowed_paths=(info["path"],))
         dev.open_path(info["path"])
         view, target, _, _ = _dpi_state(dev, info)
         return view, target if view["canSet"] else None
@@ -911,7 +912,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if len(matches) != 1:
             return result("dpi_target_changed")
         info = matches[0]
-        dev = hid.device()
+        dev = hid_guard.open_device("mchose", allowed_paths=(info["path"],), allow_dpi_write=True)
         dev.open_path(info["path"])
         view, fresh, _, payload63 = _dpi_state(dev, info)
         if not view["canSet"] or view["targetToken"] != target_token:
@@ -993,7 +994,7 @@ class MchoseProvider(Provider):
         self._active_feature_len: Optional[int] = None
 
     def _read_collection(self, path: bytes) -> Optional[Tuple[int, int, int, int]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -1052,7 +1053,7 @@ class MchoseProvider(Provider):
         (non-blocking, in a loop), so that is what this does - with a bounded budget and
         a sleep between reads instead of a spin. Unverified against the hardware.
         """
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -1091,7 +1092,7 @@ class MchoseProvider(Provider):
         once, wait, then read back up to eight times with one re-send in the middle. The
         mouse only answers while awake, so a silent run reads as no level.
         """
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -1279,7 +1280,7 @@ class MchoseProvider(Provider):
         previous, dev = None, None
         request = make_a5v2_request(length)
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             for _ in range(A5V2_ATTEMPTS):
                 if time.monotonic() >= deadline:
@@ -1523,7 +1524,7 @@ class MchoseProvider(Provider):
 
     def _read_v3(self, path: bytes, parse_power=parse_v3, *, retry_busy: bool = False) -> Optional[Tuple[int, bool]]:
         """Read power once per poll; V7 Pro may retry boundedly only on explicit M HUB 0xFF busy frames."""
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
             if dev.write(make_v3_request()) != V3_REPORT_LEN:
