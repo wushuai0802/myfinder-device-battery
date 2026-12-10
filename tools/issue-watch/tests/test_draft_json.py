@@ -97,6 +97,26 @@ class ValidationTests(unittest.TestCase):
         issue["comments"][0]["body"] = "edited without updatedAt"
         self.assertNotEqual(before, helper.compact(helper.source(issue)))
 
+    def test_markdown_destination_rejects_nonstandard_port_and_inspect_guards(self):
+        import tempfile
+        from unittest.mock import patch
+        for bad_link in (
+            "[link](https://github.com:8443/wushuai0802/myfinder-device-battery)",
+            "<a href='https://github.com:8443/x'>x</a>",
+            "[link](https://github.com:notaport/x)",
+        ):
+            candidate = dict(self.result, reply=helper.MARKER + "\n请查看 " + bad_link)
+            with self.assertRaises(ValueError):
+                helper.validate(candidate)
+        with tempfile.TemporaryDirectory() as folder:
+            draft = Path(folder) / "draft.md"
+            draft.write_text("no footer here", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "missing draft digest footer"):
+                helper.inspect(draft, {"fileSha256": helper.digest(b"no footer here"), "sha256": "0" * 64})
+            with patch.object(helper, "_is_link_or_junction", return_value=True):
+                with self.assertRaisesRegex(ValueError, "linked path"):
+                    helper.inspect(draft, {"fileSha256": "0" * 64, "sha256": "0" * 64})
+
 
 if __name__ == "__main__":
     unittest.main()

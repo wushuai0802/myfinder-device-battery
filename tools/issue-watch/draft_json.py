@@ -32,8 +32,30 @@ def loads(text):
     return json.loads(text, object_pairs_hook=unique, parse_constant=invalid_constant)
 
 
+MAX_READ_BYTES = 8 * 1024 * 1024
+MAX_DRAFT_BYTES = 2 * 1024 * 1024
+
+
+def _is_link_or_junction(path):
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(is_junction and is_junction())
+
+
+def _read_bounded_bytes(path, limit):
+    target = Path(path)
+    if _is_link_or_junction(target):
+        raise ValueError("linked path is not allowed")
+    with target.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("input file exceeds size limit")
+    return data
+
+
 def read(path):
-    return loads(Path(path).read_text(encoding="utf-8-sig"))
+    return loads(_read_bounded_bytes(path, MAX_READ_BYTES).decode("utf-8-sig"))
 
 
 def compact(value):
@@ -54,6 +76,18 @@ def string(value, maximum):
         raise ValueError("invalid string or length")
     if any(ord(c) < 32 and c not in "\r\n\t" for c in value):
         raise ValueError("control character")
+
+
+def _is_approved_github_url(parsed):
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return (parsed.scheme.lower() in ("http", "https")
+            and parsed.hostname == "github.com"
+            and not parsed.username
+            and not parsed.password
+            and port in (None, 80, 443))
 
 
 def validate(value):
@@ -77,7 +111,7 @@ def validate(value):
             r"[^\s<>\[\]{}\"']*", rendered):
         target = match.group(0).rstrip(".,;!?)，。；！）")
         parsed = urlsplit(target)
-        if parsed.scheme.lower() not in ("http", "https") or parsed.hostname != "github.com" or parsed.username or parsed.port not in (None, 80, 443):
+        if not _is_approved_github_url(parsed):
             raise ValueError("non-GitHub URL")
     for match in re.finditer(r"(?i)(?<!:)//([^\s/<>\"')]+)|\bwww\.([^\s/<>\"')]+)", rendered):
         if (match.group(1) or "www." + match.group(2)).lower() != "github.com":
@@ -88,7 +122,7 @@ def validate(value):
     destinations += re.findall(r"(?i)(?:href|src)\s*=\s*[\"']?([^\s\"'>]+)", rendered)
     for target in destinations:
         parsed = urlsplit(target.strip("<>"))
-        if parsed.scheme.lower() not in ("http", "https") or parsed.hostname != "github.com":
+        if not _is_approved_github_url(parsed):
             raise ValueError("unapproved link destination")
     if type(value["questions"]) is not list:
         raise ValueError("questions must be an array")
@@ -188,10 +222,14 @@ def render(issue, result):
 
 
 def inspect(path, expected):
-    raw = Path(path).read_bytes()
+    if not isinstance(expected, dict) or not isinstance(expected.get("fileSha256"), str) or not isinstance(expected.get("sha256"), str):
+        raise ValueError("invalid expected draft metadata")
+    raw = _read_bounded_bytes(path, MAX_DRAFT_BYTES)
     if digest(raw) != expected["fileSha256"]:
         raise ValueError("draft was changed; refusing approval")
     text = raw.decode("utf-8")
+    if "\nSHA-256: " not in text:
+        raise ValueError("missing draft digest footer")
     payload, footer = text.rsplit("\nSHA-256: ", 1)
     sha = digest(payload.encode("utf-8"))
     if footer != sha + "\n" or sha != expected["sha256"]:
