@@ -113,7 +113,7 @@ class FakeReadOnlyHid:
 def fixture(frames=(), inventory=None, **kwargs):
     bus = FakeReadOnlyHid(frames, **kwargs)
     infos = [entry()] if inventory is None else inventory
-    with patch.object(S, "hid", bus), \
+    with patch.object(S.hid, "device", bus.device), \
             patch.object(S.hidlist, "enumerate", return_value=infos), \
             patch.object(S, "time", SimpleNamespace(monotonic=lambda: bus.now)):
         yield bus

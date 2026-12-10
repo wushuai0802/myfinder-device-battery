@@ -86,6 +86,8 @@ namespace AtkBattery {
     internal static class UpdateJson {
         internal static T Read<T>(byte[] value,bool dictionary=false){int start=value.Length>=3&&value[0]==0xEF&&value[1]==0xBB&&value[2]==0xBF?3:0;using(var stream=new MemoryStream(value,start,value.Length-start,false))return (T)new DataContractJsonSerializer(typeof(T),new DataContractJsonSerializerSettings {UseSimpleDictionaryFormat=dictionary}).ReadObject(stream);}
         internal static byte[] ReadBytes(string path,int limit){
+            if(limit<0)throw new ArgumentOutOfRangeException("limit");
+            UpdatePaths.NoLinks(path);
             using(var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))using(var output=new MemoryStream()){
                 if(input.Length>limit)throw new InvalidDataException("Update metadata exceeds its limit.");byte[] buffer=new byte[8192];int count;
                 while((count=input.Read(buffer,0,buffer.Length))!=0){if(output.Length+count>limit)throw new InvalidDataException("Update metadata exceeds its limit.");output.Write(buffer,0,count);}return output.ToArray();
@@ -117,7 +119,11 @@ namespace AtkBattery {
     internal static class UpdatePaths {
         internal static void NoLinks(string path){
             for(string part=Path.GetFullPath(path);!String.IsNullOrEmpty(part);part=Path.GetDirectoryName(part)){
-                if((Directory.Exists(part)||File.Exists(part))&&(File.GetAttributes(part)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Linked update paths are not supported.");
+                FileAttributes attributes;
+                try{attributes=File.GetAttributes(part);}
+                catch(FileNotFoundException){continue;}
+                catch(DirectoryNotFoundException){continue;}
+                if((attributes&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Linked update paths are not supported.");
             }
         }
         internal static string Resolve(string root,string relative){
@@ -195,7 +201,11 @@ namespace AtkBattery {
                     }
                 }
                 ValidateDirectory(directory,version,token);
-            }catch{UpdatePaths.DeleteTree(directory);throw;}
+            }catch{
+                try{UpdatePaths.DeleteTree(directory);}
+                catch(Exception cleanupError){SafeDiagnostic.Transition("update_validation","cleanup_extract:"+cleanupError.GetType().Name);}
+                throw;
+            }
         }
         internal static void ValidateDirectory(string directory,string version,CancellationToken token){
             var release=UpdateJson.ReadFile<UpdateReleaseIdentity>(UpdatePaths.Resolve(directory,"release.json"),65536);
@@ -236,13 +246,15 @@ namespace AtkBattery {
         }
         static bool HasReparseAncestor(string fullPath) {
             string root=(Path.GetPathRoot(fullPath)??"").TrimEnd('\\','/');
-            string cursor=fullPath.TrimEnd('\\','/');
-            while(!String.IsNullOrEmpty(cursor)) {
-                if(String.Equals(cursor,root,StringComparison.OrdinalIgnoreCase))break;
-                if((Directory.Exists(cursor)||File.Exists(cursor))&&(File.GetAttributes(cursor)&FileAttributes.ReparsePoint)!=0)return true;
+            for(string cursor=fullPath.TrimEnd('\\','/');!String.IsNullOrEmpty(cursor)&&!String.Equals(cursor,root,StringComparison.OrdinalIgnoreCase);) {
                 string parent=Path.GetDirectoryName(cursor);
-                if(String.IsNullOrEmpty(parent)||String.Equals(parent,cursor,StringComparison.OrdinalIgnoreCase))break;
-                cursor=parent.TrimEnd('\\','/');
+                string next=String.IsNullOrEmpty(parent)||String.Equals(parent,cursor,StringComparison.OrdinalIgnoreCase)?null:parent.TrimEnd('\\','/');
+                FileAttributes attributes;
+                try { attributes=File.GetAttributes(cursor); }
+                catch(FileNotFoundException) { cursor=next; continue; }
+                catch(DirectoryNotFoundException) { cursor=next; continue; }
+                if((attributes&FileAttributes.ReparsePoint)!=0)return true;
+                cursor=next;
             }
             return false;
         }

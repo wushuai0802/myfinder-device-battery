@@ -65,15 +65,15 @@ def answer(reply, request=None):
 
 class SteelSeriesTestCase(unittest.TestCase):
     def setUp(self):
-        self._saved = (S.hid, S.hidlist, S.TIMEOUT)
+        self._saved = (S.hid.device, S.hidlist, S.TIMEOUT)
         S.TIMEOUT = 0.05
 
     def tearDown(self):
-        S.hid, S.hidlist, S.TIMEOUT = self._saved
+        S.hid.device, S.hidlist, S.TIMEOUT = self._saved
 
     def use(self, entries, paths):
         self.bus = FakeBus(paths)
-        S.hid = types.SimpleNamespace(device=self.bus.device_class())
+        S.hid.device = self.bus.device_class()
         S.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return self.bus
 

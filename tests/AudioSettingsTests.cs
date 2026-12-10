@@ -259,6 +259,39 @@ static class AudioSettingsTests {
             Check(historyRestored.Record("dev-history-guard",79,false,historyNow.AddMinutes(-20))&&historyRestored.Record("dev-history-guard",78,false,historyNow),"history Clear resets series and pendingSessionStart cleanly");
             var clearedSnap=historyRestored.Snapshot("dev-history-guard",historyNow);
             Check(clearedSnap.Count==2&&clearedSnap[0].IsSegmentStart&&!clearedSnap[1].IsSegmentStart,"post-Clear continuous samples keep expected segment boundaries");
+
+            // GlobalHotkeys strict F-key parsing & post-Dispose registration guard
+            ParsedHotkey parsedKey;
+            Check(!GlobalHotkeySpec.TryParse("F 1",out parsedKey),"whitespace-padded function key F 1 is rejected");
+            Check(!GlobalHotkeySpec.TryParse("Ctrl+F 2",out parsedKey),"whitespace-padded function key Ctrl+F 2 is rejected");
+            Check(!GlobalHotkeySpec.TryParse("F\t3",out parsedKey),"tab-padded function key F\\t3 is rejected");
+            Check(!GlobalHotkeySpec.TryParse("Ctrl+F+1",out parsedKey),"signed function key Ctrl+F+1 is rejected");
+            Check(GlobalHotkeySpec.TryParse("Ctrl+Alt+F9",out parsedKey)&&parsedKey.Canonical=="Ctrl+Alt+F9","valid function key Ctrl+Alt+F9 parses cleanly");
+            Check(GlobalHotkeySpec.TryParse("Ctrl+Num+",out parsedKey)&&parsedKey.Canonical=="Ctrl+Num+","trailing plus token Ctrl+Num+ still parses cleanly");
+
+            int registerCalls=0;
+            int unregisterCalls=0;
+            var prevReg=GlobalHotkeyManager.RegisterOverride;
+            var prevUnreg=GlobalHotkeyManager.UnregisterOverride;
+            try{
+                GlobalHotkeyManager.RegisterOverride=delegate(IntPtr h,int id,uint mods,uint vk){registerCalls++;return true;};
+                GlobalHotkeyManager.UnregisterOverride=delegate(IntPtr h,int id){unregisterCalls++;return true;};
+                var hotkeys=new GlobalHotkeyManager();
+                var hkSettings=new AudioHotkeySettings {ToggleOutput="Ctrl+Alt+F9"};
+                hotkeys.Apply(new IntPtr(1234),hkSettings);
+                Check(registerCalls==1&&hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"active GlobalHotkeyManager registers configured hotkey");
+                hotkeys.SetSuspended(true);
+                Check(unregisterCalls==1&&!hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"SetSuspended(true) unregisters active hotkey");
+                hotkeys.Dispose();
+                hotkeys.SetSuspended(false);
+                hotkeys.Apply(new IntPtr(1234),hkSettings);
+                Check(registerCalls==1&&!hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"disposed GlobalHotkeyManager ignores SetSuspended(false) and Apply without re-registering");
+                hotkeys.Dispose();
+                Check(unregisterCalls==1,"Dispose is idempotent");
+            }finally{
+                GlobalHotkeyManager.RegisterOverride=prevReg;
+                GlobalHotkeyManager.UnregisterOverride=prevUnreg;
+            }
             Console.WriteLine("PASS "+passed+" audio/settings tests; no audio endpoint opened or changed");
             return 0;
         } catch(Exception error){Console.Error.WriteLine(error.ToString());return 1;}

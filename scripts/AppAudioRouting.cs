@@ -72,6 +72,15 @@ namespace AtkBattery {
             return policy;
         }
 
+        static void ReleaseComObjectSafe(object obj) {
+            if (obj == null) return;
+            try {
+                if (Marshal.IsComObject(obj)) Marshal.FinalReleaseComObject(obj);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("app_audio_routing", "release_error:" + ex.GetType().Name);
+            }
+        }
+
         bool Activate() {
             IntPtr hClass = IntPtr.Zero;
             try {
@@ -81,16 +90,24 @@ namespace AtkBattery {
                 Guid iid21 = typeof(IAudioPolicyConfig21H2).GUID;
                 object obj;
                 if (RoGetActivationFactory(hClass, ref iid21, out obj) >= 0 && obj != null) {
-                    comFactory = obj;
-                    factory21H2 = obj as IAudioPolicyConfig21H2;
-                    if (factory21H2 != null) return true;
+                    var typed = obj as IAudioPolicyConfig21H2;
+                    if (typed != null) {
+                        comFactory = obj;
+                        factory21H2 = typed;
+                        return true;
+                    }
+                    ReleaseComObjectSafe(obj);
                 }
 
                 Guid iidDown = typeof(IAudioPolicyConfigDownlevel).GUID;
                 if (RoGetActivationFactory(hClass, ref iidDown, out obj) >= 0 && obj != null) {
-                    comFactory = obj;
-                    factoryDownlevel = obj as IAudioPolicyConfigDownlevel;
-                    if (factoryDownlevel != null) return true;
+                    var typed = obj as IAudioPolicyConfigDownlevel;
+                    if (typed != null) {
+                        comFactory = obj;
+                        factoryDownlevel = typed;
+                        return true;
+                    }
+                    ReleaseComObjectSafe(obj);
                 }
                 return false;
             } catch (Exception ex) {
@@ -119,7 +136,7 @@ namespace AtkBattery {
                 if (hr < 0 || hResult == IntPtr.Zero) return false;
                 uint length;
                 IntPtr buffer = WindowsGetStringRawBuffer(hResult, out length);
-                if (buffer == IntPtr.Zero || length == 0) return false;
+                if (buffer == IntPtr.Zero || length == 0 || length > 4096) return false;
                 string raw = Marshal.PtrToStringUni(buffer, (int)length);
                 endpointId = UnpackRenderEndpointToken(raw);
                 return !String.IsNullOrEmpty(endpointId);
@@ -224,11 +241,7 @@ namespace AtkBattery {
             factory21H2 = null;
             factoryDownlevel = null;
             if (comFactory != null) {
-                try {
-                    if (Marshal.IsComObject(comFactory)) Marshal.FinalReleaseComObject(comFactory);
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("app_audio_routing", "release_error:" + ex.GetType().Name);
-                }
+                ReleaseComObjectSafe(comFactory);
                 comFactory = null;
             }
         }
@@ -236,11 +249,11 @@ namespace AtkBattery {
         // Pure testable static helpers
         internal static string FormatRenderEndpointToken(string endpointId) {
             if (String.IsNullOrWhiteSpace(endpointId)) return "";
+            for (int i = 0; i < endpointId.Length; i++) {
+                if (Char.IsControl(endpointId[i])) return "";
+            }
             string clean = endpointId.Trim();
             if (clean.Length > 512) return "";
-            for (int i = 0; i < clean.Length; i++) {
-                if (Char.IsControl(clean[i])) return "";
-            }
             if (clean.StartsWith(MmDevApiPrefix, StringComparison.OrdinalIgnoreCase)) {
                 return clean;
             }
@@ -249,7 +262,11 @@ namespace AtkBattery {
 
         internal static string UnpackRenderEndpointToken(string rawToken) {
             if (String.IsNullOrWhiteSpace(rawToken)) return "";
+            for (int i = 0; i < rawToken.Length; i++) {
+                if (Char.IsControl(rawToken[i])) return "";
+            }
             string s = rawToken.Trim();
+            if (s.Length > 1024) return "";
             if (s.StartsWith(MmDevApiPrefix, StringComparison.OrdinalIgnoreCase)) {
                 s = s.Substring(MmDevApiPrefix.Length);
             }
@@ -258,26 +275,27 @@ namespace AtkBattery {
             } else if (s.EndsWith(CaptureInterfaceSuffix, StringComparison.OrdinalIgnoreCase)) {
                 s = s.Substring(0, s.Length - CaptureInterfaceSuffix.Length);
             }
-            return s.Trim();
+            string unpacked = s.Trim();
+            return IsValidEndpointId(unpacked) ? unpacked : "";
         }
 
         internal static string NormalizeRouteKey(string key) {
             if (String.IsNullOrWhiteSpace(key)) return null;
+            for (int i = 0; i < key.Length; i++) {
+                if (Char.IsControl(key[i])) return null;
+            }
             string trimmed = key.Trim();
             if (trimmed.Length == 0 || trimmed.Length > 320) return null;
-            for (int i = 0; i < trimmed.Length; i++) {
-                if (Char.IsControl(trimmed[i])) return null;
-            }
             return trimmed.ToLowerInvariant();
         }
 
         internal static bool IsValidEndpointId(string endpointId) {
             if (String.IsNullOrWhiteSpace(endpointId)) return false;
+            for (int i = 0; i < endpointId.Length; i++) {
+                if (Char.IsControl(endpointId[i])) return false;
+            }
             string trimmed = endpointId.Trim();
             if (trimmed.Length == 0 || trimmed.Length > 512) return false;
-            for (int i = 0; i < trimmed.Length; i++) {
-                if (Char.IsControl(trimmed[i])) return false;
-            }
             return true;
         }
 
@@ -303,7 +321,10 @@ namespace AtkBattery {
                 string prefix = name.Substring(0, paren).Trim();
                 if (prefix.Length >= 2 && prefix.Length <= 10) return prefix;
             }
-            return name.Length <= 8 ? name : name.Substring(0, 7).TrimEnd() + "…";
+            if (name.Length <= 8) return name;
+            int take = 7;
+            if (take > 0 && Char.IsHighSurrogate(name[take - 1])) take--;
+            return name.Substring(0, take).TrimEnd() + "…";
         }
 
         internal static AudioDeviceChoice[] ActiveRenderDevices(AudioReading reading) {
@@ -314,7 +335,7 @@ namespace AtkBattery {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < reading.Devices.Length; i++) {
                 var d = reading.Devices[i];
-                if (d == null || d.Flow != 0 || String.IsNullOrWhiteSpace(d.Id)) continue;
+                if (d == null || d.Flow != 0 || !IsValidEndpointId(d.Id)) continue;
                 if (seen.Add(d.Id)) list.Add(d);
             }
             return list.ToArray();
