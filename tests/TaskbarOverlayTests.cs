@@ -1715,9 +1715,27 @@ static class TaskbarOverlayTests {
         Run("Minimal transparent 100% battery zero-clip rendering (#2389)", MinimalTransparent100PercentNoClip2389);
         Run("Autostart theme notify and cold-boot backdrop settle (#2484)", AutostartThemeAndStartupBackdropSettle2484);
         Run("Taskbar left-side dock for centered taskbar & theme cache reset (#2563/#2484)", TaskbarLeftDockForCenteredTaskbar2563);
+        Run("DesktopDisplayWatch trusted Windows flyout image fail-closed check", DisplayWatchFlyoutImageTrust);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
+    }
+
+    static void DisplayWatchFlyoutImageTrust() {
+        Check(DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe", @"C:\Windows\"),
+            "accepts authentic StartMenuExperienceHost under Windows root");
+        Check(DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", @"C:\Windows"),
+            "normalizes Windows root without trailing backslash");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", null),
+            "fails closed when Windows root cannot be resolved");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", "   "),
+            "fails closed when Windows root is whitespace");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\WindowsFake\ShellHost.exe", @"C:\Windows"),
+            "rejects prefix-spoofed Windows directory");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Users\Alice\ShellExperienceHost.exe", @"C:\Windows\"),
+            "rejects untrusted user-path executable with flyout filename");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\notepad.exe", @"C:\Windows\"),
+            "rejects non-flyout Windows executables");
     }
 }

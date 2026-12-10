@@ -40,9 +40,10 @@ namespace AtkBattery {
         internal static AudioReading SessionMute(string endpoint,string sessionKey,bool mute){return shared.Query(new AudioCommand {Operation="session-mute",Endpoint=endpoint,SessionKey=sessionKey,Mute=mute,IncludeSessions=true});}
         internal static AudioReading SessionRoute(string endpoint,string sessionKey,string targetEndpoint){return shared.Query(new AudioCommand {Operation="session-route",Endpoint=endpoint,SessionKey=sessionKey,TargetEndpoint=targetEndpoint,IncludeSessions=true});}
         internal static AudioReading Execute(AudioCommand command){return shared.Query(command);}
-        internal static void BeginShutdown(){shared.shuttingDown=true;var owned=Interlocked.Exchange(ref shared.job,null);if(owned!=null)owned.Dispose();ThreadPool.QueueUserWorkItem(delegate{shared.StopForShutdown();});}
+        internal static void BeginShutdown(){shared.shuttingDown=true;shared.DisposeJob();ThreadPool.QueueUserWorkItem(delegate{shared.StopForShutdown();});}
         internal static void CancelShutdown(){lock(shared.gate){if(!shared.disposed)shared.shuttingDown=false;}}
-        internal static void Shutdown(){shared.disposed=true;var owned=Interlocked.Exchange(ref shared.job,null);if(owned!=null)owned.Dispose();ThreadPool.QueueUserWorkItem(delegate{shared.Dispose();});}
+        internal static void Shutdown(){shared.disposed=true;shared.DisposeJob();ThreadPool.QueueUserWorkItem(delegate{shared.Dispose();});}
+        void DisposeJob(){var owned=Interlocked.Exchange(ref job,null);if(owned!=null)owned.Dispose();}
         void StopForShutdown(){lock(gate){if(shuttingDown)Stop();}}
         internal AudioReading Query(AudioCommand command){
             // Capture before waiting for the broker lock or starting its process.
@@ -56,21 +57,21 @@ namespace AtkBattery {
             if(disposed||shuttingDown||isSystemShuttingDown())return Unknown("音频组件已退出。",false);
             try{
                 if(quarantined&&!Stop())return Unknown("上次音频进程仍未退出，控制继续停用。",true);
-                if(process!=null&&process.HasExited){DisposeInputWriter();process.Dispose();process=null;if(job!=null){job.Dispose();job=null;}}
+                if(process!=null&&process.HasExited){DisposeInputWriter();process.Dispose();process=null;DisposeJob();}
                 if(process==null){
                     var info=new ProcessStartInfo(executable,"--audio-broker") {UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8};
-                    process=Process.Start(info);process.ErrorDataReceived+=delegate{};process.BeginErrorReadLine();
+                    process=Process.Start(info);if(process==null)throw new IOException("Audio broker process could not start.");process.ErrorDataReceived+=delegate{};process.BeginErrorReadLine();
                     // ProcessStartInfo in .NET Framework has no StandardInputEncoding and defaults to OEM/ANSI (e.g. CP936 GBK on Chinese Windows).
                     // Wrap BaseStream in UTF-8 without BOM (leaveOpen: true) so non-ASCII SessionKey paths match RunServer's UTF-8 StreamReader.
                     inputWriter=new StreamWriter(process.StandardInput.BaseStream,new UTF8Encoding(false),1024,true) {AutoFlush=true};
                     job=new ChildProcessJob(process);
                 }
                 command.Id=++sequence;inputWriter.WriteLine(Encode(command));
-                var input=process.StandardOutput;var line=Task.Factory.StartNew(delegate{return AppRuntime.ReadLineBounded(input,262144);});
+                var input=process.StandardOutput;var line=Task.Factory.StartNew(delegate{try{return AppRuntime.ReadLineBounded(input,262144);}catch(Exception ex){SafeDiagnostic.Transition("audio_broker","read_line:"+ex.GetType().Name);return null;}});
                 if(!line.Wait(testBudget>0?testBudget:command.Operation=="read"?3500:6000)){bool stopped=Stop();return Unknown(stopped?"音频响应超时，结果未确认；正在重新核对。":"音频操作仍未退出，暂停新的控制请求。",command.Operation!="read");}
                 var response=Decode<AudioResponse>(line.Result);if(response==null||response.Id!=command.Id||response.Reading==null){Stop();return Unknown("音频返回结果无效，正在重新核对。",command.Operation!="read");}
                 return response.Reading;
-            }catch(Exception){Stop();return Unknown("音频组件暂不可用，结果未确认。",command.Operation!="read");}
+            }catch(Exception ex){SafeDiagnostic.Transition("audio_broker","query:"+ex.GetType().Name);Stop();return Unknown("音频组件暂不可用，结果未确认。",command.Operation!="read");}
         }}
         static AudioReading Unknown(string message,bool outcome){return new AudioReading {Error=message,OutcomeUnknown=outcome,OperationSucceeded=false,TimestampUtc=DateTime.UtcNow};}
         void DisposeInputWriter(){
@@ -79,14 +80,18 @@ namespace AtkBattery {
             inputWriter=null;
         }
         bool Stop(){
-            if(job!=null){job.Dispose();job=null;}
+            DisposeJob();
             if(process==null){DisposeInputWriter();quarantined=false;return true;}
-            try{if(!process.HasExited)process.Kill();if(!process.WaitForExit(2500)){DisposeInputWriter();quarantined=true;return false;}}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_broker","kill:"+ex.GetType().Name);}catch(System.ComponentModel.Win32Exception){DisposeInputWriter();quarantined=true;return false;}
+            try{if(!process.HasExited)process.Kill();if(!process.WaitForExit(2500)){DisposeInputWriter();quarantined=true;return false;}}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_broker","kill:"+ex.GetType().Name);}catch(System.ComponentModel.Win32Exception ex){SafeDiagnostic.Transition("audio_broker","kill:"+ex.GetType().Name);DisposeInputWriter();quarantined=true;return false;}
             DisposeInputWriter();
             process.Dispose();process=null;quarantined=false;return true;
         }
         internal static string Encode<T>(T value){using(var output=new MemoryStream()){new DataContractJsonSerializer(typeof(T)).WriteObject(output,value);return Encoding.UTF8.GetString(output.ToArray());}}
-        internal static T Decode<T>(string text){if(String.IsNullOrEmpty(text)||text.Length>262144)return default(T);using(var input=new MemoryStream(Encoding.UTF8.GetBytes(text)))return (T)new DataContractJsonSerializer(typeof(T)).ReadObject(input);}
+        internal static T Decode<T>(string text){
+            if(String.IsNullOrEmpty(text)||text.Length>262144)return default(T);
+            try{using(var input=new MemoryStream(Encoding.UTF8.GetBytes(text)))return (T)new DataContractJsonSerializer(typeof(T)).ReadObject(input);}
+            catch(Exception ex){SafeDiagnostic.Transition("audio_broker","decode:"+ex.GetType().Name);return default(T);}
+        }
         internal static void RunServer(){
             using(var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8))using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)) {AutoFlush=true}){
                 string line;while((line=AppRuntime.ReadLineBounded(input,131072))!=null){
@@ -103,7 +108,7 @@ namespace AtkBattery {
                         else if(command.Operation=="session-mute")result=AudioControl.SetAppSessionMute(command.Endpoint,command.SessionKey,command.Mute);
                         else if(command.Operation=="session-route")result=AudioControl.SetAppSessionOutput(command.Endpoint,command.SessionKey,command.TargetEndpoint);
                         else result=Unknown("无效的音频请求。",false);
-                    }catch(Exception){result=Unknown("音频请求失败。",command.Operation!="read");}
+                    }catch(Exception ex){SafeDiagnostic.Transition("audio_broker","server:"+ex.GetType().Name);result=Unknown("音频请求失败。",command.Operation!="read");}
                     output.WriteLine(Encode(new AudioResponse {Id=command.Id,Reading=result}));
                 }
             }

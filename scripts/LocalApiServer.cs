@@ -56,11 +56,17 @@ namespace AtkBatteryTray {
 
             internal bool TryTake(int waitMs, out string payload) {
                 payload = null;
-                if (!signal.Wait(waitMs)) return false;
+                try {
+                    if (!signal.Wait(waitMs)) return false;
+                } catch (ObjectDisposedException) {
+                    return false;
+                }
                 lock (gate) {
                     if (closed) return false;
                     if (queue.Count > 0) payload = queue.Dequeue();
-                    if (queue.Count == 0) signal.Reset();
+                    if (queue.Count == 0) {
+                        try { signal.Reset(); } catch (ObjectDisposedException) { return false; }
+                    }
                     return payload != null;
                 }
             }
@@ -144,7 +150,7 @@ namespace AtkBatteryTray {
                 if (!running || sseClients.Count == 0) return;
                 targets = new List<SseClient>(sseClients);
             }
-            string frame = "event: snapshot\ndata: " + snapshotJson + "\n\n";
+            string frame = FormatSseFrame("snapshot", snapshotJson);
             for (int i = 0; i < targets.Count; i++) targets[i].Enqueue(frame);
         }
 
@@ -155,8 +161,25 @@ namespace AtkBatteryTray {
                 if (!running || sseClients.Count == 0) return;
                 targets = new List<SseClient>(sseClients);
             }
-            string frame = "event: micro_event\ndata: " + eventJson + "\n\n";
+            string frame = FormatSseFrame("micro_event", eventJson);
             for (int i = 0; i < targets.Count; i++) targets[i].Enqueue(frame);
+        }
+
+        internal static string FormatSseFrame(string eventName, string payload) {
+            string safeEvent = SanitizeSseLine(eventName);
+            string safeData = SanitizeSseLine(payload);
+            return "event: " + safeEvent + "\ndata: " + safeData + "\n\n";
+        }
+
+        static string SanitizeSseLine(string value) {
+            if (String.IsNullOrEmpty(value)) return "";
+            if (value.IndexOf('\r') < 0 && value.IndexOf('\n') < 0) return value;
+            var sb = new StringBuilder(value.Length);
+            for (int i = 0; i < value.Length; i++) {
+                char c = value[i];
+                sb.Append((c == '\r' || c == '\n') ? ' ' : c);
+            }
+            return sb.ToString();
         }
 
         internal void Stop() {
@@ -202,11 +225,11 @@ namespace AtkBatteryTray {
         }
 
         internal static void WriteProtectedSessionFile(string path, int port, string token) {
-            UpdatePaths.NoLinks(path);
-            string dir = Path.GetDirectoryName(path);
+            string fullPath = Path.GetFullPath(path);
+            UpdatePaths.NoLinks(fullPath);
+            string dir = Path.GetDirectoryName(fullPath);
             if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            UpdatePaths.NoLinks(path);
-            TryDeleteSessionFile(path);
+            UpdatePaths.NoLinks(fullPath);
 
             var security = new FileSecurity();
             security.SetAccessRuleProtection(true, false);
@@ -225,15 +248,30 @@ namespace AtkBatteryTray {
                 + "}";
             byte[] data = Utf8NoBom.GetBytes(json);
 
-            // Create atomically with restricted ACL BEFORE writing any secret bytes.
-            using (var fs = File.Create(path, 4096, FileOptions.None, security)) {
-                fs.Write(data, 0, data.Length);
-                fs.Flush();
+            // Create a unique staging file with restricted ACL BEFORE writing any secret bytes,
+            // then atomically swap into place so concurrent readers never observe missing or partial JSON.
+            string temp = Path.Combine(dir ?? "", ".api-session-" + Guid.NewGuid().ToString("N") + ".tmp");
+            try {
+                using (var fs = File.Create(temp, 4096, FileOptions.None, security)) {
+                    fs.Write(data, 0, data.Length);
+                    fs.Flush(true);
+                }
+                UpdatePaths.NoLinks(fullPath);
+                AtomicText.ReplaceFile(temp, fullPath);
+            } finally {
+                try { if (File.Exists(temp)) File.Delete(temp); }
+                catch (IOException ex) { SafeDiagnostic.Transition("local_api", "cleanup_session_tmp:" + ex.GetType().Name); }
+                catch (UnauthorizedAccessException ex) { SafeDiagnostic.Transition("local_api", "cleanup_session_tmp:" + ex.GetType().Name); }
             }
         }
 
         static void TryDeleteSessionFile(string path) {
-            try { if (!String.IsNullOrEmpty(path) && File.Exists(path)) File.Delete(path); }
+            try {
+                if (String.IsNullOrEmpty(path) || !File.Exists(path)) return;
+                FileAttributes attrs = File.GetAttributes(path);
+                if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return;
+                File.Delete(path);
+            }
             catch (IOException ex) { SafeDiagnostic.Transition("local_api", "remove_session:" + ex.GetType().Name); }
             catch (UnauthorizedAccessException ex) { SafeDiagnostic.Transition("local_api", "remove_session:" + ex.GetType().Name); }
         }
@@ -390,7 +428,7 @@ namespace AtkBatteryTray {
                     "Connection: keep-alive\r\n" +
                     "X-Content-Type-Options: nosniff\r\n\r\n");
                 stream.Write(headerBytes, 0, headerBytes.Length);
-                byte[] first = Utf8NoBom.GetBytes("event: snapshot\ndata: " + initial + "\n\n");
+                byte[] first = Utf8NoBom.GetBytes(FormatSseFrame("snapshot", initial));
                 stream.Write(first, 0, first.Length);
                 stream.Flush();
 
@@ -648,16 +686,21 @@ namespace AtkBatteryTray {
                 return;
             }
             StopServer();
+            LocalApiServer next = null;
             try {
-                var next = new LocalApiServer(sessionFilePath);
+                next = new LocalApiServer(sessionFilePath);
                 string snap, devs, visualPrefs;
                 BuildSanitizedSnapshot(out snap, out devs, out visualPrefs, null);
                 next.UpdateSnapshot(snap, devs, visualPrefs);
                 next.Start(cfg.Port);
                 server = next;
+                next = null;
                 startedPort = cfg.Port;
                 lastError = null;
             } catch (Exception ex) {
+                if (next != null) {
+                    try { next.Dispose(); } catch (Exception disposeEx) { SafeDiagnostic.Transition("local_api", "apply_dispose:" + disposeEx.GetType().Name); }
+                }
                 lastError = ex.Message;
             }
         }

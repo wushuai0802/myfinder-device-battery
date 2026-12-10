@@ -89,7 +89,7 @@ class LogitechProX3Tests(unittest.TestCase):
         # Prepend empty drain read for initial queue flush
         fake = _FakeHidDev(reads=[b""] + replies)
         prov = logitech_centurion.LogitechCenturionProvider()
-        with mock.patch.object(logitech_centurion, "hid", SimpleNamespace(device=lambda: fake)), \
+        with mock.patch.object(logitech_centurion.hid, "device", return_value=fake), \
                 mock.patch.object(logitech_centurion.hidlist, "enumerate", return_value=[self._entry()]):
             statuses = prov.poll()
         self.assertEqual(len(statuses), 1)
@@ -119,7 +119,7 @@ class LogitechProX3Tests(unittest.TestCase):
             self._entry(physical_id="collection:abc"),
         ]
         for entry in bad_entries:
-            with mock.patch.object(logitech_centurion, "hid", SimpleNamespace(device=lambda: fake)), \
+            with mock.patch.object(logitech_centurion.hid, "device", return_value=fake), \
                     mock.patch.object(logitech_centurion.hidlist, "enumerate", return_value=[entry]):
                 self.assertEqual(prov.poll(), [])
         self.assertEqual(fake.opened, [])
@@ -299,7 +299,7 @@ class AulaSc680PassiveTests(unittest.TestCase):
                     bytes([0x03, 0x10, 0x40, 0x01, 0x63]),  # 99% normal telemetry
                 ])
                 prov = fa6x_passive.Fa6xPassiveProvider()
-                with mock.patch.object(fa6x_passive, "hid", SimpleNamespace(device=lambda: fake)), \
+                with mock.patch.object(fa6x_passive.hid, "device", return_value=fake), \
                         mock.patch.object(fa6x_passive.hidlist, "enumerate", return_value=self._sc680_inventory(unnumbered=unnumbered)):
                     statuses = prov.poll()
                 self.assertEqual(len(statuses), 1)

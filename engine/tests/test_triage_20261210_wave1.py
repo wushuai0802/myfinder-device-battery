@@ -199,7 +199,7 @@ class Triage20261210Wave1Tests(unittest.TestCase):
         bus = _FakeRazerBus({mi03["path"]: {0x80: 0xCC, 0x84: 0}})
         prov = R.RazerProvider()
         prov._read_dpi_enabled = False
-        with patch.object(R, "hid", types.SimpleNamespace(device=bus.device_class())), \
+        with patch.object(R.hid, "device", bus.device_class()), \
              patch.object(R.hidlist, "enumerate", return_value=[mi04, mi03]), \
              patch.object(R.time, "sleep", lambda _s: None):
             out = prov.poll()
@@ -212,7 +212,7 @@ class Triage20261210Wave1Tests(unittest.TestCase):
         # When only MI_04 FF13:0001 (62B) exists without MI_03, no fabricated reading is returned
         fail_bus = _FakeRazerBus({})
         prov2 = R.RazerProvider()
-        with patch.object(R, "hid", types.SimpleNamespace(device=fail_bus.device_class())), \
+        with patch.object(R.hid, "device", fail_bus.device_class()), \
              patch.object(R.hidlist, "enumerate", return_value=[mi04]), \
              patch.object(R.time, "sleep", lambda _s: None):
             self.assertEqual(prov2.poll(), [])

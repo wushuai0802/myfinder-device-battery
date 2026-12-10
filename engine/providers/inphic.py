@@ -30,6 +30,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+import hid_guard
 from providers import hidlist
 from providers.base import DeviceStatus, Provider
 
@@ -337,7 +338,7 @@ class InphicProvider(Provider):
                     entry = None
                 try:
                     if entry is None:
-                        dev = hid.device()
+                        dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                         try:
                             dev.open_path(info["path"])
                         except (OSError, ValueError):

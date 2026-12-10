@@ -209,7 +209,7 @@ def _read_one(
             if percent is not None:
                 return percent
         return None
-    except Exception:
+    except (OSError, ValueError, RuntimeError, TypeError, AttributeError):
         return None
     finally:
         if reader is not None:

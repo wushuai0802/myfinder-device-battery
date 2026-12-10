@@ -24,6 +24,9 @@ namespace AtkBatteryTray {
     // and engine/families/builtin/*.json so mainland users can search supported models
     // and VID:PIDs instantaneously without visiting GitHub.
     internal static class CompatibilityCatalog {
+        const int MaxCatalogFileBytes = 4 * 1024 * 1024;
+        const int MaxFamilyFileBytes = 256 * 1024;
+        const int MaxSourcePreviewBytes = 1024 * 1024;
         static readonly object Gate = new object();
         static readonly Regex VidPidRegex = new Regex(@"\b([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})\b", RegexOptions.Compiled);
         static readonly Regex HexPairRegex = new Regex(@"\(\s*0x([0-9A-Fa-f]{4})\s*,\s*0x([0-9A-Fa-f]{4})\s*\)", RegexOptions.Compiled);
@@ -71,6 +74,7 @@ namespace AtkBatteryTray {
             [DataMember(Name = "vendorId")] public string VendorId;
             [DataMember(Name = "productId")] public string ProductId;
             [DataMember(Name = "name")] public string Name;
+            [DataMember(Name = "productString")] public string ProductString;
         }
 
         [DataContract]
@@ -79,7 +83,9 @@ namespace AtkBatteryTray {
             [DataMember(Name = "name")] public string Name;
             [DataMember(Name = "kind")] public string Kind;
             [DataMember(Name = "verification")] public string Verification;
+            [DataMember(Name = "verificationLevel")] public string VerificationLevel;
             [DataMember(Name = "matches")] public RawFamilyMatch[] Matches;
+            [DataMember(Name = "devices")] public RawFamilyMatch[] Devices;
         }
 
         internal static int ReaderCount {
@@ -254,6 +260,49 @@ namespace AtkBatteryTray {
             return null;
         }
 
+        static byte[] ReadBoundedBytes(string path, int maxBytes) {
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+            FileAttributes attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.Directory) != 0 || (attrs & FileAttributes.ReparsePoint) != 0) return null;
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > maxBytes) return null;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var ms = new MemoryStream((int)Math.Min(info.Length, maxBytes))) {
+                var buf = new byte[8192];
+                int total = 0;
+                int read;
+                while ((read = fs.Read(buf, 0, Math.Min(buf.Length, maxBytes + 1 - total))) > 0) {
+                    total += read;
+                    if (total > maxBytes) return null;
+                    ms.Write(buf, 0, read);
+                }
+                return total > 0 ? ms.ToArray() : null;
+            }
+        }
+
+        static bool IsPathWithinRoot(string rootDir, string candidatePath) {
+            try {
+                string fullRoot = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                string fullCandidate = Path.GetFullPath(candidatePath);
+                return fullCandidate.StartsWith(fullRoot, StringComparison.OrdinalIgnoreCase);
+            } catch (Exception) {
+                return false;
+            }
+        }
+
+        static void AppendFamilyMatches(RawFamilyMatch[] rows, HashSet<string> vpSet, List<string> vpList, StringBuilder modelNames) {
+            if (rows == null) return;
+            for (int m = 0; m < rows.Length; m++) {
+                var match = rows[m];
+                if (match == null) continue;
+                string v = NormalizeHex4(match.Vid ?? match.VendorId);
+                string p = NormalizeHex4(match.Pid ?? match.ProductId);
+                if (v != null && p != null && vpSet.Add(v + ":" + p)) vpList.Add(v + ":" + p);
+                if (!String.IsNullOrWhiteSpace(match.Name)) modelNames.Append(' ').Append(match.Name);
+                if (!String.IsNullOrWhiteSpace(match.ProductString)) modelNames.Append(' ').Append(match.ProductString);
+            }
+        }
+
         static void EnsureLoaded() {
             lock (Gate) {
                 if (cachedEntries != null) return;
@@ -264,46 +313,53 @@ namespace AtkBatteryTray {
                 if (engineDir != null) {
                     string compatPath = Path.Combine(engineDir, "compatibility.json");
                     try {
-                        byte[] rawBytes = File.ReadAllBytes(compatPath);
-                        var ser = new DataContractJsonSerializer(typeof(RawCatalogRoot));
-                        using (var ms = new MemoryStream(rawBytes)) {
-                            var root = ser.ReadObject(ms) as RawCatalogRoot;
-                            if (root != null) {
-                                if (root.NativeProfiles != null) {
-                                    for (int i = 0; i < root.NativeProfiles.Length; i++) {
-                                        var np = root.NativeProfiles[i];
-                                        if (np == null) continue;
-                                        string vp = (np.Match != null && !String.IsNullOrEmpty(np.Match.VendorId) && !String.IsNullOrEmpty(np.Match.ProductId))
-                                            ? np.Match.VendorId.ToUpperInvariant() + ":" + np.Match.ProductId.ToUpperInvariant()
-                                            : null;
-                                        string[] vps = vp != null ? new[] { vp } : new string[0];
-                                        entries.Add(BuildEntry(np.Provider ?? np.Id, np.Name, FormatKind(np.Kind), np.VerificationLevel ?? "A", np.Transport ?? "2.4G 接收器", vps, np.Transport));
+                        byte[] rawBytes = ReadBoundedBytes(compatPath, MaxCatalogFileBytes);
+                        if (rawBytes != null) {
+                            int bomOffset = rawBytes.Length >= 3 && rawBytes[0] == 0xEF && rawBytes[1] == 0xBB && rawBytes[2] == 0xBF ? 3 : 0;
+                            var ser = new DataContractJsonSerializer(typeof(RawCatalogRoot));
+                            using (var ms = new MemoryStream(rawBytes, bomOffset, rawBytes.Length - bomOffset, false)) {
+                                var root = ser.ReadObject(ms) as RawCatalogRoot;
+                                if (root != null) {
+                                    if (root.NativeProfiles != null) {
+                                        for (int i = 0; i < root.NativeProfiles.Length; i++) {
+                                            var np = root.NativeProfiles[i];
+                                            if (np == null) continue;
+                                            string vp = (np.Match != null && !String.IsNullOrEmpty(np.Match.VendorId) && !String.IsNullOrEmpty(np.Match.ProductId))
+                                                ? np.Match.VendorId.ToUpperInvariant() + ":" + np.Match.ProductId.ToUpperInvariant()
+                                                : null;
+                                            string[] vps = vp != null ? new[] { vp } : new string[0];
+                                            entries.Add(BuildEntry(np.Provider ?? np.Id, np.Name, FormatKind(np.Kind), np.VerificationLevel ?? "A", np.Transport ?? "2.4G 接收器", vps, np.Transport));
+                                        }
                                     }
-                                }
-                                if (root.Readers != null) {
-                                    readerCount = root.Readers.Length;
-                                    string repoRoot = Path.GetFullPath(Path.Combine(engineDir, ".."));
-                                    for (int i = 0; i < root.Readers.Length; i++) {
-                                        var r = root.Readers[i];
-                                        if (r == null) continue;
-                                        string kindStr = (r.Kinds != null && r.Kinds.Length > 0) ? FormatKind(r.Kinds[0]) : "无线外设";
-                                        string extraSourceText = "";
-                                        if (!String.IsNullOrWhiteSpace(r.Source)) {
-                                            string rel = r.Source.Replace('/', Path.DirectorySeparatorChar);
-                                            string srcPath = Path.Combine(repoRoot, rel);
-                                            if (File.Exists(srcPath)) {
-                                                try {
-                                                    string rawSrc = File.ReadAllText(srcPath, Encoding.UTF8);
-                                                    extraSourceText = rawSrc.Length > 24000 ? rawSrc.Substring(0, 24000) : rawSrc;
-                                                } catch (Exception ex) {
-                                                    SafeDiagnostic.Transition("compat_source", ex.GetType().Name);
+                                    if (root.Readers != null) {
+                                        readerCount = root.Readers.Length;
+                                        string repoRoot = Path.GetFullPath(Path.Combine(engineDir, ".."));
+                                        for (int i = 0; i < root.Readers.Length; i++) {
+                                            var r = root.Readers[i];
+                                            if (r == null) continue;
+                                            string kindStr = (r.Kinds != null && r.Kinds.Length > 0) ? FormatKind(r.Kinds[0]) : "无线外设";
+                                            string extraSourceText = "";
+                                            if (!String.IsNullOrWhiteSpace(r.Source)) {
+                                                string rel = r.Source.Replace('/', Path.DirectorySeparatorChar);
+                                                string srcPath = Path.Combine(repoRoot, rel);
+                                                if (IsPathWithinRoot(repoRoot, srcPath) && File.Exists(srcPath)) {
+                                                    try {
+                                                        byte[] srcBytes = ReadBoundedBytes(srcPath, MaxSourcePreviewBytes);
+                                                        if (srcBytes != null) {
+                                                            int srcOffset = srcBytes.Length >= 3 && srcBytes[0] == 0xEF && srcBytes[1] == 0xBB && srcBytes[2] == 0xBF ? 3 : 0;
+                                                            string rawSrc = Encoding.UTF8.GetString(srcBytes, srcOffset, srcBytes.Length - srcOffset);
+                                                            extraSourceText = rawSrc.Length > 24000 ? rawSrc.Substring(0, 24000) : rawSrc;
+                                                        }
+                                                    } catch (Exception ex) {
+                                                        SafeDiagnostic.Transition("compat_source", ex.GetType().Name);
+                                                    }
                                                 }
                                             }
+                                            string combinedScope = (r.MatchScope ?? "") + "\n" + extraSourceText;
+                                            string[] vps = ExtractVidPids(combinedScope);
+                                            string transport = InferTransport(r.Name, r.MatchScope);
+                                            entries.Add(BuildEntry(r.Provider, r.Name, kindStr, r.VerificationLevel ?? "C", transport, vps, combinedScope));
                                         }
-                                        string combinedScope = (r.MatchScope ?? "") + "\n" + extraSourceText;
-                                        string[] vps = ExtractVidPids(combinedScope);
-                                        string transport = InferTransport(r.Name, r.MatchScope);
-                                        entries.Add(BuildEntry(r.Provider, r.Name, kindStr, r.VerificationLevel ?? "C", transport, vps, combinedScope));
                                     }
                                 }
                             }
@@ -320,33 +376,30 @@ namespace AtkBatteryTray {
                             var famSer = new DataContractJsonSerializer(typeof(RawFamilySpec));
                             for (int i = 0; i < files.Length; i++) {
                                 try {
-                                    byte[] fb = File.ReadAllBytes(files[i]);
-                                    string rawText = Encoding.UTF8.GetString(fb);
-                                    using (var ms = new MemoryStream(fb)) {
+                                    byte[] fb = ReadBoundedBytes(files[i], MaxFamilyFileBytes);
+                                    if (fb == null) continue;
+                                    int bomOffset = fb.Length >= 3 && fb[0] == 0xEF && fb[1] == 0xBB && fb[2] == 0xBF ? 3 : 0;
+                                    string rawText = Encoding.UTF8.GetString(fb, bomOffset, fb.Length - bomOffset);
+                                    using (var ms = new MemoryStream(fb, bomOffset, fb.Length - bomOffset, false)) {
                                         var spec = famSer.ReadObject(ms) as RawFamilySpec;
                                         if (spec == null || String.IsNullOrWhiteSpace(spec.Name)) continue;
                                         familyCount++;
                                         var vpSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                                         var vpList = new List<string>();
                                         var modelNames = new StringBuilder();
-                                        if (spec.Matches != null) {
-                                            for (int m = 0; m < spec.Matches.Length; m++) {
-                                                var match = spec.Matches[m];
-                                                if (match == null) continue;
-                                                string v = NormalizeHex4(match.Vid ?? match.VendorId);
-                                                string p = NormalizeHex4(match.Pid ?? match.ProductId);
-                                                if (v != null && p != null && vpSet.Add(v + ":" + p)) vpList.Add(v + ":" + p);
-                                                if (!String.IsNullOrWhiteSpace(match.Name)) modelNames.Append(' ').Append(match.Name);
-                                            }
-                                        }
+                                        AppendFamilyMatches(spec.Devices, vpSet, vpList, modelNames);
+                                        AppendFamilyMatches(spec.Matches, vpSet, vpList, modelNames);
                                         foreach (string extraVp in ExtractVidPids(rawText)) {
                                             if (vpSet.Add(extraVp)) vpList.Add(extraVp);
                                         }
+                                        string level = !String.IsNullOrWhiteSpace(spec.VerificationLevel)
+                                            ? spec.VerificationLevel.Trim()
+                                            : (!String.IsNullOrWhiteSpace(spec.Verification) ? spec.Verification.Trim() : "C");
                                         entries.Add(BuildEntry(
                                             "family:" + (spec.Id ?? Path.GetFileNameWithoutExtension(files[i])),
                                             spec.Name,
                                             FormatKind(spec.Kind),
-                                            String.IsNullOrEmpty(spec.Verification) ? "C" : spec.Verification,
+                                            level,
                                             InferTransport(spec.Name, rawText),
                                             vpList.ToArray(),
                                             modelNames.ToString()));

@@ -24,6 +24,7 @@ from typing import Dict, List, Optional, Tuple
 
 import hid
 
+import hid_guard
 from . import blackshark, blackshark2020, blackshark_hyperspeed, hidlist, razer_v4
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -297,7 +298,7 @@ def _set_classic_dpi(inventory, target, value, expected_dpi, target_token,
         if len(matches) != 1:
             return result("dpi_target_changed")
         tid = target["tid"]
-        dev = hid.device()
+        dev = hid_guard.open_device("razer", allowed_paths=(matches[0]["path"],), allow_dpi_write=True)
         dev.open_path(matches[0]["path"])
         view, fresh, _ = _capture_dpi(dev, matches[0], tid)
         if view is None:
@@ -502,7 +503,7 @@ class RazerProvider(Provider):
     def _read(self, path: bytes, tid: int) -> Tuple[Optional[int], Optional[int], Optional[bool]]:
         """-> (status, level%, charging)"""
         self._dpi_result = None
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:

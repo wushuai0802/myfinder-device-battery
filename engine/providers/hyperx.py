@@ -26,6 +26,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from rate_gate import ReceiverRateGate
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
@@ -106,7 +107,7 @@ class HyperXProvider(Provider):
         return SHORT_REQUEST_LEN if pid in SHORT_REQUEST_PIDS else DEFAULT_REQUEST_LEN
 
     def _query(self, path: bytes, cmd: int, request_len: int = DEFAULT_REQUEST_LEN) -> Optional[List[int]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:

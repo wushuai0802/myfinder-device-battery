@@ -31,6 +31,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -294,7 +295,7 @@ class PmoKeyboardProvider(Provider):
         started = False
         payload_bytes = report_bytes - 1
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             for _ in range(MAX_DRAIN_READS):
                 if not dev.read(payload_bytes, DRAIN_TIMEOUT_MS):

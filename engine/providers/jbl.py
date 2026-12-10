@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 
 import hid
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -101,10 +102,16 @@ class _Reader:
             self._error = line
 
     def _run(self) -> None:
-        dev = hid.device()
+        dev = None
         try:
+            dev = hid_guard.open_device("jbl", allowed_paths=(self.path,))
             dev.open_path(self.path)
-        except (OSError, IOError) as e:
+        except (OSError, IOError, RuntimeError) as e:
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    pass
             self._note(f"  open: {e}")
             return
         try:
