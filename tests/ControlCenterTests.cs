@@ -2552,6 +2552,242 @@ static class ControlCenterTests {
         for (int i = 0; i < root.Controls.Count; i++) CollectControls(root.Controls[i], pred, acc);
     }
 
+    static void ScrollCardIntoView(Control card) {
+        if (card == null) return;
+        Control cur = card.Parent;
+        while (cur != null) {
+            var sc = cur as ScrollableControl;
+            if (sc != null && sc.AutoScroll) {
+                sc.PerformLayout();
+                sc.AutoScrollPosition = new Point(0, Math.Max(0, sc.VerticalScroll.Maximum));
+                sc.ScrollControlIntoView(card);
+                int y = -sc.AutoScrollPosition.Y;
+                Control p = card;
+                int cardTop = 0;
+                while (p != null && p != sc) {
+                    cardTop += p.Top;
+                    p = p.Parent;
+                }
+                int absTop = cardTop + y;
+                sc.AutoScrollPosition = new Point(0, Math.Max(0, absTop - 12));
+                sc.PerformLayout();
+                return;
+            }
+            cur = cur.Parent;
+        }
+    }
+
+    static string EncodeSupporterBase64Url(byte[] data) {
+        return Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+    }
+
+    static string BuildTestSupporterToken(System.Security.Cryptography.RSACryptoServiceProvider rsa, string nickname, string badge, string tier) {
+        string json = "{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\"" + nickname + "\",\"badge\":\"" + badge + "\",\"tier\":\"" + tier + "\",\"issued\":\"2026-12-10\",\"key_id\":\"primary\"}";
+        byte[] payload = System.Text.Encoding.UTF8.GetBytes(json);
+        byte[] sig = rsa.SignData(payload, System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+        return SupporterBadgeVerifier.TokenPrefix + EncodeSupporterBase64Url(payload) + "." + EncodeSupporterBase64Url(sig);
+    }
+
+    static void SupporterBadgeActivationAndCollectorSkins() {
+        var origPref = DeviceSettings.Current.Clone();
+        var origPub = SupporterBadgeVerifier.PublicKeyOverride;
+        var origExe = SkinPluginLauncher.ExecutableOverride;
+        var origRunning = SkinPluginLauncher.RunningStateOverride;
+        var origUserSkins = SkinPluginLauncher.UserSkinsDirectoryOverride;
+        var origSettingsPath = SkinPluginLauncher.SettingsPathOverride;
+        var origLaunch = SkinPluginLauncher.LaunchActionOverride;
+
+        string mockRoot = Path.Combine(output, "mock-supporter-skins-" + Guid.NewGuid().ToString("N"));
+        string mockSkins = Path.Combine(mockRoot, "skins");
+        string mockUserSkins = Path.Combine(mockRoot, "user-skins");
+        string mockExe = Path.Combine(mockRoot, "MyFinderSkinWidget.exe");
+        string mockSettings = Path.Combine(mockRoot, "settings.json");
+        string shotDir = Path.Combine(output, "ui02-screenshots");
+        Directory.CreateDirectory(mockSkins);
+        Directory.CreateDirectory(shotDir);
+        File.WriteAllText(mockExe, "stub");
+        File.WriteAllText(Path.Combine(mockSkins, "bento-glass.json"), "{\"schema\":1,\"id\":\"bento-glass\",\"name\":\"液态玻璃便当盒\",\"category\":\"card\",\"tag\":\"macOS / Bento\",\"description\":\"2x2 玻璃便当盒圆环卡片\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "supporter-amber-glass.json"), "{\"schema\":1,\"id\":\"supporter-amber-glass\",\"name\":\"鎏金磨砂玻璃\",\"category\":\"card\",\"tag\":\"支持者典藏 · 暖金\",\"description\":\"暖金琥珀磨砂与典藏徽标卡片\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "supporter-aurora-pulse.json"), "{\"schema\":1,\"id\":\"supporter-aurora-pulse\",\"name\":\"极光流光条\",\"category\":\"card\",\"tag\":\"支持者典藏 · 极光\",\"description\":\"翠蓝渐变极光流光与分条仪表\"}");
+        File.WriteAllText(Path.Combine(mockSkins, "glass-minimal.json"), "{\"schema\":1,\"id\":\"glass-minimal\",\"name\":\"极简全透明\",\"category\":\"compact\",\"tag\":\"经典胶囊\",\"description\":\"紧凑单行胶囊\"}");
+
+        string launchedSkin = null;
+        SkinPluginLauncher.ExecutableOverride = delegate { return mockExe; };
+        SkinPluginLauncher.RunningStateOverride = delegate { return false; };
+        SkinPluginLauncher.UserSkinsDirectoryOverride = delegate { return mockUserSkins; };
+        SkinPluginLauncher.SettingsPathOverride = delegate { return mockSettings; };
+        SkinPluginLauncher.LaunchActionOverride = delegate(string exe, string sk) { launchedSkin = sk; };
+
+        try {
+            using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                rsa.PersistKeyInCsp = false;
+                SupporterBadgeVerifier.PublicKeyOverride = rsa.ToXmlString(false);
+                string token = BuildTestSupporterToken(rsa, "胖子赞助友", "star", "founder");
+                string err;
+
+                // Verify SupporterTokenDialog rejects invalid input and accepts signed token with surrounding whitespace
+                using (var dlg = new SupporterTokenDialog(true, "")) {
+                    dlg.Opacity = 0;
+                    dlg.ShowInTaskbar = false;
+                    dlg.Show();
+                    Application.DoEvents();
+                    var input = FindByName(dlg, "SupporterTokenInput") as TextBox;
+                    var status = FindByName(dlg, "SupporterTokenStatus") as Label;
+                    var confirm = FindByName(dlg, "SupporterTokenConfirm");
+                    Check(input != null && status != null && confirm != null, "SupporterTokenDialog exposes Input, Status, and Confirm controls");
+                    input.Text = "invalid-code";
+                    InvokeClick(confirm);
+                    Application.DoEvents();
+                    Check(!dlg.IsDisposed && dlg.DialogResult != DialogResult.OK && status.Visible && status.Text.Contains("MF-SUP1."),
+                        "SupporterTokenDialog stays open and displays validation error for bad code");
+
+                    input.Text = "  " + token.Substring(0, 12) + "\r\n  " + token.Substring(12) + "  ";
+                    Application.DoEvents();
+                    Check(!status.Visible, "editing token clears validation error banner");
+                    InvokeClick(confirm);
+                    Application.DoEvents();
+                    Check(dlg.DialogResult == DialogResult.OK && dlg.NormalizedToken == SupporterBadgeVerifier.NormalizeTokenInput(token),
+                        "SupporterTokenDialog normalizes and confirms valid signed token");
+                }
+
+                // Light theme full flow: hidden collector skins -> activate -> switch badge style -> hide/show rail -> reveal collector skins -> screenshot
+                using (var fLight = new Fixture("graphite", "light")) {
+                    fLight.Owner.ShowControlCenter(ControlCenterPage.DesktopPlugins);
+                    var form = fLight.Owner.ActiveControlCenter;
+                    form.Size = new Size(1060, 740);
+                    Application.DoEvents();
+
+                    var rails = new List<Control>();
+                    CollectControls(form, delegate(Control c) { return c is ControlCenterRail; }, rails);
+                    Check(rails.Count == 1, "ControlCenterForm hosts ControlCenterRail");
+                    var rail = (ControlCenterRail)rails[0];
+
+                    Check(FindByName(form, "SkinGalleryCard_bento-glass") != null, "unactivated DesktopPlugins shows regular built-in skin");
+                    Check(FindByName(form, "SkinGalleryCard_supporter-amber-glass") == null && FindByName(form, "SkinGalleryCard_supporter-aurora-pulse") == null,
+                        "unactivated DesktopPlugins hides collector supporter skins without lock placeholders");
+                    Check(rail.ActiveSupporterBadge == null, "unactivated ControlCenterRail displays no supporter badge");
+
+                    form.SelectPage(ControlCenterPage.Diagnostics);
+                    Application.DoEvents();
+                    Check(FindByName(form, "ActivateSupporterTokenButton") != null && FindByName(form, "SupportSupporterBanner") == null,
+                        "unactivated Diagnostics card shows ActivateSupporterTokenButton and hides SupporterBanner");
+
+                    Check(form.ApplySupporterToken(token, out err) && err == null, "ApplySupporterToken succeeds cleanly: " + err);
+                    Application.DoEvents();
+                    var banner = FindByName(form, "SupportSupporterBanner");
+                    var bannerLbl = FindByName(form, "SupportSupporterBannerLabel") as Label;
+                    Check(banner != null && bannerLbl != null && bannerLbl.Text.Contains("胖子赞助友"),
+                        "activated Diagnostics card displays personalized SupportSupporterBanner");
+                    Check(rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.Glyph == "✦" && rail.ActiveSupporterBadge.SidebarText == "✦ 胖子赞助友",
+                        "activated ControlCenterRail renders star supporter badge pill");
+
+                    var coffeeBtn = FindByName(form, "SupporterStyle_coffee");
+                    var boltBtn = FindByName(form, "SupporterStyle_bolt");
+                    var heartBtn = FindByName(form, "SupporterStyle_heart");
+                    Check(FindByName(form, "SupporterStyle_star") != null && coffeeBtn != null && boltBtn != null && heartBtn != null,
+                        "all 4 supporter badge style buttons are rendered");
+                    InvokeClick(coffeeBtn);
+                    Application.DoEvents();
+                    Check(DeviceSettings.Current.SupporterBadgeStyle == "coffee" && rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.Glyph == "☕",
+                        "clicking SupporterStyle_coffee switches badge style and sidebar pill glyph");
+
+                    ScrollCardIntoView(FindByName(form, "SupportDonationCard"));
+                    Application.DoEvents();
+                    string lightShot = Path.Combine(shotDir, "supporter-active-light.png");
+                    using (var bmp = new Bitmap(form.Width, form.Height)) {
+                        form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                        bmp.Save(lightShot, ImageFormat.Png);
+                    }
+                    Check(File.Exists(lightShot) && new FileInfo(lightShot).Length > 1000, "saved supporter-active-light.png screenshot");
+
+                    var showToggle = FindByName(form, "ShowSupporterBadgeToggle") as ControlCenterToggle;
+                    Check(showToggle != null && showToggle.Checked, "ShowSupporterBadgeToggle starts checked");
+                    InvokeClick(showToggle);
+                    Application.DoEvents();
+                    Check(DeviceSettings.Current.HideSupporterBadge && rail.ActiveSupporterBadge == null && FindByName(form, "SupportSupporterBanner") != null,
+                        "toggling ShowSupporterBadgeToggle off hides sidebar pill while keeping thank-you banner");
+
+                    form.SelectPage(ControlCenterPage.DesktopPlugins);
+                    Application.DoEvents();
+                    var amberCard = FindByName(form, "SkinGalleryCard_supporter-amber-glass");
+                    var auroraCard = FindByName(form, "SkinGalleryCard_supporter-aurora-pulse");
+                    Check(amberCard != null && auroraCard != null, "collector supporter skins remain unlocked even when rail badge is hidden");
+                    InvokeClick(amberCard);
+                    Application.DoEvents();
+                    Check(launchedSkin == "supporter-amber-glass.json" && SkinPluginLauncher.ReadSelectedSkinName() == "supporter-amber-glass.json",
+                        "unlocked collector skin card launches and persists selection");
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+
+                // Dark theme flow: verify dark rendering, bolt style, unlocked gallery screenshot, and clear token reset
+                using (var fDark = new Fixture("graphite", "dark")) {
+                    fDark.Owner.ShowControlCenter(ControlCenterPage.Diagnostics);
+                    var form = fDark.Owner.ActiveControlCenter;
+                    form.Size = new Size(1060, 740);
+                    Application.DoEvents();
+
+                    Check(form.ApplySupporterToken(token, out err) && err == null, "dark theme ApplySupporterToken succeeds");
+                    Application.DoEvents();
+                    InvokeClick(FindByName(form, "SupporterStyle_bolt"));
+                    Application.DoEvents();
+
+                    var rails = new List<Control>();
+                    CollectControls(form, delegate(Control c) { return c is ControlCenterRail; }, rails);
+                    var rail = (ControlCenterRail)rails[0];
+                    Check(rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.Glyph == "⚡", "dark theme bolt style active on rail");
+
+                    ScrollCardIntoView(FindByName(form, "SupportDonationCard"));
+                    Application.DoEvents();
+                    string darkShot = Path.Combine(shotDir, "supporter-active-dark.png");
+                    using (var bmp = new Bitmap(form.Width, form.Height)) {
+                        form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                        bmp.Save(darkShot, ImageFormat.Png);
+                    }
+                    Check(File.Exists(darkShot) && new FileInfo(darkShot).Length > 1000, "saved supporter-active-dark.png screenshot");
+
+                    form.SelectPage(ControlCenterPage.DesktopPlugins);
+                    Application.DoEvents();
+                    string darkSkinsShot = Path.Combine(shotDir, "supporter-skins-dark.png");
+                    using (var bmp = new Bitmap(form.Width, form.Height)) {
+                        form.DrawToBitmap(bmp, new Rectangle(0, 0, form.Width, form.Height));
+                        bmp.Save(darkSkinsShot, ImageFormat.Png);
+                    }
+                    Check(File.Exists(darkSkinsShot) && new FileInfo(darkSkinsShot).Length > 1000, "saved supporter-skins-dark.png screenshot");
+
+                    form.SelectPage(ControlCenterPage.Diagnostics);
+                    Application.DoEvents();
+                    var clearBtn = FindByName(form, "ClearSupporterTokenButton");
+                    Check(clearBtn != null, "activated card exposes ClearSupporterTokenButton");
+                    InvokeClick(clearBtn);
+                    Application.DoEvents();
+                    Check(DeviceSettings.Current.SupporterToken == null && DeviceSettings.Current.SupporterBadgeStyle == null && !DeviceSettings.Current.HideSupporterBadge,
+                        "ClearSupporterTokenButton resets stored supporter fields");
+                    Check(FindByName(form, "SupportSupporterBanner") == null && rail.ActiveSupporterBadge == null,
+                        "clearing supporter token removes banner and rail badge immediately");
+
+                    form.SelectPage(ControlCenterPage.DesktopPlugins);
+                    Application.DoEvents();
+                    Check(FindByName(form, "SkinGalleryCard_supporter-amber-glass") == null && FindByName(form, "SkinGalleryCard_supporter-aurora-pulse") == null,
+                        "clearing supporter token re-hides collector skins cleanly");
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+            }
+        } finally {
+            SupporterBadgeVerifier.PublicKeyOverride = origPub;
+            SkinPluginLauncher.ExecutableOverride = origExe;
+            SkinPluginLauncher.RunningStateOverride = origRunning;
+            SkinPluginLauncher.UserSkinsDirectoryOverride = origUserSkins;
+            SkinPluginLauncher.SettingsPathOverride = origSettingsPath;
+            SkinPluginLauncher.LaunchActionOverride = origLaunch;
+            DeviceSettings.UseTransientConfiguration(origPref);
+            try { if (Directory.Exists(mockRoot)) Directory.Delete(mockRoot, true); } catch (Exception) { /* temp cleanup */ }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -2581,6 +2817,7 @@ static class ControlCenterTests {
         Run("i18n language pack parity and live Control Center / Tray UI switch", LanguagePackParityAndLiveUiSwitch);
         Run("#1985 custom DPI stages & #1984 per-app audio routing Control Center controls", CustomDpiStagesAndAppAudioRoutesControlCenter);
         Run("diagnostics voluntary support donation card and QR rendering", SupportDonationCardAndQrRendering);
+        Run("supporter badge activation, style switching, rail visibility, and collector skins", SupporterBadgeActivationAndCollectorSkins);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

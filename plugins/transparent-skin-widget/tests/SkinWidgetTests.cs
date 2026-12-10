@@ -56,6 +56,7 @@ static class SkinWidgetTests {
         string[] expectedSkins = {
             "bento-glass.json", "daylight-glass.json", "nothing-matrix.json", "analog-rack.json", "cyber-telemetry.json", "mond-minimal.json",
             "pro-telemetry-dock.json",
+            "supporter-amber-glass.json", "supporter-aurora-pulse.json",
             "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json"
         };
         for (int i = 0; i < expectedSkins.Length; i++) {

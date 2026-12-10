@@ -238,6 +238,24 @@ static class AudioSettingsTests {
             Check(savedMouse==null&&savedHeadset==null,"future-dated readings are not trusted");
             File.WriteAllText(cache,"{broken");ReadingCache.Load(cache,out savedMouse,out savedHeadset);Check(savedMouse==null&&savedHeadset==null,"corrupt cache does not prevent startup");
             loaded.TraySource="unknown";Reject(delegate {DeviceSettings.SaveBindings(path,loaded);},"invalid tray mode is rejected before saving");
+            loaded.TraySource="lowest";
+            Check(defaults.SupporterToken==null&&defaults.SupporterBadgeStyle==null&&!defaults.HideSupporterBadge,"supporter preferences default to unset and visible");
+            loaded.SupporterToken="  MF-SUP1.test_payload\r\n .test_signature ";loaded.SupporterBadgeStyle="Coffee";loaded.HideSupporterBadge=true;
+            DeviceSettings.SaveBindings(path,loaded);
+            var supLoaded=DeviceSettings.LoadBindings(path);
+            Check(supLoaded.SupporterToken=="MF-SUP1.test_payload.test_signature"&&supLoaded.SupporterBadgeStyle=="coffee"&&supLoaded.HideSupporterBadge,"supporter token (with whitespace stripped), normalized style, and hide flag roundtrip");
+            var supClone=supLoaded.Clone();supClone.SupporterBadgeStyle="bolt";supClone.HideSupporterBadge=false;
+            Check(supLoaded.SupporterBadgeStyle=="coffee"&&supLoaded.HideSupporterBadge,"cloning preserves original supporter fields");
+            var badToken=supLoaded.Clone();badToken.SupporterToken="MF-SUP1.bad\x01token.sig";
+            Reject(delegate{DeviceSettings.SaveBindings(path,badToken);},"supporter token rejects non-whitespace control characters");
+            badToken=supLoaded.Clone();badToken.SupporterToken=new string('a',2049);
+            Reject(delegate{DeviceSettings.SaveBindings(path,badToken);},"oversized supporter token is rejected");
+            badToken=supLoaded.Clone();badToken.SupporterBadgeStyle="nonexistent";
+            DeviceSettings.SaveBindings(path,badToken);
+            Check(DeviceSettings.LoadBindings(path).SupporterBadgeStyle==null,"unknown badge style normalizes cleanly to null");
+            File.WriteAllText(path,"{\"SchemaVersion\":1,\"SupporterToken\":123,\"SupporterBadgeStyle\":[\"bad\"],\"HideSupporterBadge\":\"bad\"}");
+            var recoveredSup=DeviceSettings.LoadBindings(path);
+            Check(recoveredSup.SupporterToken==null&&recoveredSup.SupporterBadgeStyle==null&&!recoveredSup.HideSupporterBadge,"malformed supporter JSON fields fall back safely without throwing");
             Console.WriteLine("PASS "+passed+" audio/settings tests; no audio endpoint opened or changed");
             return 0;
         } catch(Exception error){Console.Error.WriteLine(error.ToString());return 1;}

@@ -1024,6 +1024,20 @@ namespace AtkBatteryTray {
         readonly SpringChannel indicatorY = new SpringChannel(0f, SpringParams.Snappy);
         bool indicatorSeeded;
         object motionHandle;
+        SupporterBadgeInfo activeSupporterBadge;
+
+        internal SupporterBadgeInfo ActiveSupporterBadge {
+            get { return activeSupporterBadge; }
+            set {
+                bool same = (activeSupporterBadge == null && value == null)
+                    || (activeSupporterBadge != null && value != null
+                        && activeSupporterBadge.Nickname == value.Nickname
+                        && activeSupporterBadge.BadgeStyle == value.BadgeStyle);
+                if (same) return;
+                activeSupporterBadge = value;
+                Invalidate();
+            }
+        }
 
         internal event EventHandler<ControlCenterPage> PageSelected;
 
@@ -1229,9 +1243,29 @@ namespace AtkBatteryTray {
                 }
 
                 // Divider before bottom group
+                int lastTopBottom = 74;
                 int firstBottomY = -1;
                 for (int i = 0; i < items.Count; i++) {
-                    if (items[i].Bottom) { firstBottomY = items[i].Bounds.Top - 10; break; }
+                    if (!items[i].Bottom && items[i].Bounds.Bottom > lastTopBottom) lastTopBottom = items[i].Bounds.Bottom;
+                    if (items[i].Bottom && firstBottomY < 0) { firstBottomY = items[i].Bounds.Top - 10; }
+                }
+                if (activeSupporterBadge != null && firstBottomY - lastTopBottom >= 40) {
+                    var badgeRect = new RectangleF(12f, firstBottomY - 32f, Math.Max(40f, lw - 24f), 24f);
+                    Color accent = VisualDesign.HighContrast ? palette.SelectedForeground : activeSupporterBadge.AccentColor(dark);
+                    Color badgeFill = VisualDesign.HighContrast ? palette.Selected : ThemePalette.Blend(palette.RailBackground, accent, dark ? 24 : 16);
+                    Color badgeBorder = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 115 : 95, accent);
+                    CompactRenderer.Fill(g, badgeRect, badgeFill, 9f);
+                    using (var bp = VisualDesign.RoundRect(badgeRect.X + 0.5f, badgeRect.Y + 0.5f, badgeRect.Width - 1f, badgeRect.Height - 1f, 9f))
+                    using (var bpen = new Pen(badgeBorder, 1f)) {
+                        g.DrawPath(bpen, bp);
+                    }
+                    CompactRenderer.DrawLabel(g, activeSupporterBadge.Glyph, new RectangleF(badgeRect.X + 7f, badgeRect.Y, 16f, badgeRect.Height), 11.5f, true, accent, StringAlignment.Center);
+                    string labelText = "支持者 · " + activeSupporterBadge.Nickname;
+                    using (var bf = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+                    using (var tb = new SolidBrush(VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground)) {
+                        g.DrawString(labelText, bf, tb, new RectangleF(badgeRect.X + 24f, badgeRect.Y, Math.Max(20f, badgeRect.Width - 30f), badgeRect.Height), sf);
+                    }
                 }
                 if (firstBottomY > 0) {
                     using (var div = new Pen(Color.FromArgb(dark ? 28 : 22, palette.Foreground), 1)) {
@@ -2435,6 +2469,40 @@ namespace AtkBatteryTray {
                         CompactRenderer.Fill(g, new RectangleF(x, y, 42f, 23f), Color.FromArgb(32, 255, 255, 255), 5f);
                         CompactRenderer.Fill(g, new RectangleF(x + 5f, y + 6f, 22f, 2.5f), Color.FromArgb(175, 226, 232, 240), 1f);
                         CompactRenderer.Fill(g, new RectangleF(x + 5f, y + 15f, 29f - i * 4f, 3.2f), i == 3 ? Color.FromArgb(245, 158, 11) : Color.FromArgb(52, 211, 153), 1.5f);
+                    }
+                } else if (key == "supporter-amber-glass.json") {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(44, 30, 16), Color.FromArgb(18, 13, 10), 135f)) {
+                        g.FillRectangle(bg, r);
+                    }
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f), Color.FromArgb(38, 254, 243, 199), 8f);
+                    using (var border = new Pen(Color.FromArgb(120, 245, 158, 11), 1f))
+                    using (var gp = VisualDesign.RoundRect(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f, 8f)) {
+                        g.DrawPath(border, gp);
+                    }
+                    CompactRenderer.DrawLabel(g, "✦ AMBER", new RectangleF(r.X + 12f, r.Y + 13f, r.Width - 24f, 12f), 6.5f, true, Color.FromArgb(252, 211, 77), StringAlignment.Near);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 30f, r.Width - 24f, 5f), Color.FromArgb(42, 255, 255, 255), 2.5f);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 30f, (r.Width - 24f) * 0.78f, 5f), Color.FromArgb(245, 158, 11), 2.5f);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 42f, r.Width - 24f, 5f), Color.FromArgb(42, 255, 255, 255), 2.5f);
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 42f, (r.Width - 24f) * 0.56f, 5f), Color.FromArgb(251, 191, 36), 2.5f);
+                    CompactRenderer.DrawLabel(g, "92%  ·  64%", new RectangleF(r.X + 12f, r.Y + 54f, r.Width - 24f, 13f), 7f, true, Color.FromArgb(235, 254, 243, 199), StringAlignment.Near);
+                } else if (key == "supporter-aurora-pulse.json") {
+                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(14, 34, 44), Color.FromArgb(9, 17, 28), 135f)) {
+                        g.FillRectangle(bg, r);
+                    }
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f), Color.FromArgb(34, 255, 255, 255), 8f);
+                    using (var aurora = new LinearGradientBrush(new RectangleF(r.X + 10f, r.Y + 12f, r.Width - 20f, 4f), Color.FromArgb(52, 211, 153), Color.FromArgb(56, 189, 248), 0f)) {
+                        g.FillRectangle(aurora, r.X + 10f, r.Y + 12f, r.Width - 20f, 3.5f);
+                    }
+                    float[] widths = { 0.84f, 0.62f, 0.45f };
+                    Color[] segColors = { Color.FromArgb(52, 211, 153), Color.FromArgb(45, 212, 191), Color.FromArgb(56, 189, 248) };
+                    for (int i = 0; i < 3; i++) {
+                        float yy = r.Y + 24f + i * 15f;
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 12f, yy, r.Width - 24f, 5.5f), Color.FromArgb(38, 255, 255, 255), 2.5f);
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 12f, yy, (r.Width - 24f) * widths[i], 5.5f), segColors[i], 2.5f);
+                    }
+                    using (var border = new Pen(Color.FromArgb(95, 56, 189, 248), 1f))
+                    using (var gp = VisualDesign.RoundRect(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f, 8f)) {
+                        g.DrawPath(border, gp);
                     }
                 } else {
                     using (var bg = new LinearGradientBrush(r, Color.FromArgb(24, 32, 48), Color.FromArgb(15, 23, 42), 135f)) {
@@ -4030,6 +4098,7 @@ namespace AtkBatteryTray {
             noticeLabel.Font = subFont;
             pickerMenu.Font = subFont;
             rail.ApplyTheme(palette, dark);
+            SyncSupporterRail();
             ApplyGlobalSearchTheme();
             if (IsHandleCreated) ThemedTitleBar.Apply(Handle, dialogTheme, palette.WindowBackground);
         }
@@ -4329,6 +4398,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.DpiControlEnabled).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
+            sb.Append(pref.SupporterToken ?? "").Append('|').Append(pref.SupporterBadgeStyle ?? "").Append('|').Append(pref.HideSupporterBadge).Append('|');
             sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.ShouldOfferUpdateCloudMirrors).Append('|').Append(updateBannerDismissed).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
             sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|').Append(pref.AutoSwitchHeadsetAudio ?? "").Append('|');
             if (pref.AudioHotkeys != null) {
@@ -4600,10 +4670,46 @@ namespace AtkBatteryTray {
         const uint RDW_INVALIDATE = 0x0001;
         const uint RDW_ALLCHILDREN = 0x0080;
 
+        void SyncSupporterRail() {
+            if (rail == null || rail.IsDisposed) return;
+            var pref = DeviceSettings.Current;
+            rail.ActiveSupporterBadge = (pref != null && !pref.HideSupporterBadge) ? SupporterBadgeVerifier.ResolveActive(pref) : null;
+        }
+
+        internal bool ApplySupporterToken(string rawToken, out string error) {
+            SupporterBadgeInfo badge;
+            if (!SupporterBadgeVerifier.TryVerify(rawToken, out badge, out error)) return false;
+            string cleanToken = SupporterBadgeVerifier.NormalizeTokenInput(rawToken);
+            UpdatePreference(delegate(AudioBindings p) {
+                p.SupporterToken = cleanToken;
+                p.SupporterBadgeStyle = badge.BadgeStyle;
+                p.HideSupporterBadge = false;
+            });
+            SyncSupporterRail();
+            ShowNotice("已激活支持者小勋章：" + badge.Glyph + " " + badge.Nickname + "（同步解锁典藏桌面皮肤）");
+            return true;
+        }
+
+        void OpenSupporterTokenDialog() {
+            var pref = DeviceSettings.Current;
+            using (var dlg = new SupporterTokenDialog(dark, pref != null ? pref.SupporterToken : null)) {
+                if (dlg.ShowDialog(this) == DialogResult.OK && dlg.VerifiedBadge != null) {
+                    UpdatePreference(delegate(AudioBindings p) {
+                        p.SupporterToken = dlg.NormalizedToken;
+                        p.SupporterBadgeStyle = dlg.VerifiedBadge.BadgeStyle;
+                        p.HideSupporterBadge = false;
+                    });
+                    SyncSupporterRail();
+                    ShowNotice("已激活支持者小勋章：" + dlg.VerifiedBadge.Glyph + " " + dlg.VerifiedBadge.Nickname + "（同步解锁典藏桌面皮肤）");
+                }
+            }
+        }
+
         void RebuildCurrentPage(bool resetScroll = false) {
             if (IsDisposed || closing || rebuilding) return;
             rebuilding = true;
             deferredDataRefresh = false;
+            SyncSupporterRail();
             lastDataSignature = ComputeDataSignature();
 
             Point savedScroll = resetScroll ? Point.Empty : pageHost.AutoScrollPosition;
@@ -6987,6 +7093,7 @@ namespace AtkBatteryTray {
             var pluginOpts = SkinPluginLauncher.ReadOptions();
             string selectedSkin = pluginOpts.SkinName ?? SkinPluginLauncher.DefaultSkinFileName;
             var discoveredSkins = SkinPluginLauncher.DiscoverSkins(skinExe);
+            bool supporterUnlocked = SupporterBadgeVerifier.ResolveActive(pref) != null;
 
             var cardSkins = new List<SkinPluginEntry>();
             var compactSkins = new List<SkinPluginEntry>();
@@ -6994,6 +7101,9 @@ namespace AtkBatteryTray {
             string activeDisplayName = Path.GetFileNameWithoutExtension(selectedSkin);
             for (int i = 0; i < discoveredSkins.Count; i++) {
                 var item = discoveredSkins[i];
+                if (!item.IsUserCustom && !supporterUnlocked && SkinPluginLauncher.IsSupporterCollectorSkin(item.FileName)) {
+                    continue;
+                }
                 if (String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase) && !String.IsNullOrWhiteSpace(item.DisplayName)) {
                     activeDisplayName = item.DisplayName;
                 }
@@ -8144,6 +8254,9 @@ namespace AtkBatteryTray {
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             inner.Controls.Add(titleLbl, 0, inner.RowCount - 1);
 
+            var pref = DeviceSettings.Current;
+            var activeBadge = SupporterBadgeVerifier.ResolveActive(pref);
+
             var descLbl = new Label {
                 Name = "SupportDonationDesc",
                 Text = String.IsNullOrWhiteSpace(cfg.Description) ? SupportDonationAssets.DefaultDescription : cfg.Description,
@@ -8157,6 +8270,56 @@ namespace AtkBatteryTray {
             inner.RowCount++;
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             inner.Controls.Add(descLbl, 0, inner.RowCount - 1);
+
+            if (activeBadge != null) {
+                Color badgeAccent = VisualDesign.HighContrast ? palette.Accent : activeBadge.AccentColor(dark);
+                Color bannerFill = VisualDesign.HighContrast ? palette.Selected : ThemePalette.Blend(palette.Card, badgeAccent, dark ? 22 : 14);
+                Color bannerBorder = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 110 : 88, badgeAccent);
+                Color bannerCardHost = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
+                bool bannerDark = dark;
+                var banner = new BufferedPanel {
+                    Name = "SupportSupporterBanner",
+                    BackColor = bannerFill,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Margin = new Padding(0, 0, 0, S(12)),
+                    Padding = Sp(12, 8, 12, 8)
+                };
+                banner.Paint += delegate(object sender, PaintEventArgs e) {
+                    var g = e.Graphics;
+                    g.Clear(bannerCardHost);
+                    float cs = ControlCenterTokens.ScaleFor(banner, uiScale);
+                    var st = g.Save();
+                    g.ScaleTransform(cs, cs);
+                    try {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, banner.Width / cs - 1f), Math.Max(4f, banner.Height / cs - 1f));
+                        CompactRenderer.Fill(g, rect, bannerFill, 8f);
+                        using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
+                        using (var pen = new Pen(bannerBorder, 1f)) {
+                            g.DrawPath(pen, p);
+                        }
+                    } finally {
+                        g.Restore(st);
+                    }
+                };
+                var bannerLbl = new Label {
+                    Name = "SupportSupporterBannerLabel",
+                    Location = new Point(S(12), S(8)),
+                    Text = activeBadge.BannerText,
+                    Font = subBoldFont,
+                    ForeColor = VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground,
+                    BackColor = Color.Transparent,
+                    AutoSize = true,
+                    MaximumSize = new Size(S(640), 0),
+                    Margin = Padding.Empty
+                };
+                banner.Controls.Add(bannerLbl);
+                inner.RowCount++;
+                inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                inner.Controls.Add(banner, 0, inner.RowCount - 1);
+            }
 
             if (supportAssets != null && supportAssets.IsConfigured) {
                 var payeeLbl = new Label {
@@ -8218,8 +8381,121 @@ namespace AtkBatteryTray {
                 inner.Controls.Add(pendingLbl, 0, inner.RowCount - 1);
             }
 
+            if (activeBadge != null) {
+                var badgePanel = new TableLayoutPanel {
+                    Name = "SupportSupporterControls",
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    ColumnCount = 1,
+                    RowCount = 2,
+                    BackColor = Color.Transparent,
+                    Margin = Sp(0, 12, 0, 0),
+                    Padding = Padding.Empty
+                };
+                badgePanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                badgePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                badgePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                var styleRow = new FlowLayoutPanel {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = true,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    BackColor = Color.Transparent,
+                    Margin = Padding.Empty,
+                    Padding = Padding.Empty
+                };
+                var styleLabel = new Label {
+                    Text = "勋章样式：",
+                    Font = subFont,
+                    ForeColor = palette.Muted,
+                    BackColor = Color.Transparent,
+                    AutoSize = true,
+                    Margin = Sp(0, 6, 6, 4)
+                };
+                styleRow.Controls.Add(styleLabel);
+                for (int i = 0; i < SupporterBadgeVerifier.AllStyles.Length; i++) {
+                    string styleId = SupporterBadgeVerifier.AllStyles[i];
+                    styleRow.Controls.Add(CreateSupporterStyleButton(styleId, String.Equals(activeBadge.BadgeStyle, styleId, StringComparison.Ordinal)));
+                }
+                badgePanel.Controls.Add(styleRow, 0, 0);
+
+                var actionRow = new FlowLayoutPanel {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = true,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    BackColor = Color.Transparent,
+                    Margin = Sp(0, 8, 0, 0),
+                    Padding = Padding.Empty
+                };
+                var showRailToggle = new ControlCenterToggle(palette, dark, uiScale) {
+                    Name = "ShowSupporterBadgeToggle",
+                    Checked = pref == null || !pref.HideSupporterBadge,
+                    Margin = Sp(0, 3, 6, 0)
+                };
+                showRailToggle.Toggled += delegate {
+                    UpdatePreference(delegate(AudioBindings p) { p.HideSupporterBadge = !showRailToggle.Checked; });
+                };
+                var showRailLbl = new Label {
+                    Text = "侧栏显示勋章",
+                    Font = subFont,
+                    ForeColor = palette.Foreground,
+                    BackColor = Color.Transparent,
+                    AutoSize = true,
+                    Margin = Sp(0, 6, 16, 0)
+                };
+                var changeTokenBtn = CreateActionButton("更换感谢码", delegate { OpenSupporterTokenDialog(); });
+                changeTokenBtn.Name = "ActivateSupporterTokenButton";
+                changeTokenBtn.Margin = Sp(0, 0, 8, 0);
+                var clearTokenBtn = CreateActionButton("清除勋章", delegate {
+                    UpdatePreference(delegate(AudioBindings p) {
+                        p.SupporterToken = null;
+                        p.SupporterBadgeStyle = null;
+                        p.HideSupporterBadge = false;
+                    });
+                    SyncSupporterRail();
+                    ShowNotice("已清除支持者感谢码");
+                });
+                clearTokenBtn.Name = "ClearSupporterTokenButton";
+                clearTokenBtn.Margin = Padding.Empty;
+                actionRow.Controls.AddRange(new Control[] { showRailToggle, showRailLbl, changeTokenBtn, clearTokenBtn });
+                badgePanel.Controls.Add(actionRow, 0, 1);
+
+                inner.RowCount++;
+                inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                inner.Controls.Add(badgePanel, 0, inner.RowCount - 1);
+            } else {
+                var activateRow = new FlowLayoutPanel {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = true,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    BackColor = Color.Transparent,
+                    Margin = Sp(0, 12, 0, 0),
+                    Padding = Padding.Empty
+                };
+                var activateBtn = CreateActionButton("已有感谢码？点此激活支持者勋章", delegate { OpenSupporterTokenDialog(); });
+                activateBtn.Name = "ActivateSupporterTokenButton";
+                activateBtn.Margin = Padding.Empty;
+                activateRow.Controls.Add(activateBtn);
+                inner.RowCount++;
+                inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                inner.Controls.Add(activateRow, 0, inner.RowCount - 1);
+            }
+
             supportCard.Controls.Add(inner);
             return supportCard;
+        }
+
+        Control CreateSupporterStyleButton(string styleId, bool selected) {
+            var btn = CreateActionButton(SupporterBadgeVerifier.LabelForStyle(styleId), delegate {
+                UpdatePreference(delegate(AudioBindings p) { p.SupporterBadgeStyle = styleId; });
+                ShowNotice("已切换支持者勋章样式：" + SupporterBadgeVerifier.LabelForStyle(styleId));
+            }, false, selected);
+            btn.Name = "SupporterStyle_" + styleId;
+            btn.Margin = Sp(0, 0, 6, 4);
+            return btn;
         }
 
         Control CreateSupportQrTile(string boxName, string labelText, string scanHintText, Color brandAccent, Image qrImage) {
@@ -9343,6 +9619,94 @@ namespace AtkBatteryTray {
                 if (ownsWindowIcon && windowIcon != null) windowIcon.Dispose();
             }
             base.Dispose(disposing);
+        }
+    }
+
+    internal sealed class SupporterTokenDialog : ThemedDialog {
+        internal readonly TextBox Input;
+        readonly Label statusLabel;
+        internal SupporterBadgeInfo VerifiedBadge { get; private set; }
+        internal string NormalizedToken { get; private set; }
+
+        internal SupporterTokenDialog(bool dark, string existingToken = null) : base(dark) {
+            Text = "激活支持者小勋章";
+            ClientSize = new Size(440, 236);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var card = new ThemedSection(Theme) { Name = "SupporterTokenCard", Dock = DockStyle.Fill };
+            var content = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+            content.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            var hint = Caption("请粘贴 MF-SUP1. 开头的离线感谢码（纯本地验签，不联网、可跨设备使用）：", false, true);
+            hint.Margin = new Padding(0, 0, 0, 8);
+            Input = new TextBox {
+                Name = "SupporterTokenInput",
+                AccessibleName = "支持者感谢码",
+                Multiline = true,
+                WordWrap = true,
+                ScrollBars = ScrollBars.Vertical,
+                Height = 76,
+                MaxLength = SupporterBadgeVerifier.MaxTokenLength,
+                Text = existingToken ?? ""
+            };
+            var box = new ThemedTextBox(Theme, Input) { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            content.Controls.Add(hint, 0, 0);
+            content.Controls.Add(box, 0, 1);
+            card.Controls.Add(content);
+
+            statusLabel = Caption("", false, true);
+            statusLabel.Name = "SupporterTokenStatus";
+            statusLabel.ForeColor = Theme.Error;
+            statusLabel.Margin = new Padding(0, 6, 0, 4);
+            statusLabel.Visible = false;
+
+            var buttons = new FlowLayoutPanel {
+                AutoSize = true,
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                Margin = Padding.Empty
+            };
+            var confirm = new ThemedButton(Theme, ThemedButtonKind.Primary) { Name = "SupporterTokenConfirm", Text = "验证并激活", AutoSize = true, TabIndex = 2 };
+            var cancel = new ThemedButton(Theme) { Name = "SupporterTokenCancel", Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true, TabIndex = 3 };
+            confirm.Click += delegate {
+                SupporterBadgeInfo badge;
+                string err;
+                if (!SupporterBadgeVerifier.TryVerify(Input.Text, out badge, out err)) {
+                    statusLabel.Text = err;
+                    statusLabel.Visible = true;
+                    return;
+                }
+                VerifiedBadge = badge;
+                NormalizedToken = SupporterBadgeVerifier.NormalizeTokenInput(Input.Text);
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+            Input.TextChanged += delegate {
+                if (statusLabel.Visible) statusLabel.Visible = false;
+            };
+            buttons.Controls.AddRange(new Control[] { confirm, cancel });
+
+            layout.Controls.Add(card, 0, 0);
+            layout.Controls.Add(statusLabel, 0, 1);
+            layout.Controls.Add(buttons, 0, 2);
+            Controls.Add(layout);
+            AcceptButton = confirm;
+            CancelButton = cancel;
+            ActiveControl = Input;
+            ConfigureLayout(layout, buttons, delegate(int width) { return card.Padding.Vertical + card.Margin.Vertical + 120; });
         }
     }
 }

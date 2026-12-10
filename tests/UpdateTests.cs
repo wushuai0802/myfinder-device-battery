@@ -735,6 +735,57 @@ static class UpdateTests {
         }
         Console.WriteLine("PASS CloudManifestV2AndUpgradeDialog: "+(passed-before)+" checks");
     }
+    static string EncodeBase64Url(byte[] bytes){
+        return Convert.ToBase64String(bytes).TrimEnd('=').Replace('+','-').Replace('/','_');
+    }
+    static string SignTestSupporterToken(RSACryptoServiceProvider key,string json){
+        byte[] payload=Encoding.UTF8.GetBytes(json);
+        byte[] sig=key.SignData(payload,CryptoConfig.MapNameToOID("SHA256"));
+        return SupporterBadgeVerifier.TokenPrefix+EncodeBase64Url(payload)+"."+EncodeBase64Url(sig);
+    }
+    static void SupporterBadgeOfflineVerification(){
+        int before=passed;
+        using(var key=new RSACryptoServiceProvider(2048))using(var other=new RSACryptoServiceProvider(2048)){
+            key.PersistKeyInCsp=false;other.PersistKeyInCsp=false;
+            string pub=key.ToXmlString(false),otherPub=other.ToXmlString(false);
+            string token=SignTestSupporterToken(key,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"\u80d6\u5b50\u8d5e\u52a9\u53cb\",\"badge\":\"coffee\",\"tier\":\"founder\",\"issued\":\"2026-12-10\",\"key_id\":\"primary\"}");
+            SupporterBadgeInfo info;string err;
+            Check(SupporterBadgeVerifier.TryVerify(token,out info,out err,pub)&&info!=null&&err==null,"valid signed supporter token verifies offline");
+            Check(info.Nickname=="\u80d6\u5b50\u8d5e\u52a9\u53cb"&&info.BadgeStyle=="coffee"&&info.TierCode=="founder"&&info.TierLabel=="\u6838\u5fc3\u8d5e\u52a9\u8005"&&info.IssuedDate=="2026-12-10","parsed supporter token claims match");
+            Check(info.Glyph=="\u2615"&&info.SidebarText=="\u2615 \u80d6\u5b50\u8d5e\u52a9\u53cb"&&info.BannerText.Contains("\u80d6\u5b50\u8d5e\u52a9\u53cb"),"supporter glyph and display copy match");
+
+            string wrapped="  "+token.Substring(0,15)+"\r\n  "+token.Substring(15)+" \t\n";
+            Check(SupporterBadgeVerifier.TryVerify(wrapped,out info,out err,pub)&&info!=null&&info.Nickname=="\u80d6\u5b50\u8d5e\u52a9\u53cb","whitespace and linebreaks around/inside supporter token are normalized");
+
+            char flip=token[token.Length-2]=='A'?'B':'A';
+            string tamperedSig=token.Substring(0,token.Length-2)+flip+token[token.Length-1];
+            Check(!SupporterBadgeVerifier.TryVerify(tamperedSig,out info,out err,pub)&&info==null&&!String.IsNullOrEmpty(err),"tampered supporter signature is rejected");
+            Check(!SupporterBadgeVerifier.TryVerify(token,out info,out err,otherPub)&&info==null,"supporter token fails verification with wrong public key");
+            Check(!SupporterBadgeVerifier.TryVerify("BAD-1.abc.def",out info,out err,pub),"invalid token prefix rejected");
+            Check(!SupporterBadgeVerifier.TryVerify("",out info,out err,pub),"empty token rejected");
+
+            string wrongApp=SignTestSupporterToken(key,"{\"v\":1,\"app\":\"wrong-app\",\"nick\":\"User\"}");
+            Check(!SupporterBadgeVerifier.TryVerify(wrongApp,out info,out err,pub),"wrong app id rejected");
+            string wrongVer=SignTestSupporterToken(key,"{\"v\":2,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"User\"}");
+            Check(!SupporterBadgeVerifier.TryVerify(wrongVer,out info,out err,pub),"unsupported token version rejected");
+            string emptyNick=SignTestSupporterToken(key,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"   \"}");
+            Check(!SupporterBadgeVerifier.TryVerify(emptyNick,out info,out err,pub),"blank supporter nickname rejected");
+
+            string cleanNick=SignTestSupporterToken(key,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"Alice\\u202e\\nBobWithAVeryLongSuffixBeyond24\",\"badge\":\"unknown\"}");
+            Check(SupporterBadgeVerifier.TryVerify(cleanNick,out info,out err,pub)&&!info.Nickname.Contains("\n")&&!info.Nickname.Contains("\u202e")&&info.Nickname.Length<=24&&info.BadgeStyle=="star","bidi/control chars are sanitized, long nick capped, and unknown badge falls back to star");
+
+            string savedPub=SupporterBadgeVerifier.PublicKeyOverride;
+            try{
+                SupporterBadgeVerifier.PublicKeyOverride=pub;
+                Check(SupporterBadgeVerifier.ResolveActive(null)==null&&SupporterBadgeVerifier.ResolveActive(new AudioBindings())==null,"inactive settings resolve no active supporter badge");
+                var active=SupporterBadgeVerifier.ResolveActive(new AudioBindings{SupporterToken=wrapped,SupporterBadgeStyle="heart"});
+                Check(active!=null&&active.BadgeStyle=="heart"&&active.Glyph=="\u2665"&&active.Nickname=="\u80d6\u5b50\u8d5e\u52a9\u53cb","ResolveActive applies local style override over verified token");
+                var broken=SupporterBadgeVerifier.ResolveActive(new AudioBindings{SupporterToken=tamperedSig,SupporterBadgeStyle="heart"});
+                Check(broken==null,"ResolveActive ignores tampered stored token");
+            }finally{SupporterBadgeVerifier.PublicKeyOverride=savedPub;}
+        }
+        Console.WriteLine("PASS SupporterBadgeOfflineVerification: "+(passed-before)+" checks");
+    }
 
     [STAThread] static int Main(string[] args){
         string root=Path.Combine(Path.GetFullPath(args[0]),"update-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
@@ -889,6 +940,7 @@ static class UpdateTests {
             FriendlyReleaseSummary();
             CloudDriveFallbackUiAndLinks();
             CloudManifestV2AndUpgradeDialog(root);
+            SupporterBadgeOfflineVerification();
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
             using(var dialog=new UpdateDialog(Release("1.3.6"),true)){

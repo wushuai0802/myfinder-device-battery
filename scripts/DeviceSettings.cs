@@ -425,6 +425,9 @@ namespace AtkBattery {
         [DataMember(Order=67, EmitDefaultValue=false)] public Dictionary<string,string> AppAudioRoutes = new Dictionary<string,string>();
         [DataMember(Order=68)] public string BatteryEstimateMode = "daily";
         [DataMember(Order=69, EmitDefaultValue=false)] public bool InlineAppVolume;
+        [DataMember(Order=70, EmitDefaultValue=false)] public string SupporterToken;
+        [DataMember(Order=71, EmitDefaultValue=false)] public string SupporterBadgeStyle;
+        [DataMember(Order=72, EmitDefaultValue=false)] public bool HideSupporterBadge;
         internal static string NormalizeBatteryEstimateMode(string mode) {
             if(mode!=null&&String.Equals(mode.Trim(),"active",StringComparison.OrdinalIgnoreCase))return "active";
             return "daily";
@@ -509,6 +512,9 @@ namespace AtkBattery {
             copy.AppAudioRoutes=AppAudioRoutes==null?new Dictionary<string,string>():new Dictionary<string,string>(AppAudioRoutes);
             copy.BatteryEstimateMode=BatteryEstimateMode;
             copy.InlineAppVolume=InlineAppVolume;
+            copy.SupporterToken=SupporterToken;
+            copy.SupporterBadgeStyle=SupporterBadgeStyle;
+            copy.HideSupporterBadge=HideSupporterBadge;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -922,6 +928,20 @@ namespace AtkBattery {
                 if(settings.UpdateInstallDirectory.Length>240)throw new InvalidDataException("Invalid update install directory");
                 foreach(char c in settings.UpdateInstallDirectory)if(Char.IsControl(c))throw new InvalidDataException("Invalid update install directory");
             }
+            if(String.IsNullOrWhiteSpace(settings.SupporterToken)) {
+                settings.SupporterToken=null;
+            } else {
+                var sb=new System.Text.StringBuilder();
+                foreach(char c in settings.SupporterToken) {
+                    if(Char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\t')throw new InvalidDataException("Invalid supporter token");
+                    if(Char.IsWhiteSpace(c))continue;
+                    sb.Append(c);
+                    if(sb.Length>SupporterBadgeVerifier.MaxTokenLength)throw new InvalidDataException("Invalid supporter token");
+                }
+                settings.SupporterToken=sb.Length==0?null:sb.ToString();
+            }
+            string cleanStyle=SupporterBadgeVerifier.NormalizeBadgeStyle(settings.SupporterBadgeStyle);
+            settings.SupporterBadgeStyle=String.IsNullOrEmpty(cleanStyle)?null:cleanStyle;
         }
         static void ValidateDeviceIds(List<string> ids) {
             if(ids.Count>128)throw new InvalidDataException("Too many device identifiers");
@@ -989,6 +1009,9 @@ namespace AtkBattery {
                 while(document.DocumentElement["Language"]!=null&&document.DocumentElement["Language"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["Language"]);
                 while(document.DocumentElement["DeviceCustomDpiStages"]!=null&&document.DocumentElement["DeviceCustomDpiStages"].GetAttribute("type")!="array"&&document.DocumentElement["DeviceCustomDpiStages"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceCustomDpiStages"]);
                 while(document.DocumentElement["AppAudioRoutes"]!=null&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="array"&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["AppAudioRoutes"]);
+                while(document.DocumentElement["SupporterToken"]!=null&&document.DocumentElement["SupporterToken"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterToken"]);
+                while(document.DocumentElement["SupporterBadgeStyle"]!=null&&document.DocumentElement["SupporterBadgeStyle"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeStyle"]);
+                while(document.DocumentElement["HideSupporterBadge"]!=null&&document.DocumentElement["HideSupporterBadge"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideSupporterBadge"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;

@@ -341,6 +341,12 @@ namespace AtkBatteryTray {
             return list;
         }
 
+        internal static bool IsSupporterCollectorSkin(string fileName) {
+            if (String.IsNullOrWhiteSpace(fileName)) return false;
+            return String.Equals(fileName, "supporter-amber-glass.json", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(fileName, "supporter-aurora-pulse.json", StringComparison.OrdinalIgnoreCase);
+        }
+
         static int BuiltInOrder(string fileName) {
             if (String.Equals(fileName, "bento-glass.json", StringComparison.OrdinalIgnoreCase)) return 0;
             if (String.Equals(fileName, "daylight-glass.json", StringComparison.OrdinalIgnoreCase)) return 1;
@@ -352,12 +358,14 @@ namespace AtkBatteryTray {
             if (String.Equals(fileName, "neon-hud-rings.json", StringComparison.OrdinalIgnoreCase)) return 7;
             if (String.Equals(fileName, "vertical-bars-card.json", StringComparison.OrdinalIgnoreCase)) return 8;
             if (String.Equals(fileName, "desktop-corner-grid.json", StringComparison.OrdinalIgnoreCase)) return 9;
+            if (String.Equals(fileName, "supporter-amber-glass.json", StringComparison.OrdinalIgnoreCase)) return 10;
+            if (String.Equals(fileName, "supporter-aurora-pulse.json", StringComparison.OrdinalIgnoreCase)) return 11;
             return 100;
         }
 
         static string DefaultCategoryFor(string fileName) {
             int rank = BuiltInOrder(fileName);
-            if (rank >= 0 && rank <= 5) return "card";
+            if ((rank >= 0 && rank <= 5) || rank >= 10) return "card";
             return "compact";
         }
 

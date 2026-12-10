@@ -1,0 +1,165 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "supporter-amber-glass",
+  "name": "鎏金磨砂玻璃",
+  "category": "card",
+  "tag": "支持者典藏 · 暗金玻璃",
+  "author": "MyFinder",
+  "description": "支持者典藏皮肤：深炭曜石半透玻璃底 + 琥珀鎏金微光边框 + 环形设备电量与充电指示。",
+  "canvas": {
+    "padding": 14,
+    "cornerRadius": 22,
+    "background": "#1B1612E2",
+    "backgroundEnd": "#0E0C0AEF",
+    "gradientAngle": 152,
+    "innerHighlightColor": "#FDE68A3E",
+    "borderColor": "#F59E0B42",
+    "borderWidth": 1.0,
+    "shadowOpacity": 60
+  },
+  "layout": {
+    "mode": "grid",
+    "columns": 2,
+    "itemWidth": 144,
+    "itemHeight": 120,
+    "gap": 10,
+    "headerHeight": 34,
+    "maxDevices": 4,
+    "emptyText": "暂无在线外设"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 16,
+      "y": 21,
+      "width": 7,
+      "height": 7,
+      "fill": "#FBBF24FF"
+    },
+    {
+      "type": "text",
+      "x": 28,
+      "y": 14,
+      "width": 116,
+      "height": 22,
+      "text": "✦ 外设电量",
+      "fontFamily": "Segoe UI",
+      "fontSize": 13,
+      "bold": true,
+      "align": "left",
+      "color": "#FEF3C7F8"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 14,
+      "width": 136,
+      "height": 22,
+      "fill": "#F59E0B22",
+      "stroke": "#FCD34D4C",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 14,
+      "width": 136,
+      "height": 22,
+      "text": "{onlineCount} 台在线 · {minPercentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "center",
+      "color": "#FDE68AFF"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 144,
+      "height": 120,
+      "cornerRadius": 16,
+      "fill": "#FFFFFF14",
+      "fillEnd": "#F59E0B0A",
+      "gradientAngle": 170,
+      "stroke": "#FBBF242C",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "pill",
+      "x": 47,
+      "y": 11,
+      "width": 50,
+      "height": 50,
+      "fill": "#1C191766"
+    },
+    {
+      "type": "ring",
+      "x": 47,
+      "y": 11,
+      "width": 50,
+      "height": 50,
+      "strokeWidth": 4.4,
+      "trackColor": "#FDE68A24",
+      "fill": "#F59E0BFF",
+      "chargingColor": "#38BDF8FF",
+      "lowColor": "#FB7185FF"
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 62,
+      "y": 26,
+      "width": 20,
+      "height": 20,
+      "color": "#FEF3C7FF"
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 66,
+      "width": 128,
+      "height": 20,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 16,
+      "bold": true,
+      "align": "center",
+      "color": "#FFFBEBFA",
+      "colorStops": [
+        { "at": 15, "color": "#FB7185FF" }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 87,
+      "width": 128,
+      "height": 15,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "center",
+      "color": "#FDE68AE8"
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 102,
+      "width": 128,
+      "height": 13,
+      "text": "{transportShort} · {status}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9.5,
+      "bold": false,
+      "align": "center",
+      "color": "#D6D3D1D8"
+    }
+  ]
+}
