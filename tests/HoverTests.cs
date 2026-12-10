@@ -139,6 +139,59 @@ static class HoverTests {
         }
     }
     static void HighContrast(){VisualDesign.HighContrastOverride=true;try{foreach(int state in new[]{1,2,3})using(var image=new Bitmap(80,60))using(var g=Graphics.FromImage(image)){g.Clear(SystemColors.Window);g.SmoothingMode=SmoothingMode.AntiAlias;CompactRenderer.Highlight(g,new RectangleF(10,10,60,40),7,new PanelFeedback {HoverAction=state==1?7:-1,PressedAction=state==2?7:-1,KeyboardFocus=state==3?7:-1},false);Check(AccentPixels(image,SystemColors.Highlight)>0,"high contrast keeps the system highlight outline");}}finally{VisualDesign.HighContrastOverride=false;}}
+    static void RendererBoundaryAndNullGuards(){
+        using(var image=new Bitmap(120,60,PixelFormat.Format32bppPArgb))
+        using(var g=Graphics.FromImage(image))
+        using(var font=new Font("Segoe UI",12f,FontStyle.Regular,GraphicsUnit.Pixel))
+        using(var format=new StringFormat()){
+            // LabelRasterCache null/NaN/Infinity guards
+            Check(!LabelRasterCache.Paint("t",null,"abc",new RectangleF(0,0,40,20),font,Color.White,format),"LabelRasterCache.Paint rejects null Graphics");
+            Check(!LabelRasterCache.Paint("t",g,"abc",new RectangleF(0,0,40,20),null,Color.White,format),"LabelRasterCache.Paint rejects null Font");
+            Check(!LabelRasterCache.Paint("t",g,"abc",new RectangleF(0,0,40,20),font,Color.White,null),"LabelRasterCache.Paint rejects null StringFormat");
+            Check(!LabelRasterCache.Paint("t",g,"abc",new RectangleF(0,0,float.NaN,20),font,Color.White,format),"LabelRasterCache.Paint rejects NaN width");
+            Check(!LabelRasterCache.Paint("t",g,"abc",new RectangleF(0,0,float.PositiveInfinity,20),font,Color.White,format),"LabelRasterCache.Paint rejects Infinite width");
+
+            // DrawSymbol zero/negative/NaN/null guards
+            CompactRenderer.DrawSymbol(null,"mouse",new RectangleF(0,0,20,20),Color.White);
+            CompactRenderer.DrawSymbol(g,"mouse",new RectangleF(0,0,0,20),Color.White);
+            CompactRenderer.DrawSymbol(g,"mouse",new RectangleF(0,0,-5,20),Color.White);
+            CompactRenderer.DrawSymbol(g,"mouse",new RectangleF(float.NaN,0,20,20),Color.White);
+            CompactRenderer.DrawSymbol(g,"mouse",new RectangleF(0,0,float.PositiveInfinity,20),Color.White);
+            Check(true,"DrawSymbol safely ignores null Graphics and zero/negative/non-finite rects");
+
+            // DrawVolumeTrack NaN/Infinity guards
+            CompactRenderer.DrawVolumeTrack(null,new RectangleF(0,0,60,6),false,0.5f);
+            CompactRenderer.DrawVolumeTrack(g,new RectangleF(0,0,60,6),false,float.NaN,float.PositiveInfinity);
+            Check(true,"DrawVolumeTrack handles NaN/Infinity fraction and start cleanly");
+
+            // ClearType MeasureSingleLineWidth NaN/zero/null + valid active ClearType surface
+            Check(CompactRenderer.MeasureSingleLineWidth(null,"abc",12f,false)==0f,"MeasureSingleLineWidth guards null Graphics");
+            Check(CompactRenderer.MeasureSingleLineWidth(g,"abc",float.NaN,false)==0f,"MeasureSingleLineWidth guards NaN fontSize");
+            Check(CompactRenderer.MeasureSingleLineWidth(g,"abc",0f,false)==0f,"MeasureSingleLineWidth guards zero fontSize");
+            using(CompactRenderer.BeginClearTypeSurface(image,g)){
+                g.Clear(Color.FromArgb(255,24,24,28));
+                float w=CompactRenderer.MeasureSingleLineWidth(g,"80%",12f,true);
+                Check(w>0f&&!Single.IsNaN(w),"ClearType MeasureSingleLineWidth returns positive width under lock");
+                CompactRenderer.DrawLabel(g,"80%",new RectangleF(4,4,80,24),12f,true,Color.White,StringAlignment.Near);
+            }
+            Check(true,"ClearType locked font lookup measures and renders cleanly");
+
+            // MouseSubtitle / HeadsetSubtitle null and null-stage guards
+            Check(CompactRenderer.MouseSubtitle(null,null,null)=="等待设备回读","MouseSubtitle tolerates null BatteryView");
+            var dpiWithNullStage=new DpiConfig{ActiveStage=0};
+            dpiWithNullStage.Stages.Add(null);
+            var freshMouse=new BatteryView{Percent=80,Fresh=true,ConfirmedAt=DateTime.UtcNow};
+            Check(CompactRenderer.MouseSubtitle(freshMouse,dpiWithNullStage,null)=="DPI未读取","MouseSubtitle tolerates null DpiStage entry");
+            Check(CompactRenderer.HeadsetSubtitle(null)=="电量未读取","HeadsetSubtitle tolerates null BatteryView");
+
+            // WirelessFooter empty layout.All guard
+            using(var fixture=new Fixture()){
+                var emptyLayout=new WirelessLayout{Footer=40};
+                CompactRenderer.PaintWireless(g,fixture.Owner,emptyLayout,true,null);
+                Check(true,"PaintWireless/WirelessFooter handles empty layout.All and null feedback without throwing");
+            }
+        }
+    }
     static void InkBounds(){
         foreach(float scale in new[]{1f,1.5f,2f})foreach(string text in new[]{"80","100","≈100","设备名称","同步全部设备","这是一个很长的名称用于检查省略"})foreach(StringAlignment alignment in new[]{StringAlignment.Near,StringAlignment.Center,StringAlignment.Far}){
             using(var image=new Bitmap((int)(200*scale),(int)(60*scale)))using(var g=Graphics.FromImage(image)){
@@ -173,5 +226,5 @@ static class HoverTests {
             }
         }
     }
-    [STAThread] static int Main(string[] args){var previous=DeviceSettings.Current;try{DeviceSettings.UseTransientConfiguration(new AudioBindings());VisualDesign.HighContrastOverride=false;if(args.Length==2&&args[0]=="--render"){RenderSheets(args[1]);return 0;}Run("fill-only hover and press",Feedback);Run("independent keyboard focus",Focus);Run("glyph bounds match rendered content",InkBounds);Run("all regions: geometry and outline recording at 96/120/144/168/192 DPI",AllRegions);Run("selected neutral segments show hover, press and focus",SelectionStates);Run("high contrast system outlines",HighContrast);Console.WriteLine(checks+" checks, "+failures+" failed groups");return failures==0?0:1;}finally{InteractionLayout.Observer=null;CompactRenderer.InteractionOutlineObserver=null;CompactRenderer.LabelObserver=null;DeviceSettings.UseTransientConfiguration(previous);VisualDesign.HighContrastOverride=null;}}
+    [STAThread] static int Main(string[] args){var previous=DeviceSettings.Current;try{DeviceSettings.UseTransientConfiguration(new AudioBindings());VisualDesign.HighContrastOverride=false;if(args.Length==2&&args[0]=="--render"){RenderSheets(args[1]);return 0;}Run("fill-only hover and press",Feedback);Run("independent keyboard focus",Focus);Run("glyph bounds match rendered content",InkBounds);Run("all regions: geometry and outline recording at 96/120/144/168/192 DPI",AllRegions);Run("selected neutral segments show hover, press and focus",SelectionStates);Run("high contrast system outlines",HighContrast);Run("renderer NaN/bounds/ClearType/null guards",RendererBoundaryAndNullGuards);Console.WriteLine(checks+" checks, "+failures+" failed groups");return failures==0?0:1;}finally{InteractionLayout.Observer=null;CompactRenderer.InteractionOutlineObserver=null;CompactRenderer.LabelObserver=null;DeviceSettings.UseTransientConfiguration(previous);VisualDesign.HighContrastOverride=null;}}
 }
