@@ -230,6 +230,55 @@ class NotifyStatusTests(unittest.TestCase):
         self.assertEqual(len(paths), 1)
         self.assertFalse(paths[0].exists())
 
+    def test_repo_path_traversal_and_non_string_inputs_are_rejected(self):
+        for bad_id in (None, 1234, ["ABCD:1234"]):
+            with self.subTest(bad_id=bad_id), self.assertRaises(ValueError):
+                notify.normalize_id(bad_id)
+        for bad_repo in (None, 123, "../evil", "owner/..", "./repo", "owner/."):
+            with self.subTest(bad_repo=bad_repo), self.assertRaises(ValueError):
+                notify.make_body(ID, STATUS, bad_repo)
+        for bad_repo in ("../evil", "owner/.."):
+            result, reads, writes, _ = self.run_main(["--repo", bad_repo])
+            self.assertNotEqual(result, 0)
+            reads.assert_not_called()
+            writes.assert_not_called()
+        with self.assertRaises(ValueError):
+            notify.post_comment("../evil", 1, "hello")
+        for bad_num in (True, 0, -5, "1"):
+            with self.subTest(bad_num=bad_num), self.assertRaises(ValueError):
+                notify.post_comment(notify.REPO, bad_num, "hello")
+        with self.assertRaises(ValueError):
+            notify.select_issues([issue()], {}, ID, "")
+
+    def test_malformed_issues_and_null_comment_login_or_body_do_not_crash(self):
+        malformed_issues = [
+            None,
+            "not-a-dict",
+            {"body": REPORT},
+            {"number": True, "body": REPORT},
+            {"number": -2, "body": REPORT},
+            {"number": "9", "body": REPORT},
+            issue(10, body=123),
+            issue(11, body="No diagnostics"),
+        ]
+        malformed_comments = {
+            10: [{"body": 999, "user": "bad"}, None],
+            11: [{"body": REPORT, "user": {"type": "User", "login": None}}],
+        }
+        actual = self.plan(malformed_issues, malformed_comments)
+        self.assertEqual(actual["notify"], [11])
+        self.assertEqual([item["number"] for item in actual["skipped"]], [10])
+        self.assertEqual(self.plan([issue(1)], None)["notify"], [1])
+
+    def test_gh_get_rejects_nonstandard_json_constants_and_sets_timeout(self):
+        def run_nan(command, **kwargs):
+            self.assertGreater(kwargs.get("timeout", 0), 0)
+            return subprocess.CompletedProcess(command, 0, stdout='[[{"number": 1, "x": NaN}]]')
+
+        with patch.object(notify.subprocess, "run", side_effect=run_nan):
+            with self.assertRaises(ValueError):
+                notify.gh_get("repos/example/project/issues")
+
 
 if __name__ == "__main__":
     unittest.main()
