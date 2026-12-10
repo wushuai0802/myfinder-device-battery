@@ -539,7 +539,7 @@ namespace AtkBattery {
                             RawDisplayName = ResolveIndirectStringSafe(rawName),
                             ExecutablePath = exePath,
                             FileDescription = fileDesc,
-                            VolumePercent = Math.Max(0, Math.Min(100, (int)Math.Round(scalar * 100f))),
+                            VolumePercent = ScalarToVolumePercent(scalar),
                             Muted = muted,
                             Active = true,
                             IsSystemSounds = false
@@ -645,6 +645,16 @@ namespace AtkBattery {
         }
 
         // Pure testable helpers
+        internal static int ScalarToVolumePercent(float scalar) {
+            if (Single.IsNaN(scalar) || Single.IsNegativeInfinity(scalar) || scalar <= 0f) return 0;
+            if (Single.IsPositiveInfinity(scalar) || scalar >= 1f) return 100;
+            return Math.Max(0, Math.Min(100, (int)Math.Round(scalar * 100f)));
+        }
+
+        internal static bool ShouldRefreshVolumeMap(DateTime nowUtc, DateTime cachedUtc) {
+            return nowUtc < cachedUtc || (nowUtc - cachedUtc).TotalSeconds >= 15;
+        }
+
         internal static string BuildSessionGroupKey(string exePath, Guid groupingParam, uint pid, string sessionId) {
             if (!String.IsNullOrWhiteSpace(exePath)) {
                 return "exe:" + exePath.Trim().ToLowerInvariant();
@@ -664,7 +674,16 @@ namespace AtkBattery {
             for (int i = 0; i < raw.Length && sb.Length < 48; i++) {
                 char c = raw[i];
                 if (Char.IsControl(c)) continue;
-                if ((c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069') || c == '\u200E' || c == '\u200F') continue;
+                if ((c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069') || c == '\u200E' || c == '\u200F' || c == '\u061C') continue;
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < raw.Length && Char.IsLowSurrogate(raw[i + 1])) {
+                        if (sb.Length + 2 > 48) break;
+                        sb.Append(c);
+                        sb.Append(raw[++i]);
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(c)) continue;
                 sb.Append(c);
             }
             return sb.ToString().Trim();
@@ -798,9 +817,10 @@ namespace AtkBattery {
             if (resolved.Length == 0 && !builtNow) {
                 Dictionary<string, string> refreshed = null;
                 lock (VolumeMapGate) {
-                    if ((DateTime.UtcNow - CachedVolumeDeviceMapUtc).TotalSeconds >= 15) {
+                    DateTime now = DateTime.UtcNow;
+                    if (ShouldRefreshVolumeMap(now, CachedVolumeDeviceMapUtc)) {
                         CachedVolumeDeviceMap = BuildVolumeDeviceMap();
-                        CachedVolumeDeviceMapUtc = DateTime.UtcNow;
+                        CachedVolumeDeviceMapUtc = now;
                     }
                     refreshed = CachedVolumeDeviceMap;
                 }
@@ -821,13 +841,17 @@ namespace AtkBattery {
             }
         }
 
-        static string AppendSessionQualifier(string baseName, string qualifier) {
+        internal static string AppendSessionQualifier(string baseName, string qualifier) {
             if (String.IsNullOrEmpty(qualifier)) return baseName ?? "";
             string suffix = " (" + qualifier + ")";
             if (suffix.Length >= 44) return SanitizeSessionName((baseName ?? "") + suffix);
             int maxBase = 48 - suffix.Length;
             string b = baseName ?? "";
-            if (b.Length > maxBase) b = b.Substring(0, maxBase).TrimEnd();
+            if (b.Length > maxBase) {
+                int len = maxBase;
+                if (len > 0 && Char.IsHighSurrogate(b[len - 1])) len--;
+                b = len > 0 ? b.Substring(0, len).TrimEnd() : "";
+            }
             return SanitizeSessionName(b + suffix);
         }
 

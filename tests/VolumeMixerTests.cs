@@ -1377,9 +1377,37 @@ static class VolumeMixerTests {
         Run("#2239 default audio input (microphone) switching across PopupPage.Audio, Broker IPC & Control Center", DefaultAudioInputSwitching2239);
         Run("AppSessionIconCache LRU GDI bitmap disposal and negative-cache TTL recovery", AppSessionIconCacheLruEvictionAndNegativeTtl);
         Run("AppAudioPolicy token sanitization, surrogate label clamp, and active render filter", AppAudioPolicySanitizationAndSurrogateSafety);
+        Run("AudioSessions volume scalar bounds, clock rollback refresh, and surrogate sanitization", AudioSessionsHardeningGuards);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
+    }
+
+    static void AudioSessionsHardeningGuards() {
+        Check(AudioControl.ScalarToVolumePercent(float.NaN) == 0, "ScalarToVolumePercent maps NaN to 0");
+        Check(AudioControl.ScalarToVolumePercent(float.NegativeInfinity) == 0, "ScalarToVolumePercent maps -Infinity to 0");
+        Check(AudioControl.ScalarToVolumePercent(float.PositiveInfinity) == 100, "ScalarToVolumePercent maps +Infinity to 100 instead of int.MinValue->0");
+        Check(AudioControl.ScalarToVolumePercent(0.55f) == 55, "ScalarToVolumePercent preserves normal volume");
+
+        var t0 = new DateTime(2026, 12, 11, 8, 0, 0, DateTimeKind.Utc);
+        Check(!AudioControl.ShouldRefreshVolumeMap(t0.AddSeconds(10), t0), "volume map does not refresh inside 15s window");
+        Check(AudioControl.ShouldRefreshVolumeMap(t0.AddSeconds(15), t0), "volume map refreshes at 15s boundary");
+        Check(AudioControl.ShouldRefreshVolumeMap(t0.AddMinutes(-5), t0), "volume map refreshes immediately on backward clock rollback");
+
+        string boundaryName = new string('A', 47) + "😀Z";
+        string sanitized = AudioControl.SanitizeSessionName(boundaryName);
+        Check(sanitized.Length <= 48, "SanitizeSessionName stays within 48 chars");
+        for (int i = 0; i < sanitized.Length; i++) {
+            if (Char.IsHighSurrogate(sanitized[i])) Check(i + 1 < sanitized.Length && Char.IsLowSurrogate(sanitized[++i]), "SanitizeSessionName never leaves an orphan high surrogate at boundary");
+        }
+        Check(!AudioControl.SanitizeSessionName("App\u061cName").Contains("\u061c"), "SanitizeSessionName strips Arabic Letter Mark U+061C");
+
+        // suffix " (v2)" = 5 chars -> maxBase = 43 -> put high surrogate at index 42
+        string qual = AudioControl.AppendSessionQualifier(new string('B', 42) + "😀rest", "v2");
+        Check(qual.EndsWith(" (v2)") && qual.Length <= 48, "AppendSessionQualifier keeps suffix within 48 chars");
+        for (int i = 0; i < qual.Length; i++) {
+            if (Char.IsHighSurrogate(qual[i])) Check(i + 1 < qual.Length && Char.IsLowSurrogate(qual[++i]), "AppendSessionQualifier never splits UTF-16 surrogate pairs");
+        }
     }
 
     static void AppAudioPolicySanitizationAndSurrogateSafety() {
