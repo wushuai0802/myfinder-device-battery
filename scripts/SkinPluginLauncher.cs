@@ -207,9 +207,19 @@ namespace AtkBatteryTray {
             return true;
         }
 
+        static bool IsReparsePoint(string path) {
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+            try {
+                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("skin_plugin", "attrs_error:" + ex.GetType().Name);
+                return true;
+            }
+        }
+
         static PluginSettingsDto ReadSettingsDto() {
             string path = PluginSettingsPath;
-            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return new PluginSettingsDto();
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path) || IsReparsePoint(path)) return new PluginSettingsDto();
             try {
                 byte[] raw = File.ReadAllBytes(path);
                 if (raw.Length == 0 || raw.Length > 32768) return new PluginSettingsDto();
@@ -234,6 +244,10 @@ namespace AtkBatteryTray {
                 error = "未配置插件设置文件路径";
                 return false;
             }
+            if (File.Exists(path) && IsReparsePoint(path)) {
+                error = "拒绝写入符号链接设置文件";
+                return false;
+            }
             dto.Normalize();
             string tmp = path + ".tmp." + Process.GetCurrentProcess().Id + "." + Guid.NewGuid().ToString("N").Substring(0, 6);
             try {
@@ -254,12 +268,13 @@ namespace AtkBatteryTray {
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("skin_plugin", "save_settings_error:" + ex.GetType().Name);
                 error = "写入插件设置失败：" + ex.Message;
+                return false;
+            } finally {
                 try {
                     if (File.Exists(tmp)) File.Delete(tmp);
                 } catch (Exception cleanupEx) {
                     SafeDiagnostic.Transition("skin_plugin", "save_settings_cleanup_error:" + cleanupEx.GetType().Name);
                 }
-                return false;
             }
         }
 
@@ -352,12 +367,15 @@ namespace AtkBatteryTray {
             if (String.Equals(fileName, "neon-hud-rings.json", StringComparison.OrdinalIgnoreCase)) return 7;
             if (String.Equals(fileName, "vertical-bars-card.json", StringComparison.OrdinalIgnoreCase)) return 8;
             if (String.Equals(fileName, "desktop-corner-grid.json", StringComparison.OrdinalIgnoreCase)) return 9;
+            if (String.Equals(fileName, "pro-telemetry-dock.json", StringComparison.OrdinalIgnoreCase)) return 10;
+            if (String.Equals(fileName, "tws-earbuds-studio.json", StringComparison.OrdinalIgnoreCase)) return 11;
+            if (String.Equals(fileName, "obsidian-ultra-slim.json", StringComparison.OrdinalIgnoreCase)) return 12;
             return 100;
         }
 
         static string DefaultCategoryFor(string fileName) {
             int rank = BuiltInOrder(fileName);
-            if (rank >= 0 && rank <= 5) return "card";
+            if ((rank >= 0 && rank <= 5) || rank == 10 || rank == 11) return "card";
             return "compact";
         }
 
@@ -399,7 +417,7 @@ namespace AtkBatteryTray {
             };
             try {
                 var fi = new FileInfo(path);
-                if (fi.Length > 0 && fi.Length <= 262144) {
+                if ((fi.Attributes & FileAttributes.ReparsePoint) == 0 && fi.Length > 0 && fi.Length <= 262144) {
                     byte[] raw = File.ReadAllBytes(path);
                     int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
                     var ser = new DataContractJsonSerializer(typeof(SkinMetadataDto));
@@ -565,12 +583,15 @@ namespace AtkBatteryTray {
                     string exeDir = Path.GetDirectoryName(executablePath);
                     string srcSchema = Path.Combine(Path.Combine(exeDir ?? "", "skins"), "skin.schema.json");
                     string dstSchema = Path.Combine(dir, "skin.schema.json");
-                    if (File.Exists(srcSchema)) {
+                    if (File.Exists(srcSchema) && !IsReparsePoint(srcSchema)) {
                         bool shouldCopy = !File.Exists(dstSchema);
-                        if (!shouldCopy) {
-                            string existingHead = File.ReadAllText(dstSchema, Encoding.UTF8);
-                            if (existingHead.IndexOf("MyFinder Transparent Skin Widget Schema", StringComparison.Ordinal) >= 0) {
-                                shouldCopy = true;
+                        if (!shouldCopy && !IsReparsePoint(dstSchema)) {
+                            var fi = new FileInfo(dstSchema);
+                            if (fi.Length > 0 && fi.Length <= 262144) {
+                                string existingHead = File.ReadAllText(dstSchema, Encoding.UTF8);
+                                if (existingHead.IndexOf("MyFinder Transparent Skin Widget Schema", StringComparison.Ordinal) >= 0) {
+                                    shouldCopy = true;
+                                }
                             }
                         }
                         if (shouldCopy) {
