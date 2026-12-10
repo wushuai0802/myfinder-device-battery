@@ -63,9 +63,9 @@ class CloudFlightTests(unittest.TestCase):
         for pid, page in ((0x1723, 0xFF90), (0x16C4, 0xFF53)):
             with self.subTest(pid=pid):
                 device = FakeDevice(response(3958))
-                P.hid = types.SimpleNamespace(device=lambda: device)
-                P.hidlist.enumerate = lambda vid: [receiver(pid, page)]
-                found = P.HyperXCloudFlightProvider().poll()
+                with patch.object(P.hid, "device", return_value=device), \
+                        patch.object(P.hidlist, "enumerate", return_value=[receiver(pid, page)]):
+                    found = P.HyperXCloudFlightProvider().poll()
                 self.assertEqual([(d.level, d.kind, d.physical_id) for d in found],
                                  [(95, "headset", "receiver")])
                 self.assertEqual(device.writes, [P.REQUEST])
@@ -85,7 +85,7 @@ class CloudFlightTests(unittest.TestCase):
             device = FakeDevice(response(3958))
             info = receiver()
             mutate(info)
-            with patch.object(P, "hid", types.SimpleNamespace(device=lambda: device)), \
+            with patch.object(P.hid, "device", return_value=device), \
                     patch.object(P.hidlist, "enumerate", return_value=[info]):
                 self.assertEqual(P.HyperXCloudFlightProvider().poll(), [])
             self.assertEqual(device.opened, [])
@@ -95,7 +95,7 @@ class CloudFlightTests(unittest.TestCase):
                       [receiver(physical="collection:unresolved")],
                       [receiver(), receiver(page=0x000C, physical="collection:unresolved")]):
             device = FakeDevice(response(3958))
-            with patch.object(P, "hid", types.SimpleNamespace(device=lambda: device)), \
+            with patch.object(P.hid, "device", return_value=device), \
                     patch.object(P.hidlist, "enumerate", return_value=infos):
                 self.assertEqual(P.HyperXCloudFlightProvider().poll(), [])
             self.assertEqual(device.opened, [])
@@ -103,7 +103,7 @@ class CloudFlightTests(unittest.TestCase):
     def test_skips_echo_and_unrelated_frame_before_battery_reply(self):
         device = FakeDevice(None)
         with patch.object(device, "read", side_effect=[P.REQUEST, [0x22] * 20, response(3958)]), \
-                patch.object(P, "hid", types.SimpleNamespace(device=lambda: device)), \
+                patch.object(P.hid, "device", return_value=device), \
                 patch.object(P.hidlist, "enumerate", return_value=[receiver()]):
             self.assertEqual(P.HyperXCloudFlightProvider().poll()[0].level, 95)
         self.assertEqual(device.writes, [P.REQUEST])
@@ -112,7 +112,7 @@ class CloudFlightTests(unittest.TestCase):
         device = FakeDevice(None)
         provider = P.HyperXCloudFlightProvider()
         with patch.object(device, "open_path", side_effect=OSError("private-device-path")), \
-                patch.object(P, "hid", types.SimpleNamespace(device=lambda: device)), \
+                patch.object(P.hid, "device", return_value=device), \
                 patch.object(P.hidlist, "enumerate", return_value=[receiver()]):
             self.assertEqual(provider.poll(), [])
         self.assertTrue(device.closed)
@@ -130,12 +130,9 @@ class CloudFlightTests(unittest.TestCase):
     def test_wrong_collection_is_never_written(self):
         device = FakeDevice(response(3800))
         info = {"product_id": 0x1723, "path": b"wrong", "usage_page": 0x000C, "usage": 1}
-        P.hid = types.SimpleNamespace(device=lambda: device)
-        P.hidlist.enumerate = lambda vid: [info]
-        try:
+        with patch.object(P.hid, "device", return_value=device), \
+                patch.object(P.hidlist, "enumerate", return_value=[info]):
             self.assertEqual(P.HyperXCloudFlightProvider().poll(), [])
-        finally:
-            P.hid = None
         self.assertEqual(device.writes, [])
 
 

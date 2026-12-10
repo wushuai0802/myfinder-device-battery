@@ -15,6 +15,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -87,8 +88,9 @@ class HyperXCloudFlightProvider(Provider):
         return info
 
     def _query(self, info: dict) -> Optional[Tuple[Optional[int], bool]]:
-        dev = hid.device()
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             if dev.write(REQUEST) != len(REQUEST):
                 self._diag.append("Cloud Flight battery write short/failed; no retry")
@@ -110,10 +112,11 @@ class HyperXCloudFlightProvider(Provider):
             self._diag.append("Cloud Flight battery I/O failed; connection unknown")
             return None
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("Cloud Flight HID handle close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except OSError:
+                    self._diag.append("Cloud Flight HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
