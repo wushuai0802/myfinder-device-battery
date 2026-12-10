@@ -1201,7 +1201,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/dareu_hs.py",
-      "matchScope": "仅 260D:1131（MI_01 000C:0001，Feature 0x0A 65B，用户实机验证 95%→90%，#1420）与 260D:0037（MI_03 000C:0001，无编号 Feature 0x00 65B，用户实机验证 85%→84%，#1420）；要求匹配原生 USB 父设备与 65B Feature 描述符证明，仅发只读 TG/HS GET_BAT_STATUS（10 03 07 80），充电状态未知，保持 C 级",
+      "matchScope": "仅 260D:1131（A980 Pro 2.4G，MI_01 000C:0001，Feature 0x0A 65B，用户实机验证 95%→90%，#1420）、260D:0037（A98 2.4G，MI_03 000C:0001，无编号 Feature 0x00 65B，用户实机验证 85%→84%，#1420），以及同族待实机验证的 260D:1148（A980 Pro 有线，#2417）、260D:0042（EK75 Pro 2.4G）与 260D:0046（EK75 Pro 有线，均用 Feature 0x0A 65B，有线槽位 0x00、2.4G 槽位 0x10）；要求匹配原生 USB 父设备与 65B Feature 描述符证明，仅发只读 TG/HS GET_BAT_STATUS（[00|10] 03 07 80），充电状态未知，保持 C 级",
       "reference": "engine/upstream-protocols.md#2026-12-03-beta10-p3-community-hardware-and-oss-harvest"
     },
     {

@@ -23,6 +23,7 @@ import time
 from typing import Optional, Tuple
 
 from battery_hid import BatteryHidProvider, report_proof_summary
+from hid_guard import HidWriteBlockedError
 
 VID = 0x260D
 REPORT_LEN = 65          # including the report-ID slot
@@ -135,6 +136,9 @@ class DareuHsProvider(BatteryHidProvider):
                     continue
                 time.sleep(0.06)   # dongle forwards the GET to the paired device first
                 raw = dev.get_feature_report(report_id, REPORT_LEN)
+            except HidWriteBlockedError:
+                self._diag.append("feature request blocked by hid_guard")
+                return None
             except OSError:
                 self._diag.append("transient feature I/O error")
                 time.sleep(0.05)
