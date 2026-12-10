@@ -1298,6 +1298,64 @@ static class TaskbarOverlayTests {
             "#2256: revealed auto-hide taskbar renders overlay cleanly on the slid-out bar");
     }
 
+    static void AutostartThemeAndStartupBackdropSettle2484() {
+        var settings = new AudioBindings();
+        settings.TaskbarOverlay.Enabled = true;
+        settings.TaskbarOverlay.SurfaceMode = "auto_blend";
+        settings.TaskbarOverlay.HideOfflineDevices = false;
+        DeviceSettings.UseTransientConfiguration(settings);
+
+        int commitCount = 0;
+        var snapFactory = new Func<TaskbarEnvironmentSnapshot>(delegate {
+            return new TaskbarEnvironmentSnapshot {
+                HasTaskbarWindow = true,
+                TaskbarVisible = true,
+                AutoHideEnabled = false,
+                TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+                TaskbarRect = new Rectangle(0, 1032, 1920, 48),
+                HasTrayNotifyRect = true,
+                TrayNotifyRect = new Rectangle(1720, 1032, 200, 48),
+                PrimaryMonitorBounds = new Rectangle(0, 0, 1920, 1080),
+                Obstruction = DisplayObstruction.None,
+                NotificationState = 5,
+                SelfBehindTaskbar = false,
+                OccupiedRects = new List<Rectangle>()
+            };
+        });
+        var commitFunc = new TaskbarOverlayCommitFunc(delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+            commitCount++;
+            err = 0;
+            return true;
+        });
+
+        using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 76, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+            using (var ctrl = new TaskbarBatteryOverlayController(owner, snapFactory, commitFunc)) {
+                ctrl.ApplySettings();
+                Application.DoEvents();
+                var form = ctrl.ActiveForm;
+                Check(form != null && form.OverlayVisible && commitCount == 1, "#2484: taskbar overlay renders initial frame");
+
+                var stale = BackdropColorSampler.FromSolidColor(Color.FromArgb(255, 255, 0, 255));
+                var backdropField = form.GetType().GetField("currentBackdrop", BindingFlags.Instance | BindingFlags.NonPublic);
+                backdropField.SetValue(form, stale);
+                Check(Object.ReferenceEquals(backdropField.GetValue(form), stale), "#2484: taskbar stale sentinel planted");
+
+                // NotifyThemeChanged() must invalidate instance currentBackdrop and re-commit
+                ctrl.NotifyThemeChanged();
+                Application.DoEvents();
+                Check(!Object.ReferenceEquals(backdropField.GetValue(form), stale) && commitCount >= 2, "#2484: TaskbarBatteryOverlayController.NotifyThemeChanged invalidates currentBackdrop and repaints");
+
+                // Startup verify tick must also invalidate stale cold-boot backdrop
+                backdropField.SetValue(form, stale);
+                var startupTimer = (System.Windows.Forms.Timer)form.GetType().GetField("startupVerifyTimer", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                typeof(System.Windows.Forms.Timer).GetMethod("OnTick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(startupTimer, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(!Object.ReferenceEquals(backdropField.GetValue(form), stale), "#2484: taskbar startupVerifyTimer invalidates and resamples cold-boot backdrop");
+            }
+            owner.ExitThread();
+        }
+    }
+
     static void MinimalTransparent100PercentNoClip2389() {
         var snap = MakeValidBottomBar();
         snap.AppButtonsRightEdgePx = 900;
@@ -1456,6 +1514,7 @@ static class TaskbarOverlayTests {
         Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
         Run("Auto-hide taskbar reveal/retract dynamic display (#2256)", AutoHideTaskbarRevealSupport2256);
         Run("Minimal transparent 100% battery zero-clip rendering (#2389)", MinimalTransparent100PercentNoClip2389);
+        Run("Autostart theme notify and cold-boot backdrop settle (#2484)", AutostartThemeAndStartupBackdropSettle2484);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
