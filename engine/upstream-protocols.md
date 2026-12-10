@@ -5717,3 +5717,8 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - `#2358`/`#2359` (`089D:062F` llTECH `MI_02 FF02:0000` passive `D1 <00|01> 5D ...` without `CBMouse.exe` reference %; `30 02` echo matches asleep reply on `FF02:0000`): tracked pending reference % comparison against `CBMouse.exe` and awake-mouse test.
   - `#2357` (`054C:0E53` Sony INZONE H9/H7 `COM7` `ERROR_SEM_TIMEOUT(121)` across all baudrates): tracked pending INZONE Hub USBPcap capture (device also exposes `MI_03` HID `FF00/FF01/FF03`).
   - `#2376` (`372E:10F9` `"WU-mouse"` `eweadn_s9pro` unavailable on `beta.6`), `#2378` (`291D:385D MCHOSE S9 PRO` BLK P1 officially unsupported), `#2370` (Kaspersky AV false positive / DPI — UI/packaging scope), `#2348`/`#2349`/`#2360`/`#2375` (users on `1.4.2`, already covered in `1.4.3-beta.x`).
+
+## 2026-12-10 Triage Updates (#2478)
+
+- **AULA F87 Pro V2 C Dongle rev 0113 (`#2478`, `0C45:FEFC` -> identity `38A6:2738`, `engine/providers/aula_f87v2c.py`, Grade C — 用户实机验证，#2478)**:
+  - Live hardware capture on `0C45:FEFC` (`AULA F87ProV2C Dongle`, HFD rev `0113`, `MI_02 FF80:0001`, 33/33B unnumbered) returned 5/5 stable replies to read-only `00 AA 10 18 00 ...`: `55 10 18 00 00 00 00 00 00 00 00 12 A6 38 38 27 67 01 00 00 66 01 00 00 02 4D 00 00 00 00 00 00` (`reply[12:16]` = `38A6:2738`, `reply[25]` = `0x4D` = `77%`, verified locally on hardware). Added `[0xA6, 0x38, 0x38, 0x27]` to `DONGLE_AULA_IDENTITIES` alongside `[0xA6, 0x38, 0x12, 0x27]` and surfaced non-private `"unexpected device identity XXXX:YYYY"` diagnostics when valid-shape replies carry an unlisted VID:PID.

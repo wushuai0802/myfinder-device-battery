@@ -1110,7 +1110,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/aula_f87v2c.py",
-      "matchScope": "严格按物理 USB 父设备与精确产品名路由：1) 38A6:2712（AULA F87ProV2* 有线/接收器）与 38A6:273B（#2279 AULA NOVA98 有线，精确产品名 AULA NOVA98），MI_02 / FF68:0061，双向无编号 65B，发 AA 10 38 00 00 00 01 收 55 10 38 00 并严格校验对应 38A6:<PID> 身份字节；2) 0C45:FEFC（AULA F87ProV2* Dongle，MI_02 / FF80:0001，双向无编号 33B，发 AA 10 18 00 收 55 10 18 00，要求回帧 38A6:2712 身份字节）；3) 新增 #2012 狼途 LANGTU T87 Ultra（0C45:FEFC，精确产品名 T87Ultra-2.4G，MI_03 / FF80:0001，双向无编号 33B，发 AA 10 18 00 收 55 10 18 00，reply[25] 为 1..100% 拒绝 0%）。充电状态未知，C 级待实机验证",
+      "matchScope": "严格按物理 USB 父设备与精确产品名路由：1) 38A6:2712（AULA F87ProV2* 有线/接收器）与 38A6:273B（#2279 AULA NOVA98 有线，精确产品名 AULA NOVA98），MI_02 / FF68:0061，双向无编号 65B，发 AA 10 38 00 00 00 01 收 55 10 38 00 并严格校验对应 38A6:<PID> 身份字节；2) 0C45:FEFC（AULA F87ProV2* Dongle，MI_02 / FF80:0001，双向无编号 33B，发 AA 10 18 00 收 55 10 18 00，严格校验回帧身份字节为 38A6:2712 或 #2478 用户实机抓包 rev 0113 的 38A6:2738）；3) 新增 #2012 狼途 LANGTU T87 Ultra（0C45:FEFC，精确产品名 T87Ultra-2.4G，MI_03 / FF80:0001，双向无编号 33B，发 AA 10 18 00 收 55 10 18 00，reply[25] 为 1..100% 拒绝 0%）。充电状态未知，C 级待实机验证（#2478 38A6:2738 已有用户实机验证 77%）",
       "reference": "engine/upstream-protocols.md#aula-f87-pro-v2-c-38a62712--0c45fefc"
     },
     {
