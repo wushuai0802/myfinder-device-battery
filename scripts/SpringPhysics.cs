@@ -14,11 +14,16 @@ namespace AtkBatteryTray {
         internal readonly float PositionEpsilon;
         internal readonly float VelocityEpsilon;
 
+        static float Sanitize(float value, float fallback, float min) {
+            if (Single.IsNaN(value) || Single.IsInfinity(value)) return fallback;
+            return Math.Max(min, value);
+        }
+
         internal SpringParams(float stiffness, float dampingRatio, float positionEpsilon = 0.002f, float velocityEpsilon = 0.01f) {
-            Stiffness = Math.Max(1f, stiffness);
-            DampingRatio = Math.Max(0.05f, dampingRatio);
-            PositionEpsilon = Math.Max(0.0001f, positionEpsilon);
-            VelocityEpsilon = Math.Max(0.001f, velocityEpsilon);
+            Stiffness = Sanitize(stiffness, 420f, 1f);
+            DampingRatio = Sanitize(dampingRatio, 0.86f, 0.05f);
+            PositionEpsilon = Sanitize(positionEpsilon, 0.002f, 0.0001f);
+            VelocityEpsilon = Sanitize(velocityEpsilon, 0.01f, 0.001f);
         }
 
         // Crisp tactile spring (~2.5% gentle overshoot): WinUI 3 nav indicator & macOS switch knob
@@ -39,11 +44,24 @@ namespace AtkBatteryTray {
         float target;
         SpringParams spec;
 
+        static float SafeFinite(float value, float fallback = 0f) {
+            return (Single.IsNaN(value) || Single.IsInfinity(value)) ? fallback : value;
+        }
+
+        static SpringParams NormalizeSpec(SpringParams candidate) {
+            if (candidate.Stiffness < 1f || Single.IsNaN(candidate.Stiffness) || Single.IsInfinity(candidate.Stiffness)
+                || candidate.DampingRatio < 0.05f || Single.IsNaN(candidate.DampingRatio) || Single.IsInfinity(candidate.DampingRatio)) {
+                return SpringParams.Smooth;
+            }
+            return candidate;
+        }
+
         internal SpringChannel(float initial, SpringParams spec) {
-            value = initial;
-            target = initial;
+            float safe = SafeFinite(initial, 0f);
+            value = safe;
+            target = safe;
             velocity = 0f;
-            this.spec = spec;
+            this.spec = NormalizeSpec(spec);
         }
 
         internal float Value { get { return value; } }
@@ -57,12 +75,14 @@ namespace AtkBatteryTray {
         }
 
         internal void Snap(float next) {
-            value = next;
-            target = next;
+            float safe = SafeFinite(next, target);
+            value = safe;
+            target = safe;
             velocity = 0f;
         }
 
         internal void SetTarget(float next, bool allowMotion) {
+            if (Single.IsNaN(next) || Single.IsInfinity(next)) return;
             target = next;
             if (!allowMotion) {
                 value = next;
@@ -71,19 +91,28 @@ namespace AtkBatteryTray {
         }
 
         internal void SetTarget(float next, SpringParams nextSpec, bool allowMotion) {
-            spec = nextSpec;
+            spec = NormalizeSpec(nextSpec);
             SetTarget(next, allowMotion);
         }
 
         // Exact analytical integration of x'' + 2*zeta*wn*x' + wn^2*(x - target) = 0 over dt seconds.
         // Returns true if still animating, false once settled cleanly at target.
         internal bool Step(float dtSeconds) {
+            spec = NormalizeSpec(spec);
+            if (Single.IsNaN(value) || Single.IsInfinity(value) || Single.IsNaN(target) || Single.IsInfinity(target) || Single.IsNaN(velocity) || Single.IsInfinity(velocity)) {
+                float safe = SafeFinite(target, SafeFinite(value, 0f));
+                value = safe;
+                target = safe;
+                velocity = 0f;
+                return false;
+            }
             if (Settled) {
                 value = target;
                 velocity = 0f;
                 return false;
             }
-            double dt = Math.Max(0.0001, Math.Min(0.064, dtSeconds));
+            double safeDt = (Single.IsNaN(dtSeconds) || Single.IsInfinity(dtSeconds)) ? 0.016 : dtSeconds;
+            double dt = Math.Max(0.0001, Math.Min(0.064, safeDt));
             double x0 = value - target;
             double v0 = velocity;
             double wn = Math.Sqrt(spec.Stiffness);
@@ -138,7 +167,9 @@ namespace AtkBatteryTray {
 
         // Closed-form evaluation of a normalized 0 -> 1 spring response at elapsed seconds.
         internal static float EvaluateStepResponse(float elapsedSeconds, SpringParams p) {
-            if (elapsedSeconds <= 0f) return 0f;
+            if (Single.IsNaN(elapsedSeconds) || elapsedSeconds <= 0f) return 0f;
+            if (Single.IsPositiveInfinity(elapsedSeconds)) return 1f;
+            p = NormalizeSpec(p);
             double t = elapsedSeconds;
             double wn = Math.Sqrt(p.Stiffness);
             double zeta = p.DampingRatio;
@@ -241,6 +272,8 @@ namespace AtkBatteryTray {
         }
 
         internal static Color LerpColor(Color a, Color b, float t) {
+            if (Single.IsNaN(t) || Single.IsNegativeInfinity(t)) return a;
+            if (Single.IsPositiveInfinity(t)) return b;
             float c = t < 0f ? 0f : (t > 1f ? 1f : t);
             return Color.FromArgb(
                 (int)Math.Round(a.A + (b.A - a.A) * c),
