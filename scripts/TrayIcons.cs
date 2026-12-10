@@ -9,7 +9,7 @@ using AtkBattery;
 namespace AtkBatteryTray {
     internal static class TraySelection {
         internal static WirelessCard Select(IEnumerable<WirelessCard> candidates,string source,string fixedId,string activePhysicalId,bool activeNative,string previousId,bool groupRules=false){
-            var available=new List<WirelessCard>();foreach(var card in candidates)if(card!=null&&card.Battery!=null&&!card.AudioOnly&&card.Id!="empty")available.Add(card);
+            var available=new List<WirelessCard>();if(candidates!=null)foreach(var card in candidates)if(card!=null&&card.Battery!=null&&!card.AudioOnly&&card.Id!="empty")available.Add(card);
             WirelessCard selected=null;
             if(!String.IsNullOrEmpty(fixedId))selected=available.Find(delegate(WirelessCard card){return card.Id==fixedId&&card.Battery.Fresh&&card.Battery.Percent.HasValue;});
             bool fixedSelected=selected!=null;
@@ -30,7 +30,7 @@ namespace AtkBatteryTray {
             return selected;
         }
         internal static TrayView Present(List<WirelessCard> candidates,WirelessCard selected,string groupName=null){
-            var battery=selected==null?new BatteryView {Name="无线设备"}:selected.Battery;
+            var battery=selected==null||selected.Battery==null?new BatteryView {Name="无线设备"}:selected.Battery;
             string tooltip;
             if(groupName!=null){
                 if(selected==null)tooltip=groupName+"：没有已连接的设备";
@@ -45,7 +45,7 @@ namespace AtkBatteryTray {
                 if(selected!=null)ordered.Add(selected);
                 if(candidates!=null)foreach(var card in candidates){if(card!=null&&card!=selected)ordered.Add(card);}
                 var text=new StringBuilder(selected==null?"无线设备":battery.TooltipFor(selected.Name));bool extra=false;
-                foreach(var card in candidates){if(card==selected)continue;text.Append(extra?" | ":"\n").Append(card.Battery.TooltipFor(card.Name));extra=true;}
+                foreach(var card in ordered){if(card==selected)continue;var cardBattery=card.Battery??new BatteryView {Name="无线设备"};text.Append(extra?" | ":"\n").Append(cardBattery.TooltipFor(card.Name));extra=true;}
                 tooltip=text.ToString();
                 if(tooltip.Length>63)tooltip=BuildCompactTooltip(ordered);
             }
@@ -136,6 +136,7 @@ namespace AtkBatteryTray {
             }
             return s.Length>0?s:"无线设备";
         }
+        internal static string ClampTooltip(string value){if(String.IsNullOrEmpty(value))return "";return value.Length<=63?value:Fit(value,63);}
         static string Fit(string value,int length){value=value??"无线设备";if(value.Length<=length)return value;int take=Math.Max(0,length-1);if(take>0&&Char.IsHighSurrogate(value[take-1]))take--;return value.Substring(0,take)+"…";}
     }
     internal static class TrayVisibilityPolicy {
@@ -165,32 +166,34 @@ namespace AtkBatteryTray {
     }
     internal sealed class NativeTrayIcon:ITrayIcon {
         readonly NotifyIcon tray;readonly bool hostAllowed;
-        bool userVisible=true;
+        bool userVisible=true,disposed;
         Icon icon;string lastKey,lastTooltip;
         [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
         internal bool UserVisible {get{return userVisible;}}
         internal NativeTrayIcon(NotifyIcon tray,bool visible){this.tray=tray;this.hostAllowed=visible;}
         internal void SetUserVisible(bool show){
-            if(userVisible==show)return;
+            if(disposed||userVisible==show)return;
             userVisible=show;
             tray.Visible=hostAllowed&&userVisible&&icon!=null;
         }
         public bool Update(TrayView view,string style,bool dark,int size){
-            var battery=view.Battery;bool taskbarDark=BackdropColorSampler.ResolveTaskbarDarkForTray(Style.TaskbarDark);
+            if(disposed||view==null)return false;
+            var battery=view.Battery??new BatteryView {Name="无线设备"};bool taskbarDark=BackdropColorSampler.ResolveTaskbarDarkForTray(Style.TaskbarDark);
             string key=battery.Key+"|"+style+"|"+view.DeviceKind+"|"+dark+"|"+size+"|"+view.UpdateBadge+"|"+(view.UpdateBadge?view.UpdateColor.ToArgb():0)+"|"+taskbarDark;bool changed=key!=lastKey;
             if(changed){
                 Color? badge=view.UpdateBadge?(Color?)view.UpdateColor:null;
                 using(var bitmap=TrayGlyph.RenderStyle(style,battery.Percent,battery.Charging,dark,battery.Percent.HasValue&&!battery.Fresh,size,view.DeviceKind,battery.Approximate,badge,taskbarDark)){
-                    IntPtr handle=bitmap.GetHicon();Icon next;try{next=(Icon)Icon.FromHandle(handle).Clone();}finally{DestroyIcon(handle);}
+                    IntPtr handle=bitmap.GetHicon();Icon next;try{using(var raw=Icon.FromHandle(handle)){next=(Icon)raw.Clone();}}finally{DestroyIcon(handle);}
                     var old=icon;icon=next;tray.Icon=icon;if(old!=null)old.Dispose();
                 }
                 lastKey=key;
             }
-            if(view.Tooltip!=lastTooltip){tray.Text=view.Tooltip;lastTooltip=view.Tooltip;}
+            string safeTooltip=TraySelection.ClampTooltip(view.Tooltip);
+            if(safeTooltip!=lastTooltip){tray.Text=safeTooltip;lastTooltip=safeTooltip;}
             tray.Visible=hostAllowed&&userVisible;return changed;
         }
-        public void Recreate(){tray.Visible=false;tray.Visible=hostAllowed&&userVisible&&icon!=null;}
-        public void Dispose(){tray.Visible=false;tray.Dispose();if(icon!=null){icon.Dispose();icon=null;}}
+        public void Recreate(){if(disposed)return;tray.Visible=false;tray.Visible=hostAllowed&&userVisible&&icon!=null;}
+        public void Dispose(){if(disposed)return;disposed=true;tray.Visible=false;tray.Dispose();if(icon!=null){icon.Dispose();icon=null;}}
     }
     // Owns the original icon for its entire lifetime. Only changed IDs are created
     // or disposed; Explorer recovery re-adds each existing instance to the shell.
@@ -201,9 +204,10 @@ namespace AtkBatteryTray {
         bool disposed,userVisible=true;
         internal TrayIconSet(ITrayIcon first,Func<string,ITrayIcon> create){First=first;factory=create;}
         internal void Sync(IEnumerable<TrayGroup> groups){
-            if(disposed)return;var ids=new HashSet<string>(StringComparer.Ordinal);foreach(var group in groups)ids.Add(group.Id);
+            if(disposed)return;var ids=new HashSet<string>(StringComparer.Ordinal);var valid=new List<TrayGroup>();
+            if(groups!=null)foreach(var group in groups){if(group!=null&&!String.IsNullOrEmpty(group.Id)&&ids.Add(group.Id))valid.Add(group);}
             foreach(string id in new List<string>(extras.Keys))if(!ids.Contains(id)){extras[id].Dispose();extras.Remove(id);}
-            foreach(var group in groups)if(!extras.ContainsKey(group.Id)){
+            foreach(var group in valid)if(!extras.ContainsKey(group.Id)){
                 var created=factory(group.Id);
                 var native=created as NativeTrayIcon;if(native!=null)native.SetUserVisible(userVisible);
                 extras.Add(group.Id,created);
