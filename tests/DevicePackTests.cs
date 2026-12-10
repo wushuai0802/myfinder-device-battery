@@ -426,6 +426,30 @@ internal static class DevicePackTests {
         bool dirWriteFailed=false;
         try{DevicePackManager.Write(blockingDir,new byte[]{1,2,3});}catch(Exception){dirWriteFailed=true;}
         Check(dirWriteFailed&&Directory.GetFiles(dir,".pack-*.tmp").Length==0,"failed Write against directory target cleans up temporary file");
+
+        // DevicePackNetwork input validation & null response/body guards
+        bool nullTransport=false;try{DevicePackNetwork.Fetch(null,DevicePackTrust.GitHub,"device-pack-v1-latest.json",1024,CancellationToken.None);}catch(ArgumentNullException){nullTransport=true;}
+        Check(nullTransport,"DevicePackNetwork.Fetch rejects null transport");
+        bool badLimit=false;try{DevicePackNetwork.Fetch(new Http(),DevicePackTrust.GitHub,"device-pack-v1-latest.json",0,CancellationToken.None);}catch(ArgumentOutOfRangeException){badLimit=true;}
+        Check(badLimit,"DevicePackNetwork.Fetch rejects non-positive limit");
+        bool badSource=false;try{DevicePackNetwork.Fetch(new Http(),"not-a-uri","device-pack-v1-latest.json",1024,CancellationToken.None);}catch(InvalidDataException ex){badSource=ex.Message=="pack_source";}
+        Check(badSource,"DevicePackNetwork.Fetch rejects disallowed source before Uri parsing");
+        bool badFile=false;try{DevicePackNetwork.Fetch(new Http(),DevicePackTrust.GitHub,"bad\nfile.json",1024,CancellationToken.None);}catch(InvalidDataException ex){badFile=ex.Message=="pack_url";}
+        Check(badFile,"DevicePackNetwork.Fetch rejects control chars in filename");
+        var nullBodyHttp=new Http();
+        nullBodyHttp.Add(DevicePackTrust.GitHub+"device-pack-v1-latest.json",delegate{return new UpdateResponse(200,null,0,null,null);});
+        bool nullBodyRejected=false;try{DevicePackNetwork.Fetch(nullBodyHttp,DevicePackTrust.GitHub,"device-pack-v1-latest.json",1024,CancellationToken.None);}catch(InvalidDataException ex){nullBodyRejected=ex.Message=="pack_download_truncated";}
+        Check(nullBodyRejected,"DevicePackNetwork.Fetch rejects HTTP 200 with null body as InvalidDataException");
+
+        // DevicePackController null-manager guard and idempotent disposal
+        bool nullManager=false;try{using(new DevicePackController(null)){}}catch(ArgumentNullException){nullManager=true;}
+        Check(nullManager,"DevicePackController rejects null manager");
+        var ctrlManager=Manager(Path.Combine(root,"ctrl-dispose"),new Http(),new Activation(),keys);
+        var ctrl=new DevicePackController(ctrlManager);
+        ctrl.Dispose();
+        ctrl.Dispose();
+        ctrl.Check(false);
+        Check(true,"DevicePackController.Dispose is idempotent and ignores subsequent Check calls");
     }
     [STAThread] static int Main(string[] args){
         if(args.Length>0&&args[0]=="-I")return FakeWorker(args);
