@@ -555,6 +555,38 @@ static class FeedbackFormTests {
         }
         FeedbackDraft.Clear();
     }
+    static void WorkerRecoveryClockRollbackAndNullGuards(){
+        // 1. FeedbackRelay.Endpoint and FeedbackInput.Prefix null/bounds guards
+        bool nullEndpointRejected=false;
+        try{FeedbackRelay.Endpoint(null);}catch(ArgumentException){nullEndpointRejected=true;}
+        Check(nullEndpointRejected,"FeedbackRelay.Endpoint throws ArgumentException on null address");
+        Check(FeedbackInput.Prefix(null,5)==""&&FeedbackInput.Prefix("abc",0)==""&&FeedbackInput.Prefix("abc",10)=="abc","FeedbackInput.Prefix handles null, zero, and overlong lengths safely");
+
+        // 2. FeedbackSession.NeedsConfirmation recovers cleanly on backward clock jump
+        DateTime fakeNow=new DateTime(2026,12,11,8,0,0,DateTimeKind.Utc);
+        var session=new FeedbackSession(delegate{return fakeNow;});
+        session.MarkSuccess();
+        Check(session.NeedsConfirmation,"NeedsConfirmation is true immediately after MarkSuccess");
+        fakeNow=fakeNow.AddMinutes(-30);
+        Check(!session.NeedsConfirmation,"NeedsConfirmation clears on backward clock rollback instead of sticking until clock catches up");
+
+        // 3. FeedbackForm.SetStatus(null) and Submit() unexpected collector exception recovery
+        FeedbackDraft.Clear();
+        var http=new FakeHttp();
+        Func<int,IList<string>,string> throwingCollector=delegate(int budget,IList<string> prio){throw new InvalidOperationException("collector boom");};
+        using(var form=new FeedbackForm(Report(),true,false,delegate{},delegate{},Relay,http,new FeedbackSession(),null,null,null,throwingCollector)){
+            Show(form);
+            typeof(FeedbackForm).GetMethod("SetStatus",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(form,new object[]{null});
+            Check(!Find<Label>(form,"FeedbackStatus").Visible,"SetStatus(null) hides status cleanly without throwing");
+            Find<TextBox>(form,"Description").Text="这是一条用于测试反馈窗体异常恢复的描述";
+            var submitBtn=Find<Button>(form,"SubmitFeedback");
+            submitBtn.PerformClick();
+            Pump(delegate{return submitBtn.Enabled&&Find<Label>(form,"FeedbackStatus").Text.Contains("提交失败");});
+            Check(submitBtn.Enabled&&Find<Button>(form,"BrowserFallback").Visible,"unexpected worker exception in FeedbackForm.Submit recovers UI and surfaces browser fallback instead of crashing");
+            form.Close();
+        }
+        FeedbackDraft.Clear();
+    }
     [STAThread] static int Main(string[] args){
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         if(args.Length==1&&args[0]=="--fit-only"){
@@ -569,6 +601,7 @@ static class FeedbackFormTests {
         Run("small work area feedback states",SmallWorkAreaStates);
         Run("native bounds after submission",NativeBoundsAfterSubmission);
         Run("adaptation evidence attachment defaults, redaction and budget",AdaptationEvidenceAttachment);
+        Run("worker recovery, clock rollback and null guards",WorkerRecoveryClockRollbackAndNullGuards);
         Console.WriteLine(checks+" feedback checks, "+failures+" failed groups; no network or real clipboard/browser/configuration");return failures==0?0:1;
     }
 }
