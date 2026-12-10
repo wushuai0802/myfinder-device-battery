@@ -33,6 +33,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -96,7 +97,7 @@ class HyperXAlpha2Provider(Provider):
         return None
 
     def _query(self, path: bytes) -> Optional[Tuple[int, bool]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
