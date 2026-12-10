@@ -1217,13 +1217,13 @@
     },
     {
       "provider": "eweadn_x98_8k",
-      "name": "前行者 EWEADN X98 Pro / IPI 极光65 Pro 2.4G（372E:106C / 10B0）",
+      "name": "前行者 EWEADN X98 Pro / ES98 / IPI 极光65 Pro 2.4G（372E:106C / 10B0 / 10D5）",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/eweadn_x98_8k.py",
-      "matchScope": "仅 372E:106C（用户实机验证 45/51/64/99% 及 IPI 极光65 Pro 81%/82%，PR #2200）及同型 372E:10B0，严格要求原生 USB 父设备、唯一 FF60:0061 集合与双向 Report 0x09 恰 20 字节描述符证明（天然排除 64B 有线口及 #1749 非 FF60 集合）；跨轮持有受控常驻句柄，通过 Wireless8K 0x66 分片（64B 09 87 请求体 + 清零长度位保留同步位 ACK）发只读 0x87 查询，兼容解析 63B 0x87 回复与被动 FE 05 电量推送（1..100% 电量与充电位，0% 视为射频睡眠保留历史缓存），由 hid_guard 帧级白名单约束，保持 C 级",
+      "matchScope": "仅 372E:106C（用户实机验证 45/51/64/99% 及 IPI 极光65 Pro 81%/82%，PR #2200）、同型 372E:10B0 与前行者 ES98 372E:10D5（#2473，北影 MI_02 FF60:0061 报告 0x09 双向 20B，C 级待实机验证），严格要求原生 USB 父设备、唯一 FF60:0061 集合与双向 Report 0x09 恰 20 字节描述符证明（天然排除 64B 有线口及 #1749 非 FF60 集合）；跨轮持有受控常驻句柄，通过 Wireless8K 0x66 分片（64B 09 87 请求体 + 清零长度位保留同步位 ACK）发只读 0x87 查询，兼容解析 63B 0x87 回复与被动 FE 05 电量推送（1..100% 电量与充电位，0% 视为射频睡眠保留历史缓存），由 hid_guard 帧级白名单约束，保持 C 级",
       "reference": "engine/upstream-protocols.md#2026-12-07-wave-2-evening-triage-pr-2200--21532220"
     },
     {
