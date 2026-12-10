@@ -131,7 +131,7 @@ class Session:
     def close(self):
         try:
             self.dev.close()
-        except Exception:
+        except (OSError, ValueError):
             pass
 
     def _write(self, frame: bytes) -> bool:

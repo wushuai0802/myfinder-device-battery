@@ -257,7 +257,7 @@ class InphicProvider(Provider):
     def __del__(self):
         try:
             self.close()
-        except Exception:
+        except (OSError, ValueError, AttributeError, TypeError):
             pass
 
     @staticmethod

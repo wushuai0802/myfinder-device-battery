@@ -361,7 +361,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
         if device is not None:
             try:
                 device.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 

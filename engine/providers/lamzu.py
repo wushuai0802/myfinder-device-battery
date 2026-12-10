@@ -90,7 +90,7 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -140,7 +140,7 @@ class LamzuProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def poll(self) -> List[DeviceStatus]:

@@ -124,7 +124,7 @@ class HyperXCloud3SProvider(Provider):
                 continue
             try:
                 dev.set_nonblocking(True)
-            except Exception:
+            except (OSError, ValueError, AttributeError):
                 pass
             handles.append((d, dev))
         return handles
@@ -134,7 +134,7 @@ class HyperXCloud3SProvider(Provider):
         for _, dev in handles:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _write(self, dev, cmd: int) -> bool:

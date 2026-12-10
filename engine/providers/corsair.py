@@ -456,7 +456,7 @@ class CorsairProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _write(self, dev, endpoint: int, sub: int, command: int, *, bare: bool = False) -> Optional[bool]:
@@ -527,7 +527,7 @@ class CorsairProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def poll(self) -> List[DeviceStatus]:

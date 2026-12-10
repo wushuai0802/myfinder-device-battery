@@ -338,7 +338,7 @@ def _set_classic_dpi(inventory, target, value, expected_dpi, target_token,
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -527,7 +527,7 @@ class RazerProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     # ---- high level ------------------------------------------------------

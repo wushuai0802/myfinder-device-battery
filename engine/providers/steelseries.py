@@ -460,7 +460,7 @@ class SteelSeriesProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _read_mouse(self, path: bytes, parse=None, exchange=None) -> Optional[List[int]]:
@@ -515,7 +515,7 @@ class SteelSeriesProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def poll(self) -> List[DeviceStatus]:
@@ -586,7 +586,7 @@ class SteelSeriesProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _poll_classic(self, infos: List[dict]) -> List[DeviceStatus]:
