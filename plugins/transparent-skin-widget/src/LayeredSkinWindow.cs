@@ -102,23 +102,35 @@ namespace MyFinderSkinWidget {
         int allocatedH;
         bool disposed;
 
+        static float NormalizeDpiScale(float dpiScale) {
+            if (Single.IsNaN(dpiScale) || Single.IsInfinity(dpiScale) || dpiScale <= 0f) return 1f;
+            return Math.Max(1f, Math.Min(4f, dpiScale));
+        }
+
         internal static Size ComputePhysicalSize(Size logicalSize, float dpiScale) {
-            float s = Math.Max(1f, Math.Min(4f, dpiScale));
-            int w = Math.Max(1, Math.Min(4096, (int)Math.Ceiling(logicalSize.Width * s)));
-            int h = Math.Max(1, Math.Min(4096, (int)Math.Ceiling(logicalSize.Height * s)));
+            float s = NormalizeDpiScale(dpiScale);
+            double rawW = Math.Ceiling((double)Math.Max(1, logicalSize.Width) * s);
+            double rawH = Math.Ceiling((double)Math.Max(1, logicalSize.Height) * s);
+            int w = rawW >= 4096.0 ? 4096 : (rawW <= 1.0 ? 1 : (int)rawW);
+            int h = rawH >= 4096.0 ? 4096 : (rawH <= 1.0 ? 1 : (int)rawH);
             return new Size(w, h);
         }
 
         internal static Bitmap RenderToBitmap(Size logicalSize, float dpiScale, Action<Graphics, SizeF> paint) {
-            float s = Math.Max(1f, Math.Min(4f, dpiScale));
+            float s = NormalizeDpiScale(dpiScale);
             Size phys = ComputePhysicalSize(logicalSize, s);
             var bmp = new Bitmap(phys.Width, phys.Height, PixelFormat.Format32bppPArgb);
-            using (var g = Graphics.FromImage(bmp)) {
-                g.Clear(Color.Transparent);
-                g.ScaleTransform(s, s);
-                paint(g, new SizeF(logicalSize.Width, logicalSize.Height));
+            try {
+                using (var g = Graphics.FromImage(bmp)) {
+                    g.Clear(Color.Transparent);
+                    g.ScaleTransform(s, s);
+                    if (paint != null) paint(g, new SizeF(Math.Max(1, logicalSize.Width), Math.Max(1, logicalSize.Height)));
+                }
+                return bmp;
+            } catch {
+                bmp.Dispose();
+                throw;
             }
-            return bmp;
         }
 
         void EnsureBuffer(IntPtr screenDc, int width, int height) {
@@ -141,13 +153,18 @@ namespace MyFinderSkinWidget {
                 throw new InvalidOperationException("CreateDIBSection failed");
             }
             oldBitmap = SelectObject(memDc, hBitmap);
+            if (oldBitmap == IntPtr.Zero || oldBitmap == new IntPtr(-1)) {
+                oldBitmap = IntPtr.Zero;
+                ReleaseBuffer();
+                throw new InvalidOperationException("SelectObject failed");
+            }
             allocatedW = width;
             allocatedH = height;
         }
 
         internal bool Commit(IntPtr hWnd, Point physicalPos, Size logicalSize, float dpiScale, byte masterAlpha, Action<Graphics, SizeF> paint) {
             if (disposed || hWnd == IntPtr.Zero) return false;
-            float s = Math.Max(1f, Math.Min(4f, dpiScale));
+            float s = NormalizeDpiScale(dpiScale);
             Size phys = ComputePhysicalSize(logicalSize, s);
             IntPtr screenDc = GetDC(IntPtr.Zero);
             if (screenDc == IntPtr.Zero) return false;
@@ -159,7 +176,7 @@ namespace MyFinderSkinWidget {
                 using (var g = Graphics.FromImage(dibBmp)) {
                     g.Clear(Color.Transparent);
                     g.ScaleTransform(s, s);
-                    paint(g, new SizeF(logicalSize.Width, logicalSize.Height));
+                    if (paint != null) paint(g, new SizeF(Math.Max(1, logicalSize.Width), Math.Max(1, logicalSize.Height)));
                 }
 
                 var ptDst = new POINT { X = physicalPos.X, Y = physicalPos.Y };
@@ -179,7 +196,7 @@ namespace MyFinderSkinWidget {
 
         void ReleaseBuffer() {
             if (memDc != IntPtr.Zero) {
-                if (oldBitmap != IntPtr.Zero) {
+                if (oldBitmap != IntPtr.Zero && oldBitmap != new IntPtr(-1)) {
                     SelectObject(memDc, oldBitmap);
                     oldBitmap = IntPtr.Zero;
                 }
@@ -195,10 +212,15 @@ namespace MyFinderSkinWidget {
             allocatedH = 0;
         }
 
+        ~DibLayeredSurface() {
+            ReleaseBuffer();
+        }
+
         public void Dispose() {
             if (disposed) return;
             disposed = true;
             ReleaseBuffer();
+            GC.SuppressFinalize(this);
         }
     }
 
@@ -279,6 +301,7 @@ namespace MyFinderSkinWidget {
         readonly Timer animTimer = new Timer { Interval = 16 };
         readonly SkinAnimationController animController = new SkinAnimationController();
         readonly ContextMenuStrip contextMenu;
+        readonly ToolStripDropDownClosedEventHandler menuClosedHandler;
 
         LoadedSkin currentSkin;
         ApiSnapshot currentSnapshot;
@@ -339,10 +362,11 @@ namespace MyFinderSkinWidget {
                 StepAnimations(DateTime.UtcNow);
             };
             if (contextMenu != null) {
-                contextMenu.Closed += delegate {
+                menuClosedHandler = delegate {
                     SyncClickThroughStyle();
                     SyncWatchTimer();
                 };
+                contextMenu.Closed += menuClosedHandler;
             }
         }
 
@@ -378,6 +402,14 @@ namespace MyFinderSkinWidget {
             SyncWatchTimer();
         }
 
+        protected override void OnHandleDestroyed(EventArgs e) {
+            if (wtsRegistered && IsHandleCreated) {
+                try { WTSUnRegisterSessionNotification(Handle); } catch (Exception ex) { Debug.WriteLine("WTSUnRegister: " + ex.Message); }
+                wtsRegistered = false;
+            }
+            base.OnHandleDestroyed(e);
+        }
+
         protected override void OnVisibleChanged(EventArgs e) {
             base.OnVisibleChanged(e);
             SyncAnimationTimer();
@@ -395,6 +427,7 @@ namespace MyFinderSkinWidget {
         }
 
         internal void ApplyViewState(LoadedSkin skin, ApiSnapshot snapshot, ApiConnectionState state, string hint, string errorText, DateTime nowUtc) {
+            if (disposed || IsDisposed) return;
             currentSkin = skin;
             currentSnapshot = snapshot;
             connectionState = state;
@@ -453,6 +486,7 @@ namespace MyFinderSkinWidget {
         }
 
         internal void ApplyWindowOptions(bool clickThrough, bool topMost, int opacityPercent) {
+            if (disposed || IsDisposed) return;
             configuredClickThrough = clickThrough;
             if (!clickThrough) tempUnlockActive = false;
             if (TopMost != topMost) TopMost = topMost;
@@ -463,6 +497,7 @@ namespace MyFinderSkinWidget {
         }
 
         internal void ResetPositionAndUnlock() {
+            if (disposed || IsDisposed) return;
             configuredClickThrough = false;
             tempUnlockActive = false;
             dragging = false;
@@ -684,7 +719,7 @@ namespace MyFinderSkinWidget {
                 if (handler != null) handler();
                 return;
             }
-            if (m.Msg == WM_WTSSESSION_CHANGE && m.WParam.ToInt32() == WTS_SESSION_UNLOCK) {
+            if (m.Msg == WM_WTSSESSION_CHANGE && m.WParam.ToInt64() == WTS_SESSION_UNLOCK) {
                 var handler = SessionUnlocked;
                 if (handler != null) handler();
                 base.WndProc(ref m);
@@ -711,6 +746,9 @@ namespace MyFinderSkinWidget {
                 wtsRegistered = false;
             }
             if (disposing) {
+                if (contextMenu != null && menuClosedHandler != null) {
+                    contextMenu.Closed -= menuClosedHandler;
+                }
                 animTimer.Stop();
                 animTimer.Dispose();
                 animController.Clear();

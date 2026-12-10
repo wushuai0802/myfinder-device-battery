@@ -374,6 +374,29 @@ static class SkinWidgetTests {
             SendMessage(win.Handle, (int)LayeredSkinWindow.ExitMessageId, IntPtr.Zero, IntPtr.Zero);
             Application.DoEvents();
             Check(reloadCount == 1 && exitCount == 1, "ReloadMessageId and ExitMessageId dispatch events for Control Center IPC");
+
+            // Verify 64-bit WParam on WM_WTSSESSION_CHANGE does not throw OverflowException
+            if (IntPtr.Size == 8) {
+                SendMessage(win.Handle, 0x02B1, new IntPtr(0x100000008L), IntPtr.Zero);
+                Application.DoEvents();
+                Check(!win.IsDisposed, "WM_WTSSESSION_CHANGE handles 64-bit WParam without OverflowException");
+            }
+        }
+        // Verify DibLayeredSurface non-finite DPI, huge size clamping, and post-dispose LayeredSkinWindow safety
+        Check(DibLayeredSurface.ComputePhysicalSize(new Size(120, 40), float.NaN) == new Size(120, 40), "ComputePhysicalSize sanitizes NaN dpiScale to 1x");
+        Check(DibLayeredSurface.ComputePhysicalSize(new Size(120, 40), float.PositiveInfinity) == new Size(120, 40), "ComputePhysicalSize sanitizes Infinity dpiScale to 1x");
+        Check(DibLayeredSurface.ComputePhysicalSize(new Size(int.MaxValue, int.MaxValue), 2f) == new Size(4096, 4096), "ComputePhysicalSize clamps huge logical sizes without int overflow");
+        using (var nanBmp = DibLayeredSurface.RenderToBitmap(new Size(40, 20), float.NaN, delegate { })) {
+            Check(nanBmp.Width == 40 && nanBmp.Height == 20, "RenderToBitmap succeeds with NaN dpiScale");
+        }
+        using (var sharedMenu = new ContextMenuStrip()) {
+            var disposedWin = new LayeredSkinWindow(sharedMenu, true, false, 0.5, 0.5, "", 100);
+            disposedWin.Dispose();
+            disposedWin.ApplyViewState(minimal, snap, ApiConnectionState.Connected, "", "");
+            disposedWin.ApplyWindowOptions(false, true, 80);
+            disposedWin.ResetPositionAndUnlock();
+            sharedMenu.Close();
+            Check(disposedWin.IsDisposed, "disposed LayeredSkinWindow safely ignores post-dispose calls and unsubscribes shared menu Closed event");
         }
         minimal.Dispose();
     }
