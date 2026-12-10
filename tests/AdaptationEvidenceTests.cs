@@ -76,6 +76,24 @@ static class AdaptationEvidenceTests {
                 var genRes = AdaptationEvidence.ExportDetailed(genericFail, null, null);
                 Check(!genRes.Succeeded && genRes.ErrorCode == "exit_7" && genRes.UserMessage.Contains("7"),
                     "ExportDetailed reports non-zero exit code clearly.");
+
+                // CollectCompact captures UTF-8 stdout, strips BOM/whitespace, and safely disposes wait handles on both success and timeout
+                var okCompact = new System.Diagnostics.ProcessStartInfo(cmdExe, "/c echo {\"schema\":1,\"compact\":true}") {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+                string collected = AdaptationEvidence.CollectCompact(okCompact, 5000);
+                Check(collected == "{\"schema\":1,\"compact\":true}", "CollectCompact captures child stdout cleanly via BoundedStreamCollector.");
+
+                var timeoutCompact = new System.Diagnostics.ProcessStartInfo(cmdExe, "/c for /L %i in (1,1,2000000) do @rem") {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    StandardOutputEncoding = Encoding.UTF8
+                };
+                Check(AdaptationEvidence.CollectCompact(timeoutCompact, 500) == null, "CollectCompact terminates hung child and disposes collector cleanly without ObjectDisposedException.");
             }
 
             // Value-only JSON sanitization preserves keys like "pid" while redacting paths, serials, MACs, and UUIDs

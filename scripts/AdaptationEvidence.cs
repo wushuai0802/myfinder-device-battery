@@ -248,6 +248,76 @@ namespace AtkBattery {
             }
         }
 
+        sealed class BoundedStreamCollector : IDisposable {
+            readonly object gate = new object();
+            readonly StringBuilder buffer = new StringBuilder();
+            readonly ManualResetEventSlim done = new ManualResetEventSlim(false);
+            readonly int maxChars;
+            readonly bool clearOnError;
+            readonly string diagPrefix;
+            bool disposed;
+
+            internal BoundedStreamCollector(int maxChars, bool clearOnError, string diagPrefix = null) {
+                this.maxChars = Math.Max(0, maxChars);
+                this.clearOnError = clearOnError;
+                this.diagPrefix = diagPrefix;
+            }
+
+            internal void Start(StreamReader reader) {
+                ThreadPool.QueueUserWorkItem(delegate {
+                    try {
+                        var chunk = new char[maxChars > 0 ? Math.Min(4096, Math.Max(256, maxChars)) : 1024];
+                        int read;
+                        while ((read = reader.Read(chunk, 0, chunk.Length)) > 0) {
+                            if (maxChars <= 0) continue;
+                            lock (gate) {
+                                int rem = maxChars - buffer.Length;
+                                if (rem > 0) buffer.Append(chunk, 0, Math.Min(read, rem));
+                            }
+                        }
+                    } catch (IOException) {
+                        if (clearOnError) {
+                            lock (gate) buffer.Length = 0;
+                        } else if (!String.IsNullOrEmpty(diagPrefix)) {
+                            SafeDiagnostic.Transition("adaptation_export", diagPrefix + "_io");
+                        }
+                    } catch (ObjectDisposedException) {
+                        if (clearOnError) {
+                            lock (gate) buffer.Length = 0;
+                        } else if (!String.IsNullOrEmpty(diagPrefix)) {
+                            SafeDiagnostic.Transition("adaptation_export", diagPrefix + "_disposed");
+                        }
+                    } finally {
+                        lock (gate) {
+                            if (!disposed) {
+                                try { done.Set(); } catch (ObjectDisposedException) { SafeDiagnostic.Transition("adaptation_export", "collector_set_disposed"); }
+                            }
+                        }
+                    }
+                });
+            }
+
+            internal bool Wait(int timeoutMs) {
+                try {
+                    return done.Wait(timeoutMs);
+                } catch (ObjectDisposedException) {
+                    return false;
+                }
+            }
+
+            internal string Snapshot() {
+                lock (gate) return buffer.ToString();
+            }
+
+            public void Dispose() {
+                lock (gate) {
+                    if (disposed) return;
+                    disposed = true;
+                    done.Dispose();
+                }
+            }
+        }
+
         internal static AdaptationExportResult ExportDetailed(ProcessStartInfo start, string fallbackInstallRoot, string fallbackTargetPath) {
             if (start == null) {
                 return new AdaptationExportResult { Succeeded = false, ErrorCode = "null_start", UserMessage = "导出失败，请检查保存位置后重试。" };
@@ -268,34 +338,19 @@ namespace AtkBattery {
                         SafeDiagnostic.Transition("adaptation_export", "process_null");
                         return new AdaptationExportResult { Succeeded = false, ErrorCode = "process_null", UserMessage = "导出进程启动失败，请检查安全软件拦截或程序文件完整性。" };
                     }
-                    var errBuf = new StringBuilder();
-                    var errDone = new ManualResetEventSlim(false);
-                    ThreadPool.QueueUserWorkItem(delegate {
-                        try {
-                            var buffer = new char[1024];
-                            int read;
-                            while ((read = child.StandardError.Read(buffer, 0, buffer.Length)) > 0) {
-                                int rem = 4096 - errBuf.Length;
-                                if (rem > 0) errBuf.Append(buffer, 0, Math.Min(read, rem));
-                            }
-                        } catch (IOException) {
-                            SafeDiagnostic.Transition("adaptation_export", "stderr_io");
-                        } catch (ObjectDisposedException) {
-                            SafeDiagnostic.Transition("adaptation_export", "stderr_disposed");
-                        } finally {
-                            errDone.Set();
+                    using (var errCollector = new BoundedStreamCollector(4096, false, "stderr")) {
+                        errCollector.Start(child.StandardError);
+                        if (!child.WaitForExit(35000)) {
+                            timedOut = true;
+                            try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { SafeDiagnostic.Transition("adaptation_export", "kill_race"); } catch (Win32Exception) { SafeDiagnostic.Transition("adaptation_export", "kill_denied"); }
+                            errCollector.Wait(500);
+                        } else {
+                            child.WaitForExit();
+                            errCollector.Wait(1500);
+                            exitCode = child.ExitCode;
                         }
-                    });
-                    if (!child.WaitForExit(35000)) {
-                        timedOut = true;
-                        try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { SafeDiagnostic.Transition("adaptation_export", "kill_race"); } catch (Win32Exception) { SafeDiagnostic.Transition("adaptation_export", "kill_denied"); }
-                        errDone.Wait(500);
-                    } else {
-                        child.WaitForExit();
-                        errDone.Wait(1500);
-                        exitCode = child.ExitCode;
+                        stderrText = errCollector.Snapshot().Trim();
                     }
-                    stderrText = errBuf.ToString().Trim();
                 }
             } catch (Win32Exception ex) {
                 SafeDiagnostic.Transition("adaptation_export", "win32_" + ex.NativeErrorCode);
@@ -354,49 +409,23 @@ namespace AtkBattery {
             try {
                 using (var child = Process.Start(start)) {
                     if (child == null) return null;
-                    var output = new StringBuilder();
-                    var outDone = new ManualResetEventSlim(false);
-                    var errDone = new ManualResetEventSlim(false);
-                    ThreadPool.QueueUserWorkItem(delegate {
-                        try {
-                            var buffer = new char[4096];
-                            int read;
-                            while ((read = child.StandardOutput.Read(buffer, 0, buffer.Length)) > 0) {
-                                int remaining = MaxFullExportChars - output.Length;
-                                if (remaining > 0) output.Append(buffer, 0, Math.Min(read, remaining));
-                            }
-                        } catch (IOException) {
-                            output.Length = 0;
-                        } catch (ObjectDisposedException) {
-                            output.Length = 0;
-                        } finally {
-                            outDone.Set();
+                    using (var outCollector = new BoundedStreamCollector(MaxFullExportChars, true))
+                    using (var errCollector = new BoundedStreamCollector(0, false, "fallback_stderr")) {
+                        outCollector.Start(child.StandardOutput);
+                        errCollector.Start(child.StandardError);
+                        if (!child.WaitForExit(Math.Max(500, timeoutMs))) {
+                            try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { return null; } catch (Win32Exception) { return null; }
+                            outCollector.Wait(500);
+                            errCollector.Wait(500);
+                            return null;
                         }
-                    });
-                    ThreadPool.QueueUserWorkItem(delegate {
-                        try {
-                            var buffer = new char[1024];
-                            while (child.StandardError.Read(buffer, 0, buffer.Length) > 0) { }
-                        } catch (IOException) {
-                            SafeDiagnostic.Transition("adaptation_export", "fallback_stderr_io");
-                        } catch (ObjectDisposedException) {
-                            SafeDiagnostic.Transition("adaptation_export", "fallback_stderr_disposed");
-                        } finally {
-                            errDone.Set();
-                        }
-                    });
-                    if (!child.WaitForExit(Math.Max(500, timeoutMs))) {
-                        try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { return null; } catch (Win32Exception) { return null; }
-                        outDone.Wait(500);
-                        errDone.Wait(500);
-                        return null;
+                        child.WaitForExit();
+                        outCollector.Wait(1500);
+                        errCollector.Wait(500);
+                        if (child.ExitCode != 0) return null;
+                        string text = outCollector.Snapshot().TrimStart('\uFEFF').Trim();
+                        return text.Length > 0 ? text : null;
                     }
-                    child.WaitForExit();
-                    outDone.Wait(1500);
-                    errDone.Wait(500);
-                    if (child.ExitCode != 0) return null;
-                    string text = output.ToString().TrimStart('\uFEFF').Trim();
-                    return text.Length > 0 ? text : null;
                 }
             } catch (Win32Exception) {
                 return null;
@@ -412,34 +441,19 @@ namespace AtkBattery {
             try {
                 using (var child = Process.Start(start)) {
                     if (child == null) return null;
-                    var output = new StringBuilder();
-                    var readerDone = new ManualResetEventSlim(false);
-                    ThreadPool.QueueUserWorkItem(delegate {
-                        try {
-                            var buffer = new char[4096];
-                            int read;
-                            while ((read = child.StandardOutput.Read(buffer, 0, buffer.Length)) > 0) {
-                                int remaining = MaxStdoutChars - output.Length;
-                                if (remaining > 0) output.Append(buffer, 0, Math.Min(read, remaining));
-                            }
-                        } catch (IOException) {
-                            output.Length = 0;
-                        } catch (ObjectDisposedException) {
-                            output.Length = 0;
-                        } finally {
-                            readerDone.Set();
+                    using (var outCollector = new BoundedStreamCollector(MaxStdoutChars, true)) {
+                        outCollector.Start(child.StandardOutput);
+                        if (!child.WaitForExit(Math.Max(500, timeoutMs))) {
+                            try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { return null; } catch (Win32Exception) { return null; }
+                            outCollector.Wait(500);
+                            return null;
                         }
-                    });
-                    if (!child.WaitForExit(Math.Max(500, timeoutMs))) {
-                        try { if (!child.HasExited) child.Kill(); } catch (InvalidOperationException) { return null; } catch (Win32Exception) { return null; }
-                        readerDone.Wait(500);
-                        return null;
+                        child.WaitForExit();
+                        outCollector.Wait(1500);
+                        if (child.ExitCode != 0) return null;
+                        string text = outCollector.Snapshot().TrimStart('\uFEFF').Trim();
+                        return text.Length > 0 ? text : null;
                     }
-                    child.WaitForExit();
-                    readerDone.Wait(1500);
-                    if (child.ExitCode != 0) return null;
-                    string text = output.ToString().TrimStart('\uFEFF').Trim();
-                    return text.Length > 0 ? text : null;
                 }
             } catch (Win32Exception) {
                 return null;
