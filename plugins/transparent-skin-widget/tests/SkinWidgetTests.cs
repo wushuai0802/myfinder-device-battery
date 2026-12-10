@@ -899,6 +899,64 @@ static class SkinWidgetTests {
         }
     }
 
+    static void SessionHardeningAndClientLifecycle() {
+        // 1. Bearer token validation rejects CRLF/whitespace/control chars and oversized tokens
+        Check(LocalApiClient.IsValidBearerToken("abcDEF0123456789-_."), "valid printable ASCII bearer token accepted");
+        Check(!LocalApiClient.IsValidBearerToken("tok\r\nX-Injected: 1"), "CRLF header injection in bearer token rejected");
+        Check(!LocalApiClient.IsValidBearerToken("tok\nnext"), "LF in bearer token rejected");
+        Check(!LocalApiClient.IsValidBearerToken("tok with space"), "space in bearer token rejected");
+        Check(!LocalApiClient.IsValidBearerToken(new string('a', 513)), "oversized bearer token (>512) rejected");
+
+        // 2. Host validation allows loopback/omitted and rejects non-loopback hosts
+        Check(LocalApiClient.IsAllowedLoopbackHost(null) && LocalApiClient.IsAllowedLoopbackHost(""), "omitted session host defaults safely to loopback");
+        Check(LocalApiClient.IsAllowedLoopbackHost("127.0.0.1") && LocalApiClient.IsAllowedLoopbackHost("localhost"), "127.0.0.1 and localhost accepted");
+        Check(!LocalApiClient.IsAllowedLoopbackHost("0.0.0.0") && !LocalApiClient.IsAllowedLoopbackHost("example.com"), "non-loopback hosts rejected");
+
+        // 3. TryReadSessionFile rejects injected token & non-loopback host, accepts valid loopback session
+        string badTokPath = Path.Combine(outputDir, "bad-token-session.json");
+        File.WriteAllText(badTokPath, "{\"schema\":1,\"host\":\"127.0.0.1\",\"port\":18080,\"token\":\"abc\\r\\nEvil: 1\",\"pid\":1234}", new UTF8Encoding(false));
+        ApiSessionInfo parsed;
+        string err;
+        Check(!LocalApiClient.TryReadSessionFile(badTokPath, out parsed, out err) && parsed == null && err != null && err.Contains("非法字符"), "TryReadSessionFile rejects CRLF token injection");
+
+        string badHostPath = Path.Combine(outputDir, "bad-host-session.json");
+        File.WriteAllText(badHostPath, "{\"schema\":1,\"host\":\"192.168.1.9\",\"port\":18080,\"token\":\"goodtoken123\",\"pid\":1234}", new UTF8Encoding(false));
+        Check(!LocalApiClient.TryReadSessionFile(badHostPath, out parsed, out err) && parsed == null && err != null && err.Contains("回环"), "TryReadSessionFile rejects non-loopback host");
+
+        string okSessionPath = Path.Combine(outputDir, "valid-localhost-session.json");
+        File.WriteAllText(okSessionPath, "{\"schema\":1,\"host\":\"localhost\",\"port\":18080,\"token\":\"goodtoken123\",\"pid\":1234}", new UTF8Encoding(false));
+        Check(LocalApiClient.TryReadSessionFile(okSessionPath, out parsed, out err) && parsed != null && parsed.Token == "goodtoken123", "TryReadSessionFile accepts valid localhost session");
+
+        // 4. LocalApiClient concurrent/post-dispose TriggerReconnect & repeated Dispose never throw ObjectDisposedException
+        string missingSession = Path.Combine(outputDir, "nonexistent-lifecycle-session.json");
+        var client = new LocalApiClient(missingSession);
+        client.Start();
+        Thread.Sleep(50);
+        client.TriggerReconnect();
+        client.Dispose();
+        client.Dispose();
+        client.TriggerReconnect();
+        Check(true, "LocalApiClient survives Start -> TriggerReconnect -> double Dispose -> post-dispose TriggerReconnect without ObjectDisposedException");
+
+        // 5. SkinPluginContext.DisposeMenuItems disposes top-level and nested submenu items cleanly
+        using (var ctxMenu = new ContextMenuStrip()) {
+            var parent = new ToolStripMenuItem("Skins");
+            var child1 = new ToolStripMenuItem("bento-glass");
+            var child2 = new ToolStripMenuItem("glass-minimal");
+            parent.DropDownItems.Add(child1);
+            parent.DropDownItems.Add(child2);
+            var sep = new ToolStripSeparator();
+            var leaf = new ToolStripMenuItem("Exit");
+            ctxMenu.Items.Add(parent);
+            ctxMenu.Items.Add(sep);
+            ctxMenu.Items.Add(leaf);
+
+            SkinPluginContext.DisposeMenuItems(ctxMenu.Items);
+            Check(ctxMenu.Items.Count == 0 && parent.IsDisposed && child1.IsDisposed && child2.IsDisposed && sep.IsDisposed && leaf.IsDisposed,
+                "DisposeMenuItems clears collection and disposes top-level, separator, and nested submenu items");
+        }
+    }
+
     static void TwsBudsAndReadOnlyDpiSkinTokens() {
         string json =
             "{\"schema\":1,\"appVersion\":\"1.4.3-beta.6\",\"deviceCount\":3,\"devices\":[" +
@@ -970,6 +1028,7 @@ static class SkinWidgetTests {
         Run("semanticColorMode (neutral / tricolor / mono) bar & text differentiation", SemanticColorModeDifferentiation);
         Run("finite-duration micro-animations and 0% idle CPU timer stop", FiniteMicroAnimationsAndIdleZeroCpuTimer);
         Run("TWS buds triple battery and read-only dpi.current skin tokens", TwsBudsAndReadOnlyDpiSkinTokens);
+        Run("session file validation, LocalApiClient disposal safety, and menu handle cleanup", SessionHardeningAndClientLifecycle);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
