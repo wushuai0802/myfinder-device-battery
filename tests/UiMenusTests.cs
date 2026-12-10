@@ -676,8 +676,32 @@ static class UiMenusTests {
             Run("grid pointer, spatial keyboard, focus and fallback region",GridInputAndRegion);Run("grid whole-row scroll, fixed controls and group height animation",GridScrollAndAnimation);
             if(args.Length==1&&args[0]=="--grid")return failures==0?0:1;
             Run("layout preferences, immediate save and popup heights",PanelLayoutPreferences);
-            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);Run("SkinPluginLauncher built-in ordering, schema bounds, and atomic settings",SkinPluginLauncherOrderAndGuards);
+            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);Run("SkinPluginLauncher built-in ordering, schema bounds, and atomic settings",SkinPluginLauncherOrderAndGuards);Run("ThemedContextMenu font lifecycle, dynamic dropdowns, and disposed guards",ThemedContextMenuLifecycleAndGuards);
             Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices, no real clipboard/browser/settings writes");return failures==0?0:1;
         }finally{VisualDesign.HighContrastOverride=null;cached.SetValue(null,previous);}
+    }
+    static void ThemedContextMenuLifecycleAndGuards(){
+        ThemedContextMenu.Apply(null);
+        var disposedMenu=new ContextMenuStrip();
+        disposedMenu.Dispose();
+        ThemedContextMenu.Apply(disposedMenu);
+        ThemedContextMenu.SyncMenuTheme(disposedMenu);
+        Check(true,"Apply and SyncMenuTheme safely no-op on null or disposed ContextMenuStrip");
+
+        using(var menu=new ContextMenuStrip()){
+            var parentItem=new ToolStripMenuItem("动态子菜单");
+            var dynamicDrop=new ToolStripDropDownMenu();
+            parentItem.DropDown=dynamicDrop;
+            menu.Items.Add(parentItem);
+            ThemedContextMenu.Apply(menu);
+            Check(ReferenceEquals(dynamicDrop.Renderer,menu.Renderer)&&!dynamicDrop.ShowImageMargin,"SyncItem styles empty attached DropDown submenus");
+        }
+
+        ThemedContextMenu.DisposeSharedFonts();
+        using(var rebuilt=new ContextMenuStrip()){
+            rebuilt.Items.Add(new ToolStripMenuItem("重建字体测试"));
+            ThemedContextMenu.Apply(rebuilt);
+            Check(rebuilt.Font!=null&&rebuilt.Font.Height>0,"shared menu fonts recreate cleanly after DisposeSharedFonts");
+        }
     }
 }
