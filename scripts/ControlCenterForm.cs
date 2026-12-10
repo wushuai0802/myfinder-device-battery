@@ -6390,12 +6390,12 @@ namespace AtkBatteryTray {
 
             bool trayHidden = pref.HideTrayIcon;
             bool trayFallbackVisible = trayHidden && TrayVisibilityPolicy.ShouldShowTrayIcon(pref, owner.TaskbarOverlayStatusCode);
-            string trayTag = !trayHidden ? "已启用" : (trayFallbackVisible ? "临时恢复" : "已隐藏");
+            string trayTag = !trayHidden ? Localization.T("placement.tag.enabled", "已启用") : (trayFallbackVisible ? Localization.T("placement.tag.temp_restored", "临时恢复") : Localization.T("placement.tag.hidden", "已隐藏"));
             var trayTone = !trayHidden ? ControlCenterBadgeTone.Positive : (trayFallbackVisible ? ControlCenterBadgeTone.Accent : ControlCenterBadgeTone.Muted);
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(0, "托盘图标", "通知区显示电量，点击打开主面板", trayTag, trayTone), 0, 0);
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(1, "桌面小组件", "悬浮电量胶囊，支持贴边与防打扰", pref.DesktopWidget.Enabled ? "已启用" : "未启用", pref.DesktopWidget.Enabled ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted), 1, 0);
+            cardsGrid.Controls.Add(CreatePlacementOptionCard(0, Localization.T("placement.card.tray.title", "托盘图标"), Localization.T("placement.card.tray.desc", "通知区显示电量，点击打开主面板"), trayTag, trayTone), 0, 0);
+            cardsGrid.Controls.Add(CreatePlacementOptionCard(1, Localization.T("placement.card.widget.title", "桌面小组件"), Localization.T("placement.card.widget.desc", "悬浮电量胶囊，支持贴边与防打扰"), pref.DesktopWidget.Enabled ? Localization.T("placement.tag.enabled", "已启用") : Localization.T("placement.tag.disabled", "未启用"), pref.DesktopWidget.Enabled ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted), 1, 0);
             bool tbOn = pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled;
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(2, "任务栏电量", "任务栏旁直接显示（顶/底/侧边）", tbOn ? "已启用 · 实验" : "未启用 · 实验", tbOn ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Accent), 2, 0);
+            cardsGrid.Controls.Add(CreatePlacementOptionCard(2, Localization.T("placement.card.taskbar.title", "任务栏电量"), Localization.T("placement.card.taskbar.desc", "任务栏旁直接显示（顶/底/侧边）"), tbOn ? Localization.T("placement.tag.exp_enabled", "已启用 · 实验") : Localization.T("placement.tag.exp_disabled", "未启用 · 实验"), tbOn ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Accent), 2, 0);
 
             var detailCard = CreateCard(new Padding(16, 14, 16, 16));
             detailCard.Dock = DockStyle.Top;
@@ -6421,7 +6421,7 @@ namespace AtkBatteryTray {
 
             Control playAnimBtn = null;
             if (selectedPlacementCard == 1 || selectedPlacementCard == 2) {
-                var btn = CreateActionButton("▶ 试看动效", delegate {
+                var btn = CreateActionButton(Localization.T("placement.preview_anim_btn", "▶ 试看动效"), delegate {
                     string cap = preview.TriggerNextPreviewAnimation();
                     if (!String.IsNullOrEmpty(cap)) ShowNotice(cap);
                 });
@@ -6443,11 +6443,23 @@ namespace AtkBatteryTray {
             layoutPreviewBar();
 
             string[] surfaceKeys = { "auto_blend", "transparent", "card" };
-            string[] surfaceLabels = { "自动融合", "全透明", "纯平卡片" };
+            string[] surfaceLabels = {
+                Localization.T("placement.surface.auto_blend", "自动融合"),
+                Localization.T("placement.surface.transparent", "全透明"),
+                Localization.T("placement.surface.card", "纯平卡片")
+            };
             string[] semanticKeys = { "neutral", "tricolor", "mono" };
-            string[] semanticLabels = { "中性静谧", "经典三色", "极简单色" };
+            string[] semanticLabels = {
+                Localization.T("placement.semantic.neutral", "中性静谧"),
+                Localization.T("placement.semantic.tricolor", "经典三色"),
+                Localization.T("placement.semantic.mono", "极简单色")
+            };
             string[] tbStyleKeys = { "native", "matrix", "ring" };
-            string[] tbStyleLabels = { "极简细条", "精密刻度", "极简微环" };
+            string[] tbStyleLabels = {
+                Localization.T("placement.tb_style.native", "极简细条"),
+                Localization.T("placement.tb_style.matrix", "精密刻度"),
+                Localization.T("placement.tb_style.ring", "极简微环")
+            };
 
             var rows = new List<Control>();
             if (selectedPlacementCard == 0) {
@@ -6464,10 +6476,10 @@ namespace AtkBatteryTray {
                 string trayToggleDesc = trayFallbackVisible
                     ? "任务栏电量当前处于降级隐藏状态，已临时恢复托盘图标以确保可随时打开控制中心"
                     : "开启任务栏电量或桌面小组件后可独立关闭，避免与任务栏电量重复显示";
-                rows.Add(CreateSettingRow("显示托盘图标", trayToggleDesc, showTrayToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.tray.show.title", "显示托盘图标"), trayToggleDesc, showTrayToggle, true));
 
                 int iconStyleIdx = Math.Max(0, Array.IndexOf(TrayConfiguration.TrayIconStyleKeys, TrayConfiguration.NormalizeTrayIconStyle(pref.TrayIconStyle)));
-                rows.Add(CreateSettingRow("托盘图标样式", "选择圆形数字、圆角白字、纯数字、设备+数字或设备图标（系统托盘固定为 16px，如需更大号显示可改用「任务栏电量」）", CreateSegmentedChoices(TrayConfiguration.TrayIconStyleNames, iconStyleIdx, delegate(int idx) {
+                rows.Add(CreateSettingRow(Localization.T("placement.tray.style.title", "托盘图标样式"), "选择圆形数字、圆角白字、纯数字、设备+数字或设备图标（系统托盘固定为 16px，如需更大号显示可改用「任务栏电量」）", CreateSegmentedChoices(TrayConfiguration.TrayIconStyleNames, iconStyleIdx, delegate(int idx) {
                     string nextStyle = TrayConfiguration.TrayIconStyleKeys[idx];
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TrayIconStyle = nextStyle; }, delegate {
                         preview.UpdateLiveState(palette, dark, selectedPlacementCard, DeviceSettings.Current, nextStyle);
@@ -6476,7 +6488,7 @@ namespace AtkBatteryTray {
                 string[] ruleKeys = { "active", "lowest", "auto", "mouse", "headset", "keyboard" };
                 string[] ruleLabels = { "当前使用", "最低电量", "自动", "鼠标优先", "耳机优先", "键盘优先" };
                 int ruleIdx = Array.IndexOf(ruleKeys, pref.TraySource);
-                rows.Add(CreateSettingRow("主托盘显示规则", String.IsNullOrEmpty(pref.TrayDeviceId) ? "当未固定单台设备时生效" : "当前已固定单台设备，点击任意规则可解除固定", CreateSegmentedChoices(ruleLabels, String.IsNullOrEmpty(pref.TrayDeviceId) ? ruleIdx : -1, delegate(int idx) {
+                rows.Add(CreateSettingRow(Localization.T("placement.tray.rule.title", "主托盘显示规则"), String.IsNullOrEmpty(pref.TrayDeviceId) ? "当未固定单台设备时生效" : "当前已固定单台设备，点击任意规则可解除固定", CreateSegmentedChoices(ruleLabels, String.IsNullOrEmpty(pref.TrayDeviceId) ? ruleIdx : -1, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TraySource = ruleKeys[idx]; p.TrayDeviceId = null; }, refreshPreview);
                 }), true));
                 if (pref.TrayGroups != null && pref.TrayGroups.Count > 0) {
@@ -6505,10 +6517,10 @@ namespace AtkBatteryTray {
                     UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.Enabled = enableToggle.Checked; });
                     if (wasHidden && !DeviceSettings.Current.HideTrayIcon) ShowNotice("已自动恢复托盘图标，确保可随时打开控制中心");
                 };
-                rows.Add(CreateSettingRow("启用桌面小组件", "在桌面显示独立悬浮电量胶囊，左键按住可自由拖动，单击展开、右键可调样式与重置位置", enableToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.enable.title", "启用桌面小组件"), "在桌面显示独立悬浮电量胶囊，左键按住可自由拖动，单击展开、右键可调样式与重置位置", enableToggle, true));
 
                 int styleIdx = Array.IndexOf(DesktopWidgetGeometry.StyleKeys, DesktopWidgetGeometry.NormalizeStyle(w.Style));
-                rows.Add(CreateSettingRow("收起形态", "平时停靠在桌面上的紧凑外观，上方实时预览", CreateSegmentedChoices(DesktopWidgetGeometry.StyleNames, styleIdx, delegate(int idx) {
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.style.title", "收起形态"), "平时停靠在桌面上的紧凑外观，上方实时预览", CreateSegmentedChoices(DesktopWidgetGeometry.StyleNames, styleIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.Style = DesktopWidgetGeometry.StyleKeys[idx]; }, refreshPreview);
                 }), true));
 
@@ -6524,11 +6536,11 @@ namespace AtkBatteryTray {
                     });
                 });
                 dwSurfaceSeg.Name = "WidgetSurfaceModeSegments";
-                rows.Add(CreateSettingRow("外观融合模式", "自动融合根据背后壁纸明暗自适应文字与轻柔底板，花纹壁纸下自动加保护幕", dwSurfaceSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.surface.title", "外观融合模式"), "自动融合根据背后壁纸明暗自适应文字与轻柔底板，花纹壁纸下自动加保护幕", dwSurfaceSeg, true));
 
                 if (dwSurface != "transparent") {
                     int bgOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(w.BackgroundOpacityPercent);
-                    var bgOpRow = CreateSettingRow("背景不透明度", "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
+                    var bgOpRow = CreateSettingRow(Localization.T("placement.widget.opacity.title", "背景不透明度"), "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
                         int nextPct = DesktopWidgetGeometry.BackgroundOpacitySteps[idx];
                         UpdatePreference(delegate(AudioBindings p) {
                             p.DesktopWidget.BackgroundOpacityPercent = nextPct;
@@ -6545,7 +6557,7 @@ namespace AtkBatteryTray {
 
                 if (dwSurface == "transparent" || w.BackgroundOpacityPercent <= 50) {
                     int toneIdx = Math.Max(0, Array.IndexOf(DesktopWidgetGeometry.TextToneKeys, DesktopWidgetGeometry.NormalizeTextTone(w.TransparentTextTone)));
-                    var toneRow = CreateSettingRow("透明文字反差", "低底板透明度下默认自动探测壁纸明暗，也可手动指定浅色或深色文字", CreateSegmentedChoices(DesktopWidgetGeometry.TextToneNames, toneIdx, delegate(int idx) {
+                    var toneRow = CreateSettingRow(Localization.T("placement.widget.text_tone.title", "透明文字反差"), "低底板透明度下默认自动探测壁纸明暗，也可手动指定浅色或深色文字", CreateSegmentedChoices(DesktopWidgetGeometry.TextToneNames, toneIdx, delegate(int idx) {
                         UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.TransparentTextTone = DesktopWidgetGeometry.TextToneKeys[idx]; }, refreshPreview);
                     }), true);
                     toneRow.Name = "WidgetTextToneRow";
@@ -6576,7 +6588,7 @@ namespace AtkBatteryTray {
                     },
                     "WidgetCustom",
                     dwSurface == "transparent");
-                var dwColorRow = CreateSettingRow("自定义配色（背景 / 文字）", "可选自定义底板与文字颜色（#RRGGBB）；全透明模式下仅文字色生效，系统高对比度下自动遵循系统配色", dwColorCtrl, true);
+                var dwColorRow = CreateSettingRow(Localization.T("placement.widget.colors.title", "自定义配色（背景 / 文字）"), "可选自定义底板与文字颜色（#RRGGBB）；全透明模式下仅文字色生效，系统高对比度下自动遵循系统配色", dwColorCtrl, true);
                 dwColorRow.Name = "WidgetCustomColorsRow";
                 rows.Add(dwColorRow);
 
@@ -6585,13 +6597,13 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatterySemanticColorMode = semanticKeys[idx]; }, refreshPreview);
                 });
                 dwSemSeg.Name = "WidgetSemanticColorSegments";
-                rows.Add(CreateSettingRow("电量语义色", "中性静谧仅在充电与低电时着色；经典三色按绿/黄/红区分；极简单色全黑白灰", dwSemSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.semantic.title", "电量语义色"), "中性静谧仅在充电与低电时着色；经典三色按绿/黄/红区分；极简单色全黑白灰", dwSemSeg, true));
 
                 var dwMicroToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "WidgetMicroAnimToggle", Checked = pref.EnableMicroAnimations };
                 dwMicroToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.EnableMicroAnimations = dwMicroToggle.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow("趣味状态微动画", "插入充电、外设连断与新设备首次适配时展示克制的纯平微动效（静置 0% CPU）", dwMicroToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.micro_anim.title", "趣味状态微动画"), "插入充电、外设连断与新设备首次适配时展示克制的纯平微动效（静置 0% CPU）", dwMicroToggle, true));
 
                 var clickThroughToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.ClickThrough };
                 clickThroughToggle.Toggled += delegate {
@@ -6603,12 +6615,12 @@ namespace AtkBatteryTray {
                         ShowNotice("已开启鼠标穿透 · 按住 Ctrl+Alt 悬停小组件可临时拖动或右键解锁");
                     }
                 };
-                var ctRow = CreateSettingRow("锁定位置（鼠标穿透）", "点击直接穿透不挡桌面操作；按住 Ctrl+Alt 悬停可临时拖动，或在托盘右键/此处关闭", clickThroughToggle, true);
+                var ctRow = CreateSettingRow(Localization.T("placement.widget.click_through.title", "锁定位置（鼠标穿透）"), "点击直接穿透不挡桌面操作；按住 Ctrl+Alt 悬停可临时拖动，或在托盘右键/此处关闭", clickThroughToggle, true);
                 ctRow.Name = "WidgetClickThroughRow";
                 rows.Add(ctRow);
 
                 int edgeIdx = Array.IndexOf(DesktopWidgetGeometry.EdgeKeys, DesktopWidgetGeometry.NormalizeEdge(w.DockEdge));
-                rows.Add(CreateSettingRow("贴边停靠", "拖近或推到屏幕四边会自动吸附并记住所在显示器", CreateSegmentedChoices(DesktopWidgetGeometry.EdgeNames, edgeIdx, delegate(int idx) {
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.dock_edge.title", "贴边停靠"), "拖近或推到屏幕四边会自动吸附并记住所在显示器", CreateSegmentedChoices(DesktopWidgetGeometry.EdgeNames, edgeIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.DockEdge = DesktopWidgetGeometry.EdgeKeys[idx]; }, refreshPreview);
                 }), true));
 
@@ -6616,10 +6628,10 @@ namespace AtkBatteryTray {
                 autoHideToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.AutoHideOnEdge = autoHideToggle.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow("贴边自动隐藏", "缩为全壁纸高反差边缘样式，鼠标移近弹性滑出", autoHideToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.auto_hide.title", "贴边自动隐藏"), "缩为全壁纸高反差边缘样式，鼠标移近弹性滑出", autoHideToggle, true));
 
                 int hiddenStyleIdx = Array.IndexOf(DesktopWidgetGeometry.HiddenStyleKeys, DesktopWidgetGeometry.NormalizeHiddenStyle(w.HiddenStyle));
-                rows.Add(CreateSettingRow("贴边隐藏样式", "贴边缩起后的现代琉璃外观：琉璃丝带、凹角灵动耳翼或微光露珠", CreateSegmentedChoices(DesktopWidgetGeometry.HiddenStyleNames, hiddenStyleIdx, delegate(int idx) {
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.hidden_style.title", "贴边隐藏样式"), "贴边缩起后的现代琉璃外观：琉璃丝带、凹角灵动耳翼或微光露珠", CreateSegmentedChoices(DesktopWidgetGeometry.HiddenStyleNames, hiddenStyleIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.HiddenStyle = DesktopWidgetGeometry.HiddenStyleKeys[idx]; }, refreshPreview);
                 }), true));
 
@@ -6627,12 +6639,12 @@ namespace AtkBatteryTray {
                 topToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.TopMost = topToggle.Checked; });
                 };
-                rows.Add(CreateSettingRow("总在最前", "关闭后小组件像普通窗口一样可被其他应用遮挡", topToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.topmost.title", "总在最前"), "关闭后小组件像普通窗口一样可被其他应用遮挡", topToggle, true));
 
                 string[] fsKeys = { "hide", "edge", "ignore" };
                 string[] fsLabels = { "全屏隐藏", "缩为指示条", "不处理" };
                 int fsIdx = Array.IndexOf(fsKeys, DesktopDisplayWatch.NormalizePolicy(w.FullscreenPolicy));
-                rows.Add(CreateSettingRow("全屏游戏 / 视频防打扰", "不确定全屏信号时不会永久消失，仅缩为指示条", CreateSegmentedChoices(fsLabels, fsIdx, delegate(int idx) {
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.fullscreen.title", "全屏游戏 / 视频防打扰"), "不确定全屏信号时不会永久消失，仅缩为指示条", CreateSegmentedChoices(fsLabels, fsIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.FullscreenPolicy = fsKeys[idx]; });
                 }), true));
 
@@ -6640,7 +6652,7 @@ namespace AtkBatteryTray {
                 maxToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.CompactOnMaximized = maxToggle.Checked; });
                 };
-                rows.Add(CreateSettingRow("窗口最大化时缩为指示条", "当前屏幕有窗口最大化时自动收窄，减少遮挡", maxToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.maximized.title", "窗口最大化时缩为指示条"), "当前屏幕有窗口最大化时自动收窄，减少遮挡", maxToggle, true));
 
                 int[] maxOpts = { 1, 2, 3, 4, 5, 6 };
                 int maxIdx = Array.IndexOf(maxOpts, w.MaxDevices);
@@ -6649,7 +6661,7 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.MaxDevices = maxOpts[idx]; }, refreshPreview);
                 });
                 dwMaxSeg.Name = "DesktopWidgetMaxDevicesSegments";
-                rows.Add(CreateSettingRow("收起时最多显示设备数", "默认 3 台，可按外设数量调整至 1–6 台", dwMaxSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.max_devices.title", "收起时最多显示设备数"), "默认 3 台，可按外设数量调整至 1–6 台", dwMaxSeg, true));
             } else {
                 var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
                 var tbEnable = new ControlCenterToggle(palette, dark, uiScale) { Checked = tb.Enabled };
@@ -6658,7 +6670,7 @@ namespace AtkBatteryTray {
                     UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.Enabled = tbEnable.Checked; });
                     if (wasHidden && !DeviceSettings.Current.HideTrayIcon) ShowNotice("已自动恢复托盘图标，确保可随时打开控制中心");
                 };
-                rows.Add(CreateSettingRow("启用任务栏电量（实验）", "采用独立无焦点贴合层，绝不注入 Explorer；不支持环境自动降级隐藏", tbEnable, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.enable.title", "启用任务栏电量（实验）"), "采用独立无焦点贴合层，绝不注入 Explorer；不支持环境自动降级隐藏", tbEnable, true));
 
                 string tbSurface = BackdropColorSampler.NormalizeSurfaceMode(tb.SurfaceMode);
                 int tbSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, tbSurface));
@@ -6672,7 +6684,7 @@ namespace AtkBatteryTray {
                     });
                 });
                 tbSurfaceSeg.Name = "TaskbarSurfaceModeSegments";
-                rows.Add(CreateSettingRow("外观融合模式", "自动融合实时贴合任务栏主题色与明暗，全透明隐藏底板，纯平卡片可自定义不透明度", tbSurfaceSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.surface.title", "外观融合模式"), "自动融合实时贴合任务栏主题色与明暗，全透明隐藏底板，纯平卡片可自定义不透明度", tbSurfaceSeg, true));
 
                 if (tbSurface == "card") {
                     int tbOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(tb.OpacityPercent);
@@ -6688,7 +6700,7 @@ namespace AtkBatteryTray {
                         }
                     });
                     tbOpSeg.Name = "TaskbarOpacitySegments";
-                    rows.Add(CreateSettingRow("卡片不透明度", "调节纯平卡片底板的不透明度，上方实时预览", tbOpSeg, true));
+                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.card_opacity.title", "卡片不透明度"), "调节纯平卡片底板的不透明度，上方实时预览", tbOpSeg, true));
                 }
 
                 var tbColorCtrl = CreateCustomColorControl(
@@ -6715,7 +6727,7 @@ namespace AtkBatteryTray {
                     },
                     "TaskbarCustom",
                     tbSurface == "transparent");
-                var tbColorRow = CreateSettingRow("自定义配色（背景 / 文字）", "可选自定义底板与文字颜色（#RRGGBB）；全透明模式下仅文字色生效，系统高对比度下自动遵循系统配色", tbColorCtrl, true);
+                var tbColorRow = CreateSettingRow(Localization.T("placement.widget.colors.title", "自定义配色（背景 / 文字）"), "可选自定义底板与文字颜色（#RRGGBB）；全透明模式下仅文字色生效，系统高对比度下自动遵循系统配色", tbColorCtrl, true);
                 tbColorRow.Name = "TaskbarCustomColorsRow";
                 rows.Add(tbColorRow);
 
@@ -6724,22 +6736,22 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlayStyle = tbStyleKeys[idx]; }, refreshPreview);
                 });
                 tbStyleSeg.Name = "TaskbarStyleSegments";
-                rows.Add(CreateSettingRow("几何风格", "纯平无阴影高精度绘制：极简细条、精密刻度与极简微环", tbStyleSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.geo_style.title", "几何风格"), "纯平无阴影高精度绘制：极简细条、精密刻度与极简微环", tbStyleSeg, true));
 
                 int tbSemIdx = Math.Max(0, Array.IndexOf(semanticKeys, MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode)));
                 var tbSemSeg = CreateSegmentedChoices(semanticLabels, tbSemIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatterySemanticColorMode = semanticKeys[idx]; }, refreshPreview);
                 });
                 tbSemSeg.Name = "TaskbarSemanticColorSegments";
-                rows.Add(CreateSettingRow("电量语义色", "中性静谧仅在充电与低电时着色；经典三色按绿/黄/红区分；极简单色全黑白灰", tbSemSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.semantic.title", "电量语义色"), "中性静谧仅在充电与低电时着色；经典三色按绿/黄/红区分；极简单色全黑白灰", tbSemSeg, true));
 
                 var tbMicroToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarMicroAnimToggle", Checked = pref.EnableMicroAnimations };
                 tbMicroToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.EnableMicroAnimations = tbMicroToggle.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow("趣味状态微动画", "插入充电、外设连断、首次适配与充满时呈现克制的临界阻尼微动效（静置 0% CPU）", tbMicroToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.micro_anim.title", "趣味状态微动画"), "插入充电、外设连断、首次适配与充满时呈现克制的临界阻尼微动效（静置 0% CPU）", tbMicroToggle, true));
 
-                rows.Add(CreateSettingRow("显示样式", "水平任务栏横向排布，左/右侧边任务栏自动切换纵向紧凑排布", CreateSegmentedChoices(new[] { "图标 + 数字", "仅数字" }, tb.ShowIcons ? 0 : 1, delegate(int idx) {
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.display_style.title", "显示样式"), "水平任务栏横向排布，左/右侧边任务栏自动切换纵向紧凑排布", CreateSegmentedChoices(new[] { "图标 + 数字", "仅数字" }, tb.ShowIcons ? 0 : 1, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; }, refreshPreview);
                 }), true));
 
@@ -6749,13 +6761,13 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.LayoutMode = tbLayoutKeys[idx]; }, refreshPreview);
                 });
                 tbLayoutSeg.Name = "TaskbarLayoutModeSegments";
-                rows.Add(CreateSettingRow("排版密度", "上下窄版将图标置于百分比上方，横向宽度约减半，适合应用图标较多的任务栏", tbLayoutSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.layout_density.title", "排版密度"), "上下窄版将图标置于百分比上方，横向宽度约减半，适合应用图标较多的任务栏", tbLayoutSeg, true));
 
                 var tbCrowdToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarCrowdFallbackToggle", Checked = tb.AutoCrowdFallback };
                 tbCrowdToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.AutoCrowdFallback = tbCrowdToggle.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow("拥挤自动分级退避", "任务栏空间紧张时自动从常规 → 上下窄版 → 极简微环 → 隐藏并回落托盘图标，空出后自动恢复", tbCrowdToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.crowd_fallback.title", "拥挤自动分级退避"), "任务栏空间紧张时自动从常规 → 上下窄版 → 极简微环 → 隐藏并回落托盘图标，空出后自动恢复", tbCrowdToggle, true));
 
                 string[] tbBudKeys = { "inline", "stacked", "lowest" };
                 string curBudMode = TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(tb.EarbudsDisplayMode);
@@ -6764,7 +6776,7 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.EarbudsDisplayMode = tbBudKeys[idx]; }, refreshPreview);
                 });
                 tbBudSeg.Name = "TaskbarEarbudsModeSegments";
-                rows.Add(CreateSettingRow("真无线双耳排版", "AirPods / TWS 双耳在任务栏的显示方式；入盒或离线单耳自动置灰", tbBudSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.earbuds_mode.title", "真无线双耳排版"), "AirPods / TWS 双耳在任务栏的显示方式；入盒或离线单耳自动置灰", tbBudSeg, true));
 
                 string[] tbScaleKeys = { "standard", "large" };
                 int tbScaleIdx = String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(tb.ScaleMode), "large", StringComparison.Ordinal) ? 1 : 0;
@@ -6772,7 +6784,7 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ScaleMode = tbScaleKeys[idx]; }, refreshPreview);
                 });
                 tbScaleSeg.Name = "TaskbarScaleModeSegments";
-                rows.Add(CreateSettingRow("显示大小", "选择标准尺寸或更大号的字体与图标（自动适配任务栏高度不裁切）", tbScaleSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.scale.title", "显示大小"), "选择标准尺寸或更大号的字体与图标（自动适配任务栏高度不裁切）", tbScaleSeg, true));
 
                 int[] tbMaxOpts = { 1, 2, 3, 4, 5, 6 };
                 int tbMaxIdx = Array.IndexOf(tbMaxOpts, tb.MaxDevices);
@@ -6781,13 +6793,13 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.MaxDevices = tbMaxOpts[idx]; }, refreshPreview);
                 });
                 tbMaxSeg.Name = "TaskbarOverlayMaxDevicesSegments";
-                rows.Add(CreateSettingRow("最多显示设备数", "默认 3 台，可按外设数量调整至 1–6 台；空间不足时自动缩减显示", tbMaxSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.max_devices.title", "最多显示设备数"), "默认 3 台，可按外设数量调整至 1–6 台；空间不足时自动缩减显示", tbMaxSeg, true));
 
                 var tbHideOffline = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayHideOfflineToggle", Checked = tb.HideOfflineDevices };
                 tbHideOffline.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.HideOfflineDevices = tbHideOffline.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow("设备休眠 / 离线时隐藏", "开启后外设休眠或断开即自动隐藏；关闭后在任务栏常驻显示并标注「休眠」", tbHideOffline, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.hide_offline.title", "设备休眠 / 离线时隐藏"), "开启后外设休眠或断开即自动隐藏；关闭后在任务栏常驻显示并标注「休眠」", tbHideOffline, true));
 
                 {
                     Screen[] screens = Screen.AllScreens ?? new Screen[0];
@@ -6820,13 +6832,13 @@ namespace AtkBatteryTray {
                         });
                     });
                     tbMonSeg.Name = "TaskbarOverlayMonitorSegments";
-                    rows.Add(CreateSettingRow("显示屏幕", monDesc, tbMonSeg, true));
+                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.monitor.title", "显示屏幕"), monDesc, tbMonSeg, true));
 
                     var tbMirrorToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarMirrorMonitorsToggle", Checked = tb.MirrorOtherMonitors };
                     tbMirrorToggle.Toggled += delegate {
                         UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.MirrorOtherMonitors = tbMirrorToggle.Checked; });
                     };
-                    rows.Add(CreateSettingRow("镜像其他屏幕", "关闭后可在多块屏幕任务栏独立配置位置偏移、排版模式与风格", tbMirrorToggle, true));
+                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.mirror.title", "镜像其他屏幕"), "关闭后可在多块屏幕任务栏独立配置位置偏移、排版模式与风格", tbMirrorToggle, true));
 
                     if (!tb.MirrorOtherMonitors && screens.Length > 0) {
                         for (int mi = 0; mi < screens.Length && mi < 4; mi++) {
@@ -6847,12 +6859,12 @@ namespace AtkBatteryTray {
                     }
                 }
 
-                rows.Add(CreateSettingRow("位置偏移微调", "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调", CreateTaskbarOffsetStepper(tb.OffsetX), true, false, 300));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.offset.title", "位置偏移微调"), "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调", CreateTaskbarOffsetStepper(tb.OffsetX), true, false, 300));
 
                 bool tbReady = owner.TaskbarOverlayStatusCode == "ready" || owner.TaskbarOverlayStatusCode == "ready_avoided";
                 var statusTone = tbReady ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted;
                 var diagBadge = new ControlCenterBadge(tbReady ? "环境就绪" : (tb.Enabled ? owner.TaskbarOverlayShortStatus : "未开启"), palette, dark, subFont, statusTone, false, true, uiScale);
-                rows.Add(CreateSettingRow("当前环境状态", owner.TaskbarOverlayStatusMessage, diagBadge, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.env_status.title", "当前环境状态"), owner.TaskbarOverlayStatusMessage, diagBadge, true));
             }
 
             // WinForms DockStyle.Top docks controls in reverse child order (last added = top-most).
@@ -6868,7 +6880,7 @@ namespace AtkBatteryTray {
             Control trayGroupsHeading = null;
             Control trayGroupsCard = null;
             if (selectedPlacementCard == 0) {
-                trayGroupsHeading = CreateSectionHeading("多托盘图标分组", 16);
+                trayGroupsHeading = CreateSectionHeading(Localization.T("placement.tray.groups_heading", "多托盘图标分组"), 16);
                 trayGroupsCard = BuildTrayGroupsCard(pref);
             }
 
@@ -7015,7 +7027,7 @@ namespace AtkBatteryTray {
                 Padding = Padding.Empty
             };
             var statusBadge = new ControlCenterBadge(
-                skinRunning ? "运行中" : (skinExe != null ? "未运行" : "未构建"),
+                skinRunning ? Localization.T("plugins.badge.running", "运行中") : (skinExe != null ? Localization.T("plugins.badge.stopped", "未运行") : Localization.T("plugins.badge.unbuilt", "未构建")),
                 palette,
                 dark,
                 subFont,
@@ -7027,7 +7039,7 @@ namespace AtkBatteryTray {
             statusBtns.Controls.Add(statusBadge);
 
             if (skinRunning) {
-                var rescueBtn = CreateActionButton("归位解锁", delegate {
+                var rescueBtn = CreateActionButton(Localization.T("plugins.btn.rescue", "归位解锁"), delegate {
                     SkinPluginLauncher.SendRescue();
                     ShowNotice("已向桌面插件发送归位与解除穿透指令");
                 });
@@ -7035,7 +7047,7 @@ namespace AtkBatteryTray {
                 rescueBtn.Margin = Sp(0, 0, 8, 0);
                 statusBtns.Controls.Add(rescueBtn);
 
-                var stopBtn = CreateActionButton("停止插件", delegate {
+                var stopBtn = CreateActionButton(Localization.T("plugins.btn.stop", "停止插件"), delegate {
                     SkinPluginLauncher.SendExit();
                     ShowNotice("已发送停止信号，桌面插件即将优雅退出");
                     RebuildCurrentPage();
@@ -7046,7 +7058,7 @@ namespace AtkBatteryTray {
                 stopBtn.Margin = Padding.Empty;
                 statusBtns.Controls.Add(stopBtn);
             } else {
-                var launchBtn = CreateActionButton(skinExe != null ? "一键启动" : "未构建", delegate {
+                var launchBtn = CreateActionButton(skinExe != null ? Localization.T("plugins.btn.launch", "一键启动") : Localization.T("plugins.badge.unbuilt", "未构建"), delegate {
                     LaunchOrSwitchSkinFromControlCenter(skinExe, selectedSkin, activeDisplayName);
                 }, false, skinExe != null);
                 launchBtn.Name = "SkinPluginLaunchButton";
@@ -7063,7 +7075,7 @@ namespace AtkBatteryTray {
                 : skinExe != null
                     ? "未运行 · 点击右侧「一键启动」或下方任意卡片即可拉起（自动开启本机只读接口）"
                     : "未找到 MyFinderSkinWidget.exe（运行 plugins\\transparent-skin-widget\\build.ps1 生成）";
-            var skinStatusRow = CreateSettingRow("透明桌面插件进程", skinStatusSub, statusBtns, false);
+            var skinStatusRow = CreateSettingRow(Localization.T("plugins.process.title", "透明桌面插件进程"), skinStatusSub, statusBtns, false);
             skinStatusRow.Name = "SkinPluginStatusRow";
             statusRows.Add(skinStatusRow);
 
@@ -7089,7 +7101,7 @@ namespace AtkBatteryTray {
                     ShowNotice("已关闭桌面插件随主程序自动启动（本机只读接口保持现状）");
                 }
             };
-            var skinAutoRow = CreateSettingRow("随主程序自动启动", "主程序启动且本机只读接口就绪时，自动拉起上次选定的桌面插件皮肤", skinAutoToggle, true);
+            var skinAutoRow = CreateSettingRow(Localization.T("plugins.autostart.title", "随主程序自动启动"), Localization.T("plugins.autostart.desc", "主程序启动且本机只读接口就绪时，自动拉起上次选定的桌面插件皮肤"), skinAutoToggle, true);
             skinAutoRow.Name = "SkinPluginAutoStartRow";
             statusRows.Add(skinAutoRow);
 
@@ -7110,7 +7122,7 @@ namespace AtkBatteryTray {
                     clickThroughToggle.Checked = !next;
                 }
             };
-            var clickThroughRow = CreateSettingRow("锁定位置（鼠标穿透）", "开启后点击直接穿透到底层窗口；按住 Ctrl+左Alt 可临时恢复拖动", clickThroughToggle, false);
+            var clickThroughRow = CreateSettingRow(Localization.T("plugins.click_through.title", "锁定位置（鼠标穿透）"), Localization.T("plugins.click_through.desc", "开启后点击直接穿透到底层窗口；按住 Ctrl+左Alt 可临时恢复拖动"), clickThroughToggle, false);
             clickThroughRow.Name = "SkinPluginClickThroughRow";
             behaviorRows.Add(clickThroughRow);
 
@@ -7123,7 +7135,7 @@ namespace AtkBatteryTray {
                     topMostToggle.Checked = !next;
                 }
             };
-            var topMostRow = CreateSettingRow("总在最前（窗口置顶）", "开启后悬浮于普通窗口之上；关闭时更适合作为常驻桌面壁纸卡片", topMostToggle, true);
+            var topMostRow = CreateSettingRow(Localization.T("plugins.topmost.title", "总在最前（窗口置顶）"), Localization.T("plugins.topmost.desc", "开启后悬浮于普通窗口之上；关闭时更适合作为常驻桌面壁纸卡片"), topMostToggle, true);
             topMostRow.Name = "SkinPluginTopMostRow";
             behaviorRows.Add(topMostRow);
 
@@ -7141,16 +7153,16 @@ namespace AtkBatteryTray {
                     "桌面插件整体不透明度已调整为 " + targetOpacity + "%");
             });
             opacitySeg.Name = "SkinPluginOpacitySegments";
-            var opacityRow = CreateSettingRow("整体不透明度", "实时调节桌面插件的整体显示强度，支持 60%–100% 快捷档位", opacitySeg, true);
+            var opacityRow = CreateSettingRow(Localization.T("plugins.opacity.title", "整体不透明度"), Localization.T("plugins.opacity.desc", "实时调节桌面插件的整体显示强度，支持 60%–100% 快捷档位"), opacitySeg, true);
             opacityRow.Name = "SkinPluginOpacityRow";
             behaviorRows.Add(opacityRow);
 
-            var openSkinDirBtn = CreateActionButton("打开目录", delegate {
+            var openSkinDirBtn = CreateActionButton(Localization.T("plugins.folder.open_btn", "打开目录"), delegate {
                 string dir = SkinPluginLauncher.OpenUserSkinsFolder(skinExe);
                 ShowNotice("已打开自定义皮肤目录（升级主程序不覆盖）：" + dir);
             });
             openSkinDirBtn.Name = "SkinPluginOpenFolderButton";
-            var skinFolderRow = CreateSettingRow("自定义皮肤目录", "将 .json 皮肤放入该目录即可实时热重载，主程序升级不会覆盖", openSkinDirBtn, true);
+            var skinFolderRow = CreateSettingRow(Localization.T("plugins.folder.title", "自定义皮肤目录"), Localization.T("plugins.folder.desc", "将 .json 皮肤放入该目录即可实时热重载，主程序升级不会覆盖"), openSkinDirBtn, true);
             skinFolderRow.Name = "SkinPluginFolderRow";
             behaviorRows.Add(skinFolderRow);
 
@@ -7158,27 +7170,27 @@ namespace AtkBatteryTray {
 
             // Assemble sections top-to-bottom
             var sections = new List<Control>();
-            sections.Add(CreateSectionHeading("运行状态与启动", 2));
+            sections.Add(CreateSectionHeading(Localization.T("plugins.section.status", "运行状态与启动"), 2));
             sections.Add(statusCard);
 
             if (cardSkins.Count > 0) {
-                sections.Add(CreateSectionHeading("常驻桌面卡片（" + cardSkins.Count + " 套）", 16));
+                sections.Add(CreateSectionHeading(Localization.Format("plugins.section.card_skins", "常驻桌面卡片（{0} 套）", cardSkins.Count), 16));
                 sections.Add(CreateSkinGalleryGrid("SkinGalleryCardGrid", cardSkins, selectedSkin, skinRunning, skinExe));
             }
             if (compactSkins.Count > 0) {
-                sections.Add(CreateSectionHeading("经典紧凑皮肤（" + compactSkins.Count + " 套）", 12));
+                sections.Add(CreateSectionHeading(Localization.Format("plugins.section.compact_skins", "经典紧凑皮肤（{0} 套）", compactSkins.Count), 12));
                 sections.Add(CreateSkinGalleryGrid("SkinGalleryCompactGrid", compactSkins, selectedSkin, skinRunning, skinExe));
             }
             if (customSkins.Count > 0) {
-                sections.Add(CreateSectionHeading("我的自定义皮肤（" + customSkins.Count + " 套）", 12));
+                sections.Add(CreateSectionHeading(Localization.Format("plugins.section.custom_skins", "我的自定义皮肤（{0} 套）", customSkins.Count), 12));
                 sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe));
             }
             if (cardSkins.Count == 0 && compactSkins.Count == 0 && customSkins.Count == 0) {
-                sections.Add(CreateSectionHeading("皮肤画廊", 16));
+                sections.Add(CreateSectionHeading(Localization.T("plugins.section.gallery", "皮肤画廊"), 16));
                 var emptySkinsCard = CreateCard(new Padding(16));
                 emptySkinsCard.Dock = DockStyle.Top;
                 emptySkinsCard.Controls.Add(new Label {
-                    Text = "未发现可用皮肤文件。请先构建桌面插件或在下方自定义目录中放入 .json 皮肤。",
+                    Text = Localization.T("plugins.gallery.empty", "未发现可用皮肤文件。请先构建桌面插件或在下方自定义目录中放入 .json 皮肤。"),
                     Font = subFont,
                     ForeColor = secondary,
                     BackColor = palette.Card,
@@ -7187,7 +7199,7 @@ namespace AtkBatteryTray {
                 sections.Add(emptySkinsCard);
             }
 
-            sections.Add(CreateSectionHeading("窗口行为与自定义目录", 12));
+            sections.Add(CreateSectionHeading(Localization.T("plugins.section.behavior", "窗口行为与自定义目录"), 12));
             sections.Add(behaviorCard);
             sections.Add(CreateSpacer(18));
 
