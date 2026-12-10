@@ -774,7 +774,31 @@ static class PanelDesignTests {
         Run("ring draw and hit geometry",delegate{HitGeometry("ring");});Run("ring color, font, headset, contrast and render path matrix",delegate{RenderMatrix("ring");});Run("ring tiny, full, cached, sleeping and charging boundaries",RingBoundaries);Run("ring state accessibility and typography at five DPI scales",RingNamesAndTypography);
         Run("ring paging reserves volume and the external footer",delegate{FooterPaging("ring");});
         if(args.Length==1&&args[0]=="--ring")return failures==0?0:1;
-        VisualDesign.HighContrastOverride=false;Mode("normal");Run("battery bar proportions and bounds",BarGeometry);Run("battery digits and percent baselines at five DPI scales",BatteryTypography);Run("shared draw and hit geometry",HitGeometry);Run("four themes x light/dark x fonts x headset x high contrast x render paths",RenderMatrix);Run("card shadows and high contrast",ContrastAndShadows);Run("icon-only microphone accessible state",MicrophoneNames);Run("microphone pending and unavailable ink",MicrophonePresentation);Run("floating segmented controls",FloatingSegments);Run("pending hints, press offset and segment focus",PendingSegments);Run("plain footer and single-row volume",PlainFooterAndVolume);Run("bounded device page footer geometry",FooterPaging);
+        VisualDesign.HighContrastOverride=false;Mode("normal");Run("battery bar proportions and bounds",BarGeometry);Run("battery digits and percent baselines at five DPI scales",BatteryTypography);Run("shared draw and hit geometry",HitGeometry);Run("four themes x light/dark x fonts x headset x high contrast x render paths",RenderMatrix);Run("card shadows and high contrast",ContrastAndShadows);Run("icon-only microphone accessible state",MicrophoneNames);Run("microphone pending and unavailable ink",MicrophonePresentation);Run("floating segmented controls",FloatingSegments);Run("pending hints, press offset and segment focus",PendingSegments);Run("plain footer and single-row volume",PlainFooterAndVolume);Run("bounded device page footer geometry",FooterPaging);Run("custom device icon store reparse path protection",CustomIconReparseGuards);
         Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices and audio only");return failures==0?0:1;
     }finally{CompactRenderer.LabelObserver=null;CompactRenderer.SymbolObserver=null;InteractionLayout.Observer=null;VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}}
+    static void CustomIconReparseGuards(){
+        string area=Path.Combine(Path.GetTempPath(),"myfinder-icon-guard-"+Guid.NewGuid().ToString("N"));
+        string target=Path.Combine(area,"target");
+        string link=Path.Combine(area,"link");
+        Directory.CreateDirectory(target);
+        try{
+            string realPng=Path.Combine(target,"sample.png");
+            using(var bmp=new Bitmap(16,16)){bmp.Save(realPng,System.Drawing.Imaging.ImageFormat.Png);}
+            var info=new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),@"WindowsPowerShell\v1.0\powershell.exe"));
+            string cmd="New-Item -ItemType Junction -Path '"+link.Replace("'","''")+"' -Target '"+target.Replace("'","''")+"' -ErrorAction Stop | Out-Null";
+            info.Arguments="-NoProfile -Command "+UpdateProcess.Quote(cmd);info.UseShellExecute=false;info.CreateNoWindow=true;info.WindowStyle=System.Diagnostics.ProcessWindowStyle.Hidden;
+            using(var proc=System.Diagnostics.Process.Start(info)){Check(proc.WaitForExit(10000)&&proc.ExitCode==0,"create icon junction fixture");}
+            string linkedPng=Path.Combine(link,"sample.png");
+            string err;
+            Check(CustomDeviceIconStore.HasReparsePointComponent(linkedPng),"detects ancestor junction in icon path");
+            Check(!CustomDeviceIconStore.ValidateIconFile(linkedPng,out err),"ValidateIconFile rejects PNG reached through an ancestor junction");
+            Check(CustomDeviceIconStore.ValidateIconFile(realPng,out err),"ValidateIconFile accepts direct local PNG");
+            string managed;
+            Check(!CustomDeviceIconStore.ImportIconForDevice("dev-1",linkedPng,out managed,out err),"ImportIconForDevice refuses source beneath ancestor junction");
+        }finally{
+            try{if((File.GetAttributes(link)&FileAttributes.ReparsePoint)!=0)Directory.Delete(link,false);}catch(Exception ex){SafeDiagnostic.Transition("custom_icon","test_cleanup:"+ex.GetType().Name);}
+            try{if(Directory.Exists(area))Directory.Delete(area,true);}catch(Exception ex){SafeDiagnostic.Transition("custom_icon","test_cleanup_dir:"+ex.GetType().Name);}
+        }
+    }
 }
