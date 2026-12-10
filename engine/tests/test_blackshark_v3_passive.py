@@ -535,7 +535,7 @@ class BlackSharkXboxTests(unittest.TestCase):
             {"vendor_id": 0x1532, "product_id": 0x0A55, "product_string": "BlackShark V3 Pro Xbox HID",
              "serial_number": "s2", "path": b"p2", "usage_page": 0xFF14, "usage": 1},
         ]
-        with patch.object(razer_mod, "hid", ForbidOpen()), \
+        with patch.object(razer_mod.hid, "device", ForbidOpen().device), \
                 patch.object(razer_mod.hidlist, "enumerate", return_value=infos):
             rp = razer_mod.RazerProvider()
             self.assertEqual(rp.poll(), [])

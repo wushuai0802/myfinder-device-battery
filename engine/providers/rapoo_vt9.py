@@ -332,7 +332,7 @@ class RapooVT9Provider(Provider):
     def __del__(self):
         try:
             self.close()
-        except Exception:
+        except (OSError, ValueError, RuntimeError, AttributeError):
             pass
 
     def poll(self):

@@ -29,6 +29,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -201,7 +202,7 @@ class DarmosharkM3Provider(Provider):
     def _read_battery(self, path) -> Optional[int]:
         dev = None
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             drained = False
             for _ in range(MAX_DRAIN_READS):

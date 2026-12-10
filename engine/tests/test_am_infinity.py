@@ -75,15 +75,15 @@ def infinity_entries(pid=A.PID):
 
 class PollTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (A.hid, A.hidlist, A.time)
+        self._saved = (A.hid.device, A.hidlist, A.time)
         A.time = types.SimpleNamespace(time=time.time, sleep=lambda s: None)
         self.provider = A.AmInfinityProvider()
 
     def tearDown(self):
-        A.hid, A.hidlist, A.time = self._saved
+        A.hid.device, A.hidlist, A.time = self._saved
 
     def poll(self, entries, cols):
-        A.hid = types.SimpleNamespace(device=fake_device_class(cols))
+        A.hid.device = fake_device_class(cols)
         A.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return self.provider.poll()
 

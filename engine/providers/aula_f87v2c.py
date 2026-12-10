@@ -33,6 +33,7 @@ import time
 
 import battery_hid
 from battery_hid import MAX_READS, READ_TIMEOUT_MS, BatteryHidProvider, report_proof_summary
+import hid_guard
 from providers import hidlist
 from providers.base import DeviceStatus
 
@@ -307,7 +308,7 @@ class AulaF87V2CProvider(BatteryHidProvider):
             if info is None or self._mode is None:
                 continue
             mode = self._mode
-            dev = battery_hid.hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             try:
                 dev.open_path(info["path"])
                 reading = self._query_mode(dev, info, mode)

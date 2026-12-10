@@ -19,6 +19,7 @@ import time
 
 import hid
 
+import hid_guard
 from . import hidlist
 from . import xinput as _xinput
 from .base import DeviceStatus, Provider
@@ -336,7 +337,7 @@ class BetopProvider(Provider):
                 continue
             dev = None
             try:
-                dev = hid.device()
+                dev = hid_guard.open_device(self.name, allowed_paths=(path,))
                 dev.open_path(path)
                 reading = self._query(dev, info, sizes)
                 if reading is None:

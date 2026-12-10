@@ -77,7 +77,7 @@ def fixture(frames=(), inventory=None, short_send=False, error_at=None):
 
     # No write/get_feature_report/configuration methods: any such use fails.
     bus.device = Handle
-    with patch.object(H, "hid", bus), patch.object(
+    with patch.object(H.hid, "device", bus.device), patch.object(
             H.hidlist, "enumerate", return_value=[entry()] if inventory is None else inventory):
         yield bus
 

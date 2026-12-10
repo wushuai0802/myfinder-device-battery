@@ -110,7 +110,7 @@ def fixture(chunks=(), inventory=None, error_at=None, step=0.05):
     bus = FakeHid(chunks, error_at=error_at)
     inv = [entry()] if inventory is None else list(inventory)
     clock = FakeClock(step=step)
-    with patch.object(R, "hid", bus), \
+    with patch.object(R.hid, "device", bus.device), \
          patch.object(R.hidlist, "enumerate", side_effect=lambda vid=0: list(inv)), \
          patch.object(R.time, "monotonic", side_effect=clock.monotonic):
         yield bus, inv
