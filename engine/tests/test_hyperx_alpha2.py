@@ -92,12 +92,12 @@ class Polling(unittest.TestCase):
         self._deadline = P.REPLY_DEADLINE_MS
         # None = the drain finds the queue empty; then one other frame, then the reply
         self.fake = FakeDevice([None, REPLY_61, REPLY_51])
-        self._hid, self._enumerate = P.hid, P.hidlist.enumerate
-        P.hid = types.SimpleNamespace(device=lambda: self.fake)
+        self._hid_device, self._enumerate = P.hid.device, P.hidlist.enumerate
+        P.hid.device = lambda: self.fake
         P.hidlist.enumerate = lambda vid: infos_for(SHAPE)
 
     def tearDown(self):
-        P.hid, P.hidlist.enumerate = self._hid, self._enumerate
+        P.hid.device, P.hidlist.enumerate = self._hid_device, self._enumerate
         P.REPLY_DEADLINE_MS = self._deadline
 
     def test_survives_a_flooded_queue(self):

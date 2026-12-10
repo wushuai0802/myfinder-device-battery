@@ -194,7 +194,7 @@ class Wave4InphicIn10UnnumberedTests(unittest.TestCase):
             bytes([0x03, 0x93, 0x40, 0x01, 0x45]),  # 69% real
         ])
         prov = fa6x_passive.Fa6xPassiveProvider()
-        with patch.object(fa6x_passive, "hid", SimpleNamespace(device=lambda: fake)), \
+        with patch.object(fa6x_passive.hid, "device", return_value=fake), \
                 patch.object(fa6x_passive.hidlist, "enumerate", return_value=[companion, state]):
             statuses = prov.poll()
         self.assertEqual(len(statuses), 1)
