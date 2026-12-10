@@ -774,7 +774,7 @@ static class PanelDesignTests {
         Run("ring draw and hit geometry",delegate{HitGeometry("ring");});Run("ring color, font, headset, contrast and render path matrix",delegate{RenderMatrix("ring");});Run("ring tiny, full, cached, sleeping and charging boundaries",RingBoundaries);Run("ring state accessibility and typography at five DPI scales",RingNamesAndTypography);
         Run("ring paging reserves volume and the external footer",delegate{FooterPaging("ring");});
         if(args.Length==1&&args[0]=="--ring")return failures==0?0:1;
-        VisualDesign.HighContrastOverride=false;Mode("normal");Run("battery bar proportions and bounds",BarGeometry);Run("battery digits and percent baselines at five DPI scales",BatteryTypography);Run("shared draw and hit geometry",HitGeometry);Run("four themes x light/dark x fonts x headset x high contrast x render paths",RenderMatrix);Run("card shadows and high contrast",ContrastAndShadows);Run("icon-only microphone accessible state",MicrophoneNames);Run("microphone pending and unavailable ink",MicrophonePresentation);Run("floating segmented controls",FloatingSegments);Run("pending hints, press offset and segment focus",PendingSegments);Run("plain footer and single-row volume",PlainFooterAndVolume);Run("bounded device page footer geometry",FooterPaging);Run("custom device icon store reparse path protection",CustomIconReparseGuards);
+        VisualDesign.HighContrastOverride=false;Mode("normal");Run("battery bar proportions and bounds",BarGeometry);Run("battery digits and percent baselines at five DPI scales",BatteryTypography);Run("shared draw and hit geometry",HitGeometry);Run("four themes x light/dark x fonts x headset x high contrast x render paths",RenderMatrix);Run("card shadows and high contrast",ContrastAndShadows);Run("icon-only microphone accessible state",MicrophoneNames);Run("microphone pending and unavailable ink",MicrophonePresentation);Run("floating segmented controls",FloatingSegments);Run("pending hints, press offset and segment focus",PendingSegments);Run("plain footer and single-row volume",PlainFooterAndVolume);Run("bounded device page footer geometry",FooterPaging);Run("custom device icon store reparse path protection",CustomIconReparseGuards);Run("VisualDesign non-finite and degenerate bounds safety",VisualDesignBoundsGuards);
         Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices and audio only");return failures==0?0:1;
     }finally{CompactRenderer.LabelObserver=null;CompactRenderer.SymbolObserver=null;InteractionLayout.Observer=null;VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}}
     static void CustomIconReparseGuards(){
@@ -799,6 +799,32 @@ static class PanelDesignTests {
         }finally{
             try{if((File.GetAttributes(link)&FileAttributes.ReparsePoint)!=0)Directory.Delete(link,false);}catch(Exception ex){SafeDiagnostic.Transition("custom_icon","test_cleanup:"+ex.GetType().Name);}
             try{if(Directory.Exists(area))Directory.Delete(area,true);}catch(Exception ex){SafeDiagnostic.Transition("custom_icon","test_cleanup_dir:"+ex.GetType().Name);}
+        }
+    }
+    static void VisualDesignBoundsGuards(){
+        Check(VisualDesign.SnapFontSize(float.NaN)==1f&&VisualDesign.SnapFontSize(float.PositiveInfinity)==1f&&VisualDesign.SnapFontSize(float.NegativeInfinity)==1f,"SnapFontSize rejects NaN and Infinity");
+        Check(VisualDesign.SnapTextRect(new RectangleF(float.NaN,0,10,10)).IsEmpty&&VisualDesign.SnapTextRect(new RectangleF(0,0,float.PositiveInfinity,10)).IsEmpty,"SnapTextRect returns empty for non-finite coordinates");
+        var saved=DeviceSettings.Current;
+        try{
+            var anim=saved.Clone();anim.ReducedMotion=false;DeviceSettings.UseTransientConfiguration(anim);
+            Check(VisualDesign.BatteryOpeningProgress(float.NaN,false)==0f&&VisualDesign.BatteryOpeningProgress(float.PositiveInfinity,false)==1f,"BatteryOpeningProgress handles NaN and Infinity safely");
+            Check(VisualDesign.BatteryFillProgress(float.NaN)==0f&&VisualDesign.BatteryFillProgress(float.PositiveInfinity)==1f,"BatteryFillProgress handles NaN and Infinity safely");
+        }finally{DeviceSettings.UseTransientConfiguration(saved);}
+        var narrowSeg=VisualDesign.SelectionSegmentRect(new RectangleF(0,0,4,20),-1,4);
+        Check(narrowSeg.Width>=1f&&narrowSeg.X>=2f,"SelectionSegmentRect clamps narrow width and negative index");
+        var tinySlider=VisualDesign.VolumeSliderRect(new RectangleF(0,0,20,10));
+        var tinyTrack=VisualDesign.MainVolumeTrack(new RectangleF(0,0,20,10));
+        var tinyIconLabel=VisualDesign.SelectionIconLabelRect(new RectangleF(0,0,10,2),"very long label text");
+        Check(tinySlider.Width>=0f&&tinySlider.Height>=0f&&tinyTrack.Width>=0f&&tinyIconLabel.Width>=0f&&tinyIconLabel.Height>=0f,"volume and selection sub-rectangles stay non-negative on narrow containers");
+        using(var nanPath=VisualDesign.RoundRect(float.NaN,0,10,10,4))
+        using(var zeroPath=VisualDesign.RoundRect(0,0,0,10,4))
+        using(var negPath=VisualDesign.RoundRect(0,0,-5,10,4))
+        using(var tinyPath=VisualDesign.RoundRect(1,1,0.5f,0.5f,float.NaN))
+        using(var infRadPath=VisualDesign.RoundRect(0,0,20,10,float.PositiveInfinity)){
+            Check(nanPath.PointCount==0&&zeroPath.PointCount==0&&negPath.PointCount==0,"RoundRect returns empty path for non-finite or non-positive bounds");
+            Check(tinyPath.PointCount>0&&infRadPath.PointCount>0,"RoundRect handles tiny dimensions and non-finite radius without throwing");
+            var b=infRadPath.GetBounds();
+            Check(b.Width<=20.1f&&b.Height<=10.1f,"RoundRect with infinite radius stays within bounds");
         }
     }
 }

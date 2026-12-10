@@ -49,18 +49,20 @@ namespace AtkBatteryTray {
         public static int SystemVolumeHeight {get{return LargeFont?40:36;}}
         public static int SystemVolumeHeightFor(bool collapsed){return collapsed?(LargeFont?36:32):SystemVolumeHeight;}
         public static int CurrentSystemVolumeHeight {get{return SystemVolumeHeightFor(DeviceSettings.Current.VolumeCollapsed);}}
-        internal static float SnapFontSize(float size){return (float)Math.Max(1,Math.Round(size,MidpointRounding.AwayFromZero));}
+        static bool IsFinite(float value){return !Single.IsNaN(value)&&!Single.IsInfinity(value);}
+        internal static float SnapFontSize(float size){if(!IsFinite(size))return 1f;return (float)Math.Max(1,Math.Round(size,MidpointRounding.AwayFromZero));}
         internal static RectangleF SnapTextRect(RectangleF rect){
+            if(!IsFinite(rect.X)||!IsFinite(rect.Y)||!IsFinite(rect.Width)||!IsFinite(rect.Height)||!IsFinite(rect.Right)||!IsFinite(rect.Bottom))return RectangleF.Empty;
             float x=(float)Math.Round(rect.X,MidpointRounding.AwayFromZero),y=(float)Math.Round(rect.Y,MidpointRounding.AwayFromZero);
             float right=(float)Math.Round(rect.Right,MidpointRounding.AwayFromZero),bottom=(float)Math.Round(rect.Bottom,MidpointRounding.AwayFromZero);
             return new RectangleF(x,y,Math.Max(1,right-x),Math.Max(1,bottom-y));
         }
-        internal static RectangleF VolumeSliderRect(RectangleF card){return new RectangleF(card.X+8,card.Y+8,card.Width-72,card.Height-16);}
+        internal static RectangleF VolumeSliderRect(RectangleF card){return new RectangleF(card.X+8,card.Y+8,Math.Max(0f,card.Width-72),Math.Max(0f,card.Height-16));}
         internal static RectangleF VolumeMixerRect(RectangleF card,bool collapsed){return new RectangleF(card.Right-60,card.Y+(float)Math.Round((card.Height-24)/2),28,24);}
         internal static RectangleF VolumeMixerIconRect(RectangleF card,bool collapsed){return CenteredRect(VolumeMixerRect(card,collapsed),14,14);}
         internal static RectangleF VolumeToggleRect(RectangleF card,bool collapsed){return new RectangleF(card.Right-32,card.Y+(float)Math.Round((card.Height-24)/2),28,24);}
         internal static RectangleF VolumeChevronRect(RectangleF card,bool collapsed){return CenteredRect(VolumeToggleRect(card,collapsed),14,14);}
-        internal static RectangleF MainVolumeTrack(RectangleF slider){return new RectangleF(slider.X+31,slider.Y+slider.Height/2-2,slider.Width-73,4);}
+        internal static RectangleF MainVolumeTrack(RectangleF slider){return new RectangleF(slider.X+31,slider.Y+slider.Height/2-2,Math.Max(0f,slider.Width-73),4);}
         internal static RectangleF VolumeSpeakerRect(RectangleF slider){return new RectangleF(slider.X+4,slider.Y+(slider.Height-14)/2,14,14);}
         internal static RectangleF VolumeValueRect(RectangleF slider){return new RectangleF(slider.Right-37,slider.Y,34,slider.Height);}
         internal static RectangleF VolumeKnobRect(RectangleF track,int percent,bool active=false){float size=active?14:12;return new RectangleF(track.X+track.Width*Math.Max(0,Math.Min(100,percent))/100f-size/2,track.Y+track.Height/2-size/2,size,size);}
@@ -82,8 +84,16 @@ namespace AtkBatteryTray {
         internal static RectangleF AudioHeaderChevronRect(float top){return new RectangleF(PanelWidth-21,top+(LargeFont?16:13),7,10);}
         internal static RectangleF BatteryBarRect(float top){return BarGeometry.BatteryBar(top);}
         internal static RectangleF BatteryFillRect(float top,BatteryView view){var rect=BatteryBarRect(top);rect.Width*=Math.Max(0,Math.Min(100,view==null?0:view.Percent.GetValueOrDefault()))/100f;return rect;}
-        internal static float BatteryOpeningProgress(float elapsedMs,bool reduced){float t=Math.Max(0,Math.Min(1,elapsedMs/240f));return reduced?1:1-(float)Math.Pow(1-t,3);}
-        internal static float BatteryFillProgress(float progress){return PopupPages.Reduced?1:Math.Max(0,Math.Min(1,progress));}
+        internal static float BatteryOpeningProgress(float elapsedMs,bool reduced){
+            if(reduced)return 1f;
+            if(!IsFinite(elapsedMs))return Single.IsPositiveInfinity(elapsedMs)?1f:0f;
+            float t=Math.Max(0,Math.Min(1,elapsedMs/240f));return 1-(float)Math.Pow(1-t,3);
+        }
+        internal static float BatteryFillProgress(float progress){
+            if(PopupPages.Reduced)return 1f;
+            if(!IsFinite(progress))return Single.IsPositiveInfinity(progress)?1f:0f;
+            return Math.Max(0,Math.Min(1,progress));
+        }
         public static float BatteryRingSize {get{return RingLayout?(LargeFont?44:38):28;}}
         public static float BatteryRingWidth {get{return RingLayout?(LargeFont?3.8f:3.4f):3.2f;}}
         public static float BatteryDigitSize {get{return LargeFont?22f:19f;}}
@@ -141,15 +151,16 @@ namespace AtkBatteryTray {
         internal static RectangleF StageTrackRect(float top,int count){return RingLayout?RingGeometry.DpiTrack(top,count):BarGeometry.DpiTrack(top,count);}
         internal static int SelectionTrackHeight(int count){return SelectionHeight+(count>4?SelectionHeight-2:0);}
         internal static RectangleF SelectionSegmentRect(RectangleF track,int index,int count){
-            int columns=Math.Max(1,Math.Min(4,count));float width=(track.Width-4-(columns-1)*2f)/columns;
-            return new RectangleF(track.X+2+index%columns*(width+2),track.Y+2+index/columns*(SelectionHeight-2),width,SelectionHeight-4);
+            int columns=Math.Max(1,Math.Min(4,count));int safeIndex=Math.Max(0,index);
+            float width=Math.Max(1f,(track.Width-4-(columns-1)*2f)/columns);
+            return new RectangleF(track.X+2+safeIndex%columns*(width+2),track.Y+2+safeIndex/columns*(SelectionHeight-2),width,SelectionHeight-4);
         }
         internal static RectangleF SelectionTextRect(RectangleF rect){rect.Height-=4;return rect;}
         internal static RectangleF SelectionPipRect(RectangleF rect){return new RectangleF((float)Math.Floor(rect.X+(rect.Width-12)/2),rect.Bottom-3,12,2);}
         internal static RectangleF SelectionPendingDotRect(RectangleF rect,int index){var pip=SelectionPipRect(rect);return new RectangleF(pip.X+index*5,pip.Y,2,2);}
         internal static RectangleF SelectionFocusRect(RectangleF rect){rect.Inflate(3,3);return rect;}
         internal static RectangleF SelectionIconRect(RectangleF rect,string label){float width=(label??"").Length*SmallFontSize+18;return new RectangleF((float)Math.Floor(rect.X+(rect.Width-width)/2),(float)Math.Floor(rect.Y+(rect.Height-15)/2),13,13);}
-        internal static RectangleF SelectionIconLabelRect(RectangleF rect,string label){var icon=SelectionIconRect(rect,label);return new RectangleF(icon.X+17,rect.Y,rect.Right-icon.X-18,rect.Height-4);}
+        internal static RectangleF SelectionIconLabelRect(RectangleF rect,string label){var icon=SelectionIconRect(rect,label);return new RectangleF(icon.X+17,rect.Y,Math.Max(0f,rect.Right-icon.X-18),Math.Max(0f,rect.Height-4));}
         internal static RectangleF SelectionDetailRect(RectangleF rect,bool second){var text=SelectionTextRect(rect);return new RectangleF(text.X,text.Y+(second?text.Height/2:0),text.Width,text.Height/2);}
         public static RectangleF StageRect(int index,int count) {
             count=Math.Max(1,Math.Min(8,count));return SelectionSegmentRect(StageTrackRect(0,count),index,count);
@@ -191,9 +202,18 @@ namespace AtkBatteryTray {
             CompactRenderer.Paint(g,current,lastGood,error,busy,dpi,dpiError,dpiBusy,dark,headset,audio,openProgress,hoverStage,hoverRefresh,headsetProgress,hoverAudio,feedback,hoverSettings,batteryProgress);
         }
         public static GraphicsPath RoundRect(float x,float y,float width,float height,float radius) {
-            var path=new GraphicsPath();float d=Math.Max(.01f,Math.Min(radius*2,Math.Min(width,height)));
-            path.AddArc(x,y,d,d,180,90);path.AddArc(x+width-d,y,d,d,270,90);
-            path.AddArc(x+width-d,y+height-d,d,d,0,90);path.AddArc(x,y+height-d,d,d,90,90);path.CloseFigure();return path;
+            var path=new GraphicsPath();
+            if(!IsFinite(x)||!IsFinite(y)||!IsFinite(width)||!IsFinite(height)||width<=0f||height<=0f)return path;
+            float safeRadius=IsFinite(radius)?Math.Max(0f,radius):(Single.IsPositiveInfinity(radius)?Math.Min(width,height)/2f:0f);
+            float d=Math.Min(safeRadius*2f,Math.Min(width,height));
+            try {
+                if(d<0.01f){path.AddRectangle(new RectangleF(x,y,width,height));return path;}
+                path.AddArc(x,y,d,d,180,90);path.AddArc(x+width-d,y,d,d,270,90);
+                path.AddArc(x+width-d,y+height-d,d,d,0,90);path.AddArc(x,y+height-d,d,d,90,90);path.CloseFigure();return path;
+            } catch {
+                path.Dispose();
+                throw;
+            }
         }
     }
 }
