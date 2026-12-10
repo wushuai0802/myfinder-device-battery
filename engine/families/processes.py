@@ -8,10 +8,14 @@ from __future__ import annotations
 
 import ctypes as c
 import sys
+import threading
 import time
+from typing import FrozenSet, Optional
 
 _CACHE_SECONDS = 10.0
-_cache = (0.0, frozenset())
+_lock = threading.Lock()
+_cache_at: Optional[float] = None
+_cache_names: FrozenSet[str] = frozenset()
 
 
 class _Entry(c.Structure):
@@ -21,7 +25,7 @@ class _Entry(c.Structure):
                 ("exe", c.c_wchar * 260)]
 
 
-def _names():
+def _names() -> FrozenSet[str]:
     if sys.platform != "win32":
         return frozenset()
     kernel = c.WinDLL("kernel32", use_last_error=True)
@@ -29,30 +33,47 @@ def _names():
     kernel.CreateToolhelp32Snapshot.argtypes = (c.c_uint32, c.c_uint32)
     kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = (c.c_void_p, c.POINTER(_Entry))
     kernel.CloseHandle.argtypes = (c.c_void_p,)
-    snapshot = kernel.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
-    if not snapshot or snapshot == c.c_void_p(-1).value:
+    snapshot_handle = kernel.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
+    if not snapshot_handle or snapshot_handle == c.c_void_p(-1).value:
         return frozenset()
     names = set()
     try:
         entry = _Entry()
         entry.size = c.sizeof(_Entry)
-        ok = kernel.Process32FirstW(snapshot, c.byref(entry))
+        ok = kernel.Process32FirstW(snapshot_handle, c.byref(entry))
         while ok and len(names) < 4096:
-            names.add(entry.exe.lower())
-            ok = kernel.Process32NextW(snapshot, c.byref(entry))
+            names.add(entry.exe.casefold())
+            ok = kernel.Process32NextW(snapshot_handle, c.byref(entry))
     finally:
-        kernel.CloseHandle(snapshot)
+        kernel.CloseHandle(snapshot_handle)
     return frozenset(names)
 
 
+def _reset_cache() -> None:
+    global _cache_at, _cache_names
+    with _lock:
+        _cache_at = None
+        _cache_names = frozenset()
+
+
+def snapshot(clock=time.monotonic) -> FrozenSet[str]:
+    global _cache_at, _cache_names
+    with _lock:
+        now = clock()
+        if _cache_at is None or now < _cache_at or (now - _cache_at) >= _CACHE_SECONDS:
+            try:
+                raw = _names()
+                _cache_names = frozenset(
+                    str(item).strip().casefold() for item in (raw or ()) if isinstance(item, str)
+                )
+            except (OSError, AttributeError):
+                _cache_names = frozenset()
+            _cache_at = now
+        return _cache_names
+
+
 def running(names, clock=time.monotonic) -> bool:
-    global _cache
     if not names:
         return False
-    now = clock()
-    if now - _cache[0] > _CACHE_SECONDS:
-        try:
-            _cache = (now, _names())
-        except (OSError, AttributeError):
-            _cache = (now, frozenset())
-    return any(name in _cache[1] for name in names)
+    active = snapshot(clock=clock)
+    return any(isinstance(name, str) and name.strip().casefold() in active for name in names)
