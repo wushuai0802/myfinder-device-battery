@@ -23,7 +23,7 @@ static class MouseActivityTests {
         internal readonly Dictionary<IntPtr,MouseActivitySource> Sources=new Dictionary<IntPtr,MouseActivitySource>(MouseHandleComparer.Instance);
         internal Func<IntPtr,MouseActivitySource> Resolver;
         internal int HeaderReads,Resolutions,Registrations,Unregistrations,Disposals;
-        internal bool EchoHandle,ThrowHeader,ThrowResolver;
+        internal bool EchoHandle,ThrowHeader,ThrowResolver,ThrowUnregister,ThrowDispose;
         internal IntPtr Target;
         public bool ReadHeader(IntPtr input,out uint type,out IntPtr device) {
             HeaderReads++;if(ThrowHeader)throw new InvalidOperationException("Injected header failure");Header header;
@@ -32,8 +32,8 @@ static class MouseActivityTests {
         }
         public MouseActivitySource Resolve(IntPtr device){Resolutions++;if(ThrowResolver)throw new InvalidOperationException("Injected metadata failure");if(Resolver!=null)return Resolver(device);MouseActivitySource value;return Sources.TryGetValue(device,out value)?value:null;}
         public bool Register(IntPtr target){Registrations++;Target=target;return true;}
-        public void Unregister(){Unregistrations++;}
-        public void Dispose(){Disposals++;}
+        public void Unregister(){Unregistrations++;if(ThrowUnregister)throw new InvalidOperationException("Injected unregister failure");}
+        public void Dispose(){Disposals++;if(ThrowDispose)throw new InvalidOperationException("Injected dispose failure");}
     }
     sealed class Fixture:IDisposable {
         internal long Now;
@@ -170,8 +170,42 @@ static class MouseActivityTests {
             Check(f.Delivered[0].Kind=="mouse"&&!f.Delivered[0].IsNativeAtk&&f.Delivered[1].Kind=="keyboard"&&!f.Delivered[1].IsNativeAtk&&f.Delivered[2].Kind=="keyboard"&&f.Delivered[2].IsNativeAtk,"composite keyboard header resolves Kind=keyboard while preserving native ATK receiver identity on macro-key interfaces");
         }
     }
+    static void DisposeSafetyAndNativeLifetime() {
+        using(var f=new Fixture(true)) {
+            f.Native.ThrowUnregister=true;
+            f.Native.ThrowDispose=true;
+            f.Listener.Dispose();
+            f.Listener.Dispose();
+            Check(f.Native.Unregistrations==1&&f.Native.Disposals==1&&!f.Listener.Registered,"listener Dispose isolates Unregister/Dispose failures, always disposes native, and stays idempotent");
+        }
+        var native=new MouseActivityNative(false);
+        var startGate=new System.Threading.ManualResetEventSlim(false);
+        var threads=new System.Threading.Thread[4];
+        Exception workerError=null;
+        for(int i=0;i<threads.Length;i++) {
+            threads[i]=new System.Threading.Thread(delegate() {
+                startGate.Wait();
+                try {
+                    uint t;IntPtr d;
+                    native.ReadHeader(IntPtr.Zero,out t,out d);
+                    native.Dispose();
+                    native.Dispose();
+                } catch(Exception ex) { workerError=ex; }
+            });
+            threads[i].Start();
+        }
+        startGate.Set();
+        for(int i=0;i<threads.Length;i++)threads[i].Join();
+        startGate.Dispose();
+        Check(workerError==null,"concurrent MouseActivityNative Dispose and ReadHeader never double-free or throw");
+        uint afterType;IntPtr afterDevice;
+        Check(!native.ReadHeader(new IntPtr(1),out afterType,out afterDevice)&&afterDevice==IntPtr.Zero,"disposed MouseActivityNative refuses ReadHeader");
+        Check(!native.Register(new IntPtr(42)),"disposed MouseActivityNative refuses Register");
+        var finalizer=typeof(MouseActivityNative).GetMethod("Finalize",BindingFlags.Instance|BindingFlags.NonPublic);
+        Check(finalizer!=null&&finalizer.DeclaringType==typeof(MouseActivityNative),"MouseActivityNative defines a finalizer to release unmanaged header memory");
+    }
     [STAThread] static int Main() {
-        try {Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);PhysicalIdentity();NativeContract();CoalescingAndIsolation();EpochAndDisposal();FailureAndBounds();KeyboardHeaderAndSharedReceiverIsolation();HotPathBenchmark();Console.WriteLine("PASS "+checks+" mouse activity checks; injected raw headers, clock, metadata and dispatcher only, no native input registration or hardware access");return 0;}
+        try {Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);PhysicalIdentity();NativeContract();CoalescingAndIsolation();EpochAndDisposal();FailureAndBounds();KeyboardHeaderAndSharedReceiverIsolation();DisposeSafetyAndNativeLifetime();HotPathBenchmark();Console.WriteLine("PASS "+checks+" mouse activity checks; injected raw headers, clock, metadata and dispatcher only, no native input registration or hardware access");return 0;}
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
 }

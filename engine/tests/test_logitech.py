@@ -185,15 +185,15 @@ class LogitechTestCase(unittest.TestCase):
     """Swaps in the fake HID layer for the provider module only, then restores it."""
 
     def setUp(self):
-        self._saved = (L.hid, L.hidlist, L.TIMEOUT, L.PING_TIMEOUT)
+        self._saved = (L.hid.device, L.hidlist, L.TIMEOUT, L.PING_TIMEOUT)
         L.TIMEOUT, L.PING_TIMEOUT = 0.05, 0.1
 
     def tearDown(self):
-        L.hid, L.hidlist, L.TIMEOUT, L.PING_TIMEOUT = self._saved
+        L.hid.device, L.hidlist, L.TIMEOUT, L.PING_TIMEOUT = self._saved
 
     def use(self, entries, paths):
         self.bus = FakeBus(paths)
-        L.hid = types.SimpleNamespace(device=self.bus.device_class())
+        L.hid.device = self.bus.device_class()
         L.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return self.bus
 

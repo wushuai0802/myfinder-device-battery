@@ -383,6 +383,50 @@ internal static class DevicePackTests {
             Check(http.Requests.Count==1,"Cloudflare redirect was never requested");
         }
     }
+    sealed class NonSeekableStream:Stream {
+        readonly byte[] data;int offset;
+        internal NonSeekableStream(byte[] bytes){data=bytes;}
+        public override bool CanRead {get{return true;}}
+        public override bool CanSeek {get{return false;}}
+        public override bool CanWrite {get{return false;}}
+        public override long Length {get{throw new NotSupportedException();}}
+        public override long Position {get{throw new NotSupportedException();}set{throw new NotSupportedException();}}
+        public override void Flush(){}
+        public override int Read(byte[] buffer,int index,int count){int take=Math.Min(count,data.Length-offset);if(take<=0)return 0;Buffer.BlockCopy(data,offset,buffer,index,take);offset+=take;return take;}
+        public override long Seek(long o,SeekOrigin origin){throw new NotSupportedException();}
+        public override void SetLength(long value){throw new NotSupportedException();}
+        public override void Write(byte[] buffer,int index,int count){throw new NotSupportedException();}
+    }
+    static void BoundedLeaseReadAndCleanupSafety(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
+        Reject(()=>DevicePackLease.ReadBounded(null,16),"null stream rejected");
+        Reject(()=>DevicePackLease.ReadBounded(new MemoryStream(new byte[]{1}),0),"non-positive limit rejected");
+        Reject(()=>DevicePackLease.ReadBounded(new MemoryStream(new byte[0]),16),"empty seekable stream rejected");
+        Reject(()=>DevicePackLease.ReadBounded(new MemoryStream(new byte[17]),16),"oversized seekable stream rejected");
+        Reject(()=>DevicePackLease.ReadBounded(new NonSeekableStream(new byte[0]),16),"empty non-seekable stream rejected");
+        Reject(()=>DevicePackLease.ReadBounded(new NonSeekableStream(new byte[17]),16),"oversized non-seekable stream rejected inside bounded read loop");
+        byte[] exact=DevicePackLease.ReadBounded(new NonSeekableStream(new byte[]{1,2,3,4}),4);
+        Check(exact.Length==4&&exact[3]==4,"exact-limit non-seekable stream succeeds");
+
+        string dir=Path.Combine(root,"lease-dispose");Directory.CreateDirectory(dir);
+        string packPath=Path.Combine(dir,"device-pack-v1-1.json");
+        byte[] raw=Bytes(Pack(1)),sig=Sign(raw,key);
+        DevicePackManager.Write(packPath,raw);
+        DevicePackManager.Write(packPath+".sig",sig);
+        var lease=DevicePackLease.Open(packPath,keys);
+        lease.Dispose();
+        lease.Dispose();
+        using(var probe=new FileStream(packPath,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){}
+        Check(true,"DevicePackLease.Dispose is idempotent and releases file locks");
+
+        bool nullRejected=false;
+        try{DevicePackManager.Write(Path.Combine(dir,"null.bin"),null);}catch(ArgumentNullException){nullRejected=true;}
+        Check(nullRejected,"DevicePackManager.Write rejects null payload");
+
+        string blockingDir=Path.Combine(dir,"target-dir");Directory.CreateDirectory(blockingDir);
+        bool dirWriteFailed=false;
+        try{DevicePackManager.Write(blockingDir,new byte[]{1,2,3});}catch(Exception){dirWriteFailed=true;}
+        Check(dirWriteFailed&&Directory.GetFiles(dir,".pack-*.tmp").Length==0,"failed Write against directory target cleans up temporary file");
+    }
     [STAThread] static int Main(string[] args){
         if(args.Length>0&&args[0]=="-I")return FakeWorker(args);
         if(args.Length==1&&args[0]=="--layout-only"){try{DiagnosticLayout();Console.WriteLine("PASS "+checks+" pack diagnostic layout checks");return 0;}catch(Exception error){Console.Error.WriteLine(error);return 1;}}
@@ -398,6 +442,7 @@ internal static class DevicePackTests {
                 Reject(()=>DevicePackSigning.Verify(raw,sig),"production keyring cannot use injected test key");
                 ScheduledChecksAcrossRestarts(root,key,keys);
                 MirrorFailover(root,key,keys);
+                BoundedLeaseReadAndCleanupSafety(root,key,keys);
                 Diagnostics(root,key,keys);SecurityAndLifecycle(root,key,keys);SingleFlight(root,key,keys);WorkerInputEncodings(root,key,keys);Workers(root,args[1],key,keys);LinkedPaths(root,key,keys);Signer(root,args[1],key);
             }
             var card=new WirelessDevice {Name="Pack mouse",Kind="mouse",Provider="razer",ModelSource="pack"};var report=new FeedbackReport("1.3.6","Windows",new[]{card},new SuppressedDevice[0],new UnadaptedDevice[0],new ReaderHealth[0],new string[0],"型号数据包：1 | 来源：镜像");

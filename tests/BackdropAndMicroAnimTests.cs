@@ -975,11 +975,37 @@ static class BackdropAndMicroAnimTests {
             TestV142TriageFixes(workDir);
             TestHeadsetAutoSwitchAndCustomColors(workDir);
             TestDec05TriageFixes(workDir);
+            TestBackdropClockRollbackResilience();
         } catch (Exception ex) {
             failures++;
             Console.WriteLine("UNHANDLED EXCEPTION: " + ex);
         }
         Console.WriteLine(checks + " checks, " + failures + " failed");
         return failures == 0 ? 0 : 1;
+    }
+
+    static void TestBackdropClockRollbackResilience() {
+        var t0 = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
+        var debouncer = new BackdropSampleDebouncer(300);
+        debouncer.Request(t0);
+        // Simulate system clock rolling backwards by 1 hour: debouncer must re-anchor and fire after 300ms instead of stalling for 1 hour.
+        var rolledBack = t0.AddHours(-1);
+        Check(!debouncer.TryConsume(rolledBack) && debouncer.Pending, "debouncer re-anchors on backward clock jump without consuming prematurely");
+        Check(!debouncer.TryConsume(rolledBack.AddMilliseconds(200)) && debouncer.Pending, "debouncer respects 300ms window from re-anchored time");
+        Check(debouncer.TryConsume(rolledBack.AddMilliseconds(300)) && !debouncer.Pending, "debouncer fires after 300ms even after backward clock jump");
+
+        // Taskbar sample cache must ignore samples stamped in the future relative to a rolled-back clock.
+        var lightSample = BackdropColorSampler.FromSolidColor(Color.FromArgb(245, 246, 248));
+        try {
+            BackdropColorSampler.PublishTaskbarSample(lightSample, t0);
+            Check(!BackdropColorSampler.ResolveTaskbarDarkForTray(true, t0.AddMinutes(5)), "fresh light taskbar cache overrides dark fallback within 10 minutes");
+            // When clock jumps backwards before the cache timestamp, cache must not be treated as fresh.
+            var fallbackExpected = BackdropColorSampler.ReadSystemBackdropFallback(true);
+            bool expectedDark = fallbackExpected.AccentColorized ? fallbackExpected.IsDarkBackdrop : true;
+            Check(BackdropColorSampler.ResolveTaskbarDarkForTray(true, t0.AddMinutes(-2)) == expectedDark, "negative cache age falls back instead of pinning future-stamped sample");
+        } finally {
+            BackdropColorSampler.InvalidateTaskbarCache();
+        }
+        Console.WriteLine("PASS backdrop debouncer and taskbar cache clock-rollback resilience");
     }
 }

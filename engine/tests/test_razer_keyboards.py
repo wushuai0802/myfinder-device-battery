@@ -51,14 +51,14 @@ IF2 = b"k11-2"
 
 class KeyboardPollTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (R.hid, R.hidlist, R.time)
+        self._saved = (R.hid.device, R.hidlist, R.time)
         R.time = types.SimpleNamespace(time=time.time, sleep=lambda s: None)
 
     def tearDown(self):
-        R.hid, R.hidlist, R.time = self._saved
+        R.hid.device, R.hidlist, R.time = self._saved
 
     def poll(self, entries, devices, provider=None):
-        R.hid = types.SimpleNamespace(device=FakeBus(devices).device_class())
+        R.hid.device = FakeBus(devices).device_class()
         R.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         self.provider = provider or R.RazerProvider()
         return self.provider.poll()

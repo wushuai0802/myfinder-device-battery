@@ -38,6 +38,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -92,7 +93,7 @@ class AmInfinityProvider(Provider):
         self._last: Optional[Tuple[int, float]] = None    # (charge, when)
 
     def _read(self, path: bytes) -> Optional[int]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:

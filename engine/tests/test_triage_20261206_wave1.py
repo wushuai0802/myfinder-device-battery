@@ -114,7 +114,7 @@ class Triage20261206Wave1Tests(unittest.TestCase):
 
         prov = hyperx.HyperXProvider()
         with patch.object(hyperx.hidlist, "enumerate", return_value=inv), \
-                patch.object(hyperx, "hid", types.SimpleNamespace(device=_Dev)), \
+                patch.object(hyperx.hid, "device", _Dev), \
                 patch.object(hyperx.time, "sleep"):
             [st1] = prov.poll()
             self.assertEqual((st1.name, st1.level, st1.charging, st1.charging_known),
