@@ -127,7 +127,7 @@ class HyperXProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def poll(self) -> List[DeviceStatus]:

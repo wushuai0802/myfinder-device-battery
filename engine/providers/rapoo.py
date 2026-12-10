@@ -246,7 +246,7 @@ class RapooProvider(Provider):
     def __del__(self):
         try:
             self.close()
-        except Exception:
+        except (OSError, ValueError, AttributeError, TypeError):
             pass
 
     def _listen(self, dev, info):

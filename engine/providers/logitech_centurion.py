@@ -370,7 +370,7 @@ class LogitechCenturionProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     # ---- poll ------------------------------------------------------------------

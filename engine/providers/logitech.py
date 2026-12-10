@@ -267,7 +267,7 @@ class _Channel:
         for d in self.devs:
             try:
                 d.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def request(self, idx: int, feat: int, func: int, params=(),
