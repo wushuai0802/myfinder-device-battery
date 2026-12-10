@@ -34,7 +34,12 @@ namespace AtkBattery {
             Bitmap copy=null;
             if(Thumbnail!=null&&!disposed){
                 copy=new Bitmap(Thumbnail.Width,Thumbnail.Height,PixelFormat.Format32bppArgb);
-                using(var g=Graphics.FromImage(copy))g.DrawImageUnscaled(Thumbnail,0,0);
+                try{
+                    using(var g=Graphics.FromImage(copy))g.DrawImageUnscaled(Thumbnail,0,0);
+                }catch{
+                    copy.Dispose();
+                    throw;
+                }
             }
             return new FeedbackImageAttachment(Mime,Base64Data,ByteLength,Width,Height,Name,copy);
         }
@@ -72,21 +77,34 @@ namespace AtkBattery {
         }
 
         internal static FeedbackImageEncodeResult EncodeFile(string path){
-            if(String.IsNullOrEmpty(path)||!File.Exists(path))
+            if(String.IsNullOrWhiteSpace(path))
                 return new FeedbackImageEncodeResult(null,"找不到指定的图片文件。");
+            string trimmed=path.Trim();
+            if(trimmed.StartsWith(@"\\",StringComparison.Ordinal)||trimmed.StartsWith("//",StringComparison.Ordinal))
+                return new FeedbackImageEncodeResult(null,"仅支持本地图片文件，请先保存到本地磁盘后再添加。");
+            for(int i=0;i<trimmed.Length;i++)if(Char.IsControl(trimmed[i]))
+                return new FeedbackImageEncodeResult(null,"图片文件路径无效。");
             try{
-                var info=new FileInfo(path);
+                if(!File.Exists(trimmed))
+                    return new FeedbackImageEncodeResult(null,"找不到指定的图片文件。");
+                var info=new FileInfo(trimmed);
+                if((info.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+                    return new FeedbackImageEncodeResult(null,"不支持读取符号链接或文件夹，请选择普通本地图片文件。");
                 if(info.Length<=0)return new FeedbackImageEncodeResult(null,"图片文件为空。");
                 if(info.Length>MaxInputFileBytes)return new FeedbackImageEncodeResult(null,"图片文件过大（不能超过 20 MB）。");
-                byte[] raw=File.ReadAllBytes(path);
+                byte[] raw=File.ReadAllBytes(trimmed);
                 using(var ms=new MemoryStream(raw,false))
                 using(var image=Image.FromStream(ms,false,true)){
-                    return EncodeImage(image,Path.GetFileName(path));
+                    return EncodeImage(image,Path.GetFileName(trimmed));
                 }
             }catch(OutOfMemoryException){
                 return new FeedbackImageEncodeResult(null,"无法解析该图片文件，请换用常见 PNG/JPG 格式。");
             }catch(ArgumentException){
                 return new FeedbackImageEncodeResult(null,"不支持的图片格式，请选择 PNG、JPG、BMP 或 GIF 图片。");
+            }catch(NotSupportedException){
+                return new FeedbackImageEncodeResult(null,"图片文件路径格式无效。");
+            }catch(PathTooLongException){
+                return new FeedbackImageEncodeResult(null,"图片文件路径过长。");
             }catch(IOException){
                 return new FeedbackImageEncodeResult(null,"读取图片文件失败，请确认文件未被占用。");
             }catch(UnauthorizedAccessException){
@@ -150,12 +168,28 @@ namespace AtkBattery {
 
         internal static Bitmap CreatePreviewBitmap(FeedbackImageAttachment attachment){
             if(attachment==null||String.IsNullOrEmpty(attachment.Base64Data))return null;
-            byte[] bytes=Convert.FromBase64String(attachment.Base64Data);
-            using(var ms=new MemoryStream(bytes,false))
-            using(var decoded=Image.FromStream(ms,false,true)){
-                var copy=new Bitmap(decoded.Width,decoded.Height,PixelFormat.Format32bppArgb);
-                using(var g=Graphics.FromImage(copy))g.DrawImage(decoded,0,0,decoded.Width,decoded.Height);
-                return copy;
+            try{
+                byte[] bytes=Convert.FromBase64String(attachment.Base64Data);
+                using(var ms=new MemoryStream(bytes,false))
+                using(var decoded=Image.FromStream(ms,false,true)){
+                    var copy=new Bitmap(decoded.Width,decoded.Height,PixelFormat.Format32bppArgb);
+                    try{
+                        using(var g=Graphics.FromImage(copy))g.DrawImage(decoded,0,0,decoded.Width,decoded.Height);
+                        return copy;
+                    }catch{
+                        copy.Dispose();
+                        throw;
+                    }
+                }
+            }catch(FormatException ex){
+                SafeDiagnostic.Transition("feedback_images","preview_b64:"+ex.GetType().Name);
+                return null;
+            }catch(ArgumentException ex){
+                SafeDiagnostic.Transition("feedback_images","preview_arg:"+ex.GetType().Name);
+                return null;
+            }catch(OutOfMemoryException ex){
+                SafeDiagnostic.Transition("feedback_images","preview_oom:"+ex.GetType().Name);
+                return null;
             }
         }
 
@@ -194,43 +228,58 @@ namespace AtkBattery {
                 outH=Math.Max(1,(int)Math.Round(srcH*ratio));
             }
             var bmp=new Bitmap(outW,outH,PixelFormat.Format32bppArgb);
-            bmp.SetResolution(96,96);
-            using(var g=Graphics.FromImage(bmp)){
-                g.CompositingQuality=CompositingQuality.HighQuality;
-                g.InterpolationMode=InterpolationMode.HighQualityBicubic;
-                g.SmoothingMode=SmoothingMode.HighQuality;
-                g.PixelOffsetMode=PixelOffsetMode.HighQuality;
-                g.DrawImage(source,0,0,outW,outH);
-            }
-            if(orientation!=RotateFlipType.RotateNoneFlipNone)bmp.RotateFlip(orientation);
-            if(swap&&Math.Max(bmp.Width,bmp.Height)>maxEdge){
-                var resized=ResizeBitmap(bmp,maxEdge);
+            try{
+                bmp.SetResolution(96,96);
+                using(var g=Graphics.FromImage(bmp)){
+                    g.CompositingQuality=CompositingQuality.HighQuality;
+                    g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                    g.SmoothingMode=SmoothingMode.HighQuality;
+                    g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                    g.DrawImage(source,0,0,outW,outH);
+                }
+                if(orientation!=RotateFlipType.RotateNoneFlipNone)bmp.RotateFlip(orientation);
+                if(swap&&Math.Max(bmp.Width,bmp.Height)>maxEdge){
+                    var resized=ResizeBitmap(bmp,maxEdge);
+                    bmp.Dispose();
+                    return resized;
+                }
+                return bmp;
+            }catch{
                 bmp.Dispose();
-                return resized;
+                throw;
             }
-            return bmp;
         }
 
         static Bitmap ResizeBitmap(Bitmap source,int maxEdge){
             int longEdge=Math.Max(source.Width,source.Height);
             if(longEdge<=maxEdge){
                 var clone=new Bitmap(source.Width,source.Height,PixelFormat.Format32bppArgb);
-                using(var g=Graphics.FromImage(clone))g.DrawImageUnscaled(source,0,0);
-                return clone;
+                try{
+                    using(var g=Graphics.FromImage(clone))g.DrawImageUnscaled(source,0,0);
+                    return clone;
+                }catch{
+                    clone.Dispose();
+                    throw;
+                }
             }
             double ratio=(double)maxEdge/longEdge;
             int w=Math.Max(1,(int)Math.Round(source.Width*ratio));
             int h=Math.Max(1,(int)Math.Round(source.Height*ratio));
             var bmp=new Bitmap(w,h,PixelFormat.Format32bppArgb);
-            bmp.SetResolution(96,96);
-            using(var g=Graphics.FromImage(bmp)){
-                g.CompositingQuality=CompositingQuality.HighQuality;
-                g.InterpolationMode=InterpolationMode.HighQualityBicubic;
-                g.SmoothingMode=SmoothingMode.HighQuality;
-                g.PixelOffsetMode=PixelOffsetMode.HighQuality;
-                g.DrawImage(source,0,0,w,h);
+            try{
+                bmp.SetResolution(96,96);
+                using(var g=Graphics.FromImage(bmp)){
+                    g.CompositingQuality=CompositingQuality.HighQuality;
+                    g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                    g.SmoothingMode=SmoothingMode.HighQuality;
+                    g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                    g.DrawImage(source,0,0,w,h);
+                }
+                return bmp;
+            }catch{
+                bmp.Dispose();
+                throw;
             }
-            return bmp;
         }
 
         static Bitmap CreateThumbnail(Bitmap source,int maxW,int maxH){
@@ -238,13 +287,18 @@ namespace AtkBattery {
             int w=Math.Max(1,(int)Math.Round(source.Width*ratio));
             int h=Math.Max(1,(int)Math.Round(source.Height*ratio));
             var thumb=new Bitmap(w,h,PixelFormat.Format32bppArgb);
-            using(var g=Graphics.FromImage(thumb)){
-                g.InterpolationMode=InterpolationMode.HighQualityBicubic;
-                g.SmoothingMode=SmoothingMode.HighQuality;
-                g.PixelOffsetMode=PixelOffsetMode.HighQuality;
-                g.DrawImage(source,0,0,w,h);
+            try{
+                using(var g=Graphics.FromImage(thumb)){
+                    g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                    g.SmoothingMode=SmoothingMode.HighQuality;
+                    g.PixelOffsetMode=PixelOffsetMode.HighQuality;
+                    g.DrawImage(source,0,0,w,h);
+                }
+                return thumb;
+            }catch{
+                thumb.Dispose();
+                throw;
             }
-            return thumb;
         }
 
         static byte[] EncodePng(Bitmap bmp){
@@ -504,16 +558,19 @@ namespace AtkBatteryTray {
                 bool removeHovered=Enabled&&hoverTarget==3&&hoverIndex==i;
                 using(var path=RoundedPath(rect,radius)){
                     using(var fill=new SolidBrush(theme.Track))g.FillPath(fill,path);
-                    var prevClip=g.Clip;
-                    g.SetClip(path,CombineMode.Intersect);
-                    var bmp=items[i].Thumbnail;
-                    if(bmp!=null){
-                        float sx=rect.Width/bmp.Width,sy=rect.Height/bmp.Height;
-                        float factor=Math.Max(sx,sy);
-                        float dw=bmp.Width*factor,dh=bmp.Height*factor;
-                        g.DrawImage(bmp,rect.X+(rect.Width-dw)/2f,rect.Y+(rect.Height-dh)/2f,dw,dh);
+                    var clipState=g.Save();
+                    try{
+                        g.SetClip(path,CombineMode.Intersect);
+                        var bmp=items[i].Thumbnail;
+                        if(bmp!=null){
+                            float sx=rect.Width/bmp.Width,sy=rect.Height/bmp.Height;
+                            float factor=Math.Max(sx,sy);
+                            float dw=bmp.Width*factor,dh=bmp.Height*factor;
+                            g.DrawImage(bmp,rect.X+(rect.Width-dw)/2f,rect.Y+(rect.Height-dh)/2f,dw,dh);
+                        }
+                    }finally{
+                        g.Restore(clipState);
                     }
-                    g.Clip=prevClip;
                     using(var pen=new Pen(thumbHovered?theme.Accent:theme.Border,Math.Max(1f,scale)))
                         g.DrawPath(pen,path);
                 }

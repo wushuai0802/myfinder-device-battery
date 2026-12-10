@@ -197,6 +197,38 @@ static class FeedbackImagesTests {
         }
     }
 
+    static void HardeningFileGuardsAndPreviewSafety(string output){
+        // 1. UNC, control chars, invalid Windows chars, and directories are rejected safely without throwing
+        var unc=FeedbackImageEncoder.EncodeFile(@"\\192.0.2.1\share\shot.png");
+        Check(unc.Attachment==null&&unc.Error!=null&&unc.Error.Contains("本地"),"EncodeFile rejects UNC path without SMB probe");
+        var badChar=FeedbackImageEncoder.EncodeFile(@"C:\bad|dir\shot.png");
+        Check(badChar.Attachment==null&&badChar.Error!=null,"EncodeFile rejects invalid Windows path chars cleanly");
+        var badColon=FeedbackImageEncoder.EncodeFile(@"C:\bad:stream\shot.png");
+        Check(badColon.Attachment==null&&badColon.Error!=null,"EncodeFile rejects colon-malformed path cleanly");
+        var dirRes=FeedbackImageEncoder.EncodeFile(output);
+        Check(dirRes.Attachment==null&&dirRes.Error!=null,"EncodeFile rejects directory path cleanly");
+
+        // 2. Corrupt base64 or non-image payload degrades to null instead of throwing in preview
+        using(var corruptB64=new FeedbackImageAttachment("image/png","!!!not-valid-base64!!!",10,16,16,"bad.png",null)){
+            Check(FeedbackImageEncoder.CreatePreviewBitmap(corruptB64)==null,"CreatePreviewBitmap returns null on invalid base64");
+        }
+        using(var corruptImg=new FeedbackImageAttachment("image/png",Convert.ToBase64String(new byte[]{1,2,3,4,5,6,7,8}),8,16,16,"bad2.png",null)){
+            Check(FeedbackImageEncoder.CreatePreviewBitmap(corruptImg)==null,"CreatePreviewBitmap returns null on non-image bytes");
+        }
+
+        // 3. Repeated thumbnail strip repaints keep clip state balanced without GDI Region leaks
+        using(var src=new Bitmap(64,48))
+        using(var strip=new FeedbackImageStrip(new DialogTheme(true))){
+            strip.Size=new Size(420,56);
+            string err;
+            Check(strip.TryAddImage(src,"a.png",out err)&&strip.TryAddImage(src,"b.png",out err)&&strip.TryAddImage(src,"c.png",out err),"add 3 thumbnails for repaint loop");
+            using(var target=new Bitmap(420,56)){
+                for(int i=0;i<60;i++)strip.DrawToBitmap(target,new Rectangle(0,0,420,56));
+            }
+            Check(strip.ImageCount==3,"60 consecutive strip repaints with clipped thumbnails succeed cleanly");
+        }
+    }
+
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -206,6 +238,7 @@ static class FeedbackImagesTests {
         Run("payload compatibility and endpoints",PayloadCompatibilityAndEndpoints);
         Run("supplement with images",SupplementWithImages);
         Run("image strip cap, draft and form render",delegate{StripControlCapAndFormRender(output);});
+        Run("file guards, corrupt preview safety, and clipped thumbnail repaints",delegate{HardeningFileGuardsAndPreviewSafety(output);});
         Console.WriteLine(checks+" feedback-image checks, "+failures+" failed groups");
         return failures==0?0:1;
     }
