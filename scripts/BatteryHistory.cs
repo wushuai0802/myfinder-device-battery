@@ -235,6 +235,7 @@ namespace AtkBatteryTray {
         public void Clear() {
             lock (gate) {
                 series.Clear();
+                pendingSessionStart.Clear();
                 dirty = false;
                 Interlocked.Increment(ref version);
             }
@@ -270,22 +271,56 @@ namespace AtkBatteryTray {
             }
         }
 
+        static bool IsUnsafeFilePath(string path) {
+            if (String.IsNullOrWhiteSpace(path)) return true;
+            if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)) return true;
+            for (int i = 0; i < path.Length; i++) {
+                if (Char.IsControl(path[i])) return true;
+            }
+            return false;
+        }
+
         public bool LoadFromFile(string path, DateTime utcNow) {
-            if (String.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            if (IsUnsafeFilePath(path)) return false;
             try {
+                if (!File.Exists(path)) return false;
+                FileAttributes attrs = File.GetAttributes(path);
+                if ((attrs & FileAttributes.Directory) != 0 || (attrs & FileAttributes.ReparsePoint) != 0) return false;
                 var info = new FileInfo(path);
                 if (info.Length <= 0 || info.Length > MaxFileBytes) return false;
-                string raw = File.ReadAllText(path, Encoding.UTF8);
+                byte[] data;
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var ms = new MemoryStream((int)Math.Min(info.Length, MaxFileBytes))) {
+                    var buf = new byte[8192];
+                    int total = 0;
+                    int read;
+                    while ((read = fs.Read(buf, 0, Math.Min(buf.Length, MaxFileBytes + 1 - total))) > 0) {
+                        total += read;
+                        if (total > MaxFileBytes) return false;
+                        ms.Write(buf, 0, read);
+                    }
+                    if (total == 0) return false;
+                    data = ms.ToArray();
+                }
+                int offset = data.Length >= 3 && data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF ? 3 : 0;
+                string raw = Encoding.UTF8.GetString(data, offset, data.Length - offset);
                 return LoadJson(raw, utcNow);
             } catch (IOException) {
                 return false;
             } catch (UnauthorizedAccessException) {
+                return false;
+            } catch (ArgumentException) {
+                return false;
+            } catch (NotSupportedException) {
+                return false;
+            } catch (System.Security.SecurityException) {
                 return false;
             }
         }
 
         public bool LoadJson(string json, DateTime utcNow) {
             if (String.IsNullOrWhiteSpace(json) || json.Length > MaxFileBytes) return false;
+            if (Encoding.UTF8.GetByteCount(json) > MaxFileBytes) return false;
             long nowMs = ToUnixMs(utcNow);
             BatteryHistoryEnvelope env;
             try {
