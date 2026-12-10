@@ -58,8 +58,14 @@ class Scripts(HTMLParser):
 
 
 def require_host(url, host):
+    if not host:
+        raise ValueError("source URL is outside the vendor HTTPS host")
     parts = urlsplit(url)
-    if (parts.scheme != "https" or parts.hostname != host or parts.port not in (None, 443)
+    try:
+        port = parts.port
+    except ValueError as error:
+        raise ValueError("source URL is outside the vendor HTTPS host") from error
+    if (parts.scheme != "https" or parts.hostname != host.lower() or port not in (None, 443)
             or parts.username is not None or parts.password is not None):
         raise ValueError("source URL is outside the vendor HTTPS host")
 
@@ -69,8 +75,9 @@ class VendorRedirect(HTTPRedirectHandler):
         self.host = host
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        require_host(newurl, self.host)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        resolved = urljoin(req.full_url, newurl) if req is not None and getattr(req, "full_url", None) else newurl
+        require_host(resolved, self.host)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 def download(url, host):
@@ -219,6 +226,7 @@ def harvest(vendor, known, fetch=download):
             if MAIN_SCRIPT[vendor].fullmatch(urlsplit(source).path.rsplit("/", 1)[-1])
         )
         seen = set()
+        queued = set(pending)
         while pending and len(seen) < MAX_SCRIPTS:
             url = pending.popleft()
             if url in seen:
@@ -236,8 +244,12 @@ def harvest(vendor, known, fetch=download):
                 })
             links = LINKED_SCRIPTS.get(vendor)
             if links:
-                pending.extend(urljoin(final, item) for item in links.findall(content))
-        if pending:
+                for item in links.findall(content):
+                    candidate = urljoin(final, item)
+                    if candidate not in seen and candidate not in queued:
+                        queued.add(candidate)
+                        pending.append(candidate)
+        if any(url not in seen for url in pending):
             errors.append({"url": entry, "error": "script discovery limit reached"})
         if not models:
             errors.append({"url": entry, "error": "no supported literal model table found"})
