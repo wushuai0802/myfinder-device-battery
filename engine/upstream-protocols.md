@@ -5717,3 +5717,8 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - `#2358`/`#2359` (`089D:062F` llTECH `MI_02 FF02:0000` passive `D1 <00|01> 5D ...` without `CBMouse.exe` reference %; `30 02` echo matches asleep reply on `FF02:0000`): tracked pending reference % comparison against `CBMouse.exe` and awake-mouse test.
   - `#2357` (`054C:0E53` Sony INZONE H9/H7 `COM7` `ERROR_SEM_TIMEOUT(121)` across all baudrates): tracked pending INZONE Hub USBPcap capture (device also exposes `MI_03` HID `FF00/FF01/FF03`).
   - `#2376` (`372E:10F9` `"WU-mouse"` `eweadn_s9pro` unavailable on `beta.6`), `#2378` (`291D:385D MCHOSE S9 PRO` BLK P1 officially unsupported), `#2370` (Kaspersky AV false positive / DPI — UI/packaging scope), `#2348`/`#2349`/`#2360`/`#2375` (users on `1.4.2`, already covered in `1.4.3-beta.x`).
+
+## 2026-12-10 Triage Updates (#2475)
+
+- **MCHOSE A5 V3 Ultra+(3955) (`#2475`, `3837:1018`, `engine/providers/mchose.py`, Grade C)**:
+  - Live `v1.4.3-beta.7` `#2475` diagnostic shows `3837:1018` (`MCHOSE A5 V3 Ultra+(3955)`, `MI_02 Col02 FF01:0001`, `len=[64,64,64]`, `declared=out:13/41,in:11/41,...`), matching the exact `newMouse3955` / V3 8K receiver reconstructed-127B `4D` Windows descriptor pattern documented for `A7 V3 Ultra+` / `K7 V2 Ultra+` (`#1320`). Added exact `"MCHOSE A5 V3 Ultra+(3955)"` to `V3_WINDOWS_REPORT_PRODUCTS`, preserving the runtime `HidP_InitializeReportForID` bidirectional `4D/64` confirmation gate. Pending real-hardware verification.

@@ -468,6 +468,7 @@ class V3ProtocolTests(unittest.TestCase):
                                            "output": {"77": 64, "19": 41}},
                     v3_windows_report_confirmed=True)
         for product_name in (
+            "MCHOSE A5 V3 Ultra+(3955)",
             "MCHOSE A7 V3",
             "MCHOSE A7 V3 Pro",
             "MCHOSE A7 V3 Pro+",
@@ -486,6 +487,13 @@ class V3ProtocolTests(unittest.TestCase):
             with self.subTest(product_name=product_name):
                 self.assertTrue(M.v3_ultra_windows_report_candidate(
                     dict(info, product_string=product_name)))
+        a5v3_1018 = dict(info, product_id=0x1018, product_string="MCHOSE A5 V3 Ultra+(3955)")
+        with fixture([ULTRA_42], [a5v3_1018]) as bus:
+            device, = M.MchoseProvider().poll()
+            self.assertEqual((device.name, device.level, device.charging),
+                             ("MCHOSE A5 V3 Ultra+(3955)", 42, False))
+            self.assertEqual(bus.opened, [b"ultra-ff01"])
+            self.assertEqual(bus.sent, [REQUEST])
         for other in (dict(info, product_string="MCHOSE V7 Pro"),
                       dict(info, product_string="MCHOSE G3 V3"),
                       dict(info, product_string="MCHOSE Unknown Mouse"),
