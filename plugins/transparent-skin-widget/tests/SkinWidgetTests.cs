@@ -55,8 +55,8 @@ static class SkinWidgetTests {
     static void SkinSchemaAndSecurity() {
         string[] expectedSkins = {
             "bento-glass.json", "daylight-glass.json", "nothing-matrix.json", "analog-rack.json", "cyber-telemetry.json", "mond-minimal.json",
-            "pro-telemetry-dock.json",
-            "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json"
+            "pro-telemetry-dock.json", "tws-earbuds-studio.json",
+            "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json", "obsidian-ultra-slim.json"
         };
         for (int i = 0; i < expectedSkins.Length; i++) {
             string path = Path.Combine(skinsDir, expectedSkins[i]);
@@ -929,26 +929,34 @@ static class SkinWidgetTests {
         Check(SkinTemplateEngine.MatchesCondition("hasBuds", buds) && !SkinTemplateEngine.MatchesCondition("noBuds", buds), "hasBuds/noBuds match TWS earbuds");
         Check(SkinTemplateEngine.MatchesCondition("noDpi", kb) && SkinTemplateEngine.MatchesCondition("noBuds", kb), "plain keyboard matches noDpi and noBuds");
 
-        LoadedSkin dockSkin;
-        string err;
-        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "pro-telemetry-dock.json"), out dockSkin, out err), "pro-telemetry-dock.json loads cleanly: " + err);
-        Check(dockSkin.Warnings.Count == 0, "pro-telemetry-dock.json has zero schema warnings");
-        try {
-            Size logical = SkinRenderer.ComputeLogicalSize(dockSkin.Document, snap, ApiConnectionState.Connected);
-            Check(logical.Width >= 260 && logical.Height >= 210, "pro-telemetry-dock logical canvas fits header and 3 vertical telemetry cards");
-            using (var bmp = new Bitmap(logical.Width, logical.Height, PixelFormat.Format32bppPArgb))
-            using (var g = Graphics.FromImage(bmp)) {
-                SkinRenderer.Paint(g, logical, dockSkin, snap, ApiConnectionState.Connected, "", false, false, "");
-                int opaque = 0;
-                for (int y = 0; y < bmp.Height; y += 3) {
-                    for (int x = 0; x < bmp.Width; x += 3) {
-                        if (bmp.GetPixel(x, y).A > 40) opaque++;
-                    }
+        string[] telemetrySkins = { "pro-telemetry-dock.json", "tws-earbuds-studio.json", "obsidian-ultra-slim.json" };
+        for (int si = 0; si < telemetrySkins.Length; si++) {
+            string skinFile = telemetrySkins[si];
+            LoadedSkin dockSkin;
+            string err;
+            Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, skinFile), out dockSkin, out err), skinFile + " loads cleanly: " + err);
+            Check(dockSkin.Warnings.Count == 0, skinFile + " has zero schema warnings");
+            try {
+                Size logical = SkinRenderer.ComputeLogicalSize(dockSkin.Document, snap, ApiConnectionState.Connected);
+                if (skinFile == "obsidian-ultra-slim.json") {
+                    Check(logical.Width >= 360 && logical.Height >= 40 && logical.Height <= 72, skinFile + " horizontal strip produces compact single-row canvas bounds");
+                } else {
+                    Check(logical.Width >= 260 && logical.Height >= 210, skinFile + " logical canvas fits header and 3 vertical telemetry cards");
                 }
-                Check(opaque > 200, "pro-telemetry-dock renders visible anti-aliased pixels for mixed mouse/TWS/keyboard snapshot");
+                using (var bmp = new Bitmap(logical.Width, logical.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp)) {
+                    SkinRenderer.Paint(g, logical, dockSkin, snap, ApiConnectionState.Connected, "", false, false, "");
+                    int opaque = 0;
+                    for (int y = 0; y < bmp.Height; y += 3) {
+                        for (int x = 0; x < bmp.Width; x += 3) {
+                            if (bmp.GetPixel(x, y).A > 40) opaque++;
+                        }
+                    }
+                    Check(opaque > 200, skinFile + " renders visible anti-aliased pixels for mixed mouse/TWS/keyboard snapshot");
+                }
+            } finally {
+                dockSkin.Dispose();
             }
-        } finally {
-            dockSkin.Dispose();
         }
     }
 
