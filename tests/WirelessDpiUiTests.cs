@@ -257,11 +257,22 @@ static class WirelessDpiUiTests {
             Check(DeviceSettings.LoadBindings(cfgPath).DeviceCustomDpiStages.Count==0,"#1985: malformed DeviceCustomDpiStages JSON is stripped safely");
 
             // CustomDpiStagesDialog constructs and validates live
-            using(var dlg=new CustomDpiStagesDialog("GPW4",new[]{800,1200,2400},editable.Dpi.Stages,true,100,20000,50)) {
+            using(var dlg=new CustomDpiStagesDialog("GPW4\r\n",new[]{800,1200,2400},editable.Dpi.Stages,true,100,20000,50)) {
                 Check(dlg.Input.Text=="800, 1200, 2400"&&dlg.HintLabel.Text.Contains("3 个档位"),"#1985: CustomDpiStagesDialog initializes with current custom stages");
                 dlg.Input.Text="100,200,300,400,500,600,700";
                 Check(dlg.HintLabel.Text.Contains("最多支持设置 6 个"),"#1985: CustomDpiStagesDialog displays live validation error for >6 stages");
             }
+            // InlineDpiEditPopup non-finite dpiScale clamping and post-Dispose callback suppression
+            int cancelCalls=0;
+            foreach(float badScale in new[]{Single.NaN,Single.PositiveInfinity,Single.NegativeInfinity,0f,99f}) {
+                var popup=new InlineDpiEditPopup(new Rectangle(100,100,40,20),800,100,20000,50,true,badScale,null,delegate{cancelCalls++;});
+                Check(popup.Width>=120&&popup.Width<=720&&popup.Height>=44&&popup.Height<=200,"InlineDpiEditPopup normalizes dpiScale="+badScale+" safely");
+                popup.Dispose();
+                popup.Dispose();
+                popup.CancelAndClose();
+                Check(!popup.CommitAndClose(),"disposed InlineDpiEditPopup suppresses CommitAndClose and CancelAndClose");
+            }
+            Check(cancelCalls==0,"disposing InlineDpiEditPopup directly suppresses onCancel callback");
         } finally {
             pref.SetDeviceCustomDpiStages(editable.Id,null);
             DeviceSettings.UseTransientConfiguration(pref);
