@@ -751,8 +751,13 @@ static class UpdateTests {
             string token=SignTestSupporterToken(key,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"\u80d6\u5b50\u8d5e\u52a9\u53cb\",\"badge\":\"coffee\",\"tier\":\"founder\",\"issued\":\"2026-12-10\",\"key_id\":\"primary\"}");
             SupporterBadgeInfo info;string err;
             Check(SupporterBadgeVerifier.TryVerify(token,out info,out err,pub)&&info!=null&&err==null,"valid signed supporter token verifies offline");
-            Check(info.Nickname=="\u80d6\u5b50\u8d5e\u52a9\u53cb"&&info.BadgeStyle=="coffee"&&info.TierCode=="founder"&&info.TierLabel=="\u6838\u5fc3\u8d5e\u52a9\u8005"&&info.IssuedDate=="2026-12-10","parsed supporter token claims match");
-            Check(info.Glyph=="\u2615"&&info.SidebarText=="\u2615 \u80d6\u5b50\u8d5e\u52a9\u53cb"&&info.BannerText.Contains("\u80d6\u5b50\u8d5e\u52a9\u53cb"),"supporter glyph and display copy match");
+            Check(info.Nickname=="\u80d6\u5b50\u8d5e\u52a9\u53cb"&&info.BadgeStyle=="coffee"&&info.TierCode=="founder"&&info.TierLabel=="\u6838\u5fc3\u8d5e\u52a9\u8005"&&info.IsFounder&&info.IssuedDate=="2026-12-10","parsed supporter token claims match");
+            Check(info.Glyph=="\u2615"&&info.SidebarText=="\u2615 \u80d6\u5b50\u8d5e\u52a9\u53cb"&&info.RailText=="\u6838\u5fc3\u8d5e\u52a9\u8005 \u00b7 \u80d6\u5b50\u8d5e\u52a9\u53cb"&&info.BannerText.Contains("\u6838\u5fc3\u8d5e\u52a9\u8005"),"founder tier rail and banner copy match");
+
+            string coffeeToken=SignTestSupporterToken(key,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"Bob\",\"badge\":\"coffee\",\"tier\":\"coffee\"}");
+            Check(SupporterBadgeVerifier.TryVerify(coffeeToken,out info,out err,pub)&&!info.IsFounder&&info.TierLabel=="\u5496\u5561\u652f\u6301\u8005"&&info.RailText=="\u5496\u5561\u652f\u6301\u8005 \u00b7 Bob"&&info.BannerText.Contains("\u5496\u5561\u652f\u6301\u8005"),"coffee tier claims and copy match");
+            string regularToken=SignTestSupporterToken(key,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"Alice\",\"badge\":\"star\",\"tier\":\"supporter\"}");
+            Check(SupporterBadgeVerifier.TryVerify(regularToken,out info,out err,pub)&&!info.IsFounder&&info.TierLabel=="\u652f\u6301\u8005"&&info.RailText=="\u652f\u6301\u8005 \u00b7 Alice"&&info.BannerText.Contains("\u611f\u8c22\u652f\u6301\u9879\u76ee\u7ef4\u62a4"),"regular supporter tier claims and copy match");
 
             string wrapped="  "+token.Substring(0,15)+"\r\n  "+token.Substring(15)+" \t\n";
             Check(SupporterBadgeVerifier.TryVerify(wrapped,out info,out err,pub)&&info!=null&&info.Nickname=="\u80d6\u5b50\u8d5e\u52a9\u53cb","whitespace and linebreaks around/inside supporter token are normalized");

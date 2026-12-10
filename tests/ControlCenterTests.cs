@@ -2622,7 +2622,8 @@ static class ControlCenterTests {
             using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
                 rsa.PersistKeyInCsp = false;
                 SupporterBadgeVerifier.PublicKeyOverride = rsa.ToXmlString(false);
-                string token = BuildTestSupporterToken(rsa, "胖子赞助友", "star", "founder");
+                string token = BuildTestSupporterToken(rsa, "胖子赞助友", "star", "supporter");
+                string founderToken = BuildTestSupporterToken(rsa, "胖子核心", "bolt", "founder");
                 string err;
 
                 // Verify SupporterTokenDialog rejects invalid input and accepts signed token with surrounding whitespace
@@ -2678,8 +2679,8 @@ static class ControlCenterTests {
                     var bannerLbl = FindByName(form, "SupportSupporterBannerLabel") as Label;
                     Check(banner != null && bannerLbl != null && bannerLbl.Text.Contains("胖子赞助友"),
                         "activated Diagnostics card displays personalized SupportSupporterBanner");
-                    Check(rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.Glyph == "✦" && rail.ActiveSupporterBadge.SidebarText == "✦ 胖子赞助友",
-                        "activated ControlCenterRail renders star supporter badge pill");
+                    Check(rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.Glyph == "✦" && !rail.ActiveSupporterBadge.IsFounder && rail.ActiveSupporterBadge.RailText == "支持者 · 胖子赞助友",
+                        "activated ControlCenterRail renders regular supporter tier pill");
 
                     var coffeeBtn = FindByName(form, "SupporterStyle_coffee");
                     var boltBtn = FindByName(form, "SupporterStyle_bolt");
@@ -2728,15 +2729,17 @@ static class ControlCenterTests {
                     form.Size = new Size(1060, 740);
                     Application.DoEvents();
 
-                    Check(form.ApplySupporterToken(token, out err) && err == null, "dark theme ApplySupporterToken succeeds");
-                    Application.DoEvents();
-                    InvokeClick(FindByName(form, "SupporterStyle_bolt"));
+                    Check(form.ApplySupporterToken(founderToken, out err) && err == null, "dark theme ApplySupporterToken succeeds for founder tier");
                     Application.DoEvents();
 
                     var rails = new List<Control>();
                     CollectControls(form, delegate(Control c) { return c is ControlCenterRail; }, rails);
                     var rail = (ControlCenterRail)rails[0];
-                    Check(rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.Glyph == "⚡", "dark theme bolt style active on rail");
+                    var darkBannerLbl = FindByName(form, "SupportSupporterBannerLabel") as Label;
+                    Check(rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.IsFounder && rail.ActiveSupporterBadge.Glyph == "⚡" && rail.ActiveSupporterBadge.RailText == "核心赞助者 · 胖子核心",
+                        "dark theme founder tier pill displays 核心赞助者 title and bolt glyph");
+                    Check(darkBannerLbl != null && darkBannerLbl.Text.Contains("核心赞助者"),
+                        "dark theme founder banner highlights 核心赞助者 recognition");
 
                     ScrollCardIntoView(FindByName(form, "SupportDonationCard"));
                     Application.DoEvents();

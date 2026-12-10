@@ -1032,7 +1032,8 @@ namespace AtkBatteryTray {
                 bool same = (activeSupporterBadge == null && value == null)
                     || (activeSupporterBadge != null && value != null
                         && activeSupporterBadge.Nickname == value.Nickname
-                        && activeSupporterBadge.BadgeStyle == value.BadgeStyle);
+                        && activeSupporterBadge.BadgeStyle == value.BadgeStyle
+                        && activeSupporterBadge.TierCode == value.TierCode);
                 if (same) return;
                 activeSupporterBadge = value;
                 Invalidate();
@@ -1252,15 +1253,18 @@ namespace AtkBatteryTray {
                 if (activeSupporterBadge != null && firstBottomY - lastTopBottom >= 40) {
                     var badgeRect = new RectangleF(12f, firstBottomY - 32f, Math.Max(40f, lw - 24f), 24f);
                     Color accent = VisualDesign.HighContrast ? palette.SelectedForeground : activeSupporterBadge.AccentColor(dark);
-                    Color badgeFill = VisualDesign.HighContrast ? palette.Selected : ThemePalette.Blend(palette.RailBackground, accent, dark ? 24 : 16);
-                    Color badgeBorder = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 115 : 95, accent);
+                    Color tone = (!VisualDesign.HighContrast && activeSupporterBadge.IsFounder)
+                        ? (dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(196, 132, 18))
+                        : accent;
+                    Color badgeFill = VisualDesign.HighContrast ? palette.Selected : ThemePalette.Blend(palette.RailBackground, tone, activeSupporterBadge.IsFounder ? (dark ? 30 : 20) : (dark ? 24 : 16));
+                    Color badgeBorder = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(activeSupporterBadge.IsFounder ? (dark ? 165 : 135) : (dark ? 115 : 95), tone);
                     CompactRenderer.Fill(g, badgeRect, badgeFill, 9f);
                     using (var bp = VisualDesign.RoundRect(badgeRect.X + 0.5f, badgeRect.Y + 0.5f, badgeRect.Width - 1f, badgeRect.Height - 1f, 9f))
-                    using (var bpen = new Pen(badgeBorder, 1f)) {
+                    using (var bpen = new Pen(badgeBorder, activeSupporterBadge.IsFounder && !VisualDesign.HighContrast ? 1.2f : 1f)) {
                         g.DrawPath(bpen, bp);
                     }
-                    CompactRenderer.DrawLabel(g, activeSupporterBadge.Glyph, new RectangleF(badgeRect.X + 7f, badgeRect.Y, 16f, badgeRect.Height), 11.5f, true, accent, StringAlignment.Center);
-                    string labelText = "支持者 · " + activeSupporterBadge.Nickname;
+                    CompactRenderer.DrawLabel(g, activeSupporterBadge.Glyph, new RectangleF(badgeRect.X + 7f, badgeRect.Y, 16f, badgeRect.Height), 11.5f, true, activeSupporterBadge.IsFounder && !VisualDesign.HighContrast ? tone : accent, StringAlignment.Center);
+                    string labelText = activeSupporterBadge.RailText;
                     using (var bf = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel))
                     using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
                     using (var tb = new SolidBrush(VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground)) {
@@ -8273,8 +8277,12 @@ namespace AtkBatteryTray {
 
             if (activeBadge != null) {
                 Color badgeAccent = VisualDesign.HighContrast ? palette.Accent : activeBadge.AccentColor(dark);
-                Color bannerFill = VisualDesign.HighContrast ? palette.Selected : ThemePalette.Blend(palette.Card, badgeAccent, dark ? 22 : 14);
-                Color bannerBorder = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 110 : 88, badgeAccent);
+                Color bannerTone = (!VisualDesign.HighContrast && activeBadge.IsFounder)
+                    ? (dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(196, 132, 18))
+                    : badgeAccent;
+                Color bannerFill = VisualDesign.HighContrast ? palette.Selected : ThemePalette.Blend(palette.Card, bannerTone, activeBadge.IsFounder ? (dark ? 26 : 18) : (dark ? 22 : 14));
+                Color bannerBorder = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(activeBadge.IsFounder ? (dark ? 155 : 125) : (dark ? 110 : 88), bannerTone);
+                float bannerBorderWidth = (!VisualDesign.HighContrast && activeBadge.IsFounder) ? 1.2f : 1f;
                 Color bannerCardHost = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
                 bool bannerDark = dark;
                 var banner = new BufferedPanel {
@@ -8297,7 +8305,7 @@ namespace AtkBatteryTray {
                         var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, banner.Width / cs - 1f), Math.Max(4f, banner.Height / cs - 1f));
                         CompactRenderer.Fill(g, rect, bannerFill, 8f);
                         using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
-                        using (var pen = new Pen(bannerBorder, 1f)) {
+                        using (var pen = new Pen(bannerBorder, bannerBorderWidth)) {
                             g.DrawPath(pen, p);
                         }
                     } finally {

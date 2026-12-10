@@ -120,9 +120,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Sign-UpdateManifest.
 ## 6. 支持者离线感谢码签发与典藏皮肤说明
 
 - 客户端通过 `scripts/SupporterBadge.cs`（`SupporterBadgeVerifier`）对 **`MF-SUP1.<payload>.<sig>`** 离线感谢码进行 RSA-2048 SHA-256 验签，零服务器校验、换机可复用。
-- 支持者激活后可获得**纯美学纪念权益**（不影响任何核心电量与外设读取功能）：
+- 支持者激活后可获得**纯美学纪念权益**（所有支持者档位解锁完全一致的 4 款徽章样式与 2 套典藏桌面皮肤，不设功能/皮肤分级与付费门槛）：
   1. 控制中心左侧边栏精致支持者小勋章与关于页致谢横幅（支持 `✦ 星芒` / `☕ 咖啡` / `⚡ 闪电` / `♥ 爱心` 4 款切换与自由隐藏）；
-  2. 解锁 2 套典藏透明桌面皮肤：`鎏金磨砂玻璃`（`supporter-amber-glass.json`）与 `极光流光条`（`supporter-aurora-pulse.json`）。
+  2. 解锁 2 套典藏透明桌面皮肤：`鎏金磨砂玻璃`（`supporter-amber-glass.json`）与 `极光流光条`（`supporter-aurora-pulse.json`）；
+  3. 仅在称谓文案与纪念点缀上提供 3 档可选区分：`supporter`（「支持者」）、`coffee`（「咖啡支持者」）与 `founder`（「核心赞助者」，侧栏与致谢横幅带暖金点缀）。
 - 离线签发单人或通用感谢码示例：
 
 ```powershell
@@ -130,8 +131,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Sign-SupporterBadge.
   -Nickname "胖子不会水" `
   -Badge star `
   -Tier supporter `
-  -PrivateKeyPath C:\Users\Administrator\.myfinder-release\release-signing-private.xml
+  -PrivateKeyPath C:\Users\Administrator\.myfinder-release\update-signing-private.xml
 ```
 
+> 本地日常推荐使用交互式一键发码助手（仅本地运行，不入库）：`.ai\release\Issue-SupporterBadge.cmd`（输入昵称、档位与样式后自动签名、复制感谢码到剪贴板并追加本地脱敏台账）。
+>
 > 若在爱发电或群内统一发放免客服通用感谢码，可将 `-Nickname` 设为通用称呼（如 `"感谢支持"`），用户随时可在控制中心关于页输入并切换勋章符号。
 
