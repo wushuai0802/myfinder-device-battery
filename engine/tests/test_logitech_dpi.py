@@ -76,7 +76,7 @@ class GpwDpiTests(unittest.TestCase):
         self.inventory = [dict(entry(0xC547, 0xFF00, 1, SHORT), vendor_id=L.LOGITECH_VID),
                           dict(entry(0xC547, 0xFF00, 2, LONG), vendor_id=L.LOGITECH_VID)]
         self.bus = DpiBus(self.mouse)
-        hid = patch.object(L, "hid", types.SimpleNamespace(device=self.bus.device_class()))
+        hid = patch.object(L.hid, "device", self.bus.device_class())
         hidlist = patch.object(L, "hidlist", types.SimpleNamespace(enumerate=lambda vid=0: self.inventory))
         original = L._Channel.request
         def bounded(channel, idx, feat, func, params=(), timeout=None):
@@ -615,7 +615,7 @@ class OnboardDpiTests(unittest.TestCase):
         self.inventory = [dict(entry(0xC54D, 0xFF00, 1, SHORT), vendor_id=L.LOGITECH_VID),
                           dict(entry(0xC54D, 0xFF00, 2, LONG), vendor_id=L.LOGITECH_VID)]
         self.bus = OnboardBus(self.mouse)
-        hid = patch.object(L, "hid", types.SimpleNamespace(device=self.bus.device_class()))
+        hid = patch.object(L.hid, "device", self.bus.device_class())
         hidlist = patch.object(L, "hidlist", types.SimpleNamespace(enumerate=lambda vid=0: self.inventory))
         original = L._Channel.request
         def bounded(channel, idx, feat, func, params=(), timeout=None):
@@ -714,7 +714,7 @@ class OnboardDpiTests(unittest.TestCase):
     def test_0x2201_wins_when_both_features_exist(self):
         self.mouse.features[L.F_DPI] = (10, {0: [1], 1: SUPPORTED})
         bus = DpiBus(self.mouse)
-        replacement = patch.object(L, "hid", types.SimpleNamespace(device=bus.device_class()))
+        replacement = patch.object(L.hid, "device", bus.device_class())
         replacement.start()
         self.addCleanup(replacement.stop)
         status = self.poll()

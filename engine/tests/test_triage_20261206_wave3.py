@@ -77,7 +77,7 @@ class Wave3LangtuT87UltraTests(unittest.TestCase):
 
         prov = aula_f87v2c.AulaF87V2CProvider()
         with patch.object(aula_f87v2c.hidlist, "enumerate", side_effect=lambda vid: [info] if vid == 0x0C45 else []), \
-                patch.object(aula_f87v2c.battery_hid, "hid", SimpleNamespace(device=lambda: fake)):
+                patch.object(aula_f87v2c.battery_hid.hid, "device", return_value=fake):
             statuses = prov.poll()
 
         self.assertEqual(len(statuses), 1)
@@ -92,7 +92,7 @@ class Wave3LangtuT87UltraTests(unittest.TestCase):
         bad_iface = self._t87_info(interface_number=2)
         prov = aula_f87v2c.AulaF87V2CProvider()
         with patch.object(aula_f87v2c.hidlist, "enumerate", side_effect=lambda vid: [bad_iface] if vid == 0x0C45 else []), \
-                patch.object(aula_f87v2c.battery_hid, "hid", SimpleNamespace(device=lambda: _FakeDev())):
+                patch.object(aula_f87v2c.battery_hid.hid, "device", return_value=_FakeDev()):
             self.assertEqual(prov.poll(), [])
 
         zero_reply = bytearray(32)

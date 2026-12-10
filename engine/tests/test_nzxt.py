@@ -124,17 +124,17 @@ def wired_entries(prefix=b"wdev"):
 
 class PollTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (N.hid, N.hidlist, N.time)
+        self._saved = (N.hid.device, N.hidlist, N.time)
         self.now = [1000.0]
         N.time = types.SimpleNamespace(time=lambda: self.now[0], sleep=lambda s: None)
         self.provider = N.NzxtProvider()
         self.order = []
 
     def tearDown(self):
-        N.hid, N.hidlist, N.time = self._saved
+        N.hid.device, N.hidlist, N.time = self._saved
 
     def poll(self, entries, cols, **kwargs):
-        N.hid = types.SimpleNamespace(device=fake_device_class(cols, self.order, **kwargs))
+        N.hid.device = fake_device_class(cols, self.order, **kwargs)
         N.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return self.provider.poll()
 

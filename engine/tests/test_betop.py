@@ -146,7 +146,7 @@ def fixture(scrambled_replies=(), plain_replies=(), inventory=None, clock_step=0
     bus = FakeHid(scrambled_replies, plain_replies, **kwargs)
     clock = Clock(clock_step)
     env = Env(bus, [entry()] if inventory is None else inventory, clock)
-    with patch.object(B, "hid", bus), patch.object(
+    with patch.object(B.hid, "device", bus.device), patch.object(
         B.hidlist, "enumerate", side_effect=env.enumerate,
     ), patch.object(B, "time", SimpleNamespace(monotonic=clock.monotonic)):
         yield env

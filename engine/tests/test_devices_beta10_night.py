@@ -89,7 +89,7 @@ class LogitechProX3Tests(unittest.TestCase):
         # Prepend empty drain read for initial queue flush
         fake = _FakeHidDev(reads=[b""] + replies)
         prov = logitech_centurion.LogitechCenturionProvider()
-        with mock.patch.object(logitech_centurion, "hid", SimpleNamespace(device=lambda: fake)), \
+        with mock.patch.object(logitech_centurion.hid, "device", return_value=fake), \
                 mock.patch.object(logitech_centurion.hidlist, "enumerate", return_value=[self._entry()]):
             statuses = prov.poll()
         self.assertEqual(len(statuses), 1)
@@ -119,7 +119,7 @@ class LogitechProX3Tests(unittest.TestCase):
             self._entry(physical_id="collection:abc"),
         ]
         for entry in bad_entries:
-            with mock.patch.object(logitech_centurion, "hid", SimpleNamespace(device=lambda: fake)), \
+            with mock.patch.object(logitech_centurion.hid, "device", return_value=fake), \
                     mock.patch.object(logitech_centurion.hidlist, "enumerate", return_value=[entry]):
                 self.assertEqual(prov.poll(), [])
         self.assertEqual(fake.opened, [])

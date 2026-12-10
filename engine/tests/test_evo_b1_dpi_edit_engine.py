@@ -121,7 +121,7 @@ class LogitechDpiEditTests(unittest.TestCase):
         inv = self._inv()
         orig_req = L._Channel.request
         with patch.object(L.hidlist, "enumerate", return_value=inv), \
-                patch.object(L, "hid", types.SimpleNamespace(device=bus.device_class())), \
+                patch.object(L.hid, "device", bus.device_class()), \
                 patch.object(L._Channel, "request", lambda ch, idx, feat, fn, params=(), timeout=None: orig_req(ch, idx, feat, fn, params, timeout=0.01)):
             [status] = L.LogitechProvider().poll()
             self.assertEqual(bus.set_calls, [])
@@ -159,7 +159,7 @@ class LogitechDpiEditTests(unittest.TestCase):
         inv = self._inv()
         orig_req = L._Channel.request
         with patch.object(L.hidlist, "enumerate", return_value=inv), \
-                patch.object(L, "hid", types.SimpleNamespace(device=bus.device_class())), \
+                patch.object(L.hid, "device", bus.device_class()), \
                 patch.object(L._Channel, "request", lambda ch, idx, feat, fn, params=(), timeout=None: orig_req(ch, idx, feat, fn, params, timeout=0.01)):
             [status] = L.LogitechProvider().poll()
             self.assertEqual(status.dpi_target["feature_id"], L.F_EXTENDED_DPI)
@@ -186,7 +186,7 @@ class LogitechDpiEditTests(unittest.TestCase):
         inv = self._inv()
         orig_req = L._Channel.request
         with patch.object(L.hidlist, "enumerate", return_value=inv), \
-                patch.object(L, "hid", types.SimpleNamespace(device=bus.device_class())), \
+                patch.object(L.hid, "device", bus.device_class()), \
                 patch.object(L._Channel, "request", lambda ch, idx, feat, fn, params=(), timeout=None: orig_req(ch, idx, feat, fn, params, timeout=0.01)):
             [status] = L.LogitechProvider().poll()
             res = L.set_device_dpi(inv, status.dpi_target, 1850, 1600, status.dpi["targetToken"], mode="value")
@@ -200,7 +200,7 @@ class LogitechDpiEditTests(unittest.TestCase):
         bus2 = _ExtendedDpiBus(mouse, slot=1, lod=2, mutate_lod_on_set=1)
         bus2.current = 1600
         with patch.object(L.hidlist, "enumerate", return_value=inv), \
-                patch.object(L, "hid", types.SimpleNamespace(device=bus2.device_class())), \
+                patch.object(L.hid, "device", bus2.device_class()), \
                 patch.object(L._Channel, "request", lambda ch, idx, feat, fn, params=(), timeout=None: orig_req(ch, idx, feat, fn, params, timeout=0.01)):
             [status] = L.LogitechProvider().poll()
             res_drift = L.set_device_dpi(inv, status.dpi_target, 2000, 1600, status.dpi["targetToken"], mode="value")
@@ -254,7 +254,7 @@ class RazerDpiEditTests(unittest.TestCase):
         bus = FakeHidBus({info["path"]: mouse})
         hid_ns = types.SimpleNamespace(device=bus.factory())
         with patch.object(R.hidlist, "enumerate", return_value=[info]), \
-                patch.object(R, "hid", hid_ns), \
+                patch.object(R.hid, "device", bus.factory()), \
                 patch.object(R.time, "sleep"):
             [card] = R.RazerProvider().poll()
             self.assertTrue(card.dpi["canEditValue"])
@@ -281,8 +281,7 @@ class RazerDpiEditTests(unittest.TestCase):
         bus = FakeHidBus({info["path"]: mouse})
         hid_ns = types.SimpleNamespace(device=bus.factory())
         with patch.object(R.hidlist, "enumerate", return_value=[info]), \
-                patch.object(R, "hid", hid_ns), \
-                patch.object(RV4, "hid", hid_ns), \
+                patch.object(R.hid, "device", bus.factory()), \
                 patch.object(RV4.time, "sleep"):
             [card] = R.RazerProvider().poll()
             self.assertTrue(card.dpi["canSet"])
