@@ -292,6 +292,32 @@ static class AudioSettingsTests {
                 GlobalHotkeyManager.RegisterOverride=prevReg;
                 GlobalHotkeyManager.UnregisterOverride=prevUnreg;
             }
+
+            // AudioEvents null callback guard, PropertyChangeThrottle rollback, and deferred COM cleanup on Refresh/Dispose race
+            bool nullListenerRejected=false;
+            try{AudioControl.Listen(null);}catch(ArgumentNullException){nullListenerRejected=true;}
+            Check(nullListenerRejected,"AudioControl.Listen rejects null callback before initializing COM");
+
+            var throttle=new AudioControl.PropertyChangeThrottle(1500);
+            Check(throttle.ShouldAllow(5000),"PropertyChangeThrottle allows initial event");
+            Check(!throttle.ShouldAllow(6000),"PropertyChangeThrottle suppresses event inside cooldown window");
+            Check(throttle.ShouldAllow(6500),"PropertyChangeThrottle allows event at cooldown boundary");
+            Check(throttle.ShouldAllow(1000),"PropertyChangeThrottle recovers immediately when timestamp jumps backward");
+            var zeroThrottle=new AudioControl.PropertyChangeThrottle(-5);
+            Check(zeroThrottle.ShouldAllow(100)&&zeroThrottle.ShouldAllow(100),"negative cooldown clamps to 0ms");
+
+            var listener=(AudioControl.NotificationListener)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(AudioControl.NotificationListener));
+            var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+            typeof(AudioControl.NotificationListener).GetField("gate",flags).SetValue(listener,new object());
+            typeof(AudioControl.NotificationListener).GetField("volumes",flags).SetValue(listener,new List<object>());
+            typeof(AudioControl.NotificationListener).GetField("propertyThrottle",flags).SetValue(listener,new AudioControl.PropertyChangeThrottle(0));
+            int callbackInvocations=0;
+            typeof(AudioControl.NotificationListener).GetField("changed",flags).SetValue(listener,(Action)delegate{callbackInvocations++;});
+            listener.Dispose();
+            listener.Dispose();
+            typeof(AudioControl.NotificationListener).GetMethod("Refresh",flags).Invoke(listener,null);
+            Check(listener.OnDeviceStateChanged("ep",1)==0&&listener.OnNotify(IntPtr.Zero)==0&&callbackInvocations==0,"disposed NotificationListener runs Refresh cleanup safely and suppresses callbacks");
+
             Console.WriteLine("PASS "+passed+" audio/settings tests; no audio endpoint opened or changed");
             return 0;
         } catch(Exception error){Console.Error.WriteLine(error.ToString());return 1;}
