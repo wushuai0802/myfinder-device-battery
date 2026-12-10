@@ -20,11 +20,11 @@ namespace AtkBattery {
     }
     internal sealed class UpdateResponse:IDisposable {
         internal readonly int Status;internal readonly Stream Body;internal readonly long Length;internal readonly string Location,RetryAfter,RateLimitRemaining,RateLimitReset,ETag;
-        readonly Action close;
+        readonly Action close;int disposed;
         internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,Action dispose=null):this(status,body,length,location,retryAfter,null,null,null,dispose){}
         internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,string remaining,string reset,Action dispose=null):this(status,body,length,location,retryAfter,remaining,reset,null,dispose){}
         internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,string remaining,string reset,string etag,Action dispose=null){Status=status;Body=body;Length=length;Location=location;RetryAfter=retryAfter;RateLimitRemaining=remaining;RateLimitReset=reset;ETag=etag;close=dispose;}
-        public void Dispose(){try{if(Body!=null)Body.Dispose();}finally{if(close!=null)close();}}
+        public void Dispose(){if(Interlocked.Exchange(ref disposed,1)!=0)return;try{if(Body!=null)Body.Dispose();}finally{if(close!=null)close();}}
     }
     internal sealed class UpdateHttp:IConditionalUpdateTransport {
         readonly string userAgent;readonly int timeout;
@@ -56,7 +56,9 @@ namespace AtkBattery {
             try {
                 token.ThrowIfCancellationRequested();HttpWebResponse response;
                 try{response=(HttpWebResponse)request.GetResponse();}catch(WebException error){response=error.Response as HttpWebResponse;if(response==null)throw;}
-                return new UpdateResponse((int)response.StatusCode,response.GetResponseStream(),response.ContentLength,response.Headers["Location"],response.Headers["Retry-After"],response.Headers["X-RateLimit-Remaining"],response.Headers["X-RateLimit-Reset"],response.Headers["ETag"],delegate{response.Dispose();registration.Dispose();});
+                try{
+                    return new UpdateResponse((int)response.StatusCode,response.GetResponseStream(),response.ContentLength,response.Headers["Location"],response.Headers["Retry-After"],response.Headers["X-RateLimit-Remaining"],response.Headers["X-RateLimit-Reset"],response.Headers["ETag"],delegate{response.Dispose();registration.Dispose();});
+                }catch{response.Dispose();throw;}
             }catch{registration.Dispose();throw;}
         }
     }
@@ -109,6 +111,9 @@ namespace AtkBattery {
             if(download&&idle.TotalSeconds>=30)throw new TimeoutException("Update download stalled.");
         }
         static void DownloadCore(IUpdateTransport transport,Uri uri,Stream output,long limit,CancellationToken token,Action<long,long> progress,bool download,Func<TimeSpan> clock,string ifNoneMatch,bool acceptCompressed,out bool notModified,out string etag){
+            if(transport==null)throw new ArgumentNullException("transport");
+            if(output==null)throw new ArgumentNullException("output");
+            if(limit<0)throw new ArgumentOutOfRangeException("limit");
             notModified=false;etag=null;
             var stopwatch=Stopwatch.StartNew();if(clock==null)clock=delegate{return stopwatch.Elapsed;};
             var started=clock();var lastData=started;
@@ -118,6 +123,7 @@ namespace AtkBattery {
                 token.ThrowIfCancellationRequested();ValidateUri(uri,redirects!=0);checkTimeout();
                 using(var response=conditional!=null?conditional.Get(uri,redirects==0?ifNoneMatch:null,acceptCompressed&&!download,token):transport.Get(uri,token)){
                     token.ThrowIfCancellationRequested();checkTimeout();
+                    if(response==null)throw new InvalidDataException("Empty update response.");
                     if(response.Status==301||response.Status==302||response.Status==303||response.Status==307||response.Status==308){
                         Uri next;if(redirects>=5||String.IsNullOrEmpty(response.Location)||!Uri.TryCreate(uri,response.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);uri=next;continue;
                     }
@@ -126,6 +132,7 @@ namespace AtkBattery {
                     }
                     if(response.Status!=200)throw new UpdateHttpFailure(response.Status,response.RetryAfter,response.RateLimitRemaining,response.RateLimitReset);
                     if(response.Length>limit)throw new InvalidDataException("Update download exceeds its limit.");
+                    if(response.Body==null)throw new InvalidDataException("Empty update response body.");
                     // UpdateHttp keeps its 30 second ReadWriteTimeout to interrupt a blocked read.
                     // This clock also bounds the whole transfer and is injectable for offline tests.
                     byte[] buffer=new byte[65536];long count=0;
@@ -165,9 +172,10 @@ namespace AtkBattery {
         internal static readonly TimeSpan NormalInterval=TimeSpan.FromHours(6);
         static readonly TimeSpan RecoveryInterval=TimeSpan.FromMinutes(15);
         internal static bool CanCheck(UpdateState state,DateTime now,DateTime started,bool automatic,bool enabled){
+            if(state==null)return false;
             if(now<UpdateChecker.EffectiveNotBefore(state,UpdateBackoffScope.Catalog))return false;if(!automatic)return true;
             var interval=state.CatalogRetryPending?RecoveryInterval:NormalInterval;
-            return enabled&&now>=started.AddMinutes(2)&&(state.LastCheckUtc==DateTime.MinValue||now-state.LastCheckUtc>=interval);
+            return enabled&&now>=started.AddMinutes(2)&&(state.LastCheckUtc==DateTime.MinValue||state.LastCheckUtc>now||now-state.LastCheckUtc>=interval);
         }
     }
     internal sealed class UpdateChecker {
@@ -557,6 +565,7 @@ namespace AtkBattery {
             }
         }
         void InstallSigned(UpdateRelease release,CancellationToken token,Action<long,long> progress,string key,Action commit){
+            if(release==null)throw new ArgumentNullException("release");
             token.ThrowIfCancellationRequested();
             bool portableInstall=false;
             if(!installer.IsStable(token)){
@@ -580,9 +589,13 @@ namespace AtkBattery {
                 File.WriteAllBytes(Path.Combine(work,"SHA256SUMS.txt"),sums);File.WriteAllBytes(Path.Combine(work,"SHA256SUMS.txt.sig"),sig);
                 if(commit!=null)commit();token.ThrowIfCancellationRequested();
                 installer.Start(new PreparedUpdate {WorkDirectory=work,PackageDirectory=package,InstallDirectory=installDirectory,Version=version,PortableInstall=portableInstall});handedOff=true;
-            }finally{if(!handedOff){UpdatePaths.DeleteTree(work);if(Directory.Exists(versionDirectory)&&Directory.GetFileSystemEntries(versionDirectory).Length==0)Directory.Delete(versionDirectory);}}
+            }finally{if(!handedOff){
+                try{UpdatePaths.DeleteTree(work);}catch(Exception ex){SafeDiagnostic.Transition("updates","install_work_cleanup:"+ex.GetType().Name);}
+                try{if(Directory.Exists(versionDirectory)&&Directory.GetFileSystemEntries(versionDirectory).Length==0)Directory.Delete(versionDirectory);}catch(Exception ex){SafeDiagnostic.Transition("updates","install_dir_cleanup:"+ex.GetType().Name);}
+            }}
         }
         internal static void CleanStale(string updatesDirectory,DateTime now){
+            if(String.IsNullOrWhiteSpace(updatesDirectory))return;
             UpdatePaths.NoLinks(updatesDirectory);if(!Directory.Exists(updatesDirectory))return;
             foreach(string version in Directory.GetDirectories(updatesDirectory)){
                 UpdateVersion parsed;if(!UpdateVersion.TryParse(Path.GetFileName(version),out parsed))continue;UpdatePaths.NoLinks(version);

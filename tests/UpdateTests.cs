@@ -641,6 +641,37 @@ static class UpdateTests {
         }
         Console.WriteLine("PASS DanglingJunctionAndReadBytesProtection: "+(passed-before)+" checks");
     }
+    static void ClientLifecycleAndRollbackGuards(string root){
+        int before=passed;
+        // 1. UpdateResponse.Dispose is strictly idempotent
+        int closeCalls=0;
+        var resp=new UpdateResponse(200,new MemoryStream(new byte[]{1,2}),2,null,null,delegate{closeCalls++;});
+        resp.Dispose();resp.Dispose();
+        Check(closeCalls==1,"UpdateResponse.Dispose invokes close callback once");
+
+        // 2. UpdateNetwork guards null transport, negative limit, null response, and null 200 body
+        var validUri=new Uri(UpdateTrust.ApiUrl+"/latest");
+        Throws<ArgumentNullException>(()=>UpdateNetwork.Fetch(null,validUri,1024,CancellationToken.None,null),"UpdateNetwork.Fetch rejects null transport");
+        Throws<ArgumentOutOfRangeException>(()=>UpdateNetwork.Fetch(new Http(),validUri,-1,CancellationToken.None,null),"UpdateNetwork.Fetch rejects negative limit");
+        var nullRespHttp=new Http();nullRespHttp.Responses.Enqueue(null);
+        Throws<InvalidDataException>(()=>UpdateNetwork.Fetch(nullRespHttp,validUri,1024,CancellationToken.None,null),"UpdateNetwork.Fetch rejects null response cleanly");
+        var nullBodyHttp=new Http();nullBodyHttp.Responses.Enqueue(new UpdateResponse(200,null,0,null,null));
+        Throws<InvalidDataException>(()=>UpdateNetwork.Fetch(nullBodyHttp,validUri,1024,CancellationToken.None,null),"UpdateNetwork.Fetch rejects HTTP 200 with null body as InvalidDataException");
+
+        // 3. UpdateSchedule.CanCheck handles null state and recovers from wall-clock rollback
+        DateTime now=new DateTime(2026,6,1,12,0,0,DateTimeKind.Utc);
+        Check(!UpdateSchedule.CanCheck(null,now,now.AddMinutes(-5),true,true),"UpdateSchedule.CanCheck tolerates null state");
+        var rolledBack=new UpdateState {LastCheckUtc=now.AddHours(3)};
+        Check(UpdateSchedule.CanCheck(rolledBack,now,now.AddMinutes(-5),true,true),"UpdateSchedule.CanCheck recovers when LastCheckUtc is in the future after clock rollback");
+
+        // 4. UpdateDownload guards null release and empty CleanStale path
+        var dl=new UpdateDownload(new Http(),new Installer(),"1.3.4",Path.Combine(root,"null-rel-install"),Path.Combine(root,"null-rel-updates"));
+        Throws<ArgumentNullException>(()=>dl.Install(null,CancellationToken.None,null),"UpdateDownload.Install rejects null release");
+        UpdateDownload.CleanStale(null,now);
+        UpdateDownload.CleanStale("   ",now);
+        Check(true,"UpdateDownload.CleanStale ignores null/blank directory safely");
+        Console.WriteLine("PASS ClientLifecycleAndRollbackGuards: "+(passed-before)+" checks");
+    }
     [STAThread] static int Main(string[] args){
         string root=Path.Combine(Path.GetFullPath(args[0]),"update-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         try {
@@ -796,6 +827,7 @@ static class UpdateTests {
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
             DanglingJunctionAndReadBytesProtection(root);
+            ClientLifecycleAndRollbackGuards(root);
             using(var dialog=new UpdateDialog(Release("1.3.6"),true)){
                 var notes=dialog.Controls.Find("ReleaseNotes",true).Single() as TextBoxBase;Check(notes!=null&&notes.ReadOnly&&notes.Multiline&&notes.Text.Contains("<script>bad()</script>"),"malicious release notes shown as literal text by a native edit control");
                 dialog.Opacity=0;dialog.ShowInTaskbar=false;dialog.Show();Application.DoEvents();
