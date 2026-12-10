@@ -23,6 +23,7 @@ PRODUCTS = {
     "JZ990 Pro": "京造 JZ990 Pro",
     "T87UItra-2.4G": "狼途 T87 Ultra",
     "T87Ultra-2.4G": "狼途 T87 Ultra",
+    "VEGA108 2.4G": "VEGA108 2.4G",
     GENERIC_PRODUCT: "2.4G 无线键盘（0C45:FEF9）",
 }
 _PARENT = "pnp:usb\\vid_0c45&pid_fef9\\"

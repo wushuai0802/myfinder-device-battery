@@ -5736,3 +5736,24 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - Passive listening on `FF02:0002` (8–10 s) yields 0 frames; read-only probes framed with Report ID `0x02` (`35 BB 01 00`, `02 04`, `AA 10 18`) succeed on write with 0 replies and `HidD_GetInputReport` fails on IDs `0x00..0x02`.
   - Read-only `Feature 0xED` returns a static non-battery frame (`ED 07 00 05 00 01 02 0A 0D 00...`); `ED 01` LED wake is strictly avoided to prevent audio pop.
   - Official software reports no battery and Windows Bluetooth exposes no Battery property. Recorded in `engine/compatibility.json` `observedUnsupported` (Grade D, zero writes) to avoid duplicate effort unless a new official PC protocol or capture emerges. [Issue #1648](https://github.com/wushuai0802/myfinder-device-battery/issues/1648)
+
+## triage-20261210-wave1
+
+- **Razer DeathAdder V4 Pro Carbon (`1532:00F0`, `#2565`, `engine/providers/razer_profiles.py`, Grade C)**:
+  - Live `#2565` descriptor confirms `MI_03 000C:0001 f:00=91/91(caps_maximum)` matching Razer's 90B Feature battery protocol (`0x07:0x80`, transaction `0x1F`) alongside sibling PIDs `0x00BE/0x00BF`. Added `0x00F0: ("Razer DeathAdder V4 Pro", 0x1F)` to `KNOWN` and updated builtin registry assertions (`85` / `86`).
+- **Edifier Halo Space (`2D99:E048`, `#2565`, `engine/providers/edifier_audio.py` & `engine/topology.py`, Grade C)**:
+  - Corroborated verbatim by `s0ng1v/Octans` (`prototable.h` `VAR_INDEP_EDIFIER_EC` `2D99:E048 FF14:0001` `0x2E`/`0x2F`) and live `#2565` descriptor (`MI_04 Col02 FF14:0001 i:2F=64/64 o:2E=64/64`). Added `(0x2D99, 0xE048): "花再 Halo Space"` with PID-parameterized `_poll_ec` and `topology.py` allowance.
+- **VEGA108 2.4G (`0C45:FEF9`, `#2561`, `engine/providers/weikav_nut75.py` & `engine/topology.py`, Grade C)**:
+  - Live `#2561` descriptor exposes `MI_03 FF60:0061 len=[65,65,0] i:00=65/2 o:00=65/2` identical to `WEIKAV NUT75/NUT87` and `JZ990 Pro`. Added exact `"VEGA108 2.4G"` to `PRODUCTS` and `topology.py`.
+- **XIBERIA K01S (`10D6:4801`, `#2557`, `engine/families/builtin/xiberia_actions_4801.json`, Grade C)**:
+  - Live `#2557` descriptor (`FF90:0001 i:55=64/64`, companion `FF82:0001`) matches the Actions 2.4G layout in `xiberia_actions_4801.json`; enrolled with strict `productString == "K01S"`.
+- **Valkyrie VK 87 Max V2 (`374A:A272`, `#2554`, `engine/families/builtin/rongyuan.json`, Grade C)**:
+  - Live `#2554` descriptor (`MI_02 FFFF:0002 f:00=65/65`) matches the Rongyuan F7 family; added `374A:A272` (`preferProductName: true`).
+- **ASUS ROG Keris II Ace wired (`0B05:1B16`, `#2487`, `engine/providers/asus.py`, Grade C)**:
+  - Confirmed in `seerge/g-helper` (`KerisIIAce.cs`, `MI_00`, report ID `0x00`, `0x12 0x07` 65B) and live `#2487` descriptor (`MI_00 FF01:0001 i:00=65/65 o:00=65/65`). Enrolled `0x1B16` in `KNOWN` while keeping OMNI (`0B05:1ACE`) separate.
+- **ATK AXE Gamepad (`413D:2131`) clone noise mitigation (`#2462`, `engine/providers/atk_axe_gamepad.py`)**:
+  - Issue `#2462` showed a clone 413D:2131 controller echoing random `byte[8]` noise across identical queries. Hardened `_read_level()` to fail closed immediately on any `invalid_payload` matching our active sequence, and require `CONFIRM_READS = 3` identical consecutive readings on the open handle.
+- **Honest deferred triage notes (no speculative writes added)**:
+  - `#2547` / `#2466` (VGN ZHOU `372E:10BB` Jieli `MI_03 000C:0001 0xFD/32B`): does not declare `0x55/64`, `vgn_zhou` safely refuses; pending official driver capture.
+  - `#2542` (VGN Dragonfly F1 V2 SE+ `391D:1A2E`, `FF60:0061 0x09/64B` & `FF04:0001 0x08/21B`): distinct from `vgn_kc2`/`vgn_ldms_64`; pending V Hub USBPcap capture.
+  - `#2564` (HyperX Cloud III S `03F0:06BE`): already enrolled in `hyperx_cloud3s.py`; known dongle post-unplug silence (`HyperHeadset #36`) documented without speculative changes.

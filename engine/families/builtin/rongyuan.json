@@ -221,6 +221,11 @@
     },
     {
       "vendorId": "374A",
+      "productId": "A272",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "374A",
       "productId": "A311",
       "name": "2.4G 接收器"
     },

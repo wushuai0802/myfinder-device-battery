@@ -1309,7 +1309,7 @@ def discover(paths, excluded=(), *, full=False):
                     caps_complete = report_id(info) is not None
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
                     (0x0C45, 0xFEF9, 0xFF60, 0x0061)
-                    and ((info["product_string"] in ("NUT75 2.4G", "NUT87 2.4G", "JZ990 Pro", "T87UItra-2.4G", "T87Ultra-2.4G")
+                    and ((info["product_string"] in ("NUT75 2.4G", "NUT87 2.4G", "JZ990 Pro", "T87UItra-2.4G", "T87Ultra-2.4G", "VEGA108 2.4G")
                           and caps.input == caps.output == 65)
                          or (info["product_string"] == "2.4G Dongle"
                              and info.get("interface_number") == 3
@@ -1741,9 +1741,10 @@ def discover(paths, excluded=(), *, full=False):
                 _descriptor_fallback(info, caps, dirs)
                 caps_complete = all(info.get(d + "_report_sizes") is not None for d in dirs)
             if (caps_complete and info.get("input_report_sizes") is None
-                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x2D99, 0xE049, 0xFF14, 0x0001)
+                    and attrs.vendor == 0x2D99 and attrs.product in (0xE048, 0xE049)
+                    and (caps.page, caps.usage) == (0xFF14, 0x0001)
                     and caps.input >= 64 and caps.output >= 64):
-                # Edifier Halo Space D1 (2D99:E049 FF14:0001, #1004/#1894): prove 64B OUT 0x2E / IN 0x2F.
+                # Edifier Halo Space / D1 (2D99:E048 #2565, 2D99:E049 #1004/#1894): prove 64B OUT 0x2E / IN 0x2F.
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))

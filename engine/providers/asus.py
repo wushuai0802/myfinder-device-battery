@@ -20,9 +20,10 @@ G-Helper takes a battery value of 0 without charging as "the mouse is in standby
 not as an empty battery. This provider does the same: no reading.
 
 Not included (they use a different collection, report id or byte position in
-G-Helper, and none was on hand to test): the OMNI receiver (0B05:1ACE), the Harpe II
-Ace, Keris II Ace / Origin, Harpe Ace Mini / Extreme, Strix Carry, Gladius II Wireless
-and the MD200.
+G-Helper, and none was on hand to test): the OMNI receiver (0B05:1ACE, handled separately),
+the Harpe II Ace, Keris II Origin, Harpe Ace Mini / Extreme, Strix Carry,
+Gladius II Wireless and the MD200. ROG Keris II Ace wired (0B05:1B16) uses standard
+MI_00 `0x12 0x07` 65B per G-Helper `KerisIIAce.cs` (#2487, Grade C).
 """
 from __future__ import annotations
 
@@ -71,6 +72,7 @@ KNOWN: Dict[int, Tuple[str, int]] = {
     0x1A92: ("ROG Harpe Ace Aim Lab Edition", PERCENT),
     0x1A68: ("ROG Keris Wireless Aimpoint", PERCENT),
     0x1A66: ("ROG Keris Wireless Aimpoint", PERCENT),
+    0x1B16: ("ROG Keris II Ace", PERCENT),
     0x1979: ("ROG Spatha X", PERCENT),
     0x1977: ("ROG Spatha X", PERCENT),
     0x19F4: ("TUF Gaming M4 Wireless", PERCENT),
