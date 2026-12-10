@@ -1,6 +1,10 @@
 import importlib.util
+import json
 from pathlib import Path
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 SPEC = importlib.util.spec_from_file_location("confirm_supported", ROOT / "tools/issue-watch/confirm_supported.py")
@@ -26,6 +30,50 @@ class ConfirmSupportedTests(unittest.TestCase):
         text = confirm_supported.table([{"编号": "1", "标题": "x", "目标ID": "1234:5678", "最后发言时间": "now"}], {"1234:5678": "Reader"})
         self.assertIn("Reader", text)
         self.assertIn("最后发言时间", text)
+
+    def test_short_csv_none_fields_and_markdown_html_bidi_escaping(self):
+        short_row = {"编号": "9", "标题": "Bad|Title\n<script>\u202e\x07", "目标ID": None, "最后发言时间": None}
+        text = confirm_supported.table([None, short_row], None)
+        self.assertIn("Bad\\|Title &lt;script&gt;", text)
+        self.assertNotIn("\u202e", text)
+        self.assertNotIn("\x07", text)
+        self.assertEqual(len(text.splitlines()), 3)
+
+        notify, model_check, manual = confirm_supported.classify([None, {"编号": "1", "分组": None, "含型号门禁ID": None, "最后发言": None}])
+        self.assertEqual((notify, model_check, manual), ([], [], []))
+
+    def test_known_names_uses_sys_executable_utf8_timeout_and_rejects_nan(self):
+        payload = json.dumps({"devices": [{"vendorId": 0x1234, "productId": 0x5678, "name": "Mouse"}, {"vendorId": True, "productId": 1, "name": "Bad"}]})
+        with patch.object(confirm_supported.subprocess, "check_output", return_value=payload) as call:
+            names = confirm_supported.known_names()
+        self.assertEqual(names, {"1234:5678": "Mouse"})
+        self.assertEqual(call.call_args.args[0][0], sys.executable)
+        self.assertEqual(call.call_args.kwargs.get("encoding"), "utf-8")
+        self.assertGreater(call.call_args.kwargs.get("timeout", 0), 0)
+
+        with patch.object(confirm_supported.subprocess, "check_output", return_value='{"devices": null}'):
+            self.assertEqual(confirm_supported.known_names(), {})
+        with patch.object(confirm_supported.subprocess, "check_output", return_value='{"devices": [], "x": NaN}'):
+            with self.assertRaises(ValueError):
+                confirm_supported.known_names()
+
+    def test_main_enforces_csv_size_limit_and_writes_outputs_atomically(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            snap = root / "snap"
+            out = root / "out"
+            snap.mkdir()
+            (snap / "issues.csv").write_text("编号,分组,含型号门禁ID,最后发言,目标ID,标题,最后发言时间\n1,A,否,维护者,1234:5678,Test|Row,2026-12-10\n", encoding="utf-8-sig")
+            with patch.object(confirm_supported, "known_names", return_value={"1234:5678": "Reader|A"}), patch("builtins.print"):
+                confirm_supported.main(["--snapshot", str(snap), "--out", str(out)])
+            notify_md = (out / "notify.md").read_text(encoding="utf-8")
+            self.assertIn("Test\\|Row", notify_md)
+            self.assertIn("Reader\\|A", notify_md)
+            self.assertEqual({p.name for p in out.iterdir()}, {"notify.md", "model-check.md", "manual.md"})
+
+            with patch.object(confirm_supported, "MAX_CSV_BYTES", 4):
+                with self.assertRaises(ValueError):
+                    confirm_supported.main(["--snapshot", str(snap), "--out", str(out)])
 
 
 if __name__ == "__main__":
