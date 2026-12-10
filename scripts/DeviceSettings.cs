@@ -72,7 +72,7 @@ namespace AtkBattery {
             if(Double.IsNaN(AnchorYRatio)||Double.IsInfinity(AnchorYRatio))AnchorYRatio=0.08;
             AnchorXRatio=Math.Max(0.0,Math.Min(1.0,AnchorXRatio));
             AnchorYRatio=Math.Max(0.0,Math.Min(1.0,AnchorYRatio));
-            if(MonitorDeviceName!=null&&MonitorDeviceName.Length>128)MonitorDeviceName=MonitorDeviceName.Substring(0,128);
+            MonitorDeviceName=DeviceSettings.CleanBoundedText(MonitorDeviceName,128);
         }
     }
     [DataContract]
@@ -124,8 +124,7 @@ namespace AtkBattery {
             };
         }
         internal void Normalize(string fallbackDockSide = null) {
-            MonitorDeviceName = String.IsNullOrWhiteSpace(MonitorDeviceName) ? null : MonitorDeviceName.Trim();
-            if (MonitorDeviceName != null && MonitorDeviceName.Length > 128) MonitorDeviceName = MonitorDeviceName.Substring(0, 128);
+            MonitorDeviceName = DeviceSettings.CleanBoundedText(MonitorDeviceName, 128);
             DockSide = String.IsNullOrWhiteSpace(DockSide) ? null : TaskbarOverlaySettings.NormalizeDockSide(DockSide);
             string effectiveSide = DockSide ?? TaskbarOverlaySettings.NormalizeDockSide(fallbackDockSide);
             OffsetX = effectiveSide == "left"
@@ -301,11 +300,7 @@ namespace AtkBattery {
             EarbudsDisplayMode=NormalizeEarbudsDisplayMode(EarbudsDisplayMode);
             CustomBackgroundColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomBackgroundColor);
             CustomTextColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomTextColor);
-            if(String.IsNullOrWhiteSpace(MonitorDeviceName))MonitorDeviceName=null;
-            else {
-                MonitorDeviceName=MonitorDeviceName.Trim();
-                if(MonitorDeviceName.Length>128)MonitorDeviceName=MonitorDeviceName.Substring(0,128);
-            }
+            MonitorDeviceName=DeviceSettings.CleanBoundedText(MonitorDeviceName,128);
             if(MonitorOverrides==null)MonitorOverrides=new List<TaskbarMonitorOverride>();
             var cleanOverrides=new List<TaskbarMonitorOverride>();
             var seenMons=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -737,7 +732,29 @@ namespace AtkBattery {
                 defaults=usingDefaults;return current.Clone();}
         }
         static void UseDefaults(){current=new AudioBindings {VolumeCollapsed=false,LowBatteryNotifications=false};usingDefaults=true;transientConfiguration=false;}
-        static void PreserveUnreadSettings(){if(usingDefaults&&File.Exists(SettingsPath)&&!File.Exists(SettingsPath+".unread.bak"))File.Copy(SettingsPath,SettingsPath+".unread.bak");}
+        static void PreserveUnreadSettings(){if(usingDefaults)PreserveUnreadSettingsFile(SettingsPath);}
+        internal static void PreserveUnreadSettingsFile(string path){
+            if(String.IsNullOrWhiteSpace(path)||!File.Exists(path))return;
+            string backup=path+".unread.bak";
+            if(File.Exists(backup))return;
+            if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return;
+            byte[] raw;
+            using(var file=File.OpenRead(path))using(var buffer=new MemoryStream()){
+                byte[] chunk=new byte[8192];int read;
+                while((read=file.Read(chunk,0,chunk.Length))>0){
+                    if(buffer.Length+read>65536)return;
+                    buffer.Write(chunk,0,read);
+                }
+                raw=buffer.ToArray();
+            }
+            string directory=Path.GetDirectoryName(Path.GetFullPath(backup));
+            Directory.CreateDirectory(directory);
+            string temporary=Path.Combine(directory,".audio-unread-"+Guid.NewGuid().ToString("N")+".tmp");
+            try{
+                File.WriteAllBytes(temporary,raw);
+                AtomicText.ReplaceFile(temporary,backup);
+            }finally{if(File.Exists(temporary))File.Delete(temporary);}
+        }
         public static void SetEndpoint(string role,string id) {
             lock(Gate) {
                 var next=Current;next.SetEndpoint(role,id);
@@ -761,7 +778,7 @@ namespace AtkBattery {
             if(String.IsNullOrEmpty(deviceId)){SetEndpoint(role,id);return;}
             lock(Gate) {
                 ValidateDeviceId(deviceId);var next=Current;AudioEndpointBindings bindings;
-                if(!next.AudioDeviceBindings.TryGetValue(deviceId,out bindings))bindings=new AudioEndpointBindings();
+                if(!next.AudioDeviceBindings.TryGetValue(deviceId,out bindings)||bindings==null)bindings=new AudioEndpointBindings();
                 bindings.SetEndpoint(role,id);
                 if(bindings.SpeakerEndpointId==null&&bindings.HeadsetEndpointId==null&&bindings.MicrophoneEndpointId==null)next.AudioDeviceBindings.Remove(deviceId);
                 else next.AudioDeviceBindings[deviceId]=bindings;
@@ -773,27 +790,32 @@ namespace AtkBattery {
             lock(Gate){ValidateDeviceId(deviceId);var next=Current;next.AudioDeviceBindings.Remove(deviceId);PreserveUnreadSettings();SaveBindings(SettingsPath,next);current=next;usingDefaults=false;transientConfiguration=false;}
         }
         public static void SaveConfiguration(AudioBindings settings) {
+            if(settings==null)throw new ArgumentNullException("settings");
             lock(Gate){var next=settings.Clone();Validate(next);PreserveUnreadSettings();SaveBindings(SettingsPath,next);current=next;usingDefaults=false;transientConfiguration=false;}
         }
         internal static bool SaveConfigurationIfLoaded(AudioBindings settings) {
+            if(settings==null)throw new ArgumentNullException("settings");
             lock(Gate){if(current==null||usingDefaults||transientConfiguration)return false;var next=settings.Clone();Validate(next);SaveBindings(SettingsPath,next);current=next;return true;}
         }
         internal static bool FlushLoadedConfiguration() {
             lock(Gate){if(current==null||usingDefaults||transientConfiguration)return false;var next=current.Clone();Validate(next);SaveBindings(SettingsPath,next);return true;}
         }
         internal static void SetDeviceHidden(AudioBindings settings,string deviceId,bool hidden) {
+            if(settings==null)throw new ArgumentNullException("settings");
             ValidateDeviceId(deviceId);if(settings.HiddenDeviceIds==null)settings.HiddenDeviceIds=new List<string>();
             if(hidden){if(!settings.HiddenDeviceIds.Contains(deviceId))settings.HiddenDeviceIds.Add(deviceId);}else settings.HiddenDeviceIds.Remove(deviceId);
             ValidateDeviceIds(settings.HiddenDeviceIds);
         }
         internal static void MoveDevice(AudioBindings settings,string deviceId,int newIndex,IEnumerable<string> currentOrder) {
+            if(settings==null)throw new ArgumentNullException("settings");
             ValidateDeviceId(deviceId);var order=new List<string>();var seen=new HashSet<string>(StringComparer.Ordinal);
-            foreach(string id in currentOrder){ValidateDeviceId(id);if(seen.Add(id))order.Add(id);}
+            if(currentOrder!=null)foreach(string id in currentOrder){ValidateDeviceId(id);if(seen.Add(id))order.Add(id);}
             if(settings.DeviceOrder!=null)foreach(string id in settings.DeviceOrder)if(seen.Add(id))order.Add(id);
             int oldIndex=order.IndexOf(deviceId);if(oldIndex<0)return;
             order.RemoveAt(oldIndex);order.Insert(Math.Max(0,Math.Min(newIndex,order.Count)),deviceId);ValidateDeviceIds(order);settings.DeviceOrder=order;
         }
         internal static void UseTransientConfiguration(AudioBindings settings) {
+            if(settings==null)throw new ArgumentNullException("settings");
             lock(Gate){var next=settings.Clone();Validate(next);current=next;usingDefaults=false;transientConfiguration=true;}
         }
         static void Validate(AudioBindings settings) {
@@ -822,7 +844,7 @@ namespace AtkBattery {
             settings.HeadsetAlias=CleanAlias(settings.HeadsetAlias,"HyperX Cloud Alpha");
             if(settings.DeviceAliases==null)settings.DeviceAliases=new Dictionary<string,string>();
             if(settings.DeviceAliases.Count>128)throw new InvalidDataException("Too many device aliases");
-            foreach(var id in new List<string>(settings.DeviceAliases.Keys)){if(id.Length>64)throw new InvalidDataException("Invalid device identifier");settings.DeviceAliases[id]=CleanAlias(settings.DeviceAliases[id],"无线设备");}
+            foreach(var id in new List<string>(settings.DeviceAliases.Keys)){ValidateDeviceId(id);settings.DeviceAliases[id]=CleanAlias(settings.DeviceAliases[id],"无线设备");}
             if(settings.HiddenDeviceIds==null)settings.HiddenDeviceIds=new List<string>();
             if(settings.DeviceOrder==null)settings.DeviceOrder=new List<string>();
             ValidateDeviceIds(settings.HiddenDeviceIds);ValidateDeviceIds(settings.DeviceOrder);
@@ -855,10 +877,8 @@ namespace AtkBattery {
                 foreach(char c in sid)if(Char.IsControl(c)){valid=false;break;}
                 if(!valid)continue;
                 mergedIds.Add(pid);mergedIds.Add(sid);
-                string pName=String.IsNullOrWhiteSpace(mp.PrimaryName)?null:mp.PrimaryName.Trim();
-                if(pName!=null&&pName.Length>48)pName=pName.Substring(0,48);
-                string sName=String.IsNullOrWhiteSpace(mp.SecondaryName)?null:mp.SecondaryName.Trim();
-                if(sName!=null&&sName.Length>48)sName=sName.Substring(0,48);
+                string pName=CleanBoundedText(mp.PrimaryName,48);
+                string sName=CleanBoundedText(mp.SecondaryName,48);
                 cleanMerges.Add(new DeviceMergePair { PrimaryId=pid, SecondaryId=sid, PrimaryName=pName, SecondaryName=sName });
             }
             settings.ManualMergedPairs=cleanMerges;
@@ -866,8 +886,8 @@ namespace AtkBattery {
             var cleanDismissed=new List<string>();
             var seenDismissed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for(int i=0;i<settings.DismissedMergePromptKeys.Count&&cleanDismissed.Count<64;i++) {
-                string dk=(settings.DismissedMergePromptKeys[i]??"").Trim();
-                if(dk.Length>0&&dk.Length<=96&&seenDismissed.Add(dk))cleanDismissed.Add(dk);
+                string dk=CleanBoundedText(settings.DismissedMergePromptKeys[i],96);
+                if(dk!=null&&seenDismissed.Add(dk))cleanDismissed.Add(dk);
             }
             settings.DismissedMergePromptKeys=cleanDismissed;
             if(settings.GamepadVibrationAlert==null)settings.GamepadVibrationAlert=new GamepadVibrationAlertSettings();
@@ -968,14 +988,38 @@ namespace AtkBattery {
             if(String.IsNullOrWhiteSpace(id)||id.Length>64||id!=id.Trim())throw new InvalidDataException("Invalid device identifier");
             foreach(char character in id)if(Char.IsControl(character))throw new InvalidDataException("Invalid device identifier");
         }
+        internal static bool IsBidiChar(char c) {
+            return (c>='\u202a'&&c<='\u202e')||(c>='\u2066'&&c<='\u2069')||c=='\u200e'||c=='\u200f'||c=='\u061c';
+        }
+        internal static string CleanBoundedText(string value,int maxLength) {
+            if(String.IsNullOrWhiteSpace(value)||maxLength<=0)return null;
+            var sb=new System.Text.StringBuilder(Math.Min(value.Length,maxLength));
+            for(int i=0;i<value.Length&&sb.Length<maxLength;i++){
+                char c=value[i];
+                if(Char.IsControl(c)||IsBidiChar(c))continue;
+                if(Char.IsHighSurrogate(c)){
+                    if(i+1<value.Length&&Char.IsLowSurrogate(value[i+1])){
+                        if(sb.Length+2>maxLength)break;
+                        sb.Append(c);sb.Append(value[++i]);
+                    }
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c))continue;
+                sb.Append(c);
+            }
+            string clean=sb.ToString().Trim();
+            return clean.Length==0?null:clean;
+        }
         static string CleanAlias(string value,string fallback) {
             value=(value??"").Trim();if(value.Length==0)return fallback;
             if(value.Length>32)throw new InvalidDataException("Device name exceeds 32 characters");
-            foreach(char c in value)if(Char.IsControl(c))throw new InvalidDataException("Device name contains control characters");
+            foreach(char c in value)if(Char.IsControl(c)||IsBidiChar(c))throw new InvalidDataException("Device name contains control characters");
             return value;
         }
         internal static AudioBindings LoadBindings(string path) {
+            if(String.IsNullOrWhiteSpace(path))throw new ArgumentException("Invalid settings path.");
             if(!File.Exists(path))return new AudioBindings();
+            if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Audio settings file cannot be a reparse point");
             var info=new FileInfo(path);
             if(info.Length>65536)throw new InvalidDataException("Audio settings file is too large");
             byte[] raw;
@@ -1055,7 +1099,9 @@ namespace AtkBattery {
             return clean;
         }
         internal static void SaveBindings(string path,AudioBindings bindings) {
+            if(String.IsNullOrWhiteSpace(path))throw new ArgumentException("Invalid settings path.");
             if(bindings==null)throw new InvalidDataException("Invalid audio settings");
+            if(File.Exists(path)&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Audio settings file cannot be a reparse point");
             bindings=bindings.Clone();Validate(bindings);
             string directory=Path.GetDirectoryName(Path.GetFullPath(path));
             Directory.CreateDirectory(directory);

@@ -547,8 +547,61 @@ static class TrayGroupsTests {
             Run("tray icon style options badge & minimal (#1184)",TrayIconStyleOptions);
             Run("device+number combo style and per-group tray styles (#1112)",DeviceNumberComboAndPerGroupStyles);
             Run("tray icons null safety, tooltip clamp and dispose guards",TrayIconsNullSafetyTooltipClampAndDispose);
+            Run("DeviceSettings null guards, surrogate/bidi sanitization and atomic unread backup",DeviceSettingsHardeningGuards);
             foreach(int size in new[]{16,20,24,32}){int pixels=size;Run("battery bars at "+pixels+"px",delegate{BatteryBars(pixels);});}
             Console.WriteLine(checks+" checks, "+failures+" failures");return failures==0?0:1;
         }finally{VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}
+    }
+    static void DeviceSettingsHardeningGuards(){
+        // 1. Null parameter guards across public/internal settings mutators
+        bool nullSave=false;try{DeviceSettings.SaveConfiguration(null);}catch(ArgumentNullException){nullSave=true;}
+        Check(nullSave,"SaveConfiguration rejects null settings");
+        bool nullIfLoaded=false;try{DeviceSettings.SaveConfigurationIfLoaded(null);}catch(ArgumentNullException){nullIfLoaded=true;}
+        Check(nullIfLoaded,"SaveConfigurationIfLoaded rejects null settings");
+        bool nullTransient=false;try{DeviceSettings.UseTransientConfiguration(null);}catch(ArgumentNullException){nullTransient=true;}
+        Check(nullTransient,"UseTransientConfiguration rejects null settings");
+        bool nullHide=false;try{DeviceSettings.SetDeviceHidden(null,"dev-1",true);}catch(ArgumentNullException){nullHide=true;}
+        Check(nullHide,"SetDeviceHidden rejects null settings");
+        bool nullMove=false;try{DeviceSettings.MoveDevice(null,"dev-1",0,null);}catch(ArgumentNullException){nullMove=true;}
+        Check(nullMove,"MoveDevice rejects null settings");
+        var moveTarget=new AudioBindings {DeviceOrder=new List<string>{"dev-a","dev-b"}};
+        DeviceSettings.MoveDevice(moveTarget,"dev-b",0,null);
+        Check(moveTarget.DeviceOrder.Count==2&&moveTarget.DeviceOrder[0]=="dev-b","MoveDevice handles null currentOrder cleanly");
+
+        // 2. Surrogate-safe truncation and control/Bidi sanitization in MonitorDeviceName, ManualMergedPairs, DismissedMergePromptKeys, DeviceAliases
+        string dir=Path.Combine(output,"ds-hardening-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string settingsFile=Path.Combine(dir,"audio-settings.json");
+        var pref=new AudioBindings();
+        pref.DesktopWidget.MonitorDeviceName=new string('M',127)+"😀\u202eTAIL";
+        pref.TaskbarOverlay.MonitorDeviceName=new string('T',127)+"😀\u2066TAIL";
+        pref.ManualMergedPairs.Add(new DeviceMergePair {PrimaryId="dev-p1",SecondaryId="dev-s1",PrimaryName=new string('P',47)+"😀\r\n",SecondaryName="Name\u202eClean"});
+        pref.DismissedMergePromptKeys.Add("pair\r\n\u202ekey");
+        DeviceSettings.SaveBindings(settingsFile,pref);
+        var loaded=DeviceSettings.LoadBindings(settingsFile);
+        Check(loaded.DesktopWidget.MonitorDeviceName.Length<=128&&!loaded.DesktopWidget.MonitorDeviceName.Contains("\u202e"),"DesktopWidget.MonitorDeviceName strips Bidi and avoids surrogate split");
+        Check(loaded.TaskbarOverlay.MonitorDeviceName.Length<=128&&!loaded.TaskbarOverlay.MonitorDeviceName.Contains("\u2066"),"TaskbarOverlay.MonitorDeviceName strips Bidi and avoids surrogate split");
+        foreach(string s in new[]{loaded.DesktopWidget.MonitorDeviceName,loaded.TaskbarOverlay.MonitorDeviceName,loaded.ManualMergedPairs[0].PrimaryName}){
+            for(int i=0;i<s.Length;i++)if(Char.IsHighSurrogate(s[i]))Check(i+1<s.Length&&Char.IsLowSurrogate(s[++i]),"CleanBoundedText never leaves an orphan high surrogate");
+        }
+        Check(!loaded.ManualMergedPairs[0].SecondaryName.Contains("\u202e")&&loaded.DismissedMergePromptKeys[0]=="pairkey","ManualMergedPairs and DismissedMergePromptKeys strip control and Bidi chars");
+
+        var bidiAlias=new AudioBindings {MouseAlias="Mouse\u202eBad"};
+        bool bidiAliasRejected=false;try{DeviceSettings.SaveBindings(settingsFile,bidiAlias);}catch(InvalidDataException){bidiAliasRejected=true;}
+        Check(bidiAliasRejected,"CleanAlias rejects Unicode Bidi override characters");
+
+        var badAliasKey=new AudioBindings();badAliasKey.DeviceAliases["bad\nkey"]="Mouse";
+        bool badAliasKeyRejected=false;try{DeviceSettings.SaveBindings(settingsFile,badAliasKey);}catch(InvalidDataException){badAliasKeyRejected=true;}
+        Check(badAliasKeyRejected,"Validate enforces ValidateDeviceId on DeviceAliases keys");
+
+        // 3. PreserveUnreadSettingsFile creates atomic backup within 64KB and skips oversized files
+        string corruptFile=Path.Combine(dir,"corrupt.json");
+        File.WriteAllText(corruptFile,"{broken");
+        DeviceSettings.PreserveUnreadSettingsFile(corruptFile);
+        Check(File.Exists(corruptFile+".unread.bak")&&File.ReadAllText(corruptFile+".unread.bak")=="{broken","PreserveUnreadSettingsFile writes atomic unread backup");
+        string hugeFile=Path.Combine(dir,"huge.json");
+        File.WriteAllBytes(hugeFile,new byte[70000]);
+        DeviceSettings.PreserveUnreadSettingsFile(hugeFile);
+        Check(!File.Exists(hugeFile+".unread.bak"),"PreserveUnreadSettingsFile skips files exceeding 64KB cap");
     }
 }
