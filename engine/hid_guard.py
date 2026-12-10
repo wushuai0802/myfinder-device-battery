@@ -402,9 +402,10 @@ def _vgn_zhou_write_validator(frame: bytes) -> Optional[str]:
 
 
 def _dareu_hs_feature_validator(frame: bytes) -> Optional[str]:
-    if (len(frame) != 65 or frame[0] not in (0x00, 0x0A)
-            or frame[1:5] != b"\x10\x03\x07\x80" or any(frame[5:])):
-        return "Dareu HS/TG non-readonly feature command forbidden (allowlist: 65B [00|0A] 10 03 07 80 00...)"
+    if (len(frame) != 65
+            or (frame[0], frame[1]) not in ((0x0A, 0x10), (0x0A, 0x00), (0x00, 0x10))
+            or frame[2:5] != b"\x03\x07\x80" or any(frame[5:])):
+        return "Dareu HS/TG non-readonly feature command forbidden (allowlist: 65B [00|0A] [00|10] 03 07 80 00...)"
     return None
 
 

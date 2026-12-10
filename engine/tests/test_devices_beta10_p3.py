@@ -35,12 +35,81 @@ class DareuCommunityPackTests(unittest.TestCase):
         forwarding[1] = 0x11
         self.assertIsNone(dareu_hs.parse_reply(bytes(forwarding), 0x0A))
 
-        # hid_guard allows exact GET_BAT_STATUS feature frame and blocks write() or other feature cmds
+        # hid_guard allows exact GET_BAT_STATUS feature frames (dongle slot 0x10 and wired slot 0x00)
+        # and blocks write() or undocumented slot/command combinations (#2417)
         policy = hid_guard.policy_for("dareu_hs", allowed_paths=hid_guard.UNRESTRICTED_PATHS)
-        self.assertIsNone(policy.feature_validator(dareu_hs.make_request(0x0A)))
-        self.assertIsNone(policy.feature_validator(dareu_hs.make_request(0x00)))
+        self.assertIsNone(policy.feature_validator(dareu_hs.make_request(0x0A, 0x10)))
+        self.assertIsNone(policy.feature_validator(dareu_hs.make_request(0x0A, 0x00)))
+        self.assertIsNone(policy.feature_validator(dareu_hs.make_request(0x00, 0x10)))
+        self.assertIsNotNone(policy.feature_validator(dareu_hs.make_request(0x00, 0x00)))
+        self.assertIsNotNone(policy.feature_validator(bytes([0x0A, 0x20, 0x03, 0x07, 0x80]) + bytes(60)))
         self.assertIsNotNone(policy.feature_validator(bytes([0x0A, 0x10, 0x03, 0x07, 0x01]) + bytes(60)))
         self.assertIsNotNone(policy.write_validator(b"\x0a\x10\x03\x07\x80"))
+
+    def test_dareu_hs_wired_1148_passes_hid_guard_and_aborts_on_blocked_write(self):
+        path = rb"\\?\hid#vid_260d&pid_1148&mi_01&col09#wired01"
+        info = {
+            "vendor_id": 0x260D,
+            "product_id": 0x1148,
+            "interface_number": 1,
+            "usage_page": 0x000C,
+            "usage": 0x0001,
+            "path": path,
+            "physical_id": r"pnp:usb\vid_260d&pid_1148\wired01",
+            "feature_report_length": 65,
+            "feature_report_sizes": {"10": 65},
+        }
+        reply = bytearray(65)
+        reply[0] = 0x0A
+        reply[1:10] = bytes([0x02, 0x04, 0x07, 0x80, 0x00, 0x00, 0x00, 0x55, 0x64])
+
+        class _RawDev:
+            def __init__(self):
+                self.sent = []
+                self.closed = False
+
+            def open_path(self, _p):
+                pass
+
+            def send_feature_report(self, data):
+                self.sent.append(bytes(data))
+                return len(data)
+
+            def get_feature_report(self, _rid, _size):
+                return list(reply)
+
+            def close(self):
+                self.closed = True
+
+        raw_dev = _RawDev()
+        guarded = hid_guard.GuardedHidDevice(
+            raw_dev,
+            hid_guard.policy_for("dareu_hs", allowed_paths=(path,)),
+        )
+        prov = dareu_hs.DareuHsProvider()
+        with patch("battery_hid.hidlist.enumerate", return_value=[info]), \
+             patch("battery_hid.hid.device", return_value=guarded), \
+             patch.object(dareu_hs.time, "sleep"):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].kind), ("Dareu A980 Pro", 85, "mouse"))
+        self.assertEqual(raw_dev.sent, [dareu_hs.make_request(0x0A, 0x00)])
+        self.assertTrue(raw_dev.closed)
+
+        # If hid_guard blocks a feature request, _query must fail fast instead of retrying 20 times
+        class _BlockedDev:
+            def __init__(self):
+                self.calls = 0
+
+            def send_feature_report(self, _data):
+                self.calls += 1
+                raise hid_guard.HidWriteBlockedError("blocked")
+
+        blocked = _BlockedDev()
+        prov2 = dareu_hs.DareuHsProvider()
+        self.assertIsNone(prov2._query(blocked, info))
+        self.assertEqual(blocked.calls, 1)
+        self.assertIn("feature request blocked by hid_guard", prov2.diagnostics())
 
     def test_dareu_headset_passive_parse_and_zero_write_policy(self):
         # 02 12 01 00 41 -> 65%
