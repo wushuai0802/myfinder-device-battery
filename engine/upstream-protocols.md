@@ -5757,3 +5757,14 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - `#2547` / `#2466` (VGN ZHOU `372E:10BB` Jieli `MI_03 000C:0001 0xFD/32B`): does not declare `0x55/64`, `vgn_zhou` safely refuses; pending official driver capture.
   - `#2542` (VGN Dragonfly F1 V2 SE+ `391D:1A2E`, `FF60:0061 0x09/64B` & `FF04:0001 0x08/21B`): distinct from `vgn_kc2`/`vgn_ldms_64`; pending V Hub USBPcap capture.
   - `#2564` (HyperX Cloud III S `03F0:06BE`): already enrolled in `hyperx_cloud3s.py`; known dongle post-unplug silence (`HyperHeadset #36`) documented without speculative changes.
+
+## triage-20261210-wave2
+
+- **MCHOSE AX5 2.4G (`2023:F024`, `#2576`, `engine/providers/mchose.py`, Grade C, battery-only)**:
+  - Live `#2576` diagnostic (`v1.4.3-beta.7`) shows `2023:F024` (`"MCHOSE AX5 2.4G"`, `mfr="MCHOSE"`) exposing `MI_01 Col04 FFA0:0001`, `MI_01 Col05 FFFF:0001`, and `MI_02 FFFF:0000 f:00=65/65(caps_maximum)` — matching the first-generation `0x2023` A5 2.4G receiver (`2023:F013`, `#149`) feature-report 0x83 layout.
+  - Enrolled `0xF024: "MCHOSE AX5 (2.4G receiver)"` in `A5_PIDS`, added `(A5_VID, 0xF024)` to `device_key()` so it keeps its isolated `"mchose:2023:f024"` card key, and explicitly excluded `0xF024` from `_a5_dpi_eligible()` so it stays strictly battery-only pending real-hardware verification.
+- **Honest deferred / closed-by-evidence triage records (no speculative writes added)**:
+  - `#2578` (AKG N9 Hybrid `0ECB:20D9`): reporter confirmed AKG has no official PC desktop software (mobile AKG Headphones App only; 2.4G PC battery unreadable) and no public OSS protocol was found.
+  - `#2544` (AULA F87ProV2D Dongle `0C45:FEFE`): diagnostic already shows live `AULA F87ProV2 | aula_keyboard | 94%` card on `1.4.3-beta.7` (also listed in unattributed device summary section due to unrelated collections).
+  - `#2594` (PMO WAVE75 `36B0:3002`): diagnostic reports `pmo_keyboard | timeout` with no HID descriptor summary captured (keyboard likely asleep/disconnected); no protocol change warranted.
+  - `#2568` / `#2546` (竹林鸟朱雀 ZG3 `3537:2106`), `#2575` (`25A7:FA70`), `#2577` (`THS326 0E6A:0110`): no public OSS protocol found; tracked pending official software/capture.

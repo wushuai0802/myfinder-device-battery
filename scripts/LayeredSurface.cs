@@ -93,10 +93,15 @@ namespace AtkBatteryTray {
         internal int LastWin32Error { get { return lastWin32Error; } }
         internal bool LastCommitSucceeded { get { return lastCommitSucceeded; } }
 
+        static float NormalizeDpiScale(float dpiScale) {
+            if (Single.IsNaN(dpiScale) || Single.IsInfinity(dpiScale)) return 1f;
+            return Math.Max(1f, Math.Min(4f, dpiScale));
+        }
+
         internal static Size ComputePhysicalSize(Size logicalSize, float dpiScale) {
-            float scale = Math.Max(1f, Math.Min(4f, dpiScale));
-            int w = Math.Max(1, (int)Math.Ceiling(logicalSize.Width * scale));
-            int h = Math.Max(1, (int)Math.Ceiling(logicalSize.Height * scale));
+            float scale = NormalizeDpiScale(dpiScale);
+            int w = Math.Max(1, (int)Math.Ceiling(Math.Max(1, logicalSize.Width) * scale));
+            int h = Math.Max(1, (int)Math.Ceiling(Math.Max(1, logicalSize.Height) * scale));
             return new Size(w, h);
         }
 
@@ -105,6 +110,7 @@ namespace AtkBatteryTray {
             if (buffer != null) {
                 buffer.Dispose();
                 buffer = null;
+                physicalSize = Size.Empty;
             }
             buffer = new Bitmap(target.Width, target.Height, PixelFormat.Format32bppPArgb);
             physicalSize = target;
@@ -112,7 +118,8 @@ namespace AtkBatteryTray {
         }
 
         internal static Bitmap RenderToBitmap(Size logicalSize, float dpiScale, Action<Graphics, SizeF> paint) {
-            float scale = Math.Max(1f, Math.Min(4f, dpiScale));
+            if (logicalSize.Width <= 0 || logicalSize.Height <= 0) throw new ArgumentOutOfRangeException("logicalSize");
+            float scale = NormalizeDpiScale(dpiScale);
             var phys = ComputePhysicalSize(logicalSize, scale);
             var bmp = new Bitmap(phys.Width, phys.Height, PixelFormat.Format32bppPArgb);
             try {
@@ -139,7 +146,7 @@ namespace AtkBatteryTray {
                 lastWin32Error = ERROR_INVALID_PARAMETER;
                 return false;
             }
-            float scale = Math.Max(1f, Math.Min(4f, dpiScale));
+            float scale = NormalizeDpiScale(dpiScale);
             var target = ComputePhysicalSize(logicalSize, scale);
             var bmp = EnsureBuffer(target);
             using (var g = Graphics.FromImage(bmp))
@@ -173,6 +180,11 @@ namespace AtkBatteryTray {
                     return false;
                 }
                 oldBitmap = SelectObject(memDc, hBitmap);
+                if (oldBitmap == IntPtr.Zero || oldBitmap == new IntPtr(-1)) {
+                    oldBitmap = IntPtr.Zero;
+                    lastWin32Error = Marshal.GetLastWin32Error();
+                    return false;
+                }
                 var dstPos = new NativePoint(physicalLocation.X, physicalLocation.Y);
                 var size = new NativeSize(target.Width, target.Height);
                 var srcPos = new NativePoint(0, 0);
@@ -204,6 +216,8 @@ namespace AtkBatteryTray {
         public void Dispose() {
             if (disposed) return;
             disposed = true;
+            lastCommitSucceeded = false;
+            lastWin32Error = 0;
             if (buffer != null) {
                 buffer.Dispose();
                 buffer = null;

@@ -120,7 +120,7 @@ class FakeHid:
 def fixture(replies=(), inventory=None, clock_step=0.0001, **kwargs):
     bus = FakeHid(replies, **kwargs)
     clock = Clock(clock_step)
-    with patch.object(A, "hid", bus), patch.object(
+    with patch.object(A.hid, "device", bus.device), patch.object(
         A.hidlist, "enumerate",
         return_value=[entry()] if inventory is None else inventory,
     ) as enumeration, patch.object(

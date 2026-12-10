@@ -52,7 +52,7 @@ def info(pid=0xFE01, path=b"pack", **values):
 
 @contextmanager
 def fake_razer(inventory, devices):
-    with patch.object(R, "hid", types.SimpleNamespace(device=FakeBus(devices).device_class())), \
+    with patch.object(R.hid, "device", FakeBus(devices).device_class()), \
             patch.object(R.hidlist, "enumerate", return_value=inventory), \
             patch.object(R, "time", types.SimpleNamespace(time=time.time, sleep=lambda _: None)):
         yield
