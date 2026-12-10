@@ -68,6 +68,25 @@ static class TrayGroupsTests {
         TrayConfiguration.Move(pref,"held",c.Id);rejected=false;try{TrayConfiguration.Move(pref,"held",a.Id);}catch(InvalidOperationException){rejected=true;}
         Check(rejected&&c.Members.Contains("held"),"a full target group cannot steal a device from its current group");
         rejected=false;try{TrayConfiguration.Remove(pref,TrayConfiguration.FirstId);}catch(InvalidOperationException){rejected=true;}Check(rejected,"the first group cannot be deleted");
+
+        // Null-safety and bidi sanitization guards
+        Check(TrayConfiguration.CleanName("A\u202EB\u2066C\u200F","fallback")=="ABC","CleanName strips Unicode bidi override/isolate characters");
+        Check(TrayConfiguration.CleanName("\u202E\u0001",null)=="","CleanName tolerates null fallback");
+        TrayConfiguration.Normalize(null);
+        TrayConfiguration.ReadFields(null,null);
+        var nullGroups=new AudioBindings {TrayGroups=null};
+        Check(TrayConfiguration.Find(null,"g2")==null&&TrayConfiguration.Find(nullGroups,"g2")==null,"Find handles null pref and null TrayGroups");
+        Check(TrayConfiguration.Owner(null,"mouse")==TrayConfiguration.FirstId&&TrayConfiguration.Owner(nullGroups,"mouse")==TrayConfiguration.FirstId,"Owner handles null pref and null TrayGroups");
+        var sparse=new AudioBindings {TrayGroups=new List<TrayGroup>{null,new TrayGroup {Id="g2",Name="G2",Members=null}}};
+        Check(TrayConfiguration.Find(sparse,"g2")!=null&&TrayConfiguration.Owner(sparse,"mouse")==TrayConfiguration.FirstId,"Find and Owner skip null group and null Members entries");
+        TrayConfiguration.Move(sparse,"mouse","g2");
+        Check(TrayConfiguration.Owner(sparse,"mouse")=="g2","Move initializes null Members list safely");
+        var addedToNull=TrayConfiguration.Add(nullGroups);
+        Check(addedToNull!=null&&nullGroups.TrayGroups.Count==1,"Add initializes null TrayGroups safely");
+        bool nullAdd=false;try{TrayConfiguration.Add(null);}catch(ArgumentNullException){nullAdd=true;}Check(nullAdd,"Add rejects null pref");
+        bool nullRename=false;try{TrayConfiguration.Rename(null,"g1","x");}catch(ArgumentNullException){nullRename=true;}Check(nullRename,"Rename rejects null pref");
+        bool nullMove=false;try{TrayConfiguration.Move(null,"mouse","g1");}catch(ArgumentNullException){nullMove=true;}Check(nullMove,"Move rejects null pref");
+        bool nullRemove=false;try{TrayConfiguration.Remove(null,"g2");}catch(ArgumentNullException){nullRemove=true;}Check(nullRemove,"Remove rejects null pref");
     }
     static WirelessCard Card(string id,string kind,int? percent,bool fresh=true){return new WirelessCard {Id=id,Name=id,Kind=kind,Battery=new BatteryView {Name=id,Percent=percent,Fresh=fresh},Device=new WirelessDevice {Id=id,Kind=kind,PhysicalId="physical-"+id,Online=true,ConnectionState="connected"}};}
     static void Selection(){
