@@ -20,16 +20,21 @@ namespace AtkBattery {
         [DllImport("ntdll.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] static extern int RtlGetVersion(ref RtlVersionInfo version);
         internal static string Read(){return Read(ReadNative,ReadRegistry,delegate{return Environment.OSVersion.Version;});}
         internal static string Read(Func<Version> native,Func<string,object> registry,Func<Version> fallback){
-            Version version=null;try{version=native();}catch(Exception ex){System.Diagnostics.Debug.WriteLine("WindowsVersion.Read: "+ex.GetType().Name);}
+            Version version=null;
+            if(native!=null){try{version=native();}catch(Exception ex){System.Diagnostics.Debug.WriteLine("WindowsVersion.Read: "+ex.GetType().Name);}}
             if(version==null||version.Major<=0||version.Build<0){
                 int? major=ReadNumber(registry,"CurrentMajorVersionNumber"),minor=ReadNumber(registry,"CurrentMinorVersionNumber"),build=ReadNumber(registry,"CurrentBuildNumber");
-                if(!major.HasValue||major.Value<=0||!minor.HasValue||!build.HasValue)return fallback().ToString();
+                if(!major.HasValue||major.Value<=0||!minor.HasValue||!build.HasValue){
+                    Version fb=fallback!=null?fallback():Environment.OSVersion.Version;
+                    return fb!=null?fb.ToString():"0.0.0";
+                }
                 version=new Version(major.Value,minor.Value,build.Value);
             }
             int? revision=ReadNumber(registry,"UBR");
             return version.Major.ToString(CultureInfo.InvariantCulture)+"."+version.Minor.ToString(CultureInfo.InvariantCulture)+"."+version.Build.ToString(CultureInfo.InvariantCulture)+(revision.HasValue?"."+revision.Value.ToString(CultureInfo.InvariantCulture):"");
         }
         static int? ReadNumber(Func<string,object> registry,string name){
+            if(registry==null)return null;
             try{int value;return Int32.TryParse(Convert.ToString(registry(name),CultureInfo.InvariantCulture),NumberStyles.None,CultureInfo.InvariantCulture,out value)?(int?)value:null;}catch(Exception){return null;}
         }
         static Version ReadNative(){
@@ -59,8 +64,12 @@ namespace AtkBattery {
             throw new IOException("Atomic file replace failed (Win32 error "+error+").",unchecked((int)(0x80070000u|(uint)error)));
         }
         internal static void Write(string path,string text){
+            if(String.IsNullOrWhiteSpace(path))throw new ArgumentNullException("path");
+            if(text==null)throw new ArgumentNullException("text");
             string full=Path.GetFullPath(path);
-            Directory.CreateDirectory(Path.GetDirectoryName(full));string temp=full+"."+Guid.NewGuid().ToString("N")+".tmp";
+            string dir=Path.GetDirectoryName(full);
+            if(!String.IsNullOrEmpty(dir))Directory.CreateDirectory(dir);
+            string temp=full+"."+Guid.NewGuid().ToString("N")+".tmp";
             try{File.WriteAllText(temp,text,new UTF8Encoding(false));ReplaceFile(temp,full);}
             finally{try{if(File.Exists(temp))File.Delete(temp);}catch(IOException ex){SafeDiagnostic.Transition("atomic_text","temp_cleanup_"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("atomic_text","temp_cleanup_"+ex.GetType().Name);}}
         }
@@ -84,9 +93,9 @@ namespace AtkBattery {
         readonly Dictionary<string,SnapshotHealth> health=new Dictionary<string,SnapshotHealth>(StringComparer.OrdinalIgnoreCase);
         readonly Action<string,string> write;
         readonly ManualResetEvent idle=new ManualResetEvent(true);
-        string writingPath;bool running,disposed;
+        string writingPath;bool running,disposed,idleDisposed;int flushWaiters;
         internal SnapshotWriter(Action<string,string> writer=null){write=writer??AtomicText.Write;}
-        internal void Enqueue(string path,string text){lock(gate){
+        internal void Enqueue(string path,string text){if(String.IsNullOrWhiteSpace(path))return;lock(gate){
             if(disposed||!health.ContainsKey(path)&&health.Count>=16)return;
             if(!health.ContainsKey(path))health[path]=new SnapshotHealth();
             string old;
@@ -95,13 +104,14 @@ namespace AtkBattery {
             pending[path]=new Item(text);
             if(!running){running=true;idle.Reset();ThreadPool.QueueUserWorkItem(delegate{Run();});}
         }}
-        internal SnapshotHealth GetHealth(string path){lock(gate){
+        internal SnapshotHealth GetHealth(string path){if(String.IsNullOrWhiteSpace(path))return new SnapshotHealth();lock(gate){
             SnapshotHealth value;if(!health.TryGetValue(path,out value))return new SnapshotHealth();
             return new SnapshotHealth {LastAttemptUtc=value.LastAttemptUtc,LastSuccessUtc=value.LastSuccessUtc,LastFailureUtc=value.LastFailureUtc,FailureCount=value.FailureCount,ErrorCode=value.ErrorCode,InFlight=String.Equals(path,writingPath,StringComparison.OrdinalIgnoreCase),Pending=pending.ContainsKey(path)};
         }}
         void Run(){Thread.Sleep(100);for(;;){
-            string path=null;Item item=null;
-            lock(gate){foreach(var entry in pending){path=entry.Key;item=entry.Value;break;}if(path==null){writingPath=null;running=false;idle.Set();return;}pending.Remove(path);writingPath=path;health[path].LastAttemptUtc=DateTime.UtcNow;}
+            string path=null;Item item=null;bool disposeIdle=false;
+            lock(gate){foreach(var entry in pending){path=entry.Key;item=entry.Value;break;}if(path==null){writingPath=null;running=false;if(!idleDisposed){idle.Set();if(disposed&&flushWaiters==0){idleDisposed=true;disposeIdle=true;}}}else{pending.Remove(path);writingPath=path;health[path].LastAttemptUtc=DateTime.UtcNow;}}
+            if(path==null){if(disposeIdle)idle.Dispose();return;}
             string failure=null;
             try{write(path,item.Text);}catch(UnauthorizedAccessException){failure="access_denied";}catch(System.Security.SecurityException){failure="access_denied";}catch(IOException){failure="io_error";}catch(ArgumentException){failure="invalid_path";}catch(NotSupportedException){failure="invalid_path";}catch(Exception){failure="write_error";}
             int retryDelay=0;
@@ -115,15 +125,32 @@ namespace AtkBattery {
             }
             if(retryDelay>0)Thread.Sleep(retryDelay);
         }}
-        internal bool Flush(int milliseconds){return idle.WaitOne(milliseconds);}
-        internal void Forget(string path){lock(gate){if(String.Equals(writingPath,path,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Flush pending writes before clearing history.");pending.Remove(path);written.Remove(path);health.Remove(path);}}
-        public void Dispose(){lock(gate){if(disposed)return;disposed=true;}if(Flush(2000))idle.Dispose();}
+        internal bool Flush(int milliseconds){
+            lock(gate){if(idleDisposed)return !running;flushWaiters++;}
+            try{return idle.WaitOne(milliseconds);}
+            finally{
+                bool disposeIdle=false;
+                lock(gate){flushWaiters--;if(disposed&&!running&&flushWaiters==0&&!idleDisposed){idleDisposed=true;disposeIdle=true;}}
+                if(disposeIdle)idle.Dispose();
+            }
+        }
+        internal void Forget(string path){if(String.IsNullOrWhiteSpace(path))return;lock(gate){if(String.Equals(writingPath,path,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Flush pending writes before clearing history.");pending.Remove(path);written.Remove(path);health.Remove(path);}}
+        public void Dispose(){
+            lock(gate){if(disposed)return;disposed=true;}
+            Flush(2000);
+            bool disposeIdle=false;
+            lock(gate){if(!running&&flushWaiters==0&&!idleDisposed){idleDisposed=true;disposeIdle=true;}}
+            if(disposeIdle)idle.Dispose();
+        }
     }
     internal static class SafeDiagnostic {
+        const int MaxCategories=256;
         static readonly object gate=new object();static readonly Dictionary<string,string> last=new Dictionary<string,string>();
+        static bool IsReparse(string filePath){try{return File.Exists(filePath)&&(File.GetAttributes(filePath)&FileAttributes.ReparsePoint)!=0;}catch(Exception){return true;}}
+        static string ClampMessage(string value,int maxLen){if(String.IsNullOrEmpty(value)||value.Length<=maxLen)return value??"";int cut=maxLen;if(cut>0&&Char.IsHighSurrogate(value[cut-1]))cut--;return value.Substring(0,cut);}
         internal static string Clean(string value){value=Regex.Replace(value??"",@"(?i)(?:[a-z]:\\|\\\\\?\\)[^\r\n ]+","[path]");value=Regex.Replace(value,@"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b","[device]");return value.Replace("\r"," ").Replace("\n"," ");}
-        internal static void Transition(string category,string state){state=Clean(state);lock(gate){string old;if(last.TryGetValue(category,out old)&&old==state)return;last[category]=state;
-            try{string path=Path.Combine(DeviceSettings.DataDirectory,"diagnostics.log");Directory.CreateDirectory(DeviceSettings.DataDirectory);if(File.Exists(path)&&new FileInfo(path).Length>1048576){string two=path+".2",one=path+".1";if(File.Exists(two))File.Delete(two);if(File.Exists(one))File.Move(one,two);File.Move(path,one);}File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+category+" "+state.Substring(0,Math.Min(320,state.Length))+Environment.NewLine,new UTF8Encoding(false));}catch(IOException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}catch(UnauthorizedAccessException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}
+        internal static void Transition(string category,string state){category=String.IsNullOrWhiteSpace(category)?"general":Clean(category);state=Clean(state);lock(gate){string old;if(last.TryGetValue(category,out old)&&old==state)return;if(!last.ContainsKey(category)&&last.Count>=MaxCategories)last.Clear();last[category]=state;
+            try{string path=Path.Combine(DeviceSettings.DataDirectory,"diagnostics.log");Directory.CreateDirectory(DeviceSettings.DataDirectory);if(IsReparse(path))return;if(File.Exists(path)&&new FileInfo(path).Length>1048576){string two=path+".2",one=path+".1";if(IsReparse(two)||IsReparse(one))return;if(File.Exists(two))File.Delete(two);if(File.Exists(one))File.Move(one,two);File.Move(path,one);}File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+category+" "+ClampMessage(state,320)+Environment.NewLine,new UTF8Encoding(false));}catch(IOException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}catch(UnauthorizedAccessException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}
         }}
     }
     public static class StartupDiagnostics {
@@ -207,7 +234,7 @@ namespace AtkBattery {
             }catch(Exception ex){SafeDiagnostic.Transition("startup","approval_clear_error:"+Unwrap(ex).GetType().Name);}
         }
         public static string Describe(){
-            lock(CacheLock){if(cached!=null&&(DateTime.UtcNow-checkedAt).TotalSeconds<5)return cached;}
+            lock(CacheLock){double age=(DateTime.UtcNow-checkedAt).TotalSeconds;if(cached!=null&&age>=0&&age<5)return cached;}
             string result="无法确认";
             try{
                 string dir=ResolveStartupDirectory();if(String.IsNullOrWhiteSpace(dir))result="无法确认";
@@ -323,7 +350,8 @@ namespace AtkBattery {
             }
         }
         internal static string Evaluate(string target,string args,string expected,byte[] approval){
-            if(String.IsNullOrWhiteSpace(target)||!File.Exists(target)||!String.Equals(Path.GetFullPath(target),Path.GetFullPath(expected),StringComparison.OrdinalIgnoreCase)||!String.IsNullOrEmpty(args))return "目标失效";
+            if(String.IsNullOrWhiteSpace(target)||String.IsNullOrWhiteSpace(expected))return "目标失效";
+            try{if(!File.Exists(target)||!String.Equals(Path.GetFullPath(target),Path.GetFullPath(expected),StringComparison.OrdinalIgnoreCase)||!String.IsNullOrEmpty(args))return "目标失效";}catch(Exception){return "目标失效";}
             if(approval!=null){if(approval.Length==0||approval[0]!=2&&approval[0]!=3&&approval[0]!=6&&approval[0]!=7)return "无法确认";if(approval[0]==3||approval[0]==7)return "Windows 已禁用";}return "已启用";
         }
     }

@@ -35,6 +35,7 @@ static class RuntimeTests {
             SnapshotRegressions(root);
             AtomicReplaceAndDedupRegressions(root);
             ReadingCacheHardeningRegressions(root);
+            DiagnosticsHardeningRegressions(root,binary);
             Check(StartupDiagnostics.Evaluate(binary,"",binary,null)=="已启用","missing approval follows Windows default");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[]{3})=="Windows 已禁用","disabled startup is visible");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[0])=="无法确认","empty approval stays unknown");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[]{9})=="无法确认","unrecognized approval stays unknown");Check(StartupDiagnostics.Evaluate(binary,"--bad",binary,null)=="目标失效","invalid startup arguments are detected");
             bool limited=false;try{AppRuntime.ReadLineBounded(new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes("12345\n"))),4);}catch(InvalidDataException){limited=true;}Check(limited,"IPC line length is bounded before parsing");
             Console.WriteLine("PASS "+checks+" runtime isolation/IPC/atomic-write checks; no hardware accessed");return 0;
@@ -206,5 +207,51 @@ static class RuntimeTests {
         ReadingCache.Save(null,mouse,headset);
         ReadingCache.SaveWireless(null,null);
         Check(true,"null paths in Save/SaveWireless are safely ignored");
+    }
+    static void DiagnosticsHardeningRegressions(string root,string binary) {
+        // 1. AtomicText.Write null path/text guards
+        bool badPath=false;try{AtomicText.Write(null,"x");}catch(ArgumentNullException){badPath=true;}
+        Check(badPath,"AtomicText.Write rejects null path");
+        bool badText=false;try{AtomicText.Write(Path.Combine(root,"null-text.json"),null);}catch(ArgumentNullException){badText=true;}
+        Check(badText,"AtomicText.Write rejects null text");
+
+        // 2. SnapshotWriter null-path guards & post-Dispose Flush safety (no ObjectDisposedException)
+        var sw=new SnapshotWriter();
+        sw.Enqueue(null,"x");
+        sw.Enqueue("   ","x");
+        Check(sw.GetHealth(null).LastSuccessUtc==DateTime.MinValue,"SnapshotWriter.GetHealth tolerates null path");
+        sw.Forget(null);
+        sw.Dispose();
+        sw.Dispose();
+        Check(sw.Flush(100),"SnapshotWriter.Flush after Dispose returns safely without ObjectDisposedException");
+
+        // 3. SafeDiagnostic null category & surrogate-safe truncation
+        SafeDiagnostic.Transition(null,"null-category-event");
+        SafeDiagnostic.Transition("surrogate_diag",new string('a',319)+"😀tail");
+        Check(true,"SafeDiagnostic.Transition handles null category and surrogate boundary safely");
+
+        // 4. WindowsVersion.Read null delegates & StartupDiagnostics.Evaluate null/invalid expected path
+        string ver=WindowsVersion.Read(null,null,delegate{return new Version(10,0,19045);});
+        Check(ver=="10.0.19045","WindowsVersion.Read handles null native/registry delegates cleanly");
+        Check(StartupDiagnostics.Evaluate(binary,"",null,null)=="目标失效","StartupDiagnostics.Evaluate handles null expected path safely");
+        Check(StartupDiagnostics.Evaluate(binary,"","bad\0path",null)=="目标失效","StartupDiagnostics.Evaluate handles invalid expected path safely");
+
+        // 5. StartupDiagnostics.Describe cache invalidates when system clock rolls back
+        var prevDir=StartupDiagnostics.StartupDirectoryOverride;
+        var prevExe=StartupDiagnostics.ExecutablePathOverride;
+        var checkedField=typeof(StartupDiagnostics).GetField("checkedAt",BindingFlags.NonPublic|BindingFlags.Static);
+        var cachedField=typeof(StartupDiagnostics).GetField("cached",BindingFlags.NonPublic|BindingFlags.Static);
+        try {
+            string emptyDir=Path.Combine(root,"startup-rollback");Directory.CreateDirectory(emptyDir);
+            StartupDiagnostics.StartupDirectoryOverride=delegate{return emptyDir;};
+            StartupDiagnostics.ExecutablePathOverride=delegate{return binary;};
+            checkedField.SetValue(null,DateTime.UtcNow.AddHours(2));
+            cachedField.SetValue(null,"已启用");
+            Check(StartupDiagnostics.Describe()=="未设置","StartupDiagnostics.Describe ignores future-stamped cache after clock rollback");
+        } finally {
+            StartupDiagnostics.StartupDirectoryOverride=prevDir;
+            StartupDiagnostics.ExecutablePathOverride=prevExe;
+            StartupDiagnostics.InvalidateCache();
+        }
     }
 }
