@@ -378,7 +378,7 @@ static class UiFeedbackTests {
             }
         }
     }
-    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
+    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);Run("InteractionLayout non-finite, null and tiny bounds safety",InteractionLayoutGuards);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
     static void SpringPhysicsNonFiniteGuards(){
         var badParams=new SpringParams(float.NaN,float.PositiveInfinity,float.NaN,float.NegativeInfinity);
         Check(badParams.Stiffness>=1f&&!Single.IsNaN(badParams.Stiffness)&&badParams.DampingRatio>=0.05f&&!Single.IsInfinity(badParams.DampingRatio),"SpringParams sanitizes NaN/Infinity inputs");
@@ -395,5 +395,28 @@ static class UiFeedbackTests {
         float mid=SpringChannel.EvaluateStepResponse(0.1f,default(SpringParams));
         Check(!Single.IsNaN(mid)&&mid>0f&&mid<1.2f,"EvaluateStepResponse with default(SpringParams) yields finite progress");
         Check(SharedMotionDriver.LerpColor(Color.Red,Color.Blue,float.NaN)==Color.Red&&SharedMotionDriver.LerpColor(Color.Red,Color.Blue,float.PositiveInfinity)==Color.Blue,"SharedMotionDriver.LerpColor handles NaN and Infinity t safely");
+    }
+    static void InteractionLayoutGuards(){
+        Check(InteractionLayout.LabelBounds(null,"abc",new RectangleF(0,0,50,20),12f,false,StringAlignment.Near,StringTrimming.None).IsEmpty,"LabelBounds guards null Graphics");
+        using(var bmp=new Bitmap(64,64))using(var g=Graphics.FromImage(bmp)){
+            Check(InteractionLayout.LabelBounds(g,"abc",new RectangleF(float.NaN,0,50,20),12f,false,StringAlignment.Near,StringTrimming.None).IsEmpty,"LabelBounds rejects NaN rect");
+            Check(InteractionLayout.LabelBounds(g,"abc",new RectangleF(0,0,float.PositiveInfinity,20),12f,false,StringAlignment.Near,StringTrimming.None).IsEmpty,"LabelBounds rejects Infinity rect");
+            Check(InteractionLayout.LabelBounds(g,"abc",new RectangleF(0,0,50,20),float.NaN,false,StringAlignment.Near,StringTrimming.None).IsEmpty,"LabelBounds rejects NaN font size");
+            Check(InteractionLayout.LabelBounds(g,"abc",new RectangleF(0,0,50,20),float.PositiveInfinity,false,StringAlignment.Near,StringTrimming.None).IsEmpty,"LabelBounds rejects Infinity font size");
+            Check(InteractionLayout.LabelBounds(g,"abc",new RectangleF(0,0,50000,50000),12f,false,StringAlignment.Near,StringTrimming.None).IsEmpty,"LabelBounds rejects excessive raster dimensions");
+            Check(InteractionLayout.Paint(null,new RectangleF(0,0,60,60),new RectangleF(0,0,60,60),1,null,false,false,delegate{})==null,"Paint guards null Graphics");
+            Check(InteractionLayout.Paint(g,new RectangleF(0,0,60,60),new RectangleF(0,0,60,60),1,null,false,false,null)==null,"Paint guards null draw callback");
+            Check(InteractionLayout.Paint(g,new RectangleF(0,0,60,60),new RectangleF(float.NaN,0,60,60),1,null,false,false,delegate{})==null,"Paint rejects NaN limit");
+            var tinyCard=new RectangleF(0,0,20,20);var tinyLimit=new RectangleF(9,9,2,2);
+            var tinyRegion=InteractionLayout.Paint(g,tinyCard,tinyLimit,7,new PanelFeedback {KeyboardFocus=7,PressedAction=7},false,true,delegate{InteractionLayout.Include(new RectangleF(9.5f,9.5f,1f,1f));},true,float.NaN);
+            Check(tinyRegion!=null&&tinyRegion.Bounds.Width<=2.01f&&tinyRegion.Bounds.Height<=2.01f,"Paint handles tiny <=2px selected focus region and NaN pressOffset safely");
+        }
+        var card=new RectangleF(0,0,100,60);
+        Check(!InteractionLayout.InsideRoundedCard(new RectangleF(float.NaN,10,10,10),4f,card),"InsideRoundedCard rejects NaN bounds");
+        Check(!InteractionLayout.InsideRoundedCard(new RectangleF(20,20,10,10),float.NaN,card),"InsideRoundedCard rejects NaN radius");
+        Check(InteractionLayout.InsideRoundedCard(new RectangleF(20,20,10,10),-5f,card),"InsideRoundedCard clamps negative radius safely");
+        Check(!InteractionLayout.InsideRoundedCard(new RectangleF(2,2,4,4),2f,new RectangleF(0,0,10,10)),"InsideRoundedCard rejects tiny card < 16px");
+        bool threwOnNan=false;try{InteractionLayout.Create(new RectangleF(float.NaN,10,10,10),card,card,1);}catch(InvalidOperationException){threwOnNan=true;}
+        Check(threwOnNan,"Create rejects non-finite content bounds");
     }
 }
