@@ -1,5 +1,6 @@
 """Offline digest parsing and support labels; all tracker data is synthetic."""
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -141,6 +142,49 @@ class DigestTests(unittest.TestCase):
             self.assertEqual(
                 digest.priority_items(issues, comments, [], Path(folder) / "counts.json"), [],
             )
+
+    def test_gh_slurp_preserves_brackets_and_rejects_nan_with_timeout(self):
+        slurped = json.dumps([[{"number": 1, "body": "a][b"}], []])
+        with patch.object(digest.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout=slurped)) as run:
+            rows = digest.gh("repos/a/b/issues", paginate=True)
+        self.assertEqual(rows, [{"number": 1, "body": "a][b"}])
+        cmd = run.call_args.args[0]
+        self.assertIn("--slurp", cmd)
+        self.assertEqual(cmd[-2:], ["--", "repos/a/b/issues"])
+        self.assertGreater(run.call_args.kwargs.get("timeout", 0), 0)
+
+        with patch.object(digest.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout='[[{"x": NaN}]]')):
+            with self.assertRaises(ValueError):
+                digest.gh("repos/a/b/issues", paginate=True)
+
+    def test_main_rejects_invalid_repo_since_and_handles_null_comment_user_and_bidi(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for bad_argv in (
+                ["issue_digest.py", "--dir", folder, "--repo", "../evil"],
+                ["issue_digest.py", "--dir", folder, "--since", "2026-11-05&evil=1"],
+            ):
+                with self.subTest(bad_argv=bad_argv), patch.object(sys, "argv", bad_argv), \
+                        patch("sys.stderr", new_callable=io.StringIO):
+                    with self.assertRaises(SystemExit) as ctx:
+                        digest.main()
+                    self.assertNotEqual(ctx.exception.code, 0)
+
+            malformed_issue = {"number": 2, "title": "Bad\u202e\nTitle", "body": None, "state": "open",
+                               "labels": None, "created_at": "2026-11-05T01:00:00Z", "html_url": "https://example.invalid/2"}
+            deleted_user_comment = {"issue_url": "https://api.github.com/repos/a/b/issues/2",
+                                    "user": None, "body": "Hi\x07\nThere",
+                                    "created_at": "2026-11-05T02:00:00Z", "html_url": "https://example.invalid/c1"}
+            with patch.object(sys, "argv", ["issue_digest.py", "--dir", folder, "--since", "2026-11-05T00:00:00Z"]), \
+                    patch.object(digest, "known_ids", return_value={}), \
+                    patch.object(digest, "gh", side_effect=[[malformed_issue], [deleted_user_comment]]), \
+                    patch.object(digest.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="1")), \
+                    patch("builtins.print"):
+                digest.main()
+            md = (Path(folder) / "latest.md").read_text(encoding="utf-8")
+            self.assertIn("@ghost: Hi / There", md)
+            self.assertIn("Bad / Title", md)
+            self.assertNotIn("\u202e", md)
+            self.assertNotIn("\x07", md)
 
 
 
