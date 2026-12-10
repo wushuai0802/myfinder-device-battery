@@ -65,8 +65,26 @@ static class WindowsVersionTests {
             Console.WriteLine("Live Windows version: "+expected);
         }finally{owner.ExitThread();owner.Dispose();DeviceSettings.UseTransientConfiguration(previous);}
     }
+    static void AppRuntimeGuards(){
+        bool nullReader=false;try{AppRuntime.ReadLineBounded(null,16);}catch(ArgumentNullException){nullReader=true;}
+        Check(nullReader,"ReadLineBounded rejects null StreamReader");
+        using(var reader=new System.IO.StreamReader(new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes("abc\r\n")))) {
+            bool negLimit=false;try{AppRuntime.ReadLineBounded(reader,-1);}catch(ArgumentOutOfRangeException){negLimit=true;}
+            Check(negLimit,"ReadLineBounded rejects negative limit");
+            Check(AppRuntime.ReadLineBounded(reader,3)=="abc","ReadLineBounded accepts exact-limit CRLF line");
+            Check(AppRuntime.ReadLineBounded(reader,3)==null,"ReadLineBounded returns null at EOF");
+        }
+        using(var reader=new System.IO.StreamReader(new System.IO.MemoryStream(System.Text.Encoding.UTF8.GetBytes("abcd\n")))) {
+            bool overLimit=false;try{AppRuntime.ReadLineBounded(reader,3);}catch(System.IO.InvalidDataException){overLimit=true;}
+            Check(overLimit,"ReadLineBounded rejects line exceeding limit");
+        }
+        bool nullProcess=false;try{using(new ChildProcessJob(null)){}}catch(ArgumentNullException){nullProcess=true;}
+        Check(nullProcess,"ChildProcessJob rejects null process without leaking a Job handle");
+        var finalizer=typeof(ChildProcessJob).GetMethod("Finalize",BindingFlags.Instance|BindingFlags.NonPublic);
+        Check(finalizer!=null&&finalizer.DeclaringType==typeof(ChildProcessJob),"ChildProcessJob defines a finalizer to release kernel Job handles");
+    }
     [STAThread] static int Main(){
-        Run("native Windows version priority and revision format",NativePriority);Run("registry Windows version fallback",RegistryFallback);Run("environment Windows version fallback",EnvironmentFallback);Run("Windows version in reports",Reports);
+        Run("native Windows version priority and revision format",NativePriority);Run("registry Windows version fallback",RegistryFallback);Run("environment Windows version fallback",EnvironmentFallback);Run("Windows version in reports",Reports);Run("AppRuntime bounded reader and ChildProcessJob lifetime",AppRuntimeGuards);
         Console.WriteLine(checks+" checks, "+failures+" failed groups");return failures==0?0:1;
     }
 }
