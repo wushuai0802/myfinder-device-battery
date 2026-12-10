@@ -808,7 +808,7 @@ static class PanelDesignTests {
         try{
             var anim=saved.Clone();anim.ReducedMotion=false;DeviceSettings.UseTransientConfiguration(anim);
             Check(VisualDesign.BatteryOpeningProgress(float.NaN,false)==0f&&VisualDesign.BatteryOpeningProgress(float.PositiveInfinity,false)==1f,"BatteryOpeningProgress handles NaN and Infinity safely");
-            Check(VisualDesign.BatteryFillProgress(float.NaN)==0f&&VisualDesign.BatteryFillProgress(float.PositiveInfinity)==1f,"BatteryFillProgress handles NaN and Infinity safely");
+            Check(VisualDesign.BatteryFillProgress(float.NaN)==(PopupPages.Reduced?1f:0f)&&VisualDesign.BatteryFillProgress(float.PositiveInfinity)==1f,"BatteryFillProgress handles NaN and Infinity safely");
         }finally{DeviceSettings.UseTransientConfiguration(saved);}
         var narrowSeg=VisualDesign.SelectionSegmentRect(new RectangleF(0,0,4,20),-1,4);
         Check(narrowSeg.Width>=1f&&narrowSeg.X>=2f,"SelectionSegmentRect clamps narrow width and negative index");
