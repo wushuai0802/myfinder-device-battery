@@ -62,3 +62,20 @@ class TableTests(TestCase):
             TOOLS["VendorRedirect"]("hub.aulacn.com").redirect_request(
                 None, None, 302, "", {}, "http://hub.aulacn.com/"
             )
+        with self.assertRaises(ValueError):
+            TOOLS["require_host"]("https://hub.aulacn.com:notaport/a.js", "hub.aulacn.com")
+        TOOLS["require_host"]("https://HUB.AULACN.COM/assets/index-a.js", "HUB.AULACN.COM")
+
+    def test_duplicate_linked_scripts_do_not_trigger_false_limit_error(self):
+        origin = TOOLS["ENTRYPOINTS"]["mchose"]
+        scripts = [f"main-{i}.js" for i in range(TOOLS["MAX_SCRIPTS"])]
+        html = "".join(f'<script src="/assets/{name}"></script>' for name in scripts)
+        pages = {origin: html.encode()}
+        for i, name in enumerate(scripts):
+            body = '/*ref*/"./main-0.js";'
+            if i == 0:
+                body += '[{vendorId:0x3837,productId:0x100C,productName:"A5 V2",protocolType:"v2"}]'
+            pages[origin + "assets/" + name] = body.encode()
+        result = TOOLS["harvest"]("mchose", set(), lambda url, host: (url, pages[url]))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["errors"], [])
