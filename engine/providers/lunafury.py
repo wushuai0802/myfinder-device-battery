@@ -23,6 +23,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -194,7 +195,7 @@ class LunafuryProvider(Provider):
             info = self._pick(infos)
             if info is None:
                 continue
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             try:
                 dev.open_path(info["path"])
                 reading = self._query(dev)

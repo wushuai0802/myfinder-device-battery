@@ -29,6 +29,7 @@ from dataclasses import replace
 import hid
 
 from battery_hid import report_proof_summary
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -351,7 +352,7 @@ class AmInfinity97Provider(Provider):
                 continue
             dev = None
             try:
-                dev = hid.device()
+                dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 dev.open_path(info["path"])
                 reading = self._query(dev, info)
             except (OSError, ValueError):

@@ -26,6 +26,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -136,7 +137,7 @@ class HecateG5MaxProvider(Provider):
         return matched[0]
 
     def _query(self, info: dict, report_id: int, in_len: int, out_len: int) -> Optional[Tuple[int, bool, bool]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
         try:
             dev.open_path(info["path"])
             req = make_request(report_id, out_len)

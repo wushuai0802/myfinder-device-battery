@@ -76,7 +76,8 @@ class Evening1205HecateAndAtkX1Tests(unittest.TestCase):
         fake = _FakeHidDev([reply])
         hid_ns = types.SimpleNamespace(device=lambda: fake)
         with patch.object(HECATE.hidlist, "enumerate", return_value=ifaces), \
-                patch.object(HECATE, "hid", hid_ns):
+                patch.object(HECATE, "hid", hid_ns), \
+                patch.dict(sys.modules, {"hid": hid_ns}):
             cards = HECATE.HecateG5MaxProvider().poll()
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0].name, "HECATE G3 Max")
