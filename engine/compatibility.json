@@ -1549,6 +1549,48 @@
       ],
       "reference": "engine/upstream-protocols.md#ikf-v11-pro-71-0e6a0110-grade-d-observed-unsupported",
       "notes": "#781 与 #1208 两份独立详细诊断证实：iKF-V11 Pro (7.1) 的 0E6A:0110 2.4G 接收器仅暴露 USB Audio（MI_00）与标准媒体键（000C:0001），不存在任何厂商 HID 集合或标准电量页；Windows 蓝牙侧无 DEVPKEY_Bluetooth_Battery / GATT 电量属性；官方网页驱动 hub.ikeepfun.com 仅绑定 VID 38B1。本条目仅限定产品名为 iKF-V11 Pro (7.1) 的设备，不波及共享 0E6A:0110 的其他品牌设备。"
+    },
+    {
+      "id": "hecate_g2_35bb_a209_observed",
+      "name": "漫步者 HECATE G2 无线版（35BB:A209）",
+      "kind": "headset",
+      "verificationLevel": "D",
+      "compatible": false,
+      "match": {
+        "vendorId": "35BB",
+        "productId": "A209",
+        "productName": "HECATE G2无线版"
+      },
+      "transport": "2.4G 接收器（MI_03 FF02:0002 Report 0x02 与 000C:0001）及蓝牙模式均未暴露可读电量通道",
+      "capabilities": [],
+      "observations": [
+        {
+          "connection": "2.4G",
+          "productName": "HECATE G2无线版",
+          "usagePage": "FF02",
+          "usage": "0002",
+          "inputBytes": 64,
+          "outputBytes": 64,
+          "featureBytes": 0,
+          "reportId": "0x02",
+          "standardBatteryCandidates": 0,
+          "checkedOn": "2026-12-09"
+        },
+        {
+          "connection": "2.4G",
+          "productName": "HECATE G2无线版",
+          "usagePage": "000C",
+          "usage": "0001",
+          "inputBytes": 2,
+          "outputBytes": 2,
+          "featureBytes": 16,
+          "reportId": "0xED",
+          "standardBatteryCandidates": 0,
+          "checkedOn": "2026-12-09"
+        }
+      ],
+      "reference": "engine/upstream-protocols.md#hecate-g2-wireless-35bba209-grade-d-observed-unsupported",
+      "notes": "#1648 楼主与独立实机复测（2026-12-09，Windows 10/11 + hidapi 0.15.0）交叉证实：35BB:A209 的 FF02:0002 仅接受 Report ID 0x02（不接受 hecate_g5max 的 0xD0/0xE0），被动监听 8–10 秒均 0 帧，以 0x02 封装 35 BB 01 00 等只读探测亦无回包且无可用 Input 通道；000C:0001 的 Feature 0xED 仅返回固定版本/状态字节（不发送会引起爆音的 ED 01 LED 唤醒帧）；官方软件不显示电量且蓝牙侧无 Battery 类属性（#857）。维持 D 级且零发送，避免重复适配投入，待有官方新协议或确凿抓包后再评估。"
     }
   ]
 }

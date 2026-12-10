@@ -5723,3 +5723,11 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
 
 - **AULA F87 Pro V2 C Dongle rev 0113 (`#2478`, `0C45:FEFC` -> identity `38A6:2738`, `engine/providers/aula_f87v2c.py`, Grade C — 用户实机验证，#2478)**:
   - Live hardware capture on `0C45:FEFC` (`AULA F87ProV2C Dongle`, HFD rev `0113`, `MI_02 FF80:0001`, 33/33B unnumbered) returned 5/5 stable replies to read-only `00 AA 10 18 00 ...`: `55 10 18 00 00 00 00 00 00 00 00 12 A6 38 38 27 67 01 00 00 66 01 00 00 02 4D 00 00 00 00 00 00` (`reply[12:16]` = `38A6:2738`, `reply[25]` = `0x4D` = `77%`, verified locally on hardware). Added `[0xA6, 0x38, 0x38, 0x27]` to `DONGLE_AULA_IDENTITIES` alongside `[0xA6, 0x38, 0x12, 0x27]` and surfaced non-private `"unexpected device identity XXXX:YYYY"` diagnostics when valid-shape replies carry an unlisted VID:PID.
+
+### HECATE G2 Wireless (`35BB:A209`, Grade D `observedUnsupported`)
+
+- Two independent real-hardware investigations on `#1648` (2026-12-03 reporter & 2026-12-09 `@wa2loveqm-dotcom` on Windows 10 22H2 x64 with bundled Python 3.14 + hidapi 0.15.0) plus `#857` Bluetooth check confirm that `35BB:A209` (`"HECATE G2无线版"`) exposes no readable PC battery channel:
+  - `MI_03` exposes only `000C:0001` (In=3 media keys), `FF02:0002` (In=64 / Out=64, accepting only Report ID `0x02` — `hecate_g5max`'s `0xD0`/`0xE0` are rejected by HID with `ERROR_INVALID_PARAMETER`), and `000C:0001` (In=2 / Out=2 / Feature=16, Report ID `0xED`).
+  - Passive listening on `FF02:0002` (8–10 s) yields 0 frames; read-only probes framed with Report ID `0x02` (`35 BB 01 00`, `02 04`, `AA 10 18`) succeed on write with 0 replies and `HidD_GetInputReport` fails on IDs `0x00..0x02`.
+  - Read-only `Feature 0xED` returns a static non-battery frame (`ED 07 00 05 00 01 02 0A 0D 00...`); `ED 01` LED wake is strictly avoided to prevent audio pop.
+  - Official software reports no battery and Windows Bluetooth exposes no Battery property. Recorded in `engine/compatibility.json` `observedUnsupported` (Grade D, zero writes) to avoid duplicate effort unless a new official PC protocol or capture emerges. [Issue #1648](https://github.com/wushuai0802/myfinder-device-battery/issues/1648)
