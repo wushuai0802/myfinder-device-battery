@@ -67,11 +67,16 @@ namespace AtkBatteryTray {
         static readonly System.Collections.Generic.Dictionary<uint, long> FlyoutPidCache = new System.Collections.Generic.Dictionary<uint, long>();
         static readonly string SystemWindowsRoot = ResolveWindowsRoot();
 
+        static long MonotonicMilliseconds() {
+            return Math.Max(1L, Stopwatch.GetTimestamp() / Math.Max(1L, Stopwatch.Frequency / 1000L));
+        }
+
         static string ResolveWindowsRoot() {
             try {
                 string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
                 if (!String.IsNullOrWhiteSpace(win)) return win.TrimEnd('\\') + "\\";
-            } catch (Exception) {
+            } catch (Exception ex) {
+                AtkBattery.SafeDiagnostic.Transition("display_watch", "win_root:" + ex.GetType().Name);
                 return null;
             }
             return null;
@@ -97,7 +102,8 @@ namespace AtkBatteryTray {
                 monitorBounds = mi.Monitor.ToRectangle();
                 workArea = mi.Work.ToRectangle();
                 return monitorBounds.Width > 0 && monitorBounds.Height > 0;
-            } catch (Exception) {
+            } catch (Exception ex) {
+                AtkBattery.SafeDiagnostic.Transition("display_watch", "mon_hwnd:" + ex.GetType().Name);
                 return false;
             }
         }
@@ -117,7 +123,8 @@ namespace AtkBatteryTray {
                 monitorBounds = mi.Monitor.ToRectangle();
                 workArea = mi.Work.ToRectangle();
                 return monitorBounds.Width > 0 && monitorBounds.Height > 0;
-            } catch (Exception) {
+            } catch (Exception ex) {
+                AtkBattery.SafeDiagnostic.Transition("display_watch", "mon_screen:" + ex.GetType().Name);
                 return false;
             }
         }
@@ -156,17 +163,26 @@ namespace AtkBatteryTray {
                 String.Equals(processName, "SearchHost.exe", StringComparison.OrdinalIgnoreCase);
         }
 
+        internal static bool IsTrustedWindowsFlyoutImage(string fullPath, string windowsRoot) {
+            if (String.IsNullOrWhiteSpace(fullPath) || String.IsNullOrWhiteSpace(windowsRoot)) return false;
+            string root = windowsRoot.TrimEnd('\\') + "\\";
+            if (!fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return false;
+            int slash = fullPath.LastIndexOf('\\');
+            string fileName = slash >= 0 ? fullPath.Substring(slash + 1) : fullPath;
+            return IsShellFlyoutProcessName(fileName);
+        }
+
         internal static bool IsShellFlyoutProcess(IntPtr hwnd) {
             if (hwnd == IntPtr.Zero) return false;
             uint pid = 0;
             GetWindowThreadProcessId(hwnd, out pid);
             if (pid == 0 || (int)pid == OwnProcessId) return false;
-            long nowTicks = DateTime.UtcNow.Ticks;
+            long nowMs = MonotonicMilliseconds();
             lock (FlyoutPidCacheGate) {
                 long cached;
                 if (FlyoutPidCache.TryGetValue(pid, out cached)) {
-                    long ageTicks = nowTicks - Math.Abs(cached);
-                    if (ageTicks >= 0 && ageTicks < TimeSpan.TicksPerSecond * 3) {
+                    long ageMs = nowMs - Math.Abs(cached);
+                    if (ageMs >= 0 && ageMs < 3000) {
                         return cached > 0;
                     }
                 }
@@ -178,22 +194,26 @@ namespace AtkBatteryTray {
                 if (hProc != IntPtr.Zero) {
                     var sb = new StringBuilder(1024);
                     uint size = (uint)sb.Capacity;
-                    if (QueryFullProcessImageName(hProc, 0, sb, ref size) && size > 0) {
+                    bool ok = QueryFullProcessImageName(hProc, 0, sb, ref size);
+                    if (!ok && Marshal.GetLastWin32Error() == 122) {
+                        sb = new StringBuilder(4096);
+                        size = (uint)sb.Capacity;
+                        ok = QueryFullProcessImageName(hProc, 0, sb, ref size);
+                    }
+                    if (ok && size > 0) {
                         string fullPath = sb.ToString(0, (int)size);
-                        int slash = fullPath.LastIndexOf('\\');
-                        string fileName = slash >= 0 ? fullPath.Substring(slash + 1) : fullPath;
-                        bool inWindowsDir = String.IsNullOrEmpty(SystemWindowsRoot) || fullPath.StartsWith(SystemWindowsRoot, StringComparison.OrdinalIgnoreCase);
-                        matched = inWindowsDir && IsShellFlyoutProcessName(fileName);
+                        matched = IsTrustedWindowsFlyoutImage(fullPath, SystemWindowsRoot);
                     }
                 }
-            } catch (Exception) {
+            } catch (Exception ex) {
+                AtkBattery.SafeDiagnostic.Transition("display_watch", "flyout_proc:" + ex.GetType().Name);
                 matched = false;
             } finally {
                 if (hProc != IntPtr.Zero) CloseHandle(hProc);
             }
             lock (FlyoutPidCacheGate) {
                 if (FlyoutPidCache.Count >= 64) FlyoutPidCache.Clear();
-                FlyoutPidCache[pid] = matched ? nowTicks : -nowTicks;
+                FlyoutPidCache[pid] = matched ? nowMs : -nowMs;
             }
             return matched;
         }
