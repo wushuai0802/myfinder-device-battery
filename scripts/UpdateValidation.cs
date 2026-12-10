@@ -16,12 +16,21 @@ namespace AtkBattery {
     // The production download path always supplies this constant, never settings or environment data.
     internal static class UpdateTrust {
         internal const string PublicKeyXml = @"<RSAKeyValue><Modulus>5Rp+cdwPDCkEarIn8skfCaDyZ/wpPWKgeWyLNTDWrd3kkpOW9rcsLWrvyYObwQ8NNfnsGlqMYsc6BzOb6ZnUxTkDbwZAn+6QB9MEh8PrkG9PL4ZbcSco4dmr2hi9D5EurnIHpDCQd+75u4yMiMd93VprToE7w/sSOXXmHk602ny5TXtLdNTIWSRMT9RAZ5hxwFnRekflG1fmrxXyuO72gzRy7XVvNrHRa/TwrDVGMxg1djpYs7OFtZXTX6dszekah5OSg9d4or1fUK8ll71xBFTswiD4JQ/3tQ3y66MIjoKJM9KQp41Q4+WiXgKCnWe1vpZiM/IJlMB2agdjSmYfQoxBiWuL2dc0PAJrAeyuLBq348NnBw3ik7J7h9MbFMHsHG5oFyAZR10X+GPzsSAvLSiPvaNn3bnYE9NhKm6FMGJjRS1ecsQ+YUhRBatMjSwRDtbkGFmnadynp0GV5r2lyjZXeaF7PeLAXotPwUrXMriIj+1W4BhPVoe4X9M+BKqZ</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+        internal const string PrimaryKeyId="primary";
+        internal const string BackupPublicKeyXml="";
         internal const string AppId="myfinder-device-battery";
         internal const string Repository="https://github.com/wushuai0802/myfinder-device-battery";
         internal const string ApiUrl="https://api.github.com/repos/wushuai0802/myfinder-device-battery/releases";
+        internal const string MirrorManifestUrl="https://fb.ugnas.cc/update/v2/latest.json";
+        internal const string MirrorManifestSigUrl="https://fb.ugnas.cc/update/v2/latest.json.sig";
         internal const long MaxDownloadBytes=100L*1024*1024;
         internal const long MaxExpandedBytes=512L*1024*1024;
         internal static string ZipName(string version){return "myfinder-device-battery-v"+UpdateVersion.Parse(version)+"-windows-x64.zip";}
+        internal static string ResolvePublicKey(string keyId){
+            if(String.IsNullOrWhiteSpace(keyId)||String.Equals(keyId,PrimaryKeyId,StringComparison.OrdinalIgnoreCase))return PublicKeyXml;
+            if(String.Equals(keyId,"backup",StringComparison.OrdinalIgnoreCase)&&!String.IsNullOrWhiteSpace(BackupPublicKeyXml))return BackupPublicKeyXml;
+            return null;
+        }
     }
 
     internal sealed class UpdateVersion:IComparable<UpdateVersion> {
@@ -40,6 +49,15 @@ namespace AtkBattery {
         public override string ToString(){return text;}
     }
 
+    [DataContract] internal sealed class CloudMirrorLink {
+        [DataMember(Name="id")] public string Id {get;set;}
+        [DataMember(Name="name")] public string Name {get;set;}
+        [DataMember(Name="url")] public string Url {get;set;}
+        [DataMember(Name="extract_code",EmitDefaultValue=false)] public string ExtractCode {get;set;}
+        internal CloudMirrorLink(){}
+        internal CloudMirrorLink(string id,string name,string url,string extractCode=null){Id=id;Name=name;Url=url;ExtractCode=extractCode;}
+        internal string MenuLabel {get{return String.IsNullOrEmpty(ExtractCode)?Name:Name+"（提取码 "+ExtractCode+"）";}}
+    }
     [DataContract] internal sealed class UpdateAsset {
         [DataMember(Name="name")] public string Name {get;set;}
         [DataMember(Name="browser_download_url")] public string Url {get;set;}
@@ -51,6 +69,10 @@ namespace AtkBattery {
         [DataMember(Name="prerelease")] public bool Prerelease {get;set;}
         [DataMember(Name="body")] public string Body {get;set;}
         [DataMember(Name="assets")] public UpdateAsset[] Assets {get;set;}
+        [DataMember(Name="cloud_mirrors",EmitDefaultValue=false)] public CloudMirrorLink[] CloudMirrors {get;set;}
+        [DataMember(Name="cloud_notice",EmitDefaultValue=false)] public string CloudNotice {get;set;}
+        [DataMember(Name="highlights",EmitDefaultValue=false)] public string[] Highlights {get;set;}
+        [DataMember(Name="cloud_mirror_only",EmitDefaultValue=false)] public bool CloudMirrorOnly {get;set;}
         internal string Version {get{return Tag!=null&&Tag.StartsWith("v",StringComparison.Ordinal)?Tag.Substring(1):Tag;}}
         internal string PageUrl {get{UpdateVersion.Parse(Version);return UpdateTrust.Repository+"/releases/tag/"+Uri.EscapeDataString(Tag);}}
     }

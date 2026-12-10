@@ -28,6 +28,10 @@ $appSources+=$testMetadata
 $appSources+='/define:MYFINDER_TESTS'
 $appSources+=@('/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 $appSources+=('/resource:'+(Join-Path $root 'engine\device_pack_schema.json')+',DevicePackSchema')
+foreach($res in @(@{Name='SupportConfig';File='support-config.json'},@{Name='SupportWeChatQr';File='wechat-qr.png'},@{Name='SupportAlipayQr';File='alipay-qr.png'})) {
+    $resPath=Join-Path (Join-Path $root 'assets\donate') $res.File
+    if(Test-Path -LiteralPath $resPath -PathType Leaf){$appSources+=('/resource:'+$resPath+','+$res.Name)}
+}
 $packTest=Join-Path $OutputDirectory 'DevicePackTests.exe'
 & $compiler /nologo /target:exe /platform:x64 /optimize+ /define:DEVICE_PACK_TESTS /main:DevicePackTests /reference:System.Runtime.Serialization.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll "/out:$packTest" $appSources (Join-Path $PSScriptRoot 'DevicePackTests.cs')
 if($LASTEXITCODE -ne 0){throw 'Device pack test build failed.'}

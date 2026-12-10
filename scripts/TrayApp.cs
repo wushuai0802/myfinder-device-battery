@@ -1194,6 +1194,8 @@ namespace AtkBatteryTray {
         internal bool UpdateAvailable {get{return updates!=null&&updates.Available;}}
         internal string UpdateVersion {get{return updates==null?null:updates.Version;}}
         internal bool ShouldOfferUpdateCloudMirrors {get{return updates!=null&&updates.ShouldOfferCloudMirrors;}}
+        internal CloudMirrorLink[] UpdateCloudMirrorsList {get{return updates==null?UpdateCloudMirrors.All:updates.CloudMirrors;}}
+        internal bool UseCloudMirrorUpdates {get{return updates!=null&&updates.UseCloudManifest;}}
         internal BatteryHistoryStore BatteryHistory {get{return batteryHistory;}}
         internal int BatteryHistoryVersion {get{return batteryHistory.Version;}}
         internal List<BatteryHistoryPoint> GetDeviceHistory(string deviceId,int windowHours){
@@ -1865,6 +1867,19 @@ namespace AtkBatteryTray {
             signal.Listen(delegate {if(disposed)return;try {dispatch.BeginInvoke((MethodInvoker)delegate {if(disposed)return;if(updated)RequestUpdatedPanel();else ShowDetails(true);});}catch(InvalidOperationException){}});
         }
         internal void ListenForExitRequest(ShowPanelSignal signal){signal.Listen(delegate{try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)ExitThread();});}catch(InvalidOperationException){}});}
+        internal void NotifyTakeover(string previousVersion){
+            if(disposed)return;
+            string body=String.IsNullOrWhiteSpace(previousVersion)||String.Equals(previousVersion,AppRuntime.Version,StringComparison.OrdinalIgnoreCase)
+                ?"已平滑切换到当前实例运行。"
+                :"已结束旧版本 v"+previousVersion+" 并启动 v"+AppRuntime.Version+"。";
+            try{
+                dispatch.BeginInvoke((MethodInvoker)delegate{
+                    if(!disposed)ShowBalloonIfTrayVisible(4500,"MyFinder 设备电量",body,ToolTipIcon.Info);
+                });
+            }catch(InvalidOperationException ex){
+                SafeDiagnostic.Transition("startup","takeover_balloon_failed:"+ex.GetType().Name);
+            }
+        }
         public void ShowSettings() {
             if (details == null || details.IsDisposed) {
                 details = new Details(this);
@@ -3483,15 +3498,50 @@ namespace AtkBatteryTray {
                 return;
             }
             var request=PanelStartup.Parse(args);
+            bool takeoverRequested=PanelStartup.HasTakeover(args);
+            bool tookOver=false;string previousVersion=null;
             bool fresh;using(var signal=new ShowPanelSignal())using(var updated=new ShowPanelSignal(PanelStartup.UpdatedSignalName))using(var stop=new ShowPanelSignal("Local\\MyFinderDeviceBattery.Exit"))using(var mutex=new Mutex(true,"Local\\ATK-A9-Air-Battery-Tray",out fresh)) {
-                if(!fresh){PanelStartup.Forward(request,signal,updated);return;}
-                Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
-                Application.ThreadException+=delegate(object s,System.Threading.ThreadExceptionEventArgs te){LogUnhandledException("ui_thread_exception",te.Exception);};
-                AppDomain.CurrentDomain.UnhandledException+=delegate(object s,UnhandledExceptionEventArgs ue){LogUnhandledException("domain_unhandled_exception",ue.ExceptionObject as Exception);};
-                Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
-                DialogVisibility.ConsumeStartupShowCommand();
-                var context=new TrayContext(request==PanelOpenRequest.Launcher);context.ListenForShowRequest(signal);context.ListenForShowRequest(updated,true);context.ListenForExitRequest(stop);
-                if(request==PanelOpenRequest.Updated)updated.Request();Application.Run(context);
+                bool ownsMutex=fresh;
+                if(!fresh&&takeoverRequested){
+                    RunningInstanceState running=RunningInstanceState.TryLoad(DeviceSettings.DataDirectory);
+                    if(running==null||RunningInstanceState.NeedsTakeover(running,Application.ExecutablePath,AppRuntime.Version)){
+                        previousVersion=running!=null?running.Version:null;
+                        stop.Request();
+                        var deadline=DateTime.UtcNow.AddSeconds(5);
+                        while(DateTime.UtcNow<deadline){
+                            try{
+                                if(mutex.WaitOne(200)){ownsMutex=true;tookOver=true;break;}
+                            }catch(AbandonedMutexException){
+                                ownsMutex=true;tookOver=true;break;
+                            }
+                        }
+                    }
+                }
+                if(!ownsMutex){PanelStartup.Forward(request,signal,updated);return;}
+                int currentPid=0;
+                try{
+                    currentPid=Process.GetCurrentProcess().Id;
+                    RunningInstanceState.Save(DeviceSettings.DataDirectory,currentPid,Application.ExecutablePath,AppRuntime.Version);
+                }catch(Exception ex){
+                    SafeDiagnostic.Transition("startup","instance_state_init_failed:"+ex.GetType().Name);
+                }
+                try{
+                    Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+                    Application.ThreadException+=delegate(object s,System.Threading.ThreadExceptionEventArgs te){LogUnhandledException("ui_thread_exception",te.Exception);};
+                    AppDomain.CurrentDomain.UnhandledException+=delegate(object s,UnhandledExceptionEventArgs ue){LogUnhandledException("domain_unhandled_exception",ue.ExceptionObject as Exception);};
+                    Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
+                    DialogVisibility.ConsumeStartupShowCommand();
+                    var context=new TrayContext(request==PanelOpenRequest.Launcher);context.ListenForShowRequest(signal);context.ListenForShowRequest(updated,true);context.ListenForExitRequest(stop);
+                    if(tookOver)context.NotifyTakeover(previousVersion);
+                    if(request==PanelOpenRequest.Updated)updated.Request();
+                    Application.Run(context);
+                }finally{
+                    if(currentPid>0)RunningInstanceState.TryDelete(DeviceSettings.DataDirectory,currentPid);
+                    if(ownsMutex){
+                        try{mutex.ReleaseMutex();}
+                        catch(ApplicationException ex){SafeDiagnostic.Transition("startup","mutex_release_failed:"+ex.GetType().Name);}
+                    }
+                }
             }
         }
         static void LogUnhandledException(string kind,Exception ex) {

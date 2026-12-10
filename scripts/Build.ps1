@@ -37,6 +37,23 @@ using System.Reflection;
 $uiSources=@(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | Where-Object {$_.Name -notin @('Probe.cs','Tests.cs','AssemblyInfo.cs')} | Sort-Object Name | ForEach-Object {$_.FullName})
 $uiSources+=@('/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 $uiSources+=('/resource:'+(Join-Path $projectRoot 'engine\device_pack_schema.json')+',DevicePackSchema')
+$donateDir = Join-Path $projectRoot 'assets\donate'
+$donateResources = @(
+    @{ Name='SupportConfig'; File='support-config.json' },
+    @{ Name='SupportWeChatQr'; File='wechat-qr.png' },
+    @{ Name='SupportAlipayQr'; File='alipay-qr.png' }
+)
+$donateExtraSources = @()
+foreach ($res in $donateResources) {
+    $resPath = Join-Path $donateDir $res.File
+    if (Test-Path -LiteralPath $resPath -PathType Leaf) {
+        $uiSources += ('/resource:' + $resPath + ',' + $res.Name)
+        $donateExtraSources += [pscustomobject]@{
+            path = ('assets/donate/' + $res.File)
+            sha256 = (Get-FileHash -LiteralPath $resPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    }
+}
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly "/win32icon:$iconPath" "/win32manifest:$manifestPath" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll /reference:System.Runtime.Serialization.dll "/out:$(Join-Path $buildOutput 'AtkMouseBattery.exe')" $uiSources $assembly
 if ($LASTEXITCODE -ne 0) { throw 'Tray build failed.' }
 & (Join-Path $buildOutput 'AtkBatteryProbe.exe') --self-test
@@ -52,7 +69,7 @@ if (Test-Path -LiteralPath $skinPluginBuild -PathType Leaf) {
     if ($LASTEXITCODE -ne 0) { throw 'Transparent skin widget plugin build or tests failed.' }
 }
 $builtFiles = @('AtkMouseBattery.exe','AtkBatteryProbe.exe')
-$extraSources = @()
+$extraSources = @($donateExtraSources)
 if (Test-Path -LiteralPath (Join-Path $skinPluginOut 'MyFinderSkinWidget.exe') -PathType Leaf) {
     $builtFiles += 'plugins/transparent-skin-widget/MyFinderSkinWidget.exe'
     $pluginRoot = Join-Path $projectRoot 'plugins\transparent-skin-widget'

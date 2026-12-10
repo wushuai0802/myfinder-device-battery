@@ -1,20 +1,27 @@
 @echo off
 setlocal
 chcp 65001 >nul
-if exist "%~dp0outputs\AtkMouseBattery.exe" goto install_program
-echo 未找到程序 outputs\AtkMouseBattery.exe，源码仓库不包含预编译程序。
-echo 请前往 https://github.com/wushuai0802/myfinder-device-battery/releases 下载完整发行包，
-echo 或在源码目录的 PowerShell 中依次执行以下两步：
-echo 1. 不带参数运行 scripts\Build.ps1（默认输出到 outputs\）。
-echo 2. 运行 scripts\Build-Backend.ps1 -OutputDirectory .\engine\runtime，准备通用设备读取组件。
+if not exist "%~dp0outputs\AtkMouseBattery.exe" goto missing_files
+if not exist "%~dp0scripts\Install-Startup.ps1" goto missing_files
+if not exist "%~dp0engine\server.py" goto missing_files
+if not exist "%~dp0engine\runtime\python.exe" goto missing_files
+goto install_program
+
+:missing_files
+echo 未找到完整安装包文件（可能缺少 outputs\AtkMouseBattery.exe、scripts\Install-Startup.ps1 或 engine\runtime\python.exe）。
+echo • 如从网盘下载：请用网盘客户端下载【完整版本文件夹】并全部解压，切勿只单独下载单个 .bat 文件！
+echo • 如从源码仓库运行：请在根目录的 PowerShell 中依次执行：
+echo   1. 不带参数运行 scripts\Build.ps1（输出到 outputs\）
+echo   2. 运行 scripts\Build-Backend.ps1 -OutputDirectory .\engine\runtime
 pause
 exit /b 1
+
 :install_program
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\Install-Startup.ps1" -StopRunning %*
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\Install-Startup.ps1" -StopRunning -LaunchAfterInstall %*
 if errorlevel 1 (
     echo 安装失败，请查看上面的错误信息。
     pause
     exit /b 1
 )
-echo 已安装到固定目录，可以从开始菜单启动 MyFinder 设备电量。
+echo 已安装到固定目录并已尝试启动新版，也可随时从开始菜单打开 MyFinder 设备电量。
 pause

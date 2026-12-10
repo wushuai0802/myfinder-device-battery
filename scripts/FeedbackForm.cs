@@ -478,7 +478,7 @@ namespace AtkBatteryTray {
             comparisonPanel.Controls.Add(comparisonCaption,0,0);
             comparisonPanel.Controls.Add(comparisonRow,0,1);
             descriptionLayout.Controls.Add(comparisonPanel,0,4);
-            var notice=Caption(String.IsNullOrEmpty(relay)?"将打开 GitHub 提交，需要 GitHub 账号":"提交后会公开显示在 GitHub 项目的问题列表里。诊断不含序列号和文件路径，请不要在描述或图片里包含个人信息。",false,true);
+            var notice=Caption(String.IsNullOrEmpty(relay)?"将打开 GitHub 提交，需要 GitHub 账号":"反馈将通过加密中继直接送达维护者并在「我的反馈」中接收回复。诊断不含序列号和文件路径，请勿在描述或图片里包含个人信息。",false,true);
             notice.Name="FeedbackNotice";
             notice.AutoSize=false;
             notice.Margin=Padding.Empty;
@@ -490,8 +490,8 @@ namespace AtkBatteryTray {
             cancel.Name="CancelFeedback";cancel.Text="取消";cancel.AutoSize=true;cancel.MinimumSize=new Size(82,30);cancel.Click+=delegate{Close();};
             fallback.Name="BrowserFallback";fallback.Text="改用浏览器提交";fallback.AutoSize=true;fallback.MinimumSize=new Size(132,30);fallback.Visible=false;fallback.Click+=delegate{if(ConfirmRepeat())OpenBrowser();};
             copyReport.Name="CopyFeedbackReport";copyReport.Text="复制报告";copyReport.AutoSize=true;copyReport.MinimumSize=new Size(82,30);copyReport.Visible=false;copyReport.Click+=delegate{CopyReport();};
-            view.Name="ViewIssue";view.Text="在浏览器中查看";view.AutoSize=true;view.MinimumSize=new Size(132,30);view.Visible=false;
-            view.Click+=delegate{if(receipt!=null&&FeedbackClient.IsIssueUrl(receipt.Number,receipt.Url))try{open(receipt.Url);}catch(Exception){SetStatus("无法打开浏览器，请稍后重试。");}};
+            view.Name="ViewIssue";view.Text="在浏览器中查看";view.AutoSize=true;view.MinimumSize=new Size(132,30);view.Visible=false;view.Enabled=false;
+            view.Click+=delegate{SetStatus("请通过「我的反馈」查看进展与维护者回复。");};
             actionBar=new FeedbackActionBar(mine,submit,cancel,view,fallback,copyReport) {Dock=DockStyle.Fill,Margin=Padding.Empty};
             var footer=new TableLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty};
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -738,8 +738,8 @@ namespace AtkBatteryTray {
             pending=null;busy=false;
             if(result.Kind==FeedbackResultKind.Success){
                 FeedbackDraft.Clear();receipt=result;
-                submit.Text="关闭";mine.Text="查看我的反馈";view.Visible=true;cancel.Visible=false;CancelButton=submit;
-                SetStatus("已提交，编号 #"+result.Number.ToString(CultureInfo.InvariantCulture)+"。"+(result.Saved?"":"本地记录未保存，请记下编号并在网页查看。"));
+                submit.Text="关闭";mine.Text="查看我的反馈";view.Visible=false;view.Enabled=false;cancel.Visible=false;CancelButton=submit;
+                SetStatus("已提交，编号 #"+result.Number.ToString(CultureInfo.InvariantCulture)+"。"+(result.Saved?"":"本地记录未保存，请记下编号并通过「我的反馈」或重新提交跟进。"));
             }
             else{
                 EnableInputs(true);

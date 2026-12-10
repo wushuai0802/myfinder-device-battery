@@ -1,13 +1,18 @@
 ﻿$projectRoot = Split-Path -Parent $PSScriptRoot
-$trayExe = Join-Path $projectRoot 'outputs\AtkMouseBattery.exe'
-if (-not (Test-Path -LiteralPath $trayExe)) {
-    Write-Host '未找到程序 outputs\AtkMouseBattery.exe，源码仓库不包含预编译程序。'
-    Write-Host '请前往 https://github.com/wushuai0802/myfinder-device-battery/releases 下载完整发行包，'
-    Write-Host '或在源码目录的 PowerShell 中依次执行以下两步：'
-    Write-Host '1. 不带参数运行 scripts\Build.ps1（默认输出到 outputs\）。'
-    Write-Host '2. 运行 scripts\Build-Backend.ps1 -OutputDirectory .\engine\runtime，准备通用设备读取组件。'
+$required = @(
+    'outputs\AtkMouseBattery.exe',
+    'engine\server.py',
+    'engine\runtime\python.exe'
+)
+$missing = @($required | Where-Object { -not (Test-Path -LiteralPath (Join-Path $projectRoot $_) -PathType Leaf) })
+if ($missing.Count -gt 0) {
+    Write-Host '未找到完整运行所需文件（缺失以下关键文件）：'
+    foreach ($item in $missing) { Write-Host ('  - ' + $item) }
+    Write-Host '• 如从网盘下载：请使用网盘客户端下载【完整版本文件夹】后再整体解压运行，切勿只单独下载 .bat/.ps1/.exe。'
+    Write-Host '• 如从源码仓库编译：请先在项目根目录依次运行 scripts\Build.ps1 与 scripts\Build-Backend.ps1 -OutputDirectory .\engine\runtime。'
     exit 1
 }
+$trayExe = Join-Path $projectRoot 'outputs\AtkMouseBattery.exe'
 # This is a GUI-subsystem tray application: no console is created. Normal lets
 # the user-opened details panel remain visible instead of inheriting Hidden.
-Start-Process -FilePath $trayExe -ArgumentList '--show' -WindowStyle Normal
+Start-Process -FilePath $trayExe -ArgumentList '--show','--takeover' -WindowStyle Normal

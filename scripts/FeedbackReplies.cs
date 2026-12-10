@@ -86,7 +86,7 @@ namespace AtkBattery {
         internal string Message {get{
             switch(Kind){
                 case SupplementKind.Success:return "补充资料已提交。";
-                case SupplementKind.Denied:return "无法补充此反馈，请在网页查看或重新提交反馈。";
+                case SupplementKind.Denied:return "无法补充此反馈，请重新提交反馈并在描述中注明原编号。";
                 case SupplementKind.Closed:return "此反馈已关闭、锁定或无法继续补充。";
                 case SupplementKind.RateLimited:return "补充太频繁，请稍后再试。";
                 case SupplementKind.Unavailable:return "补充服务暂不可用，请稍后重试。";

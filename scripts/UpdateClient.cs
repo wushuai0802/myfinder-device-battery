@@ -65,21 +65,20 @@ namespace AtkBattery {
         internal UpdateHttpFailure(int status,string retry):this(status,retry,null,null){}
         internal UpdateHttpFailure(int status,string retry,string remaining,string reset):base("Update HTTP request failed."){Status=status;RetryAfter=retry;RateLimitRemaining=remaining;RateLimitReset=reset;}
     }
-    internal sealed class CloudMirrorLink {
-        internal readonly string Id,Name,Url,ExtractCode;
-        internal CloudMirrorLink(string id,string name,string url,string extractCode=null){Id=id;Name=name;Url=url;ExtractCode=extractCode;}
-        internal string MenuLabel {get{return String.IsNullOrEmpty(ExtractCode)?Name:Name+"（提取码 "+ExtractCode+"）";}}
-    }
     internal static class UpdateCloudMirrors {
         internal static readonly CloudMirrorLink[] All=new[]{
-            new CloudMirrorLink("uc","UC 网盘","https://drive.uc.cn/s/bb1c3997ffb14?public=1"),
             new CloudMirrorLink("quark","夸克网盘","https://pan.quark.cn/s/830cd77d3acc"),
-            new CloudMirrorLink("baidu","百度网盘","https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787","w787")
+            new CloudMirrorLink("baidu","百度网盘","https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787","w787"),
+            new CloudMirrorLink("uc","UC 网盘","https://drive.uc.cn/s/bb1c3997ffb14?public=1")
         };
         internal static CloudMirrorLink Find(string id){
             if(String.IsNullOrWhiteSpace(id))return null;
             for(int i=0;i<All.Length;i++)if(String.Equals(All[i].Id,id,StringComparison.OrdinalIgnoreCase))return All[i];
             return null;
+        }
+        internal static CloudMirrorLink[] Resolve(CloudMirrorLink[] dynamicMirrors){
+            if(dynamicMirrors!=null&&dynamicMirrors.Length>0)return dynamicMirrors;
+            return All;
         }
         internal static bool IsGitHubCheckFailure(string statusText){
             if(String.IsNullOrEmpty(statusText))return false;
@@ -87,13 +86,20 @@ namespace AtkBattery {
                 ||statusText.Contains("检查更新超时")
                 ||statusText.Contains("限流")
                 ||statusText.Contains("访问被拒绝")
-                ||statusText.Contains("检查未完成");
+                ||statusText.Contains("检查未完成")
+                ||statusText.Contains("更新清单")
+                ||statusText.Contains("连接更新服务失败");
         }
     }
     internal static class UpdateNetwork {
         static readonly HashSet<string> DownloadHosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"github.com","objects.githubusercontent.com","release-assets.githubusercontent.com"};
+        static bool IsAllowedManifestEndpoint(Uri uri,bool redirect){
+            if(redirect||uri==null)return false;
+            return String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestUrl,StringComparison.Ordinal)
+                ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestSigUrl,StringComparison.Ordinal);
+        }
         internal static void ValidateUri(Uri uri,bool redirect){
-            if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||!(DownloadHosts.Contains(uri.IdnHost)||!redirect&&uri.AbsoluteUri.StartsWith(UpdateTrust.ApiUrl,StringComparison.Ordinal)&&uri.Host=="api.github.com"))throw new InvalidDataException("Update URL or redirect is not allowed.");
+            if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||!(DownloadHosts.Contains(uri.IdnHost)||(!redirect&&uri.AbsoluteUri.StartsWith(UpdateTrust.ApiUrl,StringComparison.Ordinal)&&uri.Host=="api.github.com")||IsAllowedManifestEndpoint(uri,redirect)))throw new InvalidDataException("Update URL or redirect is not allowed.");
         }
         internal static byte[] Fetch(IUpdateTransport transport,Uri uri,long limit,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null){bool unusedNotModified;string unusedEtag;using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,progress,false,clock,null,false,out unusedNotModified,out unusedEtag);return output.ToArray();}}
         internal static byte[] FetchConditional(IUpdateTransport transport,Uri uri,long limit,string ifNoneMatch,CancellationToken token,out bool notModified,out string etag,Func<TimeSpan> clock=null){using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,null,false,clock,ifNoneMatch,true,out notModified,out etag);return notModified?null:output.ToArray();}}
@@ -159,7 +165,11 @@ namespace AtkBattery {
         [DataMember(EmitDefaultValue=false)] public DateTime ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
         [DataMember(EmitDefaultValue=false)] public string WebCatalogETag;
         [DataMember(EmitDefaultValue=false)] public string WebCatalogEndpoint;
-        [OnDeserializing] void Defaults(StreamingContext context){LastCheckUtc=NotBeforeUtc=CatalogNotBeforeUtc=AssetNotBeforeUtc=ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);CatalogFailureCount=AssetFailureCount=0;CatalogBackoffSource=AssetBackoffSource=CatalogETag=CatalogEndpoint=WebCatalogETag=WebCatalogEndpoint=null;}
+        [DataMember(EmitDefaultValue=false)] public long ManifestSeq;
+        [DataMember(EmitDefaultValue=false)] public string ManifestETag;
+        [DataMember(EmitDefaultValue=false)] public CloudMirrorLink[] CloudMirrors;
+        [DataMember(EmitDefaultValue=false)] public string CloudNotice;
+        [OnDeserializing] void Defaults(StreamingContext context){LastCheckUtc=NotBeforeUtc=CatalogNotBeforeUtc=AssetNotBeforeUtc=ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);CatalogFailureCount=AssetFailureCount=0;ManifestSeq=0;CatalogBackoffSource=AssetBackoffSource=CatalogETag=CatalogEndpoint=WebCatalogETag=WebCatalogEndpoint=ManifestETag=CloudNotice=null;CloudMirrors=null;}
     }
     internal static class UpdateSchedule {
         internal static readonly TimeSpan NormalInterval=TimeSpan.FromHours(6);
@@ -176,7 +186,21 @@ namespace AtkBattery {
         static readonly DateTime UtcEpoch=new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc);
         internal string ErrorCode {get;private set;}
         internal Func<bool> IncludeBeta;
+        internal bool PreferCloudManifest {get;set;}
+        internal string ManifestPublicKeyOverride {get;set;}
+        internal DateTime? UtcNowOverride {get;set;}
         bool? Betas {get{var include=IncludeBeta;return include==null?(bool?)null:include();}}
+        internal CloudMirrorLink[] ActiveMirrors {get{lock(gate){
+            try{
+                if(state.CloudMirrors!=null&&state.CloudMirrors.Length>0){
+                    return UpdateManifestV2Validator.ValidateCloudMirrors(state.CloudMirrors);
+                }
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("updates","cached_mirrors_invalid:"+ex.GetType().Name);
+            }
+            return UpdateCloudMirrors.All;
+        }}}
+        internal string ActiveCloudNotice {get{lock(gate){return state.CloudNotice??"";}}}
         internal UpdateChecker(IUpdateTransport http,string statePath,string version,DateTime startedAt){
             transport=http;path=statePath;current=version;started=startedAt;
             if(File.Exists(path)){
@@ -198,8 +222,15 @@ namespace AtkBattery {
         internal UpdateRelease CachedRelease {get{lock(gate){
             try{
                 var release=UpdateCatalog.Select(new[]{state.AvailableRelease},current,state.SkippedVersion,Betas);
-                if(release!=null)UpdateCatalog.ValidateAssets(release,release.Version);return release;
-            }catch(Exception){return null;}
+                if(release!=null){
+                    if(release.CloudMirrorOnly)UpdateManifestV2Validator.ValidateCloudMirrors(release.CloudMirrors);
+                    else UpdateCatalog.ValidateAssets(release,release.Version);
+                }
+                return release;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("updates","cached_release_invalid:"+ex.GetType().Name);
+                return null;
+            }
         }}}
         internal bool BadgeVisible(bool enabled,bool automatic){lock(gate){
             return enabled&&automatic&&CachedRelease!=null;
@@ -229,6 +260,9 @@ namespace AtkBattery {
             }
             try {
                 bool? betas=Betas;
+                if(PreferCloudManifest){
+                    return CheckManifestV2(betas,now,earlyRetry,token);
+                }
                 UpdateVersion installedVersion;
                 bool useBetaFeed=betas??(UpdateVersion.TryParse(current,out installedVersion)&&installedVersion.IsBeta);
                 if(apiBackedOff){
@@ -297,6 +331,69 @@ namespace AtkBattery {
                 if(!earlyRetry)ScheduleCatalogRetry(now);
             }catch(Exception){ErrorCode="update_check_failed";}
             return null;
+        }
+        UpdateRelease CheckManifestV2(bool? betas,DateTime now,bool earlyRetry,CancellationToken token){
+            try{
+                long minSeq;string priorETag;
+                lock(gate){
+                    minSeq=Math.Max(0,state.ManifestSeq);
+                    priorETag=UpdateHttp.IsSafeETag(state.ManifestETag)?state.ManifestETag:null;
+                }
+                bool notModified;string nextETag;
+                byte[] bytes=UpdateNetwork.FetchConditional(transport,new Uri(UpdateTrust.MirrorManifestUrl),UpdateManifestV2Validator.MaxManifestBytes,priorETag,token,out notModified,out nextETag);
+                if(notModified){
+                    lock(gate){
+                        if(UpdateHttp.IsSafeETag(nextETag))state.ManifestETag=nextETag.Trim();
+                        Clear(UpdateBackoffScope.Catalog);
+                        Save();
+                    }
+                    ErrorCode=null;return CachedRelease;
+                }
+                byte[] sigBytes=UpdateNetwork.Fetch(transport,new Uri(UpdateTrust.MirrorManifestSigUrl),UpdateManifestV2Validator.MaxSignatureBytes,token,null);
+                var manifest=UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
+                var releases=UpdateManifestV2Validator.ToReleases(manifest);
+                UpdateRelease candidate;
+                lock(gate)candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas);
+                CloudMirrorLink[] globalMirrors=UpdateManifestV2Validator.ToCloudMirrors(manifest.Mirrors);
+                if(globalMirrors.Length==0&&releases.Length>0){
+                    globalMirrors=(candidate!=null&&candidate.CloudMirrors!=null&&candidate.CloudMirrors.Length>0)?candidate.CloudMirrors:releases[0].CloudMirrors;
+                }
+                lock(gate){
+                    state.AvailableRelease=candidate;
+                    state.ManifestSeq=Math.Max(state.ManifestSeq,manifest.Seq);
+                    state.ManifestETag=UpdateHttp.IsSafeETag(nextETag)?nextETag.Trim():null;
+                    if(globalMirrors!=null&&globalMirrors.Length>0)state.CloudMirrors=globalMirrors;
+                    state.CloudNotice=manifest.Notice;
+                    Clear(UpdateBackoffScope.Catalog);
+                    Save();
+                }
+                ErrorCode=null;return candidate;
+            }catch(UpdateHttpFailure error){
+                ErrorCode="update_http_"+error.Status;
+                if(error.Status==403||error.Status==429||error.Status==503){
+                    lock(gate){ApplyBackoff(UpdateBackoffScope.Catalog,error,now);try{Save();}catch(Exception ex){SafeDiagnostic.Transition("updates","update_state_save_failed:"+ex.GetType().Name);}}
+                }
+                return null;
+            }catch(InvalidDataException error){
+                SafeDiagnostic.Transition("updates","manifest_invalid:"+error.Message);
+                ErrorCode="update_manifest_invalid";
+                return null;
+            }catch(OperationCanceledException){
+                ErrorCode="update_cancelled";
+                return null;
+            }catch(WebException error){
+                ErrorCode=error.Status==WebExceptionStatus.Timeout?"update_timeout":"update_network_failed";
+                if(!earlyRetry&&TransientConnection(error.Status))ScheduleCatalogRetry(now);
+                return null;
+            }catch(TimeoutException){
+                ErrorCode="update_timeout";
+                if(!earlyRetry)ScheduleCatalogRetry(now);
+                return null;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("updates","manifest_check_failed:"+ex.GetType().Name);
+                ErrorCode="update_check_failed";
+                return null;
+            }
         }
         UpdateRelease CheckWebCatalog(bool useBetaFeed,bool? betas,DateTime now,CancellationToken token,bool keepApiBackoff){
             if(!useBetaFeed){
@@ -501,7 +598,7 @@ namespace AtkBattery {
         internal bool MarkNotified(string version){lock(gate){if(state.SkippedVersion==version)return false;UpdateVersion previous;if(UpdateVersion.TryParse(state.NotifiedVersion,out previous)&&UpdateVersion.Parse(version).CompareTo(previous)<=0)return false;state.NotifiedVersion=version;Save();return true;}}
         // The cache holds one release chosen under the previous beta choice; let the next
         // automatic check run now (still honouring any server back-off).
-        internal void ForgetLastCheck(){lock(gate){state.LastCheckUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);state.CatalogETag=null;state.CatalogEndpoint=null;state.WebCatalogETag=null;state.WebCatalogEndpoint=null;try{Save();}catch(Exception ex){SafeDiagnostic.Transition("updates","update_state_save_failed:"+ex.GetType().Name);}}}
+        internal void ForgetLastCheck(){lock(gate){state.LastCheckUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);state.CatalogETag=null;state.CatalogEndpoint=null;state.WebCatalogETag=null;state.WebCatalogEndpoint=null;state.ManifestETag=null;try{Save();}catch(Exception ex){SafeDiagnostic.Transition("updates","update_state_save_failed:"+ex.GetType().Name);}}}
         static UpdateRelease[] ParseCatalogReleases(byte[] bytes){
             if(bytes==null||bytes.Length==0)return new UpdateRelease[0];
             int start=bytes.Length>=3&&bytes[0]==0xEF&&bytes[1]==0xBB&&bytes[2]==0xBF?3:0;
@@ -512,7 +609,7 @@ namespace AtkBattery {
             }
             return UpdateJson.Read<UpdateRelease[]>(bytes)??new UpdateRelease[0];
         }
-        internal void Skip(string version){UpdateVersion.Parse(version);lock(gate){state.SkippedVersion=version;state.CatalogETag=null;state.CatalogEndpoint=null;state.WebCatalogETag=null;state.WebCatalogEndpoint=null;Save();}}
+        internal void Skip(string version){UpdateVersion.Parse(version);lock(gate){state.SkippedVersion=version;state.CatalogETag=null;state.CatalogEndpoint=null;state.WebCatalogETag=null;state.WebCatalogEndpoint=null;state.ManifestETag=null;Save();}}
     }
     internal interface IUpdateInstaller {
         bool IsStable(CancellationToken token);

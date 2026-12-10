@@ -48,6 +48,11 @@ static class UpdateAnchorTests {
         Check(PanelStartup.Parse(new[]{"--show-updated"})==PanelOpenRequest.Updated,"updated show uses tray placement");
         Check(PanelStartup.Parse(new string[0])==PanelOpenRequest.None,"ordinary startup stays quiet");
         Check(PanelStartup.Parse(new[]{"--show-updated","extra"})==PanelOpenRequest.None,"extra arguments do not open a panel");
+        Check(PanelStartup.Parse(new[]{"--show","--takeover"})==PanelOpenRequest.Launcher&&PanelStartup.HasTakeover(new[]{"--show","--takeover"}),"show with takeover parses cleanly");
+        Check(PanelStartup.Parse(new[]{"--show-updated","--takeover"})==PanelOpenRequest.Updated&&PanelStartup.HasTakeover(new[]{"--show-updated","--takeover"}),"show-updated with takeover parses cleanly");
+        Check(PanelStartup.Parse(new[]{"--takeover"})==PanelOpenRequest.None&&PanelStartup.HasTakeover(new[]{"--takeover"}),"takeover alone stays quiet unless taking over");
+        Check(!PanelStartup.HasTakeover(new[]{"--show-updated","--takeover","extra"}),"unrecognized extra arg suppresses takeover flag as well");
+        Check(PanelStartup.Parse(new[]{"--show","--show-updated"})==PanelOpenRequest.None,"conflicting panel flags rejected");
         string name="Local\\UpdateAnchorTests-"+Guid.NewGuid().ToString("N");int launcher=0,updated=0;
         using(var legacy=new ShowPanelSignal(name))using(var newer=new ShowPanelSignal(name+"-updated"))
         using(var legacySender=new ShowPanelSignal(name))using(var updatedSender=new ShowPanelSignal(name+"-updated")) {
@@ -324,8 +329,29 @@ static class UpdateAnchorTests {
             owner.ExitThread();
         }
     }
+    static void TakeoverInstanceStateTests() {
+        string dir=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"myfinder-instance-"+Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try {
+            string exeA=System.IO.Path.Combine(dir,"old","AtkMouseBattery.exe");
+            string exeB=System.IO.Path.Combine(dir,"new","AtkMouseBattery.exe");
+            Check(RunningInstanceState.NeedsTakeover(null,exeB,"1.4.4"),"missing running-instance state allows takeover when flag requested");
+            RunningInstanceState.Save(dir,12345,exeA+"\\..\\AtkMouseBattery.exe","1.4.3");
+            var loaded=RunningInstanceState.TryLoad(dir);
+            Check(loaded!=null&&loaded.Schema==1&&loaded.Pid==12345&&loaded.Version=="1.4.3","running instance state round-trips cleanly");
+            Check(!RunningInstanceState.NeedsTakeover(loaded,exeA,"1.4.3"),"same canonical executable and version does not kill existing instance");
+            Check(RunningInstanceState.NeedsTakeover(loaded,exeB,"1.4.3"),"different executable directory triggers takeover");
+            Check(RunningInstanceState.NeedsTakeover(loaded,exeA,"1.4.4"),"different version triggers takeover");
+            RunningInstanceState.TryDelete(dir,99999);
+            Check(RunningInstanceState.TryLoad(dir)!=null,"mismatched PID cannot delete another instance state");
+            RunningInstanceState.TryDelete(dir,12345);
+            Check(RunningInstanceState.TryLoad(dir)==null,"matching PID deletes running-instance.json cleanly");
+        } finally {
+            if(System.IO.Directory.Exists(dir))System.IO.Directory.Delete(dir,true);
+        }
+    }
     [STAThread] static int Main() {
-        try{Application.EnableVisualStyles();ArgumentsAndForwarding();Positions();AnchorPriority();AutoHiddenTaskbarAreas();ReservedPanelLimits();SettingsMenuPositions();PositionSettings();Retries();OpeningThenDeactivation();PopupRouting();Console.WriteLine("PASS "+checks+" update anchor checks; shell visibility/overflow behavior still requires Explorer verification");return 0;}
+        try{Application.EnableVisualStyles();ArgumentsAndForwarding();TakeoverInstanceStateTests();Positions();AnchorPriority();AutoHiddenTaskbarAreas();ReservedPanelLimits();SettingsMenuPositions();PositionSettings();Retries();OpeningThenDeactivation();PopupRouting();Console.WriteLine("PASS "+checks+" update anchor checks; shell visibility/overflow behavior still requires Explorer verification");return 0;}
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
 }

@@ -1,7 +1,7 @@
 ﻿[CmdletBinding()]
 param(
     [string]$InstallDirectory,[string]$DataDirectory,[string]$StartupDirectory,[string]$ProgramsDirectory,
-    [switch]$PreserveStartup,[switch]$StopRunning,
+    [switch]$PreserveStartup,[switch]$StopRunning,[switch]$LaunchAfterInstall,
     # Replace only these interaction boundaries in isolated installer tests.
     [scriptblock]$CanPrompt={
         [Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost' -and
@@ -12,6 +12,10 @@ param(
     [scriptblock]$RequestExit={
         param($Executable)
         Start-Process -FilePath $Executable -ArgumentList '--exit' -WorkingDirectory (Split-Path -Parent $Executable) -WindowStyle Hidden
+    },
+    [scriptblock]$StartInstalled={
+        param($Executable)
+        Start-Process -FilePath $Executable -ArgumentList '--show-updated' -WorkingDirectory (Split-Path -Parent $Executable) -WindowStyle Normal
     },
     [ValidateRange(1,20000)][int]$StopTimeoutMilliseconds=20000
 )
@@ -70,22 +74,58 @@ if($StopRunning -and -not $PreserveStartup) {
 if($StopRunning) {
     # Use the same canonical root and executable ownership rules as the transaction.
     $stopDirectory=[IO.Path]::GetFullPath($InstallDirectory).TrimEnd([char]92)
-    if(@(Get-DeviceBatteryOwnedProcesses $stopDirectory).Count -gt 0) {
-        $null=Assert-DeviceBatteryInstallDirectory $stopDirectory $source $data
+    $runningTarget=Get-DeviceBatteryOwnedProcesses $stopDirectory
+    $portableExeToStop=$null
+    $portablePidToStop=0
+    $instanceStatePath=Join-Path $data 'running-instance.json'
+    if(Test-Path -LiteralPath $instanceStatePath -PathType Leaf) {
+        try {
+            $instanceState=Get-Content -LiteralPath $instanceStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if($instanceState -and $instanceState.schema -eq 1 -and [int]$instanceState.pid -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$instanceState.executablePath)) {
+                $candidateExe=[IO.Path]::GetFullPath([string]$instanceState.executablePath)
+                $underStopRoot=$candidateExe.StartsWith($stopDirectory+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)
+                if(-not $underStopRoot -and [IO.Path]::GetFileName($candidateExe) -ieq 'AtkMouseBattery.exe' -and (Test-Path -LiteralPath $candidateExe -PathType Leaf)) {
+                    $proc=Get-Process -Id ([int]$instanceState.pid) -ErrorAction SilentlyContinue
+                    if($proc) {
+                        $actualPath=$null
+                        try { $actualPath=$proc.MainModule.FileName } catch { $actualPath=$candidateExe }
+                        if([string]::IsNullOrWhiteSpace($actualPath) -or [IO.Path]::GetFullPath($actualPath) -ieq $candidateExe) {
+                            $portableExeToStop=$candidateExe
+                            $portablePidToStop=[int]$instanceState.pid
+                        }
+                    }
+                }
+            }
+        } catch {
+            $portableExeToStop=$null
+            $portablePidToStop=0
+        }
+    }
+    if(@($runningTarget).Count -gt 0 -or $portablePidToStop -gt 0) {
+        if(@($runningTarget).Count -gt 0){$null=Assert-DeviceBatteryInstallDirectory $stopDirectory $source $data}
         $cancelled="已取消。请先在托盘图标上右键选择‘退出’，再重新运行安装。"
         if(-not (& $CanPrompt)){throw $cancelled}
         try {$answer=& $ConfirmStopRunning '检测到 MyFinder 设备电量正在运行，安装需要先关闭它。是否自动关闭并继续安装？[Y/N]'}
         catch {throw $cancelled}
         if($answer -cnotmatch '^[Yy]$'){throw $cancelled}
-        $executable=Resolve-DeviceBatteryPayloadPath $stopDirectory 'outputs/AtkMouseBattery.exe'
         $clock=[Diagnostics.Stopwatch]::StartNew()
-        $null=& $RequestExit $executable
-        while(@(Get-DeviceBatteryOwnedProcesses $stopDirectory).Count -gt 0) {
+        if(@($runningTarget).Count -gt 0) {
+            $executable=Resolve-DeviceBatteryPayloadPath $stopDirectory 'outputs/AtkMouseBattery.exe'
+            $null=& $RequestExit $executable
+        }
+        if($portablePidToStop -gt 0 -and -not [string]::IsNullOrWhiteSpace($portableExeToStop)) {
+            $null=& $RequestExit $portableExeToStop
+        }
+        while(@(Get-DeviceBatteryOwnedProcesses $stopDirectory).Count -gt 0 -or ($portablePidToStop -gt 0 -and (Get-Process -Id $portablePidToStop -ErrorAction SilentlyContinue))) {
             $remaining=$StopTimeoutMilliseconds-$clock.ElapsedMilliseconds
             if($remaining -le 0){throw "程序没有在 20 秒内退出。请在任务栏托盘图标上右键选择‘退出’，然后重新运行安装。"}
             Start-Sleep -Milliseconds ([int][Math]::Min(250,$remaining))
         }
     }
 }
-Install-DeviceBattery -SourceRoot $source -InstallDirectory $InstallDirectory -DataDirectory $data `
+$installResult = Install-DeviceBattery -SourceRoot $source -InstallDirectory $InstallDirectory -DataDirectory $data `
     -StartupDirectory $StartupDirectory -ProgramsDirectory $ProgramsDirectory -PreserveStartup:$PreserveStartup
+if($LaunchAfterInstall) {
+    $null = & $StartInstalled $installResult.InstalledExecutable
+}
+$installResult

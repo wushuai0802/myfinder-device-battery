@@ -15,9 +15,9 @@ using AtkBatteryTray;
 // Entirely offline. DPAPI files and settings fixtures stay under the supplied test output.
 static class FeedbackRepliesTests {
     const string Relay="https://feedback.invalid/service";
-    const string EmptyHistoryText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里，可以在网页查看。";
-    const string BackedUpWarning="之前的反馈记录无法读取，已另存为备份。已提交的反馈仍可在网页查看。";
-    const string UnbackedWarning="之前的反馈记录无法读取，未能另存为备份。暂时无法保存本地记录。已提交的反馈仍可在网页查看。";
+    const string EmptyHistoryText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里。";
+    const string BackedUpWarning="之前的反馈记录无法读取，已另存为备份。已提交给维护者的反馈不受影响。";
+    const string UnbackedWarning="之前的反馈记录无法读取，未能另存为备份。暂时无法保存本地记录。已提交给维护者的反馈不受影响。";
     static readonly DateTime Start=new DateTime(2026,11,5,0,0,0,DateTimeKind.Utc);
     static int checks,failures;static string output;
     [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam);
@@ -434,7 +434,7 @@ static class FeedbackRepliesTests {
         string controls="a\0\u0001\r\n\t\u202aX\u202e\u2066Y\u2069\u007fb";
         Check(FeedbackText.Plain(controls)=="a\n\t\ufffdX\ufffd\ufffdY\ufffdb","control and bidi sanitising");
         record.Comments=new List<FeedbackComment> {Comment("99","automation","[link](https://evil.invalid) <script>evil</script>\0\u202e",true)};record.ReplyKey=null;
-        string display=FeedbackText.Comments(record);Check(display.Contains("自动初筛")&&display.Contains("（内容过长，已截断）")&&display.Contains("此反馈只能在网页查看")&&display.Contains("<script>")&&!display.Contains("\0")&&!display.Contains("\u202e"),"labels, fallback notice and literal plain-text rendering");
+        string display=FeedbackText.Comments(record);Check(display.Contains("自动初筛")&&display.Contains("（内容过长，已截断）")&&display.Contains("此历史反馈缺少本地回复凭证")&&display.Contains("<script>")&&!display.Contains("\0")&&!display.Contains("\u202e"),"labels, fallback notice and literal plain-text rendering");
     }
     static void NotificationRegressions(){
         var record=Record();record.Comments.Add(Comment("20"));record.ReadIds.Add("20");var data=new FeedbackData();data.Records.Add(record);
@@ -542,11 +542,11 @@ static class FeedbackRepliesTests {
             Check(Find<Label>(dialog,"FeedbackHistoryEmpty").Visible&&Find<Label>(dialog,"FeedbackHistoryEmpty").Text==EmptyHistoryText&&
                 Find<TextBox>(dialog,"FeedbackComments").Text==EmptyHistoryText,"empty history explains the browser-only boundary");
             var web=Find<Button>(dialog,"OpenFeedbackWeb");
-            Check(web.Enabled&&web.Text=="在网页查看"&&!Find<Label>(dialog,"FeedbackHistoryWarning").Visible,
-                "empty healthy history retains its web action without a recovery warning");
+            Check(!web.Visible&&!web.Enabled&&!Find<Label>(dialog,"FeedbackHistoryWarning").Visible,
+                "empty healthy history hides GitHub web entry without a recovery warning");
             web.PerformClick();
-            Check(opened=="https://github.com/wushuai0802/myfinder-device-battery/issues?q=is%3Aissue%20label%3Ain-app-feedback"&&http.Bodies.Count==0,
-                "empty history opens only the fixed project issue filter without contacting the relay");dialog.Close();
+            Check(opened==null&&http.Bodies.Count==0,
+                "hidden web entry never opens GitHub or contacts the relay");dialog.Close();
         }
     }
     static void HistoryStoreRefresh(){
@@ -572,9 +572,11 @@ static class FeedbackRepliesTests {
             Pump(delegate{return Find<TextBox>(dialog,"FeedbackComments").Text.Contains("batch 4")&&store.Find(43).Unread==0;});
             for(int i=0;i<8;i++)Application.DoEvents();
             Check(changes==before+6&&selections<=8,"a burst coalesces and acknowledges all selected replies in one additional write");
-            Find<Button>(dialog,"OpenFeedbackWeb").PerformClick();
-            Check(opened==FeedbackClient.IssueUrl(43)&&list.GetItemText(list.SelectedItem).StartsWith("#43 ·",StringComparison.Ordinal),
-                "background refresh and handle recreation preserve the selected record");
+            var webBtn=Find<Button>(dialog,"OpenFeedbackWeb");
+            Check(!webBtn.Visible&&!webBtn.Enabled,"history dialog keeps GitHub web action hidden and disabled");
+            webBtn.PerformClick();
+            Check(opened==null&&list.GetItemText(list.SelectedItem).StartsWith("#43 ·",StringComparison.Ordinal),
+                "background refresh and handle recreation preserve the selected record without opening GitHub");
             int settledChanges=changes,settledSelections=selections;
             for(int i=0;i<8;i++)Application.DoEvents();
             Check(changes==settledChanges&&selections==settledSelections&&http.Bodies.Count==0,
@@ -593,16 +595,16 @@ static class FeedbackRepliesTests {
         string path=Path.Combine(output,"feedback-settings.json");File.WriteAllText(path,"{\"SchemaVersion\":1}");Check(DeviceSettings.LoadBindings(path).CheckFeedbackReplies,"old settings default to enabled");
         var settings=new AudioBindings {CheckFeedbackReplies=false};DeviceSettings.SaveBindings(path,settings);Check(!DeviceSettings.LoadBindings(path).Clone().CheckFeedbackReplies,"disabled preference survives save/load/clone");
         var record=Record();record.Comments.Add(Comment("5","maintainer","literal https://example.invalid <b>hello</b>\u202e",true));var store=Store(record,Record(43,false));var http=new Http {Reply=delegate{return Replies(Item(42,Comment("6")),Item(43));}};string opened=null;bool confirmed=false;
-        using(var dialog=new MyFeedbackDialog(Service(store,http),Report(),false,delegate(string url){opened=url;},42,delegate(string question){confirmed=question.Contains("不会删除 GitHub");return true;})){
+        using(var dialog=new MyFeedbackDialog(Service(store,http),Report(),false,delegate(string url){opened=url;},42,delegate(string question){confirmed=question.Contains("不会撤销已提交给维护者的记录");return true;})){
             dialog.Opacity=0;dialog.Show();Application.DoEvents();var comments=Find<TextBox>(dialog,"FeedbackComments");Check(comments.ReadOnly&&comments.Multiline&&comments.GetType()==typeof(TextBox)&&comments.Text.Contains("<b>hello</b>")&&comments.Text.Contains("（内容过长，已截断）"),"history detail uses only a read-only plain TextBox");
-            Check(store.Find(42).Unread==0&&store.Unread==0,"opening marks the selected comments read");Find<Button>(dialog,"OpenFeedbackWeb").PerformClick();Check(opened==FeedbackClient.IssueUrl(42),"web URL is rebuilt from the stored number");
-            dialog.Reload(43);Check(!Find<Button>(dialog,"SupplementFeedback").Enabled&&comments.Text.Contains("此反馈只能在网页查看"),"keyless row is web-only");
+            Check(store.Find(42).Unread==0&&store.Unread==0,"opening marks the selected comments read");var webBtn=Find<Button>(dialog,"OpenFeedbackWeb");Check(!webBtn.Visible&&!webBtn.Enabled,"web button stays hidden and disabled");webBtn.PerformClick();Check(opened==null,"hidden web action never opens GitHub");
+            dialog.Reload(43);Check(!Find<Button>(dialog,"SupplementFeedback").Enabled&&comments.Text.Contains("此历史反馈缺少本地回复凭证"),"keyless row directs user to resubmit instead of GitHub web");
             Find<Button>(dialog,"DeleteFeedbackRecord").PerformClick();Check(confirmed&&store.Find(43)==null&&http.Bodies.Count==0,"local deletion explicitly confirms and never touches the relay");dialog.Close();
         }
         store=Store(Record());http=new Http {Reply=delegate{throw new WebException("timeout");}};var service=Service(store,http);
         using(var dialog=new FeedbackSupplementDialog(service,42,Report(),true)){
             dialog.Opacity=0;dialog.Show();Application.DoEvents();var input=Find<TextBox>(dialog,"SupplementDescription");var submit=Find<Button>(dialog,"SubmitSupplement");
-            Check(!submit.Enabled&&Find<CheckBox>(dialog,"IncludeDiagnostics").Checked&&Find<Label>(dialog,"SupplementNotice").Text=="补充内容会公开显示在 GitHub，请勿填写密码、账号等个人信息。","supplement default validation and public warning");
+            Check(!submit.Enabled&&Find<CheckBox>(dialog,"IncludeDiagnostics").Checked&&Find<Label>(dialog,"SupplementNotice").Text=="补充内容将发送给维护者用于排查，请勿填写密码、账号等个人信息。","supplement default validation and private relay warning");
             input.Text="1234";Check(!submit.Enabled,"too short disabled");input.Text=new string('中',2001);Check(!submit.Enabled&&Find<Label>(dialog,"SupplementRemaining").Text.Contains("超出 1"),"too long disabled");
             input.Text="valid supplement";Find<CheckBox>(dialog,"IncludeDiagnostics").Checked=false;submit.PerformClick();Pump(delegate{return Find<Label>(dialog,"SupplementStatus").Text=="正在确认，请稍后重试";});
             Check(input.ReadOnly&&!Find<CheckBox>(dialog,"IncludeDiagnostics").Enabled&&store.Find(42).Pending.Diagnostics==null,"uncertain content is frozen for exact retry");dialog.Close();
@@ -677,17 +679,18 @@ static class FeedbackRepliesTests {
                     Check(!list.HorizontalScrollbar&&list.HorizontalExtent==0,"feedback list truncates long titles with ellipsis instead of showing a horizontal scrollbar");
                     Check(list.Height==Math.Max(2,Math.Min(6,count))*list.ItemHeight,"history reserves two to six complete rows without horizontal scrollbar height at "+dpi+" DPI for "+count+" records");
                     Check(Math.Abs(list.ItemHeight-list.Font.Height*1.8)<=1,"history row spacing follows the scaled font");
-                    Check(Find<Label>(dialog,"FeedbackHistoryTitle").Text=="我的反馈"&&Find<Label>(dialog,"FeedbackHistoryNotice").Text.Contains("公开显示"),"history has a title and public supplement notice");
+                    Check(Find<Label>(dialog,"FeedbackHistoryTitle").Text=="我的反馈"&&Find<Label>(dialog,"FeedbackHistoryNotice").Text.Contains("直接送达维护者"),"history has a title and direct maintainer delivery notice");
                     Check(Find<Label>(dialog,"FeedbackHistoryEmpty").Visible==(count==0),"empty history has a visible explanation");
                     Check(close.FillFor(false,false)==dialog.Theme.Track&&delete.FillFor(false,false)==dialog.Theme.Card,"close is ordinary and local deletion is a separate text action");
                     Check(supplement.Enabled==(count>0)&&supplement.FillFor(false,false)==(count>0?dialog.Theme.Selected:dialog.Theme.Track),"only the available supplement uses primary styling");
                     var deleteBounds=delete.RectangleToScreen(delete.ClientRectangle);Check(deleteBounds.Right<=supplement.Parent.RectangleToScreen(supplement.Parent.ClientRectangle).Left,"local deletion is separated on the left");
                     int lastButtonBottom=0;
-                    foreach(string name in new[]{"CloseFeedbackHistory","RefreshFeedbackReplies","OpenFeedbackWeb","SupplementFeedback","DeleteFeedbackRecord"}){
+                    foreach(string name in new[]{"CloseFeedbackHistory","RefreshFeedbackReplies","SupplementFeedback","DeleteFeedbackRecord"}){
                         var button=Find<Button>(dialog,name);var bounds=button.RectangleToScreen(button.ClientRectangle);
                         lastButtonBottom=Math.Max(lastButtonBottom,bounds.Bottom);
                         for(Control parent=button.Parent;parent!=null;parent=parent.Parent)Check(parent.RectangleToScreen(parent.ClientRectangle).Contains(bounds),name+" stays inside its ancestors at "+dpi+" DPI");
                     }
+                    Check(!Find<Button>(dialog,"OpenFeedbackWeb").Visible,"OpenFeedbackWeb stays hidden at "+dpi+" DPI");
                     Check(delete.Parent.RectangleToScreen(delete.Parent.ClientRectangle).Bottom-lastButtonBottom<=4*scale,"button bar does not reserve unused rows: bar="+delete.Parent.Size+", preferred="+delete.Parent.GetPreferredSize(new Size(delete.Parent.Width,0))+", actions="+supplement.Parent.Size+", action preferred="+supplement.Parent.GetPreferredSize(new Size(supplement.Parent.Width,0))+", gap="+(delete.Parent.RectangleToScreen(delete.Parent.ClientRectangle).Bottom-lastButtonBottom));
                     if(count>0){
                         Check(list.GetItemText(list.Items[0])==store.Find(1).ListText,"owner drawing preserves ListText exactly");close.Focus();
@@ -719,7 +722,7 @@ static class FeedbackRepliesTests {
                         store.Change(delegate(FeedbackData data){data.Records.RemoveAll(delegate(FeedbackRecord record){return record.Number>1;});});dialog.Reload();Application.DoEvents();
                         Check(list.Height==2*list.ItemHeight,"reload shrinks the list after records are deleted");
                         dialog.ClientSize=new Size(390,580);Application.DoEvents();Check(close.Top!=supplement.Top,"actions wrap when the available width narrows");
-                        foreach(string name in new[]{"CloseFeedbackHistory","RefreshFeedbackReplies","OpenFeedbackWeb","SupplementFeedback","DeleteFeedbackRecord"}){
+                        foreach(string name in new[]{"CloseFeedbackHistory","RefreshFeedbackReplies","SupplementFeedback","DeleteFeedbackRecord"}){
                             var button=Find<Button>(dialog,name);var bounds=button.RectangleToScreen(button.ClientRectangle);
                             for(Control parent=button.Parent;parent!=null;parent=parent.Parent)Check(parent.RectangleToScreen(parent.ClientRectangle).Contains(bounds),"wrapped "+name+" stays reachable");
                         }
@@ -740,7 +743,7 @@ static class FeedbackRepliesTests {
                     foreach(var dialog in new ThemedDialog[]{history,supplement}){
                         dialog.Scale(new SizeF(scale,scale));dialog.Font=new Font("Microsoft YaHei UI",12*scale,FontStyle.Regular,GraphicsUnit.Pixel);dialog.Opacity=0;dialog.Show();Application.DoEvents();
                         Check(area.Contains(dialog.Bounds),"new dialog fits small/large work area at scale "+scale);
-                        string[] actions=dialog==history?new[]{"RefreshFeedbackReplies","OpenFeedbackWeb","SupplementFeedback","DeleteFeedbackRecord"}:new[]{"SubmitSupplement"};
+                        string[] actions=dialog==history?new[]{"RefreshFeedbackReplies","SupplementFeedback","DeleteFeedbackRecord"}:new[]{"SubmitSupplement"};
                         foreach(string name in actions){var button=Find<Button>(dialog,name);var bounds=button.RectangleToScreen(button.ClientRectangle);for(Control parent=button.Parent;parent!=null;parent=parent.Parent)Check(parent.RectangleToScreen(parent.ClientRectangle).Contains(bounds),name+" is not clipped at scale "+scale);}
                         var text=Find<TextBox>(dialog,dialog==history?"FeedbackComments":"SupplementDescription");Check(text.Height>=3*text.Font.Height,"new dialog keeps three readable text lines");
                         if(!small&&scale==1f){using(var bitmap=new Bitmap(dialog.Width,dialog.Height)){dialog.DrawToBitmap(bitmap,new Rectangle(Point.Empty,bitmap.Size));bitmap.Save(Path.Combine(output,(dialog==history?"feedback-history-":"feedback-supplement-")+(dark?"dark":"light")+".png"));}}

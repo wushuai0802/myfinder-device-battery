@@ -43,6 +43,7 @@ static class UpdateBadgeTests {
         using(var dispatch=new Control())using(var http=new PendingHttp()){
             dispatch.CreateControl();var handle=dispatch.Handle;string rendered=null;int changes=0;UpdateController controller=null;
             using(controller=new UpdateController(dispatch,delegate{rendered=controller.Status;changes++;},delegate{},http,Path.Combine(output,"completion"),Path.Combine(output,"portable.exe"),false)){
+                controller.UseCloudManifest=false;
                 controller.Check(false);Check(http.Entered.WaitOne(6000),"fake controller request starts");controller.Check(false);controller.Check(true);
                 // Hold cleanup while the UI consumes the posted result: reproduce the real cross-thread ordering.
                 lock(Field(controller,"gate")){http.ReleaseResponse.Set();Pump(delegate{return changes>=2;});Check(rendered=="正在检查更新…","result callback can precede worker cleanup");}
@@ -63,6 +64,7 @@ static class UpdateBadgeTests {
                 using(var dispatch=new Control())using(var http=new PendingHttp()){
                     dispatch.CreateControl();var handle=dispatch.Handle;string rendered=null;int changes=0,balloons=0;UpdateController controller=null;
                     using(controller=new UpdateController(dispatch,delegate{rendered=controller.Status;changes++;},delegate{balloons++;},http,directory,Path.Combine(directory,"portable.exe"),false)){
+                        controller.UseCloudManifest=false;
                         Set(controller,"started",DateTime.UtcNow.AddDays(-1));controller.Check(true);Check(http.Entered.WaitOne(6000),"automatic fake request starts");Application.DoEvents();
                         controller.Check(true);controller.Check(false);Check(http.Requests==1,"concurrent automatic/manual checks share one flight");
                         if(cancel){DeviceSettings.UseTransientConfiguration(new AudioBindings {AutoCheckUpdates=false});controller.ConfigurationChanged();}
@@ -85,6 +87,7 @@ static class UpdateBadgeTests {
             File.WriteAllText(Path.Combine(directory,"update-state.json"),UpdateJson.Text(new UpdateState {LastCheckUtc=now,CatalogNotBeforeUtc=now.AddMinutes(5),CatalogBackoffSource="server"}));
             var http=new Http();string rendered=null;UpdateController controller=null;
             using(controller=new UpdateController(dispatch,delegate{rendered=controller.Status;},delegate{},http,directory,Path.Combine(directory,"portable.exe"),false)){
+                controller.UseCloudManifest=false;
                 controller.Check(false);Pump(delegate{return rendered!=null&&rendered!="正在检查更新…";});
                 Check(rendered.Contains("剩余"),"manual gated result renders a live wait");
                 // After expiry an ordinary automatic schedule gate clears ErrorCode without another HTTP check.
@@ -150,6 +153,7 @@ static class UpdateBadgeTests {
             Pump(delegate{return !Owner.IsRefreshing;});((System.Windows.Forms.Timer)Field(Owner,"refresh")).Stop();
             Transport=new Http {Release=Release("99.0.1")};
             Updates=new UpdateController((Control)Field(Owner,"dispatch"),delegate{Call(Owner,"UpdateIcon");},delegate(string title,string text,bool update){Balloons++;},Transport,DirectoryPath,Path.Combine(DirectoryPath,"portable.exe"),false);
+            Updates.UseCloudManifest=false;
             Set(Updates,"started",DateTime.UtcNow.AddDays(-1));Set(Owner,"updates",Updates);
             Popup=new Details(Owner);Set(Owner,"details",Popup);
             Updates.Check(true);Pump(delegate{return Updates.Available&&(int)Field(Updates,"checking")==0;});

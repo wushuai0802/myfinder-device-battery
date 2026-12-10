@@ -522,8 +522,8 @@ static class UpdateTests {
         Reject(()=>UpdateNetwork.ValidateUri(new Uri("https://dl.ugnas.cc/releases/download/v1.4.2/SHA256SUMS.txt"),false),"third-party mirror host is strictly rejected by UpdateNetwork");
         Reject(()=>UpdateNetwork.ValidateUri(new Uri("https://dl.ugnas.cc/releases/download/v1.4.2/SHA256SUMS.txt"),true),"third-party mirror redirect is strictly rejected by UpdateNetwork");
 
-        // 2) Curated official cloud drive share links (UC / Quark / Baidu with extract code).
-        Check(UpdateCloudMirrors.All.Length==3,"exposes exactly 3 curated cloud drive mirrors");
+        // 2) Curated official cloud drive share links (Quark / Baidu with extract code / UC).
+        Check(UpdateCloudMirrors.All.Length==3&&UpdateCloudMirrors.All[0].Id=="quark"&&UpdateCloudMirrors.All[1].Id=="baidu"&&UpdateCloudMirrors.All[2].Id=="uc","default cloud mirror order prioritizes Quark -> Baidu -> UC");
         var uc=UpdateCloudMirrors.Find("uc");
         var quark=UpdateCloudMirrors.Find("quark");
         var baidu=UpdateCloudMirrors.Find("baidu");
@@ -553,10 +553,11 @@ static class UpdateTests {
             Check(dialog.CloudMirrorsVisible&&mirrorBtn.Enabled,"cloud mirror button becomes visible and enabled on GitHub failure");
             Check(dialog.OpenCloudMirror("uc")&&dialog.OpenCloudMirror("quark")&&dialog.OpenCloudMirror("baidu"),"all three cloud mirrors open via injected link handler");
             Check(opened.Count==3&&opened[0]==uc.Url&&opened[1]==quark.Url&&opened[2]==baidu.Url,"opened URLs match exact curated UC/Quark/Baidu links");
-            using(var menu=UpdateCloudMirrorMenu.Create(delegate(string url){opened.Add(url);})){
+            var copied=new List<string>();
+            using(var menu=UpdateCloudMirrorMenu.Create(delegate(string url){opened.Add(url);},null,delegate(string code){copied.Add(code);})){
                 Check(menu.Items.Count==3,"cloud mirror dropdown contains all 3 items");
-                menu.Items[2].PerformClick();
-                Check(opened.Count==4&&opened[3]==baidu.Url,"clicking dropdown menu item opens the exact cloud drive URL");
+                menu.Items[1].PerformClick();
+                Check(opened.Count==4&&opened[3]==baidu.Url&&copied.Count==1&&copied[0]=="w787","clicking Baidu menu item copies extract code and opens exact URL");
             }
             dialog.Downloading();
             Check(!dialog.CloudMirrorsVisible,"retrying download hides cloud mirror button cleanly");
@@ -599,6 +600,142 @@ static class UpdateTests {
         }
         Console.WriteLine("PASS FriendlyReleaseSummary: "+(passed-before)+" checks");
     }
+    static void CloudManifestV2AndUpgradeDialog(string root){
+        int before=passed;
+        Check(UpdateTrust.MirrorManifestUrl=="https://fb.ugnas.cc/update/v2/latest.json","pinned mirror manifest URL");
+        Check(UpdateTrust.MirrorManifestSigUrl=="https://fb.ugnas.cc/update/v2/latest.json.sig","pinned mirror manifest signature URL");
+        UpdateNetwork.ValidateUri(new Uri(UpdateTrust.MirrorManifestUrl),false);
+        UpdateNetwork.ValidateUri(new Uri(UpdateTrust.MirrorManifestSigUrl),false);
+        Reject(()=>UpdateNetwork.ValidateUri(new Uri(UpdateTrust.MirrorManifestUrl),true),"redirect to mirror manifest endpoint rejected");
+
+        var now=new DateTime(2026,12,10,12,0,0,DateTimeKind.Utc);
+        var manifest=new UpdateManifestV2 {
+            Schema=2,
+            AppId=UpdateTrust.AppId,
+            KeyId=UpdateTrust.PrimaryKeyId,
+            Seq=5,
+            PublishedAtUtc=now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+            ExpiresAtUtc=now.AddDays(90).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+            MinSupportedVersion="1.4.2",
+            Notice="请下载完整文件夹，勿单下单个批处理文件。",
+            Mirrors=new[]{
+                new UpdateMirrorEntry {Id="quark",Label="夸克网盘",Url="https://pan.quark.cn/s/830cd77d3acc"},
+                new UpdateMirrorEntry {Id="baidu",Label="百度网盘",Url="https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787",ExtractCode="w787"},
+                new UpdateMirrorEntry {Id="uc",Label="UC 网盘",Url="https://drive.uc.cn/s/bb1c3997ffb14?public=1"}
+            },
+            Channels=new UpdateMirrorChannels {
+                Stable=new UpdateMirrorChannel {
+                    Version="1.4.3",
+                    Highlights=new[]{"支持新设备电量和 DPI 自定义"},
+                    Notes="详细发布说明"
+                },
+                Beta=new UpdateMirrorChannel {
+                    Version="1.4.4-beta.1",
+                    Highlights=new[]{"三网盘直连分发试运行"},
+                    Notes="测试版说明"
+                }
+            }
+        };
+        byte[] jsonBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(manifest));
+        using(var rsa=new RSACryptoServiceProvider(2048))
+        using(var wrongRsa=new RSACryptoServiceProvider(2048)){
+            rsa.PersistKeyInCsp=false;wrongRsa.PersistKeyInCsp=false;
+            string pubXml=rsa.ToXmlString(false);
+            string wrongPubXml=wrongRsa.ToXmlString(false);
+            byte[] sig=rsa.SignData(jsonBytes,CryptoConfig.MapNameToOID("SHA256"));
+
+            var verified=UpdateManifestV2Validator.VerifyAndParse(jsonBytes,sig,5,pubXml,now.AddDays(1));
+            Check(verified.Seq==5&&verified.Channels.Stable.Version=="1.4.3","valid signed manifest v2 parses cleanly");
+            var releases=UpdateManifestV2Validator.ToReleases(verified);
+            Check(releases.Length==2&&releases[0].CloudMirrorOnly&&releases[0].CloudMirrors.Length==3&&releases[0].Highlights.Length==1,"ToReleases projects both stable and beta cloud-only releases");
+
+            byte[] tampered=(byte[])jsonBytes.Clone();tampered[jsonBytes.Length/2]^=0x01;
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(tampered,sig,0,pubXml,now),"tampered manifest bytes fail RSA verification");
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(jsonBytes,sig,0,wrongPubXml,now),"mismatched RSA public key rejected");
+            byte[] withBom=new byte[jsonBytes.Length+3];withBom[0]=0xEF;withBom[1]=0xBB;withBom[2]=0xBF;Buffer.BlockCopy(jsonBytes,0,withBom,3,jsonBytes.Length);
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(withBom,rsa.SignData(withBom,CryptoConfig.MapNameToOID("SHA256")),0,pubXml,now),"UTF-8 BOM rejected");
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(jsonBytes,sig,6,pubXml,now),"manifest sequence rollback rejected");
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(jsonBytes,sig,0,pubXml,now.AddDays(91)),"expired manifest rejected");
+
+            var badHost=new UpdateManifestV2 {
+                Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=6,
+                PublishedAtUtc=manifest.PublishedAtUtc,ExpiresAtUtc=manifest.ExpiresAtUtc,
+                Mirrors=new[]{new UpdateMirrorEntry {Id="evil",Label="Evil",Url="https://evil.example/pkg"}},
+                Channels=manifest.Channels
+            };
+            byte[] badHostBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(badHost));
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(badHostBytes,rsa.SignData(badHostBytes,CryptoConfig.MapNameToOID("SHA256")),0,pubXml,now),"non-allowlisted mirror host rejected");
+
+            var betaInStable=new UpdateManifestV2 {
+                Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=7,
+                PublishedAtUtc=manifest.PublishedAtUtc,ExpiresAtUtc=manifest.ExpiresAtUtc,
+                Mirrors=manifest.Mirrors,
+                Channels=new UpdateMirrorChannels {Stable=new UpdateMirrorChannel {Version="1.4.4-beta.1"}}
+            };
+            byte[] betaInStableBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(betaInStable));
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(betaInStableBytes,rsa.SignData(betaInStableBytes,CryptoConfig.MapNameToOID("SHA256")),0,pubXml,now),"prerelease version inside stable channel rejected");
+
+            // End-to-end UpdateChecker manifest v2 flow + ETag 304 + disk persistence + rollback block
+            string statePath=Path.Combine(root,"manifest-v2-state.json");
+            var http=new Http();
+            http.Reply(Encoding.UTF8.GetString(jsonBytes),200,null,-1,null,null,null,"\"mv2-seq5\"");
+            http.Bytes(sig);
+            var checker=new UpdateChecker(http,statePath,"1.4.2",now.AddHours(-1)) {
+                PreferCloudManifest=true,
+                ManifestPublicKeyOverride=pubXml,
+                UtcNowOverride=now.AddMinutes(1),
+                IncludeBeta=delegate{return false;}
+            };
+            var selected=checker.Check(false,true,now);
+            Check(selected!=null&&selected.Version=="1.4.3"&&selected.CloudMirrorOnly&&http.Requests.Count==2,"cloud manifest check fetches manifest + sig and selects stable 1.4.3");
+            Check(http.Requests[0].AbsoluteUri==UpdateTrust.MirrorManifestUrl&&http.Requests[1].AbsoluteUri==UpdateTrust.MirrorManifestSigUrl,"requests exact manifest endpoints");
+
+            var reloaded=new UpdateChecker(http,statePath,"1.4.2",now.AddHours(-1)) {
+                PreferCloudManifest=true,
+                ManifestPublicKeyOverride=pubXml,
+                UtcNowOverride=now.AddMinutes(2),
+                IncludeBeta=delegate{return false;}
+            };
+            Check(reloaded.CachedRelease!=null&&reloaded.CachedRelease.Version=="1.4.3"&&reloaded.ActiveMirrors.Length==3&&reloaded.ActiveMirrors[0].Id=="quark","reloaded checker restores cached cloud release and mirrors");
+            http.Reply("",304,null,-1,null,null,null,"\"mv2-seq5\"");
+            var cachedHit=reloaded.Check(false,true,now.AddMinutes(5));
+            Check(cachedHit!=null&&cachedHit.Version=="1.4.3"&&http.SentETags[2]=="\"mv2-seq5\"","manifest 304 reuses ETag and cached release without refetching signature");
+
+            var downgradeManifest=new UpdateManifestV2 {
+                Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=4,
+                PublishedAtUtc=manifest.PublishedAtUtc,ExpiresAtUtc=manifest.ExpiresAtUtc,
+                Mirrors=manifest.Mirrors,
+                Channels=manifest.Channels
+            };
+            byte[] downgradeBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(downgradeManifest));
+            http.Bytes(downgradeBytes);
+            http.Bytes(rsa.SignData(downgradeBytes,CryptoConfig.MapNameToOID("SHA256")));
+            reloaded.ForgetLastCheck();
+            Check(reloaded.Check(false,true,now.AddMinutes(10))==null&&reloaded.ErrorCode=="update_manifest_invalid","manifest seq downgrade after persistence is blocked cleanly");
+
+            // Cloud mirror UpdateDialog layout and mirror button clicks (with extract-code copy)
+            var opened=new List<string>();
+            var copied=new List<string>();
+            using(var dialog=new UpdateDialog(selected,true,false,null,null,null,null,false,delegate(string u){opened.Add(u);},true,delegate(string c){copied.Add(c);})){
+                Check(dialog.IsCloudMirrorMode&&dialog.CloudMirrorsVisible,"UpdateDialog enters cloudMirrorMode cleanly");
+                Check(dialog.Controls.Find("InstallLocationCard",true).Length==0&&dialog.Controls.Find("InstallUpdate",true).Length==0,"cloud mirror dialog omits auto-install location and exe upgrade controls");
+                var qBtn=dialog.Controls.Find("CloudMirrorButton_quark",true).SingleOrDefault() as Button;
+                var bBtn=dialog.Controls.Find("CloudMirrorButton_baidu",true).SingleOrDefault() as Button;
+                var uBtn=dialog.Controls.Find("CloudMirrorButton_uc",true).SingleOrDefault() as Button;
+                Check(qBtn!=null&&bBtn!=null&&uBtn!=null&&dialog.AcceptButton==qBtn,"renders Quark(primary AcceptButton), Baidu, and UC buttons");
+                dialog.Opacity=0;dialog.ShowInTaskbar=false;dialog.Show();Application.DoEvents();
+                bBtn.PerformClick();
+                Check(copied.Count==1&&copied[0]=="w787"&&opened.Count==1&&opened[0]=="https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787","clicking Baidu mirror button copies w787 and opens Baidu URL");
+                qBtn.PerformClick();
+                Check(opened.Count==2&&opened[1]=="https://pan.quark.cn/s/830cd77d3acc","clicking Quark mirror button opens Quark URL cleanly");
+                uBtn.PerformClick();
+                Check(opened.Count==3&&opened[2]=="https://drive.uc.cn/s/bb1c3997ffb14?public=1","clicking UC mirror button opens UC URL cleanly");
+                dialog.Close();
+            }
+        }
+        Console.WriteLine("PASS CloudManifestV2AndUpgradeDialog: "+(passed-before)+" checks");
+    }
+
     [STAThread] static int Main(string[] args){
         string root=Path.Combine(Path.GetFullPath(args[0]),"update-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         try {
@@ -751,6 +888,7 @@ static class UpdateTests {
             PlainReleaseNotes();
             FriendlyReleaseSummary();
             CloudDriveFallbackUiAndLinks();
+            CloudManifestV2AndUpgradeDialog(root);
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
             using(var dialog=new UpdateDialog(Release("1.3.6"),true)){

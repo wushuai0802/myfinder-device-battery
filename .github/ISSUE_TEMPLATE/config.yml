@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 软件内一键反馈（推荐 · 免 GitHub 账号）
+    url: https://fb.ugnas.cc/
+    about: 请在「MyFinder 设备电量 -> 状态与诊断 -> 反馈问题」中直接提交设备诊断或问题，可在「我的反馈」里跟踪维护者回复。

@@ -3393,6 +3393,8 @@ namespace AtkBatteryTray {
         internal ControlCenterPage CurrentPage { get { return currentPage; } }
         internal string SelectedDeviceKey { get { return selectedDeviceKey; } }
         internal Func<string, string> BrowseInstallDirectory { get; set; }
+        internal static Func<SupportDonationAssets> SupportAssetsLoaderOverride { get; set; }
+        SupportDonationAssets supportAssets;
         readonly ToolTip installTip = new ToolTip();
         string capturingHotkeySlot;
         ControlCenterButton capturingHotkeyButton;
@@ -8077,13 +8079,182 @@ namespace AtkBatteryTray {
             envCard.Controls.Add(e2);
             envCard.Controls.Add(e1);
 
+            var supportHeading = CreateSectionHeading(Localization.T("diagnostics.support.heading", "支持项目"), 16);
+            var supportCard = BuildSupportCard();
+
+            root.Controls.Add(supportCard);
+            root.Controls.Add(supportHeading);
             root.Controls.Add(envCard);
             root.Controls.Add(envHeading);
             root.Controls.Add(card);
-            root.Controls.SetChildIndex(envCard, 0);
-            root.Controls.SetChildIndex(envHeading, 1);
-            root.Controls.SetChildIndex(card, 2);
+            root.Controls.SetChildIndex(supportCard, 0);
+            root.Controls.SetChildIndex(supportHeading, 1);
+            root.Controls.SetChildIndex(envCard, 2);
+            root.Controls.SetChildIndex(envHeading, 3);
+            root.Controls.SetChildIndex(card, 4);
             return root;
+        }
+
+        Control BuildSupportCard() {
+            if (supportAssets != null) {
+                supportAssets.Dispose();
+                supportAssets = null;
+            }
+            supportAssets = SupportAssetsLoaderOverride != null
+                ? SupportAssetsLoaderOverride()
+                : SupportDonationAssets.LoadEmbedded();
+            var cfg = supportAssets != null && supportAssets.Config != null
+                ? supportAssets.Config
+                : new SupportDonationConfig {
+                    Schema = 1,
+                    Title = SupportDonationAssets.DefaultTitle,
+                    Description = SupportDonationAssets.DefaultDescription,
+                    WeChatLabel = SupportDonationAssets.DefaultWeChatLabel,
+                    AlipayLabel = SupportDonationAssets.DefaultAlipayLabel
+                };
+
+            var supportCard = CreateCard(new Padding(S(16), S(14), S(16), S(14)));
+            supportCard.Name = "SupportDonationCard";
+            supportCard.Dock = DockStyle.Top;
+            supportCard.AutoSize = true;
+            supportCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+
+            var inner = new TableLayoutPanel {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                RowCount = 0,
+                BackColor = Color.Transparent,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            inner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+            var titleLbl = new Label {
+                Name = "SupportDonationTitle",
+                Text = String.IsNullOrWhiteSpace(cfg.Title) ? SupportDonationAssets.DefaultTitle : cfg.Title,
+                Font = boldFont,
+                ForeColor = palette.Foreground,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, S(4))
+            };
+            inner.RowCount++;
+            inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            inner.Controls.Add(titleLbl, 0, inner.RowCount - 1);
+
+            var descLbl = new Label {
+                Name = "SupportDonationDesc",
+                Text = String.IsNullOrWhiteSpace(cfg.Description) ? SupportDonationAssets.DefaultDescription : cfg.Description,
+                Font = subFont,
+                ForeColor = palette.Muted,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                MaximumSize = new Size(S(680), 0),
+                Margin = new Padding(0, 0, 0, S(10))
+            };
+            inner.RowCount++;
+            inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            inner.Controls.Add(descLbl, 0, inner.RowCount - 1);
+
+            if (supportAssets != null && supportAssets.IsConfigured) {
+                var payeeLbl = new Label {
+                    Name = "SupportDonationPayeeHint",
+                    Text = cfg.PayeeHint,
+                    Font = subBoldFont,
+                    ForeColor = palette.Foreground,
+                    BackColor = Color.Transparent,
+                    AutoSize = true,
+                    MaximumSize = new Size(S(680), 0),
+                    Margin = new Padding(0, 0, 0, S(10))
+                };
+                inner.RowCount++;
+                inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                inner.Controls.Add(payeeLbl, 0, inner.RowCount - 1);
+
+                var qrRow = new FlowLayoutPanel {
+                    Name = "SupportQrRow",
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = true,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    BackColor = Color.Transparent,
+                    Margin = Padding.Empty,
+                    Padding = Padding.Empty
+                };
+                if (supportAssets.WeChatQr != null) {
+                    qrRow.Controls.Add(CreateSupportQrTile("SupportWeChatQrBox", String.IsNullOrWhiteSpace(cfg.WeChatLabel) ? SupportDonationAssets.DefaultWeChatLabel : cfg.WeChatLabel, supportAssets.WeChatQr));
+                }
+                if (supportAssets.AlipayQr != null) {
+                    qrRow.Controls.Add(CreateSupportQrTile("SupportAlipayQrBox", String.IsNullOrWhiteSpace(cfg.AlipayLabel) ? SupportDonationAssets.DefaultAlipayLabel : cfg.AlipayLabel, supportAssets.AlipayQr));
+                }
+                inner.RowCount++;
+                inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                inner.Controls.Add(qrRow, 0, inner.RowCount - 1);
+            } else {
+                var pendingLbl = new Label {
+                    Name = "SupportDonationPending",
+                    Text = "赞赏二维码暂未配置（维护者放入收款码并重新构建后将在此显示）",
+                    Font = subFont,
+                    ForeColor = palette.Muted,
+                    BackColor = Color.Transparent,
+                    AutoSize = true,
+                    MaximumSize = new Size(S(680), 0),
+                    Margin = Padding.Empty
+                };
+                inner.RowCount++;
+                inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                inner.Controls.Add(pendingLbl, 0, inner.RowCount - 1);
+            }
+
+            supportCard.Controls.Add(inner);
+            return supportCard;
+        }
+
+        Control CreateSupportQrTile(string boxName, string labelText, Image qrImage) {
+            var tile = new TableLayoutPanel {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                RowCount = 2,
+                BackColor = Color.Transparent,
+                Margin = new Padding(0, 0, S(20), S(4)),
+                Padding = Padding.Empty
+            };
+            tile.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            tile.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            tile.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var whiteWrap = new Panel {
+                BackColor = Color.White,
+                Padding = new Padding(S(8)),
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Margin = Padding.Empty
+            };
+            var box = new PictureBox {
+                Name = boxName,
+                Image = qrImage,
+                Size = new Size(S(160), S(160)),
+                SizeMode = PictureBoxSizeMode.Zoom,
+                BackColor = Color.White,
+                Margin = Padding.Empty
+            };
+            whiteWrap.Controls.Add(box);
+
+            var caption = new Label {
+                Text = labelText,
+                Font = subBoldFont,
+                ForeColor = palette.Foreground,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Anchor = AnchorStyles.None,
+                Margin = new Padding(0, S(6), 0, 0)
+            };
+            tile.Controls.Add(whiteWrap, 0, 0);
+            tile.Controls.Add(caption, 0, 1);
+            return tile;
         }
 
         // ==================== PAGE 6: SETTINGS ====================
@@ -8652,6 +8823,9 @@ namespace AtkBatteryTray {
                             SafeDiagnostic.Transition("updates", "cc_cloud_mirror_open_failed:" + ex.GetType().Name);
                             ShowNotice("无法打开网盘链接，请稍后再试。");
                         }
+                    }, owner.UpdateCloudMirrorsList, delegate(string code) {
+                        UpdateCloudMirrorMenu.CopyExtractCodeSafely(code);
+                        ShowNotice("已复制百度网盘提取码（" + code + "），正在打开网盘…");
                     });
                 }, false, false);
                 cloudMirrorBtn.Name = "CloudMirrorDownloadButton";
@@ -8669,7 +8843,7 @@ namespace AtkBatteryTray {
             autoUpdate.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoCheckUpdates = autoUpdate.Checked; }); };
             extRows.Add(CreateSettingRow(
                 Localization.T("settings.update.auto_title", "自动检查更新"),
-                Localization.T("settings.update.auto_desc", "定期检查 GitHub 签名版本更新"),
+                Localization.T("settings.update.auto_desc", "定期检查签名版本清单（通过夸克 / 百度 / UC 网盘直连下载）"),
                 autoUpdate, true));
 
             var badgeToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.ShowUpdateBadge };
@@ -8693,8 +8867,12 @@ namespace AtkBatteryTray {
             string installSubtitle = hasPendingMigration
                 ? "下次自动更新迁移至：" + pendingInstallDir + "（当前：" + currentInstallDir + "）"
                 : stableInstall
-                    ? "当前：" + currentInstallDir + "（自动更新默认沿用此目录）"
-                    : "当前：" + currentInstallDir + "（绿色模式 · 自动更新将打开发布页）";
+                    ? (owner.UseCloudMirrorUpdates
+                        ? "当前：" + currentInstallDir + "（更新请下载网盘完整文件夹并运行「一键安装自启.bat」覆盖）"
+                        : "当前：" + currentInstallDir + "（自动更新默认沿用此目录）")
+                    : (owner.UseCloudMirrorUpdates
+                        ? "当前：" + currentInstallDir + "（绿色模式 · 更新请从网盘下载新版文件夹使用或安装）"
+                        : "当前：" + currentInstallDir + "（绿色模式 · 自动更新将打开发布页）");
             var installBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
             var openDirBtn = CreateActionButton(Localization.T("settings.install.open_btn", "打开目录"), delegate {
                 try {
@@ -9020,6 +9198,7 @@ namespace AtkBatteryTray {
                 deferredRefreshTimer.Stop();
                 deferredRefreshTimer.Dispose();
                 installTip.Dispose();
+                if (supportAssets != null) { supportAssets.Dispose(); supportAssets = null; }
                 if (titleFont != null) titleFont.Dispose();
                 if (headingFont != null) headingFont.Dispose();
                 if (bodyFont != null) bodyFont.Dispose();

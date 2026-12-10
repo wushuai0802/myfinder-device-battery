@@ -521,6 +521,7 @@ function Install-DeviceBattery {
             New-Item -ItemType Directory -Path (Split-Path -Parent $item.Destination) -Force | Out-Null
             Copy-Item -LiteralPath (Resolve-DeviceBatteryPayloadPath $stage $item.Relative) -Destination $item.Destination -Force -ErrorAction Stop
             if((Get-DeviceBatteryFileHash $item.Destination) -ine $item.Entry.sha256){throw ('Copy verification failed: '+$item.Relative)}
+            if(Get-Command Unblock-File -ErrorAction SilentlyContinue){try{Unblock-File -LiteralPath $item.Destination -ErrorAction SilentlyContinue}catch{}}
         }
         foreach($path in $obsolete){Add-DeviceBatteryUndo $undo $path $temporary;Remove-Item -LiteralPath $path -Force -ErrorAction Stop}
         $installed=[ordered]@{AppId=$script:DeviceBatteryAppId;Schema=2;Version=$package.version;ConfigSchema=$package.configSchema;EngineSchema=$package.engineSchema;

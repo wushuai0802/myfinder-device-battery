@@ -372,6 +372,43 @@ namespace InstallerTests {
     $disabledOut=& (Join-Path $disabledPkg 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -CanPrompt {$false}
     $disabledResult=@($disabledOut | Where-Object { $_ -is [pscustomobject] -and $_.PSObject.Properties['InstalledExecutable'] })[0]
     Assert ($null -ne $disabledResult -and $disabledResult.InstalledExecutable -ieq $firstInstall.InstalledExecutable) 'interactive reinstall with disabled Windows startup auto-preserves startup and upgrades cleanly'
+
+    # 1) -LaunchAfterInstall invokes the configured post-install launcher cleanly without corrupting the pipeline return object.
+    $launched=@{Calls=0;Exe=''}
+    $null=New-DeviceBatteryPackageManifest $source
+    $launchResult=& (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -LaunchAfterInstall -CanPrompt {$false} -StartInstalled ({ param($exe) $launched.Calls++; $launched.Exe=$exe }.GetNewClosure())
+    Assert ($launched.Calls -eq 1 -and ($launched.Exe -ieq $firstInstall.InstalledExecutable) -and ($launchResult.InstalledExecutable -ieq $firstInstall.InstalledExecutable)) '-LaunchAfterInstall starts the newly installed executable cleanly'
+
+    # 2) Verified installation clears Zone.Identifier Mark-of-the-Web on copied files.
+    $unblockSrc=Join-Path $promptRoot 'unblock-src'
+    $unblockTarget=Join-Path $promptRoot 'unblock-target'
+    $unblockData=Join-Path $promptRoot 'unblock-data'
+    $unblockStartup=Join-Path $promptRoot 'unblock-startup'
+    $unblockPrograms=Join-Path $promptRoot 'unblock-programs'
+    Copy-Item -LiteralPath $source -Destination $unblockSrc -Recurse
+    Set-Content -LiteralPath (Join-Path $unblockSrc 'engine\providers\base.py') -Stream 'Zone.Identifier' -Value "[ZoneTransfer]`r`nZoneId=3"
+    $null=New-DeviceBatteryPackageManifest $unblockSrc
+    Install-DeviceBattery -SourceRoot $unblockSrc -InstallDirectory $unblockTarget -DataDirectory $unblockData -StartupDirectory $unblockStartup -ProgramsDirectory $unblockPrograms | Out-Null
+    $remainingZone=Get-Content -LiteralPath (Join-Path $unblockTarget 'engine\providers\base.py') -Stream 'Zone.Identifier' -ErrorAction SilentlyContinue
+    Assert ($null -eq $remainingZone) 'Install-DeviceBattery clears NTFS Zone.Identifier Mark-of-the-Web on verified installed files'
+
+    # 3) -StopRunning also stops a running portable AtkMouseBattery.exe recorded in running-instance.json outside InstallDirectory.
+    $portableHostDir=Join-Path $promptRoot 'portable-running'
+    New-Item -ItemType Directory -Path (Join-Path $portableHostDir 'outputs') -Force | Out-Null
+    $portableExe=Join-Path $portableHostDir 'outputs\AtkMouseBattery.exe'
+    Copy-Item -LiteralPath (Join-Path $source 'outputs\AtkMouseBattery.exe') -Destination $portableExe
+    $portableProc=Start-Process -FilePath $portableExe -PassThru
+    try {
+        $instanceJson=[ordered]@{schema=1;pid=$portableProc.Id;executablePath=$portableExe;version='1.4.2';startedAtUtc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json
+        [IO.File]::WriteAllText((Join-Path $promptData 'running-instance.json'),$instanceJson,(New-Object Text.UTF8Encoding($false)))
+        $portableStop=@{Prompts=0;Exits=0;LastExe=''}
+        & (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -CanPrompt {$true} -ConfirmStopRunning ({param($m) $portableStop.Prompts++; return 'Y'}.GetNewClosure()) -RequestExit ({param($exe) $portableStop.Exits++; $portableStop.LastExe=$exe; try{if(-not $portableProc.HasExited){$portableProc.Kill()}}catch{}}.GetNewClosure()) | Out-Null
+        Assert ($portableStop.Prompts -eq 1 -and $portableStop.Exits -eq 1 -and ($portableStop.LastExe -ieq $portableExe)) 'Install-Startup -StopRunning detects and stops a portable instance tracked in running-instance.json'
+    } finally {
+        Remove-Item -LiteralPath (Join-Path $promptData 'running-instance.json') -Force -ErrorAction SilentlyContinue
+        try { if($portableProc -and -not $portableProc.HasExited){$portableProc.Kill()} } catch {}
+        if($portableProc){$portableProc.Dispose()}
+    }
     Assert-Rejected {Assert-DeviceBatteryInstallDirectory $source $source $data} 'unowned source is never an install target'
     Assert-Rejected {Resolve-DeviceBatteryPayloadPath $target '../outside.txt'} 'traversal paths are rejected'
     Assert-Rejected {Resolve-DeviceBatteryPayloadPath $target 'engine\..\outside.txt'} 'alternate separators are rejected'

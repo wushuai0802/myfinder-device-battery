@@ -1,8 +1,10 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.Serialization;
 using System.Windows.Forms;
 using AtkBattery;
 
@@ -10,13 +12,102 @@ namespace AtkBatteryTray {
     internal enum PanelOpenRequest {None,Launcher,Updated}
     internal static class PanelStartup {
         internal const string UpdatedSignalName="Local\\MyFinderDeviceBattery.ShowUpdatedPanel";
+        static PanelOpenRequest TryParseArgs(string[] args,out bool takeover) {
+            takeover=false;
+            if(args==null||args.Length==0)return PanelOpenRequest.None;
+            PanelOpenRequest request=PanelOpenRequest.None;
+            for(int i=0;i<args.Length;i++){
+                string arg=args[i];
+                if(arg=="--show"){
+                    if(request!=PanelOpenRequest.None){takeover=false;return PanelOpenRequest.None;}
+                    request=PanelOpenRequest.Launcher;
+                }else if(arg=="--show-updated"){
+                    if(request!=PanelOpenRequest.None){takeover=false;return PanelOpenRequest.None;}
+                    request=PanelOpenRequest.Updated;
+                }else if(arg=="--takeover"){
+                    if(takeover){takeover=false;return PanelOpenRequest.None;}
+                    takeover=true;
+                }else{
+                    takeover=false;
+                    return PanelOpenRequest.None;
+                }
+            }
+            return request;
+        }
         internal static PanelOpenRequest Parse(string[] args) {
-            if(args.Length!=1)return PanelOpenRequest.None;
-            return args[0]=="--show"?PanelOpenRequest.Launcher:args[0]=="--show-updated"?PanelOpenRequest.Updated:PanelOpenRequest.None;
+            bool unused;
+            return TryParseArgs(args,out unused);
+        }
+        internal static bool HasTakeover(string[] args) {
+            bool takeover;
+            TryParseArgs(args,out takeover);
+            return takeover;
         }
         internal static void Forward(PanelOpenRequest request,ShowPanelSignal launcher,ShowPanelSignal updated) {
             if(request==PanelOpenRequest.Launcher)launcher.Request();
             else if(request==PanelOpenRequest.Updated)updated.Request();
+        }
+    }
+    [DataContract] internal sealed class RunningInstanceState {
+        internal const string FileName="running-instance.json";
+        [DataMember(Name="schema")] public int Schema {get;set;}
+        [DataMember(Name="pid")] public int Pid {get;set;}
+        [DataMember(Name="executablePath")] public string ExecutablePath {get;set;}
+        [DataMember(Name="version")] public string Version {get;set;}
+        [DataMember(Name="startedAtUtc")] public string StartedAtUtc {get;set;}
+        internal static string PathFor(string dataDirectory){return Path.Combine(dataDirectory,FileName);}
+        static string NormalizePath(string path){
+            if(String.IsNullOrWhiteSpace(path))return "";
+            try{return Path.GetFullPath(path.Trim()).TrimEnd('\\','/');}
+            catch(Exception ex){SafeDiagnostic.Transition("startup","instance_path_normalize_failed:"+ex.GetType().Name);return "";}
+        }
+        internal static void Save(string dataDirectory,int pid,string executablePath,string version){
+            if(String.IsNullOrWhiteSpace(dataDirectory)||pid<=0)return;
+            try{
+                string path=PathFor(dataDirectory);
+                UpdatePaths.NoLinks(path);
+                var payload=new RunningInstanceState {
+                    Schema=1,
+                    Pid=pid,
+                    ExecutablePath=NormalizePath(executablePath),
+                    Version=(version??"").Trim(),
+                    StartedAtUtc=DateTime.UtcNow.ToString("o")
+                };
+                AtomicText.Write(path,UpdateJson.Text(payload));
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("startup","instance_state_save_failed:"+ex.GetType().Name);
+            }
+        }
+        internal static RunningInstanceState TryLoad(string dataDirectory){
+            if(String.IsNullOrWhiteSpace(dataDirectory))return null;
+            try{
+                string path=PathFor(dataDirectory);
+                if(!File.Exists(path))return null;
+                var state=UpdateJson.ReadFile<RunningInstanceState>(path,16384);
+                if(state==null||state.Schema!=1||state.Pid<=0)return null;
+                return state;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("startup","instance_state_load_failed:"+ex.GetType().Name);
+                return null;
+            }
+        }
+        internal static void TryDelete(string dataDirectory,int pid){
+            if(String.IsNullOrWhiteSpace(dataDirectory)||pid<=0)return;
+            try{
+                string path=PathFor(dataDirectory);
+                if(!File.Exists(path))return;
+                var current=TryLoad(dataDirectory);
+                if(current==null||current.Pid==pid)File.Delete(path);
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("startup","instance_state_delete_failed:"+ex.GetType().Name);
+            }
+        }
+        internal static bool NeedsTakeover(RunningInstanceState running,string currentExecutablePath,string currentVersion){
+            if(running==null)return true;
+            string runningExe=NormalizePath(running.ExecutablePath);
+            string currentExe=NormalizePath(currentExecutablePath);
+            if(String.IsNullOrEmpty(runningExe)||String.IsNullOrEmpty(currentExe)||!String.Equals(runningExe,currentExe,StringComparison.OrdinalIgnoreCase))return true;
+            return !String.Equals((running.Version??"").Trim(),(currentVersion??"").Trim(),StringComparison.OrdinalIgnoreCase);
         }
     }
     // Matches ABE_LEFT/TOP/RIGHT/BOTTOM in APPBARDATA.

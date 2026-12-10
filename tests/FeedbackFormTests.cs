@@ -53,7 +53,7 @@ static class FeedbackFormTests {
         Check(FeedbackRelay.Endpoint(FeedbackRelay.Url).AbsoluteUri==FeedbackRelay.Url+"/feedback","shipped relay builds the feedback endpoint");
         var http=new FakeHttp();using(var form=Form(http,null)){
             Show(form);var submit=Find<Button>(form,"SubmitFeedback");
-            Check(submit.Text=="提交"&&Find<Label>(form,"FeedbackNotice").Text.Contains("公开显示在 GitHub"),"default form offers in-app submission with the public issue notice");
+            Check(submit.Text=="提交"&&Find<Label>(form,"FeedbackNotice").Text.Contains("加密中继"),"default form offers in-app submission with private relay notice");
             submit.PerformClick();Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==Submitted;});
             Check(http.Calls==1&&http.Uri.AbsoluteUri==FeedbackRelay.Url+"/feedback","default form sends once to the shipped primary endpoint when healthy");form.Close();
         }
@@ -261,7 +261,7 @@ static class FeedbackFormTests {
             Show(form);Find<CheckBox>(form,"IncludeDiagnostics").Checked=false;Find<Button>(form,"SubmitFeedback").PerformClick();Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==Submitted;});
             Check(UpdateJson.Read<Dictionary<string,object>>(http.Body,true)["diagnostics"]==null,"unchecked diagnostics are null in the actual POST body");
             Check(opened==null&&!Find<TextBox>(form,"Description").Enabled&&Find<Button>(form,"SubmitFeedback").Text=="关闭","success state shows the number without opening automatically");
-            Find<Button>(form,"ViewIssue").PerformClick();Check(opened==Issue,"only the exact validated issue is opened");Check(session.NeedsConfirmation,"successful submission remembered in this process");Find<Button>(form,"SubmitFeedback").PerformClick();Check(form.IsDisposed||!form.Visible,"success submit button closes");
+            var viewBtn=Find<Button>(form,"ViewIssue");Check(!viewBtn.Visible&&!viewBtn.Enabled,"ViewIssue remains hidden and disabled after submission");viewBtn.PerformClick();Check(opened==null,"ViewIssue click never opens public GitHub issues");Check(session.NeedsConfirmation,"successful submission remembered in this process");Find<Button>(form,"SubmitFeedback").PerformClick();Check(form.IsDisposed||!form.Visible,"success submit button closes");
         }
         bool allow=false;int confirmations=0;http=new FakeHttp();using(var form=Form(http,Relay,null,null,session,delegate(string question){confirmations++;Check(question=="刚刚已提交过一次，确定还要再提交吗？","exact repeat question");return allow;})){
             Show(form);Find<Button>(form,"SubmitFeedback").PerformClick();Check(http.Calls==0&&confirmations==1,"declining repeat leaves request unsent");allow=true;
@@ -319,8 +319,8 @@ static class FeedbackFormTests {
                                 if(succeeded&&list.Items.Count!=2)return;
                                 Check(mine.Enabled&&mine.Text==(succeeded?"查看我的反馈":"我的反馈"),
                                     state+": history entry has the expected enabled state and copy");
-                                Check(Find<Button>(form,"ViewIssue").Visible==succeeded,
-                                    state+": successful submission retains its browser entry");
+                                Check(!Find<Button>(form,"ViewIssue").Visible&&!Find<Button>(form,"ViewIssue").Enabled,
+                                    state+": ViewIssue remains hidden and disabled even after submission");
                                 if(succeeded){
                                     Check(store.Find(42)!=null&&list.Items.Count==2,
                                         "an already-open history window refreshes after actual fake-transport submission");
@@ -339,9 +339,10 @@ static class FeedbackFormTests {
                     form.OpenRequestedHistory();
                     Check(navigations==1&&selected==(succeeded?42L:0L),
                         state+": dismissal opens history with the receipt number only after success");
-                    Find<Button>(history,"OpenFeedbackWeb").PerformClick();
-                    Check(opened==FeedbackClient.IssueUrl(succeeded?42:43),
-                        state+": history navigation selects the requested real record");
+                    var webBtn=Find<Button>(history,"OpenFeedbackWeb");
+                    Check(!webBtn.Visible&&!webBtn.Enabled,state+": history hides GitHub web entry");
+                    webBtn.PerformClick();
+                    Check(opened==null,state+": hidden web button never opens GitHub issues");
                     form.OpenRequestedHistory();Check(navigations==1,"a deferred history request is consumed once");
                 }
                 history.Close();owner.Close();

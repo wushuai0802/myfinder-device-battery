@@ -10,8 +10,7 @@ using AtkBattery;
 namespace AtkBatteryTray {
     internal sealed class MyFeedbackDialog:ThemedDialog {
         readonly FeedbackReplies replies;readonly FeedbackReport report;readonly Action<string> open;readonly Func<string,bool> confirm;
-        const string EmptyText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里，可以在网页查看。";
-        const string IssuesUrl="https://github.com/wushuai0802/myfinder-device-battery/issues?q=is%3Aissue%20label%3Ain-app-feedback";
+        const string EmptyText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里。";
         readonly RecordList records;readonly TextBox comments=new TextBox();readonly Label status,emptyRecords,warning;readonly ThemedSection listCard;
         readonly ToolTip recordTip=new ToolTip();
         readonly ThemedButton refresh,web,supplement,delete;CancellationTokenSource pending;bool busy,loading;
@@ -23,7 +22,7 @@ namespace AtkBatteryTray {
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             for(int i=0;i<7;i++)layout.RowStyles.Add(new RowStyle(i==4?SizeType.Percent:SizeType.AutoSize,i==4?100:0));
             var title=Caption("我的反馈",true);title.Name="FeedbackHistoryTitle";title.Dock=DockStyle.Fill;layout.Controls.Add(title,0,0);
-            var notice=Caption("在程序里提交的反馈和维护者回复，补充资料会公开显示在对应 issue 里。",false,true);
+            var notice=Caption("在程序里提交的反馈和维护者回复均在此查看，补充资料将直接送达维护者。",false,true);
             notice.Name="FeedbackHistoryNotice";notice.Dock=DockStyle.Fill;notice.Margin=new Padding(0,0,0,12);layout.Controls.Add(notice,0,1);
             warning=Caption(replies.Store.LoadWarning);warning.Name="FeedbackHistoryWarning";warning.Dock=DockStyle.Fill;
             warning.Margin=new Padding(0,0,0,12);warning.Visible=warning.Text.Length>0;layout.Controls.Add(warning,0,2);
@@ -39,7 +38,7 @@ namespace AtkBatteryTray {
             status=Caption("",false,true);status.Name="FeedbackHistoryStatus";status.Dock=DockStyle.Fill;layout.Controls.Add(status,0,5);
             var buttons=new FlowLayoutPanel {WrapContents=true,FlowDirection=FlowDirection.RightToLeft,Margin=Padding.Empty};
             var close=Button("CloseFeedbackHistory","关闭",delegate{Close();});close.DialogResult=DialogResult.Cancel;
-            refresh=Button("RefreshFeedbackReplies","刷新",RefreshReplies);web=Button("OpenFeedbackWeb","在网页查看",OpenWeb);
+            refresh=Button("RefreshFeedbackReplies","刷新",RefreshReplies);web=Button("OpenFeedbackWeb","在网页查看",OpenWeb);web.Visible=false;web.Enabled=false;
             supplement=Button("SupplementFeedback","补充资料",Supplement,ThemedButtonKind.Primary);delete=Button("DeleteFeedbackRecord","删除本地记录",Delete,ThemedButtonKind.Text);
             delete.Margin=new Padding(0,0,16,0);buttons.Controls.AddRange(new Control[]{close,refresh,web,supplement});
             var buttonBar=new HistoryButtonBar(delete,buttons) {Dock=DockStyle.Fill,Margin=Padding.Empty};layout.Controls.Add(buttonBar,0,6);Controls.Add(layout);CancelButton=close;
@@ -194,9 +193,9 @@ namespace AtkBatteryTray {
             }catch(Exception){status.Text="未能保存已读状态，请稍后重试。";}
             Buttons();
         }
-        void Buttons(){var record=Selected;refresh.Enabled=!busy&&records.Items.Count>0;web.Enabled=true;delete.Enabled=!busy&&record!=null;supplement.Enabled=!busy&&record!=null&&record.MaySupplement;}
-        void OpenWeb(){var record=Selected;try{open(record==null?IssuesUrl:FeedbackClient.IssueUrl(record.Number));}catch(Exception){status.Text="无法打开浏览器，请稍后重试。";}}
-        void Delete(){var record=Selected;if(record==null||busy||!confirm("仅删除此电脑上的反馈记录和补充凭证，不会删除 GitHub 上的 issue。确定删除吗？"))return;
+        void Buttons(){var record=Selected;refresh.Enabled=!busy&&records.Items.Count>0;web.Enabled=false;web.Visible=false;delete.Enabled=!busy&&record!=null;supplement.Enabled=!busy&&record!=null&&record.MaySupplement;}
+        void OpenWeb(){return;}
+        void Delete(){var record=Selected;if(record==null||busy||!confirm("仅删除此电脑上的反馈记录和补充凭证，不会撤销已提交给维护者的记录。确定删除吗？"))return;
             try{replies.Store.Delete(record.Number);status.Text="本地记录已删除。";Reload();}catch(Exception){status.Text="无法删除本地记录，请稍后重试。";}
         }
         void Supplement(){var record=Selected;if(record==null||!record.MaySupplement||busy)return;using(var dialog=new FeedbackSupplementDialog(replies,record.Number,report,Theme.Dark))dialog.ShowDialog(this);Reload(record.Number);}
@@ -262,7 +261,7 @@ namespace AtkBatteryTray {
                 string err;
                 imageStrip.TryAddFiles(files,out err);
             };
-            var warning=Caption("补充内容会公开显示在 GitHub，请勿填写密码、账号等个人信息。",false,true);warning.Name="SupplementNotice";warning.Dock=DockStyle.Fill;layout.Controls.Add(warning,0,3);
+            var warning=Caption("补充内容将发送给维护者用于排查，请勿填写密码、账号等个人信息。",false,true);warning.Name="SupplementNotice";warning.Dock=DockStyle.Fill;layout.Controls.Add(warning,0,3);
             status=Caption("",false,true);status.Name="SupplementStatus";status.Dock=DockStyle.Fill;layout.Controls.Add(status,0,4);
             var buttons=new FlowLayoutPanel {Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,FlowDirection=FlowDirection.RightToLeft,Margin=Padding.Empty};
             submit=new ThemedButton(Theme,ThemedButtonKind.Primary) {Name="SubmitSupplement",Text="提交",AutoSize=true};submit.Click+=delegate{Submit();};

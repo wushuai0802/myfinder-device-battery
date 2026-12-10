@@ -330,6 +330,9 @@ static class ControlCenterTests {
             var srcBtn = form.Controls.Find("DiagnosticsSourceButton", true);
             Check(exportRow.Length == 1 && exportBtnArr.Length == 1, "Diagnostics page exposes Export Adaptation Evidence row and button");
             Check(envRow.Length == 1 && licRow.Length == 1 && srcBtn.Length == 1, "Diagnostics page exposes runtime environment and AGPL license/source rows");
+            var supportCard = form.Controls.Find("SupportDonationCard", true);
+            var supportPending = form.Controls.Find("SupportDonationPending", true);
+            Check(supportCard.Length == 1 && supportPending.Length == 1 && form.Controls.Find("SupportWeChatQrBox", true).Length == 0, "Diagnostics page exposes SupportDonationCard in safe unconfigured state without QR images");
 
             // Reject invalid target inside DataDirectory safely without leaving busy flag stuck
             form.ChooseAdaptationExportPath = delegate { return Path.Combine(DeviceSettings.DataDirectory, "blocked.txt"); };
@@ -1972,22 +1975,34 @@ static class ControlCenterTests {
             restorePref.HideTrayIcon = false;
             f.Owner.SavePreferences(restorePref);
 
-            // 10. Settings page shows CloudMirrorDownloadButton only when GitHub update check fails
+            // 10. Settings page shows CloudMirrorDownloadButton permanently in cloud-manifest mode, and toggles cleanly when legacy GitHub mode is used
             form.SelectPage(ControlCenterPage.Settings);
             Application.DoEvents();
-            Check(FindByName(form, "CloudMirrorDownloadButton") == null, "Settings page hides cloud mirror button when GitHub update status is healthy");
             var updatesField = typeof(TrayContext).GetField("updates", BindingFlags.Instance | BindingFlags.NonPublic);
             var prevUpdates = updatesField.GetValue(f.Owner);
             using (var dispatchHost = new Control())
-            using (var failedCtrl = new UpdateController(dispatchHost, delegate { }, delegate(string t, string m, bool b) { }, null, Path.Combine(output, "cc-cloud-mirror-data"), null, false)) {
+            using (var legacyCtrl = new UpdateController(dispatchHost, delegate { }, delegate(string t, string m, bool b) { }, null, Path.Combine(output, "cc-cloud-mirror-data"), null, false)) {
                 try {
-                    typeof(UpdateController).GetField("status", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(failedCtrl, "连接 GitHub 失败，可手动重试");
-                    updatesField.SetValue(f.Owner, failedCtrl);
+                    updatesField.SetValue(f.Owner, legacyCtrl);
+                    form.SelectPage(ControlCenterPage.Devices);
+                    form.SelectPage(ControlCenterPage.Settings);
+                    Application.DoEvents();
+                    var defaultCloudBtn = FindByName(form, "CloudMirrorDownloadButton");
+                    Check(defaultCloudBtn != null && defaultCloudBtn.Enabled, "Settings page always offers CloudMirrorDownloadButton in cloud-manifest mode");
+
+                    legacyCtrl.UseCloudManifest = false;
+                    updatesField.SetValue(f.Owner, legacyCtrl);
+                    form.SelectPage(ControlCenterPage.Devices);
+                    form.SelectPage(ControlCenterPage.Settings);
+                    Application.DoEvents();
+                    Check(FindByName(form, "CloudMirrorDownloadButton") == null, "Settings page hides cloud mirror button in legacy GitHub mode when healthy");
+
+                    typeof(UpdateController).GetField("status", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(legacyCtrl, "连接 GitHub 失败，可手动重试");
                     form.SelectPage(ControlCenterPage.Devices);
                     form.SelectPage(ControlCenterPage.Settings);
                     Application.DoEvents();
                     var cloudBtn = FindByName(form, "CloudMirrorDownloadButton");
-                    Check(cloudBtn != null && cloudBtn.Enabled, "Settings page shows CloudMirrorDownloadButton when GitHub check fails");
+                    Check(cloudBtn != null && cloudBtn.Enabled, "Settings page shows CloudMirrorDownloadButton in legacy GitHub mode when check fails");
                 } finally {
                     updatesField.SetValue(f.Owner, prevUpdates);
                     form.SelectPage(ControlCenterPage.Devices);
@@ -2459,6 +2474,68 @@ static class ControlCenterTests {
         }
     }
 
+    static void SupportDonationCardAndQrRendering() {
+        var origPref = DeviceSettings.Current.Clone();
+        var origLoader = ControlCenterForm.SupportAssetsLoaderOverride;
+        var pref = new AudioBindings { AutoCheckUpdates = false, RememberReadings = false, Language = "zh-CN", Theme = "dark" };
+        DeviceSettings.UseTransientConfiguration(pref);
+        var ctx = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return new DpiConfig(); }, null, null, false, null, null, null, delegate { return false; });
+        try {
+            // 1) Configured PayeeHint + QR bitmaps render both PictureBoxes with white padding in dark & light themes
+            foreach (string theme in new[] { "light", "dark" }) {
+                var p = DeviceSettings.Current.Clone();
+                p.Theme = theme;
+                DeviceSettings.UseTransientConfiguration(p);
+                ControlCenterForm.SupportAssetsLoaderOverride = delegate {
+                    using (var wx = new Bitmap(96, 96))
+                    using (var ali = new Bitmap(96, 96)) {
+                        return SupportDonationAssets.CreateForTests(
+                            new SupportDonationConfig {
+                                Schema = 1,
+                                Title = "自愿支持项目维护",
+                                Description = "纯自愿支持测试",
+                                PayeeHint = "收款方核对：测试账户",
+                                WeChatLabel = "微信赞赏",
+                                AlipayLabel = "支付宝赞赏"
+                            }, wx, ali);
+                    }
+                };
+                ctx.ShowControlCenter(ControlCenterPage.Diagnostics);
+                Application.DoEvents();
+                var form = ctx.ActiveControlCenter;
+                Check(form != null, theme + ": Control Center opened for Diagnostics");
+                var card = FindByName(form, "SupportDonationCard");
+                var hint = FindByName(form, "SupportDonationPayeeHint") as Label;
+                var wxBox = FindByName(form, "SupportWeChatQrBox") as PictureBox;
+                var aliBox = FindByName(form, "SupportAlipayQrBox") as PictureBox;
+                Check(card != null && hint != null && hint.Text == "收款方核对：测试账户", theme + ": configured support card shows payee hint");
+                Check(wxBox != null && wxBox.Image != null && wxBox.Parent != null && wxBox.Parent.BackColor == Color.White, theme + ": WeChat QR uses white quiet-zone container");
+                Check(aliBox != null && aliBox.Image != null && aliBox.Parent != null && aliBox.Parent.BackColor == Color.White, theme + ": Alipay QR uses white quiet-zone container");
+                Check(FindByName(form, "SupportDonationPending") == null, theme + ": pending placeholder hidden when QRs are configured");
+                form.Close();
+                Application.DoEvents();
+            }
+
+            // 2) Missing PayeeHint keeps card in pending placeholder state even if bitmaps exist
+            ControlCenterForm.SupportAssetsLoaderOverride = delegate {
+                using (var wx = new Bitmap(64, 64)) {
+                    return SupportDonationAssets.CreateForTests(
+                        new SupportDonationConfig { Schema = 1, PayeeHint = "   " }, wx, null);
+                }
+            };
+            ctx.ShowControlCenter(ControlCenterPage.Diagnostics);
+            Application.DoEvents();
+            var pendingForm = ctx.ActiveControlCenter;
+            Check(FindByName(pendingForm, "SupportDonationPending") != null && FindByName(pendingForm, "SupportWeChatQrBox") == null, "blank payeeHint suppresses QR rendering safely");
+            pendingForm.Close();
+            Application.DoEvents();
+        } finally {
+            ControlCenterForm.SupportAssetsLoaderOverride = origLoader;
+            ctx.Dispose();
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
     static Control FindByName(Control root, string name) {
         if (root == null || String.IsNullOrEmpty(name)) return null;
         var found = root.Controls.Find(name, true);
@@ -2504,6 +2581,7 @@ static class ControlCenterTests {
         Run("Wave C1: custom device icons (safety + zero GDI leak), Card-on-click toggle, and external key=value i18n pack", WaveC1CustomIconsPinCardAndI18n);
         Run("i18n language pack parity and live Control Center / Tray UI switch", LanguagePackParityAndLiveUiSwitch);
         Run("#1985 custom DPI stages & #1984 per-app audio routing Control Center controls", CustomDpiStagesAndAppAudioRoutesControlCenter);
+        Run("diagnostics voluntary support donation card and QR rendering", SupportDonationCardAndQrRendering);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

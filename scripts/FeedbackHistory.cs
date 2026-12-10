@@ -65,7 +65,7 @@ namespace AtkBattery {
         }
         internal static string Comments(FeedbackRecord record){
             var text=new StringBuilder();
-            if(record.ReplyKey==null)text.AppendLine("此反馈只能在网页查看，补充请重新提交反馈并在描述里写上 #"+record.Number).AppendLine();
+            if(record.ReplyKey==null)text.AppendLine("此历史反馈缺少本地回复凭证，如需补充请重新提交反馈并在描述里写上 #"+record.Number).AppendLine();
             if(record.Comments.Count==0)text.AppendLine("暂无回复。");
             foreach(var comment in record.Comments){
                 DateTimeOffset time;
@@ -98,7 +98,7 @@ namespace AtkBattery {
         internal string LoadFailureKind {get{lock(gate)return resetReason;}}
         internal string LoadWarning {get{lock(gate){
             if(!unreadable)return "";
-            return backedUp?"之前的反馈记录无法读取，已另存为备份。已提交的反馈仍可在网页查看。":"之前的反馈记录无法读取，未能另存为备份。暂时无法保存本地记录。已提交的反馈仍可在网页查看。";
+            return backedUp?"之前的反馈记录无法读取，已另存为备份。已提交给维护者的反馈不受影响。":"之前的反馈记录无法读取，未能另存为备份。暂时无法保存本地记录。已提交给维护者的反馈不受影响。";
         }}}
         internal string Diagnostic {get{lock(gate){
             int count=0;foreach(var record in data.Records)if(record.Number>0)count++;
