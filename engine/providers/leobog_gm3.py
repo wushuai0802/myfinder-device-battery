@@ -32,6 +32,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -200,8 +201,9 @@ class LeobogGm3Provider(Provider):
         return raw
 
     def _query(self, info: dict) -> Optional[Tuple[str, int]]:
-        dev = hid.device()
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             time.sleep(OPEN_SETTLE_S)
             id_raw = self._exchange(dev, CMD_IDENTITY, 0x01, 6)
@@ -238,10 +240,11 @@ class LeobogGm3Provider(Provider):
             self._diag.append("258A:0138 HID I/O failed")
             return None
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("258A:0138 HID handle close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except OSError:
+                    self._diag.append("258A:0138 HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []

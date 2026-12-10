@@ -39,7 +39,7 @@ class DeluxTests(unittest.TestCase):
         dev = backend.device.return_value
         dev.write.return_value = write_result
         dev.read.side_effect = [[], *frames, []]
-        with patch.object(delux, "hid", backend), patch.object(
+        with patch.object(delux.hid, "device", backend.device), patch.object(
                 delux.hidlist, "enumerate", return_value=inventory if inventory is not None else [info()]) as enum:
             result = provider.poll()
         enum.assert_called_once_with(0x3554)
@@ -81,7 +81,7 @@ class DeluxTests(unittest.TestCase):
             info(usage=1, path=b"sibling"), info()], [reply()])
         self.assertEqual(len(result), 1)
         dev.open_path.assert_called_once_with(b"mock-delux")
-        dev.write.assert_called_once_with(delux.make_request())
+        dev.write.assert_called_once_with(bytes(delux.make_request()))
         dev.close.assert_called_once_with()
         self.assertEqual(result[0].name, "DELUX GH8K/M900 Ultra")
 
@@ -101,7 +101,7 @@ class DeluxTests(unittest.TestCase):
                 self.assertFalse(status.unconfirmed)
                 self.assertIsNone(status.dpi)
                 self.assertIsNone(status.dpi_target)
-                dev.write.assert_called_once_with(delux.make_request())
+                dev.write.assert_called_once_with(bytes(delux.make_request()))
                 self.assertEqual(dev.read.call_count, 2)
                 self.assertEqual(dev.read.call_args.args[0], 17)
                 dev.close.assert_called_once_with()
@@ -133,22 +133,22 @@ class DeluxTests(unittest.TestCase):
                 self.assertEqual(result, [])
                 self.assertTrue(provider.diagnostics())
                 self.assertTrue(all("mock-delux" not in line for line in provider.diagnostics()))
-                dev.write.assert_called_once_with(delux.make_request())
+                dev.write.assert_called_once_with(bytes(delux.make_request()))
                 dev.close.assert_called_once_with()
         provider, backend, dev, result = self.poll()
         self.assertEqual(result, [])
         self.assertEqual(provider.diagnostics(), ["no valid battery reply; connection unknown"])
-        dev.write.assert_called_once_with(delux.make_request())
+        dev.write.assert_called_once_with(bytes(delux.make_request()))
         dev.close.assert_called_once_with()
 
     def test_invalid_then_valid_reply_and_read_limit(self):
         provider, backend, dev, result = self.poll(frames=[delux.make_request(), reply()])
         self.assertEqual(result[0].level, 63)
-        dev.write.assert_called_once_with(delux.make_request())
+        dev.write.assert_called_once_with(bytes(delux.make_request()))
         provider, backend, dev, result = self.poll(frames=[delux.make_request()] * 40)
         self.assertEqual(result, [])
         self.assertEqual(dev.read.call_count, 33)
-        dev.write.assert_called_once_with(delux.make_request())
+        dev.write.assert_called_once_with(bytes(delux.make_request()))
 
     def test_no_reply_does_not_reuse_last_reading(self):
         provider = delux.DeluxProvider()
@@ -156,7 +156,7 @@ class DeluxTests(unittest.TestCase):
         dev = backend.device.return_value
         dev.write.return_value = 17
         dev.read.side_effect = [[], reply(), [], []]
-        with patch.object(delux, "hid", backend), patch.object(delux.hidlist, "enumerate", return_value=[info()]):
+        with patch.object(delux.hid, "device", backend.device), patch.object(delux.hidlist, "enumerate", return_value=[info()]):
             self.assertEqual(provider.poll()[0].level, 63)
             self.assertEqual(provider.poll(), [])
         self.assertEqual(provider.diagnostics(), ["no valid battery reply; connection unknown"])
@@ -165,7 +165,7 @@ class DeluxTests(unittest.TestCase):
     def test_partial_write_never_retries_or_reads(self):
         provider, backend, dev, result = self.poll(write_result=16)
         self.assertEqual(result, [])
-        dev.write.assert_called_once_with(delux.make_request())
+        dev.write.assert_called_once_with(bytes(delux.make_request()))
         dev.read.assert_called_once_with(17, 1)
         dev.close.assert_called_once_with()
 
@@ -176,7 +176,7 @@ class DeluxTests(unittest.TestCase):
             dev = backend.device.return_value
             dev.write.return_value = 17
             getattr(dev, method).side_effect = OSError("private mock-delux path")
-            with patch.object(delux, "hid", backend), patch.object(delux.hidlist, "enumerate", return_value=[info()]):
+            with patch.object(delux.hid, "device", backend.device), patch.object(delux.hidlist, "enumerate", return_value=[info()]):
                 self.assertEqual(provider.poll(), [])
             self.assertEqual(provider.diagnostics(), ["battery I/O failed; connection unknown"])
             dev.close.assert_called_once_with()
