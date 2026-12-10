@@ -538,6 +538,7 @@ static class FamilyUiTests {
             try{
                 SettingsPersistence(root);
                 StoreEnvelopeAndCorruption(root);
+                StoreBoundedReadAndCorruptCopyGuards(root);
                 WorkerProtocolAndConcurrency(root);
                 UiEndToEnd(root);
                 Console.WriteLine("PASS "+checks+" UI-01 family memory, worker C1, and WinForms UI checks");
@@ -551,5 +552,41 @@ static class FamilyUiTests {
         }finally{
             cached.SetValue(null,previous);
         }
+    }
+
+    static void StoreBoundedReadAndCorruptCopyGuards(string root){
+        string dir=Path.Combine(root,"store-hardening");
+        Directory.CreateDirectory(dir);
+
+        // 1. Huge file (>MaxCorruptBackupBytes) resets cleanly WITHOUT copying huge bytes into .corrupt
+        string oversizePath=Path.Combine(dir,"huge-memory.json");
+        File.WriteAllBytes(oversizePath,new byte[FamilyMemoryJson.MaxCorruptBackupBytes+64]);
+        var oversizeStore=new FamilyMemoryStore(oversizePath);
+        Check(!oversizeStore.HasEntries&&oversizeStore.GetFamilyMemoryJson()=="{}","huge family-memory.json resets to empty store");
+        Check(!File.Exists(oversizePath+".corrupt"),"huge family-memory.json skips .corrupt backup copy to avoid disk amplification");
+
+        // 2. Small corrupt file still backs up once into .corrupt
+        string corruptPath=Path.Combine(dir,"small-corrupt.json");
+        File.WriteAllText(corruptPath,"{broken-json");
+        var corruptStore=new FamilyMemoryStore(corruptPath);
+        Check(!corruptStore.HasEntries&&File.Exists(corruptPath+".corrupt"),"bounded corrupt family-memory.json still creates one-time .corrupt backup");
+
+        // 3. Directory path is rejected cleanly on save and never throws on load
+        string dirTarget=Path.Combine(dir,"dir-as-file");
+        Directory.CreateDirectory(dirTarget);
+        var dirStore=new FamilyMemoryStore(dirTarget);
+        Check(!dirStore.HasEntries,"directory target resets cleanly on load");
+        bool dirSaveBlocked=false;
+        try{dirStore.RecordDisable(null,KeyA,"Blocked Dir");}
+        catch(InvalidDataException){dirSaveBlocked=true;}
+        Check(dirSaveBlocked,"directory target is rejected on save");
+
+        // 4. Normal save leaves zero temp files and reloads cleanly
+        string cleanPath=Path.Combine(dir,"clean-memory.json");
+        var cleanStore=new FamilyMemoryStore(cleanPath);
+        cleanStore.RecordDisable(null,KeyA,"Clean Device");
+        Check(File.Exists(cleanPath)&&Directory.GetFiles(dir,"*.tmp").Length==0,"RecordDisable persists atomically with no temp files left behind");
+        var reloaded=new FamilyMemoryStore(cleanPath);
+        Check(reloaded.StoppedCount==1&&reloaded.GetStoppedDevices()[0].DisplayName=="Clean Device","reloaded store preserves stopped device");
     }
 }
