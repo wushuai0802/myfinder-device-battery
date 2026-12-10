@@ -337,6 +337,53 @@ static class AudioSettingsTests {
             typeof(AudioControl.NotificationListener).GetMethod("Refresh",flags).Invoke(listener,null);
             Check(listener.OnDeviceStateChanged("ep",1)==0&&listener.OnNotify(IntPtr.Zero)==0&&callbackInvocations==0,"disposed NotificationListener runs Refresh cleanup safely and suppresses callbacks");
 
+            // SettingsForm null context guard, null audio device entry guard, empty-picker reset guard, and GDI Font disposal
+            bool nullSettingsContextRejected=false;
+            try{using(new SettingsForm(null)){}}catch(ArgumentNullException){nullSettingsContextRejected=true;}
+            Check(nullSettingsContextRejected,"SettingsForm rejects null TrayContext");
+
+            var prevTransient=DeviceSettings.Current;
+            try{
+                DeviceSettings.UseTransientConfiguration(new AudioBindings());
+                using(var ctx=new TrayContext(false,
+                    delegate(bool b){return new MouseSnapshot();},
+                    delegate(int s){return null;},
+                    null,
+                    delegate{return new AudioReading {TimestampUtc=DateTime.UtcNow,Devices=new AudioDeviceChoice[]{null,new AudioDeviceChoice {Id="spk-1",Name="Test Speaker",Flow=0}}};},
+                    false,null,null,null,
+                    delegate{return false;},
+                    null,null,null,null,
+                    delegate(AudioBindings b){DeviceSettings.UseTransientConfiguration(b);})){
+                    ctx.Audio=new AudioReading {TimestampUtc=DateTime.UtcNow,Devices=new AudioDeviceChoice[]{null,new AudioDeviceChoice {Id="spk-1",Name="Test Speaker",Flow=0}}};
+                    System.Drawing.Font ownedFont;
+                    using(var form=new SettingsForm(ctx)){
+                        var sfFlags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+                        ownedFont=(System.Drawing.Font)typeof(SettingsForm).GetField("formFont",sfFlags).GetValue(form);
+                        Check(ownedFont!=null,"SettingsForm tracks its owned GDI Font");
+                        var spk=(System.Windows.Forms.ComboBox)typeof(SettingsForm).GetField("speaker",sfFlags).GetValue(form);
+                        var hst=(System.Windows.Forms.ComboBox)typeof(SettingsForm).GetField("headset",sfFlags).GetValue(form);
+                        var mic=(System.Windows.Forms.ComboBox)typeof(SettingsForm).GetField("microphone",sfFlags).GetValue(form);
+                        Check(spk.Items.Count==2&&hst.Items.Count==2&&mic.Items.Count==1,"SettingsForm skips null AudioDeviceChoice entries while populating pickers");
+                        // Clear pickers to simulate an empty-list state and verify reset button does not throw ArgumentOutOfRangeException
+                        spk.Items.Clear();hst.Items.Clear();mic.Items.Clear();
+                        System.Windows.Forms.Button resetBtn=null;
+                        var queue=new Queue<System.Windows.Forms.Control>();queue.Enqueue(form);
+                        while(queue.Count>0){
+                            var c=queue.Dequeue();
+                            var b=c as System.Windows.Forms.Button;
+                            if(b!=null&&b.Text=="重置音源"){resetBtn=b;break;}
+                            foreach(System.Windows.Forms.Control child in c.Controls)queue.Enqueue(child);
+                        }
+                        Check(resetBtn!=null,"SettingsForm contains reset audio button");
+                        resetBtn.PerformClick();
+                        Check(true,"SettingsForm reset button guards empty ComboBox lists without throwing");
+                    }
+                    bool fontDisposed=false;
+                    try{var ignored=ownedFont.Height;}catch(ArgumentException){fontDisposed=true;}
+                    Check(fontDisposed,"SettingsForm.Dispose releases its created GDI Font");
+                }
+            }finally{DeviceSettings.UseTransientConfiguration(prevTransient);}
+
             Console.WriteLine("PASS "+passed+" audio/settings tests; no audio endpoint opened or changed");
             return 0;
         } catch(Exception error){Console.Error.WriteLine(error.ToString());return 1;}

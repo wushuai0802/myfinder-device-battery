@@ -10,6 +10,7 @@ namespace AtkBatteryTray {
             public override string ToString(){return Name;}
         }
         readonly TrayContext owner;
+        readonly Font formFont;
         readonly ComboBox speaker=Picker(),headset=Picker(),microphone=Picker(),traySource=Picker();
         readonly Label actual=new Label {AutoSize=true,MaximumSize=new Size(420,0),Margin=new Padding(0,4,0,12)};
         readonly Label status=new Label {AutoSize=true,MaximumSize=new Size(420,0),Margin=new Padding(0,8,0,8)};
@@ -18,9 +19,10 @@ namespace AtkBatteryTray {
         AudioBindings settings;
         bool pendingList;
         public SettingsForm(TrayContext context) {
+            if(context==null)throw new ArgumentNullException("context");
             owner=context;Text="设备电量 · 设置";ShowInTaskbar=false;StartPosition=FormStartPosition.CenterScreen;
             AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
-            Font=new Font("Microsoft YaHei UI",VisualDesign.LargeFont?10.5f:9f);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
+            formFont=new Font("Microsoft YaHei UI",VisualDesign.LargeFont?10.5f:9f);Font=formFont;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
             ClientSize=new Size(484,480);Padding=new Padding(20);AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;MinimumSize=new Size(500,490);
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=9,AutoSize=true};
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,94));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -39,7 +41,7 @@ namespace AtkBatteryTray {
             actions.Controls.Add(save);actions.Controls.Add(close);actions.Controls.Add(reset);actions.Controls.Add(refreshDevices);
             layout.Controls.Add(actions,0,8);layout.SetColumnSpan(actions,2);AcceptButton=save;CancelButton=close;
             save.Click+=delegate {Save();};close.Click+=delegate {Close();};
-            reset.Click+=delegate {speaker.SelectedIndex=0;headset.SelectedIndex=0;microphone.SelectedIndex=0;status.Text="默认音源识别将在保存后生效。";};
+            reset.Click+=delegate {if(speaker.Items.Count>0)speaker.SelectedIndex=0;if(headset.Items.Count>0)headset.SelectedIndex=0;if(microphone.Items.Count>0)microphone.SelectedIndex=0;status.Text="默认音源识别将在保存后生效。";};
             refreshDevices.Click+=delegate {refreshDevices.Enabled=false;status.Text="正在读取音频设备…";owner.RefreshAudioDevices();};
             foreach(var picker in new[]{speaker,headset,microphone})picker.DropDownClosed+=delegate {if(pendingList)AudioUpdated();};
             try {
@@ -48,7 +50,11 @@ namespace AtkBatteryTray {
                 if(!String.IsNullOrEmpty(settings.TrayDeviceId)){traySource.Items.Add(new Choice {Id="fixed",Name="固定设备（在设备详情中选择）"});traySource.SelectedIndex=traySource.Items.Count-1;}
                 notify.Checked=settings.LowBatteryNotifications;notify.Text="低电量提醒（"+settings.WarningThreshold+"%及以下，每轮放电一次）";Populate(false);
             }
-            catch(Exception error){settings=new AudioBindings();traySource.SelectedIndex=0;status.Text="设置读取失败："+error.Message;}
+            catch(Exception error){settings=new AudioBindings();if(traySource.Items.Count>0)traySource.SelectedIndex=0;Fill(speaker,null,0);Fill(headset,null,0);Fill(microphone,null,1);status.Text="设置读取失败："+error.Message;}
+        }
+        protected override void Dispose(bool disposing) {
+            base.Dispose(disposing);
+            if(disposing&&formFont!=null)formFont.Dispose();
         }
         static ComboBox Picker(){return new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Top,Margin=new Padding(0,4,0,10)};}
         static void AddRow(TableLayoutPanel layout,int row,string text,Control control){layout.Controls.Add(new Label {Text=text,AutoSize=true,Margin=new Padding(0,8,8,8)},0,row);layout.Controls.Add(control,1,row);}
@@ -56,7 +62,7 @@ namespace AtkBatteryTray {
         void Fill(ComboBox picker,string id,int flow) {
             picker.Items.Clear();picker.Items.Add(new Choice {Name="自动识别（默认）"});int selected=0;
             if(owner.Audio!=null&&owner.Audio.Devices!=null)foreach(var device in owner.Audio.Devices) {
-                if(device.Flow!=flow)continue;
+                if(device==null||device.Flow!=flow)continue;
                 picker.Items.Add(new Choice {Id=device.Id,Name=device.Name});
                 if(String.Equals(device.Id,id,StringComparison.OrdinalIgnoreCase))selected=picker.Items.Count-1;
             }
@@ -81,7 +87,7 @@ namespace AtkBatteryTray {
         }
         void Save() {
             try {
-                var next=settings.Clone();next.SetEndpoint("speaker",SelectedId(speaker));next.SetEndpoint("headset",SelectedId(headset));next.SetEndpoint("microphone",SelectedId(microphone));
+                var next=(settings??new AudioBindings()).Clone();next.SetEndpoint("speaker",SelectedId(speaker));next.SetEndpoint("headset",SelectedId(headset));next.SetEndpoint("microphone",SelectedId(microphone));
                 string source=SelectedId(traySource);if(source!="fixed"){next.TraySource=source??"auto";next.TrayDeviceId=null;}next.LowBatteryNotifications=notify.Checked;
                 DeviceSettings.SaveConfiguration(next);settings=next;owner.ConfigurationChanged();Close();
             } catch(Exception error){status.ForeColor=Color.Firebrick;status.Text="保存失败，未切换音源："+error.Message;}
