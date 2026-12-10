@@ -98,6 +98,18 @@ class OldVersionNoticeTests(unittest.TestCase):
         self.assertIn("## 转人工", text)
         self.assertIn("> " + script["TEMPLATE"], text)
 
+    def test_escapes_all_table_cells_and_handles_null_fields(self):
+        self.assertFalse(script["older_than_supported"](None))
+        self.assertFalse(script["older_than_supported"](123))
+        self.assertEqual(script["rollup_members"]([{"number": 1, "labels": None}]), set())
+        latest = script["latest_comments"]([
+            {"issue_url": "https://api.github.com/repos/o/r/issues/9", "created_at": None, "id": None},
+            {"issue_url": "https://api.github.com/repos/o/r/issues/9", "created_at": "2026-12-10T00:00:00Z", "id": 2},
+        ])
+        self.assertEqual(latest[9]["id"], 2)
+        lines = script["table"]([(9, "T|1", "1.3.9|<v>\nnext", "1234:5678|<b>\nid")])
+        self.assertIn(r"| #9 | T\|1 | 1.3.9\|&lt;v&gt; next | 1234:5678\|&lt;b&gt; id |", lines)
+
 
 if __name__ == "__main__":
     unittest.main()
