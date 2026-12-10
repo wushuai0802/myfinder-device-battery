@@ -968,7 +968,7 @@ namespace AtkBatteryTray {
                             bitmap.Save(Path.Combine(DeviceSettings.DataDirectory,"active-ui-render.png"),ImageFormat.Png);
                             File.WriteAllText(Path.Combine(DeviceSettings.DataDirectory,"visual-status.json"),"{\"layeredCompositor\":"+presented.ToString().ToLower()+",\"kind\":\"program-render\",\"percent\":"+owner.Current.Percent+",\"nativeTraySize\":"+SystemInformation.SmallIconSize.Width+"}");
                             renderPreviewSaved=true;
-                        } catch(IOException) {}catch(UnauthorizedAccessException){}
+                        } catch(IOException ex) {SafeDiagnostic.Transition("render_preview","save:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("render_preview","save:"+ex.GetType().Name);}
                     }
                     return presented;
                 } finally {
@@ -1676,8 +1676,8 @@ namespace AtkBatteryTray {
             Microsoft.Win32.SystemEvents.SessionEnding+=sessionEndingHandler;
             try{mouseActivity=new MouseActivityListener(HandleMouseActivity,delegate(Action action){if(!disposed)dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)action();});});activityListenerState="ready";}catch(Exception){activityListenerState="unavailable";SafeDiagnostic.Transition("mouse_activity","unavailable");}
             audioDebounce.Interval=200;audioDebounce.Tick+=delegate{audioDebounce.Stop();RequestAudioRead(true);};
-            ThreadPool.QueueUserWorkItem(delegate{try{var listener=AudioControl.Listen(delegate{try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed){audioDebounce.Stop();audioDebounce.Start();}});}catch(InvalidOperationException){}});if(disposed)listener.Dispose();else audioEvents=listener;}catch(Exception){SafeDiagnostic.Transition("audio_notifications","unavailable");}});
-            try {string path=Path.Combine(DeviceSettings.DataDirectory,"low-battery-state.txt");if(File.Exists(path)&&new FileInfo(path).Length<65536){string text=File.ReadAllText(path);lowBattery.Restore("mouse",text.Contains("mouse=1"));lowBattery.Restore("headset",text.Contains("headset=1"));foreach(System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(text,@"(?m)^(device-[a-f0-9]{24})=1\r?$"))lowBattery.Restore(match.Groups[1].Value,true);}}catch(IOException){}catch(UnauthorizedAccessException){}
+            ThreadPool.QueueUserWorkItem(delegate{try{var listener=AudioControl.Listen(delegate{try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed){audioDebounce.Stop();audioDebounce.Start();}});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_events","dispatch:"+ex.GetType().Name);}});if(disposed)listener.Dispose();else audioEvents=listener;}catch(Exception){SafeDiagnostic.Transition("audio_notifications","unavailable");}});
+            try {string path=Path.Combine(DeviceSettings.DataDirectory,"low-battery-state.txt");if(File.Exists(path)&&new FileInfo(path).Length<65536){string text=File.ReadAllText(path);lowBattery.Restore("mouse",text.Contains("mouse=1"));lowBattery.Restore("headset",text.Contains("headset=1"));foreach(System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(text,@"(?m)^(device-[a-f0-9]{24})=1\r?$"))lowBattery.Restore(match.Groups[1].Value,true);}}catch(IOException ex){SafeDiagnostic.Transition("low_battery_state","restore:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("low_battery_state","restore:"+ex.GetType().Name);}
         }
         internal TrayContext(bool showPanel,Func<bool,MouseSnapshot> read,Func<int,DpiConfig> select) : this(showPanel,read,select,null,null) {}
         internal TrayContext(bool showPanel,Func<bool,MouseSnapshot> read,Func<int,DpiConfig> select,Func<HeadsetReading> headsetReader,Func<AudioReading> audioReader,bool diagnostics=false,Func<string,AudioReading> outputWriter=null,Func<bool,AudioReading> muteWriter=null,Func<string,int,AudioReading> volumeWriter=null,Func<bool> leftButtonReader=null,Func<AudioCommand,AudioReading> audioCommandRunner=null,GenericBatteryWorker wirelessReader=null,Func<DateTime> activityTime=null,Func<NativeDpiRequest,DpiConfig> nativeDpiWriter=null,Action<AudioBindings> configurationWriter=null,bool enableDevicePacks=false,FamilyMemoryStore familyMemoryStore=null,string dataDirectory=null) {
@@ -1862,9 +1862,9 @@ namespace AtkBatteryTray {
             details=new Details(this);details.OpenFromTray(point);
         }
         internal void ListenForShowRequest(ShowPanelSignal signal,bool updated=false) {
-            signal.Listen(delegate {if(disposed)return;try {dispatch.BeginInvoke((MethodInvoker)delegate {if(disposed)return;if(updated)RequestUpdatedPanel();else ShowDetails(true);});}catch(InvalidOperationException){}});
+            signal.Listen(delegate {if(disposed)return;try {dispatch.BeginInvoke((MethodInvoker)delegate {if(disposed)return;if(updated)RequestUpdatedPanel();else ShowDetails(true);});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("ipc_signal","show_dispatch:"+ex.GetType().Name);}});
         }
-        internal void ListenForExitRequest(ShowPanelSignal signal){signal.Listen(delegate{try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)ExitThread();});}catch(InvalidOperationException){}});}
+        internal void ListenForExitRequest(ShowPanelSignal signal){signal.Listen(delegate{try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)ExitThread();});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("ipc_signal","exit_dispatch:"+ex.GetType().Name);}});}
         public void ShowSettings() {
             if (details == null || details.IsDisposed) {
                 details = new Details(this);
@@ -1935,7 +1935,7 @@ namespace AtkBatteryTray {
         }
         void ShowBalloonIfTrayVisible(int timeout,string title,string text,ToolTipIcon icon) {
             if(disposed||!tray.Visible)return;
-            try{tray.ShowBalloonTip(timeout,title,text,icon);}catch(Exception){}
+            try{tray.ShowBalloonTip(timeout,title,text,icon);}catch(Exception ex){SafeDiagnostic.Transition("tray_balloon","show:"+ex.GetType().Name);}
         }
         internal bool EffectiveTrayIconVisible {
             get {
@@ -2220,7 +2220,7 @@ namespace AtkBatteryTray {
                     lastStatusEnqueueUtc=now;
                     fileWriter.Enqueue(statusPath,statusJson);
                 }
-            } catch(IOException) {}catch(UnauthorizedAccessException){}
+            } catch(IOException ex) {SafeDiagnostic.Transition("status_snapshot","save:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("status_snapshot","save:"+ex.GetType().Name);}
         }
         void EnqueueWirelessCache(bool force=false) {
             if(clearingHistory||!persistWirelessCache||!DeviceSettings.Current.RememberReadings)return;
@@ -2522,7 +2522,7 @@ namespace AtkBatteryTray {
                             }
                         }else{BlockWirelessDpi();genericQueued=true;genericQueuedTarget=null;}
                         UpdateIcon();ContinueWirelessQueue();
-                    });}catch(InvalidOperationException){}
+                    });}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_dpi","dispatch:"+ex.GetType().Name);}
                 });
                 return;
             }
@@ -2555,7 +2555,7 @@ namespace AtkBatteryTray {
                         UpdateIcon();
                     }
                     if(completed!=null)completed(ok,ok?null:"已保存，读取组件暂未就绪");
-                });}catch(InvalidOperationException){}
+                });}catch(InvalidOperationException ex){SafeDiagnostic.Transition("probe_families","dispatch:"+ex.GetType().Name);}
             });
         }
         internal void StopFamilyDevice(string deviceId,string displayName,Action<bool,string> completed){
@@ -2590,7 +2590,7 @@ namespace AtkBatteryTray {
                     EnqueueWirelessCache(true);
                     UpdateIcon();
                     if(completed!=null)completed(true,"已停止读取");
-                });}catch(InvalidOperationException){}
+                });}catch(InvalidOperationException ex){SafeDiagnostic.Transition("family_stop","dispatch:"+ex.GetType().Name);}
             });
         }
         internal void EnableFamilyDevice(string memoryKey,Action<bool,string,bool> completed){
@@ -2621,7 +2621,7 @@ namespace AtkBatteryTray {
                     familyEpoch++;
                     UpdateIcon();
                     if(completed!=null)completed(true,"已恢复，下一轮读取时生效",familyMemory.StoppedCount==0);
-                });}catch(InvalidOperationException){}
+                });}catch(InvalidOperationException ex){SafeDiagnostic.Transition("family_enable","dispatch:"+ex.GetType().Name);}
             });
         }
         void RequestWirelessHotplugSync() {
@@ -2664,13 +2664,13 @@ namespace AtkBatteryTray {
             }
             genericBusy=1;genericTarget=deviceId;genericPhysicalTarget=physicalId;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;var activity=genericActivityInFlight;
             ThreadPool.QueueUserWorkItem(delegate {
-                var snapshot=genericWorker.Poll(force,deviceId,delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,physicalId!=null);});}catch(InvalidOperationException){}},parkEmptyReaders,physicalId,skipIdle);if(disposed)return;
+                var snapshot=genericWorker.Poll(force,deviceId,delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,physicalId!=null);});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_read","partial_dispatch:"+ex.GetType().Name);}},parkEmptyReaders,physicalId,skipIdle);if(disposed)return;
                 try{dispatch.BeginInvoke((MethodInvoker)delegate {
                     if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;genericChecked=DateTime.UtcNow;
                     if(epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(snapshot,true,physicalId!=null);
                     if(activity!=null){genericActivityInFlight=null;activityRefresh.Complete(activity,FreshActivitySource(activity.PhysicalId,false),epoch==historyGeneration&&currentFamilyEpoch==familyEpoch&&HealthyPhysicalWithoutMouse(snapshot,activity.PhysicalId),activityClock());}
                     UpdateIcon();ContinueWirelessQueue();
-                });}catch(InvalidOperationException){}
+                });}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_read","complete_dispatch:"+ex.GetType().Name);}
             });
         }
         void ApplyWireless(WirelessSnapshot snapshot,bool complete){
@@ -2828,7 +2828,7 @@ namespace AtkBatteryTray {
             foreach(var device in WirelessDevices)if(!device.Fresh){device.Percent=null;device.ConfirmedAtUtc=null;device.Charging=null;device.SourceQuality="unknown";}
             if(Headset!=null&&!UiState.Recent(Headset.BatteryTimestampUtc,DateTime.UtcNow,clearWindow))Headset.Percent=null;
             ThreadPool.QueueUserWorkItem(delegate{bool ok=fileWriter.Flush(5000);if(ok)foreach(string path in new[]{Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),wirelessCachePath,batteryHistoryPath}){try{fileWriter.Forget(path);if(File.Exists(path))File.Delete(path);}catch(IOException){ok=false;}catch(UnauthorizedAccessException){ok=false;}catch(InvalidOperationException){ok=false;}}
-                if(genericWorker!=null)genericWorker.Reset();if(!disposed)try{dispatch.BeginInvoke((MethodInvoker)delegate{clearingHistory=false;genericQueued=false;genericQueuedHotplug=false;genericQueuedTarget=null;if(details!=null&&!details.IsDisposed)details.Notice(ok?"历史读数已清除":"本地缓存仍被占用，请稍后重试");RefreshBattery(false);});}catch(InvalidOperationException){}});UpdateIcon();
+                if(genericWorker!=null)genericWorker.Reset();if(!disposed)try{dispatch.BeginInvoke((MethodInvoker)delegate{clearingHistory=false;genericQueued=false;genericQueuedHotplug=false;genericQueuedTarget=null;if(details!=null&&!details.IsDisposed)details.Notice(ok?"历史读数已清除":"本地缓存仍被占用，请稍后重试");RefreshBattery(false);});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("clear_history","dispatch:"+ex.GetType().Name);}});UpdateIcon();
         }
         public string DiagnosticSummary() {
             var now=DateTime.UtcNow;var mouse=UiState.Mouse(Current,LastGood,now,nativeMouseInputUtc);var headset=UiState.Headset(Headset,now);
@@ -2914,7 +2914,7 @@ namespace AtkBatteryTray {
                         if(!result.ReceiverPresent&&result.ReceiverPresenceVerified)lastKnownHeadset=null;
                     }
                     Headset=result;UpdateIcon();if(pendingHeadsetRefresh){pendingHeadsetRefresh=false;RequestHeadsetRead(true);}
-                });}catch(ObjectDisposedException){}catch(InvalidOperationException){}
+                });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("headset_read","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("headset_read","dispatch:"+ex.GetType().Name);}
             });
         }
         void RequestAudioRead(bool force) {
@@ -3009,7 +3009,7 @@ namespace AtkBatteryTray {
                     }
                     EvaluateHeadsetAutoSwitch();
                     UpdateIcon();RunPendingAudio();
-                });}catch(ObjectDisposedException){}catch(InvalidOperationException){}
+                });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("audio_read","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_read","dispatch:"+ex.GetType().Name);}
             });
         }
         internal string PendingAudioInput {get{return pendingAudioInput??inputTargetInFlight;}}
@@ -3324,7 +3324,7 @@ namespace AtkBatteryTray {
                         } else {if(includeBattery){nativeChargeSpikeGuard.MarkOffline();Current=null;ErrorMessage=failure;}DpiError=failure;nativeNeedsReconcile=true;}
                     }
                     busy=0;switching=false;stageInFlight=-1;lastSyncUtc=DateTime.UtcNow;if(stage<0&&includeBattery)CompleteNativeActivity();UpdateIcon();RunNext();DrainActivityRefresh();
-                });}catch(ObjectDisposedException){}catch(InvalidOperationException){}
+                });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("native_read","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("native_read","dispatch:"+ex.GetType().Name);}
             });
         }
         void HandleSessionEnding() {
@@ -3346,7 +3346,7 @@ namespace AtkBatteryTray {
         }
         protected override void ExitThreadCore() {
             if(persistStatus&&!systemShuttingDown){try{DeviceSettings.FlushLoadedConfiguration();}catch(Exception){SafeDiagnostic.Transition("settings","exit_flush_failed");}}
-            if(sessionEndingHandler!=null){try{Microsoft.Win32.SystemEvents.SessionEnding-=sessionEndingHandler;}catch(Exception){}sessionEndingHandler=null;}
+            if(sessionEndingHandler!=null){try{Microsoft.Win32.SystemEvents.SessionEnding-=sessionEndingHandler;}catch(Exception ex){SafeDiagnostic.Transition("exit_cleanup","session_ending:"+ex.GetType().Name);}sessionEndingHandler=null;}
             if(updates!=null)updates.Dispose();
             if(activeToast!=null){if(!activeToast.IsDisposed)activeToast.Close();activeToast.Dispose();activeToast=null;}
             if(feedbackChecks!=null)feedbackChecks.Dispose();if(feedbackDialog!=null&&!feedbackDialog.IsDisposed)feedbackDialog.Close();
@@ -3501,7 +3501,7 @@ namespace AtkBatteryTray {
                 string msg=ex==null?"(null)":(ex.GetType().FullName+": "+ex.Message+" | "+(ex.StackTrace??"").Replace("\r"," ").Replace("\n"," "));
                 if(msg.Length>1800)msg=msg.Substring(0,1800);
                 File.AppendAllText(logPath,DateTime.UtcNow.ToString("o")+" "+kind+" "+msg+Environment.NewLine,new UTF8Encoding(false));
-            } catch(Exception) { }
+            } catch(Exception logEx) { Debug.WriteLine("LogUnhandledException: " + logEx.GetType().Name); }
         }
     }
 }
