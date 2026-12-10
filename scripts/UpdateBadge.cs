@@ -17,21 +17,39 @@ namespace AtkBatteryTray {
             bool close=HueDistance(accent,background)<30||Math.Abs(accent.R-background.R)+Math.Abs(accent.G-background.G)+Math.Abs(accent.B-background.B)<100;
             return red||close||Contrast(accent,Outline(taskbarDark))<3?Blue:accent;
         }
-        internal static Rectangle Bounds(int size){int diameter=Math.Max(4,(int)Math.Round(size*.2,MidpointRounding.AwayFromZero));return new Rectangle(size-diameter,0,diameter,diameter);}
+        internal static Rectangle Bounds(int size){if(size<=0)return Rectangle.Empty;int diameter=Math.Min(size,Math.Max(4,(int)Math.Round(size*.2,MidpointRounding.AwayFromZero)));return new Rectangle(size-diameter,0,diameter,diameter);}
         // Rasterize concentric circles at native pixel centers: no fractional DPI
         // coordinates or resampling of the one-pixel separator at any size.
         internal static void Paint(Bitmap bitmap,Color color,bool taskbarDark){
-            var bounds=Bounds(bitmap.Width);double radius=bounds.Width/2.0;
+            if(bitmap==null||bitmap.Width<=0||bitmap.Height<=0)return;
+            var bounds=Bounds(Math.Min(bitmap.Width,bitmap.Height));
+            if(bounds.Width<=0||bounds.Height<=0)return;
+            int originX=bitmap.Width-bounds.Width;
+            double radius=bounds.Width/2.0;
             const int stroke=1;
             for(int y=0;y<bounds.Height;y++)for(int x=0;x<bounds.Width;x++){
                 double dx=x+.5-radius,dy=y+.5-radius,distance=dx*dx+dy*dy;
-                if(distance<=radius*radius)bitmap.SetPixel(bounds.X+x,y,distance<=(radius-stroke)*(radius-stroke)?color:Outline(taskbarDark));
+                if(distance<=radius*radius)bitmap.SetPixel(originX+x,y,distance<=(radius-stroke)*(radius-stroke)?color:Outline(taskbarDark));
             }
         }
+        static string Clamp63(string value){
+            if(value.Length<=63)return value;
+            int take=62;
+            if(take>0&&Char.IsHighSurrogate(value[take-1]))take--;
+            return value.Substring(0,take)+"…";
+        }
+        static string CleanVersion(string version){
+            if(String.IsNullOrWhiteSpace(version))return "";
+            var sb=new System.Text.StringBuilder(version.Length);
+            for(int i=0;i<version.Length;i++)if(!Char.IsControl(version[i]))sb.Append(version[i]);
+            return sb.ToString().Trim();
+        }
         internal static string Tooltip(string battery,string version){
-            battery=battery??"";if(String.IsNullOrEmpty(version)||battery.Length>=63)return battery;
-            string suffix=" · 有新版本 "+version;int room=63-battery.Length;
-            if(room<suffix.Length){if(room<4)return battery;int take=room-1;if(Char.IsHighSurrogate(suffix[take-1]))take--;suffix=suffix.Substring(0,take)+"…";}
+            battery=Clamp63(battery??"");
+            string cleanVersion=CleanVersion(version);
+            if(String.IsNullOrEmpty(cleanVersion)||battery.Length>=63)return battery;
+            string suffix=" · 有新版本 "+cleanVersion;int room=63-battery.Length;
+            if(room<suffix.Length){if(room<4)return battery;int take=room-1;if(take>0&&Char.IsHighSurrogate(suffix[take-1]))take--;suffix=suffix.Substring(0,take)+"…";}
             return battery+suffix;
         }
     }
