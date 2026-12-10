@@ -155,6 +155,50 @@ static class SkinWidgetTests {
         Size bentoSz = SkinRenderer.ComputeLogicalSize(bentoSkin.Document, snap, ApiConnectionState.Connected);
         Check(bentoSz.Width >= 240 && bentoSz.Height >= 110, "bento-glass headerHeight and grid sizing produce valid canvas bounds");
         bentoSkin.Dispose();
+
+        // Surrogate-safe sanitization, zero/negative maxLen guard, author/fontFamily sanitization, and colorStops cap
+        Check(SkinSecurity.SanitizeUntrustedText("hello", 0) == "" && SkinSecurity.SanitizeUntrustedText("hello", -5) == "", "SanitizeUntrustedText handles non-positive maxLen cleanly");
+        string emojiTrunc = SkinSecurity.SanitizeUntrustedText("12345678😀9", 9);
+        Check(emojiTrunc == "12345678", "SanitizeUntrustedText never splits UTF-16 surrogate pair at maxLen boundary");
+        var emojiDev = new ApiDeviceSnapshot { Name = "12345678😀EXTRA", Kind = "mouse", Transport = "1234😀X", Percent = 50, Online = true };
+        string expandedShort = SkinTemplateEngine.Expand("{shortName}|{transportShort}", emojiDev, snap);
+        Check(!expandedShort.Contains("\uD83D") && expandedShort == "12345678…|1234", "shortName and transportShort never emit unpaired high surrogates");
+
+        byte[] unsanitizedMeta = Encoding.UTF8.GetBytes("{\"schema\":1,\"id\":\"s1\",\"name\":\"S1\",\"author\":\"Auth\\u202E\\r\\nName\",\"canvas\":{},\"layout\":{\"mode\":\"horizontal\"},\"elements\":[{\"type\":\"text\",\"fontFamily\":\"Segoe\\u202E\\nUI\",\"text\":\"hi\"}]}");
+        LoadedSkin metaSkin;
+        Check(SkinLoader.TryLoadFromBytes(unsanitizedMeta, "meta.json", tmpSkinDir, out metaSkin, out parseErr), "skin with dirty author/fontFamily loads with sanitized metadata");
+        Check(metaSkin.Document.Author == "AuthName" && metaSkin.Document.Elements[0].FontFamily == "SegoeUI", "author and fontFamily strip control and bidi characters");
+        metaSkin.Dispose();
+
+        var stopSb = new StringBuilder();
+        stopSb.Append("{\"schema\":1,\"id\":\"stops\",\"name\":\"stops\",\"canvas\":{},\"layout\":{\"mode\":\"horizontal\"},\"elements\":[{\"type\":\"bar\",\"x\":0,\"y\":0,\"width\":40,\"height\":8,\"colorStops\":[");
+        for (int s = 0; s < SkinSecurity.MaxColorStops + 1; s++) {
+            if (s > 0) stopSb.Append(',');
+            stopSb.Append("{\"at\":").Append(s).Append(",\"color\":\"#112233\"}");
+        }
+        stopSb.Append("]}]}");
+        Check(!SkinLoader.TryLoadFromBytes(Encoding.UTF8.GetBytes(stopSb.ToString()), "stops.json", tmpSkinDir, out invalidSkin, out parseErr) && parseErr.Contains("colorStops"), "excessive colorStops count rejected");
+
+        // TryLoadFromFile rejects directory, empty/oversize file, and junction/reparse paths; TryLoadSafePng rejects empty root
+        Check(!SkinLoader.TryLoadFromFile(tmpSkinDir, out invalidSkin, out parseErr), "TryLoadFromFile rejects directory path");
+        string oversizeSkinPath = Path.Combine(tmpSkinDir, "oversize.json");
+        File.WriteAllBytes(oversizeSkinPath, new byte[SkinSecurity.MaxJsonBytes + 32]);
+        Check(!SkinLoader.TryLoadFromFile(oversizeSkinPath, out invalidSkin, out parseErr), "TryLoadFromFile rejects files exceeding MaxJsonBytes");
+        Check(!SkinSecurity.TryLoadSafePng("", "badge.png", ref budget, out badBmp, out imgErr), "TryLoadSafePng rejects empty skinRootDir safely");
+        string juncLink = Path.Combine(tmpSkinDir, "skin-junc");
+        string juncTarget = Path.Combine(tmpSkinDir, "skin-real");
+        Directory.CreateDirectory(juncTarget);
+        File.Copy(Path.Combine(skinsDir, "bento-glass.json"), Path.Combine(juncTarget, "linked.json"), true);
+        var jpsi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe")) {
+            Arguments = "-NoProfile -Command \"New-Item -ItemType Junction -Path '" + juncLink.Replace("'", "''") + "' -Target '" + juncTarget.Replace("'", "''") + "' -ErrorAction Stop | Out-Null\"",
+            UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
+        };
+        using (var jp = Process.Start(jpsi)) { Check(jp != null && jp.WaitForExit(10000) && jp.ExitCode == 0, "create skin junction fixture"); }
+        try {
+            Check(!SkinLoader.TryLoadFromFile(Path.Combine(juncLink, "linked.json"), out invalidSkin, out parseErr), "TryLoadFromFile rejects skin JSON accessed through a directory junction");
+        } finally {
+            try { if ((File.GetAttributes(juncLink) & FileAttributes.ReparsePoint) != 0) Directory.Delete(juncLink, false); } catch { }
+        }
     }
 
     static void LoopbackPortGuardAndLiveSse() {
