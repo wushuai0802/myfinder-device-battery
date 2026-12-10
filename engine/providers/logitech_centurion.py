@@ -35,6 +35,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -337,7 +338,7 @@ class LogitechCenturionProvider(Provider):
     def _read(self, path: bytes, pid: int = 0x0AF7) -> Optional[Tuple[int, ...]]:
         is_c50 = pid in CENTURION_50_PIDS
         prefix = G522_PREFIX if is_c50 else DEFAULT_PREFIX
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:

@@ -102,7 +102,7 @@ class PassiveBus:
 def fixture(frames=(), inventory=None):
     bus = PassiveBus([descriptor()] if inventory is None else inventory, frames)
     with patch.object(F.hidlist, "enumerate", side_effect=lambda vid: bus.inventory), \
-            patch.object(F, "hid", SimpleNamespace(device=bus.device)), \
+            patch.object(F.hid, "device", bus.device), \
             patch.object(F, "time", SimpleNamespace(monotonic=lambda: bus.now)):
         provider = F.Fa6xPassiveProvider()
         try:

@@ -38,6 +38,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import report_proof_summary
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -487,7 +488,7 @@ class VgnV4KeyboardProvider(Provider):
     def _read(self, path, report_id: int, pid: int = 0x2A03) -> Optional[Tuple[int, bool]]:
         dev = None
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             self._drain(dev)
             if pid in WIRELESS_8K_PIDS:

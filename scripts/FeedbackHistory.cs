@@ -111,7 +111,7 @@ namespace AtkBattery {
         }NotifyChanged();}
         void Commit(FeedbackData next){
             Validate(next);Trim(next);
-            try{Save(next);}catch(Exception){writable=false;throw new IOException("Feedback storage is unavailable.");}
+            try{Save(next);}catch(Exception ex){SafeDiagnostic.Transition("feedback_history","save:"+ex.GetType().Name);writable=false;throw new IOException("Feedback storage is unavailable.");}
             data=next;
         }
         void NotifyChanged(){
@@ -144,41 +144,75 @@ namespace AtkBattery {
             record.Number=result.Number;record.Url=result.Url;record.CreationId=null;if(!result.ReplyAccess)record.ReplyKey=null;
             record.CanSupplement=result.ReplyAccess;record.NextCheckAt=now.AddHours(6);
         });}
+        static bool HasUnsafePath(string filePath){
+            string full=Path.GetFullPath(filePath);
+            for(string part=full;!String.IsNullOrEmpty(part);part=Path.GetDirectoryName(part)){
+                FileAttributes attrs;
+                try{attrs=File.GetAttributes(part);}
+                catch(FileNotFoundException){continue;}
+                catch(DirectoryNotFoundException){continue;}
+                if((attrs&FileAttributes.ReparsePoint)!=0)return true;
+                if(String.Equals(part,full,StringComparison.OrdinalIgnoreCase)&&(attrs&FileAttributes.Directory)!=0)return true;
+            }
+            return false;
+        }
         FeedbackData Load(DateTime now){
             if(path==null)return new FeedbackData();
+            try{
+                if(HasUnsafePath(path)){
+                    SafeDiagnostic.Transition("feedback_history","load_unsafe_path");
+                    unreadable=true;resetReason="io";writable=false;
+                    return new FeedbackData();
+                }
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("feedback_history","load_stat:"+ex.GetType().Name);
+                unreadable=true;resetReason="io";writable=false;
+                return new FeedbackData();
+            }
             byte[] encrypted;
             try{
                 encrypted=UpdateJson.ReadBytes(path,128*1024*1024);
             }catch(FileNotFoundException){return new FeedbackData();}
             catch(DirectoryNotFoundException){return new FeedbackData();}
-            catch(InvalidDataException){return Recover("format");}
-            catch(Exception){return Recover("io");}
+            catch(InvalidDataException ex){SafeDiagnostic.Transition("feedback_history","load_format:"+ex.GetType().Name);return Recover("format");}
+            catch(Exception ex){SafeDiagnostic.Transition("feedback_history","load_io:"+ex.GetType().Name);return Recover("io");}
             byte[] serialized;
             try{serialized=ProtectedData.Unprotect(encrypted,entropy,DataProtectionScope.CurrentUser);}
-            catch(Exception){return Recover("decrypt");}
+            catch(Exception ex){SafeDiagnostic.Transition("feedback_history","load_decrypt:"+ex.GetType().Name);return Recover("decrypt");}
             try{
                 var value=UpdateJson.Read<FeedbackData>(serialized);Validate(value);
                 value.Records.RemoveAll(delegate(FeedbackRecord r){return r.Number==0&&now-r.CreatedAt>TimeSpan.FromHours(24);});Trim(value);return value;
-            }catch(Exception){return Recover("format");}
+            }catch(Exception ex){SafeDiagnostic.Transition("feedback_history","load_parse:"+ex.GetType().Name);return Recover("format");}
         }
         FeedbackData Recover(string reason){
             unreadable=true;resetReason=reason;
             // Only a completed move establishes a backup and a reset. An input
             // that could not be preserved must never be overwritten.
             try{
+                if(HasUnsafePath(path)){SafeDiagnostic.Transition("feedback_history","recover_unsafe_path");writable=false;return new FeedbackData();}
                 string bad=path+".bad";if(File.Exists(bad))bad=path+"."+Guid.NewGuid().ToString("N")+".bad";
+                if(HasUnsafePath(bad)){SafeDiagnostic.Transition("feedback_history","recover_unsafe_backup");writable=false;return new FeedbackData();}
                 File.Move(path,bad);backedUp=true;
-            }catch(Exception){writable=false;}
+            }catch(Exception ex){SafeDiagnostic.Transition("feedback_history","recover:"+ex.GetType().Name);writable=false;}
             return new FeedbackData();
         }
         void Save(FeedbackData value){
             if(path==null)return;
+            string fullPath=Path.GetFullPath(path);
+            if(HasUnsafePath(fullPath))throw new InvalidDataException("Linked or directory feedback path is not supported.");
             byte[] bytes=ProtectedData.Protect(Encoding.UTF8.GetBytes(UpdateJson.Text(value)),entropy,DataProtectionScope.CurrentUser);
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path)));string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            string directory=Path.GetDirectoryName(fullPath);
+            if(!String.IsNullOrEmpty(directory))Directory.CreateDirectory(directory);
+            if(HasUnsafePath(fullPath))throw new InvalidDataException("Linked or directory feedback path is not supported.");
+            string temp=fullPath+"."+Guid.NewGuid().ToString("N")+".tmp";
             try{
                 using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){file.Write(bytes,0,bytes.Length);file.Flush(true);}
-                AtomicText.ReplaceFile(temp,path);
-            }finally{if(File.Exists(temp))File.Delete(temp);}
+                if(HasUnsafePath(fullPath))throw new InvalidDataException("Linked or directory feedback path is not supported.");
+                AtomicText.ReplaceFile(temp,fullPath);
+            }finally{
+                try{if(File.Exists(temp))File.Delete(temp);}
+                catch(Exception ex){SafeDiagnostic.Transition("feedback_history","cleanup_temp:"+ex.GetType().Name);}
+            }
         }
         static void Trim(FeedbackData value){
             var creations=new HashSet<string>();

@@ -45,6 +45,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -175,7 +176,7 @@ class HyperXCloud3Provider(Provider):
 
     def _query(self, path: bytes, cmd: int, expected: tuple) -> Optional[List[int]]:
         """Send one command and return the first reply carrying the echo or response id."""
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:

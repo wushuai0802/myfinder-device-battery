@@ -1892,7 +1892,8 @@ namespace AtkBatteryTray {
                 toggleTray.Click += delegate {
                     var pref = DeviceSettings.Current;
                     pref.HideTrayIcon = !pref.HideTrayIcon;
-                    try { owner.SavePreferences(pref); owner.ConfigurationChanged(false); } catch (Exception) { }
+                    try { owner.SavePreferences(pref); owner.ConfigurationChanged(false); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("desktop_widget", "toggle_tray_err:" + ex.GetType().Name); }
                 };
                 menu.Items.Add(toggleTray);
 
@@ -1927,7 +1928,9 @@ namespace AtkBatteryTray {
             try {
                 owner.SavePreferences(pref);
                 owner.ConfigurationChanged(false);
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("desktop_widget", "save_pref_err:" + ex.GetType().Name);
+            }
         }
 
         static string ShortAudioLabel(string raw) {
@@ -1951,7 +1954,9 @@ namespace AtkBatteryTray {
             try {
                 var fb = owner.GetFeedback();
                 if (fb != null) state.PendingOutput = fb.PendingOutput;
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("desktop_widget", "feedback_err:" + ex.GetType().Name);
+            }
             return state;
         }
 
@@ -2255,7 +2260,7 @@ namespace AtkBatteryTray {
             if (InvokeRequired) {
                 if (!IsHandleCreated) return;
                 try { BeginInvoke((MethodInvoker)delegate { RefreshFromSettingsOrData(force); }); }
-                catch (InvalidOperationException) { }
+                catch (InvalidOperationException ex) { SafeDiagnostic.Transition("desktop_widget", "invoke_refresh_err:" + ex.GetType().Name); }
                 return;
             }
             refreshing = true;
@@ -2731,7 +2736,7 @@ namespace AtkBatteryTray {
             var form = active;
             if (!disposed && form != null && !form.IsDisposed && !form.Disposing) {
                 try { form.RefreshFromSettingsOrData(false); }
-                catch (InvalidOperationException) { }
+                catch (InvalidOperationException ex) { SafeDiagnostic.Transition("desktop_widget", "host_refresh_err:" + ex.GetType().Name); }
             }
         }
 

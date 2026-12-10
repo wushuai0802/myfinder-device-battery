@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using AtkBattery;
@@ -62,7 +63,7 @@ namespace AtkBatteryTray {
             }
             if ((t[0] == 'F' || t[0] == 'f') && t.Length >= 2 && t.Length <= 3) {
                 int fn;
-                if (Int32.TryParse(t.Substring(1), out fn) && fn >= 1 && fn <= 24) {
+                if (Int32.TryParse(t.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out fn) && fn >= 1 && fn <= 24) {
                     keyCode = Keys.F1 + (fn - 1);
                     return true;
                 }
@@ -203,6 +204,7 @@ namespace AtkBatteryTray {
         readonly HashSet<int> registeredIds = new HashSet<int>();
         readonly Dictionary<string, string> slotErrors = new Dictionary<string, string>(StringComparer.Ordinal);
         bool suspended;
+        bool disposed;
         AudioHotkeySettings lastSettings;
 
         static bool DoRegister(IntPtr hwnd, int id, uint mods, uint vk) {
@@ -229,14 +231,15 @@ namespace AtkBatteryTray {
         internal void UnregisterAll() {
             if (boundHwnd != IntPtr.Zero) {
                 foreach (int id in registeredIds) {
-                    try { DoUnregister(boundHwnd, id); } catch (Exception) { /* window handle may already be destroyed */ }
+                    try { DoUnregister(boundHwnd, id); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("global_hotkeys", "unregister:" + ex.GetType().Name); }
                 }
             }
             registeredIds.Clear();
         }
 
         internal void SetSuspended(bool value) {
-            if (suspended == value) return;
+            if (disposed || suspended == value) return;
             suspended = value;
             if (suspended) {
                 UnregisterAll();
@@ -246,6 +249,7 @@ namespace AtkBatteryTray {
         }
 
         internal void Apply(IntPtr hwnd, AudioHotkeySettings settings) {
+            if (disposed) return;
             UnregisterAll();
             slotErrors.Clear();
             boundHwnd = hwnd;
@@ -271,7 +275,10 @@ namespace AtkBatteryTray {
             }
             bool ok = false;
             try { ok = DoRegister(hwnd, id, parsed.Modifiers | GlobalHotkeySpec.ModNoRepeat, parsed.VirtualKey); }
-            catch (Exception) { ok = false; }
+            catch (Exception ex) {
+                SafeDiagnostic.Transition("global_hotkeys", "register:" + ex.GetType().Name);
+                ok = false;
+            }
             if (ok) {
                 registeredIds.Add(id);
             } else {
@@ -280,8 +287,11 @@ namespace AtkBatteryTray {
         }
 
         public void Dispose() {
+            if (disposed) return;
+            disposed = true;
             UnregisterAll();
             boundHwnd = IntPtr.Zero;
+            lastSettings = null;
         }
     }
 }
