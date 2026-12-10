@@ -159,6 +159,7 @@ AULA_STRICT_IDS = frozenset((
 ))
 MPANDA_STRICT_IDS = frozenset((
     (0x3554, 0xF5A2),  # #1451 user hardware capture (100% / 4163mV, CompX 0x55 checksum); strict Report 08/17B
+    (0x3554, 0xF5AC),  # #2464 MpandaMouse Ultra 4K (MI_01 FF02:0002 i/o:08=17B); strict Report 08/17B; C / 待实机验证
 ))
 AKKO_STRICT_IDS = frozenset((
     (0x3554, 0xFB2A),  # #1419 user hardware verified (Akko Pulse01 8K Receiver, 50% vs official 47%); strict Report 08/17B
@@ -269,6 +270,7 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xF506: "VGN F1 MOBA",  # #644; official VGN HUB FF02/report-8 route
         0xF54F: "Thunderobot ML6PRO",  # #1234 / #607; strict FF02/report-8 17B candidate; C / 待实机验证
         0xF5A2: "玄熊猫 P1",  # #1451 user capture (100%/4163mV); strict FF02/report-8 17B; C / 用户实机验证
+        0xF5AC: "玄熊猫 Ultra 4K",  # #2464 MpandaMouse Ultra 4K (MI_01 FF02:0002 i/o:08=17B); strict FF02/report-8 17B; C / 待实机验证
         0xF5D5: "AULA V3 SE",  # #165/#486/#503 & user capture (75%->70%/3981mV); strict FF02/report-8 17B; C / 用户实机验证
         0xF5E1: "IROK HE3",  # #2093 Compx MI_01 FF02:0002 i/o:08=17B; strict FF02/report-8 17B; C / 待实机验证
         0xFB2A: "Akko Pulse01 8K Receiver",  # #1419 user hardware verified (50% vs official 47%); strict FF02/report-8 17B; C / 用户实机验证
