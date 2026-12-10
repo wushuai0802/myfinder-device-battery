@@ -168,7 +168,16 @@ namespace AtkBatteryTray {
             return 10f;
         }
 
+        internal static bool IsFinite(float v) {
+            return !Single.IsNaN(v) && !Single.IsInfinity(v);
+        }
+
+        internal static bool IsFinite(double v) {
+            return !Double.IsNaN(v) && !Double.IsInfinity(v);
+        }
+
         internal static float Clamp01(float v) {
+            if (Single.IsNaN(v)) return 0f;
             return v < 0f ? 0f : (v > 1f ? 1f : v);
         }
 
@@ -184,6 +193,7 @@ namespace AtkBatteryTray {
 
         // C-infinity smooth cosine wave in [0, 1] — zero V-cusp twitch.
         internal static float SmoothWave01(double radians) {
+            if (!IsFinite(radians)) return 0f;
             return (float)(0.5 - 0.5 * Math.Cos(radians));
         }
 
@@ -322,7 +332,7 @@ namespace AtkBatteryTray {
             if (slots != null) {
                 for (int i = 0; i < slots.Count; i++) {
                     var sl = slots[i];
-                    if (sl != null && sl.Weight > 0.002f) {
+                    if (sl != null && IsFinite(sl.Weight) && sl.Weight > 0.002f) {
                         weightSum += sl.Weight;
                         float slotBaseW = itemBaseW;
                         if (!ringCompact && !stacked && sl.Kind == "earbuds" && sl.Buds != null && sl.Buds.HasAnyReading && ebMode == "inline") {
@@ -340,12 +350,13 @@ namespace AtkBatteryTray {
 
         // Pure flat precision surface: zero shadows, zero glows; pixel-snapped when settled.
         internal static void DrawPrecisionSurface(Graphics g, float x, float y, float w, float h, float r, Color fill, Color border, Color topRim, bool settled) {
-            if (w < 4f || h < 4f) return;
+            if (g == null || !IsFinite(x) || !IsFinite(y) || !IsFinite(w) || !IsFinite(h) || w < 4f || h < 4f) return;
             float sx = settled ? (float)Math.Round(x) : x;
             float sy = settled ? (float)Math.Round(y) : y;
             float sw = settled ? (float)Math.Round(w) : w;
             float sh = settled ? (float)Math.Round(h) : h;
-            float rr = Math.Max(1f, Math.Min(r, Math.Min(sw / 2f, sh / 2f)));
+            float safeR = IsFinite(r) ? r : 1f;
+            float rr = Math.Max(1f, Math.Min(safeR, Math.Min(sw / 2f, sh / 2f)));
 
             if (fill.A > 0) {
                 using (var path = VisualDesign.RoundRect(sx, sy, sw, sh, rr))
@@ -363,8 +374,9 @@ namespace AtkBatteryTray {
         }
 
         internal static void DrawFlatBolt(Graphics g, float cx, float cy, float size, Color color, float alphaScale = 1f) {
+            if (g == null || !IsFinite(cx) || !IsFinite(cy) || !IsFinite(size) || size <= 1f) return;
             Color c = WithAlpha(color, alphaScale);
-            if (c.A == 0 || size <= 1f) return;
+            if (c.A == 0) return;
             float k = size * 0.52f;
             PointF[] pts = {
                 new PointF(cx + k * 0.16f, cy - k * 0.98f),
@@ -378,9 +390,10 @@ namespace AtkBatteryTray {
         }
 
         internal static void DrawFlatCheck(Graphics g, float cx, float cy, float radius, Color fillCol, Color strokeCol, float progress, float alphaScale = 1f) {
+            if (g == null || !IsFinite(cx) || !IsFinite(cy) || !IsFinite(radius) || radius <= 1f) return;
             Color fc = WithAlpha(fillCol, alphaScale);
             Color sc = WithAlpha(strokeCol, alphaScale);
-            if (fc.A == 0 || radius <= 1f) return;
+            if (fc.A == 0) return;
             using (var br = new SolidBrush(fc)) g.FillEllipse(br, cx - radius, cy - radius, radius * 2f, radius * 2f);
             float p = Clamp01(progress);
             if (p <= 0.02f) return;
@@ -401,7 +414,7 @@ namespace AtkBatteryTray {
         }
 
         internal static float DrawTagPill(Graphics g, float x, float cy, string text, Color bg, Color fg, float alphaScale = 1f) {
-            if (String.IsNullOrEmpty(text)) return 0f;
+            if (g == null || String.IsNullOrEmpty(text) || !IsFinite(x) || !IsFinite(cy)) return 0f;
             float pw = Math.Max(26f, text.Length * 9.5f + 10f);
             float ph = 14f;
             var rect = new RectangleF(x, cy - ph / 2f, pw, ph);
@@ -414,25 +427,31 @@ namespace AtkBatteryTray {
 
         // Style A: Continuous flat bar + 4 inline motes strictly on track centerline.
         internal static void DrawFlatBarWithMotes(Graphics g, float x, float y, float w, float h, float pct, Color color, Color trackCol, bool showMotes, double nowMs, float intensity, float alphaScale = 1f) {
+            if (g == null || !IsFinite(x) || !IsFinite(y) || !IsFinite(w) || !IsFinite(h) || h <= 0f) return;
             float sw = Math.Max(8f, w);
             float r = h / 2f;
             Color tCol = WithAlpha(trackCol, alphaScale);
             Color fCol = WithAlpha(color, alphaScale);
             if (tCol.A > 0) CompactRenderer.Fill(g, new RectangleF(x, y, sw, h), tCol, r);
-            float clampedPct = Math.Max(0f, Math.Min(100f, pct));
+            float safePct = IsFinite(pct) ? pct : 0f;
+            float clampedPct = Math.Max(0f, Math.Min(100f, safePct));
             float fw = clampedPct > 0f ? Math.Max(h, sw * clampedPct / 100f) : 0f;
             if (fw > 0.5f && fCol.A > 0) CompactRenderer.Fill(g, new RectangleF(x, y, fw, h), fCol, r);
 
-            if (showMotes && intensity > 0.05f && sw - fw >= 10f) {
-                double tSec = nowMs * 0.001;
+            float safeIntensity = Clamp01(intensity);
+            double safeNowMs = IsFinite(nowMs) ? nowMs : 0.0;
+            if (showMotes && safeIntensity > 0.05f && sw - fw >= 10f) {
+                double tSec = safeNowMs * 0.001;
                 float rightSpace = sw - fw;
                 float midY = y + h / 2f;
                 for (int i = 0; i < MotePhases.Length; i++) {
-                    float u = (float)((tSec * MoteSpeeds[i] + MotePhases[i]) % 1.0);
+                    double phase = (tSec * MoteSpeeds[i] + MotePhases[i]) % 1.0;
+                    if (phase < 0.0) phase += 1.0;
+                    float u = (float)phase;
                     float ease = EaseInOutSine(u);
                     float px = (x + sw - 1.5f) - ease * rightSpace;
                     float env = (float)Math.Sin(u * Math.PI);
-                    Color mc = WithAlpha(color, alphaScale * intensity * env * 0.88f);
+                    Color mc = WithAlpha(color, alphaScale * safeIntensity * env * 0.88f);
                     if (mc.A > 0) {
                         float rad = MoteRadii[i];
                         using (var br = new SolidBrush(mc)) g.FillEllipse(br, px - rad, midY - rad, rad * 2f, rad * 2f);
@@ -443,37 +462,42 @@ namespace AtkBatteryTray {
 
         // Style B: Continuous-width precision ticks + C-infinity cosine pulse + 2x2 pixel motes.
         internal static void DrawPrecisionTicks(Graphics g, float x, float y, float w, float h, float pct, int count, Color color, Color trackCol, bool showMotes, double nowMs, float intensity, float alphaScale = 1f) {
-            if (count <= 0) return;
+            if (g == null || count <= 0 || !IsFinite(x) || !IsFinite(y) || !IsFinite(w) || !IsFinite(h) || h <= 0f) return;
             float sw = Math.Max(12f, w);
             float gap = 2f;
             float cellW = Math.Max(1.6f, (sw - gap * (count - 1)) / count);
-            int lit = (int)Math.Round(Math.Max(0f, Math.Min(100f, pct)) / 100f * count);
+            float safePct = IsFinite(pct) ? pct : 0f;
+            int lit = Math.Max(0, Math.Min(count, (int)Math.Round(Math.Max(0f, Math.Min(100f, safePct)) / 100f * count)));
             int activeCell = Math.Min(count - 1, lit);
-            float pulse = 0.28f + 0.72f * SmoothWave01(nowMs * 0.0052);
+            double safeNowMs = IsFinite(nowMs) ? nowMs : 0.0;
+            float safeIntensity = Clamp01(intensity);
+            float pulse = 0.28f + 0.72f * SmoothWave01(safeNowMs * 0.0052);
 
             for (int i = 0; i < count; i++) {
                 float cx = x + i * (cellW + gap);
                 Color cellCol;
                 if (i < lit) cellCol = WithAlpha(color, alphaScale);
-                else if (showMotes && i == activeCell) cellCol = WithAlpha(color, alphaScale * pulse * intensity);
+                else if (showMotes && i == activeCell) cellCol = WithAlpha(color, alphaScale * pulse * safeIntensity);
                 else cellCol = WithAlpha(trackCol, alphaScale);
                 if (cellCol.A > 0) {
                     using (var br = new SolidBrush(cellCol)) g.FillRectangle(br, cx, y, cellW, h);
                 }
             }
 
-            if (showMotes && intensity > 0.05f && lit < count) {
+            if (showMotes && safeIntensity > 0.05f && lit < count) {
                 float targetX = x + lit * (cellW + gap) + cellW / 2f;
                 float endX = x + sw;
                 float span = Math.Max(10f, endX - targetX);
-                double tSec = nowMs * 0.001;
+                double tSec = safeNowMs * 0.001;
                 float midY = y + h / 2f - 1f;
                 for (int i = 0; i < 3; i++) {
-                    float u = (float)((tSec * (MoteSpeeds[i] * 1.04) + i * 0.333) % 1.0);
+                    double phase = (tSec * (MoteSpeeds[i] * 1.04) + i * 0.333) % 1.0;
+                    if (phase < 0.0) phase += 1.0;
+                    float u = (float)phase;
                     float ease = EaseInOutSine(u);
                     float px = endX - ease * span;
                     float env = (float)Math.Sin(u * Math.PI);
-                    Color mc = WithAlpha(color, alphaScale * intensity * env * 0.90f);
+                    Color mc = WithAlpha(color, alphaScale * safeIntensity * env * 0.90f);
                     if (mc.A > 0) {
                         using (var br = new SolidBrush(mc)) g.FillRectangle(br, px - 1f, midY, 2f, 2f);
                     }
@@ -483,13 +507,14 @@ namespace AtkBatteryTray {
 
         // Style C: 1.8px precision circular ring + 3 orbiting motes along ring arc.
         internal static void DrawPrecisionRing(Graphics g, float cx, float cy, float r, float pct, Color color, Color trackCol, bool showMotes, double nowMs, float intensity, float alphaScale = 1f) {
-            if (r <= 2f) return;
+            if (g == null || !IsFinite(cx) || !IsFinite(cy) || !IsFinite(r) || r <= 2f) return;
             var rect = new RectangleF(cx - r, cy - r, r * 2f, r * 2f);
             Color tCol = WithAlpha(trackCol, alphaScale);
             if (tCol.A > 0) {
                 using (var tp = new Pen(tCol, 1.8f)) g.DrawEllipse(tp, rect);
             }
-            float clampedPct = Math.Max(0f, Math.Min(100f, pct));
+            float safePct = IsFinite(pct) ? pct : 0f;
+            float clampedPct = Math.Max(0f, Math.Min(100f, safePct));
             Color fCol = WithAlpha(color, alphaScale);
             if (clampedPct > 0.5f && fCol.A > 0) {
                 float sweep = 360f * clampedPct / 100f;
@@ -497,15 +522,19 @@ namespace AtkBatteryTray {
                     g.DrawArc(ap, rect, -90f, sweep);
                 }
             }
-            if (showMotes && intensity > 0.05f && clampedPct < 100f) {
-                double tSec = nowMs * 0.001;
+            float safeIntensity = Clamp01(intensity);
+            double safeNowMs = IsFinite(nowMs) ? nowMs : 0.0;
+            if (showMotes && safeIntensity > 0.05f && clampedPct < 100f) {
+                double tSec = safeNowMs * 0.001;
                 double startA = -Math.PI / 2.0;
                 double remAngle = Math.PI * 2.0 * (1.0 - clampedPct / 100.0);
                 for (int i = 0; i < 3; i++) {
-                    float u = (float)((tSec * (0.72 + i * 0.10) + i * 0.333) % 1.0);
+                    double phase = (tSec * (0.72 + i * 0.10) + i * 0.333) % 1.0;
+                    if (phase < 0.0) phase += 1.0;
+                    float u = (float)phase;
                     double a = startA + Math.PI * 2.0 - EaseInOutSine(u) * (remAngle + 0.22);
                     float env = (float)Math.Sin(u * Math.PI);
-                    Color mc = WithAlpha(color, alphaScale * intensity * env * 0.88f);
+                    Color mc = WithAlpha(color, alphaScale * safeIntensity * env * 0.88f);
                     if (mc.A > 0) {
                         float mx = cx + (float)(Math.Cos(a) * r);
                         float my = cy + (float)(Math.Sin(a) * r);
@@ -516,7 +545,9 @@ namespace AtkBatteryTray {
         }
 
         internal static void DrawMonospaceLabel(Graphics g, string text, RectangleF rect, float size, bool bold, Color color, StringAlignment align, StringTrimming trimming = StringTrimming.EllipsisCharacter) {
-            if (String.IsNullOrEmpty(text) || color.A == 0 || rect.Width <= 1f || rect.Height <= 1f) return;
+            if (g == null || String.IsNullOrEmpty(text) || color.A == 0 || !IsFinite(size) || size <= 0f
+                || !IsFinite(rect.X) || !IsFinite(rect.Y) || !IsFinite(rect.Width) || !IsFinite(rect.Height)
+                || rect.Width <= 1f || rect.Height <= 1f) return;
             using (var font = new Font("Consolas", size, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
             using (var brush = new SolidBrush(color))
             using (var fmt = new StringFormat(StringFormatFlags.NoWrap) { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = trimming }) {
@@ -527,7 +558,10 @@ namespace AtkBatteryTray {
         internal static string ShortenName(string name) {
             if (String.IsNullOrWhiteSpace(name)) return "外设";
             string trimmed = name.Trim();
-            return trimmed.Length <= 11 ? trimmed : trimmed.Substring(0, 10) + "…";
+            if (trimmed.Length <= 11) return trimmed;
+            int len = 10;
+            if (Char.IsHighSurrogate(trimmed[len - 1])) len--;
+            return trimmed.Substring(0, len) + "…";
         }
     }
 
@@ -552,12 +586,13 @@ namespace AtkBatteryTray {
         internal bool IsAnimating {
             get {
                 if (activeEvent != MicroAnimEventType.None) return true;
-                if (Math.Abs(pillWidthVel) >= 0.05f) return true;
+                if (MicroAnimationEngine.IsFinite(pillWidthVel) && Math.Abs(pillWidthVel) >= 0.05f) return true;
                 for (int i = 0; i < slots.Count; i++) {
                     var s = slots[i];
+                    if (s == null) continue;
                     float targetW = s.Present ? 1f : 0f;
-                    if (Math.Abs(s.Weight - targetW) >= 0.005f || Math.Abs(s.WeightVel) >= 0.01f) return true;
-                    if (Math.Abs(s.Alpha - targetW) >= 0.01f || s.Pulse > 0.01f) return true;
+                    if (!MicroAnimationEngine.IsFinite(s.Weight) || !MicroAnimationEngine.IsFinite(s.WeightVel) || Math.Abs(s.Weight - targetW) >= 0.005f || Math.Abs(s.WeightVel) >= 0.01f) return true;
+                    if (!MicroAnimationEngine.IsFinite(s.Alpha) || Math.Abs(s.Alpha - targetW) >= 0.01f || (MicroAnimationEngine.IsFinite(s.Pulse) && s.Pulse > 0.01f)) return true;
                 }
                 return false;
             }
@@ -617,6 +652,7 @@ namespace AtkBatteryTray {
             // Mark disconnected slots present=false (they smoothly shrink to weight=0 without popping)
             for (int i = 0; i < slots.Count; i++) {
                 var s = slots[i];
+                if (s == null) continue;
                 TaskbarOverlayRenderer.Item next;
                 if (!incomingById.TryGetValue(s.Id, out next)) {
                     s.Present = false;
@@ -652,7 +688,7 @@ namespace AtkBatteryTray {
                     string id = it.Id ?? ("dev-" + i);
                     bool exists = false;
                     for (int j = 0; j < slots.Count; j++) {
-                        if (slots[j].Id == id) { exists = true; break; }
+                        if (slots[j] != null && slots[j].Id == id) { exists = true; break; }
                     }
                     if (!exists) {
                         slots.Add(new MicroAnimSlot {
@@ -684,23 +720,23 @@ namespace AtkBatteryTray {
             if (type == MicroAnimEventType.None || String.IsNullOrEmpty(targetId)) return;
             activeEvent = type;
             activeTargetId = targetId;
-            activeStartMs = nowMs;
+            activeStartMs = MicroAnimationEngine.IsFinite(nowMs) ? nowMs : 0.0;
             activeDurationMs = type == MicroAnimEventType.Charge ? 2800.0 : 2500.0;
         }
 
         internal void Step(float dtSeconds, double nowMs, string style, bool showIcons, out float spotProgress, out float eventT, string layoutMode = "standard", string earbudsMode = "inline") {
-            float dt = Math.Max(0.001f, Math.Min(0.032f, dtSeconds));
+            float dt = MicroAnimationEngine.IsFinite(dtSeconds) ? Math.Max(0.001f, Math.Min(0.032f, dtSeconds)) : 0.016f;
             float smoothTime = MicroAnimationEngine.SmoothTimeForStyle(style);
             spotProgress = 0f;
             eventT = 0f;
 
             if (activeEvent != MicroAnimEventType.None) {
                 double elapsed = nowMs - activeStartMs;
-                if (elapsed >= activeDurationMs) {
+                if (!MicroAnimationEngine.IsFinite(nowMs) || !MicroAnimationEngine.IsFinite(elapsed) || elapsed < 0.0 || elapsed >= activeDurationMs) {
                     activeEvent = MicroAnimEventType.None;
                     activeTargetId = null;
                 } else {
-                    eventT = (float)(elapsed / Math.Max(1.0, activeDurationMs));
+                    eventT = MicroAnimationEngine.Clamp01((float)(elapsed / Math.Max(1.0, activeDurationMs)));
                     if (eventT < 0.17f) spotProgress = MicroAnimationEngine.EaseInOutSine(eventT / 0.17f);
                     else if (eventT < 0.79f) spotProgress = 1f;
                     else spotProgress = MicroAnimationEngine.EaseInOutSine(1f - (eventT - 0.79f) / 0.21f);
@@ -710,11 +746,23 @@ namespace AtkBatteryTray {
             float alphaDecay = (float)(1.0 - Math.Exp(-dt * 14.0));
             for (int i = slots.Count - 1; i >= 0; i--) {
                 var s = slots[i];
+                if (s == null) {
+                    slots.RemoveAt(i);
+                    continue;
+                }
                 float targetW = s.Present ? 1f : 0f;
                 s.Weight = MicroAnimationEngine.Clamp01(MicroAnimationEngine.SmoothDamp(s.Weight, targetW, ref s.WeightVel, smoothTime, dt));
-                s.Alpha = MicroAnimationEngine.Clamp01(s.Alpha + (targetW - s.Alpha) * alphaDecay);
-                s.Pulse = Math.Max(0f, s.Pulse - dt * 1.5f);
+                float curAlpha = MicroAnimationEngine.IsFinite(s.Alpha) ? s.Alpha : targetW;
+                s.Alpha = MicroAnimationEngine.Clamp01(curAlpha + (targetW - curAlpha) * alphaDecay);
+                float curPulse = MicroAnimationEngine.IsFinite(s.Pulse) ? s.Pulse : 0f;
+                s.Pulse = Math.Max(0f, curPulse - dt * 1.5f);
                 if (!s.Present && s.Weight <= 0.002f && s.Alpha <= 0.01f) {
+                    if (String.Equals(s.Id, activeTargetId, StringComparison.Ordinal)) {
+                        activeEvent = MicroAnimEventType.None;
+                        activeTargetId = null;
+                        spotProgress = 0f;
+                        eventT = 0f;
+                    }
                     slots.RemoveAt(i);
                 }
             }
@@ -722,7 +770,7 @@ namespace AtkBatteryTray {
             float normalW = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons, layoutMode, earbudsMode);
             float spotW = activeEvent == MicroAnimEventType.FirstAdapt ? 236f : (activeEvent == MicroAnimEventType.FullCharge ? 210f : 216f);
             float targetW2 = activeEvent != MicroAnimEventType.None ? normalW + (spotW - normalW) * spotProgress : normalW;
-            if (pillWidthCur <= 0f) pillWidthCur = targetW2;
+            if (!MicroAnimationEngine.IsFinite(pillWidthCur) || pillWidthCur <= 0f) pillWidthCur = targetW2;
             pillWidthCur = MicroAnimationEngine.SmoothDamp(pillWidthCur, targetW2, ref pillWidthVel, smoothTime, dt);
         }
 
@@ -742,6 +790,12 @@ namespace AtkBatteryTray {
             string customTextHex = null,
             string layoutMode = "standard",
             string earbudsMode = "inline") {
+            if (g == null || !MicroAnimationEngine.IsFinite(bounds.X) || !MicroAnimationEngine.IsFinite(bounds.Y)
+                || !MicroAnimationEngine.IsFinite(bounds.Width) || !MicroAnimationEngine.IsFinite(bounds.Height)
+                || bounds.Width <= 0f || bounds.Height <= 0f) return;
+            spotP = MicroAnimationEngine.Clamp01(spotP);
+            eventT = MicroAnimationEngine.Clamp01(eventT);
+            if (!MicroAnimationEngine.IsFinite(nowMs)) nowMs = 0.0;
             string s = MicroAnimationEngine.NormalizeStyle(style);
             string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticMode);
             SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
@@ -794,7 +848,7 @@ namespace AtkBatteryTray {
                 if (normalLayerAlpha > 0.005f) {
                     var activeSlots = new List<MicroAnimSlot>();
                     for (int i = 0; i < slots.Count; i++) {
-                        if (slots[i].Weight > 0.002f) activeSlots.Add(slots[i]);
+                        if (slots[i] != null && MicroAnimationEngine.IsFinite(slots[i].Weight) && slots[i].Weight > 0.002f) activeSlots.Add(slots[i]);
                     }
                     float cursorX = bounds.X + padX;
                     float cy = bounds.Y + bounds.Height / 2f + normalSlideY;
@@ -973,7 +1027,7 @@ namespace AtkBatteryTray {
                 MicroAnimSlot targetDev = null;
                 if (!String.IsNullOrEmpty(activeTargetId)) {
                     for (int i = 0; i < slots.Count; i++) {
-                        if (slots[i].Id == activeTargetId) { targetDev = slots[i]; break; }
+                        if (slots[i] != null && slots[i].Id == activeTargetId) { targetDev = slots[i]; break; }
                     }
                 }
                 if (targetDev != null && activeEvent != MicroAnimEventType.None && spotLayerAlpha > 0.005f) {

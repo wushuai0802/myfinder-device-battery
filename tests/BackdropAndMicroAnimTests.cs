@@ -976,6 +976,7 @@ static class BackdropAndMicroAnimTests {
             TestHeadsetAutoSwitchAndCustomColors(workDir);
             TestDec05TriageFixes(workDir);
             TestBackdropClockRollbackResilience();
+            TestMicroAnimationSafetyGuards();
         } catch (Exception ex) {
             failures++;
             Console.WriteLine("UNHANDLED EXCEPTION: " + ex);
@@ -1007,5 +1008,75 @@ static class BackdropAndMicroAnimTests {
             BackdropColorSampler.InvalidateTaskbarCache();
         }
         Console.WriteLine("PASS backdrop debouncer and taskbar cache clock-rollback resilience");
+    }
+
+    static void TestMicroAnimationSafetyGuards() {
+        Check(MicroAnimationEngine.Clamp01(float.NaN) == 0f, "Clamp01 maps NaN to 0");
+        Check(MicroAnimationEngine.Clamp01(float.NegativeInfinity) == 0f, "Clamp01 maps -Inf to 0");
+        Check(MicroAnimationEngine.Clamp01(float.PositiveInfinity) == 1f, "Clamp01 maps +Inf to 1");
+        Check(MicroAnimationEngine.SmoothWave01(double.NaN) == 0f && MicroAnimationEngine.SmoothWave01(double.PositiveInfinity) == 0f, "SmoothWave01 handles non-finite radians");
+
+        string emojiBoundary = "123456789😀XYZ";
+        string shortened = MicroAnimationEngine.ShortenName(emojiBoundary);
+        Check(shortened.EndsWith("…", StringComparison.Ordinal), "ShortenName adds ellipsis for long names");
+        for (int i = 0; i < shortened.Length; i++) {
+            if (Char.IsHighSurrogate(shortened[i])) {
+                Check(i + 1 < shortened.Length && Char.IsLowSurrogate(shortened[++i]), "ShortenName never splits UTF-16 surrogate pairs");
+            }
+        }
+
+        // GDI draw helpers must reject null Graphics, non-finite inputs, and non-positive font sizes safely
+        using (var bmp = new Bitmap(64, 32))
+        using (var g = Graphics.FromImage(bmp)) {
+            MicroAnimationEngine.DrawPrecisionSurface(null, 0, 0, 20, 20, 4, Color.White, Color.Gray, Color.White, true);
+            MicroAnimationEngine.DrawPrecisionSurface(g, float.NaN, 0, 20, 20, float.NaN, Color.White, Color.Gray, Color.White, true);
+            MicroAnimationEngine.DrawFlatBolt(g, float.NaN, 10, float.PositiveInfinity, Color.White, float.NaN);
+            MicroAnimationEngine.DrawFlatCheck(g, 10, 10, float.NaN, Color.Green, Color.White, float.NaN, 1f);
+            Check(MicroAnimationEngine.DrawTagPill(g, float.NaN, 10, "NEW", Color.Blue, Color.White) == 0f, "DrawTagPill rejects NaN coords");
+            MicroAnimationEngine.DrawFlatBarWithMotes(g, 0, 0, 40, 4, float.NaN, Color.Green, Color.Gray, true, double.NaN, float.NaN);
+            MicroAnimationEngine.DrawPrecisionTicks(g, 0, 0, 40, 4, float.NaN, 7, Color.Green, Color.Gray, true, -500.0, float.NaN);
+            MicroAnimationEngine.DrawPrecisionRing(g, 16, 16, 8, float.NaN, Color.Green, Color.Gray, true, double.NegativeInfinity, float.NaN);
+            MicroAnimationEngine.DrawMonospaceLabel(g, "80%", new RectangleF(0, 0, 40, 16), 0f, true, Color.White, StringAlignment.Center);
+            MicroAnimationEngine.DrawMonospaceLabel(g, "80%", new RectangleF(0, 0, 40, 16), float.NaN, true, Color.White, StringAlignment.Center);
+            MicroAnimationEngine.DrawMonospaceLabel(g, "80%", new RectangleF(0, 0, 40, 16), float.PositiveInfinity, true, Color.White, StringAlignment.Center);
+        }
+
+        // Step NaN/clock rollback recovery
+        var ctrl = new MicroAnimationController();
+        var item = new TaskbarOverlayRenderer.Item { Id = "mouse-1", Name = "ATK Mouse", Kind = "mouse", Percent = 80, Fresh = true, Charging = false };
+        ctrl.SyncItems(new[] { item }, "native", true, true, 10000.0);
+        ctrl.TriggerEvent(MicroAnimEventType.Charge, "mouse-1", 10000.0);
+        Check(ctrl.ActiveEvent == MicroAnimEventType.Charge, "TriggerEvent activates spotlight");
+        float spotP, evT;
+        ctrl.Step(float.NaN, 10500.0, "native", true, out spotP, out evT);
+        Check(!Single.IsNaN(ctrl.CurrentPillWidth) && !Single.IsNaN(spotP) && !Single.IsNaN(evT), "Step survives NaN dtSeconds without poisoning state");
+        ctrl.Step(0.016f, 5000.0, "native", true, out spotP, out evT);
+        Check(ctrl.ActiveEvent == MicroAnimEventType.None && ctrl.ActiveTargetId == null, "Step expires active spotlight on backward clock rollback instead of locking IsAnimating forever");
+
+        // Disconnecting spotlight target clears ActiveEvent/ActiveTargetId upon slot removal (no blank pill desync)
+        ctrl.TriggerEvent(MicroAnimEventType.Charge, "mouse-1", 20000.0);
+        ctrl.SyncItems(new TaskbarOverlayRenderer.Item[0], "native", true, true, 20016.0);
+        double t = 20016.0;
+        for (int i = 0; i < 60 && ctrl.Slots.Count > 0; i++) {
+            t += 16.0;
+            ctrl.Step(0.016f, t, "native", true, out spotP, out evT);
+        }
+        Check(ctrl.Slots.Count == 0 && ctrl.ActiveEvent == MicroAnimEventType.None && ctrl.ActiveTargetId == null,
+            "removing disconnected spotlight target clears ActiveEvent and ActiveTargetId");
+
+        // Null slot + PaintHorizontalTaskbarPill null/zero/NaN bounds safety
+        ctrl.Slots.Add(null);
+        var unused = ctrl.IsAnimating;
+        var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30));
+        ctrl.PaintHorizontalTaskbarPill(null, new RectangleF(0, 0, 120, 28), "native", "neutral", true, sample, "solid", 100, 1000.0, 0f, 0f);
+        using (var bmp = new Bitmap(120, 28))
+        using (var g = Graphics.FromImage(bmp)) {
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, 0, 28), "native", "neutral", true, sample, "solid", 100, 1000.0, 0f, 0f);
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(float.NaN, 0, 120, 28), "native", "neutral", true, sample, "solid", 100, double.NaN, float.NaN, float.NaN);
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, 120, 28), "native", "neutral", true, sample, "solid", 100, 1000.0, float.NaN, float.NaN);
+        }
+        ctrl.Step(0.016f, 22000.0, "native", true, out spotP, out evT);
+        Check(ctrl.Slots.Count == 0, "Step cleans up null slot entries safely");
+        Console.WriteLine("PASS micro animation engine NaN, clock rollback, surrogate, and disconnect desync guards");
     }
 }
