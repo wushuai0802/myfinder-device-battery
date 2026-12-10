@@ -676,9 +676,43 @@ static class UiMenusTests {
             Run("grid pointer, spatial keyboard, focus and fallback region",GridInputAndRegion);Run("grid whole-row scroll, fixed controls and group height animation",GridScrollAndAnimation);
             if(args.Length==1&&args[0]=="--grid")return failures==0?0:1;
             Run("layout preferences, immediate save and popup heights",PanelLayoutPreferences);
-            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);Run("SkinPluginLauncher built-in ordering, schema bounds, and atomic settings",SkinPluginLauncherOrderAndGuards);Run("ThemedContextMenu font lifecycle, dynamic dropdowns, and disposed guards",ThemedContextMenuLifecycleAndGuards);
+            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);Run("SkinPluginLauncher built-in ordering, schema bounds, and atomic settings",SkinPluginLauncherOrderAndGuards);Run("ThemedContextMenu font lifecycle, dynamic dropdowns, and disposed guards",ThemedContextMenuLifecycleAndGuards);Run("PopupPages DPI stages, VolumeTrack bounds, and null wireless guards",PopupPagesSafetyGuards);
             Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices, no real clipboard/browser/settings writes");return failures==0?0:1;
         }finally{VisualDesign.HighContrastOverride=null;cached.SetValue(null,previous);}
+    }
+    static void PopupPagesSafetyGuards(){
+        // 1. VolumeTrack clamps narrow width to >= 0 and VolumeAt handles zero/negative/NaN safely
+        var narrowRow=new RectangleF(0,0,20,80);
+        var track=PopupPages.VolumeTrack(narrowRow);
+        Check(track.Width==0f,"VolumeTrack clamps narrow row width to 0 instead of negative");
+        Check(PopupPages.VolumeAt(narrowRow,5f)==0&&PopupPages.VolumeAt(narrowRow,float.NaN)==0,"VolumeAt returns 0 safely on zero-width track or NaN x");
+        Check(PopupPages.VolumeAt((PopupControl)null,50f)==0,"VolumeAt(PopupControl) handles null control safely");
+
+        // 2. Null controls list guards
+        Check(PopupPages.FindStable(null,"k")==null&&PopupPages.ReconcileFocus(null,"k",0)==null&&PopupPages.Hit(null,PointF.Empty)==null,"FindStable/ReconcileFocus/Hit handle null controls list safely");
+        Check(PopupPages.SizeFor(null).Height>0,"SizeFor handles null controls list safely");
+
+        // 3. BuildWireless, BuildGrid, and WithIdentity handle null Dpi.Stages and null WirelessDevices / null elements cleanly
+        using(var f=new Fixture()){
+            var pref=DeviceSettings.Current;pref.PanelLayout="ring";DeviceSettings.UseTransientConfiguration(pref);
+            f.Owner.NativeMousePresent=true;f.Owner.GenericReady=true;
+            f.Owner.Current=new BatteryReading {Percent=80,TimestampUtc=DateTime.UtcNow};
+            f.Owner.Dpi=new DpiConfig {DeviceKey=MouseBattery.DeviceKey("null-stages"),Stages=null};
+            f.Owner.WirelessDevices=null;
+            var nativeCard=new WirelessCard {Id="native:mouse",Name="ATK Mouse",NativeMouse=true,Battery=UiState.Mouse(f.Owner.Current,null,DateTime.UtcNow),Dpi=f.Owner.Dpi};
+            var wirelessCard=new WirelessCard {Id="device-000000000000000000000001",Name="Wireless Mouse",Battery=new BatteryView {Percent=60,Fresh=true}};
+            var layout=new WirelessLayout();
+            layout.All.Add(nativeCard);layout.All.Add(wirelessCard);
+            layout.Cards.Add(nativeCard);layout.Cards.Add(wirelessCard);
+            var rows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.Main},true,layout);
+            Check(rows!=null&&rows.Count>0,"PopupPages.Build survives null Dpi.Stages and null WirelessDevices in ring layout");
+            f.Owner.WirelessDevices=new WirelessDevice[]{null};
+            pref=DeviceSettings.Current;pref.PanelLayout="grid";DeviceSettings.UseTransientConfiguration(pref);
+            layout.Grid=new GridLayout();
+            layout.Grid.Groups.Add(new GridControlGroup {Card=nativeCard,Count=2});
+            rows=PopupPages.Build(f.Owner,new PopupNavigation {Page=PopupPage.Main},true,layout);
+            Check(rows!=null&&rows.Count>0,"PopupPages.Build survives null Dpi.Stages and null WirelessDevices element in grid layout");
+        }
     }
     static void ThemedContextMenuLifecycleAndGuards(){
         ThemedContextMenu.Apply(null);
