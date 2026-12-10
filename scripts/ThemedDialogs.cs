@@ -109,7 +109,7 @@ namespace AtkBatteryTray {
                 var version=new NativeVersion {Size=(uint)Marshal.SizeOf(typeof(NativeVersion)),ServicePack=String.Empty};
                 bool windows11=RtlGetVersion(ref version)==0&&version.Major>=10&&version.Build>=22000;
                 Apply(theme,windows11,delegate(int attribute,int value){return DwmSetWindowAttribute(window,attribute,ref value,4);},captionColor);
-            }catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+            }catch(DllNotFoundException ex){SafeDiagnostic.Transition("themed_titlebar",ex.GetType().Name);}catch(EntryPointNotFoundException ex){SafeDiagnostic.Transition("themed_titlebar",ex.GetType().Name);}
         }
         internal static void Apply(DialogTheme theme,bool windows11,Func<int,int,int> set){
             Apply(theme,windows11,set,theme==null?Color.Empty:theme.Card);
@@ -134,7 +134,7 @@ namespace AtkBatteryTray {
         static void Apply(Control control,DialogTheme theme){
             if(theme.HighContrast||VisualDesign.HighContrast)return;
             try{SetWindowTheme(control.Handle,theme.Dark?"DarkMode_Explorer":"Explorer",null);}
-            catch(DllNotFoundException){}catch(EntryPointNotFoundException){}catch(ExternalException){}
+            catch(DllNotFoundException ex){SafeDiagnostic.Transition("dialog_scrollbars",ex.GetType().Name);}catch(EntryPointNotFoundException ex){SafeDiagnostic.Transition("dialog_scrollbars",ex.GetType().Name);}catch(ExternalException ex){SafeDiagnostic.Transition("dialog_scrollbars",ex.GetType().Name);}
         }
         internal static void Attach(TextBox input,DialogTheme theme){
             Track(input,theme);bool updating=false,ready=input.IsHandleCreated;
