@@ -191,6 +191,50 @@ class Beta2Wave1Tests(unittest.TestCase):
         self.assertEqual(mchose.parse_g7(charging), (80, True))
         self.assertEqual(mchose.parse_g7(non_one_flag), (80, False))
 
+    def test_mchose_g7_sleep_zero_unplugged_ignored_2453(self):
+        sleep_zero = bytes([0xAA, 0x30, 0xA5, 0x0B, 0x0A, 0x01, 0x01, 0x01, 0, 0x00, 0x00, 0x00])
+        charging_zero = bytes([0xAA, 0x30, 0xA5, 0x3C, 0x0A, 0x01, 0x01, 0x01, 0, 0x01, 0x00, 0x00])
+        freq_c_sleep_zero = bytes([0xF0, 0x30, 0xA5, 0x0B, 0x0A, 0x01, 0x01, 0x01, 0, 0x00, 0x00, 0x00])
+        self.assertIsNone(mchose.parse_g7(sleep_zero))
+        self.assertEqual(mchose.parse_g7(charging_zero), (0, True))
+        self.assertIsNone(mchose.parse_g7(freq_c_sleep_zero, allow_f0=True))
+
+        # End-to-end poll preserves last cached reading (online=False) instead of overwriting with 0%
+        awake_reply = bytes([0xAA, 0x30, 0xA5, 0x0B, 0x0A, 0x01, 0x01, 0x01, 64, 0x00, 0x00, 0x00])
+        g7_info = {
+            "vendor_id": mchose.G7_VID,
+            "product_id": mchose.G7_PID,
+            "usage_page": mchose.CONFIG_PAGE,
+            "usage": 0x0010,
+            "interface_number": 2,
+            "product_string": "MCHOSE G7",
+            "path": b"\\\\?\\hid#vid_a8a5&pid_2255&mi_02#fixture",
+        }
+
+        class _G7Dev:
+            def __init__(self, frames):
+                self._frames = list(frames)
+            def open_path(self, _p): pass
+            def set_nonblocking(self, _v): pass
+            def write(self, data): return len(data)
+            def read(self, _n): return list(self._frames.pop(0)) if self._frames else []
+            def close(self): pass
+
+        prov = mchose.MchoseProvider()
+        with mock.patch.object(mchose.hidlist, "enumerate", side_effect=lambda vid: [g7_info] if vid == mchose.G7_VID else []), \
+             mock.patch.object(mchose, "G7_READ_GAP", 0.0), \
+             mock.patch.object(mchose, "hid", types.SimpleNamespace(device=lambda: _G7Dev([awake_reply]))):
+            first = prov.poll()
+        self.assertEqual(len(first), 1)
+        self.assertEqual((first[0].level, first[0].online), (64, True))
+
+        with mock.patch.object(mchose.hidlist, "enumerate", side_effect=lambda vid: [g7_info] if vid == mchose.G7_VID else []), \
+             mock.patch.object(mchose, "G7_READ_GAP", 0.0), \
+             mock.patch.object(mchose, "hid", types.SimpleNamespace(device=lambda: _G7Dev([sleep_zero]))):
+            second = prov.poll()
+        self.assertEqual(len(second), 1)
+        self.assertEqual((second[0].level, second[0].online), (64, False))
+
 
 if __name__ == "__main__":
     unittest.main()
