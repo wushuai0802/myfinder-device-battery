@@ -116,6 +116,7 @@ namespace MyFinderSkinWidget {
 
         readonly string sessionFilePath;
         readonly ManualResetEventSlim wakeSignal = new ManualResetEventSlim(false);
+        readonly object wakeGate = new object();
         readonly object socketGate = new object();
         readonly Random jitter = new Random();
 
@@ -125,6 +126,8 @@ namespace MyFinderSkinWidget {
         volatile bool running;
         volatile bool disposed;
         volatile bool powerResumePending;
+        bool wakeDisposed;
+        int disposeFlag;
         string lastUnauthorizedToken;
 
         internal event Action<ApiSnapshot> SnapshotReceived;
@@ -155,6 +158,7 @@ namespace MyFinderSkinWidget {
         }
 
         void TryStartSessionWatcher() {
+            if (disposed) return;
             try {
                 string dir = Path.GetDirectoryName(sessionFilePath);
                 if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
@@ -166,34 +170,50 @@ namespace MyFinderSkinWidget {
                 fsw.Changed += OnSessionDirEvent;
                 fsw.Renamed += OnSessionDirRenamed;
                 fsw.Deleted += OnSessionDirEvent;
-                fsw.Error += delegate { lastUnauthorizedToken = null; wakeSignal.Set(); };
+                fsw.Error += delegate { if (disposed) return; lastUnauthorizedToken = null; SignalWake(); };
                 fsw.EnableRaisingEvents = true;
-                sessionWatcher = fsw;
+                if (disposed) {
+                    try {
+                        fsw.EnableRaisingEvents = false;
+                        fsw.Dispose();
+                    } catch (Exception ex) { Debug.WriteLine("Dispose late watcher: " + ex.Message); }
+                    return;
+                }
+                var prev = Interlocked.Exchange(ref sessionWatcher, fsw);
+                if (prev != null && !Object.ReferenceEquals(prev, fsw)) {
+                    try {
+                        prev.EnableRaisingEvents = false;
+                        prev.Dispose();
+                    } catch (Exception ex) { Debug.WriteLine("Dispose previous watcher: " + ex.Message); }
+                }
             } catch (Exception ex) {
                 RaiseState(ApiConnectionState.WaitingForApi, "目录监听回退轮询: " + ex.GetType().Name);
             }
         }
 
         void OnSessionDirEvent(object sender, FileSystemEventArgs e) {
+            if (disposed) return;
             if (e != null && String.Equals(e.Name, Path.GetFileName(sessionFilePath), StringComparison.OrdinalIgnoreCase)) {
                 lastUnauthorizedToken = null;
-                wakeSignal.Set();
+                SignalWake();
             }
         }
 
         void OnSessionDirRenamed(object sender, RenamedEventArgs e) {
+            if (disposed) return;
             if (e != null && (String.Equals(e.Name, Path.GetFileName(sessionFilePath), StringComparison.OrdinalIgnoreCase) ||
                 String.Equals(e.OldName, Path.GetFileName(sessionFilePath), StringComparison.OrdinalIgnoreCase))) {
                 lastUnauthorizedToken = null;
-                wakeSignal.Set();
+                SignalWake();
             }
         }
 
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e) {
+            if (disposed) return;
             if (e != null && e.Mode == PowerModes.Resume) {
                 powerResumePending = true;
                 CloseActiveSocket();
-                wakeSignal.Set();
+                SignalWake();
             }
         }
 
@@ -201,7 +221,18 @@ namespace MyFinderSkinWidget {
             if (disposed) return;
             lastUnauthorizedToken = null;
             CloseActiveSocket();
-            wakeSignal.Set();
+            SignalWake();
+        }
+
+        void SignalWake() {
+            lock (wakeGate) {
+                if (wakeDisposed) return;
+                try {
+                    wakeSignal.Set();
+                } catch (ObjectDisposedException) {
+                    // Client disposed concurrently while signaling wake
+                }
+            }
         }
 
         void CloseActiveSocket() {
@@ -285,8 +316,20 @@ namespace MyFinderSkinWidget {
         }
 
         void WaitInterruptible(int ms) {
-            wakeSignal.Reset();
-            wakeSignal.Wait(ms);
+            lock (wakeGate) {
+                if (wakeDisposed || disposed || !running) return;
+                try {
+                    wakeSignal.Reset();
+                } catch (ObjectDisposedException) {
+                    return;
+                }
+            }
+            if (disposed || !running) return;
+            try {
+                wakeSignal.Wait(ms);
+            } catch (ObjectDisposedException) {
+                // Client disposed concurrently while waiting
+            }
         }
 
         void StreamEvents(ApiSessionInfo session, ref bool receivedValidSnapshot, out int httpStatus, out string error) {
@@ -449,6 +492,22 @@ namespace MyFinderSkinWidget {
             return true;
         }
 
+        internal static bool IsValidBearerToken(string token) {
+            if (String.IsNullOrEmpty(token) || token.Length > 512) return false;
+            for (int i = 0; i < token.Length; i++) {
+                char c = token[i];
+                if (c <= 0x20 || c >= 0x7F) return false;
+            }
+            return true;
+        }
+
+        internal static bool IsAllowedLoopbackHost(string host) {
+            if (String.IsNullOrWhiteSpace(host)) return true;
+            string trimmed = host.Trim();
+            return String.Equals(trimmed, "127.0.0.1", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static bool TryReadSessionFile(string path, out ApiSessionInfo session, out string error) {
             session = null;
             error = null;
@@ -484,6 +543,14 @@ namespace MyFinderSkinWidget {
                         var parsed = ser.ReadObject(ms) as ApiSessionInfo;
                         if (parsed == null || parsed.Schema != 1 || parsed.Port < 1024 || parsed.Port > 65535 || String.IsNullOrWhiteSpace(parsed.Token)) {
                             error = "会话文件字段不完整";
+                            return false;
+                        }
+                        if (!IsAllowedLoopbackHost(parsed.Host)) {
+                            error = "会话文件非本机回环地址";
+                            return false;
+                        }
+                        if (!IsValidBearerToken(parsed.Token)) {
+                            error = "会话令牌包含非法字符";
                             return false;
                         }
                         session = parsed;
@@ -553,23 +620,28 @@ namespace MyFinderSkinWidget {
         }
 
         public void Dispose() {
-            if (disposed) return;
+            if (Interlocked.Exchange(ref disposeFlag, 1) != 0) return;
             disposed = true;
             running = false;
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             CloseActiveSocket();
-            wakeSignal.Set();
-            if (sessionWatcher != null) {
+            SignalWake();
+            var watcher = Interlocked.Exchange(ref sessionWatcher, null);
+            if (watcher != null) {
                 try {
-                    sessionWatcher.EnableRaisingEvents = false;
-                    sessionWatcher.Dispose();
+                    watcher.EnableRaisingEvents = false;
+                    watcher.Dispose();
                 } catch (Exception ex) { Debug.WriteLine("Dispose watcher: " + ex.Message); }
-                sessionWatcher = null;
             }
             if (workerThread != null && workerThread.IsAlive) {
                 try { workerThread.Join(1200); } catch (Exception ex) { Debug.WriteLine("Join worker: " + ex.Message); }
             }
-            wakeSignal.Dispose();
+            lock (wakeGate) {
+                if (!wakeDisposed) {
+                    wakeDisposed = true;
+                    wakeSignal.Dispose();
+                }
+            }
         }
 
         sealed class PrefixedStream : Stream {
