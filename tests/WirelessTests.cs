@@ -207,6 +207,7 @@ static class WirelessTests {
             Check(exited,"closing the widget worker leaves no background process");
             ShutdownChecks(fake);
             WirelessStatusAndDiagnosticsSync();
+            DeviceMergeHelperGuards();
             Console.WriteLine("PASS "+checks+" universal battery checks; hardware access replaced with fixtures");Console.WriteLine("Universal UI previews: "+output);return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{VisualDesign.HighContrastOverride=null;if(owner!=null)owner.ExitThread();current.SetValue(null,previous);}
@@ -301,5 +302,26 @@ static class WirelessTests {
                 Check(cc.CurrentPage==ControlCenterPage.Diagnostics,"Control Center diagnostics opens cleanly for wireless devices");
             }
         }
+    }
+    static void DeviceMergeHelperGuards() {
+        var pref=new AudioBindings();
+        pref.ManualMergedPairs.Add(new DeviceMergePair {PrimaryId="dev-self",SecondaryId="dev-self"});
+        pref.ManualMergedPairs.Add(new DeviceMergePair {PrimaryId="dev-empty",SecondaryId=""});
+        bool isPrimary;
+        Check(DeviceMergeHelper.FindPairFor(pref,"dev-self",out isPrimary)==null&&DeviceMergeHelper.PartnerId(pref,"dev-self")==null,"FindPairFor ignores malformed self-loop pair");
+        Check(DeviceMergeHelper.FindPairFor(pref,"dev-empty",out isPrimary)==null,"FindPairFor ignores malformed empty-endpoint pair");
+
+        Check(DeviceMergeHelper.MergeDevices(pref,"dev-a","dev-b","Mouse\r\nBad","BT\tName"),"MergeDevices sanitizes control characters in stored names");
+        var merged=DeviceMergeHelper.FindPairFor(pref,"dev-a",out isPrimary);
+        Check(merged!=null&&merged.PrimaryName=="MouseBad"&&merged.SecondaryName=="BTName","stored merge names strip control characters");
+
+        DeviceMergeHelper.DismissPrompt(pref,"mouse:bad\nkey");
+        Check(pref.DismissedMergePromptKeys.Count==0,"DismissPrompt rejects prompt keys containing control characters");
+        for(int i=0;i<DeviceMergeHelper.MaxDismissedPrompts+20;i++)DeviceMergeHelper.DismissPrompt(pref,"mouse:model-"+i);
+        Check(pref.DismissedMergePromptKeys.Count==DeviceMergeHelper.MaxDismissedPrompts,"DismissPrompt caps dismissed list length");
+
+        var sameCardA=new WirelessCard {Id="same-id",Name="GPW 2.4G",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=70}};
+        var sameCardB=new WirelessCard {Id="same-id",Name="GPW BT",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=70,SystemProvided=true}};
+        Check(DeviceMergeHelper.FindDuplicateOnlinePair(new[]{sameCardA,sameCardB},new AudioBindings())==null,"FindDuplicateOnlinePair never suggests merging a device ID with itself");
     }
 }
