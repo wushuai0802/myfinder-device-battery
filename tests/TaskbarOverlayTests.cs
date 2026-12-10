@@ -1716,6 +1716,7 @@ static class TaskbarOverlayTests {
         Run("Autostart theme notify and cold-boot backdrop settle (#2484)", AutostartThemeAndStartupBackdropSettle2484);
         Run("Taskbar left-side dock for centered taskbar & theme cache reset (#2563/#2484)", TaskbarLeftDockForCenteredTaskbar2563);
         Run("DesktopDisplayWatch trusted Windows flyout image fail-closed check", DisplayWatchFlyoutImageTrust);
+        Run("Taskbar overlay NaN scales, null items, and secondary monitor swap guards", TaskbarOverlayResilienceGuards);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -1737,5 +1738,63 @@ static class TaskbarOverlayTests {
             "rejects untrusted user-path executable with flyout filename");
         Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\notepad.exe", @"C:\Windows\"),
             "rejects non-flyout Windows executables");
+    }
+
+    static void TaskbarOverlayResilienceGuards() {
+        // 1. Non-finite dpiScale / baseDpiScale / taskbarLogicalThickness sanitize cleanly to 1f / 56f
+        var snap = MakeValidBottomBar();
+        float effNan = TaskbarBatteryOverlayForm.ComputeEffectiveScale(float.NaN, "large", snap, false, new Size(90, 32));
+        float effInf = TaskbarBatteryOverlayForm.ComputeEffectiveScale(float.PositiveInfinity, "standard", snap, false, new Size(90, 32));
+        Check(!Single.IsNaN(effNan) && !Single.IsInfinity(effNan) && effNan >= 1f && effInf == 1f,
+            "ComputeEffectiveScale sanitizes NaN and Infinity baseDpiScale safely");
+
+        Size logNan = TaskbarOverlayRenderer.ComputeLogicalSize(null, true, true, float.NaN, "standard");
+        Check(logNan.Width >= 26 && logNan.Height > 0,
+            "ComputeLogicalSize handles NaN taskbarLogicalThickness cleanly");
+
+        var sparseItems = new List<TaskbarOverlayRenderer.Item> {
+            null,
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 88, Fresh = true },
+            null
+        };
+        List<TaskbarOverlayRenderer.Item> fitted;
+        Size logSz, physSz;
+        string effLayout, effStyle;
+        TaskbarCrowdTier tier;
+        var pNan = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+            snap, sparseItems, true, false, float.NaN, float.NaN, 0, "standard", "native", true, TaskbarCrowdTier.Normal,
+            out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(pNan.CanDisplay && physSz.Width > 0 && physSz.Height > 0,
+            "EvaluateWithCrowdFallback sanitizes NaN scale and thickness cleanly");
+
+        // 2. TaskbarOverlayRenderer.Paint tolerates null items in both horizontal and vertical layouts
+        var palette = ThemePalette.For("graphite", true);
+        using (var bmpH = LayeredSurface.RenderToBitmap(new Size(160, 36), 1f, delegate(Graphics g, SizeF s) {
+            TaskbarOverlayRenderer.Paint(g, s, sparseItems, true, palette, true, false);
+        }))
+        using (var bmpV = LayeredSurface.RenderToBitmap(new Size(48, 120), 1f, delegate(Graphics g, SizeF s) {
+            TaskbarOverlayRenderer.Paint(g, s, sparseItems, true, palette, true, true);
+        })) {
+            Check(bmpH.Width == 160 && bmpV.Width == 48,
+                "TaskbarOverlayRenderer.Paint skips null items without throwing in horizontal and vertical layouts");
+        }
+
+        // 3. SecondaryTargetsMatch detects swapped secondary monitor identity even at identical count
+        Check(TaskbarBatteryOverlayController.SecondaryTargetsMatch(
+                new[] { @"\\.\DISPLAY2" },
+                new[] { @"\\.\DISPLAY1", @"\\.\DISPLAY2" }),
+            "SecondaryTargetsMatch returns true when monitor identities match");
+        Check(!TaskbarBatteryOverlayController.SecondaryTargetsMatch(
+                new[] { @"\\.\DISPLAY2" },
+                new[] { @"\\.\DISPLAY1", @"\\.\DISPLAY3" }),
+            "SecondaryTargetsMatch detects monitor hot-swap at equal secondary monitor count");
+        Check(!TaskbarBatteryOverlayController.SecondaryTargetsMatch(
+                new[] { @"\\.\DISPLAY2" },
+                new[] { @"\\.\DISPLAY1" }),
+            "SecondaryTargetsMatch detects removed secondary monitor");
+        Check(TaskbarBatteryOverlayController.SecondaryTargetsMatch(
+                new string[0],
+                new[] { @"\\.\DISPLAY1" }),
+            "SecondaryTargetsMatch returns true when single monitor has zero secondary forms");
     }
 }
