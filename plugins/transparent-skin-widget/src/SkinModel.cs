@@ -390,7 +390,9 @@ namespace MyFinderSkinWidget {
         const uint OPEN_EXISTING = 3;
         const uint FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000;
         const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+        const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
         const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+        internal const int MaxColorStops = 32;
 
         [StructLayout(LayoutKind.Sequential)]
         struct BY_HANDLE_FILE_INFORMATION {
@@ -442,17 +444,107 @@ namespace MyFinderSkinWidget {
             return true;
         }
 
+        internal static bool HasReparseAncestor(string path) {
+            if (String.IsNullOrWhiteSpace(path)) return true;
+            string current;
+            try {
+                current = Path.GetFullPath(path).TrimEnd('\\', '/');
+            } catch (Exception) {
+                return true;
+            }
+            string root = Path.GetPathRoot(current);
+            while (!String.IsNullOrEmpty(current) && !String.Equals(current, root, StringComparison.OrdinalIgnoreCase)) {
+                try {
+                    FileAttributes attr = File.GetAttributes(current);
+                    if ((attr & FileAttributes.ReparsePoint) != 0) return true;
+                } catch (FileNotFoundException) {
+                } catch (DirectoryNotFoundException) {
+                } catch (Exception) {
+                    return true;
+                }
+                string parent = Path.GetDirectoryName(current);
+                if (String.IsNullOrEmpty(parent) || String.Equals(parent, current, StringComparison.OrdinalIgnoreCase)) break;
+                current = parent;
+            }
+            return false;
+        }
+
+        internal static bool TryReadBoundedRegularFile(string path, int maxBytes, out byte[] data, out string error) {
+            data = null;
+            error = null;
+            if (String.IsNullOrWhiteSpace(path) || maxBytes <= 0) {
+                error = "文件路径或大小上限无效";
+                return false;
+            }
+            if (HasReparseAncestor(path)) {
+                error = "拒绝符号链接/重解析点路径";
+                return false;
+            }
+            using (var handle = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
+                if (handle.IsInvalid) {
+                    error = "文件不存在或无法打开";
+                    return false;
+                }
+                BY_HANDLE_FILE_INFORMATION info;
+                if (!GetFileInformationByHandle(handle, out info)) {
+                    error = "无法读取文件属性";
+                    return false;
+                }
+                if ((info.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+                    error = "拒绝目录或符号链接/重解析点文件";
+                    return false;
+                }
+                using (var fs = new FileStream(handle, FileAccess.Read, 4096, false))
+                using (var ms = new MemoryStream()) {
+                    byte[] buffer = new byte[8192];
+                    int total = 0;
+                    while (true) {
+                        int want = Math.Min(buffer.Length, (maxBytes + 1) - total);
+                        int read = fs.Read(buffer, 0, want);
+                        if (read <= 0) break;
+                        total += read;
+                        if (total > maxBytes) {
+                            error = "文件大小超出限制";
+                            return false;
+                        }
+                        ms.Write(buffer, 0, read);
+                    }
+                    if (total == 0) {
+                        error = "文件为空";
+                        return false;
+                    }
+                    data = ms.ToArray();
+                    return true;
+                }
+            }
+        }
+
         internal static bool TryLoadSafePng(string skinRootDir, string relativePath, ref long decodedBytesUsed, out Bitmap bitmap, out string error) {
             bitmap = null;
             error = null;
+            if (String.IsNullOrWhiteSpace(skinRootDir)) {
+                error = "皮肤目录路径为空";
+                return false;
+            }
             if (!IsSafeRelativeAssetPath(relativePath)) {
                 error = "非法图片路径（仅允许皮肤目录内相对路径）: " + relativePath;
                 return false;
             }
-            string fullRoot = Path.GetFullPath(skinRootDir).TrimEnd('\\', '/');
-            string combined = Path.GetFullPath(Path.Combine(fullRoot, relativePath.Replace('/', '\\')));
+            string fullRoot;
+            string combined;
+            try {
+                fullRoot = Path.GetFullPath(skinRootDir).TrimEnd('\\', '/');
+                combined = Path.GetFullPath(Path.Combine(fullRoot, relativePath.Replace('/', '\\')));
+            } catch (Exception) {
+                error = "非法皮肤路径: " + relativePath;
+                return false;
+            }
             if (!combined.StartsWith(fullRoot + "\\", StringComparison.OrdinalIgnoreCase)) {
                 error = "图片路径越界逃逸皮肤目录: " + relativePath;
+                return false;
+            }
+            if (HasReparseAncestor(combined)) {
+                error = "拒绝符号链接/重解析点路径: " + relativePath;
                 return false;
             }
 
@@ -479,8 +571,8 @@ namespace MyFinderSkinWidget {
                     error = "无法读取图片属性: " + relativePath;
                     return false;
                 }
-                if ((info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-                    error = "拒绝符号链接/重解析点图片: " + relativePath;
+                if ((info.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+                    error = "拒绝目录或符号链接/重解析点图片: " + relativePath;
                     return false;
                 }
                 string canonicalFile = ResolveFinalPath(handle);
@@ -488,20 +580,26 @@ namespace MyFinderSkinWidget {
                     error = "图片真实路径超出皮肤目录边界: " + relativePath;
                     return false;
                 }
-                long fileSize = ((long)info.FileSizeHigh << 32) | info.FileSizeLow;
-                if (fileSize <= 24 || fileSize > MaxImageFileBytes) {
-                    error = "图片大小超出限制 (<= 2 MiB): " + relativePath;
-                    return false;
-                }
-                using (var fs = new FileStream(handle, FileAccess.Read, 4096, false)) {
-                    bytes = new byte[(int)fileSize];
-                    int offset = 0;
-                    while (offset < bytes.Length) {
-                        int read = fs.Read(bytes, offset, bytes.Length - offset);
+                using (var fs = new FileStream(handle, FileAccess.Read, 4096, false))
+                using (var ms = new MemoryStream()) {
+                    byte[] buffer = new byte[8192];
+                    int total = 0;
+                    while (true) {
+                        int want = Math.Min(buffer.Length, (MaxImageFileBytes + 1) - total);
+                        int read = fs.Read(buffer, 0, want);
                         if (read <= 0) break;
-                        offset += read;
+                        total += read;
+                        if (total > MaxImageFileBytes) {
+                            error = "图片大小超出限制 (<= 2 MiB): " + relativePath;
+                            return false;
+                        }
+                        ms.Write(buffer, 0, read);
                     }
-                    if (offset != bytes.Length) { error = "图片读取不完整: " + relativePath; return false; }
+                    if (total <= 24) {
+                        error = "图片大小超出限制 (<= 2 MiB): " + relativePath;
+                        return false;
+                    }
+                    bytes = ms.ToArray();
                 }
             }
 
@@ -523,13 +621,22 @@ namespace MyFinderSkinWidget {
             try {
                 using (var ms = new MemoryStream(bytes, false))
                 using (var raw = new Bitmap(ms)) {
-                    var clone = new Bitmap(raw.Width, raw.Height, PixelFormat.Format32bppPArgb);
-                    using (var g = Graphics.FromImage(clone)) {
-                        g.DrawImageUnscaled(raw, 0, 0);
+                    if (raw.Width != w || raw.Height != h) {
+                        error = "PNG 解码尺寸与 IHDR 不一致: " + relativePath;
+                        return false;
                     }
-                    decodedBytesUsed += decodedCost;
-                    bitmap = clone;
-                    return true;
+                    Bitmap clone = new Bitmap(raw.Width, raw.Height, PixelFormat.Format32bppPArgb);
+                    try {
+                        using (var g = Graphics.FromImage(clone)) {
+                            g.DrawImageUnscaled(raw, 0, 0);
+                        }
+                        decodedBytesUsed += decodedCost;
+                        bitmap = clone;
+                        clone = null;
+                        return true;
+                    } finally {
+                        if (clone != null) clone.Dispose();
+                    }
                 }
             } catch (Exception ex) {
                 error = "PNG 解码失败 (" + ex.GetType().Name + "): " + relativePath;
@@ -550,19 +657,42 @@ namespace MyFinderSkinWidget {
         }
 
         static string ResolveFinalPath(SafeFileHandle handle) {
-            var sb = new StringBuilder(512);
-            uint len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, 0);
-            if (len == 0 || len >= sb.Capacity) return null;
-            return sb.ToString();
+            int capacity = 512;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                var sb = new StringBuilder(capacity);
+                uint len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, 0);
+                if (len == 0) return null;
+                if (len < (uint)sb.Capacity) return sb.ToString();
+                if (len >= 4096) return null;
+                capacity = (int)len + 1;
+            }
+            return null;
+        }
+
+        internal static string TruncateSurrogateSafe(string value, int maxLen) {
+            if (String.IsNullOrEmpty(value) || maxLen <= 0) return "";
+            if (value.Length <= maxLen) return value;
+            int cut = maxLen;
+            if (cut > 0 && Char.IsHighSurrogate(value[cut - 1])) cut--;
+            return cut <= 0 ? "" : value.Substring(0, cut);
         }
 
         internal static string SanitizeUntrustedText(string raw, int maxLen) {
-            if (String.IsNullOrEmpty(raw)) return "";
+            if (String.IsNullOrEmpty(raw) || maxLen <= 0) return "";
             var sb = new StringBuilder(Math.Min(raw.Length, maxLen));
             for (int i = 0; i < raw.Length && sb.Length < maxLen; i++) {
                 char c = raw[i];
                 if (Char.IsControl(c)) continue;
                 if ((c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069') || c == '\u200E' || c == '\u200F') continue;
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < raw.Length && Char.IsLowSurrogate(raw[i + 1])) {
+                        if (sb.Length + 2 > maxLen) break;
+                        sb.Append(c);
+                        sb.Append(raw[++i]);
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(c)) continue;
                 sb.Append(c);
             }
             return sb.ToString().Trim();
@@ -578,29 +708,16 @@ namespace MyFinderSkinWidget {
         internal static bool TryLoadFromFile(string path, out LoadedSkin skin, out string error) {
             skin = null;
             error = null;
-            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) {
+            if (String.IsNullOrWhiteSpace(path)) {
                 error = "皮肤文件不存在: " + path;
                 return false;
             }
             byte[] raw;
             try {
-                var fi = new FileInfo(path);
-                if (fi.Length == 0 || fi.Length > SkinSecurity.MaxJsonBytes) {
-                    error = "皮肤 JSON 大小超出限制 (1B .. 256 KiB)";
+                string readErr;
+                if (!SkinSecurity.TryReadBoundedRegularFile(path, SkinSecurity.MaxJsonBytes, out raw, out readErr)) {
+                    error = "无法读取皮肤文件: " + readErr;
                     return false;
-                }
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
-                    raw = new byte[(int)fi.Length];
-                    int offset = 0;
-                    while (offset < raw.Length) {
-                        int read = fs.Read(raw, offset, raw.Length - offset);
-                        if (read <= 0) break;
-                        offset += read;
-                    }
-                    if (offset != raw.Length) {
-                        error = "皮肤 JSON 读取不完整";
-                        return false;
-                    }
                 }
             } catch (Exception ex) {
                 error = "无法读取皮肤文件: " + ex.Message;
@@ -643,22 +760,27 @@ namespace MyFinderSkinWidget {
             };
             loaded.Warnings.AddRange(warnings);
 
-            long decodedBudget = 0;
-            var allElements = new List<SkinElement>();
-            if (doc.Elements != null) allElements.AddRange(doc.Elements);
-            if (doc.DeviceTemplate != null) allElements.AddRange(doc.DeviceTemplate);
-            for (int i = 0; i < allElements.Count; i++) {
-                var el = allElements[i];
-                if (el == null || !String.Equals(el.Type, "image", StringComparison.OrdinalIgnoreCase)) continue;
-                if (String.IsNullOrWhiteSpace(el.Src) || String.IsNullOrWhiteSpace(skinDir)) continue;
-                if (loaded.Images.ContainsKey(el.Src)) continue;
-                Bitmap bmp;
-                string imgErr;
-                if (SkinSecurity.TryLoadSafePng(skinDir, el.Src, ref decodedBudget, out bmp, out imgErr)) {
-                    loaded.Images[el.Src] = bmp;
-                } else {
-                    loaded.Warnings.Add(imgErr);
+            try {
+                long decodedBudget = 0;
+                var allElements = new List<SkinElement>();
+                if (doc.Elements != null) allElements.AddRange(doc.Elements);
+                if (doc.DeviceTemplate != null) allElements.AddRange(doc.DeviceTemplate);
+                for (int i = 0; i < allElements.Count; i++) {
+                    var el = allElements[i];
+                    if (el == null || !String.Equals(el.Type, "image", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (String.IsNullOrWhiteSpace(el.Src) || String.IsNullOrWhiteSpace(skinDir)) continue;
+                    if (loaded.Images.ContainsKey(el.Src)) continue;
+                    Bitmap bmp;
+                    string imgErr;
+                    if (SkinSecurity.TryLoadSafePng(skinDir, el.Src, ref decodedBudget, out bmp, out imgErr)) {
+                        loaded.Images[el.Src] = bmp;
+                    } else {
+                        loaded.Warnings.Add(imgErr);
+                    }
                 }
+            } catch {
+                loaded.Dispose();
+                throw;
             }
 
             skin = loaded;
@@ -686,6 +808,7 @@ namespace MyFinderSkinWidget {
             doc.Id = SkinSecurity.SanitizeUntrustedText(String.IsNullOrWhiteSpace(doc.Id) ? doc.Name : doc.Id, 48);
             doc.Category = SkinSecurity.SanitizeUntrustedText(String.IsNullOrWhiteSpace(doc.Category) ? "card" : doc.Category, 24).ToLowerInvariant();
             doc.Tag = SkinSecurity.SanitizeUntrustedText(doc.Tag ?? "", 32);
+            doc.Author = SkinSecurity.SanitizeUntrustedText(doc.Author ?? "", 48);
             doc.Description = SkinSecurity.SanitizeUntrustedText(doc.Description ?? "", 160);
             if (doc.Canvas == null) doc.Canvas = new SkinCanvas();
             if (doc.Layout == null) doc.Layout = new SkinLayout();
@@ -834,7 +957,13 @@ namespace MyFinderSkinWidget {
                 if (!ValidateOptionalColor(el.LowColor, field + "[" + i + "].lowColor", out error)) return false;
                 if (!ValidateOptionalColor(el.ChargingColor, field + "[" + i + "].chargingColor", out error)) return false;
                 if (!ValidateOptionalColor(el.HaloColor, field + "[" + i + "].haloColor", out error)) return false;
+                el.FontFamily = SkinSecurity.SanitizeUntrustedText(String.IsNullOrWhiteSpace(el.FontFamily) ? "Segoe UI" : el.FontFamily, 64);
+                if (el.FontFamily.Length == 0) el.FontFamily = "Segoe UI";
                 if (el.ColorStops != null) {
+                    if (el.ColorStops.Count > SkinSecurity.MaxColorStops) {
+                        error = field + "[" + i + "].colorStops 数量超过上限 (" + SkinSecurity.MaxColorStops + ")";
+                        return false;
+                    }
                     for (int s = 0; s < el.ColorStops.Count; s++) {
                         var stop = el.ColorStops[s];
                         Color c;
@@ -911,7 +1040,7 @@ namespace MyFinderSkinWidget {
 
         static string ResolveToken(string key, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex) {
             string safeName = dev != null ? SkinSecurity.SanitizeUntrustedText(dev.Name ?? "设备", 32) : "";
-            string shortName = safeName.Length > 10 ? safeName.Substring(0, 9) + "…" : safeName;
+            string shortName = safeName.Length > 10 ? (SkinSecurity.TruncateSurrogateSafe(safeName, 9) + "…") : safeName;
             string kind = dev != null ? (dev.Kind ?? "device").ToLowerInvariant() : "device";
             string kindLabel = kind == "mouse" ? "鼠标" : kind == "keyboard" ? "键盘" : kind == "headset" ? "耳机" : kind == "speaker" ? "音箱" : kind == "gamepad" ? "手柄" : "外设";
             string kindUpper = kind == "mouse" ? "MOUSE" : kind == "keyboard" ? "KEYBD" : (kind == "headset" || kind == "speaker") ? "AUDIO" : kind == "gamepad" ? "PAD" : "DEV";
@@ -1017,7 +1146,7 @@ namespace MyFinderSkinWidget {
             if (s.IndexOf("2.4", StringComparison.Ordinal) >= 0) return "2.4G";
             if (s.IndexOf("blue", StringComparison.Ordinal) >= 0 || s.IndexOf("ble", StringComparison.Ordinal) >= 0 || s.IndexOf("蓝牙", StringComparison.Ordinal) >= 0) return "BLE";
             if (s.IndexOf("usb", StringComparison.Ordinal) >= 0 || s.IndexOf("wired", StringComparison.Ordinal) >= 0 || s.IndexOf("有线", StringComparison.Ordinal) >= 0) return "USB";
-            return raw.Length > 5 ? raw.Substring(0, 5).ToUpperInvariant() : raw.ToUpperInvariant();
+            return raw.Length > 5 ? SkinSecurity.TruncateSurrogateSafe(raw, 5).ToUpperInvariant() : raw.ToUpperInvariant();
         }
     }
 }
