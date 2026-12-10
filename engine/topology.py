@@ -1399,6 +1399,14 @@ def discover(paths, excluded=(), *, full=False):
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))
                 caps_complete = bool(info["input_report_sizes"] and info["input_report_sizes"].get("6") == 64)
+                if (not caps_complete and attrs.product == 0x6426
+                        and info.get("report_descriptor_error") == "collection maximum mismatch"):
+                    from providers.inphic import (INPUT_ID, REPORT_BYTES,
+                                                  aj159_windows_report_candidate)
+                    if (aj159_windows_report_candidate(info)
+                            and _windows_report_id_supported(hid, data, INPUT_ID, REPORT_BYTES)):
+                        info["aj159_windows_report_confirmed"] = True
+                        caps_complete = True
             if (caps_complete
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
                     (0x320F, 0x5055, 0xFF1C, 0x0092)):
