@@ -1860,6 +1860,20 @@ static class ControlCenterTests {
         Check(hitMchose.Count > 0, "CompatibilityCatalog finds MCHOSE by VID:PID 5253:1020");
         var hitDelux = CompatibilityCatalog.Search("258A:002F");
         Check(hitDelux.Count > 0, "CompatibilityCatalog finds Delux M800DB by VID:PID 258A:002F");
+        // Declarative builtin families use "devices" and "verificationLevel" (not "matches"/"verification"):
+        // verify individual device VID:PIDs, model names, productStrings, and FindEntryIdsForVidPid are indexed.
+        var hitAusdomVidPid = CompatibilityCatalog.Search("363C:EA00");
+        Check(hitAusdomVidPid.Exists(delegate(CompatibilityCatalogEntry e) { return e.Id == "family:ajazz_aj200"; }),
+            "CompatibilityCatalog indexes declarative family devices[] VID:PID (363C:EA00 -> family:ajazz_aj200)");
+        var hitAusdomModel = CompatibilityCatalog.Search("AUSDOM M06 Pro");
+        Check(hitAusdomModel.Exists(delegate(CompatibilityCatalogEntry e) { return e.Id == "family:ajazz_aj200"; }),
+            "CompatibilityCatalog indexes declarative family devices[] model names (AUSDOM M06 Pro)");
+        var idsFor363c = CompatibilityCatalog.FindEntryIdsForVidPid(0x363C, 0xEA00);
+        Check(idsFor363c.Contains("family:ajazz_aj200"),
+            "CompatibilityCatalog.FindEntryIdsForVidPid resolves declarative family devices[] VID:PIDs for step-aside matching");
+        var hitXiberiaModel = CompatibilityCatalog.Search("XIBERIA K02BS");
+        Check(hitXiberiaModel.Exists(delegate(CompatibilityCatalogEntry e) { return e.Id == "family:xiberia_actions_4801"; }),
+            "CompatibilityCatalog indexes declarative family product names for xiberia_actions_4801");
 
         // 6. ControlCenter: Onboarding banner dismiss, PausePollingInFullscreen toggle, offline search UI, Toast mute action, and 100%/150%/200% DPI zero-overlap gate
         using (var f = new Fixture("v142-complete-ui")) {
