@@ -45,6 +45,8 @@ namespace AtkBatteryTray {
         bool dark;
         float uiScale = 1f;
         bool mouseInside;
+        bool actionTriggered;
+        bool disposed;
 
         internal sealed class ActionButtonHit {
             internal ToastActionKind Kind;
@@ -105,6 +107,7 @@ namespace AtkBatteryTray {
         }
 
         internal void UpdateAppearance(bool darkTheme, float scale) {
+            if (disposed || IsDisposed) return;
             dark = darkTheme;
             uiScale = Math.Max(1f, Math.Min(3f, scale));
             RebuildLayout();
@@ -112,6 +115,7 @@ namespace AtkBatteryTray {
         }
 
         internal void RebuildLayout() {
+            if (disposed || IsDisposed) return;
             int width = S(348);
             int padX = S(16);
             int topY = S(14);
@@ -181,6 +185,7 @@ namespace AtkBatteryTray {
         }
 
         internal void ShowNonActivating() {
+            if (disposed || IsDisposed) return;
             Screen screen = Screen.PrimaryScreen;
             try {
                 screen = Screen.FromPoint(Cursor.Position) ?? Screen.PrimaryScreen;
@@ -207,6 +212,8 @@ namespace AtkBatteryTray {
         }
 
         internal void TriggerAction(ToastActionKind kind) {
+            if (actionTriggered) return;
+            actionTriggered = true;
             autoCloseTimer.Stop();
             var cb = onAction;
             if (!IsDisposed) Close();
@@ -222,6 +229,7 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnPaint(PaintEventArgs e) {
+            if (disposed || IsDisposed || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
@@ -242,8 +250,8 @@ namespace AtkBatteryTray {
             int padX = S(16);
             float titleW = Math.Max(S(80), closeHitRect.Left - padX - S(6));
             using (var titleFont = new Font("Microsoft YaHei UI", 13.5f * uiScale, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var titleBrush = new SolidBrush(palette.Foreground)) {
-                var sf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+            using (var titleBrush = new SolidBrush(palette.Foreground))
+            using (var sf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
                 g.DrawString(request.Title ?? "外设电量提醒", titleFont, titleBrush, new RectangleF(padX, S(13), titleW, S(22)), sf);
             }
 
@@ -263,13 +271,13 @@ namespace AtkBatteryTray {
             float bodyTop = S(39);
             float bodyMaxH = (buttonHits.Count > 0 ? buttonHits[0].Rect.Top : ClientSize.Height) - bodyTop - S(8);
             using (var bodyFont = new Font("Microsoft YaHei UI", 12.5f * uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var bodyBrush = new SolidBrush(palette.Muted)) {
-                var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter };
+            using (var bodyBrush = new SolidBrush(palette.Muted))
+            using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter }) {
                 g.DrawString(request.Body ?? "", bodyFont, bodyBrush, new RectangleF(padX, bodyTop, ClientSize.Width - padX * 2, Math.Max(S(18), bodyMaxH)), sf);
             }
 
-            using (var btnFont = new Font("Microsoft YaHei UI", 11.5f * uiScale, FontStyle.Regular, GraphicsUnit.Pixel)) {
-                var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+            using (var btnFont = new Font("Microsoft YaHei UI", 11.5f * uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }) {
                 for (int i = 0; i < buttonHits.Count; i++) {
                     var btn = buttonHits[i];
                     bool hot = hoveredAction == i;
@@ -352,12 +360,15 @@ namespace AtkBatteryTray {
         }
 
         protected override void Dispose(bool disposing) {
-            if (disposing) {
-                autoCloseTimer.Stop();
-                autoCloseTimer.Dispose();
-                if (Region != null) {
-                    Region.Dispose();
-                    Region = null;
+            if (!disposed) {
+                disposed = true;
+                if (disposing) {
+                    autoCloseTimer.Stop();
+                    autoCloseTimer.Dispose();
+                    if (Region != null) {
+                        Region.Dispose();
+                        Region = null;
+                    }
                 }
             }
             base.Dispose(disposing);

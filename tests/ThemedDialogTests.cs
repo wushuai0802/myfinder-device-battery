@@ -1228,6 +1228,35 @@ static class Host {
             }
         });});
     }
+    static void ThemedToastPopupLifecycleAndPaint(){
+        var req=new ThemedToastRequest {
+            Severity=BatteryAlertSeverity.Critical,
+            Title="电量告警测试",
+            Body="鼠标电量已低于 10%，请尽快充电以免断连。"
+        };
+        int fireCount=0;
+        ToastActionKind firstKind=ToastActionKind.Dismiss;
+        using(var toast=new ThemedToastPopup(req,true,1.5f,delegate(ToastActionKind kind,ThemedToastRequest r){
+            fireCount++;
+            firstKind=kind;
+        })){
+            for(int i=0;i<60;i++){
+                toast.UpdateAppearance((i&1)==0,1.0f+(i%3)*0.25f);
+                using(var frame=new Bitmap(Math.Max(1,toast.Width),Math.Max(1,toast.Height))){
+                    toast.DrawToBitmap(frame,new Rectangle(0,0,frame.Width,frame.Height));
+                }
+            }
+            Check(toast.ButtonsForTest.Count==3,"critical toast exposes Snooze, MuteToday and ViewDetails actions");
+            toast.TriggerAction(ToastActionKind.SnoozeOneHour);
+            toast.TriggerAction(ToastActionKind.Dismiss);
+            toast.TriggerAction(ToastActionKind.ViewDetails);
+            Check(fireCount==1&&firstKind==ToastActionKind.SnoozeOneHour,"TriggerAction fires callback exactly once on repeated invocations");
+            toast.Dispose();
+            toast.UpdateAppearance(false,1f);
+            toast.ShowNonActivating();
+        }
+        Check(true,"double Dispose and post-dispose appearance/show calls stay safe");
+    }
     [STAThread] static int Main(string[] args){
         // Install both handlers before initialization, including --render. Exiting here
         // prevents WinForms/Windows Error Reporting from leaving an unattended error box.
@@ -1282,7 +1311,7 @@ static class Host {
             if(args.Length==1&&args[0]=="--fit-only")return failures==0?0:1;
             Run("shared controls and flat regions",SharedPanelGeometry);Run("unified surface and rounded native chrome",DialogBackground);Run("accessible segments and switch",SegmentsAndSwitch);Run("content-sized release notes",AdaptiveReleaseNotes);Run("shared button, switch and progress painting",SharedControlPainting);Run("region spacing and panel typography",CardsAndTypography);Run("native high contrast controls",SystemControlsInHighContrast);
             if(args.Length==1&&args[0]=="--soft-only")return failures==0?0:1;
-            Run("window scrollbar themes and handle recreation",ScrollbarThemes);Run("scrollbars follow text and viewport",ConditionalScrollbars);Run("update progress adds only one row",UpdateProgressVisibility);Run("plain wrapped messages and bounded overflow",PlainMessageLayout);Run("update states and keyboard in all themes",delegate{foreach(string style in ThemePalette.Keys)foreach(bool dark in new[]{true,false}){SelectTheme(style,dark);StateAndKeyboard();}});Run("components and all theme contrasts",ComponentsAndContrast);Run("system-only high contrast and chrome",HighContrast);Run("progress motion and byte boundaries",ProgressMotion);Run("modal message return values",MessageResults);Run("message close and actual feedback repeat confirmation",MessageCloseAndRepeat);Run("alias and diagnostic dialogs",AliasAndDiagnostic);Run("dialog layout from 100 to 200 percent",LayoutBounds);Run("disabled button bitmap state",RenderedDisabledButtons);Console.WriteLine(checks+" themed-dialog checks, "+failures+" failed groups");return failures==0?0:1;}
+            Run("window scrollbar themes and handle recreation",ScrollbarThemes);Run("scrollbars follow text and viewport",ConditionalScrollbars);Run("update progress adds only one row",UpdateProgressVisibility);Run("plain wrapped messages and bounded overflow",PlainMessageLayout);Run("update states and keyboard in all themes",delegate{foreach(string style in ThemePalette.Keys)foreach(bool dark in new[]{true,false}){SelectTheme(style,dark);StateAndKeyboard();}});Run("components and all theme contrasts",ComponentsAndContrast);Run("system-only high contrast and chrome",HighContrast);Run("progress motion and byte boundaries",ProgressMotion);Run("modal message return values",MessageResults);Run("message close and actual feedback repeat confirmation",MessageCloseAndRepeat);Run("alias and diagnostic dialogs",AliasAndDiagnostic);Run("dialog layout from 100 to 200 percent",LayoutBounds);Run("disabled button bitmap state",RenderedDisabledButtons);Run("themed toast popup GDI paint and single-fire action",ThemedToastPopupLifecycleAndPaint);Console.WriteLine(checks+" themed-dialog checks, "+failures+" failed groups");return failures==0?0:1;}
         finally{ThemedDialog.WorkingAreaProvider=previousArea;DeviceSettings.UseTransientConfiguration(previous);VisualDesign.HighContrastOverride=null;}
     }
 }
