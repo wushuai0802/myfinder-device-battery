@@ -893,24 +893,31 @@ static class DesktopWidgetTests {
                 Check(afterSettingChange != null && !Object.ReferenceEquals(afterSettingChange, stale), "#2484: WM_SETTINGCHANGE refreshes stale backdrop immediately");
                 Check(backdropTimer != null && backdropTimer.Enabled, "#2484: WM_SETTINGCHANGE arms one-shot backdropSettleTimer");
 
-                // Controller NotifyThemeChanged() must also invalidate instance currentBackdrop
+                // Controller NotifyThemeChanged() must also invalidate instance currentBackdrop & Style cache
+                var sysDarkField = typeof(Style).GetField("systemDark", BindingFlags.Static | BindingFlags.NonPublic);
+                bool realSysDark = Style.TaskbarDark;
+                sysDarkField.SetValue(null, !realSysDark);
                 form.GetType().GetField("currentBackdrop", Private).SetValue(form, stale);
                 var ctrl = (DesktopWidgetController)Field(owner, "desktopWidget");
                 ctrl.NotifyThemeChanged();
                 Application.DoEvents();
                 Check(!Object.ReferenceEquals(Field(form, "currentBackdrop"), stale), "#2484: NotifyThemeChanged invalidates and resamples currentBackdrop");
+                Check((bool?)sysDarkField.GetValue(null) == realSysDark, "#2484: DesktopWidgetController.NotifyThemeChanged clears and refreshes Style.TaskbarDark cache");
 
                 // Stepping startupSettleTimer through all 3 cold-boot settle checkpoints must stop cleanly (0% steady-state idle CPU)
                 var onTick = typeof(System.Windows.Forms.Timer).GetMethod("OnTick", BindingFlags.Instance | BindingFlags.NonPublic);
                 for (int i = 0; i < 3; i++) {
+                    sysDarkField.SetValue(null, !realSysDark);
                     form.GetType().GetField("currentBackdrop", Private).SetValue(form, stale);
                     onTick.Invoke(startupTimer, new object[] { EventArgs.Empty });
                     Check(!Object.ReferenceEquals(Field(form, "currentBackdrop"), stale), "#2484: startup settle step " + i + " refreshes backdrop");
+                    Check((bool?)sysDarkField.GetValue(null) == realSysDark, "#2484: startup settle step " + i + " refreshes Style.TaskbarDark cache");
                 }
                 Check(!startupTimer.Enabled, "#2484: startupSettleTimer stops permanently after finite cold-boot settle steps");
                 owner.ExitThread();
             }
         } finally {
+            Style.InvalidateTheme();
             DeviceSettings.UseTransientConfiguration(prevBindings);
         }
     }

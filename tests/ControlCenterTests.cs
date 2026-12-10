@@ -1380,6 +1380,26 @@ static class ControlCenterTests {
                         Check((int)Field(form, "selectedPlacementCard") == 2, "Clicking PlacementOptionCard-2 switches active placement tab to TaskbarOverlay");
                         var tbMax = form.Controls.Find("TaskbarOverlayMaxDevicesSegments", true);
                         Check(tbMax.Length == 1 && tbMax[0].Width > 0 && tbMax[0].Right <= tbMax[0].Parent.ClientSize.Width, "TaskbarOverlay exposes 1-6 MaxDevices segmented control without clipping");
+
+                        var tbDockSegs = form.Controls.Find("TaskbarDockSideSegments", true);
+                        Check(tbDockSegs.Length == 1 && tbDockSegs[0].Width > 0 && tbDockSegs[0].Right <= tbDockSegs[0].Parent.ClientSize.Width,
+                            "#2563: TaskbarOverlay exposes TaskbarDockSideSegments without clipping");
+                        DeviceSettings.Current.TaskbarOverlay.OffsetX = -80;
+                        var rectsField = tbDockSegs[0].GetType().GetField("rects", BindingFlags.Instance | BindingFlags.NonPublic);
+                        var segRects = (RectangleF[])rectsField.GetValue(tbDockSegs[0]);
+                        var mouseDown = typeof(Control).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic);
+                        mouseDown.Invoke(tbDockSegs[0], new object[] { new MouseEventArgs(MouseButtons.Left, 1, (int)Math.Round(segRects[1].X + segRects[1].Width / 2f), (int)Math.Round(segRects[1].Y + segRects[1].Height / 2f), 0) });
+                        Application.DoEvents();
+                        Check(DeviceSettings.Current.TaskbarOverlay.DockSide == "left" && DeviceSettings.Current.TaskbarOverlay.OffsetX == 0,
+                            "#2563: Selecting Left dock segment sets DockSide=left and resets OffsetX to 0");
+                        var tbDockSegsAfter = form.Controls.Find("TaskbarDockSideSegments", true);
+                        Check(tbDockSegsAfter.Length == 1 && (int)Field(tbDockSegsAfter[0], "selectedIndex") == 1,
+                            "#2563: Rebuilt Placement page highlights Left dock segment");
+                        var backRects = (RectangleF[])rectsField.GetValue(tbDockSegsAfter[0]);
+                        mouseDown.Invoke(tbDockSegsAfter[0], new object[] { new MouseEventArgs(MouseButtons.Left, 1, (int)Math.Round(backRects[0].X + backRects[0].Width / 2f), (int)Math.Round(backRects[0].Y + backRects[0].Height / 2f), 0) });
+                        Application.DoEvents();
+                        Check(DeviceSettings.Current.TaskbarOverlay.DockSide == "right",
+                            "#2563: Selecting Right dock segment restores DockSide=right");
                     }
 
                     form.Close();

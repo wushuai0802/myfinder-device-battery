@@ -43,6 +43,8 @@ namespace AtkBatteryTray {
         internal bool ShellFlyoutActive; // True when a transient Windows shell flyout (Quick Settings WiFi/Volume, Start, Overflow) owns foreground
         internal bool TaskbarForeground; // True when Shell_TrayWnd / Shell_SecondaryTrayWnd currently owns foreground focus (#1701)
         internal int AppButtonsRightEdgePx; // Right edge of horizontal taskbar app buttons (0 = unknown/use default 1/3 guard)
+        internal int? AppButtonsLeftEdgePx; // Left edge of centered horizontal taskbar app buttons (null = unknown/use default left-dock right guard)
+        internal int? LeftReservedRightEdgePx; // Right edge of left-pinned taskbar widgets/buttons when docking on the left edge (null = none)
         internal List<Rectangle> OccupiedRects;
     }
 
@@ -331,7 +333,7 @@ namespace AtkBatteryTray {
                         if (hasTrayNotify && r.Left >= trayNotifyRect.Left - 4) return true;
                         if (r.Height > 0 && r.Height <= bar.Height + 4 &&
                             r.Width >= 16 && r.Width <= (bar.Width * 2) / 3 &&
-                            r.Right > horizontalGuardStart && r.Left < bar.Right) {
+                            r.Right > bar.Left && r.Left < bar.Right) {
                             occupied.Add(r);
                         }
                     }
@@ -371,6 +373,8 @@ namespace AtkBatteryTray {
                 Obstruction = DisplayObstruction.None,
                 NotificationState = 5,
                 AppButtonsRightEdgePx = 0,
+                AppButtonsLeftEdgePx = null,
+                LeftReservedRightEdgePx = null,
                 OccupiedRects = new List<Rectangle>()
             };
 
@@ -455,14 +459,16 @@ namespace AtkBatteryTray {
 
     internal static class TaskbarOverlayEvaluator {
         internal const int MinOffsetX = -1200;
+        internal const int MaxOffsetX = 1200;
         const int GapBeforeNotifyPx = 10;
         const int GapBetweenPluginsPx = 8;
         const int MaxAvoidanceIterations = 16;
         const int MinLeftGuardRatioDenominator = 3; // Reserve left/top 1/3 for Start/search/pinned apps
+        const int LeftDockRightGuardRatioPercent = 42; // Reserve centered/right area when docking on the horizontal left edge
 
-        internal static bool TryComputeHorizontalBounds(TaskbarEnvironmentSnapshot snap, Size overlayPhysicalSize, out int safeMinX, out int maxAllowedX, out int y, out TaskbarOverlayPlacement failure) {
+        internal static bool TryComputeHorizontalBounds(TaskbarEnvironmentSnapshot snap, Size overlayPhysicalSize, out int safeMinX, out int maxAllowedX, out int y, out TaskbarOverlayPlacement failure, string dockSide = "right") {
             bool isVertical;
-            if (!TryComputeBounds(snap, overlayPhysicalSize, out isVertical, out safeMinX, out maxAllowedX, out y, out failure)) {
+            if (!TryComputeBounds(snap, overlayPhysicalSize, out isVertical, out safeMinX, out maxAllowedX, out y, out failure, dockSide)) {
                 return false;
             }
             if (isVertical) {
@@ -475,7 +481,7 @@ namespace AtkBatteryTray {
             return true;
         }
 
-        internal static bool TryComputeBounds(TaskbarEnvironmentSnapshot snap, Size overlayPhysicalSize, out bool isVertical, out int safeMinAxis, out int maxAllowedAxis, out int crossPos, out TaskbarOverlayPlacement failure) {
+        internal static bool TryComputeBounds(TaskbarEnvironmentSnapshot snap, Size overlayPhysicalSize, out bool isVertical, out int safeMinAxis, out int maxAllowedAxis, out int crossPos, out TaskbarOverlayPlacement failure, string dockSide = "right") {
             isVertical = false;
             safeMinAxis = 0;
             maxAllowedAxis = 0;
@@ -545,14 +551,32 @@ namespace AtkBatteryTray {
                 int rightAnchor = (snap.HasTrayNotifyRect && snap.TrayNotifyRect.Left > bar.Left + 80 && snap.TrayNotifyRect.Left < bar.Right)
                     ? snap.TrayNotifyRect.Left - GapBeforeNotifyPx
                     : bar.Right - Math.Max(140, bar.Width / 8);
-                safeMinAxis = bar.Left + Math.Max(120, bar.Width / MinLeftGuardRatioDenominator);
-                if (snap.AppButtonsRightEdgePx > safeMinAxis && snap.AppButtonsRightEdgePx < bar.Right) {
-                    safeMinAxis = snap.AppButtonsRightEdgePx + GapBetweenPluginsPx;
-                }
-                maxAllowedAxis = rightAnchor - w;
-                if (maxAllowedAxis < safeMinAxis) {
-                    failure = Fail("insufficient_space", "任务栏通知区左侧空间不足，已自动隐藏以避免遮挡图标。");
-                    return false;
+                bool dockLeft = String.Equals(TaskbarOverlaySettings.NormalizeDockSide(dockSide), "left", StringComparison.Ordinal);
+                if (dockLeft) {
+                    int leftAnchor = bar.Left + GapBeforeNotifyPx;
+                    if (snap.LeftReservedRightEdgePx.HasValue && snap.LeftReservedRightEdgePx.Value > leftAnchor && snap.LeftReservedRightEdgePx.Value < bar.Right) {
+                        leftAnchor = snap.LeftReservedRightEdgePx.Value + GapBetweenPluginsPx;
+                    }
+                    int rightGuard = Math.Min(rightAnchor, bar.Left + Math.Max(220, (bar.Width * LeftDockRightGuardRatioPercent) / 100));
+                    if (snap.AppButtonsLeftEdgePx.HasValue && snap.AppButtonsLeftEdgePx.Value > bar.Left && snap.AppButtonsLeftEdgePx.Value < rightAnchor) {
+                        rightGuard = Math.Min(rightGuard, snap.AppButtonsLeftEdgePx.Value - GapBetweenPluginsPx);
+                    }
+                    safeMinAxis = leftAnchor;
+                    maxAllowedAxis = rightGuard - w;
+                    if (maxAllowedAxis < safeMinAxis) {
+                        failure = Fail("insufficient_space", "任务栏左侧可用空间不足，已自动隐藏以避免遮挡居中图标。");
+                        return false;
+                    }
+                } else {
+                    safeMinAxis = bar.Left + Math.Max(120, bar.Width / MinLeftGuardRatioDenominator);
+                    if (snap.AppButtonsRightEdgePx > safeMinAxis && snap.AppButtonsRightEdgePx < bar.Right) {
+                        safeMinAxis = snap.AppButtonsRightEdgePx + GapBetweenPluginsPx;
+                    }
+                    maxAllowedAxis = rightAnchor - w;
+                    if (maxAllowedAxis < safeMinAxis) {
+                        failure = Fail("insufficient_space", "任务栏通知区左侧空间不足，已自动隐藏以避免遮挡图标。");
+                        return false;
+                    }
                 }
                 crossPos = bar.Top + (bar.Height - h) / 2;
             }
@@ -561,18 +585,25 @@ namespace AtkBatteryTray {
             return true;
         }
 
-        internal static TaskbarOverlayPlacement Evaluate(TaskbarEnvironmentSnapshot snap, Size overlayPhysicalSize, int offsetX) {
+        internal static TaskbarOverlayPlacement Evaluate(TaskbarEnvironmentSnapshot snap, Size overlayPhysicalSize, int offsetX, string dockSide = "right") {
             bool isVertical;
             int safeMinAxis, maxAllowedAxis, crossPos;
             TaskbarOverlayPlacement failure;
-            if (!TryComputeBounds(snap, overlayPhysicalSize, out isVertical, out safeMinAxis, out maxAllowedAxis, out crossPos, out failure)) {
+            if (!TryComputeBounds(snap, overlayPhysicalSize, out isVertical, out safeMinAxis, out maxAllowedAxis, out crossPos, out failure, dockSide)) {
                 return failure;
             }
 
             int span = Math.Max(1, isVertical ? overlayPhysicalSize.Height : overlayPhysicalSize.Width);
-            int clampedOffset = Math.Max(MinOffsetX, Math.Min(0, offsetX));
-            int pos = maxAllowedAxis + clampedOffset;
-            pos = Math.Max(safeMinAxis, Math.Min(maxAllowedAxis, pos));
+            bool dockLeft = !isVertical && String.Equals(TaskbarOverlaySettings.NormalizeDockSide(dockSide), "left", StringComparison.Ordinal);
+            int pos;
+            if (dockLeft) {
+                int clampedOffset = Math.Max(0, Math.Min(MaxOffsetX, offsetX));
+                pos = Math.Max(safeMinAxis, Math.Min(maxAllowedAxis, safeMinAxis + clampedOffset));
+            } else {
+                int clampedOffset = Math.Max(MinOffsetX, Math.Min(0, offsetX));
+                pos = maxAllowedAxis + clampedOffset;
+                pos = Math.Max(safeMinAxis, Math.Min(maxAllowedAxis, pos));
+            }
 
             bool avoided = false;
             if (snap.OccupiedRects != null && snap.OccupiedRects.Count > 0) {
@@ -585,18 +616,22 @@ namespace AtkBatteryTray {
                         int startBound = (isVertical ? occ.Top : occ.Left) - GapBetweenPluginsPx;
                         int endBound = (isVertical ? occ.Bottom : occ.Right) + GapBetweenPluginsPx;
                         if (pos < endBound && (pos + span) > startBound) {
-                            pos = (isVertical ? occ.Top : occ.Left) - GapBetweenPluginsPx - span;
+                            pos = dockLeft
+                                ? (occ.Right + GapBetweenPluginsPx)
+                                : ((isVertical ? occ.Top : occ.Left) - GapBetweenPluginsPx - span);
                             avoided = true;
                             hit = true;
                             break;
                         }
                     }
-                    if (!hit || pos < safeMinAxis) break;
+                    if (!hit || (dockLeft ? pos > maxAllowedAxis : pos < safeMinAxis)) break;
                 }
-                if (pos < safeMinAxis) {
+                if (dockLeft ? pos > maxAllowedAxis : pos < safeMinAxis) {
                     return Fail("plugin_conflict", isVertical
                         ? "检测到侧边任务栏其他插件占用空间且上方余量不足，已自动避让隐藏。"
-                        : "检测到任务栏其他插件占用空间且左侧余量不足，已自动避让隐藏。");
+                        : (dockLeft
+                            ? "检测到任务栏左侧其他插件占用空间且右侧余量不足，已自动避让隐藏。"
+                            : "检测到任务栏其他插件占用空间且左侧余量不足，已自动避让隐藏。"));
                 }
             }
 
@@ -604,7 +639,7 @@ namespace AtkBatteryTray {
                 : snap.TaskbarEdge == TaskbarEnvironmentProbe.EdgeLeft ? "左侧"
                 : snap.TaskbarEdge == TaskbarEnvironmentProbe.EdgeRight ? "右侧"
                 : "底部";
-            string anchorText = isVertical ? "通知区上方" : "通知区左侧";
+            string anchorText = isVertical ? "通知区上方" : (dockLeft ? "左侧边缘" : "通知区左侧");
             return new TaskbarOverlayPlacement {
                 CanDisplay = true,
                 StatusCode = avoided ? "ready_avoided" : "ready",
@@ -642,7 +677,8 @@ namespace AtkBatteryTray {
             string layoutMode,
             out List<TaskbarOverlayRenderer.Item> fittedItems,
             out Size logicalSize,
-            out Size physicalSize) {
+            out Size physicalSize,
+            string dockSide = "right") {
             fittedItems = allItems != null ? new List<TaskbarOverlayRenderer.Item>(allItems) : new List<TaskbarOverlayRenderer.Item>();
             float safeScale = Math.Max(1f, dpiScale);
             while (true) {
@@ -653,7 +689,7 @@ namespace AtkBatteryTray {
                     logicalSize = new Size(clampedLogicalW, logicalSize.Height);
                     physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, safeScale);
                 }
-                var placement = Evaluate(snap, physicalSize, offsetX);
+                var placement = Evaluate(snap, physicalSize, offsetX, dockSide);
                 if (placement.CanDisplay) {
                     if (allItems != null && fittedItems.Count < allItems.Count) {
                         placement.StatusMessage = (placement.StatusMessage ?? "") + "（任务栏空间有限，已自动展示前 " + fittedItems.Count + " / " + allItems.Count + " 台）";
@@ -689,16 +725,18 @@ namespace AtkBatteryTray {
             out Size physicalSize,
             out string effectiveLayoutMode,
             out string effectiveStyle,
-            out TaskbarCrowdTier crowdTier) {
+            out TaskbarCrowdTier crowdTier,
+            string dockSide = "right") {
             string normLayout = TaskbarOverlaySettings.NormalizeLayoutMode(desiredLayoutMode);
             string normStyle = MicroAnimationEngine.NormalizeStyle(desiredStyle);
+            string normDockSide = TaskbarOverlaySettings.NormalizeDockSide(dockSide);
             effectiveLayoutMode = normLayout;
             effectiveStyle = normStyle;
             crowdTier = TaskbarCrowdTier.Normal;
             float safeScale = Math.Max(1f, dpiScale);
 
             if (!autoCrowdFallback || vertical) {
-                var direct = EvaluateFittingItems(snap, allItems, showIcons, vertical, taskbarLogicalThickness, safeScale, offsetX, normLayout, out fittedItems, out logicalSize, out physicalSize);
+                var direct = EvaluateFittingItems(snap, allItems, showIcons, vertical, taskbarLogicalThickness, safeScale, offsetX, normLayout, out fittedItems, out logicalSize, out physicalSize, normDockSide);
                 direct.CrowdTier = direct.CanDisplay ? TaskbarCrowdTier.Normal : TaskbarCrowdTier.HiddenTrayFallback;
                 direct.EffectiveLayoutMode = normLayout;
                 direct.EffectiveStyle = normStyle;
@@ -713,9 +751,9 @@ namespace AtkBatteryTray {
             Size normalProbePhys = previousTier > TaskbarCrowdTier.Normal
                 ? new Size(normalPhys.Width + CrowdRecoveryHysteresisPx, normalPhys.Height)
                 : normalPhys;
-            var p0 = Evaluate(snap, normalProbePhys, offsetX);
+            var p0 = Evaluate(snap, normalProbePhys, offsetX, normDockSide);
             if (p0.CanDisplay) {
-                var exact0 = previousTier > TaskbarCrowdTier.Normal ? Evaluate(snap, normalPhys, offsetX) : p0;
+                var exact0 = previousTier > TaskbarCrowdTier.Normal ? Evaluate(snap, normalPhys, offsetX, normDockSide) : p0;
                 if (exact0.CanDisplay) {
                     fittedItems = fullItems;
                     logicalSize = normalLogical;
@@ -744,9 +782,9 @@ namespace AtkBatteryTray {
             Size stackedProbePhys = previousTier > TaskbarCrowdTier.StackedNarrow
                 ? new Size(stackedPhys.Width + CrowdRecoveryHysteresisPx, stackedPhys.Height)
                 : stackedPhys;
-            var p1 = Evaluate(snap, stackedProbePhys, offsetX);
+            var p1 = Evaluate(snap, stackedProbePhys, offsetX, normDockSide);
             if (p1.CanDisplay) {
-                var exact1 = previousTier > TaskbarCrowdTier.StackedNarrow ? Evaluate(snap, stackedPhys, offsetX) : p1;
+                var exact1 = previousTier > TaskbarCrowdTier.StackedNarrow ? Evaluate(snap, stackedPhys, offsetX, normDockSide) : p1;
                 if (exact1.CanDisplay) {
                     fittedItems = fullItems;
                     logicalSize = stackedLogical;
@@ -771,9 +809,9 @@ namespace AtkBatteryTray {
                 Size ringProbePhys = previousTier > TaskbarCrowdTier.RingCompact
                     ? new Size(ringPhys.Width + CrowdRecoveryHysteresisPx, ringPhys.Height)
                     : ringPhys;
-                var p2 = Evaluate(snap, ringProbePhys, offsetX);
+                var p2 = Evaluate(snap, ringProbePhys, offsetX, normDockSide);
                 if (p2.CanDisplay) {
-                    var exact2 = previousTier > TaskbarCrowdTier.RingCompact ? Evaluate(snap, ringPhys, offsetX) : p2;
+                    var exact2 = previousTier > TaskbarCrowdTier.RingCompact ? Evaluate(snap, ringPhys, offsetX, normDockSide) : p2;
                     if (exact2.CanDisplay) {
                         fittedItems = ringItems;
                         logicalSize = ringLogical;
@@ -1284,9 +1322,9 @@ namespace AtkBatteryTray {
         int zBounceCount;
         IntPtr lastCommittedHandle;
         string lastRenderKey;
-        bool pointerDown, dragging;
+        bool pointerDown, dragging, dragDockLeft;
         Point dragStartScreen;
-        int dragStartAxis, dragMinAxis, dragMaxAxis, dragAnchorMaxAxis;
+        int dragStartAxis, dragMinAxis, dragMaxAxis, dragAnchorMaxAxis, dragAnchorMinAxis;
 
         internal TaskbarBatteryOverlayForm(
             TrayContext owner,
@@ -1323,6 +1361,7 @@ namespace AtkBatteryTray {
                 startupVerifyTimer.Stop();
                 if (IsDisposed || Disposing) return;
                 if (!dragging) {
+                    Style.InvalidateTheme();
                     BackdropColorSampler.InvalidateTaskbarCache();
                     InvalidateBackdrop();
                     RefreshNow(true);
@@ -1577,6 +1616,7 @@ namespace AtkBatteryTray {
                         fullscreenExitConfirmed = false;
                     }
                     if (m.Msg == WM_SETTINGCHANGE || m.Msg == BackdropColorSampler.WmDwmColorizationColorChanged || m.Msg == BackdropColorSampler.WmThemeChanged) {
+                        Style.InvalidateTheme();
                         BackdropColorSampler.InvalidateTaskbarCache();
                         InvalidateBackdrop();
                     }
@@ -1601,16 +1641,23 @@ namespace AtkBatteryTray {
                 openPanel.Click += delegate { if (owner != null) owner.ShowDetailsFromOverlay(); };
                 var openCc = new ToolStripMenuItem("打开控制中心 → 显示位置");
                 openCc.Click += delegate { if (owner != null) owner.ShowControlCenter(ControlCenterPage.Placement); };
-                var nudgeLeft = new ToolStripMenuItem(isVerticalLayout ? "向上避让（-40px）" : "向左避让（-40px）");
+                string curMonForMenu = ActiveMonitorKey(pref.TaskbarOverlay);
+                bool leftDockChecked = !isVerticalLayout && pref.TaskbarOverlay != null && pref.TaskbarOverlay.EffectiveDockSide(curMonForMenu) == "left";
+                var nudgeLeft = new ToolStripMenuItem(isVerticalLayout ? "向上避让（-40px）" : (leftDockChecked ? "向右避让（+40px）" : "向左避让（-40px）"));
                 nudgeLeft.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
                     string monKey = ActiveMonitorKey(p.TaskbarOverlay);
+                    bool useLeft = !isVerticalLayout && p.TaskbarOverlay.EffectiveDockSide(monKey) == "left";
                     if (!p.TaskbarOverlay.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
                         var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(monKey);
-                        ov.OffsetX = Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, ov.OffsetX - 40));
+                        ov.OffsetX = useLeft
+                            ? Math.Max(0, Math.Min(TaskbarOverlayEvaluator.MaxOffsetX, ov.OffsetX + 40))
+                            : Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, ov.OffsetX - 40));
                     } else {
-                        p.TaskbarOverlay.OffsetX = Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, p.TaskbarOverlay.OffsetX - 40));
+                        p.TaskbarOverlay.OffsetX = useLeft
+                            ? Math.Max(0, Math.Min(TaskbarOverlayEvaluator.MaxOffsetX, p.TaskbarOverlay.OffsetX + 40))
+                            : Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, p.TaskbarOverlay.OffsetX - 40));
                     }
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "nudge_err:" + ex.GetType().Name); }
                 };
@@ -1627,7 +1674,22 @@ namespace AtkBatteryTray {
                     }
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "reset_offset_err:" + ex.GetType().Name); }
                 };
-                string curMonForMenu = ActiveMonitorKey(pref.TaskbarOverlay);
+                var toggleDockLeft = new ToolStripMenuItem("停靠在任务栏左侧（居中任务栏）") { Checked = leftDockChecked };
+                toggleDockLeft.Click += delegate {
+                    if (owner == null) return;
+                    var p = DeviceSettings.Current;
+                    string monKey = ActiveMonitorKey(p.TaskbarOverlay);
+                    string nextSide = leftDockChecked ? "right" : "left";
+                    if (!p.TaskbarOverlay.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
+                        var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(monKey);
+                        ov.DockSide = nextSide;
+                        ov.OffsetX = 0;
+                    } else {
+                        p.TaskbarOverlay.DockSide = nextSide;
+                        p.TaskbarOverlay.OffsetX = 0;
+                    }
+                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_dock_side_err:" + ex.GetType().Name); }
+                };
                 bool stackedChecked = pref.TaskbarOverlay != null && pref.TaskbarOverlay.EffectiveLayoutMode(curMonForMenu) == "stacked";
                 var toggleStacked = new ToolStripMenuItem("上下窄版排版（省宽）") { Checked = stackedChecked };
                 toggleStacked.Click += delegate {
@@ -1677,6 +1739,7 @@ namespace AtkBatteryTray {
                 contextMenu.Items.Add(openPanel);
                 contextMenu.Items.Add(openCc);
                 contextMenu.Items.Add(new ToolStripSeparator());
+                if (!isVerticalLayout) contextMenu.Items.Add(toggleDockLeft);
                 contextMenu.Items.Add(nudgeLeft);
                 contextMenu.Items.Add(resetOffset);
                 Screen[] allScreens = Screen.AllScreens;
@@ -1747,18 +1810,30 @@ namespace AtkBatteryTray {
                 physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, dpiScale);
             }
             dragStartAxis = vertical ? physicalLocation.Y : physicalLocation.X;
+            string effectiveDockSide = cfg.EffectiveDockSide(ActiveMonitorKey(cfg));
             bool computedVertical;
             int safeMin, maxAllowed, unusedCross;
             TaskbarOverlayPlacement unusedFail;
-            if (TaskbarOverlayEvaluator.TryComputeBounds(snap, physicalSize, out computedVertical, out safeMin, out maxAllowed, out unusedCross, out unusedFail)) {
+            if (TaskbarOverlayEvaluator.TryComputeBounds(snap, physicalSize, out computedVertical, out safeMin, out maxAllowed, out unusedCross, out unusedFail, effectiveDockSide)) {
                 isVerticalLayout = computedVertical;
+                dragDockLeft = !computedVertical && effectiveDockSide == "left";
                 dragStartAxis = computedVertical ? physicalLocation.Y : physicalLocation.X;
-                dragMinAxis = Math.Max(safeMin, maxAllowed + TaskbarOverlayEvaluator.MinOffsetX);
-                dragMaxAxis = maxAllowed;
-                dragAnchorMaxAxis = maxAllowed;
+                if (dragDockLeft) {
+                    dragMinAxis = safeMin;
+                    dragMaxAxis = Math.Min(maxAllowed, safeMin + TaskbarOverlayEvaluator.MaxOffsetX);
+                    dragAnchorMinAxis = safeMin;
+                    dragAnchorMaxAxis = maxAllowed;
+                } else {
+                    dragMinAxis = Math.Max(safeMin, maxAllowed + TaskbarOverlayEvaluator.MinOffsetX);
+                    dragMaxAxis = maxAllowed;
+                    dragAnchorMinAxis = safeMin;
+                    dragAnchorMaxAxis = maxAllowed;
+                }
             } else {
+                dragDockLeft = false;
                 dragMinAxis = dragStartAxis;
                 dragMaxAxis = dragStartAxis;
+                dragAnchorMinAxis = dragStartAxis;
                 dragAnchorMaxAxis = dragStartAxis;
             }
             Capture = true;
@@ -1786,7 +1861,9 @@ namespace AtkBatteryTray {
                 if (Capture) Capture = false;
                 if (wasDragging) {
                     int currentAxis = isVerticalLayout ? physicalLocation.Y : physicalLocation.X;
-                    int newOffset = Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, currentAxis - dragAnchorMaxAxis));
+                    int newOffset = dragDockLeft
+                        ? Math.Max(0, Math.Min(TaskbarOverlayEvaluator.MaxOffsetX, currentAxis - dragAnchorMinAxis))
+                        : Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, currentAxis - dragAnchorMaxAxis));
                     if (owner != null) {
                         var p = DeviceSettings.Current;
                         string monKey = ActiveMonitorKey(p.TaskbarOverlay);
@@ -1917,13 +1994,13 @@ namespace AtkBatteryTray {
             return desired;
         }
 
-        static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, string flatStyle, string semanticMode, string surfaceMode, int opacityPct, BackdropSample backdrop, string customBgHex, string customTextHex, string layoutMode, string earbudsMode, List<TaskbarOverlayRenderer.Item> list) {
+        static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, string flatStyle, string semanticMode, string surfaceMode, int opacityPct, BackdropSample backdrop, string customBgHex, string customTextHex, string layoutMode, string earbudsMode, string dockSide, List<TaskbarOverlayRenderer.Item> list) {
             var sb = new System.Text.StringBuilder();
             sb.Append(loc.X).Append(',').Append(loc.Y).Append('|')
               .Append(logicalSize.Width).Append('x').Append(logicalSize.Height).Append('|')
               .Append(Math.Round(scale * 100)).Append('|')
               .Append(dark).Append('|').Append(themeStyle ?? "").Append('|')
-              .Append(showIcons).Append('|').Append(highContrast).Append('|').Append(vertical).Append('|')
+              .Append(showIcons).Append('|').Append(highContrast).Append('|').Append(vertical).Append('|').Append(dockSide ?? "").Append('|')
               .Append(flatStyle ?? "").Append('|').Append(layoutMode ?? "").Append('|').Append(earbudsMode ?? "").Append('|').Append(semanticMode ?? "").Append('|')
               .Append(surfaceMode ?? "").Append('|').Append(opacityPct).Append('|')
               .Append(customBgHex ?? "").Append('|').Append(customTextHex ?? "").Append('|')
@@ -1958,6 +2035,7 @@ namespace AtkBatteryTray {
             string monKey = ActiveMonitorKey(cfg);
             IList<string> monOrder = cfg.EffectiveDeviceOrder(monKey);
             int effectiveOffset = cfg.EffectiveOffsetX(monKey);
+            string effectiveDockSide = cfg.EffectiveDockSide(monKey);
             string desiredLayout = cfg.EffectiveLayoutMode(monKey);
             string desiredStyle = cfg.EffectiveOverlayStyle(monKey, pref.TaskbarOverlayStyle);
             var collected = TaskbarOverlayRenderer.CollectItems(owner, cfg.MaxDevices, cfg.HideOfflineDevices, monOrder);
@@ -1978,7 +2056,7 @@ namespace AtkBatteryTray {
             var placement = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
                 snap, collected, cfg.ShowIcons, vertical, thickness, dpiScale, effectiveOffset,
                 desiredLayout, desiredStyle, cfg.AutoCrowdFallback, lastCrowdTier,
-                out items, out logicalSize, out physicalSize, out effectiveLayoutMode, out effectiveStyle, out nextCrowdTier);
+                out items, out logicalSize, out physicalSize, out effectiveLayoutMode, out effectiveStyle, out nextCrowdTier, effectiveDockSide);
             lastCrowdTier = nextCrowdTier;
             lastEffectiveLayoutMode = effectiveLayoutMode;
             lastEffectiveStyle = effectiveStyle;
@@ -2135,7 +2213,7 @@ namespace AtkBatteryTray {
                     int targetPillH = (animateAllowed && microAnim.IsAnimating) ? Math.Max(30, logicalSize.Height) : logicalSize.Height;
                     Size pillLogical = new Size(targetPillW, targetPillH);
                     Size pillPhys = LayeredSurface.ComputePhysicalSize(pillLogical, dpiScale);
-                    var pillPlace = TaskbarOverlayEvaluator.Evaluate(snap, pillPhys, effectiveOffset);
+                    var pillPlace = TaskbarOverlayEvaluator.Evaluate(snap, pillPhys, effectiveOffset, effectiveDockSide);
                     if (pillPlace.CanDisplay) {
                         logicalSize = pillLogical;
                         physicalSize = pillPhys;
@@ -2146,7 +2224,7 @@ namespace AtkBatteryTray {
                 animTimer.Stop();
             }
 
-            string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, items);
+            string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, effectiveDockSide, items);
             if (microAnim.IsAnimating) renderKey = null;
 
             IntPtr currentHandle = IsHandleCreated ? Handle : IntPtr.Zero;
@@ -2428,6 +2506,7 @@ namespace AtkBatteryTray {
 
         internal void NotifyThemeChanged() {
             if (disposed || form == null || form.IsDisposed) return;
+            Style.InvalidateTheme();
             BackdropColorSampler.InvalidateTaskbarCache();
             form.InvalidateBackdrop();
             form.RefreshNow();
