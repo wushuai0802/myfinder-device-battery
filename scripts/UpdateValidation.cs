@@ -279,7 +279,7 @@ namespace AtkBattery {
                 error="当前用户对该目录没有写入权限，请选择其他可写目录（勿选需管理员权限的目录）。";
                 return false;
             } finally {
-                try { if(File.Exists(probe))File.Delete(probe); } catch(Exception) {}
+                try { if(File.Exists(probe))File.Delete(probe); } catch(Exception ex) { SafeDiagnostic.Transition("update_validation","cleanup_probe:"+ex.GetType().Name); }
             }
         }
         internal static bool TryValidateTarget(string candidate,string currentInstallDirectory,string dataDirectory,out string normalized,out string error,bool checkWritable=true) {

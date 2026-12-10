@@ -326,7 +326,7 @@ namespace AtkBatteryTray {
             installer=new UpdateProcess(executable,data);http=transport??new UpdateHttp(AppRuntime.Version);
             timer=new System.Threading.Timer(delegate{Check(true);},null,runTimer?0:Timeout.Infinite,60000);
         }
-        void Post(Action action){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)action();});}catch(InvalidOperationException){}}
+        void Post(Action action){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)action();});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("update_ui","post:"+ex.GetType().Name);}}
         void Initialize(){
             if(checker!=null)return;
             checker=new UpdateChecker(http,Path.Combine(data,"update-state.json"),AppRuntime.Version,started) {IncludeBeta=IncludeBetaPreference};

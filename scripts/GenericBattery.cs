@@ -902,9 +902,9 @@ namespace AtkBattery {
             dpiLeases.Clear();
             hotplugSyncSupported=false;
             var pump=stdoutPump;stdoutPump=null;
-            if(process!=null){try{process.StandardInput.Close();}catch(InvalidOperationException){}catch(IOException){} }
+            if(process!=null){try{process.StandardInput.Close();}catch(InvalidOperationException ex){SafeDiagnostic.Transition("generic_battery","stdin_close:"+ex.GetType().Name);}catch(IOException ex){SafeDiagnostic.Transition("generic_battery","stdin_close:"+ex.GetType().Name);} }
             if(job!=IntPtr.Zero){CloseHandle(job);job=IntPtr.Zero;}
-            if(process!=null){bool confirmed=false;try{confirmed=terminate(process);}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+            if(process!=null){bool confirmed=false;try{confirmed=terminate(process);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("generic_battery","terminate:"+ex.GetType().Name);}catch(System.ComponentModel.Win32Exception ex){SafeDiagnostic.Transition("generic_battery","terminate:"+ex.GetType().Name);}
                 if(!confirmed){if(pump!=null)pump.Dispose();quarantined=true;return false;}process.Dispose();process=null;}
             if(pump!=null)pump.Dispose();
             quarantined=false;return true;
