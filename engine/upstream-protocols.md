@@ -5723,3 +5723,8 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
 
 - **AULA F87 Pro V2 C Dongle rev 0113 (`#2478`, `0C45:FEFC` -> identity `38A6:2738`, `engine/providers/aula_f87v2c.py`, Grade C — 用户实机验证，#2478)**:
   - Live hardware capture on `0C45:FEFC` (`AULA F87ProV2C Dongle`, HFD rev `0113`, `MI_02 FF80:0001`, 33/33B unnumbered) returned 5/5 stable replies to read-only `00 AA 10 18 00 ...`: `55 10 18 00 00 00 00 00 00 00 00 12 A6 38 38 27 67 01 00 00 66 01 00 00 02 4D 00 00 00 00 00 00` (`reply[12:16]` = `38A6:2738`, `reply[25]` = `0x4D` = `77%`, verified locally on hardware). Added `[0xA6, 0x38, 0x38, 0x27]` to `DONGLE_AULA_IDENTITIES` alongside `[0xA6, 0x38, 0x12, 0x27]` and surfaced non-private `"unexpected device identity XXXX:YYYY"` diagnostics when valid-shape replies carry an unlisted VID:PID.
+
+## 2026-12-10 Triage Updates (#2475)
+
+- **MCHOSE A5 V3 Ultra+(3955) (`#2475`, `3837:1018`, `engine/providers/mchose.py`, Grade C)**:
+  - Live `v1.4.3-beta.7` `#2475` diagnostic shows `3837:1018` (`MCHOSE A5 V3 Ultra+(3955)`, `MI_02 Col02 FF01:0001`, `len=[64,64,64]`, `declared=out:13/41,in:11/41,...`), matching the exact `newMouse3955` / V3 8K receiver reconstructed-127B `4D` Windows descriptor pattern documented for `A7 V3 Ultra+` / `K7 V2 Ultra+` (`#1320`). Added exact `"MCHOSE A5 V3 Ultra+(3955)"` to `V3_WINDOWS_REPORT_PRODUCTS`, preserving the runtime `HidP_InitializeReportForID` bidirectional `4D/64` confirmation gate. Pending real-hardware verification.

@@ -187,6 +187,7 @@ V3_PIDS = {
 # name and declaration may use the Windows report confirmation.
 V3_WINDOWS_REPORT_PIDS = (V3_PID, 0x1014)
 V3_WINDOWS_REPORT_PRODUCTS = frozenset({
+    "MCHOSE A5 V3 Ultra+(3955)",
     "MCHOSE A7 V3",
     "MCHOSE A7 V3 Pro",
     "MCHOSE A7 V3 Pro+",
