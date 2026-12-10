@@ -321,7 +321,7 @@ class RazerKrakenV3ProProvider(Provider):
         self._diag: List[str] = []
         self._enumerate_ports = enumerate_ports or _win32_enumerate_ports
         self._query_port = query_port or _win32_query_port
-        self._running_processes = running_processes or processes.running
+        self._running_processes = running_processes or processes.snapshot
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
