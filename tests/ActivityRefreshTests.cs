@@ -221,9 +221,30 @@ static class ActivityRefreshTests {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.NonPublic|BindingFlags.Static);object previous=cached.GetValue(null);
         try{
             DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=false});string root=Path.Combine(Path.GetFullPath(args.Length>0?args[0]:"tmp"),"activity-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
-            Policy();Transport(root);Controller(root);BoundedFailures(root);DpiBusy(root);PassiveHoldKeyboardRenewalAndIsolation(root);
+            Policy();ClockRollbackAndNullGuards();Transport(root);Controller(root);BoundedFailures(root);DpiBusy(root);PassiveHoldKeyboardRenewalAndIsolation(root);
             Console.WriteLine("PASS "+checks+" activity refresh policy/physical IPC/deferred/DPI-safety checks; no live input or HID access");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{cached.SetValue(null,previous);}
+    }
+    static void ClockRollbackAndNullGuards(){
+        using(var policy=new ActivityRefreshPolicy()){
+            var t0=new DateTime(2026,12,10,12,0,0,DateTimeKind.Utc);
+            Check(policy.Take(t0,null,delegate{return true;})==null,"Take tolerates null fresh predicate");
+            Check(policy.Take(t0,delegate{return false;},null)==null,"Take tolerates null canStart predicate");
+            Check(policy.NextDue(null)==null,"NextDue tolerates null canStart predicate");
+            policy.Complete(new ActivityRefreshRequest(null,false,false,0),false,false,t0);
+
+            Check(policy.Record(PhysA,false,false,t0),"records initial activity");
+            var req=policy.Take(t0,delegate{return false;},delegate{return true;});
+            Check(req!=null,"takes initial request");
+            policy.Complete(req,false,false,t0);
+            // Scheduled retry is due at t0 + 1500ms; rolling system clock back 1 hour must not stall retry for 1 hour.
+            var rolled=t0.AddHours(-1);
+            var retry=policy.Take(rolled,delegate{return false;},delegate{return true;});
+            Check(retry!=null&&retry.Retry,"Take re-anchors retry Due after backward clock jump");
+            policy.Complete(retry,true,false,t0);
+            // Cooldown is t0 + 5s; rolling clock back 1 hour must clear future-stamped cooldown.
+            Check(policy.Record(PhysA,false,false,rolled),"Record clears stale future cooldown after backward clock jump");
+        }
     }
 }

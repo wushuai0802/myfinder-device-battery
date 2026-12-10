@@ -29,14 +29,16 @@ namespace AtkBatteryTray {
             state=state??Get(id,native);if(state==null)return false;
             if(!native&&state.Unsupported){UnsupportedSkipped++;return false;}
             if(state.Pending||state.InFlight){Coalesced++;return false;}
+            if(state.Cooldown>now&&(state.Cooldown-now).TotalSeconds>305)state.Cooldown=DateTime.MinValue;
             if(now<state.Cooldown){CooldownSkipped++;return false;}
             state.Native=native;state.Pending=true;state.Retry=false;state.RetryAvailable=true;state.Due=now;state.Deferred=false;return true;
         }
         internal ActivityRefreshRequest Take(DateTime now,Func<string,bool,bool> fresh,Func<bool,bool> canStart){
-            if(disposed)return null;
+            if(disposed||fresh==null||canStart==null)return null;
             foreach(var state in sources.Values){
                 if(!state.Pending||state.InFlight)continue;
                 if(fresh(state.Id,state.Native)){state.Pending=false;state.RetryAvailable=false;state.Failures=0;FreshSkipped++;continue;}
+                if(state.Due>now&&(state.Due-now).TotalSeconds>5)state.Due=now;
                 if(state.Due>now)continue;
                 if(!canStart(state.Native)){if(!state.Deferred){state.Deferred=true;Deferred++;}continue;}
                 state.Pending=false;state.InFlight=true;Reads++;if(state.Retry)Retries++;
@@ -45,7 +47,7 @@ namespace AtkBatteryTray {
             return null;
         }
         internal void Complete(ActivityRefreshRequest request,bool fresh,bool healthyWithoutMouse,DateTime now){
-            Source state;if(disposed||request==null||!sources.TryGetValue(request.PhysicalId,out state)||state.Epoch!=request.Epoch)return;
+            Source state;if(disposed||request==null||String.IsNullOrEmpty(request.PhysicalId)||!sources.TryGetValue(request.PhysicalId,out state)||state.Epoch!=request.Epoch)return;
             state.InFlight=false;
             if(fresh){state.Failures=0;state.RetryAvailable=false;state.Cooldown=now.AddSeconds(5);return;}
             if(!state.Native&&healthyWithoutMouse&&!state.SeenMouse){state.Unsupported=true;state.Pending=false;state.RetryAvailable=false;return;}
@@ -54,7 +56,7 @@ namespace AtkBatteryTray {
             state.Failures=Math.Min(6,state.Failures+1);state.Cooldown=now.AddSeconds(Math.Min(300,15*Math.Pow(2,state.Failures-1)));state.Pending=false;
         }
         internal DateTime? NextDue(Func<bool,bool> canStart){
-            if(disposed)return null;DateTime? result=null;foreach(var state in sources.Values)if(state.Pending&&!state.InFlight&&canStart(state.Native)&&(!result.HasValue||state.Due<result.Value))result=state.Due;return result;
+            if(disposed||canStart==null)return null;DateTime? result=null;foreach(var state in sources.Values)if(state.Pending&&!state.InFlight&&canStart(state.Native)&&(!result.HasValue||state.Due<result.Value))result=state.Due;return result;
         }
         internal int Pending {get{int count=0;foreach(var state in sources.Values)if(state.Pending||state.InFlight)count++;return count;}}
         internal void TopologyChanged(){if(disposed)return;epoch++;sources.Clear();}
