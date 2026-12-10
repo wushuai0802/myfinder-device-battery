@@ -145,7 +145,7 @@ class Beta2Wave1Tests(unittest.TestCase):
         provider = eweadn_x23.EweadnX23Provider()
         try:
             with mock.patch.object(eweadn_x23.hidlist, "enumerate", return_value=[col03_other, col04_id4]), \
-                 mock.patch.object(eweadn_x23, "hid", types.SimpleNamespace(device=lambda: dev)):
+                 mock.patch.object(eweadn_x23.hid, "device", return_value=dev):
                 cards = provider.poll()
             self.assertEqual(len(cards), 1)
             self.assertEqual((cards[0].name, cards[0].level, cards[0].charging_known, cards[0].online),
