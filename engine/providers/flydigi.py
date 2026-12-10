@@ -135,7 +135,7 @@ class FlydigiProvider(BatteryHidProvider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(in_len, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(in_len, max(1, min(500, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 parsed = parse_vader_reply(raw, pid)

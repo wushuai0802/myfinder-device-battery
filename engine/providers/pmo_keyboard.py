@@ -275,7 +275,7 @@ class PmoKeyboardProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(payload_bytes, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(payload_bytes, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not raw:
                 break
             frame = _valid_rdr_reply(raw, cmd, offset, payload_bytes=payload_bytes)

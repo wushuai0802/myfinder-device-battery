@@ -319,7 +319,7 @@ class BarracudaXProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(REPORT_BYTES, max(1, min(timeout_ms, math.ceil(remaining * 1000))))
             if not raw:
                 break
             for frame in assembler.feed(ys_chunk(raw)):

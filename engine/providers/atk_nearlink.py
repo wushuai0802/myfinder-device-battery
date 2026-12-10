@@ -170,7 +170,7 @@ class AtkNearlinkProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(REPORT_LEN, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(REPORT_LEN, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 parsed = parse_reply(raw, report_id=report_id, req_lo=req_lo)

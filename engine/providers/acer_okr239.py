@@ -303,7 +303,7 @@ class AcerOkr239Provider(Provider):
             if remaining <= 0:
                 break
             window = min(remaining, QUIET_STOP_S)
-            raw = dev.read(PAYLOAD_BYTES, max(1, math.ceil(window * 1000)))
+            raw = dev.read(PAYLOAD_BYTES, max(1, min(int(round(QUIET_STOP_S * 1000)), math.ceil(window * 1000))))
             if not raw:
                 if readings and last_data is not None and time.monotonic() - last_data >= QUIET_STOP_S:
                     break
