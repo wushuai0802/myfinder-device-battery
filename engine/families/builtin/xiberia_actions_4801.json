@@ -18,7 +18,8 @@
     {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA WG500S", "productString": "XIBERIA WG500S"},
     {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA S21GS", "productString": "S21GS"},
     {"vendorId": "36F9", "productId": "F039", "name": "XIBERIA S21GS", "productString": "S21GS"},
-    {"vendorId": "36F9", "productId": "C009", "name": "XIBERIA K03S", "productString": "XIBERIA K03S"}
+    {"vendorId": "36F9", "productId": "C009", "name": "XIBERIA K03S", "productString": "XIBERIA K03S"},
+    {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA K01S", "productString": "K01S"}
   ],
   "collections": [
     {"usagePage": "FF90", "usage": "0001"}
