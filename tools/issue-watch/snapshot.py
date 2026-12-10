@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+import html
 import json
 from collections import Counter, defaultdict
 from pathlib import Path
 import re
 import subprocess
+import sys
 
 
 PAIR = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{4})[:/]([0-9A-Fa-f]{4})(?![0-9A-Fa-f])")
@@ -118,7 +120,7 @@ def is_template_issue(body):
 
 
 def load_known(engine_root=None):
-    command = ["python", "-I", "-B", "engine/known_ids.py", "--json"]
+    command = [sys.executable, "-I", "-B", "engine/known_ids.py", "--json"]
     if engine_root:
         command += ["--engine-root", str(engine_root)]
     value = json.loads(subprocess.check_output(command, text=True, encoding="utf-8"))
@@ -142,10 +144,13 @@ def comment_kind(comment):
 
 
 def last_speaker(issue, comments):
-    comments = [row for row in comments if comment_kind(row) != "机器人"]
+    comments = [row for row in comments if isinstance(row, dict) and comment_kind(row) != "机器人"]
     if not comments:
         return "用户", issue.get("created_at") or ""
-    latest = max(comments, key=lambda row: row.get("created_at") or "")
+    latest = max(
+        comments,
+        key=lambda row: (row.get("created_at") or "", row.get("id") if type(row.get("id")) is int else 0),
+    )
     return comment_kind(latest), latest.get("created_at") or ""
 
 
@@ -160,30 +165,59 @@ def group_for(ids, released, main):
 def rows_for(issues, comments, released, main, gated):
     comments_by_issue = defaultdict(list)
     for comment in comments:
-        number = str(comment.get("issue_url", "")).rstrip("/").split("/")[-1]
+        if not isinstance(comment, dict):
+            continue
+        number = str(comment.get("issue_url") or "").rstrip("/").split("/")[-1]
         if number.isdigit():
             comments_by_issue[int(number)].append(comment)
     rows = []
     for issue in issues:
-        if issue.get("state", "").lower() != "open" or not isinstance(issue.get("number"), int):
+        if not isinstance(issue, dict) or "pull_request" in issue:
             continue
-        version, category, _description = parse_body(issue.get("body"))
-        ids = target_ids(issue.get("body"), issue.get("title", ""))
-        speaker, at = last_speaker(issue, comments_by_issue[issue["number"]])
+        state = issue.get("state")
+        number = issue.get("number")
+        if not isinstance(state, str) or state.lower() != "open" or type(number) is not int or number <= 0:
+            continue
+        body = issue.get("body") if isinstance(issue.get("body"), str) else ""
+        title = issue.get("title") if isinstance(issue.get("title"), str) else ""
+        created_at = issue.get("created_at") if isinstance(issue.get("created_at"), str) else ""
+        version, category, _description = parse_body(body)
+        ids = target_ids(body, title)
+        speaker, at = last_speaker(issue, comments_by_issue[number])
         diagnostic_names = defaultdict(list)
-        for vid, pid, name in diagnostic_devices(issue.get("body")):
+        for vid, pid, name in diagnostic_devices(body):
             if name and name != "[redacted]":
                 diagnostic_names[(vid, pid)].append(name)
-        rows.append({"编号": issue["number"], "日期": issue.get("created_at", ""), "版本": version, "类型": category,
+        rows.append({"编号": number, "日期": created_at, "版本": version, "类型": category,
                      "分组": group_for(ids, released, main), "目标ID": ";".join(map(id_text, ids)),
                      "含型号门禁ID": "是" if any(pair in gated for pair in ids) else "否",
-                     "最后发言": speaker, "最后发言时间": at, "标题": issue.get("title", ""),
-                     "模板格式": is_template_issue(issue.get("body")), "诊断名称": diagnostic_names})
+                     "最后发言": speaker, "最后发言时间": at, "标题": title,
+                     "模板格式": is_template_issue(body), "诊断名称": diagnostic_names})
     return sorted(rows, key=lambda row: row["编号"])
 
 
+def _md_cell(value):
+    text = " ".join(str(value or "").splitlines())
+    return html.escape(text, quote=False).replace("|", "\\|")
+
+
+def _is_link(path):
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _reject_links(path):
+    candidate = Path(path)
+    for current in (candidate, *candidate.parents):
+        if _is_link(current):
+            raise ValueError(f"Refusing symlink/junction output path: {current}")
+
+
 def write_outputs(out, issues, comments, rows, names):
+    out = Path(out)
+    _reject_links(out)
     out.mkdir(parents=True, exist_ok=True)
+    for name in ("issues-raw.json", "comments-raw.json", "issues.csv", "summary.md"):
+        _reject_links(out / name)
     (out / "issues-raw.json").write_text(json.dumps(issues, ensure_ascii=False, indent=2), encoding="utf-8")
     (out / "comments-raw.json").write_text(json.dumps(comments, ensure_ascii=False, indent=2), encoding="utf-8")
     fields = ["编号", "日期", "版本", "类型", "分组", "目标ID", "含型号门禁ID", "最后发言", "最后发言时间", "标题"]
@@ -208,7 +242,7 @@ def write_outputs(out, issues, comments, rows, names):
     template_d = sum(row["分组"] == "D" and row["模板格式"] for row in rows)
     lines += [f"", f"D 组中模板格式 issue：{template_d}", "", "## 未知 ID 前 50", "", "| ID | 涉及 issue 数 | 常见名称 | issue |", "| --- | ---: | --- | --- |"]
     for identity, numbers in ranked:
-        common = "、".join(name for name, _count in unknown_names[identity].most_common(2))
+        common = "、".join(_md_cell(name) for name, _count in unknown_names[identity].most_common(2))
         lines.append(f"| {identity} | {len(set(numbers))} | {common} | {', '.join(map(str, sorted(set(numbers))))} |")
     (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
