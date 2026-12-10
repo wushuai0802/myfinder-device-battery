@@ -20,7 +20,7 @@ namespace AtkBattery {
         [DllImport("ntdll.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] static extern int RtlGetVersion(ref RtlVersionInfo version);
         internal static string Read(){return Read(ReadNative,ReadRegistry,delegate{return Environment.OSVersion.Version;});}
         internal static string Read(Func<Version> native,Func<string,object> registry,Func<Version> fallback){
-            Version version=null;try{version=native();}catch(Exception){}
+            Version version=null;try{version=native();}catch(Exception ex){System.Diagnostics.Debug.WriteLine("WindowsVersion.Read: "+ex.GetType().Name);}
             if(version==null||version.Major<=0||version.Build<0){
                 int? major=ReadNumber(registry,"CurrentMajorVersionNumber"),minor=ReadNumber(registry,"CurrentMinorVersionNumber"),build=ReadNumber(registry,"CurrentBuildNumber");
                 if(!major.HasValue||major.Value<=0||!minor.HasValue||!build.HasValue)return fallback().ToString();
@@ -62,7 +62,7 @@ namespace AtkBattery {
             string full=Path.GetFullPath(path);
             Directory.CreateDirectory(Path.GetDirectoryName(full));string temp=full+"."+Guid.NewGuid().ToString("N")+".tmp";
             try{File.WriteAllText(temp,text,new UTF8Encoding(false));ReplaceFile(temp,full);}
-            finally{try{if(File.Exists(temp))File.Delete(temp);}catch(IOException){}catch(UnauthorizedAccessException){}}
+            finally{try{if(File.Exists(temp))File.Delete(temp);}catch(IOException ex){SafeDiagnostic.Transition("atomic_text","temp_cleanup_"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("atomic_text","temp_cleanup_"+ex.GetType().Name);}}
         }
     }
     internal sealed class SnapshotHealth {
@@ -123,7 +123,7 @@ namespace AtkBattery {
         static readonly object gate=new object();static readonly Dictionary<string,string> last=new Dictionary<string,string>();
         internal static string Clean(string value){value=Regex.Replace(value??"",@"(?i)(?:[a-z]:\\|\\\\\?\\)[^\r\n ]+","[path]");value=Regex.Replace(value,@"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b","[device]");return value.Replace("\r"," ").Replace("\n"," ");}
         internal static void Transition(string category,string state){state=Clean(state);lock(gate){string old;if(last.TryGetValue(category,out old)&&old==state)return;last[category]=state;
-            try{string path=Path.Combine(DeviceSettings.DataDirectory,"diagnostics.log");Directory.CreateDirectory(DeviceSettings.DataDirectory);if(File.Exists(path)&&new FileInfo(path).Length>1048576){string two=path+".2",one=path+".1";if(File.Exists(two))File.Delete(two);if(File.Exists(one))File.Move(one,two);File.Move(path,one);}File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+category+" "+state.Substring(0,Math.Min(320,state.Length))+Environment.NewLine,new UTF8Encoding(false));}catch(IOException){}catch(UnauthorizedAccessException){}
+            try{string path=Path.Combine(DeviceSettings.DataDirectory,"diagnostics.log");Directory.CreateDirectory(DeviceSettings.DataDirectory);if(File.Exists(path)&&new FileInfo(path).Length>1048576){string two=path+".2",one=path+".1";if(File.Exists(two))File.Delete(two);if(File.Exists(one))File.Move(one,two);File.Move(path,one);}File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+category+" "+state.Substring(0,Math.Min(320,state.Length))+Environment.NewLine,new UTF8Encoding(false));}catch(IOException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}catch(UnauthorizedAccessException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}
         }}
     }
     public static class StartupDiagnostics {

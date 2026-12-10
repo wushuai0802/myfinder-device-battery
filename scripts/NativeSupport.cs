@@ -49,8 +49,8 @@ namespace AtkBatteryTray {
         internal static bool IsLeftButtonPressed(){return (GetAsyncKeyState(SystemInformation.MouseButtonsSwapped?2:1)&0x8000)!=0;}
         internal static bool IsWinKeyPressed(){return (GetKeyState(0x5B)&0x8000)!=0||(GetKeyState(0x5C)&0x8000)!=0;}
         public static void EnableDpiAwareness() {
-            try{if(SetProcessDpiAwarenessContext(new IntPtr(-4)))return;}catch(EntryPointNotFoundException){}
-            try{if(SetProcessDpiAwareness(2)==0)return;}catch(DllNotFoundException){}catch(EntryPointNotFoundException){}
+            try{if(SetProcessDpiAwarenessContext(new IntPtr(-4)))return;}catch(EntryPointNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("dpi_awareness","context_"+ex.GetType().Name);}
+            try{if(SetProcessDpiAwareness(2)==0)return;}catch(DllNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("dpi_awareness","shcore_"+ex.GetType().Name);}catch(EntryPointNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("dpi_awareness","shcore_"+ex.GetType().Name);}
             SetProcessDPIAware();
         }
         public static int DpiAt(Point point) {
