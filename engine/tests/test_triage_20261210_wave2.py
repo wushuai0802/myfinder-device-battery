@@ -157,7 +157,7 @@ class Triage20261210Wave2Tests(unittest.TestCase):
                 )
                 prov = M.MchoseProvider()
                 self.assertTrue(prov._read_dpi_enabled)
-                with patch.object(M, "hid", types.SimpleNamespace(device=bus.device_class())), \
+                with patch.object(M.hid, "device", bus.device_class()), \
                      patch.object(
                          M.hidlist,
                          "enumerate",
@@ -197,7 +197,7 @@ class Triage20261210Wave2Tests(unittest.TestCase):
         ]
         bus = _FakeMchoseBus({})
         prov = M.MchoseProvider()
-        with patch.object(M, "hid", types.SimpleNamespace(device=bus.device_class())), \
+        with patch.object(M.hid, "device", bus.device_class()), \
              patch.object(
                  M.hidlist,
                  "enumerate",

@@ -223,14 +223,14 @@ class Beta2Wave1Tests(unittest.TestCase):
         prov = mchose.MchoseProvider()
         with mock.patch.object(mchose.hidlist, "enumerate", side_effect=lambda vid: [g7_info] if vid == mchose.G7_VID else []), \
              mock.patch.object(mchose, "G7_READ_GAP", 0.0), \
-             mock.patch.object(mchose, "hid", types.SimpleNamespace(device=lambda: _G7Dev([awake_reply]))):
+             mock.patch.object(mchose.hid, "device", side_effect=lambda: _G7Dev([awake_reply])):
             first = prov.poll()
         self.assertEqual(len(first), 1)
         self.assertEqual((first[0].level, first[0].online), (64, True))
 
         with mock.patch.object(mchose.hidlist, "enumerate", side_effect=lambda vid: [g7_info] if vid == mchose.G7_VID else []), \
              mock.patch.object(mchose, "G7_READ_GAP", 0.0), \
-             mock.patch.object(mchose, "hid", types.SimpleNamespace(device=lambda: _G7Dev([sleep_zero]))):
+             mock.patch.object(mchose.hid, "device", side_effect=lambda: _G7Dev([sleep_zero])):
             second = prov.poll()
         self.assertEqual(len(second), 1)
         self.assertEqual((second[0].level, second[0].online), (64, False))

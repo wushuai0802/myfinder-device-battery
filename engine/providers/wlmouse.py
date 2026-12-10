@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 
 import hid
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -243,8 +244,7 @@ def compx_set_device_dpi(inventory, target, value, expected_dpi, target_token, *
         if open_device_fn is not None:
             dev = open_device_fn()
         else:
-            from hid_guard import open_device as _guarded_open_device
-            dev = _guarded_open_device(provider_name, allowed_paths=(info["path"],), allow_dpi_write=True)
+            dev = hid_guard.open_device(provider_name, allowed_paths=(info["path"],), allow_dpi_write=True)
         dev.open_path(info["path"])
         view, fresh, _ = compx_dpi_state(
             dev, info, provider_name,
@@ -312,7 +312,7 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         return None, None
     dev = None
     try:
-        dev = hid.device()
+        dev = hid_guard.open_device("wlmouse", allowed_paths=(info["path"],))
         dev.open_path(info["path"])
         view, target, _ = compx_dpi_state(dev, info, "wlmouse")
         return view, target if view["canSet"] else None
@@ -349,7 +349,7 @@ class WLmouseProvider(Provider):
         return set_device_dpi(inventory, target, value, expected_dpi, target_token)
 
     def _read_feature(self, path: bytes) -> Tuple[Optional[int], Optional[bool]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
@@ -382,7 +382,7 @@ class WLmouseProvider(Provider):
                 pass
 
     def _read_passive(self, path: bytes, seconds: float) -> Tuple[Optional[int], Optional[bool]]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
             dev.set_nonblocking(True)

@@ -33,7 +33,7 @@ class Fb3eTests(unittest.TestCase):
         self.device = self.hid.device.return_value
         self.device.write.return_value = 17
         self.inventory = [receiver()]
-        self.enterContext(patch.object(P, "hid", self.hid))
+        self.enterContext(patch.object(P.hid, "device", self.hid.device))
         self.enterContext(patch.object(P.hidlist, "enumerate", side_effect=lambda vid: [
             row for row in self.inventory if row["vendor_id"] == vid]))
         self.enterContext(patch.object(P, "output_length", side_effect=AssertionError("legacy probe")))
@@ -52,7 +52,7 @@ class Fb3eTests(unittest.TestCase):
             self.assertEqual(result.physical_id, PARENT)
             self.assertIsNone(result.dpi_target)
             self.device.open_path.assert_called_once_with(PATH)
-            self.device.write.assert_called_once_with(P.make_request())
+            self.device.write.assert_called_once_with(bytes(P.make_request()))
             self.device.close.assert_called_once()
         old, = self.read()
         self.assertEqual((old.key, old.level, old.online, old.charging_known),
@@ -87,12 +87,12 @@ class Fb3eTests(unittest.TestCase):
                         changed(2, 1), changed(6, 101), frame[:-1] + bytes([frame[-1] ^ 1])):
             with self.subTest(invalid=invalid):
                 self.assertEqual(self.read(invalid), [])
-                self.device.write.assert_called_once_with(P.make_request())
+                self.device.write.assert_called_once_with(bytes(P.make_request()))
 
     def test_short_write_never_accepts_queued_capture(self):
         self.device.write.return_value = 1
         self.assertEqual(self.read(bytes.fromhex(CAPTURES[0][1])), [])
-        self.device.write.assert_called_once_with(P.make_request())
+        self.device.write.assert_called_once_with(bytes(P.make_request()))
         self.device.close.assert_called_once()
 
 
@@ -123,7 +123,7 @@ class Fb49Tests(unittest.TestCase):
         self.device = self.hid.device.return_value
         self.device.write.return_value = 17
         self.inventory = [fb49_receiver()]
-        self.enterContext(patch.object(P, "hid", self.hid))
+        self.enterContext(patch.object(P.hid, "device", self.hid.device))
         self.enterContext(patch.object(P.hidlist, "enumerate", side_effect=lambda vid: [
             row for row in self.inventory if row["vendor_id"] == vid]))
         self.enterContext(patch.object(P, "output_length", side_effect=AssertionError("legacy probe")))
@@ -141,7 +141,7 @@ class Fb49Tests(unittest.TestCase):
                              ("VGN DragonFly F2 Ultra+", level, False, FB49_PARENT))
             self.assertIsNone(result.dpi_target)
             self.device.open_path.assert_called_once_with(FB49_PATH)
-            self.device.write.assert_called_once_with(P.make_request())
+            self.device.write.assert_called_once_with(bytes(P.make_request()))
         old, = self.read()
         self.assertEqual((old.level, old.online, old.charging_known), (76, False, False))
 

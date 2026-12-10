@@ -38,6 +38,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -272,7 +273,7 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         return None, None
     dev = None
     try:
-        dev = hid.device()
+        dev = hid_guard.open_device("asus", allowed_paths=(info["path"],))
         dev.open_path(info["path"])
         view, target, _ = _dpi_state(dev, info)
         return view, target if view["canSet"] else None
@@ -326,7 +327,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if len(matches) != 1:
             return result("dpi_target_changed")
         info = matches[0]
-        dev = hid.device()
+        dev = hid_guard.open_device("asus", allowed_paths=(info["path"],), allow_dpi_write=True)
         dev.open_path(info["path"])
         view, fresh, _ = _dpi_state(dev, info)
         if not view["canSet"] or view["targetToken"] != target_token:
@@ -371,7 +372,7 @@ class AsusProvider(Provider):
         self._failing: Dict[str, bool] = {}
 
     def _read(self, path, scale: int) -> Optional[Reading]:
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:

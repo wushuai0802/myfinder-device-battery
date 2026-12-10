@@ -469,13 +469,13 @@ class PulsarDiagnosticTests(unittest.TestCase):
 
 class PulsarTest(unittest.TestCase):
     def setUp(self):
-        self._hid, self._hidlist, self._outlen = P.hid, P.hidlist, P.output_length
+        self._hid_device, self._hidlist, self._outlen = P.hid.device, P.hidlist, P.output_length
         self.bus = self.one_receiver()
         P.hidlist = types.SimpleNamespace(enumerate=self.bus.enumerate)
-        P.hid = types.SimpleNamespace(device=self.bus.device_class())
+        P.hid.device = self.bus.device_class()
 
     def tearDown(self):
-        P.hid, P.hidlist, P.output_length = self._hid, self._hidlist, self._outlen
+        P.hid.device, P.hidlist, P.output_length = self._hid_device, self._hidlist, self._outlen
 
     def one_receiver(self, vid=0x3554, pid=0xF58A, replies=(), lengths=None, **kw):
         """lengths: {(usage_page, usage): OutputReportByteLength}. Unknown stays None,
@@ -493,7 +493,7 @@ class PulsarTest(unittest.TestCase):
         P.output_length = output_length
         self.lengths = lengths
         P.hidlist = types.SimpleNamespace(enumerate=self.bus.enumerate)
-        P.hid = types.SimpleNamespace(device=self.bus.device_class())
+        P.hid.device = self.bus.device_class()
         return self.bus
 
     def test_the_r1_pro_max_receiver_is_read(self):
@@ -673,7 +673,7 @@ class PulsarTest(unittest.TestCase):
                     length = 17 if strict else None
                     P.output_length = lambda path: length
                     P.hidlist = types.SimpleNamespace(enumerate=bus.enumerate)
-                    P.hid = types.SimpleNamespace(device=bus.device_class())
+                    P.hid.device = bus.device_class()
                     found = P.PulsarProvider().poll()
                     self.assertEqual(1, len(found), "no reading for %04x:%04x" % (vid, pid))
                     self.assertEqual(33, found[0].level)
@@ -849,7 +849,7 @@ class PulsarTest(unittest.TestCase):
                     output_report_sizes={"8": 17},
                 )
             P.hidlist = types.SimpleNamespace(enumerate=bus.enumerate)
-            P.hid = types.SimpleNamespace(device=bus.device_class())
+            P.hid.device = bus.device_class()
             found = P.PulsarProvider().poll()
             self.assertEqual(1, len(found))
             self.assertEqual(("AULA V3 SE", expected_level, False, False),
@@ -863,7 +863,7 @@ class PulsarTest(unittest.TestCase):
                 physical_id=r"pnp:usb\vid_3554&pid_f5d5\fixture",
             )
         P.hidlist = types.SimpleNamespace(enumerate=unproven.enumerate)
-        P.hid = types.SimpleNamespace(device=unproven.device_class())
+        P.hid.device = unproven.device_class()
         self.assertEqual([], P.PulsarProvider().poll())
         self.assertEqual([], unproven.written())
 
@@ -910,7 +910,7 @@ class PulsarTest(unittest.TestCase):
                     output_report_sizes={"8": 17},
                 )
             P.hidlist = types.SimpleNamespace(enumerate=bus.enumerate)
-            P.hid = types.SimpleNamespace(device=bus.device_class())
+            P.hid.device = bus.device_class()
             provider = P.PulsarProvider()
             found = provider.poll()
             self.assertEqual(1, len(found))
@@ -937,7 +937,7 @@ class PulsarTest(unittest.TestCase):
                 physical_id=r"pnp:usb\vid_3554&pid_fb50\fixture",
             )
         P.hidlist = types.SimpleNamespace(enumerate=unproven.enumerate)
-        P.hid = types.SimpleNamespace(device=unproven.device_class())
+        P.hid.device = unproven.device_class()
         self.assertEqual([], P.PulsarProvider().poll())
         self.assertEqual([], unproven.written())
 

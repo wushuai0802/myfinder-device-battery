@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 import hid
 
+import hid_guard
 from providers.base import DeviceStatus
 
 PIDS = frozenset({0x00E5, 0x00E6})
@@ -294,7 +295,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
         if len(matches) != 1:
             return result("dpi_target_changed")
         info = matches[0]
-        device = hid.device()
+        device = hid_guard.open_device("razer", allowed_paths=(target["path"],), allow_dpi_write=True)
         device.open_path(target["path"])
         state = read_dpi_state(device)
         if state is None:
@@ -385,11 +386,11 @@ def poll_devices(infos, builder, *, read_dpi=True):
         device = None
         dpi = dpi_target = None
         try:
-            device = hid.device()
+            device = hid_guard.open_device("razer", allowed_paths=(path,))
             device.open_path(path)
             level = battery_level(device, builder)
             # Battery-only one-reply fixtures (test_razer_v4) carry no DPI frame.
-            canned = getattr(device, 'replies', None)
+            canned = getattr(getattr(device, '_inner', device), 'replies', None)
             battery_only = (isinstance(canned, (list, tuple)) and len(canned) == 1
                             and len(canned[0]) == 91 and bytes(canned[0])[7:9] == b'\x07\x80')
             if read_dpi and level is not None and not battery_only:

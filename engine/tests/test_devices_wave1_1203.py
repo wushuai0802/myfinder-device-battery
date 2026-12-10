@@ -189,7 +189,7 @@ class MpandaP1StrictPulsarTests(unittest.TestCase):
         frame = bytearray([0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 78, 0x01, 0x0F, 0x50] + [0] * 6)
         frame.append(P.checksum(list(frame)))
         dev = FakeScDevice(reads=[b"", bytes(frame)])
-        with patch.object(P, "hid", types.SimpleNamespace(device=lambda: dev)), \
+        with patch.object(P.hid, "device", return_value=dev), \
              patch.object(P.hidlist, "enumerate", side_effect=lambda vid=0: [info] if vid in (0, 0x3554) else []):
             provider = P.PulsarProvider()
             statuses = provider.poll()
@@ -208,7 +208,7 @@ class MpandaP1StrictPulsarTests(unittest.TestCase):
             dict(info, physical_id="collection:unresolved"),
         ):
             bad_dev = FakeScDevice()
-            with patch.object(P, "hid", types.SimpleNamespace(device=lambda: bad_dev)), \
+            with patch.object(P.hid, "device", return_value=bad_dev), \
                  patch.object(P.hidlist, "enumerate", side_effect=lambda vid=0: [bad] if vid in (0, 0x3554) else []):
                 self.assertEqual(P.PulsarProvider().poll(), [])
             self.assertEqual(bad_dev.opened, [])

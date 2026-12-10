@@ -279,7 +279,7 @@ class TestRapooPassiveOnlyFix(unittest.TestCase):
         hid_stub = types.SimpleNamespace(device=_DummyDev)
         prov = rapoo_vt9.RapooVT9Provider()
         try:
-            with patch.object(rapoo_vt9, "hid", hid_stub), patch.object(rapoo_vt9.hidlist, "enumerate", return_value=inv):
+            with patch.object(rapoo_vt9.hid, "device", _DummyDev), patch.object(rapoo_vt9.hidlist, "enumerate", return_value=inv):
                 [st] = prov.poll()
             self.assertEqual(st.level, 64)
             self.assertEqual(_DummyDev.feature_calls, 0)

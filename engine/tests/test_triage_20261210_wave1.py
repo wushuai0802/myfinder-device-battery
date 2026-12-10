@@ -315,7 +315,7 @@ class Triage20261210Wave1Tests(unittest.TestCase):
         fake = _FakeAsusMouse(pct=65, charging=1)
         prov = A.AsusProvider()
         prov._read_dpi_enabled = False
-        with patch.object(A, "hid", types.SimpleNamespace(device=lambda: fake)), \
+        with patch.object(A.hid, "device", return_value=fake), \
              patch.object(A.hidlist, "enumerate", return_value=[info]):
             out = prov.poll()
         self.assertEqual(len(out), 1)
@@ -354,7 +354,7 @@ class Triage20261210Wave1Tests(unittest.TestCase):
 
         prov_mix = A.AsusProvider()
         prov_mix._read_dpi_enabled = False
-        with patch.object(A, "hid", types.SimpleNamespace(device=pick_dev)), \
+        with patch.object(A.hid, "device", side_effect=pick_dev), \
              patch.object(A.hidlist, "enumerate", return_value=[omni_info, info]):
             out_mix = prov_mix.poll()
         self.assertEqual([s.name for s in out_mix], ["ROG Keris II Ace"])

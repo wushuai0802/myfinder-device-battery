@@ -102,17 +102,17 @@ class FakeBus:
 
 class ProviderTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (W.hid, W.hidlist, W.time)
+        self._saved = (W.hid.device, W.hidlist, W.time)
         self.clock = Clock()
         W.time = types.SimpleNamespace(time=self.clock.time, sleep=self.clock.sleep)
         self.provider = W.WLmouseProvider()
 
     def tearDown(self):
-        W.hid, W.hidlist, W.time = self._saved
+        W.hid.device, W.hidlist, W.time = self._saved
 
     def poll(self, entries, pucks):
         bus = FakeBus(pucks, self.clock)
-        W.hid = types.SimpleNamespace(device=bus.device_class())
+        W.hid.device = bus.device_class()
         W.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return self.provider.poll()
 

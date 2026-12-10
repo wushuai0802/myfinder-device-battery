@@ -114,15 +114,15 @@ class ParseTest(unittest.TestCase):
 
 class PollTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (M.hid, M.hidlist, M.time)
+        self._saved = (M.hid.device, M.hidlist, M.time)
         self.now = [1000.0]
         M.time = types.SimpleNamespace(sleep=lambda s: None, time=lambda: self.now[0])
 
     def tearDown(self):
-        M.hid, M.hidlist, M.time = self._saved
+        M.hid.device, M.hidlist, M.time = self._saved
 
     def poll(self, fake, ents):
-        M.hid = types.SimpleNamespace(device=lambda: fake)
+        M.hid.device = lambda: fake
         M.hidlist = types.SimpleNamespace(
             enumerate=lambda vid=0: [e for e in ents if e["vendor_id"] == vid])
         p = M.MchoseProvider()
@@ -172,7 +172,7 @@ class PollTest(unittest.TestCase):
                 fake = FakeMchose()
                 entry = {"vendor_id": 0x3837, "product_id": pid, "path": b"legacy",
                          "interface_number": 1, "usage_page": 0xFF01, "usage": 1}
-                M.hid = types.SimpleNamespace(device=lambda: fake)
+                M.hid.device = lambda: fake
                 M.hidlist = types.SimpleNamespace(
                     enumerate=lambda vid=0: [entry] if vid == 0x3837 else [])
                 provider = M.MchoseProvider()
@@ -225,7 +225,7 @@ class PollTest(unittest.TestCase):
                "interface_number": 2, "usage_page": 0xFF01, "usage": 1,
                "product_string": "MCHOSE M7"}
         fake = FakeMchose()
-        M.hid = types.SimpleNamespace(device=lambda: fake)
+        M.hid.device = lambda: fake
         M.hidlist = types.SimpleNamespace(
             enumerate=lambda vid=0: [cfg] if vid == 0x5253 else [])
         provider = M.MchoseProvider(running=lambda names: "m hub.exe" in names)
