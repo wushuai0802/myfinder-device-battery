@@ -4,6 +4,7 @@ import re
 import time
 
 import battery_hid
+import hid_guard
 from battery_hid import BatteryHidProvider
 
 VID = 0x0B05
@@ -175,7 +176,7 @@ class AsusAzothProvider(BatteryHidProvider):
             return None
         dev = None
         try:
-            dev = battery_hid.hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(ids[0]["path"],))
             dev.open_path(ids[0]["path"])
             reply = read_echo(dev, b"\x01\xa0".ljust(64, b"\0"), b"\x01\xa0")
             model = omni_keyboard_pid(reply)

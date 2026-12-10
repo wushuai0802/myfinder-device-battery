@@ -101,7 +101,7 @@ def fixture(replies=(), inventory=None, **kwargs):
         def __enter__(self):
             self.bus = FakeHid(replies, **kwargs)
             self.patches = [
-                patch.object(H, "hid", self.bus),
+                patch.object(H.hid, "device", self.bus.device),
                 patch.object(H.hidlist, "enumerate", side_effect=enum),
                 patch.object(H, "time", SimpleNamespace(sleep=lambda _s: None)),
             ]

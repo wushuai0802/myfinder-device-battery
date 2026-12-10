@@ -191,7 +191,7 @@ class DareuHeadsetProvider(Provider):
                     entry = None
                 if entry is None:
                     try:
-                        dev = hid_guard.open_device(hid)
+                        dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                         try:
                             dev.open_path(info["path"])
                         except (OSError, ValueError):
