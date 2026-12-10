@@ -4716,9 +4716,9 @@ This Actions Semiconductor (`VID 0x10D6`, `PID 0x4801`) 2.4 GHz headset receiver
 - Read-only protocol (strictly zero writes; no `0xBA` commands, no DPI writes):
   - **Primary Feature channel (`FF0B:0104`, `1221/1205/4405` only)**: `GET_FEATURE` Report ID `0x2A` (`42`), Windows buffer length `>= 10` (with leading report ID `0x2A` at `raw[0]`, e.g. `2a 01 00 00 04 11 20 00 00 62 00` or `2a 01 00 00 04 21 50 00 00 62 00`); `raw[9]` holds battery percent (`0..100`). Works even while the mouse is idle/asleep.
   - **Fallback passive Input channel (`FF00:000E`, `1221/1205/4405` only)**: passive listen for Input Report ID `0xBB` (`187`), length `>= 7`, `raw[0] == 0xBB`, `raw[1] == 0xB0`, `raw[5] in (1, 2)` (1=Wireless, 2=Wired), `raw[6]` holds battery percent (`0..100`).
-  - **Passive-only channel (`FF00:0002`, `24AE:1601`)**: proves `input_report_sizes` across all `FF00:0002` collections under the same USB parent (failing closed if any sibling lacks proven `input_report_sizes`), selects the unique collection proving Input `0xBB` (`>= 7` bytes, ignoring sibling `0xBC` 12B), and never opens `FF0B:0104` or `FF00:000E`.
+  - **Passive-only channel (`FF00:0002`, `24AE:1200/1214/1244/1601/1851/185A`)**: proves `input_report_sizes` across all `FF00:0002` collections under the same USB parent (failing closed if any sibling lacks proven `input_report_sizes`), selects the unique collection proving Input `0xBB` (`>= 7` bytes, ignoring sibling `0xBC` 12B), and never opens `FF0B:0104` or `FF00:000E`. Issue `#2477` (`24AE:1851` Rapoo VT9S, `"Rapoo Gaming Device"`) confirmed the identical `MI_01` descriptor layout (`col04 FF00:000E BA/32`, `col05 FF00:0002 BB/7`, `col06 FF00:0002 BC/12`), enrolled as Grade C zero-write passive pending live hardware verification.
 - Scope exclusions:
-  - Unverified older VT9 PIDs (`24AE:185A`, `24AE:1849`) remain excluded.
+  - Unverified older VT9 PIDs (`24AE:1849`) remain excluded.
   - No DPI support in `rapoo_vt9` (`DPI_PROVIDERS` does not include `rapoo_vt9`).
 
 
