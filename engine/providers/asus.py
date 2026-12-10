@@ -274,7 +274,7 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         dev.open_path(info["path"])
         view, target, _ = _dpi_state(dev, info)
         return view, target if view["canSet"] else None
-    except Exception:
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
         return None, None
     finally:
         if dev is not None:

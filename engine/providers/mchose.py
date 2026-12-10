@@ -856,13 +856,13 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         dev.open_path(info["path"])
         view, target, _, _ = _dpi_state(dev, info)
         return view, target if view["canSet"] else None
-    except Exception:
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
         return None, None
     finally:
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -965,7 +965,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -1037,7 +1037,7 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _read_g7(self, path: bytes, *, freq_c: bool = False) -> Optional[Tuple[int, bool]]:
@@ -1078,7 +1078,7 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _read_a5(self, path: bytes) -> Optional[Tuple[int, bool]]:
@@ -1122,7 +1122,7 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _note_v3(self, message):
@@ -1311,7 +1311,7 @@ class MchoseProvider(Provider):
             if dev is not None:
                 try:
                     dev.close()
-                except Exception:
+                except (OSError, ValueError):
                     pass
         return None
 
@@ -1562,7 +1562,7 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
         return None
 
