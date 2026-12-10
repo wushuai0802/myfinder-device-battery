@@ -5728,3 +5728,11 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
 
 - **MCHOSE A5 V3 Ultra+(3955) (`#2475`, `3837:1018`, `engine/providers/mchose.py`, Grade C)**:
   - Live `v1.4.3-beta.7` `#2475` diagnostic shows `3837:1018` (`MCHOSE A5 V3 Ultra+(3955)`, `MI_02 Col02 FF01:0001`, `len=[64,64,64]`, `declared=out:13/41,in:11/41,...`), matching the exact `newMouse3955` / V3 8K receiver reconstructed-127B `4D` Windows descriptor pattern documented for `A7 V3 Ultra+` / `K7 V2 Ultra+` (`#1320`). Added exact `"MCHOSE A5 V3 Ultra+(3955)"` to `V3_WINDOWS_REPORT_PRODUCTS`, preserving the runtime `HidP_InitializeReportForID` bidirectional `4D/64` confirmation gate. Pending real-hardware verification.
+
+### HECATE G2 Wireless (`35BB:A209`, Grade D `observedUnsupported`)
+
+- Two independent real-hardware investigations on `#1648` (2026-12-03 reporter & 2026-12-09 `@wa2loveqm-dotcom` on Windows 10 22H2 x64 with bundled Python 3.14 + hidapi 0.15.0) plus `#857` Bluetooth check confirm that `35BB:A209` (`"HECATE G2无线版"`) exposes no readable PC battery channel:
+  - `MI_03` exposes only `000C:0001` (In=3 media keys), `FF02:0002` (In=64 / Out=64, accepting only Report ID `0x02` — `hecate_g5max`'s `0xD0`/`0xE0` are rejected by HID with `ERROR_INVALID_PARAMETER`), and `000C:0001` (In=2 / Out=2 / Feature=16, Report ID `0xED`).
+  - Passive listening on `FF02:0002` (8–10 s) yields 0 frames; read-only probes framed with Report ID `0x02` (`35 BB 01 00`, `02 04`, `AA 10 18`) succeed on write with 0 replies and `HidD_GetInputReport` fails on IDs `0x00..0x02`.
+  - Read-only `Feature 0xED` returns a static non-battery frame (`ED 07 00 05 00 01 02 0A 0D 00...`); `ED 01` LED wake is strictly avoided to prevent audio pop.
+  - Official software reports no battery and Windows Bluetooth exposes no Battery property. Recorded in `engine/compatibility.json` `observedUnsupported` (Grade D, zero writes) to avoid duplicate effort unless a new official PC protocol or capture emerges. [Issue #1648](https://github.com/wushuai0802/myfinder-device-battery/issues/1648)

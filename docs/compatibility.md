@@ -198,6 +198,7 @@ V9 PRO / V9 Turbo+ 的接电状态由读取器输出（Turbo+ 的充电和关机
 | INFI75-1.1 / RKGK890 | keyboard | D | 已发现但未取得电量，不列为兼容 |
 | 西伯利亚 XIBERIA K03S / K02BS（Actions 芯片接收器，10D6:4801） | headset | D | 已发现但未取得电量，不列为兼容 |
 | iKF-V11 Pro (7.1)（0E6A:0110 仅 000C:0001 媒体键） | headset | D | 已发现但未取得电量，不列为兼容 |
+| 漫步者 HECATE G2 无线版（35BB:A209） | headset | D | 已发现但未取得电量，不列为兼容 |
 
 通用读取器基础来源为 HaloBattery `2251f0534a8e886c9692ead42056059b4f69d8c0`；标准HID字段及 MCHOSE V9 PRO / V9 Turbo+、G98 V3、G87 V2、G3M PRO、EWEADN S9、Flydigi APEX5 读取为本项目实现，协议来源与许可证见 engine/upstream-protocols.md。
 <!-- END GENERATED COMPATIBILITY CATALOG -->
