@@ -65,6 +65,10 @@ DONGLE_COLLECTION = (0xFF80, 0x0001)
 DONGLE_INTERFACE = 2
 DONGLE_INPUT_BOUNDS = (33, 33)
 DONGLE_OUTPUT_BYTES = 33
+DONGLE_AULA_IDENTITIES = (
+    [0xA6, 0x38, 0x12, 0x27],  # 38A6:2712 (PR #1325 hardware capture)
+    [0xA6, 0x38, 0x38, 0x27],  # 38A6:2738 (rev 0113, #2478 hardware capture)
+)
 
 
 def _valid_parent(physical, vid, pid):
@@ -116,10 +120,34 @@ def parse_dongle_reply(reply, *, require_aula_id=True):
             or len(reply) != 32
             or any(type(n) is not int or not 0 <= n <= 255 for n in reply)
             or list(reply[:4]) != [0x55, 0x10, 0x18, 0x00]
-            or (require_aula_id and list(reply[12:16]) != [0xA6, 0x38, 0x12, 0x27])
+            or (require_aula_id and list(reply[12:16]) not in DONGLE_AULA_IDENTITIES)
             or not 1 <= reply[25] <= 100):
         return None
     return reply[25], False, ""
+
+
+def _describe_identity_mismatch(reply, mode, expected_pid):
+    """Return a non-private diagnostic when a valid-shape AULA reply carries an unlisted VID:PID."""
+    if not isinstance(reply, (bytes, bytearray, list, tuple)):
+        return None
+    if any(type(n) is not int or not 0 <= n <= 255 for n in reply):
+        return None
+    if mode == "B":
+        if len(reply) != 32 or list(reply[:4]) != [0x55, 0x10, 0x18, 0x00] or not 1 <= reply[25] <= 100:
+            return None
+        if list(reply[12:16]) in DONGLE_AULA_IDENTITIES:
+            return None
+    elif mode == "A":
+        expected_id = [VID & 0xFF, (VID >> 8) & 0xFF, expected_pid & 0xFF, (expected_pid >> 8) & 0xFF]
+        if len(reply) != 64 or list(reply[:4]) != [0x55, 0x10, 0x38, 0x00] or not 1 <= reply[25] <= 100:
+            return None
+        if list(reply[12:16]) == expected_id:
+            return None
+    else:
+        return None
+    got_vid = reply[12] | (reply[13] << 8)
+    got_pid = reply[14] | (reply[15] << 8)
+    return f"unexpected device identity {got_vid:04X}:{got_pid:04X}"
 
 
 class AulaF87V2CProvider(BatteryHidProvider):
@@ -221,12 +249,12 @@ class AulaF87V2CProvider(BatteryHidProvider):
 
     def _query_mode(self, dev, info, mode):
         request = make_dongle_request() if mode in ("B", "C") else make_request()
+        expected_pid = info.get("product_id", 0x2712)
         if mode == "B":
             parser = parse_dongle_reply
         elif mode == "C":
             parser = lambda raw: parse_dongle_reply(raw, require_aula_id=False)
         else:
-            expected_pid = info.get("product_id", 0x2712)
             parser = lambda raw: parse_reply(raw, expected_pid=expected_pid)
         if dev.write(request) != len(request):
             self._diag.append("short/failed battery query write; no retry")
@@ -237,7 +265,7 @@ class AulaF87V2CProvider(BatteryHidProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(length, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(length, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not raw:
                 break
             if len(raw) != length:
@@ -246,7 +274,8 @@ class AulaF87V2CProvider(BatteryHidProvider):
             parsed = parser(raw)
             if parsed is not None:
                 return parsed
-            self._diag.append("rejected battery reply")
+            mismatch = _describe_identity_mismatch(raw, mode, expected_pid)
+            self._diag.append(mismatch or "rejected battery reply")
         self._diag.append("no valid reply within deadline/read limit; connection unknown")
         return None
 
