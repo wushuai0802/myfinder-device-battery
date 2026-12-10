@@ -8,8 +8,8 @@
   - 布局支持 `horizontal` / `vertical` / `grid` / `absolute`，支持 `headerHeight` / `footerHeight` 自适应卡片页眉页脚与四角锚点（`anchor: topLeft / topRight / bottomLeft / bottomRight`）。
   - 图元支持 `rect` / `pill` / `text` / `bar`（支持分段 `segments` + `segmentGap`）/ `ring`（支持机械刻度 `ticks`）/ `line` / `brackets`（HUD 四角取景框）/ `dots`（点阵纹理）/ `icon` / `image`，支持画布线性渐变（`backgroundEnd` / `gradientAngle`）与玻璃内高光描边（`innerHighlightColor`）。
   - 自带 `skins/skin.schema.json`（VS Code 自动补全与校验），严格 100% 向后兼容旧版 `schema: 1` 皮肤。
-- **11 套内置开箱皮肤（7 套常驻桌面卡片 + 4 套经典紧凑皮肤）**：
-  - **常驻桌面卡片（7 套）**：
+- **13 套内置开箱皮肤（8 套常驻桌面卡片 + 5 套经典紧凑皮肤）**：
+  - **常驻桌面卡片（8 套）**：
     1. `bento-glass.json`（液态玻璃便当盒 · 默认皮肤，macOS / Bento 2×2 卡片圆环）
     2. `daylight-glass.json`（晨雾浅色玻璃卡 · Fluent 浅色壁纸专属白玻璃进度条）
     3. `nothing-matrix.json`（点阵工业仪表卡 · Nothing OS 炭黑点阵 + 12 段工业条）
@@ -17,7 +17,8 @@
     5. `cyber-telemetry.json`（战术遥测 HUD · 深空暗底 + 青色四角取景框与高反差遥测）
     6. `mond-minimal.json`（杂志排版海报 · 0% 纯透明无底板大字号壁纸融合排版）
     7. `pro-telemetry-dock.json`（全能遥测坞 · TWS 三电量与只读 DPI 纵向玻璃卡片）
-  - **经典紧凑皮肤（4 套）**：`glass-minimal.json`、`neon-hud-rings.json`、`vertical-bars-card.json`、`desktop-corner-grid.json`。
+    8. `tws-earbuds-studio.json`（TWS 声学舱 · 圆环图标 + 真无线左/右/充电仓三枚独立胶囊与只读 DPI）
+  - **经典紧凑皮肤（5 套）**：`glass-minimal.json`、`neon-hud-rings.json`、`vertical-bars-card.json`、`desktop-corner-grid.json`、`obsidian-ultra-slim.json`（曜石极窄横向条）。
 - **逐像素真透明与全壁纸防吃字**：采用 `CreateDIBSection` 32bpp 预乘 BGRA + `UpdateLayeredWindow`，支持 `0%` 完全无底板透明与 `haloColor` / `haloWidth` 5 向反差描边。
 - **热重载与零崩溃回退**：直接编辑 `skins/*.json` 保存后 220ms 自动生效；若 JSON 语法有误，保留上次有效皮肤并在右上角提示「皮肤错误」。
 - **鼠标穿透与零锁死设计**：
@@ -36,7 +37,7 @@
    ```powershell
    pwsh -File .\build.ps1
    ```
-2. **推荐方式（控制中心「桌面插件」专页）**：打开 MyFinder Device Battery **控制中心 → 桌面插件**（左侧独立导航页，与「显示位置 → 桌面小组件」清晰分离），可一览 6 套常驻桌面卡片与 4 套经典紧凑皮肤的可视化画廊，一键启动/切换，并直接控制随主程序自启、锁定鼠标穿透、总在最前与整体不透明度。
+2. **推荐方式（控制中心「桌面插件」专页）**：打开 MyFinder Device Battery **控制中心 → 桌面插件**（左侧独立导航页，与「显示位置 → 桌面小组件」清晰分离），可一览 8 套常驻桌面卡片与 5 套经典紧凑皮肤的可视化画廊，一键启动/切换，并直接控制随主程序自启、锁定鼠标穿透、总在最前与整体不透明度。
 3. **独立方式**：也可在「控制中心 → 设置」手动开启本机只读开放接口后，直接启动 `dist\MyFinderSkinWidget.exe`。
 4. **自定义皮肤持久化目录**：将自制 `.json` 皮肤放入 `%LocalAppData%\MyFinderSkinWidget\skins`（通过控制中心或托盘菜单「打开自定义皮肤目录」直达），同名文件优先于内置皮肤且**主程序升级时不会被覆盖**。
 
