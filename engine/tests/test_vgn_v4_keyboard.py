@@ -209,7 +209,7 @@ def fixture(replies=(), inventory=None, *, bus=None, **kwargs):
         def __enter__(self):
             self.bus = FakeHid(replies, **kwargs) if bus is None else bus
             self.patches = [
-                patch.object(V, "hid", self.bus),
+                patch.object(V.hid, "device", self.bus.device),
                 patch.object(V.hidlist, "enumerate", return_value=inv),
                 patch.object(V, "time", SimpleNamespace(monotonic=lambda: self.bus.now)),
             ]

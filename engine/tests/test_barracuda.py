@@ -75,15 +75,15 @@ class FakeReceiver:
 
 class ReadBatteryTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (B.hid, B.time)
+        self._saved = (B.hid.device, B.time)
         self.sleeps = []
         B.time = types.SimpleNamespace(sleep=self.sleeps.append)
 
     def tearDown(self):
-        B.hid, B.time = self._saved
+        B.hid.device, B.time = self._saved
 
     def run_read(self, rx):
-        B.hid = types.SimpleNamespace(device=rx.device_class())
+        B.hid.device = rx.device_class()
         diag = []
         return B.read_battery(PATH, diag), diag
 
@@ -138,18 +138,18 @@ class ReadBatteryTest(unittest.TestCase):
 class PollTest(unittest.TestCase):
     def setUp(self):
         from providers import hidlist
-        self._saved = (B.hid, hidlist.enumerate, B.time)
+        self._saved = (B.hid.device, hidlist.enumerate, B.time)
         B.time = types.SimpleNamespace(sleep=lambda s: None)
         hidlist.enumerate = lambda vid=0: [{"product_id": B.PID, "usage_page": B.USAGE_PAGE_VENDOR,
                                             "usage": 1, "path": PATH}]
 
     def tearDown(self):
         from providers import hidlist
-        B.hid, hidlist.enumerate, B.time = self._saved
+        B.hid.device, hidlist.enumerate, B.time = self._saved
 
     def test_headset_off_shows_the_offline_icon(self):
         rx = FakeReceiver(None)
-        B.hid = types.SimpleNamespace(device=rx.device_class())
+        B.hid.device = rx.device_class()
         res = B.BarracudaProvider().poll()
         self.assertEqual([(r.key, r.name, r.level, r.charging, r.online, r.source, r.kind) for r in res],
                          [("barracuda:053a", "Razer Barracuda Pro (2.4 GHz)", None, False, False,

@@ -232,7 +232,7 @@ class HyperXCloud2KingstonTests(unittest.TestCase):
         # HeadsetControl reply format: [0x0B, 0x00, 0xBB, 0x02, 0x00, 0x00, 0x00, 84, ...]
         reply = [0x0B, 0x00, 0xBB, 0x02, 0x00, 0x00, 0x00, 84] + [0] * 56
         dev = FakeScDevice(reads=[reply])
-        with patch.object(hxf, "hid", types.SimpleNamespace(device=lambda: dev)), \
+        with patch.object(hxf.hid, "device", return_value=dev), \
              patch.object(hxf, "hidlist", types.SimpleNamespace(enumerate=lambda vid=0: [info] if vid == 0x0951 else [])):
             provider = hxf.HyperXFlightSProvider()
             statuses = provider.poll()

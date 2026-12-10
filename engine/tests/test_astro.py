@@ -79,7 +79,7 @@ def fixture(replies=(), inventory=None, **kwargs):
     def fake_enum(vid=0):
         return [d for d in inv if d.get("vendor_id") == vid]
 
-    with patch.object(A, "hid", bus), patch.object(A.hidlist, "enumerate", side_effect=fake_enum):
+    with patch.object(A.hid, "device", bus.device), patch.object(A.hidlist, "enumerate", side_effect=fake_enum):
         yield bus
 
 

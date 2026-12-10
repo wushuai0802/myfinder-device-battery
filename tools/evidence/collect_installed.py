@@ -109,6 +109,8 @@ def _validate_paths(
 
     raw_dest = Path(dest)
     if os.path.lexists(raw_dest):
+        if _is_link(raw_dest):
+            raise CollectError(f"destination must not be a link: {dest}")
         if not dest_dir.is_dir():
             raise CollectError(f"destination is not a directory: {dest}")
         try:
@@ -202,20 +204,42 @@ def _copy_files(
         target_path.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
         file_bytes = 0
+        created_target = False
         try:
+            if _is_link(source_path):
+                raise CollectError(f"source file became a link during copy: {source_path}")
+            details = source_path.lstat()
+            if not stat.S_ISREG(details.st_mode):
+                raise CollectError(f"source file is not a regular file: {source_path}")
+            header = bytearray()
             with source_path.open("rb") as source_handle, target_path.open("xb") as target_handle:
+                created_target = True
                 while True:
                     chunk = source_handle.read(1024 * 1024)
                     if not chunk:
                         break
+                    if len(header) < 2:
+                        header.extend(chunk[: 2 - len(header)])
+                        if len(header) >= 2 and header[:2] == b"MZ":
+                            raise CollectError(f"source file became an executable during copy: {source_path}")
                     file_bytes += len(chunk)
                     if file_bytes > max_bytes:
                         raise CollectError(f"source file grew beyond --max-bytes: {source_path}")
                     digest.update(chunk)
                     target_handle.write(chunk)
         except CollectError:
+            if created_target:
+                try:
+                    target_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise
         except OSError as exc:
+            if created_target:
+                try:
+                    target_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
             raise CollectError(f"cannot copy source file: {source_path}") from exc
         copied_bytes += file_bytes
         sums.append((relative, digest.hexdigest()))
@@ -245,11 +269,15 @@ def collect(
     source_text = os.fspath(source)
 
     if dry_run:
+        try:
+            dry_bytes = sum(path.lstat().st_size for path, _ in copy_items)
+        except OSError as exc:
+            raise CollectError(f"cannot stat source file during dry-run: {exc.filename or source}") from exc
         return {
             "source": source_text,
             "generatedAt": "",
             "copied": len(copy_items),
-            "copiedBytes": sum(path.lstat().st_size for path, _ in copy_items),
+            "copiedBytes": dry_bytes,
             "skipped": skipped,
             "skippedExecutables": skipped_executables,
         }

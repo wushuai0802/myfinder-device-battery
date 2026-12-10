@@ -185,8 +185,21 @@ static class AudioStateRegressionTests {
             foreach(string operation in new[]{"mute","output","volume"})StartedActionKeepsItsTarget(operation);
             BrokerCapturesBeforeWaiting(false);BrokerCapturesBeforeWaiting(true);
             DeviceScopesStayIndependent();
+            BrokerDecodeAndDisposeSafety();
             Console.WriteLine("PASS "+checks+" audio snapshot/target-generation regression checks; no live hardware/audio/settings accessed");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally {current.SetValue(null,previous);}
+    }
+    static void BrokerDecodeAndDisposeSafety(){
+        Check(AudioBrokerClient.Decode<AudioCommand>("{broken json")==null,"Decode returns null on malformed JSON instead of throwing");
+        Check(AudioBrokerClient.Decode<AudioResponse>("not-json")==null,"Decode returns null on non-JSON broker response");
+        Check(AudioBrokerClient.Decode<AudioCommand>(new string('a',300000))==null,"Decode rejects oversized payload");
+        var client=new AudioBrokerClient(System.Reflection.Assembly.GetExecutingAssembly().Location,1000);
+        var nullRes=client.Query(null);
+        Check(nullRes!=null&&!nullRes.OperationSucceeded&&!String.IsNullOrEmpty(nullRes.Error),"Query rejects null command cleanly");
+        client.Dispose();
+        client.Dispose();
+        var afterDispose=client.Query(new AudioCommand {Operation="read"});
+        Check(afterDispose!=null&&!afterDispose.OperationSucceeded&&afterDispose.Error.Contains("退出"),"disposed AudioBrokerClient returns clean error and stays idempotent");
     }
 }

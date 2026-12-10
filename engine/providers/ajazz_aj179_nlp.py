@@ -7,6 +7,7 @@ import time
 
 import hid
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -180,7 +181,7 @@ class AjazzAj179NlpProvider(Provider):
                 continue
             dev = None
             try:
-                dev = hid.device()
+                dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 dev.open_path(info["path"])
                 reading = self._query(dev)
                 if reading is None:

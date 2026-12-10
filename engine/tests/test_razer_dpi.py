@@ -280,20 +280,20 @@ class FakeHidBus:
 
 class RazerDpiTests(unittest.TestCase):
     def setUp(self):
-        self._saved_r = (R.hid, R.hidlist, R.time)
-        self._saved_v4 = (V4.hid, V4.time)
+        self._saved_r = (R.hid.device, R.hidlist, R.time)
+        self._saved_v4 = (V4.hid.device, V4.time)
         R.time = types.SimpleNamespace(time=self._saved_r[2].time, sleep=lambda s: None)
         V4.time = types.SimpleNamespace(sleep=lambda s: None)
 
     def tearDown(self):
-        R.hid, R.hidlist, R.time = self._saved_r
-        V4.hid, V4.time = self._saved_v4
+        R.hid.device, R.hidlist, R.time = self._saved_r
+        V4.hid.device, V4.time = self._saved_v4
 
     def _bind(self, infos, by_path):
         bus = FakeHidBus(by_path)
         cls = bus.factory()
-        R.hid = types.SimpleNamespace(device=cls)
-        V4.hid = types.SimpleNamespace(device=cls)
+        R.hid.device = cls
+        V4.hid.device = cls
         R.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(infos))
         return bus
 

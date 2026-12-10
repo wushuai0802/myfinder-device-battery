@@ -890,7 +890,7 @@ def _capture_dpi(info, cache=None):
                 if system == previous_system:
                     view = _dpi_view(target, active)
                     return view, target if view["canSet"] else None
-            except Exception:
+            except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
                 pass  # A failed cache probe still requires the complete live read.
         view, target, system = _dpi_state(dev, info)
         if cache is not None:
@@ -905,7 +905,7 @@ def _capture_dpi(info, cache=None):
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -976,7 +976,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -1212,7 +1212,7 @@ class PulsarProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _drain(self, dev) -> None:

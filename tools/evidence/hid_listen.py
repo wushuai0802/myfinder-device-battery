@@ -128,11 +128,13 @@ def windows_input_length(path, target):
 def private_values(devices):
     values = set()
     for entry in devices:
-        path = os.fsdecode(entry["path"])
-        values.add(path)
-        parts = path.split("#")
-        if len(parts) > 3 and parts[2]:
-            values.add(parts[2])
+        raw_path = entry.get("path")
+        if raw_path:
+            path = os.fsdecode(raw_path)
+            values.add(path)
+            parts = path.split("#")
+            if len(parts) > 3 and parts[2]:
+                values.add(parts[2])
         for key in ("serial_number", "instance_id"):
             if entry.get(key):
                 values.add(os.fsdecode(entry[key]))
@@ -144,6 +146,8 @@ def emit(output, entry):
 
 
 def record(api, output_path, seconds, poll_events, *, input_length, clock=time.monotonic):
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ListenError("监听时间须大于 0 秒。")
     selected = select_collections(api)
     ready = {}
     for target, entry in selected.items():
@@ -159,7 +163,7 @@ def record(api, output_path, seconds, poll_events, *, input_length, clock=time.m
     counts = {target: 0 for target in ready}
     secrets = private_values(entry for entry, _length in ready.values())
     try:
-        with output_path.open("x", encoding="utf-8", newline="\n") as output, ExitStack() as cleanup:
+        with ExitStack() as cleanup:
             devices = {}
             for target, (entry, length) in ready.items():
                 device = api.device()
@@ -167,27 +171,29 @@ def record(api, output_path, seconds, poll_events, *, input_length, clock=time.m
                 device.open_path(entry["path"])
                 devices[target] = (device, length)
 
-            started = clock()
-            deadline = started + seconds
-            while clock() < deadline:
-                for event in poll_events():
-                    label = event.strip()
-                    for secret in secrets:
-                        label = re.sub(re.escape(secret), "[redacted]", label, flags=re.IGNORECASE)
-                    if label:
-                        emit(output, {"t": round(clock() - started, 3), "event": label})
-                for target, (device, length) in devices.items():
-                    remaining = deadline - clock()
-                    if remaining <= 0:
-                        break
-                    timeout = min(READ_TIMEOUT_MS, max(1, int(remaining * 1000)))
-                    frame = device.read(length, timeout)
-                    if frame:
-                        emit(output, {
-                            "t": round(clock() - started, 3), "conn": target.connection,
-                            "usage": target.label, "hex": bytes(frame).hex(),
-                        })
-                        counts[target] += 1
+            with output_path.open("x", encoding="utf-8", newline="\n") as output:
+                started = clock()
+                deadline = started + seconds
+                while clock() < deadline:
+                    for event in poll_events():
+                        label = event.strip()
+                        for secret in secrets:
+                            label = re.sub(re.escape(secret), "[redacted]", label, flags=re.IGNORECASE)
+                        if label:
+                            emit(output, {"t": round(clock() - started, 3), "event": label})
+                    for target, (device, length) in devices.items():
+                        remaining = deadline - clock()
+                        if remaining <= 0:
+                            break
+                        clamped = min(remaining, READ_TIMEOUT_MS / 1000)
+                        timeout = min(READ_TIMEOUT_MS, max(1, int(clamped * 1000)))
+                        frame = device.read(length, timeout)
+                        if frame:
+                            emit(output, {
+                                "t": round(clock() - started, 3), "conn": target.connection,
+                                "usage": target.label, "hex": bytes(frame).hex(),
+                            })
+                            counts[target] += 1
     except KeyboardInterrupt:
         pass
     return counts
@@ -233,8 +239,21 @@ def minutes(value):
     return duration
 
 
+def _is_link_or_junction(path):
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(is_junction and is_junction())
+
+
 def output_path(path, local_app_data):
-    resolved = path.resolve()
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
+    for part in (candidate, *candidate.parents):
+        if _is_link_or_junction(part):
+            raise ListenError("不支持将输出文件写入符号链接或目录联接路径。")
+    resolved = candidate.resolve()
     if resolved.is_relative_to((local_app_data / "MyFinderDeviceBattery").resolve()):
         raise ListenError("请将输出文件放在 MyFinder 程序数据目录之外。")
     return resolved
