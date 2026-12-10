@@ -149,6 +149,74 @@ class EweadnX98ProTests(unittest.TestCase):
             self.assertEqual((statuses2[0].level, statuses2[0].cached, statuses2[0].online), (51, True, False))
         prov.close()
 
+    def test_es98_10d5_polls_ff60_20b_and_ignores_sibling_collections(self):
+        # #2473: 372E:10D5 ("2.4G Wireless Receiver", Beiying Tech) exposes MI_01 FF02:0002 (17B),
+        # MI_02 Col01 FF60:0061 (i/o:09=20B), and MI_02 Col02 FF05:0002 (f:0C=20B).
+        phys = r"pnp:usb\vid_372e&pid_10d5\es98_01"
+        ff02 = {
+            "vendor_id": 0x372E, "product_id": 0x10D5, "usage_page": 0xFF02, "usage": 0x0002,
+            "path": rb"\\?\hid#vid_372e&pid_10d5&mi_01&col05#es98",
+            "physical_id": phys,
+            "input_report_length": 17, "output_report_length": 17,
+            "input_report_sizes": {"8": 17}, "output_report_sizes": {"8": 17},
+        }
+        ff05 = {
+            "vendor_id": 0x372E, "product_id": 0x10D5, "usage_page": 0xFF05, "usage": 0x0002,
+            "path": rb"\\?\hid#vid_372e&pid_10d5&mi_02&col02#es98",
+            "physical_id": phys,
+            "feature_report_length": 20, "feature_report_sizes": {"12": 20},
+        }
+        ff60 = {
+            "vendor_id": 0x372E, "product_id": 0x10D5, "usage_page": 0xFF60, "usage": 0x0061,
+            "path": rb"\\?\hid#vid_372e&pid_10d5&mi_02&col01#es98",
+            "physical_id": phys,
+            "input_report_length": 20, "output_report_length": 20,
+            "input_report_sizes": {"9": 20}, "output_report_sizes": {"9": 20},
+        }
+        self.assertFalse(eweadn_x98_8k.matches_collection(ff02))
+        self.assertFalse(eweadn_x98_8k.matches_collection(ff05))
+        self.assertTrue(eweadn_x98_8k.matches_collection(ff60))
+        self.assertTrue(eweadn_x98_8k.reports_proven(ff60))
+
+        direct_reply = bytes([0x09, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02, 73, 0x10]) + bytes(11)
+
+        class _FakeDev:
+            def __init__(self):
+                self.opened = []
+                self.writes = []
+                self.queue = [b"", direct_reply]
+
+            def open_path(self, p):
+                self.opened.append(p)
+
+            def write(self, data):
+                self.writes.append(bytes(data))
+                return len(data)
+
+            def read(self, _n, _timeout):
+                return self.queue.pop(0) if self.queue else b""
+
+            def close(self):
+                pass
+
+        fake = _FakeDev()
+        prov = eweadn_x98_8k.EweadnX98Provider()
+        try:
+            with patch.object(eweadn_x98_8k.hidlist, "enumerate", return_value=[ff02, ff05, ff60]), \
+                 patch.object(eweadn_x98_8k.hid_guard, "open_device", return_value=fake), \
+                 patch.object(eweadn_x98_8k.time, "sleep"):
+                statuses = prov.poll()
+            self.assertEqual(len(statuses), 1)
+            self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].charging, statuses[0].kind),
+                             ("EWEADN ES98", 73, True, "keyboard"))
+            self.assertEqual(fake.opened, [ff60["path"]])
+            self.assertEqual(len(fake.writes), 5)
+        finally:
+            prov.close()
+
+        idx = {(d["vendorId"], d["productId"]): d["provider"] for d in known_ids.build_index()["devices"]}
+        self.assertEqual(idx[(0x372E, 0x10D5)], "eweadn_x98_8k")
+
 
 class OssHarvestTests(unittest.TestCase):
     def test_mchose_v3_extended_pids_include_k5_ultra_4038(self):

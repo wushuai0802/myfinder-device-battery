@@ -1600,9 +1600,10 @@ def discover(paths, excluded=(), *, full=False):
             if (caps_complete and info.get("input_report_sizes") is None
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
                         (0x372E, 0x106C, 0xFF60, 0x0061),
-                        (0x372E, 0x10B0, 0xFF60, 0x0061))
+                        (0x372E, 0x10B0, 0xFF60, 0x0061),
+                        (0x372E, 0x10D5, 0xFF60, 0x0061))
                     and caps.input == caps.output == 20):
-                # EWEADN X98 Pro 2.4G 8K receiver: prove 20B bidirectional Report 0x09.
+                # EWEADN X98 Pro / ES98 (#2473) 2.4G 8K receivers: prove 20B bidirectional Report 0x09.
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
