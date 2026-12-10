@@ -186,9 +186,28 @@ static class AudioStateRegressionTests {
             BrokerCapturesBeforeWaiting(false);BrokerCapturesBeforeWaiting(true);
             DeviceScopesStayIndependent();
             BrokerDecodeAndDisposeSafety();
+            AudioControlNanAndNullGuards();
             Console.WriteLine("PASS "+checks+" audio snapshot/target-generation regression checks; no live hardware/audio/settings accessed");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally {current.SetValue(null,previous);}
+    }
+    static void AudioControlNanAndNullGuards(){
+        Check(!AudioControl.ScalarToOutputVolumePercent(float.NaN).HasValue,"ScalarToOutputVolumePercent returns null for NaN instead of int.MinValue");
+        Check(!AudioControl.ScalarToOutputVolumePercent(float.PositiveInfinity).HasValue&&!AudioControl.ScalarToOutputVolumePercent(float.NegativeInfinity).HasValue,"ScalarToOutputVolumePercent returns null for +/-Infinity");
+        Check(AudioControl.ScalarToOutputVolumePercent(-0.2f)==0&&AudioControl.ScalarToOutputVolumePercent(1.5f)==100&&AudioControl.ScalarToOutputVolumePercent(0.42f)==42,"ScalarToOutputVolumePercent clamps normal finite range");
+        Check(!AudioControl.VolumeScalarMatches(float.NaN,50)&&!AudioControl.VolumeScalarMatches(float.PositiveInfinity,50),"VolumeScalarMatches rejects NaN and Infinity");
+        Check(AudioControl.VolumeScalarMatches(0.505f,50)&&!AudioControl.VolumeScalarMatches(0.6f,50),"VolumeScalarMatches accepts within tolerance and rejects mismatch");
+
+        bool amb;
+        Check(AudioControl.FindEndpoint(null,"speaker",null,out amb)==null&&!amb,"FindEndpoint tolerates null endpoints and null bindings");
+        Check(AudioControl.KnownNonHeadphoneOutput(null,"spk",null)==null,"KnownNonHeadphoneOutput tolerates null endpoints");
+        var spk=new AudioEndpointInfo {Id="spk-1",Flow=0,FormFactor=1,Name="Speaker"};
+        var hst=new AudioEndpointInfo {Id="hst-1",Flow=0,FormFactor=3,Name="Headphones"};
+        var mixed=new AudioEndpointInfo[]{null,spk,hst};
+        Check(AudioControl.FindEndpoint(mixed,"speaker",null,out amb)==spk&&!amb,"FindEndpoint skips null elements and resolves speaker with null bindings");
+        Check(AudioControl.FindEndpoint(mixed,"headset",null,out amb)==hst&&!amb,"FindEndpoint skips null elements and resolves headset");
+        var memory=new SpeakerEndpointMemory();
+        Check(memory.FindSpeaker(mixed,null,"spk-1",out amb)==spk&&!amb,"SpeakerEndpointMemory.FindSpeaker tolerates null bindings and null elements");
     }
     static void BrokerDecodeAndDisposeSafety(){
         Check(AudioBrokerClient.Decode<AudioCommand>("{broken json")==null,"Decode returns null on malformed JSON instead of throwing");
