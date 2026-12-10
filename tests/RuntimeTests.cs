@@ -36,6 +36,7 @@ static class RuntimeTests {
             AtomicReplaceAndDedupRegressions(root);
             ReadingCacheHardeningRegressions(root);
             DiagnosticsHardeningRegressions(root,binary);
+            SkinPluginLauncherHardeningRegressions(root,binary);
             Check(StartupDiagnostics.Evaluate(binary,"",binary,null)=="已启用","missing approval follows Windows default");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[]{3})=="Windows 已禁用","disabled startup is visible");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[0])=="无法确认","empty approval stays unknown");Check(StartupDiagnostics.Evaluate(binary,"",binary,new byte[]{9})=="无法确认","unrecognized approval stays unknown");Check(StartupDiagnostics.Evaluate(binary,"--bad",binary,null)=="目标失效","invalid startup arguments are detected");
             bool limited=false;try{AppRuntime.ReadLineBounded(new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes("12345\n"))),4);}catch(InvalidDataException){limited=true;}Check(limited,"IPC line length is bounded before parsing");
             Console.WriteLine("PASS "+checks+" runtime isolation/IPC/atomic-write checks; no hardware accessed");return 0;
@@ -252,6 +253,97 @@ static class RuntimeTests {
             StartupDiagnostics.StartupDirectoryOverride=prevDir;
             StartupDiagnostics.ExecutablePathOverride=prevExe;
             StartupDiagnostics.InvalidateCache();
+        }
+    }
+    static void SkinPluginLauncherHardeningRegressions(string root,string binary) {
+        var origSettings=AtkBatteryTray.SkinPluginLauncher.SettingsPathOverride;
+        var origLaunch=AtkBatteryTray.SkinPluginLauncher.LaunchActionOverride;
+        var origRunning=AtkBatteryTray.SkinPluginLauncher.RunningStateOverride;
+        var origUserSkins=AtkBatteryTray.SkinPluginLauncher.UserSkinsDirectoryOverride;
+        var origOpenFolder=AtkBatteryTray.SkinPluginLauncher.OpenFolderActionOverride;
+        string testDir=Path.Combine(root,"skin-launcher-hardening");
+        Directory.CreateDirectory(testDir);
+        string realTarget=Path.Combine(testDir,"real-target");
+        Directory.CreateDirectory(realTarget);
+        string junctionDir=Path.Combine(testDir,"junction-dir");
+        bool junctionCreated=false;
+        try {
+            // 1. SanitizeSingleLine pre-trims, strips Bidi/line-separators, and preserves UTF-16 surrogate pairs.
+            string padded="   hello\u202E\u200F\u061C\u2028world";
+            Check(AtkBatteryTray.SkinPluginLauncher.SanitizeSingleLine(padded,12)=="hello world","SanitizeSingleLine pre-trims and strips Bidi and line separator");
+            string surr=new string('x',7)+"\uD83D\uDE80tail";
+            string cut=AtkBatteryTray.SkinPluginLauncher.SanitizeSingleLine(surr,8);
+            Check(cut==new string('x',7)&&!Char.IsSurrogate(cut[cut.Length-1]),"SanitizeSingleLine never leaves dangling high surrogate on truncation");
+
+            // 2. LaunchOrSwitchSkin rejects relative executable paths before Process.Start.
+            AtkBatteryTray.SkinPluginLauncher.LaunchActionOverride=null;
+            AtkBatteryTray.SkinPluginLauncher.RunningStateOverride=delegate{return false;};
+            string relPath=Path.Combine("skin-rel","MyFinderSkinWidget.exe");
+            string err;
+            string savedCwd=Environment.CurrentDirectory;
+            try {
+                Directory.CreateDirectory(Path.Combine(testDir,"skin-rel"));
+                File.Copy(binary,Path.Combine(testDir,"skin-rel","MyFinderSkinWidget.exe"),true);
+                Environment.CurrentDirectory=testDir;
+                Check(!AtkBatteryTray.SkinPluginLauncher.LaunchOrSwitchSkin(relPath,null,out err)&&err!=null&&err.Contains("绝对路径"),"LaunchOrSwitchSkin rejects relative executable path");
+            } finally {
+                Environment.CurrentDirectory=savedCwd;
+            }
+
+            // 3. HasReparsePointInPath detects ancestor directory junctions (blocking SaveSettingsDto and LaunchOrSwitchSkin).
+            using(var mk=Process.Start(new ProcessStartInfo("cmd.exe","/c mklink /J \""+junctionDir+"\" \""+realTarget+"\"") {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true})) {
+                mk.WaitForExit(5000);
+                junctionCreated=mk.ExitCode==0&&Directory.Exists(junctionDir);
+            }
+            if(junctionCreated) {
+                string linkedSettings=Path.Combine(junctionDir,"settings.json");
+                Check(AtkBatteryTray.SkinPluginLauncher.HasReparsePointInPath(linkedSettings),"HasReparsePointInPath detects ancestor directory junction");
+                AtkBatteryTray.SkinPluginLauncher.SettingsPathOverride=delegate{return linkedSettings;};
+                Check(!AtkBatteryTray.SkinPluginLauncher.UpdateOptions(delegate(AtkBatteryTray.SkinPluginOptions o){o.TopMost=true;},out err)&&err!=null&&err.Contains("符号链接"),"UpdateOptions refuses writing through ancestor directory junction");
+                Check(!File.Exists(Path.Combine(realTarget,"settings.json")),"no settings file created inside junction target");
+
+                string linkedExe=Path.Combine(junctionDir,"MyFinderSkinWidget.exe");
+                File.Copy(binary,Path.Combine(realTarget,"MyFinderSkinWidget.exe"),true);
+                Check(!AtkBatteryTray.SkinPluginLauncher.LaunchOrSwitchSkin(linkedExe,null,out err)&&err!=null&&err.Contains("符号链接"),"LaunchOrSwitchSkin refuses executable behind directory junction");
+            }
+
+            // 4. UpdateOptions fails closed when SettingsWriteMutexName is held by another thread (no lost-update write without lock).
+            string normalSettings=Path.Combine(testDir,"settings.json");
+            AtkBatteryTray.SkinPluginLauncher.SettingsPathOverride=delegate{return normalSettings;};
+            Check(AtkBatteryTray.SkinPluginLauncher.UpdateOptions(delegate(AtkBatteryTray.SkinPluginOptions o){o.OpacityPercent=88;},out err)&&err==null,"UpdateOptions succeeds cleanly when mutex is uncontested");
+            Check(AtkBatteryTray.SkinPluginLauncher.ReadOptions().OpacityPercent==88,"UpdateOptions persisted expected opacity");
+
+            var heldReady=new ManualResetEventSlim(false);
+            var releaseLock=new ManualResetEventSlim(false);
+            var holder=new Thread((ThreadStart)delegate {
+                using(var m=new Mutex(false,AtkBatteryTray.SkinPluginLauncher.SettingsWriteMutexName)) {
+                    bool own=false;
+                    try { own=m.WaitOne(5000); } catch(AbandonedMutexException){ own=true; }
+                    heldReady.Set();
+                    releaseLock.Wait(5000);
+                    if(own) m.ReleaseMutex();
+                }
+            }) {IsBackground=true};
+            holder.Start();
+            try {
+                Check(heldReady.Wait(3000),"background thread acquired skin settings write mutex");
+                Check(!AtkBatteryTray.SkinPluginLauncher.UpdateOptions(delegate(AtkBatteryTray.SkinPluginOptions o){o.OpacityPercent=50;},out err)&&err!=null&&err.Contains("其他进程写入"),"UpdateOptions fails fast on mutex timeout instead of clobbering settings unlocked");
+                Check(AtkBatteryTray.SkinPluginLauncher.ReadOptions().OpacityPercent==88,"timed-out UpdateOptions leaves existing settings untouched");
+            } finally {
+                releaseLock.Set();
+                holder.Join(3000);
+                heldReady.Dispose();
+                releaseLock.Dispose();
+            }
+        } finally {
+            AtkBatteryTray.SkinPluginLauncher.SettingsPathOverride=origSettings;
+            AtkBatteryTray.SkinPluginLauncher.LaunchActionOverride=origLaunch;
+            AtkBatteryTray.SkinPluginLauncher.RunningStateOverride=origRunning;
+            AtkBatteryTray.SkinPluginLauncher.UserSkinsDirectoryOverride=origUserSkins;
+            AtkBatteryTray.SkinPluginLauncher.OpenFolderActionOverride=origOpenFolder;
+            if(junctionCreated&&Directory.Exists(junctionDir)) {
+                try{Directory.Delete(junctionDir,false);}catch(IOException){ /* temp junction cleanup */ }
+            }
         }
     }
 }

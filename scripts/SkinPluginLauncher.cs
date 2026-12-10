@@ -35,7 +35,7 @@ namespace AtkBatteryTray {
         internal const string DefaultSkinFileName = "bento-glass.json";
 
         const string SingleInstanceMutexName = @"Local\MyFinderSkinWidget_SingleInstance";
-        const string SettingsWriteMutexName = @"Local\MyFinderSkinWidget_SettingsWrite";
+        internal const string SettingsWriteMutexName = @"Local\MyFinderSkinWidget_SettingsWrite";
         internal const string ReloadEventName = @"Local\MyFinderSkinWidget_Cmd_Reload";
         internal const string RescueEventName = @"Local\MyFinderSkinWidget_Cmd_Rescue";
         internal const string ExitEventName = @"Local\MyFinderSkinWidget_Cmd_Exit";
@@ -207,19 +207,34 @@ namespace AtkBatteryTray {
             return true;
         }
 
-        static bool IsReparsePoint(string path) {
-            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+        internal static bool HasReparsePointInPath(string path) {
+            if (String.IsNullOrWhiteSpace(path)) return false;
+            string full;
             try {
-                return (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0;
+                full = Path.GetFullPath(path);
             } catch (Exception ex) {
-                SafeDiagnostic.Transition("skin_plugin", "attrs_error:" + ex.GetType().Name);
+                SafeDiagnostic.Transition("skin_plugin", "path_normalize_error:" + ex.GetType().Name);
                 return true;
             }
+            for (string part = full; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part)) {
+                try {
+                    FileAttributes attrs = File.GetAttributes(part);
+                    if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
+                } catch (FileNotFoundException) {
+                    continue;
+                } catch (DirectoryNotFoundException) {
+                    continue;
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("skin_plugin", "attrs_error:" + ex.GetType().Name);
+                    return true;
+                }
+            }
+            return false;
         }
 
         static PluginSettingsDto ReadSettingsDto() {
             string path = PluginSettingsPath;
-            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path) || IsReparsePoint(path)) return new PluginSettingsDto();
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path) || HasReparsePointInPath(path)) return new PluginSettingsDto();
             try {
                 byte[] raw = File.ReadAllBytes(path);
                 if (raw.Length == 0 || raw.Length > 32768) return new PluginSettingsDto();
@@ -244,7 +259,7 @@ namespace AtkBatteryTray {
                 error = "未配置插件设置文件路径";
                 return false;
             }
-            if (File.Exists(path) && IsReparsePoint(path)) {
+            if (HasReparsePointInPath(path)) {
                 error = "拒绝写入符号链接设置文件";
                 return false;
             }
@@ -253,16 +268,33 @@ namespace AtkBatteryTray {
             try {
                 string dir = Path.GetDirectoryName(path);
                 if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                if (HasReparsePointInPath(path) || HasReparsePointInPath(tmp)) {
+                    error = "拒绝写入符号链接设置文件";
+                    return false;
+                }
                 var ser = new DataContractJsonSerializer(typeof(PluginSettingsDto));
                 using (var ms = new MemoryStream()) {
                     ser.WriteObject(ms, dto);
                     File.WriteAllBytes(tmp, ms.ToArray());
                 }
-                try {
-                    AtkBattery.AtomicText.ReplaceFile(tmp, path);
-                } catch (IOException) {
-                    File.Copy(tmp, path, true);
-                    File.Delete(tmp);
+                IOException lastIo = null;
+                bool replaced = false;
+                for (int attempt = 0; attempt < 3; attempt++) {
+                    if (HasReparsePointInPath(path)) {
+                        error = "拒绝写入符号链接设置文件";
+                        return false;
+                    }
+                    try {
+                        AtkBattery.AtomicText.ReplaceFile(tmp, path);
+                        replaced = true;
+                        break;
+                    } catch (IOException ioEx) {
+                        lastIo = ioEx;
+                        if (attempt < 2) Thread.Sleep(25);
+                    }
+                }
+                if (!replaced) {
+                    throw lastIo ?? new IOException("Atomic replace failed.");
                 }
                 return true;
             } catch (Exception ex) {
@@ -311,6 +343,13 @@ namespace AtkBatteryTray {
                     }
                 } catch (Exception ex) {
                     SafeDiagnostic.Transition("skin_plugin", "settings_lock_error:" + ex.GetType().Name);
+                    error = "无法获取插件设置写入锁";
+                    return false;
+                }
+                if (!acquired) {
+                    SafeDiagnostic.Transition("skin_plugin", "settings_lock_timeout");
+                    error = "插件设置正在被其他进程写入，请稍后重试";
+                    return false;
                 }
                 var dto = ReadSettingsDto();
                 var opts = new SkinPluginOptions {
@@ -387,19 +426,40 @@ namespace AtkBatteryTray {
             return "compact";
         }
 
-        static string SanitizeSingleLine(string text, int maxLen) {
-            if (String.IsNullOrWhiteSpace(text)) return "";
-            var sb = new StringBuilder(Math.Min(text.Length, maxLen));
-            for (int i = 0; i < text.Length && sb.Length < maxLen; i++) {
-                char c = text[i];
-                if (Char.IsControl(c)) sb.Append(' ');
-                else sb.Append(c);
+        internal static string SanitizeSingleLine(string text, int maxLen) {
+            if (maxLen <= 0 || String.IsNullOrWhiteSpace(text)) return "";
+            string trimmed = text.Trim();
+            var sb = new StringBuilder(Math.Min(trimmed.Length, maxLen));
+            for (int i = 0; i < trimmed.Length; i++) {
+                char c = trimmed[i];
+                if (c == '\u200e' || c == '\u200f' || c == '\u061c' || (c >= '\u202a' && c <= '\u202e') || (c >= '\u2066' && c <= '\u2069')) {
+                    continue;
+                }
+                if (c == '\r' || c == '\n' || c == '\t' || c == '\u2028' || c == '\u2029' || Char.IsControl(c)) {
+                    if (sb.Length > 0 && sb[sb.Length - 1] != ' ') {
+                        if (sb.Length >= maxLen) break;
+                        sb.Append(' ');
+                    }
+                    continue;
+                }
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < trimmed.Length && Char.IsLowSurrogate(trimmed[i + 1])) {
+                        if (sb.Length + 2 > maxLen) break;
+                        sb.Append(c);
+                        sb.Append(trimmed[i + 1]);
+                        i++;
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(c)) continue;
+                if (sb.Length >= maxLen) break;
+                sb.Append(c);
             }
             return sb.ToString().Trim();
         }
 
         static void CollectDirectorySkins(string dir, bool isUser, HashSet<string> seen, List<SkinPluginEntry> list) {
-            if (String.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+            if (String.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) || HasReparsePointInPath(dir)) return;
             try {
                 string[] files = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly);
                 for (int i = 0; i < files.Length; i++) {
@@ -425,7 +485,7 @@ namespace AtkBatteryTray {
             };
             try {
                 var fi = new FileInfo(path);
-                if ((fi.Attributes & FileAttributes.ReparsePoint) == 0 && fi.Length > 0 && fi.Length <= 262144) {
+                if (!HasReparsePointInPath(path) && fi.Length > 0 && fi.Length <= 262144) {
                     byte[] raw = File.ReadAllBytes(path);
                     int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
                     var ser = new DataContractJsonSerializer(typeof(SkinMetadataDto));
@@ -475,6 +535,10 @@ namespace AtkBatteryTray {
             }
             if (String.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath)) {
                 error = "未找到透明皮肤插件程序（MyFinderSkinWidget.exe）";
+                return false;
+            }
+            if (!Path.IsPathRooted(executablePath) || HasReparsePointInPath(executablePath)) {
+                error = "拒绝启动非绝对路径或符号链接插件程序";
                 return false;
             }
             if (safeSkin != null) {
@@ -585,15 +649,17 @@ namespace AtkBatteryTray {
 
         internal static string OpenUserSkinsFolder(string executablePath) {
             string dir = UserSkinsDirectory;
+            if (HasReparsePointInPath(dir)) return dir;
             Directory.CreateDirectory(dir);
+            if (HasReparsePointInPath(dir)) return dir;
             if (!String.IsNullOrWhiteSpace(executablePath)) {
                 try {
                     string exeDir = Path.GetDirectoryName(executablePath);
                     string srcSchema = Path.Combine(Path.Combine(exeDir ?? "", "skins"), "skin.schema.json");
                     string dstSchema = Path.Combine(dir, "skin.schema.json");
-                    if (File.Exists(srcSchema) && !IsReparsePoint(srcSchema)) {
+                    if (File.Exists(srcSchema) && !HasReparsePointInPath(srcSchema) && !HasReparsePointInPath(dstSchema)) {
                         bool shouldCopy = !File.Exists(dstSchema);
-                        if (!shouldCopy && !IsReparsePoint(dstSchema)) {
+                        if (!shouldCopy) {
                             var fi = new FileInfo(dstSchema);
                             if (fi.Length > 0 && fi.Length <= 262144) {
                                 string existingHead = File.ReadAllText(dstSchema, Encoding.UTF8);
@@ -602,7 +668,7 @@ namespace AtkBatteryTray {
                                 }
                             }
                         }
-                        if (shouldCopy) {
+                        if (shouldCopy && !HasReparsePointInPath(dstSchema)) {
                             File.Copy(srcSchema, dstSchema, true);
                         }
                     }
