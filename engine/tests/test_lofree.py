@@ -91,13 +91,13 @@ VENDOR = b"0025-1-ff1c-3"
 
 class ProviderTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (F.hid, F.hidlist, F.time)
+        self._saved = (F.hid.device, F.hidlist, F.time)
         self.clock = [1000.0]
         F.time = types.SimpleNamespace(time=lambda: self.clock[0],
                                        sleep=lambda s: None)
 
     def tearDown(self):
-        F.hid, F.hidlist, F.time = self._saved
+        F.hid.device, F.hidlist, F.time = self._saved
 
     def poll(self, entries, kbds):
         bus = FakeBus(kbds)
@@ -107,7 +107,7 @@ class ProviderTest(unittest.TestCase):
                 self.clock[0] += (timeout or 0) / 1000.0
                 return super().read(n, timeout)
 
-        F.hid = types.SimpleNamespace(device=Clocked)
+        F.hid.device = Clocked
         F.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return F.LofreeProvider().poll()
 

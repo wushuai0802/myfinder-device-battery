@@ -72,6 +72,7 @@ try:
 except ImportError:              # pragma: no cover
     hid = None
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
 
@@ -151,7 +152,7 @@ class NzxtProvider(Provider):
 
     def _read(self, path: bytes) -> Optional[Reading]:
         """Ask the dongle for the mouse's telemetry and read the reply."""
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
