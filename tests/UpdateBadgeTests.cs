@@ -291,10 +291,53 @@ static class UpdateBadgeTests {
         Check(!sanitized.Contains("\r")&&!sanitized.Contains("\n")&&sanitized.Contains("1.4.3Injected"),"Tooltip strips control characters from version string");
         Check(UpdateBadge.Tooltip("鼠标 80%","\r\n\t")=="鼠标 80%","control-only version omits update suffix");
     }
+    static void UpdateUiGuards(){
+        Check(UpdateDialog.IsSafeHttpsUrl("https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.3"),"IsSafeHttpsUrl accepts valid https URL");
+        Check(!UpdateDialog.IsSafeHttpsUrl(null)&&!UpdateDialog.IsSafeHttpsUrl("")&&!UpdateDialog.IsSafeHttpsUrl("   "),"IsSafeHttpsUrl rejects null/blank URLs");
+        Check(!UpdateDialog.IsSafeHttpsUrl("http://example.com/release"),"IsSafeHttpsUrl rejects plain http URL");
+        Check(!UpdateDialog.IsSafeHttpsUrl("file:///C:/Windows/System32/cmd.exe"),"IsSafeHttpsUrl rejects file:// URI");
+        Check(!UpdateDialog.IsSafeHttpsUrl("javascript:alert(1)"),"IsSafeHttpsUrl rejects javascript: URI");
+        Check(!UpdateDialog.IsSafeHttpsUrl("cmd.exe"),"IsSafeHttpsUrl rejects bare executable command");
+        Check(!UpdateDialog.IsSafeHttpsUrl("https://github.com/a\r\nb"),"IsSafeHttpsUrl rejects control characters");
+
+        string boundaryEmoji=new string('A',88)+"😀tail";
+        string[] summary=UpdateDialog.ExtractFriendlySummary("- "+boundaryEmoji);
+        Check(summary.Length==1&&summary[0].EndsWith("…",StringComparison.Ordinal),"ExtractFriendlySummary truncates overlong bullet");
+        for(int i=0;i<summary[0].Length;i++)if(Char.IsHighSurrogate(summary[0][i]))Check(i+1<summary[0].Length&&Char.IsLowSurrogate(summary[0][++i]),"ExtractFriendlySummary never splits a UTF-16 surrogate pair");
+        string trunc1500=UpdateDialog.SafeTruncate(new string('x',1499)+"😀rest",1500);
+        Check(trunc1500.Length==1499&&!Char.IsHighSurrogate(trunc1500[trunc1500.Length-1]),"SafeTruncate backs off before splitting surrogate pair at 1500");
+
+        bool nullReleaseRejected=false;
+        try{using(new UpdateDialog(null,true)){}}catch(ArgumentNullException){nullReleaseRejected=true;}
+        Check(nullReleaseRejected,"UpdateDialog rejects null release");
+
+        using(var dlg=new UpdateDialog(Release("99.0.9"),true)){
+            dlg.Finished(null,false);
+            Check(dlg.Version=="99.0.9","UpdateDialog.Finished handles null text safely");
+        }
+
+        // Verify BeginInstall resets installing=0 before posting form.Finished so an immediate retry is not dropped
+        string retryDir=Path.Combine(output,"retry-race");Directory.CreateDirectory(retryDir);
+        var now=DateTime.UtcNow;
+        File.WriteAllText(Path.Combine(retryDir,"update-state.json"),UpdateJson.Text(new UpdateState {AssetNotBeforeUtc=now.AddMinutes(5),AssetBackoffSource="local"}));
+        using(var dispatch=new Control())using(var dlg=new UpdateDialog(Release("99.0.9"),true)){
+            dispatch.CreateControl();var h=dispatch.Handle;
+            var http=new Http();
+            using(var controller=new UpdateController(dispatch,delegate{},delegate{},http,retryDir,Path.Combine(retryDir,"portable.exe"),false)){
+                Call(controller,"Initialize");
+                var installBtn=(Control)Field(dlg,"install");
+                Call(controller,"BeginInstall",Release("99.0.9"),dlg,false);
+                Pump(delegate{return installBtn.Enabled;});
+                Check((int)Field(controller,"installing")==0,"BeginInstall clears installing flag before form.Finished re-enables install button");
+                Check(dlg.CloudMirrorsVisible,"backoff finish surfaces cloud mirrors fallback");
+            }
+        }
+        Console.WriteLine("PASS UpdateUiGuards");
+    }
     [STAThread] static int Main(string[] args){
         bool render=args[0]=="--render";output=Path.Combine(Path.GetFullPath(args[render?1:0]),"update-badge");Directory.CreateDirectory(output);
         DeviceSettings.UseTransientConfiguration(new AudioBindings());var previous=DeviceSettings.Current;VisualDesign.HighContrastOverride=false;
-        try{if(!render){CompletionStatus();State();AutomaticDiscovery();Tooltips();Ui();BoundaryGuards();}Drawings();Console.WriteLine("PASS "+checks+" update badge checks; fake HTTP/hardware and isolated state only");return 0;}
+        try{if(!render){CompletionStatus();State();AutomaticDiscovery();Tooltips();Ui();BoundaryGuards();UpdateUiGuards();}Drawings();Console.WriteLine("PASS "+checks+" update badge checks; fake HTTP/hardware and isolated state only");return 0;}
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{DeviceSettings.UseTransientConfiguration(previous);VisualDesign.HighContrastOverride=null;}
     }
