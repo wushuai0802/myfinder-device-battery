@@ -34,6 +34,8 @@ comment_kind = runpy.run_path(str(Path(__file__).with_name("snapshot.py")))["com
 
 
 def older_than_supported(version):
+    if not isinstance(version, str):
+        return False
     match = VERSION.fullmatch(version.strip())
     if not match:
         return False
@@ -48,7 +50,10 @@ def older_than_supported(version):
 def rollup_members(issues):
     numbers = set()
     for issue in issues:
-        if not any(label.get("name") == "device-rollup" for label in issue.get("labels", [])):
+        if not isinstance(issue, dict):
+            continue
+        labels = issue.get("labels") or []
+        if not isinstance(labels, list) or not any(isinstance(label, dict) and label.get("name") == "device-rollup" for label in labels):
             continue
         numbers.add(issue["number"])
         body = (issue.get("body") or "").replace("\r\n", "\n")
@@ -62,13 +67,15 @@ def rollup_members(issues):
 def latest_comments(comments):
     latest = {}
     for comment in comments:
-        raw_number = comment.get("issue_url", "").rstrip("/").rsplit("/", 1)[-1]
+        if not isinstance(comment, dict):
+            continue
+        raw_number = str(comment.get("issue_url") or "").rstrip("/").rsplit("/", 1)[-1]
         if not raw_number.isascii() or not raw_number.isdecimal():
             continue
         number = int(raw_number)
-        key = (comment["created_at"], comment["id"])
+        key = (str(comment.get("created_at") or ""), comment.get("id") or 0)
         previous = latest.get(number)
-        if previous is None or key > (previous["created_at"], previous["id"]):
+        if previous is None or key > (str(previous.get("created_at") or ""), previous.get("id") or 0):
             latest[number] = comment
     return latest
 
@@ -95,11 +102,14 @@ def build_plan(snapshot_dir):
     return notices, manual
 
 
+def _md_cell(value):
+    return escape(" ".join(str(value or "").splitlines()), quote=False).replace("|", r"\|")
+
+
 def table(rows):
     lines = ["| 编号 | 标题 | 版本 | 目标 ID |", "| ---: | --- | --- | --- |"]
     for number, title, version, ids in rows:
-        title = escape(" ".join(title.splitlines()), quote=False).replace("|", r"\|")
-        lines.append(f"| #{number} | {title} | {version} | {ids} |")
+        lines.append(f"| #{number} | {_md_cell(title)} | {_md_cell(version)} | {_md_cell(ids)} |")
     return lines
 
 
