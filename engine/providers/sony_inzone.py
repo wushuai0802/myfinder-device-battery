@@ -85,7 +85,7 @@ class SonyInzoneProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            report = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            report = dev.read(REPORT_BYTES, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not report:
                 break
             payload = battery_payload(report, tid, 6 if pid == BUDS else 2)

@@ -15,6 +15,7 @@ import time
 import families
 from families import dpi as dpi_framework, processes, runner
 from families.memory import ReadMemory
+import hid_guard
 
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -155,7 +156,7 @@ class FamiliesProvider(Provider):
             if cooldown is not None and last_at is not None and (now - last_at) < cooldown:
                 self._diag.append(f"{family.id}.{plan[0]}: throttled (<{int(cooldown)}s)")
                 return self._throttled_status(family.id, unit, plan[0])
-        dev = hid.device()
+        dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
         try:
             dev.open_path(info["path"])
         except (OSError, ValueError):
@@ -261,7 +262,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token, clock=N
                and families.proven(family, info)]
     if len(matches) != 1 or hid is None:
         return dict(failure, error="dpi_target_changed")
-    dev = hid.device()
+    dev = hid_guard.open_device(NAME, allowed_paths=(matches[0]["path"],), allow_dpi_write=True)
     try:
         dev.open_path(matches[0]["path"])
     except (OSError, ValueError):

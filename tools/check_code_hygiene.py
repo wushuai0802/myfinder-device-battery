@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Zero-regression ceilings captured on 2026-11-28 / 2026-12-03 (lower over time as debt is retired).
 MAX_CS_EMPTY_CATCH = 151
-MAX_PY_BROAD_EXCEPT_SILENT = 64
+MAX_PY_BROAD_EXCEPT_SILENT = 21
 MAX_PROVIDER_RAW_HID_DEVICE = 91
 REQUIRED_THIRD_PARTY_ATTRIBUTIONS = (
     "HaloBattery",

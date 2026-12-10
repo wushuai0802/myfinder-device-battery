@@ -55,8 +55,8 @@ static class SkinWidgetTests {
     static void SkinSchemaAndSecurity() {
         string[] expectedSkins = {
             "bento-glass.json", "daylight-glass.json", "nothing-matrix.json", "analog-rack.json", "cyber-telemetry.json", "mond-minimal.json",
-            "pro-telemetry-dock.json",
-            "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json"
+            "pro-telemetry-dock.json", "tws-earbuds-studio.json",
+            "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json", "obsidian-ultra-slim.json"
         };
         for (int i = 0; i < expectedSkins.Length; i++) {
             string path = Path.Combine(skinsDir, expectedSkins[i]);
@@ -899,6 +899,64 @@ static class SkinWidgetTests {
         }
     }
 
+    static void SessionHardeningAndClientLifecycle() {
+        // 1. Bearer token validation rejects CRLF/whitespace/control chars and oversized tokens
+        Check(LocalApiClient.IsValidBearerToken("abcDEF0123456789-_."), "valid printable ASCII bearer token accepted");
+        Check(!LocalApiClient.IsValidBearerToken("tok\r\nX-Injected: 1"), "CRLF header injection in bearer token rejected");
+        Check(!LocalApiClient.IsValidBearerToken("tok\nnext"), "LF in bearer token rejected");
+        Check(!LocalApiClient.IsValidBearerToken("tok with space"), "space in bearer token rejected");
+        Check(!LocalApiClient.IsValidBearerToken(new string('a', 513)), "oversized bearer token (>512) rejected");
+
+        // 2. Host validation allows loopback/omitted and rejects non-loopback hosts
+        Check(LocalApiClient.IsAllowedLoopbackHost(null) && LocalApiClient.IsAllowedLoopbackHost(""), "omitted session host defaults safely to loopback");
+        Check(LocalApiClient.IsAllowedLoopbackHost("127.0.0.1") && LocalApiClient.IsAllowedLoopbackHost("localhost"), "127.0.0.1 and localhost accepted");
+        Check(!LocalApiClient.IsAllowedLoopbackHost("0.0.0.0") && !LocalApiClient.IsAllowedLoopbackHost("example.com"), "non-loopback hosts rejected");
+
+        // 3. TryReadSessionFile rejects injected token & non-loopback host, accepts valid loopback session
+        string badTokPath = Path.Combine(outputDir, "bad-token-session.json");
+        File.WriteAllText(badTokPath, "{\"schema\":1,\"host\":\"127.0.0.1\",\"port\":18080,\"token\":\"abc\\r\\nEvil: 1\",\"pid\":1234}", new UTF8Encoding(false));
+        ApiSessionInfo parsed;
+        string err;
+        Check(!LocalApiClient.TryReadSessionFile(badTokPath, out parsed, out err) && parsed == null && err != null && err.Contains("非法字符"), "TryReadSessionFile rejects CRLF token injection");
+
+        string badHostPath = Path.Combine(outputDir, "bad-host-session.json");
+        File.WriteAllText(badHostPath, "{\"schema\":1,\"host\":\"192.168.1.9\",\"port\":18080,\"token\":\"goodtoken123\",\"pid\":1234}", new UTF8Encoding(false));
+        Check(!LocalApiClient.TryReadSessionFile(badHostPath, out parsed, out err) && parsed == null && err != null && err.Contains("回环"), "TryReadSessionFile rejects non-loopback host");
+
+        string okSessionPath = Path.Combine(outputDir, "valid-localhost-session.json");
+        File.WriteAllText(okSessionPath, "{\"schema\":1,\"host\":\"localhost\",\"port\":18080,\"token\":\"goodtoken123\",\"pid\":1234}", new UTF8Encoding(false));
+        Check(LocalApiClient.TryReadSessionFile(okSessionPath, out parsed, out err) && parsed != null && parsed.Token == "goodtoken123", "TryReadSessionFile accepts valid localhost session");
+
+        // 4. LocalApiClient concurrent/post-dispose TriggerReconnect & repeated Dispose never throw ObjectDisposedException
+        string missingSession = Path.Combine(outputDir, "nonexistent-lifecycle-session.json");
+        var client = new LocalApiClient(missingSession);
+        client.Start();
+        Thread.Sleep(50);
+        client.TriggerReconnect();
+        client.Dispose();
+        client.Dispose();
+        client.TriggerReconnect();
+        Check(true, "LocalApiClient survives Start -> TriggerReconnect -> double Dispose -> post-dispose TriggerReconnect without ObjectDisposedException");
+
+        // 5. SkinPluginContext.DisposeMenuItems disposes top-level and nested submenu items cleanly
+        using (var ctxMenu = new ContextMenuStrip()) {
+            var parent = new ToolStripMenuItem("Skins");
+            var child1 = new ToolStripMenuItem("bento-glass");
+            var child2 = new ToolStripMenuItem("glass-minimal");
+            parent.DropDownItems.Add(child1);
+            parent.DropDownItems.Add(child2);
+            var sep = new ToolStripSeparator();
+            var leaf = new ToolStripMenuItem("Exit");
+            ctxMenu.Items.Add(parent);
+            ctxMenu.Items.Add(sep);
+            ctxMenu.Items.Add(leaf);
+
+            SkinPluginContext.DisposeMenuItems(ctxMenu.Items);
+            Check(ctxMenu.Items.Count == 0 && parent.IsDisposed && child1.IsDisposed && child2.IsDisposed && sep.IsDisposed && leaf.IsDisposed,
+                "DisposeMenuItems clears collection and disposes top-level, separator, and nested submenu items");
+        }
+    }
+
     static void TwsBudsAndReadOnlyDpiSkinTokens() {
         string json =
             "{\"schema\":1,\"appVersion\":\"1.4.3-beta.6\",\"deviceCount\":3,\"devices\":[" +
@@ -929,26 +987,34 @@ static class SkinWidgetTests {
         Check(SkinTemplateEngine.MatchesCondition("hasBuds", buds) && !SkinTemplateEngine.MatchesCondition("noBuds", buds), "hasBuds/noBuds match TWS earbuds");
         Check(SkinTemplateEngine.MatchesCondition("noDpi", kb) && SkinTemplateEngine.MatchesCondition("noBuds", kb), "plain keyboard matches noDpi and noBuds");
 
-        LoadedSkin dockSkin;
-        string err;
-        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "pro-telemetry-dock.json"), out dockSkin, out err), "pro-telemetry-dock.json loads cleanly: " + err);
-        Check(dockSkin.Warnings.Count == 0, "pro-telemetry-dock.json has zero schema warnings");
-        try {
-            Size logical = SkinRenderer.ComputeLogicalSize(dockSkin.Document, snap, ApiConnectionState.Connected);
-            Check(logical.Width >= 260 && logical.Height >= 210, "pro-telemetry-dock logical canvas fits header and 3 vertical telemetry cards");
-            using (var bmp = new Bitmap(logical.Width, logical.Height, PixelFormat.Format32bppPArgb))
-            using (var g = Graphics.FromImage(bmp)) {
-                SkinRenderer.Paint(g, logical, dockSkin, snap, ApiConnectionState.Connected, "", false, false, "");
-                int opaque = 0;
-                for (int y = 0; y < bmp.Height; y += 3) {
-                    for (int x = 0; x < bmp.Width; x += 3) {
-                        if (bmp.GetPixel(x, y).A > 40) opaque++;
-                    }
+        string[] telemetrySkins = { "pro-telemetry-dock.json", "tws-earbuds-studio.json", "obsidian-ultra-slim.json" };
+        for (int si = 0; si < telemetrySkins.Length; si++) {
+            string skinFile = telemetrySkins[si];
+            LoadedSkin dockSkin;
+            string err;
+            Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, skinFile), out dockSkin, out err), skinFile + " loads cleanly: " + err);
+            Check(dockSkin.Warnings.Count == 0, skinFile + " has zero schema warnings");
+            try {
+                Size logical = SkinRenderer.ComputeLogicalSize(dockSkin.Document, snap, ApiConnectionState.Connected);
+                if (skinFile == "obsidian-ultra-slim.json") {
+                    Check(logical.Width >= 360 && logical.Height >= 40 && logical.Height <= 72, skinFile + " horizontal strip produces compact single-row canvas bounds");
+                } else {
+                    Check(logical.Width >= 260 && logical.Height >= 210, skinFile + " logical canvas fits header and 3 vertical telemetry cards");
                 }
-                Check(opaque > 200, "pro-telemetry-dock renders visible anti-aliased pixels for mixed mouse/TWS/keyboard snapshot");
+                using (var bmp = new Bitmap(logical.Width, logical.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp)) {
+                    SkinRenderer.Paint(g, logical, dockSkin, snap, ApiConnectionState.Connected, "", false, false, "");
+                    int opaque = 0;
+                    for (int y = 0; y < bmp.Height; y += 3) {
+                        for (int x = 0; x < bmp.Width; x += 3) {
+                            if (bmp.GetPixel(x, y).A > 40) opaque++;
+                        }
+                    }
+                    Check(opaque > 200, skinFile + " renders visible anti-aliased pixels for mixed mouse/TWS/keyboard snapshot");
+                }
+            } finally {
+                dockSkin.Dispose();
             }
-        } finally {
-            dockSkin.Dispose();
         }
     }
 
@@ -970,6 +1036,7 @@ static class SkinWidgetTests {
         Run("semanticColorMode (neutral / tricolor / mono) bar & text differentiation", SemanticColorModeDifferentiation);
         Run("finite-duration micro-animations and 0% idle CPU timer stop", FiniteMicroAnimationsAndIdleZeroCpuTimer);
         Run("TWS buds triple battery and read-only dpi.current skin tokens", TwsBudsAndReadOnlyDpiSkinTokens);
+        Run("session file validation, LocalApiClient disposal safety, and menu handle cleanup", SessionHardeningAndClientLifecycle);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;

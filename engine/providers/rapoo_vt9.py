@@ -9,10 +9,10 @@ _F parser). Pending maintainer hardware verification.
 Strictly read-only / zero writes: never calls write(), send_feature_report(), or 0xBA.
 - Primary channel (24AE:1221/1205/4405): FF0B:0104 GET_FEATURE report 0x2A (ID 42), proven >= 10 bytes.
 - Fallback channel (24AE:1221/1205/4405): FF00:000E passive Input report 0xBB (ID 187), proven >= 7 bytes.
-- Passive-only channel (24AE:1601): unique Input 0xBB-proven FF00:0002 collection (>= 7 bytes;
-  sibling FF00:0002 0xBC / FF00:000E / FF0B:0104 are never opened); fails closed if any
-  FF00:0002 sibling lacks proven input_report_sizes.
-Unverified older VT9 PIDs (e.g. 24AE:185A, 1849) remain strictly excluded.
+- Passive-only channel (24AE:1200/1214/1244/1601/1851/185A): unique Input 0xBB-proven
+  FF00:0002 collection (>= 7 bytes; sibling FF00:0002 0xBC / FF00:000E / FF0B:0104 are never
+  opened); fails closed if any FF00:0002 sibling lacks proven input_report_sizes.
+Unverified older VT9 PIDs (e.g. 24AE:1849) remain strictly excluded.
 """
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ PIDS = {
     0x1214: "Rapoo Wireless Mouse",
     0x1221: "Rapoo VT9 PRO Dual 8K",
     0x1244: "Rapoo Wireless Mouse",
+    0x1851: "Rapoo VT9S",
     0x185A: "Rapoo VT9 PRO",
     0x4405: "Rapoo VT9 PRO",
     0x1601: "Rapoo VT9 PRO",
@@ -56,6 +57,7 @@ PASSIVE_ONLY_COLLECTIONS = {
     0x1214: (0xFF00, 0x0002),
     0x1244: (0xFF00, 0x0002),
     0x1601: (0xFF00, 0x0002),
+    0x1851: (0xFF00, 0x0002),
     0x185A: (0xFF00, 0x0002),
 }
 INPUT_ID = 0xBB

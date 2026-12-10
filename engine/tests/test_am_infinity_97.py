@@ -141,7 +141,7 @@ def fixture(replies=(), inventory=None, clock_step=0.0001, provider=None, **kwar
     bus = FakeHid(replies, **kwargs)
     clock = Clock(clock_step)
     bus.sleeps = clock.sleeps
-    with patch.object(A, "hid", bus), patch.object(
+    with patch.object(A.hid, "device", bus.device), patch.object(
         A.hidlist, "enumerate",
         return_value=[entry()] if inventory is None else inventory,
     ) as enumeration, patch.object(
@@ -717,7 +717,7 @@ class RegistrationTests(unittest.TestCase):
             def close(self):
                 calls.append(("close",))
 
-        with patch.object(A, "hid", SimpleNamespace(device=lambda: _MultiDev())), \
+        with patch.object(A.hid, "device", lambda: _MultiDev()), \
              patch.object(A.hidlist, "enumerate", return_value=[info]):
             status, = P().poll()
         self.assertEqual((status.level, status.charging), (93, False))

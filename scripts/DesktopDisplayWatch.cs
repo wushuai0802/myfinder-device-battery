@@ -280,7 +280,8 @@ namespace AtkBatteryTray {
             try {
                 int ns;
                 if (SHQueryUserNotificationState(out ns) == 0) snap.NotificationState = ns;
-            } catch (EntryPointNotFoundException) { } catch (DllNotFoundException) { }
+            } catch (EntryPointNotFoundException ex) { AtkBattery.SafeDiagnostic.Transition("display_watch", "shquery_" + ex.GetType().Name); }
+              catch (DllNotFoundException ex) { AtkBattery.SafeDiagnostic.Transition("display_watch", "shquery_" + ex.GetType().Name); }
 
             IntPtr fg = GetForegroundWindow();
             if (fg == IntPtr.Zero) return snap;
@@ -313,7 +314,8 @@ namespace AtkBatteryTray {
                     rect.Right > rect.Left && rect.Bottom > rect.Top) {
                     gotRect = true;
                 }
-            } catch (EntryPointNotFoundException) { } catch (DllNotFoundException) { }
+            } catch (EntryPointNotFoundException ex) { AtkBattery.SafeDiagnostic.Transition("display_watch", "dwm_rect_" + ex.GetType().Name); }
+              catch (DllNotFoundException ex) { AtkBattery.SafeDiagnostic.Transition("display_watch", "dwm_rect_" + ex.GetType().Name); }
             if (!gotRect && !GetWindowRect(fg, out rect)) return snap;
 
             snap.WindowRect = rect.ToRectangle();

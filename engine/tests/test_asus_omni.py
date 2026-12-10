@@ -97,7 +97,7 @@ class FakeBus:
 @contextmanager
 def fixture(frames=(), inventory=None, **options):
     bus = FakeBus(frames, **options)
-    with patch.object(A, "hid", SimpleNamespace(device=bus.device)), \
+    with patch.object(A.hid, "device", bus.device), \
             patch.object(A.hidlist, "enumerate", return_value=[entry()] if inventory is None else inventory):
         try:
             yield bus

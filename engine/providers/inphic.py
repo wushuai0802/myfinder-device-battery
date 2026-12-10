@@ -109,6 +109,31 @@ def matches_collection(info):
             and _valid_path(info.get("path"), pid))
 
 
+def aj159_windows_report_candidate(info):
+    """Match #2365 AJAZZ AJ159 NearLink (7768:6426) whose raw descriptor repeats Input 06.
+
+    Windows HidP_GetCaps reports InputReportByteLength=64 and OutputReportByteLength=64
+    while the raw descriptor declares two 63-byte Input 06 items (127 bytes total with ID),
+    matching the ATK NANO / MCHOSE V3 collection-maximum-mismatch pattern. Strictly scoped
+    to 7768:6426 ("AJAZZ NearLink"); 642C/6D2C remain strictly in==64.
+    """
+    if (info.get("product_id") != AJ159_PID
+            or not matches_collection(info)
+            or (info.get("input_report_length"), info.get("output_report_length"))
+            != (REPORT_BYTES, REPORT_BYTES)
+            or info.get("report_descriptor_error") != "collection maximum mismatch"
+            or info.get("input_report_sizes") is not None):
+        return False
+    declared = info.get("declared_report_sizes")
+    if not isinstance(declared, dict):
+        return False
+    key = str(INPUT_ID)
+    feature = declared.get("feature")
+    return (declared.get("input") == {key: 2 * REPORT_BYTES - 1}
+            and declared.get("output") == {key: REPORT_BYTES}
+            and (feature is None or feature == {}))
+
+
 def _valid_raw_frame(raw):
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != REPORT_BYTES:
         return False
@@ -178,6 +203,10 @@ class InphicProvider(Provider):
         if not matches_collection(info) or not _valid_parent(physical, pid):
             self._diag.append("IN9 SLE identity, interface or USB parent unproven; not opened")
             return None
+        if (pid == AJ159_PID
+                and info.get("aj159_windows_report_confirmed") is True
+                and aj159_windows_report_candidate(info)):
+            return info
         maximum = info.get("input_report_length")
         sizes = info.get("input_report_sizes")
         key = str(INPUT_ID)
@@ -257,7 +286,7 @@ class InphicProvider(Provider):
     def __del__(self):
         try:
             self.close()
-        except Exception:
+        except (OSError, ValueError, AttributeError, TypeError):
             pass
 
     @staticmethod
@@ -296,9 +325,11 @@ class InphicProvider(Provider):
             if info is None:
                 self._release(physical)
             else:
+                raw_sizes = info.get("input_report_sizes")
                 identity = (info["path"], info["product_id"], info["input_report_length"],
-                            tuple(sorted(info["input_report_sizes"].items())),
-                            info.get("input_report_proof"))
+                            tuple(sorted(raw_sizes.items())) if isinstance(raw_sizes, dict) else (),
+                            info.get("input_report_proof"),
+                            bool(info.get("aj159_windows_report_confirmed")))
                 entry = self._handles.get(physical)
                 if entry is not None and entry[0] != identity:
                     self._release(physical)

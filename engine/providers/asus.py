@@ -280,7 +280,7 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -354,7 +354,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         if dev is not None:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 
@@ -413,7 +413,7 @@ class AsusProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def poll(self) -> List[DeviceStatus]:

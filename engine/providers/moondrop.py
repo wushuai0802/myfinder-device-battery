@@ -119,7 +119,7 @@ class MoondropProvider(BatteryHidProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            reply = dev.read(length, max(1, math.ceil(remaining * 1000)))
+            reply = dev.read(length, max(1, min(self.read_timeout_ms, math.ceil(remaining * 1000))))
             if not reply:
                 break
             if len(reply) != length:

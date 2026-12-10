@@ -5,7 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _hidstub  # noqa: F401
-from server import fold_charging_twins
+from server import _is_wired_charging_entry, fold_charging_twins
 
 RX, CABLE = (0x089D, 0x062F), (0x088D, 0x062E)
 R1SE_RX, R1SE_CABLE = (0x373B, 0x1085), (0x3554, 0xF58F)
@@ -92,6 +92,33 @@ class ChargingTwinTests(unittest.TestCase):
             with self.subTest(name):
                 shown, hidden = fold_charging_twins(devices)
                 self.assertEqual((len(shown), hidden), (len(devices), []))
+
+    def test_logitech_gpw1_issue_2388_folds_name_guarded_into_shared_c539(self):
+        # #2388: GPW1 on shared Lightspeed receiver (046D:C539, stale/cached 39%) + wired cable (046D:C088, charging 95%).
+        gpw_rx = dev("gpw-rx", "usb-c539-a", (0x046D, 0xC539), 39, charging=False, state="cached",
+                     online=False, connectionState="unconfirmed",
+                     name="G Pro Wireless Gaming Mouse", provider="logitech")
+        gpw_cable = dev("gpw-wired", "usb-c088", (0x046D, 0xC088), 95, charging=True, state="current",
+                        online=True, connectionState="connected",
+                        name="G Pro Wireless Gaming Mouse", provider="logitech")
+        # Another Logitech mouse sharing 046D:C539 (e.g. G903) must NEVER be folded with GPW1's cable.
+        g903_rx = dev("g903-rx", "usb-c539-b", (0x046D, 0xC539), 62, charging=False, state="current",
+                      online=True, connectionState="connected",
+                      name="G903 LIGHTSPEED Wireless Gaming Mouse w/ HERO", provider="logitech")
+
+        shown, hidden = fold_charging_twins([gpw_rx, gpw_cable, g903_rx])
+        self.assertEqual(
+            [(d["id"], d["percent"], d["charging"], d["online"], d.get("chargingTwinId")) for d in shown],
+            [("gpw-rx", 95, True, True, "gpw-wired"), ("g903-rx", 62, False, True, None)],
+        )
+        self.assertEqual(hidden, [{"name": "G Pro Wireless Gaming Mouse", "kind": "mouse"}])
+
+        # With only G903 on C539 + GPW1 on C088, the name guard refuses to fold them.
+        shown_other, hidden_other = fold_charging_twins([g903_rx, gpw_cable])
+        self.assertEqual((len(shown_other), hidden_other), (2, []))
+
+        # Wired GPW1 (046D:C088) is recognized as direct PC USB wired charging.
+        self.assertTrue(_is_wired_charging_entry(gpw_cable, [{"vendor_id": 0x046D, "product_id": 0xC088}]))
 
 
 if __name__ == "__main__":

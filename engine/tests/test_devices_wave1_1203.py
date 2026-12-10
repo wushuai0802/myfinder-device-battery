@@ -24,6 +24,7 @@ import types
 import unittest
 from unittest.mock import patch
 
+import _hidstub  # noqa: F401
 from providers import aula_sc360se as sc
 from providers import hyperx_flight_s as hxf
 from providers import pulsar as P
@@ -161,6 +162,57 @@ class MpandaP1StrictPulsarTests(unittest.TestCase):
         self.assertIn((0x3554, 0xF5A2), P.MPANDA_STRICT_IDS)
         self.assertIn(0xF5A2, P.PIDS[0x3554])
         self.assertEqual(P.PIDS[0x3554][0xF5A2], "玄熊猫 P1")
+
+    def test_mpanda_ultra_4k_f5ac_strict_report8_enrollment_and_gates(self):
+        # #2464: 3554:F5AC ("MpandaMouse Ultra") strict MI_01 FF02:0002 17B/17B, no DPI, charging unknown
+        self.assertIn((0x3554, 0xF5AC), P.MPANDA_STRICT_IDS)
+        self.assertIn((0x3554, 0xF5AC), P.STRICT_REPORT8_PREFIXES)
+        self.assertNotIn((0x3554, 0xF5AC), P.DPI_MODELS)
+        self.assertNotIn((0x3554, 0xF5AC), P.STRICT_CHARGING_PROVEN_IDS)
+        self.assertEqual(P.PIDS[0x3554][0xF5AC], "玄熊猫 Ultra 4K")
+
+        info = {
+            "vendor_id": 0x3554,
+            "product_id": 0xF5AC,
+            "product_string": "MpandaMouse Ultra",
+            "interface_number": 1,
+            "usage_page": 0xFF02,
+            "usage": 0x0002,
+            "path": rb"\\?\hid#vid_3554&pid_f5ac&mi_01&col05#sample",
+            "physical_id": r"pnp:usb\vid_3554&pid_f5ac\sample",
+            "input_report_length": 17,
+            "output_report_length": 17,
+            "input_report_sizes": {"8": 17},
+            "output_report_sizes": {"8": 17},
+        }
+        # Valid CompX 17B reply (78%, charging byte ignored -> charging_known=False)
+        frame = bytearray([0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 78, 0x01, 0x0F, 0x50] + [0] * 6)
+        frame.append(P.checksum(list(frame)))
+        dev = FakeScDevice(reads=[b"", bytes(frame)])
+        with patch.object(P, "hid", types.SimpleNamespace(device=lambda: dev)), \
+             patch.object(P.hidlist, "enumerate", side_effect=lambda vid=0: [info] if vid in (0, 0x3554) else []):
+            provider = P.PulsarProvider()
+            statuses = provider.poll()
+        self.assertEqual(len(statuses), 1)
+        st = statuses[0]
+        self.assertEqual((st.name, st.level, st.charging, st.charging_known, st.kind),
+                         ("MpandaMouse Ultra", 78, False, False, "mouse"))
+        self.assertIsNone(st.dpi)
+        self.assertEqual(st.physical_id, info["physical_id"])
+        self.assertEqual(dev.writes, [bytes(P.make_request())])
+
+        # Reject unproven caps, wrong interface, or unresolved parent without opening device
+        for bad in (
+            dict(info, input_report_sizes={"8": 64}, input_report_length=64),
+            dict(info, interface_number=2),
+            dict(info, physical_id="collection:unresolved"),
+        ):
+            bad_dev = FakeScDevice()
+            with patch.object(P, "hid", types.SimpleNamespace(device=lambda: bad_dev)), \
+                 patch.object(P.hidlist, "enumerate", side_effect=lambda vid=0: [bad] if vid in (0, 0x3554) else []):
+                self.assertEqual(P.PulsarProvider().poll(), [])
+            self.assertEqual(bad_dev.opened, [])
+            self.assertEqual(bad_dev.writes, [])
 
 
 class HyperXCloud2KingstonTests(unittest.TestCase):

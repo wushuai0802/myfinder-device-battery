@@ -887,6 +887,29 @@ static class FeedbackRepliesTests {
             devDialog.Close();
         }
     }
+    static void DefaultRandomThreadSafety(){
+        var service=new FeedbackReplies(Store(),new Http(),Relay,delegate{return Start;},null,delegate{return true;},20000);
+        var field=typeof(FeedbackReplies).GetField("random",BindingFlags.Instance|BindingFlags.NonPublic);
+        var generator=(Func<double>)field.GetValue(service);
+        int nonZero=0,invalid=0;
+        var startGate=new ManualResetEventSlim(false);
+        var threads=new Thread[4];
+        for(int t=0;t<threads.Length;t++){
+            threads[t]=new Thread(new ThreadStart(delegate{
+                startGate.Wait();
+                for(int i=0;i<5000;i++){
+                    double v=generator();
+                    if(Double.IsNaN(v)||v<0.0||v>=1.0)Interlocked.Increment(ref invalid);
+                    if(v>0.0)Interlocked.Increment(ref nonZero);
+                }
+            }));
+            threads[t].Start();
+        }
+        startGate.Set();
+        for(int t=0;t<threads.Length;t++)threads[t].Join();
+        startGate.Dispose();
+        Check(invalid==0&&nonZero>19000,"concurrent default jitter RNG stays in [0,1) without locking to 0.0: invalid="+invalid+" nonZero="+nonZero);
+    }
     [STAThread] static int Main(string[] args){
         output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         Run("store changes and no-op read persistence",StoreChanges);
@@ -898,6 +921,7 @@ static class FeedbackRepliesTests {
         Run("supplement dialog adaptation evidence attachment",SupplementAdaptationEvidence);
         Run("shipped relay direct creation",ShippedCreationDirect);
         Run("shipped relay direct read and supplement",ShippedReadAndSupplementDirect);
+        Run("default jitter RNG thread safety across concurrent callers",DefaultRandomThreadSafety);
         Console.WriteLine(checks+" feedback reply checks, "+failures+" failed groups; fake transport only");return failures==0?0:1;
     }
 }

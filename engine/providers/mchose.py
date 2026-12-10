@@ -363,7 +363,12 @@ def parse_g7(resp, *, allow_f0: bool = False) -> Optional[Tuple[int, bool]]:
         return None
     # Documented G7 capture (#8) uses 0x00=not charging and 0x01=charging; avoid
     # treating arbitrary non-1 status flags as charging (#1753).
-    return level, r[G7_CHARGE_BYTE] == 1
+    charging = r[G7_CHARGE_BYTE] == 1
+    # Receiver replies with level=0 when the mouse enters power-save sleep (#2453);
+    # treat 0% while not charging as standby/no-reading so the last reading is kept.
+    if level == 0 and not charging:
+        return None
+    return level, charging
 
 
 def _is_eweadn_freq_c_proven(info: dict) -> bool:

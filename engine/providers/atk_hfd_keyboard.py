@@ -177,7 +177,7 @@ class AtkHfdKeyboardProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(INPUT_PAYLOAD_BYTES, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(INPUT_PAYLOAD_BYTES, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 parsed = parse_reply(raw)

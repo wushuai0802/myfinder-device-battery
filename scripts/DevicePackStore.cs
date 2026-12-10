@@ -138,7 +138,7 @@ namespace AtkBattery {
         internal DevicePackLease OpenForStart(){lock(gate){
             if(!valid)return null;
             try{var lease=Open("current",state.Current);if(lease!=null)return lease;if(state.Current==null&&state.Previous==null)return null;}
-            catch(Exception){}
+            catch(Exception ex){SafeDiagnostic.Transition("device_pack","state_io:"+ex.GetType().Name);}
             try{Rollback("pack_startup_rollback");return Open("current",state.Current);}catch(Exception){valid=false;state.Result="pack_storage_failed";return null;}
         }}
         internal DevicePackLease LockTrial(string path){lock(gate){
@@ -183,7 +183,7 @@ namespace AtkBattery {
             if(known!=null&&known.Sha256!=pointer.Hash)throw new InvalidDataException("pack_version_digest_conflict");
             if(pointer.Version<state.HighestAcceptedVersion)throw new InvalidDataException("pack_rollback_refused");
             if(known!=null&&Quarantined(known))throw new InvalidDataException("pack_quarantined");
-            if(pointer.Version==state.HighestAcceptedVersion){try{using(var usable=Open("current",state.Current)){if(usable!=null)return false;}}catch(Exception){}}
+            if(pointer.Version==state.HighestAcceptedVersion){try{using(var usable=Open("current",state.Current)){if(usable!=null)return false;}}catch(Exception ex){SafeDiagnostic.Transition("device_pack","verify_current:"+ex.GetType().Name);}}
             return true;
         }
         bool AutomaticCheckDue(DateTime now){
@@ -252,8 +252,8 @@ namespace AtkBattery {
                 try{if(candidate!=null){if(promoted&&state.Current!=null&&state.Current.Version==candidate.Version)Rollback(reason);else Quarantine(candidate,reason);}state.Result=reason;Save();}
                 catch(Exception){valid=false;state.Result="pack_storage_failed";}
             }}finally{
-                if(stage!=null)try{foreach(string path in new[]{stage,stage+".sig"}){DevicePackFiles.NoLinks(path);if(File.Exists(path))File.Delete(path);}}catch(Exception){}
-                lock(gate)if(valid)try{CleanSlot("current",state.Current);CleanSlot("previous",state.Previous);}catch(Exception){}
+                if(stage!=null)try{foreach(string path in new[]{stage,stage+".sig"}){DevicePackFiles.NoLinks(path);if(File.Exists(path))File.Delete(path);}}catch(Exception ex){SafeDiagnostic.Transition("device_pack","cleanup_stage:"+ex.GetType().Name);}
+                lock(gate)if(valid)try{CleanSlot("current",state.Current);CleanSlot("previous",state.Previous);}catch(Exception ex){SafeDiagnostic.Transition("device_pack","cleanup_slots:"+ex.GetType().Name);}
                 Interlocked.Exchange(ref checking,0);
             }
         }

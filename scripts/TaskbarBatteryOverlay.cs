@@ -1239,9 +1239,11 @@ namespace AtkBatteryTray {
         readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = 16 };
         static readonly int[] FlyoutSettleIntervalsMs = new int[] { 20, 70, 180 };
         static readonly int[] FullscreenSettleIntervalsMs = new int[] { 35, 110, 260, 500 };
+        static readonly int[] StartupSettleIntervalsMs = new int[] { 1500, 4500, 10000 };
         internal const int FullscreenExitGraceMs = 1500;
         int[] activeSettleIntervals = FlyoutSettleIntervalsMs;
         int flyoutSettleStep;
+        int startupVerifyStep;
         bool fullscreenExitConfirmed;
         DateTime fullscreenExitPendingSinceUtc = DateTime.MinValue;
         DateTime fullscreenExitGraceUntilUtc = DateTime.MinValue;
@@ -1319,7 +1321,17 @@ namespace AtkBatteryTray {
             watchTimer.Tick += delegate { EvaluateAndRender(); };
             startupVerifyTimer.Tick += delegate {
                 startupVerifyTimer.Stop();
-                if (!IsDisposed) RefreshNow(true);
+                if (IsDisposed || Disposing) return;
+                if (!dragging) {
+                    BackdropColorSampler.InvalidateTaskbarCache();
+                    InvalidateBackdrop();
+                    RefreshNow(true);
+                }
+                startupVerifyStep++;
+                if (useNativeForegroundHook && !IsDisposed && !Disposing && startupVerifyStep < StartupSettleIntervalsMs.Length) {
+                    startupVerifyTimer.Interval = StartupSettleIntervalsMs[startupVerifyStep];
+                    startupVerifyTimer.Start();
+                }
             };
             flyoutSettleTimer.Tick += delegate {
                 flyoutSettleTimer.Stop();
@@ -1564,6 +1576,10 @@ namespace AtkBatteryTray {
                         lastCrowdTier = TaskbarCrowdTier.Normal;
                         fullscreenExitConfirmed = false;
                     }
+                    if (m.Msg == WM_SETTINGCHANGE || m.Msg == BackdropColorSampler.WmDwmColorizationColorChanged || m.Msg == BackdropColorSampler.WmThemeChanged) {
+                        BackdropColorSampler.InvalidateTaskbarCache();
+                        InvalidateBackdrop();
+                    }
                     backdropDebouncer.Request(DateTime.UtcNow);
                     if (m.Msg == WM_DISPLAYCHANGE && useNativeForegroundHook) {
                         // Exclusive fullscreen <-> windowed switches fire WM_DISPLAYCHANGE while Shell_TrayWnd
@@ -1806,8 +1822,16 @@ namespace AtkBatteryTray {
             InstallForegroundHook();
             EvaluateAndRender();
             watchTimer.Start();
+            startupVerifyStep = 0;
             startupVerifyTimer.Stop();
+            startupVerifyTimer.Interval = StartupSettleIntervalsMs[0];
             startupVerifyTimer.Start();
+        }
+
+        internal void InvalidateBackdrop() {
+            currentBackdrop = null;
+            backdropDebouncer.Reset();
+            lastRenderKey = null;
         }
 
         internal void RefreshNow(bool forceRepaint = true) {
@@ -2405,9 +2429,13 @@ namespace AtkBatteryTray {
         internal void NotifyThemeChanged() {
             if (disposed || form == null || form.IsDisposed) return;
             BackdropColorSampler.InvalidateTaskbarCache();
+            form.InvalidateBackdrop();
             form.RefreshNow();
             for (int i = 0; i < secondaryForms.Count; i++) {
-                if (secondaryForms[i] != null && !secondaryForms[i].IsDisposed) secondaryForms[i].RefreshNow();
+                if (secondaryForms[i] != null && !secondaryForms[i].IsDisposed) {
+                    secondaryForms[i].InvalidateBackdrop();
+                    secondaryForms[i].RefreshNow();
+                }
             }
         }
 

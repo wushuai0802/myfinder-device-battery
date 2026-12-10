@@ -96,7 +96,7 @@ class LeobogGm3Tests(unittest.TestCase):
         fake_hidlist = types.SimpleNamespace(
             enumerate=lambda vid=0: [d for d in inventory if not vid or d.get("vendor_id") == vid]
         )
-        with patch.object(gm3, "hid", fake_hid), \
+        with patch.object(gm3.hid, "device", fake_hid.device), \
              patch.object(gm3, "hidlist", fake_hidlist), \
              patch.object(gm3.time, "sleep", lambda *_: None):
             provider = gm3.LeobogGm3Provider()

@@ -178,7 +178,7 @@ class EightBitDoProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(read_len, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(read_len, max(1, min(DINPUT_READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 parsed = parse_dinput_battery(raw)
@@ -211,7 +211,7 @@ class EightBitDoProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(in_len, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(in_len, max(1, min(CONFIG_READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 dev_type = parse_device_type(raw)
@@ -229,7 +229,7 @@ class EightBitDoProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(in_len, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(in_len, max(1, min(CONFIG_READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not raw:
                     break
                 parsed = parse_ultimate2_battery(raw)

@@ -12,6 +12,7 @@ import time
 
 import hid
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -170,7 +171,7 @@ class VgnRyMsProvider(Provider):
     def _read(self, path, wired=False):
         dev = None
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             if dev.send_feature_report(make_request(wired=wired)) != REPORT_BYTES:
                 self._diag.append("short/failed battery query write; no retry")

@@ -227,7 +227,7 @@ class EdifierAudioProvider(Provider):
                     rem = deadline - time.monotonic()
                     if rem <= 0:
                         break
-                    reply = dev.read(in_len, max(1, math.ceil(rem * 1000)))
+                    reply = dev.read(in_len, max(1, min(READ_TIMEOUT_MS, math.ceil(rem * 1000))))
                     if not reply:
                         break
                     parsed = parse_ec_battery(reply, enc_mode=enc_mode)
@@ -264,7 +264,7 @@ class EdifierAudioProvider(Provider):
                 rem = deadline - time.monotonic()
                 if rem <= 0:
                     break
-                reply = dev.read(in_len, max(1, math.ceil(rem * 1000)))
+                reply = dev.read(in_len, max(1, min(READ_TIMEOUT_MS, math.ceil(rem * 1000))))
                 if not reply:
                     break
                 parsed = parse_tws_reply(reply)

@@ -226,7 +226,7 @@ class MchoseHeadsetProvider(Provider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                reply = dev.read(REPORT_LEN, max(1, math.ceil(remaining * 1000)))
+                reply = dev.read(REPORT_LEN, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not reply:
                     break
                 if list(reply[:2]) != [0x55, 0x65]:

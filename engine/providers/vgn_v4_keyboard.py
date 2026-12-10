@@ -348,7 +348,7 @@ class VgnV4KeyboardProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(REPORT_BYTES, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not raw:
                 break
             if isinstance(raw, (bytes, bytearray, list, tuple)) and len(raw) == REPORT_BYTES:
@@ -379,7 +379,7 @@ class VgnV4KeyboardProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(REPORT_BYTES, max(1, min(DIRECT_PROBE_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not raw:
                 break
             env = _validated_battery_envelope(raw, report_id)
@@ -441,7 +441,7 @@ class VgnV4KeyboardProvider(Provider):
                     remaining = ack_deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+                    raw = dev.read(REPORT_BYTES, max(1, min(W8K_ACK_TIMEOUT_MS, math.ceil(remaining * 1000))))
                     if not raw:
                         break
                     parsed_frame = w8k_parse_frame(raw, report_id)
@@ -471,7 +471,7 @@ class VgnV4KeyboardProvider(Provider):
             remaining = overall_deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(REPORT_BYTES, max(1, math.ceil(remaining * 1000)))
+            raw = dev.read(REPORT_BYTES, max(1, min(int(round(W8K_TOTAL_DEADLINE_S * 1000)), math.ceil(remaining * 1000))))
             if not raw:
                 continue
             parsed_frame = w8k_parse_frame(raw, report_id)

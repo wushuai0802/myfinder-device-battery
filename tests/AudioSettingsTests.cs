@@ -238,6 +238,27 @@ static class AudioSettingsTests {
             Check(savedMouse==null&&savedHeadset==null,"future-dated readings are not trusted");
             File.WriteAllText(cache,"{broken");ReadingCache.Load(cache,out savedMouse,out savedHeadset);Check(savedMouse==null&&savedHeadset==null,"corrupt cache does not prevent startup");
             loaded.TraySource="unknown";Reject(delegate {DeviceSettings.SaveBindings(path,loaded);},"invalid tray mode is rejected before saving");
+            // BatteryHistoryStore.LoadFromFile path/reparse/size hardening & Clear() state reset
+            var historyNow=new DateTime(2026,12,10,8,0,0,DateTimeKind.Utc);
+            var historyStore=new BatteryHistoryStore();
+            Check(historyStore.Record("dev-history-guard",82,false,historyNow.AddMinutes(-30)),"history store records valid sample");
+            string histPath=Path.Combine(root,"battery-history-guard.json");
+            File.WriteAllText(histPath,historyStore.EncodeJson(historyNow),new System.Text.UTF8Encoding(true));
+            var historyRestored=new BatteryHistoryStore();
+            Check(historyRestored.LoadFromFile(histPath,historyNow)&&historyRestored.Snapshot("dev-history-guard",historyNow).Count==1,"history LoadFromFile loads UTF-8 BOM JSON cleanly");
+            Check(!historyRestored.LoadFromFile(@"\\invalid-unc-host\share\history.json",historyNow),"history LoadFromFile rejects UNC paths without network access");
+            Check(!historyRestored.LoadFromFile(histPath+"\n",historyNow),"history LoadFromFile rejects control characters in path");
+            Check(!historyRestored.LoadFromFile("C:\\bad:stream:path.json",historyNow),"history LoadFromFile rejects malformed colon paths safely");
+            Check(!historyRestored.LoadFromFile(root,historyNow),"history LoadFromFile rejects directories");
+            string bigHistPath=Path.Combine(root,"battery-history-oversized.json");
+            File.WriteAllBytes(bigHistPath,new byte[BatteryHistoryStore.MaxFileBytes+16]);
+            Check(!historyRestored.LoadFromFile(bigHistPath,historyNow),"history LoadFromFile rejects files exceeding MaxFileBytes");
+            string multibyteOversized=new string('电',200000); // 200k UTF-16 chars, 600k UTF-8 bytes > 512 KB
+            Check(!historyRestored.LoadJson(multibyteOversized,historyNow),"history LoadJson enforces UTF-8 byte cap on multibyte input");
+            historyRestored.Clear();
+            Check(historyRestored.Record("dev-history-guard",79,false,historyNow.AddMinutes(-20))&&historyRestored.Record("dev-history-guard",78,false,historyNow),"history Clear resets series and pendingSessionStart cleanly");
+            var clearedSnap=historyRestored.Snapshot("dev-history-guard",historyNow);
+            Check(clearedSnap.Count==2&&clearedSnap[0].IsSegmentStart&&!clearedSnap[1].IsSegmentStart,"post-Clear continuous samples keep expected segment boundaries");
             Console.WriteLine("PASS "+passed+" audio/settings tests; no audio endpoint opened or changed");
             return 0;
         } catch(Exception error){Console.Error.WriteLine(error.ToString());return 1;}

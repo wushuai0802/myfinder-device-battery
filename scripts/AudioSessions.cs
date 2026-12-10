@@ -36,12 +36,45 @@ namespace AtkBattery {
         internal bool IsSystemSounds;
     }
 
-    // Small bounded in-memory icon cache for UI-thread rendering of active app sessions.
+    // Small bounded in-memory LRU icon cache for UI-thread rendering of active app sessions.
     internal static class AppSessionIconCache {
-        const int MaxEntries = 128;
+        internal const int MaxEntries = 128;
+        internal static readonly TimeSpan NegativeCacheTtl = TimeSpan.FromSeconds(30);
         static readonly object Gate = new object();
-        static readonly Dictionary<string, Bitmap> Cache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
-        static readonly Queue<string> Order = new Queue<string>(MaxEntries);
+
+        sealed class CacheEntry {
+            internal Bitmap Icon;
+            internal DateTime CheckedUtc;
+            internal LinkedListNode<string> OrderNode;
+        }
+
+        static readonly Dictionary<string, CacheEntry> Cache = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
+        static readonly LinkedList<string> Order = new LinkedList<string>();
+
+        internal static Func<DateTime> ClockOverride;
+        internal static Func<string, Bitmap> ExtractOverride;
+
+        static DateTime NowUtc() {
+            var fn = ClockOverride;
+            return fn != null ? fn() : DateTime.UtcNow;
+        }
+
+        internal static int CachedCount {
+            get { lock (Gate) { return Cache.Count; } }
+        }
+
+        internal static void ClearCache() {
+            lock (Gate) {
+                foreach (var entry in Cache.Values) {
+                    if (entry != null && entry.Icon != null) {
+                        entry.Icon.Dispose();
+                        entry.Icon = null;
+                    }
+                }
+                Cache.Clear();
+                Order.Clear();
+            }
+        }
 
         internal static Bitmap Get16(string executablePath) {
             if (String.IsNullOrWhiteSpace(executablePath)) return null;
@@ -50,16 +83,39 @@ namespace AtkBattery {
             if (key.StartsWith(@"\\", StringComparison.Ordinal) || key.StartsWith("//", StringComparison.Ordinal)) {
                 return null;
             }
+            DateTime now = NowUtc();
             lock (Gate) {
-                Bitmap existing;
-                if (Cache.TryGetValue(key, out existing)) return existing;
-                while (Cache.Count >= MaxEntries && Order.Count > 0) {
-                    string oldest = Order.Dequeue();
-                    Cache.Remove(oldest);
+                CacheEntry existing;
+                if (Cache.TryGetValue(key, out existing) && existing != null) {
+                    if (existing.Icon != null) {
+                        if (existing.OrderNode != null) {
+                            Order.Remove(existing.OrderNode);
+                            Order.AddLast(existing.OrderNode);
+                        }
+                        return existing.Icon;
+                    }
+                    if ((now - existing.CheckedUtc) < NegativeCacheTtl && now >= existing.CheckedUtc) {
+                        return null;
+                    }
+                    if (existing.OrderNode != null) Order.Remove(existing.OrderNode);
+                    Cache.Remove(key);
                 }
-                Bitmap loaded = ExtractSafe16(key);
-                Cache[key] = loaded;
-                Order.Enqueue(key);
+                while (Cache.Count >= MaxEntries && Order.First != null) {
+                    string oldest = Order.First.Value;
+                    Order.RemoveFirst();
+                    CacheEntry evicted;
+                    if (Cache.TryGetValue(oldest, out evicted)) {
+                        Cache.Remove(oldest);
+                        if (evicted != null && evicted.Icon != null) {
+                            evicted.Icon.Dispose();
+                            evicted.Icon = null;
+                        }
+                    }
+                }
+                var extractor = ExtractOverride;
+                Bitmap loaded = extractor != null ? extractor(key) : ExtractSafe16(key);
+                var node = Order.AddLast(key);
+                Cache[key] = new CacheEntry { Icon = loaded, CheckedUtc = now, OrderNode = node };
                 return loaded;
             }
         }
@@ -69,14 +125,20 @@ namespace AtkBattery {
                 if (!File.Exists(executablePath)) return null;
                 using (var icon = Icon.ExtractAssociatedIcon(executablePath)) {
                     if (icon == null) return null;
-                    var bmp = new Bitmap(16, 16, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                    using (var g = Graphics.FromImage(bmp)) {
-                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                        g.Clear(Color.Transparent);
-                        g.DrawIcon(icon, new Rectangle(0, 0, 16, 16));
+                    Bitmap bmp = null;
+                    try {
+                        bmp = new Bitmap(16, 16, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                        using (var g = Graphics.FromImage(bmp)) {
+                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                            g.Clear(Color.Transparent);
+                            g.DrawIcon(icon, new Rectangle(0, 0, 16, 16));
+                        }
+                        return bmp;
+                    } catch {
+                        if (bmp != null) bmp.Dispose();
+                        throw;
                     }
-                    return bmp;
                 }
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("audio_session_icon", "extract_error:" + ex.GetType().Name);

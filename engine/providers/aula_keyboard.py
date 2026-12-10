@@ -218,7 +218,7 @@ class AulaF108ProProvider(BatteryHidProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            reply = dev.read(32, max(1, math.ceil(remaining * 1000)))
+            reply = dev.read(32, max(1, min(self.read_timeout_ms, math.ceil(remaining * 1000))))
             if not reply:
                 return None
             parsed = parse_reply(reply)

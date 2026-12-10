@@ -120,7 +120,7 @@ def _read_inputs(dev, family: Family, read: Read, clock, request: bytes, accept)
         remaining = deadline - clock()
         if remaining <= 0:
             break
-        raw = dev.read(length, max(1, math.ceil(remaining * 1000)))
+        raw = dev.read(length, max(1, min(read.timeout_ms, math.ceil(remaining * 1000))))
         if not raw:
             break
         frame = bytes(raw)

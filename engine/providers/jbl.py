@@ -119,7 +119,7 @@ class _Reader:
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _handle(self, r) -> None:

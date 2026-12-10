@@ -499,6 +499,61 @@ function Install-DeviceBattery {
             Set-Item Function:\Start-DeviceBatteryUpdatedApp $savedStart
         }
     }
+    function Test-AtomicResultAndRollbackHardening {
+        $aData=Join-Path $fixture ('atomic-result-'+[Guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $aData -Force | Out-Null
+        # Repeated overwrites must replace atomically via MoveFileExW without leaving ~RF*.TMP or *.tmp artifacts.
+        Write-DeviceBatteryUpdateResult $aData 'failed' '1.3.6' 'first attempt'
+        Write-DeviceBatteryUpdateResult $aData 'success' '1.3.6' ''
+        $finalRes=Get-Content -LiteralPath (Join-Path $aData 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        Assert ($finalRes.status -ceq 'success' -and $finalRes.version -ceq '1.3.6') 'atomic Write-DeviceBatteryUpdateResult overwrites existing update-result.json cleanly'
+        $leftovers=@(Get-ChildItem -LiteralPath $aData -Force | Where-Object { $_.Name -like '*.tmp' -or $_.Name -like '~RF*' })
+        Assert ($leftovers.Count -eq 0) 'atomic update-result write leaves zero temp or ~RF*.TMP artifacts'
+
+        # Oversized update.log (>1MB) truncates cleanly as UTF-8 without BOM and records newest line.
+        $logPath=Join-Path $aData 'update.log'
+        [IO.File]::WriteAllText($logPath,('x' * 1050000),(New-Object Text.UTF8Encoding($false)))
+        Write-DeviceBatteryUpdateResult $aData 'success' '1.3.6' 'post-rotate-marker'
+        $logBytes=[IO.File]::ReadAllBytes($logPath)
+        $hasBom=$logBytes.Length -ge 3 -and $logBytes[0] -eq 0xEF -and $logBytes[1] -eq 0xBB -and $logBytes[2] -eq 0xBF
+        $logText=[IO.File]::ReadAllText($logPath,(New-Object Text.UTF8Encoding($false)))
+        Assert (-not $hasBom -and $logBytes.Length -lt 4096 -and $logText.Contains('post-rotate-marker')) 'oversized update.log rotates cleanly as UTF-8 without BOM'
+
+        # Post-install launch failure during migration atomically restores prior install.json receipt without temp leftovers.
+        $rRoot=Join-Path $fixture ('rollback-atomic-'+[Guid]::NewGuid().ToString('N'))
+        $rOld=Join-Path $rRoot 'old dir'
+        $rNew=Join-Path $rRoot 'new dir'
+        $rData=Join-Path $rRoot 'data'
+        $rStartup=Join-Path $rRoot 'startup'
+        $rPrograms=Join-Path $rRoot 'programs'
+        New-Item -ItemType Directory -Path $rData,$rStartup,$rPrograms -Force | Out-Null
+        $null=Install-DeviceBattery -SourceRoot $old -InstallDirectory $rOld -DataDirectory $rData -StartupDirectory $rStartup -ProgramsDirectory $rPrograms
+        $origReceipt=[IO.File]::ReadAllText((Join-Path $rData 'install.json'),(New-Object Text.UTF8Encoding($false)))
+        $savedConfirm=(Get-Item Function:\Confirm-DeviceBatteryUpdatePackage).ScriptBlock
+        $savedInstaller=(Get-Item Function:\Invoke-DeviceBatteryUpdateInstaller).ScriptBlock
+        $savedWait=(Get-Item Function:\Wait-DeviceBatteryUpdateParent).ScriptBlock
+        $savedStart=(Get-Item Function:\Start-DeviceBatteryUpdatedApp).ScriptBlock
+        try {
+            function Confirm-DeviceBatteryUpdatePackage([string]$Executable,[string]$WorkDirectory,[string]$Version){return $candidate}
+            function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDirectory,[string]$DataDirectory){
+                $null=Install-DeviceBattery -SourceRoot $Package -InstallDirectory $InstallDirectory -DataDirectory $DataDirectory -StartupDirectory $rStartup -ProgramsDirectory $rPrograms -PreserveStartup
+            }
+            function Wait-DeviceBatteryUpdateParent([int]$ParentId,[string]$ParentStartUtc,[string]$Executable,[int]$TimeoutMilliseconds=60000){return $true}
+            function Start-DeviceBatteryUpdatedApp([string]$Executable){throw 'simulated launch crash after migration'}
+            $wFail=Join-Path $rData ('updates\1.3.6\run-'+[Guid]::NewGuid().ToString('N'))
+            New-Item -ItemType Directory -Path $wFail -Force | Out-Null
+            $null=Invoke-DeviceBatteryUpdate -Executable (Join-Path $rOld 'outputs\AtkMouseBattery.exe') -DataDirectory $rData -Version '1.3.6' -WorkDirectory $wFail -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -TargetInstallDirectory $rNew
+            $restoredReceipt=[IO.File]::ReadAllText((Join-Path $rData 'install.json'),(New-Object Text.UTF8Encoding($false)))
+            Assert ($restoredReceipt -ceq $origReceipt) 'failed post-migration launch atomically restores exact prior install.json receipt'
+            $rLeftovers=@(Get-ChildItem -LiteralPath $rData -Force | Where-Object { $_.Name -like '*.tmp' -or $_.Name -like '~RF*' })
+            Assert ($rLeftovers.Count -eq 0) 'atomic receipt rollback leaves zero temp artifacts'
+        } finally {
+            Set-Item Function:\Confirm-DeviceBatteryUpdatePackage $savedConfirm
+            Set-Item Function:\Invoke-DeviceBatteryUpdateInstaller $savedInstaller
+            Set-Item Function:\Wait-DeviceBatteryUpdateParent $savedWait
+            Set-Item Function:\Start-DeviceBatteryUpdatedApp $savedStart
+        }
+    }
     $regressionFailures=@()
     foreach($regression in @(
         {Test-ModuleIndependentHashes},
@@ -510,7 +565,8 @@ function Install-DeviceBattery {
         {Test-RecoveryRestart 'manifest' -LaunchFailure},
         {Test-RecoveryRestart 'manifest' -ResultFailure},
         {Test-CustomInstallPathMigration},
-        {Test-PortableUpdateInstall}
+        {Test-PortableUpdateInstall},
+        {Test-AtomicResultAndRollbackHardening}
     )) {
         try {& $regression}catch{$regressionFailures+=,$_.Exception.Message;Write-Output $_.Exception.Message}
     }

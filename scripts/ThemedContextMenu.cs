@@ -161,7 +161,7 @@ namespace AtkBatteryTray {
                 var pal = ThemePalette.Current(Style.Dark);
                 int border = ColorTranslator.ToWin32(pal.Border);
                 DwmSetWindowAttribute(hwnd, 34, ref border, 4);
-            } catch (Exception) { }
+            } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "style:" + ex.GetType().Name); }
         }
 
         internal static void SyncMenuTheme(ToolStripDropDown menu) {
@@ -179,7 +179,7 @@ namespace AtkBatteryTray {
             menu.ForeColor = VisualDesign.HighContrast ? SystemColors.MenuText : pal.Foreground;
             var targetFont = MenuFontFor(VisualDesign.LargeFont);
             if (!ReferenceEquals(menu.Font, targetFont)) {
-                try { menu.Font = targetFont; } catch (Exception) { }
+                try { menu.Font = targetFont; } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "font:" + ex.GetType().Name); }
             }
             if (menu.IsHandleCreated) ApplyWin11Corners(menu.Handle);
             foreach (ToolStripItem item in menu.Items) {

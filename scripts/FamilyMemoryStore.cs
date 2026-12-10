@@ -364,7 +364,7 @@ namespace AtkBattery {
             string backup=path+".corrupt";
             try{
                 if(File.Exists(path)&&!File.Exists(backup))File.Copy(path,backup);
-            }catch(IOException){}catch(UnauthorizedAccessException){}
+            }catch(IOException ex){SafeDiagnostic.Transition("family_memory","load:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("family_memory","load:"+ex.GetType().Name);}
         }
 
         static void PruneNames(Dictionary<string,Dictionary<string,object>> memory,Dictionary<string,string> names){
@@ -494,7 +494,7 @@ namespace AtkBattery {
                 }
                 AtomicText.ReplaceFile(temporary,fullPath);
             }finally{
-                try{if(File.Exists(temporary))File.Delete(temporary);}catch(IOException){}catch(UnauthorizedAccessException){}
+                try{if(File.Exists(temporary))File.Delete(temporary);}catch(IOException ex){SafeDiagnostic.Transition("family_memory","cleanup:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("family_memory","cleanup:"+ex.GetType().Name);}
             }
         }
     }

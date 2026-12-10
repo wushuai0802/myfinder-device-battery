@@ -196,22 +196,28 @@ namespace AtkBatteryTray {
 
         public void Dispose() {
             CancellationTokenSource toCancel = null;
+            bool shouldStopMotors = false;
             lock (gate) {
                 if (disposed) return;
                 disposed = true;
                 runGeneration++;
                 toCancel = activeCts;
                 activeCts = null;
+                shouldStopMotors = toCancel != null;
             }
             if (toCancel != null) {
                 try { toCancel.Cancel(); } catch (ObjectDisposedException) { SafeDiagnostic.Transition("gamepad_vibe", "dispose_cancel"); }
             }
-            // Ensure no connected XInput controller is left vibrating on app exit.
+            if (!shouldStopMotors) return;
+            // Ensure no connected XInput controller is left vibrating on app exit (both real XInput and test seams).
             bool[] targets = new bool[4];
+            bool anyTarget = false;
             for (uint slot = 0; slot < 4; slot++) {
-                targets[slot] = customSlotConnected != null && customSlotConnected((int)slot);
+                bool connected = customSlotConnected != null ? customSlotConnected((int)slot) : ProbeXInputSlot(slot);
+                targets[slot] = connected;
+                if (connected) anyTarget = true;
             }
-            if (customWriter != null) SetMotors(targets, 0, 0, 0);
+            if (anyTarget) SetMotors(targets, 0, 0, 0);
         }
     }
 
@@ -237,10 +243,16 @@ namespace AtkBatteryTray {
         internal static bool IsValidWavFile(string path) {
             if (String.IsNullOrWhiteSpace(path)) return false;
             string trimmed = path.Trim();
+            if (trimmed.Length < 6 || trimmed.Length > 260) return false;
+            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return false;
+            for (int i = 0; i < trimmed.Length; i++) {
+                if (Char.IsControl(trimmed[i])) return false;
+            }
             if (!trimmed.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)) return false;
             try {
                 var fi = new FileInfo(trimmed);
-                if (!fi.Exists || fi.Length < 44 || fi.Length > MaxWavBytes) return false;
+                if (!fi.Exists || (fi.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
+                if (fi.Length < 44 || fi.Length > MaxWavBytes) return false;
                 byte[] header = new byte[12];
                 using (var fs = File.OpenRead(trimmed)) {
                     int n = fs.Read(header, 0, header.Length);
@@ -253,6 +265,12 @@ namespace AtkBatteryTray {
                 return false;
             } catch (UnauthorizedAccessException ex) {
                 SafeDiagnostic.Transition("low_battery_sound", "wav_auth:" + ex.GetType().Name);
+                return false;
+            } catch (ArgumentException ex) {
+                SafeDiagnostic.Transition("low_battery_sound", "wav_path:" + ex.GetType().Name);
+                return false;
+            } catch (NotSupportedException ex) {
+                SafeDiagnostic.Transition("low_battery_sound", "wav_path:" + ex.GetType().Name);
                 return false;
             }
         }
@@ -300,8 +318,13 @@ namespace AtkBatteryTray {
                         }
                         // Hold SoundPlayer alive while async Play() completes; disposed on next Play() or Dispose().
                         var next = new SoundPlayer(wav);
-                        next.Play();
-                        activePlayer = next;
+                        try {
+                            next.Play();
+                            activePlayer = next;
+                        } catch {
+                            next.Dispose();
+                            throw;
+                        }
                     }
                 } else if (severity == BatteryAlertSeverity.Critical) {
                     SystemSounds.Hand.Play();

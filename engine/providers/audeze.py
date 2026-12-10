@@ -367,7 +367,7 @@ class AudezeProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     # ---- high level ------------------------------------------------------

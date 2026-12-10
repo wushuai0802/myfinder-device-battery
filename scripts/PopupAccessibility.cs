@@ -42,7 +42,7 @@ namespace AtkBatteryTray {
         PopupControl Resolve(string key){return Items.Find(delegate(PopupControl row){return row.StableKey==key;});}
         void Run(Action action) {
             if(host.IsDisposed||host.Disposing||!host.IsHandleCreated)return;
-            if(host.InvokeRequired){try{host.BeginInvoke(action);}catch(InvalidOperationException){}}else action();
+            if(host.InvokeRequired){try{host.BeginInvoke(action);}catch(InvalidOperationException ex){AtkBattery.SafeDiagnostic.Transition("popup_uia","invoke:"+ex.GetType().Name);}}else action();
         }
         sealed class Item:AccessibleObject {
             readonly PopupAccessibility tree;readonly string key;

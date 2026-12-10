@@ -100,7 +100,7 @@ class EweadnX87Provider(BatteryHidProvider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            frame = dev.read(32, max(1, math.ceil(remaining * 1000)))
+            frame = dev.read(32, max(1, min(SONIX_WINDOW_MS, math.ceil(remaining * 1000))))
             if not frame:
                 break
             level = parse_sonix_reply(frame)

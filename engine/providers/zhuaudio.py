@@ -274,7 +274,7 @@ class ZhuAudioProvider(BatteryHidProvider):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     break
-                raw = dev.read(64, max(1, math.ceil(remaining * 1000)))
+                raw = dev.read(64, max(1, min(int(round(QUERY_SECONDS * 1000)), math.ceil(remaining * 1000))))
                 now = time.monotonic()
                 if now >= deadline or not raw:
                     break

@@ -96,7 +96,7 @@ class PASession:
     def close(self):
         try:
             self.dev.close()
-        except Exception:
+        except (OSError, ValueError):
             pass
 
     def _write(self, frame: bytes) -> bool:
@@ -106,7 +106,7 @@ class PASession:
                 err = ""
                 try:
                     err = self.dev.error() or ""       # Windows error text from hidapi
-                except Exception:
+                except (OSError, ValueError, AttributeError):
                     pass
                 self.diag.append(f"    write -> {n} {err}".rstrip())
                 return False

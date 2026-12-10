@@ -121,6 +121,19 @@ class FrameTests(unittest.TestCase):
                 self.assertEqual(parse_dongle_reply(dongle_frame(level)), (level, False, ""))
         self.assertIsNone(parse_dongle_reply(dongle_frame(0)))
 
+    def test_dongle_rev0113_identity_2478_capture(self):
+        # Exact 32-byte hardware capture from #2478 (0C45:FEFC rev 0113, identity 38A6:2738, 77%)
+        capture = bytes.fromhex(
+            "55 10 18 00 00 00 00 00 00 00 00 12 A6 38 38 27"
+            "67 01 00 00 66 01 00 00 02 4D 00 00 00 00 00 00"
+        )
+        self.assertEqual(parse_dongle_reply(capture), (77, False, ""))
+
+        # Unlisted PID on the same VID must remain rejected
+        unknown_pid = bytearray(capture)
+        unknown_pid[14:16] = b"\x99\x27"
+        self.assertIsNone(parse_dongle_reply(bytes(unknown_pid)))
+
     def test_receiver_a_rejects_malformed_frames(self):
         frames = [
             receiver_a_frame()[:-1],
@@ -276,6 +289,29 @@ class ProviderGateTests(unittest.TestCase):
         self.assertEqual(server.recognized_candidate_count("aula_f87v2c", [info()]), 1)
         self.assertEqual(server.recognized_candidate_count("aula_f87v2c", [dongle_info()]), 1)
         self.assertEqual(server.recognized_candidate_count("aula_f87v2c", [dongle_info(product_string="Other Dongle")]), 0)
+
+    def test_poll_dongle_rev0113_and_identity_mismatch_diagnostic_2478(self):
+        capture = bytes.fromhex(
+            "55 10 18 00 00 00 00 00 00 00 00 12 A6 38 38 27"
+            "67 01 00 00 66 01 00 00 02 4D 00 00 00 00 00 00"
+        )
+        dev_ok = FakeDevice([capture])
+        with patch.object(hidlist, "enumerate", side_effect=lambda vid=0: [dongle_info()] if vid == 0x0C45 else []), \
+                patch.object(battery_hid.hid, "device", return_value=dev_ok):
+            statuses = AulaF87V2CProvider().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].verification_level),
+                         ("AULA F87 Pro V2 C", 77, "C"))
+
+        unknown = bytearray(capture)
+        unknown[14:16] = b"\x99\x27"
+        dev_bad = FakeDevice([bytes(unknown)])
+        provider = AulaF87V2CProvider()
+        with patch.object(hidlist, "enumerate", side_effect=lambda vid=0: [dongle_info()] if vid == 0x0C45 else []), \
+                patch.object(battery_hid.hid, "device", return_value=dev_bad):
+            statuses_bad = provider.poll()
+        self.assertEqual(statuses_bad, [])
+        self.assertIn("unexpected device identity 38A6:2799", provider.diagnostics())
 
 
 if __name__ == "__main__":

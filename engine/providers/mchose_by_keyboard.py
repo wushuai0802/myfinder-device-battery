@@ -230,7 +230,7 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
             remaining = deadline - H.time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(20, max(1, H.math.ceil(remaining * 1000)))
+            raw = dev.read(20, max(1, min(self.read_timeout_ms, H.math.ceil(remaining * 1000))))
             if not raw:
                 break
             parsed = parse(raw)

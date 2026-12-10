@@ -43,7 +43,7 @@ def other(key=0x09, value=50, length=64):
 def fixture(frames=(), inventory=None, **kwargs):
     bus = FakeHid(frames, **kwargs)
     infos = [entry()] if inventory is None else inventory
-    with patch.object(A, "hid", bus), \
+    with patch.object(A.hid, "device", bus.device), \
             patch.object(A.hidlist, "enumerate", side_effect=lambda vid=0: [
                 d for d in infos if not vid or d["vendor_id"] == vid]), \
             patch.object(A, "time", SimpleNamespace(monotonic=lambda: bus.now)):

@@ -369,6 +369,7 @@ CHARGING_TWINS = {
     (0x3554, 0xF58F): (0x373B, 0x1085),   # ATK VXE R1 SE+: cable / receiver (#1090)
     (0x1D57, 0xFA2A): (0x1D57, 0xFA60),   # Delux M800 mini: cable / receiver (#1340)
     (0x046D, 0xC0A9): (0x046D, 0xC54F),   # Logitech PRO X3 SUPERSTRIKE: cable / receiver (#256)
+    (0x046D, 0xC088): (0x046D, 0xC539),   # Logitech G Pro Wireless: cable / shared Lightspeed receiver (#2388, name-guarded)
     (0x391D, 0x1005): (0x391D, 0x1A05),   # VGN Dragonfly 3 Master: cable / receiver (#1403)
     (0x19F5, 0x1037): (0x19F5, 0x2620),   # NuPhy Node 100 LP: cable / receiver (#1489)
     (0x373B, 0x1261): (0x373B, 0x1262),   # ATK N9 V2 Ultimate: cable / receiver (ATK Hub 3.2.31)
@@ -381,6 +382,7 @@ CHARGING_TWINS = {
 
 # Pairs whose receiver PID is shared across multiple models must also match exact card names.
 _NAME_GUARDED_CHARGING_TWINS = frozenset({
+    (0x046D, 0xC088),
     (0x1D57, 0xFA2A),
     (0x3837, 0x402A),
 })

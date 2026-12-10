@@ -188,7 +188,7 @@ class AstroProvider(Provider):
         finally:
             try:
                 dev.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
     def _query_gen4(self, path: bytes) -> Optional[Tuple[int, bool]]:

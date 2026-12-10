@@ -158,7 +158,7 @@ namespace AtkBatteryTray {
         void ResolveQueued() {
             for(;;) {
                 HandleEntry entry;lock(gate){if(disposed||unresolved.Count==0){resolverRunning=false;return;}entry=unresolved.Dequeue();}
-                MouseActivitySource source=null;try{source=native.Resolve(entry.Handle);}catch(Exception){}
+                MouseActivitySource source=null;try{source=native.Resolve(entry.Handle);}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","resolve:"+ex.GetType().Name);}
                 if(source!=null)source=source.WithKind(entry.InputType==1?"keyboard":"mouse");
                 if(source==null)Interlocked.Increment(ref unresolvedSourceCount);else Interlocked.Increment(ref resolvedSourceCount);
                 Action notification=null;

@@ -13,6 +13,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import BatteryHidProvider
+import hid_guard
 from providers.base import DeviceStatus
 from providers import hidlist
 
@@ -125,7 +126,7 @@ class DeluxProvider(BatteryHidProvider):
     def _poll_one(self, info):
         dev = None
         try:
-            dev = hid.device()
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             # Start the Windows input read before this fast receiver replies.
             # Discard pre-query input so an old report never becomes a new reading.

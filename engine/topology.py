@@ -896,6 +896,7 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3554, 0xFB5F, 0xFF02, 0x0002),
                     (0x3554, 0xF54F, 0xFF02, 0x0002),
                     (0x3554, 0xF5A2, 0xFF02, 0x0002),
+                    (0x3554, 0xF5AC, 0xFF02, 0x0002),
                     (0x3554, 0xF5D5, 0xFF02, 0x0002),
                     (0x3554, 0xF5E1, 0xFF02, 0x0002),
                     (0x3554, 0xFB2A, 0xFF02, 0x0002),
@@ -944,6 +945,7 @@ def discover(paths, excluded=(), *, full=False):
                         (0x3554, 0xFB4A), (0x3554, 0xFB4B), (0x3554, 0xFB50), (0x3554, 0xFB52), (0x3554, 0xFB54), (0x3554, 0xFB58), (0x3554, 0xFB5F),
                         (0x3554, 0xF54F),
                         (0x3554, 0xF5A2),
+                        (0x3554, 0xF5AC),
                         (0x3554, 0xF5D5),
                         (0x3554, 0xF5E1),
                         (0x3554, 0xFB2A),
@@ -1060,8 +1062,8 @@ def discover(paths, excluded=(), *, full=False):
                     info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                     _descriptor_fallback(info, caps, ("input",))
                     caps_complete = bool(info["input_report_sizes"] and "187" in info["input_report_sizes"])
-            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1200, 0x1214, 0x1244, 0x1601, 0x185A) and (caps.page, caps.usage) == (0xFF00, 0x0002):
-                # VT9/VT3 passive-only 2.4G receivers (#1172/#2113/#2117): prove FF00:0002 BB vs BC
+            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1200, 0x1214, 0x1244, 0x1601, 0x1851, 0x185A) and (caps.page, caps.usage) == (0xFF00, 0x0002):
+                # VT9/VT9S/VT3 passive-only 2.4G receivers (#1172/#2113/#2117/#2477): prove FF00:0002 BB vs BC
                 # collections so only the unique Input 0xBB collection opens (never Feature 0x2A).
                 from battery_hid import byte_report_sizes
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
@@ -1399,6 +1401,14 @@ def discover(paths, excluded=(), *, full=False):
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))
                 caps_complete = bool(info["input_report_sizes"] and info["input_report_sizes"].get("6") == 64)
+                if (not caps_complete and attrs.product == 0x6426
+                        and info.get("report_descriptor_error") == "collection maximum mismatch"):
+                    from providers.inphic import (INPUT_ID, REPORT_BYTES,
+                                                  aj159_windows_report_candidate)
+                    if (aj159_windows_report_candidate(info)
+                            and _windows_report_id_supported(hid, data, INPUT_ID, REPORT_BYTES)):
+                        info["aj159_windows_report_confirmed"] = True
+                        caps_complete = True
             if (caps_complete
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
                     (0x320F, 0x5055, 0xFF1C, 0x0092)):
@@ -1600,9 +1610,10 @@ def discover(paths, excluded=(), *, full=False):
             if (caps_complete and info.get("input_report_sizes") is None
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
                         (0x372E, 0x106C, 0xFF60, 0x0061),
-                        (0x372E, 0x10B0, 0xFF60, 0x0061))
+                        (0x372E, 0x10B0, 0xFF60, 0x0061),
+                        (0x372E, 0x10D5, 0xFF60, 0x0061))
                     and caps.input == caps.output == 20):
-                # EWEADN X98 Pro 2.4G 8K receiver: prove 20B bidirectional Report 0x09.
+                # EWEADN X98 Pro / ES98 (#2473) 2.4G 8K receivers: prove 20B bidirectional Report 0x09.
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))

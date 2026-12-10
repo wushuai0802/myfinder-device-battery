@@ -215,7 +215,7 @@ def _read_one(
         if reader is not None:
             try:
                 reader.close()
-            except Exception:
+            except (OSError, ValueError):
                 pass
 
 

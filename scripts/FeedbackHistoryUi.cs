@@ -203,11 +203,11 @@ namespace AtkBatteryTray {
         void RefreshReplies(){
             if(busy)return;busy=true;Buttons();status.Text="正在检查回复…";var cancellation=new CancellationTokenSource();pending=cancellation;var token=cancellation.Token;
             ThreadPool.QueueUserWorkItem(delegate{
-                try{var result=replies.Poll(false,null,token);if(!token.IsCancellationRequested)try{BeginInvoke((MethodInvoker)delegate{if(IsDisposed||Disposing||token.IsCancellationRequested)return;pending=null;busy=false;status.Text=result.Message;Reload();});}catch(InvalidOperationException){}}
-                catch(OperationCanceledException){}finally{cancellation.Dispose();}
+                try{var result=replies.Poll(false,null,token);if(!token.IsCancellationRequested)try{BeginInvoke((MethodInvoker)delegate{if(IsDisposed||Disposing||token.IsCancellationRequested)return;pending=null;busy=false;status.Text=result.Message;Reload();});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_ui","poll_invoke:"+ex.GetType().Name);}}
+                catch(OperationCanceledException){SafeDiagnostic.Transition("feedback_ui","poll_canceled");}finally{cancellation.Dispose();}
             });
         }
-        void CancelPending(){if(pending!=null)try{pending.Cancel();}catch(ObjectDisposedException){}}
+        void CancelPending(){if(pending!=null)try{pending.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_ui","cancel_disposed");}}
         protected override void Dispose(bool disposing){if(disposing){StopWatching();CancelPending();}base.Dispose(disposing);if(disposing)recordTip.Dispose();}
     }
     internal sealed class FeedbackSupplementDialog:ThemedDialog {
@@ -352,14 +352,14 @@ namespace AtkBatteryTray {
                     }
                     string diagnosticText=AdaptationEvidence.CombineDiagnostics(report.FullText,includeBase,adaptJson,includeAdapt);
                     var result=replies.Supplement(number,text,diagnosticText,token,attachedImages);
-                    if(!token.IsCancellationRequested)try{BeginInvoke((MethodInvoker)delegate{if(IsDisposed||Disposing||token.IsCancellationRequested)return;if(needsCollectAdapt){cachedAdaptationJson=adaptJson;adaptationCollected=true;}pending=null;busy=false;success=result.Kind==SupplementKind.Success;status.Text=result.Message;ValidateInput();});}catch(InvalidOperationException){}
-                }catch(OperationCanceledException){}finally{
+                    if(!token.IsCancellationRequested)try{BeginInvoke((MethodInvoker)delegate{if(IsDisposed||Disposing||token.IsCancellationRequested)return;if(needsCollectAdapt){cachedAdaptationJson=adaptJson;adaptationCollected=true;}pending=null;busy=false;success=result.Kind==SupplementKind.Success;status.Text=result.Message;ValidateInput();});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_ui","supplement_invoke:"+ex.GetType().Name);}
+                }catch(OperationCanceledException){SafeDiagnostic.Transition("feedback_ui","supplement_canceled");}finally{
                     for(int i=0;i<attachedImages.Count;i++)attachedImages[i].Dispose();
                     cancellation.Dispose();
                 }
             });
         }
-        void CancelPending(){if(pending!=null)try{pending.Cancel();}catch(ObjectDisposedException){}}
+        void CancelPending(){if(pending!=null)try{pending.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_ui","supplement_cancel_disposed");}}
         protected override void Dispose(bool disposing){if(disposing)CancelPending();base.Dispose(disposing);}
     }
     internal sealed class FeedbackReplyController:IDisposable {
@@ -369,10 +369,10 @@ namespace AtkBatteryTray {
             replies=service;dispatch=control;notify=balloon;replies.BalloonReady+=OnBalloon;
             timer=new System.Threading.Timer(delegate{Check();},null,60000,60000);
         }
-        void OnBalloon(FeedbackBalloon balloon){try{dispatch.BeginInvoke((MethodInvoker)delegate{lock(gate){if(!disposed)notify(balloon);}});}catch(InvalidOperationException){}}
+        void OnBalloon(FeedbackBalloon balloon){try{dispatch.BeginInvoke((MethodInvoker)delegate{lock(gate){if(!disposed)notify(balloon);}});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_ui","balloon_invoke:"+ex.GetType().Name);}}
         void Check(){
             CancellationTokenSource cancel;lock(gate){if(disposed||pending!=null||!DeviceSettings.Current.CheckFeedbackReplies||DeviceSettings.UsingDefaults)return;cancel=new CancellationTokenSource();pending=cancel;}
-            try{replies.Poll(true,null,cancel.Token);}catch(OperationCanceledException){}
+            try{replies.Poll(true,null,cancel.Token);}catch(OperationCanceledException){SafeDiagnostic.Transition("feedback_ui","bg_poll_canceled");}
             finally{lock(gate){if(pending==cancel)pending=null;}cancel.Dispose();}
         }
         internal void ConfigurationChanged(){lock(gate){if((!DeviceSettings.Current.CheckFeedbackReplies||DeviceSettings.UsingDefaults)&&pending!=null)pending.Cancel();}}

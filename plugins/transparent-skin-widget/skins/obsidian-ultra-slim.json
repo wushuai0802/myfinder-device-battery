@@ -1,0 +1,116 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "obsidian-ultra-slim",
+  "name": "曜石极窄条",
+  "category": "compact",
+  "tag": "横向窄条 · DPI",
+  "author": "MyFinder",
+  "description": "适合停靠在显示器顶边或底边的超窄哑光曜石横向电量条，内置纤细进度条与只读 DPI / 传输标签。",
+  "canvas": {
+    "padding": 6,
+    "cornerRadius": 16,
+    "background": "#0D1017DF",
+    "backgroundEnd": "#141926E6",
+    "gradientAngle": 90,
+    "innerHighlightColor": "#FFFFFF2C",
+    "borderColor": "#FFFFFF24",
+    "borderWidth": 1.0,
+    "shadowOpacity": 42
+  },
+  "layout": {
+    "mode": "horizontal",
+    "itemWidth": 122,
+    "itemHeight": 34,
+    "gap": 8,
+    "maxDevices": 5,
+    "emptyText": "暂无在线外设"
+  },
+  "deviceTemplate": [
+    {
+      "type": "line",
+      "x": -4,
+      "y": 6,
+      "width": 1,
+      "height": 22,
+      "color": "#FFFFFF1E",
+      "visibleWhen": "notFirst"
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 6,
+      "y": 9,
+      "width": 16,
+      "height": 16,
+      "color": "auto"
+    },
+    {
+      "type": "text",
+      "x": 26,
+      "y": 3,
+      "width": 52,
+      "height": 14,
+      "text": "{shortName}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9.5,
+      "bold": true,
+      "align": "left",
+      "color": "#E2E8F0F2"
+    },
+    {
+      "type": "text",
+      "x": 78,
+      "y": 2,
+      "width": 40,
+      "height": 15,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "right",
+      "color": "#F8FAFCFF",
+      "colorStops": [
+        { "at": 15, "color": "#FCA5A5FF" }
+      ]
+    },
+    {
+      "type": "bar",
+      "x": 26,
+      "y": 21,
+      "width": 54,
+      "height": 5,
+      "cornerRadius": 2.5,
+      "trackColor": "#FFFFFF20",
+      "fill": "auto"
+    },
+    {
+      "type": "text",
+      "x": 82,
+      "y": 17,
+      "width": 36,
+      "height": 12,
+      "text": "{dpi}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 8.5,
+      "bold": true,
+      "align": "right",
+      "color": "#7DD3FCFF",
+      "visibleWhen": "hasDpi"
+    },
+    {
+      "type": "text",
+      "x": 82,
+      "y": 17,
+      "width": 36,
+      "height": 12,
+      "text": "{transportShort}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 8.5,
+      "bold": false,
+      "align": "right",
+      "color": "#94A3B8CC",
+      "visibleWhen": "noDpi"
+    }
+  ]
+}
