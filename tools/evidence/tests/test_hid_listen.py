@@ -208,3 +208,37 @@ class ListenTests(unittest.TestCase):
         for value in ("0", "-1", "30.1", "NaN", "inf"):
             with self.assertRaises(argparse.ArgumentTypeError):
                 listener.minutes(value)
+
+    def test_failed_device_open_leaves_no_empty_output_file(self):
+        target = listener.COLLECTIONS[0]
+        api = FakeHid([entry(target, b"vendor")])
+
+        def failing_open(_path):
+            raise OSError("open denied")
+
+        class FailingDevice(FakeDevice):
+            def open_path(self, path):
+                failing_open(path)
+
+        api.device = Mock(side_effect=lambda: FailingDevice(api))
+        with self.assertRaises(OSError):
+            self.run_fixture(api)
+        self.assertFalse(self.log.exists())
+        self.assertEqual(api.closed, [None])
+
+    def test_record_rejects_non_positive_or_non_finite_seconds_and_missing_private_path(self):
+        target = listener.COLLECTIONS[0]
+        api = FakeHid([entry(target, b"vendor")])
+        for bad in (0, -1, float("nan"), float("inf")):
+            with self.assertRaises(listener.ListenError):
+                self.run_fixture(api, seconds=bad)
+        self.assertEqual(listener.private_values([{"serial_number": "SN-1"}]), ["SN-1"])
+
+    def test_output_path_rejects_symlink_or_junction_components(self):
+        local = self.directory / "Local"
+        target_dir = self.directory / "real-target"
+        target_dir.mkdir()
+        link_dir = self.directory / "linked-dir"
+        with patch.object(listener, "_is_link_or_junction", side_effect=lambda p: p == link_dir):
+            with self.assertRaisesRegex(listener.ListenError, "符号链接"):
+                listener.output_path(link_dir / "frames.jsonl", local)

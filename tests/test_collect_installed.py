@@ -246,6 +246,42 @@ class CollectInstalledTests(unittest.TestCase):
         self.assertFalse((self.dest / "linked-dir").exists())
         self.assertEqual((outside / "secret.json").read_bytes(), b"outside")
 
+    def test_destination_link_is_rejected(self):
+        self.write("config.json", b"{}")
+        target_dir = self.root / "real-empty"
+        target_dir.mkdir()
+        linked_dest = self.root / "linked-dest"
+        with patch.object(collector, "_is_link", side_effect=lambda p: Path(p) == linked_dest), \
+                patch.object(collector.os.path, "lexists", side_effect=lambda p: True if Path(p) == linked_dest else os.path.lexists(p)):
+            with self.assertRaises(collector.CollectError) as ctx:
+                collector._validate_paths(self.source, linked_dest)
+        self.assertIn("must not be a link", str(ctx.exception))
+
+    def test_copy_files_rejects_toctou_mz_and_cleans_partial_target(self):
+        src = self.write("mutated.json", b"MZpayload")
+        self.dest.mkdir()
+        with self.assertRaises(collector.CollectError) as ctx:
+            collector._copy_files([(src, "mutated.json")], self.dest, max_bytes=1024)
+        self.assertIn("executable", str(ctx.exception))
+        self.assertFalse((self.dest / "mutated.json").exists())
+
+    def test_copy_files_cleans_partial_target_when_file_grows_over_limit(self):
+        src = self.write("growing.json", b"0123456789")
+        self.dest.mkdir()
+        with self.assertRaises(collector.CollectError) as ctx:
+            collector._copy_files([(src, "growing.json")], self.dest, max_bytes=4)
+        self.assertIn("grew beyond", str(ctx.exception))
+        self.assertFalse((self.dest / "growing.json").exists())
+
+    def test_copy_files_rejects_toctou_symlink_swap(self):
+        src = self.write("swap.json", b"{}")
+        self.dest.mkdir()
+        with patch.object(collector, "_is_link", return_value=True):
+            with self.assertRaises(collector.CollectError) as ctx:
+                collector._copy_files([(src, "swap.json")], self.dest, max_bytes=1024)
+        self.assertIn("became a link", str(ctx.exception))
+        self.assertFalse((self.dest / "swap.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

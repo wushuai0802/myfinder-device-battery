@@ -81,17 +81,19 @@ class FakeReceiver:
 
 class PollTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (J.hid, J.hidlist)
+        self._saved_hidlist = J.hidlist
         self.rx = FakeReceiver()
         self.entries = [ENTRY]
-        J.hid = types.SimpleNamespace(device=self.rx.device_class())
+        self._hid_patch = patch.object(J.hid, "device", self.rx.device_class())
+        self._hid_patch.start()
         J.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(self.entries))
         self.provider = J.JblProvider()
 
     def tearDown(self):
         self.entries = []
         self.provider.poll()            # stops the reader threads
-        J.hid, J.hidlist = self._saved
+        self._hid_patch.stop()
+        J.hidlist = self._saved_hidlist
 
     def seen(self, res):
         return [(r.key, r.name, r.level, r.charging, r.online, r.kind) for r in res]

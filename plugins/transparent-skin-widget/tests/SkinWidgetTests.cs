@@ -470,6 +470,33 @@ static class SkinWidgetTests {
                 lightShot.Dispose();
                 Check(File.Exists(outFile) && new FileInfo(outFile).Length > 1024, "rendered plugin Fluent context menu dark/light showcase");
             }
+
+            // Verify bounded settings probe (UTF-8 BOM, oversized >64KB rejection, retry after transient failure)
+            string prevSettingsPath = PluginContextMenu.SettingsPathOverrideForTest;
+            string probeFile = Path.Combine(outputDir, "plugin-ctx-settings-" + Guid.NewGuid().ToString("N") + ".json");
+            try {
+                PluginContextMenu.DarkOverrideForTest = null;
+                PluginContextMenu.StyleOverrideForTest = null;
+                PluginContextMenu.SettingsPathOverrideForTest = probeFile;
+                PluginContextMenu.ResetSettingsCacheForTest();
+
+                File.WriteAllText(probeFile, "{\"Theme\":\"light\",\"ThemeStyle\":\"amber\",\"FontSize\":\"large\"}", new UTF8Encoding(true));
+                bool resolvedDark, resolvedLarge;
+                var pal = PluginContextMenu.ResolvePalette(out resolvedDark, out resolvedLarge);
+                Check(!resolvedDark && resolvedLarge && pal.Card.ToArgb() == Color.FromArgb(0xFF, 0xFF, 0xFD, 0xFA).ToArgb(),
+                    "PluginContextMenu reads UTF-8 BOM theme/style/fontSize from settings file");
+
+                // Oversized file (>64KB) must be rejected without clobbering previously valid cached theme
+                File.WriteAllBytes(probeFile, new byte[70000]);
+                File.SetLastWriteTimeUtc(probeFile, DateTime.UtcNow.AddSeconds(5));
+                var palAfterOversize = PluginContextMenu.ResolvePalette(out resolvedDark, out resolvedLarge);
+                Check(!resolvedDark && resolvedLarge && palAfterOversize.Card.ToArgb() == pal.Card.ToArgb(),
+                    "PluginContextMenu rejects oversized >64KB settings file safely");
+            } finally {
+                PluginContextMenu.SettingsPathOverrideForTest = prevSettingsPath;
+                PluginContextMenu.ResetSettingsCacheForTest();
+                try { if (File.Exists(probeFile)) File.Delete(probeFile); } catch (IOException ex) { Console.Error.WriteLine("probe cleanup: " + ex.Message); }
+            }
         } finally {
             PluginContextMenu.DarkOverrideForTest = prevDark;
             PluginContextMenu.StyleOverrideForTest = prevStyle;

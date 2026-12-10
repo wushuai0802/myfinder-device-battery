@@ -157,16 +157,16 @@ def entry(pid, path, name, iface=0, page=0x0001):
 
 class PollTest(unittest.TestCase):
     def setUp(self):
-        self._saved = (R.hid, R.hidlist, R.time)
+        self._saved = (R.hid.device, R.hidlist, R.time)
         # no real waiting: the provider sleeps between a request and its reply
         R.time = types.SimpleNamespace(time=time.time, sleep=lambda s: None)
 
     def tearDown(self):
-        R.hid, R.hidlist, R.time = self._saved
+        R.hid.device, R.hidlist, R.time = self._saved
 
     def poll(self, entries, mice):
         bus = FakeBus(mice)
-        R.hid = types.SimpleNamespace(device=bus.device_class())
+        R.hid.device = bus.device_class()
         R.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return R.RazerProvider().poll()
 
@@ -306,7 +306,7 @@ class CableTest(PollTest):
 
     def poll_with(self, provider, entries, mice):
         bus = FakeBus(mice)
-        R.hid = types.SimpleNamespace(device=bus.device_class())
+        R.hid.device = bus.device_class()
         R.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
         return provider.poll()
 

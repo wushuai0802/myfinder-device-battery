@@ -230,7 +230,7 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
             max_stages=GWOLVES_MAX_STAGES, fixed_profile=GWOLVES_PROFILE,
         )
         return view, target if view["canSet"] else None
-    except Exception:
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
         return None, None
     finally:
         if dev is not None:

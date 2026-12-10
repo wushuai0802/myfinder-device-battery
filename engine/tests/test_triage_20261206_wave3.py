@@ -77,7 +77,7 @@ class Wave3LangtuT87UltraTests(unittest.TestCase):
 
         prov = aula_f87v2c.AulaF87V2CProvider()
         with patch.object(aula_f87v2c.hidlist, "enumerate", side_effect=lambda vid: [info] if vid == 0x0C45 else []), \
-                patch.object(aula_f87v2c.battery_hid, "hid", SimpleNamespace(device=lambda: fake)):
+                patch.object(aula_f87v2c.battery_hid.hid, "device", return_value=fake):
             statuses = prov.poll()
 
         self.assertEqual(len(statuses), 1)
@@ -92,7 +92,7 @@ class Wave3LangtuT87UltraTests(unittest.TestCase):
         bad_iface = self._t87_info(interface_number=2)
         prov = aula_f87v2c.AulaF87V2CProvider()
         with patch.object(aula_f87v2c.hidlist, "enumerate", side_effect=lambda vid: [bad_iface] if vid == 0x0C45 else []), \
-                patch.object(aula_f87v2c.battery_hid, "hid", SimpleNamespace(device=lambda: _FakeDev())):
+                patch.object(aula_f87v2c.battery_hid.hid, "device", return_value=_FakeDev()):
             self.assertEqual(prov.poll(), [])
 
         zero_reply = bytearray(32)
@@ -148,7 +148,7 @@ class Wave3Delux8KPassiveTests(unittest.TestCase):
                     bytes([0x03, model, 0x40, 0x01, 0x4E]),  # 78% real reading
                 ])
                 prov = fa6x_passive.Fa6xPassiveProvider()
-                with patch.object(fa6x_passive, "hid", SimpleNamespace(device=lambda: fake)), \
+                with patch.object(fa6x_passive.hid, "device", return_value=fake), \
                         patch.object(fa6x_passive.hidlist, "enumerate", return_value=self._delux_1963_inventory()):
                     statuses = prov.poll()
                 self.assertEqual(len(statuses), 1)
@@ -185,7 +185,7 @@ class Wave3Delux8KPassiveTests(unittest.TestCase):
         }
         fake = _FakeDev(reads=[bytes([0x03, 0x93, 0x40, 0x01, 61])])
         prov = fa6x_passive.Fa6xPassiveProvider()
-        with patch.object(fa6x_passive, "hid", SimpleNamespace(device=lambda: fake)), \
+        with patch.object(fa6x_passive.hid, "device", return_value=fake), \
                 patch.object(fa6x_passive.hidlist, "enumerate", return_value=[companion, state]):
             statuses = prov.poll()
         self.assertEqual(len(statuses), 1)
@@ -239,7 +239,7 @@ class Wave3Delux8KPassiveTests(unittest.TestCase):
                     self._inner.close()
 
         prov = fa6x_passive.Fa6xPassiveProvider()
-        with patch.object(fa6x_passive, "hid", SimpleNamespace(device=_RoutingFakeDev)), \
+        with patch.object(fa6x_passive.hid, "device", _RoutingFakeDev), \
                 patch.object(fa6x_passive.hidlist, "enumerate", return_value=[legacy_comp, legacy_state, *delux_inv]):
             statuses = prov.poll()
         levels = {st.physical_id: st.level for st in statuses}

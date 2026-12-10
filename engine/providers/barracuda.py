@@ -29,6 +29,7 @@ from typing import List, Optional, Tuple
 
 import hid
 
+import hid_guard
 from rate_gate import ReceiverRateGate
 from .base import DeviceStatus, Provider, hexdump
 
@@ -124,7 +125,7 @@ def is_candidate(info: dict) -> bool:
 
 class Session:
     def __init__(self, path: bytes, diag: List[str]):
-        self.dev = hid.device()
+        self.dev = hid_guard.open_device("barracuda", allowed_paths=(path,))
         self.dev.open_path(path)
         self.diag = diag
 

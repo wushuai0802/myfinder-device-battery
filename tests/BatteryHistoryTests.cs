@@ -45,6 +45,7 @@ static class BatteryHistoryTests {
             TestGamepadVibrationAndLowBatterySound(outDir);
             TestDailyHabitBatteryEstimate2195(outDir);
             TestApproximateLowThresholdAndChargingBolts(outDir);
+            TestBatteryNotifierLabelApproxAndBoundedTrack();
 
             Console.WriteLine("BatteryHistoryTests passed (" + checks + " checks).");
             return 0;
@@ -983,6 +984,34 @@ static class BatteryHistoryTests {
             for (int y = 0; y < 28; y++) for (int x = 0; x < 100; x++) if (bmpPlain.GetPixel(x, y) != bmpChg.GetPixel(x, y)) diffPx++;
             Check(diffPx > 20, "#2229: TWS inline taskbar pill renders visible charging bolt indicators when earbuds are charging");
         }
+    }
+
+    static void TestBatteryNotifierLabelApproxAndBoundedTrack() {
+        var t0 = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
+        var pref = new AudioBindings { LowBatteryNotifications = true, CriticalBatteryNotifications = true, ChargingNotifications = true, WarningThreshold = 20, CriticalThreshold = 10 };
+        var notifier = new BatteryNotifier(new LowBatteryPolicy());
+        Check(!notifier.IsMuted(null, pref, null, t0), "IsMuted tolerates null deviceKey");
+
+        var batchBlank = new BatteryAlertBatch();
+        var viewLow = new BatteryView { Name = "   ", Percent = 8, Fresh = true, Charging = false };
+        var sev = notifier.ObserveDevice("blank-dev", "blank-dev", "   ", viewLow, true, pref, null, t0, batchBlank);
+        Check(sev == BatteryAlertSeverity.Critical && batchBlank.CriticalMessages.Count == 1 && batchBlank.CriticalMessages[0].StartsWith("无线设备剩余"), "blank displayLabel falls back to 无线设备");
+        Check(batchBlank.LowBatteryLatchChanged, "critical latch change marks LowBatteryLatchChanged");
+
+        var batchApproxCharge = new BatteryAlertBatch();
+        var approxOff = new BatteryView { Name = "Rough Mouse", Percent = 67, Fresh = true, Approximate = true, Charging = false };
+        var approxOn = new BatteryView { Name = "Rough Mouse", Percent = 67, Fresh = true, Approximate = true, Charging = true };
+        notifier.ObserveDevice("approx-chg", "approx-chg", "Rough Mouse", approxOff, true, pref, null, t0, batchApproxCharge);
+        var chgSev = notifier.ObserveDevice("approx-chg", "approx-chg", "Rough Mouse", approxOn, true, pref, null, t0.AddSeconds(10), batchApproxCharge);
+        Check(chgSev == BatteryAlertSeverity.StartedCharging && batchApproxCharge.ChargingStartedMessages.Count == 1 && batchApproxCharge.ChargingStartedMessages[0].Contains("约67%"), "StartedCharging discloses approximate reading with 约 prefix");
+
+        // Bounded charging-state map survives >600 transient device IDs without unbounded growth.
+        for (int i = 0; i < 600; i++) {
+            notifier.ObserveDevice("ephemeral-" + i, "ephemeral-" + i, "Dev", new BatteryView { Name = "Dev", Percent = 80, Fresh = true, Charging = false }, true, pref, null, t0, null);
+        }
+        var field = typeof(BatteryNotifier).GetField("lastChargingState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+        var map = (System.Collections.IDictionary)field.GetValue(notifier);
+        Check(map.Count <= 512, "lastChargingState map stays bounded across ephemeral device churn: " + map.Count);
     }
 
     static BatteryHistoryPoint PtSeg(DateTime utc, int pct, bool chg, bool segStart) {

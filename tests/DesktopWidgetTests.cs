@@ -1031,9 +1031,31 @@ static class DesktopWidgetTests {
         Run("appearance surface opacity, theme lock and palette fidelity", AppearanceSurfaceOpacityAndThemeLock);
         Run("autostart WM_SETTINGCHANGE, theme notify, and cold-boot settle (#2484)", AutostartSettingChangeAndBackdropResample2484);
         Run("finite micro-animations and zero-idle expiry", MicroAnimationStateAndZeroIdle);
+        Run("LayeredSurface non-finite DPI, invalid size and dispose guards", LayeredSurfaceBoundaryGuards);
         Run("rendered widget showcase PNG", RenderWidgetShowcase);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
+    }
+
+    static void LayeredSurfaceBoundaryGuards() {
+        var nanSize = LayeredSurface.ComputePhysicalSize(new Size(120, 40), float.NaN);
+        var infSize = LayeredSurface.ComputePhysicalSize(new Size(120, 40), float.PositiveInfinity);
+        var negInfSize = LayeredSurface.ComputePhysicalSize(new Size(120, 40), float.NegativeInfinity);
+        Check(nanSize == new Size(120, 40) && infSize == new Size(120, 40) && negInfSize == new Size(120, 40),
+            "ComputePhysicalSize normalizes NaN/Infinity DPI scales safely to 1x instead of collapsing to 1x1");
+        using (var bmp = LayeredSurface.RenderToBitmap(new Size(80, 32), float.NaN, null)) {
+            Check(bmp.Width == 80 && bmp.Height == 32, "RenderToBitmap normalizes NaN dpiScale to 1x");
+        }
+        bool invalidRejected = false;
+        try { using (LayeredSurface.RenderToBitmap(new Size(0, 32), 1f, null)) { } }
+        catch (ArgumentOutOfRangeException) { invalidRejected = true; }
+        Check(invalidRejected, "RenderToBitmap rejects non-positive logicalSize");
+        var surface = new LayeredSurface();
+        Check(!surface.Commit(IntPtr.Zero, Point.Empty, new Size(80, 32), float.NaN, 255, null), "Commit fails cleanly on null HWND");
+        surface.Dispose();
+        surface.Dispose();
+        Check(!surface.Commit(IntPtr.Zero, Point.Empty, new Size(80, 32), 1f, 255, null) && !surface.LastCommitSucceeded && surface.PhysicalSize.IsEmpty,
+            "disposed LayeredSurface stays idempotent and clears PhysicalSize");
     }
 }

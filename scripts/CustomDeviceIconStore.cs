@@ -32,7 +32,13 @@ namespace AtkBatteryTray {
             try {
                 var sb = new System.Text.StringBuilder(512);
                 uint len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
-                if (len == 0 || len >= sb.Capacity) return false;
+                if (len == 0) return false;
+                if (len >= sb.Capacity) {
+                    if (len > 4096) return false;
+                    sb = new System.Text.StringBuilder((int)len + 1);
+                    len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
+                    if (len == 0 || len >= sb.Capacity) return false;
+                }
                 string finalPath = sb.ToString(0, (int)len);
                 if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return false;
                 if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal)) finalPath = finalPath.Substring(4);
@@ -42,6 +48,23 @@ namespace AtkBatteryTray {
                 SafeDiagnostic.Transition("custom_icon", "final_path_err:" + ex.GetType().Name);
                 return false;
             }
+        }
+
+        internal static bool HasReparsePointComponent(string path, bool skipLeaf = false) {
+            if (String.IsNullOrWhiteSpace(path)) return true;
+            string full;
+            try { full = Path.GetFullPath(path); }
+            catch (Exception) { return true; }
+            string start = skipLeaf ? Path.GetDirectoryName(full) : full;
+            for (string part = start; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part)) {
+                FileAttributes attrs;
+                try { attrs = File.GetAttributes(part); }
+                catch (FileNotFoundException) { continue; }
+                catch (DirectoryNotFoundException) { continue; }
+                catch (Exception) { return true; }
+                if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
+            }
+            return false;
         }
 
         sealed class CacheEntry {
@@ -58,6 +81,11 @@ namespace AtkBatteryTray {
         static readonly Dictionary<string, CacheEntry> Cache = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
         static long usageCounter;
         static long cacheRevision;
+
+        static CustomDeviceIconStore() {
+            AppDomain.CurrentDomain.ProcessExit += delegate { ClearCache(); };
+            AppDomain.CurrentDomain.DomainUnload += delegate { ClearCache(); };
+        }
 
         internal static long CacheRevision {
             get { lock (Gate) { return cacheRevision; } }
@@ -195,11 +223,23 @@ namespace AtkBatteryTray {
             Bitmap bmp = null;
             try {
                 if (!TryDecodeScaledBitmap(norm, out bmp, out error, true) || bmp == null) return false;
+                if (HasReparsePointComponent(dir)) {
+                    error = Localization.T("icon.err.read", "无法读取所选图标文件");
+                    return false;
+                }
                 Directory.CreateDirectory(dir);
                 string target = Path.Combine(dir, ComputeSafeIconFileName(deviceKey));
+                if (HasReparsePointComponent(target)) {
+                    error = Localization.T("icon.err.read", "无法读取所选图标文件");
+                    return false;
+                }
                 string temp = Path.Combine(dir, ".icon-" + Guid.NewGuid().ToString("N") + ".tmp");
                 try {
                     bmp.Save(temp, ImageFormat.Png);
+                    if (HasReparsePointComponent(target)) {
+                        error = Localization.T("icon.err.read", "无法读取所选图标文件");
+                        return false;
+                    }
                     AtkBattery.AtomicText.ReplaceFile(temp, target);
                 } finally {
                     try { if (File.Exists(temp)) File.Delete(temp); }
@@ -228,7 +268,10 @@ namespace AtkBatteryTray {
                 }
             }
             InvalidatePath(norm);
-            try { if (File.Exists(norm)) File.Delete(norm); }
+            try {
+                if (HasReparsePointComponent(norm)) return;
+                if (File.Exists(norm) && (File.GetAttributes(norm) & FileAttributes.Directory) == 0) File.Delete(norm);
+            }
             catch (Exception ex) { SafeDiagnostic.Transition("custom_icon", "managed_delete_err:" + ex.GetType().Name); }
         }
 
@@ -331,11 +374,13 @@ namespace AtkBatteryTray {
             long length = -1;
             bool exists = false;
             try {
-                var fi = new FileInfo(normPath);
-                if (fi.Exists && (fi.Attributes & FileAttributes.ReparsePoint) == 0) {
-                    exists = true;
-                    ticks = fi.LastWriteTimeUtc.Ticks;
-                    length = fi.Length;
+                if (!HasReparsePointComponent(normPath)) {
+                    var fi = new FileInfo(normPath);
+                    if (fi.Exists && (fi.Attributes & FileAttributes.ReparsePoint) == 0) {
+                        exists = true;
+                        ticks = fi.LastWriteTimeUtc.Ticks;
+                        length = fi.Length;
+                    }
                 }
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("custom_icon", "stat_err:" + ex.GetType().Name);
@@ -429,6 +474,10 @@ namespace AtkBatteryTray {
             error = null;
             try {
                 if (!IsLocalNonNetworkDrive(path)) {
+                    error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
+                    return false;
+                }
+                if (HasReparsePointComponent(path, allowCloudFileReparse)) {
                     error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
                     return false;
                 }
