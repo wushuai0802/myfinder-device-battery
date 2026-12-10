@@ -4385,7 +4385,7 @@ namespace AtkBatteryTray {
             }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.DockSide ?? "").Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
             }
             sb.Append(pref.SuggestDuplicateMerge).Append('|').Append(pref.ManualMergedPairs != null ? pref.ManualMergedPairs.Count : 0).Append('|').Append(pref.DismissedMergePromptKeys != null ? pref.DismissedMergePromptKeys.Count : 0).Append('|');
             if (pref.GamepadVibrationAlert != null) {
@@ -6859,7 +6859,29 @@ namespace AtkBatteryTray {
                     }
                 }
 
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.offset.title", "位置偏移微调"), "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调", CreateTaskbarOffsetStepper(tb.OffsetX), true, false, 300));
+                string[] tbDockSideKeys = { "right", "left" };
+                string curDockSide = TaskbarOverlaySettings.NormalizeDockSide(tb.DockSide);
+                int tbDockIdx = curDockSide == "left" ? 1 : 0;
+                var tbDockSideSeg = CreateSegmentedChoices(new[] {
+                    Localization.T("placement.taskbar.dock_side.right", "通知区左侧（默认）"),
+                    Localization.T("placement.taskbar.dock_side.left", "任务栏左侧（居中适用）")
+                }, tbDockIdx, delegate(int idx) {
+                    string nextSide = idx >= 0 && idx < tbDockSideKeys.Length ? tbDockSideKeys[idx] : "right";
+                    UpdatePreference(delegate(AudioBindings p) {
+                        p.TaskbarOverlay.DockSide = nextSide;
+                        p.TaskbarOverlay.OffsetX = 0;
+                    });
+                });
+                tbDockSideSeg.Name = "TaskbarDockSideSegments";
+                rows.Add(CreateSettingRow(
+                    Localization.T("placement.taskbar.dock_side.title", "水平停靠位置"),
+                    Localization.T("placement.taskbar.dock_side.desc", "默认紧贴通知区左侧；Windows 11 任务栏居中对齐时可切至任务栏左侧，避免右侧插件拥挤与图标重叠"),
+                    tbDockSideSeg, true));
+
+                string offsetDesc = curDockSide == "left"
+                    ? Localization.T("placement.taskbar.offset.desc_left", "默认紧贴任务栏左边缘（向右微调以避开小组件按钮），也可直接沿任务栏拖动微调")
+                    : Localization.T("placement.taskbar.offset.desc_right", "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调");
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.offset.title", "位置偏移微调"), offsetDesc, CreateTaskbarOffsetStepper(tb.OffsetX, curDockSide), true, false, 300));
 
                 bool tbReady = owner.TaskbarOverlayStatusCode == "ready" || owner.TaskbarOverlayStatusCode == "ready_avoided";
                 var statusTone = tbReady ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted;
@@ -7440,8 +7462,11 @@ namespace AtkBatteryTray {
             return card;
         }
 
-        Control CreateTaskbarOffsetStepper(int initialOffset) {
-            int current = Math.Max(-1200, Math.Min(0, initialOffset));
+        Control CreateTaskbarOffsetStepper(int initialOffset, string dockSide = "right") {
+            bool dockLeft = String.Equals(TaskbarOverlaySettings.NormalizeDockSide(dockSide), "left", StringComparison.Ordinal);
+            int minBound = dockLeft ? 0 : -1200;
+            int maxBound = dockLeft ? 1200 : 0;
+            int current = Math.Max(minBound, Math.Min(maxBound, initialOffset));
             int btnH = S(ControlCenterTokens.ButtonHeight);
             // One connected control: shared rounded frame with inner dividers (each segment paints its own slice of the frame).
             var frame = new Panel { Height = btnH, BackColor = palette.Card };
@@ -7450,16 +7475,20 @@ namespace AtkBatteryTray {
 
             Action syncUi = delegate {
                 if (valBtn != null) {
-                    valBtn.Text = current == 0 ? "0 px (默认)" : ("左移 " + Math.Abs(current) + " px");
+                    valBtn.Text = current == 0
+                        ? Localization.T("placement.taskbar.offset.default", "0 px (默认)")
+                        : (dockLeft
+                            ? Localization.Format("placement.taskbar.offset.right_shift", "右移 {0} px", Math.Abs(current))
+                            : Localization.Format("placement.taskbar.offset.left_shift", "左移 {0} px", Math.Abs(current)));
                     valBtn.AccessibleName = valBtn.Text;
                     valBtn.Invalidate();
                 }
-                if (leftBtn != null) { leftBtn.Enabled = current > -1200; leftBtn.Invalidate(); }
-                if (rightBtn != null) { rightBtn.Enabled = current < 0; rightBtn.Invalidate(); }
+                if (leftBtn != null) { leftBtn.Enabled = current > minBound; leftBtn.Invalidate(); }
+                if (rightBtn != null) { rightBtn.Enabled = current < maxBound; rightBtn.Invalidate(); }
                 if (resetBtn != null) { resetBtn.Enabled = current != 0; resetBtn.Invalidate(); }
             };
             Action<int> applyOffset = delegate(int next) {
-                int clamped = Math.Max(-1200, Math.Min(0, next));
+                int clamped = Math.Max(minBound, Math.Min(maxBound, next));
                 if (clamped == current) return;
                 current = clamped;
                 syncUi();
@@ -7467,14 +7496,14 @@ namespace AtkBatteryTray {
             };
 
             leftBtn = new ControlCenterButton("← 20px", palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale);
-            valBtn = new ControlCenterButton("0 px (默认)", palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale);
+            valBtn = new ControlCenterButton(Localization.T("placement.taskbar.offset.default", "0 px (默认)"), palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale);
             rightBtn = new ControlCenterButton("20px →", palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale);
-            resetBtn = new ControlCenterButton("重置", palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale);
+            resetBtn = new ControlCenterButton(Localization.T("placement.taskbar.offset.reset", "重置"), palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale);
             leftBtn.Click += delegate { applyOffset(current - 20); };
             rightBtn.Click += delegate { applyOffset(current + 20); };
             resetBtn.Click += delegate { applyOffset(0); };
             valBtn.MakeStatic();
-            leftBtn.Width = S(74); valBtn.Width = S(100); rightBtn.Width = S(74); resetBtn.Width = S(48);
+            leftBtn.Width = S(74); valBtn.Width = S(108); rightBtn.Width = S(74); resetBtn.Width = S(52);
             foreach (var seg in new[] { leftBtn, valBtn, rightBtn }) { seg.Height = btnH; seg.FrameOwner = frame; }
             rightBtn.SegmentLast = true;
             leftBtn.Location = new Point(0, 0);

@@ -1587,6 +1587,7 @@ namespace AtkBatteryTray {
                 startupSettleTimer.Stop();
                 if (disposed || IsDisposed) return;
                 if (Visible && !dragging) {
+                    Style.InvalidateTheme();
                     InvalidateBackdrop();
                     RefreshFromSettingsOrData(true);
                 }
@@ -2428,6 +2429,7 @@ namespace AtkBatteryTray {
                 return;
             }
             if (m.Msg == 0x007E || m.Msg == WM_SETTINGCHANGE || m.Msg == 0x02E0 || m.Msg == 0x0218 || m.Msg == BackdropColorSampler.WmDwmColorizationColorChanged || m.Msg == BackdropColorSampler.WmThemeChanged) {
+                Style.InvalidateTheme();
                 InvalidateBackdrop();
                 ScheduleBackdropResample();
                 if (m.Msg == 0x02E0) {
@@ -2737,6 +2739,7 @@ namespace AtkBatteryTray {
             var form = active;
             if (!disposed && form != null && !form.IsDisposed && !form.Disposing) {
                 try {
+                    Style.InvalidateTheme();
                     form.InvalidateBackdrop();
                     form.RefreshFromSettingsOrData(true);
                 }
