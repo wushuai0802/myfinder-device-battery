@@ -2,7 +2,9 @@
 import copy
 import datetime as dt
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -264,6 +266,61 @@ class MainTests(unittest.TestCase):
             stdout = self.invoke(folder, [issue(1, pull_request={})], repo="synthetic/repository")
             self.assertEqual(json.loads((Path(folder) / "id-ranking.json").read_text(encoding="utf-8"))["rows"], [])
             stdout.assert_called_once_with(f"ranking: 0 issues, 0 ids, 0 listed -> {folder}")
+
+    def test_malformed_issues_and_markdown_html_bidi_escaping(self):
+        rows = ranking.rank([
+            None,
+            "not-a-dict",
+            {"body": '未取得电量的设备\n9999:0001 "NoNumber" FF01:0001'},
+            {"number": True, "body": '未取得电量的设备\n9999:0001 "BoolNum" FF01:0001'},
+            {"number": "9", "body": '未取得电量的设备\n9999:0001 "StrNum" FF01:0001'},
+            {"number": -3, "body": '未取得电量的设备\n9999:0001 "NegNum" FF01:0001'},
+            issue(8, '9999:0001 "Good" FF01:0001'),
+        ], {})
+        self.assertEqual(rows, [row("9999:0001", [8], ["Good"], ["FF01:0001"])])
+
+        md = ranking.render_md(
+            [row("1234:0001|<b>", [1], ["A\\|`<img\u202e>\x07"])],
+            "2026-12-10T00:00:00Z\nINJECT", 1, 1)
+        self.assertIn("1234:0001\\|&lt;b&gt;", md)
+        self.assertIn("A\\\\\\|\\`&lt;img&gt;", md)
+        self.assertNotIn("\u202e", md)
+        self.assertNotIn("\x07", md)
+        self.assertIn("生成时间（UTC）：2026-12-10T00:00:00Z INJECT", md)
+        self.assertEqual(ranking._md_cell(None), "")
+
+        with self.assertRaises(ValueError):
+            ranking.render_md(rows, "UTC", 1, True)
+        with self.assertRaises(ValueError):
+            ranking.merge_counts({}, rows, True)
+
+    def test_main_rejects_invalid_repo_negative_min_and_oversized_counts(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for bad_args in (
+                ["--dir", folder, "--repo", "../evil"],
+                ["--dir", folder, "--repo", "owner/.."],
+                ["--dir", folder, "--min", "-1"],
+            ):
+                with self.subTest(bad_args=bad_args), \
+                        patch.object(ranking, "gh", side_effect=AssertionError("should not call gh")), \
+                        patch("sys.stderr", new_callable=io.StringIO):
+                    with self.assertRaises(SystemExit) as ctx:
+                        ranking.main(bad_args)
+                    self.assertNotEqual(ctx.exception.code, 0)
+
+            counts_path = Path(folder) / "id-counts.json"
+            counts_path.write_text('{"1234:0001": {"issues": [1], "flagged": false, "name": "Old", "x": NaN}}',
+                                   encoding="utf-8")
+            self.invoke(folder, [issue(2, '1234:0001 "Mouse" FF01:0001')], "--seed-counts")
+            self.assertEqual(json.loads(counts_path.read_text(encoding="utf-8")), {
+                "1234:0001": {"issues": [2], "flagged": False, "name": "Mouse"}
+            })
+
+            counts_path.write_text("{}", encoding="utf-8")
+            with patch.object(ranking, "MAX_COUNTS_BYTES", 1):
+                with self.assertRaises(ValueError):
+                    self.invoke(folder, [issue(2, '1234:0001 "Mouse" FF01:0001')], "--seed-counts")
+            self.assertEqual(counts_path.read_text(encoding="utf-8"), "{}")
 
 
 if __name__ == "__main__":
