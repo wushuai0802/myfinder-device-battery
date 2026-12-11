@@ -70,7 +70,7 @@ namespace AtkBattery {
 
         internal static Dictionary<string,object> CloneEntry(Dictionary<string,object> entry){
             var copy=new Dictionary<string,object>(StringComparer.Ordinal);
-            foreach(var pair in entry)copy[pair.Key]=CloneValue(pair.Value);
+            if(entry!=null)foreach(var pair in entry)copy[pair.Key]=CloneValue(pair.Value);
             return copy;
         }
 
@@ -158,8 +158,9 @@ namespace AtkBattery {
         }
 
         internal static void WriteString(StringBuilder builder,string value){
+            if(builder==null)return;
             builder.Append('"');
-            foreach(char c in value){
+            if(value!=null)foreach(char c in value){
                 switch(c){
                     case '"':builder.Append("\\\"");break;
                     case '\\':builder.Append("\\\\");break;
@@ -317,8 +318,25 @@ namespace AtkBattery {
 
         internal void Reload(){Load();}
 
+        internal static bool HasReparsePointInPath(string target){
+            if(String.IsNullOrWhiteSpace(target))return false;
+            string full;
+            try{full=Path.GetFullPath(target);}
+            catch(Exception ex){SafeDiagnostic.Transition("family_memory","path_norm:"+ex.GetType().Name);return true;}
+            for(string part=full;!String.IsNullOrEmpty(part);part=Path.GetDirectoryName(part)){
+                try{
+                    FileAttributes attrs=File.GetAttributes(part);
+                    if((attrs&FileAttributes.ReparsePoint)!=0)return true;
+                }catch(FileNotFoundException){continue;}
+                catch(DirectoryNotFoundException){continue;}
+                catch(Exception ex){SafeDiagnostic.Transition("family_memory","path_attrs:"+ex.GetType().Name);return true;}
+            }
+            return false;
+        }
+
         static bool IsReparseOrDirectory(string target){
             if(String.IsNullOrWhiteSpace(target))return false;
+            if(HasReparsePointInPath(target))return true;
             try{
                 FileAttributes attrs=File.GetAttributes(target);
                 return (attrs&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0;
@@ -327,6 +345,7 @@ namespace AtkBattery {
         }
 
         static byte[] ReadBoundedBytes(string target,int maxBytes){
+            if(IsReparseOrDirectory(target))throw new InvalidDataException("family_memory_reparse");
             var info=new FileInfo(target);
             if((info.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)throw new InvalidDataException("family_memory_reparse");
             if(info.Length<=0||info.Length>maxBytes)throw new InvalidDataException("family_memory_oversize");
@@ -389,12 +408,12 @@ namespace AtkBattery {
             string backup=path+".corrupt";
             try{
                 if(!File.Exists(path)||File.Exists(backup))return;
-                var info=new FileInfo(path);
-                if((info.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0||info.Length>FamilyMemoryJson.MaxCorruptBackupBytes){
+                if(HasReparsePointInPath(path)||IsReparseOrDirectory(backup)){
                     SafeDiagnostic.Transition("family_memory","skip_corrupt_backup");
                     return;
                 }
-                if(IsReparseOrDirectory(backup)){
+                var info=new FileInfo(path);
+                if((info.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0||info.Length>FamilyMemoryJson.MaxCorruptBackupBytes){
                     SafeDiagnostic.Transition("family_memory","skip_corrupt_backup");
                     return;
                 }
@@ -521,8 +540,11 @@ namespace AtkBattery {
             string fullPath=Path.GetFullPath(path);
             if(IsReparseOrDirectory(fullPath))throw new InvalidDataException("family_memory_reparse");
             string directory=Path.GetDirectoryName(fullPath);
+            string stagingDir=!String.IsNullOrEmpty(directory)?directory:Path.GetPathRoot(fullPath);
+            if(String.IsNullOrEmpty(stagingDir))throw new InvalidDataException("family_memory_storage");
             if(!String.IsNullOrEmpty(directory))Directory.CreateDirectory(directory);
-            string temporary=Path.Combine(directory??"", ".family-memory-"+Guid.NewGuid().ToString("N")+".tmp");
+            if(IsReparseOrDirectory(fullPath)||HasReparsePointInPath(stagingDir))throw new InvalidDataException("family_memory_reparse");
+            string temporary=Path.Combine(stagingDir,".family-memory-"+Guid.NewGuid().ToString("N")+".tmp");
             try{
                 using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                     stream.Write(bytes,0,bytes.Length);
@@ -531,7 +553,7 @@ namespace AtkBattery {
                 if(IsReparseOrDirectory(fullPath))throw new InvalidDataException("family_memory_reparse");
                 AtomicText.ReplaceFile(temporary,fullPath);
             }finally{
-                try{if(File.Exists(temporary))File.Delete(temporary);}catch(IOException ex){SafeDiagnostic.Transition("family_memory","cleanup:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("family_memory","cleanup:"+ex.GetType().Name);}
+                try{if(!HasReparsePointInPath(temporary)&&File.Exists(temporary))File.Delete(temporary);}catch(IOException ex){SafeDiagnostic.Transition("family_memory","cleanup:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("family_memory","cleanup:"+ex.GetType().Name);}
             }
         }
     }
