@@ -21,14 +21,17 @@ namespace AtkBatteryTray {
         [ThreadStatic] static Dictionary<string,RectangleF> textInk;
         internal static Action<InteractionRegion> Observer=null;
         internal static bool Measuring {get{return measuring;}}
-        internal static void Include(RectangleF rect){if(measuring&&!rect.IsEmpty)measured=measured.IsEmpty?rect:RectangleF.Union(measured,rect);}
+        static bool IsFinite(float v){return !Single.IsNaN(v)&&!Single.IsInfinity(v);}
+        static bool IsFiniteRect(RectangleF r){return IsFinite(r.X)&&IsFinite(r.Y)&&IsFinite(r.Width)&&IsFinite(r.Height)&&IsFinite(r.Right)&&IsFinite(r.Bottom);}
+        internal static void Include(RectangleF rect){if(measuring&&!rect.IsEmpty&&IsFiniteRect(rect))measured=measured.IsEmpty?rect:RectangleF.Union(measured,rect);}
         internal static RectangleF LabelBounds(Graphics g,string text,RectangleF rect,float size,bool bold,StringAlignment alignment,StringTrimming trimming,bool wrap=false){
-            if(String.IsNullOrEmpty(text)||rect.Width<=0||rect.Height<=0)return RectangleF.Empty;
+            if(g==null||String.IsNullOrEmpty(text)||!IsFiniteRect(rect)||!IsFinite(size)||size<=0f||rect.Width<=0f||rect.Height<=0f)return RectangleF.Empty;
             rect=VisualDesign.SnapTextRect(rect);size=VisualDesign.SnapFontSize(size);
+            if(rect.IsEmpty||!IsFiniteRect(rect)||!IsFinite(size)||size<=0f)return RectangleF.Empty;
             string family="Segoe UI";foreach(char c in text)if(c>=0x2e80&&c<=0x9fff){family="Microsoft YaHei UI";break;}
             float sx,sy,px,py;
             using(var matrix=g.Transform){var m=matrix.Elements;sx=Math.Abs(m[0]);sy=Math.Abs(m[3]);px=rect.X*sx+m[4];py=rect.Y*sy+m[5];}
-            if(sx<=0||sy<=0)return RectangleF.Empty;px-=(float)Math.Floor(px);py-=(float)Math.Floor(py);
+            if(!IsFinite(sx)||!IsFinite(sy)||!IsFinite(px)||!IsFinite(py)||sx<=0f||sy<=0f)return RectangleF.Empty;px-=(float)Math.Floor(px);py-=(float)Math.Floor(py);
             var hint=g.TextRenderingHint==System.Drawing.Text.TextRenderingHint.SystemDefault?System.Drawing.Text.TextRenderingHint.AntiAliasGridFit:g.TextRenderingHint;
             string key=String.Join("|",new[]{family,size.ToString(CultureInfo.InvariantCulture),bold.ToString(),rect.Width.ToString(CultureInfo.InvariantCulture),rect.Height.ToString(CultureInfo.InvariantCulture),alignment.ToString(),trimming.ToString(),wrap.ToString(),sx.ToString(CultureInfo.InvariantCulture),sy.ToString(CultureInfo.InvariantCulture),px.ToString(CultureInfo.InvariantCulture),py.ToString(CultureInfo.InvariantCulture),hint.ToString(),text});
             if(textInk==null)textInk=new Dictionary<string,RectangleF>();RectangleF result;
@@ -36,7 +39,10 @@ namespace AtkBatteryTray {
             // GDI+ grid fitting changes actual glyph ink and its baseline relative
             // to AddString/MeasureCharacterRanges. Measure the very same raster
             // drawing, at its monitor scale and subpixel origin, once per label.
-            const int border=4;int width=(int)Math.Ceiling(rect.Width*sx)+2*border+1,height=(int)Math.Ceiling(rect.Height*sy)+2*border+1;
+            const int border=4;
+            double rawWidth=Math.Ceiling((double)rect.Width*sx)+2*border+1,rawHeight=Math.Ceiling((double)rect.Height*sy)+2*border+1;
+            if(Double.IsNaN(rawWidth)||Double.IsInfinity(rawWidth)||Double.IsNaN(rawHeight)||Double.IsInfinity(rawHeight)||rawWidth<1||rawHeight<1||rawWidth>8192||rawHeight>8192)return RectangleF.Empty;
+            int width=(int)rawWidth,height=(int)rawHeight;
             using(var image=new Bitmap(width,height,PixelFormat.Format32bppPArgb))
             using(var font=new Font(family,size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
             using(var format=new StringFormat {Alignment=alignment,LineAlignment=StringAlignment.Center,Trimming=trimming,FormatFlags=wrap?0:StringFormatFlags.NoWrap}){
@@ -71,13 +77,15 @@ namespace AtkBatteryTray {
             return new RectangleF(rect.X+b.X*rect.Width/20,rect.Y+b.Y*rect.Height/20,b.Width*rect.Width/20,b.Height*rect.Height/20);
         }
         internal static float Radius(RectangleF bounds,RectangleF card){
+            if(!IsFiniteRect(bounds)||!IsFiniteRect(card))return 0f;
             float gap=Math.Min(Math.Min(bounds.Left-card.Left,card.Right-bounds.Right),Math.Min(bounds.Top-card.Top,card.Bottom-bounds.Bottom));
             return bounds.Height>=card.Height/2?Math.Max(0,VisualDesign.PanelRadius-gap):8;
         }
         internal static bool InsideRoundedCard(RectangleF bounds,float radius,RectangleF card){
+            if(!IsFiniteRect(bounds)||!IsFiniteRect(card)||!IsFinite(radius)||bounds.Width<0f||bounds.Height<0f||card.Width<16f||card.Height<16f)return false;
             var safe=card;safe.Inflate(-8,-8);
             if(bounds.Left<safe.Left-.001f||bounds.Top<safe.Top-.001f||bounds.Right>safe.Right+.001f||bounds.Bottom>safe.Bottom+.001f)return false;
-            float outer=Math.Max(0,VisualDesign.PanelRadius-8),inner=Math.Min(radius,Math.Min(bounds.Width,bounds.Height)/2);
+            float outer=Math.Max(0,VisualDesign.PanelRadius-8),inner=Math.Max(0f,Math.Min(radius,Math.Min(bounds.Width,bounds.Height)/2));
             for(int corner=0;corner<4;corner++)for(int step=0;step<=24;step++){
                 double angle=(180+corner*90+step*90.0/24)*Math.PI/180;
                 float cx=corner==0||corner==3?bounds.Left+inner:bounds.Right-inner,cy=corner<2?bounds.Top+inner:bounds.Bottom-inner;
@@ -88,6 +96,7 @@ namespace AtkBatteryTray {
             return true;
         }
         internal static InteractionRegion Create(RectangleF content,RectangleF card,RectangleF limit,int id){
+            if(!IsFiniteRect(content)||!IsFiniteRect(card)||!IsFiniteRect(limit))throw new InvalidOperationException("Interaction content has non-finite bounds: "+id);
             var safe=card;safe.Inflate(-8,-8);safe=RectangleF.Intersect(safe,limit);
             if(content.Width>safe.Width+.01f||content.Height>safe.Height+.01f)throw new InvalidOperationException("Interaction content does not fit its card: "+id+" content="+content+" safe="+safe);
             float dx=Math.Max(safe.Left-content.Left,Math.Min(0,safe.Right-content.Right)),dy=Math.Max(safe.Top-content.Top,Math.Min(0,safe.Bottom-content.Bottom));
@@ -101,14 +110,16 @@ namespace AtkBatteryTray {
             return new InteractionRegion {Content=content,Bounds=bounds,Card=card,Limit=limit,Padding=padding,Radius=Radius(bounds,card),Id=id};
         }
         internal static InteractionRegion Paint(Graphics g,RectangleF card,RectangleF limit,int id,PanelFeedback feedback,bool dark,bool selected,Action draw,bool pointerFill=true,float pressOffset=0,float focusWidth=1,RectangleF? focusRect=null,RectangleF? viewport=null){
+            if(g==null||draw==null||!IsFiniteRect(card)||!IsFiniteRect(limit))return null;
+            if(viewport.HasValue&&!IsFiniteRect(viewport.Value))return null;
             var visible=viewport.HasValue?RectangleF.Intersect(limit,viewport.Value):limit;
-            if(visible.Width<=0||visible.Height<=0||!g.IsVisible(visible))return null;
+            if(!IsFiniteRect(visible)||visible.Width<=0||visible.Height<=0||!g.IsVisible(visible))return null;
             var previous=measured;bool wasMeasuring=measuring;var state=g.Save();RectangleF content;
             try{measuring=true;measured=RectangleF.Empty;g.SetClip(RectangleF.Empty);draw();content=measured;}
             finally{g.Restore(state);measured=previous;measuring=wasMeasuring;}
             if(content.IsEmpty){draw();return null;}
             var original=content;
-            if(feedback!=null&&feedback.PressedAction==id)content.Offset(0,pressOffset);
+            if(feedback!=null&&feedback.PressedAction==id&&IsFinite(pressOffset))content.Offset(0,pressOffset);
             var region=Create(content,card,limit,id);
             region.Enabled=feedback!=null&&id>=0;
             if(Observer!=null){
@@ -121,7 +132,8 @@ namespace AtkBatteryTray {
                 // Light palettes use the accent for the selected fill too. Leave
                 // a 1px card-colored gutter INSIDE the accent ring so keyboard
                 // focus remains visible without extending the feedback bounds.
-                var r=region.Bounds;using(var path=VisualDesign.RoundRect(r.X+1,r.Y+1,r.Width-2,r.Height-2,Math.Max(0,region.Radius-1)))using(var pen=new Pen(palette.Card,2))g.DrawPath(pen,path);
+                var r=region.Bounds;
+                if(r.Width>2f&&r.Height>2f)using(var path=VisualDesign.RoundRect(r.X+1,r.Y+1,r.Width-2,r.Height-2,Math.Max(0,region.Radius-1)))using(var pen=new Pen(palette.Card,2))g.DrawPath(pen,path);
             }
             CompactRenderer.Highlight(g,region.Bounds,id,new PanelFeedback {HoverAction=!pointerFill||selected&&!VisualDesign.HighContrast?-1:value.HoverAction,PressedAction=!pointerFill||selected&&!VisualDesign.HighContrast?-1:value.PressedAction,KeyboardFocus=value.KeyboardFocus},dark,region.Radius,focusWidth,focusRect);
             state=g.Save();try{g.TranslateTransform(region.Content.X-original.X,region.Content.Y-original.Y);draw();}finally{g.Restore(state);}
