@@ -344,15 +344,19 @@ namespace AtkBatteryTray {
             }
         }
 
+        static bool WithinTtl(DateTime now, DateTime checkedUtc, TimeSpan ttl) {
+            return now >= checkedUtc && (now - checkedUtc) < ttl;
+        }
+
         static Bitmap GetOrLoadLocked(string normPath) {
             DateTime now = DateTime.UtcNow;
             CacheEntry existing;
             if (Cache.TryGetValue(normPath, out existing) && existing != null) {
                 existing.LastUsedSeq = ++usageCounter;
-                if (!existing.Failed && existing.ScaledBitmap != null && (now - existing.CheckedUtc) < StatRefreshTtl) {
+                if (!existing.Failed && existing.ScaledBitmap != null && WithinTtl(now, existing.CheckedUtc, StatRefreshTtl)) {
                     return existing.ScaledBitmap;
                 }
-                if (existing.Failed && (now - existing.CheckedUtc) < NegativeCacheTtl) {
+                if (existing.Failed && WithinTtl(now, existing.CheckedUtc, NegativeCacheTtl)) {
                     return null;
                 }
             }
@@ -404,7 +408,7 @@ namespace AtkBatteryTray {
                     existing.CheckedUtc = now;
                     return existing.ScaledBitmap;
                 }
-                if (existing.Failed && existing.LastWriteTicks == ticks && existing.FileLength == length && (now - existing.CheckedUtc) < NegativeCacheTtl) {
+                if (existing.Failed && existing.LastWriteTicks == ticks && existing.FileLength == length && WithinTtl(now, existing.CheckedUtc, NegativeCacheTtl)) {
                     return null;
                 }
                 if (existing.ScaledBitmap != null) {
@@ -504,8 +508,17 @@ namespace AtkBatteryTray {
                 }
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (var ms = new MemoryStream((int)Math.Min(Math.Max(fi.Length, 4096), MaxFileBytes))) {
-                    if (allowCloudFileReparse && (fi.Attributes & FileAttributes.ReparsePoint) != 0 && !IsOpenedHandleLocalNonNetwork(fs.SafeFileHandle)) {
+                    // Always validate the opened handle itself to close pre-open symlink/network TOCTOU windows.
+                    if (!IsOpenedHandleLocalNonNetwork(fs.SafeFileHandle)) {
                         error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
+                        return false;
+                    }
+                    if (fs.Length <= 0) {
+                        error = Localization.T("icon.err.empty", "图标文件为空或已损坏");
+                        return false;
+                    }
+                    if (fs.Length > MaxFileBytes) {
+                        error = Localization.T("icon.err.too_large", "图标文件过大（上限 2 MB）");
                         return false;
                     }
                     byte[] buf = new byte[8192];
