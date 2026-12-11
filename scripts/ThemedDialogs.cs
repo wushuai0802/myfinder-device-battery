@@ -24,11 +24,11 @@ namespace AtkBatteryTray {
             finally{helper.DestroyHandle();}
         }
         internal static void EnsureShown(Form form){
-            if(form.IsDisposed||form.Disposing||!form.IsHandleCreated)return;
+            if(form==null||form.IsDisposed||form.Disposing||!form.IsHandleCreated)return;
             if(!IsWindowVisible(form.Handle)){ShowWindow(form.Handle,ShowNormal);form.Activate();}
         }
         internal static void RestoreAndActivate(Form form){
-            if(form.IsDisposed||form.Disposing)return;
+            if(form==null||form.IsDisposed||form.Disposing)return;
             if(!form.Visible)form.Show();
             if(IsIconic(form.Handle))ShowWindow(form.Handle,Restore);
             EnsureShown(form);form.Activate();
@@ -104,7 +104,7 @@ namespace AtkBatteryTray {
             Apply(window,theme,theme==null?Color.Empty:theme.Card);
         }
         internal static void Apply(IntPtr window,DialogTheme theme,Color captionColor){
-            if(VisualDesign.HighContrast||theme.HighContrast)return;
+            if(theme==null||VisualDesign.HighContrast||theme.HighContrast)return;
             try{
                 var version=new NativeVersion {Size=(uint)Marshal.SizeOf(typeof(NativeVersion)),ServicePack=String.Empty};
                 bool windows11=RtlGetVersion(ref version)==0&&version.Major>=10&&version.Build>=22000;
@@ -115,7 +115,7 @@ namespace AtkBatteryTray {
             Apply(theme,windows11,set,theme==null?Color.Empty:theme.Card);
         }
         internal static void Apply(DialogTheme theme,bool windows11,Func<int,int,int> set,Color captionColor){
-            if(VisualDesign.HighContrast||theme.HighContrast)return;
+            if(theme==null||set==null||VisualDesign.HighContrast||theme.HighContrast)return;
             int dark=theme.Dark?1:0;if(set(20,dark)!=0)set(19,dark);
             Color cap=captionColor.IsEmpty?theme.Card:captionColor;
             if(windows11){set(33,2);set(35,ColorTranslator.ToWin32(cap));set(36,ColorTranslator.ToWin32(theme.Foreground));}
@@ -143,7 +143,7 @@ namespace AtkBatteryTray {
                 updating=true;try{Update(input);}finally{updating=false;}
             };
             // ScrollBars recreates the EDIT handle. Wait until its creation has fully returned.
-            input.HandleCreated+=delegate{ready=false;input.BeginInvoke((MethodInvoker)delegate{if(input.IsDisposed||!input.IsHandleCreated)return;ready=true;update(input,EventArgs.Empty);});};
+            input.HandleCreated+=delegate{ready=false;input.BeginInvoke((MethodInvoker)delegate{if(input.IsDisposed||input.Disposing||!input.IsHandleCreated)return;ready=true;update(input,EventArgs.Empty);});};
             input.HandleDestroyed+=delegate{ready=false;};input.TextChanged+=update;input.ClientSizeChanged+=update;input.FontChanged+=update;
             update(input,EventArgs.Empty);
         }
@@ -357,7 +357,7 @@ namespace AtkBatteryTray {
         protected override void OnLayout(LayoutEventArgs e){base.OnLayout(e);LayoutClientArea();}
         protected override void OnClientSizeChanged(EventArgs e){base.OnClientSizeChanged(e);LayoutClientArea();}
         protected override void OnLocationChanged(EventArgs e){
-            base.OnLocationChanged(e);if(loaded&&!fitting&&WorkingAreaProvider(this)!=lastWorkArea)FitToWorkingArea(true);
+            base.OnLocationChanged(e);if(loaded&&!fitting&&!movingOrSizing&&WorkingAreaProvider(this)!=lastWorkArea)FitToWorkingArea(true);
         }
         protected override void ScaleControl(SizeF factor,BoundsSpecified specified){
             bool wasScaling=scaling;scaling=true;
@@ -626,7 +626,7 @@ namespace AtkBatteryTray {
         protected override bool ProcessDialogKey(Keys keyData){
             Keys key=keyData&Keys.KeyCode;
             int step=key==Keys.Left?-1:key==Keys.Right?1:key==Keys.Up?-columns:key==Keys.Down?columns:0;
-            if((keyData&Keys.Modifiers)==Keys.None&&step!=0&&Enabled&&options.Count>0){SelectedIndex=(selectedIndex+step+options.Count)%options.Count;return true;}
+            if((keyData&Keys.Modifiers)==Keys.None&&step!=0&&Enabled&&options.Count>0){SelectedIndex=((selectedIndex+step)%options.Count+options.Count)%options.Count;return true;}
             return base.ProcessDialogKey(keyData);
         }
         protected override void OnMouseMove(MouseEventArgs e){hovered=Enabled?HitTest(e.Location):-1;Invalidate();base.OnMouseMove(e);}
@@ -748,7 +748,7 @@ namespace AtkBatteryTray {
             }finally{updating=false;}
         }
         // ScrollBars recreates RichEdit's handle; wait for creation and initial layout.
-        protected override void OnHandleCreated(EventArgs e){ready=false;base.OnHandleCreated(e);FormatLines();BeginInvoke((MethodInvoker)delegate{if(!IsDisposed&&IsHandleCreated){ready=true;UpdateViewport();}});}
+        protected override void OnHandleCreated(EventArgs e){ready=false;base.OnHandleCreated(e);FormatLines();BeginInvoke((MethodInvoker)delegate{if(!IsDisposed&&!Disposing&&IsHandleCreated){ready=true;UpdateViewport();}});}
         protected override void OnHandleDestroyed(EventArgs e){ready=false;base.OnHandleDestroyed(e);}
         protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);UpdateViewport();}
         protected override void OnFontChanged(EventArgs e){base.OnFontChanged(e);FormatLines();UpdateViewport();}

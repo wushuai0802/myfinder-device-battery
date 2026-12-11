@@ -1257,6 +1257,34 @@ static class Host {
         }
         Check(true,"double Dispose and post-dispose appearance/show calls stay safe");
     }
+    static void ThemedDialogSafetyGuards(){
+        // 1. ThemedTitleBar.Apply safely no-ops on null theme or null setter
+        int calls=0;
+        ThemedTitleBar.Apply(IntPtr.Zero,null);
+        ThemedTitleBar.Apply(IntPtr.Zero,null,Color.Black);
+        ThemedTitleBar.Apply(null,true,delegate(int a,int v){calls++;return 0;});
+        ThemedTitleBar.Apply(new DialogTheme(true),true,null,Color.Black);
+        Check(calls==0,"ThemedTitleBar.Apply no-ops cleanly on null theme or setter");
+
+        // 2. DialogVisibility handles null forms safely
+        DialogVisibility.EnsureShown(null);
+        DialogVisibility.RestoreAndActivate(null);
+
+        // 3. ThemedSegments ProcessDialogKey wraps Keys.Up safely when options.Count < columns (3 options, 4 columns)
+        using(var segments=new ThemedSegments(new DialogTheme(true))){
+            segments.Width=600;
+            segments.AddOption("A","选项A","a");
+            segments.AddOption("B","选项B","b");
+            segments.AddOption("C","选项C","c");
+            segments.PerformLayout();
+            segments.SelectedIndex=0;
+            var processKey=typeof(ThemedSegments).GetMethod("ProcessDialogKey",Members);
+            bool handled=(bool)processKey.Invoke(segments,new object[]{Keys.Up});
+            Check(handled&&segments.SelectedIndex==2,"ThemedSegments Keys.Up with 3 options and 4 columns wraps to valid index 2 without negative modulo crash");
+            handled=(bool)processKey.Invoke(segments,new object[]{Keys.Down});
+            Check(handled&&segments.SelectedIndex==0,"ThemedSegments Keys.Down wraps back to index 0");
+        }
+    }
     [STAThread] static int Main(string[] args){
         // Install both handlers before initialization, including --render. Exiting here
         // prevents WinForms/Windows Error Reporting from leaving an unattended error box.
@@ -1309,7 +1337,7 @@ static class Host {
             Run("injected work areas",InjectedWorkAreas);Run("monitor and DPI changes",WorkAreaAndDpiChanges);
             Run("automatic PerMonitorV2 DPI scaling without manual Scale()",AutoPerMonitorDpiScaling);
             if(args.Length==1&&args[0]=="--fit-only")return failures==0?0:1;
-            Run("shared controls and flat regions",SharedPanelGeometry);Run("unified surface and rounded native chrome",DialogBackground);Run("accessible segments and switch",SegmentsAndSwitch);Run("content-sized release notes",AdaptiveReleaseNotes);Run("shared button, switch and progress painting",SharedControlPainting);Run("region spacing and panel typography",CardsAndTypography);Run("native high contrast controls",SystemControlsInHighContrast);
+            Run("shared controls and flat regions",SharedPanelGeometry);Run("unified surface and rounded native chrome",DialogBackground);Run("accessible segments and switch",SegmentsAndSwitch);Run("content-sized release notes",AdaptiveReleaseNotes);Run("shared button, switch and progress painting",SharedControlPainting);Run("region spacing and panel typography",CardsAndTypography);Run("native high contrast controls",SystemControlsInHighContrast);Run("themed dialog safety guards",ThemedDialogSafetyGuards);
             if(args.Length==1&&args[0]=="--soft-only")return failures==0?0:1;
             Run("window scrollbar themes and handle recreation",ScrollbarThemes);Run("scrollbars follow text and viewport",ConditionalScrollbars);Run("update progress adds only one row",UpdateProgressVisibility);Run("plain wrapped messages and bounded overflow",PlainMessageLayout);Run("update states and keyboard in all themes",delegate{foreach(string style in ThemePalette.Keys)foreach(bool dark in new[]{true,false}){SelectTheme(style,dark);StateAndKeyboard();}});Run("components and all theme contrasts",ComponentsAndContrast);Run("system-only high contrast and chrome",HighContrast);Run("progress motion and byte boundaries",ProgressMotion);Run("modal message return values",MessageResults);Run("message close and actual feedback repeat confirmation",MessageCloseAndRepeat);Run("alias and diagnostic dialogs",AliasAndDiagnostic);Run("dialog layout from 100 to 200 percent",LayoutBounds);Run("disabled button bitmap state",RenderedDisabledButtons);Run("themed toast popup GDI paint and single-fire action",ThemedToastPopupLifecycleAndPaint);Console.WriteLine(checks+" themed-dialog checks, "+failures+" failed groups");return failures==0?0:1;}
         finally{ThemedDialog.WorkingAreaProvider=previousArea;DeviceSettings.UseTransientConfiguration(previous);VisualDesign.HighContrastOverride=null;}
