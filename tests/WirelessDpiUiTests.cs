@@ -271,8 +271,17 @@ static class WirelessDpiUiTests {
                 popup.Dispose();
                 popup.CancelAndClose();
                 Check(!popup.CommitAndClose(),"disposed InlineDpiEditPopup suppresses CommitAndClose and CancelAndClose");
+                popup.InputText="1600";
+                Check(popup.InputText=="","disposed InlineDpiEditPopup InputText getter/setter stay safe without throwing");
             }
             Check(cancelCalls==0,"disposing InlineDpiEditPopup directly suppresses onCancel callback");
+
+            // Shared SanitizeDeviceName strips controls, Bidi overrides/marks, and lone surrogates while keeping valid pairs
+            string validPair="\uD83D\uDDB1"; // U+1F5B1 computer mouse
+            string sanitized=InlineDpiEditValidator.SanitizeDeviceName("GPW4\r\n\u202E\u200F\u2066\u061C\uD800"+validPair+"\uDC00\x85");
+            Check(sanitized=="GPW4"+validPair,"SanitizeDeviceName strips controls, Bidi marks/overrides, and lone surrogates while preserving valid surrogate pairs");
+            Check(InlineDpiEditValidator.SanitizeDeviceName("\u202E\u200F\uDC00\uD800")=="鼠标",
+                "SanitizeDeviceName falls back to default label when only unsafe chars remain");
         } finally {
             pref.SetDeviceCustomDpiStages(editable.Id,null);
             DeviceSettings.UseTransientConfiguration(pref);

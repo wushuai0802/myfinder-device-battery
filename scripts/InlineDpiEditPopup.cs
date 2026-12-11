@@ -33,6 +33,35 @@ namespace AtkBatteryTray {
             wasSnapped = snapped != parsed;
             return true;
         }
+
+        static bool IsUnsafeDeviceNameChar(char c) {
+            if (Char.IsControl(c)) return true;
+            if (c == '\u061C' || c == '\u200E' || c == '\u200F' || c == '\u2028' || c == '\u2029') return true;
+            if (c >= '\u202A' && c <= '\u202E') return true;
+            if (c >= '\u2066' && c <= '\u2069') return true;
+            return false;
+        }
+
+        internal static string SanitizeDeviceName(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return "鼠标";
+            var sb = new System.Text.StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++) {
+                char c = raw[i];
+                if (IsUnsafeDeviceNameChar(c)) continue;
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < raw.Length && Char.IsLowSurrogate(raw[i + 1])) {
+                        sb.Append(c);
+                        sb.Append(raw[i + 1]);
+                        i++;
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(c)) continue;
+                sb.Append(c);
+            }
+            string cleaned = sb.ToString().Trim();
+            return cleaned.Length > 0 ? cleaned : "鼠标";
+        }
     }
 
     // Borderless, theme-aware, high-DPI-scaled inline numeric editor aligned directly over a DPI chip.
@@ -104,39 +133,49 @@ namespace AtkBatteryTray {
             Location = new Point(x, y);
 
             int pad = Math.Max(4, (int)Math.Round(6 * scale));
-            inputFont = new Font("Segoe UI", 12.5f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
-            hintFont = new Font("Segoe UI", 9.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
-            input = new TextBox {
-                Name = "InlineDpiTextBox",
-                BorderStyle = BorderStyle.None,
-                BackColor = palette.RaisedSurface,
-                ForeColor = palette.Foreground,
-                Font = inputFont,
-                TextAlign = HorizontalAlignment.Center,
-                MaxLength = 6,
-                Text = initialValue.ToString(CultureInfo.InvariantCulture),
-                Location = new Point(pad, pad),
-                Width = Math.Max(40, w - pad * 2)
-            };
-            hint = new Label {
-                Name = "InlineDpiHintLabel",
-                BackColor = palette.Card,
-                ForeColor = palette.Muted,
-                Font = hintFont,
-                TextAlign = ContentAlignment.MiddleCenter,
-                AutoEllipsis = true,
-                Text = this.minDpi + "–" + this.maxDpi + " (Enter 确认)",
-                Location = new Point(pad, input.Bottom + Math.Max(2, (int)Math.Round(3 * scale))),
-                Size = new Size(Math.Max(40, w - pad * 2), Math.Max(14, h - input.Bottom - pad))
-            };
-            Controls.Add(input);
-            Controls.Add(hint);
+            try {
+                inputFont = new Font("Segoe UI", 12.5f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+                hintFont = new Font("Segoe UI", 9.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
+                input = new TextBox {
+                    Name = "InlineDpiTextBox",
+                    BorderStyle = BorderStyle.None,
+                    BackColor = palette.RaisedSurface,
+                    ForeColor = palette.Foreground,
+                    Font = inputFont,
+                    TextAlign = HorizontalAlignment.Center,
+                    MaxLength = 6,
+                    Text = initialValue.ToString(CultureInfo.InvariantCulture),
+                    Location = new Point(pad, pad),
+                    Width = Math.Max(40, w - pad * 2)
+                };
+                hint = new Label {
+                    Name = "InlineDpiHintLabel",
+                    BackColor = palette.Card,
+                    ForeColor = palette.Muted,
+                    Font = hintFont,
+                    TextAlign = ContentAlignment.MiddleCenter,
+                    AutoEllipsis = true,
+                    Text = this.minDpi + "–" + this.maxDpi + " (Enter 确认)",
+                    Location = new Point(pad, input.Bottom + Math.Max(2, (int)Math.Round(3 * scale))),
+                    Size = new Size(Math.Max(40, w - pad * 2), Math.Max(14, h - input.Bottom - pad))
+                };
+                Controls.Add(input);
+                Controls.Add(hint);
+            } catch {
+                if (!fontsDisposed) {
+                    fontsDisposed = true;
+                    if (inputFont != null) inputFont.Dispose();
+                    if (hintFont != null) hintFont.Dispose();
+                }
+                throw;
+            }
 
             input.TextChanged += delegate { RefreshValidation(); };
             input.KeyDown += HandleKeyDown;
             KeyPreview = true;
             Deactivate += delegate { CancelAndClose(); };
             Shown += delegate {
+                if (IsDisposed || Disposing || input == null || input.IsDisposed) return;
                 try {
                     input.Focus();
                     input.SelectAll();
@@ -147,23 +186,14 @@ namespace AtkBatteryTray {
         }
 
         internal string InputText {
-            get { return input.Text; }
-            set { input.Text = value ?? ""; }
+            get { return (IsDisposed || Disposing || input == null || input.IsDisposed) ? "" : input.Text; }
+            set { if (!IsDisposed && !Disposing && input != null && !input.IsDisposed) input.Text = value ?? ""; }
         }
 
         internal bool IsInputValid { get { return inputValid; } }
 
-        static string SanitizeDeviceName(string raw) {
-            if (String.IsNullOrWhiteSpace(raw)) return "鼠标";
-            var sb = new System.Text.StringBuilder(raw.Length);
-            for (int i = 0; i < raw.Length; i++) {
-                if (!Char.IsControl(raw[i])) sb.Append(raw[i]);
-            }
-            string cleaned = sb.ToString().Trim();
-            return cleaned.Length > 0 ? cleaned : "鼠标";
-        }
-
         void RefreshValidation() {
+            if (IsDisposed || Disposing || input == null || input.IsDisposed || hint == null || hint.IsDisposed) return;
             int snapped;
             bool wasSnapped;
             string err;
@@ -220,12 +250,15 @@ namespace AtkBatteryTray {
 
         protected override void Dispose(bool disposing) {
             finished = true;
-            if (disposing && !fontsDisposed) {
-                fontsDisposed = true;
-                if (inputFont != null) inputFont.Dispose();
-                if (hintFont != null) hintFont.Dispose();
+            try {
+                base.Dispose(disposing);
+            } finally {
+                if (disposing && !fontsDisposed) {
+                    fontsDisposed = true;
+                    if (inputFont != null) inputFont.Dispose();
+                    if (hintFont != null) hintFont.Dispose();
+                }
             }
-            base.Dispose(disposing);
         }
 
         protected override void OnPaint(PaintEventArgs e) {
@@ -280,7 +313,7 @@ namespace AtkBatteryTray {
             content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            string safeName = SanitizeDeviceName(deviceName);
+            string safeName = InlineDpiEditValidator.SanitizeDeviceName(deviceName);
             string descText = canEditValue
                 ? String.Format("为「{0}」设置 1–6 个快捷 DPI 档位（用逗号或空格分隔，范围 {1}–{2}），留空恢复默认。", safeName, this.minDpi, this.maxDpi)
                 : String.Format("从「{0}」板载档位（{1}）中选择 1–6 个展示，留空恢复全部档位。", safeName, hardwareStages != null ? String.Join(" / ", Array.ConvertAll(hardwareStages, delegate(int v) { return v.ToString(CultureInfo.InvariantCulture); })) : "");
@@ -354,17 +387,8 @@ namespace AtkBatteryTray {
             });
         }
 
-        static string SanitizeDeviceName(string raw) {
-            if (String.IsNullOrWhiteSpace(raw)) return "鼠标";
-            var sb = new System.Text.StringBuilder(raw.Length);
-            for (int i = 0; i < raw.Length; i++) {
-                if (!Char.IsControl(raw[i])) sb.Append(raw[i]);
-            }
-            string cleaned = sb.ToString().Trim();
-            return cleaned.Length > 0 ? cleaned : "鼠标";
-        }
-
         void RefreshValidation() {
+            if (IsDisposed || Disposing || Input == null || Input.IsDisposed || HintLabel == null || HintLabel.IsDisposed) return;
             string trimmed = (Input.Text ?? "").Trim();
             if (trimmed.Length == 0) {
                 HintLabel.ForeColor = Theme.Muted;
