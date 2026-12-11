@@ -588,5 +588,39 @@ static class FamilyUiTests {
         Check(File.Exists(cleanPath)&&Directory.GetFiles(dir,"*.tmp").Length==0,"RecordDisable persists atomically with no temp files left behind");
         var reloaded=new FamilyMemoryStore(cleanPath);
         Check(reloaded.StoppedCount==1&&reloaded.GetStoppedDevices()[0].DisplayName=="Clean Device","reloaded store preserves stopped device");
+
+        // 5. Null helper guards in FamilyMemoryJson.CloneEntry and WriteString.
+        Check(FamilyMemoryJson.CloneEntry(null).Count==0,"CloneEntry(null) returns empty dictionary safely");
+        var sbNull=new StringBuilder();
+        FamilyMemoryJson.WriteString(null,"abc");
+        FamilyMemoryJson.WriteString(sbNull,null);
+        Check(sbNull.ToString()=="\"\"","WriteString guards null StringBuilder and null value safely");
+
+        // 6. Ancestor directory junction is rejected on load, corrupt-backup, and save.
+        string realSub=Path.Combine(dir,"real-sub");
+        string juncSub=Path.Combine(dir,"junc-sub");
+        Directory.CreateDirectory(realSub);
+        bool juncOk=false;
+        try{
+            using(var mk=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe","/c mklink /J \""+juncSub+"\" \""+realSub+"\"") {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true})){
+                mk.WaitForExit(5000);
+                juncOk=mk.ExitCode==0&&Directory.Exists(juncSub);
+            }
+            if(juncOk){
+                string linkedPath=Path.Combine(juncSub,"family-memory.json");
+                File.WriteAllText(Path.Combine(realSub,"family-memory.json"),"{broken-json");
+                Check(FamilyMemoryStore.HasReparsePointInPath(linkedPath),"HasReparsePointInPath detects ancestor directory junction");
+                var linkedStore=new FamilyMemoryStore(linkedPath);
+                Check(!linkedStore.HasEntries&&!File.Exists(Path.Combine(realSub,"family-memory.json.corrupt")),"store resets cleanly and skips corrupt backup through ancestor junction");
+                bool blocked=false;
+                try{linkedStore.RecordDisable(null,KeyA,"Blocked Junction");}
+                catch(InvalidDataException){blocked=true;}
+                Check(blocked,"SaveLocked rejects writing through ancestor directory junction");
+            }
+        }finally{
+            if(juncOk&&Directory.Exists(juncSub)){
+                try{Directory.Delete(juncSub,false);}catch(IOException){ /* temp junction cleanup */ }
+            }
+        }
     }
 }
