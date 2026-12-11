@@ -191,6 +191,45 @@ class DeviceStatusTests(unittest.TestCase):
             self.assertEqual(device_status.main(["--status", str(path), "--ranking", str(ranking)]), 0)
             self.assertEqual(list(Path(folder).glob(".*.tmp")), [])
 
+    def test_ancestor_links_c1_bidi_marks_and_hardened_ranking_loader(self):
+        for bad_note in ("abc\x80def", "abc\x9fdef", "abc\u200edef", "abc\u200fdef", "abc\u061cdef"):
+            doc = {"schema": 1, "devices": {"1234:5678": {"status": "researching", "note": bad_note}}}
+            with self.subTest(bad_note=bad_note), self.assertRaises(ValueError):
+                device_status.validate(doc)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            nested = root / "sub"
+            nested.mkdir()
+            status_path = nested / "status.json"
+            status_path.write_text(json.dumps(BASE), encoding="utf-8")
+
+            # Ancestor directory link/junction must be rejected for both load and atomic write
+            with patch.object(device_status, "_is_link_or_junction", side_effect=lambda p: p == nested):
+                with self.assertRaises(ValueError):
+                    device_status.load(status_path)
+                with self.assertRaises(ValueError):
+                    device_status._write_atomic(status_path, "{}\n")
+
+            # Bounded JSON reader rejects oversized files
+            oversized = root / "big.json"
+            oversized.write_bytes(b"{" + b" " * 64 + b"}")
+            with self.assertRaises(ValueError):
+                device_status._read_json_bounded(oversized, max_bytes=16)
+
+            # --ranking enforces duplicate keys, non-JSON constants, and link rejection
+            ranking = root / "ranking.json"
+            original = status_path.read_bytes()
+            with patch("builtins.print"):
+                ranking.write_text('{"rows": [], "rows": []}', encoding="utf-8")
+                self.assertEqual(device_status.main(["--status", str(status_path), "--ranking", str(ranking)]), 1)
+                ranking.write_text('{"rows": [{"id": "ABCD:1234", "issues": [1], "x": NaN}]}', encoding="utf-8")
+                self.assertEqual(device_status.main(["--status", str(status_path), "--ranking", str(ranking)]), 1)
+                ranking.write_text(json.dumps({"rows": []}), encoding="utf-8")
+                with patch.object(device_status, "_is_link_or_junction", side_effect=lambda p: p == ranking):
+                    self.assertEqual(device_status.main(["--status", str(status_path), "--ranking", str(ranking)]), 1)
+            self.assertEqual(status_path.read_bytes(), original)
+
 
 if __name__ == "__main__":
     unittest.main()
