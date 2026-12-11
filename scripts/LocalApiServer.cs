@@ -93,7 +93,7 @@ namespace AtkBatteryTray {
         readonly object stateGate = new object();
         readonly string sessionFilePath;
         readonly List<SseClient> sseClients = new List<SseClient>();
-        TcpListener listener;
+        volatile TcpListener listener;
         Thread acceptThread;
         string sessionToken;
         bool hasSnapshot;
@@ -101,7 +101,7 @@ namespace AtkBatteryTray {
         string currentDevicesJson = "[]";
         string currentSnapshotKey = "[]|";
         int activeConnections;
-        int listeningPort;
+        volatile int listeningPort;
         volatile bool running;
         volatile bool disposed;
 
@@ -131,7 +131,8 @@ namespace AtkBatteryTray {
                 }
                 listener = tcp;
                 running = true;
-                acceptThread = new Thread(AcceptLoop) { IsBackground = true, Name = "MyFinderLocalApiAccept" };
+                var boundListener = tcp;
+                acceptThread = new Thread((ThreadStart)delegate { AcceptLoop(boundListener); }) { IsBackground = true, Name = "MyFinderLocalApiAccept" };
                 acceptThread.Start();
             }
         }
@@ -184,6 +185,7 @@ namespace AtkBatteryTray {
 
         internal void Stop() {
             TcpListener tcp;
+            Thread thread;
             List<SseClient> clients;
             lock (stateGate) {
                 if (!running) {
@@ -193,6 +195,8 @@ namespace AtkBatteryTray {
                 running = false;
                 tcp = listener;
                 listener = null;
+                thread = acceptThread;
+                acceptThread = null;
                 listeningPort = 0;
                 sessionToken = null;
                 clients = new List<SseClient>(sseClients);
@@ -200,6 +204,9 @@ namespace AtkBatteryTray {
             }
             try { if (tcp != null) tcp.Stop(); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "stop_listener:" + ex.GetType().Name); }
             for (int i = 0; i < clients.Count; i++) clients[i].Close();
+            if (thread != null && thread != Thread.CurrentThread) {
+                try { thread.Join(200); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "join_accept:" + ex.GetType().Name); }
+            }
             TryDeleteSessionFile(sessionFilePath);
         }
 
@@ -225,16 +232,22 @@ namespace AtkBatteryTray {
         }
 
         internal static void WriteProtectedSessionFile(string path, int port, string token) {
+            if (String.IsNullOrWhiteSpace(path)) throw new ArgumentException("Session file path is required.", "path");
             string fullPath = Path.GetFullPath(path);
             UpdatePaths.NoLinks(fullPath);
             string dir = Path.GetDirectoryName(fullPath);
+            string stagingDir = !String.IsNullOrEmpty(dir) ? dir : Path.GetPathRoot(fullPath);
+            if (String.IsNullOrEmpty(stagingDir)) throw new InvalidDataException("Cannot resolve staging directory for session file.");
             if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
             UpdatePaths.NoLinks(fullPath);
 
             var security = new FileSecurity();
             security.SetAccessRuleProtection(true, false);
-            var user = WindowsIdentity.GetCurrent().User;
-            security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
+            using (var identity = WindowsIdentity.GetCurrent()) {
+                var user = identity != null ? identity.User : null;
+                if (user == null) throw new InvalidOperationException("Cannot resolve current Windows user SID.");
+                security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
+            }
 
             string json = "{"
                 + "\"schema\":1,"
@@ -250,7 +263,7 @@ namespace AtkBatteryTray {
 
             // Create a unique staging file with restricted ACL BEFORE writing any secret bytes,
             // then atomically swap into place so concurrent readers never observe missing or partial JSON.
-            string temp = Path.Combine(dir ?? "", ".api-session-" + Guid.NewGuid().ToString("N") + ".tmp");
+            string temp = Path.Combine(stagingDir, ".api-session-" + Guid.NewGuid().ToString("N") + ".tmp");
             try {
                 using (var fs = File.Create(temp, 4096, FileOptions.None, security)) {
                     fs.Write(data, 0, data.Length);
@@ -276,15 +289,14 @@ namespace AtkBatteryTray {
             catch (UnauthorizedAccessException ex) { SafeDiagnostic.Transition("local_api", "remove_session:" + ex.GetType().Name); }
         }
 
-        void AcceptLoop() {
-            while (running) {
+        void AcceptLoop(TcpListener tcp) {
+            while (running && !disposed && ReferenceEquals(listener, tcp)) {
                 TcpClient client = null;
                 try {
-                    var tcp = listener;
                     if (tcp == null) break;
                     client = tcp.AcceptTcpClient();
                 } catch (SocketException) {
-                    if (!running) break;
+                    if (!running || disposed || !ReferenceEquals(listener, tcp)) break;
                     continue;
                 } catch (ObjectDisposedException) {
                     break;
@@ -489,11 +501,20 @@ namespace AtkBatteryTray {
             return JsonRpcError(idRaw, -32601, "Method not found");
         }
 
-        static string FormatJsonRpcId(Dictionary<string, object> obj) {
+        internal static string FormatJsonRpcId(Dictionary<string, object> obj) {
+            if (obj == null) return "null";
             object idObj;
             if (!obj.TryGetValue("id", out idObj) || idObj == null) return "null";
             var s = idObj as string;
-            if (s != null) return "\"" + EscapeJson(s.Length > 64 ? s.Substring(0, 64) : s) + "\"";
+            if (s != null) {
+                string trimmed = s;
+                if (s.Length > 64) {
+                    int len = 64;
+                    if (Char.IsHighSurrogate(s[len - 1])) len--;
+                    trimmed = s.Substring(0, len);
+                }
+                return "\"" + EscapeJson(trimmed) + "\"";
+            }
             var num = idObj as PackJson.Number;
             if (num != null && !String.IsNullOrEmpty(num.Text)) return num.Text;
             return "null";

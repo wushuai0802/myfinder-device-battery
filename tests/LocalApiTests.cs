@@ -288,7 +288,30 @@ static class LocalApiTests {
                     }
                 }
             }
+
+            // 4. Rapid Stop -> Start restart binds fresh listener cleanly without stale accept-thread interference.
+            for (int round = 0; round < 4; round++) {
+                srv.Start(0);
+                Check(srv.IsRunning && srv.Port > 0 && File.Exists(liveSession), "rapid restart round " + round + " starts cleanly");
+                srv.Stop();
+                Check(!srv.IsRunning && !File.Exists(liveSession), "rapid restart round " + round + " stops cleanly");
+            }
         }
+
+        // 5. FormatJsonRpcId truncates long string IDs without splitting UTF-16 surrogate pairs.
+        var idMap = new System.Collections.Generic.Dictionary<string, object>();
+        idMap["id"] = new string('a', 63) + "\uD83D\uDE80tail";
+        string formattedId = LocalApiServer.FormatJsonRpcId(idMap);
+        Check(formattedId == "\"" + new string('a', 63) + "\"",
+            "FormatJsonRpcId avoids splitting UTF-16 surrogate pair at 64-char truncation boundary");
+        Check(LocalApiServer.FormatJsonRpcId(null) == "null",
+            "FormatJsonRpcId handles null object dictionary safely");
+
+        // 6. WriteProtectedSessionFile rejects blank path explicitly.
+        bool blankRejected = false;
+        try { LocalApiServer.WriteProtectedSessionFile("   ", 54321, "tok"); }
+        catch (ArgumentException) { blankRejected = true; }
+        Check(blankRejected, "WriteProtectedSessionFile rejects whitespace path cleanly");
     }
 
     [STAThread]
