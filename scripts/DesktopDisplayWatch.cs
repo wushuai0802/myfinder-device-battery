@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
@@ -165,10 +166,20 @@ namespace AtkBatteryTray {
 
         internal static bool IsTrustedWindowsFlyoutImage(string fullPath, string windowsRoot) {
             if (String.IsNullOrWhiteSpace(fullPath) || String.IsNullOrWhiteSpace(windowsRoot)) return false;
-            string root = windowsRoot.TrimEnd('\\') + "\\";
-            if (!fullPath.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return false;
-            int slash = fullPath.LastIndexOf('\\');
-            string fileName = slash >= 0 ? fullPath.Substring(slash + 1) : fullPath;
+            if (fullPath.IndexOf('/') >= 0 || windowsRoot.IndexOf('/') >= 0) return false;
+            for (int i = 0; i < fullPath.Length; i++) if (fullPath[i] < 0x20) return false;
+            string canonicalPath;
+            string canonicalRoot;
+            try {
+                if (!Path.IsPathRooted(fullPath) || !Path.IsPathRooted(windowsRoot)) return false;
+                canonicalPath = Path.GetFullPath(fullPath);
+                canonicalRoot = Path.GetFullPath(windowsRoot).TrimEnd('\\') + "\\";
+            } catch (Exception ex) {
+                AtkBattery.SafeDiagnostic.Transition("display_watch", "flyout_path_norm:" + ex.GetType().Name);
+                return false;
+            }
+            if (!canonicalPath.StartsWith(canonicalRoot, StringComparison.OrdinalIgnoreCase)) return false;
+            string fileName = Path.GetFileName(canonicalPath);
             return IsShellFlyoutProcessName(fileName);
         }
 
@@ -251,22 +262,23 @@ namespace AtkBatteryTray {
             if (snap.IsOwnProcess || snap.IsShellOrDesktop || !snap.IsVisible || snap.IsMinimized) return DisplayObstruction.None;
             if (!snap.SameMonitor) return DisplayObstruction.None;
 
-            bool coversFullMonitor = snap.MonitorBounds.Width > 0 && snap.MonitorBounds.Height > 0 &&
-                snap.WindowRect.Left <= snap.MonitorBounds.Left + 4 &&
-                snap.WindowRect.Top <= snap.MonitorBounds.Top + 4 &&
-                snap.WindowRect.Right >= snap.MonitorBounds.Right - 4 &&
-                snap.WindowRect.Bottom >= snap.MonitorBounds.Bottom - 4;
+            bool hasValidWindowRect = snap.WindowRect.Width > 0 && snap.WindowRect.Height > 0;
+            bool coversFullMonitor = hasValidWindowRect && snap.MonitorBounds.Width > 0 && snap.MonitorBounds.Height > 0 &&
+                (long)snap.WindowRect.Left <= (long)snap.MonitorBounds.Left + 4L &&
+                (long)snap.WindowRect.Top <= (long)snap.MonitorBounds.Top + 4L &&
+                (long)snap.WindowRect.Right >= (long)snap.MonitorBounds.Right - 4L &&
+                (long)snap.WindowRect.Bottom >= (long)snap.MonitorBounds.Bottom - 4L;
 
             if (coversFullMonitor) return DisplayObstruction.Fullscreen;
 
             bool systemFullscreenHint = snap.NotificationState == 2 || snap.NotificationState == 3 || snap.NotificationState == 4;
             if (systemFullscreenHint) return DisplayObstruction.UncertainFullscreen;
 
-            bool coversWorkArea = snap.MonitorWorkArea.Width > 0 && snap.MonitorWorkArea.Height > 0 &&
-                snap.WindowRect.Left <= snap.MonitorWorkArea.Left + 4 &&
-                snap.WindowRect.Top <= snap.MonitorWorkArea.Top + 4 &&
-                snap.WindowRect.Right >= snap.MonitorWorkArea.Right - 4 &&
-                snap.WindowRect.Bottom >= snap.MonitorWorkArea.Bottom - 4;
+            bool coversWorkArea = hasValidWindowRect && snap.MonitorWorkArea.Width > 0 && snap.MonitorWorkArea.Height > 0 &&
+                (long)snap.WindowRect.Left <= (long)snap.MonitorWorkArea.Left + 4L &&
+                (long)snap.WindowRect.Top <= (long)snap.MonitorWorkArea.Top + 4L &&
+                (long)snap.WindowRect.Right >= (long)snap.MonitorWorkArea.Right - 4L &&
+                (long)snap.WindowRect.Bottom >= (long)snap.MonitorWorkArea.Bottom - 4L;
 
             if (snap.IsZoomed || coversWorkArea) return DisplayObstruction.Maximized;
             return DisplayObstruction.None;

@@ -386,6 +386,17 @@ static class DesktopWidgetTests {
         Check(max == DisplayObstruction.Maximized, "zoomed window -> Maximized");
         Check(DesktopDisplayWatch.ResolveMode(max, "hide", true) == WidgetVisibilityMode.EdgeStrip, "compactOnMaximized shrinks maximized window obstruction");
         Check(DesktopDisplayWatch.ResolveMode(max, "hide", false) == WidgetVisibilityMode.Normal, "compactOnMaximized=false keeps Normal");
+
+        // Empty/inverted WindowRect never triggers Fullscreen/Maximized even on tiny monitor bounds, and flyout image path blocks traversal
+        var tinyMon = new Rectangle(0, 0, 4, 4);
+        Check(DesktopDisplayWatch.Evaluate(new ForegroundSnapshot { HasWindow = true, IsVisible = true, SameMonitor = true, WindowRect = Rectangle.Empty, MonitorBounds = tinyMon, MonitorWorkArea = tinyMon, NotificationState = 5 }) == DisplayObstruction.None,
+            "empty WindowRect never registers as Fullscreen or Maximized");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\..\Users\evil\ShellHost.exe", @"C:\Windows"),
+            "IsTrustedWindowsFlyoutImage rejects parent-directory traversal outside Windows root");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32/ShellHost.exe", @"C:\Windows"),
+            "IsTrustedWindowsFlyoutImage rejects forward-slash paths");
+        Check(DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", @"C:\Windows"),
+            "IsTrustedWindowsFlyoutImage accepts canonical Windows flyout image");
     }
 
     static void LiveWidgetLifecycleAndSurface() {
