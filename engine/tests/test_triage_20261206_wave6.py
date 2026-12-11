@@ -181,7 +181,8 @@ class Wave6Tests(unittest.TestCase):
     def test_aula_x5_and_darmoshark_m3pro_declarative_families(self):
         loaded = families.load()
         x5 = loaded["aula_x5"]
-        self.assertEqual([(d.vendor_id, d.product_id) for d in x5.devices], [(0x38A6, 0x28F9)])
+        self.assertEqual(x5.kind, "mouse")
+        self.assertEqual([(d.vendor_id, d.product_id) for d in x5.devices], [(0x38A6, 0x28F9), (0x38A6, 0x28FD)])
         gate_on = bytes([0x0A, 0xD0, 0x00, 0x00, 0x01]) + bytes(59)
         bat = bytearray(64)
         bat[0:4] = bytes([0x0A, 0x81, 0x00, 0x00])
