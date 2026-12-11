@@ -387,12 +387,54 @@ static class PopupStateRegressionTests {
         }
         VisualDesign.HighContrastOverride=null;Console.WriteLine("Volume surface previews: "+output);
     }
+    static void UiStateHardeningGuards() {
+        var audioWithNull=new AudioReading {Devices=new[]{null,new AudioDeviceChoice {Id=null,Name="Broken"},new AudioDeviceChoice {Id="ep-1",Name="Speaker"}}};
+        Check(UiState.AudioCard(audioWithNull,null)==null,"AudioCard tolerates null preferences");
+        Check(UiState.EndpointName(audioWithNull,null)=="未检测到"&&UiState.EndpointName(audioWithNull,"ep-1")=="Speaker","EndpointName guards null id/device and never matches null device.Id");
+
+        // Surrogate-safe 63-char Tray tooltip truncation and null BatteryView guards
+        string emojiName=new string('A',56)+"\uD83D\uDE00\uD83D\uDE00\uD83D\uDE00";
+        var tray=UiState.Tray("mouse",new BatteryView {Name=emojiName,Percent=88,Fresh=true},null);
+        Check(tray.Tooltip.Length<=63&&!Char.IsHighSurrogate(tray.Tooltip[tray.Tooltip.Length-2]),"Tray truncates tooltip cleanly without splitting UTF-16 surrogate pairs and tolerates null headset");
+        Check(UiState.Tray("lowest",null,new BatteryView {Name="耳机",Percent=70,Fresh=true}).DeviceKind=="headset","Tray(lowest) tolerates null mouse view");
+
+        // SyncText empty timestamp, ScaleSize & LogicalPoint non-finite / zero-scale guards
+        Check(UiState.SyncText(new BatteryView {Percent=50,Fresh=false,ConfirmedAt=DateTime.MinValue},DateTime.UtcNow)=="历史读数 · 时间未知","SyncText avoids dangling '上次确认 ' when ConfirmedAt is MinValue");
+        Check(UiState.ScaleSize(new Size(100,50),float.NaN)==new Size(100,50)&&UiState.ScaleSize(new Size(100,50),0f)==new Size(100,50),"ScaleSize falls back safely on NaN or zero scale");
+        Check(UiState.ScaleSize(new Size(int.MaxValue,int.MaxValue),2f)==new Size(16384,16384),"ScaleSize clamps huge sizes without int overflow");
+        var lp=UiState.LogicalPoint(new Point(40,20),0f);
+        Check(!Single.IsNaN(lp.X)&&!Single.IsInfinity(lp.X)&&lp.X==40f,"LogicalPoint guards zero scale against divide-by-zero");
+
+        // LowBatteryPolicy null guards
+        var low=new LowBatteryPolicy();
+        Check(!low.IsLatched(null)&&!low.Observe(null,new BatteryView {Percent=5,Fresh=true},true)&&!low.Observe("dev-a",null,true),"LowBatteryPolicy guards null device and null battery");
+
+        // FullChargePolicy clock rollback recovery
+        var full=new FullChargePolicy();
+        var t0=new DateTime(2026,12,10,12,0,0,DateTimeKind.Utc);
+        Check(!full.Observe("m1",new BatteryView {Percent=80,Fresh=true,Charging=true},true,t0),"FullChargePolicy initializes below full");
+        Check(full.Observe("m1",new BatteryView {Percent=100,Fresh=true,Charging=true},true,t0.AddMinutes(10)),"FullChargePolicy triggers first full charge alert");
+        Check(!full.Observe("m1",new BatteryView {Percent=90,Fresh=true,Charging=false},true,t0.AddMinutes(11)),"FullChargePolicy resets below ResetPercent");
+        Check(full.Observe("m1",new BatteryView {Percent=100,Fresh=true,Charging=true},true,t0.AddMinutes(-30)),"FullChargePolicy recovers instead of staying permanently muted after backward clock jump");
+
+        // ExternalChargeSpikeGuard clock rollback recovery
+        var guard=new ExternalChargeSpikeGuard();
+        bool spiked;
+        guard.Observe(60,false,t0,out spiked);
+        guard.Observe(100,false,t0.AddSeconds(30),out spiked);
+        Check(spiked&&guard.IsSpikeActive,"ExternalChargeSpikeGuard activates on rapid jump");
+        // Clock rolls back 1 hour: re-anchors spikeStartedUtc so subsequent soak still completes cleanly
+        guard.Observe(100,false,t0.AddHours(-1),out spiked);
+        Check(spiked&&guard.IsSpikeActive,"ExternalChargeSpikeGuard re-anchors on clock rollback while staying active");
+        int afterSoak=guard.Observe(100,false,t0.AddHours(-1).AddSeconds(2000),out spiked);
+        Check(!spiked&&!guard.IsSpikeActive&&afterSoak==100,"ExternalChargeSpikeGuard exits soak normally after clock rollback instead of staying wedged");
+    }
     [STAThread] static int Main() {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.Static|BindingFlags.NonPublic);object previous=cached.GetValue(null);
         try {
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
-            CaptureCancellation();PinRendering();TraySelectionAndTooltips();InputModeAndTooltips();DeviceSettingsAndOrganization();DeviceAudioNavigation();MainSystemVolume();VolumeSurfaceFeedback();
+            CaptureCancellation();PinRendering();TraySelectionAndTooltips();InputModeAndTooltips();DeviceSettingsAndOrganization();DeviceAudioNavigation();MainSystemVolume();VolumeSurfaceFeedback();UiStateHardeningGuards();
             Console.WriteLine("PASS "+checks+" popup/tray state regression checks; hidden owned windows, transient settings and fake hardware only");
             return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}

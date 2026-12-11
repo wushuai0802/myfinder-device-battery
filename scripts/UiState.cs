@@ -13,7 +13,7 @@ namespace AtkBatteryTray {
         public bool ExternalChargeSpike;
         public bool SystemProvided;
         public DateTime ConfirmedAt,QueriedAt;
-        public static string FormatTime(DateTime value){var local=value.ToLocalTime();return value==DateTime.MinValue?"":local.ToString(local.Date==DateTime.Now.Date?"HH:mm":"M/d HH:mm");}
+        public static string FormatTime(DateTime value){if(value==DateTime.MinValue)return "";var local=value.ToLocalTime();return local.ToString(local.Date==DateTime.Now.Date?"HH:mm":"M/d HH:mm");}
         public string TimeText {get {return FormatTime(ConfirmedAt);}}
         public string QueryText {get{return FormatTime(QueriedAt);}}
         public string ChargingLabel {get {return ExternalChargeSpike?"外接充电（电压虚高）":!Charging?"":(WiredCharging?"已插线充电":"充电中");}}
@@ -93,7 +93,7 @@ namespace AtkBatteryTray {
         }
         internal static AudioCardView AudioCard(AudioReading audio,AudioBindings preferences,HeadsetReading headset=null,IEnumerable<WirelessDevice> wirelessDevices=null) {
             if(audio==null||audio.Devices==null)return null;
-            string bound=preferences.HeadsetEndpointId;
+            string bound=preferences!=null?preferences.HeadsetEndpointId:null;
             if(!String.IsNullOrEmpty(bound))foreach(var endpoint in audio.Devices)
                 if(endpoint!=null&&endpoint.Flow==0&&AudioControl.SameId(endpoint.Id,bound)) {
                     if(IsDisconnectedWirelessHeadset(endpoint,headset,wirelessDevices)) {
@@ -128,8 +128,16 @@ namespace AtkBatteryTray {
             double window = FreshWindowSeconds();
             return Math.Max(45.0, window - 40.0);
         }
+        static DateTime AsUtc(DateTime dt) {
+            return dt.Kind==DateTimeKind.Local?dt.ToUniversalTime():DateTime.SpecifyKind(dt,DateTimeKind.Utc);
+        }
+        static float SafeScale(float scale) {
+            return Single.IsNaN(scale)||Single.IsInfinity(scale)||scale<=0f?1f:scale;
+        }
         public static bool Recent(DateTime timestamp,DateTime now,double seconds) {
-            return timestamp!=DateTime.MinValue&&timestamp<=now.AddSeconds(5)&&(now-timestamp).TotalSeconds<=seconds;
+            if(timestamp==DateTime.MinValue||Double.IsNaN(seconds)||seconds<0.0)return false;
+            var tsUtc=AsUtc(timestamp);var nowUtc=AsUtc(now);
+            return tsUtc<=nowUtc.AddSeconds(5)&&(nowUtc-tsUtc).TotalSeconds<=seconds;
         }
         public static BatteryView Mouse(BatteryReading current,BatteryReading last,DateTime now) {
             return Mouse(current,last,now,DateTime.MinValue);
@@ -158,33 +166,45 @@ namespace AtkBatteryTray {
                 ConfirmedAt=connected?value.BatteryTimestampUtc:DateTime.MinValue};
         }
         public static TrayView Tray(string source,BatteryView mouse,BatteryView headset) {
-            BatteryView chosen=mouse;
-            if(source=="headset")chosen=headset;
+            var safeMouse=mouse??new BatteryView {Name="鼠标"};
+            var safeHeadset=headset??new BatteryView {Name="耳机"};
+            BatteryView chosen=safeMouse;
+            if(source=="headset")chosen=safeHeadset;
             else if(source=="lowest") {
-                if(headset.Percent.HasValue&&(!mouse.Percent.HasValue||
-                    (headset.Fresh==mouse.Fresh?headset.Percent<mouse.Percent:headset.Fresh)))chosen=headset;
+                if(safeHeadset.Percent.HasValue&&(!safeMouse.Percent.HasValue||
+                    (safeHeadset.Fresh==safeMouse.Fresh?safeHeadset.Percent<safeMouse.Percent:safeHeadset.Fresh)))chosen=safeHeadset;
             }
-            string tooltip=(source=="lowest"?"最低电量 · ":"")+chosen.Name+"\n"+mouse.Tooltip+" | "+headset.Tooltip;
-            if(tooltip.Length>63)tooltip=tooltip.Substring(0,62)+"…";
-            return new TrayView {Battery=chosen,Tooltip=tooltip,DeviceKind=chosen==headset?"headset":"mouse"};
+            string tooltip=(source=="lowest"?"最低电量 · ":"")+chosen.Name+"\n"+safeMouse.Tooltip+" | "+safeHeadset.Tooltip;
+            if(tooltip.Length>63) {
+                int cut=62;
+                if(Char.IsHighSurrogate(tooltip[cut-1]))cut--;
+                tooltip=tooltip.Substring(0,cut)+"…";
+            }
+            return new TrayView {Battery=chosen,Tooltip=tooltip,DeviceKind=chosen==safeHeadset?"headset":"mouse"};
         }
         public static bool SkipConfirmedStage(DpiConfig dpi,string error,int requested,bool switching,DateTime now) {
             return !switching&&dpi!=null&&dpi.ActiveStage==requested&&String.IsNullOrEmpty(error)&&Recent(dpi.TimestampUtc,now,5);
         }
         public static string SyncText(BatteryView reading,DateTime now) {
             if(reading==null||!reading.Percent.HasValue)return "等待设备回读";
-            if(!reading.Fresh||!Recent(reading.ConfirmedAt,now,ActiveInputHoldCapSeconds))return "上次确认 "+reading.TimeText;
-            int seconds=(int)Math.Max(0,(now-reading.ConfirmedAt).TotalSeconds);
+            if(!reading.Fresh||!Recent(reading.ConfirmedAt,now,ActiveInputHoldCapSeconds))return String.IsNullOrEmpty(reading.TimeText)?"历史读数 · 时间未知":"上次确认 "+reading.TimeText;
+            int seconds=(int)Math.Max(0,(AsUtc(now)-AsUtc(reading.ConfirmedAt)).TotalSeconds);
             return seconds<5?"刚刚确认":seconds<60?(seconds/5*5)+"秒前确认":(seconds/60)+"分钟前确认";
         }
         public static Size ScaleSize(Size logical,float scale) {
-            return new Size((int)Math.Round(logical.Width*scale),(int)Math.Round(logical.Height*scale));
+            float s=SafeScale(scale);
+            double rawW=Math.Round((double)Math.Max(0,logical.Width)*s);
+            double rawH=Math.Round((double)Math.Max(0,logical.Height)*s);
+            int w=rawW>=16384.0?16384:(rawW<=0.0?0:(int)rawW);
+            int h=rawH>=16384.0?16384:(rawH<=0.0?0:(int)rawH);
+            return new Size(w,h);
         }
-        public static PointF LogicalPoint(Point physical,float scale) {return new PointF(physical.X/scale,physical.Y/scale);}
+        public static PointF LogicalPoint(Point physical,float scale) {float s=SafeScale(scale);return new PointF(physical.X/s,physical.Y/s);}
         public static string EndpointName(AudioReading audio,string id) {
+            if(String.IsNullOrEmpty(id))return "未检测到";
             if(audio!=null&&audio.Devices!=null)foreach(var device in audio.Devices)
-                if(String.Equals(id,device.Id,StringComparison.OrdinalIgnoreCase))return device.Name;
-            return String.IsNullOrEmpty(id)?"未检测到":"设备未连接";
+                if(device!=null&&String.Equals(id,device.Id,StringComparison.OrdinalIgnoreCase))return device.Name;
+            return "设备未连接";
         }
         public static string CurrentOutputName(AudioReading audio) {
             if(audio==null)return "系统输出未确认";
@@ -200,10 +220,10 @@ namespace AtkBatteryTray {
     public sealed class LowBatteryPolicy {
         public const int RecoveryHysteresis = 5;
         readonly Dictionary<string,bool> notified=new Dictionary<string,bool>();
-        public bool IsLatched(string device) {bool value;return notified.TryGetValue(device,out value)&&value;}
-        public void Restore(string device,bool value) {notified[device]=value;}
+        public bool IsLatched(string device) {if(String.IsNullOrEmpty(device))return false;bool value;return notified.TryGetValue(device,out value)&&value;}
+        public void Restore(string device,bool value) {if(String.IsNullOrEmpty(device))return;notified[device]=value;}
         public bool Observe(string device,BatteryView battery,bool mayNotify,int threshold=20) {
-            if(battery.Unconfirmed||battery.SystemProvided||!battery.Fresh||!battery.Percent.HasValue)return false;
+            if(String.IsNullOrEmpty(device)||battery==null||battery.Unconfirmed||battery.SystemProvided||!battery.Fresh||!battery.Percent.HasValue)return false;
             int resetAt=Math.Min(100,threshold+RecoveryHysteresis);
             if(battery.Charging||battery.Percent>=resetAt){notified[device]=false;return false;}
             if(battery.Percent>threshold||IsLatched(device)||!mayNotify)return false;
@@ -251,7 +271,12 @@ namespace AtkBatteryTray {
             bool trigger=false;
             bool deferredByQuietUi=false;
             if(pct>=100&&(chg||state.WasCharging)&&state.SeenBelowFull&&!state.NotifiedFull) {
-                bool quiet=state.LastNotifiedUtc.HasValue&&(utcNow-state.LastNotifiedUtc.Value).TotalMinutes<QuietPeriodMinutes;
+                bool quiet=false;
+                if(state.LastNotifiedUtc.HasValue) {
+                    double sinceLast=(utcNow-state.LastNotifiedUtc.Value).TotalMinutes;
+                    if(sinceLast<0.0)state.LastNotifiedUtc=null;
+                    else quiet=sinceLast<QuietPeriodMinutes;
+                }
                 if(!quiet) {
                     if(mayNotify) {
                         state.NotifiedFull=true;
@@ -307,6 +332,10 @@ namespace AtkBatteryTray {
                     return percent;
                 }
                 double soak = (nowUtc - spikeStartedUtc).TotalSeconds;
+                if (soak < 0.0) {
+                    spikeStartedUtc = nowUtc;
+                    soak = 0.0;
+                }
                 if (!charging && soak >= requiredSoakSeconds) {
                     spikeActive = false;
                     hasBaseline = true;
@@ -317,6 +346,9 @@ namespace AtkBatteryTray {
                 }
                 spiked = true;
                 return spikeBaseline;
+            }
+            if (hasBaseline && nowUtc < baselineUtc) {
+                baselineUtc = nowUtc;
             }
             if (hasBaseline && online && baselinePercent <= MaxBaselinePercent && percent >= TargetMinPercent) {
                 int delta = percent - baselinePercent;
