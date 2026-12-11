@@ -458,6 +458,35 @@ class EngineIntegrationTests(unittest.TestCase):
             self.assertFalse(snapshot["devicePack"]["loaded"])
             self.assertTrue(snapshot["devicePack"]["rejected"])
 
+    def test_load_pack_rejects_links_and_non_regular_files_and_redacts_invalid_datetime(self):
+        # Invalid date-time must return a fixed error code without leaking raw untrusted payload
+        bad_doc = document()
+        bad_doc["createdAt"] = "2026-02-31T99:99:99Z"
+        bad_result = pack(bad_doc)
+        self.assertFalse(bad_result.loaded)
+        self.assertEqual(bad_result.rejected, ("pack: pack.createdAt: invalid_datetime",))
+        self.assertNotIn("2026-02-31", bad_result.rejected[0])
+
+        import device_pack as DP
+        with tempfile.TemporaryDirectory(dir=ENGINE / "tests") as directory:
+            root = Path(directory)
+            # Directory (non-regular file) must fail closed
+            dir_result = load_pack(root)
+            self.assertFalse(dir_result.loaded)
+            self.assertEqual(dir_result.rejected, ("pack: file_unreadable",))
+
+            # Linked / reparse-point file or ancestor must fail closed
+            pack_path = root / "pack.json"
+            pack_path.write_text(json.dumps(document()), encoding="utf-8")
+            with patch.object(DP, "_is_link_or_reparse", side_effect=lambda p: p == pack_path):
+                linked_result = load_pack(pack_path)
+            self.assertFalse(linked_result.loaded)
+            self.assertEqual(linked_result.rejected, ("pack: file_unreadable",))
+            with patch.object(DP, "_is_link_or_reparse", side_effect=lambda p: p == root):
+                ancestor_result = load_pack(pack_path)
+            self.assertFalse(ancestor_result.loaded)
+            self.assertEqual(ancestor_result.rejected, ("pack: file_unreadable",))
+
 
 if __name__ == "__main__":
     unittest.main()

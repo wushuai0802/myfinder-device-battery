@@ -14,8 +14,10 @@ from dataclasses import dataclass
 from datetime import datetime
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import re
+import stat
 
 from providers.profiles import builtin_ids, profiles
 
@@ -184,7 +186,10 @@ def _validate(value, rule, root, path="pack"):
         if rule.get("x-printable") and value and not value.isprintable():
             raise ValueError(path + ": non_printable")
         if rule.get("format") == "date-time":
-            datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+            try:
+                datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+            except ValueError:
+                raise ValueError(path + ": invalid_datetime") from None
     elif not rule.get("minimum", 0) <= value <= rule.get("maximum", 10**10):
         raise ValueError(path + ": out_of_range")
 
@@ -304,11 +309,47 @@ def _pack_families(rows, entries, rejected):
     return tuple(accepted)
 
 
+def _is_link_or_reparse(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if is_junction is not None and is_junction():
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    return bool(getattr(st, "st_file_attributes", 0) & reparse_flag)
+
+
+def _reject_links(path: Path) -> None:
+    for current in (path, *path.parents):
+        if _is_link_or_reparse(current):
+            raise ValueError("linked_path")
+
+
 def load_pack(path=None):
     if path is None:
         return EMPTY_PACK
     try:
-        with open(path, "rb") as stream:
+        target = Path(path)
+        _reject_links(target)
+        lstat_info = os.lstat(target)
+        if not stat.S_ISREG(lstat_info.st_mode):
+            return DevicePack(rejected=("pack: file_unreadable",))
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(target, flags)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError("not_regular_file")
+            stream = os.fdopen(fd, "rb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with stream:
             return parse_pack(stream.read(MAX_BYTES + 1))
     except (OSError, ValueError):
         return DevicePack(rejected=("pack: file_unreadable",))
