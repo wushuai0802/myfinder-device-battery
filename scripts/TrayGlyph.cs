@@ -30,6 +30,7 @@ namespace AtkBatteryTray {
             if(normalized=="device")return LevelColor(percent,dark);
             return NumberFill(percent,stale);
         }
+        static string FormatPercentText(int? percent){return percent.HasValue?Math.Max(0,Math.Min(100,percent.Value)).ToString():"--";}
         public static Bitmap RenderStyle(string style,int? percent,bool charge,bool dark,bool stale,int size,string kind,bool approximate=false,Color? updateBadge=null,bool? taskbarDark=null){
             string normalized=AtkBattery.TrayConfiguration.NormalizeTrayIconStyle(style);
             if(normalized=="device")return RenderDevice(percent,charge,dark,stale,size,kind,updateBadge,taskbarDark);
@@ -72,7 +73,7 @@ namespace AtkBatteryTray {
                     bool usePixelDigits=size==16||size==20;
                     if(!usePixelDigits){
                         float yShift=updateBadge.HasValue?1.8f:0f;
-                        string txt=percent.HasValue?Math.Max(0,Math.Min(100,percent.Value)).ToString():"--";
+                        string txt=FormatPercentText(percent);
                         float hTarget=txt.Length>=3?14.2f:(updateBadge.HasValue?16.5f:18.2f);
                         DrawSideVectorDigits(g,txt,levelCol,new RectangleF(12.2f,2.6f+yShift,19.2f,21.4f-yShift),hTarget);
                     }
@@ -84,7 +85,7 @@ namespace AtkBatteryTray {
                 }
                 if(size==16||size==20){
                     Color levelCol=VisualDesign.HighContrast?SystemColors.WindowText:LevelColor(stale?(int?)null:percent,effectiveDark);
-                    string text=percent.HasValue?Math.Max(0,Math.Min(100,percent.Value)).ToString():"--";
+                    string text=FormatPercentText(percent);
                     DrawSidePixelDigits(result,text,levelCol,size,updateBadge.HasValue);
                 }
                 result.SetPixel(0,0,Color.Transparent);result.SetPixel(size-1,0,Color.Transparent);
@@ -169,7 +170,7 @@ namespace AtkBatteryTray {
                     }
                     if(size>16){
                         if(updateBadge.HasValue)g.TranslateTransform(0,32f/size);
-                        DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",charge,fg,Color.Transparent,18.2f,16.4f,24.6f,23.2f);
+                        DrawDigits(g,FormatPercentText(percent),charge,fg,Color.Transparent,18.2f,16.4f,24.6f,23.2f);
                         if(updateBadge.HasValue)g.TranslateTransform(0,-32f/size);
                     }
                     if(charge){
@@ -186,7 +187,7 @@ namespace AtkBatteryTray {
                 }
                 if(size==16){
                     Color fg=VisualDesign.HighContrast?SystemColors.WindowText:Color.White;
-                    string text=percent.HasValue?percent.Value.ToString():"--";
+                    string text=FormatPercentText(percent);
                     DrawPixelDigits(result,text,fg,PixelFont5x8,5,8,updateBadge.HasValue?5:4,charge?1:2,1,size,charge,updateBadge.HasValue);
                 }
                 result.SetPixel(0,0,Color.Transparent);result.SetPixel(size-1,0,Color.Transparent);
@@ -205,7 +206,7 @@ namespace AtkBatteryTray {
                     Color fg=VisualDesign.HighContrast?SystemColors.WindowText:LevelColor(stale?(int?)null:percent,effectiveDark);
                     if(size>16){
                         if(updateBadge.HasValue)g.TranslateTransform(0,32f/size);
-                        string txt=percent.HasValue?percent.Value.ToString():"--";
+                        string txt=FormatPercentText(percent);
                         float threeW=charge?(updateBadge.HasValue?20.6f:23.4f):(updateBadge.HasValue?25.8f:27.8f);
                         float? threeCx=txt.Length>=3?(charge?(updateBadge.HasValue?(float?)16.8f:(float?)13.0f):(updateBadge.HasValue?(float?)15.0f:null)):null;
                         DrawDigits(g,txt,charge,fg,Color.Transparent,22.4f,18.6f,28.8f,threeW,16.2f,threeCx);
@@ -225,7 +226,7 @@ namespace AtkBatteryTray {
                 }
                 if(size==16){
                     Color fg=VisualDesign.HighContrast?SystemColors.WindowText:LevelColor(stale?(int?)null:percent,effectiveDark);
-                    string text=percent.HasValue?percent.Value.ToString():"--";
+                    string text=FormatPercentText(percent);
                     if(charge)DrawPixelDigits(result,text,fg,PixelFont5x8,5,8,updateBadge.HasValue?6:5,1,1,size,true,updateBadge.HasValue);
                     else DrawPixelDigits(result,text,fg,PixelFont6x10,6,10,updateBadge.HasValue?4:3,2,1,size,false,updateBadge.HasValue);
                 }
@@ -254,7 +255,7 @@ namespace AtkBatteryTray {
                         if(updateBadge.HasValue)g.TranslateTransform(0,32f/size);
                         // Omit "~" prefix on the tiny 16-32px tray badge so approximate readings keep full two-digit
                         // legibility and never resemble a minus sign ("-"); tooltip and panel still disclose approximation.
-                        DrawDigits(g,percent.HasValue?percent.Value.ToString():"--",charge,fg,halo);
+                        DrawDigits(g,FormatPercentText(percent),charge,fg,halo);
                         if(updateBadge.HasValue)g.TranslateTransform(0,-32f/size);
                     }
                     if(charge) {
@@ -271,7 +272,7 @@ namespace AtkBatteryTray {
                 }
                 if(size==16){
                     Color fg=VisualDesign.HighContrast?SystemColors.WindowText:percent.HasValue?Color.FromArgb(12,17,21):Color.White;
-                    string text=percent.HasValue?percent.Value.ToString():"--";
+                    string text=FormatPercentText(percent);
                     DrawPixelDigits(result,text,fg,PixelFont5x8,5,8,updateBadge.HasValue?5:4,charge?1:2,1,size,charge,updateBadge.HasValue);
                 }
                 result.SetPixel(0,0,Color.Transparent);result.SetPixel(size-1,0,Color.Transparent);
