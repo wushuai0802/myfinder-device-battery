@@ -32,6 +32,10 @@ def wire_decode(value):
     return value
 
 
+def _reject_json_constant(token):
+    raise ValueError(f"unsupported JSON constant: {token}")
+
+
 class IsolationError(Exception):
     def __init__(self, code):
         super().__init__(code)
@@ -150,11 +154,17 @@ class ReaderProcess:
         if self.pending is not None:
             raise IsolationError("reader_busy")
         self._ensure()
-        self.serial += 1
-        message = dict(command, sequence=self.serial)
-        data = json.dumps(message, ensure_ascii=True, default=wire_encode).encode("ascii") + b"\n"
+        next_serial = self.serial + 1
+        message = dict(command, sequence=next_serial)
+        try:
+            data = json.dumps(
+                message, ensure_ascii=True, allow_nan=False, default=wire_encode
+            ).encode("ascii") + b"\n"
+        except (TypeError, ValueError):
+            raise IsolationError("invalid_request")
         if len(data) > MAX_LINE:
             raise IsolationError("invalid_request")
+        self.serial = next_serial
         self.pending = (self.serial, time.monotonic() + budget)
         try:
             self.process.stdin.write(data)
@@ -171,17 +181,25 @@ class ReaderProcess:
         try:
             item = self.queue.get_nowait()
         except queue.Empty:
-            if time.monotonic() < deadline and self.process.poll() is None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.close()
+                raise IsolationError("timeout")
+            if self.process.poll() is None:
                 return None
-            code = "timeout" if time.monotonic() >= deadline else "worker_exited"
-            self.close()
-            raise IsolationError(code)
+            # Child already exited; let _pump finish delivering any buffered output
+            # or its EOF sentinel before declaring worker_exited.
+            try:
+                item = self.queue.get(timeout=min(0.2, remaining))
+            except queue.Empty:
+                self.close()
+                raise IsolationError("worker_exited")
         if item is None or isinstance(item, Exception):
             self.close()
             raise IsolationError("invalid_response" if item else "worker_exited")
         try:
-            data = json.loads(item, object_hook=wire_decode)
-            if data.get("sequence") != sequence:
+            data = json.loads(item, object_hook=wire_decode, parse_constant=_reject_json_constant)
+            if not isinstance(data, dict) or data.get("sequence") != sequence:
                 raise ValueError("stale child response")
         except (ValueError, TypeError, AttributeError):
             self.close()
@@ -200,12 +218,12 @@ class ReaderProcess:
         # a private process group for the same descendant-boundary behavior.
         if job is not None:
             job.close()
-        if os.name != "nt":
+        if os.name != "nt" and process.returncode is None:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
-        if process.poll() is None:
+        if process.returncode is None and process.poll() is None:
             try:
                 process.kill()
             except OSError:
