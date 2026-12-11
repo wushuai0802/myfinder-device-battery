@@ -7,6 +7,7 @@ path. Names, model IDs and empty/reused serials are never grouping evidence.
 """
 from __future__ import annotations
 
+import copy
 import ctypes as c
 import os
 import re
@@ -84,9 +85,11 @@ def physical_instance(info):
     # inferred from a product string or VID/PID pair.
     if info.get("physical_id"):
         return str(info["physical_id"])
-    path = info.get("path", b"")
+    path = info.get("path")
     if isinstance(path, bytes):
         path = path.decode("utf-8", "replace")
+    elif not isinstance(path, str):
+        path = ""
     return usb_parent(path) or "collection:" + path.lower()
 
 
@@ -113,6 +116,7 @@ class _Attributes(c.Structure):
                 ("product", c.c_uint16), ("release", c.c_uint16)]
 
 
+_state_lock = threading.RLock()
 _descriptor_cache = {}
 
 # Per-path Win32 HID probe circuit breaker: a single stalled USB device (e.g.
@@ -137,18 +141,20 @@ def _path_vid_pid(path: str):
 
 def _active_stalled_pairs(now=None) -> set[tuple[int, int]]:
     current = time.monotonic() if now is None else now
-    expired = [pair for pair, until in _stalled_devices.items() if current >= until]
-    for pair in expired:
-        _stalled_devices.pop(pair, None)
-    return set(_stalled_devices)
+    with _state_lock:
+        expired = [pair for pair, until in _stalled_devices.items() if current >= until]
+        for pair in expired:
+            _stalled_devices.pop(pair, None)
+        return set(_stalled_devices)
 
 
 def _active_stalled_paths(now=None) -> set[str]:
     current = time.monotonic() if now is None else now
-    expired = [p for p, until in _stalled_paths.items() if current >= until]
-    for p in expired:
-        _stalled_paths.pop(p, None)
-    return set(_stalled_paths)
+    with _state_lock:
+        expired = [p for p, until in _stalled_paths.items() if current >= until]
+        for p in expired:
+            _stalled_paths.pop(p, None)
+        return set(_stalled_paths)
 
 
 def stalled_device_ids(now=None) -> list[str]:
@@ -162,53 +168,59 @@ def mark_stalled_paths(paths, *, now=None, cooldown: float = STALL_COOLDOWN_S) -
     """Quarantine exact collection paths whose open/caps call stalled (>0.8s)."""
     current = time.monotonic() if now is None else now
     until = current + cooldown
-    for p in paths or ():
-        if isinstance(p, str):
-            norm = p.strip().lower()
-            if norm:
-                _stalled_paths[norm] = max(_stalled_paths.get(norm, 0.0), until)
+    with _state_lock:
+        for p in paths or ():
+            if isinstance(p, str):
+                norm = p.strip().lower()
+                if norm:
+                    _stalled_paths[norm] = max(_stalled_paths.get(norm, 0.0), until)
 
 
 def mark_stalled_devices(ids, *, now=None, cooldown: float = STALL_COOLDOWN_S) -> None:
     """Seed string-stall VID:PID cooldowns and/or 'path:<norm>' open_caps cooldowns."""
     current = time.monotonic() if now is None else now
     until = current + cooldown
-    for item in ids or ():
-        if isinstance(item, tuple) and len(item) == 2 and all(type(x) is int for x in item):
-            pair = (item[0] & 0xFFFF, item[1] & 0xFFFF)
-            _stalled_devices[pair] = max(_stalled_devices.get(pair, 0.0), until)
-        elif isinstance(item, str):
-            text = item.strip()
-            if text.lower().startswith("path:"):
-                norm = text[5:].strip().lower()
-                if norm:
-                    _stalled_paths[norm] = max(_stalled_paths.get(norm, 0.0), until)
-                continue
-            m = re.fullmatch(r"([0-9a-f]{4}):([0-9a-f]{4})", text, re.I)
-            if m:
-                pair = (int(m[1], 16), int(m[2], 16))
+    with _state_lock:
+        for item in ids or ():
+            if isinstance(item, tuple) and len(item) == 2 and all(type(x) is int for x in item):
+                pair = (item[0] & 0xFFFF, item[1] & 0xFFFF)
                 _stalled_devices[pair] = max(_stalled_devices.get(pair, 0.0), until)
+            elif isinstance(item, str):
+                text = item.strip()
+                if text.lower().startswith("path:"):
+                    norm = text[5:].strip().lower()
+                    if norm:
+                        _stalled_paths[norm] = max(_stalled_paths.get(norm, 0.0), until)
+                    continue
+                m = re.fullmatch(r"([0-9a-f]{4}):([0-9a-f]{4})", text, re.I)
+                if m:
+                    pair = (int(m[1], 16), int(m[2], 16))
+                    _stalled_devices[pair] = max(_stalled_devices.get(pair, 0.0), until)
 
 
 def clear_stalled_devices() -> None:
-    _stalled_devices.clear()
-    _stalled_paths.clear()
+    with _state_lock:
+        _stalled_devices.clear()
+        _stalled_paths.clear()
 
 
 def prune_absent_stalled(paths) -> None:
     """Drop stalled VID:PID and path entries whose interfaces are no longer present."""
     if paths is None:
         return
-    if _stalled_devices:
-        present_pairs = {vp for p in paths if (vp := _path_vid_pid(p)) is not None}
-        for pair in list(_stalled_devices):
-            if pair not in present_pairs:
-                _stalled_devices.pop(pair, None)
-    if _stalled_paths:
-        present_norm = {p.strip().lower() for p in paths if isinstance(p, str)}
-        for norm in list(_stalled_paths):
-            if norm not in present_norm:
-                _stalled_paths.pop(norm, None)
+    with _state_lock:
+        if _stalled_devices:
+            present_pairs = {
+                vp for p in paths if isinstance(p, str) and (vp := _path_vid_pid(p)) is not None
+            }
+            for pair in list(_stalled_devices):
+                if pair not in present_pairs:
+                    _stalled_devices.pop(pair, None)
+        if _stalled_paths:
+            present_norm = {p.strip().lower() for p in paths if isinstance(p, str)}
+            for norm in list(_stalled_paths):
+                if norm not in present_norm:
+                    _stalled_paths.pop(norm, None)
 
 
 def _run_bounded_probe(probe_fn, timeout_s: float = PATH_PROBE_TIMEOUT_S, on_abandon=None):
@@ -217,9 +229,10 @@ def _run_bounded_probe(probe_fn, timeout_s: float = PATH_PROBE_TIMEOUT_S, on_aba
     If the probe outlives timeout_s, `abandoned` is set under a lock so that when
     the blocked OS call eventually returns, `on_abandon(value)` frees any handles.
     """
-    _stalled_threads[:] = [t for t in _stalled_threads if t.is_alive()]
-    if len(_stalled_threads) >= _MAX_INFLIGHT_STALL_THREADS:
-        raise OSError("topology_probe_pool_saturated")
+    with _state_lock:
+        _stalled_threads[:] = [t for t in _stalled_threads if t.is_alive()]
+        if len(_stalled_threads) >= _MAX_INFLIGHT_STALL_THREADS:
+            raise OSError("topology_probe_pool_saturated")
     lock = threading.Lock()
     state = {"done": False, "abandoned": False, "value": None, "error": None}
 
@@ -247,7 +260,8 @@ def _run_bounded_probe(probe_fn, timeout_s: float = PATH_PROBE_TIMEOUT_S, on_aba
     with lock:
         if not state["done"]:
             state["abandoned"] = True
-            _stalled_threads.append(thread)
+            with _state_lock:
+                _stalled_threads.append(thread)
             return False, None, None
         return True, state["value"], state["error"]
 _descriptor_paths = None
@@ -292,11 +306,12 @@ def _a5v2_snapshot(inventory, present_paths):
             info["a5v2_topology"] = dict(proof, paths=list(proof["paths"]))
     else:
         # Failure must be retried. Do not evict another brand's descriptor.
-        for path in present_paths:
-            if path.lower() in expected:
-                _descriptor_cache.pop(path, None)
-        for info in targets:
-            _descriptor_cache.pop(info["path"].decode("utf-8"), None)
+        with _state_lock:
+            for path in present_paths:
+                if path.lower() in expected:
+                    _descriptor_cache.pop(path, None)
+            for info in targets:
+                _descriptor_cache.pop(info["path"].decode("utf-8"), None)
     return inventory
 
 
@@ -323,10 +338,17 @@ def _read_report_descriptor(path):
                 raw, reason = None, "descriptor close failed"
     # cython-hidapi versions may return a list instead of bytes. Reject other
     # objects rather than letting bytes(int) manufacture a zero descriptor.
-    if reason is None and isinstance(raw, (list, tuple)):
-        if len(raw) > 4096 or any(type(n) is not int or not 0 <= n <= 255 for n in raw):
+    if reason is None:
+        if isinstance(raw, (bytes, bytearray)):
+            if len(raw) > 4096:
+                return None, "invalid descriptor bytes"
+            raw = bytes(raw)
+        elif isinstance(raw, (list, tuple)):
+            if len(raw) > 4096 or any(type(n) is not int or not 0 <= n <= 255 for n in raw):
+                return None, "invalid descriptor bytes"
+            raw = bytes(raw)
+        else:
             return None, "invalid descriptor bytes"
-        raw = bytes(raw)
     return raw, reason
 
 
@@ -409,13 +431,14 @@ def discover(paths, excluded=(), *, full=False):
     paths = frozenset(present_paths)
     selected_paths = sorted(paths)[:512]
     if full:
-        if paths != _descriptor_paths:
-            _descriptor_cache.clear()
-            _descriptor_paths = paths
-        present = set(selected_paths)
-        for path in list(_descriptor_cache):
-            if path not in present:
-                _descriptor_cache.pop(path)
+        with _state_lock:
+            if paths != _descriptor_paths:
+                _descriptor_cache.clear()
+                _descriptor_paths = paths
+            present = set(selected_paths)
+            for path in list(_descriptor_cache):
+                if path not in present:
+                    _descriptor_cache.pop(path)
     from standardhid import Caps
     kernel = c.WinDLL("kernel32", use_last_error=True)
     hid = c.WinDLL("hid", use_last_error=True)
@@ -435,24 +458,36 @@ def discover(paths, excluded=(), *, full=False):
     for path in selected_paths:
         vp = _path_vid_pid(path)
         if vp is not None and vp in excluded:
-            _descriptor_cache.pop(path, None)
+            with _state_lock:
+                _descriptor_cache.pop(path, None)
             continue
         norm_path = path.strip().lower()
         if norm_path in _active_stalled_paths():
-            _descriptor_cache.pop(path, None)
+            with _state_lock:
+                _descriptor_cache.pop(path, None)
             continue
-        if (not full or _a5v2_path_identity(path) == (0x3837, 0x100C)
-                or (_descriptor_cache.get(path, {}).get("vendor_id"),
-                    _descriptor_cache.get(path, {}).get("product_id")) == (0x3837, 0x100C)):
-            # This candidate needs fresh attrs/caps even on an unchanged full
-            # snapshot. Other providers retain their existing cache policy.
-            _descriptor_cache.pop(path, None)
-        cached = _descriptor_cache.get(path)
+        with _state_lock:
+            if (not full or _a5v2_path_identity(path) == (0x3837, 0x100C)
+                    or (_descriptor_cache.get(path, {}).get("vendor_id"),
+                        _descriptor_cache.get(path, {}).get("product_id")) == (0x3837, 0x100C)):
+                # This candidate needs fresh attrs/caps even on an unchanged full
+                # snapshot. Other providers retain their existing cache policy.
+                _descriptor_cache.pop(path, None)
+            cached = _descriptor_cache.get(path)
+            if cached is not None:
+                if (cached["vendor_id"], cached["product_id"]) in excluded:
+                    _descriptor_cache.pop(path, None)
+                    cached = None
+                    excluded_cached = True
+                else:
+                    cached = copy.deepcopy(cached)
+                    excluded_cached = False
+            else:
+                excluded_cached = False
+        if excluded_cached:
+            continue
         if cached is not None:
-            if (cached["vendor_id"], cached["product_id"]) in excluded:
-                _descriptor_cache.pop(path)
-                continue
-            inventory.append(dict(cached))
+            inventory.append(cached)
             continue
 
         skip_strings_initial = vp is not None and vp in _active_stalled_pairs()
@@ -1327,9 +1362,11 @@ def discover(paths, excluded=(), *, full=False):
                 info.update(feature_report_length=caps.feature, feature_report_sizes=sizes)
                 _descriptor_fallback(info, caps, ("feature",))
                 caps_complete = info["feature_report_sizes"] is not None
-            if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
-                    (0x320F, 0x22BA, 0xFF1C, 0x0092),
-                    (0x0C45, 0xFEFE, 0xFF60, 0x0061)):
+            if (caps_complete
+                    and (info.get("input_report_sizes") is None or info.get("output_report_sizes") is None)
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                        (0x320F, 0x22BA, 0xFF1C, 0x0092),
+                        (0x0C45, 0xFEFE, 0xFF60, 0x0061))):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
                 if (attrs.vendor, attrs.product) == (0x0C45, 0xFEFE) and (
@@ -1821,8 +1858,10 @@ def discover(paths, excluded=(), *, full=False):
                     if (caps.output > 0 and caps.ob == 0 and caps.ov == 0
                             and info.get("output_report_sizes") is None):
                         info["output_constant_only"] = True
-            if caps_complete and info["product_string"] and len(_descriptor_cache) < 512:
-                _descriptor_cache[path] = dict(info)
+            if caps_complete and info["product_string"]:
+                with _state_lock:
+                    if len(_descriptor_cache) < 512:
+                        _descriptor_cache[path] = copy.deepcopy(info)
             inventory.append(info)
         except (OSError, ValueError):
             if _a5v2_path_identity(path) != (0x3837, 0x100C):
