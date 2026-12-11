@@ -1,6 +1,7 @@
 from hashlib import sha256
 from pathlib import Path
 import runpy
+import tempfile
 from unittest import TestCase
 
 
@@ -79,3 +80,57 @@ class TableTests(TestCase):
         result = TOOLS["harvest"]("mchose", set(), lambda url, host: (url, pages[url]))
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["errors"], [])
+
+    def test_empty_string_fields_off_host_script_budget_bidi_deadline_and_strict_io(self):
+        # Empty string fields earlier in object literal must not abort scanning later keys
+        text = '[{vendorId:0x258A,pid:0x0138,subtitle:"",icon:\'\',modelName:"SC380 Pro",driverType:"mouse"}]'
+        self.assertEqual(list(parse["aula"](text)), [(1, 0x258A, 0x0138, "SC380 Pro", "mouse")])
+
+        # Off-host script tags must not consume MAX_SCRIPTS budget, and Bidi/controls are stripped from output
+        origin = TOOLS["ENTRYPOINTS"]["vgn"]
+        off_host = "".join(f'<script src="https://evil.example/index-{i}.js"></script>' for i in range(10))
+        good_asset = origin + "assets/index-real.js"
+        html = off_host + '<script src="/assets/index-real.js"></script>'
+        js = '[{vendorId:13652,productId:62737,customDeviceType:"vgn\u202e-pm\x85",productName:"VGN\x07 F1\u200f"}]'
+        fetched = []
+
+        def fake_fetch(url, host):
+            fetched.append(url)
+            return url, html.encode() if url == origin else js.encode()
+
+        result = TOOLS["harvest"]("vgn", set(), fake_fetch)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(fetched, [origin, good_asset])
+        self.assertEqual(result["records"][0]["model"], "VGN F1")
+        self.assertEqual(result["records"][0]["protocol"], "vgn-pm")
+
+        # Monotonic transfer deadline rejects slow streaming responses
+        class SlowResponse:
+            def __init__(self):
+                self.calls = 0
+
+            def read(self, size):
+                self.calls += 1
+                return b"abc" if self.calls <= 3 else b""
+
+        ticks = iter([0.0, 0.0, 5.0, 31.0])
+        with self.assertRaises(TimeoutError):
+            TOOLS["_read_response_bounded"](SlowResponse(), max_bytes=1024, max_seconds=30.0, clock=lambda: next(ticks))
+
+        # Bounded strict JSON loader + atomic output cleanup
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nan_file = root / "known.json"
+            nan_file.write_text('{"devices": [{"vendorId": NaN}]}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                TOOLS["_read_json_bounded"](nan_file)
+
+            big_file = root / "big.json"
+            big_file.write_bytes(b"{" + b" " * 64 + b"}")
+            with self.assertRaises(ValueError):
+                TOOLS["_read_json_bounded"](big_file, max_bytes=16)
+
+            out_file = root / "results.json"
+            TOOLS["_write_atomic"](out_file, '{"ok": true}\n')
+            self.assertEqual(out_file.read_text(encoding="utf-8"), '{"ok": true}\n')
+            self.assertEqual(list(root.glob(".*.tmp")), [])
