@@ -13,7 +13,11 @@ namespace AtkBattery {
         internal sealed class Number {internal string Text;}
         static readonly Regex NumberToken=new Regex(@"\G-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?",RegexOptions.CultureInvariant);
         readonly string text;int position;
-        PackJson(byte[] bytes){text=new UTF8Encoding(false,true).GetString(bytes);}
+        PackJson(byte[] bytes){
+            if(bytes==null)Bad();
+            try{text=new UTF8Encoding(false,true).GetString(bytes);}
+            catch(DecoderFallbackException){Bad();}
+        }
         internal static object Parse(byte[] bytes){var parser=new PackJson(bytes);var value=parser.Value(0);parser.Space();if(parser.position!=parser.text.Length)Bad();return value;}
         internal static Dictionary<string,object> Object(object value){var result=value as Dictionary<string,object>;if(result==null)Bad();return result;}
         internal static List<object> Array(object value){var result=value as List<object>;if(result==null)Bad();return result;}
@@ -43,7 +47,22 @@ namespace AtkBattery {
                 switch(c){
                     case '"':case '\\':case '/':value.Append(c);break;
                     case 'b':value.Append('\b');break;case 'f':value.Append('\f');break;case 'n':value.Append('\n');break;case 'r':value.Append('\r');break;case 't':value.Append('\t');break;
-                    case 'u':int code;if(position+4>text.Length||!Int32.TryParse(text.Substring(position,4),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out code))throw new InvalidDataException("pack_json_escape");value.Append((char)code);position+=4;break;
+                    case 'u':
+                        int code;
+                        if(position+4>text.Length||!Int32.TryParse(text.Substring(position,4),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out code))throw new InvalidDataException("pack_json_escape");
+                        position+=4;
+                        if(code>=0xDC00&&code<=0xDFFF)throw new InvalidDataException("pack_json_escape");
+                        if(code>=0xD800&&code<=0xDBFF){
+                            int low;
+                            if(position+6>text.Length||text[position]!='\\'||text[position+1]!='u'||!Int32.TryParse(text.Substring(position+2,4),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out low)||low<0xDC00||low>0xDFFF)
+                                throw new InvalidDataException("pack_json_escape");
+                            position+=6;
+                            value.Append((char)code);
+                            value.Append((char)low);
+                        }else{
+                            value.Append((char)code);
+                        }
+                        break;
                     default:Bad();break;
                 }
             }Bad();return null;
@@ -63,7 +82,7 @@ namespace AtkBattery {
         // engine/device_pack.py. Unknown profiles are row rejections, not errors.
         static readonly HashSet<string> RazerProfiles=new HashSet<string>(StringComparer.Ordinal){"hyperspeed-mouse-1f","hyperspeed-mouse-3f","hyperspeed-mouse-ff","headset-3f","keyboard-1f","keyboard-3f","keyboard-9f"};
         internal static DevicePackDocument Validate(byte[] raw){
-            if(raw.Length>DevicePackTrust.MaxPackBytes)throw new InvalidDataException("pack_size");
+            if(raw==null||raw.Length==0||raw.Length>DevicePackTrust.MaxPackBytes)throw new InvalidDataException("pack_size");
             var data=PackJson.Object(PackJson.Parse(raw));ValidateValue(data,Schema.Value,Schema.Value);
             var entries=PackJson.Array(data["entries"]);var disabled=PackJson.Array(data["disabled"]);
             if(entries.Count+disabled.Count>2000)throw new InvalidDataException("pack_entry_limit");
@@ -107,7 +126,7 @@ namespace AtkBattery {
     internal sealed class DevicePackPointer {
         internal long Version,Size;internal string FileName,Hash;
         internal static DevicePackPointer Parse(byte[] bytes){
-            if(bytes.Length>DevicePackTrust.MaxMetadataBytes)throw new InvalidDataException("pointer_size");
+            if(bytes==null||bytes.Length==0||bytes.Length>DevicePackTrust.MaxMetadataBytes)throw new InvalidDataException("pointer_size");
             var data=PackJson.Object(PackJson.Parse(bytes));
             var fields=new HashSet<string>(new[]{"format","loader","packVersion","file","sha256","size"},StringComparer.Ordinal);
             if(data.Count!=fields.Count)throw new InvalidDataException("pointer_fields");foreach(string key in data.Keys)if(!fields.Contains(key))throw new InvalidDataException("pointer_fields");

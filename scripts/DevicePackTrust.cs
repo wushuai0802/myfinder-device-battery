@@ -25,13 +25,15 @@ namespace AtkBattery {
             byte[] prefix=Encoding.ASCII.GetBytes(Prefix),bytes=new byte[prefix.Length+raw.Length];
             Buffer.BlockCopy(prefix,0,bytes,0,prefix.Length);Buffer.BlockCopy(raw,0,bytes,prefix.Length,raw.Length);return bytes;
         }
-        internal static string Hash(byte[] raw){using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(raw)).Replace("-","").ToLowerInvariant();}
+        internal static string Hash(byte[] raw){if(raw==null)throw new ArgumentNullException("raw");using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(raw)).Replace("-","").ToLowerInvariant();}
         internal static void Verify(byte[] raw,byte[] signature,IDictionary<string,string> keys){
             byte[] signed=SignedBytes(raw);
             var data=PackJson.Object(PackJson.Parse(raw));object id;string key;
-            if(!data.TryGetValue("keyId",out id)||!(id is string)||!keys.TryGetValue((string)id,out key))throw new InvalidDataException("pack_unknown_key");
+            if(keys==null||!data.TryGetValue("keyId",out id)||!(id is string)||!keys.TryGetValue((string)id,out key)||String.IsNullOrEmpty(key))throw new InvalidDataException("pack_unknown_key");
             if(signature==null||signature.Length==0||signature.Length>MaxMetadataBytes)throw new InvalidDataException("pack_signature_size");
-            string text=new UTF8Encoding(false,true).GetString(signature);
+            string text;
+            try{text=new UTF8Encoding(false,true).GetString(signature);}
+            catch(DecoderFallbackException){throw new InvalidDataException("pack_signature_format");}
             if(!Regex.IsMatch(text,@"\A[A-Za-z0-9+/]+={0,2}(?:\r?\n)?\z",RegexOptions.CultureInvariant))throw new InvalidDataException("pack_signature_format");
             byte[] bytes;try{bytes=Convert.FromBase64String(text);}catch(FormatException){throw new InvalidDataException("pack_signature_format");}
             using(var rsa=new RSACryptoServiceProvider()){

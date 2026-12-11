@@ -450,6 +450,20 @@ internal static class DevicePackTests {
         ctrl.Dispose();
         ctrl.Check(false);
         Check(true,"DevicePackController.Dispose is idempotent and ignores subsequent Check calls");
+
+        // DevicePackValidation / PackJson / DevicePackTrust null, lone-surrogate, and invalid UTF-8 guards
+        Reject(()=>DevicePackValidation.Validate(null),"DevicePackValidation.Validate rejects null bytes as InvalidDataException");
+        Reject(()=>DevicePackPointer.Parse(null),"DevicePackPointer.Parse rejects null bytes as InvalidDataException");
+        Reject(()=>PackJson.Parse(null),"PackJson.Parse rejects null bytes as InvalidDataException");
+        Reject(()=>PackJson.Parse(new byte[]{0xFF,0xFE}),"PackJson.Parse maps invalid UTF-8 to InvalidDataException");
+        Reject(()=>PackJson.Parse(Bytes("\"\\uD800\"")),"PackJson.ReadString rejects lone high surrogate");
+        Reject(()=>PackJson.Parse(Bytes("\"\\uDC00\"")),"PackJson.ReadString rejects lone low surrogate");
+        Reject(()=>PackJson.Parse(Bytes("\"\\uD800x\"")),"PackJson.ReadString rejects high surrogate followed by non-surrogate");
+        Check((string)PackJson.Parse(Bytes("\"\\uD83D\\uDE00\""))=="\uD83D\uDE00","PackJson.ReadString accepts valid UTF-16 surrogate pair");
+        Reject(()=>DevicePackTrust.Verify(raw,sig,null),"DevicePackTrust.Verify rejects null keys dictionary as InvalidDataException");
+        Reject(()=>DevicePackTrust.Verify(raw,new byte[]{0xFF,0xFE},keys),"DevicePackTrust.Verify maps non-UTF-8 signature to InvalidDataException");
+        bool hashNullRejected=false;try{DevicePackTrust.Hash(null);}catch(ArgumentNullException){hashNullRejected=true;}
+        Check(hashNullRejected,"DevicePackTrust.Hash rejects null input");
     }
     [STAThread] static int Main(string[] args){
         if(args.Length>0&&args[0]=="-I")return FakeWorker(args);
