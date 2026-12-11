@@ -10,7 +10,13 @@ using System.Threading;
 namespace AtkBattery {
     internal sealed class UpdateProcess:IUpdateInstaller {
         readonly string executable,dataDirectory,root;
-        internal UpdateProcess(string exe,string data){executable=Path.GetFullPath(exe);dataDirectory=Path.GetFullPath(data);root=Path.GetDirectoryName(Path.GetDirectoryName(executable));}
+        internal UpdateProcess(string exe,string data){
+            if(String.IsNullOrWhiteSpace(exe))throw new ArgumentException("Executable path is required.","exe");
+            if(String.IsNullOrWhiteSpace(data))throw new ArgumentException("Data directory is required.","data");
+            executable=Path.GetFullPath(exe);dataDirectory=Path.GetFullPath(data);
+            string exeDir=Path.GetDirectoryName(executable);
+            root=String.IsNullOrEmpty(exeDir)?null:Path.GetDirectoryName(exeDir);
+        }
         internal string InstallDirectory {get{return root;}}
         internal static string Quote(string value){
             if(value==null||value.IndexOf('\0')>=0)throw new ArgumentException("Invalid update argument.");
@@ -45,14 +51,23 @@ namespace AtkBattery {
             }catch(Exception){return false;}
         }
         public bool IsStable(CancellationToken token){
-            token.ThrowIfCancellationRequested();string script=Path.Combine(root,@"scripts\Apply-Update.ps1");if(!File.Exists(script))return false;
+            token.ThrowIfCancellationRequested();
+            if(String.IsNullOrEmpty(root))return false;
+            string script=Path.Combine(root,@"scripts\Apply-Update.ps1");if(!File.Exists(script))return false;
+            try{UpdatePaths.NoLinks(script);}catch(Exception ex){SafeDiagnostic.Transition("update_process","stable_link_reject:"+ex.GetType().Name);return false;}
             // Negative prefilter only: ordinary portable copies never start even a probe process.
             // A matching location still requires the installer's complete receipt/marker decision.
             if(!HasMatchingStableReceipt(executable,dataDirectory))return false;
             var info=HelperStartInfo(script,new[]{"-Probe","-ExecutablePath",executable,"-DataDirectory",dataDirectory});info.RedirectStandardOutput=true;
             using(var process=Process.Start(info)){
+                if(process==null)return false;
                 var read=process.StandardOutput.ReadToEndAsync();var clock=Stopwatch.StartNew();
-                while(!process.WaitForExit(100)){if(token.IsCancellationRequested||clock.Elapsed.TotalSeconds>30){try{process.Kill();}catch(InvalidOperationException ex){SafeDiagnostic.Transition("update_process","timeout_kill:"+ex.GetType().Name);}token.ThrowIfCancellationRequested();return false;}}
+                while(!process.WaitForExit(100)){
+                    if(token.IsCancellationRequested||clock.Elapsed.TotalSeconds>30){
+                        try{process.Kill();process.WaitForExit(1000);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("update_process","timeout_kill:"+ex.GetType().Name);}catch(System.ComponentModel.Win32Exception ex){SafeDiagnostic.Transition("update_process","timeout_kill:"+ex.GetType().Name);}
+                        token.ThrowIfCancellationRequested();return false;
+                    }
+                }
                 return read.Wait(1000)&&process.ExitCode==0&&read.Result=="stable";
             }
         }
@@ -79,10 +94,10 @@ namespace AtkBattery {
                 if(File.Exists(receipt)){
                     UpdatePaths.NoLinks(receipt);
                     var properties=UpdateJson.Read<Dictionary<string,object>>(UpdateJson.ReadBytes(receipt,2097152),true);
-                    string location=null;
-                    foreach(var property in properties)if(property.Key.Equals("InstallDirectory",StringComparison.OrdinalIgnoreCase)){location=property.Value as string;break;}
+                    string location=null;int matches=0;
+                    foreach(var property in properties)if(property.Key.Equals("InstallDirectory",StringComparison.OrdinalIgnoreCase)){location=property.Value as string;matches++;}
                     string normalized,unusedErr;
-                    if(!String.IsNullOrWhiteSpace(location)&&!UpdateInstallPaths.IsSameDirectory(location,root)
+                    if(matches==1&&!String.IsNullOrWhiteSpace(location)&&!UpdateInstallPaths.IsSameDirectory(location,root)
                         &&UpdateInstallPaths.TryValidateTarget(location,root,dataDirectory,out normalized,out unusedErr,false)){
                         return normalized;
                     }
@@ -116,11 +131,19 @@ namespace AtkBattery {
             UpdatePaths.NoLinks(directory);
             var security=new DirectorySecurity();
             security.SetAccessRuleProtection(true,false);
-            var user=WindowsIdentity.GetCurrent().User;
-            security.AddAccessRule(new FileSystemAccessRule(user,FileSystemRights.FullControl,InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));
-            Directory.CreateDirectory(directory,security);
+            using(var identity=WindowsIdentity.GetCurrent()){
+                var user=identity.User;
+                security.AddAccessRule(new FileSystemAccessRule(user,FileSystemRights.FullControl,InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));
+            }
+            if(Directory.Exists(directory)){
+                Directory.SetAccessControl(directory,security);
+            }else{
+                Directory.CreateDirectory(directory,security);
+            }
         }
         public void Start(PreparedUpdate update){
+            if(update==null)throw new ArgumentNullException("update");
+            if(String.IsNullOrEmpty(root))throw new InvalidDataException("Install root directory is unavailable.");
             if(update.PortableInstall&&String.IsNullOrWhiteSpace(update.InstallDirectory))throw new InvalidDataException("Portable update installation requires an explicit target directory.");
             string target=String.IsNullOrWhiteSpace(update.InstallDirectory)?root:UpdateInstallPaths.ValidateTargetOrThrow(update.InstallDirectory,root,dataDirectory,true);
             if(update.PortableInstall&&UpdateInstallPaths.IsSameDirectory(target,root))throw new InvalidDataException("Portable copies cannot be updated in place.");

@@ -1023,6 +1023,7 @@ static class UpdateTests {
             ConditionalCatalogAndDynamicSpace(root);
             DanglingJunctionAndReadBytesProtection(root);
             ClientLifecycleAndRollbackGuards(root);
+            UpdateProcessHardeningGuards(root);
             using(var dialog=new UpdateDialog(Release("1.3.6"),true)){
                 var notes=dialog.Controls.Find("ReleaseNotes",true).Single() as TextBoxBase;Check(notes!=null&&notes.ReadOnly&&notes.Multiline&&notes.Text.Contains("<script>bad()</script>"),"malicious release notes shown as literal text by a native edit control");
                 dialog.Opacity=0;dialog.ShowInTaskbar=false;dialog.Show();Application.DoEvents();
@@ -1033,5 +1034,20 @@ static class UpdateTests {
             Console.WriteLine("PASS "+passed+" offline updater checks; no network, hardware or user configuration");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{if(Directory.Exists(root))Directory.Delete(root,true);}
+    }
+    static void UpdateProcessHardeningGuards(string root){
+        Reject(()=>new UpdateProcess("",root),"UpdateProcess rejects empty executable path");
+        Reject(()=>new UpdateProcess(Path.Combine(root,"outputs","AtkMouseBattery.exe"),""),"UpdateProcess rejects empty data directory");
+        var rootDriveProc=new UpdateProcess(@"C:\AtkMouseBattery.exe",root);
+        Check(rootDriveProc.InstallDirectory==null&&!rootDriveProc.IsStable(CancellationToken.None),"drive-root executable safely reports null InstallDirectory and IsStable=false");
+        Reject(()=>rootDriveProc.Start(null),"UpdateProcess.Start rejects null PreparedUpdate");
+
+        string dupData=Path.Combine(root,"dup-receipt-data");
+        string dupTarget=Path.Combine(root,"dup-target");
+        Directory.CreateDirectory(dupData);
+        File.WriteAllText(Path.Combine(dupData,"install.json"),"{\"InstallDirectory\":\""+dupTarget.Replace("\\","\\\\")+"\",\"installdirectory\":\""+dupTarget.Replace("\\","\\\\")+"\"}");
+        var dupProc=new UpdateProcess(Path.Combine(root,"portable-copy","outputs","AtkMouseBattery.exe"),dupData);
+        string fallbackTarget=dupProc.DefaultPortableInstallTarget();
+        Check(!UpdateInstallPaths.IsSameDirectory(fallbackTarget,dupTarget),"DefaultPortableInstallTarget ignores receipts with duplicate case-insensitive InstallDirectory keys");
     }
 }
