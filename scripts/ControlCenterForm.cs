@@ -23,9 +23,37 @@ namespace AtkBatteryTray {
         internal const int DividerInset = 20;
 
         internal static float ScaleFor(Control control, float fallback = 1f) {
-            float s = control != null ? DialogDpi.Scale(control) : fallback;
-            if (s < 1f) s = Math.Max(1f, fallback);
+            float safeFallback = (Single.IsNaN(fallback) || Single.IsInfinity(fallback) || fallback < 1f) ? 1f : fallback;
+            float s = control != null ? DialogDpi.Scale(control) : safeFallback;
+            if (Single.IsNaN(s) || Single.IsInfinity(s) || s < 1f) s = safeFallback;
             return s;
+        }
+        internal static bool IsSafeWebUrl(string url) {
+            if (String.IsNullOrWhiteSpace(url)) return false;
+            string trimmed = url.Trim();
+            for (int i = 0; i < trimmed.Length; i++) {
+                if (Char.IsControl(trimmed[i]) || Char.IsWhiteSpace(trimmed[i])) return false;
+            }
+            Uri uri;
+            return Uri.TryCreate(trimmed, UriKind.Absolute, out uri)
+                && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+        }
+        internal static void SafeOpenWebUrl(string url) {
+            if (!IsSafeWebUrl(url)) {
+                SafeDiagnostic.Transition("control_center", "blocked_unsafe_url");
+                return;
+            }
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url.Trim()) { UseShellExecute = true });
+        }
+        internal static void SafeCopyToClipboard(string text) {
+            if (String.IsNullOrEmpty(text)) return;
+            try {
+                Clipboard.SetText(text);
+            } catch (ExternalException ex) {
+                SafeDiagnostic.Transition("control_center", "clipboard_err:" + ex.GetType().Name);
+            } catch (System.Threading.ThreadStateException ex) {
+                SafeDiagnostic.Transition("control_center", "clipboard_err:" + ex.GetType().Name);
+            }
         }
         internal static int Px(int logical, float scale) { return (int)Math.Round(logical * scale); }
         internal static float Pxf(float logical, float scale) { return logical * scale; }
@@ -279,8 +307,8 @@ namespace AtkBatteryTray {
 
         internal ControlCenterController(TrayContext owner, Action<string> copyText = null, Action<string> openLink = null) {
             this.owner = owner;
-            this.copyText = copyText ?? delegate(string text) { Clipboard.SetText(text); };
-            this.openLink = openLink ?? delegate(string url) { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); };
+            this.copyText = copyText ?? ControlCenterTokens.SafeCopyToClipboard;
+            this.openLink = openLink ?? ControlCenterTokens.SafeOpenWebUrl;
         }
 
         internal bool IsOpen { get { return !disposed && active != null && !active.IsDisposed; } }
@@ -439,7 +467,7 @@ namespace AtkBatteryTray {
             AccessibleName = Text;
             AccessibleRole = AccessibleRole.PushButton;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
+            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor | ControlStyles.StandardClick | ControlStyles.StandardDoubleClick, false);
             BackColor = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
 
             var measured = TextRenderer.MeasureText(Text, font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
@@ -448,7 +476,7 @@ namespace AtkBatteryTray {
         }
 
         void Trigger() {
-            if (!Enabled || StaticText) return;
+            if (!Enabled || StaticText || IsDisposed || Disposing) return;
             OnClick(EventArgs.Empty);
         }
 
@@ -512,6 +540,7 @@ namespace AtkBatteryTray {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
+                if (lw <= 4f || lh <= 4f) return;
                 float labelPx = LabelLogicalPx(scale);
 
                 if (variant == ControlCenterButtonVariant.Segment) { PaintSegment(g, scale, lw, lh, labelPx); return; }
@@ -580,6 +609,7 @@ namespace AtkBatteryTray {
             Color fill = hc ? SystemColors.Window : palette.RaisedSurface;
             Color border = hc ? SystemColors.WindowText : palette.Border;
             var shape = new RectangleF(-Left / scale + 0.5f, -Top / scale + 0.5f, (frame == null ? Width : frame.Width) / scale - 1f, (frame == null ? Height : frame.Height) / scale - 1f);
+            if (shape.Width <= 2f || shape.Height <= 2f) return;
             using (var path = VisualDesign.RoundRect(shape.X, shape.Y, shape.Width, shape.Height, ControlCenterTokens.RadiusControl)) {
                 using (var b = new SolidBrush(fill)) g.FillPath(b, path);
                 if (active) {
@@ -676,6 +706,7 @@ namespace AtkBatteryTray {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
+                if (lw <= 4f || lh <= 4f) return;
 
                 var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
                 Color fill, fg, dotColor;
@@ -838,6 +869,7 @@ namespace AtkBatteryTray {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 float lw = Width / scale, lh = Height / scale;
+                if (lw <= 4f || lh <= 4f) return;
 
                 var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
                 Color fill = FieldFill(focused);
@@ -2111,6 +2143,7 @@ namespace AtkBatteryTray {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
+                if (lw <= 18f || lh <= 4f) return;
                 var card = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
                 Color fill = hovered && !VisualDesign.HighContrast ? hostPalette.RaisedSurface : hostPalette.Card;
                 CompactRenderer.Fill(g, card, fill, 8f);
@@ -2882,6 +2915,7 @@ namespace AtkBatteryTray {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
+                if (lw <= 4f || lh <= 4f) return;
                 var box = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
                 var pref = previewSettings ?? new AudioBindings();
                 var wallSample = SimulatedWallpaperSample(backdropPreset);
@@ -3358,6 +3392,7 @@ namespace AtkBatteryTray {
         readonly Timer deferredRefreshTimer = new Timer { Interval = 120 };
         readonly bool ownsWindowIcon;
         readonly Icon windowIcon;
+        InlineDpiEditPopup activeInlineDpiPopup;
 
         internal Func<string> ChooseAdaptationExportPath { get; set; }
         internal Func<System.Diagnostics.ProcessStartInfo, bool> AdaptationExportRunner { get; set; }
@@ -3687,9 +3722,7 @@ namespace AtkBatteryTray {
         }
 
         void OpenDeviceSupportFeedback() {
-            Action<string> copyText = delegate(string text) { Clipboard.SetText(text); };
-            Action<string> openLink = delegate(string url) { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); };
-            owner.OpenFeedbackFromHost(this, true, copyText, openLink);
+            owner.OpenFeedbackFromHost(this, true, ControlCenterTokens.SafeCopyToClipboard, ControlCenterTokens.SafeOpenWebUrl);
         }
 
         void EnsureSearchMotion() {
@@ -4167,7 +4200,7 @@ namespace AtkBatteryTray {
         }
 
         internal void ApplyDpiScale(float nextScale, bool rescaleBounds) {
-            nextScale = Math.Max(1f, nextScale);
+            if (Single.IsNaN(nextScale) || Single.IsInfinity(nextScale) || nextScale < 1f) nextScale = 1f;
             if (Math.Abs(nextScale - uiScale) < 0.01f) return;
             StopHotkeyCapture(false);
             float ratio = nextScale / uiScale;
@@ -4619,7 +4652,7 @@ namespace AtkBatteryTray {
                         item.CurrentDpi = dev.Dpi.Current;
                         item.ActiveDpiIndex = item.HasCustomDpiStages
                             ? (dev.Dpi.Current.HasValue ? Array.IndexOf(item.DpiStages, dev.Dpi.Current.Value) : -1)
-                            : (dev.Dpi.ActiveStageIndex.HasValue
+                            : ((dev.Dpi.ActiveStageIndex.HasValue && dev.Dpi.ActiveStageIndex.Value >= 0 && dev.Dpi.ActiveStageIndex.Value < item.DpiStages.Length)
                                 ? dev.Dpi.ActiveStageIndex.Value
                                 : (dev.Dpi.Current.HasValue ? Array.IndexOf(item.DpiStages, dev.Dpi.Current.Value) : -1));
                         item.HasWritableDpi = owner.CanSetWirelessDpi(dev.Id, dev.Dpi.TargetToken);
@@ -4713,8 +4746,18 @@ namespace AtkBatteryTray {
             }
         }
 
+        void CloseInlineDpiPopup() {
+            var pop = activeInlineDpiPopup;
+            activeInlineDpiPopup = null;
+            if (pop != null && !pop.IsDisposed) {
+                try { pop.Close(); } catch (Exception ex) { SafeDiagnostic.Transition("control_center", "close_dpi_popup:" + ex.GetType().Name); }
+                try { pop.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("control_center", "dispose_dpi_popup:" + ex.GetType().Name); }
+            }
+        }
+
         void RebuildCurrentPage(bool resetScroll = false) {
             if (IsDisposed || closing || rebuilding) return;
+            CloseInlineDpiPopup();
             rebuilding = true;
             deferredDataRefresh = false;
             SyncSupporterRail();
@@ -5017,8 +5060,17 @@ namespace AtkBatteryTray {
             return btn;
         }
 
+        static void EnsureSettingsSubObjects(AudioBindings pref) {
+            if (pref == null) return;
+            if (pref.DesktopWidget == null) pref.DesktopWidget = new DesktopWidgetSettings();
+            if (pref.TaskbarOverlay == null) pref.TaskbarOverlay = new TaskbarOverlaySettings();
+            if (pref.LowBatterySoundAlert == null) pref.LowBatterySoundAlert = new LowBatterySoundAlertSettings();
+            if (pref.GamepadVibrationAlert == null) pref.GamepadVibrationAlert = new GamepadVibrationAlertSettings();
+        }
+
         bool UpdatePreference(Action<AudioBindings> mutate, bool refreshAudio = false, bool refreshTheme = false) {
             var pref = DeviceSettings.Current;
+            EnsureSettingsSubObjects(pref);
             mutate(pref);
             try {
                 owner.SavePreferences(pref);
@@ -5035,6 +5087,7 @@ namespace AtkBatteryTray {
         // Flicker-free in-place update for controls that do not add/remove page rows.
         void UpdatePreferenceInPlace(Action<AudioBindings> mutate, Action afterSave = null) {
             var pref = DeviceSettings.Current;
+            EnsureSettingsSubObjects(pref);
             mutate(pref);
             try {
                 bool prevRebuilding = rebuilding;
@@ -6094,14 +6147,20 @@ namespace AtkBatteryTray {
                     wrap.Controls.Add(customBtn);
                     if (item.CanEditDpiValue) {
                         var editBtn = CreateActionButton("改值", delegate {
+                            CloseInlineDpiPopup();
                             var anchor = dpiCtrl.RectangleToScreen(dpiCtrl.ClientRectangle);
-                            int curVal = item.CurrentDpi ?? item.DpiStages[Math.Max(0, item.ActiveDpiIndex)];
+                            int curVal = item.CurrentDpi
+                                ?? ((item.DpiStages != null && item.DpiStages.Length > 0)
+                                    ? item.DpiStages[Math.Max(0, Math.Min(item.DpiStages.Length - 1, item.ActiveDpiIndex))]
+                                    : item.DpiMin);
                             int hwIdx = item.HardwareDpiStages != null ? Array.IndexOf(item.HardwareDpiStages, curVal) : -1;
                             int? stageIdx = hwIdx >= 0 ? (int?)hwIdx : null;
                             var pop = new InlineDpiEditPopup(anchor, curVal, item.DpiMin, item.DpiMax, item.DpiStep, dark, uiScale, delegate(int val, bool snapped) {
                                 owner.EditWirelessDpiValue(item.Key, item.DpiTargetToken, val, stageIdx);
                                 ShowNotice(snapped ? ("已对齐并请求设置 DPI 至 " + val) : ("已请求设置 DPI 至 " + val));
                             }, null);
+                            activeInlineDpiPopup = pop;
+                            pop.FormClosed += delegate { if (ReferenceEquals(activeInlineDpiPopup, pop)) activeInlineDpiPopup = null; };
                             pop.Show(this);
                         });
                         editBtn.Name = "EditCustomDpiButton";
@@ -6509,7 +6568,8 @@ namespace AtkBatteryTray {
             string trayTag = !trayHidden ? Localization.T("placement.tag.enabled", "已启用") : (trayFallbackVisible ? Localization.T("placement.tag.temp_restored", "临时恢复") : Localization.T("placement.tag.hidden", "已隐藏"));
             var trayTone = !trayHidden ? ControlCenterBadgeTone.Positive : (trayFallbackVisible ? ControlCenterBadgeTone.Accent : ControlCenterBadgeTone.Muted);
             cardsGrid.Controls.Add(CreatePlacementOptionCard(0, Localization.T("placement.card.tray.title", "托盘图标"), Localization.T("placement.card.tray.desc", "通知区显示电量，点击打开主面板"), trayTag, trayTone), 0, 0);
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(1, Localization.T("placement.card.widget.title", "桌面小组件"), Localization.T("placement.card.widget.desc", "悬浮电量胶囊，支持贴边与防打扰"), pref.DesktopWidget.Enabled ? Localization.T("placement.tag.enabled", "已启用") : Localization.T("placement.tag.disabled", "未启用"), pref.DesktopWidget.Enabled ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted), 1, 0);
+            bool dwOn = pref.DesktopWidget != null && pref.DesktopWidget.Enabled;
+            cardsGrid.Controls.Add(CreatePlacementOptionCard(1, Localization.T("placement.card.widget.title", "桌面小组件"), Localization.T("placement.card.widget.desc", "悬浮电量胶囊，支持贴边与防打扰"), dwOn ? Localization.T("placement.tag.enabled", "已启用") : Localization.T("placement.tag.disabled", "未启用"), dwOn ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted), 1, 0);
             bool tbOn = pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled;
             cardsGrid.Controls.Add(CreatePlacementOptionCard(2, Localization.T("placement.card.taskbar.title", "任务栏电量"), Localization.T("placement.card.taskbar.desc", "任务栏旁直接显示（顶/底/侧边）"), tbOn ? Localization.T("placement.tag.exp_enabled", "已启用 · 实验") : Localization.T("placement.tag.exp_disabled", "未启用 · 实验"), tbOn ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Accent), 2, 0);
 
@@ -6626,7 +6686,7 @@ namespace AtkBatteryTray {
                     }
                 }
             } else if (selectedPlacementCard == 1) {
-                var w = pref.DesktopWidget;
+                var w = pref.DesktopWidget ?? new DesktopWidgetSettings();
                 var enableToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.Enabled };
                 enableToggle.Toggled += delegate {
                     bool wasHidden = DeviceSettings.Current.HideTrayIcon;
@@ -9282,7 +9342,7 @@ namespace AtkBatteryTray {
                     UpdateCloudMirrorMenu.Show(cloudMirrorBtn, delegate(string url) {
                         try {
                             if (openLink != null) openLink(url);
-                            else System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+                            else ControlCenterTokens.SafeOpenWebUrl(url);
                         } catch (Exception ex) {
                             SafeDiagnostic.Transition("updates", "cc_cloud_mirror_open_failed:" + ex.GetType().Name);
                             ShowNotice("无法打开网盘链接，请稍后再试。");
@@ -9650,6 +9710,7 @@ namespace AtkBatteryTray {
 
         protected override void Dispose(bool disposing) {
             if (disposing) {
+                CloseInlineDpiPopup();
                 EnsureSearchOutsideFilter(false);
                 if (searchMotionHandle != null) { SharedMotionDriver.Unsubscribe(searchMotionHandle); searchMotionHandle = null; }
                 StopHotkeyCapture(false);
