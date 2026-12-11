@@ -397,6 +397,30 @@ static class TrayInteractionTests {
             Check(next!=details&&!next.IsDisposed&&!next.IsClosing,"a subsequent press replaces the abandoned capture and opens normally");
         }
     }
+    static void PopupAccessibilityGuards() {
+        var nullTree=new PopupAccessibility(null,null,null,null,null,null,null);
+        Check(nullTree.GetChildCount()==0&&nullTree.GetFocused()==null&&nullTree.GetSelected()==null&&nullTree.HitTest(0,0)==null&&nullTree.Bounds.IsEmpty,"PopupAccessibility tolerates null host and delegates");
+        using(var host=new Control {Width=200,Height=120}) {
+            var handle=host.Handle;
+            float scaleValue=float.NaN;
+            var rows=new System.Collections.Generic.List<PopupControl> {
+                null,
+                new PopupControl {Id=10,DeviceKey="dev-a",ActionKey="refresh",Text="刷新A",Enabled=true,Rect=new System.Drawing.RectangleF(10,10,40,20)},
+                new PopupControl {Id=11,DeviceKey="dev-b",ActionKey="refresh",Text="刷新B",Enabled=true,Rect=new System.Drawing.RectangleF(10,40,40,20)}
+            };
+            var tree=new PopupAccessibility(host,delegate{return rows;},null,null,delegate{return scaleValue;},null,null);
+            Check(tree.GetChild(0)==null,"GetChild skips null control elements");
+            var childA=tree.GetChild(1);
+            Check(childA!=null&&!childA.Bounds.IsEmpty,"Item.Bounds falls back safely when scale returns NaN");
+            scaleValue=float.PositiveInfinity;
+            Check(!childA.Bounds.IsEmpty,"Item.Bounds falls back safely when scale returns Infinity");
+            childA.DoDefaultAction();
+            rows.RemoveAt(1);
+            Check(childA.Navigate(AccessibleNavigation.Next)==null&&childA.Navigate(AccessibleNavigation.Previous)==null,"removed accessible item does not jump to child 0 on Next/Previous");
+            host.Dispose();
+            Check(tree.GetChildCount()==0&&tree.Bounds.IsEmpty&&(tree.State&AccessibleStates.Invisible)!=0,"disposed host reports empty tree, empty bounds, and Invisible state");
+        }
+    }
 
     [STAThread]
     static int Main(string[] args) {
@@ -428,6 +452,7 @@ static class TrayInteractionTests {
             Run("queued deferred close cancellation",StaleDeferredClose);
             Run("drag out without tray mouse-up",DragOutWithoutMouseUp);
             Run("pin hover card on click lifecycle",PinHoverCardOnClickLifecycle);
+            Run("PopupAccessibility stale navigate, scale, null and disposed guards",PopupAccessibilityGuards);
             Console.WriteLine("PASS "+checks+" tray interaction checks across "+cases+" scenarios; real NotifyIcon callbacks and owned test forms, fake hardware/audio/physical-button readers, no settings writes");
             Console.WriteLine("Boundary: Explorer delivery and physical taskbar clicks are simulated through Framework callbacks; no installed instance was operated.");
             if(activationChecksUnavailable>0)Console.WriteLine("Boundary: "+activationChecksUnavailable+" actual activation assertion unavailable because the owned control form could not activate in this desktop session.");
