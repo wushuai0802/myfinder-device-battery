@@ -164,11 +164,12 @@ class MpandaP1StrictPulsarTests(unittest.TestCase):
         self.assertEqual(P.PIDS[0x3554][0xF5A2], "玄熊猫 P1")
 
     def test_mpanda_ultra_4k_f5ac_strict_report8_enrollment_and_gates(self):
-        # #2464: 3554:F5AC ("MpandaMouse Ultra") strict MI_01 FF02:0002 17B/17B, no DPI, charging unknown
+        # #2464 / #2743: 3554:F5AC ("MpandaMouse Ultra") strict MI_01 FF02:0002 17B/17B, no DPI, proven charging bit
         self.assertIn((0x3554, 0xF5AC), P.MPANDA_STRICT_IDS)
         self.assertIn((0x3554, 0xF5AC), P.STRICT_REPORT8_PREFIXES)
         self.assertNotIn((0x3554, 0xF5AC), P.DPI_MODELS)
-        self.assertNotIn((0x3554, 0xF5AC), P.STRICT_CHARGING_PROVEN_IDS)
+        self.assertIn((0x3554, 0xF5AC), P.STRICT_CHARGING_PROVEN_IDS)
+        self.assertIn("pulsar:3554f5ac:", P.STRICT_CHARGING_PROVEN_PREFIXES)
         self.assertEqual(P.PIDS[0x3554][0xF5AC], "玄熊猫 Ultra 4K")
 
         info = {
@@ -185,7 +186,7 @@ class MpandaP1StrictPulsarTests(unittest.TestCase):
             "input_report_sizes": {"8": 17},
             "output_report_sizes": {"8": 17},
         }
-        # Valid CompX 17B reply (78%, charging byte ignored -> charging_known=False)
+        # Valid CompX 17B reply with #2743-verified byte[7]=0x01 -> charging_known=True
         frame = bytearray([0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 78, 0x01, 0x0F, 0x50] + [0] * 6)
         frame.append(P.checksum(list(frame)))
         dev = FakeScDevice(reads=[b"", bytes(frame)])
@@ -196,7 +197,7 @@ class MpandaP1StrictPulsarTests(unittest.TestCase):
         self.assertEqual(len(statuses), 1)
         st = statuses[0]
         self.assertEqual((st.name, st.level, st.charging, st.charging_known, st.kind),
-                         ("MpandaMouse Ultra", 78, False, False, "mouse"))
+                         ("MpandaMouse Ultra", 78, True, True, "mouse"))
         self.assertIsNone(st.dpi)
         self.assertEqual(st.physical_id, info["physical_id"])
         self.assertEqual(dev.writes, [bytes(P.make_request())])

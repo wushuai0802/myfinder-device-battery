@@ -428,7 +428,7 @@ class Triage20261211Wave1Tests(unittest.TestCase):
         self.assertEqual(p3, [])
         self.assertEqual(len([w for idx, w in bus_b.writes if idx == 1 and w[1] == HC3.CMD_BATTERY]), 2)
 
-        # Subtest C: explicit offline (66 89 00 00) turns offline immediately with 0 retries / 0 grace
+        # Subtest C: explicit offline (66 89 00 00) emits explicit disconnected immediately with 0 retries / 0 grace
         bus_c = _StatefulHyperXBus([
             lambda pkt: [bat_75] if pkt[1] == HC3.CMD_BATTERY else [chg_0],
             lambda pkt: [bat_00] if pkt[1] == HC3.CMD_BATTERY else [],
@@ -440,7 +440,10 @@ class Triage20261211Wave1Tests(unittest.TestCase):
             bus_c.next_poll()
             self.assertEqual(len(prov_c.poll()), 1)
             bus_c.next_poll()
-            self.assertEqual(prov_c.poll(), [])
+            off_c = prov_c.poll()
+        self.assertEqual(len(off_c), 1)
+        self.assertEqual((off_c[0].key, off_c[0].level, off_c[0].online, off_c[0].connection_known, off_c[0].charging_known),
+                         ("hyperx:05b7", None, False, True, False))
         self.assertEqual(len([w for idx, w in bus_c.writes if idx == 1 and w[1] == HC3.CMD_BATTERY]), 1)
 
         # Subtest D: unplugging clears cache so replug without reply does not hold old cached online
