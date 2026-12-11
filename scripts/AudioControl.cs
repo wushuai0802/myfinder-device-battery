@@ -67,11 +67,12 @@ namespace AtkBattery {
         }
         internal AudioEndpointInfo FindSpeaker(IList<AudioEndpointInfo> endpoints,AudioBindings bindings,string defaultOutputId,string headsetId,out bool ambiguous){
             lock(gate){
-                if(!bindings.ExplicitAudioBindingsOnly){
+                var effectiveBindings=bindings??new AudioBindings();
+                if(!effectiveBindings.ExplicitAudioBindingsOnly){
                     var current=AudioControl.KnownNonHeadphoneOutput(endpoints,defaultOutputId,headsetId);
                     if(current!=null)rememberedOutputId=current.Id;
                 }
-                return AudioControl.FindEndpoint(endpoints,"speaker",bindings,defaultOutputId,rememberedOutputId,headsetId,out ambiguous);
+                return AudioControl.FindEndpoint(endpoints,"speaker",effectiveBindings,defaultOutputId,rememberedOutputId,headsetId,out ambiguous);
             }
         }
     }
@@ -353,13 +354,13 @@ namespace AtkBattery {
                         var volume=(IAudioEndpointVolume)native;Check(volume.GetMasterVolumeLevelScalar(out old),"读取原音量");
                         Guid context=ChangeContext;Check(volume.SetMasterVolumeLevelScalar(percent/100f,ref context),"设置输出音量");changed=true;
                         float actual;Check(volume.GetMasterVolumeLevelScalar(out actual),"核验输出音量");
-                        if(Math.Abs(actual-percent/100f)>.011f)throw new InvalidOperationException("音量读回不一致。");
+                        if(!VolumeScalarMatches(actual,percent))throw new InvalidOperationException("音量读回不一致。");
                         var after=ReadCore(session);
                         if(!SameId(after.ConsoleOutputId,expectedEndpointId)||!after.OutputVolumePercent.HasValue||Math.Abs(after.OutputVolumePercent.Value-percent)>1)throw new InvalidOperationException("输出设备或音量已改变。");
                         after.OperationSucceeded=true;return after;
                     }catch(Exception error) {
                         string message=Describe(error);
-                        if(changed&&native!=null)try{Guid context=ChangeContext;Check(((IAudioEndpointVolume)native).SetMasterVolumeLevelScalar(old,ref context),"恢复原音量");}catch(Exception restore){message=AddError(message,Describe(restore));}
+                        if(changed&&native!=null&&!Single.IsNaN(old)&&!Single.IsInfinity(old))try{Guid context=ChangeContext;Check(((IAudioEndpointVolume)native).SetMasterVolumeLevelScalar(Math.Max(0f,Math.Min(1f,old)),ref context),"恢复原音量");}catch(Exception restore){message=AddError(message,Describe(restore));}
                         var after=ReadCore(session);after.OperationSucceeded=false;after.Error=AddError(after.Error,message);return after;
                     }finally{ReleaseCom(native);ReleaseCom(device);}
                 }
@@ -429,8 +430,8 @@ namespace AtkBattery {
                     Check(session.Enumerator.GetDevice(result.ConsoleOutputId,out device),"打开当前输出设备");
                     Guid iid=VolumeInterfaceId;Check(device.Activate(ref iid,23,IntPtr.Zero,out native),"读取输出音量接口");
                     float scalar;Check(((IAudioEndpointVolume)native).GetMasterVolumeLevelScalar(out scalar),"读取输出音量");
-                    result.OutputVolumePercent=(int)Math.Round(Math.Max(0,Math.Min(1,scalar))*100);
-                    result.VolumeEndpointId=result.ConsoleOutputId;
+                    result.OutputVolumePercent=ScalarToOutputVolumePercent(scalar);
+                    result.VolumeEndpointId=result.OutputVolumePercent.HasValue?result.ConsoleOutputId:null;
                 }catch(Exception){result.OutputVolumePercent=null;}
                 finally{ReleaseCom(native);ReleaseCom(device);}
             }
@@ -461,18 +462,26 @@ namespace AtkBattery {
             var headset=target=="speaker"?FindEndpoint(endpoints,"headset",bindings,out headsetAmbiguous):null;
             return FindEndpoint(endpoints,target,bindings,defaultOutputId,rememberedOutputId,headset==null?null:headset.Id,out ambiguous);
         }
+        internal static int? ScalarToOutputVolumePercent(float scalar) {
+            if(Single.IsNaN(scalar)||Single.IsInfinity(scalar))return null;
+            return (int)Math.Round(Math.Max(0f,Math.Min(1f,scalar))*100f);
+        }
+        internal static bool VolumeScalarMatches(float actual,int percent) {
+            return !Single.IsNaN(actual)&&!Single.IsInfinity(actual)&&Math.Abs(actual-percent/100f)<=.011f;
+        }
         // COM-free selection: explicit bindings and legacy vendor identities
         // keep priority; the caller supplies the default, memory and resolved headset.
         internal static AudioEndpointInfo FindEndpoint(IList<AudioEndpointInfo> endpoints, string target, AudioBindings bindings, string defaultOutputId, string rememberedOutputId, string headsetId, out bool ambiguous) {
             AudioEndpointInfo match = null;
             ambiguous = false;
-            if(target!="speaker"&&target!="headset"&&target!="microphone")return null;
+            if(endpoints==null||(target!="speaker"&&target!="headset"&&target!="microphone"))return null;
+            bindings=bindings??new AudioBindings();
             string configuredId=bindings.EndpointFor(target);
             if(bindings.ExplicitAudioBindingsOnly&&String.IsNullOrEmpty(configuredId))return null;
             if(!String.IsNullOrEmpty(configuredId)) {
                 int expectedFlow=target=="microphone"?1:0;
                 foreach(var endpoint in endpoints) {
-                    if(endpoint.Flow!=expectedFlow||!SameId(endpoint.Id,configuredId))continue;
+                    if(endpoint==null||endpoint.Flow!=expectedFlow||!SameId(endpoint.Id,configuredId))continue;
                     if(match!=null){ambiguous=true;return null;}
                     match=endpoint;
                 }
@@ -482,6 +491,7 @@ namespace AtkBattery {
                 return FindAutomaticSpeaker(endpoints, defaultOutputId, rememberedOutputId, headsetId, out ambiguous);
             }
             foreach (var endpoint in endpoints) {
+                if (endpoint == null) continue;
                 bool matching;
                 if (target == "headset" || target == "microphone") {
                     int flow = target == "headset" ? 0 : 1;
@@ -494,7 +504,7 @@ namespace AtkBattery {
             // Preserve the existing HyperX identity and explicit binding above.
             // Other outputs qualify only through Windows' endpoint type, never a name guess.
             if(match==null&&target=="headset")foreach(var endpoint in endpoints) {
-                if(endpoint.Flow!=0||!IsHeadphone(endpoint.FormFactor))continue;
+                if(endpoint==null||endpoint.Flow!=0||!IsHeadphone(endpoint.FormFactor))continue;
                 if(match!=null){ambiguous=true;return null;}match=endpoint;
             }
             return match;
@@ -511,24 +521,25 @@ namespace AtkBattery {
 
         static bool IsKnownNonHeadphoneOutput(AudioEndpointInfo endpoint){
             // ENDPOINT_FORM_FACTOR values 0..9 are known; UnknownFormFactor=10.
-            return endpoint.Flow==0&&!String.IsNullOrEmpty(endpoint.Id)&&endpoint.FormFactor.HasValue&&endpoint.FormFactor.Value>=0&&endpoint.FormFactor.Value<10&&!IsHeadphone(endpoint.FormFactor);
+            return endpoint!=null&&endpoint.Flow==0&&!String.IsNullOrEmpty(endpoint.Id)&&endpoint.FormFactor.HasValue&&endpoint.FormFactor.Value>=0&&endpoint.FormFactor.Value<10&&!IsHeadphone(endpoint.FormFactor);
         }
         internal static AudioEndpointInfo KnownNonHeadphoneOutput(IList<AudioEndpointInfo> endpoints,string id,string headsetId){
-            if(String.IsNullOrEmpty(id)||SameId(id,headsetId))return null;
+            if(endpoints==null||String.IsNullOrEmpty(id)||SameId(id,headsetId))return null;
             AudioEndpointInfo match=null;
             foreach(var endpoint in endpoints){
-                if(!SameId(endpoint.Id,id)||!IsKnownNonHeadphoneOutput(endpoint))continue;
+                if(endpoint==null||!SameId(endpoint.Id,id)||!IsKnownNonHeadphoneOutput(endpoint))continue;
                 if(match!=null)return null;match=endpoint;
             }
             return match;
         }
         static AudioEndpointInfo FindAutomaticSpeaker(IList<AudioEndpointInfo> endpoints,string defaultOutputId,string rememberedOutputId,string headsetId,out bool ambiguous){
             ambiguous=false;
+            if(endpoints==null)return null;
             var current=KnownNonHeadphoneOutput(endpoints,defaultOutputId,headsetId);if(current!=null)return current;
             var remembered=KnownNonHeadphoneOutput(endpoints,rememberedOutputId,headsetId);if(remembered!=null)return remembered;
             AudioEndpointInfo realtek=null;
             foreach(var endpoint in endpoints){
-                if(SameId(endpoint.Id,headsetId)||!IsLegacyRealtekSpeaker(endpoint))continue;
+                if(endpoint==null||SameId(endpoint.Id,headsetId)||!IsLegacyRealtekSpeaker(endpoint))continue;
                 if(realtek!=null){ambiguous=true;return null;}
                 realtek=endpoint;
             }
@@ -536,7 +547,7 @@ namespace AtkBattery {
             AudioEndpointInfo speaker=null,other=null;int speakerCount=0,otherCount=0;
             foreach(var endpoint in endpoints){
                 // USB headset receivers can report a non-headphone form factor.
-                if(SameId(endpoint.Id,headsetId)||!IsKnownNonHeadphoneOutput(endpoint))continue;
+                if(endpoint==null||SameId(endpoint.Id,headsetId)||!IsKnownNonHeadphoneOutput(endpoint))continue;
                 if(endpoint.FormFactor==1){speaker=endpoint;speakerCount++;}
                 else{other=endpoint;otherCount++;}
             }
