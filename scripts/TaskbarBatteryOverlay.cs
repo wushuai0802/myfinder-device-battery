@@ -690,7 +690,7 @@ namespace AtkBatteryTray {
             out Size physicalSize,
             string dockSide = "right") {
             fittedItems = allItems != null ? new List<TaskbarOverlayRenderer.Item>(allItems) : new List<TaskbarOverlayRenderer.Item>();
-            float safeScale = Math.Max(1f, dpiScale);
+            float safeScale = (Single.IsNaN(dpiScale) || Single.IsInfinity(dpiScale) || dpiScale < 1f) ? 1f : dpiScale;
             while (true) {
                 logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(fittedItems, showIcons, vertical, taskbarLogicalThickness, layoutMode);
                 physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, safeScale);
@@ -743,7 +743,7 @@ namespace AtkBatteryTray {
             effectiveLayoutMode = normLayout;
             effectiveStyle = normStyle;
             crowdTier = TaskbarCrowdTier.Normal;
-            float safeScale = Math.Max(1f, dpiScale);
+            float safeScale = (Single.IsNaN(dpiScale) || Single.IsInfinity(dpiScale) || dpiScale < 1f) ? 1f : dpiScale;
 
             if (!autoCrowdFallback || vertical) {
                 var direct = EvaluateFittingItems(snap, allItems, showIcons, vertical, taskbarLogicalThickness, safeScale, offsetX, normLayout, out fittedItems, out logicalSize, out physicalSize, normDockSide);
@@ -917,7 +917,7 @@ namespace AtkBatteryTray {
                     Fresh = fresh,
                     Charging = fresh && bv.Charging,
                     WiredCharging = fresh && bv.Charging && bv.WiredCharging,
-                    Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id)),
+                    Low = ThemePalette.IsLow(bv, pref != null ? pref.EffectiveWarningThreshold(card.Id) : 20),
                     Buds = card.Buds ?? (card.Device != null ? card.Device.Buds : null)
                 });
                 if (list.Count >= limit) break;
@@ -930,6 +930,7 @@ namespace AtkBatteryTray {
         }
 
         internal static Size ComputeLogicalSize(List<Item> items, bool showIcons, bool vertical, float taskbarLogicalThickness, string layoutMode = "standard", string style = null) {
+            if (Single.IsNaN(taskbarLogicalThickness) || Single.IsInfinity(taskbarLogicalThickness) || taskbarLogicalThickness <= 0f) taskbarLogicalThickness = 56f;
             int count = items == null || items.Count == 0 ? 1 : items.Count;
             if (vertical) {
                 int maxAllowed = Math.Max(26, (int)Math.Floor(taskbarLogicalThickness) - 4);
@@ -1015,6 +1016,7 @@ namespace AtkBatteryTray {
                 float sideMargin = size.Width < 40f ? 3f : 6f;
                 for (int i = 0; i < items.Count; i++) {
                     var it = items[i];
+                    if (it == null) continue;
                     bool charging = it.Fresh && it.Charging;
                     var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark);
                     Color fg = VisualDesign.HighContrast
@@ -1070,6 +1072,7 @@ namespace AtkBatteryTray {
             float x = 8f;
             for (int i = 0; i < items.Count; i++) {
                 var it = items[i];
+                if (it == null) continue;
                 bool charging = it.Fresh && it.Charging;
                 var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark);
                 Color fg = VisualDesign.HighContrast
@@ -1293,14 +1296,14 @@ namespace AtkBatteryTray {
         int flyoutSettleStep;
         int startupVerifyStep;
         bool fullscreenExitConfirmed;
-        DateTime fullscreenExitPendingSinceUtc = DateTime.MinValue;
-        DateTime fullscreenExitGraceUntilUtc = DateTime.MinValue;
+        long fullscreenExitPendingSinceMs = -1;
+        long fullscreenExitGraceUntilMs = -1;
         IntPtr lastKnownTaskbarHwnd;
         readonly bool useNativeForegroundHook;
         readonly WinEventDelegate foregroundHookProc;
         IntPtr foregroundHookHandle;
         bool watching;
-        DateTime lastImmediateLiftUtc = DateTime.MinValue;
+        long lastImmediateLiftMs = -1;
         readonly System.Diagnostics.Stopwatch animClock = System.Diagnostics.Stopwatch.StartNew();
         readonly MicroAnimationController microAnim = new MicroAnimationController();
         readonly BackdropSampleDebouncer backdropDebouncer = new BackdropSampleDebouncer();
@@ -1457,8 +1460,9 @@ namespace AtkBatteryTray {
         internal int ZPromoteCount { get { return zPromoteCount; } }
         internal int ZBounceCount { get { return zBounceCount; } }
         internal IntPtr LastCommittedHandle { get { return lastCommittedHandle; } }
-        internal bool IsInFullscreenExitGrace { get { return DateTime.UtcNow < fullscreenExitGraceUntilUtc; } }
-        internal void ExpireFullscreenExitGraceForTest() { fullscreenExitGraceUntilUtc = DateTime.MinValue; }
+        internal string FixedMonitorDeviceName { get { return fixedMonitorDeviceName; } }
+        internal bool IsInFullscreenExitGrace { get { return fullscreenExitGraceUntilMs >= 0 && animClock.ElapsedMilliseconds < fullscreenExitGraceUntilMs; } }
+        internal void ExpireFullscreenExitGraceForTest() { fullscreenExitGraceUntilMs = -1; }
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -1480,8 +1484,8 @@ namespace AtkBatteryTray {
             lastRenderKey = null;
             overlayVisible = false;
             fullscreenExitConfirmed = false;
-            fullscreenExitPendingSinceUtc = DateTime.MinValue;
-            fullscreenExitGraceUntilUtc = DateTime.MinValue;
+            fullscreenExitPendingSinceMs = -1;
+            fullscreenExitGraceUntilMs = -1;
             base.OnHandleDestroyed(e);
         }
 
@@ -1565,9 +1569,9 @@ namespace AtkBatteryTray {
         void TryImmediateLiftAboveTaskbar(bool allowAtomicBounce = false) {
             if (IsDisposed || Disposing || !overlayVisible || dragging || !IsHandleCreated) return;
             if (!IsTaskbarAboveSelf()) return;
-            DateTime now = DateTime.UtcNow;
-            if ((now - lastImmediateLiftUtc).TotalMilliseconds < 18.0) return;
-            lastImmediateLiftUtc = now;
+            long nowLiftMs = animClock.ElapsedMilliseconds;
+            if (lastImmediateLiftMs >= 0 && (nowLiftMs - lastImmediateLiftMs) < 18) return;
+            lastImmediateLiftMs = nowLiftMs;
             PromoteAboveTaskbar(false, false);
             if (allowAtomicBounce && IsTaskbarAboveSelf()) {
                 // Win11 26H2 active Shell_TrayWnd can resist a plain HWND_TOPMOST no-op when Handle
@@ -1811,9 +1815,10 @@ namespace AtkBatteryTray {
             if (watchTimer.Interval != desiredWatchMs) watchTimer.Interval = desiredWatchMs;
             if (snap != null && snap.TaskbarHwnd != IntPtr.Zero) lastKnownTaskbarHwnd = snap.TaskbarHwnd;
             float baseDpi = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
+            if (Single.IsNaN(baseDpi) || Single.IsInfinity(baseDpi) || baseDpi < 1f) baseDpi = 1f;
             bool vertical = snap != null && TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
             isVerticalLayout = vertical;
-            float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / Math.Max(1f, baseDpi)) : 56f;
+            float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / baseDpi) : 56f;
             Size logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, cfg.ShowIcons, vertical, thickness, lastEffectiveLayoutMode);
             dpiScale = ComputeEffectiveScale(baseDpi, cfg.ScaleMode, snap, vertical, logicalSize);
             Size physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, dpiScale);
@@ -1957,8 +1962,8 @@ namespace AtkBatteryTray {
         void HideOverlayWindow() {
             overlayVisible = false;
             fullscreenExitConfirmed = false;
-            fullscreenExitPendingSinceUtc = DateTime.MinValue;
-            fullscreenExitGraceUntilUtc = DateTime.MinValue;
+            fullscreenExitPendingSinceMs = -1;
+            fullscreenExitGraceUntilMs = -1;
             if (animTimer.Enabled) animTimer.Stop();
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
             if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
@@ -1988,7 +1993,7 @@ namespace AtkBatteryTray {
         }
 
         internal static float ComputeEffectiveScale(float baseDpiScale, string scaleMode, TaskbarEnvironmentSnapshot snap, bool vertical, Size logicalSize) {
-            float safeBase = Math.Max(1f, baseDpiScale);
+            float safeBase = (Single.IsNaN(baseDpiScale) || Single.IsInfinity(baseDpiScale) || baseDpiScale < 1f) ? 1f : baseDpiScale;
             if (!String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(scaleMode), "large", StringComparison.Ordinal)) {
                 return safeBase;
             }
@@ -2023,6 +2028,7 @@ namespace AtkBatteryTray {
             if (list != null) {
                 for (int i = 0; i < list.Count; i++) {
                     var it = list[i];
+                    if (it == null) continue;
                     string iconPath = curPref == null ? null : curPref.CustomIconForDevice(it.Id);
                     sb.Append(it.Id ?? "").Append(':').Append(it.Kind).Append(':').Append(it.Percent.HasValue ? it.Percent.Value.ToString() : "-").Append(':').Append(it.Fresh).Append(':').Append(it.Charging).Append(':').Append(it.Buds != null ? it.Buds.Key : "").Append(':').Append(iconPath ?? "").Append(';');
                 }
@@ -2058,9 +2064,10 @@ namespace AtkBatteryTray {
             if (watchTimer.Interval != desiredWatchMs) watchTimer.Interval = desiredWatchMs;
             if (snap != null && snap.TaskbarHwnd != IntPtr.Zero) lastKnownTaskbarHwnd = snap.TaskbarHwnd;
             float baseDpi = NativeDisplay.ScaleAt(snap != null && snap.TaskbarRect.Width > 0 ? snap.TaskbarRect.Location : Point.Empty);
+            if (Single.IsNaN(baseDpi) || Single.IsInfinity(baseDpi) || baseDpi < 1f) baseDpi = 1f;
             bool vertical = snap != null && TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
             isVerticalLayout = vertical;
-            float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / Math.Max(1f, baseDpi)) : 56f;
+            float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / baseDpi) : 56f;
             Size probeLogical = TaskbarOverlayRenderer.ComputeLogicalSize(collected, cfg.ShowIcons, vertical, thickness, desiredLayout);
             dpiScale = ComputeEffectiveScale(baseDpi, cfg.ScaleMode, snap, vertical, probeLogical);
             Size logicalSize, physicalSize;
@@ -2119,26 +2126,26 @@ namespace AtkBatteryTray {
                 // Fullscreen -> windowed transitions often oscillate TaskbarVisible/NotificationState for 50-150ms.
                 // Confirm stability via a single 140ms settle tick before revealing so the overlay never blinks on/off.
                 // Enforce a 350ms hard ceiling so delayed/coalesced timers can never strand the overlay hidden.
-                DateTime nowCheck = DateTime.UtcNow;
-                if (fullscreenExitPendingSinceUtc == DateTime.MinValue) {
-                    fullscreenExitPendingSinceUtc = nowCheck;
+                long nowCheckMs = animClock.ElapsedMilliseconds;
+                if (fullscreenExitPendingSinceMs < 0) {
+                    fullscreenExitPendingSinceMs = nowCheckMs;
                     if (!fullscreenSettleTimer.Enabled) ScheduleFullscreenSettle();
                     return;
                 }
-                if ((nowCheck - fullscreenExitPendingSinceUtc).TotalMilliseconds < 350.0) {
+                if ((nowCheckMs - fullscreenExitPendingSinceMs) < 350) {
                     if (!fullscreenSettleTimer.Enabled) ScheduleFullscreenSettle();
                     return;
                 }
             }
             if (recoveringFromFullscreen) {
                 fullscreenExitConfirmed = false;
-                fullscreenExitPendingSinceUtc = DateTime.MinValue;
+                fullscreenExitPendingSinceMs = -1;
                 recoveryPolicy.ResetTransientOcclusion();
             }
 
             bool shellFlyoutActive = snap != null && snap.ShellFlyoutActive;
             bool taskbarForeground = snap != null && snap.TaskbarForeground;
-            bool inFullscreenExitGrace = DateTime.UtcNow < fullscreenExitGraceUntilUtc;
+            bool inFullscreenExitGrace = IsInFullscreenExitGrace;
             bool autoHideRevealed = snap != null && snap.AutoHideEnabled && snap.AutoHideRevealed;
             bool behindTaskbar = overlayVisible && snap != null && snap.SelfBehindTaskbar;
             bool forceZBounce = recoveringFromCloak;
@@ -2318,7 +2325,7 @@ namespace AtkBatteryTray {
             lastCommittedHandle = commitHandle;
             lastRenderKey = renderKey;
             if (recoveringFromFullscreen) {
-                fullscreenExitGraceUntilUtc = DateTime.UtcNow.AddMilliseconds(FullscreenExitGraceMs);
+                fullscreenExitGraceUntilMs = animClock.ElapsedMilliseconds + FullscreenExitGraceMs;
                 backdropDebouncer.Request(DateTime.UtcNow);
                 if (useNativeForegroundHook) {
                     ArmSettleTimer(FullscreenSettleIntervalsMs);
@@ -2560,7 +2567,7 @@ namespace AtkBatteryTray {
             var targets = ResolveTargetMonitors(cfg, Screen.AllScreens);
             string primaryTarget = targets.Count > 0 ? targets[0] : null;
             form = new TaskbarBatteryOverlayForm(owner, probeOverride, commitOverride, recoveryPolicy, delegate(string reason) {
-                RecreateOverlay(reason, false);
+                RequestPrimaryRecreate(reason);
             }, probeOverride != null ? null : primaryTarget);
             form.StartWatching();
             if (probeOverride == null && !cfg.MirrorOtherMonitors && targets.Count > 1) {
@@ -2601,14 +2608,50 @@ namespace AtkBatteryTray {
             runRebuild();
         }
 
+        void RequestPrimaryRecreate(string reason) {
+            if (disposed || recreating) return;
+            // In live WinForms mode, defer recreation off the calling form's watchTimer/WndProc stack so we never
+            // Dispose() the primary form synchronously inside its own Tick; preserve synchronous behavior for mocked probes.
+            if (probeOverride == null && form != null && !form.IsDisposed && form.IsHandleCreated) {
+                var capturedForm = form;
+                try {
+                    capturedForm.BeginInvoke((MethodInvoker)delegate {
+                        if (!disposed) RecreateOverlay(reason, false);
+                    });
+                    return;
+                } catch (InvalidOperationException ex) {
+                    SafeDiagnostic.Transition("taskbar_overlay", "primary_defer_err:" + ex.GetType().Name);
+                }
+            }
+            RecreateOverlay(reason, false);
+        }
+
+        internal static bool SecondaryTargetsMatch(IList<string> activeMonitors, IList<string> allTargetMonitors) {
+            int expectedSecondary = allTargetMonitors == null ? 0 : Math.Max(0, allTargetMonitors.Count - 1);
+            int actualCount = activeMonitors == null ? 0 : activeMonitors.Count;
+            if (actualCount != expectedSecondary) return false;
+            for (int i = 0; i < expectedSecondary; i++) {
+                if (!String.Equals(activeMonitors[i], allTargetMonitors[i + 1], StringComparison.OrdinalIgnoreCase)) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         void SyncSecondaryForms(TaskbarOverlaySettings cfg, bool forceRebuild = false) {
             if (probeOverride != null || cfg == null || cfg.MirrorOtherMonitors) {
                 CloseSecondaryForms();
                 return;
             }
             var targets = ResolveTargetMonitors(cfg, Screen.AllScreens);
-            int expectedSecondary = Math.Max(0, targets.Count - 1);
-            if (forceRebuild || secondaryForms.Count != expectedSecondary) {
+            var activeMonitors = new List<string>(secondaryForms.Count);
+            bool anyDisposed = false;
+            for (int i = 0; i < secondaryForms.Count; i++) {
+                var sf = secondaryForms[i];
+                if (sf == null || sf.IsDisposed) { anyDisposed = true; break; }
+                activeMonitors.Add(sf.FixedMonitorDeviceName);
+            }
+            if (forceRebuild || anyDisposed || !SecondaryTargetsMatch(activeMonitors, targets)) {
                 CloseSecondaryForms();
                 for (int i = 1; i < targets.Count; i++) {
                     string secMon = targets[i];
