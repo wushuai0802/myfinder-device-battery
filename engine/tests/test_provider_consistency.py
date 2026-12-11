@@ -116,9 +116,14 @@ class ProviderConsistencyTests(unittest.TestCase):
         self.assertEqual(lb_fail.get("diagnosticSummary"), "battery I/O failed")
         lb_ok = {}
         diagnostics_projection.apply_reader_diagnostics(
-            lb_ok, "lingbao", True, ["HID handle close failed"], []
+            lb_ok, "lingbao", True, ["battery I/O failed"], []
         )
         self.assertNotIn("diagnosticSummary", lb_ok)
+        lb_close = {}
+        diagnostics_projection.apply_reader_diagnostics(
+            lb_close, "lingbao", True, ["HID handle close failed"], []
+        )
+        self.assertEqual(lb_close.get("diagnosticSummary"), "HID handle close failed")
 
         # pulsar ignores None/non-str items, strips Bidi/controls, and respects measured=True
         p_fail = {}

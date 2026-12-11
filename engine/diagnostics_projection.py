@@ -411,6 +411,8 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
                     if reason in diagnostics:
                         health_entry["diagnosticSummary"] = summary
                         break
+            elif "HID handle close failed" in diagnostics:
+                health_entry["diagnosticSummary"] = LINGBAO_DIAGNOSTICS["HID handle close failed"]
         elif name == "asus_omni":
             diagnostics = [line for line in diagnostics if isinstance(line, str) and line in ASUS_OMNI_DIAGNOSTICS]
             if diagnostics and not measured:
@@ -465,13 +467,18 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
             summary = _project_families_summary(diagnostics)
             if summary:
                 health_entry["diagnosticSummary"] = summary
-        elif name == "pulsar" and not measured:
-            for line in reversed(diagnostics):
-                if isinstance(line, str) and line != "valid battery reply":
-                    summary = reader_health_summary(line)
-                    if summary:
-                        health_entry["diagnosticSummary"] = summary
-                        break
+        elif name == "pulsar":
+            has_fresh = any(
+                getattr(s, "online", False) and not getattr(s, "cached", False) and getattr(s, "level", None) is not None
+                for s in (statuses or ())
+            )
+            if not (measured and (has_fresh or not statuses)):
+                for line in reversed(diagnostics):
+                    if isinstance(line, str) and line != "valid battery reply":
+                        summary = reader_health_summary(line)
+                        if summary:
+                            health_entry["diagnosticSummary"] = summary
+                            break
         elif name in FIXED_FIRST_DIAGNOSTIC_PROVIDERS and not measured and diagnostics:
             first = next((line for line in diagnostics if isinstance(line, str) and _clean_diag(line)), None)
             if first is not None:
