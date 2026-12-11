@@ -736,6 +736,16 @@ static class UiMenusTests {
             rebuilt.Items.Add(new ToolStripMenuItem("重建字体测试"));
             ThemedContextMenu.Apply(rebuilt);
             Check(rebuilt.Font!=null&&rebuilt.Font.Height>0,"shared menu fonts recreate cleanly after DisposeSharedFonts");
+            // Verify renderer overrides tolerate null event args without throwing NullReferenceException
+            var renderer=rebuilt.Renderer;
+            var invokeFlags=BindingFlags.Instance|BindingFlags.NonPublic;
+            renderer.GetType().GetMethod("OnRenderItemText",invokeFlags).Invoke(renderer,new object[]{null});
+            renderer.GetType().GetMethod("OnRenderItemCheck",invokeFlags).Invoke(renderer,new object[]{null});
+            renderer.GetType().GetMethod("OnRenderSeparator",invokeFlags).Invoke(renderer,new object[]{null});
+            renderer.GetType().GetMethod("OnRenderArrow",invokeFlags).Invoke(renderer,new object[]{null});
+            Check(true,"ThemedMenuRenderer overrides ignore null render args safely");
         }
+        var clamped=ThemedContextMenu.ComputeSafeTopLevelLocation(new Rectangle(5000,5000,-100,-200),new Point(100,100),new Rectangle(0,0,1920,1080),new Rectangle(0,0,1920,1040),null,false);
+        Check(clamped.X<=1918&&clamped.Y<=1036,"ComputeSafeTopLevelLocation clamps negative menu dimensions inside work area");
     }
 }
