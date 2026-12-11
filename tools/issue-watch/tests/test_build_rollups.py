@@ -144,6 +144,63 @@ class RollupTests(unittest.TestCase):
             self.assertIn("1", loaded_raw)
             self.assertEqual(len(loaded_comments["1"]), 2)
 
+    def test_bidi_controls_mentions_urls_strict_json_and_atomic_io_guards(self):
+        # Bidi/C1 controls, HTML tags, @mentions in titles/product strings, and URLs in evidence quotes
+        raw = {
+            "1": {"state": "open", "body": '05AC:024F "Prod\u202e<b>@team</b>\x85" FF13:0001\n'
+                                           '官方软件 https://example.com/path/secret\n'
+                                           '官方软件\u202e显示 80%'},
+        }
+        rows = [{"编号": "1", "标题": "Title\u202e<img src=x> @admin\x90", "目标ID": "05AC:024F"}]
+        draft = rollups.render_rollup("05AC:024F", rows, raw, {})
+        self.assertNotIn("\u202e", draft)
+        self.assertNotIn("\x85", draft)
+        self.assertNotIn("\x90", draft)
+        self.assertNotIn("<b>", draft)
+        self.assertNotIn("<img", draft)
+        self.assertNotIn("@team", draft)
+        self.assertNotIn("@admin", draft)
+        self.assertNotIn("https://example.com/path/secret", draft)
+        self.assertIn("官方软件显示 80%", draft)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            snap = Path(tmp)
+            # Reject NaN/Infinity JSON constants
+            nan_json = snap / "nan.json"
+            nan_json.write_text('{"x": NaN}', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                rollups._read_json_bounded(nan_json)
+
+            # Reject oversized files
+            big = snap / "big.txt"
+            big.write_bytes(b"a" * 32)
+            with self.assertRaises(ValueError):
+                rollups._read_text_bounded(big, max_bytes=16)
+
+            # Reject non-array JSON in snapshot load and bool issue numbers
+            (snap / "issues.csv").write_text("编号,标题,目标ID\n1,test,25A7:FA70\n", encoding="utf-8-sig")
+            (snap / "issues-raw.json").write_text("{}", encoding="utf-8")
+            (snap / "comments-raw.json").write_text("[]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                rollups.load(snap)
+
+            (snap / "issues-raw.json").write_text(json.dumps([
+                {"number": True, "state": "open"},
+                {"number": 1, "state": "open"},
+            ]), encoding="utf-8")
+            (snap / "comments-raw.json").write_text(json.dumps([
+                {"issue_url": "https://api.github.com/repos/o/r/issues/1", "created_at": 123, "id": True},
+            ]), encoding="utf-8")
+            _, loaded_raw, loaded_comments = rollups.load(snap)
+            self.assertEqual(set(loaded_raw.keys()), {"1"})
+            self.assertEqual(len(loaded_comments["1"]), 1)
+
+            # Atomic write leaves no stray temp files
+            out_file = snap / "out.md"
+            rollups._write_atomic(out_file, "hello\n")
+            self.assertEqual(out_file.read_text(encoding="utf-8"), "hello\n")
+            self.assertEqual([p.name for p in snap.glob(".out.md.*.tmp")], [])
+
 
 if __name__ == "__main__":
     unittest.main()

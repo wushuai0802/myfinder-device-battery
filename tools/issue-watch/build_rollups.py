@@ -3,15 +3,68 @@ from __future__ import annotations
 
 import argparse
 import csv
+import io
 import json
+import os
 import re
 import runpy
+import tempfile
 from collections import defaultdict
 from pathlib import Path
 
 
 WATCH = Path(__file__).resolve().parent
 ROOT = WATCH.parents[1]
+MAX_INPUT_BYTES = 16 * 1024 * 1024
+_BIDI_OR_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+_MENTION = re.compile(r"@(?=[\w-])")
+
+
+def _is_link(path):
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _reject_links(path):
+    candidate = Path(path)
+    for current in (candidate, *candidate.parents):
+        if _is_link(current):
+            raise ValueError(f"Refusing symlink/junction path: {current}")
+
+
+def _invalid_json_constant(token):
+    raise ValueError(f"Unsupported JSON constant: {token}")
+
+
+def _read_text_bounded(path, encoding="utf-8", max_bytes=MAX_INPUT_BYTES):
+    target = Path(path)
+    _reject_links(target)
+    with target.open("rb") as stream:
+        raw_bytes = stream.read(max_bytes + 1)
+    if len(raw_bytes) > max_bytes:
+        raise ValueError(f"Input file exceeds {max_bytes} bytes: {target}")
+    return raw_bytes.decode(encoding)
+
+
+def _read_json_bounded(path, max_bytes=MAX_INPUT_BYTES):
+    return json.loads(_read_text_bounded(path, encoding="utf-8", max_bytes=max_bytes),
+                      parse_constant=_invalid_json_constant)
+
+
+def _write_atomic(path, text):
+    target = Path(path)
+    _reject_links(target)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+        _reject_links(target)
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 TARGETS = {
     "05AC:024F": "共享键盘接收器（按产品串区分）",
     "320F:5055": "VGN V98 Pro / ATK V75X 等键盘",
@@ -26,9 +79,13 @@ MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
 MISSING_NAME = "尚无可归属此 ID 的产品串"
 MISSING = "完整接口导出、官方软件名称和版本、官方软件显示的电量对照。"
 # Use the same accessory list as the digest. The extra ID is the V9 Turbo+ lighting interface.
-STATUS = json.loads((ROOT / ".github/triage/device-status.json").read_text(encoding="utf-8"))["devices"]
+_STATUS_DOC = _read_json_bounded(ROOT / ".github/triage/device-status.json")
+if not isinstance(_STATUS_DOC, dict) or not isinstance(_STATUS_DOC.get("devices"), dict):
+    raise ValueError("device-status.json must contain a 'devices' object")
+STATUS = _STATUS_DOC["devices"]
 IGNORED_IDS = (runpy.run_path(str(WATCH / "issue_digest.py"))["NO_BATTERY_IDS"] | {"3837:6008"} |
-               {identity.upper() for identity, item in STATUS.items() if item["status"] == "not-a-device"})
+               {identity.upper() for identity, item in STATUS.items()
+                if isinstance(item, dict) and item.get("status") == "not-a-device"})
 
 
 def _has_rollup_label(issue):
@@ -40,34 +97,33 @@ def _has_rollup_label(issue):
 
 def _clean_inline(value):
     text = " ".join(str(value or "").splitlines())
-    return "".join(ch for ch in text if ord(ch) >= 32 and ord(ch) != 127).strip()
+    return _BIDI_OR_CONTROL.sub("", text).strip()
 
 
-def _is_link(path):
-    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
-
-
-def _reject_links(path):
-    candidate = Path(path)
-    for current in (candidate, *candidate.parents):
-        if _is_link(current):
-            raise ValueError(f"Refusing symlink/junction path: {current}")
+def _safe_inline_md(value):
+    text = _clean_inline(value).replace("<", "&lt;").replace(">", "&gt;")
+    return _MENTION.sub("&#64;", text)
 
 
 def load(snapshot):
     snapshot = Path(snapshot)
-    for name in ("issues.csv", "issues-raw.json", "comments-raw.json"):
-        _reject_links(snapshot / name)
-    with (snapshot / "issues.csv").open(encoding="utf-8-sig", newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    issues = json.loads((snapshot / "issues-raw.json").read_text(encoding="utf-8"))
+    _reject_links(snapshot)
+    csv_text = _read_text_bounded(snapshot / "issues.csv", encoding="utf-8-sig")
+    rows = list(csv.DictReader(io.StringIO(csv_text, newline="")))
+    issues = _read_json_bounded(snapshot / "issues-raw.json")
+    if not isinstance(issues, list):
+        raise ValueError("issues-raw.json must be a JSON array")
     raw = {
         str(issue["number"]): issue
         for issue in issues
-        if isinstance(issue, dict) and "pull_request" not in issue and issue.get("number") is not None
+        if isinstance(issue, dict) and "pull_request" not in issue
+        and type(issue.get("number")) is int and issue["number"] > 0
     }
+    raw_comments = _read_json_bounded(snapshot / "comments-raw.json")
+    if not isinstance(raw_comments, list):
+        raise ValueError("comments-raw.json must be a JSON array")
     comments = defaultdict(list)
-    for comment in json.loads((snapshot / "comments-raw.json").read_text(encoding="utf-8")):
+    for comment in raw_comments:
         if not isinstance(comment, dict):
             continue
         number = str(comment.get("issue_url") or "").rstrip("/").rsplit("/", 1)[-1]
@@ -76,7 +132,7 @@ def load(snapshot):
     for thread in comments.values():
         thread.sort(
             key=lambda comment: (
-                comment.get("created_at") or "",
+                comment.get("created_at") if isinstance(comment.get("created_at"), str) else "",
                 comment.get("id") if type(comment.get("id")) is int else 0,
             )
         )
@@ -93,7 +149,7 @@ def role(comment):
 
 
 def device_ids(row):
-    return {v.strip().upper() for v in row.get("目标ID", "").split(";") if v.strip()} - IGNORED_IDS
+    return {v.strip().upper() for v in (row.get("目标ID") or "").split(";") if v.strip()} - IGNORED_IDS
 
 
 def describes_multiple_devices(row, issue):
@@ -101,7 +157,7 @@ def describes_multiple_devices(row, issue):
     body = (issue.get("body") or "").replace("\r", "")
     description = re.search(r"\*\*描述\*\*\s*\n\x60{3}[^\n]*\n(.*?)\n\x60{3}", body, re.S)
     prose = description[1] if description else body.partition("### 反馈报告")[0].partition("<details>")[0]
-    text = row["标题"] + "\n" + prose.split("未取得电量的设备")[0]
+    text = (row.get("标题") or "") + "\n" + prose.split("未取得电量的设备")[0]
     return sum(word in text for word in ("鼠标", "键盘", "耳机")) >= 2
 
 
@@ -136,7 +192,7 @@ def diagnostics(target, texts):
     for text in texts:
         for device, product, tail in PAIR_LINE.findall(text):
             if device.upper() == target:
-                yield product.strip(), " ".join(usage.upper() for usage in USAGE.findall(tail))
+                yield _clean_inline(product), " ".join(usage.upper() for usage in USAGE.findall(tail))
 
 
 def user_texts(issue, thread):
@@ -150,10 +206,12 @@ def product_names(target, texts):
 def selected(rows, target, raw, comments):
     result = []
     for row in rows:
-        number = row["编号"]
+        number = str(row.get("编号") or "")
+        if not number:
+            continue
         issue = raw.get(number, {})
         if (issue.get("state", "open") != "open" or "pull_request" in issue or is_rollup(issue)
-                or row["标题"].startswith("[设备汇总]") or ("目标ID" in row and target not in device_ids(row))):
+                or (row.get("标题") or "").startswith("[设备汇总]") or ("目标ID" in row and target not in device_ids(row))):
             continue
         if target == "05AC:024F":
             texts = user_texts(issue, comments.get(number, []))
@@ -165,19 +223,19 @@ def selected(rows, target, raw, comments):
 
 
 def evidence(number, body, target, comments, multi=False):
-    texts = [body, *comments]
+    texts = [text for text in (body, *comments) if isinstance(text, str)]
     result = dict.fromkeys(
-        f"#{number}: 产品串 {name}；集合 {usages or '未注明'}"
+        f"#{number}: 产品串 {_safe_inline_md(name)}；集合 {usages or '未注明'}"
         for name, usages in diagnostics(target, texts)
-        if not (target == "05AC:024F" and F99.fullmatch(name))
+        if name and not (target == "05AC:024F" and F99.fullmatch(name))
     )
     # Keep pasted query/reply samples in order, including repeated zero-filled lines.
     quotes = []
     for text in texts:
         for line in text.splitlines():
-            text_line = line.strip()
+            text_line = _clean_inline(line)
             if (not text_line or PAIR_LINE.match(text_line) or re.search(
-                    r"<!--|</?\w+>|[a-z]:[/\\]|\\\\|https?://\S*[?]|(?:sha256|serial|序列号)\s*[:=：]|@[\w-]", text_line, re.I)):
+                    r"<!--|</?\w+>|[a-z]:[/\\]|\\\\|https?://|(?:sha256|serial|序列号)\s*[:=：]|@[\w-]", text_line, re.I)):
                 continue
             bound = target in text_line.upper()
             if multi and not bound:
@@ -210,8 +268,8 @@ def render_rollup(target, rows, raw, comments, reviewed=()):
     lines += ["", "## 涉及的反馈（列表，含编号和标题）"]
     for group, sources in groups.items():
         if group:
-            lines += ["", f"### {_clean_inline(group)}"]
-        lines += [""] + [f"- #{row['编号']} {_clean_inline(row.get('标题'))}" for row in sources]
+            lines += ["", f"### {_safe_inline_md(group)}"]
+        lines += [""] + [f"- #{row['编号']} {_safe_inline_md(row.get('标题'))}" for row in sources]
     existing = existing_rollup(target, raw)
     historical = [n for n, issue in raw.items() if str(n).isdigit() and issue.get("state") == "closed" and not is_rollup(issue)
                   and pointer_status(comments.get(n, []), target, existing)]
@@ -269,10 +327,12 @@ def main():
     rows, raw, comments = load(args.snapshot)
     notes = {}
     if args.reviewed_notes:
-        _reject_links(args.reviewed_notes)
-        loaded_notes = json.loads(args.reviewed_notes.read_text(encoding="utf-8"))
+        loaded_notes = _read_json_bounded(args.reviewed_notes)
         if not isinstance(loaded_notes, dict):
             raise ValueError("reviewed notes must be a JSON object")
+        for key, value in loaded_notes.items():
+            if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                raise ValueError(f"reviewed notes for {key} must be a list of strings")
         notes = loaded_notes
     _reject_links(args.out)
     args.out.mkdir(parents=True, exist_ok=True)
@@ -281,10 +341,8 @@ def main():
         draft = render_rollup(target, rows, raw, comments, notes.get(target, []))
         draft_path = args.out / (stem + ".md")
         actions_path = args.out / (stem + "-actions.md")
-        _reject_links(draft_path)
-        _reject_links(actions_path)
-        draft_path.write_text(draft, encoding="utf-8")
-        actions_path.write_text(render_actions(target, rows, raw, comments), encoding="utf-8")
+        _write_atomic(draft_path, draft)
+        _write_atomic(actions_path, render_actions(target, rows, raw, comments))
 
 
 if __name__ == "__main__":
