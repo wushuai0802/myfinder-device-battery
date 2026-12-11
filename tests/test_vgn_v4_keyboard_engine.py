@@ -18,7 +18,7 @@ from providers import asus_azoth, vgn_v4_keyboard as V
 class VgnV4KeyboardEngineTests(unittest.TestCase):
     def test_registered_in_server_device_pack_projection_and_known_ids(self):
         name = V.VgnV4KeyboardProvider.name
-        self.assertEqual(server.PROVIDER_VIDS[name], (0x391D,))
+        self.assertEqual(server.PROVIDER_VIDS[name], (0x391D, 0x373B))
         self.assertIn(name, server.READER_DIAGNOSTICS)
         self.assertIn(name, server.NO_CHARGING_EVIDENCE)
         self.assertIn(name, diagnostics_projection.PROJECTED_DIAGNOSTIC_PROVIDERS)
@@ -27,7 +27,7 @@ class VgnV4KeyboardEngineTests(unittest.TestCase):
 
         index = known_ids.build_index()
         self.assertNotIn(name, index["unparsed"])
-        self.assertEqual(index["vendors"][name], [0x391D])
+        self.assertEqual(index["vendors"][name], [0x373B, 0x391D])
         indexed = {
             (row["vendorId"], row["productId"])
             for row in index["devices"]
@@ -35,7 +35,8 @@ class VgnV4KeyboardEngineTests(unittest.TestCase):
         }
         self.assertEqual(
             indexed,
-            {(0x391D, pid) for pid in (0x2A03, 0x2A04, 0x2A0A, 0x200B, 0x200C, 0x201C)},
+            {(0x391D, pid) for pid in (0x2A03, 0x2A04, 0x2A0A, 0x200B, 0x200C, 0x201C)}
+            | {(0x373B, 0x1255)},
         )
 
     def test_asus_azoth_omni_models_include_azoth_extreme_and_scope_rx(self):

@@ -678,7 +678,7 @@ def discover(paths, excluded=(), *, full=False):
                     _descriptor_fallback(info, caps, ("input", "output"))
                     caps_complete = all(info.get(k) is not None
                                         for k in ("input_report_sizes", "output_report_sizes"))
-            if caps_complete and attrs.vendor == 0x391D and (caps.page, caps.usage) == (0xFF60, 0x0061):
+            if caps_complete and attrs.vendor in (0x391D, 0x373B) and (caps.page, caps.usage) == (0xFF60, 0x0061):
                 from providers.vgn_v4_keyboard import matches_collection, reports_proven
                 if matches_collection(info):
                     from battery_hid import battery_caps
@@ -1248,7 +1248,7 @@ def discover(paths, excluded=(), *, full=False):
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info[key] is not None for key in ("input_report_sizes", "output_report_sizes"))
             if (caps_complete and attrs.vendor == 0x0B05
-                    and attrs.product in (0x1AFA, 0x1B84, 0x1D41, 0x1AD3)
+                    and attrs.product in (0x1AFA, 0x1B82, 0x1B84, 0x1D41, 0x1AD3)
                     and (caps.page, caps.usage) == (0xFF00, 1)):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
@@ -1470,7 +1470,7 @@ def discover(paths, excluded=(), *, full=False):
                     and (info["product_string"] == "F108Pro Dongle"
                          or (info["product_string"] in (
                                  "2.4G Dongle", "GS3104T-PRO 2.4G", "GS3108T-PRO 2.4G",
-                                 "VK99Pro Wireless Receiver", "VK 75 Wireless Receiver",
+                                 "VK99Pro Wireless Receiver", "VK 75 Wireless Receiver", "VK-87 Wireless Receiver",
                                  "LT95PRO-2.4G", "LT75PRO-2.4G", "PD100M 2.4G", "T88-2.4G", "KB98 Dongle",
                                  "F99 MAX Dongle")
                              and info.get("interface_number") == 3))
