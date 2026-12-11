@@ -2864,6 +2864,54 @@ static class ControlCenterTests {
         }
     }
 
+    static void SupporterBadgeVerifyBeforeParseAndSanitizationGuards() {
+        var origPub = SupporterBadgeVerifier.PublicKeyOverride;
+        try {
+            SupporterBadgeVerifier.PublicKeyOverride = null;
+            using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                rsa.PersistKeyInCsp = false;
+                string pubXml = rsa.ToXmlString(false);
+                byte[] badSig = new byte[256];
+
+                // 1. UTF-8 BOM payload must be rejected even if validly signed.
+                byte[] bomRaw = System.Text.Encoding.UTF8.GetBytes("{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\"BomUser\"}");
+                byte[] withBom = new byte[bomRaw.Length + 3];
+                withBom[0] = 0xEF; withBom[1] = 0xBB; withBom[2] = 0xBF;
+                Buffer.BlockCopy(bomRaw, 0, withBom, 3, bomRaw.Length);
+                byte[] bomSig = rsa.SignData(withBom, System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+                string bomToken = SupporterBadgeVerifier.TokenPrefix + EncodeSupporterBase64Url(withBom) + "." + EncodeSupporterBase64Url(bomSig);
+                SupporterBadgeInfo info;
+                string err;
+                Check(!SupporterBadgeVerifier.TryVerify(bomToken, out info, out err, pubXml) && info == null && err != null && err.Contains("BOM"),
+                    "supporter token rejects UTF-8 BOM payload even with valid signature");
+
+                // 2. Malformed JSON with bogus signature must fail signature check BEFORE JSON deserialization.
+                byte[] malformed = System.Text.Encoding.UTF8.GetBytes("{not-valid-json");
+                string malformedToken = SupporterBadgeVerifier.TokenPrefix + EncodeSupporterBase64Url(malformed) + "." + EncodeSupporterBase64Url(badSig);
+                Check(!SupporterBadgeVerifier.TryVerify(malformedToken, out info, out err, pubXml) && err != null && err.Contains("签名校验"),
+                    "malformed supporter payload fails RSA signature check before JSON parsing");
+
+                // 3. Unknown top-level key_id fails key lookup before JSON parse when no override is set.
+                byte[] unknownKey = System.Text.Encoding.UTF8.GetBytes("{\"v\":1,\"key_id\":\"rogue-key\",\"app\":\"myfinder-device-battery\"}");
+                string unknownKeyToken = SupporterBadgeVerifier.TokenPrefix + EncodeSupporterBase64Url(unknownKey) + "." + EncodeSupporterBase64Url(badSig);
+                Check(!SupporterBadgeVerifier.TryVerify(unknownKeyToken, out info, out err, null) && err != null && err.Contains("密钥标识"),
+                    "unknown supporter key_id rejected before parsing");
+
+                // 4. CleanSingleLine strips Bidi marks (\u200E/\u200F/\u061C/\u202E), \u2028/\u2029, and never splits surrogate pairs at cap.
+                string trickyNick = new string('A', 23) + "\uD83D\uDE80\u200E\u200F\u061C\u2028tail";
+                string token = BuildTestSupporterToken(rsa, trickyNick, "star", "founder\u202E\u200F");
+                Check(SupporterBadgeVerifier.TryVerify(token, out info, out err, pubXml) && info != null,
+                    "valid signed token with surrogate boundary and bidi marks verifies cleanly");
+                Check(info.Nickname == new string('A', 23) && !Char.IsSurrogate(info.Nickname[info.Nickname.Length - 1]),
+                    "nickname truncation preserves surrogate boundary without dangling high surrogate");
+                Check(info.TierCode == "founder" && info.IsFounder,
+                    "tier code strips invisible bidi marks before matching founder tier");
+            }
+        } finally {
+            SupporterBadgeVerifier.PublicKeyOverride = origPub;
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -2894,6 +2942,7 @@ static class ControlCenterTests {
         Run("#1985 custom DPI stages & #1984 per-app audio routing Control Center controls", CustomDpiStagesAndAppAudioRoutesControlCenter);
         Run("diagnostics voluntary support donation card and QR rendering", SupportDonationCardAndQrRendering);
         Run("supporter badge activation, style switching, rail visibility, and collector skins", SupporterBadgeActivationAndCollectorSkins);
+        Run("supporter badge verify-before-parse, BOM, bidi, and surrogate guards", SupporterBadgeVerifyBeforeParseAndSanitizationGuards);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
