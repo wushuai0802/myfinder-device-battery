@@ -176,7 +176,9 @@ namespace AtkBatteryTray {
             return owner!=null&&pref!=null&&pref.InlineAppVolume&&owner.AudioControlsAvailable&&VisualDesign.RingLayout&&!VisualDesign.GridLayout;
         }
         internal static WirelessLayout Build(TrayContext owner,int offset,int maximumHeight,bool includeHidden=false,int controlOffset=0,bool includeInlineAppVolume=false) {
-            var layout=new WirelessLayout();var pref=DeviceSettings.Current;var now=owner.ClockNow;
+            var layout=new WirelessLayout();if(owner==null)return layout;
+            var pref=DeviceSettings.Current??new AudioBindings();var now=owner.ClockNow;
+            var wirelessDevices=owner.WirelessDevices??new WirelessDevice[0];
             layout.VolumeCollapsed=pref.VolumeCollapsed;string folded=null;
             layout.InlineApps=includeInlineAppVolume&&CanShowInlineAppVolume(owner)&&layout.HasVolume;
             layout.InlineLoaded=owner.Audio!=null&&owner.Audio.AppSessionsLoaded;
@@ -186,15 +188,21 @@ namespace AtkBatteryTray {
             if(layout.ReaderNotice)maximumHeight-=ReaderNoticeHeight;
             if(owner.NativeMousePresent){
                 var mouse=UiState.Mouse(owner.Current,owner.LastGood,now,owner.NativeMouseLastInputUtc);
-                var twin=WiredTwin(owner.WirelessDevices);BatteryView merged;
+                var twin=WiredTwin(wirelessDevices);BatteryView merged;
                 if(twin!=null&&FoldTwin(mouse,owner.ViewWirelessDevice(twin,now),out merged))folded=twin.Id;else merged=mouse;
                 layout.All.Add(new WirelessCard {Id="native:mouse",Name=owner.EffectiveNativeMouseName(pref),Kind="mouse",Battery=merged,NativeMouse=true,Dpi=owner.Dpi});
             }
-            var genericTwins=FindGenericWiredTwins(owner.WirelessDevices,delegate(WirelessDevice d){return owner.ViewWirelessDevice(d,now);});
+            WirelessDevice[] genericCandidates=wirelessDevices;
+            if(folded!=null){
+                var filtered=new List<WirelessDevice>(wirelessDevices.Length);
+                for(int i=0;i<wirelessDevices.Length;i++)if(wirelessDevices[i]!=null&&wirelessDevices[i].Id!=folded)filtered.Add(wirelessDevices[i]);
+                genericCandidates=filtered.ToArray();
+            }
+            var genericTwins=FindGenericWiredTwins(genericCandidates,delegate(WirelessDevice d){return owner.ViewWirelessDevice(d,now);});
             var foldedWiredIds=new HashSet<string>(StringComparer.Ordinal);
             foreach(var kv in genericTwins)if(kv.Value!=null)foldedWiredIds.Add(kv.Value.Id);
-            foreach(var device in owner.WirelessDevices) {
-                if(device==null)continue;
+            foreach(var device in wirelessDevices) {
+                if(device==null||String.IsNullOrEmpty(device.Id))continue;
                 if(folded!=null&&device.Id==folded)continue;
                 if(foldedWiredIds.Contains(device.Id))continue;
                 string alias;string name=pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(device.Id,out alias)?alias:device.Name;
@@ -215,19 +223,20 @@ namespace AtkBatteryTray {
             }
             if(VisualDesign.ShouldShowHeadset(owner.Headset))layout.All.Add(new WirelessCard {Id="native:headset",Name=pref.HeadsetAlias,Kind="headset",Battery=UiState.Headset(owner.Headset,now),NativeHeadset=true});
             else {
-                var audio=UiState.AudioCard(owner.Audio,pref,owner.Headset,owner.WirelessDevices);
+                var audio=UiState.AudioCard(owner.Audio,pref,owner.Headset,wirelessDevices);
                 if(audio!=null)layout.All.Add(new WirelessCard {Id="native:audio",Name=audio.Title??"耳机",Kind=audio.Kind??"headset",Subtitle=audio.Subtitle,AudioOnly=true});
             }
             ApplyManualMerges(layout.All, pref);
-            var hidden=new HashSet<string>(pref.HiddenDeviceIds,StringComparer.Ordinal);
-            if(includeHidden)foreach(string id in pref.HiddenDeviceIds)if(!layout.All.Exists(delegate(WirelessCard card){return card.Id==id;})) {
+            var hiddenIds=pref.HiddenDeviceIds??new List<string>();
+            var hidden=new HashSet<string>(hiddenIds,StringComparer.Ordinal);
+            if(includeHidden)foreach(string id in hiddenIds)if(!String.IsNullOrEmpty(id)&&!layout.All.Exists(delegate(WirelessCard card){return card.Id==id;})) {
                 bool isAudio=id=="native:audio";
-                string alias;string name=id=="native:mouse"?pref.MouseAlias:id=="native:headset"?pref.HeadsetAlias:isAudio?"耳机":pref.DeviceAliases.TryGetValue(id,out alias)?alias:"已隐藏设备";
+                string alias;string name=id=="native:mouse"?pref.MouseAlias:id=="native:headset"?pref.HeadsetAlias:isAudio?"耳机":pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(id,out alias)?alias:"已隐藏设备";
                 layout.All.Add(new WirelessCard {Id=id,Name=name,Kind=isAudio?"headset":"device",AudioOnly=isAudio,Battery=isAudio?null:new BatteryView {Name=name},Subtitle=isAudio?"音频设备未连接":"设备未连接"});
             }
             var discovered=new List<WirelessCard>(layout.All);layout.All.Clear();var added=new HashSet<string>(StringComparer.Ordinal);
             Action<WirelessCard> add=delegate(WirelessCard card){if(card==null||!added.Add(card.Id))return;card.Hidden=hidden.Contains(card.Id);if(includeHidden||!card.Hidden)layout.All.Add(card);};
-            foreach(string id in pref.DeviceOrder)add(discovered.Find(delegate(WirelessCard card){return card.Id==id;}));
+            if(pref.DeviceOrder!=null)foreach(string id in pref.DeviceOrder)add(discovered.Find(delegate(WirelessCard card){return card.Id==id;}));
             foreach(var card in discovered)add(card);
             layout.AllHidden=layout.All.Count==0&&discovered.Count>0;
             if(layout.All.Count==0)layout.All.Add(new WirelessCard {Id="empty",Name="无线设备",Kind="device",Battery=new BatteryView {Name="无线设备"},Subtitle=owner.GenericScanning?"正在识别设备…":layout.AllHidden?EmptyReason(owner,true):"点这里查看原因"});
@@ -287,7 +296,8 @@ namespace AtkBatteryTray {
                     pri.MergedPartnerName=String.IsNullOrWhiteSpace(sec.Name)?pair.SecondaryName:sec.Name;
                     if(pri.Device==null&&sec.Device!=null)pri.Device=sec.Device;
                     string tag="双连接已合并";
-                    pri.Subtitle=String.IsNullOrEmpty(pri.Subtitle)?tag:(tag+" · "+pri.Subtitle);
+                    if(String.IsNullOrEmpty(pri.Subtitle))pri.Subtitle=tag;
+                    else if(!pri.Subtitle.StartsWith(tag,StringComparison.Ordinal))pri.Subtitle=tag+" · "+pri.Subtitle;
                     cards.RemoveAt(secIdx);
                 } else if(priIdx>=0) {
                     var pri=cards[priIdx];
@@ -297,22 +307,25 @@ namespace AtkBatteryTray {
                     // Primary connection is offline/absent while secondary connection is present: project under PrimaryId so history/alerts/order stay unified!
                     var sec=cards[secIdx];
                     string alias;
-                    string priName=pair.PrimaryId=="native:mouse"?pref.MouseAlias
-                        :(pair.PrimaryId=="native:headset"?pref.HeadsetAlias
+                    string fallbackName=!String.IsNullOrWhiteSpace(pair.PrimaryName)?pair.PrimaryName:sec.Name;
+                    string priName=pair.PrimaryId=="native:mouse"?(!String.IsNullOrWhiteSpace(pref.MouseAlias)?pref.MouseAlias:fallbackName)
+                        :(pair.PrimaryId=="native:headset"?(!String.IsNullOrWhiteSpace(pref.HeadsetAlias)?pref.HeadsetAlias:fallbackName)
                         :(pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(pair.PrimaryId,out alias)&&!String.IsNullOrWhiteSpace(alias)?alias
-                        :(!String.IsNullOrWhiteSpace(pair.PrimaryName)?pair.PrimaryName:sec.Name)));
+                        :fallbackName));
                     sec.Id=pair.PrimaryId;
                     sec.Name=priName;
                     if(sec.Battery!=null)sec.Battery=DeviceMergeHelper.SelectBestView(null,sec.Battery,priName);
                     sec.MergedPartnerId=pair.SecondaryId;
                     sec.MergedPartnerName=String.IsNullOrWhiteSpace(pair.SecondaryName)?pair.SecondaryId:pair.SecondaryName;
                     string tag="双连接已合并";
-                    sec.Subtitle=String.IsNullOrEmpty(sec.Subtitle)?tag:(tag+" · "+sec.Subtitle);
+                    if(String.IsNullOrEmpty(sec.Subtitle))sec.Subtitle=tag;
+                    else if(!sec.Subtitle.StartsWith(tag,StringComparison.Ordinal))sec.Subtitle=tag+" · "+sec.Subtitle;
                 }
             }
         }
         internal static string EmptyReason(TrayContext owner,bool allHidden) {
             if(allHidden)return "设备已隐藏，可在设备管理中恢复";
+            if(owner==null)return "尚未连接兼容设备";
             if(owner.GenericScanning)return "正在识别设备…";
             if(!String.IsNullOrEmpty(owner.GenericError))return "设备读取组件暂不可用";
             var stepAside=VendorStepAsideHelper.Collect(owner.GenericHealth);
@@ -323,6 +336,7 @@ namespace AtkBatteryTray {
             return View(device,DateTime.UtcNow,false,DateTime.MinValue);
         }
         internal static BatteryView View(WirelessDevice device,DateTime now,bool sessionConfirmed,DateTime lastActiveInputUtc,bool pollSkippedForIdleKeyboard=false) {
+            if(device==null)return new BatteryView();
             double window=UiState.FreshWindowSeconds();
             bool system=device.SourceQuality=="system_property";
             bool directFresh=device.Fresh&&device.Online&&device.ConnectionState!="unconfirmed"&&device.ConnectionState!="disconnected"&&!system&&device.MeasurementState!="cached"&&UiState.Recent(device.ConfirmedTime,now,window);
@@ -331,14 +345,15 @@ namespace AtkBatteryTray {
             bool activeInputFresh=!system&&sessionConfirmed&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&(device.Kind=="mouse"||device.Kind=="keyboard")&&UiState.Recent(device.ConfirmedTime,now,UiState.ActiveInputHoldCapSeconds)&&UiState.Recent(lastActiveInputUtc,now,window);
             bool idleKeyboardHold=pollSkippedForIdleKeyboard&&!system&&sessionConfirmed&&device.Kind=="keyboard"&&device.Online&&device.Percent.HasValue&&device.ConnectionState!="disconnected"&&device.ConnectionState!="unconfirmed"&&device.ConnectionState!="sleeping"&&device.MeasurementState!="sleeping"&&UiState.Recent(device.ConfirmedTime,now,1800.0);
             bool fresh=directFresh||connectedSystemFresh||passiveWindowFresh||activeInputFresh||idleKeyboardHold;
-            DateTime chargeTime;bool chargeKnown=DateTime.TryParse(device.ChargingCheckedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out chargeTime);
-            bool charging=fresh&&!system&&device.Charging==true&&chargeKnown&&UiState.Recent(chargeTime.ToUniversalTime(),now,window);
+            DateTime chargeTime;bool chargeKnown=DateTime.TryParse(device.ChargingCheckedAtUtc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.AssumeUniversal|System.Globalization.DateTimeStyles.AdjustToUniversal,out chargeTime);
+            bool charging=fresh&&!system&&device.Charging==true&&chargeKnown&&UiState.Recent(chargeTime,now,window);
             bool wiredCharging=charging&&(!String.IsNullOrEmpty(device.ChargingTwinId)||device.ChargingSource=="wired_twin"||device.ChargingSource=="wired");
             bool externalSpike=fresh&&!wiredCharging&&device.ExternalChargeSpike;
             return new BatteryView {Name=device.Name,Percent=device.Percent,Fresh=fresh,Charging=charging,WiredCharging=wiredCharging,ConfirmedAt=device.ConfirmedTime,Approximate=device.Approximate||externalSpike,Unconfirmed=device.Unconfirmed,ExternalChargeSpike=externalSpike,SystemProvided=system,QueriedAt=device.QueryTime};
         }
         internal static string Subtitle(WirelessDevice device,BatteryView value) {
-            if(device!=null&&device.Kind=="earbuds"&&device.Buds!=null&&device.Buds.HasAnyReading&&value!=null&&value.Fresh){
+            if(device==null||value==null)return "";
+            if(device.Kind=="earbuds"&&device.Buds!=null&&device.Buds.HasAnyReading&&value.Fresh){
                 return device.Buds.FormatTripleSummary();
             }
             if(!value.Fresh&&device.ConnectionState=="unconfirmed")return "连接待确认";
@@ -438,10 +453,10 @@ namespace AtkBatteryTray {
         internal static string DpiSubtitle(WirelessDevice device,int? pending,string failure) {
             string label=DpiLabel(device);if(pending.HasValue)return label+" · 等待 "+pending.Value;
             if(!String.IsNullOrEmpty(failure))return label+" · 状态待确认";
-            if(device.Dpi.Current.HasValue)return label+" · "+(DpiFresh(device)?"":"上次 ")+device.Dpi.Current.Value;
+            if(device!=null&&device.Dpi!=null&&device.Dpi.Current.HasValue)return label+" · "+(DpiFresh(device)?"":"上次 ")+device.Dpi.Current.Value;
             return label+" · 未读取";
         }
-        internal static RectangleF DpiRect(WirelessCard card,int stage) {if(VisualDesign.GridLayout&&!card.DpiTrack.IsEmpty)return VisualDesign.SelectionSegmentRect(card.DpiTrack,stage,GridLayout.DpiCount(card));var rect=VisualDesign.StageRect(stage,DpiStageCount(card.Device));rect.Y+=card.Top;return rect;}
+        internal static RectangleF DpiRect(WirelessCard card,int stage) {if(card==null)return RectangleF.Empty;if(VisualDesign.GridLayout&&!card.DpiTrack.IsEmpty)return VisualDesign.SelectionSegmentRect(card.DpiTrack,stage,GridLayout.DpiCount(card));var rect=VisualDesign.StageRect(stage,DpiStageCount(card.Device));rect.Y+=card.Top;return rect;}
         internal static int DpiActionId(int cardIndex,int stage){return 3000+cardIndex*8+stage;}
     }
 }

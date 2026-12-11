@@ -208,6 +208,7 @@ static class WirelessTests {
             ShutdownChecks(fake);
             WirelessStatusAndDiagnosticsSync();
             DeviceMergeHelperGuards();
+            WirelessLayoutGuards();
             Console.WriteLine("PASS "+checks+" universal battery checks; hardware access replaced with fixtures");Console.WriteLine("Universal UI previews: "+output);return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{VisualDesign.HighContrastOverride=null;if(owner!=null)owner.ExitThread();current.SetValue(null,previous);}
@@ -323,5 +324,40 @@ static class WirelessTests {
         var sameCardA=new WirelessCard {Id="same-id",Name="GPW 2.4G",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=70}};
         var sameCardB=new WirelessCard {Id="same-id",Name="GPW BT",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=70,SystemProvided=true}};
         Check(DeviceMergeHelper.FindDuplicateOnlinePair(new[]{sameCardA,sameCardB},new AudioBindings())==null,"FindDuplicateOnlinePair never suggests merging a device ID with itself");
+    }
+    static void WirelessLayoutGuards() {
+        Check(WirelessLayout.Build(null,0,500).All.Count==0,"Build(null) returns empty layout safely");
+        Check(WirelessLayout.View(null).Percent==null,"View(null) returns empty BatteryView safely");
+        Check(WirelessLayout.Subtitle(null,new BatteryView())==""&&WirelessLayout.Subtitle(new WirelessDevice(),null)=="","Subtitle guards null device or BatteryView");
+        Check(WirelessLayout.DpiSubtitle(null,null,null).EndsWith("未读取")&&WirelessLayout.DpiSubtitle(new WirelessDevice(),null,null).EndsWith("未读取"),"DpiSubtitle guards null device and null Dpi");
+        Check(WirelessLayout.DpiRect(null,0).IsEmpty,"DpiRect(null) returns empty");
+        Check(!String.IsNullOrEmpty(WirelessLayout.EmptyReason(null,false)),"EmptyReason(null,false) returns safe fallback");
+
+        var now=new DateTime(2026,12,10,10,0,0,DateTimeKind.Utc);
+        var noZ=new WirelessDevice {Id="dev-utc",Name="Test Mouse",Kind="mouse",Percent=60,Fresh=true,Online=true,ConnectionState="connected",Charging=true,ConfirmedAtUtc="2026-12-10T09:59:50Z",ChargingCheckedAtUtc="2026-12-10T09:59:50"};
+        var viewNoZ=WirelessLayout.View(noZ,now,false,DateTime.MinValue);
+        Check(viewNoZ.Fresh&&viewNoZ.Charging,"ChargingCheckedAtUtc without trailing Z is parsed as UTC instead of local time");
+
+        var saved=DeviceSettings.Current;
+        try{
+            var pref=new AudioBindings();pref.DeviceAliases=null;pref.HiddenDeviceIds.Add("hidden-dev");DeviceSettings.UseTransientConfiguration(pref);
+            using(var ctx=new TrayContext(false,delegate(bool include){return new MouseSnapshot();},delegate(int stage){return null;})){
+                ctx.NativeMousePresent=true;
+                var liveNow=DateTime.UtcNow;
+                ctx.Current=new BatteryReading {Percent=50,TimestampUtc=liveNow.AddHours(-2)};
+                ctx.WirelessDevices=null;
+                var nullDevLayout=WirelessLayout.Build(ctx,0,800,true);
+                Check(nullDevLayout.All.Exists(delegate(WirelessCard c){return c.Id=="hidden-dev";}),"Build handles null WirelessDevices and null DeviceAliases cleanly");
+
+                var wiredNativeTwin=new WirelessDevice {Id="wired-twin",Name="ATK A9 Air+ Wired",Kind="mouse",VendorId=0x373B,ProductId=0x1293,Transport="USB",ChargingSource="wired",Percent=88,Fresh=true,Online=true,ConnectionState="connected",Charging=true,ConfirmedAtUtc=liveNow.ToString("o"),ChargingCheckedAtUtc=liveNow.ToString("o")};
+                var otherWireless=new WirelessDevice {Id="other-wl",Name="ATK A9 Air+ 2.4G",Kind="mouse",VendorId=0x373B,ProductId=0x9999,Transport="2.4G",Percent=40,Fresh=true,Online=true,ConnectionState="connected",Charging=false,ConfirmedAtUtc=liveNow.ToString("o")};
+                var badIdDevice=new WirelessDevice {Id=null,Name="Broken",Kind="mouse"};
+                ctx.WirelessDevices=new[]{wiredNativeTwin,otherWireless,badIdDevice};
+                var dedupLayout=WirelessLayout.Build(ctx,0,800);
+                var nativeCard=dedupLayout.All.Find(delegate(WirelessCard c){return c.Id=="native:mouse";});
+                var otherCard=dedupLayout.All.Find(delegate(WirelessCard c){return c.Id=="other-wl";});
+                Check(nativeCard!=null&&nativeCard.Battery.Percent==88&&otherCard!=null&&otherCard.Battery.Percent==40,"WiredTwin folded into native:mouse is excluded from FindGenericWiredTwins and not double-folded");
+            }
+        }finally{DeviceSettings.UseTransientConfiguration(saved);}
     }
 }
