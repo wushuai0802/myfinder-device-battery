@@ -103,10 +103,40 @@ namespace AtkBattery {
     }
     internal static class UpdateText {
         internal const int MaxNotesLength=12000;
-        internal static string Notes(string value){var text=new StringBuilder();foreach(char c in value??""){if(text.Length>=MaxNotesLength)break;if(c=='\r'||c=='\n'||c=='\t'||!Char.IsControl(c))text.Append(c);}return text.ToString();}
+        static bool IsBidiFormatChar(char c){return c=='\u200e'||c=='\u200f'||c=='\u061c'||(c>='\u202a'&&c<='\u202e')||(c>='\u2066'&&c<='\u2069');}
+        internal static string Notes(string value){
+            if(String.IsNullOrEmpty(value))return "";
+            var text=new StringBuilder(Math.Min(value.Length,MaxNotesLength));
+            for(int i=0;i<value.Length;i++){
+                char c=value[i];
+                if(IsBidiFormatChar(c))continue;
+                if(c=='\u2028'||c=='\u2029'){
+                    if(text.Length>=MaxNotesLength)break;
+                    text.Append('\n');
+                    continue;
+                }
+                if(Char.IsHighSurrogate(c)){
+                    if(i+1<value.Length&&Char.IsLowSurrogate(value[i+1])){
+                        if(text.Length+2>MaxNotesLength)break;
+                        text.Append(c);text.Append(value[i+1]);i++;
+                    }
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c))continue;
+                if(c=='\r'||c=='\n'||c=='\t'||!Char.IsControl(c)){
+                    if(text.Length>=MaxNotesLength)break;
+                    text.Append(c);
+                }
+            }
+            return text.ToString();
+        }
     }
     internal static class UpdateJson {
-        internal static T Read<T>(byte[] value,bool dictionary=false){int start=value.Length>=3&&value[0]==0xEF&&value[1]==0xBB&&value[2]==0xBF?3:0;using(var stream=new MemoryStream(value,start,value.Length-start,false))return (T)new DataContractJsonSerializer(typeof(T),new DataContractJsonSerializerSettings {UseSimpleDictionaryFormat=dictionary}).ReadObject(stream);}
+        internal static T Read<T>(byte[] value,bool dictionary=false){
+            if(value==null||value.Length==0)throw new InvalidDataException("Update JSON payload is empty.");
+            int start=value.Length>=3&&value[0]==0xEF&&value[1]==0xBB&&value[2]==0xBF?3:0;
+            using(var stream=new MemoryStream(value,start,value.Length-start,false))return (T)new DataContractJsonSerializer(typeof(T),new DataContractJsonSerializerSettings {UseSimpleDictionaryFormat=dictionary}).ReadObject(stream);
+        }
         internal static byte[] ReadBytes(string path,int limit){
             if(limit<0)throw new ArgumentOutOfRangeException("limit");
             UpdatePaths.NoLinks(path);
@@ -168,6 +198,7 @@ namespace AtkBattery {
         internal static readonly string[] RequiredFiles={"release.json","LICENSE","THIRD_PARTY_NOTICES.md","outputs/AtkMouseBattery.exe","scripts/Manifest.Common.ps1","scripts/Install.Common.ps1","scripts/Install-Startup.ps1","scripts/Uninstall-Startup.ps1","engine/server.py","engine/runtime/python.exe"};
         internal static void VerifySignature(byte[] sums,byte[] signature,string publicKey){
             if(sums==null||sums.Length==0||sums.Length>262144||signature==null||signature.Length==0||signature.Length>16384)throw new InvalidDataException("Release signature is missing or invalid.");
+            if(String.IsNullOrWhiteSpace(publicKey))throw new InvalidDataException("Release signing public key is missing.");
             using(var rsa=new RSACryptoServiceProvider()){
                 rsa.PersistKeyInCsp=false;rsa.FromXmlString(publicKey);
                 if(!rsa.VerifyData(sums,CryptoConfig.MapNameToOID("SHA256"),signature))throw new InvalidDataException("Release signature verification failed.");
@@ -232,7 +263,7 @@ namespace AtkBattery {
         internal static void ValidateDirectory(string directory,string version,CancellationToken token){
             var release=UpdateJson.ReadFile<UpdateReleaseIdentity>(UpdatePaths.Resolve(directory,"release.json"),65536);
             var manifest=UpdateJson.ReadFile<UpdateManifest>(UpdatePaths.Resolve(directory,"package-manifest.json"),2097152);
-            if(release.Schema!=1||release.AppId!=UpdateTrust.AppId||release.Version!=version||release.ConfigSchema!=1||release.EngineSchema!=1&&release.EngineSchema!=2||manifest.Schema!=1||manifest.AppId!=UpdateTrust.AppId||manifest.Version!=version||manifest.ConfigSchema!=release.ConfigSchema||manifest.EngineSchema!=release.EngineSchema||manifest.Files==null||manifest.Files.Length==0||manifest.Files.Length>5000)throw new InvalidDataException("Update package identity, version or schema mismatch.");
+            if(release==null||manifest==null||release.Schema!=1||release.AppId!=UpdateTrust.AppId||release.Version!=version||release.ConfigSchema!=1||release.EngineSchema!=1&&release.EngineSchema!=2||manifest.Schema!=1||manifest.AppId!=UpdateTrust.AppId||manifest.Version!=version||manifest.ConfigSchema!=release.ConfigSchema||manifest.EngineSchema!=release.EngineSchema||manifest.Files==null||manifest.Files.Length==0||manifest.Files.Length>5000)throw new InvalidDataException("Update package identity, version or schema mismatch.");
             var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var entry in manifest.Files){
                 token.ThrowIfCancellationRequested();if(entry==null)throw new InvalidDataException("Invalid manifest entry.");string file=UpdatePaths.Resolve(directory,entry.Path);

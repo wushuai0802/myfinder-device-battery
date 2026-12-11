@@ -83,8 +83,36 @@ static class WindowsVersionTests {
         var finalizer=typeof(ChildProcessJob).GetMethod("Finalize",BindingFlags.Instance|BindingFlags.NonPublic);
         Check(finalizer!=null&&finalizer.DeclaringType==typeof(ChildProcessJob),"ChildProcessJob defines a finalizer to release kernel Job handles");
     }
+    static void UpdateValidationGuards(){
+        bool nullJson=false;try{UpdateJson.Read<UpdateReleaseIdentity>(null);}catch(System.IO.InvalidDataException){nullJson=true;}
+        Check(nullJson,"UpdateJson.Read rejects null byte array with InvalidDataException");
+        bool emptyJson=false;try{UpdateJson.Read<UpdateReleaseIdentity>(new byte[0]);}catch(System.IO.InvalidDataException){emptyJson=true;}
+        Check(emptyJson,"UpdateJson.Read rejects empty byte array with InvalidDataException");
+
+        bool nullKey=false;try{UpdatePackageVerifier.VerifySignature(new byte[]{1},new byte[]{1},null);}catch(System.IO.InvalidDataException){nullKey=true;}
+        Check(nullKey,"VerifySignature rejects null publicKey with InvalidDataException instead of ArgumentNullException");
+        bool blankKey=false;try{UpdatePackageVerifier.VerifySignature(new byte[]{1},new byte[]{1},"   ");}catch(System.IO.InvalidDataException){blankKey=true;}
+        Check(blankKey,"VerifySignature rejects blank publicKey with InvalidDataException");
+
+        string dir=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"myfinder-updval-"+Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(dir);
+        try{
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir,"release.json"),"null");
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir,"package-manifest.json"),"null");
+            bool nullDoc=false;try{UpdatePackageVerifier.ValidateDirectory(dir,"1.4.3",CancellationToken.None);}catch(System.IO.InvalidDataException){nullDoc=true;}
+            Check(nullDoc,"ValidateDirectory rejects literal null release/manifest JSON with InvalidDataException");
+        }finally{
+            if(System.IO.Directory.Exists(dir))System.IO.Directory.Delete(dir,true);
+        }
+
+        string tricky=new string('a',UpdateText.MaxNotesLength-1)+"\uD83D\uDE80tail";
+        string notes=UpdateText.Notes(tricky);
+        Check(notes.Length==UpdateText.MaxNotesLength-1&&!Char.IsSurrogate(notes[notes.Length-1]),"UpdateText.Notes preserves UTF-16 surrogate boundary at MaxNotesLength");
+        string bidi=UpdateText.Notes("hello\u202E\u2066\u200E\u200F\u061C\u2028world");
+        Check(bidi=="hello\nworld","UpdateText.Notes strips Bidi format chars and normalizes line separator");
+    }
     [STAThread] static int Main(){
-        Run("native Windows version priority and revision format",NativePriority);Run("registry Windows version fallback",RegistryFallback);Run("environment Windows version fallback",EnvironmentFallback);Run("Windows version in reports",Reports);Run("AppRuntime bounded reader and ChildProcessJob lifetime",AppRuntimeGuards);
+        Run("native Windows version priority and revision format",NativePriority);Run("registry Windows version fallback",RegistryFallback);Run("environment Windows version fallback",EnvironmentFallback);Run("Windows version in reports",Reports);Run("AppRuntime bounded reader and ChildProcessJob lifetime",AppRuntimeGuards);Run("UpdateValidation null JSON/key and surrogate/bidi notes guards",UpdateValidationGuards);
         Console.WriteLine(checks+" checks, "+failures+" failed groups");return failures==0?0:1;
     }
 }
