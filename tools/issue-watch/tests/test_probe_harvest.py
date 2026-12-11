@@ -1,8 +1,13 @@
 """Fixtures for the experimental-family confirmation filter."""
 
 from importlib.util import module_from_spec, spec_from_file_location
+import io
+import json
+import os
 from pathlib import Path
+import tempfile
 import unittest
+from unittest.mock import patch
 
 
 LOCATION = Path(__file__).resolve().parents[1] / "probe_harvest.py"
@@ -83,6 +88,53 @@ class ProbeHarvestTests(unittest.TestCase):
         another = issue(rows=ROW.replace("093a:522c", "36b0:3002"))
         self.assertEqual(PROBE.harvest([[issue()], [another]]), [])
         self.assertEqual(PROBE.harvest([[issue()], [issue(answer="相差 5%")]]), [])
+
+    def test_non_string_body_is_safely_ignored_by_public_helpers(self):
+        for bad in (None, 123, ["line"], {"body": "x"}):
+            with self.subTest(bad=bad):
+                self.assertEqual(PROBE.feedback_sections(bad), (None, None))
+                self.assertIsNone(PROBE.evidence(bad))
+        self.assertIsNone(PROBE.fenced_section(None, "**描述**"))
+
+    def test_main_rejects_nonstandard_json_constants_and_oversized_or_nonregular_inputs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            nan_path = root / "nan.json"
+            nan_path.write_text('[{"number": 5, "body": "x", "extra": NaN}]', encoding="utf-8")
+            with patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as ctx:
+                    PROBE.main([str(nan_path)])
+                self.assertNotEqual(ctx.exception.code, 0)
+
+            big_path = root / "big.json"
+            big_path.write_text("[]", encoding="utf-8")
+            with patch.object(PROBE, "MAX_ISSUES_BYTES", 1), patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as ctx:
+                    PROBE.main([str(big_path)])
+                self.assertNotEqual(ctx.exception.code, 0)
+
+            with patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as ctx:
+                    PROBE.main([str(root)])
+                self.assertNotEqual(ctx.exception.code, 0)
+
+            valid_path = root / "valid.json"
+            valid_path.write_text(json.dumps([issue()]), encoding="utf-8-sig")
+            with patch("sys.stdout", new_callable=io.StringIO) as out:
+                self.assertEqual(PROBE.main([str(valid_path)]), 0)
+            parsed = json.loads(out.getvalue())
+            self.assertEqual(len(parsed), 1)
+            self.assertEqual(parsed[0]["vidPid"], "093A:522C")
+
+            link_path = root / "link.json"
+            try:
+                os.symlink(valid_path, link_path)
+            except (OSError, NotImplementedError):
+                return
+            with patch("sys.stderr", new_callable=io.StringIO):
+                with self.assertRaises(SystemExit) as ctx:
+                    PROBE.main([str(link_path)])
+                self.assertNotEqual(ctx.exception.code, 0)
 
 
 if __name__ == "__main__":
