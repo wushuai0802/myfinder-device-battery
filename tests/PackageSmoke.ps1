@@ -107,29 +107,35 @@ function Get-SmokeDescendants([int]$ParentId) {
 }
 
 function Assert-SmokeChildrenExited($Children) {
+    $targetPrefix=$target+[IO.Path]::DirectorySeparatorChar
     foreach($child in @($Children)) {
+        $childPath=$child.ExecutablePath
+        if(-not [string]::IsNullOrWhiteSpace($childPath) -and -not $childPath.StartsWith($targetPrefix,[StringComparison]::OrdinalIgnoreCase)){continue}
         $live=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
         if(-not $live){continue}
         try {
             if($live.HasExited){continue}
-            $childPath=$child.ExecutablePath
             $livePath=$null
             try{$livePath=$live.Path}catch{}
+            $liveStart=$null
+            try{$liveStart=$live.StartTime}catch{}
             if($live.HasExited){continue}
             # Windows can recycle an exited child's PID quickly under loaded CI runners.
+            if(-not [string]::IsNullOrWhiteSpace($livePath) -and -not $livePath.StartsWith($targetPrefix,[StringComparison]::OrdinalIgnoreCase)){continue}
+            if([string]::IsNullOrWhiteSpace($childPath) -and [string]::IsNullOrWhiteSpace($livePath)){continue}
+            if([string]::IsNullOrWhiteSpace($livePath) -and -not $liveStart){continue}
             if($childPath -and $livePath -and ($livePath -ine $childPath)){continue}
-            if($child.CreationDate) {
-                $liveStart=$null
-                try{$liveStart=$live.StartTime}catch{}
-                if($liveStart -and ([Math]::Abs(($liveStart.ToUniversalTime() - $child.CreationDate.ToUniversalTime()).TotalSeconds) -gt 5)){continue}
-            }
+            if($child.CreationDate -and $liveStart -and ([Math]::Abs(($liveStart.ToUniversalTime() - $child.CreationDate.ToUniversalTime()).TotalSeconds) -gt 5)){continue}
             if(-not $live.WaitForExit(8000)) {
                 $live.Refresh()
                 if($live.HasExited){continue}
                 # Only clean up this fixture's exact portable reader path.
                 if(-not $livePath){try{$livePath=$live.Path}catch{}}
+                if(-not $liveStart){try{$liveStart=$live.StartTime}catch{}}
+                if(-not [string]::IsNullOrWhiteSpace($livePath) -and -not $livePath.StartsWith($targetPrefix,[StringComparison]::OrdinalIgnoreCase)){continue}
+                if([string]::IsNullOrWhiteSpace($livePath) -and -not $liveStart){continue}
                 if($childPath -and $livePath -and ($livePath -ine $childPath)){continue}
-                if($livePath -and $childPath -and $livePath -ieq $childPath -and $livePath.StartsWith($target+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){
+                if($livePath -and $livePath.StartsWith($targetPrefix,[StringComparison]::OrdinalIgnoreCase)){
                     try{$live.Kill();$null=$live.WaitForExit(5000)}catch{}
                 }
                 $diagPath=if($livePath){$livePath}else{$childPath}

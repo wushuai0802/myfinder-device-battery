@@ -444,7 +444,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/weikav_nut75.py",
-      "matchScope": "0C45:FEF9 精确产品名 NUT75 2.4G、NUT87 2.4G（#2288）、VEGA108 2.4G（#2561）或 JZ990 Pro（用户实机验证，#1755，payload[25]=87%），FF60:0061 双向无编号 65 字节报告（00 AA 10 30）；新增 0C45:FEF9 产品名 2.4G Dongle（#1780 前行者 X87 V2 等，MI_03 FF60:0061，C 级）：33 字节走只读 3 帧 Sonix 设备信息查询（AA 10 18 00 / 18 18 / 08 30 00 00 01），65 字节先查 AA 10 30 静默时回退 AA 10 38；充电未知",
+      "matchScope": "0C45:FEF9 精确产品名 NUT75 2.4G、NUT87 2.4G（#2288）、VEGA108 2.4G（#2561）或 JZ990 Pro（用户实机验证，#1755，payload[25]=87%），FF60:0061 双向无编号 65 字节报告（00 AA 10 30）；新增 0C45:FEF9 产品名 2.4G Dongle（#1780 前行者 X87 V2 等，用户实机验证，#2732 `AA 10 30/38` `payload[25]=0x3F -> 63%` 与厂商 HUB 一致，保持 C 级，MI_03 FF60:0061）：33 字节走只读 3 帧 Sonix 设备信息查询（AA 10 18 00 / 18 18 / 08 30 00 00 01），65 字节先查 AA 10 30 静默时回退 AA 10 38；充电未知",
       "reference": "engine/upstream-protocols.md#weikav-nut75-24g"
     },
     {
@@ -818,7 +818,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/steelseries.py",
-      "matchScope": "限代码内既有耳机与鼠标匹配表；新增 SteelSeries Sensei Pro / Rival Pro（1038:1880 #2264，MI_02 FFC0:0001 65B 只读 00 92 → 92 00 <pct>，C 级待实机验证）"
+      "matchScope": "限代码内既有耳机与鼠标匹配表；新增 SteelSeries Sensei Pro / Rival Pro（1038:1880 #2264，MI_02 FFC0:0001 65B 只读 00 92 → 92 00 <pct>，C 级待实机验证）；用户实机验证 SteelSeries Rival 650 Wireless（1038:1726，#2355，保持 C 级）"
     },
     {
       "provider": "barracuda",
@@ -941,7 +941,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/ajazz_ak980.py",
-      "matchScope": "仅0C45:8039（产品全名精确AK980 PRO、MI_02 FF68:0061，双向无编号报告0恰65字节）与0C45:FEFE（产品全名精确AJAZZ AK980 PRO 2.4G、先筛MI_03 FF60:0061排除MI_04 65B杂帧，双向无编号报告0同时证明为等长33字节或65字节；不混入其他0C45:FEFE产品名），须解析到原生pnp:usb父设备；65B链路单次发送华芬达GET_DEVICE_INFO 00 AA 10 30 00 00 00 01并核对0C45:8039与workMode（#966）；33B 2.4G链路优先发送实机验证的Sonix 00 20 01...21累加和电量查询（fw 0136用户实机验证98%，与屏幕满电一致，0%视为休眠/回显），无有效Sonix回复时单次回退至官方32B华芬达00 AA 10 18 00 00 00 00；充电语义暂标未知；FF67大包通道绝不打开",
+      "matchScope": "仅0C45:8039（产品全名精确AK980 PRO、MI_02 FF68:0061，双向无编号报告0恰65字节）与0C45:FEFE（产品全名精确AJAZZ AK980 PRO 2.4G、先筛MI_03 FF60:0061排除MI_04 65B杂帧，双向无编号报告0同时证明为等长33字节或65字节；不混入其他0C45:FEFE产品名），须解析到原生pnp:usb父设备；65B链路单次发送华芬达GET_DEVICE_INFO 00 AA 10 30 00 00 00 01并核对0C45:8039与workMode（#966）；33B 2.4G链路优先发送实机验证的Sonix 00 20 01...21累加和电量查询（fw 0136用户实机验证98%，与屏幕满电一致，0%视为休眠/回显），无有效Sonix回复时单次回退至官方32B华芬达00 AA 10 18 00 00 00 00；充电语义暂标未知；FF67大包通道绝不打开；用户实机验证，#966（v1.4.3-beta.7 复核正常出数，保持 C 级）",
       "reference": "engine/upstream-protocols.md#keyboard-receiver-fixes-ajazz-ak980-pro-33b-vgn-v98pro-v4-64b-vendor-bytech-aula-mi_03--mini-60-he-pro"
     },
     {
@@ -952,7 +952,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/inphic.py",
-      "matchScope": "仅7768:642C（IN9 2.4G星闪接收器）、7768:6D2C（IN9有线USB）与7768:6426（#2365 AJAZZ AJ159星闪版，须精确产品名AJAZZ NearLink）的MI_01 / FFB2:0001唯一集合（不写死Col序号），须解析匹配USB父设备与HID路径，运行时证明输入报告06恰64字节（支持caps固定用法与严格raw descriptor回退）；全程只被动接收06 FA 03 00 00 03报文、绝不写入（不含AJAZZ 7768:642E）；忽略切链过渡0%占位帧，byte7暂标充电未知；#959（90%/100%）与#2365（60%）贡献者实测心跳，待本项目实机验证",
+      "matchScope": "仅7768:642C（IN9 2.4G星闪接收器）、7768:6D2C（IN9有线USB）与7768:6426（#2365 AJAZZ AJ159星闪版，须精确产品名AJAZZ NearLink）的MI_01 / FFB2:0001唯一集合（不写死Col序号），须解析匹配USB父设备与HID路径，运行时证明输入报告06恰64字节（支持caps固定用法与严格raw descriptor回退）；全程只被动接收06 FA 03 00 00 03报文、绝不写入（不含AJAZZ 7768:642E）；忽略切链过渡0%占位帧，byte7暂标充电未知；#959（90%/100%，v1.4.3-beta.7 复核正常出数，保持 C 级）与#2365（60%）贡献者实测心跳，待本项目实机验证",
       "reference": "engine/upstream-protocols.md#batch-1126-wave-2--backlog--stock-resolution-959-966-737-1035"
     },
     {
@@ -1156,7 +1156,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/nuphy_io.py",
-      "matchScope": "仅 19F5:1037（Node 100 LP 有线，#1489）、19F5:2620（Node 100 LP 接收器，#1489，与 1037 自动折叠）、19F5:8F01（WH80 接收器，#1512）、19F5:8F0B（RK T98 2.4G，#2137）与 19F5:A011，要求匹配原生 USB 父设备、唯一 0001:0000 集合及双向无编号 65 字节证明；先发只读 GetMode（55 04）确定工作模式偏移，再发只读 GetFunc（55 05）并严格校验累加和后解析 1..100% 电量与充电位，C 级待实机验证",
+      "matchScope": "仅 19F5:1037（Node 100 LP 有线，#1489）、19F5:2620（Node 100 LP 接收器，#1489，与 1037 自动折叠）、19F5:8F01（WH80 接收器，#1512）、19F5:8F0B（RK T98 2.4G #2137 / RK K99 2.4G 用户实机验证，#2680）与 19F5:A011，要求匹配原生 USB 父设备、唯一 0001:0000 集合及双向无编号 65 字节证明；先发只读 GetMode（55 04）确定工作模式偏移，再发只读 GetFunc（55 05）并严格校验累加和后解析 1..100% 电量与充电位，保持 C 级",
       "reference": "engine/upstream-protocols.md#2026-12-03-evening-wave-2-device-batch-grade-c-offline-regressions"
     },
     {
