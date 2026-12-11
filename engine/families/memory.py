@@ -21,12 +21,18 @@ merges the child's result back; the host persists it as family-memory.json.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import threading
 from typing import Dict, List, Optional, Set, Tuple
 
 MAX_TRIAL_ROUNDS = 3
 MAX_ANOMALIES = 2
 STALE_POLLS = 40
 RETRY_POLLS = 3   # after an unanswered trial, wait this many polls and try one more round
+MAX_DEVICES = 512
+MAX_RETIRED = 64
+MAX_FAMILY_ID_LEN = 64
+MAX_DEVICE_KEY_LEN = 128
+MAX_READ_NAME_LEN = 64
 
 
 @dataclass
@@ -44,72 +50,128 @@ def _bounded(value, limit: int) -> int:
     return min(limit, value) if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
+def _valid_token(value, limit: int, *, forbid_pipe: bool = False) -> bool:
+    if not isinstance(value, str) or not (0 < len(value) <= limit):
+        return False
+    if forbid_pipe and "|" in value:
+        return False
+    return not any(ord(c) < 32 or ord(c) == 127 for c in value)
+
+
 class ReadMemory:
     def __init__(self):
+        self._lock = threading.RLock()
         self._devices: Dict[Tuple[str, str], DeviceMemory] = {}
 
+    def _evict_if_full(self) -> None:
+        if len(self._devices) < MAX_DEVICES:
+            return
+        victim = next((k for k, v in self._devices.items() if not v.disabled), None)
+        if victim is None:
+            victim = next(iter(self._devices))
+        del self._devices[victim]
+
     def entry(self, family_id: str, device_key: str) -> DeviceMemory:
-        return self._devices.setdefault((family_id, device_key), DeviceMemory())
+        with self._lock:
+            key = (family_id, device_key)
+            existing = self._devices.get(key)
+            if existing is not None:
+                return existing
+            self._evict_if_full()
+            created = DeviceMemory()
+            self._devices[key] = created
+            return created
 
     def plan(self, family_id: str, device_key: str, read_names: List[str], force: bool = False) -> List[str]:
         """Reads to try this poll, in order. Empty: send nothing."""
-        memory = self.entry(family_id, device_key)
-        # Persisted state can name reads a newer family file no longer has.
-        memory.retired &= set(read_names)
-        if memory.working not in read_names:
-            memory.working = None
-        if memory.disabled or len(memory.retired) >= MAX_ANOMALIES:
+        valid_names = list(dict.fromkeys(
+            name for name in (read_names or ()) if _valid_token(name, MAX_READ_NAME_LEN)
+        ))
+        if not valid_names:
             return []
-        if memory.working is not None and memory.working not in memory.retired:
-            return [memory.working]
-        if memory.rounds >= MAX_TRIAL_ROUNDS:
-            # Never give up for good: a receiver whose mouse was off, or a passive
-            # read of a device that only reports while in use, gets another trial.
-            if force:
-                memory.rounds, memory.silent_polls = MAX_TRIAL_ROUNDS - 1, 0
-            else:
-                memory.silent_polls += 1
-                if memory.silent_polls < RETRY_POLLS:
-                    return []
-                memory.rounds, memory.silent_polls = MAX_TRIAL_ROUNDS - 1, 0
-        memory.rounds += 1
-        return [name for name in read_names if name not in memory.retired]
+        with self._lock:
+            memory = self.entry(family_id, device_key)
+            # Persisted state can name reads a newer family file no longer has.
+            memory.retired &= set(valid_names)
+            if memory.working not in valid_names:
+                memory.working = None
+            if memory.disabled or len(memory.retired) >= MAX_ANOMALIES:
+                return []
+            if memory.working is not None and memory.working not in memory.retired:
+                return [memory.working]
+            if memory.rounds >= MAX_TRIAL_ROUNDS:
+                # Never give up for good: a receiver whose mouse was off, or a passive
+                # read of a device that only reports while in use, gets another trial.
+                if force:
+                    memory.rounds, memory.silent_polls = MAX_TRIAL_ROUNDS - 1, 0
+                else:
+                    memory.silent_polls += 1
+                    if memory.silent_polls < RETRY_POLLS:
+                        return []
+                    memory.rounds, memory.silent_polls = MAX_TRIAL_ROUNDS - 1, 0
+            memory.rounds += 1
+            return [name for name in valid_names if name not in memory.retired]
 
     def record(self, family_id: str, device_key: str, read_name: str, outcome_kind: str):
-        memory = self.entry(family_id, device_key)
-        if outcome_kind == "anomaly":
-            memory.retired.add(read_name)
+        if not _valid_token(read_name, MAX_READ_NAME_LEN):
+            return
+        with self._lock:
+            memory = self.entry(family_id, device_key)
+            if outcome_kind == "anomaly":
+                if read_name in memory.retired or len(memory.retired) < MAX_RETIRED:
+                    memory.retired.add(read_name)
+                if memory.working == read_name:
+                    memory.working = None
+                return
+            if outcome_kind in ("reading", "asleep"):
+                memory.working = read_name
+                memory.silent_polls = 0
+                return
             if memory.working == read_name:
-                memory.working = None
-            return
-        if outcome_kind in ("reading", "asleep"):
-            memory.working = read_name
-            memory.silent_polls = 0
-            return
-        if memory.working == read_name:
-            memory.silent_polls += 1
-            if memory.silent_polls >= STALE_POLLS and not memory.relearned:
-                memory.working, memory.rounds, memory.silent_polls, memory.relearned = None, 0, 0, True
+                memory.silent_polls += 1
+                if memory.silent_polls >= STALE_POLLS and not memory.relearned:
+                    memory.working, memory.rounds, memory.silent_polls, memory.relearned = None, 0, 0, True
 
     def disable(self, family_id: str, device_key: str, disabled: bool = True):
-        self.entry(family_id, device_key).disabled = disabled
+        with self._lock:
+            self.entry(family_id, device_key).disabled = bool(disabled)
 
     def snapshot(self) -> dict:
-        return {f"{f}|{d}": {"working": m.working, "rounds": m.rounds, "retired": sorted(m.retired),
-                             "silentPolls": m.silent_polls, "relearned": m.relearned, "disabled": m.disabled}
-                for (f, d), m in self._devices.items()}
+        with self._lock:
+            return {f"{f}|{d}": {"working": m.working, "rounds": m.rounds, "retired": sorted(m.retired),
+                                 "silentPolls": m.silent_polls, "relearned": m.relearned, "disabled": m.disabled}
+                    for (f, d), m in self._devices.items()}
 
     def restore(self, data: dict):
         if not isinstance(data, dict):
             return
-        for key, value in data.items():
-            family_id, _, device_key = str(key).partition("|")
-            if not family_id or not device_key or not isinstance(value, dict):
-                continue
-            retired = value.get("retired")
-            self._devices[(family_id, device_key)] = DeviceMemory(
-                working=value.get("working") if isinstance(value.get("working"), str) else None,
-                rounds=_bounded(value.get("rounds"), MAX_TRIAL_ROUNDS),
-                silent_polls=_bounded(value.get("silentPolls"), STALE_POLLS),
-                retired={r for r in retired if isinstance(r, str)} if isinstance(retired, list) else set(),
-                relearned=value.get("relearned") is True, disabled=value.get("disabled") is True)
+        with self._lock:
+            for key, value in data.items():
+                if not isinstance(key, str) or not isinstance(value, dict):
+                    continue
+                family_id, sep, device_key = key.partition("|")
+                if (sep != "|"
+                        or not _valid_token(family_id, MAX_FAMILY_ID_LEN, forbid_pipe=True)
+                        or not _valid_token(device_key, MAX_DEVICE_KEY_LEN)):
+                    continue
+                pair = (family_id, device_key)
+                if pair not in self._devices and len(self._devices) >= MAX_DEVICES:
+                    break
+                raw_working = value.get("working")
+                working = raw_working if _valid_token(raw_working, MAX_READ_NAME_LEN) else None
+                raw_retired = value.get("retired")
+                retired: Set[str] = set()
+                if isinstance(raw_retired, list):
+                    for item in raw_retired:
+                        if _valid_token(item, MAX_READ_NAME_LEN):
+                            retired.add(item)
+                            if len(retired) >= MAX_RETIRED:
+                                break
+                self._devices[pair] = DeviceMemory(
+                    working=working,
+                    rounds=_bounded(value.get("rounds"), MAX_TRIAL_ROUNDS),
+                    silent_polls=_bounded(value.get("silentPolls"), STALE_POLLS),
+                    retired=retired,
+                    relearned=value.get("relearned") is True,
+                    disabled=value.get("disabled") is True,
+                )
