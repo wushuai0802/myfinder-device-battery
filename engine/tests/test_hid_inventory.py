@@ -300,3 +300,70 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(len(dirs), 2)
             self.assertEqual(dirs[0], Path("/tmp/local") / "MyFinderDeviceBattery")
             self.assertEqual(dirs[1], Path("/tmp/custom-myfinder"))
+
+    def test_clean_field_strips_bidi_and_separators_before_redaction(self):
+        # Bidi format chars embedded inside path/serial tokens must not evade redaction
+        self.assertEqual(inventory.clean_field("Mouse \u202eC:\\Users\\alice\\file.txt\u2028ok"), "Mouse [path]")
+        self.assertEqual(inventory.clean_field("Dev ser\u200eial: ABC123\u2066"), "Dev [private]")
+        self.assertEqual(inventory.clean_field(None), "")
+
+    def test_path_fields_matches_bluetooth_vid_pid_and_paths_caps_buffer_size(self):
+        bt_path = r"\\?\hid#{00001812-0000-1000-8000-00805f9b34fb}_dev_vid&02046d_pid&b034&col02#8&123#{4d1e55b2}"
+        self.assertEqual(
+            inventory.path_fields(bt_path),
+            {"vid": "046D", "pid": "B034", "mi": None, "col": "02"},
+        )
+
+        # Oversized detail buffer (> MAX_INTERFACE_DETAIL_BYTES) must be skipped without allocation
+        api = inventory.WindowsInventory.__new__(inventory.WindowsInventory)
+        calls = {"index": 0}
+
+        def enum(_list, _dev, _guid, index, _iface):
+            calls["index"] = index
+            return index == 0
+
+        def detail(_list, _iface, buffer, size, required, _info):
+            if buffer is None:
+                required._obj.value = inventory.MAX_INTERFACE_DETAIL_BYTES + 1024
+                return False
+            self.fail("oversized detail buffer must never be allocated")
+
+        api.setup = SimpleNamespace(
+            SetupDiGetClassDevsW=Mock(return_value=11),
+            SetupDiEnumDeviceInterfaces=enum,
+            SetupDiGetDeviceInterfaceDetailW=detail,
+            SetupDiDestroyDeviceInfoList=Mock(),
+        )
+        with patch.object(c, "get_last_error", return_value=259, create=True):
+            self.assertEqual(list(api.paths()), [])
+
+    def test_read_hid_string_atomic_handoff_and_save_rejects_reparse_links(self):
+        import threading
+
+        gate = threading.Event()
+        closed = []
+
+        def slow_reader(handle, buf, size):
+            gate.wait(timeout=2.0)
+            buf.value = "late"
+            return True
+
+        text, timed_out = inventory.WindowsInventory._read_hid_string(
+            slow_reader, 99, close_handle=closed.append, timeout_s=0.02
+        )
+        self.assertTrue(timed_out)
+        self.assertIsNone(text)
+        gate.set()
+        # Give daemon worker a moment to observe abandoned=True and close handle
+        deadline = inventory.time.monotonic() + 1.0
+        while not closed and inventory.time.monotonic() < deadline:
+            inventory.time.sleep(0.01)
+        self.assertEqual(closed, [99])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "inv.json"
+            with patch.object(inventory, "_is_link_or_reparse", side_effect=lambda p: p == out):
+                with self.assertRaises(ValueError):
+                    inventory.save_inventory(out, {"interfaces": []})
+                with self.assertRaises(ValueError):
+                    inventory.output_target(out, [])
