@@ -8,8 +8,11 @@ from decimal import Decimal
 from hashlib import sha256
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import re
+import tempfile
+import time
 from urllib.error import URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -35,14 +38,70 @@ LINKED_SCRIPTS = {
     "zhuaudio": re.compile(r"""["'](main\.dart\.js)["']"""),
 }
 MAX_BYTES = 12_000_000
+MAX_KNOWN_IDS_BYTES = 4 * 1024 * 1024
+MAX_TRANSFER_SECONDS = 30.0
+READ_CHUNK_BYTES = 65536
 MAX_SCRIPTS = 6
+_BIDI_OR_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 OBJECT_START = re.compile(r"""(?:^|[=(:,\[])\s*(\{)(?=\s*["']?(?:vendorId|vid|VID|modelKey|productId|pid|PID)["']?\s*:)""")
-NAME = r"""(?:"(?P<dq>[^"\\\r\n]+)"|'(?P<sq>[^'\\\r\n]+)'|`(?P<tq>[^`\\$\r\n]+)`)"""
+NAME = r"""(?:"(?P<dq>[^"\\\r\n]*)"|'(?P<sq>[^'\\\r\n]*)'|`(?P<tq>[^`\\$\r\n]*)`)"""
 VALUE = re.compile(
     r"""\s*(?:["'](?P<quoted>[\w$]+)["']|(?P<key>[\w$]+))\s*:\s*(?:"""
     + NAME
     + r"""|(?P<bare>[A-Za-z_$][\w$.]*|0[xX][0-9a-fA-F]+|\d{1,5}(?:[eE]\+?\d{1,2})?|![01]))(?=\s*[,}])"""
 )
+
+
+def _is_link(path):
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _reject_links(path):
+    candidate = Path(path)
+    for current in (candidate, *candidate.parents):
+        if _is_link(current):
+            raise ValueError(f"Refusing symlink/junction path: {current}")
+
+
+def _invalid_json_constant(token):
+    raise ValueError(f"Unsupported JSON constant: {token}")
+
+
+def _read_json_bounded(path, max_bytes=MAX_KNOWN_IDS_BYTES):
+    target = Path(path)
+    _reject_links(target)
+    with target.open("rb") as stream:
+        raw_bytes = stream.read(max_bytes + 1)
+    if len(raw_bytes) > max_bytes:
+        raise ValueError(f"Input file exceeds {max_bytes} bytes: {target}")
+    return json.loads(raw_bytes.decode("utf-8-sig"), parse_constant=_invalid_json_constant)
+
+
+def _write_atomic(path, text):
+    target = Path(path)
+    _reject_links(target)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+        _reject_links(target)
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _clean_text(value):
+    return _BIDI_OR_CONTROL.sub("", value).strip()
+
+
+def _is_allowed_host(url, host):
+    try:
+        require_host(url, host)
+        return True
+    except ValueError:
+        return False
 
 
 class Scripts(HTMLParser):
@@ -80,15 +139,34 @@ class VendorRedirect(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
+def _read_response_bounded(response, max_bytes=MAX_BYTES, max_seconds=MAX_TRANSFER_SECONDS, clock=time.monotonic):
+    deadline = clock() + max_seconds
+    chunks = []
+    total = 0
+    while True:
+        if clock() > deadline:
+            raise TimeoutError("download exceeded total transfer deadline")
+        remaining = (max_bytes + 1) - total
+        chunk = response.read(min(READ_CHUNK_BYTES, remaining))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError("empty response or source too large")
+    body = b"".join(chunks)
+    if not body:
+        raise ValueError("empty response or source too large")
+    return body
+
+
 def download(url, host):
     require_host(url, host)
     opener = build_opener(VendorRedirect(host))
     request = Request(url, headers={"User-Agent": "MyFinder-Model-Inventory/1.0"})
     with opener.open(request, timeout=15) as response:
         require_host(response.geturl(), host)
-        body = response.read(MAX_BYTES + 1)
-        if not body or len(body) > MAX_BYTES:
-            raise ValueError("empty response or source too large")
+        body = _read_response_bounded(response)
         return response.geturl(), body
 
 
@@ -120,8 +198,8 @@ def literal_rows(source):
             if key in fields:
                 fields.clear()
                 break
-            quoted = match["dq"] or match["sq"] or match["tq"]
-            fields[key] = quoted, match["bare"]
+            quoted_val = next((v for v in (match["dq"], match["sq"], match["tq"]) if v is not None), None)
+            fields[key] = quoted_val, match["bare"]
             position = match.end()
             while position < len(source) and source[position].isspace():
                 position += 1
@@ -221,12 +299,16 @@ def harvest(vendor, known, fetch=download):
     if html:
         parser = Scripts()
         parser.feed(html[2])
-        pending = deque(
-            urljoin(html[0], source) for source in parser.sources
-            if MAIN_SCRIPT[vendor].fullmatch(urlsplit(source).path.rsplit("/", 1)[-1])
-        )
+        pending = deque()
+        queued = set()
+        for source in parser.sources:
+            if not MAIN_SCRIPT[vendor].fullmatch(urlsplit(source).path.rsplit("/", 1)[-1]):
+                continue
+            candidate = urljoin(html[0], source)
+            if _is_allowed_host(candidate, host) and candidate not in queued:
+                queued.add(candidate)
+                pending.append(candidate)
         seen = set()
-        queued = set(pending)
         while pending and len(seen) < MAX_SCRIPTS:
             url = pending.popleft()
             if url in seen:
@@ -237,16 +319,20 @@ def harvest(vendor, known, fetch=download):
                 continue
             final, digest, content = loaded
             for offset, vid, pid, model, protocol in PARSERS[vendor](content):
+                clean_model = _clean_text(model)
+                clean_protocol = _clean_text(protocol)
+                if not clean_model or not clean_protocol:
+                    continue
                 identity = f"{vid:04X}:{pid:04X}"
-                models.setdefault((identity, model, protocol), {
-                    "id": identity, "model": model, "protocol": protocol,
+                models.setdefault((identity, clean_model, clean_protocol), {
+                    "id": identity, "model": clean_model, "protocol": clean_protocol,
                     "url": final, "sha256": digest, "offset": offset,
                 })
             links = LINKED_SCRIPTS.get(vendor)
             if links:
                 for item in links.findall(content):
                     candidate = urljoin(final, item)
-                    if candidate not in seen and candidate not in queued:
+                    if _is_allowed_host(candidate, host) and candidate not in seen and candidate not in queued:
                         queued.add(candidate)
                         pending.append(candidate)
         if any(url not in seen for url in pending):
@@ -262,16 +348,19 @@ def harvest(vendor, known, fetch=download):
             "errors": errors}
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--known-ids", required=True, type=Path)
     parser.add_argument("--out", type=Path, default=Path("tmp/harvest/results.json"))
-    args = parser.parse_args()
-    dataset = json.loads(args.known_ids.read_text(encoding="utf-8-sig"))
+    args = parser.parse_args(argv)
+    dataset = _read_json_bounded(args.known_ids)
+    if not isinstance(dataset, dict) or not isinstance(dataset.get("devices"), list):
+        raise ValueError("known-ids JSON must contain a 'devices' array")
     known = {f"{row['vendorId']:04X}:{row['productId']:04X}" for row in dataset["devices"]}
     result = {vendor: harvest(vendor, known) for vendor in ENTRYPOINTS}
+    _reject_links(args.out.parent)
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    args.out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    _write_atomic(args.out, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
     print(json.dumps({
         vendor: {key: data[key] for key in ("status", "models", "uniqueIds", "unknownIds", "errors")}
         for vendor, data in result.items()
