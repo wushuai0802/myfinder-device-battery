@@ -560,6 +560,32 @@ static class SkinWidgetTests {
                 var palAfterOversize = PluginContextMenu.ResolvePalette(out resolvedDark, out resolvedLarge);
                 Check(!resolvedDark && resolvedLarge && palAfterOversize.Card.ToArgb() == pal.Card.ToArgb(),
                     "PluginContextMenu rejects oversized >64KB settings file safely");
+
+                // Omitted Theme/ThemeStyle keys reset cached style back to defaults instead of staying stale
+                File.WriteAllText(probeFile, "{\"FontSize\":\"normal\"}", new UTF8Encoding(false));
+                File.SetLastWriteTimeUtc(probeFile, DateTime.UtcNow.AddSeconds(10));
+                PluginContextMenu.DarkOverrideForTest = false;
+                var palReset = PluginContextMenu.ResolvePalette(out resolvedDark, out resolvedLarge);
+                Check(!resolvedLarge && palReset.Card.ToArgb() == Color.FromArgb(0xFF, 0xFF, 0xFF, 0xFF).ToArgb(),
+                    "PluginContextMenu resets omitted ThemeStyle/FontSize to defaults");
+
+                // Disposed ContextMenuStrip & null renderer event args do not throw
+                var disposedMenu = new ContextMenuStrip();
+                disposedMenu.Dispose();
+                PluginContextMenu.Apply(disposedMenu);
+                PluginContextMenu.SyncMenuTheme(disposedMenu);
+                using (var nullArgMenu = new ContextMenuStrip()) {
+                    PluginContextMenu.Apply(nullArgMenu);
+                    var r = nullArgMenu.Renderer;
+                    var flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                    foreach (string m in new[] {
+                        "OnRenderToolStripBackground", "OnRenderToolStripBorder", "OnRenderMenuItemBackground",
+                        "OnRenderItemText", "OnRenderItemCheck", "OnRenderSeparator", "OnRenderArrow"
+                    }) {
+                        r.GetType().GetMethod(m, flags).Invoke(r, new object[] { null });
+                    }
+                    Check(true, "PluginMenuRenderer overrides safely ignore null event args");
+                }
             } finally {
                 PluginContextMenu.SettingsPathOverrideForTest = prevSettingsPath;
                 PluginContextMenu.ResetSettingsCacheForTest();
@@ -1113,6 +1139,81 @@ static class SkinWidgetTests {
         }
     }
 
+    static void SkinRendererHardeningGuards() {
+        // 1. SkinAnimationMath non-finite guards
+        Check(SkinAnimationMath.Clamp01(Single.NaN) == 0f && SkinAnimationMath.Clamp01(Single.NegativeInfinity) == 0f && SkinAnimationMath.Clamp01(Single.PositiveInfinity) == 1f,
+            "Clamp01 handles NaN and +/-Infinity without propagating NaN");
+        Check(SkinAnimationMath.IsFinite(SkinAnimationMath.BellPulse(Single.NaN, Single.NaN))
+            && SkinAnimationMath.IsFinite(SkinAnimationMath.HoldEnvelope(0.5f, Single.NaN, Single.PositiveInfinity)),
+            "BellPulse and HoldEnvelope return finite values on non-finite inputs");
+
+        // 2. SkinAnimationController.Step recovers from backward wall-clock rollback
+        var anim = new SkinAnimationController();
+        DateTime t0 = new DateTime(2026, 12, 11, 12, 0, 0, DateTimeKind.Utc);
+        Check(anim.TriggerFromEvent(new ApiMicroEvent { Schema = 1, Type = "device_connected", DeviceId = "m1" }, t0), "trigger animation");
+        DateTime rolledBack = t0.AddHours(-2);
+        Check(anim.Step(rolledBack) && anim.HasActiveAnimations, "Step rebases StartUtc on backward clock jump");
+        Check(!anim.Step(rolledBack.AddMilliseconds(400)) && !anim.HasActiveAnimations, "animation completes normally after clock rollback instead of freezing for 2 hours");
+
+        // 3. RoundRect rejects non-finite coordinates without leaking GraphicsPath
+        using (var p1 = SkinRenderer.RoundRect(Single.NaN, 0f, 100f, 50f, 8f))
+        using (var p2 = SkinRenderer.RoundRect(0f, 0f, Single.PositiveInfinity, 50f, Single.NaN))
+        using (var p3 = SkinRenderer.RoundRect(0f, 0f, 40f, 20f, Single.NaN)) {
+            Check(p1.PointCount == 0 && p2.PointCount == 0 && p3.PointCount > 0, "RoundRect guards non-finite coords and sanitizes NaN radius");
+        }
+
+        // 4. ComputeLogicalSize caps absolute Width and avoids 32-bit int overflow
+        var absDoc = new SkinDocument {
+            Canvas = new SkinCanvas { Width = 999999, Height = 999999 },
+            Layout = new SkinLayout { Mode = "absolute" }
+        };
+        Size absSize = SkinRenderer.ComputeLogicalSize(absDoc, null, ApiConnectionState.Connected);
+        Check(absSize.Width <= SkinSecurity.MaxCanvasDimension && absSize.Height <= SkinSecurity.MaxCanvasDimension,
+            "ComputeLogicalSize clamps absolute canvas width and height to MaxCanvasDimension");
+
+        var overflowDoc = new SkinDocument {
+            Canvas = new SkinCanvas { Padding = 1000000000 },
+            Layout = new SkinLayout { Mode = "horizontal", ItemWidth = 1000000000, ItemHeight = 1000000000, Gap = 1000000000, MaxDevices = 4 }
+        };
+        var overflowSnap = new ApiSnapshot {
+            Schema = 1,
+            Devices = new List<ApiDeviceSnapshot> {
+                new ApiDeviceSnapshot { Id = "a", Kind = "mouse", Capability = "battery", Percent = 50, Online = true },
+                new ApiDeviceSnapshot { Id = "b", Kind = "mouse", Capability = "battery", Percent = 50, Online = true },
+                new ApiDeviceSnapshot { Id = "c", Kind = "mouse", Capability = "battery", Percent = 50, Online = true }
+            }
+        };
+        Size clampedSize = SkinRenderer.ComputeLogicalSize(overflowDoc, overflowSnap, ApiConnectionState.Connected);
+        Check(clampedSize.Width == SkinSecurity.MaxCanvasDimension && clampedSize.Height == SkinSecurity.MaxCanvasDimension,
+            "ComputeLogicalSize avoids signed 32-bit integer overflow");
+
+        // 5. Paint tolerates null Graphics, non-finite canvas/element floats, huge ShadowOpacity, and negative SegmentGap
+        var weirdDoc = new SkinDocument {
+            Canvas = new SkinCanvas {
+                Width = 240, Height = 80, Background = "#1E293B", BackgroundEnd = "#0F172A",
+                BorderColor = "#FFFFFF", BorderWidth = Single.NaN, CornerRadius = Single.NaN,
+                GradientAngle = Single.NaN, ShadowOpacity = Int32.MaxValue
+            },
+            Layout = new SkinLayout { Mode = "horizontal", ItemWidth = 100, ItemHeight = 40 },
+            Elements = new List<SkinElement> {
+                new SkinElement { Type = "text", Text = "Header", FontSize = Single.NaN, X = 8, Y = 4, Width = 80, Height = 16, Color = "#FFFFFF" },
+                new SkinElement { Type = "text", Text = "Inf", FontSize = Single.PositiveInfinity, X = 100, Y = 4, Width = 80, Height = 16, Color = "#FFFFFF" }
+            },
+            DeviceTemplate = new List<SkinElement> {
+                new SkinElement { Type = "bar", X = 4, Y = 10, Width = 80, Height = 8, Segments = 5, SegmentGap = -4f },
+                new SkinElement { Type = "icon", Icon = "mouse", X = Single.NaN, Y = 4, Width = Single.NaN, Height = 16 }
+            }
+        };
+        var loadedWeird = new LoadedSkin { Document = weirdDoc };
+        SkinRenderer.Paint(null, new SizeF(240f, 80f), loadedWeird, overflowSnap, ApiConnectionState.Connected, "", false, false, "");
+        using (var bmp = new Bitmap(240, 80, PixelFormat.Format32bppPArgb))
+        using (var g = Graphics.FromImage(bmp)) {
+            SkinRenderer.Paint(g, new SizeF(Single.NaN, 80f), loadedWeird, overflowSnap, ApiConnectionState.Connected, "", false, false, "");
+            SkinRenderer.Paint(g, new SizeF(240f, 80f), loadedWeird, overflowSnap, ApiConnectionState.Connected, "", false, false, "");
+        }
+        Check(true, "SkinRenderer.Paint survives null Graphics, NaN/Infinity floats, ShadowOpacity overflow, and negative SegmentGap");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-skin-widget-tests");
@@ -1132,6 +1233,7 @@ static class SkinWidgetTests {
         Run("finite-duration micro-animations and 0% idle CPU timer stop", FiniteMicroAnimationsAndIdleZeroCpuTimer);
         Run("TWS buds triple battery and read-only dpi.current skin tokens", TwsBudsAndReadOnlyDpiSkinTokens);
         Run("session file validation, LocalApiClient disposal safety, and menu handle cleanup", SessionHardeningAndClientLifecycle);
+        Run("SkinRenderer non-finite float, overflow, clock-rollback, and RoundRect guards", SkinRendererHardeningGuards);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
