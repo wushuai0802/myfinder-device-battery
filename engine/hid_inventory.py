@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import tempfile
 import threading
@@ -23,6 +24,7 @@ HANDLE = c.c_void_p
 INVALID_HANDLE = HANDLE(-1).value
 HIDP_SUCCESS = 0x00110000
 REPORT_TYPES = ("Input", "Output", "Feature")
+MAX_INTERFACE_DETAIL_BYTES = 65536
 
 
 class Guid(c.Structure):
@@ -83,12 +85,17 @@ FIELD_REDACTIONS = (
 
 
 def clean_field(value, instance=""):
+    if not isinstance(value, str):
+        value = "" if value is None else str(value)
+    # Strip invisible format/Bidi controls first so they cannot split paths or serial tokens.
+    value = "".join(ch for ch in value if unicodedata.category(ch) != "Cf")
     for pattern, replacement in FIELD_REDACTIONS:
         value = re.sub(pattern, replacement, value, flags=re.IGNORECASE)
     if instance:
         value = re.sub(re.escape(instance), "[private]", value, flags=re.IGNORECASE)
     return "".join(
-        " " if unicodedata.category(ch) in ("Cc", "Cs") else ch
+        "" if unicodedata.category(ch) == "Cf"
+        else (" " if unicodedata.category(ch) in ("Cc", "Cs", "Zl", "Zp") else ch)
         for ch in value[:80]
     ).strip()
 
@@ -98,10 +105,17 @@ def path_fields(path):
     hardware = parts[1] if len(parts) > 1 else ""
     fields = {}
     for label, width in (("vid", 4), ("pid", 4), ("mi", 2), ("col", 2)):
-        token = r"col_?" if label == "col" else label + "_"
-        match = re.search(rf"(?:^|&){token}([0-9a-f]{{{width}}})(?:&|$)",
-                          hardware, re.IGNORECASE)
-        fields[label] = match[1].upper() if match else None
+        if label == "col":
+            pattern = rf"(?:^|[&_])col_?([0-9a-f]{{{width}}})(?:[&_]|$)"
+        elif label == "vid":
+            # Match standard USB `vid_XXXX` and Bluetooth HID `vid&02XXXX` / `vid&XXXX`.
+            pattern = r"(?:^|[&_])vid[_&]([0-9a-f]{4,8})(?:[&_]|$)"
+        elif label == "pid":
+            pattern = rf"(?:^|[&_])pid[_&]([0-9a-f]{{{width}}})(?:[&_]|$)"
+        else:
+            pattern = rf"(?:^|[&_]){label}_([0-9a-f]{{{width}}})(?:[&_]|$)"
+        match = re.search(pattern, hardware, re.IGNORECASE)
+        fields[label] = match[1][-width:].upper() if match else None
     return fields
 
 
@@ -192,7 +206,7 @@ class WindowsInventory:
                 detail = self.setup.SetupDiGetDeviceInterfaceDetailW
                 detail(devices, c.byref(info), None, 0, c.byref(size), None)
                 min_size = 8 if c.sizeof(HANDLE) == 8 else 6
-                if size.value < min_size:
+                if size.value < min_size or size.value > MAX_INTERFACE_DETAIL_BYTES:
                     continue
                 buffer = c.create_string_buffer(size.value)
                 c.cast(buffer, c.POINTER(DWORD))[0] = min_size
@@ -219,30 +233,33 @@ class WindowsInventory:
     def _read_hid_string(reader, handle, close_handle=None, timeout_s=1.5):
         value = c.create_unicode_buffer(128)
         lock = threading.Lock()
-        state = {"ok": False, "abandoned": False}
+        state = {"ok": False, "done": False, "abandoned": False}
 
         def _worker():
+            ok = False
             try:
                 ok = bool(reader(handle, value, c.sizeof(value)))
-            except OSError:
+            except (OSError, ValueError):
                 ok = False
-            with lock:
-                state["ok"] = ok
-                should_close = state["abandoned"]
-            if should_close and close_handle is not None:
-                try:
-                    close_handle(handle)
-                except OSError:
-                    return
+            finally:
+                with lock:
+                    state["ok"] = ok
+                    state["done"] = True
+                    should_close = state["abandoned"]
+                if should_close and close_handle is not None:
+                    try:
+                        close_handle(handle)
+                    except OSError:
+                        return
 
         thread = threading.Thread(target=_worker, daemon=True)
         thread.start()
         thread.join(timeout_s)
-        if thread.is_alive():
-            with lock:
+        with lock:
+            if not state["done"]:
                 state["abandoned"] = True
-            return None, True
-        return (value.value if state["ok"] else None), False
+                return None, True
+            return (value.value if state["ok"] else None), False
 
     def describe(self, path, fields):
         row = {
@@ -450,8 +467,33 @@ def hex_word(value):
     return f"{int(value, 16):04X}"
 
 
+def _is_link_or_reparse(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if is_junction is not None and is_junction():
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    return bool(getattr(st, "st_file_attributes", 0) & reparse_flag)
+
+
+def _reject_links(path: Path) -> None:
+    candidate = Path(path)
+    for current in (candidate, *candidate.parents):
+        if _is_link_or_reparse(current):
+            raise ValueError(f"Refusing symlink/reparse output path: {current}")
+
+
 def output_target(path, data_directory):
+    _reject_links(Path(path))
     target = path.resolve()
+    _reject_links(target)
     directories = data_directory if isinstance(data_directory, (list, tuple, set)) else [data_directory]
     for directory in directories:
         if directory and target.is_relative_to(Path(directory).resolve()):
@@ -485,6 +527,8 @@ def resolve_data_directory():
 def save_inventory(target, inventory):
     # Use a separate file so overwriting a destination never changes a sibling
     # hard link and an interrupted scan leaves the previous export intact.
+    target = Path(target)
+    _reject_links(target)
     payload = json.dumps(inventory, indent=2, ensure_ascii=False) + "\n"
     with tempfile.TemporaryDirectory(
         prefix=".hid-inventory-", dir=target.parent, ignore_cleanup_errors=True
@@ -493,6 +537,7 @@ def save_inventory(target, inventory):
         pending.write_text(payload, encoding="utf-8", errors="replace", newline="\n")
         for attempt in range(4):
             try:
+                _reject_links(target)
                 os.replace(pending, target)
                 return
             except PermissionError:
