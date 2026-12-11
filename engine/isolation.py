@@ -218,9 +218,10 @@ class ReaderProcess:
         # a private process group for the same descendant-boundary behavior.
         if job is not None:
             job.close()
-        if os.name != "nt" and process.returncode is None:
+        pid = getattr(process, "pid", None)
+        if os.name != "nt" and process.returncode is None and type(pid) is int and pid > 0:
             try:
-                os.killpg(process.pid, signal.SIGKILL)
+                os.killpg(pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
         if process.returncode is None and process.poll() is None:

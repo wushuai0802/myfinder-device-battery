@@ -106,9 +106,14 @@ class IsolationHardeningTests(unittest.TestCase):
 
         proc.pending = (1, time.monotonic() + 2.0)
         proc.queue.put(b'{"sequence": 1, "bad": NaN}\n')
-        with self.assertRaises(isolation.IsolationError) as resp_ctx:
-            proc.result()
+        killpg = Mock()
+        with patch.object(isolation.os, "name", "posix"), \
+                patch.object(isolation.os, "killpg", killpg, create=True), \
+                patch.object(isolation.signal, "SIGKILL", 9, create=True):
+            with self.assertRaises(isolation.IsolationError) as resp_ctx:
+                proc.result()
         self.assertEqual(resp_ctx.exception.code, "invalid_response")
+        killpg.assert_not_called()
 
 
 if __name__ == "__main__":
