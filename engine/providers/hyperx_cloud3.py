@@ -361,6 +361,23 @@ class HyperXCloud3Provider(Provider):
                         kept = True
                         break
             if not kept:
+                if worst == _MISS_SEVERITY["explicit_offline"]:
+                    for outcome, name, phys, cid in entries:
+                        if outcome == "explicit_offline":
+                            last_entry = self._last.get((canon, cid))
+                            out.append(DeviceStatus(
+                                f"hyperx:{canon:04x}",
+                                (last_entry[3] if last_entry else "") or name,
+                                None,
+                                False,
+                                False,
+                                "hyperx",
+                                kind="headset",
+                                physical_id=phys or (last_entry[4] if last_entry else ""),
+                                connection_known=True,
+                                charging_known=False,
+                            ))
+                            break
                 for _outcome, _name, _phys, cid in entries:
                     self._last.pop((canon, cid), None)
                     self._misses.pop((canon, cid), None)

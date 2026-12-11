@@ -217,8 +217,8 @@ class Triage20261208Wave2Tests(unittest.TestCase):
         # All-zero buffer must always be rejected
         self.assertEqual(family_runner.parse(reply, bytes(65)).kind, "rejected")
 
-    def test_aula_nova98_wired_and_weikav_nut87_and_xiberia_s21_enrollments(self):
-        # AULA NOVA98 wired (38A6:273B, #2279)
+    def test_aula_nova98_wired_excluded_and_weikav_nut87_and_xiberia_s21_enrollments(self):
+        # AULA NOVA98 wired (38A6:273B, retired per #2738/#2763; 2.4G dongle stays on 0C45:FEFC)
         nova_info = {
             "vendor_id": 0x38A6, "product_id": 0x273B,
             "interface_number": 2, "usage_page": 0xFF68, "usage": 0x0061,
@@ -228,18 +228,9 @@ class Triage20261208Wave2Tests(unittest.TestCase):
             "input_report_length": 65, "output_report_length": 65,
             "input_report_sizes": {"0": 65}, "output_report_sizes": {"0": 65},
         }
-        self.assertTrue(AF.is_candidate_info(nova_info))
+        self.assertFalse(AF.is_candidate_info(nova_info))
         prov = AF.AulaF87V2CProvider()
-        picked = prov._pick([nova_info])
-        self.assertIsNotNone(picked)
-        self.assertEqual(prov.device_name(picked), "AULA NOVA98")
-
-        reply_nova = bytearray(64)
-        reply_nova[0:4] = [0x55, 0x10, 0x38, 0x00]
-        reply_nova[12:16] = [0xA6, 0x38, 0x3B, 0x27]
-        reply_nova[25] = 78
-        self.assertEqual(AF.parse_reply(bytes(reply_nova), expected_pid=0x273B), (78, False, ""))
-        self.assertIsNone(AF.parse_reply(bytes(reply_nova), expected_pid=0x2712))
+        self.assertIsNone(prov._pick([nova_info]))
 
         # WEIKAV NUT87 (0C45:FEF9 "NUT87 2.4G", #2288)
         nut_info = {

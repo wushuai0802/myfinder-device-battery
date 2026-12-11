@@ -153,7 +153,7 @@ PROVIDER_VIDS = {
     "eweadn_x98_8k": (0x372E,),
     "weikav_nut75": (0x0C45,), "veekos_shine60": (0x3151,),
     "aula_mouse": (0x320F,), "aula_keyboard": (0x0C45, 0x05AC),
-    "aula_f87v2c": (0x38A6, 0x0C45),
+    "aula_f87v2c": (0x0C45,),
     "razer": (0x1532,), "audeze": (0x3329,), "wlmouse": (0x36A7,),
     "mchose": (0x5253, 0x3837, 0xA8A5, 0x2023, 0x0BDA, 0x41E4), "hyperx_alpha2": (0x03F0,),
     "mchose_headset": (0x291D, 0x3837, 0x10D6),
@@ -1809,7 +1809,8 @@ class BatteryEngine:
             if not result["success"]:
                 old = self.previous.get(device_id, {}).get("dpi") if isinstance(device_id, str) else None
                 if old:
-                    keep_usable = result["error"] in ("dpi_out_of_range", "dpi_device_readonly") and old.get("error") is None
+                    keep_usable = (result["error"] == "dpi_out_of_range"
+                                   or (result["error"] == "dpi_device_readonly" and mode == "value")) and old.get("error") is None
                     if keep_usable:
                         stale = dict(old)
                         if result["error"] == "dpi_device_readonly":

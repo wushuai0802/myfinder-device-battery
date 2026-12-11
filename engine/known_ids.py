@@ -309,10 +309,10 @@ def build_index(root=None, *, engine_root=None):
             # of the generic triage index so other keyboards with that PID are
             # never presented as supported by static enumeration.
             if module == "aula_f87v2c":
-                # Second receiver (Sonix/HFD dongle) shares this reader but has
-                # its own vendor and product ID, so index it explicitly.
-                vendors[module].add(0x0C45)
-                add(module, 0x0C45, 0xFEFC, "AULA F87 Pro V2 C / LANGTU T87 Ultra 2.4G 接收器", "keyboard")
+                # Older snapshots used VID=0x38A6 and did not list 0x0C45:0xFEFC in PIDS.
+                if not any(row[0] == "aula_f87v2c" and row[1] == 0x0C45 and row[2] == 0xFEFC for row in devices):
+                    vendors[module].add(0x0C45)
+                    add(module, 0x0C45, 0xFEFC, "AULA F87 Pro V2 C / LANGTU T87 Ultra 2.4G 接收器", "keyboard")
             elif module in SINGLE:
                 vid = next(iter(vendors[module]))
                 name = (readers[module]["name"] if module == "barracuda" else source.get("NAME"))

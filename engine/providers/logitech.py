@@ -445,7 +445,7 @@ def _dpi_bounds(supported):
 
 
 def _dpi_view(target=None, current=None, supported=(), error=None, can_set=False,
-              stages=None, source="quick", current_source=None):
+              stages=None, source="quick", current_source=None, can_edit_value=None):
     if stages is None:
         choices = sorted({value for value in QUICK_DPI if value in supported}
                          | ({current} if current in supported else set()))
@@ -453,12 +453,13 @@ def _dpi_view(target=None, current=None, supported=(), error=None, can_set=False
         choices = list(dict.fromkeys(stages))
     choices = [value for value in choices if type(value) is int and DPI_MIN <= value <= DPI_MAX][:8]
     writable = bool(can_set and target and current in supported)
+    edit_ok = writable if can_edit_value is None else bool(can_edit_value and writable)
     min_dpi, max_dpi, step_dpi = _dpi_bounds(supported)
     active_idx = choices.index(current) if current in choices else None
     view = {
         "supported": bool(supported),
         "canSet": writable,
-        "canEditValue": writable,
+        "canEditValue": edit_ok,
         "current": current,
         "stages": choices,
         "activeStageIndex": active_idx,
@@ -683,6 +684,48 @@ def _read_profile_sector(ch, slot, feature, sector, size):
     return bytes(buffer)
 
 
+def _fetch_onboard_sector(ch, slot, feature, unit, cache, now=None):
+    """Read and cache (slots, default) for the active 0x8100 profile sector without writes."""
+    current = _dpi_reply(ch, slot, feature, PROFILE_FN_GET_CURRENT, minimum=2)
+    sector = current[0] << 8 | current[1]
+    if sector in (0, 0xFFFF):
+        raise ValueError("dpi_onboard_profile_invalid")
+    now = time.time() if now is None else now
+    key = (unit, sector)
+    hit = cache.get(slot) if (cache is not None and unit) else None
+    if hit and hit[0] == key and now - hit[1] < ONBOARD_TTL:
+        return hit[2], hit[3]
+    info = _dpi_reply(ch, slot, feature, PROFILE_FN_INFO, minimum=7)
+    size = info[7] << 8 | info[8]
+    if not 0x40 <= size <= 1024:
+        size = 255                         # OpenMouse's fallback for an unreported size
+    slots, default = parse_onboard_dpi(_read_profile_sector(ch, slot, feature, sector, size), info[1])
+    if cache is not None and unit:
+        cache[slot] = (key, now, slots, default)
+    return slots, default
+
+
+def _read_onboard_active_slots(ch, slot, unit="", cache=None, now=None):
+    """Read active 0x8100 mode and decoded 5 DPI slots without failing on transport/format errors."""
+    try:
+        prof_feat = ch.feature_index(slot, F_PROFILES)
+        if not prof_feat:
+            return None, None, 0
+        mode_reply = ch.request(slot, prof_feat, PROFILE_FN_GET_MODE)
+        if not mode_reply:
+            return None, None, prof_feat
+        mode = mode_reply[0]
+    except (OSError, IOError, ValueError, TypeError, IndexError):
+        return None, None, 0
+    if mode != PROFILE_MODE_ONBOARD:
+        return mode, None, prof_feat
+    try:
+        slots, _default = _fetch_onboard_sector(ch, slot, prof_feat, unit, cache, now=now)
+        return mode, slots, prof_feat
+    except (OSError, IOError, ValueError, TypeError, IndexError):
+        return mode, None, prof_feat
+
+
 def _onboard_state(ch, slot, unit, cache, now=None):
     """Read-only 0x8100 view: the active profile's DPI slots, never a write.
 
@@ -697,23 +740,7 @@ def _onboard_state(ch, slot, unit, cache, now=None):
     mode = _dpi_reply(ch, slot, feature, PROFILE_FN_GET_MODE)[0]
     if mode not in (PROFILE_MODE_ONBOARD, PROFILE_MODE_HOST):
         raise ValueError("dpi_onboard_mode_unknown")
-    current = _dpi_reply(ch, slot, feature, PROFILE_FN_GET_CURRENT, minimum=2)
-    sector = current[0] << 8 | current[1]
-    if sector in (0, 0xFFFF):
-        raise ValueError("dpi_onboard_profile_invalid")
-    now = time.time() if now is None else now
-    key = (unit, sector)
-    hit = cache.get(slot) if cache is not None else None
-    if hit and hit[0] == key and now - hit[1] < ONBOARD_TTL:
-        slots, default = hit[2], hit[3]
-    else:
-        info = _dpi_reply(ch, slot, feature, PROFILE_FN_INFO, minimum=7)
-        size = info[7] << 8 | info[8]
-        if not 0x40 <= size <= 1024:
-            size = 255                         # OpenMouse's fallback for an unreported size
-        slots, default = parse_onboard_dpi(_read_profile_sector(ch, slot, feature, sector, size), info[1])
-        if cache is not None:
-            cache[slot] = (key, now, slots, default)
+    slots, default = _fetch_onboard_sector(ch, slot, feature, unit, cache, now=now)
     stages = [value for value in slots if value]
     host = mode == PROFILE_MODE_HOST
     value = None if host or default is None else slots[default]
@@ -729,7 +756,18 @@ def _capture_dpi(ch, pid, slot, instance, paths, name, kind, unit, identity_live
               "unit": unit, "name": name, "sensor": 0,
               "long_path": paths[2], "short_path": paths.get(1)}
     try:
-        view, _feature, _supported, _fid, _hy, _hl, _lod = _dpi_state(ch, slot, target)
+        view, _feature, supported, feature_id, _hy, _hl, _lod = _dpi_state(ch, slot, target)
+        if feature_id == F_EXTENDED_DPI:
+            mode, slots, _prof = _read_onboard_active_slots(ch, slot, unit=unit, cache=onboard_cache)
+            if mode == PROFILE_MODE_ONBOARD:
+                target["onboard_mode"] = True
+                if slots:
+                    onboard_stages = [value for value in slots if value]
+                    if onboard_stages:
+                        view = _dpi_view(
+                            target, view["current"], supported, can_set=True,
+                            stages=onboard_stages, source="onboard", can_edit_value=False,
+                        )
         return view, target
     except (OSError, IOError, ValueError, TypeError, IndexError) as error:
         code = str(error) if isinstance(error, ValueError) and str(error).startswith("dpi_") else "dpi_read_failed"
@@ -755,42 +793,32 @@ def _nearest_supported(value, supported, min_dpi, max_dpi):
     return min(eligible, key=lambda v: (abs(v - value), v))
 
 
-def _try_onboard_dpi_stage_switch(channel, slot, target_value):
+def _send_onboard_dpi_index(channel, slot, target_value, *, pre_read=None):
+    """Send volatile 0x8100 fn 12 when onboard slots contain target_value.
+
+    Returns `(sent, acknowledged, rejected)` without mode/profile/flash writes.
+    """
+    mode, slots, prof_feat = pre_read if pre_read is not None else _read_onboard_active_slots(channel, slot)
+    if not prof_feat or mode != PROFILE_MODE_ONBOARD or not slots:
+        return False, False, False
+    try:
+        stage_idx = slots.index(target_value)
+    except ValueError:
+        return False, False, False
+    if not 0 <= stage_idx < PROFILE_SLOTS:
+        return False, False, False
+    reply = channel.request(slot, prof_feat, PROFILE_FN_SET_DPI_INDEX, [stage_idx])
+    return True, reply is not None, (reply is None and bool(channel.error))
+
+
+def _try_onboard_dpi_stage_switch(channel, slot, target_value, *, pre_read=None):
     """Volatile 0x8100 fn 12 (setCurrentDPIIndex) fallback when onboard mode blocks 0x2201/0x2202 (#2228).
 
     Never switches onboard/host mode (fn 1) and never writes flash (fn 6/7/8).
     Only switches RAM stage index 0..4 when the active onboard profile is verified
     in PROFILE_MODE_ONBOARD and already contains `target_value` in one of its 5 slots.
     """
-    prof_feat = channel.feature_index(slot, F_PROFILES)
-    if not prof_feat:
-        return False
-    mode_reply = channel.request(slot, prof_feat, PROFILE_FN_GET_MODE)
-    if not mode_reply or mode_reply[0] != PROFILE_MODE_ONBOARD:
-        return False
-    cur_prof = channel.request(slot, prof_feat, PROFILE_FN_GET_CURRENT)
-    if not cur_prof or len(cur_prof) < 2:
-        return False
-    sector = (cur_prof[0] << 8) | cur_prof[1]
-    if sector in (0, 0xFFFF):
-        return False
-    info = channel.request(slot, prof_feat, PROFILE_FN_INFO)
-    if not info or len(info) < 9:
-        return False
-    size = (info[7] << 8) | info[8]
-    if not 0x40 <= size <= 1024:
-        size = 255
-    try:
-        slots, _default = parse_onboard_dpi(_read_profile_sector(channel, slot, prof_feat, sector, size), info[1])
-    except (OSError, IOError, ValueError, TypeError, IndexError):
-        return False
-    try:
-        stage_idx = slots.index(target_value)
-    except ValueError:
-        return False
-    if not 0 <= stage_idx < PROFILE_SLOTS:
-        return False
-    return channel.request(slot, prof_feat, PROFILE_FN_SET_DPI_INDEX, [stage_idx]) is not None
+    return _send_onboard_dpi_index(channel, slot, target_value, pre_read=pre_read)[1]
 
 
 def set_device_dpi(inventory, target, value, expected_dpi, target_token,
@@ -873,6 +901,64 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
             return result("dpi_current_changed", confirmed=current)
         if target_value == current:
             return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=current)
+        def make_view(dpi_val, onboard_stages=None):
+            if onboard_stages:
+                return _dpi_view(
+                    target, dpi_val, supported, can_set=dpi_val in supported,
+                    stages=onboard_stages, source="onboard", can_edit_value=False,
+                )
+            return _dpi_view(target, dpi_val, supported, can_set=dpi_val in supported)
+
+        def readback():
+            confirmed, after_lod = _dpi_current(
+                channel, slot, feature, feature_id=feature_id, has_y=has_y, has_lod=has_lod, strict=True
+            )
+            if _fresh_unit(channel, slot) != target["unit"]:
+                return None, False, result("dpi_target_changed", unknown=True)
+            return confirmed, (not has_lod) or (after_lod == live_lod), None
+
+        def execute_onboard_switch(pre_read, stages_view):
+            nonlocal view, attempted
+            if _fresh_unit(channel, slot) != target["unit"]:
+                return result("dpi_target_changed")
+            attempted = True
+            _sent, fn12_ack, fn12_rejected = _send_onboard_dpi_index(
+                channel, slot, target_value, pre_read=pre_read
+            )
+            try:
+                confirmed, lod_ok, unit_err = readback()
+            except (OSError, IOError, ValueError):
+                return result("dpi_readback_unconfirmed", unknown=True)
+            if unit_err is not None:
+                return unit_err
+            view = make_view(confirmed, stages_view)
+            if confirmed == target_value and lod_ok:
+                return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=confirmed)
+            if not lod_ok or confirmed != expected_dpi:
+                return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
+            if not fn12_ack:
+                if fn12_rejected:
+                    return result("dpi_device_readonly", unknown=False, confirmed=confirmed)
+                return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
+            return result("dpi_readback_mismatch", unknown=False, confirmed=confirmed)
+
+        ob_stages_for_view = None
+        onboard_checked = False
+        if mode == "stage" and feature_id == F_EXTENDED_DPI and target.get("onboard_mode"):
+            ob_pre = _read_onboard_active_slots(channel, slot, unit=target["unit"])
+            if ob_pre[0] is None:
+                return result("dpi_read_failed", confirmed=current)
+            if ob_pre[0] == PROFILE_MODE_ONBOARD and ob_pre[1]:
+                ob_stages_for_view = [v for v in ob_pre[1] if v] or None
+                if target_value in ob_pre[1]:
+                    return execute_onboard_switch(ob_pre, ob_stages_for_view)
+                view = make_view(current, ob_stages_for_view)
+                return result("dpi_device_readonly", unknown=False, confirmed=current)
+            if ob_pre[0] == PROFILE_MODE_ONBOARD:
+                onboard_checked = True
+            if _fresh_unit(channel, slot) != target["unit"]:
+                return result("dpi_target_changed")
+
         attempted = True
         if feature_id == F_EXTENDED_DPI:
             # Solaar ExtendedAdjustableDpi (0x2202): fn 6 (0x60), preserve existing LOD byte verbatim.
@@ -883,39 +969,30 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
         else:
             write_fn = 3
             params = [0, (target_value >> 8) & 0xFF, target_value & 0xFF]
-        acknowledged = channel.request(slot, feature, write_fn, params) is not None
+        write_reply = channel.request(slot, feature, write_fn, params)
+        acknowledged = write_reply is not None
+        write_rejected = (write_reply is None) and bool(channel.error)
         try:
-            confirmed, after_lod = _dpi_current(
-                channel, slot, feature, feature_id=feature_id, has_y=has_y, has_lod=has_lod, strict=True
-            )
-            if _fresh_unit(channel, slot) != target["unit"]:
-                return result("dpi_target_changed", unknown=True)
+            confirmed, lod_ok, unit_err = readback()
         except (OSError, IOError, ValueError):
             return result("dpi_readback_unconfirmed", unknown=True)
-        view = _dpi_view(target, confirmed, supported, can_set=confirmed in supported)
-        lod_ok = (not has_lod) or (after_lod == live_lod)
+        if unit_err is not None:
+            return unit_err
+        view = make_view(confirmed, ob_stages_for_view)
         if confirmed == target_value and lod_ok:
             return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=confirmed)
         if not lod_ok:
             return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
-        if confirmed == expected_dpi and _try_onboard_dpi_stage_switch(channel, slot, target_value):
-            try:
-                confirmed, after_lod = _dpi_current(
-                    channel, slot, feature, feature_id=feature_id, has_y=has_y, has_lod=has_lod, strict=True
-                )
-                if _fresh_unit(channel, slot) != target["unit"]:
-                    return result("dpi_target_changed", unknown=True)
-            except (OSError, IOError, ValueError):
-                return result("dpi_readback_unconfirmed", unknown=True)
-            view = _dpi_view(target, confirmed, supported, can_set=confirmed in supported)
-            lod_ok = (not has_lod) or (after_lod == live_lod)
-            if confirmed == target_value and lod_ok:
-                return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=confirmed)
-            if not lod_ok:
-                return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
-            if confirmed != expected_dpi:
-                return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
+        if confirmed == expected_dpi and (acknowledged or write_rejected) and not onboard_checked:
+            ob_fallback = _read_onboard_active_slots(channel, slot, unit=target["unit"])
+            if ob_fallback[0] == PROFILE_MODE_ONBOARD and ob_fallback[1]:
+                ob_stages_for_view = [v for v in ob_fallback[1] if v] or None
+                view = make_view(confirmed, ob_stages_for_view)
+                if target_value in ob_fallback[1]:
+                    return execute_onboard_switch(ob_fallback, ob_stages_for_view)
         if not acknowledged and confirmed == expected_dpi:
+            if write_rejected:
+                return result("dpi_device_readonly", unknown=False, confirmed=confirmed)
             return result("dpi_device_readonly" if mode == "value" else "dpi_readback_mismatch",
                           unknown=(mode == "stage"), confirmed=confirmed)
         return result("dpi_readback_mismatch", unknown=not acknowledged, confirmed=confirmed)

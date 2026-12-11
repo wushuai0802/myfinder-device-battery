@@ -131,10 +131,12 @@ VGN_F1_STRICT_IDS = frozenset((
 # charging bit must be trusted on the wired USB path so dual-card folding works.
 STRICT_CHARGING_PROVEN_IDS = VGN_F1_STRICT_IDS | frozenset((
     (0x391D, 0x1005),
+    (0x3554, 0xF5AC),  # #2743 user hardware capture: byte[7]=0x00 discharging / 0x01 charging (3988mV, checksum ok)
 ))
 STRICT_CHARGING_PROVEN_PREFIXES = frozenset((
     FB50_KEY_PREFIX,
     "pulsar:391d1005:",
+    "pulsar:3554f5ac:",
 ))
 VGN_Y2_STRICT_IDS = frozenset((
     FB49_ID,
