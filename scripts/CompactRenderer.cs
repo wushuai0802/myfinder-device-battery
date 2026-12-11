@@ -42,17 +42,24 @@ namespace AtkBatteryTray {
             // original native path for transforms/compositors whose bitmap replay
             // semantics differ (notably ClearType and SourceCopy).
             if(String.IsNullOrEmpty(text))return true;
-            if(rect.Width<=0||rect.Height<=0||text.Length>4096||font.Unit!=GraphicsUnit.Pixel||
+            if(g==null||font==null||format==null)return false;
+            if(Single.IsNaN(rect.X)||Single.IsInfinity(rect.X)||Single.IsNaN(rect.Y)||Single.IsInfinity(rect.Y)||
+                Single.IsNaN(rect.Width)||Single.IsInfinity(rect.Width)||Single.IsNaN(rect.Height)||Single.IsInfinity(rect.Height)||
+                rect.Width<=0||rect.Height<=0||text.Length>4096||font.Unit!=GraphicsUnit.Pixel||
                 g.PageScale!=1||(g.PageUnit!=GraphicsUnit.Display&&g.PageUnit!=GraphicsUnit.Pixel)||
                 g.CompositingMode!=CompositingMode.SourceOver||g.CompositingQuality!=CompositingQuality.Default||
                 g.TextRenderingHint==TextRenderingHint.ClearTypeGridFit)return false;
             using(var matrix=g.Transform){
                 var m=matrix.Elements;float sx=m[0],sy=m[3];
-                if(m[1]!=0||m[2]!=0||sx<=0||sy<=0)return false;
+                if(Single.IsNaN(sx)||Single.IsInfinity(sx)||Single.IsNaN(sy)||Single.IsInfinity(sy)||
+                    Single.IsNaN(m[4])||Single.IsInfinity(m[4])||Single.IsNaN(m[5])||Single.IsInfinity(m[5])||
+                    m[1]!=0||m[2]!=0||sx<=0||sy<=0)return false;
                 double x=(double)rect.X*sx+m[4],y=(double)rect.Y*sy+m[5];
                 double w=Math.Ceiling((double)rect.Width*sx)+9,h=Math.Ceiling((double)rect.Height*sy)+9;
                 if(Double.IsNaN(x)||Double.IsNaN(y)||Double.IsInfinity(x)||Double.IsInfinity(y)||
-                    x<Int32.MinValue+8.0||y<Int32.MinValue+8.0||x>Int32.MaxValue-8.0||y>Int32.MaxValue-8.0||w<1||h<1||w*h*4>EntryByteLimit)return false;
+                    Double.IsNaN(w)||Double.IsNaN(h)||Double.IsInfinity(w)||Double.IsInfinity(h)||
+                    x<Int32.MinValue+8.0||y<Int32.MinValue+8.0||x>Int32.MaxValue-8.0||y>Int32.MaxValue-8.0||
+                    w<1||h<1||w>Int32.MaxValue||h>Int32.MaxValue||w*h*4>EntryByteLimit)return false;
                 int left=(int)Math.Floor(x)-4,top=(int)Math.Floor(y)-4,width=(int)w,height=(int)h;
                 // Include all variable font/format/raster inputs. Integral origins
                 // and clip are included too; replay still uses the CURRENT clip.
@@ -117,19 +124,21 @@ namespace AtkBatteryTray {
                 clearTypeFonts.Clear();
             }
         }
-        static Font GetClearTypeFont(string family,float scaledPx,bool bold) {
-            string key=family+"|"+scaledPx.ToString("R",CultureInfo.InvariantCulture)+"|"+(bold?"B":"R");
-            lock(clearTypeFontGate) {
-                Font cached;
-                if(clearTypeFonts.TryGetValue(key,out cached))return cached;
-                if(clearTypeFonts.Count>=48) {
-                    foreach(var kv in clearTypeFonts)kv.Value.Dispose();
-                    clearTypeFonts.Clear();
-                }
-                var created=new Font(family,scaledPx,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);
-                clearTypeFonts[key]=created;
-                return created;
+        static bool IsFinite(float v){return !Single.IsNaN(v)&&!Single.IsInfinity(v);}
+        static bool IsFinitePositive(float v){return !Single.IsNaN(v)&&!Single.IsInfinity(v)&&v>0f;}
+        static Font GetClearTypeFontLocked(string family,float scaledPx,bool bold) {
+            float safePx=IsFinitePositive(scaledPx)?Math.Min(256f,Math.Max(1f,scaledPx)):12f;
+            string safeFamily=String.IsNullOrEmpty(family)?"Segoe UI":family;
+            string key=safeFamily+"|"+safePx.ToString("R",CultureInfo.InvariantCulture)+"|"+(bold?"B":"R");
+            Font cached;
+            if(clearTypeFonts.TryGetValue(key,out cached))return cached;
+            if(clearTypeFonts.Count>=48) {
+                foreach(var kv in clearTypeFonts)kv.Value.Dispose();
+                clearTypeFonts.Clear();
             }
+            var created=new Font(safeFamily,safePx,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);
+            clearTypeFonts[key]=created;
+            return created;
         }
         sealed class ClearTypeScope:IDisposable {
             readonly Bitmap previousTarget;
@@ -155,15 +164,19 @@ namespace AtkBatteryTray {
             return activeClearTypeTarget!=null&&ReferenceEquals(g,activeClearTypeGraphics);
         }
         internal static float MeasureSingleLineWidth(Graphics g,string text,float fontSize,bool bold) {
-            if(String.IsNullOrEmpty(text))return 0f;
+            if(g==null||String.IsNullOrEmpty(text)||!IsFinitePositive(fontSize))return 0f;
             fontSize=VisualDesign.SnapFontSize(fontSize);
+            if(!IsFinitePositive(fontSize))return 0f;
             string family="Segoe UI";foreach(char c in text)if(c>=0x2e80&&c<=0x9fff){family="Microsoft YaHei UI";break;}
             if(IsClearTypeActive(g)&&fontSize<=16f) {
                 float sy=1f;
-                using(var matrix=g.Transform){var m=matrix.Elements;if(m[3]>0)sy=m[3];}
-                float scaledPx=(float)Math.Max(1,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero));
-                var font=GetClearTypeFont(family,scaledPx,bold);
-                var sz=TextRenderer.MeasureText(text,font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
+                using(var matrix=g.Transform){var m=matrix.Elements;if(IsFinitePositive(m[3]))sy=m[3];}
+                float scaledPx=(float)Math.Max(1,Math.Min(256,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero)));
+                Size sz;
+                lock(clearTypeFontGate) {
+                    var font=GetClearTypeFontLocked(family,scaledPx,bold);
+                    sz=TextRenderer.MeasureText(text,font,new Size(int.MaxValue,int.MaxValue),TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.SingleLine);
+                }
                 return sz.Width/sy;
             }
             var ink=InteractionLayout.LabelBounds(g,text,new RectangleF(0,0,2000,40),fontSize,bold,StringAlignment.Near,StringTrimming.None);
@@ -171,15 +184,16 @@ namespace AtkBatteryTray {
         }
         static bool TryPaintClearType(Graphics g,string text,string family,RectangleF rect,float fontSize,bool bold,Color color,StringAlignment align,StringTrimming trimming,bool wrap) {
             var target=activeClearTypeTarget;
-            if(target==null||!ReferenceEquals(g,activeClearTypeGraphics))return false;
-            if(String.IsNullOrEmpty(text)||text.Length>4096||fontSize>16f||color.A!=255)return false;
+            if(g==null||target==null||!ReferenceEquals(g,activeClearTypeGraphics))return false;
+            if(String.IsNullOrEmpty(text)||text.Length>4096||!IsFinitePositive(fontSize)||fontSize>16f||color.A!=255)return false;
+            if(!IsFinite(rect.X)||!IsFinite(rect.Y)||!IsFinitePositive(rect.Width)||!IsFinitePositive(rect.Height))return false;
             if(target.PixelFormat!=PixelFormat.Format32bppPArgb)return false;
             if(wrap&&(align!=StringAlignment.Near||trimming!=StringTrimming.None))return false;
             if(!wrap&&trimming!=StringTrimming.EllipsisCharacter&&trimming!=StringTrimming.None)return false;
             if(g.CompositingMode!=CompositingMode.SourceOver||g.PageScale!=1f||(g.PageUnit!=GraphicsUnit.Display&&g.PageUnit!=GraphicsUnit.Pixel))return false;
             if(g.IsClipEmpty)return true;
             float sx,sy,tx,ty;
-            using(var matrix=g.Transform){var m=matrix.Elements;sx=m[0];sy=m[3];tx=m[4];ty=m[5];if(m[1]!=0||m[2]!=0||sx<=0||sy<=0||Math.Abs(sx-sy)>0.01f)return false;}
+            using(var matrix=g.Transform){var m=matrix.Elements;sx=m[0];sy=m[3];tx=m[4];ty=m[5];if(!IsFinitePositive(sx)||!IsFinitePositive(sy)||!IsFinite(tx)||!IsFinite(ty)||m[1]!=0||m[2]!=0||Math.Abs(sx-sy)>0.01f)return false;}
             int pxLeft=(int)Math.Floor(rect.X*sx+tx);
             int pxTop=(int)Math.Floor(rect.Y*sy+ty);
             int pxRight=(int)Math.Ceiling(rect.Right*sx+tx);
@@ -256,11 +270,13 @@ namespace AtkBatteryTray {
                     else if(align==StringAlignment.Center)flags|=TextFormatFlags.HorizontalCenter;
                     else flags|=TextFormatFlags.Left;
                 }
-                var font=GetClearTypeFont(family,scaledPx,bold);
                 using(var patchG=Graphics.FromImage(patch)) {
                     patchG.Clear(backColor);
                     var localRect=new Rectangle(pxLeft-clipRect.X,pxTop-clipRect.Y,pxRight-pxLeft,pxBottom-pxTop);
-                    TextRenderer.DrawText(patchG,text,font,localRect,color,backColor,flags);
+                    lock(clearTypeFontGate) {
+                        var font=GetClearTypeFontLocked(family,scaledPx,bold);
+                        TextRenderer.DrawText(patchG,text,font,localRect,color,backColor,flags);
+                    }
                 }
                 if(uniform) {
                     var saved=g.Save();
@@ -425,8 +441,11 @@ namespace AtkBatteryTray {
         }
         public static void DrawSymbol(Graphics g,string name,RectangleF rect,Color color) {
             if(InteractionLayout.Measuring){InteractionLayout.Include(InteractionLayout.SymbolBounds(name,rect));return;}
+            if(g==null||!IsFinite(rect.X)||!IsFinite(rect.Y)||!IsFinitePositive(rect.Width)||!IsFinitePositive(rect.Height))return;
             if(SymbolObserver!=null)SymbolObserver(name,rect);
-            var state=g.Save();g.TranslateTransform(rect.X,rect.Y);g.ScaleTransform(rect.Width/20,rect.Height/20);
+            var state=g.Save();
+            try {
+            g.TranslateTransform(rect.X,rect.Y);g.ScaleTransform(rect.Width/20,rect.Height/20);
             using(var pen=new Pen(color,1.5f) {StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}) {
                 if(name=="mouse") {
                     using(var shape=VisualDesign.RoundRect(4.8f,2f,10.4f,16f,5.2f))g.DrawPath(pen,shape);
@@ -508,7 +527,7 @@ namespace AtkBatteryTray {
                     }
                 }else {g.DrawEllipse(pen,2.4f,2.4f,15.2f,15.2f);g.DrawLine(pen,10,9.2f,10,13.8f);using(var dot=new SolidBrush(color))g.FillEllipse(dot,9.2f,5.6f,1.6f,1.6f);}
             }
-            g.Restore(state);
+            } finally { g.Restore(state); }
         }
         internal static void Fill(Graphics g,RectangleF rect,Color color,float radius) {
             if(InteractionLayout.Measuring){InteractionLayout.Include(rect);return;}
@@ -585,9 +604,12 @@ namespace AtkBatteryTray {
             },false,1,2,VisualDesign.SelectionFocusRect(rect),viewport);
         }
         internal static void DrawVolumeTrack(Graphics g,RectangleF meter,bool dark,float fraction,float start=0,Color? fill=null) {
+            if(g==null||!IsFinitePositive(meter.Width)||!IsFinitePositive(meter.Height))return;
             Fill(g,meter,Track(dark),VisualDesign.VolumeTrackRadius);
-            float width=meter.Width*Math.Max(0,Math.Min(1,fraction));
-            if(width>0)Fill(g,new RectangleF(meter.X+meter.Width*start,meter.Y,width,meter.Height),fill??Blue(dark),Math.Min(VisualDesign.VolumeTrackRadius,width/2));
+            float safeFraction=IsFinite(fraction)?Math.Max(0f,Math.Min(1f,fraction)):0f;
+            float safeStart=IsFinite(start)?Math.Max(0f,Math.Min(1f,start)):0f;
+            float width=meter.Width*safeFraction;
+            if(width>0)Fill(g,new RectangleF(meter.X+meter.Width*safeStart,meter.Y,width,meter.Height),fill??Blue(dark),Math.Min(VisualDesign.VolumeTrackRadius,width/2));
         }
         internal static void SystemVolume(Graphics g,RectangleF rect,AudioReading audio,bool dark,PanelFeedback feedback,bool drawSurface=true) {
             bool collapsed=DeviceSettings.Current.VolumeCollapsed;
@@ -620,11 +642,14 @@ namespace AtkBatteryTray {
             });
         }
         internal static string MouseSubtitle(BatteryView mouse,DpiConfig dpi,string dpiError) {
-            if(!DeviceSettings.Current.DpiControlEnabled)return mouse.Percent.HasValue&&!mouse.Fresh?"上次确认 "+mouse.TimeText:!mouse.Percent.HasValue?"等待设备回读":"2.4 GHz · 已连接";
-            string text="DPI未读取";if(dpi!=null&&dpi.Stages!=null&&dpi.ActiveStage>=0&&dpi.ActiveStage<dpi.Stages.Count)text=(String.IsNullOrEmpty(dpiError)?"当前 ":"上次 ")+dpi.Stages[dpi.ActiveStage].XDpi+" DPI";
+            bool dpiEnabled=DeviceSettings.Current==null||DeviceSettings.Current.DpiControlEnabled;
+            if(mouse==null)return "等待设备回读";
+            if(!dpiEnabled)return mouse.Percent.HasValue&&!mouse.Fresh?"上次确认 "+mouse.TimeText:!mouse.Percent.HasValue?"等待设备回读":"2.4 GHz · 已连接";
+            string text="DPI未读取";
+            if(dpi!=null&&dpi.Stages!=null&&dpi.ActiveStage>=0&&dpi.ActiveStage<dpi.Stages.Count&&dpi.Stages[dpi.ActiveStage]!=null)text=(String.IsNullOrEmpty(dpiError)?"当前 ":"上次 ")+dpi.Stages[dpi.ActiveStage].XDpi+" DPI";
             return mouse.Percent.HasValue&&!mouse.Fresh?"上次确认 "+mouse.TimeText:!mouse.Percent.HasValue?"等待设备回读":text;
         }
-        internal static string HeadsetSubtitle(BatteryView ear){return ear.Percent.HasValue&&!ear.Fresh?"上次确认 "+ear.TimeText:ear.Percent.HasValue?"已连接":"电量未读取";}
+        internal static string HeadsetSubtitle(BatteryView ear){return ear==null?"电量未读取":ear.Percent.HasValue&&!ear.Fresh?"上次确认 "+ear.TimeText:ear.Percent.HasValue?"已连接":"电量未读取";}
         internal static string RingStatus(BatteryView view,string subtitle) {
             if(view!=null&&view.Unconfirmed)return "待确认"+(String.IsNullOrEmpty(subtitle)?"":" · "+subtitle);
             if(view==null||!view.Fresh||!view.Percent.HasValue)return subtitle??"电量未读取";
@@ -640,7 +665,7 @@ namespace AtkBatteryTray {
             if(count>0) {
                 Fill(g,group==null?VisualDesign.StageTrackRect(top,count):group.Track,Track(dark),9);
                 for(int i=0;i<count;i++) {
-                    var rect=group==null?VisualDesign.StageRect(i,count):GridLayout.Segment(group,i);if(group==null)rect.Y+=top;var value=dpi.Stages[i];bool selected=dpi.ActiveStage==i,hint=feedback!=null&&feedback.ShowPendingHints&&feedback.PendingStage==i;
+                    var rect=group==null?VisualDesign.StageRect(i,count):GridLayout.Segment(group,i);if(group==null)rect.Y+=top;var value=dpi.Stages[i];if(value==null)continue;bool selected=dpi.ActiveStage==i,hint=feedback!=null&&feedback.ShowPendingHints&&feedback.PendingStage==i;
                     var card=surface??VisualDesign.PanelCardRect(top,VisualDesign.MouseCardHeight(dpi));bool focused=feedback!=null&&feedback.KeyboardFocus==10+i;
                     if(value.XDpi==value.YDpi)Selection(g,rect,value.XDpi.ToString(),null,selected,true,hoverStage==i||feedback!=null&&feedback.HoverAction==10+i,feedback!=null&&feedback.PressedAction==10+i,hint,dark,focused,card,10+i,null,group==null?null:(RectangleF?)group.Viewport);
                     else Selection(g,rect,"",null,selected,true,hoverStage==i||feedback!=null&&feedback.HoverAction==10+i,feedback!=null&&feedback.PressedAction==10+i,hint,dark,focused,card,10+i,delegate{
@@ -975,9 +1000,13 @@ namespace AtkBatteryTray {
             if(includeReaderNotice)RingSeparator(g,top+VisualDesign.FooterHeight,dark);
         }
         static void WirelessFooter(Graphics g,TrayContext owner,WirelessLayout layout,bool dark,PanelFeedback feedback) {
+            if(g==null||owner==null||layout==null)return;
+            feedback=feedback??new PanelFeedback();
             float top=layout.Footer;float width=PopupPages.WirelessFooterWidth(layout);
             DrawFooterCard(g,top,dark,layout.ReaderNotice);
-            string status=feedback.ManualRefreshing?"正在同步…":layout.All[0].Id=="empty"?owner.GenericScanning?"正在识别设备…":"暂无可读取电量的设备":layout.Paged?(layout.Start+1)+"–"+layout.End+" / "+layout.All.Count+" 台设备":"已识别 "+layout.All.Count+" 台设备";
+            bool isEmpty=layout.All==null||layout.All.Count==0||layout.All[0]==null||layout.All[0].Id=="empty";
+            int totalCount=layout.All==null?0:layout.All.Count;
+            string status=feedback.ManualRefreshing?"正在同步…":isEmpty?owner.GenericScanning?"正在识别设备…":"暂无可读取电量的设备":layout.Paged?(layout.Start+1)+"–"+layout.End+" / "+totalCount+" 台设备":"已识别 "+totalCount+" 台设备";
             var failure=feedback.DpiFailure??feedback.AudioFailure??(!String.IsNullOrEmpty(owner.GenericError)?(owner.GenericHealthSummary??"读取器暂不可用"):null);
             if(layout.ReaderNotice){
                 Highlight(g,PopupPages.ReaderNoticeLink(layout),202,feedback,dark);
