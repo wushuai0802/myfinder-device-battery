@@ -110,6 +110,51 @@ class OldVersionNoticeTests(unittest.TestCase):
         lines = script["table"]([(9, "T|1", "1.3.9|<v>\nnext", "1234:5678|<b>\nid")])
         self.assertIn(r"| #9 | T\|1 | 1.3.9\|&lt;v&gt; next | 1234:5678\|&lt;b&gt; id |", lines)
 
+    def test_malformed_shapes_backslash_bidi_strict_json_and_atomic_write(self):
+        # Backslash before pipe and Bidi/C0/C1 controls
+        cell = script["_md_cell"]("foo\\|bar\u202e\x07\x85")
+        self.assertEqual(cell, r"foo\\\|bar")
+        self.assertNotIn("\u202e", cell)
+        self.assertNotIn("\x85", cell)
+
+        # Malformed rollup / comment shapes and bool/string ids
+        with self.assertRaises(ValueError):
+            script["rollup_members"]({"not": "a-list"})
+        with self.assertRaises(ValueError):
+            script["latest_comments"]({"not": "a-list"})
+        self.assertEqual(script["rollup_members"]([
+            {"number": True, "labels": [{"name": "device-rollup"}], "body": "## 涉及的反馈\n- #1"},
+            {"number": 0, "labels": [{"name": "device-rollup"}], "body": "## 涉及的反馈\n- #1"},
+        ]), set())
+        latest = script["latest_comments"]([
+            {"issue_url": "https://api.github.com/repos/o/r/issues/5", "created_at": 123, "id": "bad"},
+            {"issue_url": "https://api.github.com/repos/o/r/issues/5", "created_at": "2026-12-10T00:00:00Z", "id": 7},
+        ])
+        self.assertEqual(latest[5]["id"], 7)
+
+        # Reject NaN JSON constant, oversized files, and non-positive/bad CSV issue numbers
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            self.prepare_snapshot(path, [row(1)], [], [])
+            (path / "issues-raw.json").write_text("[NaN]", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                script["build_plan"](path)
+
+            big = path / "big.txt"
+            big.write_bytes(b"x" * 64)
+            with self.assertRaises(ValueError):
+                script["_read_text_bounded"](big, max_bytes=16)
+
+            self.prepare_snapshot(path, [row("0")], [], [])
+            with self.assertRaises(ValueError):
+                script["build_plan"](path)
+
+            # Atomic write produces no leftover temp files
+            self.prepare_snapshot(path, [row(7)], [], [])
+            with redirect_stdout(StringIO()):
+                script["main"](["--snapshot-dir", str(path)])
+            self.assertEqual([p.name for p in (path / "old-version").iterdir()], ["notices.md"])
+
 
 if __name__ == "__main__":
     unittest.main()
