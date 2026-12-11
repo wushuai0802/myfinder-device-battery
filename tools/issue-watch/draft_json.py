@@ -1,11 +1,14 @@
 """Offline JSON/prompt/digest helper. Standard library only; no network or HID."""
 import argparse
 import base64
+import contextlib
 import hashlib
 import html
 import json
+import os
 import re
 import sys
+import tempfile
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -13,6 +16,10 @@ from urllib.parse import urlsplit
 MARKER = "（维护者确认后发出）"
 CLASSES = {"triage:" + value for value in (
     "supported", "needs-info", "pack-candidate", "insufficient-evidence", "new-vendor", "bug")}
+MAX_QUESTIONS = 20
+_FORBIDDEN_TEXT_RE = re.compile(
+    r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]"
+)
 
 
 def unique(pairs):
@@ -54,6 +61,31 @@ def _read_bounded_bytes(path, limit):
     return data
 
 
+def _write_atomic_bytes(path, data):
+    target = Path(path)
+    if _is_link_or_junction(target):
+        raise ValueError("linked path is not allowed")
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=".draft.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            tmp_path = Path(stream.name)
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def read(path):
     return loads(_read_bounded_bytes(path, MAX_READ_BYTES).decode("utf-8-sig"))
 
@@ -74,11 +106,15 @@ def fields(value, required, optional=()):
 def string(value, maximum):
     if type(value) is not str or not value.strip() or len(value) > maximum:
         raise ValueError("invalid string or length")
-    if any(ord(c) < 32 and c not in "\r\n\t" for c in value):
+    if _FORBIDDEN_TEXT_RE.search(value) is not None:
         raise ValueError("control character")
 
 
-def _is_approved_github_url(parsed):
+def _is_approved_github_url(parsed, raw_target=""):
+    if "\\" in raw_target or "\\" in (parsed.netloc or ""):
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw_target):
+        return False
     try:
         port = parsed.port
     except ValueError:
@@ -111,21 +147,26 @@ def validate(value):
             r"[^\s<>\[\]{}\"']*", rendered):
         target = match.group(0).rstrip(".,;!?)，。；！）")
         parsed = urlsplit(target)
-        if not _is_approved_github_url(parsed):
+        if not _is_approved_github_url(parsed, target):
             raise ValueError("non-GitHub URL")
     for match in re.finditer(r"(?i)(?<!:)//([^\s/<>\"')]+)|\bwww\.([^\s/<>\"')]+)", rendered):
         if (match.group(1) or "www." + match.group(2)).lower() != "github.com":
             raise ValueError("non-GitHub URL")
     # Relative/bare/encoded Markdown and HTML destinations are not approved URLs.
-    destinations = re.findall(r"\]\(\s*([^\s)]+)", rendered)
-    destinations += re.findall(r"(?m)^\s*\[[^\]]+\]:\s*(\S+)", rendered)
-    destinations += re.findall(r"(?i)(?:href|src)\s*=\s*[\"']?([^\s\"'>]+)", rendered)
+    destinations = re.findall(r"\]\(\s*<([^>\r\n]+)>", rendered)
+    destinations += re.findall(r"\]\(\s*([^\s)<][^\s)]*)", rendered)
+    destinations += re.findall(r"(?m)^\s*\[[^\]]+\]:\s*<([^>\r\n]+)>", rendered)
+    destinations += re.findall(r"(?m)^\s*\[[^\]]+\]:\s*([^\s<]\S*)", rendered)
+    destinations += re.findall(r'(?i)(?:href|src)\s*=\s*"([^"]+)"', rendered)
+    destinations += re.findall(r"(?i)(?:href|src)\s*=\s*'([^']+)'", rendered)
+    destinations += re.findall(r"(?i)(?:href|src)\s*=\s*([^\s\"'>]+)", rendered)
     for target in destinations:
-        parsed = urlsplit(target.strip("<>"))
-        if not _is_approved_github_url(parsed):
+        cleaned = target.strip("<>")
+        parsed = urlsplit(cleaned)
+        if not _is_approved_github_url(parsed, cleaned):
             raise ValueError("unapproved link destination")
-    if type(value["questions"]) is not list:
-        raise ValueError("questions must be an array")
+    if type(value["questions"]) is not list or len(value["questions"]) > MAX_QUESTIONS:
+        raise ValueError("questions must be a bounded array")
     for question in value["questions"]:
         string(question, 1500)
     pack = value["packEntry"]
@@ -150,11 +191,19 @@ def validate(value):
 
 
 def source(issue):
+    if type(issue) is not dict:
+        raise ValueError("issue must be a JSON object")
+    raw_labels = issue.get("labels", [])
+    raw_comments = issue.get("comments", [])
+    if type(raw_labels) is not list or any(type(label) is not dict or type(label.get("name")) is not str for label in raw_labels):
+        raise ValueError("invalid issue labels")
+    if type(raw_comments) is not list or any(type(comment) is not dict for comment in raw_comments):
+        raise ValueError("invalid issue comments")
     return {"number": issue["number"], "title": issue.get("title") or "",
             "body": issue.get("body") or "", "updatedAt": issue["updatedAt"],
-            "labels": sorted(label["name"] for label in issue.get("labels", [])),
+            "labels": sorted(label["name"] for label in raw_labels),
             "comments": [{key: comment.get(key) for key in ("id", "createdAt", "updatedAt", "body")}
-                         for comment in issue.get("comments", [])]}
+                         for comment in raw_comments]}
 
 
 def prepare(issue, known, template):
@@ -204,7 +253,7 @@ def render(issue, result):
     excerpt = data["title"] + "\n" + data["body"][:1200]
     for comment in data["comments"][-3:]:
         excerpt += "\n评论摘录：" + (comment["body"] or "")[:300]
-    excerpt = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", excerpt)
+    excerpt = _FORBIDDEN_TEXT_RE.sub("", excerpt)
     summary = "\n".join("> " + html.escape(line) for line in excerpt.splitlines())
     payload = ("# Issue #" + str(issue["number"]) + "\n\n## 原文摘要（不可信摘录）\n\n" + summary
                + "\n\n评论数：" + str(len(data["comments"]))
@@ -241,6 +290,12 @@ def inspect(path, expected):
     return {"sha256": sha, "reply": result["reply"].split("\n", 1)[1]}
 
 
+def _require_arg(value, flag):
+    if not value:
+        raise ValueError(f"missing required argument: {flag}")
+    return value
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("source", "prepare", "render", "inspect"))
@@ -252,18 +307,19 @@ def main():
     parser.add_argument("--expected")
     args = parser.parse_args()
     if args.mode == "source":
-        data = source(read(args.issue))
+        data = source(read(_require_arg(args.issue, "--issue")))
         result = {"sourceHash": digest(compact(data).encode("utf-8")), "issueUpdatedAt": data["updatedAt"],
                   "commentUpdates": [{key: c[key] for key in ("id", "createdAt", "updatedAt")} for c in data["comments"]]}
     elif args.mode == "prepare":
-        text = prepare(read(args.issue), read(args.known), Path(args.template).read_text(encoding="utf-8-sig"))
+        template_text = _read_bounded_bytes(_require_arg(args.template, "--template"), MAX_READ_BYTES).decode("utf-8-sig")
+        text = prepare(read(_require_arg(args.issue, "--issue")), read(_require_arg(args.known, "--known")), template_text)
         sys.stdout.buffer.write(text.encode("utf-8"))
         return
     elif args.mode == "render":
-        text, result = render(read(args.issue), validate(read(args.result)))
-        Path(args.draft).write_bytes(text.encode("utf-8"))
+        text, result = render(read(_require_arg(args.issue, "--issue")), validate(read(_require_arg(args.result, "--result"))))
+        _write_atomic_bytes(_require_arg(args.draft, "--draft"), text.encode("utf-8"))
     else:
-        result = inspect(args.draft, read(args.expected))
+        result = inspect(_require_arg(args.draft, "--draft"), read(_require_arg(args.expected, "--expected")))
     # ASCII-safe JSON for both Windows PowerShell and PowerShell 7.
     print(json.dumps(result, ensure_ascii=True))
 
