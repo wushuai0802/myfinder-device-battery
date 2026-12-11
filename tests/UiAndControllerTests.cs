@@ -216,6 +216,41 @@ static class UiAndControllerTests {
                     Check(true,"ShowPanelSignal is idempotent and safe after Dispose");
                 }
             }
+            {
+                // ControlCenterForm hardening regressions: single-click StandardClick guard, NaN scale, URL safety, and ActiveStageIndex clamp.
+                Check(ControlCenterTokens.ScaleFor(null,float.NaN)==1f&&ControlCenterTokens.ScaleFor(null,float.PositiveInfinity)==1f&&ControlCenterTokens.ScaleFor(null,0f)==1f,"ControlCenterTokens.ScaleFor sanitizes NaN/Infinity/zero fallback to 1f");
+                Check(ControlCenterTokens.IsSafeWebUrl("https://github.com/wushuai0802/myfinder-device-battery")&&ControlCenterTokens.IsSafeWebUrl("http://127.0.0.1:8080/ok"),"IsSafeWebUrl accepts absolute http/https URLs");
+                Check(!ControlCenterTokens.IsSafeWebUrl("file:///C:/Windows/System32/calc.exe")&&!ControlCenterTokens.IsSafeWebUrl("cmd.exe")&&!ControlCenterTokens.IsSafeWebUrl("https://example.com/\r\nbad")&&!ControlCenterTokens.IsSafeWebUrl(null),"IsSafeWebUrl blocks file://, bare executables, whitespace/control chars, and null");
+                ControlCenterTokens.SafeCopyToClipboard(null);
+                ControlCenterTokens.SafeCopyToClipboard("");
+                Check(true,"SafeCopyToClipboard safely ignores null and empty strings");
+
+                using(var btnFont=new Font("Segoe UI",9f))
+                using(var btn=new ControlCenterButton("Test",ThemePalette.For("graphite",true),true,btnFont,ControlCenterButtonVariant.Secondary,null,1f)){
+                    var getStyle=typeof(Control).GetMethod("GetStyle",BindingFlags.Instance|BindingFlags.NonPublic);
+                    Check(!(bool)getStyle.Invoke(btn,new object[]{ControlStyles.StandardClick}),"ControlCenterButton disables StandardClick so mouse release fires OnClick once instead of twice");
+                    btn.Size=new Size(1,1);
+                    using(var bmp=new Bitmap(2,2)){btn.DrawToBitmap(bmp,new Rectangle(0,0,1,1));}
+                    Check(true,"ControlCenterButton OnPaint survives 1x1 tiny bounds without ArgumentException");
+                }
+
+                var savedCcPref=DeviceSettings.Current;
+                var nullSubPref=new AudioBindings{RememberReadings=false,ReducedMotion=true,DesktopWidget=null,TaskbarOverlay=null,LowBatterySoundAlert=null,GamepadVibrationAlert=null};
+                DeviceSettings.UseTransientConfiguration(nullSubPref);
+                var ccOwner=new TrayContext(false,delegate{return new MouseSnapshot();},delegate{return null;});
+                try{
+                    ccOwner.WirelessDevices=new[]{new WirelessDevice{Id="device-000000000000000000000001",Name="TestMouse",Kind="mouse",Online=true,Fresh=true,Percent=75,Dpi=new WirelessDpi{Supported=true,CanSet=true,Stages=new[]{400,800},ActiveStageIndex=99,Current=null,TargetToken=new string('a',64)}}};
+                    using(var cc=new ControlCenterForm(ccOwner,ControlCenterPage.Placement,null,null)){
+                        cc.ApplyDpiScale(float.NaN,false);
+                        Check(!Single.IsNaN(cc.CurrentDpiScale)&&cc.CurrentDpiScale>=1f,"ControlCenterForm.ApplyDpiScale sanitizes NaN scale");
+                        var items=cc.BuildDeviceItems();
+                        var m=items.Find(delegate(ControlCenterDeviceItem it){return it.Key=="device-000000000000000000000001";});
+                        Check(m!=null&&m.ActiveDpiIndex==-1,"BuildDeviceItems rejects out-of-range ActiveStageIndex instead of crashing Edit button");
+                        cc.SelectPage(ControlCenterPage.Reminders);
+                        Check(cc.CurrentPage==ControlCenterPage.Reminders,"Placement and Reminders pages render safely even when settings sub-objects are null");
+                    }
+                }finally{ccOwner.ExitThread();DeviceSettings.UseTransientConfiguration(savedCcPref);}
+            }
             Console.WriteLine("PASS "+passed+" UI/controller checks; hardware and real audio writes were replaced with fakes");
             Console.WriteLine("UI previews: "+output);return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
