@@ -27,6 +27,89 @@ static class FeedbackAgreementTests {
             return new UpdateResponse(201,new MemoryStream(response),response.Length,null,null);
         }
     }
+    sealed class DelegateUpdateTransport:IUpdateTransport {
+        readonly Func<Uri,CancellationToken,UpdateResponse> handler;
+        internal DelegateUpdateTransport(Func<Uri,CancellationToken,UpdateResponse> handler){this.handler=handler;}
+        public UpdateResponse Get(Uri uri,CancellationToken token){return handler(uri,token);}
+    }
+    sealed class NoopUpdateInstaller:IUpdateInstaller {
+        public bool IsStable(CancellationToken token){return true;}
+        public void Start(PreparedUpdate update){}
+    }
+    static void CheckUpdateClientGuards() {
+        // 1. UpdateHttp.Get rejects null, non-HTTPS, and file:// URIs before opening a request
+        var httpClient=new UpdateHttp("1.4.3",0);
+        foreach(Uri badUri in new[]{null,new Uri("http://api.github.com/releases"),new Uri("file:///C:/Windows/win.ini")}) {
+            bool rejected=false;
+            try{httpClient.Get(badUri,CancellationToken.None);}
+            catch(InvalidDataException){rejected=true;}
+            Check(rejected,"UpdateHttp.Get must reject non-HTTPS/null URI: "+(badUri==null?"<null>":badUri.ToString()));
+        }
+
+        string tempRoot=Path.Combine(Path.GetTempPath(),"myfinder-update-client-guards-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try {
+            var now=new DateTime(2026,12,11,10,0,0,DateTimeKind.Utc);
+
+            // 2. FetchWebStableLatest null response & cancellation propagation
+            string webState=Path.Combine(tempRoot,"web-null.json");
+            File.WriteAllText(webState,UpdateJson.Text(new UpdateState {ApiNotBeforeUtc=now.AddHours(1)}));
+            var nullWebChecker=new UpdateChecker(new DelegateUpdateTransport((u,t)=>null),webState,"1.4.1",now.AddHours(-1));
+            Check(nullWebChecker.Check(false,true,now)==null&&nullWebChecker.ErrorCode=="update_check_failed",
+                "FetchWebStableLatest handles null transport response cleanly without NullReferenceException");
+
+            using(var cts=new CancellationTokenSource()) {
+                var cancelWebChecker=new UpdateChecker(new DelegateUpdateTransport((u,t)=>{cts.Cancel();throw new IOException("aborted");}),
+                    Path.Combine(tempRoot,"web-cancel.json"),"1.4.1",now.AddHours(-1));
+                File.WriteAllText(Path.Combine(tempRoot,"web-cancel.json"),UpdateJson.Text(new UpdateState {ApiNotBeforeUtc=now.AddHours(1)}));
+                cancelWebChecker=new UpdateChecker(new DelegateUpdateTransport((u,t)=>{cts.Cancel();throw new IOException("aborted");}),
+                    Path.Combine(tempRoot,"web-cancel.json"),"1.4.1",now.AddHours(-1));
+                Check(cancelWebChecker.Check(false,true,now,cts.Token)==null&&cancelWebChecker.ErrorCode=="update_cancelled",
+                    "FetchWebStableLatest maps cancelled transport failure to update_cancelled");
+            }
+
+            // 3. Clock rollback with CatalogRetryPending=true must not misclassify as earlyRetry
+            string rollbackState=Path.Combine(tempRoot,"rollback.json");
+            File.WriteAllText(rollbackState,UpdateJson.Text(new UpdateState {LastCheckUtc=now.AddHours(2),CatalogRetryPending=true}));
+            var rollbackChecker=new UpdateChecker(new DelegateUpdateTransport((u,t)=>{throw new TimeoutException("timed out");}),
+                rollbackState,"1.4.1",now.AddHours(-1));
+            Check(rollbackChecker.Check(true,true,now.ToLocalTime())==null&&rollbackChecker.ErrorCode=="update_timeout",
+                "UpdateChecker normalizes local DateTime and handles timeout");
+            var savedRollback=UpdateJson.ReadFile<UpdateState>(rollbackState,65536);
+            Check(savedRollback.CatalogRetryPending&&savedRollback.LastCheckUtc.Kind==DateTimeKind.Utc,
+                "Clock rollback preserves CatalogRetryPending scheduling and UTC kind");
+
+            // 4. MarkNotified and Skip roll back in-memory state when Save() fails
+            string blockedState=Path.Combine(tempRoot,"blocked-state");
+            var rollbackMutChecker=new UpdateChecker(new DelegateUpdateTransport((u,t)=>null),blockedState,"1.4.1",now.AddHours(-1));
+            Directory.CreateDirectory(blockedState); // makes AtomicText.Write / Save() fail
+            bool notifiedFailed=false;
+            try{rollbackMutChecker.MarkNotified("1.4.2");}
+            catch(Exception ex){notifiedFailed=ex is IOException||ex is UnauthorizedAccessException;}
+            Check(notifiedFailed,"MarkNotified propagates Save() failure");
+            bool skipFailed=false;
+            try{rollbackMutChecker.Skip("1.4.2");}
+            catch(Exception ex){skipFailed=ex is IOException||ex is UnauthorizedAccessException;}
+            Check(skipFailed,"Skip propagates Save() failure");
+            Directory.Delete(blockedState);
+            Check(rollbackMutChecker.MarkNotified("1.4.2"),
+                "MarkNotified rolled back NotifiedVersion on failed Save() so retry still notifies");
+
+            // 5. UpdateDownload constructor rejects null dependencies
+            bool nullHttpRejected=false;
+            try{new UpdateDownload(null,new NoopUpdateInstaller(),"1.4.1",tempRoot,tempRoot);}
+            catch(ArgumentNullException){nullHttpRejected=true;}
+            bool nullRunnerRejected=false;
+            try{new UpdateDownload(new DelegateUpdateTransport((u,t)=>null),null,"1.4.1",tempRoot,tempRoot);}
+            catch(ArgumentNullException){nullRunnerRejected=true;}
+            Check(nullHttpRejected&&nullRunnerRejected,"UpdateDownload constructor rejects null transport or installer");
+        } finally {
+            if(Directory.Exists(tempRoot)) {
+                try{Directory.Delete(tempRoot,true);}
+                catch(Exception ex){SafeDiagnostic.Transition("tests","cleanup:"+ex.GetType().Name);}
+            }
+        }
+    }
     static FeedbackForm Form(string relay, FakeHttp http, Action<string> copy) {
         return new FeedbackForm(Report(),false,false,copy,delegate{},relay,http,new FeedbackSession(),delegate{return true;});
     }
@@ -100,6 +183,7 @@ static class FeedbackAgreementTests {
                     "Only the selected answer is appended to the in-app submission.");
                 f.Close();
             }
+            CheckUpdateClientGuards();
             Console.WriteLine("PASS "+checks+" feedback comparison checks; fake browser and HTTP");
             return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
