@@ -1,19 +1,20 @@
 {
   "schema": 1,
   "id": "aula_x5",
-  "name": "AULA X5 Wireless Headset (FFA8:0002)",
-  "kind": "headset",
+  "name": "AULA Wireless Mice (38A6 FFA8:0002)",
+  "kind": "mouse",
   "verificationLevel": "C",
   "source": {
     "project": "Wireless-Device-Battery-Monitor",
     "url": "https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/c91739807df27e727ebc72d049300aaf89ab688a/src/drivers/aula_x5.rs",
     "revision": "c91739807df27e727ebc72d049300aaf89ab688a",
     "license": "GPL-3.0 (Wireless-Device-Battery-Monitor); independently restated protocol facts, no third-party code copied",
-    "origin": "ferloom/Wireless-Device-Battery-Monitor@c9173980 (aula_x5.rs, 38A6:28F9 FFA8:0002).",
-    "evidence": "38A6:28F9 FFA8:0002 Report 0x0B out / 0x0A in (64B): link gate 0B D0 -> 0A D0 .. 00 <link 0/1>, then read-only battery 0B 81 -> 0A 81 .. 00 ... byte[17]=charging(0/1), byte[18]=percent(1..100). Grade C pending MyFinder validation."
+    "origin": "ferloom/Wireless-Device-Battery-Monitor@c9173980 (aula_x5.rs, 38A6:28F9 FFA8:0002 AULA Kunlun X5 mouse); MyFinder #2719 live diagnostic (38A6:28FD \"AULA Receiver\", mfr \"INF\", identical FFA8:0002 i:0A=64 / o:0B=64).",
+    "evidence": "38A6:28F9 / 38A6:28FD FFA8:0002 Report 0x0B out / 0x0A in (64B): link gate 0B D0 -> 0A D0 .. 00 <link 0/1>, then read-only battery 0B 81 -> 0A 81 .. 00 ... byte[17]=charging(0/1), byte[18]=percent(1..100). 38A6:28FD gated on exact productString \"AULA Receiver\". Grade C pending MyFinder validation."
   },
   "devices": [
-    {"vendorId": "38A6", "productId": "28F9", "name": "AULA X5"}
+    {"vendorId": "38A6", "productId": "28F9", "name": "AULA X5"},
+    {"vendorId": "38A6", "productId": "28FD", "name": "狼蛛 L9", "productString": "AULA Receiver"}
   ],
   "collections": [
     {"usagePage": "FFA8", "usage": "0002"}

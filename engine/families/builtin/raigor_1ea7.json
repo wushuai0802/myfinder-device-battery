@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "raigor_1ea7",
-  "name": "1EA7 2.4G Wireless Mouse",
+  "name": "1EA7 / 32C2 2.4G Wireless Mouse",
   "kind": "mouse",
   "verificationLevel": "C",
   "preferProductName": true,
@@ -10,12 +10,13 @@
     "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
     "revision": "577c5991101add85d162b24fa1b899510589fc6e",
     "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
-    "origin": "battery-hub@577c5991 (TaskbarVitals raigor.cpp, hardware-checked on 1EA7:0066, 0064 listed); MyFinder user diagnostics #224/#299/#620/#732/#787/#816/#1198/#1211 (FFB5:0001).",
-    "evidence": "1EA7:0066/0064 FFB5:0001 report B5 (8B in/out). Passive listen first for unsolicited heartbeat B5 67 .. .. .. .. <state> <percent>; if quiet, read-only B5 05 register dump returning B5 05 94 04 .. <percent@6> (1..100). Charging unknown; Grade C pending MyFinder validation."
+    "origin": "battery-hub@577c5991 (TaskbarVitals raigor.cpp, hardware-checked on 1EA7:0066, 0064 listed); MyFinder user diagnostics #224/#299/#620/#732/#787/#816/#1198/#1211 (1EA7:0066 FFB5:0001) and #2524/#2730 (32C2:0066 \"2.4G Wireless\" / \"M2 MAX-2.4G\" FFB5:0001 i/o:B5=8).",
+    "evidence": "1EA7:0066/0064 & 32C2:0066 FFB5:0001 report B5 (8B in/out). Passive listen first for unsolicited heartbeat B5 67 .. .. .. .. <state> <percent>; if quiet, read-only B5 05 register dump returning B5 05 94 04 .. <percent@6> (1..100). Charging unknown; Grade C pending MyFinder validation."
   },
   "devices": [
     {"vendorId": "1EA7", "productId": "0066", "name": "2.4G 无线鼠标（1EA7）"},
-    {"vendorId": "1EA7", "productId": "0064", "name": "2.4G 无线鼠标（1EA7）"}
+    {"vendorId": "1EA7", "productId": "0064", "name": "2.4G 无线鼠标（1EA7）"},
+    {"vendorId": "32C2", "productId": "0066", "name": "2.4G 无线鼠标（32C2）"}
   ],
   "collections": [{"usagePage": "FFB5", "usage": "0001"}],
   "reports": {
