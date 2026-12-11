@@ -76,7 +76,7 @@ static class UnadaptedDiagnosticTests {
         var norm=DevicePackManager.NormalizeUtc(unspec);
         Check(norm.Kind==DateTimeKind.Utc&&norm.Hour==8&&norm.Minute==0,"NormalizeUtc treats Unspecified DateTime as UTC without shifting by local offset");
 
-        // 2. Per-instance checking guard: manager A blocked in Check() must NOT drop manager B's Check().
+        // 2. Global single-flight contract holds concurrent Check() and releases cleanly on completion.
         string dirA=Path.Combine(root,"dp-a-"+Guid.NewGuid().ToString("N"));
         string dirB=Path.Combine(root,"dp-b-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dirA);Directory.CreateDirectory(dirB);
@@ -91,9 +91,11 @@ static class UnadaptedDiagnosticTests {
             threadA.Start();
             Check(tA.Entered.Wait(3000),"manager A entered Check()");
             mgrB.Check(false,start.AddMinutes(1),System.Threading.CancellationToken.None);
-            Check(tB.Calls>0,"manager B Check() runs independently while manager A is checking (instance lock, not static)");
+            Check(tB.Calls==0,"global single-flight prevents overlapping Check() while manager A is active");
             tA.Release.Set();
             threadA.Join(5000);
+            mgrB.Check(false,start.AddMinutes(1),System.Threading.CancellationToken.None);
+            Check(tB.Calls>0,"manager B Check() runs after global single-flight releases");
 
             // 3. AutomaticCheckDue recovers cleanly on backward clock rollback instead of freezing.
             var dueMethod=typeof(DevicePackManager).GetMethod("AutomaticCheckDue",BindingFlags.Instance|BindingFlags.NonPublic);
