@@ -79,10 +79,11 @@ class CollectInstalledHardeningTests(unittest.TestCase):
     def test_dry_run_rejects_source_file_turned_into_link(self):
         src = self.source / "config.json"
         src.write_text("{}", encoding="utf-8")
+        target_resolved = src.resolve()
         calls = {"count": 0}
 
         def fake_is_link(path):
-            if Path(path) == src:
+            if Path(path).resolve() == target_resolved:
                 calls["count"] += 1
                 return calls["count"] > 1
             return False
