@@ -957,6 +957,64 @@ static class FeedbackRepliesTests {
             foreach(string link in new[]{linkedDir,danglingDir,lateDir})try{if((File.GetAttributes(link)&FileAttributes.ReparsePoint)!=0)Directory.Delete(link,false);}catch(Exception ex){SafeDiagnostic.Transition("feedback_history","test_cleanup:"+ex.GetType().Name);}
         }
     }
+    static void HistoryUiExceptionAndNullGuards(){
+        bool nullHistoryRejected=false;
+        try{using(new MyFeedbackDialog(null,Report(),false,delegate{})){}}catch(ArgumentNullException){nullHistoryRejected=true;}
+        Check(nullHistoryRejected,"MyFeedbackDialog rejects null service");
+
+        bool nullSupplementRejected=false;
+        try{using(new FeedbackSupplementDialog(null,42,Report(),false)){}}catch(ArgumentNullException){nullSupplementRejected=true;}
+        Check(nullSupplementRejected,"FeedbackSupplementDialog rejects null service");
+
+        using(var ctrl=new Control()){
+            bool nullCtrlSvc=false;try{using(new FeedbackReplyController(null,ctrl,delegate{})){}}catch(ArgumentNullException){nullCtrlSvc=true;}
+            Check(nullCtrlSvc,"FeedbackReplyController rejects null service");
+            var svc=Service(Store(Record()),new Http());
+            bool nullCtrlHost=false;try{using(new FeedbackReplyController(svc,null,delegate{})){}}catch(ArgumentNullException){nullCtrlHost=true;}
+            Check(nullCtrlHost,"FeedbackReplyController rejects null dispatch control");
+            bool nullCtrlCb=false;try{using(new FeedbackReplyController(svc,ctrl,null)){}}catch(ArgumentNullException){nullCtrlCb=true;}
+            Check(nullCtrlCb,"FeedbackReplyController rejects null balloon callback");
+        }
+
+        var route=new TrayBalloonRoute();
+        route.Set(TrayBalloonKind.Update);route.Click(null,null,null);
+        route.Set(TrayBalloonKind.Feedback,42);route.Click(null,null,null);
+        route.Set(TrayBalloonKind.LowBattery);route.Click(null,null,null);
+        Check(true,"TrayBalloonRoute.Click handles null callbacks safely");
+
+        // Null report + throwing adaptationCollector must recover UI from busy state instead of crashing ThreadPool or wedging Submit
+        var rec=Record(77);
+        var store=Store(rec);
+        var http=new Http {Reply=delegate{return Response(201,"{\"number\":77,\"commentId\":\"7701\",\"duplicate\":false}");}};
+        var service=Service(store,http);
+        using(var dialog=new FeedbackSupplementDialog(service,77,null,false,delegate(int b,IList<string> u){throw new InvalidOperationException("collector boom");})) {
+            dialog.Opacity=0;dialog.Show();Application.DoEvents();
+            var desc=Find<TextBox>(dialog,"SupplementDescription");
+            var submitBtn=Find<ThemedButton>(dialog,"SubmitSupplement");
+            var statusLbl=Find<Label>(dialog,"SupplementStatus");
+            desc.Text="这是一条用于测试异常恢复的补充描述";
+            Application.DoEvents();
+            Check(submitBtn.Enabled,"supplement submit button enables for valid text even with null report");
+            submitBtn.PerformClick();
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            while(!submitBtn.Enabled&&clock.ElapsedMilliseconds<5000){Application.DoEvents();Thread.Sleep(10);}
+            Check(submitBtn.Enabled&&statusLbl.Text.Contains("提交失败"),"throwing adaptationCollector resets busy state and re-enables Submit with error message");
+            dialog.Close();
+        }
+        // Null report + normal collector submits cleanly without NRE
+        using(var dialog=new FeedbackSupplementDialog(service,77,null,false,delegate(int b,IList<string> u){return null;})) {
+            dialog.Opacity=0;dialog.Show();Application.DoEvents();
+            var desc=Find<TextBox>(dialog,"SupplementDescription");
+            var submitBtn=Find<ThemedButton>(dialog,"SubmitSupplement");
+            desc.Text="空诊断报告下也能安全提交补充资料";
+            Application.DoEvents();
+            submitBtn.PerformClick();
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            while(submitBtn.Text!="关闭"&&clock.ElapsedMilliseconds<5000){Application.DoEvents();Thread.Sleep(10);}
+            Check(submitBtn.Text=="关闭","FeedbackSupplementDialog handles null report cleanly on submit");
+            dialog.Close();
+        }
+    }
     [STAThread] static int Main(string[] args){
         output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         Run("store changes and no-op read persistence",StoreChanges);
@@ -970,6 +1028,7 @@ static class FeedbackRepliesTests {
         Run("shipped relay direct read and supplement",ShippedReadAndSupplementDirect);
         Run("default jitter RNG thread safety across concurrent callers",DefaultRandomThreadSafety);
         Run("feedback store reparse path protection",ReparsePathProtection);
+        Run("history UI worker exception recovery and null guards",HistoryUiExceptionAndNullGuards);
         Console.WriteLine(checks+" feedback reply checks, "+failures+" failed groups; fake transport only");return failures==0?0:1;
     }
 }
