@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+import math
 import threading
 import time
 from typing import Callable, Dict, Optional, Tuple
@@ -31,6 +32,7 @@ STARTUP_WINDOW_SECONDS = 30.0
 BACKOFF_BASE_SECONDS = 120.0
 BACKOFF_MAX_SECONDS = 300.0
 GONE_RESET_SECONDS = 150.0
+MAX_SLOTS = 256
 
 
 def _utcnow_iso() -> str:
@@ -73,7 +75,25 @@ class ReceiverRateGate:
         self._slots: Dict[str, _GateSlot] = {}
 
     def _now(self, now: Optional[float]) -> float:
-        return float(self._clock()) if now is None else float(now)
+        value = float(self._clock()) if now is None else float(now)
+        return value if math.isfinite(value) else float(time.monotonic())
+
+    def _prune_stale_locked(self, t: float, *, keep_key: Optional[str] = None) -> None:
+        stale = [
+            k for k, s in self._slots.items()
+            if k != keep_key and not s.in_flight and (t - s.seen) > self._gone_reset
+        ]
+        for k in stale:
+            self._slots.pop(k, None)
+        while len(self._slots) >= MAX_SLOTS:
+            evictable = [
+                (s.seen, k) for k, s in self._slots.items()
+                if k != keep_key and not s.in_flight
+            ]
+            if not evictable:
+                break
+            _, oldest_key = min(evictable)
+            self._slots.pop(oldest_key, None)
 
     def should_query(self, key: str, *, now: Optional[float] = None) -> Tuple[bool, Optional[DeviceStatus]]:
         """Check whether `key` may query hardware now.
@@ -83,14 +103,18 @@ class ReceiverRateGate:
         """
         t = self._now(now)
         with self._lock:
-            if self._started is None:
+            if self._started is None or t < self._started:
                 self._started = t
             slot = self._slots.get(key)
             if slot is None:
+                self._prune_stale_locked(t, keep_key=key)
                 wait = self._settle_seconds if (t - self._started) > self._startup_window else 0.0
                 slot = _GateSlot(seen=t, next_at=t + wait)
                 self._slots[key] = slot
-            elif (t - slot.seen) > self._gone_reset:
+            elif not slot.in_flight and t < slot.seen:
+                # Guard against clock rollback: re-anchor deadline so receiver is not locked out.
+                slot.next_at = min(slot.next_at, t)
+            elif not slot.in_flight and (t - slot.seen) > self._gone_reset:
                 # Receiver was unplugged (or poll gap > gone_reset): reset cleanly and query now.
                 slot = _GateSlot(seen=t, next_at=t)
                 self._slots[key] = slot
@@ -123,8 +147,11 @@ class ReceiverRateGate:
         """Record the outcome of one hardware query and return the status to display."""
         t = self._now(now)
         with self._lock:
+            if self._started is None or t < self._started:
+                self._started = t
             slot = self._slots.get(key)
             if slot is None:
+                self._prune_stale_locked(t, keep_key=key)
                 slot = _GateSlot(seen=t, next_at=t)
                 self._slots[key] = slot
             slot.seen = t
@@ -176,7 +203,7 @@ class ReceiverRateGate:
             return cached
         try:
             answer = query_fn()
-        except Exception:
+        except BaseException:
             self.release_in_flight(key)
             raise
         return self.record_result(key, answer, off=off, now=now)

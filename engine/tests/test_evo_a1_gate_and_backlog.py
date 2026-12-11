@@ -173,6 +173,46 @@ class ReceiverRateGateTests(unittest.TestCase):
         self.assertEqual(out[0].level, 88)
         self.assertIsNone(out[1])
 
+    def test_in_flight_slot_not_reset_after_gone_reset_and_base_exception_releases(self):
+        now = [100.0]
+        gate = ReceiverRateGate(clock=lambda: now[0])
+        self.assertEqual(gate.should_query("slow-rx"), (True, None))
+        # Advance past gone_reset (150s) while query is still in_flight: must NOT allow concurrent query!
+        now[0] = 300.0
+        self.assertEqual(gate.should_query("slow-rx"), (False, None))
+        gate.record_result("slow-rx", self._good(77))
+
+        # BaseException in query_fn must still release in_flight
+        now[0] = 500.0
+        gate.should_query("interrupt-rx")  # hot-plug settle starts at t=500
+        now[0] = 515.0
+        with self.assertRaises(KeyboardInterrupt):
+            gate.run("interrupt-rx", lambda: (_ for _ in ()).throw(KeyboardInterrupt()))
+        self.assertEqual(gate.should_query("interrupt-rx"), (True, None))
+        gate.release_in_flight("interrupt-rx")
+
+    def test_clock_rollback_and_stale_slot_pruning_bound_cache(self):
+        now = [1000.0]
+        gate = ReceiverRateGate(clock=lambda: now[0])
+        self.assertEqual(gate.should_query("rx-rb"), (True, None))
+        gate.record_result("rx-rb", self._good(85))
+        # Clock steps backward by 500s: receiver must not stay locked out for 560s
+        now[0] = 500.0
+        self.assertEqual(gate.should_query("rx-rb"), (True, None))
+        gate.record_result("rx-rb", self._good(84))
+
+        # Stale absent slots are pruned on new keys, and cache never exceeds MAX_SLOTS
+        now[0] = 1000.0
+        for i in range(300):
+            key = f"ephemeral-{i}"
+            gate.should_query(key)
+            gate.record_result(key, self._good(50))
+        self.assertLessEqual(len(gate._slots), 256)
+        now[0] = 1500.0
+        gate.should_query("fresh-after-prune")
+        gate.release_in_flight("fresh-after-prune")
+        self.assertEqual(list(gate._slots.keys()), ["fresh-after-prune"])
+
 
 class ProviderRateGateIntegrationTests(unittest.TestCase):
     def test_barracuda_x_second_poll_within_60s_makes_zero_hid_writes(self):
