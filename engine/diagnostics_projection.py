@@ -64,7 +64,6 @@ CHERRY_DIAGNOSTICS = {
     "HID handle close failed": "HID handle close failed",
 }
 LINGBAO_DIAGNOSTICS = {
-    "HID handle close failed": "HID handle close failed",
     "HID backend unavailable": "HID backend unavailable",
     "enumeration failed": "enumeration failed",
     "physical parent unproven; not opened": "physical parent unproven",
@@ -75,6 +74,7 @@ LINGBAO_DIAGNOSTICS = {
     "battery I/O failed": "battery I/O failed",
     "charging placeholder; no new reading": "charging placeholder; no new reading",
     "invalid battery reply; no new reading": "invalid battery reply; no new reading",
+    "HID handle close failed": "HID handle close failed",
 }
 ASUS_OMNI_DIAGNOSTICS = {
     "OMNI identity mismatch; not opened": "OMNI identity mismatch",
@@ -215,9 +215,17 @@ _RAZER_FAILURE_RE = re.compile(
 )
 
 
+_BIDI_OR_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+
+
+def _clean_diag(value):
+    text = str(value).replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    return _BIDI_OR_CONTROL.sub("", text)
+
+
 def reader_health_summary(value):
     """Fit the existing desktop bound; keep full details in diagnostics JSON."""
-    text = str(value)
+    text = _clean_diag(value)
     if len(text) <= READER_HEALTH_LIMIT:
         return text
     failure = re.match(r"(?:(input|output|feature) )?report ([0-9A-F]{2}) (?:length )?unproven;", text)
@@ -237,9 +245,9 @@ def reader_health_summary(value):
                 return summary
     # Retain whole reason clauses, never half a word or report declaration.
     trimmed = text[:-len(": nothing sent")].rstrip() if text.endswith(": nothing sent") else text
-    if trimmed and len(trimmed) <= READER_HEALTH_LIMIT:
+    if trimmed.strip() and len(trimmed) <= READER_HEALTH_LIMIT:
         return trimmed
-    clauses = [c for c in trimmed.split("; ") if c]
+    clauses = [c for c in trimmed.split("; ") if c.strip()]
     for count in range(len(clauses), 0, -1):
         summary = "; ".join(clauses[:count] + (["..."] if count < len(clauses) else []))
         if len(summary) <= READER_HEALTH_LIMIT:
@@ -323,7 +331,7 @@ def filter_provider_diagnostics(name, lines):
         lines = [line for line in lines if isinstance(line, str) and line in ASUS_OMNI_DIAGNOSTICS]
     elif name == "mchose_headset":
         for reason in _MCHOSE_HEADSET_REASONS:
-            if any(line.strip() == reason for line in lines):
+            if any(isinstance(line, str) and line.strip() == reason for line in lines):
                 return [reason]
         return []
     return lines if len(lines) <= 16 else lines[:6] + lines[-10:]
@@ -398,16 +406,27 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
                 health_entry["diagnosticSummary"] = eweadn_x23_diagnostic_summary(diagnostics[0])
         elif name == "lingbao":
             diagnostics = [line for line in diagnostics if isinstance(line, str) and line in LINGBAO_DIAGNOSTICS]
-            for reason, summary in LINGBAO_DIAGNOSTICS.items():
-                if reason in diagnostics:
-                    health_entry["diagnosticSummary"] = summary
-                    break
+            if not measured:
+                for reason, summary in LINGBAO_DIAGNOSTICS.items():
+                    if reason in diagnostics:
+                        health_entry["diagnosticSummary"] = summary
+                        break
+            elif "HID handle close failed" in diagnostics:
+                health_entry["diagnosticSummary"] = LINGBAO_DIAGNOSTICS["HID handle close failed"]
         elif name == "asus_omni":
             diagnostics = [line for line in diagnostics if isinstance(line, str) and line in ASUS_OMNI_DIAGNOSTICS]
             if diagnostics and not measured:
                 health_entry["diagnosticSummary"] = ASUS_OMNI_DIAGNOSTICS[diagnostics[0]]
+        elif name == "mchose_headset":
+            diagnostics = filter_provider_diagnostics("mchose_headset", diagnostics)
+            if diagnostics and not measured:
+                health_entry["diagnosticSummary"] = diagnostics[0]
 
-        health_entry["diagnostics"] = [str(line)[:READER_DIAGNOSTIC_LIMIT] for line in diagnostics[-16:]]
+        health_entry["diagnostics"] = [
+            _clean_diag(line)[:READER_DIAGNOSTIC_LIMIT]
+            for line in diagnostics[-16:]
+            if isinstance(line, str)
+        ]
 
         if name == "mchose":
             if not measured:
@@ -449,17 +468,21 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
             if summary:
                 health_entry["diagnosticSummary"] = summary
         elif name == "pulsar":
-            for line in reversed(diagnostics):
-                if line != "valid battery reply":
-                    health_entry["diagnosticSummary"] = reader_health_summary(line)
-                    break
-        elif name == "mchose_headset" and not measured:
-            for reason in _MCHOSE_HEADSET_REASONS:
-                if reason in diagnostics:
-                    health_entry["diagnosticSummary"] = reason
-                    break
+            has_fresh = any(
+                getattr(s, "online", False) and not getattr(s, "cached", False) and getattr(s, "level", None) is not None
+                for s in (statuses or ())
+            )
+            if not (measured and (has_fresh or not statuses)):
+                for line in reversed(diagnostics):
+                    if isinstance(line, str) and line != "valid battery reply":
+                        summary = reader_health_summary(line)
+                        if summary:
+                            health_entry["diagnosticSummary"] = summary
+                            break
         elif name in FIXED_FIRST_DIAGNOSTIC_PROVIDERS and not measured and diagnostics:
-            health_entry["diagnosticSummary"] = reader_health_summary(diagnostics[0])
+            first = next((line for line in diagnostics if isinstance(line, str) and _clean_diag(line)), None)
+            if first is not None:
+                health_entry["diagnosticSummary"] = reader_health_summary(first)
         elif name == "mchose_by_keyboard" and not measured:
             for messages, summary in _MCHOSE_BY_RULES:
                 if any(line == message or line.startswith(message + ";")

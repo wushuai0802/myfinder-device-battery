@@ -94,6 +94,58 @@ class ProviderConsistencyTests(unittest.TestCase):
         finally:
             proc.close()
 
+    def test_diagnostics_projection_type_measured_priority_and_bidi_guards(self):
+        # mchose_headset handles non-string items and filters untrusted lines consistently
+        reason = "官方驱动确认该型号（BLK P1）不支持电量读取"
+        filtered = diagnostics_projection.filter_provider_diagnostics(
+            "mchose_headset", [None, 123, "untrusted line", f"  {reason}  "]
+        )
+        self.assertEqual(filtered, [reason])
+        mh_entry = {}
+        diagnostics_projection.apply_reader_diagnostics(
+            mh_entry, "mchose_headset", False, [None, "untrusted", f" {reason} "], []
+        )
+        self.assertEqual(mh_entry["diagnostics"], [reason])
+        self.assertEqual(mh_entry.get("diagnosticSummary"), reason)
+
+        # lingbao does not let close failure mask primary battery I/O error and respects measured=True
+        lb_fail = {}
+        diagnostics_projection.apply_reader_diagnostics(
+            lb_fail, "lingbao", False, ["HID handle close failed", "battery I/O failed"], []
+        )
+        self.assertEqual(lb_fail.get("diagnosticSummary"), "battery I/O failed")
+        lb_ok = {}
+        diagnostics_projection.apply_reader_diagnostics(
+            lb_ok, "lingbao", True, ["battery I/O failed"], []
+        )
+        self.assertNotIn("diagnosticSummary", lb_ok)
+        lb_close = {}
+        diagnostics_projection.apply_reader_diagnostics(
+            lb_close, "lingbao", True, ["HID handle close failed"], []
+        )
+        self.assertEqual(lb_close.get("diagnosticSummary"), "HID handle close failed")
+
+        # pulsar ignores None/non-str items, strips Bidi/controls, and respects measured=True
+        p_fail = {}
+        diagnostics_projection.apply_reader_diagnostics(
+            p_fail, "pulsar", False, ["read\u202e failed\x07\x85", None, 42, "valid battery reply"], []
+        )
+        self.assertEqual(p_fail.get("diagnosticSummary"), "read failed")
+        self.assertNotIn("\u202e", p_fail["diagnostics"][0])
+        self.assertEqual(len(p_fail["diagnostics"]), 2)
+        p_ok = {}
+        diagnostics_projection.apply_reader_diagnostics(
+            p_ok, "pulsar", True, ["transient error", "valid battery reply"], []
+        )
+        self.assertNotIn("diagnosticSummary", p_ok)
+
+        # FIXED_FIRST_DIAGNOSTIC_PROVIDERS skips non-string items and strips Bidi/controls
+        ff = {}
+        diagnostics_projection.apply_reader_diagnostics(
+            ff, "rapoo", False, [None, "\x00", "no reply\u2066\x90"], []
+        )
+        self.assertEqual(ff.get("diagnosticSummary"), "no reply")
+
 
 if __name__ == "__main__":
     unittest.main()
