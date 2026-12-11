@@ -81,7 +81,7 @@ TABLES = {
     "aula_mouse": ("PIDS",), "aula_keyboard": ("PIDS",), "aula_f87v2c": ("PIDS",),
     "lingbao": ("PIDS",),
     "vgn_beiying": ("PIDS",),
-    "vgn_v4_keyboard": ("PIDS",),
+    "vgn_v4_keyboard": ("PIDS", "ATK_PIDS"),
     "rapoo": ("PIDS",),
     "rapoo_mt560": ("PIDS",),
     "rapoo_vt9": ("PIDS",),
@@ -253,8 +253,10 @@ def build_index(root=None, *, engine_root=None):
             for table in TABLES.get(module, ()):
                 if module == "pulsar" and table == "NANO_PIDS" and table not in source.values:
                     continue  # Older external snapshots predate the BITMOUSE reader.
+                if module == "vgn_v4_keyboard" and table == "ATK_PIDS" and table not in source.values:
+                    continue  # Older external snapshots predate 20B ATK BYKB entries.
                 # Each table has an explicit VID relation, not a cross product.
-                if module in ("astro", "mchose_headset", "mchose_by_keyboard", "vgn_beiying", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se", "logitech_f2", "edifier_audio", "atk_axe_gamepad"):
+                if module in ("astro", "mchose_headset", "mchose_by_keyboard", "vgn_beiying", "vgn_v4_keyboard", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se", "logitech_f2", "edifier_audio", "atk_axe_gamepad"):
                     for key, value in source.table(table):
                         identity = source.literal(key)
                         # Older snapshots used one VID and integer PID keys.

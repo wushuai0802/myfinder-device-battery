@@ -61,7 +61,18 @@ RESP_CHARGING = 0x0C
 
 PACKET_LEN = 62
 READ_LEN = 64
-READ_ATTEMPTS = 6
+READ_ATTEMPTS = 16
+MAX_EMPTY_READS = 4
+DRAIN_MAX_READS = 16
+BATTERY_RETRY_ATTEMPTS = 2
+TRANSIENT_MISS_GRACE = 1
+_MISS_SEVERITY = {
+    "no_reply": 0,
+    "open_failed": 1,
+    "write_failed": 2,
+    "invalid_reply": 3,
+    "explicit_offline": 4,
+}
 READ_TIMEOUT_MS = 200
 WRITE_PAUSE = 0.1                  # the reference waits between request and read
 
@@ -123,11 +134,23 @@ def parse_charging(r) -> Optional[bool]:
     return None                           # the reference's error value: no claim either way
 
 
+def _cache_id(info: dict) -> str:
+    phys = info.get("physical_id")
+    if isinstance(phys, str) and phys:
+        return phys
+    path = info.get("path")
+    if isinstance(path, (bytes, bytearray)):
+        return bytes(path).hex()
+    return str(path or "")
+
+
 class HyperXCloud3Provider(Provider):
     name = "hyperx_cloud3"
 
     def __init__(self):
         self._diag: List[str] = []
+        self._last: Dict[Tuple[int, str], Tuple[int, bool, Optional[bool], str, str]] = {}
+        self._misses: Dict[Tuple[int, str], int] = {}
 
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         """The battery collection by usage page/usage. Without it nothing is written: the
@@ -174,37 +197,75 @@ class HyperXCloud3Provider(Provider):
             self._diag.append(f"  feature report: {e2}")
             return False
 
-    def _query(self, path: bytes, cmd: int, expected: tuple) -> Optional[List[int]]:
-        """Send one command and return the first reply carrying the echo or response id."""
+    def _drain(self, dev) -> bool:
+        if not hasattr(getattr(dev, "_inner", dev), "set_nonblocking"):
+            return True
+        restore_ok = True
+        try:
+            enabled = dev.set_nonblocking(True)
+            if type(enabled) is int and enabled < 0:
+                self._diag.append(f"  drain skipped: set_nonblocking failed ({enabled})")
+                return True
+            for _ in range(DRAIN_MAX_READS):
+                if not dev.read(READ_LEN):
+                    break
+        except (OSError, ValueError) as e:
+            self._diag.append(f"  drain skipped: {e}")
+        finally:
+            try:
+                restored = dev.set_nonblocking(False)
+                if type(restored) is int and restored < 0:
+                    self._diag.append(f"  restore blocking skipped: {restored}")
+                    restore_ok = False
+            except (OSError, ValueError) as e:
+                self._diag.append(f"  restore blocking skipped: {e}")
+                restore_ok = False
+        return restore_ok
+
+    def _query_ex(self, path: bytes, cmd: int, expected: tuple) -> Tuple[Optional[List[int]], str]:
+        """Send one command and return `(reply, outcome)`."""
         dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
         except (OSError, IOError) as e:
             self._diag.append(f"  open: {e}")
-            return None
+            return None, "open_failed"
         try:
+            if not self._drain(dev):
+                return None, "write_failed"
             if not self._write(dev, make_request(cmd)):
-                return None
+                return None, "write_failed"
             time.sleep(WRITE_PAUSE)
+            empty_reads = 0
             for _ in range(READ_ATTEMPTS):
                 r = list(dev.read(READ_LEN, READ_TIMEOUT_MS) or [])
                 if not r:
+                    empty_reads += 1
+                    if empty_reads >= MAX_EMPTY_READS:
+                        break
                     continue
                 if r[0] == REPORT_ID and len(r) > 1 and r[1] in expected:
                     self._diag.append(f"  cmd {cmd:02x} reply: {hexdump(r, 8)}")
-                    return r
+                    if cmd == CMD_BATTERY and len(r) > 3 and r[2] == 0 and r[3] == 0:
+                        return r, "explicit_offline"
+                    return r, "ok"
                 self._diag.append(f"  cmd {cmd:02x} ignored: {hexdump(r, 8)}")
             self._diag.append(f"  cmd {cmd:02x}: no reply carrying "
                               f"{'/'.join(f'{e:02x}' for e in expected)}")
-            return None
+            return None, "no_reply"
         except (OSError, IOError, ValueError) as e:
             self._diag.append(f"  cmd {cmd:02x} error: {e}")
-            return None
+            return None, "write_failed"
         finally:
             try:
                 dev.close()
             except (OSError, ValueError):
                 pass
+
+    def _query(self, path: bytes, cmd: int, expected: tuple) -> Optional[List[int]]:
+        """Send one command and return the first reply carrying the echo or response id."""
+        reply, _ = self._query_ex(path, cmd, expected)
+        return reply
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -215,7 +276,9 @@ class HyperXCloud3Provider(Provider):
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(hyperx cloud iii): %s", e)
             return []
-        found: Dict[int, Tuple[int, bool, str]] = {}     # canonical pid -> (level, charging, name)
+        found: Dict[int, Tuple[int, bool, Optional[bool], str, str, str]] = {}
+        present_keys = set()
+        miss_by_canon: Dict[int, List[Tuple[str, str, str, str]]] = {}
         seen = set()
         for pid in PIDS:
             mine = [d for d in infos if d["product_id"] == pid and d["path"] not in seen]
@@ -226,27 +289,81 @@ class HyperXCloud3Provider(Provider):
                 continue
             seen.add(d["path"])
             name = PIDS[pid]
+            canon = CANONICAL.get(pid, pid)
+            phys = d.get("physical_id") or ""
+            cid = _cache_id(d)
+            present_keys.add((canon, cid))
             self._diag.append(f"[HyperX] pid={pid:04x} '{name}' "
                               f"iface={d.get('interface_number')} "
                               f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
-            level = parse_battery(self._query(d["path"], CMD_BATTERY,
-                                             (CMD_BATTERY, RESP_BATTERY)))
+            raw_battery = None
+            outcome = "no_reply"
+            for attempt in range(BATTERY_RETRY_ATTEMPTS):
+                raw_battery, outcome = self._query_ex(
+                    d["path"], CMD_BATTERY, (CMD_BATTERY, RESP_BATTERY)
+                )
+                if outcome != "no_reply" or attempt + 1 >= BATTERY_RETRY_ATTEMPTS:
+                    break
+            level = parse_battery(raw_battery)
             if level is None:
+                final_outcome = outcome if outcome != "ok" else "invalid_reply"
+                miss_by_canon.setdefault(canon, []).append((final_outcome, name, phys, cid))
                 continue
-            charging = parse_charging(self._query(d["path"], CMD_CHARGING,
-                                                 (CMD_CHARGING, RESP_CHARGING)))
-            canon = CANONICAL.get(pid, pid)
+            raw_charging, _ = self._query_ex(
+                d["path"], CMD_CHARGING, (CMD_CHARGING, RESP_CHARGING)
+            )
+            charging = parse_charging(raw_charging)
+            chg_known = charging is not None
             prev = found.get(canon)
             if prev is None:
-                found[canon] = (level, bool(charging), name)
+                found[canon] = (level, bool(charging), chg_known, name, phys, cid)
             else:
                 if charging and not prev[1]:
-                    found[canon] = (level, bool(charging), name)
+                    found[canon] = (level, bool(charging), chg_known, name, phys, cid)
                 self._diag.append("  two connection ids answered; one icon")
+        for key in list(self._last):
+            if key not in present_keys:
+                self._last.pop(key, None)
+                self._misses.pop(key, None)
         out = []
-        for canon, (level, charging, name) in found.items():
-            out.append(DeviceStatus(f"hyperx:{canon:04x}", name, level, charging, True,
-                                    "hyperx", kind="headset"))
+        for canon, (level, charging, chg_known, name, phys, cid) in found.items():
+            key = (canon, cid)
+            self._last[key] = (level, charging, chg_known, name, phys)
+            self._misses.pop(key, None)
+            out.append(DeviceStatus(
+                f"hyperx:{canon:04x}", name, level, charging, True,
+                "hyperx", kind="headset", physical_id=phys,
+                connection_known=True, charging_known=chg_known,
+            ))
+        for canon, entries in miss_by_canon.items():
+            if canon in found:
+                for _outcome, _name, _phys, cid in entries:
+                    self._misses.pop((canon, cid), None)
+                continue
+            worst = max(_MISS_SEVERITY.get(o, 0) for o, _n, _p, _c in entries)
+            kept = False
+            if worst == 0:
+                for _outcome, name, phys, cid in entries:
+                    key = (canon, cid)
+                    if key in self._last and self._misses.get(key, 0) < TRANSIENT_MISS_GRACE:
+                        misses = self._misses.get(key, 0) + 1
+                        self._misses[key] = misses
+                        last_level, last_chg, last_chg_known, last_name, last_phys = self._last[key]
+                        self._diag.append(
+                            f"  transient no reply ({misses}/{TRANSIENT_MISS_GRACE}); "
+                            f"keeping {last_level}% cached online"
+                        )
+                        out.append(DeviceStatus(
+                            f"hyperx:{canon:04x}", last_name or name, last_level, last_chg, True,
+                            "hyperx", kind="headset", cached=True, physical_id=phys or last_phys,
+                            connection_known=False, charging_known=last_chg_known,
+                        ))
+                        kept = True
+                        break
+            if not kept:
+                for _outcome, _name, _phys, cid in entries:
+                    self._last.pop((canon, cid), None)
+                    self._misses.pop((canon, cid), None)
         return out
 
     def diagnostics(self) -> List[str]:

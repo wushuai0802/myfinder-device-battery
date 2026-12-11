@@ -182,7 +182,7 @@ PROVIDER_VIDS = {
     "hyperx_stinger_core": (0x03F0, 0x0951),
     "lingbao": (0x088D,),
     "vgn_beiying": (0x258A, 0x391D),
-    "vgn_v4_keyboard": (0x391D,),
+    "vgn_v4_keyboard": (0x391D, 0x373B),
     "vgn_dragonfly3": (0x391D,), "vgn_ry_ms": (0x391D,), "vgn_kc2": (0x391D,), "ninjutso_legacy": (0x1915,),
     "ajazz_aj179_nlp": (0x7768,),
     "ajazz_ak980": (0x0C45,),
@@ -378,6 +378,7 @@ CHARGING_TWINS = {
     (0x3537, 0x10B7): (0x3537, 0x10B9),   # GameSir G7 Pro: cable / 2.4G dongle (#2248)
     (0x3537, 0x10C5): (0x3537, 0x10C6),   # GameSir G7 Pro 8K: cable / 2.4G dongle (#2248)
     (0x3837, 0x402A): (0x3837, 0x1016),   # MCHOSE V7: cable / shared 1K receiver (#2250, name-guarded)
+    (0x0B05, 0x1B82): (0x0B05, 0x1B84),   # ROG Pelta: USB-C cable / 2.4G dongle (#2619)
 }
 
 # Pairs whose receiver PID is shared across multiple models must also match exact card names.
@@ -1306,13 +1307,13 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
                                    and d.get("product_string") in allowed})
-    if name in ("sony_gamepad", "atk_axe_gamepad"):
+    if name in ("sony_gamepad", "atk_axe_gamepad", "vgn_v4_keyboard"):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if module.matches_collection(d)})
     if name in ("moondrop", "valkyrie", "asus_omni", "sony_inzone", "ikf_headset", "pmo_keyboard", "darkrim_headset", "barracuda_x", "asus_headset",
                 "eweadn_x23", "eweadn_x98_8k", "mchose_g3v2", "asus_azoth", "rainyrt",
                 "inphic", "xiaomi_mouse", "lunafury", "rapoo_vt9", "hyperx_flight_s", "hecate_g5max", "langtu_m8led",
-                "cherry_mw5500", "vgn_kc2", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial",
+                "cherry_mw5500", "vgn_kc2", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial",
                 "vaxee", "nuphy_io", "atk_holtek", "nintendo_switch",
                 "dareu_hs", "dareu_headset", "eightbitdo",
                 "aula_sc580se", "bigbigwon", "gamesir", "zowie", "hyperx_flight2", "sony_inzone_h9", "atk_nearlink", "razer_kraken_v3pro"):

@@ -54,6 +54,9 @@ VK99_NAME = "瓦尔基里 VK99 Pro"
 # VALKYRIE VK 75 (05AC:024F, #2136): identical MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix layout.
 VK75_PRODUCT = "VK 75 Wireless Receiver"
 VK75_NAME = "瓦尔基里 VK75"
+# VALKYRIE VK-87 / VK-87 Loki (05AC:024F, #2717): identical MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix layout.
+VK87_PRODUCT = "VK-87 Wireless Receiver"
+VK87_NAME = "瓦尔基里 VK-87"
 # LANGTU LT95 Pro (05AC:024F, #2026): identical MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix layout.
 LT95PRO_PRODUCT = "LT95PRO-2.4G"
 LT95PRO_NAME = "狼途 LT95 Pro"
@@ -69,10 +72,11 @@ T88_NAME = "狼途 T88"
 FNB98_PRODUCT = "KB98 Dongle"
 FNB98_NAME = "狼蛛 F-NB98"
 SONIX_AA1018_FALLBACK_PRODUCTS = frozenset({
-    *GANSS_PRODUCTS, LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, VK75_PRODUCT, T88_PRODUCT, FNB98_PRODUCT,
+    *GANSS_PRODUCTS, LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, VK75_PRODUCT, VK87_PRODUCT,
+    T88_PRODUCT, FNB98_PRODUCT,
 })
 F108_PRODUCTS = (
-    F108_PRODUCT, F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT,
+    F108_PRODUCT, F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT, VK87_PRODUCT,
     LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, *GANSS_PRODUCTS,
 )
 F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
@@ -143,6 +147,8 @@ class AulaF108ProProvider(BatteryHidProvider):
             return VK99_NAME
         if product == VK75_PRODUCT:
             return VK75_NAME
+        if product == VK87_PRODUCT:
+            return VK87_NAME
         if product == LT95PRO_PRODUCT:
             return LT95PRO_NAME
         if product == LT75PRO_PRODUCT:
@@ -162,7 +168,7 @@ class AulaF108ProProvider(BatteryHidProvider):
             and (i.get("usage_page"), i.get("usage")) == self.collection
         ]
         allowed_mi3 = (
-            F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT,
+            F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT, VK87_PRODUCT,
             LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, *GANSS_PRODUCTS,
         )
         if any(i.get("product_string") in allowed_mi3 for i in vendor_cols):

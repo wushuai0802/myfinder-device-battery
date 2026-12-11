@@ -34,6 +34,7 @@ from .base import DeviceStatus, Provider
 VID = 0x0B05
 PIDS = {
     0x1AFA: "ROG Delta II",
+    0x1B82: "ROG Pelta",
     0x1B84: "ROG Pelta",
     0x1D41: "ROG Delta II KJP",
     0x1AD3: "ROG Cetra SpeedNova",
@@ -161,6 +162,9 @@ class AsusHeadsetProvider(Provider):
             if tuple(raw[1:3]) == (0xFF, 0xAA):
                 self._diag.append("DELTA II device error FF AA")
                 return None
+            if len(raw) >= 7 and tuple(raw[5:7]) == (0xFF, 0xAA):
+                self._diag.append("DELTA II device error FF AA")
+                return None
             if raw[2] != key:
                 continue                       # another GearLink report, e.g. 12 09
             return list(raw)
@@ -168,7 +172,34 @@ class AsusHeadsetProvider(Provider):
                           + " echo within read limit")
         return None
 
+    def _drain(self, dev, length):
+        if not hasattr(getattr(dev, "_inner", dev), "set_nonblocking"):
+            return True
+        restore_ok = True
+        try:
+            enabled = dev.set_nonblocking(True)
+            if type(enabled) is int and enabled < 0:
+                self._diag.append(f"DELTA II drain skipped: set_nonblocking failed ({enabled})")
+                return True
+            for _ in range(MAX_READS):
+                if not dev.read(length):
+                    break
+        except (OSError, ValueError) as e:
+            self._diag.append(f"DELTA II drain skipped: {e}")
+        finally:
+            try:
+                restored = dev.set_nonblocking(False)
+                if type(restored) is int and restored < 0:
+                    self._diag.append(f"DELTA II restore blocking skipped: {restored}")
+                    restore_ok = False
+            except (OSError, ValueError) as e:
+                self._diag.append(f"DELTA II restore blocking skipped: {e}")
+                restore_ok = False
+        return restore_ok
+
     def _ask(self, dev, info, key, deadline):
+        if not self._drain(dev, info["input_report_length"]):
+            return None
         length = info["output_report_length"]
         request = make_request(key, length)
         try:

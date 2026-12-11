@@ -85,13 +85,13 @@
     },
     {
       "provider": "aula_keyboard",
-      "name": "狼蛛 AULA F87ProV2 / MINI 60 HE PRO / F99 MAX / F108 Pro / F-NB98 / 瓦尔基里 VK99 Pro & VK75 / 狼途 LT95 Pro & LT75 Pro & T88 / 高斯 GANSS GS3104T-PRO & GS3108T-PRO / 05AC:024F 通用 2.4G 键盘接收器",
+      "name": "狼蛛 AULA F87ProV2 / MINI 60 HE PRO / F99 MAX / F108 Pro / F-NB98 / 瓦尔基里 VK99 Pro & VK75 & VK-87 / 狼途 LT95 Pro & LT75 Pro & T88 / 高斯 GANSS GS3104T-PRO & GS3108T-PRO / 05AC:024F 通用 2.4G 键盘接收器",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/aula_keyboard.py",
-      "matchScope": "F87ProV2 与 MINI 60 HE PRO：仅0C45:FEFE / FF60:0061，精确产品名AULA F87ProV2D Dongle或MINI 60 HE PRO Dongle（忽略大小写以兼容MINI 60 HE Pro Dongle；与前行者X87的2.4G Dongle严格互斥）、先筛接口3排除同级MI_04 65字节集合、无编号报告33字节，读取AA 10 18 00状态页；MINI 60 HE PRO（PR #901，贡献者实机76%）仅单发一次0x10、不发0xA0双栈探测，且0%全零休眠帧不输出电量，充电未知。F99 MAX：仅05AC:024F / FF60:0061，产品名F99 MAX Dongle、唯一物理父设备、先筛接口3排除同级MI_04 65字节集合、输入输出report 0均为33字节；仅先后发送两包32字节GET_DEVICE_INFO，回复须完整，第二包回显结束标志/地址，首包自报固件0C45:800A后才取payload[17]电量与payload[18] chargeStatus；电量仅1..100，错误帧、全零、错误回显、未知身份、短帧、静默、重复集合或未证明报告均拒绝；不复用F87读取器，不发送危险命令；F99充电语义未作跨状态硬件验证。F108 Pro / GANSS GS3104T-PRO & GS3108T-PRO / 05AC:024F 通用接收器：使用 05AC:024F 与 FF60:0061，产品名须精确为 F108Pro Dongle 或 MI_03 的 2.4G Dongle / GS3104T-PRO 2.4G / GS3108T-PRO 2.4G（PR #1146 贡献者实测 100%；GANSS 官方 GS3104T-PRO 20250722 驱动静态反汇编 #1270/#1776 证实同款 MI_03 33B 20 01 只读帧与 reply[3] 1..100% 电量，排除 MI_04 65 字节集合），报告 0 双向 33 字节，回复校验和正确时显示 1–100%（C 级待本项目实机验证）",
+      "matchScope": "F87ProV2 与 MINI 60 HE PRO：仅0C45:FEFE / FF60:0061，精确产品名AULA F87ProV2D Dongle或MINI 60 HE PRO Dongle（忽略大小写以兼容MINI 60 HE Pro Dongle；与前行者X87的2.4G Dongle严格互斥）、先筛接口3排除同级MI_04 65字节集合、无编号报告33字节，读取AA 10 18 00状态页；MINI 60 HE PRO（PR #901，贡献者实机76%）仅单发一次0x10、不发0xA0双栈探测，且0%全零休眠帧不输出电量，充电未知。F99 MAX：仅05AC:024F / FF60:0061，产品名F99 MAX Dongle、唯一物理父设备、先筛接口3排除同级MI_04 65字节集合、输入输出report 0均为33字节；仅先后发送两包32字节GET_DEVICE_INFO，回复须完整，第二包回显结束标志/地址，首包自报固件0C45:800A后才取payload[17]电量与payload[18] chargeStatus；电量仅1..100，错误帧、全零、错误回显、未知身份、短帧、静默、重复集合或未证明报告均拒绝；不复用F87读取器，不发送危险命令；F99充电语义未作跨状态硬件验证。F108 Pro / GANSS GS3104T-PRO & GS3108T-PRO / 瓦尔基里 VK99 Pro & VK75 & VK-87（含 VK-87 Wireless Receiver #2717）/ 05AC:024F 通用接收器：使用 05AC:024F 与 FF60:0061，产品名须精确为 F108Pro Dongle 或 MI_03 的白名单产品名，排除 MI_04 65 字节集合，报告 0 双向 33 字节，发送 20 01（部分型号含 AA 10 18 00 只读回退），回复校验和正确时显示 1–100%（C 级待本项目实机验证）",
       "reference": "engine/upstream-protocols.md#aula-f99-max-05ac024f-24-ghz-receiver"
     },
     {
@@ -140,13 +140,13 @@
     },
     {
       "provider": "vgn_v4_keyboard",
-      "name": "VGN V98Pro V4 / TIMI（2.4G / 有线）",
+      "name": "VGN V98Pro V4 / TIMI / ATK RS8 Neo（2.4G / 有线）",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/vgn_v4_keyboard.py",
-      "matchScope": "仅391D:2A03（#530/#447/#567/#949 V98Pro V4 8K 2.4G，#1333 贡献者实机验证 96%）、2A04（#702/#1306）、2A0A（TIMI 2.4G）及有线200B/200C/201C，须解析匹配VID/PID的原生pnp:usb父设备与唯一FF60:0061集合，且运行时描述符证明同一非零编号Output/Input报告均恰为64字节（如实机Report ID 0x09，符合#530 USBPcap与官方VGN HUB vendor-bytech SDK）；有线直发64字节只读getBatteryStatus（cmd 0x87、尾字节CRC=(255-(rid+sum(body[:62]))%256)&0xFF），2.4G 8K接收器（2A03/2A04/2A0A）优先探测64字节直连回包（400ms有界等待、写失败或0%休眠回包立即收口），无直连回包或收到0x66帧时排空后回退至官方Wireless8K 0x66传输层分5帧（14B/帧+3bit syncFlag+累加校验和+双向ACK）重组回包，过滤0xFE/0x98/0x94气泡与回显后取body[6]为1..100%电量、body[7]高4位为充电态（待实机验证暂标充电未知）",
+      "matchScope": "仅391D:2A03（#530/#447/#567/#949 V98Pro V4 8K 2.4G，#1333 贡献者实机验证 96%）、2A04（#702/#1306）、2A0A（TIMI 2.4G）、有线200B/200C/201C 以及 ATK RS8 Neo（373B:1255，FF60:0061 20B Report ID 0x09 Wireless8K 0x66 分帧，#2667/#2668，C 级待实机验证）；须解析匹配VID/PID的原生pnp:usb父设备与唯一FF60:0061集合，且运行时描述符证明同一非零编号Output/Input报告均恰为对应长度（391D 为 64B，373B:1255 为 20B）；有线直发64字节只读getBatteryStatus（cmd 0x87），391D 8K 接收器先探直连64B再回退0x66分5帧（14B/帧+3bit syncFlag+累加校验和+双向ACK），373B:1255（20B）直接走 20B Wireless8K 0x66 分帧（不发64B直探），过滤气泡与回显后取body[6]为1..100%电量、body[7]高4位为充电态（待实机验证暂标充电未知）",
       "reference": "engine/upstream-protocols.md#keyboard-receiver-fixes-ajazz-ak980-pro-33b-vgn-v98pro-v4-64b-vendor-bytech-aula-mi_03--mini-60-he-pro"
     },
     {
@@ -842,13 +842,13 @@
     },
     {
       "provider": "asus_headset",
-      "name": "ROG Delta II（棱镜 2）/ ROG Pelta / Cetra SpeedNova（2.4G）",
+      "name": "ROG Delta II（棱镜 2）/ ROG Pelta / Cetra SpeedNova（2.4G / 有线）",
       "kinds": [
         "headset"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/asus_headset.py",
-      "matchScope": "仅 0B05:1AFA（Delta II 2.4G）、0B05:1D41（Delta II KJP）、0B05:1B84（ROG Pelta 2.4G）与 0B05:1AD3（Cetra SpeedNova）的 FF00:0001 唯一集合，要求匹配 USB 父设备并逐方向证明 CC 报告长度；只发 12 07（电量）与 12 08（充电）两条只读查询，休眠/0xFE 离线无新读数。待本版实机确认",
+      "matchScope": "仅 0B05:1AFA（Delta II 2.4G）、0B05:1D41（Delta II KJP）、0B05:1B84（ROG Pelta 2.4G）、0B05:1B82（ROG Pelta USB-C 有线，#2619，同步 CHARGING_TWINS 折叠至 1B84）与 0B05:1AD3（Cetra SpeedNova）的 FF00:0001 唯一集合，要求匹配 USB 父设备并逐方向证明 CC 报告长度；只发 12 07（电量）与 12 08（充电）两条只读查询，休眠/0xFE 离线无新读数。待本版实机确认",
       "reference": "engine/upstream-protocols.md#rog-delta-ii-24g"
     },
     {
@@ -1101,7 +1101,7 @@
       "verificationLevel": "C",
       "source": "engine/providers/families.py",
       "reference": "docs/design/architecture-v2.md",
-      "matchScope": "仅 engine/families/builtin 中逐项列出的 VID/PID（有产品名的须产品名一致，有接口号的须接口一致），且候选厂商集合在同一物理设备上唯一、按 Windows 报告能力证明了规格书声明的报告 ID 与长度后才发送；只发送规格书中的只读请求（可带只读前置在线查询），按字节、校验和与布局规则校验回复。方案族：XIBERIA（BrimDeck→Voltide→XIBERIA HUB；含 T7 F008、K03S F016、K03S/K02S PRO/S21 36F9:C001［#1226/#2035/#2072/#2284，走 FF90 唯一集合 55 65 01 布局，0x02 放电/0x04 满电/0x1A 离线］、K03S/K02BS/K01S 10D6:4801（含 #2557）、S21GS 36F9:F039 与 K03S 36F9:C009（#2053/#2074/#2282/#2363 Actions 同构 FF90 0x55/64）、K06S F002 与 T10 F001）、Lofree Flow Lite84（BrimDeck→HaloBattery，05AC:024F 仅产品名 2.4G Wireless Receiver、接口1、FF02 报告08/17）、EWEADN beiyin 接收器（BrimDeck→vigil-watt）、容源接收器 F7 状态查询（BrimDeck→HaloBattery/mousedock/vigil-watt/YesCharge；含瓦尔基里 VK 87 Max V2 374A:A272 #2554）、西伯利亚 T10、机械师 L7 Air 1K（320F:226F）、雷蛇 BlackShark V3 / V3 Pro / V3 Pro PS / V3 Pro Xbox（1532:0576 / 0577 / 0579 / 057A / 101B #1892 / 0A55）、达尔优 2.4G 鼠标接收器（260D:1156 / 1175 / 1261 #1858）、EPOS H3PRO Hybrid（1395:0303 无线接收器与 1395:0101 有线，#1390，源自 HeadsetControl）、AKKO 灵动 V9 MAX / Wobkey FF1C 鼠标（38EE:0024 #1479 与 38EE:000F）、CHERRY XTRFY K63W Pro（046A:0144）与 CHERRY MX 3.0S Wireless（046A:00EA #1111 / 046A:00E3）、CHERRY XTRFY M50 Wireless（046A:01D3 #2085，FFA0:0002 64B Output A0 02 / Input A1 02，源自 ferloom/Wireless-Device-Battery-Monitor cherry_m50.rs）、容源 2.4G 鼠标新增 EWEADN GS01（3151:5031 #2081/#2280，new-hub.eweadn.cn + ferloom rongyuan.rs）、野蛮部落 SAVAGE SG5/SG6/SG7 Pro / SG5 Ultra Dock（38C4:C795/C746/C747/C748/C750 #1388，ESAPI.dll 静态反汇编 FF02:0001 65B Output 00 8B .. 74）、狼蛛 38A6 无线耳机系列（A7Pro 0001 / G7Pro V2 & A7Max 001A / G7 V2 0025 / G7Max 0027 / G7L 0029，AULA_Driver_v0.9.45 静态反汇编 + ferloom headsets_55.rs FF90:0001 55 65 01）、狼蛛 AULA X5（38A6:28F9，ferloom aula_x5.rs FFA8:0002 0B D0/0B 81）、狼蛛 AULA G9（38A6:0021/0030 #1818/#2257/#2258，用户实机验证，#2368 80% 与官方一致；AULA_Driver_v0.9.45 静态反汇编 FFAB:0000 纯被动零发送监听周期推送 AB 47 4D 86，绝不发送音效写入命令 06 且不误报充电）、阿斯盾 AUSDOM G04 Pro（363C:FF9B，用户实机验证，#2367 92% 与官方一致）、黑爵 AJAZZ AK992（320F:50C3 #2100，FF1C:0092 Report 04）、Royal Kludge MG6 Pro（2E3C:00A5/00A6/00E5/00E6，ferloom royal_kludge.rs）、达摩鲨 Darmoshark M3 PRO（1915:0725/0734/072D，ferloom darmoshark_m3pro.rs）、以及 Sony PULSE 3D / Gold / Platinum 无线耳机（054C:0D5E / 12BA:0035 / 12BA:0050 纯被动零发送监听）。均待本项目实机验证。整品牌试读族默认关闭。"
+      "matchScope": "仅 engine/families/builtin 中逐项列出的 VID/PID（有产品名的须产品名一致，有接口号的须接口一致），且候选厂商集合在同一物理设备上唯一、按 Windows 报告能力证明了规格书声明的报告 ID 与长度后才发送；只发送规格书中的只读请求（可带只读前置在线查询），按字节、校验和与布局规则校验回复。方案族：XIBERIA（BrimDeck→Voltide→XIBERIA HUB；含 T7 F008、K03S F016、K03S/K02S PRO/S21 36F9:C001［#1226/#2035/#2072/#2284，走 FF90 唯一集合 55 65 01 布局，0x02 放电/0x04 满电/0x1A 离线］、K03S/K02BS/K01S 10D6:4801（含 #2557）、S21GS 36F9:F039 与 K03S 36F9:C009（#2053/#2074/#2282/#2363 Actions 同构 FF90 0x55/64）、K06S F002 与 T10 F001）、Lofree Flow Lite84（BrimDeck→HaloBattery，05AC:024F 仅产品名 2.4G Wireless Receiver、接口1、FF02 报告08/17）、EWEADN beiyin 接收器（BrimDeck→vigil-watt）、容源接收器 F7 状态查询（BrimDeck→HaloBattery/mousedock/vigil-watt/YesCharge；含瓦尔基里 VK 87 Max V2 374A:A272 #2554）、西伯利亚 T10、机械师 L7 Air 1K（320F:226F）、雷蛇 BlackShark V3 / V3 Pro / V3 Pro PS / V3 Pro Xbox（1532:0576 / 0577 / 0579 / 057A / 101B #1892 / 0A55）、达尔优 2.4G 鼠标接收器（260D:1156 / 1175 / 1261 #1858）、EPOS H3PRO Hybrid（1395:0303 无线接收器与 1395:0101 有线，#1390，源自 HeadsetControl）、AKKO 灵动 V9 MAX / Wobkey FF1C 鼠标（38EE:0024 #1479 与 38EE:000F）、CHERRY XTRFY K63W Pro（046A:0144）与 CHERRY MX 3.0S Wireless（046A:00EA #1111 / 046A:00E3）、CHERRY XTRFY M50 Wireless（046A:01D3 #2085，FFA0:0002 64B Output A0 02 / Input A1 02，源自 ferloom/Wireless-Device-Battery-Monitor cherry_m50.rs）、容源 2.4G 鼠标新增 EWEADN GS01（3151:5031 #2081/#2280，new-hub.eweadn.cn + ferloom rongyuan.rs）、野蛮部落 SAVAGE SG5/SG6/SG7 Pro / SG5 Ultra Dock（38C4:C795/C746/C747/C748/C750 #1388，ESAPI.dll 静态反汇编 FF02:0001 65B Output 00 8B .. 74）、狼蛛 38A6 无线耳机系列（A7Pro 0001 / G7Pro V2 & A7Max 001A / G7 V2 0025 / G7Max 0027 / G7L 0029，AULA_Driver_v0.9.45 静态反汇编 + ferloom headsets_55.rs FF90:0001 55 65 01）、狼蛛 AULA X5（38A6:28F9，ferloom aula_x5.rs FFA8:0002 0B D0/0B 81）、狼蛛 AULA G9（38A6:0021/0030 #1818/#2257/#2258，用户实机验证，#2368 80% 与官方一致；AULA_Driver_v0.9.45 静态反汇编 FFAB:0000 纯被动零发送监听周期推送 AB 47 4D 86，绝不发送音效写入命令 06 且不误报充电）、阿斯盾 AUSDOM G04 Pro（363C:FF9B，用户实机验证，#2367 92% 与官方一致）、黑爵 AJAZZ AK992（320F:50C3 #2100，FF1C:0092 Report 04）、Royal Kludge MG6 Pro（2E3C:00A5/00A6/00E5/00E6，ferloom royal_kludge.rs）、达摩鲨 Darmoshark M3 PRO（1915:0725/0734/072D，ferloom darmoshark_m3pro.rs）、以及 Sony PULSE 3D / Gold / Platinum 无线耳机（054C:0D5E / 12BA:0035 / 12BA:0050 纯被动零发送监听）、以及 SKN / 京造 Ultra-Link 8K 系列（362D:D028 与 #2695 京造 JZ M5 362D:D107 \"Wireless Link-KM\" FFC1:0001 B3/B4/B6 64B）。均待本项目实机验证。整品牌试读族默认关闭。"
     },
     {
       "provider": "aula_f87v2c",

@@ -5768,3 +5768,29 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
   - `#2544` (AULA F87ProV2D Dongle `0C45:FEFE`): diagnostic already shows live `AULA F87ProV2 | aula_keyboard | 94%` card on `1.4.3-beta.7` (also listed in unattributed device summary section due to unrelated collections).
   - `#2594` (PMO WAVE75 `36B0:3002`): diagnostic reports `pmo_keyboard | timeout` with no HID descriptor summary captured (keyboard likely asleep/disconnected); no protocol change warranted.
   - `#2568` / `#2546` (竹林鸟朱雀 ZG3 `3537:2106`), `#2575` (`25A7:FA70`), `#2577` (`THS326 0E6A:0110`): no public OSS protocol found; tracked pending official software/capture.
+
+## triage-20261211-wave1
+
+- **ROG Pelta USB-C wired (`0B05:1B82`, `#2619`, `engine/providers/asus_headset.py` + `topology.py` + `server.py`, Grade C)**:
+  - Corroborated across `OthrineTM/pelta-control` (`pelta/device.py` `PRODUCT_IDS = {0x1B84: "2.4 GHz dongle", 0x1B82: "USB-C cable"}`) and live `#2619` diagnostic showing `0B05:1B82` exposing `MI_03 Col02 FF00:0001` `i/o:CC=64/64` alongside `2.4G` `0B05:1B84`.
+  - Enrolled `0x1B82: "ROG Pelta"` in `PIDS` and `topology.py` (`0xFF00:0x0001` CC proof), added `CHARGING_TWINS` pair `(0x0B05, 0x1B82) -> (0x0B05, 0x1B84)` in `server.py`, added pre-write nonblocking `_drain()` guard, and mirrored `seerge/g-helper` `AsusHeadset.cs` `reply[5:7] == (0xFF, 0xAA)` device-error rejection in `_read()`.
+- **VALKYRIE VK-87 / VK-87 Loki (`05AC:024F` `"VK-87 Wireless Receiver"`, `#2717`, `engine/providers/aula_keyboard.py` + `topology.py`, Grade C)**:
+  - Live `#2717` (`v1.4.3-beta.8`) descriptor shows `05AC:024F "VK-87 Wireless Receiver"` with `MI_03 FF60:0061 len=[33,33,0]` and `MI_04 FF60:0061 len=[65,65,0]` — identical Sonix/HFD layout to verified `VK99Pro Wireless Receiver` and `VK 75 Wireless Receiver`.
+  - Enrolled `VK87_PRODUCT = "VK-87 Wireless Receiver"` (`瓦尔基里 VK-87`) strictly on `MI_03` with `20 01` + `AA 10 18 00` read-only fallback (`SONIX_AA1018_FALLBACK_PRODUCTS`, excluding `MI_04` 65B).
+- **Jingzao JZ M5 (`362D:D107` `"Wireless Link-KM"`, `#2695`, `engine/families/builtin/skn_ultralink_8k.json`, Grade C)**:
+  - Live `#2695` (`v1.4.3-beta.8`) descriptor exposes `MI_01 Col02 FFC1:0001` (`i:B4=64/64`, `i:B6=-/21`, `o:B3=64/64`), matching `skn_ultralink_8k` (`362D:D028`) Keychron-platform `FFC1:0001` Output `B3 06` / Input `B4`/`B6` layout. Added exact `362D:D107` `"Wireless Link-KM"` (`京造 JZ M5`) entry to `skn_ultralink_8k.json`.
+- **ATK RS8 Neo (`373B:1255`, `#2667` / `#2668`, `engine/providers/pulsar.py` + `engine/providers/vgn_v4_keyboard.py` + `topology.py` + `known_ids.py` + `server.py`, Grade C)**:
+  - Excluded ATK BYKB keyboard PIDs (`0x124B, 0x1254, 0x1255`) from `pulsar.py` CompX broad matching via `ATK_DEDICATED_PIDS` so RS8 Neo no longer misreports as a `0%` mouse.
+  - Static ATK HUB 3.2.34 evidence (`bykb-keyboard-controller` / `bykb-advanced-keys.util`, `productId 4693 = 0x1255`) + live `#2667`/`#2668` descriptors (`MI_02 Col01 FF60:0061 i/o:09=20/20`) prove ATK RS8 Neo uses the same `vendor-bytech` `cmd 0x87` + `0x66` Wireless8K framing wrapped in 20-byte HID reports (`reportId=0x09` + 19B body). Extended `vgn_v4_keyboard.py` to support exact 20B Wireless8K framing directly (skipping 64B direct probe) for `ATK_PIDS` `(0x373B, 0x1255)`.
+- **HyperX Cloud III Wireless (`03F0:05B7`) transient polling miss debounce (`#2675`, `engine/providers/hyperx_cloud3.py`)**:
+  - Raised `READ_ATTEMPTS` to `16`, added bounded nonblocking `_drain()` before writes to flush unsolicited queued HID frames, retried `CMD_BATTERY` once on `no_reply` (never retrying write errors or explicit `66 89 00 00` offline replies), and added a 1-poll `TRANSIENT_MISS_GRACE = 1` (`cached=True, online=True, connection_known=False`) while clearing state immediately on unplug, write/open failure, explicit offline `00 00`, or consecutive `no_reply`.
+- **Confirmed / version-resolved / honest deferred triage records (zero speculative writes)**:
+  - `#2622` / `#2676` / `#2677` (`XIBERIA K03S 36F9:F016`): reporter tested `55 65 00/01/02` and 20s passive listen with 0 replies; documented pending further capture without blind writes.
+  - `#2647` (`1D57:FA65 ver=0016` Delux M900 Pro on `beta.6`): already addressed in `beta.7`/`beta.8` `sc680_8k_unnumbered`.
+  - `#2674` (`0C45:FEFC` AULA F87ProV2C on `beta.7`): `beta.8` already added `38A6:2738` identity and identity-mismatch diagnostics.
+  - `#2657` (`413D:2131` Chike Magician CG1 on `beta.7`): `flybing.cn` shows model `200E` fw `1.64` 100% vs MyFinder ~33%; `beta.8` already hardened `413D:2131` with consecutive identical confirm reads (`#2462`), pending `beta.8` retest.
+  - `#2680` (`RK K99 2.4G 19F5:8F0B`): user confirmed accurate 2.4G reading on `v1.4.3-beta.8`.
+  - `#2666` (`XIBERIA T7 36F9:F008` on `beta.3`): intentional `standAsideFor` conflict-avoidance when XIBERIA driver/EQ is running.
+  - `#2697` (`Logitech G903` voltage table ~7% variance vs official curve): noted without altering calibrated table.
+  - Pending upstream/capture (no public OSS protocol): `#2672` (`MCHOSE K87S 3837:3033` already confirmed separate non-GLW protocol in `#2342`), `#2708`/`#2616` (Ultra-Link 8K keyboards `362D:D028`/`3434:D028`), `#2718`/`#2679`/`#2664` (`1A2C:7FFF`), `#2645`/`#2646` (`369B:0043/0044`), `#2669` (`258A:019D`), `#2668` (`040B:F779`), `#2673` (`41E4:2132`), `#2635` (`2B89:0043`), `#2696` (`32C2:0018`), `#2698` (`062A:4180`), `#2634` (`2D99:E023` BT HFP mic vs BLE), `#2665` (`Dareu A980 Pro` wired USB), `#2671` (`Dareu Flex87`), `#2678` (`BEITONG BTP-21855X`), `#2663` (`GuliKit KingKong 2 Pro`), `#2644` (`VGN V98pro V2` charging false-positive), `#2707` (`EWEADN E7 A8A5:2255`), `#2676`/`#2677` (`MCHOSE A7 Pro 5253:1021` / `G87 V2 3837:201B`).
+
