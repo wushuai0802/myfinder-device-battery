@@ -82,11 +82,15 @@ namespace AtkBattery {
             "pack_state_quarantine pack_state_record pack_status_write_failed pack_storage_failed pack_timeout pack_trial_stop_failed pack_unchanged").Split(' '),StringComparer.Ordinal);
         readonly object gate=new object();readonly string root;readonly IUpdateTransport http;readonly IDictionary<string,string> keys;
         readonly Func<string,long,Func<string>,CancellationToken,bool> activate;readonly DateTime started;readonly int checkJitterMinutes;
-        DevicePackState state=new DevicePackState();bool valid=true;static int checking;
+        DevicePackState state=new DevicePackState();bool valid=true;int checking;
+        internal static DateTime NormalizeUtc(DateTime value){
+            if(value==DateTime.MinValue)return DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
+            return value.Kind==DateTimeKind.Unspecified?DateTime.SpecifyKind(value,DateTimeKind.Utc):value.ToUniversalTime();
+        }
         internal DevicePackManager(string directory,IUpdateTransport transport,Func<string,long,Func<string>,CancellationToken,bool> activation,DateTime start)
             :this(directory,transport,activation,start,DevicePackTrust.Keys(),new Random().Next(61)){}
         DevicePackManager(string directory,IUpdateTransport transport,Func<string,long,Func<string>,CancellationToken,bool> activation,DateTime start,IDictionary<string,string> trust,int jitterMinutes){
-            root=Path.GetFullPath(directory);http=transport;activate=activation;started=start;keys=trust;checkJitterMinutes=jitterMinutes;
+            root=Path.GetFullPath(directory);http=transport;activate=activation;started=NormalizeUtc(start);keys=trust;checkJitterMinutes=jitterMinutes;
             try{
                 DevicePackFiles.NoLinks(root);foreach(string slot in new[]{"current","previous","staging"})DevicePackFiles.NoLinks(Path.Combine(root,slot));
                 string path=Path.Combine(root,"state.json");DevicePackFiles.NoLinks(path);
@@ -165,7 +169,9 @@ namespace AtkBattery {
         }}
         internal void StartupRejected(long version){lock(gate){if(valid&&state.Current!=null&&state.Current.Version==version)try{Rollback("pack_ready_rejected");}catch(Exception ex){SafeDiagnostic.Transition("device_pack","startup_reject:"+ex.GetType().Name);valid=false;state.Result="pack_storage_failed";}}}
         internal bool EngineFailed(long version,DateTime now){lock(gate){
-            if(!valid||state.Current==null||state.Current.Version!=version||state.ActivatedUtc==DateTime.MinValue||now<state.ActivatedUtc||now>state.ActivatedUtc.AddMinutes(10))return false;
+            now=NormalizeUtc(now);
+            DateTime activated=NormalizeUtc(state.ActivatedUtc);
+            if(!valid||state.Current==null||state.Current.Version!=version||activated==DateTime.MinValue||now<activated||now>activated.AddMinutes(10))return false;
             try{state.Failures++;if(state.Failures>=3){Rollback("pack_crash_rollback");return true;}Save();}catch(Exception ex){SafeDiagnostic.Transition("device_pack","engine_failed:"+ex.GetType().Name);valid=false;state.Result="pack_storage_failed";}return false;
         }}
         internal void SetLoaded(long version,int disabled){lock(gate){if(state.Current!=null&&state.Current.Version==version)state.Current.Disabled=Math.Max(0,Math.Min(2000,disabled));}}
@@ -179,7 +185,7 @@ namespace AtkBattery {
             var text=new StringBuilder(state.Current==null||!valid?NotUsedDiagnostic:"型号数据包："+state.Current.Version+" | 来源："+SourceName(state.Current.MirrorSource??state.Current.Source)+" | 禁用条目："+state.Current.Disabled);
             string lastSource=SourceName(state.LastSource);
             if(lastSource!=null)text.Append(" | 最近检查来源：").Append(lastSource);
-            text.Append(" | 上次成功检查：").Append(state.LastSuccessUtc==DateTime.MinValue?"未成功":state.LastSuccessUtc.ToUniversalTime().ToString("yyyy-MM-dd HH:mm:ss 'UTC'",CultureInfo.InvariantCulture));
+            text.Append(" | 上次成功检查：").Append(state.LastSuccessUtc==DateTime.MinValue?"未成功":NormalizeUtc(state.LastSuccessUtc).ToString("yyyy-MM-dd HH:mm:ss 'UTC'",CultureInfo.InvariantCulture));
             text.Append(" | 隔离版本：");if(state.Quarantine.Count==0)text.Append("无");else{int count=0;foreach(var item in state.Quarantine){if(count++==6){text.Append(" 等").Append(state.Quarantine.Count).Append("版");break;}if(count>1)text.Append(",");text.Append(item.Version);}}
             if(!String.IsNullOrEmpty(state.Result))text.Append(" | 结果：").Append(state.Result=="pack_not_found"?"远端暂无数据包":SafeResult(state.Result));
             if(!String.IsNullOrEmpty(state.LastFailure))text.Append(" | 上次失败：").Append(SafeResult(state.LastFailure));
@@ -205,12 +211,17 @@ namespace AtkBattery {
             return true;
         }
         bool AutomaticCheckDue(DateTime now){
-            if(state.LastCheckUtc==DateTime.MinValue&&state.LastSuccessUtc==DateTime.MinValue)
-                return (now-started).TotalSeconds>=20;
-            return (now-state.LastCheckUtc).TotalHours>=12
-                &&(now-state.LastSuccessUtc).TotalMinutes>=720+checkJitterMinutes;
+            now=NormalizeUtc(now);
+            DateTime lastCheck=NormalizeUtc(state.LastCheckUtc);
+            DateTime lastSuccess=NormalizeUtc(state.LastSuccessUtc);
+            if(lastCheck==DateTime.MinValue&&lastSuccess==DateTime.MinValue)
+                return now<started||(now-started).TotalSeconds>=20;
+            bool checkDue=now<lastCheck||(now-lastCheck).TotalHours>=12;
+            bool successDue=lastSuccess==DateTime.MinValue||now<lastSuccess||(now-lastSuccess).TotalMinutes>=720+checkJitterMinutes;
+            return checkDue&&successDue;
         }
         internal void Check(bool automatic,DateTime now,CancellationToken token){
+            now=NormalizeUtc(now);
             if(Interlocked.CompareExchange(ref checking,1,0)!=0)return;
             DevicePackRecord candidate=null;bool promoted=false;string stage=null;
             try{

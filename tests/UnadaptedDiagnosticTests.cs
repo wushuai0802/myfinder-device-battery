@@ -54,8 +54,56 @@ static class UnadaptedDiagnosticTests {
                 Check(all.Contains("myfinder-device-battery"),"Control Center diagnostics page exposes the source repository");
                 Check(cc.Controls.Find("CopyDiagnosticsButton",true).Length==1||all.Contains("复制诊断摘要"),"Control Center diagnostics page exposes copy diagnostics action");
             }
+            DevicePackStoreGuards(args.Length>0?Path.GetFullPath(args[0]):Path.GetTempPath());
             Console.WriteLine("PASS "+checks+" unadapted diagnostics/license checks; fake devices only");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{if(owner!=null)owner.ExitThread();}
+    }
+    sealed class BlockingTransport:IUpdateTransport {
+        internal readonly System.Threading.ManualResetEventSlim Entered=new System.Threading.ManualResetEventSlim(false);
+        internal readonly System.Threading.ManualResetEventSlim Release=new System.Threading.ManualResetEventSlim(false);
+        internal int Calls;
+        public UpdateResponse Get(Uri uri,System.Threading.CancellationToken token){
+            System.Threading.Interlocked.Increment(ref Calls);
+            Entered.Set();
+            Release.Wait(5000);
+            return new UpdateResponse(404,new MemoryStream(),0,null,null);
+        }
+    }
+    static void DevicePackStoreGuards(string root){
+        // 1. NormalizeUtc keeps Unspecified wall timestamps as UTC without local timezone offset shift.
+        var unspec=new DateTime(2026,12,11,8,0,0,DateTimeKind.Unspecified);
+        var norm=DevicePackManager.NormalizeUtc(unspec);
+        Check(norm.Kind==DateTimeKind.Utc&&norm.Hour==8&&norm.Minute==0,"NormalizeUtc treats Unspecified DateTime as UTC without shifting by local offset");
+
+        // 2. Per-instance checking guard: manager A blocked in Check() must NOT drop manager B's Check().
+        string dirA=Path.Combine(root,"dp-a-"+Guid.NewGuid().ToString("N"));
+        string dirB=Path.Combine(root,"dp-b-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dirA);Directory.CreateDirectory(dirB);
+        var tA=new BlockingTransport();
+        var tB=new BlockingTransport();
+        tB.Release.Set();
+        try{
+            var start=new DateTime(2026,12,11,0,0,0,DateTimeKind.Utc);
+            var mgrA=new DevicePackManager(dirA,tA,delegate{return false;},start);
+            var mgrB=new DevicePackManager(dirB,tB,delegate{return false;},start);
+            var threadA=new System.Threading.Thread((System.Threading.ThreadStart)delegate{mgrA.Check(false,start.AddMinutes(1),System.Threading.CancellationToken.None);});
+            threadA.Start();
+            Check(tA.Entered.Wait(3000),"manager A entered Check()");
+            mgrB.Check(false,start.AddMinutes(1),System.Threading.CancellationToken.None);
+            Check(tB.Calls>0,"manager B Check() runs independently while manager A is checking (instance lock, not static)");
+            tA.Release.Set();
+            threadA.Join(5000);
+
+            // 3. AutomaticCheckDue recovers cleanly on backward clock rollback instead of freezing.
+            var dueMethod=typeof(DevicePackManager).GetMethod("AutomaticCheckDue",BindingFlags.Instance|BindingFlags.NonPublic);
+            Check(!(bool)dueMethod.Invoke(mgrB,new object[]{start.AddMinutes(2)}),"forward check within 12h cooldown is not yet due");
+            Check((bool)dueMethod.Invoke(mgrB,new object[]{start.AddHours(-2)}),"backward clock rollback before LastCheckUtc triggers automatic check instead of stalling");
+        }finally{
+            tA.Release.Set();
+            tA.Entered.Dispose();tA.Release.Dispose();tB.Entered.Dispose();tB.Release.Dispose();
+            if(Directory.Exists(dirA))Directory.Delete(dirA,true);
+            if(Directory.Exists(dirB))Directory.Delete(dirB,true);
+        }
     }
 }
