@@ -12,9 +12,13 @@ import uuid
 
 
 DEFAULT_STATUS = Path(".github/triage/device-status.json")
+MAX_JSON_BYTES = 4 * 1024 * 1024
 DEVICE_ID = re.compile(r"[0-9A-F]{4}:[0-9A-F]{4}")
 BETA_VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+")
-UNSAFE_NOTE = re.compile(r"[@`<>\x00-\x1f\x7f\x85\u2028\u2029\u202a-\u202e\u2066-\u2069]|http", re.IGNORECASE)
+UNSAFE_NOTE = re.compile(
+    r"[@`<>\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]|http",
+    re.IGNORECASE,
+)
 STATUSES = {"beta", "researching", "no-evidence", "not-a-device"}
 FIELDS = {"status", "version", "note", "reports", "rank"}
 
@@ -71,34 +75,44 @@ def _is_link_or_junction(path):
     return bool(is_junction and is_junction())
 
 
+def _reject_links(path):
+    candidate = Path(path)
+    for current in (candidate, *candidate.parents):
+        if _is_link_or_junction(current):
+            raise ValueError(f"linked path is not allowed: {current}")
+
+
+def _read_json_bounded(path, max_bytes=MAX_JSON_BYTES):
+    target = Path(path)
+    _reject_links(target)
+    with target.open("rb") as stream:
+        raw_bytes = stream.read(max_bytes + 1)
+    if len(raw_bytes) > max_bytes:
+        raise ValueError(f"input exceeds {max_bytes} bytes: {target}")
+    return json.loads(
+        raw_bytes.decode("utf-8-sig"),
+        object_pairs_hook=_unique_object,
+        parse_constant=_invalid_constant,
+    )
+
+
 def _write_atomic(path, text):
     target = Path(path)
-    if _is_link_or_junction(target):
-        raise ValueError(f"refusing to write linked path: {target}")
+    _reject_links(target)
     temp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
         with temp.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
-        if _is_link_or_junction(target):
-            raise ValueError(f"refusing to replace linked path: {target}")
+        _reject_links(target)
         os.replace(temp, target)
-    finally:
-        try:
-            temp.unlink(missing_ok=True)
-        except OSError:
-            pass
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
 
 
 def load(path):
     try:
-        target = Path(path)
-        if _is_link_or_junction(target):
-            raise ValueError("linked path is not allowed")
-        value = json.loads(
-            target.read_text(encoding="utf-8-sig"),
-            object_pairs_hook=_unique_object,
-            parse_constant=_invalid_constant,
-        )
+        value = _read_json_bounded(path)
     except (OSError, ValueError) as error:
         raise ValueError(f"document ({path}): {error}") from error
     return validate(value)
@@ -139,7 +153,7 @@ def main(argv=None):
     try:
         status = load(args.status)
         if args.ranking and not args.check:
-            ranking = json.loads(args.ranking.read_text(encoding="utf-8-sig"))
+            ranking = _read_json_bounded(args.ranking)
             if not isinstance(ranking, dict):
                 raise ValueError("ranking.rows: expected an object containing rows")
             status = update_counts(status, ranking.get("rows"))
