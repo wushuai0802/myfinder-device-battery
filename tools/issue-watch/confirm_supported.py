@@ -15,7 +15,7 @@ import uuid
 
 
 ROOT = Path(__file__).resolve().parents[2]
-BIDI_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+BIDI_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 MAX_CSV_BYTES = 16 * 1024 * 1024
 KNOWN_IDS_TIMEOUT_SECONDS = 30
 
@@ -57,8 +57,9 @@ def _write_atomic(path, text):
         raise ValueError(f"Expected regular file output: {target}")
     tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with tmp.open("w", encoding="utf-8", newline="\n") as stream:
+        with tmp.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
+        _reject_links(target)
         os.replace(tmp, target)
     except BaseException:
         if tmp.exists():

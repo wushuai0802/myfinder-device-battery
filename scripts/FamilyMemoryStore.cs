@@ -326,7 +326,7 @@ namespace AtkBattery {
             for(string part=full;!String.IsNullOrEmpty(part);part=Path.GetDirectoryName(part)){
                 try{
                     FileAttributes attrs=File.GetAttributes(part);
-                    if((attrs&FileAttributes.ReparsePoint)!=0)return true;
+                    if((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(part))return true;
                 }catch(FileNotFoundException){continue;}
                 catch(DirectoryNotFoundException){continue;}
                 catch(Exception ex){SafeDiagnostic.Transition("family_memory","path_attrs:"+ex.GetType().Name);return true;}
@@ -339,7 +339,7 @@ namespace AtkBattery {
             if(HasReparsePointInPath(target))return true;
             try{
                 FileAttributes attrs=File.GetAttributes(target);
-                return (attrs&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0;
+                return (attrs&FileAttributes.Directory)!=0||((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(target));
             }catch(FileNotFoundException){return false;}
             catch(DirectoryNotFoundException){return false;}
         }
@@ -347,7 +347,7 @@ namespace AtkBattery {
         static byte[] ReadBoundedBytes(string target,int maxBytes){
             if(IsReparseOrDirectory(target))throw new InvalidDataException("family_memory_reparse");
             var info=new FileInfo(target);
-            if((info.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)throw new InvalidDataException("family_memory_reparse");
+            if((info.Attributes&FileAttributes.Directory)!=0||((info.Attributes&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(target)))throw new InvalidDataException("family_memory_reparse");
             if(info.Length<=0||info.Length>maxBytes)throw new InvalidDataException("family_memory_oversize");
             using(var stream=new FileStream(target,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
             using(var ms=new MemoryStream((int)Math.Min(Math.Max(info.Length,256),maxBytes))){
@@ -413,7 +413,7 @@ namespace AtkBattery {
                     return;
                 }
                 var info=new FileInfo(path);
-                if((info.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0||info.Length>FamilyMemoryJson.MaxCorruptBackupBytes){
+                if((info.Attributes&FileAttributes.Directory)!=0||((info.Attributes&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(path))||info.Length>FamilyMemoryJson.MaxCorruptBackupBytes){
                     SafeDiagnostic.Transition("family_memory","skip_corrupt_backup");
                     return;
                 }

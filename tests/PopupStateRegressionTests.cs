@@ -428,6 +428,14 @@ static class PopupStateRegressionTests {
         Check(spiked&&guard.IsSpikeActive,"ExternalChargeSpikeGuard re-anchors on clock rollback while staying active");
         int afterSoak=guard.Observe(100,false,t0.AddHours(-1).AddSeconds(2000),out spiked);
         Check(!spiked&&!guard.IsSpikeActive&&afterSoak==100,"ExternalChargeSpikeGuard exits soak normally after clock rollback instead of staying wedged");
+        // Clock rolls back while rising from 50% -> 100%: must not treat elapsed=0 as an impossible instant jump
+        var rollbackGuard=new ExternalChargeSpikeGuard();
+        rollbackGuard.Observe(50,false,t0,out spiked);
+        int afterRollbackJump=rollbackGuard.Observe(100,false,t0.AddHours(-1),out spiked);
+        Check(!spiked&&!rollbackGuard.IsSpikeActive&&afterRollbackJump==100,"ExternalChargeSpikeGuard does not falsely trigger spike across backward clock jump");
+        rollbackGuard.Observe(40,false,t0.AddSeconds(10),out spiked);
+        int fwdJump=rollbackGuard.Observe(100,false,t0.AddSeconds(20),out spiked);
+        Check(spiked&&rollbackGuard.IsSpikeActive&&fwdJump==40,"ExternalChargeSpikeGuard still catches rapid forward jump after clock rollback");
     }
     [STAThread] static int Main() {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.Static|BindingFlags.NonPublic);object previous=cached.GetValue(null);

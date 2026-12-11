@@ -387,7 +387,11 @@ namespace AtkBatteryTray {
             base.WndProc(ref message);
             // Let a user drag across monitor boundaries before constraining the
             // completed position to the destination work area.
-            if(message.Msg==0x0232){movingOrSizing=false;ConstrainNativeBounds();} // WM_EXITSIZEMOVE
+            if(message.Msg==0x0232){
+                movingOrSizing=false;
+                ConstrainNativeBounds();
+                if(loaded&&!IsDisposed&&!Disposing){var area=WorkingAreaProvider(this);if(area.Width>0&&area.Height>0)lastWorkArea=area;}
+            } // WM_EXITSIZEMOVE
             // WM_DPICHANGED also covers Framework configurations without automatic DPI events.
             if(message.Msg==0x02E0&&loaded){
                 int msgDpi=(int)(message.WParam.ToInt64()&0xFFFF);

@@ -33,7 +33,7 @@ import uuid
 REPO = "wushuai0802/myfinder-device-battery"
 REPO_PATTERN = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
 SINCE_PATTERN = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z")
-BIDI_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+BIDI_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 GH_TIMEOUT_SECONDS = 60
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAINTAINER = "wushuai0802"
@@ -219,8 +219,9 @@ def _write_atomic(path, text):
         raise ValueError(f"Expected regular file output: {target}")
     tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
     try:
-        with tmp.open("w", encoding="utf-8", newline="\n") as stream:
+        with tmp.open("x", encoding="utf-8", newline="\n") as stream:
             stream.write(text)
+        _reject_links(target)
         os.replace(tmp, target)
     except BaseException:
         if tmp.exists():
@@ -448,9 +449,11 @@ def main():
         if not isinstance(issue_url, str):
             continue
         tail = issue_url.rstrip("/").rsplit("/", 1)[-1]
-        if not tail.isdigit():
+        if not (tail.isascii() and tail.isdecimal()):
             continue
         num = int(tail)
+        if num <= 0:
+            continue
         user_obj = c.get("user") if isinstance(c.get("user"), dict) else {}
         login = user_obj.get("login") if isinstance(user_obj.get("login"), str) else "ghost"
         raw_cbody = c.get("body") if isinstance(c.get("body"), str) else ""

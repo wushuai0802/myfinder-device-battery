@@ -32,11 +32,11 @@ class ConfirmSupportedTests(unittest.TestCase):
         self.assertIn("最后发言时间", text)
 
     def test_short_csv_none_fields_and_markdown_html_bidi_escaping(self):
-        short_row = {"编号": "9", "标题": "Bad|Title\n<script>\u202e\x07", "目标ID": None, "最后发言时间": None}
+        short_row = {"编号": "9", "标题": "Bad|Title\n<script>\u202e\x07\x85\u2028\u2029", "目标ID": None, "最后发言时间": None}
         text = confirm_supported.table([None, short_row], None)
         self.assertIn("Bad\\|Title &lt;script&gt;", text)
-        self.assertNotIn("\u202e", text)
-        self.assertNotIn("\x07", text)
+        for forbidden in ("\u202e", "\x07", "\x85", "\u2028", "\u2029"):
+            self.assertNotIn(forbidden, text)
         self.assertEqual(len(text.splitlines()), 3)
 
         notify, model_check, manual = confirm_supported.classify([None, {"编号": "1", "分组": None, "含型号门禁ID": None, "最后发言": None}])

@@ -134,11 +134,49 @@ static class AdaptationEvidenceTests {
                     Check(exportBtns != null && exportBtns.Length == 1 && exportBtns[0].Enabled, "The export action is available on the Control Center diagnostics page.");
                 }
             }
+            CompatibilityCatalogHardeningChecks(root);
             Console.WriteLine("PASS " + checks + " adaptation export checks; fake paths and menu only");
             return 0;
         } catch (Exception error) {
             Console.Error.WriteLine(error);
             return 1;
+        }
+    }
+
+    static void CompatibilityCatalogHardeningChecks(string root) {
+        // 1. SafeTruncatePreview preserves UTF-16 surrogate pair boundaries cleanly.
+        string surr = new string('A', 23999) + "\uD83D\uDE80tail";
+        string cut = CompatibilityCatalog.SafeTruncatePreview(surr, 24000);
+        Check(cut.Length == 23999 && !Char.IsSurrogate(cut[cut.Length - 1]),
+            "CompatibilityCatalog.SafeTruncatePreview never splits UTF-16 surrogate pair at 24000 boundary");
+        Check(CompatibilityCatalog.SafeTruncatePreview(null, 100) == "" && CompatibilityCatalog.SafeTruncatePreview("abc", 0) == "",
+            "CompatibilityCatalog.SafeTruncatePreview handles null and non-positive limits");
+
+        // 2. HasReparsePointInPath & ReadBoundedBytes reject files beneath an ancestor directory junction.
+        string realDir = Path.Combine(root, "compat-real");
+        string juncDir = Path.Combine(root, "compat-junc");
+        Directory.CreateDirectory(realDir);
+        string realFile = Path.Combine(realDir, "sample.json");
+        File.WriteAllText(realFile, "{\"ok\":true}", Encoding.UTF8);
+        Check(!CompatibilityCatalog.HasReparsePointInPath(realFile) && CompatibilityCatalog.ReadBoundedBytes(realFile, 4096) != null,
+            "CompatibilityCatalog.ReadBoundedBytes reads normal local file cleanly");
+        bool created = false;
+        try {
+            using (var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + juncDir + "\" \"" + realDir + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })) {
+                mk.WaitForExit(5000);
+                created = mk.ExitCode == 0 && Directory.Exists(juncDir);
+            }
+            if (created) {
+                string linkedFile = Path.Combine(juncDir, "sample.json");
+                Check(CompatibilityCatalog.HasReparsePointInPath(linkedFile),
+                    "CompatibilityCatalog.HasReparsePointInPath detects ancestor directory junction");
+                Check(CompatibilityCatalog.ReadBoundedBytes(linkedFile, 4096) == null,
+                    "CompatibilityCatalog.ReadBoundedBytes refuses reading file beneath directory junction");
+            }
+        } finally {
+            if (created && Directory.Exists(juncDir)) {
+                try { Directory.Delete(juncDir, false); } catch (IOException) { /* temp junction cleanup */ }
+            }
         }
     }
 }
