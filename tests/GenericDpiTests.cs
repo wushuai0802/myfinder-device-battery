@@ -255,13 +255,49 @@ static class GenericDpiTests {
             Check(followUp.DpiResult.Success&&followUp.Devices[0].Dpi.Current==1600&&WriteCount(rotFolder)==2,"subsequent stage switch succeeds using newly rotated TokenB lease");
         }
     }
+    static void GenericBatteryHardeningGuards(){
+        // 1. Trailing-newline IPC injection rejected by strict \A...\z device/token regexes
+        Check(GenericBatteryWorker.IsValidDeviceId(IdA),"IsValidDeviceId accepts canonical device ID");
+        Check(!GenericBatteryWorker.IsValidDeviceId(IdA+"\n"),"IsValidDeviceId rejects trailing newline");
+        Check(WirelessDpi.ValidToken(TokenA),"ValidToken accepts canonical 64-hex token");
+        Check(!WirelessDpi.ValidToken(TokenA+"\n"),"ValidToken rejects trailing newline");
+        using(var worker=new GenericBatteryWorker(Path.GetTempPath(),false,500)){
+            Check(!String.IsNullOrEmpty(worker.Poll(false,IdA+"\n").Error),"Poll rejects deviceId with trailing newline before IPC");
+            Check(!worker.SetDpi(IdA+"\n",TokenA,800,400).DpiResult.Success,"SetDpi rejects deviceId with trailing newline");
+            Check(!worker.SetDpi(IdA,TokenA+"\n",800,400).DpiResult.Success,"SetDpi rejects targetToken with trailing newline");
+        }
+
+        // 2. UTC timestamps without 'Z' suffix must assume UTC rather than shifting by local timezone offset
+        var utcNoSuffix=DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss",System.Globalization.CultureInfo.InvariantCulture);
+        var dev=new WirelessDevice {ConfirmedAtUtc=utcNoSuffix,QueriedAtUtc=utcNoSuffix};
+        Check(Math.Abs((dev.ConfirmedTime-DateTime.UtcNow).TotalSeconds)<10&&dev.ConfirmedTime.Kind==DateTimeKind.Utc,"ConfirmedTime treats offset-free timestamp as UTC");
+        Check(Math.Abs((dev.QueryTime-DateTime.UtcNow).TotalSeconds)<10&&dev.QueryTime.Kind==DateTimeKind.Utc,"QueryTime treats offset-free timestamp as UTC");
+        var dpi=new WirelessDpi {CheckedAtUtc=utcNoSuffix};
+        Check(Math.Abs((dpi.CheckedTime-DateTime.UtcNow).TotalSeconds)<10&&dpi.CheckedTime.Kind==DateTimeKind.Utc,"WirelessDpi.CheckedTime treats offset-free timestamp as UTC");
+        string noZSnap="{\"id\":"+Q(IdA)+",\"name\":\"UTC Mouse\",\"kind\":\"mouse\",\"provider\":\"logitech\",\"percent\":82,\"fresh\":true,\"online\":true,\"sourceQuality\":\"device\",\"connectionState\":\"connected\",\"confirmedAtUtc\":"+Q(utcNoSuffix)+"}";
+        var parsed=GenericBatteryWorker.Parse(Frame(2,1,noZSnap));
+        Check(parsed.Devices.Length==1&&parsed.Devices[0].Percent==82&&parsed.Devices[0].Fresh,"Parse keeps fresh battery for UTC timestamp lacking Z suffix");
+
+        // 3. Surrogate-safe truncation and Unicode Bidi stripping in CleanField / CleanProduct / Parse
+        string bidiAndEmoji=new string('A',79)+"😀\u202eTAIL";
+        string cleanedField=FeedbackReport.CleanField(bidiAndEmoji);
+        Check(cleanedField.Length<=80&&!cleanedField.Contains("\u202e"),"CleanField strips Bidi chars and bounds length");
+        for(int i=0;i<cleanedField.Length;i++)if(Char.IsHighSurrogate(cleanedField[i]))Check(i+1<cleanedField.Length&&Char.IsLowSurrogate(cleanedField[++i]),"CleanField never leaves orphan high surrogate");
+        string prodClean=UnadaptedDevice.CleanProduct(new string('B',47)+"😀\u2066Z");
+        Check(prodClean.Length<=48&&!prodClean.Contains("\u2066"),"CleanProduct strips Bidi chars and bounds length");
+        for(int i=0;i<prodClean.Length;i++)if(Char.IsHighSurrogate(prodClean[i]))Check(i+1<prodClean.Length&&Char.IsLowSurrogate(prodClean[++i]),"CleanProduct never leaves orphan high surrogate");
+
+        // 4. FeedbackReport ctor accepts null collections without throwing
+        var emptyReport=new FeedbackReport("1.4.3","11",null,null,null,null,null);
+        Check(emptyReport.FullText.Contains("MyFinder Device Battery 1.4.3"),"FeedbackReport tolerates null IEnumerable parameters");
+    }
     [STAThread] static int Main(string[] args){
         if(args.Length>0&&args[0]=="-I"){FakeWorker();return 0;}
         var current=typeof(DeviceSettings).GetField("current",BindingFlags.NonPublic|BindingFlags.Static);object previous=current.GetValue(null);
         try{
             var settings=new AudioBindings {RememberReadings=false};DeviceSettings.UseTransientConfiguration(settings);
             string root=Path.Combine(Path.GetFullPath(args.Length>0?args[0]:"tmp"),"generic-dpi-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
-            ParserAndCache(root);Transport(root);CompXTransport(root);QueryWaitDoesNotCrossLifetime(root);UnconfirmedTerminationQuarantines(root);Controller(root);ContractACustomDpiAndBudsParsing(root);
+            ParserAndCache(root);Transport(root);CompXTransport(root);QueryWaitDoesNotCrossLifetime(root);UnconfirmedTerminationQuarantines(root);Controller(root);ContractACustomDpiAndBudsParsing(root);GenericBatteryHardeningGuards();
             Console.WriteLine("PASS "+checks+" generic DPI parser/IPC/lifetime/queue regressions; all hardware and writers are fake");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{current.SetValue(null,previous);}
