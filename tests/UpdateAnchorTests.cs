@@ -369,8 +369,87 @@ static class UpdateAnchorTests {
         selfDisposing.Start();
         Check(opened==1,"UpdatedPanelRequest survives reentrant Dispose inside synchronous open callback and stays idempotent");
     }
+    static void ManifestV2HardeningTests() {
+        using(var rsa=new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+            rsa.PersistKeyInCsp=false;
+            string pubXml=rsa.ToXmlString(false);
+            byte[] badSig=new byte[256];
+
+            // 1. Signature verification must run BEFORE JSON deserialization (malformed/deeply-nested JSON fails with signature error, not SerializationException).
+            byte[] malformed=System.Text.Encoding.UTF8.GetBytes("{not-valid-json");
+            string sigErr=null;
+            try{UpdateManifestV2Validator.VerifyAndParse(malformed,badSig,0,pubXml,DateTime.UtcNow);}
+            catch(System.IO.InvalidDataException ex){sigErr=ex.Message;}
+            Check(sigErr!=null&&sigErr.IndexOf("signature",StringComparison.OrdinalIgnoreCase)>=0,"malformed manifest with bad signature fails at signature verification before JSON deserialization");
+
+            byte[] deepNest=System.Text.Encoding.UTF8.GetBytes(new string('[',2000)+new string(']',2000));
+            string deepErr=null;
+            try{UpdateManifestV2Validator.VerifyAndParse(deepNest,badSig,0,pubXml,DateTime.UtcNow);}
+            catch(System.IO.InvalidDataException ex){deepErr=ex.Message;}
+            Check(deepErr!=null&&deepErr.IndexOf("signature",StringComparison.OrdinalIgnoreCase)>=0,"deeply nested payload with bad signature fails at signature verification before JSON deserialization");
+
+            // 2. Top-level key_id scanner rejects unknown key_id before parse, while ignoring nested "key_id" inside strings/subobjects.
+            byte[] unknownKeyBytes=System.Text.Encoding.UTF8.GetBytes("{\"schema\":2,\"key_id\":\"rogue-key\",\"app_id\":\"myfinder-device-battery\"}");
+            string keyErr=null;
+            try{UpdateManifestV2Validator.VerifyAndParse(unknownKeyBytes,badSig,0,null,DateTime.UtcNow);}
+            catch(System.IO.InvalidDataException ex){keyErr=ex.Message;}
+            Check(keyErr!=null&&keyErr.IndexOf("signing key",StringComparison.OrdinalIgnoreCase)>=0,"unknown top-level key_id rejected before parsing");
+
+            byte[] nestedKeyBytes=System.Text.Encoding.UTF8.GetBytes("{\"notice\":\"contains \\\"key_id\\\": \\\"rogue\\\"\",\"nested\":{\"key_id\":\"rogue\"}}");
+            string nestedErr=null;
+            try{UpdateManifestV2Validator.VerifyAndParse(nestedKeyBytes,badSig,0,null,DateTime.UtcNow);}
+            catch(System.IO.InvalidDataException ex){nestedErr=ex.Message;}
+            Check(nestedErr!=null&&nestedErr.IndexOf("signature",StringComparison.OrdinalIgnoreCase)>=0,"nested key_id text does not hijack top-level key resolution");
+
+            // 3. Mirror URL hardening: whitespace, backslash, single/double percent-encoded traversal rejected.
+            string[] badUrls=new[]{
+                " https://pan.quark.cn/s/abc123",
+                "https://pan.quark.cn/s/abc123 ",
+                "https://pan.quark.cn/s/abc\r\n123",
+                "https://pan.quark.cn/s/%2e%2e/admin",
+                "https://pan.quark.cn/s/%252e%252e/admin",
+                "https://pan.quark.cn/s/foo\\bar"
+            };
+            for(int i=0;i<badUrls.Length;i++) {
+                bool rejected=false;
+                try{
+                    UpdateManifestV2Validator.ValidateMirrorEntries(new[]{
+                        new UpdateMirrorEntry{Id="quark",Label="Quark",Url=badUrls[i]}
+                    },true);
+                }catch(System.IO.InvalidDataException){rejected=true;}
+                Check(rejected,"unsafe mirror URL rejected: "+i);
+            }
+
+            // 4. Surrogate-safe truncation, Bidi/line-separator stripping, and trimmed truncated notice.
+            string longLabel=new string('A',39)+"\uD83D\uDE80"+"\u202Etail";
+            var mirrors=UpdateManifestV2Validator.ToCloudMirrors(new[]{
+                new UpdateMirrorEntry{Id="quark",Label=longLabel,Url="https://pan.quark.cn/s/abc123"}
+            });
+            Check(mirrors.Length==1&&mirrors[0].Name==new string('A',39),"mirror label truncation preserves surrogate boundary without dangling high surrogate");
+            Check(mirrors[0].Url=="https://pan.quark.cn/s/abc123","canonical mirror URI preserved");
+
+            string trickyNotice=new string('x',UpdateManifestV2Validator.MaxNoticeLength-1)+"\uD83D\uDE80\u202E\u2066\u200F\u2028tail";
+            string trickyHighlight="Fix \u202E\u2066\u200E\u061C\u2028"+new string('b',UpdateManifestV2Validator.MaxHighlightLength);
+            DateTime now=new DateTime(2026,12,11,0,0,0,DateTimeKind.Utc);
+            string json="{"
+                +"\"schema\":2,\"app_id\":\"myfinder-device-battery\",\"key_id\":\"primary\",\"seq\":10,"
+                +"\"published_at_utc\":\"2026-12-10T00:00:00Z\",\"expires_at_utc\":\"2027-01-10T00:00:00Z\","
+                +"\"notice\":\""+trickyNotice.Replace("\\","\\\\").Replace("\"","\\\"")+"\","
+                +"\"mirrors\":[{\"id\":\"quark\",\"label\":\"Quark \u202E\u200FCloud\",\"url\":\"https://pan.quark.cn/s/abc123\"}],"
+                +"\"channels\":{\"stable\":{\"version\":\"1.4.4\",\"highlights\":[\""+trickyHighlight+"\"]}}"
+                +"}";
+            byte[] signedBytes=System.Text.Encoding.UTF8.GetBytes(json);
+            byte[] validSig=rsa.SignData(signedBytes,System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+            var verified=UpdateManifestV2Validator.VerifyAndParse(signedBytes,validSig,10,pubXml,now);
+            var releases=UpdateManifestV2Validator.ToReleases(verified);
+            Check(releases.Length==1,"signed manifest verifies and converts cleanly");
+            Check(releases[0].CloudMirrors[0].Name.IndexOf('\u202E')<0&&releases[0].CloudMirrors[0].Name.IndexOf('\u200F')<0,"mirror label strips bidi characters");
+            Check(releases[0].CloudNotice.Length==UpdateManifestV2Validator.MaxNoticeLength-1&&!Char.IsSurrogate(releases[0].CloudNotice[releases[0].CloudNotice.Length-1]),"notice truncation strips bidi and never leaves dangling high surrogate");
+            Check(releases[0].Highlights.Length==1&&releases[0].Highlights[0].IndexOf('\u202E')<0&&releases[0].Highlights[0].IndexOf('\u2028')<0,"highlights strip bidi and Unicode line separator");
+        }
+    }
     [STAThread] static int Main() {
-        try{Application.EnableVisualStyles();ArgumentsAndForwarding();TakeoverInstanceStateTests();Positions();AnchorPriority();AutoHiddenTaskbarAreas();ReservedPanelLimits();SettingsMenuPositions();PositionSettings();Retries();OpeningThenDeactivation();PopupRouting();NullAndReentrantDisposeGuards();Console.WriteLine("PASS "+checks+" update anchor checks; shell visibility/overflow behavior still requires Explorer verification");return 0;}
+        try{Application.EnableVisualStyles();ArgumentsAndForwarding();TakeoverInstanceStateTests();Positions();AnchorPriority();AutoHiddenTaskbarAreas();ReservedPanelLimits();SettingsMenuPositions();PositionSettings();Retries();OpeningThenDeactivation();PopupRouting();NullAndReentrantDisposeGuards();ManifestV2HardeningTests();Console.WriteLine("PASS "+checks+" update anchor checks; shell visibility/overflow behavior still requires Explorer verification");return 0;}
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
 }

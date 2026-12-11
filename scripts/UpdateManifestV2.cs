@@ -68,11 +68,11 @@ namespace AtkBattery {
             if(manifestBytes.Length>=3&&manifestBytes[0]==0xEF&&manifestBytes[1]==0xBB&&manifestBytes[2]==0xBF) {
                 throw new InvalidDataException("Signed manifest must not contain a UTF-8 BOM.");
             }
-            new UTF8Encoding(false,true).GetString(manifestBytes);
-            UpdateManifestV2 manifest=UpdateJson.Read<UpdateManifestV2>(manifestBytes);
-            if(manifest==null)throw new InvalidDataException("Signed manifest is empty.");
-
-            string resolvedKey=!String.IsNullOrWhiteSpace(publicKeyOverride)?publicKeyOverride:UpdateTrust.ResolvePublicKey(manifest.KeyId);
+            string rawText=new UTF8Encoding(false,true).GetString(manifestBytes);
+            string preKeyId=null;
+            bool useOverride=!String.IsNullOrWhiteSpace(publicKeyOverride);
+            if(!useOverride)TryReadTopLevelJsonStringField(rawText,"key_id",out preKeyId);
+            string resolvedKey=useOverride?publicKeyOverride:UpdateTrust.ResolvePublicKey(preKeyId);
             if(String.IsNullOrWhiteSpace(resolvedKey))throw new InvalidDataException("Unknown manifest signing key id.");
             using(var rsa=new RSACryptoServiceProvider()) {
                 rsa.PersistKeyInCsp=false;
@@ -80,6 +80,12 @@ namespace AtkBattery {
                 if(!rsa.VerifyData(manifestBytes,CryptoConfig.MapNameToOID("SHA256"),signatureBytes)) {
                     throw new InvalidDataException("Update manifest signature verification failed.");
                 }
+            }
+
+            UpdateManifestV2 manifest=UpdateJson.Read<UpdateManifestV2>(manifestBytes);
+            if(manifest==null)throw new InvalidDataException("Signed manifest is empty.");
+            if(!useOverride&&!String.Equals(UpdateTrust.ResolvePublicKey(manifest.KeyId),resolvedKey,StringComparison.Ordinal)) {
+                throw new InvalidDataException("Manifest signing key id mismatch.");
             }
 
             ValidateSemantics(manifest,minimumSeq,utcNowOverride??DateTime.UtcNow);
@@ -135,11 +141,11 @@ namespace AtkBattery {
                 if(!seen.Add(entry.Id))throw new InvalidDataException("Duplicate mirror identifier.");
                 string label=SanitizeSingleLine(entry.Label,40);
                 if(String.IsNullOrEmpty(label))throw new InvalidDataException("Mirror label is required.");
-                if(String.IsNullOrWhiteSpace(entry.Url)||entry.Url.Length>512||entry.Url.Contains("..")) {
-                    throw new InvalidDataException("Mirror URL is missing or too long.");
+                if(String.IsNullOrEmpty(entry.Url)||entry.Url.Length>512||ContainsUnsafeUrlChars(entry.Url)||ContainsEncodedPathTraversal(entry.Url)) {
+                    throw new InvalidDataException("Mirror URL is missing, unsafe, or too long.");
                 }
                 Uri uri;
-                if(!Uri.TryCreate(entry.Url,UriKind.Absolute,out uri)||!IsAllowedMirrorUri(uri)) {
+                if(!Uri.TryCreate(entry.Url,UriKind.Absolute,out uri)||!IsAllowedMirrorUri(uri)||ContainsEncodedPathTraversal(uri.AbsolutePath)) {
                     throw new InvalidDataException("Mirror URL host is not in the allowlist.");
                 }
                 if(!String.IsNullOrEmpty(entry.ExtractCode)&&(entry.ExtractCode.Length>32||!Regex.IsMatch(entry.ExtractCode,@"\A[A-Za-z0-9_-]+\z"))) {
@@ -171,7 +177,8 @@ namespace AtkBattery {
             var links=new CloudMirrorLink[validated.Length];
             for(int i=0;i<validated.Length;i++) {
                 var e=validated[i];
-                links[i]=new CloudMirrorLink(e.Id,SanitizeSingleLine(e.Label,40),e.Url,String.IsNullOrWhiteSpace(e.ExtractCode)?null:e.ExtractCode.Trim());
+                Uri uri=new Uri(e.Url,UriKind.Absolute);
+                links[i]=new CloudMirrorLink(e.Id,SanitizeSingleLine(e.Label,40),uri.AbsoluteUri,String.IsNullOrWhiteSpace(e.ExtractCode)?null:e.ExtractCode.Trim());
             }
             return links;
         }
@@ -240,24 +247,191 @@ namespace AtkBattery {
             return list.ToArray();
         }
 
-        static string SanitizeSingleLine(string value,int maxLength) {
-            if(String.IsNullOrWhiteSpace(value))return "";
-            var builder=new StringBuilder();
-            foreach(char c in value.Trim()) {
-                if(builder.Length>=maxLength)break;
-                if(c=='\r'||c=='\n'||c=='\t'||Char.IsControl(c)) {
-                    if(builder.Length>0&&builder[builder.Length-1]!=' ')builder.Append(' ');
-                } else {
-                    builder.Append(c);
+        static bool IsBidiFormatChar(char c) {
+            return c=='\u200e'||c=='\u200f'||c=='\u061c'||(c>='\u202a'&&c<='\u202e')||(c>='\u2066'&&c<='\u2069');
+        }
+
+        static bool ContainsUnsafeUrlChars(string url) {
+            for(int i=0;i<url.Length;i++) {
+                char c=url[i];
+                if(c<=0x20||c=='\\'||Char.IsWhiteSpace(c)||Char.IsControl(c))return true;
+            }
+            return false;
+        }
+
+        static bool ContainsEncodedPathTraversal(string value) {
+            if(String.IsNullOrEmpty(value))return false;
+            string current=value;
+            for(int pass=0;pass<3;pass++) {
+                if(current.IndexOf("..",StringComparison.Ordinal)>=0||current.IndexOf('\\')>=0)return true;
+                for(int i=0;i<current.Length;i++) {
+                    if(Char.IsControl(current[i]))return true;
                 }
+                string decoded;
+                try {
+                    decoded=Uri.UnescapeDataString(current);
+                }catch(UriFormatException) {
+                    return true;
+                }
+                if(String.Equals(decoded,current,StringComparison.Ordinal))break;
+                current=decoded;
+            }
+            return current.IndexOf("..",StringComparison.Ordinal)>=0||current.IndexOf('\\')>=0;
+        }
+
+        static bool TryReadTopLevelJsonStringField(string json,string fieldName,out string value) {
+            value=null;
+            if(String.IsNullOrEmpty(json))return false;
+            int i=0,len=json.Length;
+            while(i<len&&Char.IsWhiteSpace(json[i]))i++;
+            if(i>=len||json[i]!='{')return false;
+            int depth=0;
+            bool expectingKey=false;
+            for(;i<len;i++) {
+                char c=json[i];
+                if(Char.IsWhiteSpace(c))continue;
+                if(c=='"') {
+                    bool captureKey=depth==1&&expectingKey;
+                    string token;
+                    if(!TryReadJsonString(json,ref i,captureKey?64:0,out token))return false;
+                    if(captureKey) {
+                        expectingKey=false;
+                        int j=i+1;
+                        while(j<len&&Char.IsWhiteSpace(json[j]))j++;
+                        if(j>=len||json[j]!=':')return false;
+                        j++;
+                        while(j<len&&Char.IsWhiteSpace(json[j]))j++;
+                        if(j>=len)return false;
+                        if(String.Equals(token,fieldName,StringComparison.Ordinal)) {
+                            if(json[j]=='"') {
+                                i=j;
+                                return TryReadJsonString(json,ref i,128,out value);
+                            }
+                            if(j+4<=len&&String.CompareOrdinal(json,j,"null",0,4)==0) {
+                                value=null;
+                                return true;
+                            }
+                            return false;
+                        }
+                        i=j-1;
+                    }
+                    continue;
+                }
+                if(c=='{'||c=='[') {
+                    depth++;
+                    if(depth==1&&c=='{')expectingKey=true;
+                } else if(c=='}'||c==']') {
+                    depth--;
+                    expectingKey=false;
+                    if(depth<=0)break;
+                } else if(c==','&&depth==1) {
+                    expectingKey=true;
+                }
+            }
+            return false;
+        }
+
+        static bool TryReadJsonString(string json,ref int index,int maxCapture,out string text) {
+            text=null;
+            int len=json.Length;
+            if(index<0||index>=len||json[index]!='"')return false;
+            StringBuilder sb=maxCapture>0?new StringBuilder():null;
+            bool overflow=false;
+            for(int i=index+1;i<len;i++) {
+                char c=json[i];
+                if(c=='"') {
+                    index=i;
+                    text=sb!=null&&!overflow?sb.ToString():null;
+                    return true;
+                }
+                if(c=='\\') {
+                    i++;
+                    if(i>=len)return false;
+                    char esc=json[i];
+                    char decoded;
+                    if(esc=='"'||esc=='\\'||esc=='/')decoded=esc;
+                    else if(esc=='b')decoded='\b';
+                    else if(esc=='f')decoded='\f';
+                    else if(esc=='n')decoded='\n';
+                    else if(esc=='r')decoded='\r';
+                    else if(esc=='t')decoded='\t';
+                    else if(esc=='u') {
+                        if(i+4>=len)return false;
+                        int code;
+                        if(!Int32.TryParse(json.Substring(i+1,4),NumberStyles.HexNumber,CultureInfo.InvariantCulture,out code))return false;
+                        decoded=(char)code;
+                        i+=4;
+                    } else {
+                        return false;
+                    }
+                    if(sb!=null&&!overflow) {
+                        if(sb.Length<maxCapture)sb.Append(decoded);
+                        else overflow=true;
+                    }
+                } else if(sb!=null&&!overflow) {
+                    if(sb.Length<maxCapture)sb.Append(c);
+                    else overflow=true;
+                }
+            }
+            return false;
+        }
+
+        static string SanitizeSingleLine(string value,int maxLength) {
+            if(maxLength<=0||String.IsNullOrWhiteSpace(value))return "";
+            string trimmed=value.Trim();
+            var builder=new StringBuilder();
+            for(int i=0;i<trimmed.Length;i++) {
+                char c=trimmed[i];
+                if(c=='\r'||c=='\n'||c=='\t'||c=='\u2028'||c=='\u2029'||IsBidiFormatChar(c)||Char.IsControl(c)) {
+                    if(builder.Length>0&&builder[builder.Length-1]!=' ') {
+                        if(builder.Length>=maxLength)break;
+                        builder.Append(' ');
+                    }
+                    continue;
+                }
+                if(Char.IsHighSurrogate(c)) {
+                    if(i+1<trimmed.Length&&Char.IsLowSurrogate(trimmed[i+1])) {
+                        if(builder.Length+2>maxLength)break;
+                        builder.Append(c);
+                        builder.Append(trimmed[i+1]);
+                        i++;
+                    }
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c))continue;
+                if(builder.Length>=maxLength)break;
+                builder.Append(c);
             }
             return builder.ToString().Trim();
         }
 
         static string SanitizeText(string value,int maxLength) {
+            if(maxLength<=0||String.IsNullOrWhiteSpace(value))return "";
             string notes=UpdateText.Notes(value);
-            if(notes.Length>maxLength)return notes.Substring(0,maxLength);
-            return notes.Trim();
+            if(String.IsNullOrEmpty(notes))return "";
+            var builder=new StringBuilder(Math.Min(notes.Length,maxLength));
+            for(int i=0;i<notes.Length;i++) {
+                char c=notes[i];
+                if(IsBidiFormatChar(c))continue;
+                if(c=='\u2028'||c=='\u2029') {
+                    if(builder.Length>=maxLength)break;
+                    builder.Append('\n');
+                    continue;
+                }
+                if(Char.IsHighSurrogate(c)) {
+                    if(i+1<notes.Length&&Char.IsLowSurrogate(notes[i+1])) {
+                        if(builder.Length+2>maxLength)break;
+                        builder.Append(c);
+                        builder.Append(notes[i+1]);
+                        i++;
+                    }
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c))continue;
+                if(builder.Length>=maxLength)break;
+                builder.Append(c);
+            }
+            return builder.ToString().Trim();
         }
     }
 }
