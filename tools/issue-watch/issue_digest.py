@@ -16,17 +16,26 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as dt
+import http.client
 import json
 import os
+from pathlib import Path
 import re
 import secrets
+import stat
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
 REPO = "wushuai0802/myfinder-device-battery"
+REPO_PATTERN = re.compile(r"\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z")
+SINCE_PATTERN = re.compile(r"\A\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})\Z")
+BIDI_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
+GH_TIMEOUT_SECONDS = 60
+MAX_JSON_BYTES = 8 * 1024 * 1024
 MAINTAINER = "wushuai0802"
 BOT = "github-actions[bot]"
 DAILY_CAP = 200
@@ -99,11 +108,11 @@ def _probe_single_route(opener, name, url):
             response = error
         with response:
             status = response.getcode()
-            data = json.loads(response.read(1025))
+            data = json.loads(response.read(1025), parse_constant=_reject_json_constant)
         allowed_errors = ("denied", "disabled", "unavailable", "rate_limited", "invalid")
         reason = data.get("error") if isinstance(data, dict) else None
         error_code = reason if reason in allowed_errors else "unexpected_response"
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, ValueError, UnicodeError, http.client.HTTPException):
         error_code = "network_or_invalid_response"
     return {
         "name": name,
@@ -157,22 +166,104 @@ def feedback_relay_summary(result):
     return f"[告警] 反馈中转异常（{detail}）"
 
 
+def _reject_json_constant(value):
+    raise ValueError(f"Unsupported JSON constant: {value}")
+
+
+def validate_repo(repo):
+    if not isinstance(repo, str) or not REPO_PATTERN.fullmatch(repo):
+        raise ValueError("repo: expected owner/name")
+    owner, name = repo.split("/", 1)
+    if owner in (".", "..") or name in (".", ".."):
+        raise ValueError("repo: expected owner/name")
+    return repo
+
+
+def validate_since(since):
+    if not isinstance(since, str) or not SINCE_PATTERN.fullmatch(since):
+        raise ValueError("since: expected ISO-8601 timestamp")
+    dt.datetime.fromisoformat(since.replace("Z", "+00:00"))
+    return since
+
+
+def _is_link(path):
+    return path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction())
+
+
+def _reject_links(path):
+    candidate = Path(path)
+    for current in (candidate, *candidate.parents):
+        if _is_link(current):
+            raise ValueError(f"Refusing symlink/junction path: {current}")
+
+
+def _read_bounded_json(path, limit=None):
+    if limit is None:
+        limit = MAX_JSON_BYTES
+    target = Path(path)
+    _reject_links(target)
+    st = os.lstat(target)
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"Expected regular file: {target}")
+    with target.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"File exceeds {limit} byte limit: {target}")
+    return json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+
+
+def _write_atomic(path, text):
+    target = Path(path)
+    _reject_links(target)
+    if target.exists() and not stat.S_ISREG(os.lstat(target).st_mode):
+        raise ValueError(f"Expected regular file output: {target}")
+    tmp = target.with_name(f".{target.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with tmp.open("w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+        os.replace(tmp, target)
+    except BaseException:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def _clean_inline(value, newline_sep=" / "):
+    text = value if isinstance(value, str) else ("" if value is None else str(value))
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = BIDI_CONTROL.sub("", text)
+    return text.replace("\n", newline_sep)
+
+
 def gh(path, paginate=False):
-    args = ["gh", "api", path] + (["--paginate"] if paginate else [])
-    out = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    args = ["gh", "api"] + (["--paginate", "--slurp"] if paginate else []) + ["--", path]
+    out = subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
+                         check=True, timeout=GH_TIMEOUT_SECONDS).stdout
     if paginate:
-        # --paginate concatenates JSON arrays: "[...][...]"
-        out = "[" + out.strip().replace("]\n[", ",").replace("][", ",").strip("[]") + "]" if out.strip() else "[]"
-    return json.loads(out)
+        if not out.strip():
+            return []
+        pages = json.loads(out, parse_constant=_reject_json_constant)
+        if not isinstance(pages, list):
+            raise ValueError("gh api: expected list pages")
+        return [row for page in pages for row in (page if isinstance(page, list) else [page])]
+    return json.loads(out, parse_constant=_reject_json_constant)
 
 
 def known_ids():
     py = os.path.join(ROOT, "engine", "runtime", "python.exe")
     py = py if os.path.exists(py) else sys.executable
     out = subprocess.run([py, "-I", "-B", os.path.join(ROOT, "engine", "known_ids.py"), "--json"],
-                         capture_output=True, text=True, encoding="utf-8", check=True).stdout
+                         capture_output=True, text=True, encoding="utf-8",
+                         check=True, timeout=GH_TIMEOUT_SECONDS).stdout
     index = {}
-    for device in json.loads(out).get("devices", []):
+    parsed = json.loads(out, parse_constant=_reject_json_constant)
+    devices = parsed.get("devices") if isinstance(parsed, dict) else None
+    for device in (devices if isinstance(devices, list) else []):
+        if not isinstance(device, dict):
+            continue
         key = (device["vendorId"], device["productId"])
         # Preserve a gate if multiple providers/sources share the same USB ID.
         gated = device.get("requiresModelMatch", False) or index.get(key, {}).get("requiresModelMatch", False)
@@ -228,14 +319,14 @@ def is_device_regression(text):
     )
 
 
-def priority_items(new_issues, user_comments, supplements, counts_path):
+def priority_items(new_issues, user_comments, supplements, counts_path, *, persist_counts=True):
     """Device regressions, protocol contributions, bugs and frequently reported unknown IDs."""
     items, seen = [], set()
 
     def add(kind, number, why):
         if (kind, number) not in seen:
             seen.add((kind, number))
-            items.append({"kind": kind, "number": number, "why": why[:160].replace("\n", " / ")})
+            items.append({"kind": kind, "number": number, "why": _clean_inline(why[:160])})
 
     texts = [(n["number"], n["title"] + "\n" + n["description"], "issue") for n in new_issues]
     texts += [(c["number"], c["text"], "comment") for c in user_comments]
@@ -253,10 +344,14 @@ def priority_items(new_issues, user_comments, supplements, counts_path):
     for n in new_issues:
         if any(t in n["title"] for t in ("界面或操作", "其他：")) and not n["unknown"]:
             add("程序问题", n["number"], n["title"])
+    counts_file = Path(counts_path)
+    _reject_links(counts_file)
     try:
-        with open(counts_path, encoding="utf-8") as fh:
-            counts = json.load(fh)
-    except (OSError, ValueError):
+        loaded = _read_bounded_json(counts_file)
+        counts = loaded if isinstance(loaded, dict) else {}
+    except FileNotFoundError:
+        counts = {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
         counts = {}
     for n in new_issues:
         for u in n["unknown"]:
@@ -266,15 +361,19 @@ def priority_items(new_issues, user_comments, supplements, counts_path):
                     or BUILTIN_NAME.search(u["name"])):
                 continue
             entry = counts.setdefault(u["id"], {"issues": [], "flagged": False, "name": u["name"]})
+            if not isinstance(entry, dict) or not isinstance(entry.get("issues"), list):
+                entry = {"issues": [], "flagged": False, "name": u["name"]}
+                counts[u["id"]] = entry
             if n["number"] not in entry["issues"]:
                 entry["issues"].append(n["number"])
-            if len(entry["issues"]) >= HOT_THRESHOLD and not entry["flagged"]:
+            if len(entry["issues"]) >= HOT_THRESHOLD and not entry.get("flagged"):
                 entry["flagged"] = True
                 add("高频未支持 ID", n["number"], f"{u['id']} \"{u['name']}\" 已在 {len(entry['issues'])} 条 issue 出现："
                     + "、".join(f"#{x}" for x in entry["issues"][-8:]))
-    with open(counts_path, "w", encoding="utf-8") as fh:
-        json.dump(counts, fh, ensure_ascii=False, indent=1)
-    return items
+    if persist_counts:
+        _write_atomic(counts_file, json.dumps(counts, ensure_ascii=False, indent=1))
+        return items
+    return items, counts
 
 
 def main():
@@ -286,90 +385,128 @@ def main():
     probe_mode.add_argument("--check-feedback-relay", action="store_true")
     probe_mode.add_argument("--feedback-relay-only", action="store_true")
     a = ap.parse_args()
+    try:
+        repo = validate_repo(a.repo)
+    except ValueError as error:
+        ap.error(str(error))
+    if a.since is not None:
+        try:
+            validate_since(a.since)
+        except ValueError as error:
+            ap.error(str(error))
     relay_probe = None
     if a.check_feedback_relay or a.feedback_relay_only:
-        if a.repo != REPO:
+        if repo != REPO:
             ap.error("反馈中转检查只适用于 MyFinder Device Battery 主仓库")
         relay_probe = probe_feedback_relay()
         if a.feedback_relay_only:
             print(feedback_relay_summary(relay_probe))
             return 0 if relay_probe["ok"] else 1
-    os.makedirs(a.dir, exist_ok=True)
-    mark = os.path.join(a.dir, "watermark.json")
+    out_dir = Path(a.dir)
+    _reject_links(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    mark = out_dir / "watermark.json"
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     since = a.since
-    if not since and os.path.exists(mark):
-        with open(mark, encoding="utf-8") as fh:
-            since = json.load(fh).get("since")
+    if not since and mark.exists():
+        mark_data = _read_bounded_json(mark)
+        candidate_since = mark_data.get("since") if isinstance(mark_data, dict) else None
+        if candidate_since is not None:
+            since = validate_since(candidate_since)
     since = since or (now - dt.timedelta(hours=24)).isoformat().replace("+00:00", "Z")
-    repo = a.repo
+    since_param = urllib.parse.quote(since, safe="")
     known = known_ids()
 
-    issues = gh(f"repos/{repo}/issues?state=all&since={since}&per_page=100", paginate=True)
-    comments = gh(f"repos/{repo}/issues/comments?since={since}&per_page=100", paginate=True)
-    created = [i for i in issues if not i.get("pull_request") and i["created_at"] >= since]
+    issues = gh(f"repos/{repo}/issues?state=all&since={since_param}&per_page=100", paginate=True)
+    comments = gh(f"repos/{repo}/issues/comments?since={since_param}&per_page=100", paginate=True)
+    created = [
+        i for i in (issues or [])
+        if isinstance(i, dict) and not i.get("pull_request")
+        and type(i.get("number")) is int and i["number"] > 0
+        and isinstance(i.get("created_at"), str) and i["created_at"] >= since
+    ]
 
     new_issues = []
     for i in sorted(created, key=lambda x: x["number"]):
-        info = parse_body(i.get("body"))
+        raw_body = i.get("body")
+        info = parse_body(raw_body if isinstance(raw_body, str) else "")
         annotate_unknown(info["unknown"], known)
-        new_issues.append({"number": i["number"], "title": i["title"], "state": i["state"],
-                           "labels": [l["name"] for l in i.get("labels", [])], "url": i["html_url"], **info})
+        raw_labels = i.get("labels")
+        labels = [
+            l.get("name") for l in (raw_labels if isinstance(raw_labels, list) else [])
+            if isinstance(l, dict) and isinstance(l.get("name"), str)
+        ]
+        new_issues.append({"number": i["number"], "title": i.get("title") if isinstance(i.get("title"), str) else "",
+                           "state": i.get("state") if isinstance(i.get("state"), str) else "",
+                           "labels": labels, "url": i.get("html_url") if isinstance(i.get("html_url"), str) else "", **info})
 
     user_comments, supplements = [], []
-    for c in comments:
-        num = int(c["issue_url"].rsplit("/", 1)[1])
-        login = c["user"]["login"]
-        text = re.sub(r"<!--.*?-->", "", c.get("body") or "", flags=re.S).strip()
-        if "myfinder-supplement:v1" in (c.get("body") or ""):
-            supplements.append({"number": num, "at": c["created_at"], "text": text[:600], "url": c["html_url"]})
+    for c in (comments or []):
+        if not isinstance(c, dict):
+            continue
+        issue_url = c.get("issue_url")
+        if not isinstance(issue_url, str):
+            continue
+        tail = issue_url.rstrip("/").rsplit("/", 1)[-1]
+        if not tail.isdigit():
+            continue
+        num = int(tail)
+        user_obj = c.get("user") if isinstance(c.get("user"), dict) else {}
+        login = user_obj.get("login") if isinstance(user_obj.get("login"), str) else "ghost"
+        raw_cbody = c.get("body") if isinstance(c.get("body"), str) else ""
+        text = re.sub(r"<!--.*?-->", "", raw_cbody, flags=re.S).strip()
+        created_at = c.get("created_at") if isinstance(c.get("created_at"), str) else ""
+        html_url = c.get("html_url") if isinstance(c.get("html_url"), str) else ""
+        if "myfinder-supplement:v1" in raw_cbody:
+            supplements.append({"number": num, "at": created_at, "text": text[:600], "url": html_url})
         elif login not in (MAINTAINER, BOT):
-            user_comments.append({"number": num, "user": login, "at": c["created_at"], "text": text[:600],
-                                  "url": c["html_url"]})
+            user_comments.append({"number": num, "user": login, "at": created_at, "text": text[:600],
+                                  "url": html_url})
 
     day_ago = (now - dt.timedelta(hours=24)).isoformat().replace("+00:00", "Z")
     q = f"repo:{repo} is:issue label:in-app-feedback created:>={day_ago}"
     count = subprocess.run(["gh", "api", "-X", "GET", "search/issues", "-f", f"q={q}", "--jq", ".total_count"],
-                           capture_output=True, text=True, encoding="utf-8").stdout.strip()
+                           capture_output=True, text=True, encoding="utf-8",
+                           timeout=GH_TIMEOUT_SECONDS).stdout.strip()
 
     digest = {"generatedAt": now.isoformat().replace("+00:00", "Z"), "since": since, "repo": repo,
               "inAppLast24h": int(count) if count.isdigit() else None, "dailyCap": DAILY_CAP,
               "newIssues": new_issues, "userComments": user_comments, "supplements": supplements}
 
-    priority = priority_items(new_issues, user_comments, supplements, os.path.join(a.dir, "id-counts.json"))
+    counts_path = out_dir / "id-counts.json"
+    priority, updated_counts = priority_items(new_issues, user_comments, supplements, counts_path, persist_counts=False)
     digest["priority"] = priority
     lines = [f"# Issue 汇总 {digest['generatedAt']}", "", f"范围：{since} 起。程序内反馈 24 小时 {count}/{DAILY_CAP}。", ""]
     if relay_probe is not None:
         digest["feedbackRelay"] = relay_probe
         lines.extend([feedback_relay_summary(relay_probe), ""])
     lines.append(f"## 需要人工处理（{len(priority)}）")
-    lines += [f"- [{p['kind']}] #{p['number']}: {p['why']}" for p in priority] or ["- 无。其余由自动回复覆盖，可不逐条处理。"]
+    lines += [f"- [{p['kind']}] #{p['number']}: {_clean_inline(p['why'])}" for p in priority] or ["- 无。其余由自动回复覆盖，可不逐条处理。"]
     lines.append("")
     lines.append(f"## 新 issue（{len(new_issues)}）")
     for n in new_issues:
-        flags = ("程序内" if n["inApp"] else "网页") + (" 有凭证" if n["hasReplyKey"] else "") + f" v{n['version'] or '?'}"
-        lines.append(f"- #{n['number']} [{flags}] {n['title']}  ")
-        lines.append(f"  描述：{n['description'][:200].replace(chr(10), ' / ')}")
+        flags = ("程序内" if n["inApp"] else "网页") + (" 有凭证" if n["hasReplyKey"] else "") + f" v{_clean_inline(n['version'] or '?')}"
+        lines.append(f"- #{n['number']} [{flags}] {_clean_inline(n['title'])}  ")
+        lines.append(f"  描述：{_clean_inline(n['description'][:200])}")
         for c in n["cards"]:
-            lines.append(f"  - 卡片：{c}")
+            lines.append(f"  - 卡片：{_clean_inline(c)}")
         for u in n["unknown"][:8]:
             tag = support_tag(u)
-            lines.append(f"  - {u['id']} \"{u['name']}\" {' '.join(u['vendor'])} — {tag}")
+            lines.append(f"  - {u['id']} \"{_clean_inline(u['name'])}\" {' '.join(u['vendor'])} — {tag}")
     lines += ["", f"## 用户评论（{len(user_comments)}）"]
-    lines += [f"- #{c['number']} @{c['user']}: {c['text'][:300].replace(chr(10), ' / ')}" for c in user_comments]
+    lines += [f"- #{c['number']} @{_clean_inline(c['user'])}: {_clean_inline(c['text'][:300])}" for c in user_comments]
     lines += ["", f"## 程序内补充资料（{len(supplements)}）"]
-    lines += [f"- #{s['number']}: {s['text'][:300].replace(chr(10), ' / ')}" for s in supplements]
+    lines += [f"- #{s['number']}: {_clean_inline(s['text'][:300])}" for s in supplements]
     md = "\n".join(lines) + "\n"
 
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     for name, content in ((f"digest-{stamp}.md", md), ("latest.md", md)):
-        with open(os.path.join(a.dir, name), "w", encoding="utf-8") as fh:
-            fh.write(content)
+        _write_atomic(out_dir / name, content)
+    digest_json = json.dumps(digest, ensure_ascii=False, indent=1)
     for name in (f"digest-{stamp}.json", "latest.json"):
-        with open(os.path.join(a.dir, name), "w", encoding="utf-8") as fh:
-            json.dump(digest, fh, ensure_ascii=False, indent=1)
-    with open(mark, "w", encoding="utf-8") as fh:
-        json.dump({"since": digest["generatedAt"]}, fh)
+        _write_atomic(out_dir / name, digest_json)
+    _write_atomic(counts_path, json.dumps(updated_counts, ensure_ascii=False, indent=1))
+    _write_atomic(mark, json.dumps({"since": digest["generatedAt"]}))
     print(f"digest {stamp}: {len(new_issues)} issues, {len(user_comments)} comments, "
           f"{len(supplements)} supplements, priority {len(priority)} -> {a.dir}")
 
