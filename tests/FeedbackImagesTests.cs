@@ -229,6 +229,55 @@ static class FeedbackImagesTests {
         }
     }
 
+    static void CustomIconStoreHardeningChecks(string output){
+        string dir=Path.Combine(output,"custom-icon-hardening-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string iconPath=Path.Combine(dir,"sample.png");
+        var prevBindings=DeviceSettings.Current;
+        try{
+            using(var bmp=new Bitmap(32,32,PixelFormat.Format32bppArgb)){
+                using(var g=Graphics.FromImage(bmp)){g.Clear(Color.DeepSkyBlue);}
+                bmp.Save(iconPath,ImageFormat.Png);
+            }
+            var pref=new AudioBindings();
+            pref.SetDeviceCustomIcon("dev-rollback-test",iconPath);
+            DeviceSettings.UseTransientConfiguration(pref);
+            CustomDeviceIconStore.ClearCache();
+
+            // 1. Valid local icon loads and draws through unconditional post-open handle validation.
+            using(var canvas=new Bitmap(32,32))
+            using(var g=Graphics.FromImage(canvas)){
+                Check(CustomDeviceIconStore.TryDrawCustomIcon(g,"dev-rollback-test",new RectangleF(0,0,24,24),false),
+                    "TryDrawCustomIcon succeeds with unconditional post-open handle validation");
+            }
+
+            // 2. Negative-cache entry stamped in the future recovers immediately after backward clock rollback.
+            string missingPath=Path.Combine(dir,"delayed.png");
+            pref.SetDeviceCustomIcon("dev-missing-test",missingPath);
+            DeviceSettings.UseTransientConfiguration(pref);
+            using(var canvas=new Bitmap(32,32))
+            using(var g=Graphics.FromImage(canvas)){
+                Check(!CustomDeviceIconStore.TryDrawCustomIcon(g,"dev-missing-test",new RectangleF(0,0,24,24),false),
+                    "missing icon populates negative cache cleanly");
+                // Stamp existing negative cache entry 2 hours into the future (simulating system clock rollback).
+                var cacheField=typeof(CustomDeviceIconStore).GetField("Cache",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+                var dict=cacheField.GetValue(null) as System.Collections.IDictionary;
+                string normMissing=CustomDeviceIconStore.NormalizeIconPath(missingPath);
+                object entry=dict[normMissing];
+                Check(entry!=null,"negative cache entry recorded");
+                entry.GetType().GetField("CheckedUtc",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).SetValue(entry,DateTime.UtcNow.AddHours(2));
+                // Now materialize the icon file: rollback guard must re-stat immediately instead of staying stuck negative for 2 hours.
+                File.Copy(iconPath,missingPath,true);
+                Check(CustomDeviceIconStore.TryDrawCustomIcon(g,"dev-missing-test",new RectangleF(0,0,24,24),false),
+                    "negative cache recovers immediately after backward clock rollback instead of pinning null");
+            }
+        }finally{
+            CustomDeviceIconStore.ClearCache();
+            DeviceSettings.UseTransientConfiguration(prevBindings);
+            try{if(Directory.Exists(dir))Directory.Delete(dir,true);}catch(IOException){ /* temp cleanup */ }
+        }
+    }
+
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -239,6 +288,7 @@ static class FeedbackImagesTests {
         Run("supplement with images",SupplementWithImages);
         Run("image strip cap, draft and form render",delegate{StripControlCapAndFormRender(output);});
         Run("file guards, corrupt preview safety, and clipped thumbnail repaints",delegate{HardeningFileGuardsAndPreviewSafety(output);});
+        Run("CustomDeviceIconStore clock rollback and post-open handle guards",delegate{CustomIconStoreHardeningChecks(output);});
         Console.WriteLine(checks+" feedback-image checks, "+failures+" failed groups");
         return failures==0?0:1;
     }
