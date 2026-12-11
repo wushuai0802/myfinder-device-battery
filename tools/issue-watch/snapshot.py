@@ -4,12 +4,15 @@ from __future__ import annotations
 import argparse
 import csv
 import html
+import io
 import json
+import os
 from collections import Counter, defaultdict
 from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 
 PAIR = re.compile(r"(?<![0-9A-Fa-f])([0-9A-Fa-f]{4})[:/]([0-9A-Fa-f]{4})(?![0-9A-Fa-f])")
@@ -24,11 +27,29 @@ SYSTEM_NAME = re.compile(r"HIDI2C|ITE Device|GIGABYTE|HID VHF|N-KEY|MYSTIC LIGHT
 SYSTEM_VIDS = {"8087", "06CB", "04F3", "27C6", "2808", "093A", "048D", "0DB0", "5E2A", "345F", "C019"}
 NOT_DEVICE_VIDS = {"0000", "0001", "000B", "000C", "000D", "000F"}
 MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
+SUBPROCESS_TIMEOUT = 60
+_REPO_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
+_BIDI_OR_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
+
+
+def _invalid_json_constant(token):
+    raise ValueError(f"Unsupported JSON constant: {token}")
+
+
+def _validate_repo(repo):
+    if not isinstance(repo, str) or not _REPO_SLUG.fullmatch(repo):
+        raise ValueError(f"Invalid GitHub repository slug: {repo!r}")
+    owner, name = repo.split("/", 1)
+    if owner in {".", ".."} or name in {".", ".."} or ".." in owner or ".." in name:
+        raise ValueError(f"Invalid GitHub repository slug: {repo!r}")
+    return repo
 
 
 def gh_get_pages(repo, endpoint):
-    command = ["gh", "api", f"repos/{repo}/{endpoint}", "--paginate", "--slurp"]
-    return json.loads(subprocess.check_output(command, text=True, encoding="utf-8"))
+    safe_repo = _validate_repo(repo)
+    command = ["gh", "api", "--paginate", "--slurp", "--", f"repos/{safe_repo}/{endpoint}"]
+    raw = subprocess.check_output(command, text=True, encoding="utf-8", timeout=SUBPROCESS_TIMEOUT)
+    return json.loads(raw, parse_constant=_invalid_json_constant)
 
 
 def flatten_pages(value):
@@ -83,7 +104,7 @@ def diagnostic_devices(body):
             found = re.match(r'^([0-9A-F]{4}):([0-9A-F]{4}) "(.*?)"', line, re.I)
             if found:
                 vid, pid, name = found[1].upper(), found[2].upper(), found[3]
-                if not system_device(vid, name):
+                if vid not in NOT_DEVICE_VIDS and int(vid, 16) < 0xFF00 and not system_device(vid, name):
                     rows.append((int(vid, 16), int(pid, 16), name))
     return rows
 
@@ -123,7 +144,8 @@ def load_known(engine_root=None):
     command = [sys.executable, "-I", "-B", "engine/known_ids.py", "--json"]
     if engine_root:
         command += ["--engine-root", str(engine_root)]
-    value = json.loads(subprocess.check_output(command, text=True, encoding="utf-8"))
+    raw = subprocess.check_output(command, text=True, encoding="utf-8", timeout=SUBPROCESS_TIMEOUT)
+    value = json.loads(raw, parse_constant=_invalid_json_constant)
     ids, names, gated = set(), {}, set()
     for item in value.get("devices", []):
         pair = (item["vendorId"], item["productId"])
@@ -135,10 +157,11 @@ def load_known(engine_root=None):
 
 
 def comment_kind(comment):
-    user = comment.get("user") or {}
+    user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
     if user.get("type") == "Bot":
         return "机器人"
-    if (comment.get("body") or "").lstrip().startswith("<!-- myfinder-supplement"):
+    body = comment.get("body") if isinstance(comment.get("body"), str) else ""
+    if body.lstrip().startswith("<!-- myfinder-supplement"):
         return "用户"
     return "维护者" if comment.get("author_association") in MAINTAINERS else "用户"
 
@@ -146,12 +169,17 @@ def comment_kind(comment):
 def last_speaker(issue, comments):
     comments = [row for row in comments if isinstance(row, dict) and comment_kind(row) != "机器人"]
     if not comments:
-        return "用户", issue.get("created_at") or ""
+        created = issue.get("created_at") if isinstance(issue, dict) and isinstance(issue.get("created_at"), str) else ""
+        return "用户", created
     latest = max(
         comments,
-        key=lambda row: (row.get("created_at") or "", row.get("id") if type(row.get("id")) is int else 0),
+        key=lambda row: (
+            row.get("created_at") if isinstance(row.get("created_at"), str) else "",
+            row.get("id") if type(row.get("id")) is int else 0,
+        ),
     )
-    return comment_kind(latest), latest.get("created_at") or ""
+    latest_at = latest.get("created_at") if isinstance(latest.get("created_at"), str) else ""
+    return comment_kind(latest), latest_at
 
 
 def group_for(ids, released, main):
@@ -198,7 +226,17 @@ def rows_for(issues, comments, released, main, gated):
 
 def _md_cell(value):
     text = " ".join(str(value or "").splitlines())
-    return html.escape(text, quote=False).replace("|", "\\|")
+    cleaned = _BIDI_OR_CONTROL.sub("", text)
+    return html.escape(cleaned, quote=False).replace("\\", r"\\").replace("|", r"\|")
+
+
+def _csv_cell(value):
+    if not isinstance(value, str) or not value:
+        return value
+    stripped = value.lstrip(" \t\r\n")
+    if value[0] in ("=", "+", "-", "@", "\t", "\r") or (stripped and stripped[0] in ("=", "+", "-", "@")):
+        return "'" + value
+    return value
 
 
 def _is_link(path):
@@ -212,19 +250,35 @@ def _reject_links(path):
             raise ValueError(f"Refusing symlink/junction output path: {current}")
 
 
+def _write_atomic(path, text, encoding="utf-8", newline="\n"):
+    target = Path(path)
+    _reject_links(target)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding=encoding, newline=newline) as stream:
+            stream.write(text)
+        _reject_links(target)
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def write_outputs(out, issues, comments, rows, names):
     out = Path(out)
     _reject_links(out)
     out.mkdir(parents=True, exist_ok=True)
     for name in ("issues-raw.json", "comments-raw.json", "issues.csv", "summary.md"):
         _reject_links(out / name)
-    (out / "issues-raw.json").write_text(json.dumps(issues, ensure_ascii=False, indent=2), encoding="utf-8")
-    (out / "comments-raw.json").write_text(json.dumps(comments, ensure_ascii=False, indent=2), encoding="utf-8")
+    _write_atomic(out / "issues-raw.json", json.dumps(issues, ensure_ascii=False, indent=2))
+    _write_atomic(out / "comments-raw.json", json.dumps(comments, ensure_ascii=False, indent=2))
     fields = ["编号", "日期", "版本", "类型", "分组", "目标ID", "含型号门禁ID", "最后发言", "最后发言时间", "标题"]
-    with (out / "issues.csv").open("w", newline="", encoding="utf-8-sig") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows({field: row[field] for field in fields} for row in rows)
+    csv_buf = io.StringIO(newline="")
+    writer = csv.DictWriter(csv_buf, fieldnames=fields)
+    writer.writeheader()
+    writer.writerows({field: _csv_cell(row[field]) for field in fields} for row in rows)
+    _write_atomic(out / "issues.csv", csv_buf.getvalue(), encoding="utf-8-sig", newline="")
     groups = Counter(row["分组"] for row in rows)
     speakers = Counter(row["最后发言"] for row in rows)
     unknown, unknown_names = defaultdict(list), defaultdict(Counter)
@@ -244,16 +298,28 @@ def write_outputs(out, issues, comments, rows, names):
     for identity, numbers in ranked:
         common = "、".join(_md_cell(name) for name, _count in unknown_names[identity].most_common(2))
         lines.append(f"| {identity} | {len(set(numbers))} | {common} | {', '.join(map(str, sorted(set(numbers))))} |")
-    (out / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_atomic(out / "summary.md", "\n".join(lines) + "\n")
 
 
 def release_index(root):
-    path = root / "tmp" / "v1310"
-    subprocess.run(["git", "worktree", "add", str(path), "v1.3.10"], check=True)
+    path = Path(root) / "tmp" / "v1310"
+    _reject_links(path)
+    subprocess.run(["git", "worktree", "add", str(path), "v1.3.10"], check=True, timeout=SUBPROCESS_TIMEOUT)
     try:
         return load_known(path / "engine")
     finally:
-        subprocess.run(["git", "worktree", "remove", "--force", str(path)], check=True)
+        try:
+            cleanup = subprocess.run(
+                ["git", "worktree", "remove", "--force", str(path)],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=SUBPROCESS_TIMEOUT,
+            )
+            if cleanup.returncode != 0:
+                sys.stderr.write(f"warning: failed to remove worktree {path}: {cleanup.stderr.strip()}\n")
+        except (OSError, subprocess.SubprocessError) as error:
+            sys.stderr.write(f"warning: failed to remove worktree {path}: {error}\n")
 
 
 def main():
