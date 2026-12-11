@@ -196,6 +196,39 @@ namespace AtkBatteryTray {
             return true;
         }
 
+        internal static bool HasReparsePointInPath(string path) {
+            if (String.IsNullOrWhiteSpace(path)) return false;
+            string full;
+            try {
+                full = Path.GetFullPath(path);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("compat_catalog", "path_normalize:" + ex.GetType().Name);
+                return true;
+            }
+            for (string part = full; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part)) {
+                try {
+                    FileAttributes attrs = File.GetAttributes(part);
+                    if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
+                } catch (FileNotFoundException) {
+                    continue;
+                } catch (DirectoryNotFoundException) {
+                    continue;
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("compat_catalog", "attrs_error:" + ex.GetType().Name);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        internal static string SafeTruncatePreview(string text, int maxLen) {
+            if (String.IsNullOrEmpty(text) || maxLen <= 0) return "";
+            if (text.Length <= maxLen) return text;
+            int cut = maxLen;
+            if (cut > 0 && Char.IsHighSurrogate(text[cut - 1])) cut--;
+            return cut > 0 ? text.Substring(0, cut) : "";
+        }
+
         static string ResolveEngineDir() {
             string baseDir = AppDomain.CurrentDomain.BaseDirectory;
             string[] candidates = new[] {
@@ -205,7 +238,8 @@ namespace AtkBatteryTray {
                 Path.Combine(Environment.CurrentDirectory, "engine")
             };
             for (int i = 0; i < candidates.Length; i++) {
-                if (File.Exists(Path.Combine(candidates[i], "compatibility.json"))) return candidates[i];
+                string compatPath = Path.Combine(candidates[i], "compatibility.json");
+                if (File.Exists(compatPath) && !HasReparsePointInPath(compatPath)) return candidates[i];
             }
             return null;
         }
@@ -260,8 +294,8 @@ namespace AtkBatteryTray {
             return null;
         }
 
-        static byte[] ReadBoundedBytes(string path, int maxBytes) {
-            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+        internal static byte[] ReadBoundedBytes(string path, int maxBytes) {
+            if (String.IsNullOrWhiteSpace(path) || maxBytes <= 0 || !File.Exists(path) || HasReparsePointInPath(path)) return null;
             FileAttributes attrs = File.GetAttributes(path);
             if ((attrs & FileAttributes.Directory) != 0 || (attrs & FileAttributes.ReparsePoint) != 0) return null;
             var info = new FileInfo(path);
@@ -340,19 +374,21 @@ namespace AtkBatteryTray {
                                             string kindStr = (r.Kinds != null && r.Kinds.Length > 0) ? FormatKind(r.Kinds[0]) : "无线外设";
                                             string extraSourceText = "";
                                             if (!String.IsNullOrWhiteSpace(r.Source)) {
-                                                string rel = r.Source.Replace('/', Path.DirectorySeparatorChar);
-                                                string srcPath = Path.Combine(repoRoot, rel);
-                                                if (IsPathWithinRoot(repoRoot, srcPath) && File.Exists(srcPath)) {
-                                                    try {
-                                                        byte[] srcBytes = ReadBoundedBytes(srcPath, MaxSourcePreviewBytes);
-                                                        if (srcBytes != null) {
-                                                            int srcOffset = srcBytes.Length >= 3 && srcBytes[0] == 0xEF && srcBytes[1] == 0xBB && srcBytes[2] == 0xBF ? 3 : 0;
-                                                            string rawSrc = Encoding.UTF8.GetString(srcBytes, srcOffset, srcBytes.Length - srcOffset);
-                                                            extraSourceText = rawSrc.Length > 24000 ? rawSrc.Substring(0, 24000) : rawSrc;
+                                                try {
+                                                    string rel = r.Source.Trim().Replace('/', Path.DirectorySeparatorChar);
+                                                    if (!Path.IsPathRooted(rel)) {
+                                                        string srcPath = Path.Combine(repoRoot, rel);
+                                                        if (IsPathWithinRoot(repoRoot, srcPath) && File.Exists(srcPath)) {
+                                                            byte[] srcBytes = ReadBoundedBytes(srcPath, MaxSourcePreviewBytes);
+                                                            if (srcBytes != null) {
+                                                                int srcOffset = srcBytes.Length >= 3 && srcBytes[0] == 0xEF && srcBytes[1] == 0xBB && srcBytes[2] == 0xBF ? 3 : 0;
+                                                                string rawSrc = Encoding.UTF8.GetString(srcBytes, srcOffset, srcBytes.Length - srcOffset);
+                                                                extraSourceText = SafeTruncatePreview(rawSrc, 24000);
+                                                            }
                                                         }
-                                                    } catch (Exception ex) {
-                                                        SafeDiagnostic.Transition("compat_source", ex.GetType().Name);
                                                     }
+                                                } catch (Exception ex) {
+                                                    SafeDiagnostic.Transition("compat_source", ex.GetType().Name);
                                                 }
                                             }
                                             string combinedScope = (r.MatchScope ?? "") + "\n" + extraSourceText;
@@ -369,7 +405,7 @@ namespace AtkBatteryTray {
                     }
 
                     string familiesDir = Path.Combine(Path.Combine(engineDir, "families"), "builtin");
-                    if (Directory.Exists(familiesDir)) {
+                    if (Directory.Exists(familiesDir) && !HasReparsePointInPath(familiesDir)) {
                         try {
                             string[] files = Directory.GetFiles(familiesDir, "*.json");
                             Array.Sort(files, StringComparer.OrdinalIgnoreCase);
