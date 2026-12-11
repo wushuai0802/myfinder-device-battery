@@ -137,8 +137,8 @@ namespace AtkBatteryTray {
 
         internal static Point ComputePhysicalLocation(string dockEdge, Size physicalSize, Rectangle workArea, double xRatio, double yRatio, bool hiddenEdgeTab) {
             if (workArea.Width <= 0 || workArea.Height <= 0) return Point.Empty;
-            double rx = Math.Max(0.0, Math.Min(1.0, xRatio));
-            double ry = Math.Max(0.0, Math.Min(1.0, yRatio));
+            double rx = (Double.IsNaN(xRatio) || Double.IsInfinity(xRatio)) ? 0.5 : Math.Max(0.0, Math.Min(1.0, xRatio));
+            double ry = (Double.IsNaN(yRatio) || Double.IsInfinity(yRatio)) ? 0.0 : Math.Max(0.0, Math.Min(1.0, yRatio));
             int maxX = Math.Max(workArea.Left, workArea.Right - physicalSize.Width);
             int maxY = Math.Max(workArea.Top, workArea.Bottom - physicalSize.Height);
             int x = workArea.Left + (int)Math.Round((maxX - workArea.Left) * rx);
@@ -160,7 +160,8 @@ namespace AtkBatteryTray {
     // Pure spring/easing math for desktop widget edge-reveal, auto-hide, magnetic snap, and expand/collapse animations.
     internal static class DesktopWidgetSpring {
         internal static double Clamp01(double t) {
-            return t <= 0.0 ? 0.0 : (t >= 1.0 ? 1.0 : t);
+            if (Double.IsNaN(t) || t <= 0.0) return 0.0;
+            return t >= 1.0 ? 1.0 : t;
         }
 
         // Underdamped overshoot curve: brisk launch, gentle ~7-9% spring overshoot, smooth settle.
@@ -784,6 +785,7 @@ namespace AtkBatteryTray {
             anyCharging = false;
             if (entries != null) {
                 foreach (var e in entries) {
+                    if (e == null) continue;
                     if (e.Percent.HasValue && e.Fresh) {
                         if (!primaryPct.HasValue || e.Percent.Value < primaryPct.Value) primaryPct = e.Percent.Value;
                         if (e.Low) anyLow = true;
@@ -1070,7 +1072,22 @@ namespace AtkBatteryTray {
             }
         }
 
+        static List<DesktopWidgetEntry> NonNullEntries(List<DesktopWidgetEntry> entries) {
+            if (entries == null || entries.Count == 0) return new List<DesktopWidgetEntry>(0);
+            bool hasNull = false;
+            for (int i = 0; i < entries.Count; i++) {
+                if (entries[i] == null) { hasNull = true; break; }
+            }
+            if (!hasNull) return entries;
+            var filtered = new List<DesktopWidgetEntry>(entries.Count);
+            for (int i = 0; i < entries.Count; i++) {
+                if (entries[i] != null) filtered.Add(entries[i]);
+            }
+            return filtered;
+        }
+
         static void PaintCapsule(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked, BackdropSample backdrop, string semanticMode, DesktopWidgetMicroAnimState microAnim, long animNowMs) {
+            entries = NonNullEntries(entries);
             PaintSurface(g, size, Math.Max(2f, size.Height / 2f), palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, false);
             if (size.Width < 36f || size.Height < 16f) return;
             Color inkFg, inkMuted, halo; bool useHalo;
@@ -1131,6 +1148,7 @@ namespace AtkBatteryTray {
         }
 
         static void PaintRings(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked, BackdropSample backdrop, string semanticMode, DesktopWidgetMicroAnimState microAnim, long animNowMs) {
+            entries = NonNullEntries(entries);
             PaintSurface(g, size, 12f, palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, false);
             if (size.Width < 28f || size.Height < 20f) return;
             Color inkFg, inkMuted, halo; bool useHalo;
@@ -1185,6 +1203,7 @@ namespace AtkBatteryTray {
         }
 
         static void PaintStrip(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, int bgOpacity, bool clickThrough, bool tempUnlocked, BackdropSample backdrop, string semanticMode, DesktopWidgetMicroAnimState microAnim, long animNowMs) {
+            entries = NonNullEntries(entries);
             float outerRadius = Math.Min(10f, Math.Max(4f, size.Height / 2f));
             PaintSurface(g, size, outerRadius, palette, dark, bgOpacity, clickThrough, tempUnlocked, cfg, backdrop, false);
             if (size.Width < 36f || size.Height < 14f) return;
@@ -1299,6 +1318,7 @@ namespace AtkBatteryTray {
             } else {
                 for (int i = 0; i < entries.Count && i < layout.RowRects.Count; i++) {
                     var e = entries[i];
+                    if (e == null) continue;
                     var rowRect = layout.RowRects[i];
                     bool rowHovered = hoverHit.Kind == DesktopWidgetExpandedHitKind.DeviceRow && hoverHit.RowIndex == i;
                     if (rowHovered && !VisualDesign.HighContrast) {
@@ -1715,6 +1735,11 @@ namespace AtkBatteryTray {
                 return;
             }
             if (expanded) return;
+            // Re-anchor cleanly if system clock stepped backward so edge auto-hide never freezes.
+            if (utcNow < lastCursorInsideUtc) {
+                lastCursorInsideUtc = utcNow;
+                return;
+            }
             // After cursor stays outside for 380ms, smoothly retract back to the edge handle.
             if ((utcNow - lastCursorInsideUtc).TotalMilliseconds >= 380.0) {
                 autoHiddenOnEdge = true;
@@ -1723,10 +1748,24 @@ namespace AtkBatteryTray {
             }
         }
 
+        static void DisposeMenuItems(ToolStripItemCollection items) {
+            if (items == null || items.Count == 0) return;
+            var snapshot = new ToolStripItem[items.Count];
+            items.CopyTo(snapshot, 0);
+            items.Clear();
+            for (int i = 0; i < snapshot.Length; i++) {
+                var item = snapshot[i];
+                if (item == null) continue;
+                var dd = item as ToolStripDropDownItem;
+                if (dd != null && dd.HasDropDownItems) DisposeMenuItems(dd.DropDownItems);
+                item.Dispose();
+            }
+        }
+
         void BuildContextMenu() {
             ThemedContextMenu.Apply(menu);
             menu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e) {
-                menu.Items.Clear();
+                DisposeMenuItems(menu.Items);
                 var cfg = DeviceSettings.Current.DesktopWidget;
 
                 // Quick actions: mouse DPI stages & audio output/mic switching
@@ -2247,9 +2286,14 @@ namespace AtkBatteryTray {
                 currentAlpha = frameAlpha;
                 currentPhysicalBounds = new Rectangle(framePos, physSize);
                 hasCommittedFrame = true;
-            } catch (Exception) {
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("desktop_widget", "anim_commit_err:" + ex.GetType().Name);
                 StopAnimation();
-                RenderNow(true);
+                try {
+                    RenderNow(true);
+                } catch (Exception fallbackEx) {
+                    SafeDiagnostic.Transition("desktop_widget", "anim_fallback_err:" + fallbackEx.GetType().Name);
+                }
             }
         }
 
@@ -2384,18 +2428,21 @@ namespace AtkBatteryTray {
             sb.Append(dark).Append('|').Append(curPref != null ? (curPref.Theme ?? "") : "").Append('|').Append(curPref != null ? (curPref.ThemeStyle ?? "") : "").Append('|').Append(curPref != null ? (curPref.TaskbarOverlayStyle ?? "") : "").Append('|').Append(curPref != null ? (curPref.BatterySemanticColorMode ?? "") : "").Append('|').Append(VisualDesign.LargeFont).Append('|').Append(VisualDesign.HighContrast).Append('|').Append(CustomDeviceIconStore.CacheRevision).Append('|');
             sb.Append(cfg.Style).Append('|').Append(cfg.SurfaceMode).Append('|').Append(cfg.DockEdge).Append('|').Append(cfg.HiddenStyle).Append('|').Append(cfg.OpacityPercent).Append('|').Append(cfg.BackgroundOpacityPercent).Append('|').Append(cfg.ClickThrough).Append('|').Append(cfg.TransparentTextTone ?? "").Append('|').Append(cfg.CustomBackgroundColor ?? "").Append('|').Append(cfg.CustomTextColor ?? "").Append('|').Append(currentBackdrop != null ? currentBackdrop.AverageColor.ToArgb() : 0).Append(':').Append(currentBackdrop != null && currentBackdrop.IsHighVariance).Append('|').Append(tempUnlockActive).Append('|').Append(expanded).Append('|').Append(hiddenTab).Append('|').Append(stripMode).Append('|');
             sb.Append((int)hoverHit.Kind).Append(':').Append(hoverHit.RowIndex).Append(':').Append(hoverHit.StageIndex).Append('|').Append(pos.X).Append(',').Append(pos.Y).Append('|').Append(size.Width).Append('x').Append(size.Height).Append('|');
-            foreach (var e in cachedEntries) {
-                string iconPath = curPref != null ? curPref.CustomIconForDevice(e.Id) : null;
-                sb.Append(e.Id).Append(':').Append(e.Name).Append(':').Append(e.Subtitle ?? "").Append(':').Append(e.Percent).Append(':').Append(e.Fresh).Append(':').Append(e.Charging).Append(':').Append(e.WiredCharging).Append(':')
-                  .Append(e.CanSetDpi).Append(':').Append(e.ActiveDpiIndex).Append(':').Append(e.PendingDpiIndex).Append(':').Append(iconPath ?? "");
-                if (e.DpiStages != null && e.DpiStages.Length > 0) {
-                    sb.Append(':');
-                    for (int di = 0; di < e.DpiStages.Length; di++) {
-                        if (di > 0) sb.Append(',');
-                        sb.Append(e.DpiStages[di]);
+            if (cachedEntries != null) {
+                foreach (var e in cachedEntries) {
+                    if (e == null) continue;
+                    string iconPath = curPref != null ? curPref.CustomIconForDevice(e.Id) : null;
+                    sb.Append(e.Id).Append(':').Append(e.Name).Append(':').Append(e.Subtitle ?? "").Append(':').Append(e.Percent).Append(':').Append(e.Fresh).Append(':').Append(e.Charging).Append(':').Append(e.WiredCharging).Append(':')
+                      .Append(e.CanSetDpi).Append(':').Append(e.ActiveDpiIndex).Append(':').Append(e.PendingDpiIndex).Append(':').Append(iconPath ?? "");
+                    if (e.DpiStages != null && e.DpiStages.Length > 0) {
+                        sb.Append(':');
+                        for (int di = 0; di < e.DpiStages.Length; di++) {
+                            if (di > 0) sb.Append(',');
+                            sb.Append(e.DpiStages[di]);
+                        }
                     }
+                    sb.Append(';');
                 }
-                sb.Append(';');
             }
             if (cachedAudio != null) {
                 sb.Append("A:").Append(cachedAudio.SpeakerAvailable).Append(',').Append(cachedAudio.HeadsetAvailable).Append(',')

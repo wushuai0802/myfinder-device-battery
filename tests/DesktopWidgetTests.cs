@@ -1032,6 +1032,7 @@ static class DesktopWidgetTests {
         Run("autostart WM_SETTINGCHANGE, theme notify, and cold-boot settle (#2484)", AutostartSettingChangeAndBackdropResample2484);
         Run("finite micro-animations and zero-idle expiry", MicroAnimationStateAndZeroIdle);
         Run("LayeredSurface non-finite DPI, invalid size and dispose guards", LayeredSurfaceBoundaryGuards);
+        Run("DesktopWidget NaN ratios, null entries, and clock rollback guards", DesktopWidgetResilienceGuards);
         Run("rendered widget showcase PNG", RenderWidgetShowcase);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -1057,5 +1058,80 @@ static class DesktopWidgetTests {
         surface.Dispose();
         Check(!surface.Commit(IntPtr.Zero, Point.Empty, new Size(80, 32), 1f, 255, null) && !surface.LastCommitSucceeded && surface.PhysicalSize.IsEmpty,
             "disposed LayeredSurface stays idempotent and clears PhysicalSize");
+    }
+
+    static void DesktopWidgetResilienceGuards() {
+        // 1. ComputePhysicalLocation and DesktopWidgetSpring.Clamp01 normalize NaN/Infinity inputs cleanly
+        var work = new Rectangle(100, 50, 1800, 1000);
+        var sz = new Size(160, 40);
+        var ptNan = DesktopWidgetGeometry.ComputePhysicalLocation("none", sz, work, double.NaN, double.NaN, false);
+        var ptInf = DesktopWidgetGeometry.ComputePhysicalLocation("none", sz, work, double.PositiveInfinity, double.NegativeInfinity, false);
+        Check(ptNan.X > work.Left + 400 && ptNan.X < work.Right - 400 && ptNan.Y == work.Top,
+            "ComputePhysicalLocation maps NaN ratios to centered X and top Y instead of collapsing to Int32.MinValue");
+        Check(ptInf == ptNan, "ComputePhysicalLocation normalizes Infinity ratios consistently with NaN");
+        Check(DesktopWidgetSpring.Clamp01(double.NaN) == 0.0 && DesktopWidgetSpring.Clamp01(double.NegativeInfinity) == 0.0 && DesktopWidgetSpring.Clamp01(double.PositiveInfinity) == 1.0,
+            "DesktopWidgetSpring.Clamp01 guards NaN and +/-Infinity");
+        Check(!Double.IsNaN(DesktopWidgetSpring.EaseOutBack(double.NaN)) && !Double.IsNaN(DesktopWidgetSpring.EaseOutCubic(double.NaN)),
+            "DesktopWidgetSpring easings never propagate NaN");
+
+        // 2. DesktopWidgetRenderer.Paint tolerates null entry lists and lists containing null items across all styles
+        var palette = ThemePalette.For("graphite", true);
+        var sparseEntries = new List<DesktopWidgetEntry> {
+            null,
+            new DesktopWidgetEntry { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 72, Fresh = true },
+            null
+        };
+        foreach (string style in new[] { "capsule", "rings", "strip" }) {
+            var cfg = new DesktopWidgetSettings { Style = style, SurfaceMode = "card", BackgroundOpacityPercent = 100 };
+            using (var bmp1 = LayeredSurface.RenderToBitmap(new Size(180, 44), 1f, delegate(Graphics g, SizeF s) {
+                DesktopWidgetRenderer.Paint(g, s, null, palette, true, cfg, false, style == "strip", false, null, DesktopWidgetExpandedHit.Empty);
+            }))
+            using (var bmp2 = LayeredSurface.RenderToBitmap(new Size(180, 44), 1f, delegate(Graphics g, SizeF s) {
+                DesktopWidgetRenderer.Paint(g, s, sparseEntries, palette, true, cfg, false, style == "strip", false, null, DesktopWidgetExpandedHit.Empty);
+            })) {
+                Check(bmp1.Width == 180 && bmp2.Width == 180, "DesktopWidgetRenderer.Paint(" + style + ") handles null list and null elements");
+            }
+        }
+        using (var bmpExp = LayeredSurface.RenderToBitmap(new Size(260, 180), 1f, delegate(Graphics g, SizeF s) {
+            DesktopWidgetRenderer.Paint(g, s, sparseEntries, palette, true, new DesktopWidgetSettings { Style = "capsule" }, true, false, false, null, DesktopWidgetExpandedHit.Empty);
+        }))
+        using (var bmpHidden = LayeredSurface.RenderToBitmap(new Size(20, 64), 1f, delegate(Graphics g, SizeF s) {
+            DesktopWidgetRenderer.Paint(g, s, sparseEntries, palette, true, new DesktopWidgetSettings { DockEdge = "right", HiddenStyle = "peek" }, false, false, true, null, DesktopWidgetExpandedHit.Empty);
+        })) {
+            Check(bmpExp.Width == 260 && bmpHidden.Width == 20, "DesktopWidgetRenderer expanded and hidden-tab paths tolerate null entries");
+        }
+
+        // 3. EvaluateEdgeAutoHideTick recovers cleanly from backward system clock rollback
+        var prevBindings = DeviceSettings.Current;
+        try {
+            var pref = new AudioBindings { Theme = "dark", ReducedMotion = true, RememberReadings = false };
+            pref.DesktopWidget.Enabled = true;
+            pref.DesktopWidget.DockEdge = "right";
+            pref.DesktopWidget.AutoHideOnEdge = true;
+            pref.DesktopWidget.ClickThrough = false;
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 80, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+                using (var form = new DesktopWidgetForm(owner)) {
+                    form.StartWatching();
+                    Application.DoEvents();
+                    var autoHiddenField = typeof(DesktopWidgetForm).GetField("autoHiddenOnEdge", BindingFlags.NonPublic | BindingFlags.Instance);
+                    var lastInsideField = typeof(DesktopWidgetForm).GetField("lastCursorInsideUtc", BindingFlags.NonPublic | BindingFlags.Instance);
+                    var hoveredField = typeof(DesktopWidgetForm).GetField("hovered", BindingFlags.NonPublic | BindingFlags.Instance);
+                    autoHiddenField.SetValue(form, false);
+                    hoveredField.SetValue(form, false);
+                    DateTime rolledBackNow = DateTime.UtcNow;
+                    lastInsideField.SetValue(form, rolledBackNow.AddHours(2));
+                    // First tick detects clock rollback and re-anchors instead of freezing auto-hide for 2 hours
+                    form.EvaluateEdgeAutoHideTick(new Point(-9999, -9999), rolledBackNow);
+                    Check(!(bool)autoHiddenField.GetValue(form), "rollback tick re-anchors cleanly without abrupt jump");
+                    // 450ms after re-anchor, auto-hide retracts cleanly
+                    form.EvaluateEdgeAutoHideTick(new Point(-9999, -9999), rolledBackNow.AddMilliseconds(450));
+                    Check((bool)autoHiddenField.GetValue(form), "edge auto-hide retracts cleanly after backward clock rollback");
+                }
+                owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prevBindings);
+        }
     }
 }
