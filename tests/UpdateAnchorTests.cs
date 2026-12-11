@@ -368,6 +368,10 @@ static class UpdateAnchorTests {
         selfDisposing.Dispose();
         selfDisposing.Start();
         Check(opened==1,"UpdatedPanelRequest survives reentrant Dispose inside synchronous open callback and stays idempotent");
+        Check(TrayPanelPlacement.WorkingArea(null)==Rectangle.Empty,"WorkingArea returns Rectangle.Empty for null screen");
+        var extremeScreen=new Rectangle(Int32.MinValue+100,-100,200,200);
+        var extremeAnchor=TrayPanelPlacement.FindAnchor(new Point(Int32.MinValue+150,0),extremeScreen,null,false,new[]{extremeScreen},new[]{extremeScreen},null,TaskbarEdge.Bottom);
+        Check(extremeAnchor.HasValue,"NearestEdge handles extreme screen coordinates without integer overflow");
     }
     static void ManifestV2HardeningTests() {
         using(var rsa=new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
