@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using AtkBattery;
+using Microsoft.Win32.SafeHandles;
 
 namespace AtkBatteryTray {
     // Lightweight plain-text key = value localization framework.
@@ -13,6 +16,11 @@ namespace AtkBatteryTray {
         internal const string DefaultLanguage = "zh-CN";
         internal const int MaxPackBytes = 512 * 1024;
         internal const int MaxPackEntries = 2000;
+        internal const int MaxEntryValueLength = 2048;
+        const int MaxFormatAlignmentWidth = 256;
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
 
         static readonly object Gate = new object();
         static string currentLanguage = DefaultLanguage;
@@ -96,15 +104,100 @@ namespace AtkBatteryTray {
         internal static string Format(string key, string fallbackZh, params object[] args) {
             string template = T(key, fallbackZh);
             if (args == null || args.Length == 0) return template;
-            try {
-                return String.Format(template, args);
-            } catch (FormatException ex) {
-                SafeDiagnostic.Transition("localization", "fmt_err:" + key + ":" + ex.GetType().Name);
+            if (HasSafeFormatWidths(template)) {
                 try {
-                    return String.Format(fallbackZh ?? template, args);
-                } catch (FormatException) {
-                    return template;
+                    return String.Format(template, args);
+                } catch (FormatException ex) {
+                    SafeDiagnostic.Transition("localization", "fmt_err:" + key + ":" + ex.GetType().Name);
                 }
+            } else {
+                SafeDiagnostic.Transition("localization", "fmt_width_rejected:" + key);
+            }
+            string builtin = null;
+            if (!String.IsNullOrEmpty(key)) {
+                BuiltinZh.TryGetValue(key, out builtin);
+            }
+            string safeFallback = !String.IsNullOrEmpty(builtin) ? builtin : fallbackZh;
+            if (!String.IsNullOrEmpty(safeFallback) && !String.Equals(safeFallback, template, StringComparison.Ordinal) && HasSafeFormatWidths(safeFallback)) {
+                try {
+                    return String.Format(safeFallback, args);
+                } catch (FormatException ex) {
+                    SafeDiagnostic.Transition("localization", "fmt_fallback_err:" + key + ":" + ex.GetType().Name);
+                }
+            }
+            return safeFallback ?? template;
+        }
+
+        internal static bool HasSafeFormatWidths(string template) {
+            if (String.IsNullOrEmpty(template)) return true;
+            for (int i = 0; i < template.Length; i++) {
+                if (template[i] != '{') continue;
+                if (i + 1 < template.Length && template[i + 1] == '{') { i++; continue; }
+                int j = i + 1;
+                while (j < template.Length && template[j] >= '0' && template[j] <= '9') j++;
+                if (j < template.Length && template[j] == ',') {
+                    j++;
+                    while (j < template.Length && template[j] == ' ') j++;
+                    int start = j;
+                    if (j < template.Length && (template[j] == '-' || template[j] == '+')) j++;
+                    while (j < template.Length && template[j] >= '0' && template[j] <= '9') j++;
+                    string widthText = template.Substring(start, j - start);
+                    int width;
+                    if (!Int32.TryParse(widthText, NumberStyles.Integer, CultureInfo.InvariantCulture, out width)
+                        || Math.Abs(width) > MaxFormatAlignmentWidth) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        internal static bool HasReparsePointInPath(string path) {
+            if (String.IsNullOrWhiteSpace(path)) return true;
+            string current;
+            try {
+                current = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("localization", "path_err:" + ex.GetType().Name);
+                return true;
+            }
+            if (current.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+            string root = (Path.GetPathRoot(current) ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            while (!String.IsNullOrEmpty(current) && !String.Equals(current, root, StringComparison.OrdinalIgnoreCase)) {
+                if (File.Exists(current) || Directory.Exists(current)) {
+                    try {
+                        if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0
+                            && !AdaptationEvidence.IsCloudPlaceholderReparsePoint(current)) return true;
+                    } catch (Exception ex) {
+                        SafeDiagnostic.Transition("localization", "attr_err:" + ex.GetType().Name);
+                        return true;
+                    }
+                }
+                string parent = Path.GetDirectoryName(current);
+                if (String.IsNullOrEmpty(parent) || String.Equals(parent, current, StringComparison.OrdinalIgnoreCase)) break;
+                current = parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            return false;
+        }
+
+        static bool HandleMatchesExpectedPath(SafeFileHandle handle, string expectedPath) {
+            try {
+                var sb = new StringBuilder(1024);
+                uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+                if (len == 0) return false;
+                if (len >= sb.Capacity) {
+                    sb = new StringBuilder((int)len + 2);
+                    len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+                    if (len == 0 || len >= sb.Capacity) return false;
+                }
+                string finalPath = sb.ToString();
+                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return false;
+                if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal)) finalPath = finalPath.Substring(4);
+                string expectedFull = Path.GetFullPath(expectedPath);
+                return String.Equals(finalPath, expectedFull, StringComparison.OrdinalIgnoreCase);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("localization", "handle_path_err:" + ex.GetType().Name);
+                return false;
             }
         }
 
@@ -117,11 +210,13 @@ namespace AtkBatteryTray {
             };
             for (int d = 0; d < dirs.Length; d++) {
                 string dir = dirs[d];
-                if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir) || HasReparsePointInPath(dir)) continue;
                 try {
                     string[] files = Directory.GetFiles(dir, "*.lang");
                     Array.Sort(files, StringComparer.OrdinalIgnoreCase);
                     for (int i = 0; i < files.Length && list.Count < 32; i++) {
+                        if ((File.GetAttributes(files[i]) & FileAttributes.ReparsePoint) != 0
+                            && !AdaptationEvidence.IsCloudPlaceholderReparsePoint(files[i])) continue;
                         string stem = Path.GetFileNameWithoutExtension(files[i]);
                         if (String.IsNullOrWhiteSpace(stem)) continue;
                         if (String.Equals(stem, "custom-template", StringComparison.OrdinalIgnoreCase)) continue;
@@ -146,8 +241,17 @@ namespace AtkBatteryTray {
 
         internal static string ExportCustomTemplate(string targetDirectory = null) {
             string dir = String.IsNullOrWhiteSpace(targetDirectory) ? DefaultUserLangDirectory() : targetDirectory.Trim();
+            if (String.IsNullOrWhiteSpace(dir)) {
+                throw new InvalidOperationException("User language directory is unavailable.");
+            }
+            if (HasReparsePointInPath(dir)) {
+                throw new IOException("Refusing to write language template into a reparse-point directory.");
+            }
             Directory.CreateDirectory(dir);
             string path = Path.Combine(dir, "custom-template.lang");
+            if (HasReparsePointInPath(path)) {
+                throw new IOException("Refusing to overwrite a reparse-point language template.");
+            }
             var sb = new StringBuilder();
             sb.AppendLine("# MyFinder Device Battery - Custom Language Pack Template (UTF-8, key = value)");
             sb.AppendLine("# 1. Copy & rename this file to <lang-code>.lang (e.g. ja-JP.lang or zh-TW.lang) in this folder.");
@@ -161,8 +265,40 @@ namespace AtkBatteryTray {
                 string v = EscapeValue(BuiltinZh[k]);
                 sb.Append(k).Append(" = ").AppendLine(v);
             }
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(false));
+            AtomicText.Write(path, sb.ToString());
             return path;
+        }
+
+        static bool IsBidiOrLineSeparator(char c) {
+            if (c == '\u061C' || c == '\u200E' || c == '\u200F' || c == '\u2028' || c == '\u2029') return true;
+            if (c >= '\u202A' && c <= '\u202E') return true;
+            if (c >= '\u2066' && c <= '\u2069') return true;
+            return false;
+        }
+
+        static string SanitizeText(string text, bool allowNewlineAndTab, int maxLength) {
+            if (String.IsNullOrEmpty(text)) return "";
+            var sb = new StringBuilder(Math.Min(text.Length, maxLength));
+            for (int i = 0; i < text.Length && sb.Length < maxLength; i++) {
+                char c = text[i];
+                if (IsBidiOrLineSeparator(c)) continue;
+                if (Char.IsControl(c)) {
+                    if (allowNewlineAndTab && (c == '\n' || c == '\t')) sb.Append(c);
+                    continue;
+                }
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < text.Length && Char.IsLowSurrogate(text[i + 1])) {
+                        if (sb.Length + 2 > maxLength) break;
+                        sb.Append(c);
+                        sb.Append(text[i + 1]);
+                        i++;
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(c)) continue;
+                sb.Append(c);
+            }
+            return sb.ToString();
         }
 
         internal static Dictionary<string, string> ParseContent(string content) {
@@ -178,10 +314,11 @@ namespace AtkBatteryTray {
                     if (trimmed.Length == 0 || trimmed[0] == '#' || trimmed[0] == ';') continue;
                     int eq = trimmed.IndexOf('=');
                     if (eq <= 0) continue;
-                    string key = trimmed.Substring(0, eq).Trim();
+                    string key = SanitizeText(trimmed.Substring(0, eq).Trim(), false, 128);
                     string val = trimmed.Substring(eq + 1).Trim();
                     if (key.Length == 0 || key.Length > 128) continue;
-                    map[key] = UnescapeValue(val);
+                    string unescaped = SanitizeText(UnescapeValue(val), true, MaxEntryValueLength);
+                    if (unescaped.Length > 0) map[key] = unescaped;
                 }
             }
             return map;
@@ -190,16 +327,20 @@ namespace AtkBatteryTray {
         internal static Dictionary<string, string> ParseFile(string path) {
             if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return new Dictionary<string, string>(StringComparer.Ordinal);
             try {
-                var fi = new FileInfo(path);
-                if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) {
+                if (HasReparsePointInPath(path)) {
                     SafeDiagnostic.Transition("localization", "pack_reparse_rejected");
                     return new Dictionary<string, string>(StringComparer.Ordinal);
                 }
+                var fi = new FileInfo(path);
                 if (fi.Length <= 0 || fi.Length > MaxPackBytes) {
                     SafeDiagnostic.Transition("localization", "pack_size_rejected:" + fi.Length);
                     return new Dictionary<string, string>(StringComparer.Ordinal);
                 }
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                    if (!HandleMatchesExpectedPath(fs.SafeFileHandle, path)) {
+                        SafeDiagnostic.Transition("localization", "pack_handle_path_mismatch");
+                        return new Dictionary<string, string>(StringComparer.Ordinal);
+                    }
                     byte[] buf = new byte[MaxPackBytes + 1];
                     int total = 0;
                     int read;

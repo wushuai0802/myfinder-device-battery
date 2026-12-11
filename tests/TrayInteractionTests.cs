@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -422,6 +423,76 @@ static class TrayInteractionTests {
         }
     }
 
+    static void LocalizationSecurityAndFormatGuards() {
+        // 1. ParseContent strips Bidi/control/lone-surrogate chars, preserves \n/\t and valid pairs, and caps value length
+        string pair="\uD83D\uDDB1";
+        var parsed=Localization.ParseContent(
+            "k1 = Hello\u202E\u200F\u061C\x07\x85\\nWorld\\t"+pair+"\uD800\uDC00\uDC00\uD800\n"
+            +"k2 = "+new string('a',Localization.MaxEntryValueLength+500)+"\n");
+        Check(parsed["k1"]=="Hello\nWorld\t"+pair+"\uD800\uDC00","ParseContent strips Bidi/controls/lone surrogates while preserving escapes and valid surrogate pairs");
+        Check(parsed["k2"].Length==Localization.MaxEntryValueLength,"ParseContent caps entry value length");
+
+        // 2. Format rejects excessive alignment widths (OOM DoS) and falls back to BuiltinZh when fallbackZh is null
+        Check(!Localization.HasSafeFormatWidths("{0,99999999}")&&Localization.HasSafeFormatWidths("{{0,99999999}} {0,-10}"),
+            "HasSafeFormatWidths rejects huge widths while allowing escaped braces and modest widths");
+        string prevLang=Localization.CurrentLanguage;
+        string tempRoot=Path.Combine(Path.GetTempPath(),"myfinder-loc-guards-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try {
+            string customDir=Path.Combine(tempRoot,"lang");
+            Directory.CreateDirectory(customDir);
+            File.WriteAllText(Path.Combine(customDir,"xx-TEST.lang"),
+                "tray.view_update = Bad {0,99999999}\n"
+                +"tray.my_feedback_unread = Broken {99}\n",
+                new System.Text.UTF8Encoding(false));
+            Localization.SetLanguage("xx-TEST",customDir,customDir);
+            Check(Localization.Format("tray.view_update",null,"1.4.4")=="查看新版本 1.4.4",
+                "Format rejects huge alignment width and falls back to BuiltinZh");
+            Check(Localization.Format("tray.my_feedback_unread",null,3)=="我的反馈（3）",
+                "Format falls back to BuiltinZh on FormatException even when fallbackZh is null");
+
+            // 3. ExportCustomTemplate writes atomically and rejects UNC/reparse targets
+            string exported=Localization.ExportCustomTemplate(customDir);
+            Check(File.Exists(exported)&&Localization.ParseFile(exported).ContainsKey("app.title"),
+                "ExportCustomTemplate writes readable UTF-8 template atomically");
+            Check(Localization.HasReparsePointInPath(@"\\server\share\lang"),
+                "HasReparsePointInPath rejects UNC paths");
+            bool uncRejected=false;
+            try{Localization.ExportCustomTemplate(@"\\server\share\lang");}
+            catch(IOException){uncRejected=true;}
+            Check(uncRejected,"ExportCustomTemplate refuses UNC/reparse directory");
+
+            // 4. Ancestor NTFS directory junctions remain blocked for Localization paths and ParseFile
+            string realLangDir=Path.Combine(tempRoot,"real-lang-target");
+            string juncLangDir=Path.Combine(tempRoot,"junc-lang-dir");
+            Directory.CreateDirectory(realLangDir);
+            File.WriteAllText(Path.Combine(realLangDir,"fr-FR.lang"),"app.title = Junction\n",new System.Text.UTF8Encoding(false));
+            bool juncCreated=false;
+            try {
+                using(var mk=Process.Start(new ProcessStartInfo("cmd.exe","/c mklink /J \""+juncLangDir+"\" \""+realLangDir+"\""){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true})){
+                    mk.WaitForExit(5000);
+                    juncCreated=mk.ExitCode==0&&Directory.Exists(juncLangDir);
+                }
+                if(juncCreated){
+                    string linkedPack=Path.Combine(juncLangDir,"fr-FR.lang");
+                    Check(Localization.HasReparsePointInPath(linkedPack),"HasReparsePointInPath blocks ancestor NTFS directory junction");
+                    Check(Localization.ParseFile(linkedPack).Count==0,"ParseFile refuses .lang file beneath NTFS directory junction");
+                }
+            } finally {
+                if(juncCreated&&Directory.Exists(juncLangDir)){
+                    try{Directory.Delete(juncLangDir,false);}
+                    catch(IOException ex){SafeDiagnostic.Transition("tests","loc_junc_cleanup:"+ex.GetType().Name);}
+                }
+            }
+        } finally {
+            Localization.SetLanguage(prevLang);
+            if(Directory.Exists(tempRoot)){
+                try{Directory.Delete(tempRoot,true);}
+                catch(Exception ex){SafeDiagnostic.Transition("tests","loc_cleanup:"+ex.GetType().Name);}
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.Static|BindingFlags.NonPublic);
@@ -453,6 +524,7 @@ static class TrayInteractionTests {
             Run("drag out without tray mouse-up",DragOutWithoutMouseUp);
             Run("pin hover card on click lifecycle",PinHoverCardOnClickLifecycle);
             Run("PopupAccessibility stale navigate, scale, null and disposed guards",PopupAccessibilityGuards);
+            Run("Localization reparse, atomic export, Bidi/surrogate, and format width guards",LocalizationSecurityAndFormatGuards);
             Console.WriteLine("PASS "+checks+" tray interaction checks across "+cases+" scenarios; real NotifyIcon callbacks and owned test forms, fake hardware/audio/physical-button readers, no settings writes");
             Console.WriteLine("Boundary: Explorer delivery and physical taskbar clicks are simulated through Framework callbacks; no installed instance was operated.");
             if(activationChecksUnavailable>0)Console.WriteLine("Boundary: "+activationChecksUnavailable+" actual activation assertion unavailable because the owned control form could not activate in this desktop session.");
