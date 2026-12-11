@@ -246,5 +246,41 @@ static class ActivityRefreshTests {
             // Cooldown is t0 + 5s; rolling clock back 1 hour must clear future-stamped cooldown.
             Check(policy.Record(PhysA,false,false,rolled),"Record clears stale future cooldown after backward clock jump");
         }
+
+        // TrayApp hardening regressions: Style.Round zero/NaN bounds, RFC 8259 Escape, surrogate-safe truncate, WithinCooldown clock rollback, and null ApplyWireless snapshot/elements.
+        using(var pEmpty=Style.Round(new System.Drawing.RectangleF(0,0,0,10),4f))
+        using(var pZeroRad=Style.Round(new System.Drawing.RectangleF(0,0,20,10),0f))
+        using(var pNan=Style.Round(new System.Drawing.RectangleF(0,0,float.NaN,10),4f)){
+            Check(pEmpty.PointCount==0&&pNan.PointCount==0&&pZeroRad.PointCount==4,"Style.Round guards zero/NaN bounds and zero radius without ArgumentException");
+        }
+        string esc=TrayContext.Escape("a\tb\0c\u001fd\"e\\f\r\ng");
+        Check(esc=="a\\tb\\u0000c\\u001fd\\\"e\\\\f  g","TrayContext.Escape escapes all RFC 8259 control characters < 0x20");
+        string trunc=TrayContext.SafeTruncate(new string('x',7)+"\uD83D\uDE80tail",8);
+        Check(trunc==new string('x',7)&&!Char.IsSurrogate(trunc[trunc.Length-1]),"TrayContext.SafeTruncate preserves UTF-16 surrogate pair boundary");
+        Check(TrayContext.SafeTruncate(null,10)=="","TrayContext.SafeTruncate tolerates null message");
+
+        var tNow=new DateTime(2026,12,11,9,0,0,DateTimeKind.Utc);
+        Check(TrayContext.WithinCooldown(tNow,tNow.AddSeconds(-1),3.0),"WithinCooldown holds within forward cooldown window");
+        Check(!TrayContext.WithinCooldown(tNow,tNow.AddHours(1),3.0),"WithinCooldown expires immediately on backward clock rollback");
+        Check(TrayContext.IsFreshCachedWirelessAge(tNow,tNow.AddSeconds(2)),"IsFreshCachedWirelessAge keeps cached battery within 5s NTP jitter");
+        Check(!TrayContext.IsFreshCachedWirelessAge(tNow,tNow.AddSeconds(6)),"IsFreshCachedWirelessAge rejects timestamp more than 5s in the future");
+        Check(!TrayContext.IsFreshCachedWirelessAge(tNow,tNow.AddHours(1)),"IsFreshCachedWirelessAge rejects far-future cache timestamp");
+        Check(TrayContext.IsFreshCachedWirelessAge(tNow,tNow.AddDays(-7)),"IsFreshCachedWirelessAge keeps cache up to 7 days old");
+        Check(!TrayContext.IsFreshCachedWirelessAge(tNow,tNow.AddDays(-7.1)),"IsFreshCachedWirelessAge expires cache older than 7 days");
+        Check(!TrayContext.IsFreshCachedWirelessAge(tNow,DateTime.MinValue),"IsFreshCachedWirelessAge rejects MinValue timestamp");
+
+        var autoSwitch=new HeadsetAutoSwitchPolicy();
+        bool missing;
+        autoSwitch.Evaluate("connect",false,true,true,true,false,"speaker",false,tNow,out missing);
+        autoSwitch.RecordSwitch(tNow.AddHours(2));
+        string switched=autoSwitch.Evaluate("connect",true,true,true,true,false,"speaker",false,tNow,out missing);
+        Check(switched=="headset","HeadsetAutoSwitchPolicy recovers immediately on backward clock rollback");
+
+        var nullOwner=new TrayContext(false,delegate{return new MouseSnapshot();},delegate{return null;});
+        try{
+            Call(nullOwner,"ApplyWireless",null,true);
+            Call(nullOwner,"ApplyWireless",new WirelessSnapshot{Schema=2,Complete=true,Devices=new WirelessDevice[]{null},Health=new ReaderHealth[]{null}},true);
+            Check(true,"ApplyWireless tolerates null snapshot and null elements in Devices/Health");
+        }finally{nullOwner.ExitThread();}
     }
 }

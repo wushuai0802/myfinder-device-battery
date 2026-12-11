@@ -57,7 +57,7 @@ namespace AtkBattery {
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool FindClose(IntPtr hFindFile);
 
-        static bool IsCloudPlaceholderReparsePoint(string path) {
+        internal static bool IsCloudPlaceholderReparsePoint(string path) {
             string trimmed = (path ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             if (trimmed.Length <= 2) return false;
             Win32FindDataW data;

@@ -172,19 +172,27 @@ class DigestTests(unittest.TestCase):
             malformed_issue = {"number": 2, "title": "Bad\u202e\nTitle", "body": None, "state": "open",
                                "labels": None, "created_at": "2026-11-05T01:00:00Z", "html_url": "https://example.invalid/2"}
             deleted_user_comment = {"issue_url": "https://api.github.com/repos/a/b/issues/2",
-                                    "user": None, "body": "Hi\x07\nThere",
+                                    "user": None, "body": "Hi\x07\x85\u2028\nThere\u2029",
                                     "created_at": "2026-11-05T02:00:00Z", "html_url": "https://example.invalid/c1"}
+            non_ascii_url_comment = {"issue_url": "https://api.github.com/repos/a/b/issues/²",
+                                     "user": {"login": "u"}, "body": "Skip me",
+                                     "created_at": "2026-11-05T02:00:00Z", "html_url": "https://example.invalid/c2"}
+            zero_url_comment = {"issue_url": "https://api.github.com/repos/a/b/issues/0",
+                                "user": {"login": "u"}, "body": "Skip zero",
+                                "created_at": "2026-11-05T02:00:00Z", "html_url": "https://example.invalid/c3"}
             with patch.object(sys, "argv", ["issue_digest.py", "--dir", folder, "--since", "2026-11-05T00:00:00Z"]), \
                     patch.object(digest, "known_ids", return_value={}), \
-                    patch.object(digest, "gh", side_effect=[[malformed_issue], [deleted_user_comment]]), \
+                    patch.object(digest, "gh", side_effect=[[malformed_issue], [deleted_user_comment, non_ascii_url_comment, zero_url_comment]]), \
                     patch.object(digest.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, stdout="1")), \
                     patch("builtins.print"):
                 digest.main()
             md = (Path(folder) / "latest.md").read_text(encoding="utf-8")
             self.assertIn("@ghost: Hi / There", md)
             self.assertIn("Bad / Title", md)
-            self.assertNotIn("\u202e", md)
-            self.assertNotIn("\x07", md)
+            self.assertNotIn("Skip me", md)
+            self.assertNotIn("Skip zero", md)
+            for forbidden in ("\u202e", "\x07", "\x85", "\u2028", "\u2029"):
+                self.assertNotIn(forbidden, md)
 
 
 

@@ -28,7 +28,13 @@ namespace AtkBatteryTray {
             }
         }
         public static GraphicsPath Round(RectangleF rect,float radius) {
-            var p=new GraphicsPath();float d=radius*2;
+            var p=new GraphicsPath();
+            if(Single.IsNaN(rect.X)||Single.IsInfinity(rect.X)||Single.IsNaN(rect.Y)||Single.IsInfinity(rect.Y)||
+               Single.IsNaN(rect.Width)||Single.IsInfinity(rect.Width)||Single.IsNaN(rect.Height)||Single.IsInfinity(rect.Height)||
+               rect.Width<=0f||rect.Height<=0f)return p;
+            if(Single.IsNaN(radius)||Single.IsInfinity(radius)||radius<=0f){p.AddRectangle(rect);return p;}
+            float d=Math.Min(radius*2f,Math.Min(rect.Width,rect.Height));
+            if(d<=0f){p.AddRectangle(rect);return p;}
             p.AddArc(rect.Left,rect.Top,d,d,180,90);p.AddArc(rect.Right-d,rect.Top,d,d,270,90);
             p.AddArc(rect.Right-d,rect.Bottom-d,d,d,0,90);p.AddArc(rect.Left,rect.Bottom-d,d,d,90,90);p.CloseFigure();return p;
         }
@@ -143,6 +149,7 @@ namespace AtkBatteryTray {
         [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr hwnd,int index);
         [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr hwnd,int index,IntPtr value);
         readonly Action<string> copyText,openLink;
+        readonly Font popupFont=new Font("Segoe UI",9);
         public Details(TrayContext context,Action<string> copy=null,Action<string> open=null) {
             copyText=copy??Clipboard.SetText;openLink=open??new Action<string>(delegate(string url){Process.Start(new ProcessStartInfo(url) {UseShellExecute=true});});
             owner=context;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
@@ -154,7 +161,7 @@ namespace AtkBatteryTray {
             headsetProgress=VisualDesign.HasAudioCard(displayHeadset,displayAudio)?1f:0f;
             layoutTarget=headsetProgress;
             targetSize=VisualDesign.PanelSizeFor(headsetProgress>0f,owner.Dpi);
-            ClientSize=UiState.ScaleSize(targetSize,dpiScale);DoubleBuffered=true;Font=new Font("Segoe UI",9);
+            ClientSize=UiState.ScaleSize(targetSize,dpiScale);DoubleBuffered=true;Font=popupFont;
             animation.Interval=16;animation.Tick+=delegate {AdvanceAnimation();};
             layoutAnimation.Interval=16;layoutAnimation.Tick+=delegate {AdvanceLayout();};
             feedbackTimer.Interval=285;feedbackTimer.Tick+=delegate {feedbackTimer.Stop();Invalidate();};
@@ -686,7 +693,9 @@ namespace AtkBatteryTray {
             if(navigation.Page!=PopupPage.Main)targetSize=PopupPages.SizeFor(ControlsForPage());
             if(pageProgress<1f)targetSize.Height=(int)Math.Round(pageStartHeight+(targetSize.Height-pageStartHeight)*pageProgress);
             Size physical=UiState.ScaleSize(targetSize,dpiScale);
-            var area=PanelWorkArea;physical=new Size(Math.Min(physical.Width,area.Width),Math.Min(physical.Height,area.Height));
+            var area=PanelWorkArea;
+            int maxW=Math.Max(1,area.Width),maxH=Math.Max(1,area.Height);
+            physical=new Size(Math.Max(1,Math.Min(physical.Width,maxW)),Math.Max(1,Math.Min(physical.Height,maxH)));
             if(ClientSize!=physical) {
                 ClientSize=physical;
                 if(!layeredRendering)UpdateFallbackRegion();
@@ -860,9 +869,11 @@ namespace AtkBatteryTray {
             Invalidate();
         }
         protected override void Dispose(bool disposing) {
-            if(disposing&&!disposingPopup)updatedNoticeTimer.Dispose();
-            if(disposing&&!disposingPopup){disposingPopup=true;CloseInlineDpiEditor();batteryOpening=false;batteryProgress=1;motionClock.Stop();presentationEpoch++;ignoreDeactivate=true;CancelPointerInteraction();lastHoverTip=null;owner.SetAudioScope(null);CancelDeferredDeactivation();deactivateRelease.Stop();deactivateRelease.Dispose();owner.PanelClosed();animation.Stop();animation.Dispose();layoutAnimation.Stop();layoutAnimation.Dispose();feedbackTimer.Stop();feedbackTimer.Dispose();pageAnimation.Stop();pageAnimation.Dispose();controlTip.Dispose();}
+            bool ownedCleanup=disposing&&!disposingPopup;
+            if(ownedCleanup)updatedNoticeTimer.Dispose();
+            if(ownedCleanup){disposingPopup=true;CloseInlineDpiEditor();batteryOpening=false;batteryProgress=1;motionClock.Stop();presentationEpoch++;ignoreDeactivate=true;CancelPointerInteraction();lastHoverTip=null;owner.SetAudioScope(null);CancelDeferredDeactivation();deactivateRelease.Stop();deactivateRelease.Dispose();owner.PanelClosed();animation.Stop();animation.Dispose();layoutAnimation.Stop();layoutAnimation.Dispose();feedbackTimer.Stop();feedbackTimer.Dispose();pageAnimation.Stop();pageAnimation.Dispose();controlTip.Dispose();}
             base.Dispose(disposing);
+            if(ownedCleanup)popupFont.Dispose();
         }
         protected override void OnPaintBackground(PaintEventArgs e) {if(!layeredRendering)base.OnPaintBackground(e);}
         public new void Invalidate() {
@@ -942,6 +953,7 @@ namespace AtkBatteryTray {
             if(displayAudio!=null)visible.Append('|').Append(displayAudio.MicrophoneAvailable);
             string key=visible.ToString();
             if(key==lastPresentedKey)return true;
+            if(ClientSize.Width<=0||ClientSize.Height<=0)return false;
             using(var bitmap=new Bitmap(ClientSize.Width,ClientSize.Height,PixelFormat.Format32bppPArgb)) {
                 using(var g=Graphics.FromImage(bitmap))
                 using(frameAlpha==255?CompactRenderer.BeginClearTypeSurface(bitmap,g):null) {
@@ -1588,6 +1600,7 @@ namespace AtkBatteryTray {
         string audioScopeDeviceId;
         DateTime actionRequestedAt;
         Details details;int busy;volatile bool disposed;
+        readonly object audioEventsGate=new object();
         bool switching,panelOpen,pendingRead,pendingBattery;
         int pendingStage=-1;
         NativeDpiRequest pendingNativeDpi;
@@ -1659,8 +1672,24 @@ namespace AtkBatteryTray {
             }
             return result;
         }
+        internal static string SafeTruncate(string value,int maxLength){
+            if(String.IsNullOrEmpty(value)||maxLength<=0)return "";
+            if(value.Length<=maxLength)return value;
+            int cut=maxLength;
+            if(cut>0&&Char.IsHighSurrogate(value[cut-1]))cut--;
+            return cut>0?value.Substring(0,cut):"";
+        }
+        internal static bool WithinCooldown(DateTime nowUtc,DateTime lastUtc,double seconds){
+            return lastUtc!=DateTime.MinValue&&nowUtc>=lastUtc&&(nowUtc-lastUtc).TotalSeconds<seconds;
+        }
+        const double MaxCacheFutureSkewSeconds=5.0;
+        internal static bool IsFreshCachedWirelessAge(DateTime nowUtc,DateTime confirmedUtc){
+            if(confirmedUtc==DateTime.MinValue)return false;
+            var age=nowUtc-confirmedUtc;
+            return age.TotalSeconds>=-MaxCacheFutureSkewSeconds&&age.TotalDays<=7.0;
+        }
         public TrayContext(bool showPanel=false) : this(showPanel,ReadWithRetry,MouseBattery.SetActiveDpiStage,HeadsetBattery.Read,AudioBrokerClient.Read,true,AudioBrokerClient.Switch,AudioBrokerClient.Mute,AudioBrokerClient.Volume,null,AudioBrokerClient.Execute,null,null,MouseBattery.SetActiveDpiStage,null,true) {
-            updates=new UpdateController(dispatch,UpdateIcon,delegate(string title,string message,bool update){balloonRoute.Set(update?TrayBalloonKind.Update:TrayBalloonKind.LowBattery);ShowBalloonIfTrayVisible(5000,title,message.Length>240?message.Substring(0,240):message,ToolTipIcon.Info);});
+            updates=new UpdateController(dispatch,UpdateIcon,delegate(string title,string message,bool update){balloonRoute.Set(update?TrayBalloonKind.Update:TrayBalloonKind.LowBattery);ShowBalloonIfTrayVisible(5000,title,SafeTruncate(message,240),ToolTipIcon.Info);});
             // Program.Main already holds Local\ATK-A9-Air-Battery-Tray for this lifetime.
             FeedbackReplies=new FeedbackReplies(FeedbackStore.Current,new FeedbackHttp());
             feedbackChecks=new FeedbackReplyController(FeedbackReplies,dispatch,delegate(FeedbackBalloon balloon){balloonRoute.Set(TrayBalloonKind.Feedback,balloon.Number);ShowBalloonIfTrayVisible(5000,balloon.Title,balloon.Text,ToolTipIcon.Info);});
@@ -1676,9 +1705,9 @@ namespace AtkBatteryTray {
             ApplyAudioHotkeys();
             sessionEndingHandler=delegate{SystemShutdown.NotifySessionEnding();if(genericWorker!=null)genericWorker.MarkShuttingDown();};
             Microsoft.Win32.SystemEvents.SessionEnding+=sessionEndingHandler;
-            try{mouseActivity=new MouseActivityListener(HandleMouseActivity,delegate(Action action){if(!disposed)dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)action();});});activityListenerState="ready";}catch(Exception){activityListenerState="unavailable";SafeDiagnostic.Transition("mouse_activity","unavailable");}
+            try{mouseActivity=new MouseActivityListener(HandleMouseActivity,delegate(Action action){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)action();});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("mouse_activity","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("mouse_activity","dispatch:"+ex.GetType().Name);}});activityListenerState="ready";}catch(Exception){activityListenerState="unavailable";SafeDiagnostic.Transition("mouse_activity","unavailable");}
             audioDebounce.Interval=200;audioDebounce.Tick+=delegate{audioDebounce.Stop();RequestAudioRead(true);};
-            ThreadPool.QueueUserWorkItem(delegate{try{var listener=AudioControl.Listen(delegate{try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed){audioDebounce.Stop();audioDebounce.Start();}});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_events","dispatch:"+ex.GetType().Name);}});if(disposed)listener.Dispose();else audioEvents=listener;}catch(Exception){SafeDiagnostic.Transition("audio_notifications","unavailable");}});
+            ThreadPool.QueueUserWorkItem(delegate{try{var listener=AudioControl.Listen(delegate{if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed){audioDebounce.Stop();audioDebounce.Start();}});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("audio_events","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_events","dispatch:"+ex.GetType().Name);}});bool disposeNow=false;lock(audioEventsGate){if(disposed)disposeNow=true;else audioEvents=listener;}if(disposeNow)listener.Dispose();}catch(Exception){SafeDiagnostic.Transition("audio_notifications","unavailable");}});
             try {string path=Path.Combine(DeviceSettings.DataDirectory,"low-battery-state.txt");if(File.Exists(path)&&new FileInfo(path).Length<65536){string text=File.ReadAllText(path);lowBattery.Restore("mouse",text.Contains("mouse=1"));lowBattery.Restore("headset",text.Contains("headset=1"));foreach(System.Text.RegularExpressions.Match match in System.Text.RegularExpressions.Regex.Matches(text,@"(?m)^(device-[a-f0-9]{24})=1\r?$"))lowBattery.Restore(match.Groups[1].Value,true);}}catch(IOException ex){SafeDiagnostic.Transition("low_battery_state","restore:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("low_battery_state","restore:"+ex.GetType().Name);}
         }
         internal TrayContext(bool showPanel,Func<bool,MouseSnapshot> read,Func<int,DpiConfig> select) : this(showPanel,read,select,null,null) {}
@@ -1802,7 +1831,7 @@ namespace AtkBatteryTray {
         }
         void TriggerPopupOpenDpiSync() {
             if(disposed||clearingHistory||!DeviceSettings.Current.DpiControlEnabled||genericWorker==null||!genericWorker.Available)return;
-            if((DateTime.UtcNow-genericChecked).TotalSeconds<3.0)return;
+            if(WithinCooldown(DateTime.UtcNow,genericChecked,3.0))return;
             bool hasDpiMouse=false;
             for(int i=0;i<WirelessDevices.Length;i++) {
                 var d=WirelessDevices[i];
@@ -2018,6 +2047,7 @@ namespace AtkBatteryTray {
             if(Current!=null){add(Current.TimestampUtc,batteryWindow);add(Current.TimestampUtc,holdCap);add(nativeMouseInputUtc,batteryWindow);}
             if(Headset!=null){add(Headset.BatteryTimestampUtc,batteryWindow);add(Headset.ChargingTimestampUtc,batteryWindow);}
             foreach(var device in WirelessDevices){
+                if(device==null)continue;
                 if(device.Fresh||sessionConfirmedDevices.Contains(device.Id)){add(device.ConfirmedTime,batteryWindow);add(device.ConfirmedTime,holdCap);}
                 if(device.SourceQuality=="system_property"&&device.Online)add(device.QueryTime,batteryWindow);
                 if(sessionConfirmedDevices.Contains(device.Id))add(LastActiveInputUtc(device.PhysicalId,device.Kind),batteryWindow);
@@ -2132,7 +2162,7 @@ namespace AtkBatteryTray {
             if(batch.LowBatteryLatchChanged)try {
                 Directory.CreateDirectory(DeviceSettings.DataDirectory);
                 var saved=new StringBuilder("mouse="+(lowBattery.IsLatched("mouse")?1:0)+"\nheadset="+(lowBattery.IsLatched("headset")?1:0));
-                foreach(var device in WirelessDevices)if(lowBattery.IsLatched(device.Id))saved.Append('\n').Append(device.Id).Append("=1");
+                foreach(var device in WirelessDevices)if(device!=null&&!String.IsNullOrEmpty(device.Id)&&lowBattery.IsLatched(device.Id))saved.Append('\n').Append(device.Id).Append("=1");
                 fileWriter.Enqueue(Path.Combine(DeviceSettings.DataDirectory,"low-battery-state.txt"),saved.ToString());
             }catch(IOException ex){SafeDiagnostic.Transition("low_battery_state","save_io:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("low_battery_state","save_auth:"+ex.GetType().Name);}
 
@@ -2143,7 +2173,7 @@ namespace AtkBatteryTray {
 
             if(batch.CriticalMessages.Count>0) {
                 string text=String.Join(" · ",batch.CriticalMessages.ToArray());
-                if(text.Length>240)text=text.Substring(0,237)+"…";
+                if(text.Length>240)text=SafeTruncate(text,237)+"…";
                 balloonRoute.Set(TrayBalloonKind.LowBattery);
                 ShowThemedBatteryToast(BatteryAlertSeverity.Critical,"外设电量严重不足",text,batch,ToolTipIcon.Error);
             } else if(batch.WarningMessages.Count>0) {
@@ -2330,10 +2360,25 @@ namespace AtkBatteryTray {
                     ",\"lastRequestedDpi\":"+lastDpiReq+",\"lastConfirmedDpi\":"+lastDpiConf+
                     ",\"lastSuccess\":"+lastDpiOk+",\"outcomeUnknown\":"+lastDpiUnk+
                     ",\"error\":\""+lastDpiErr+"\",\"checkedAtUtc\":\""+lastDpiAt+"\"},\"activityRefresh\":{\"listener\":\""+activityListenerState+"\",\"registered\":"+(mouseActivity!=null&&mouseActivity.Registered).ToString().ToLowerInvariant()+",\"rawInputMessages\":"+(mouseActivity==null?0:mouseActivity.RawInputMessages)+",\"mousePackets\":"+(mouseActivity==null?0:mouseActivity.MousePackets)+",\"headerReadFailures\":"+(mouseActivity==null?0:mouseActivity.HeaderReadFailures)+",\"resolvedSources\":"+(mouseActivity==null?0:mouseActivity.ResolvedSourceCount)+",\"unresolvedSources\":"+(mouseActivity==null?0:mouseActivity.UnresolvedSourceCount)+",\"events\":"+activityRefresh.Events+",\"freshSkipped\":"+activityRefresh.FreshSkipped+",\"coalesced\":"+activityRefresh.Coalesced+",\"cooldownSkipped\":"+activityRefresh.CooldownSkipped+",\"unsupportedSkipped\":"+activityRefresh.UnsupportedSkipped+",\"reads\":"+activityRefresh.Reads+",\"retries\":"+activityRefresh.Retries+",\"failures\":"+activityRefresh.Failures+",\"deferred\":"+activityRefresh.Deferred+",\"pendingSources\":"+activityRefresh.Pending+"}}";
-                json=json.Substring(0,json.Length-1)+",\"persistence\":{\"lastSuccessfulStatusWriteUtc\":"+JsonTime(persistence.LastSuccessUtc)+",\"lastFailureUtc\":"+JsonTime(persistence.LastFailureUtc)+",\"failureCount\":"+persistence.FailureCount+",\"errorCode\":\""+Escape(persistence.ErrorCode)+"\",\"inFlight\":"+persistence.InFlight.ToString().ToLower()+"}}";
+                json=json.Substring(0,json.Length-1)+",\"persistence\":{\"lastSuccessfulStatusWriteUtc\":"+JsonTime(persistence.LastSuccessUtc)+",\"lastFailureUtc\":"+JsonTime(persistence.LastFailureUtc)+",\"failureCount\":"+persistence.FailureCount+",\"errorCode\":\""+Escape(persistence.ErrorCode)+"\",\"inFlight\":"+persistence.InFlight.ToString().ToLowerInvariant()+"}}";
                 return json;
         }
-        static string Escape(string value) {return (value??"").Replace("\\","\\\\").Replace("\"","\\\"").Replace("\r"," ").Replace("\n"," ");}
+        internal static string Escape(string value) {
+            if(String.IsNullOrEmpty(value))return "";
+            var sb=new StringBuilder(value.Length+8);
+            for(int i=0;i<value.Length;i++){
+                char c=value[i];
+                if(c=='\\')sb.Append("\\\\");
+                else if(c=='"')sb.Append("\\\"");
+                else if(c=='\r'||c=='\n')sb.Append(' ');
+                else if(c=='\t')sb.Append("\\t");
+                else if(c=='\b')sb.Append("\\b");
+                else if(c=='\f')sb.Append("\\f");
+                else if(c<0x20){sb.Append("\\u");sb.Append(((int)c).ToString("x4",System.Globalization.CultureInfo.InvariantCulture));}
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
         static string JsonTime(DateTime value){return value==DateTime.MinValue?"null":"\""+value.ToString("o")+"\"";}
         public void RefreshBattery(bool manual=true) {
             manualRefresh|=manual;
@@ -2636,7 +2681,7 @@ namespace AtkBatteryTray {
                     familyEpoch++;
                     UpdateIcon();
                     if(completed!=null)completed(true,"已恢复，下一轮读取时生效",familyMemory.StoppedCount==0);
-                });}catch(InvalidOperationException ex){SafeDiagnostic.Transition("family_enable","dispatch:"+ex.GetType().Name);}
+                });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("family_enable","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("family_enable","dispatch:"+ex.GetType().Name);}
             });
         }
         void RequestWirelessHotplugSync() {
@@ -2646,12 +2691,12 @@ namespace AtkBatteryTray {
             if(genericBusy!=0){genericQueued=true;genericQueuedHotplug=true;genericQueuedTarget=null;return;}
             genericBusy=1;genericTarget=null;genericPhysicalTarget=null;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;
             ThreadPool.QueueUserWorkItem(delegate {
-                var snapshot=genericWorker.HotplugSync(delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,false);});}catch(InvalidOperationException){return;}},parkEmptyReaders);if(disposed)return;
+                var snapshot=genericWorker.HotplugSync(delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,false);});}catch(ObjectDisposedException){return;}catch(InvalidOperationException){return;}},parkEmptyReaders);if(disposed)return;
                 try{dispatch.BeginInvoke((MethodInvoker)delegate {
                     if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;
                     if(epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(snapshot,true,false);
                     UpdateIcon();ContinueWirelessQueue();
-                });}catch(InvalidOperationException){return;}
+                });}catch(ObjectDisposedException){return;}catch(InvalidOperationException){return;}
             });
         }
         void RequestWirelessRead(bool force,string deviceId=null,string physicalId=null) {
@@ -2660,7 +2705,7 @@ namespace AtkBatteryTray {
             if(!genericWorker.Available){GenericError="请使用完整发行包以启用通用设备识别。";return;}
             if(genericBusy!=0){if(force){genericQueuedTarget=genericQueued&&genericQueuedTarget!=deviceId?null:deviceId;genericQueued=true;}return;}
             double minWirelessInterval=panelOpen?7.5:Math.Max(15.0,DeviceSettings.Current.BackgroundSeconds-5.0);
-            if(!force&&(DateTime.UtcNow-genericChecked).TotalSeconds<minWirelessInterval)return;
+            if(!force&&WithinCooldown(DateTime.UtcNow,genericChecked,minWirelessInterval))return;
             if(!force&&!panelOpen&&deviceId==null&&physicalId==null&&DeviceSettings.Current.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy()){wasFullscreenBusy=true;return;}
             SyncKeyboardActivityClock();
             string[] skipIdle=(!force&&!panelOpen&&deviceId==null&&physicalId==null)
@@ -2679,34 +2724,39 @@ namespace AtkBatteryTray {
             }
             genericBusy=1;genericTarget=deviceId;genericPhysicalTarget=physicalId;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;var activity=genericActivityInFlight;
             ThreadPool.QueueUserWorkItem(delegate {
-                var snapshot=genericWorker.Poll(force,deviceId,delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,physicalId!=null);});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_read","partial_dispatch:"+ex.GetType().Name);}},parkEmptyReaders,physicalId,skipIdle);if(disposed)return;
+                var snapshot=genericWorker.Poll(force,deviceId,delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,physicalId!=null);});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("wireless_read","partial_dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_read","partial_dispatch:"+ex.GetType().Name);}},parkEmptyReaders,physicalId,skipIdle);if(disposed)return;
                 try{dispatch.BeginInvoke((MethodInvoker)delegate {
                     if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;genericChecked=DateTime.UtcNow;
                     if(epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(snapshot,true,physicalId!=null);
                     if(activity!=null){genericActivityInFlight=null;activityRefresh.Complete(activity,FreshActivitySource(activity.PhysicalId,false),epoch==historyGeneration&&currentFamilyEpoch==familyEpoch&&HealthyPhysicalWithoutMouse(snapshot,activity.PhysicalId),activityClock());}
                     UpdateIcon();ContinueWirelessQueue();
-                });}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_read","complete_dispatch:"+ex.GetType().Name);}
+                });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("wireless_read","complete_dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_read","complete_dispatch:"+ex.GetType().Name);}
             });
         }
         void ApplyWireless(WirelessSnapshot snapshot,bool complete){
-            if(clearingHistory)return;
+            if(clearingHistory||snapshot==null)return;
             if(String.IsNullOrEmpty(snapshot.Error)){
                 if(snapshot.Generation>0&&snapshot.Generation!=wirelessDpiGeneration){wirelessDpiGeneration=snapshot.Generation;Interlocked.Increment(ref wirelessDpiEpoch);pendingWirelessDpi.Clear();wirelessDpiFailures.Clear();}
                 if(complete&&snapshot.DpiResult==null)wirelessDpiNeedsReconcile=false;
-                GenericReady=true;GenericError=null;WirelessDevices=snapshot.Devices??new WirelessDevice[0];GenericHealth=snapshot.Health??new ReaderHealth[0];GenericFailureCount=0;GenericIdleCount=0;
+                GenericReady=true;GenericError=null;
+                WirelessDevices=Array.FindAll(snapshot.Devices??new WirelessDevice[0],delegate(WirelessDevice d){return d!=null;});
+                GenericHealth=Array.FindAll(snapshot.Health??new ReaderHealth[0],delegate(ReaderHealth h){return h!=null;});
+                GenericFailureCount=0;GenericIdleCount=0;
                 if(snapshot.Unadapted!=null)unadaptedDevices=snapshot.Unadapted;
                 if(snapshot.Suppressed!=null)suppressedDevices=snapshot.Suppressed;
                 var presentIds=complete&&!applyingPhysicalSnapshot?new HashSet<string>(StringComparer.Ordinal):null;
                 foreach(var device in WirelessDevices){
-                    if(presentIds!=null)presentIds.Add(device.Id);
+                    if(device==null)continue;
+                    if(presentIds!=null&&!String.IsNullOrEmpty(device.Id))presentIds.Add(device.Id);
                     if(device.Kind=="mouse"||device.Kind=="keyboard")activityRefresh.ObserveMouse(device.PhysicalId);
-                    if(device.Fresh&&device.Online&&device.Percent.HasValue&&device.SourceQuality!="cached"&&device.SourceQuality!="system_property")sessionConfirmedDevices.Add(device.Id);
-                    else if(device.ConnectionState=="disconnected")sessionConfirmedDevices.Remove(device.Id);
+                    if(device.Fresh&&device.Online&&device.Percent.HasValue&&device.SourceQuality!="cached"&&device.SourceQuality!="system_property"&&!String.IsNullOrEmpty(device.Id))sessionConfirmedDevices.Add(device.Id);
+                    else if(device.ConnectionState=="disconnected"&&!String.IsNullOrEmpty(device.Id))sessionConfirmedDevices.Remove(device.Id);
                 }
                 if(presentIds!=null&&sessionConfirmedDevices.Count>0){
                     sessionConfirmedDevices.RemoveWhere(delegate(string id){return !presentIds.Contains(id);});
                 }
                 foreach (var health in GenericHealth) {
+                    if (health == null) continue;
                     if (health.State == "unavailable" && health.Reason == "no_measurement") {
                         bool hasDevice = health.DeviceCount > 0 || Array.Exists(WirelessDevices, device =>
                             device != null && device.Provider == health.Provider &&
@@ -2721,18 +2771,23 @@ namespace AtkBatteryTray {
                 GenericFailureCount=Math.Max(GenericFailureCount,(snapshot.Errors??new string[0]).Length);GenericHealthSummary=GenericFailureCount>0?"部分读取暂不可用（"+GenericFailureCount+"项）":null;
                 GenericIdleSummary=GenericIdleCount>0&&GenericFailureCount==0?GenericIdleCount+" 台设备暂未取得读数":null;
                 var pref=DeviceSettings.Current;
-                foreach(var device in WirelessDevices){WirelessDevice cached;
+                DateTime nowUtc=DateTime.UtcNow;
+                foreach(var device in WirelessDevices){
+                    if(device==null||String.IsNullOrEmpty(device.Id))continue;
+                    WirelessDevice cached;
                     // A legacy PID-only key cannot prove which physical device
                     // produced a historical reading, even if only one is here now.
-                    if(pref.RememberReadings&&!device.Percent.HasValue&&wirelessCache.TryGetValue(device.Id,out cached)&&device.SameCacheIdentity(cached)&&(DateTime.UtcNow-cached.ConfirmedTime).TotalDays<=7){device.Percent=cached.Percent;device.ConfirmedAtUtc=cached.ConfirmedAtUtc;device.Fresh=false;device.Approximate=cached.Approximate;device.Unconfirmed=cached.Unconfirmed;device.Charging=null;device.SourceQuality="cached";}
+                    if(pref.RememberReadings&&!device.Percent.HasValue&&wirelessCache.TryGetValue(device.Id,out cached)&&cached!=null&&device.SameCacheIdentity(cached)){
+                        if(IsFreshCachedWirelessAge(nowUtc,cached.ConfirmedTime)){device.Percent=cached.Percent;device.ConfirmedAtUtc=cached.ConfirmedAtUtc;device.Fresh=false;device.Approximate=cached.Approximate;device.Unconfirmed=cached.Unconfirmed;device.Charging=null;device.SourceQuality="cached";}
+                    }
                     if(device.Percent.HasValue)wirelessCache[device.Id]=device.BatteryCacheCopy();
                 }
-                foreach(string key in new List<string>(wirelessCache.Keys))if((DateTime.UtcNow-wirelessCache[key].ConfirmedTime).TotalDays>7)wirelessCache.Remove(key);
+                foreach(string key in new List<string>(wirelessCache.Keys)){var c=wirelessCache[key];if(c==null||!IsFreshCachedWirelessAge(nowUtc,c.ConfirmedTime))wirelessCache.Remove(key);}
                 if(complete)EnqueueWirelessCache(false);
                 if(complete&&snapshot.FamilyMemoryJson!=null)familyMemory.MergeFromSnapshot(snapshot.FamilyMemoryJson);
                 if(!applyingPhysicalSnapshot){bool previous=NativeMousePresent;if(snapshot.NativeMousePresent.HasValue)NativeMousePresent=snapshot.NativeMousePresent.Value;if(NativeMousePresent&&!previous)RequestRead(true,false);}
                 if(complete){completedWirelessReads++;if(!NativeMousePresent)lastSyncUtc=DateTime.UtcNow;}
-            }else{GenericError=snapshot.Error;GenericHealthSummary="读取组件暂不可用";GenericIdleSummary=null;GenericIdleCount=0;sessionConfirmedDevices.Clear();BlockWirelessDpi();foreach(var device in WirelessDevices){device.Fresh=false;device.Charging=null;}}
+            }else{GenericError=snapshot.Error;GenericHealthSummary="读取组件暂不可用";GenericIdleSummary=null;GenericIdleCount=0;sessionConfirmedDevices.Clear();BlockWirelessDpi();foreach(var device in WirelessDevices){if(device==null)continue;device.Fresh=false;device.Charging=null;}}
             UpdateReaderFailureGroup(snapshot,complete);
             if(complete){string state=GenericError??GenericHealthSummary??"ready";ThreadPool.QueueUserWorkItem(delegate{SafeDiagnostic.Transition("device_readers",state);});}
             UpdateIcon();
@@ -2902,7 +2957,7 @@ namespace AtkBatteryTray {
             if(headsetBusy!=0){if(force)pendingHeadsetRefresh=true;return;}
             double bgHeadset=Math.Max(15.0,DeviceSettings.Current.BackgroundSeconds-5.0);
             double interval=panelOpen?(headsetFailures==0?5.5:Math.Min(60,10*Math.Pow(2,Math.Min(headsetFailures-1,3)))):bgHeadset;
-            if(!force&&(DateTime.UtcNow-headsetCheckedUtc).TotalSeconds<interval)return;
+            if(!force&&WithinCooldown(DateTime.UtcNow,headsetCheckedUtc,interval))return;
             headsetBusy=1;
             ThreadPool.QueueUserWorkItem(delegate {
                 HeadsetReading result;
@@ -2942,7 +2997,7 @@ namespace AtkBatteryTray {
             bool wantSessions=sessionsOpen&&!draggingSession&&writeAudioCommand!=null;
             if(audioBusy!=0){if(force){if(wantSessions)pendingSessionRead=true;else pendingAudioRefresh=true;}return;}
             double minInterval=wantSessions?1.7:(panelOpen?(audioEvents!=null&&audioEvents.Ready?10:2):60);
-            if(!force&&(DateTime.UtcNow-audioCheckedUtc).TotalSeconds<minInterval)return;
+            if(!force&&WithinCooldown(DateTime.UtcNow,audioCheckedUtc,minInterval))return;
             if(wantSessions){
                 var cmd=AudioRequest("read",null);cmd.IncludeSessions=true;
                 RunAudioOperation(delegate{return writeAudioCommand(cmd);},cmd);
@@ -3374,7 +3429,9 @@ namespace AtkBatteryTray {
             CustomDeviceIconStore.ClearCache();
             if(devicePackChecks!=null)devicePackChecks.Dispose();
             if(updatedPanelRequest!=null)updatedPanelRequest.Dispose();
-            disposed=true;audioHotkeys.Dispose();if(mouseActivity!=null)mouseActivity.Dispose();activityTimer.Stop();activityTimer.Dispose();activityRefresh.Dispose();refresh.Stop();refresh.Dispose();liveSync.Stop();liveSync.Dispose();deviceDebounce.Stop();deviceDebounce.Dispose();hotplugDebounce.Stop();hotplugDebounce.Dispose();expiryTimer.Dispose();audioDebounce.Dispose();operationTimer.Dispose();if(deviceEvents!=null)deviceEvents.Dispose();if(audioEvents!=null){var listener=audioEvents;ThreadPool.QueueUserWorkItem(delegate{listener.Dispose();});}tray.Visible=false;
+            IDisposable audioListenerToDispose;
+            lock(audioEventsGate){disposed=true;audioListenerToDispose=audioEvents;audioEvents=null;}
+            audioHotkeys.Dispose();if(mouseActivity!=null)mouseActivity.Dispose();activityTimer.Stop();activityTimer.Dispose();activityRefresh.Dispose();refresh.Stop();refresh.Dispose();liveSync.Stop();liveSync.Dispose();deviceDebounce.Stop();deviceDebounce.Dispose();hotplugDebounce.Stop();hotplugDebounce.Dispose();expiryTimer.Dispose();audioDebounce.Dispose();operationTimer.Dispose();if(deviceEvents!=null)deviceEvents.Dispose();if(audioListenerToDispose!=null){var listener=audioListenerToDispose;ThreadPool.QueueUserWorkItem(delegate{listener.Dispose();});}tray.Visible=false;
             if(genericWorker!=null)genericWorker.Dispose();
             if(persistStatus){AudioBrokerClient.Shutdown();if(SkinPluginLauncher.IsRunning())SkinPluginLauncher.SendExit();}fileWriter.Dispose();
             if(details!=null)details.Close();var menu=tray.ContextMenuStrip;trayIcons.Dispose();if(menu!=null)menu.Dispose();dispatch.Dispose();base.ExitThreadCore();
@@ -3419,7 +3476,7 @@ namespace AtkBatteryTray {
             wasConnected = headsetConnected;
 
             if (normalized == "off" || sameEndpoint || userBusy) return null;
-            if ((nowUtc - lastSwitchUtc).TotalSeconds < CooldownSeconds) return null;
+            if (TrayContext.WithinCooldown(nowUtc, lastSwitchUtc, CooldownSeconds)) return null;
 
             if (connectedEdge) {
                 if (!audioReady || !headsetEndpointAvailable) {
@@ -3475,7 +3532,7 @@ namespace AtkBatteryTray {
                         var snapshot=worker.Poll(true);
                         bool ok=String.IsNullOrEmpty(snapshot.Error)&&snapshot.Errors!=null&&snapshot.Errors.Length==0&&snapshot.Complete&&
                             snapshot.ProviderCount==release.ProviderCount&&snapshot.ImportedProviderCount==release.ProviderCount;
-                        output.WriteLine("{\"schema\":1,\"packageSmoke\":true,\"version\":\""+AppRuntime.Version+"\",\"providerCount\":"+snapshot.ProviderCount+",\"importedProviderCount\":"+snapshot.ImportedProviderCount+",\"error\":\""+(ok?"":"package_reader_failed")+"\"}");Environment.ExitCode=ok?0:1;
+                        output.WriteLine("{\"schema\":1,\"packageSmoke\":true,\"version\":\""+TrayContext.Escape(AppRuntime.Version)+"\",\"providerCount\":"+snapshot.ProviderCount+",\"importedProviderCount\":"+snapshot.ImportedProviderCount+",\"error\":\""+(ok?"":"package_reader_failed")+"\"}");Environment.ExitCode=ok?0:1;
                     }
                 }catch(Exception){output.WriteLine("{\"schema\":1,\"packageSmoke\":true,\"error\":\"package_smoke_failed\"}");Environment.ExitCode=1;}return;
             }

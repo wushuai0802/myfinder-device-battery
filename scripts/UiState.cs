@@ -347,10 +347,12 @@ namespace AtkBatteryTray {
                 spiked = true;
                 return spikeBaseline;
             }
+            bool clockRolledBack = false;
             if (hasBaseline && nowUtc < baselineUtc) {
                 baselineUtc = nowUtc;
+                clockRolledBack = true;
             }
-            if (hasBaseline && online && baselinePercent <= MaxBaselinePercent && percent >= TargetMinPercent) {
+            if (!clockRolledBack && hasBaseline && online && baselinePercent <= MaxBaselinePercent && percent >= TargetMinPercent) {
                 int delta = percent - baselinePercent;
                 if (delta >= MinJumpPercent) {
                     double elapsed = (nowUtc - baselineUtc).TotalSeconds;

@@ -4,7 +4,6 @@ import datetime as dt
 import importlib.util
 import io
 import json
-import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -111,8 +110,11 @@ class MarkdownTests(unittest.TestCase):
 
     def test_device_names_cannot_split_table_cells_or_lines(self):
         markdown = ranking.render_md(
-            [row("1234:0001", [1], ["Mouse | Keyboard\r\nName"])], "UTC", 1, 1)
+            [row("1234:0001", [1], ["Mouse | Keyboard\r\n\x85\u2028\u2029Name"])], "UTC", 1, 1)
         self.assertIn("Mouse \\| Keyboard  Name", markdown)
+        self.assertNotIn("\x85", markdown)
+        self.assertNotIn("\u2028", markdown)
+        self.assertNotIn("\u2029", markdown)
         self.assertEqual(len(markdown.splitlines()), 9)
 
 

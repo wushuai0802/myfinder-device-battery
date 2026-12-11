@@ -2365,6 +2365,7 @@ namespace AtkBatteryTray {
         TaskbarBatteryOverlayForm form;
         bool disposed;
         bool recreating;
+        bool primaryRecreatePending;
         int recreateCount;
         string lastRecoveryReason;
         bool lastIndependentMode;
@@ -2465,6 +2466,7 @@ namespace AtkBatteryTray {
             if (disposed) return;
             var cfg = DeviceSettings.Current.TaskbarOverlay;
             if (cfg == null || !cfg.Enabled) {
+                primaryRecreatePending = false;
                 StopPostUpdateTimer();
                 recoveryPolicy.ResetForManualRecreate();
                 CloseForm();
@@ -2488,6 +2490,7 @@ namespace AtkBatteryTray {
                 return false;
             }
             recreating = true;
+            primaryRecreatePending = false;
             try {
                 if (resetBudget) recoveryPolicy.ResetForManualRecreate();
                 recreateCount++;
@@ -2609,21 +2612,27 @@ namespace AtkBatteryTray {
         }
 
         void RequestPrimaryRecreate(string reason) {
-            if (disposed || recreating) return;
+            if (disposed || recreating || primaryRecreatePending) return;
             // In live WinForms mode, defer recreation off the calling form's watchTimer/WndProc stack so we never
             // Dispose() the primary form synchronously inside its own Tick; preserve synchronous behavior for mocked probes.
             if (probeOverride == null && form != null && !form.IsDisposed && form.IsHandleCreated) {
                 var capturedForm = form;
+                primaryRecreatePending = true;
                 try {
                     capturedForm.BeginInvoke((MethodInvoker)delegate {
-                        if (!disposed) RecreateOverlay(reason, false);
+                        primaryRecreatePending = false;
+                        if (!disposed && ReferenceEquals(form, capturedForm)) RecreateOverlay(reason, false);
                     });
                     return;
+                } catch (ObjectDisposedException ex) {
+                    primaryRecreatePending = false;
+                    SafeDiagnostic.Transition("taskbar_overlay", "primary_defer_err:" + ex.GetType().Name);
                 } catch (InvalidOperationException ex) {
+                    primaryRecreatePending = false;
                     SafeDiagnostic.Transition("taskbar_overlay", "primary_defer_err:" + ex.GetType().Name);
                 }
             }
-            RecreateOverlay(reason, false);
+            if (!disposed) RecreateOverlay(reason, false);
         }
 
         internal static bool SecondaryTargetsMatch(IList<string> activeMonitors, IList<string> allTargetMonitors) {
@@ -2701,6 +2710,7 @@ namespace AtkBatteryTray {
         public void Dispose() {
             if (disposed) return;
             disposed = true;
+            primaryRecreatePending = false;
             StopPostUpdateTimer();
             CloseForm();
         }
