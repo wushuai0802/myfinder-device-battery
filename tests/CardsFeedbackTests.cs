@@ -224,7 +224,30 @@ static class CardsFeedbackTests {
             Check(a5v2Report.Contains("mchose | unavailable | A5V2 no_stable_reply")&&a5v2Report.Contains("mchose | ok | A5V2 topology_unproven")&&a5v2Report.Contains("mchose | no_devices | A5V2 feature_unproven"),"FeedbackReport projects fixed A5V2 failure reasons across states");
             Check(!a5v2Report.Contains("stable_reply_C_pending_hardware")&&!a5v2Report.Contains("arbitrary_secret_reason")&&!a5v2Report.Contains("other | ok"),"FeedbackReport ignores non-whitelisted ok/no_devices reasons");
             ReaderFooterActions(owner);
+            GridLayoutGuards();
             Console.WriteLine("PASS "+checks+" cards/feedback checks; no HID or browser");return 0;
         }catch(Exception e){Console.Error.WriteLine(e);return 1;}finally{if(owner!=null)owner.ExitThread();}
+    }
+    static void GridLayoutGuards() {
+        Check(GridLayout.DpiCount(null)==0,"GridLayout.DpiCount(null) returns 0");
+        Check(GridLayout.DetailAction(null,null)==-1&&GridLayout.DetailAction(new WirelessLayout(),new WirelessCard {Id="absent"})==-1,"GridLayout.DetailAction returns -1 for null or absent card instead of 999");
+        Check(GridLayout.Tag(new RectangleF(0,0,120,92),null).IsEmpty&&GridLayout.Tag(new RectangleF(0,0,120,92),"").IsEmpty,"GridLayout.Tag returns empty for null/empty status");
+        Check(GridLayout.Segment(null,0).IsEmpty&&GridLayout.Microphone(null).IsEmpty,"GridLayout.Segment/Microphone guard null group");
+        var tinyTile=new RectangleF(0,0,4,20);
+        Check(GridLayout.Bar(tinyTile).Width>=0f&&GridLayout.Name(tinyTile).Width>=1f&&GridLayout.Number(tinyTile).Width>=0f,"GridLayout tile sub-rectangles stay non-negative on tiny tiles");
+        Check(GridLayout.Spatial(null,null,1,0)==null,"GridLayout.Spatial guards null tiles list");
+        var ctrlA=new PopupControl {Id=1,Rect=new RectangleF(0,0,40,40)};
+        var ctrlB=new PopupControl {Id=2,Rect=new RectangleF(60,0,40,40)};
+        Check(GridLayout.Spatial(new List<PopupControl>{null,ctrlA,null,ctrlB},null,1,0)==ctrlA,"GridLayout.Spatial skips null elements when picking default tile");
+        Check(GridLayout.Spatial(new List<PopupControl>{null,ctrlA,null,ctrlB},ctrlA,1,0)==ctrlB,"GridLayout.Spatial skips null elements when moving spatially");
+        var gl=new GridLayout {Viewport=new RectangleF(0,100,260,80),MaximumScroll=50,ScrollOffset=12};
+        Check(gl.RevealOffset(new RectangleF(0,float.NaN,10,10))==12&&gl.RevealOffset(new RectangleF(0,float.PositiveInfinity,10,10))==12,"GridLayout.RevealOffset ignores non-finite bounds");
+        Check(gl.RevealOffset(new RectangleF(0,1e12f,10,10))==50&&gl.RevealOffset(new RectangleF(0,-1e12f,10,10))==0,"GridLayout.RevealOffset clamps huge finite offsets without int overflow");
+        var layoutWithNull=new WirelessLayout();
+        layoutWithNull.All.Add(null);
+        layoutWithNull.All.Add(new WirelessCard {Id="c1",Name="Test",Kind="mouse"});
+        GridLayout.Arrange(null,0,500);
+        GridLayout.Arrange(layoutWithNull,0,Int32.MinValue);
+        Check(layoutWithNull.Grid!=null&&layoutWithNull.Cards.Count==1,"GridLayout.Arrange handles null elements and negative maximumHeight safely");
     }
 }
