@@ -22,7 +22,7 @@ namespace AtkBattery {
         internal static void ValidateUri(Uri uri){
             if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.UserInfo.Length!=0||uri.Query.Length!=0||uri.Fragment.Length!=0)throw new ArgumentException("Invalid feedback relay URL.");
         }
-        internal static Uri Endpoint(string address){var uri=new Uri(address.TrimEnd('/')+"/feedback",UriKind.Absolute);ValidateUri(uri);return uri;}
+        internal static Uri Endpoint(string address){if(String.IsNullOrWhiteSpace(address))throw new ArgumentException("Invalid feedback relay URL.");var uri=new Uri(address.TrimEnd('/')+"/feedback",UriKind.Absolute);ValidateUri(uri);return uri;}
         static bool IsAllowedSubPath(string subPath){
             return subPath==""||subPath=="/with-images"||subPath=="/replies"||subPath=="/supplement"||subPath=="/supplement/with-images";
         }
@@ -73,7 +73,7 @@ namespace AtkBattery {
             }
             return (description??"").TrimEnd() + "\r\n" + ComparisonQuestion + answer;
         }
-        internal static string Prefix(string text,int length){if(length>0&&length<text.Length&&Char.IsHighSurrogate(text[length-1]))length--;return text.Substring(0,length);}
+        internal static string Prefix(string text,int length){if(String.IsNullOrEmpty(text)||length<=0)return "";if(length>=text.Length)return text;if(Char.IsHighSurrogate(text[length-1]))length--;return text.Substring(0,length);}
     }
     [DataContract] internal sealed class FeedbackPayload {
         [DataMember(Name="schema")] public int Schema=1;
@@ -169,7 +169,7 @@ namespace AtkBattery {
         internal static readonly FeedbackSession Current=new FeedbackSession();
         readonly object gate=new object();readonly Func<DateTime> clock;DateTime? lastSuccess;
         internal FeedbackSession(Func<DateTime> now=null){clock=now??delegate{return DateTime.UtcNow;};}
-        internal bool NeedsConfirmation {get{lock(gate)return lastSuccess.HasValue&&clock()<lastSuccess.Value.AddMinutes(10);}}
+        internal bool NeedsConfirmation {get{lock(gate){if(!lastSuccess.HasValue)return false;DateTime now=clock();return now>=lastSuccess.Value&&now<lastSuccess.Value.AddMinutes(10);}}}
         internal void MarkSuccess(){lock(gate)lastSuccess=clock();}
     }
     internal enum FeedbackResultKind {Success,RateLimited,Unavailable,Browser}
@@ -663,6 +663,7 @@ namespace AtkBatteryTray {
             long number=requestedHistory.Value;requestedHistory=null;openHistory(number);
         }
         void SetStatus(string text){
+            text=text??"";
             status.Text=text;
             status.Visible=text.Length!=0;
             LayoutFooter();
@@ -684,11 +685,18 @@ namespace AtkBatteryTray {
         void EnableInputs(bool enabled){categories.Enabled=enabled;description.Enabled=enabled;diagnostics.Enabled=enabled;preview.Enabled=enabled;adaptationEvidence.Enabled=enabled;previewAdaptation.Enabled=enabled;comparison.Enabled=enabled;difference.Enabled=enabled;imageStrip.Enabled=enabled;}
         string ResolveAdaptationJson(bool forceRefresh,bool includeBase){
             if(!forceRefresh&&adaptationCollected)return cachedAdaptationJson;
-            int budget=AdaptationEvidence.ComputeEmbeddedBudget(includeBase?report.FullText:null);
-            string raw=budget>=AdaptationEvidence.MinEmbeddedChars?adaptationCollector(budget,report.UnadaptedVidPids):null;
+            string reportText=report!=null?report.FullText:null;
+            IList<string> unadapted=report!=null?report.UnadaptedVidPids:null;
+            int budget=AdaptationEvidence.ComputeEmbeddedBudget(includeBase?reportText:null);
+            string raw=budget>=AdaptationEvidence.MinEmbeddedChars?adaptationCollector(budget,unadapted):null;
             cachedAdaptationJson=budget>=AdaptationEvidence.MinEmbeddedChars?AdaptationEvidence.BoundCompactJson(raw,budget):null;
             adaptationCollected=true;
             return cachedAdaptationJson;
+        }
+        void PostUi(Action action){
+            if(IsDisposed||Disposing||!IsHandleCreated)return;
+            try{BeginInvoke((MethodInvoker)delegate{if(!IsDisposed&&!Disposing)action();});}
+            catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_form","complete_invoke:"+ex.GetType().Name);}
         }
         void Submit(){
             if(receipt!=null){Close();return;}
@@ -714,6 +722,8 @@ namespace AtkBatteryTray {
             bool includeBase=diagnostics.Checked,includeAdapt=adaptationEvidence.Checked;
             string preCollectedAdapt=includeAdapt&&adaptationCollected?cachedAdaptationJson:null;
             bool needsCollectAdapt=includeAdapt&&!adaptationCollected;
+            string reportText=report!=null?report.FullText:null;
+            IList<string> unadapted=report!=null?report.UnadaptedVidPids:null;
             var attachedImages=imageStrip.CloneAttachments();
             busy=true;EnableInputs(false);fallback.Visible=copyReport.Visible=false;SetStatus(attachedImages.Count>0?"正在上传图片并提交…":"正在提交…");UpdateValidation();
             var cancellation=new CancellationTokenSource();pending=cancellation;var token=cancellation.Token;
@@ -721,20 +731,29 @@ namespace AtkBatteryTray {
                 try{
                     string adaptJson=preCollectedAdapt;
                     if(needsCollectAdapt){
-                        int budget=AdaptationEvidence.ComputeEmbeddedBudget(includeBase?report.FullText:null);
-                        string raw=budget>=AdaptationEvidence.MinEmbeddedChars?adaptationCollector(budget,report.UnadaptedVidPids):null;
+                        int budget=AdaptationEvidence.ComputeEmbeddedBudget(includeBase?reportText:null);
+                        string raw=budget>=AdaptationEvidence.MinEmbeddedChars?adaptationCollector(budget,unadapted):null;
                         adaptJson=budget>=AdaptationEvidence.MinEmbeddedChars?AdaptationEvidence.BoundCompactJson(raw,budget):null;
                     }
-                    string diagnosticText=AdaptationEvidence.CombineDiagnostics(report.FullText,includeBase,adaptJson,includeAdapt);
+                    string diagnosticText=AdaptationEvidence.CombineDiagnostics(reportText,includeBase,adaptJson,includeAdapt);
                     var result=client.Submit(category,text,diagnosticText,token,attachedImages);
-                    if(!token.IsCancellationRequested)try{BeginInvoke((MethodInvoker)delegate{if(!IsDisposed&&!Disposing&&!token.IsCancellationRequested){if(needsCollectAdapt){cachedAdaptationJson=adaptJson;adaptationCollected=true;}Complete(result);}});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_form","complete_invoke:"+ex.GetType().Name);}
-                }catch(OperationCanceledException){SafeDiagnostic.Transition("feedback_form","submit_canceled");}finally{
+                    if(!token.IsCancellationRequested){
+                        PostUi(delegate{if(!token.IsCancellationRequested){if(needsCollectAdapt){cachedAdaptationJson=adaptJson;adaptationCollected=true;}Complete(result);}});
+                    }
+                }catch(OperationCanceledException){
+                    SafeDiagnostic.Transition("feedback_form","submit_canceled");
+                    PostUi(delegate{if(pending==cancellation)pending=null;busy=false;EnableInputs(true);UpdateValidation();});
+                }catch(Exception ex){
+                    SafeDiagnostic.Transition("feedback_form","submit_failed:"+ex.GetType().Name);
+                    PostUi(delegate{if(!token.IsCancellationRequested)Complete(new FeedbackResult(FeedbackResultKind.Unavailable));});
+                }finally{
                     for(int i=0;i<attachedImages.Count;i++)attachedImages[i].Dispose();
                     cancellation.Dispose();
                 }
             });
         }
         void Complete(FeedbackResult result){
+            result=result??new FeedbackResult(FeedbackResultKind.Unavailable);
             pending=null;busy=false;
             if(result.Kind==FeedbackResultKind.Success){
                 FeedbackDraft.Clear();receipt=result;
