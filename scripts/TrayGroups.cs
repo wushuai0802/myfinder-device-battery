@@ -19,15 +19,35 @@ namespace AtkBattery {
     internal static class TrayConfiguration {
         internal const string FirstId="g1",FirstName="托盘图标 1";
         internal const string HiddenIconHint="Windows 可能把新图标收进隐藏区，可在 设置 → 个性化 → 任务栏 → 其他系统托盘图标 中打开";
+        static bool IsBidiControl(char c){return (c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069')||c=='\u061C'||c=='\u200E'||c=='\u200F'||c=='\u2028'||c=='\u2029';}
         internal static bool ValidId(string id){
             if(String.IsNullOrWhiteSpace(id)||id.Length>64||id!=id.Trim())return false;
-            foreach(char c in id)if(Char.IsControl(c))return false;return true;
+            foreach(char c in id)if(Char.IsControl(c)||IsBidiControl(c)||Char.IsSurrogate(c))return false;return true;
         }
-        static bool IsBidiControl(char c){return (c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069')||c=='\u200E'||c=='\u200F';}
-        internal static string CleanName(string name,string fallback){
-            var clean=new StringBuilder();foreach(char c in name??"")if(!Char.IsControl(c)&&!IsBidiControl(c))clean.Append(c);
-            string value=clean.ToString().Trim();if(value.Length==0)return fallback??"";
+        static string CleanNameCore(string name){
+            if(String.IsNullOrEmpty(name))return "";
+            var clean=new StringBuilder(name.Length);
+            for(int i=0;i<name.Length;i++){
+                char c=name[i];
+                if(Char.IsControl(c)||IsBidiControl(c))continue;
+                if(Char.IsHighSurrogate(c)){
+                    if(i+1<name.Length&&Char.IsLowSurrogate(name[i+1])){
+                        clean.Append(c);
+                        clean.Append(name[i+1]);
+                        i++;
+                    }
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c))continue;
+                clean.Append(c);
+            }
+            string value=clean.ToString().Trim();
             if(value.Length>12)value=value.Substring(0,Char.IsHighSurrogate(value[11])?11:12);
+            return value;
+        }
+        internal static string CleanName(string name,string fallback){
+            string value=CleanNameCore(name);
+            if(value.Length==0)return CleanNameCore(fallback);
             return value;
         }
         internal static readonly string[] TrayIconStyleKeys={"number","badge","minimal","device_number","device"};
@@ -72,12 +92,13 @@ namespace AtkBattery {
                 if(groups.Count==3)break;
                 if(group==null||!ValidId(group.Id)||group.Id==FirstId||!ids.Add(group.Id))continue;
                 var next=group.Clone();next.Name=CleanName(next.Name,"托盘图标 "+(groups.Count+2));
-                next.Source=next.Source=="active"?"active":"lowest";if(!ValidId(next.DeviceId))next.DeviceId=null;
+                next.Source=next.Source=="active"?"active":"lowest";
                 next.IconStyle=NormalizeGroupTrayIconStyle(next.IconStyle);
                 next.Members.Clear();foreach(string id in group.Members??new List<string>()){
                     if(next.Members.Count==64)break;
                     if(ValidId(id)&&members.Add(id))next.Members.Add(id);
                 }
+                if(!ValidId(next.DeviceId)||!next.Members.Contains(next.DeviceId))next.DeviceId=null;
                 groups.Add(next);
             }
             pref.TrayGroups=groups;
@@ -113,7 +134,7 @@ namespace AtkBattery {
         }
         internal static string Name(AudioBindings pref,string id){
             if(id==FirstId)return PrimaryName(pref);
-            var group=Find(pref,id);return group==null?PrimaryName(pref):group.Name;
+            var group=Find(pref,id);return group==null?PrimaryName(pref):CleanName(group.Name,PrimaryName(pref));
         }
         internal static string Owner(AudioBindings pref,string deviceId){
             if(pref==null||pref.TrayGroups==null||String.IsNullOrEmpty(deviceId))return FirstId;
@@ -142,10 +163,10 @@ namespace AtkBattery {
             if(pref==null)throw new ArgumentNullException("pref");
             if(!ValidId(deviceId))throw new InvalidDataException("Invalid device identifier");
             if(pref.TrayGroups==null)pref.TrayGroups=new List<TrayGroup>();
-            var target=Find(pref,groupId);if(groupId!=FirstId&&target==null)throw new InvalidOperationException("分组不存在");
+            var target=groupId==FirstId?null:Find(pref,groupId);if(groupId!=FirstId&&target==null)throw new InvalidOperationException("分组不存在");
             if(target!=null&&target.Members==null)target.Members=new List<string>();
             if(target!=null&&!target.Members.Contains(deviceId)&&target.Members.Count>=64)throw new InvalidOperationException("每组最多包含 64 台设备");
-            foreach(var group in pref.TrayGroups)if(group!=null&&group.Id!=groupId){if(group.Members!=null)group.Members.Remove(deviceId);if(group.DeviceId==deviceId)group.DeviceId=null;}
+            foreach(var group in pref.TrayGroups)if(group!=null&&(groupId==FirstId||group.Id!=groupId)){if(group.Members!=null)group.Members.RemoveAll(delegate(string m){return m==deviceId;});if(group.DeviceId==deviceId)group.DeviceId=null;}
             if(target!=null&&!target.Members.Contains(deviceId))target.Members.Add(deviceId);
         }
         internal static void Remove(AudioBindings pref,string id){
