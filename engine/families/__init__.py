@@ -13,12 +13,15 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from .spec import Family, SpecError, parse_family
 
 BUILTIN = Path(__file__).with_name("builtin")
+MAX_FAMILY_BYTES = 256 * 1024
+_registry_lock = threading.RLock()
 _families: Optional[Dict[str, Family]] = None   # merged view: builtin + pack
 _builtin: Optional[Dict[str, Family]] = None
 _pack: Tuple[Family, ...] = ()
@@ -47,12 +50,49 @@ _XIBERIA_CONSTANT_OUTPUT_FAMILIES = frozenset({
 })
 
 
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(is_junction and is_junction())
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _read_family_json(path: Path):
+    if _is_link_or_junction(path):
+        raise ValueError("linked family file is not allowed")
+    with path.open("rb") as stream:
+        raw = stream.read(MAX_FAMILY_BYTES + 1)
+    if len(raw) > MAX_FAMILY_BYTES:
+        raise ValueError("family file exceeds size limit")
+    return json.loads(
+        raw.decode("utf-8"),
+        object_pairs_hook=_unique_object,
+        parse_constant=_reject_constant,
+    )
+
+
 def load(directory: Path = BUILTIN) -> Dict[str, Family]:
+    directory = Path(directory)
+    if _is_link_or_junction(directory):
+        raise SpecError(f"{directory.name}: linked family directory is not allowed")
     result = {}
     for path in sorted(directory.glob("*.json")):
         try:
-            family = parse_family(json.loads(path.read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError, SpecError) as error:
+            family = parse_family(_read_family_json(path))
+        except (OSError, UnicodeError, ValueError, SpecError) as error:
             raise SpecError(f"{path.name}: {error}") from None
         if path.stem != family.id:
             raise SpecError(f"{path.name}: file name must equal the family id")
@@ -62,7 +102,8 @@ def load(directory: Path = BUILTIN) -> Dict[str, Family]:
     owned = {}
     for family in result.values():
         for device in family.devices:
-            key = (device.vendor_id, device.product_id, device.product_string)
+            norm_product = device.product_string.casefold() if device.product_string is not None else None
+            key = (device.vendor_id, device.product_id, norm_product)
             if key in owned:
                 raise SpecError(f"{family.id}: device also claimed by {owned[key]}")
             owned[key] = family.id
@@ -71,27 +112,30 @@ def load(directory: Path = BUILTIN) -> Dict[str, Family]:
 
 def builtin_families() -> Dict[str, Family]:
     global _builtin
-    if _builtin is None:
-        _builtin = load()
-    return _builtin
+    with _registry_lock:
+        if _builtin is None:
+            _builtin = load()
+        return dict(_builtin)
 
 
 def families() -> Dict[str, Family]:
     global _families
-    if _families is None:
-        merged = dict(builtin_families())
-        for family in _pack:
-            merged.setdefault(family.id, family)   # a pack never overrides a builtin
-        _families = merged
-    return _families
+    with _registry_lock:
+        if _families is None:
+            merged = builtin_families()
+            for family in _pack:
+                merged.setdefault(family.id, family)   # a pack never overrides a builtin
+            _families = merged
+        return dict(_families)
 
 
 def set_pack_families(pack_families) -> None:
     """Install the families of the current signed device pack (already validated
     by device_pack.parse_pack); an empty tuple removes them again."""
     global _pack, _families
-    _pack = tuple(pack_families or ())
-    _families = None
+    with _registry_lock:
+        _pack = tuple(pack_families or ())
+        _families = None
 
 
 def builtin_listed_ids():
@@ -107,15 +151,20 @@ def memory_key(physical: str) -> str:
 
 def set_probe_enabled(enabled: bool):
     global _probe_enabled
-    _probe_enabled = bool(enabled)
+    with _registry_lock:
+        _probe_enabled = bool(enabled)
 
 
 def probe_enabled() -> bool:
-    return _probe_enabled
+    with _registry_lock:
+        return _probe_enabled
 
 
 def active() -> List[Family]:
-    return [f for f in families().values() if not f.probe or _probe_enabled]
+    with _registry_lock:
+        probe_on = _probe_enabled
+        current = families()
+    return [f for f in current.values() if not f.probe or probe_on]
 
 
 def vendor_ids() -> Tuple[int, ...]:
@@ -161,6 +210,8 @@ def listed_fallback_directions(vendor_id: int, product_id: int, usage_page: int,
 def _proves(info: dict, direction: str, report) -> bool:
     if report is None:
         return True
+    if not isinstance(info, dict):
+        return False
     maximum = info.get(direction + "_report_length")
     sizes = info.get(direction + "_report_sizes")
     if type(maximum) is not int or maximum != report.length or not isinstance(sizes, dict):
@@ -224,6 +275,8 @@ def _ajazz_aj200_input_0a_proven(family: Family, info: dict) -> bool:
 
 
 def proven(family: Family, info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
     return ((_proves(info, "input", family.input_report)
              and _proves(info, "output", family.output_report)
              and _proves(info, "feature", family.feature_report))
@@ -238,11 +291,16 @@ def select(infos: List[dict]):
     device matches its identity and shape and proves its reports; ambiguity
     sends nothing. Returns also human-readable reasons for diagnostics.
     """
+    if not infos:
+        return [], []
+    rows = [row for row in infos if isinstance(row, dict)]
+    if not rows:
+        return [], []
     chosen, notes = [], []
     ff90_by_pid = {}
     for family in active():
         matches = []
-        for info in infos:
+        for info in rows:
             if (info.get("usage_page"), info.get("usage")) not in family.collections:
                 continue
             if family.interface is not None and info.get("interface_number") != family.interface:
@@ -262,7 +320,7 @@ def select(infos: List[dict]):
                 target_key = (vid, pid)
                 if target_key not in ff90_by_pid:
                     ff90_by_pid[target_key] = [
-                        row for row in infos
+                        row for row in rows
                         if (row.get("vendor_id"), row.get("product_id"),
                             row.get("usage_page"), row.get("usage")) == (vid, pid, 0xFF90, 1)
                     ]
@@ -277,7 +335,7 @@ def select(infos: List[dict]):
         if (len(proved) == 1 and family.id in _XIBERIA_CONSTANT_OUTPUT_FAMILIES
                 and _xiberia_constant_output_proven(family, proved[0][1])):
             vid, pid = proved[0][0].vendor_id, proved[0][0].product_id
-            ff90_rows = [row for row in infos
+            ff90_rows = [row for row in rows
                          if (row.get("vendor_id"), row.get("product_id"),
                              row.get("usage_page"), row.get("usage")) == (vid, pid, 0xFF90, 1)]
             if len(ff90_rows) != 1:
