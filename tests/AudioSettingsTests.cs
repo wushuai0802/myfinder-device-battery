@@ -286,6 +286,21 @@ static class AudioSettingsTests {
             badNbSave=nbLoaded.Clone();badNbSave.HiddenNoBatteryDeviceIds.Add(overlongId);
             Reject(delegate{DeviceSettings.SaveBindings(path,badNbSave);},"oversized entries in HiddenNoBatteryDeviceIds are rejected on direct save");
 
+            // #128 PrioritizeLowestBattery & #2857 AlwaysShowAudioSwitchCard round-trip, Clone, and malformed JSON resilience
+            Check(!defaults.AlwaysShowAudioSwitchCard&&defaults.TaskbarOverlay!=null&&!defaults.TaskbarOverlay.PrioritizeLowestBattery,"AlwaysShowAudioSwitchCard and PrioritizeLowestBattery default to false");
+            var uxCfg=new AudioBindings { AlwaysShowAudioSwitchCard=true };
+            uxCfg.TaskbarOverlay.PrioritizeLowestBattery=true;
+            DeviceSettings.SaveBindings(path,uxCfg);
+            var uxLoaded=DeviceSettings.LoadBindings(path);
+            Check(uxLoaded.AlwaysShowAudioSwitchCard&&uxLoaded.TaskbarOverlay.PrioritizeLowestBattery,"AlwaysShowAudioSwitchCard and TaskbarOverlay.PrioritizeLowestBattery roundtrip cleanly");
+            var uxClone=uxLoaded.Clone();
+            uxClone.AlwaysShowAudioSwitchCard=false;
+            uxClone.TaskbarOverlay.PrioritizeLowestBattery=false;
+            Check(uxLoaded.AlwaysShowAudioSwitchCard&&uxLoaded.TaskbarOverlay.PrioritizeLowestBattery,"Clone isolates AlwaysShowAudioSwitchCard and TaskbarOverlay.PrioritizeLowestBattery");
+            File.WriteAllText(path,"{\"SchemaVersion\":1,\"AlwaysShowAudioSwitchCard\":\"bad\",\"SpeakerEndpointId\":\"spk-ok\"}");
+            var uxBad=DeviceSettings.LoadBindings(path);
+            Check(!uxBad.AlwaysShowAudioSwitchCard&&uxBad.SpeakerEndpointId=="spk-ok","malformed AlwaysShowAudioSwitchCard boolean node falls back cleanly without discarding other bindings");
+
             // BatteryHistoryStore.LoadFromFile path/reparse/size hardening & Clear() state reset
             var historyNow=new DateTime(2026,12,10,8,0,0,DateTimeKind.Utc);
             var historyStore=new BatteryHistoryStore();

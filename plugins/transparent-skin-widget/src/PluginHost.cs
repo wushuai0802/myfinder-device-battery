@@ -143,6 +143,29 @@ namespace MyFinderSkinWidget {
         readonly string builtInSkinsDir;
         readonly string userSkinsDir;
         readonly string settingsPath;
+        static readonly object ErrorLogGate = new object();
+
+        internal static void LogPluginError(string stage, Exception ex) {
+            try {
+                string msg = ex != null ? (ex.GetType().Name + ": " + ex.Message) : "unknown";
+                if (msg.Length > 280) msg = msg.Substring(0, 280);
+                msg = msg.Replace('\r', ' ').Replace('\n', ' ');
+                Debug.WriteLine("SkinPlugin [" + (stage ?? "unknown") + "] " + msg);
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderDeviceBattery");
+                Directory.CreateDirectory(dir);
+                string path = Path.Combine(dir, "skin-plugin-errors.log");
+                string line = DateTime.UtcNow.ToString("o") + " [" + (stage ?? "unknown") + "] " + msg + Environment.NewLine;
+                lock (ErrorLogGate) {
+                    if (File.Exists(path) && new FileInfo(path).Length > 65536) {
+                        File.WriteAllText(path, line, Encoding.UTF8);
+                    } else {
+                        File.AppendAllText(path, line, Encoding.UTF8);
+                    }
+                }
+            } catch (Exception logEx) {
+                Debug.WriteLine("LogPluginError: " + logEx.Message);
+            }
+        }
         readonly PluginSettings settings;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly LayeredSkinWindow window;
@@ -225,6 +248,11 @@ namespace MyFinderSkinWidget {
                 reloadCmdEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ReloadEventName);
                 rescueCmdEvent = new EventWaitHandle(false, EventResetMode.AutoReset, RescueEventName);
                 exitCmdEvent = new EventWaitHandle(false, EventResetMode.AutoReset, ExitEventName);
+                try {
+                    exitCmdEvent.Reset();
+                } catch (Exception resetEx) {
+                    LogPluginError("exit_event_reset", resetEx);
+                }
                 commandWaiterThread = new Thread(CommandWaiterLoop) {
                     IsBackground = true,
                     Name = "SkinPluginIpcWaiter"
@@ -288,6 +316,9 @@ namespace MyFinderSkinWidget {
                 fsw.Changed += OnSettingsFileChanged;
                 fsw.Created += OnSettingsFileChanged;
                 fsw.Renamed += OnSettingsFileRenamed;
+                fsw.Error += delegate(object s, ErrorEventArgs ev) {
+                    LogPluginError("settings_fsw_error", ev != null ? ev.GetException() : null);
+                };
                 fsw.EnableRaisingEvents = true;
                 settingsWatcher = fsw;
             } catch (Exception ex) {
@@ -404,7 +435,10 @@ namespace MyFinderSkinWidget {
                 fsw.Changed += OnSkinDirChanged;
                 fsw.Created += OnSkinDirChanged;
                 fsw.Renamed += OnSkinDirRenamed;
-                fsw.Error += delegate { ScheduleReloadOnUiThread(); };
+                fsw.Error += delegate(object s, ErrorEventArgs ev) {
+                    LogPluginError("skin_fsw_error", ev != null ? ev.GetException() : null);
+                    ScheduleReloadOnUiThread();
+                };
                 fsw.EnableRaisingEvents = true;
                 return fsw;
             } catch (Exception ex) {
@@ -754,6 +788,13 @@ namespace MyFinderSkinWidget {
 
         [STAThread]
         static int Main(string[] args) {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) {
+                SkinPluginContext.LogPluginError("ui_thread", e != null ? e.Exception : null);
+            };
+            AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) {
+                SkinPluginContext.LogPluginError("domain_unhandled", e != null ? (e.ExceptionObject as Exception) : null);
+            };
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 

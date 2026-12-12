@@ -4506,8 +4506,9 @@ namespace AtkBatteryTray {
             }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.DockSide ?? "").Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.PrioritizeLowestBattery).Append('|').Append(tb.DockSide ?? "").Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
             }
+            sb.Append(pref.AlwaysShowAudioSwitchCard).Append('|');
             sb.Append(pref.SuggestDuplicateMerge).Append('|').Append(pref.ManualMergedPairs != null ? pref.ManualMergedPairs.Count : 0).Append('|').Append(pref.DismissedMergePromptKeys != null ? pref.DismissedMergePromptKeys.Count : 0).Append('|');
             if (pref.GamepadVibrationAlert != null) {
                 var gv = pref.GamepadVibrationAlert;
@@ -7170,6 +7171,12 @@ namespace AtkBatteryTray {
                 };
                 rows.Add(CreateSettingRow(Localization.T("placement.taskbar.hide_offline.title", "设备休眠 / 离线时隐藏"), "开启后外设休眠或断开即自动隐藏；关闭后在任务栏常驻显示并标注「休眠」", tbHideOffline, true));
 
+                var tbLowest = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayPrioritizeLowestToggle", Checked = tb.PrioritizeLowestBattery };
+                tbLowest.Toggled += delegate {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.PrioritizeLowestBattery = tbLowest.Checked; }, refreshPreview);
+                };
+                rows.Add(CreateSettingRow("优先显示最低电量设备", "按电量从低到高排序，仅显示 1 个图标时自动盯紧最低电量设备", tbLowest, true));
+
                 {
                     Screen[] screens = Screen.AllScreens ?? new Screen[0];
                     var monLabels = new List<string> { "主屏任务栏" };
@@ -9290,6 +9297,14 @@ namespace AtkBatteryTray {
             inlineMixerRow.Name = "AudioInlineMixerRow";
             audioRows.Add(inlineMixerRow);
 
+            var alwaysAudioToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "AlwaysShowAudioSwitchCardToggle", Checked = pref.AlwaysShowAudioSwitchCard };
+            alwaysAudioToggle.Toggled += delegate {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AlwaysShowAudioSwitchCard = alwaysAudioToggle.Checked; });
+            };
+            var alwaysAudioRow = CreateSettingRow("主面板常驻扬声器/耳机切换", "开启后即使无线耳机离线或休眠，托盘主面板仍保留一键输出切换按钮", alwaysAudioToggle, true);
+            alwaysAudioRow.Name = "AlwaysShowAudioSwitchCardRow";
+            audioRows.Add(alwaysAudioRow);
+
             int autoSwIdx = Math.Max(0, Array.IndexOf(autoSwKeys, AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio)));
             var autoSwSeg = CreateSegmentedChoices(autoSwLabels, autoSwIdx, delegate(int idx) {
                 string nextMode = autoSwKeys[idx];
@@ -9582,7 +9597,7 @@ namespace AtkBatteryTray {
             string pendingInstallDir = pref.UpdateInstallDirectory;
             bool hasPendingMigration = stableInstall && !String.IsNullOrWhiteSpace(pendingInstallDir) && !UpdateInstallPaths.IsSameDirectory(pendingInstallDir, currentInstallDir);
             string installSubtitle = hasPendingMigration
-                ? "下次自动更新迁移至：" + pendingInstallDir + "（当前：" + currentInstallDir + "）"
+                ? ((owner.UseCloudMirrorUpdates ? "下次运行「一键安装自启.bat」将迁移至：" : "下次自动更新迁移至：") + pendingInstallDir + "（当前：" + currentInstallDir + "）")
                 : stableInstall
                     ? (owner.UseCloudMirrorUpdates
                         ? "当前：" + currentInstallDir + "（更新请下载网盘完整文件夹并运行「一键安装自启.bat」覆盖）"
@@ -9626,7 +9641,9 @@ namespace AtkBatteryTray {
                     }
                     bool sameAsCurrent = UpdateInstallPaths.IsSameDirectory(normalized, currentInstallDir);
                     UpdatePreference(delegate(AudioBindings p) { p.UpdateInstallDirectory = sameAsCurrent ? null : normalized; });
-                    ShowNotice(sameAsCurrent ? "已恢复沿用当前安装目录" : "已保存，下次自动更新将迁移至：" + normalized);
+                    ShowNotice(sameAsCurrent
+                        ? "已恢复沿用当前安装目录"
+                        : ((owner.UseCloudMirrorUpdates ? "已保存，下次运行「一键安装自启.bat」将迁移至：" : "已保存，下次自动更新将迁移至：") + normalized));
                 });
                 changeDirBtn.Name = "ChangeInstallDirectoryButton";
                 changeDirBtn.Margin = Sp(0, 0, hasPendingMigration ? 8 : 0, 0);

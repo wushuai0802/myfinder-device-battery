@@ -378,7 +378,7 @@ static class UiFeedbackTests {
             }
         }
     }
-    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);Run("InteractionLayout non-finite, null and tiny bounds safety",InteractionLayoutGuards);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
+    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);Run("InteractionLayout non-finite, null and tiny bounds safety",InteractionLayoutGuards);Run("#2857 AlwaysShowAudioSwitchCard keeps audio switcher visible",AlwaysShowAudioSwitchCardRegression);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
     static void SpringPhysicsNonFiniteGuards(){
         var badParams=new SpringParams(float.NaN,float.PositiveInfinity,float.NaN,float.NegativeInfinity);
         Check(badParams.Stiffness>=1f&&!Single.IsNaN(badParams.Stiffness)&&badParams.DampingRatio>=0.05f&&!Single.IsInfinity(badParams.DampingRatio),"SpringParams sanitizes NaN/Infinity inputs");
@@ -418,5 +418,26 @@ static class UiFeedbackTests {
         Check(!InteractionLayout.InsideRoundedCard(new RectangleF(2,2,4,4),2f,new RectangleF(0,0,10,10)),"InsideRoundedCard rejects tiny card < 16px");
         bool threwOnNan=false;try{InteractionLayout.Create(new RectangleF(float.NaN,10,10,10),card,card,1);}catch(InvalidOperationException){threwOnNan=true;}
         Check(threwOnNan,"Create rejects non-finite content bounds");
+    }
+    static void AlwaysShowAudioSwitchCardRegression(){
+        using(var f=new Fixture()){
+            f.Owner.Headset=new HeadsetReading {ReceiverPresent=true,Connected=false};
+            f.Owner.Audio.Devices=new[]{ReceiverEndpoint("hyperx","HyperX Cloud Alpha Wireless"),Endpoint("speaker",1)};
+            f.Owner.Audio.ActiveOutput="speaker";f.Owner.Audio.ConsoleOutputId="speaker";
+            var pref=DeviceSettings.Current;
+            pref.AlwaysShowAudioSwitchCard=false;DeviceSettings.UseTransientConfiguration(pref);
+            Check(VisualDesign.AudioCardFor(f.Owner.Headset,f.Owner.Audio)==null,"by default disconnected wireless headset without wired headphone hides audio card");
+
+            pref.AlwaysShowAudioSwitchCard=true;DeviceSettings.UseTransientConfiguration(pref);
+            var pinnedCard=VisualDesign.AudioCardFor(f.Owner.Headset,f.Owner.Audio);
+            Check(pinnedCard!=null&&pinnedCard.EndpointId=="hyperx","AlwaysShowAudioSwitchCard retains audio switch card when disconnected wireless headset endpoint exists (#2857)");
+            f.Popup.SyncDevices();
+            Check(f.Controls().Exists(delegate(PopupControl c){return c.Id==100&&c.Enabled;}),"tray popup keeps enabled speaker switch button when AlwaysShowAudioSwitchCard is on");
+
+            // Even with no headphone endpoint present at all (only speaker render endpoint), switch bar stays pinned when enabled
+            f.Owner.Audio.Devices=new[]{Endpoint("speaker",1)};
+            var speakerOnlyCard=VisualDesign.AudioCardFor(f.Owner.Headset,f.Owner.Audio);
+            Check(speakerOnlyCard!=null&&WirelessLayout.Build(f.Owner,0,1000).All.Exists(delegate(WirelessCard c){return c.Id=="native:audio";}),"AlwaysShowAudioSwitchCard keeps speaker/headset quick-switch bar visible whenever any render endpoint exists (#2857)");
+        }
     }
 }

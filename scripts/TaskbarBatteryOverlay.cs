@@ -904,6 +904,8 @@ namespace AtkBatteryTray {
                 }
                 orderedCards = reordered;
             }
+            bool prioritizeLowest = (pref != null && pref.TaskbarOverlay != null && pref.TaskbarOverlay.PrioritizeLowestBattery) ||
+                ((customOrder == null || customOrder.Count == 0) && pref != null && String.Equals(pref.DeviceSortMode, "urgent", StringComparison.OrdinalIgnoreCase));
             foreach (var card in orderedCards) {
                 if (card == null || card.Id == "empty" || card.AudioOnly) continue;
                 var bv = card.Battery;
@@ -920,7 +922,27 @@ namespace AtkBatteryTray {
                     Low = ThemePalette.IsLow(bv, pref != null ? pref.EffectiveWarningThreshold(card.Id) : 20),
                     Buds = card.Buds ?? (card.Device != null ? card.Device.Buds : null)
                 });
-                if (list.Count >= limit) break;
+                if (!prioritizeLowest && list.Count >= limit) break;
+            }
+            if (prioritizeLowest && list.Count > 1) {
+                var indexed = new List<KeyValuePair<int, Item>>(list.Count);
+                for (int i = 0; i < list.Count; i++) indexed.Add(new KeyValuePair<int, Item>(i, list[i]));
+                indexed.Sort(delegate(KeyValuePair<int, Item> a, KeyValuePair<int, Item> b) {
+                    int tierA = a.Value.Fresh && a.Value.Percent.HasValue ? (a.Value.Charging ? 1 : 0) : (a.Value.Fresh ? 2 : 3);
+                    int tierB = b.Value.Fresh && b.Value.Percent.HasValue ? (b.Value.Charging ? 1 : 0) : (b.Value.Fresh ? 2 : 3);
+                    int cmp = tierA.CompareTo(tierB);
+                    if (cmp != 0) return cmp;
+                    int pctA = a.Value.Percent.HasValue ? a.Value.Percent.Value : int.MaxValue;
+                    int pctB = b.Value.Percent.HasValue ? b.Value.Percent.Value : int.MaxValue;
+                    cmp = pctA.CompareTo(pctB);
+                    if (cmp != 0) return cmp;
+                    return a.Key.CompareTo(b.Key);
+                });
+                list.Clear();
+                int keep = Math.Min(limit, indexed.Count);
+                for (int i = 0; i < keep; i++) list.Add(indexed[i].Value);
+            } else if (list.Count > limit) {
+                list.RemoveRange(limit, list.Count - limit);
             }
             return list;
         }
@@ -1244,12 +1266,14 @@ namespace AtkBatteryTray {
         const int WM_DISPLAYCHANGE = 0x007E;
         const int WM_SETTINGCHANGE = 0x001A;
         const int WM_DPICHANGED = 0x02E0;
+        static readonly IntPtr HWND_TOP = IntPtr.Zero;
         static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
         static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
         const uint SWP_NOSIZE = 0x0001;
         const uint SWP_NOMOVE = 0x0002;
         const uint SWP_NOACTIVATE = 0x0010;
         const uint SWP_NOOWNERZORDER = 0x0200;
+        const uint SWP_NOSENDCHANGING = 0x0400;
         const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
         const uint WINEVENT_OUTOFCONTEXT = 0x0000;
         const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
@@ -1288,7 +1312,7 @@ namespace AtkBatteryTray {
         readonly System.Windows.Forms.Timer flyoutSettleTimer = new System.Windows.Forms.Timer { Interval = 25 };
         readonly System.Windows.Forms.Timer fullscreenSettleTimer = new System.Windows.Forms.Timer { Interval = 140 };
         readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = 16 };
-        static readonly int[] FlyoutSettleIntervalsMs = new int[] { 20, 70, 180 };
+        static readonly int[] FlyoutSettleIntervalsMs = new int[] { 20, 70, 180, 380 };
         static readonly int[] FullscreenSettleIntervalsMs = new int[] { 35, 110, 260, 500 };
         static readonly int[] StartupSettleIntervalsMs = new int[] { 1500, 4500, 10000 };
         internal const int FullscreenExitGraceMs = 1500;
@@ -1387,8 +1411,7 @@ namespace AtkBatteryTray {
             };
             flyoutSettleTimer.Tick += delegate {
                 flyoutSettleTimer.Stop();
-                bool flyoutOpen = DesktopDisplayWatch.IsShellFlyoutForeground();
-                TryImmediateLiftAboveTaskbar(!flyoutOpen);
+                TryImmediateLiftAboveTaskbar(true);
                 flyoutSettleStep++;
                 var intervals = activeSettleIntervals ?? FlyoutSettleIntervalsMs;
                 if (!IsDisposed && !Disposing && overlayVisible && !dragging && flyoutSettleStep < intervals.Length) {
@@ -1601,7 +1624,7 @@ namespace AtkBatteryTray {
                     // above us (0-cost no-op otherwise, and never lifts over exclusive fullscreen windows).
                     if (!IsTaskbarAboveSelf()) return;
                 }
-                TryImmediateLiftAboveTaskbar(!isFlyout);
+                TryImmediateLiftAboveTaskbar(true);
                 ArmSettleTimer(FlyoutSettleIntervalsMs);
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("taskbar_overlay", "fg_event_err:" + ex.GetType().Name);
@@ -1946,17 +1969,20 @@ namespace AtkBatteryTray {
 
         void PromoteAboveTaskbar(bool bounce, bool countPromotion = false) {
             if (!IsHandleCreated || IsDisposed) return;
-            uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+            uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
             if (bounce) {
                 // Fallback only when a direct HWND_TOPMOST lift did not clear occlusion:
                 // re-inserting through NOTOPMOST -> TOPMOST lifts above Shell_TrayWnd without activating.
                 SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
                 zBounceCount++;
                 zPromoteCount++;
-            } else if (countPromotion) {
-                zPromoteCount++;
+                SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, flags);
+            } else {
+                if (countPromotion) zPromoteCount++;
+                // Re-promote within the topmost band first (zero WS_EX_TOPMOST removal, zero blink) before TOPMOST (#1701).
+                SetWindowPos(Handle, HWND_TOP, 0, 0, 0, 0, flags);
+                SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, flags);
             }
-            SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, flags);
         }
 
         void HideOverlayWindow() {
@@ -2156,7 +2182,7 @@ namespace AtkBatteryTray {
                     // auto-hide taskbar slide-in (#2256), and for ~1.5s right after exiting fullscreen while Explorer restores the taskbar.
                     // Never burn recreate/degrade budget during these transient Shell_TrayWnd re-elevations.
                     PromoteAboveTaskbar(false, false);
-                    if (!shellFlyoutActive && (taskbarForeground || inFullscreenExitGrace || autoHideRevealed) && useNativeForegroundHook && IsTaskbarAboveSelf()) {
+                    if (useNativeForegroundHook && IsTaskbarAboveSelf()) {
                         PromoteAboveTaskbar(true, false);
                     }
                     UpdatePlacement(placement);
