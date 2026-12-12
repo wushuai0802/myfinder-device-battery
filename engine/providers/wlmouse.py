@@ -30,6 +30,7 @@ WLMOUSE_VIDS = (0x36A7,)
 
 KNOWN = {
     0xA887: "WLmouse Beast X",
+    0xA888: "WLmouse Beast X 4K",
     0xA868: "WLmouse Beast X Mini Pro",
     0xA880: "WLmouse Beast X Max",          # 8K receiver, confirmed on hardware
 }
@@ -38,6 +39,15 @@ KNOWN = {
 RECEIVERS = {0xA887, 0xA868, 0xA880}
 
 QUERY = [0x00, 0x00, 0x02, 0x02, 0x00, 0x83]
+
+WLMOUSE_4K_PID = 0xA887  # Legacy constant kept for DPI exclusion.
+WLMOUSE_4K_PIDS = frozenset({0xA887, 0xA888})
+W4K_POLL_PIDS = frozenset({0xA888})
+W4K_USAGE_PAGE = 0xFF1C
+W4K_USAGE = 0x0092
+W4K_REPORT_ID = 0x04
+W4K_REPORT_LEN = 64
+W4K_CMD_BATTERY = 0x1A
 
 # how long a silent mouse keeps its (greyed-out) icon before it is hidden, s
 ASLEEP_KEEP = 300
@@ -75,7 +85,6 @@ def parse_heartbeat(data) -> Tuple[Optional[int], Optional[bool]]:
 # OpenMouse mouse-protocol 93c4cc601d448ea481eb59d7b785eec75ae16ec2,
 # src/compx/codec.ts and src/drivers/wlmouse/hid.ts (also shared with Lamzu Maya X
 # and G-Wolves XVI / XVI-new feature-report-0 page-command firmware).
-WLMOUSE_4K_PID = 0xA887  # Beast X 4K uses separate report-1 transport without active-stage read.
 COMPX_TARGET_MOUSE = 0x02
 COMPX_PAGE_DEVICE = 0x00
 COMPX_PAGE_PROFILE = 0x01
@@ -293,11 +302,55 @@ def compx_set_device_dpi(inventory, target, value, expected_dpi, target_token, *
                 pass
 
 
+def make_w4k_battery_request() -> bytes:
+    """Build the single documented Report 0x04 battery query frame (64B)."""
+    pkt = bytearray(W4K_REPORT_LEN)
+    pkt[0] = W4K_REPORT_ID
+    pkt[3] = W4K_CMD_BATTERY
+    return bytes(pkt)
+
+
+def parse_w4k_battery_reply(data) -> Optional[int]:
+    """Decode a Gen.1 Beast X 4K Report 0x04 interrupt battery reply."""
+    if (not isinstance(data, (bytes, bytearray, list, tuple))
+            or len(data) != W4K_REPORT_LEN
+            or any(type(b) is not int or not 0 <= b <= 255 for b in data)):
+        return None
+    if data[0] != W4K_REPORT_ID or data[3] != W4K_CMD_BATTERY:
+        return None
+    if bytes(data) == make_w4k_battery_request():
+        return None
+    level = data[8]
+    return level if 1 <= level <= 100 else None
+
+
+def is_w4k_candidate(info: dict) -> bool:
+    """Require exact VID:PID, FF1C:0092 collection, and proven 64B Report 0x04 I/O."""
+    if not isinstance(info, dict):
+        return False
+    if (info.get("vendor_id") != WLMOUSE_VIDS[0]
+            or info.get("product_id") not in W4K_POLL_PIDS
+            or (info.get("usage_page"), info.get("usage")) != (W4K_USAGE_PAGE, W4K_USAGE)
+            or not info.get("path")):
+        return False
+    if info.get("input_report_length") != W4K_REPORT_LEN or info.get("output_report_length") != W4K_REPORT_LEN:
+        return False
+    for direction in ("input", "output"):
+        sizes = info.get(f"{direction}_report_sizes")
+        if (info.get(f"{direction}_report_proof") not in ("caps", "descriptor")
+                or not isinstance(sizes, dict)
+                or not sizes
+                or max(sizes.values()) != W4K_REPORT_LEN
+                or sizes.get(str(W4K_REPORT_ID)) != W4K_REPORT_LEN):
+            return False
+    return True
+
+
 def _dpi_eligible(info: dict) -> bool:
     return (
         isinstance(info, dict)
         and info.get("vendor_id") in WLMOUSE_VIDS
-        and info.get("product_id") != WLMOUSE_4K_PID
+        and info.get("product_id") not in WLMOUSE_4K_PIDS
         and info.get("usage_page") == 0xFFFF
         and isinstance(info.get("physical_id"), str)
         and bool(info["physical_id"])
@@ -344,9 +397,47 @@ class WLmouseProvider(Provider):
         self._silent_sig = None               # the device set of the last silent poll
         self._skip = 0                        # silent polls skipped since the last walk
         self._winning_info: Dict[int, dict] = {}
+        self._charging_known: Dict[int, bool] = {}
 
     def set_device_dpi(self, inventory, target, value, expected_dpi, target_token):
         return set_device_dpi(inventory, target, value, expected_dpi, target_token)
+
+    def _read_w4k_interrupt(self, info: dict) -> Optional[int]:
+        path = info["path"]
+        dev = None
+        try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+            dev.open_path(path)
+            nb = dev.set_nonblocking(True)
+            if type(nb) is int and nb < 0:
+                self._diag.append(f"    4k set_nonblocking failed: {nb}")
+                return None
+            for _ in range(4):
+                if not dev.read(W4K_REPORT_LEN):
+                    break
+            req = make_w4k_battery_request()
+            written = dev.write(req)
+            if type(written) is not int or written != W4K_REPORT_LEN:
+                self._diag.append(f"    4k write failed/short: {written}")
+                return None
+            for _ in range(4):
+                time.sleep(0.05)
+                resp = dev.read(W4K_REPORT_LEN)
+                batt = parse_w4k_battery_reply(resp)
+                if batt is not None:
+                    self._diag.append(f"    4k reply: {hexdump(resp, 12)}")
+                    return batt
+            self._diag.append("    no valid 4k battery reply")
+            return None
+        except (AttributeError, OSError, IOError, ValueError, RuntimeError) as e:
+            self._diag.append(f"    4k hid: {e}")
+            return None
+        finally:
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    pass
 
     def _read_feature(self, path: bytes) -> Tuple[Optional[int], Optional[bool]]:
         dev = hid_guard.open_device(self.name, allowed_paths=(path,))
@@ -409,6 +500,22 @@ class WLmouseProvider(Provider):
         return None, None
 
     def _read_group(self, ifaces: List[dict]) -> Tuple[Optional[int], Optional[bool]]:
+        pid = ifaces[0].get("product_id") if ifaces else None
+        if pid is not None:
+            self._charging_known.pop(pid, None)
+        if pid in W4K_POLL_PIDS:
+            w4k_cands = [d for d in ifaces if is_w4k_candidate(d)]
+            if len(w4k_cands) == 1:
+                batt = self._read_w4k_interrupt(w4k_cands[0])
+                if batt is not None:
+                    self._charging_known[pid] = False  # DeviceStatus.charging_known=False marks charging unknown in UI (not discharging)
+                    return batt, None
+                return None, None
+            if len(w4k_cands) > 1:
+                self._diag.append("  WLmouse 4K FF1C:0092 collection ambiguous; not opened")
+            else:
+                self._diag.append("  WLmouse 4K FF1C:0092 report 04/64 unproven; not opened")
+            return None, None
         vendor = [d for d in ifaces if d.get("usage_page") == 0xFFFF]
         vendor.sort(key=lambda d: 0 if d.get("usage") == 0 else 1)
         for d in vendor:
@@ -438,6 +545,7 @@ class WLmouseProvider(Provider):
         """
         self._diag = []
         self._winning_info = {}
+        self._charging_known = {}
         infos = []
         for vid in WLMOUSE_VIDS:
             try:
@@ -505,7 +613,10 @@ class WLmouseProvider(Provider):
             self._skip = 0
             dpi, dpi_target = (_capture_dpi(self._winning_info.get(pid))
                                if getattr(self, "_read_dpi_enabled", True) else (None, None))
-            return [DeviceStatus(key, name, batt, chg, True, "wlmouse", dpi=dpi, dpi_target=dpi_target)]
+            extra = {}
+            if not self._charging_known.get(pid, True):
+                extra = {"kind": "mouse", "charging_known": False, "verification_level": "C"}
+            return [DeviceStatus(key, name, batt, chg, True, "wlmouse", dpi=dpi, dpi_target=dpi_target, **extra)]
 
         # The receiver is silent. It cannot tell a switched-off mouse from one that
         # fell asleep a few seconds after the last movement, so keep the last value

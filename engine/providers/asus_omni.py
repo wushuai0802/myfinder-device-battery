@@ -19,6 +19,12 @@ VID = 0x0B05
 PIDS = {
     0x1ACE: "ROG OMNI 接收器（鼠标）",
     0x1AD0: "ROG SPEEDNOVA 8K 接收器（鼠标）",
+    0x1DBF: "ROG Gladius IV Ace",
+}
+INTERFACES = {
+    0x1ACE: 2,
+    0x1AD0: 2,
+    0x1DBF: 3,
 }
 REPORT_ID = 0x03
 REPORT_BYTES = 64
@@ -50,9 +56,11 @@ def _receiver(info):
 
 
 def _collection(info):
-    if (any(type(info.get(field)) is not int for field in (
-            "interface_number", "usage_page", "usage"))
-            or (info["interface_number"], info["usage_page"], info["usage"]) != (2, 0xFF01, 1)):
+    expected_iface = INTERFACES.get(info.get("product_id"))
+    if (expected_iface is None
+            or any(type(info.get(field)) is not int for field in (
+                "interface_number", "usage_page", "usage"))
+            or (info["interface_number"], info["usage_page"], info["usage"]) != (expected_iface, 0xFF01, 1)):
         return False
     path = info.get("path")
     if not isinstance(path, (bytes, str)) or not path:
@@ -65,7 +73,7 @@ def _collection(info):
     # or a token in the instance/serial segment can substitute for this route.
     parts = text.split("#")
     return (len(parts) >= 3 and "\0" not in text
-            and re.search(r"&mi_02&col03(?:&|$)", parts[1], re.I) is not None)
+            and re.search(rf"&mi_{expected_iface:02x}&col03(?:&|$)", parts[1], re.I) is not None)
 
 
 def _reports(info):
