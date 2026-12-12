@@ -79,7 +79,8 @@ class AsusOmniBridgeTests(unittest.TestCase):
             self.assertCountEqual(
                 [(row["vendorId"], row["productId"], row["kind"], row["name"]) for row in rows],
                 [(0x0B05, 0x1ACE, "mouse", "ROG OMNI 接收器（鼠标）"),
-                 (0x0B05, 0x1AD0, "mouse", "ROG SPEEDNOVA 8K 接收器（鼠标）")],
+                 (0x0B05, 0x1AD0, "mouse", "ROG SPEEDNOVA 8K 接收器（鼠标）"),
+                 (0x0B05, 0x1DBF, "mouse", "ROG Gladius IV Ace")],
             )
             self.assertTrue(all(row["requiresModelMatch"] for row in rows))
             self.assertEqual(index["vendors"]["asus_omni"], [0x0B05])
@@ -263,7 +264,7 @@ class AsusOmniBridgeTests(unittest.TestCase):
         with patch.object(Path, "glob", glob), patch("known_ids.load_pack", return_value=pack):
             self.assertEqual(
                 [r["productId"] for r in build_index()["devices"] if r["provider"] == "asus_omni"],
-                [0x1AD0],
+                [0x1AD0, 0x1DBF],
             )
         self.assertFalse(any(p.provider == "asus_omni" for p in profiles()))
 

@@ -206,12 +206,13 @@
     },
     {
       "provider": "wlmouse",
-      "name": "WLmouse 已列明型号",
+      "name": "WLmouse 已列明型号（含 Gen.1 Beast X 4K 有线 0xA888）",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
-      "source": "engine/providers/wlmouse.py"
+      "source": "engine/providers/wlmouse.py",
+      "matchScope": "主流 CompX 型号经 0xFFFF Feature Report 0 查询（00 00 02 02 00 83）或被动心跳；初代 Beast X 4K 有线（36A7:A888，#2814）在严格证明 FF1C:0092 双向 Report 04/64B 后，先排空陈旧输入再发送单次只读 04 00 00 1A 查询（校验 Report 04、0x1A 回显与非零百分比，不回退 0xFFFF，充电未知，排除 CompX DPI 读写，C 级待实机验证）"
     },
     {
       "provider": "g3m",
@@ -870,7 +871,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/asus_omni.py",
-      "matchScope": "只读候选，待实机验证；仅鼠标；键盘由独立的 asus_azoth 读取器处理；型号名不区分；仅0B05:1ACE（OMNI）和0B05:1AD0（SPEEDNOVA 8K），MI_02&Col03 / FF01:0001，同USB parent唯一目标路径，既有逐ID字节数组证明Input与Output报告03各64字节；最大长度不能代替逐ID证明，不回退其他集合；每轮仅写一次03 12 07加61个零，300ms一次读取、最多4包，不重发；仅64字节03 12 07回显，byte5为1至100、byte10大于0为充电；FF AA、空回复、0及越界无新读数；不查配对表、不发Booster或其他命令，独立parent保留独立卡片；底层传输、冷启动独立查询、休眠/未配对真实回复及设备采样新鲜度未确认",
+      "matchScope": "只读候选，待实机验证；仅鼠标；键盘由独立的 asus_azoth 读取器处理；型号名不区分；支持 0B05:1ACE（OMNI，MI_02&Col03）与 0B05:1AD0（SPEEDNOVA 8K，MI_02&Col03）以及 0B05:1DBF（ROG Gladius IV Ace #2825，MI_03&Col03），均要求 FF01:0001 同 USB parent 唯一目标路径且既有逐 ID 字节数组证明 Input 与 Output 报告 03 各 64 字节；最大长度不能代替逐 ID 证明，不回退其他集合；每轮仅写一次 03 12 07 加 61 个零，300ms 一次读取、最多 4 包，不重发；仅 64 字节 03 12 07 回显，byte5 为 1 至 100、byte10 大于 0 为充电；FF AA、空回复、0 及越界无新读数；不查配对表、不发 Booster 或其他命令，独立 parent 保留独立卡片；底层传输、冷启动独立查询、休眠/未配对真实回复及设备采样新鲜度未确认",
       "reference": "docs/rog-omni-ghelper.md"
     },
     {

@@ -826,10 +826,11 @@ def discover(paths, excluded=(), *, full=False):
                     info.update(battery_caps(hid, data, caps))
                     _descriptor_fallback(info, caps, ("input", "output"))
                     caps_complete = all(info[key] is not None for key in ("input_report_sizes", "output_report_sizes"))
-            if (caps_complete and attrs.vendor == 0x0B05 and attrs.product in (0x1ACE, 0x1AD0)
-                    and (caps.page, caps.usage) == (0xFF01, 0x0001) and info["interface_number"] == 2
+            if (caps_complete and attrs.vendor == 0x0B05
+                    and (attrs.product, info["interface_number"]) in ((0x1ACE, 2), (0x1AD0, 2), (0x1DBF, 3))
+                    and (caps.page, caps.usage) == (0xFF01, 0x0001)
                     and len(path.split("#")) >= 3
-                    and re.search(r"&mi_02&col03(?:&|$)", path.split("#")[1], re.I)):
+                    and re.search(rf"&mi_{info['interface_number']:02x}&col03(?:&|$)", path.split("#")[1], re.I)):
                 # OMNI mouse candidate: access-0 metadata only, existing strict
                 # byte-array proof for each ID. No raw-descriptor handle fallback.
                 from battery_hid import battery_caps
@@ -1528,6 +1529,27 @@ def discover(paths, excluded=(), *, full=False):
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info.get(key) is not None
                                     for key in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and attrs.vendor == 0x36A7 and attrs.product == 0xA888
+                    and (caps.page, caps.usage) == (0xFF1C, 0x0092)):
+                # WLmouse Beast X 4K wired (#2814): prove Report 04 bidirectional 64B on FF1C:0092.
+                if caps.input == caps.output == 64:
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = all(
+                        info.get(f"{k}_report_proof") in ("caps", "descriptor")
+                        and isinstance(info.get(f"{k}_report_sizes"), dict)
+                        and info[f"{k}_report_sizes"]
+                        and max(info[f"{k}_report_sizes"].values()) == 64
+                        and info[f"{k}_report_sizes"].get("4") == 64
+                        for k in ("input", "output")
+                    )
+                else:
+                    info["input_report_sizes"] = None
+                    info["output_report_sizes"] = None
+                    info["input_report_proof"] = "failed"
+                    info["output_report_proof"] = "failed"
+                    caps_complete = False
             if (caps_complete
                     and (((attrs.vendor, attrs.product) in ((0x046D, 0xC54F), (0x046D, 0xC0A9))
                           and (caps.page, caps.usage) in ((0xFF43, 0x0301), (0xFF43, 0x0302)))
