@@ -96,6 +96,7 @@ namespace AtkBatteryTray {
             try{
                 string path=PathFor(dataDirectory);
                 if(!File.Exists(path))return;
+                UpdatePaths.NoLinks(path);
                 var current=TryLoad(dataDirectory);
                 if(current==null||current.Pid==pid)File.Delete(path);
             }catch(Exception ex){
@@ -146,6 +147,7 @@ namespace AtkBatteryTray {
             return right>left&&bottom>top?Rectangle.FromLTRB(left,top,right,bottom):workArea;
         }
         internal static Rectangle WorkingArea(Screen screen) {
+            if(screen==null)return Rectangle.Empty;
             Rectangle taskbar;TaskbarEdge edge;
             return TryTaskbar(out taskbar,out edge)?Reserved(screen.Bounds,screen.WorkingArea,taskbar,edge,TaskbarAutoHide()):screen.WorkingArea;
         }
@@ -154,10 +156,10 @@ namespace AtkBatteryTray {
             return Anchor(icon,workingArea(Center(icon)),edge);
         }
         static TaskbarEdge NearestEdge(Point point,Rectangle bounds){
-            int distance=Math.Abs(point.Y-bounds.Bottom);var edge=TaskbarEdge.Bottom;
-            int next=Math.Abs(point.Y-bounds.Top);if(next<distance){distance=next;edge=TaskbarEdge.Top;}
-            next=Math.Abs(point.X-bounds.Left);if(next<distance){distance=next;edge=TaskbarEdge.Left;}
-            next=Math.Abs(point.X-bounds.Right);if(next<distance)edge=TaskbarEdge.Right;
+            long distance=Math.Abs((long)point.Y-bounds.Bottom);var edge=TaskbarEdge.Bottom;
+            long next=Math.Abs((long)point.Y-bounds.Top);if(next<distance){distance=next;edge=TaskbarEdge.Top;}
+            next=Math.Abs((long)point.X-bounds.Left);if(next<distance){distance=next;edge=TaskbarEdge.Left;}
+            next=Math.Abs((long)point.X-bounds.Right);if(next<distance)edge=TaskbarEdge.Right;
             return edge;
         }
         // Pure priority resolution. A shell rectangle on an auto-hidden taskbar
@@ -226,8 +228,8 @@ namespace AtkBatteryTray {
             catch(DllNotFoundException){return true;}catch(EntryPointNotFoundException){return true;}
         }
         internal static TrayPanelAnchor? FindIcon(NotifyIcon icon,TrayIconPosition last=null) {
-            var displays=Screen.AllScreens;var screens=new Rectangle[displays.Length];var areas=new Rectangle[displays.Length];
-            for(int i=0;i<displays.Length;i++){screens[i]=displays[i].Bounds;areas[i]=displays[i].WorkingArea;}
+            var displays=Screen.AllScreens??new Screen[0];var screens=new Rectangle[displays.Length];var areas=new Rectangle[displays.Length];
+            for(int i=0;i<displays.Length;i++){if(displays[i]!=null){screens[i]=displays[i].Bounds;areas[i]=displays[i].WorkingArea;}}
             Point? point=last==null?(Point?)null:last.Point;Rectangle? bounds=last==null?(Rectangle?)null:last.Bounds;
             Rectangle rect,taskbar;TaskbarEdge edge;
             Rectangle? bar=TryTaskbar(out taskbar,out edge)?taskbar:(Rectangle?)null;
@@ -246,6 +248,7 @@ namespace AtkBatteryTray {
             bool foundTaskbar = TryTaskbar(out taskbar, out edge);
             var screen = foundTaskbar ? Screen.FromRectangle(taskbar) : Screen.PrimaryScreen;
             var remembered = foundTaskbar ? (TrayPanelAnchor?)null : FindIcon(null, last);
+            if (screen == null) return remembered ?? Anchor(null, Rectangle.Empty, edge);
             return SettingsFallback(screen.Bounds, screen.WorkingArea,
                 foundTaskbar ? taskbar : (Rectangle?)null, edge, TaskbarAutoHide(), remembered);
         }
@@ -253,6 +256,7 @@ namespace AtkBatteryTray {
             Rectangle taskbar;TaskbarEdge edge;
             bool found=TryTaskbar(out taskbar,out edge);
             var screen=found?Screen.FromRectangle(taskbar):Screen.PrimaryScreen;
+            if(screen==null)return Anchor(null,Rectangle.Empty,edge);
             return Fallback(screen.Bounds,screen.WorkingArea,edge,found?taskbar:(Rectangle?)null,TaskbarAutoHide());
         }
     }
