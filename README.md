@@ -5,8 +5,8 @@
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
 > **快速下载（当前最新正式版 `v1.4.3` · 开源免费无广告）**
-> - **GitHub 官方源**：[最新正式版 `v1.4.3`](https://github.com/wushuai0802/myfinder-device-battery/releases/latest) ｜ [全部版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)
-> - **国内高速网盘分流**（三大网盘目录均**仅保留最新版本**，打开即可直接下载，无需纠结选哪个）：
+> - **版本更新说明**：[最新正式版 `v1.4.3` 说明](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.3) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
+> - **国内高速网盘直下**（三大网盘目录均**仅保留最新版本**，直接下载完整文件夹即可，无需纠结选哪个）：
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
@@ -33,19 +33,19 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 官方发布**：[最新正式版 `v1.4.3`](https://github.com/wushuai0802/myfinder-device-battery/releases/latest) ｜ [全部版本与测试版 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)
-- **国内网盘分流镜像**（**仅保留最新版本**，直接下载整个完整文件夹即可，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
+- **GitHub 版本公告**：[最新正式版 `v1.4.3` 说明](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.3) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
+- **国内网盘高速分发**（**仅保留最新版本**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 
-### 2. 解压并选择运行方式
+### 2. 保存完整文件夹并选择运行方式
 
-若从 GitHub 下载 `.zip` 压缩包，请**完整解压到独立文件夹**；若从国内三网盘下载，请直接保存整个版本文件夹（务必保留 `outputs/` 与 `engine/` 目录，切勿只复制 `.exe`）：
+从任意国内网盘将整个 **`myfinder-device-battery-v1.4.3-windows-x64` 完整文件夹**下载到本地（务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
 
 | 使用方式 | 操作步骤 | 适用场景与更新体验 |
 | --- | --- | --- |
-| **绿色便携模式** | 双击目录内的 `启动.bat`（或运行 `outputs/AtkMouseBattery.exe --show`） | 免安装体验，不开启系统自启，保留原解压目录即可；支持在更新弹窗中「下载并安装」到独立固定目录。 |
+| **绿色便携模式** | 双击目录内的 `启动.bat`（或运行 `outputs/AtkMouseBattery.exe --show`） | 免安装体验，不开启系统自启；新版更新弹窗支持直达三网盘下载新版文件夹直接覆盖，或用新版 `--show --takeover` 平滑接管。 |
 | **稳定安装与开机自启** | 双击目录内的 `一键安装自启.bat` | 复制到 `%LOCALAPPDATA%\Programs\MyFinderDeviceBattery` 并创建开始菜单与当前用户自启快捷方式（免管理员权限），支持全自动一键更新与跨目录迁移。 |
 
 自定义稳定安装目录或卸载命令：
@@ -102,7 +102,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Uninstall-Star
 - **读取与写保护原则**：未知或休眠设备显示 `--` 或保留带原确认时间的历史缓存（90 秒新鲜度窗口，7 天重启缓存），不编造百分比、不用缓存声明设备在线。所有读取操作受 `GuardedHidDevice` 运行时写防火墙保护；DPI 仅面向明确支持且核对物理目标的鼠标开放易失性切换，不改写板载配置或固件。
 - **桌面插件与托盘避让**：支持最多 4 个托盘分组图标（「数字」「设备图标」「设备+数字」样式）、左/右/顶/底任务栏电量浮层、零锁死鼠标穿透桌面小组件（`Ctrl+左Alt` 临时解锁），以及顶部任务栏 / MyDockFinder 顶栏托盘右键菜单自动下移避让。
 - **音频与反馈隐私**：程序不读取账号、浏览器或密码管理器数据，不开启公网监听或额外常驻服务；仅在用户主动提交反馈时向反馈中转服务发送所填内容与脱敏诊断（无个人路径、序列号或设备别名）。
-- **软件更新验签链**：支持 `ETag / If-None-Match` 304 零配额检查及 `api.github.com` 限流时自动回退至 `github.com` 发布流；正式版仅提示正式版，测试版可接收 `-beta.N`；应用内下载强制执行内置 RSA-3072 公钥签名校验、`release.json` / `package-manifest.json` 完整性校验及事务回滚；GitHub 不可达时在更新窗口和控制中心直接提供 UC / 夸克 / 百度网盘下载入口。
+- **软件更新验签与三网盘直达**：更新检查拉取 Cloudflare CDN 分发的 Manifest v2 清单并执行内置 RSA-3072 防回滚公钥验签（正式版仅提示正式版，测试版可接收 `-beta.N`），确认有新版本后在更新窗口和控制中心直接跳转 UC / 夸克 / 百度网盘下载完整文件夹，不依赖 GitHub 二进制附件下载。
 
 ---
 
