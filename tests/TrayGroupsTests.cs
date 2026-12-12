@@ -134,6 +134,12 @@ static class TrayGroupsTests {
         }
         Check(first.Recreations==1&&third.Recreations==1&&made["g4"].Recreations==1&&second.Recreations==0,"Explorer's taskbar message re-adds every surviving icon");
         icons.Dispose();icons.Dispose();Check(first.Disposals==1&&third.Disposals==1&&made["g4"].Disposals==1,"exit disposes every icon exactly once");icons.RecreateAll();Check(first.Recreations==1,"disposed icons cannot reappear");
+        // Null/unknown lookup and null First/factory safety
+        var nullSafe=new TrayIconSet(null,delegate(string id){return null;});
+        nullSafe.Sync(new[]{new TrayGroup {Id="g9"}});
+        Check(nullSafe.For(null)==null&&nullSafe.For("unknown")==null&&nullSafe.For("g9")==null&&nullSafe.For(TrayConfiguration.FirstId)==null,"TrayIconSet.For handles null, absent, and null-factory IDs without throwing");
+        nullSafe.RecreateAll();nullSafe.Dispose();
+        using(var nullNative=new NativeTrayIcon(null,true)){nullNative.SetUserVisible(false);Check(!nullNative.Update(new TrayView {Tooltip="ok"},"number",true,16),"NativeTrayIcon guards null NotifyIcon cleanly");nullNative.Recreate();}
     }
     static object Field(object target,string name){return target.GetType().GetField(name,Private).GetValue(target);}
     static object Call(object target,string name,params object[] args){return target.GetType().GetMethod(name,Private|BindingFlags.Public).Invoke(target,args);}

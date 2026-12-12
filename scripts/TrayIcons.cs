@@ -137,7 +137,7 @@ namespace AtkBatteryTray {
             return s.Length>0?s:"无线设备";
         }
         internal static string ClampTooltip(string value){if(String.IsNullOrEmpty(value))return "";return value.Length<=63?value:Fit(value,63);}
-        static string Fit(string value,int length){value=value??"无线设备";if(value.Length<=length)return value;int take=Math.Max(0,length-1);if(take>0&&Char.IsHighSurrogate(value[take-1]))take--;return value.Substring(0,take)+"…";}
+        static string Fit(string value,int length){if(length<=0)return "";value=value??"无线设备";if(value.Length<=length)return value;int take=Math.Max(0,length-1);if(take>0&&Char.IsHighSurrogate(value[take-1]))take--;return value.Substring(0,take)+"…";}
     }
     internal static class TrayVisibilityPolicy {
         internal static bool HasClickableWidget(AudioBindings pref){
@@ -172,19 +172,24 @@ namespace AtkBatteryTray {
         internal bool UserVisible {get{return userVisible;}}
         internal NativeTrayIcon(NotifyIcon tray,bool visible){this.tray=tray;this.hostAllowed=visible;}
         internal void SetUserVisible(bool show){
-            if(disposed||userVisible==show)return;
+            if(disposed||tray==null||userVisible==show)return;
             userVisible=show;
             tray.Visible=hostAllowed&&userVisible&&icon!=null;
         }
         public bool Update(TrayView view,string style,bool dark,int size){
-            if(disposed||view==null)return false;
+            if(disposed||tray==null||view==null)return false;
             var battery=view.Battery??new BatteryView {Name="无线设备"};bool taskbarDark=BackdropColorSampler.ResolveTaskbarDarkForTray(Style.TaskbarDark);
             string key=battery.Key+"|"+style+"|"+view.DeviceKind+"|"+dark+"|"+size+"|"+view.UpdateBadge+"|"+(view.UpdateBadge?view.UpdateColor.ToArgb():0)+"|"+taskbarDark;bool changed=key!=lastKey;
             if(changed){
                 Color? badge=view.UpdateBadge?(Color?)view.UpdateColor:null;
                 using(var bitmap=TrayGlyph.RenderStyle(style,battery.Percent,battery.Charging,dark,battery.Percent.HasValue&&!battery.Fresh,size,view.DeviceKind,battery.Approximate,badge,taskbarDark)){
-                    IntPtr handle=bitmap.GetHicon();Icon next;try{using(var raw=Icon.FromHandle(handle)){next=(Icon)raw.Clone();}}finally{DestroyIcon(handle);}
-                    var old=icon;icon=next;tray.Icon=icon;if(old!=null)old.Dispose();
+                    if(bitmap!=null){
+                        IntPtr handle=bitmap.GetHicon();
+                        if(handle!=IntPtr.Zero){
+                            Icon next;try{using(var raw=Icon.FromHandle(handle)){next=(Icon)raw.Clone();}}finally{DestroyIcon(handle);}
+                            var old=icon;icon=next;tray.Icon=icon;if(old!=null)old.Dispose();
+                        }
+                    }
                 }
                 lastKey=key;
             }
@@ -192,8 +197,8 @@ namespace AtkBatteryTray {
             if(safeTooltip!=lastTooltip){tray.Text=safeTooltip;lastTooltip=safeTooltip;}
             tray.Visible=hostAllowed&&userVisible;return changed;
         }
-        public void Recreate(){if(disposed)return;tray.Visible=false;tray.Visible=hostAllowed&&userVisible&&icon!=null;}
-        public void Dispose(){if(disposed)return;disposed=true;tray.Visible=false;tray.Dispose();if(icon!=null){icon.Dispose();icon=null;}}
+        public void Recreate(){if(disposed||tray==null)return;tray.Visible=false;tray.Visible=hostAllowed&&userVisible&&icon!=null;}
+        public void Dispose(){if(disposed)return;disposed=true;if(tray!=null){tray.Visible=false;tray.Dispose();}if(icon!=null){icon.Dispose();icon=null;}}
     }
     // Owns the original icon for its entire lifetime. Only changed IDs are created
     // or disposed; Explorer recovery re-adds each existing instance to the shell.
@@ -206,9 +211,11 @@ namespace AtkBatteryTray {
         internal void Sync(IEnumerable<TrayGroup> groups){
             if(disposed)return;var ids=new HashSet<string>(StringComparer.Ordinal);var valid=new List<TrayGroup>();
             if(groups!=null)foreach(var group in groups){if(group!=null&&!String.IsNullOrEmpty(group.Id)&&ids.Add(group.Id))valid.Add(group);}
-            foreach(string id in new List<string>(extras.Keys))if(!ids.Contains(id)){extras[id].Dispose();extras.Remove(id);}
+            foreach(string id in new List<string>(extras.Keys))if(!ids.Contains(id)){var stale=extras[id];if(stale!=null)stale.Dispose();extras.Remove(id);}
+            if(factory==null)return;
             foreach(var group in valid)if(!extras.ContainsKey(group.Id)){
                 var created=factory(group.Id);
+                if(created==null)continue;
                 var native=created as NativeTrayIcon;if(native!=null)native.SetUserVisible(userVisible);
                 extras.Add(group.Id,created);
             }
@@ -219,8 +226,8 @@ namespace AtkBatteryTray {
             var firstNative=First as NativeTrayIcon;if(firstNative!=null)firstNative.SetUserVisible(show);
             foreach(var icon in extras.Values){var native=icon as NativeTrayIcon;if(native!=null)native.SetUserVisible(show);}
         }
-        internal ITrayIcon For(string id){return id==TrayConfiguration.FirstId?First:extras[id];}
-        internal void RecreateAll(){if(disposed)return;First.Recreate();foreach(var icon in extras.Values)icon.Recreate();}
-        public void Dispose(){if(disposed)return;disposed=true;First.Dispose();foreach(var icon in extras.Values)icon.Dispose();extras.Clear();}
+        internal ITrayIcon For(string id){if(id==TrayConfiguration.FirstId)return First;ITrayIcon icon;return id!=null&&extras.TryGetValue(id,out icon)?icon:null;}
+        internal void RecreateAll(){if(disposed)return;if(First!=null)First.Recreate();foreach(var icon in extras.Values)if(icon!=null)icon.Recreate();}
+        public void Dispose(){if(disposed)return;disposed=true;if(First!=null)First.Dispose();foreach(var icon in extras.Values)if(icon!=null)icon.Dispose();extras.Clear();}
     }
 }
