@@ -1717,6 +1717,7 @@ static class TaskbarOverlayTests {
         Run("Taskbar left-side dock for centered taskbar & theme cache reset (#2563/#2484)", TaskbarLeftDockForCenteredTaskbar2563);
         Run("DesktopDisplayWatch trusted Windows flyout image fail-closed check", DisplayWatchFlyoutImageTrust);
         Run("Taskbar overlay NaN scales, null items, and secondary monitor swap guards", TaskbarOverlayResilienceGuards);
+        Run("#128 lowest battery sorting & #1701/#2759 flyout settle intervals", PrioritizeLowestAndFlyoutSettleRegression);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -1796,5 +1797,65 @@ static class TaskbarOverlayTests {
                 new string[0],
                 new[] { @"\\.\DISPLAY1" }),
             "SecondaryTargetsMatch returns true when single monitor has zero secondary forms");
+    }
+
+    static void PrioritizeLowestAndFlyoutSettleRegression() {
+        var prev = DeviceSettings.Current;
+        try {
+            var pref = new AudioBindings {
+                ThemeStyle = "graphite",
+                Theme = "dark",
+                DeviceSortMode = "manual",
+                RememberReadings = false,
+                ReducedMotion = true
+            };
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 85, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+                ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+                owner.NativeMousePresent = true;
+                owner.Current = new BatteryReading { Percent = 85, TimestampUtc = DateTime.UtcNow };
+                owner.GenericReady = true;
+                string nowIso = DateTime.UtcNow.ToString("o");
+                owner.WirelessDevices = new[] {
+                    new WirelessDevice {
+                        Id = "kb-100", Name = "X75 V2", Kind = "keyboard", Percent = 100, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current", ConfirmedAtUtc = nowIso
+                    },
+                    new WirelessDevice {
+                        Id = "hs-50", Name = "WH-1000XM4", Kind = "headset", Percent = 50, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current", ConfirmedAtUtc = nowIso
+                    },
+                    new WirelessDevice {
+                        Id = "chg-15", Name = "Charging Mouse", Kind = "mouse", Percent = 15, Fresh = true, Online = true, Charging = true, ChargingCheckedAtUtc = nowIso, ConnectionState = "connected", MeasurementState = "current", ConfirmedAtUtc = nowIso
+                    }
+                };
+
+                // Default (PrioritizeLowestBattery=false, DeviceSortMode=manual): preserves card order (native mouse 85% first when maxDevices=1)
+                var manualOne = TaskbarOverlayRenderer.CollectItems(owner, 1, true);
+                Check(manualOne.Count == 1 && manualOne[0].Id == "native:mouse" && manualOne[0].Percent == 85,
+                    "Manual mode retains default native mouse first when maxDevices=1");
+
+                // Urgent sort without custom monitor order: puts lowest discharging battery (50% headset) first (#128)
+                pref.DeviceSortMode = "urgent";
+                DeviceSettings.UseTransientConfiguration(pref);
+                var urgentOne = TaskbarOverlayRenderer.CollectItems(owner, 1, true);
+                Check(urgentOne.Count == 1 && urgentOne[0].Id == "hs-50" && urgentOne[0].Percent == 50,
+                    "DeviceSortMode=urgent prioritizes lowest non-charging battery (50%) when maxDevices=1");
+
+                // Explicit PrioritizeLowestBattery=true overrides even with customOrder and orders charging after discharging
+                pref.DeviceSortMode = "manual";
+                pref.TaskbarOverlay.PrioritizeLowestBattery = true;
+                DeviceSettings.UseTransientConfiguration(pref);
+                var explicitAll = TaskbarOverlayRenderer.CollectItems(owner, 4, true, new[] { "kb-100", "native:mouse", "hs-50", "chg-15" });
+                Check(explicitAll.Count == 4 && explicitAll[0].Id == "hs-50" && explicitAll[1].Id == "native:mouse" && explicitAll[2].Id == "kb-100" && explicitAll[3].Id == "chg-15",
+                    "PrioritizeLowestBattery=true sorts discharging ascending (50%, 85%, 100%) ahead of charging (15%) even with customOrder (#128)");
+
+                var settleArr = typeof(TaskbarBatteryOverlayForm).GetField("FlyoutSettleIntervalsMs", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) as int[];
+                Check(settleArr != null && settleArr.Length >= 4 && settleArr[settleArr.Length - 1] >= 350,
+                    "FlyoutSettleIntervalsMs includes >=350ms settle pass for Win11 26H2 flyout dismissal animation (#2759/#1701)");
+
+                owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
     }
 }

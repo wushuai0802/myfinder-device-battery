@@ -215,10 +215,11 @@ namespace AtkBattery {
         [DataMember(Order=14, EmitDefaultValue=false)] public List<TaskbarMonitorOverride> MonitorOverrides = new List<TaskbarMonitorOverride>();
         [DataMember(Order=15)] public string EarbudsDisplayMode = "inline";
         [DataMember(Order=16)] public string DockSide = "right";
+        [DataMember(Order=17, EmitDefaultValue=false)] public bool PrioritizeLowestBattery;
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
             LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();EarbudsDisplayMode="inline";
-            DockSide="right";
+            DockSide="right";PrioritizeLowestBattery=false;
         }
         public TaskbarOverlaySettings Clone(){
             var copy=(TaskbarOverlaySettings)MemberwiseClone();
@@ -441,6 +442,7 @@ namespace AtkBattery {
         [DataMember(Order=71, EmitDefaultValue=false)] public string SupporterBadgeStyle;
         [DataMember(Order=72, EmitDefaultValue=false)] public bool HideSupporterBadge;
         [DataMember(Order=73, EmitDefaultValue=false)] public List<string> HiddenNoBatteryDeviceIds = new List<string>();
+        [DataMember(Order=74, EmitDefaultValue=false)] public bool AlwaysShowAudioSwitchCard;
         internal bool IsNoBatteryDeviceHidden(string hideKey) {
             return !String.IsNullOrEmpty(hideKey) && HiddenNoBatteryDeviceIds != null && HiddenNoBatteryDeviceIds.Contains(hideKey);
         }
@@ -464,7 +466,7 @@ namespace AtkBattery {
             GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
             DeviceCustomIcons=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
             DeviceCustomDpiStages=new Dictionary<string,int[]>();AppAudioRoutes=new Dictionary<string,string>();
-            BatteryEstimateMode="daily";InlineAppVolume=false;
+            BatteryEstimateMode="daily";InlineAppVolume=false;AlwaysShowAudioSwitchCard=false;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();HiddenNoBatteryDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -531,6 +533,7 @@ namespace AtkBattery {
             copy.SupporterToken=SupporterToken;
             copy.SupporterBadgeStyle=SupporterBadgeStyle;
             copy.HideSupporterBadge=HideSupporterBadge;
+            copy.AlwaysShowAudioSwitchCard=AlwaysShowAudioSwitchCard;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -1090,6 +1093,7 @@ namespace AtkBattery {
                 while(document.DocumentElement["SupporterBadgeStyle"]!=null&&document.DocumentElement["SupporterBadgeStyle"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeStyle"]);
                 while(document.DocumentElement["HideSupporterBadge"]!=null&&document.DocumentElement["HideSupporterBadge"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideSupporterBadge"]);
                 while(document.DocumentElement["HiddenNoBatteryDeviceIds"]!=null&&document.DocumentElement["HiddenNoBatteryDeviceIds"].GetAttribute("type")!="array")document.DocumentElement.RemoveChild(document.DocumentElement["HiddenNoBatteryDeviceIds"]);
+                while(document.DocumentElement["AlwaysShowAudioSwitchCard"]!=null&&document.DocumentElement["AlwaysShowAudioSwitchCard"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["AlwaysShowAudioSwitchCard"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;

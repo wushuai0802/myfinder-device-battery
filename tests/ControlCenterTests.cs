@@ -3078,6 +3078,34 @@ static class ControlCenterTests {
         }
     }
 
+    static void Triage20261212NewTogglesRegression() {
+        using (var f = new Fixture("ocean", "dark")) {
+            f.Owner.ShowControlCenter(ControlCenterPage.Placement);
+            var form = f.Owner.ActiveControlCenter;
+            form.Opacity = 0;
+            form.Size = new Size(980, 760);
+            form.SelectPlacementCard(2);
+            Application.DoEvents();
+
+            var lowestToggle = FindByName(form, "TaskbarOverlayPrioritizeLowestToggle") as ControlCenterToggle;
+            Check(lowestToggle != null && !lowestToggle.Checked, "Placement page renders TaskbarOverlayPrioritizeLowestToggle unchecked by default (#128)");
+            InvokeClick(lowestToggle);
+            Application.DoEvents();
+            Check(DeviceSettings.Current.TaskbarOverlay.PrioritizeLowestBattery, "Clicking TaskbarOverlayPrioritizeLowestToggle persists PrioritizeLowestBattery=true");
+
+            form.SelectPage(ControlCenterPage.Settings);
+            Application.DoEvents();
+            var alwaysAudioToggle = FindByName(form, "AlwaysShowAudioSwitchCardToggle") as ControlCenterToggle;
+            Check(alwaysAudioToggle != null && !alwaysAudioToggle.Checked, "Settings page renders AlwaysShowAudioSwitchCardToggle unchecked by default (#2857)");
+            InvokeClick(alwaysAudioToggle);
+            Application.DoEvents();
+            Check(DeviceSettings.Current.AlwaysShowAudioSwitchCard, "Clicking AlwaysShowAudioSwitchCardToggle persists AlwaysShowAudioSwitchCard=true");
+
+            form.Close();
+            Application.DoEvents();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -3110,6 +3138,7 @@ static class ControlCenterTests {
         Run("supporter badge activation, style switching, rail visibility, and collector skins", SupporterBadgeActivationAndCollectorSkins);
         Run("supporter badge verify-before-parse, BOM, bidi, and surrogate guards", SupporterBadgeVerifyBeforeParseAndSanitizationGuards);
         Run("#2770 hide and restore individual no-battery devices", HideAndRestoreNoBatteryDevices);
+        Run("#128/#2857 new Control Center toggles persistence", Triage20261212NewTogglesRegression);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

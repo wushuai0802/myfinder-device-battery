@@ -409,6 +409,32 @@ namespace InstallerTests {
         try { if($portableProc -and -not $portableProc.HasExited){$portableProc.Kill()} } catch {}
         if($portableProc){$portableProc.Dispose()}
     }
+
+    # 4) #2836: Bare drive-letter input expands cleanly & saved UpdateInstallDirectory triggers migration even when -InstallDirectory is omitted.
+    $astTokens=$null; $astErrors=$null
+    $installAst=[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $source 'scripts\Install-Startup.ps1'),[ref]$astTokens,[ref]$astErrors)
+    $expandFn=$installAst.Find({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Expand-DeviceBatteryInstallInput'},$false)
+    Assert ($null -ne $expandFn) 'Install-Startup.ps1 exposes Expand-DeviceBatteryInstallInput helper'
+    . ([scriptblock]::Create($expandFn.Extent.Text))
+    Assert ((Expand-DeviceBatteryInstallInput 'D') -ceq 'D:\MyFinderDeviceBattery') 'bare drive letter D expands to D:\MyFinderDeviceBattery'
+    Assert ((Expand-DeviceBatteryInstallInput 'd:') -ceq 'D:\MyFinderDeviceBattery') 'drive letter d: expands to D:\MyFinderDeviceBattery'
+    Assert ((Expand-DeviceBatteryInstallInput '"E:\"') -ceq 'E:\MyFinderDeviceBattery') 'quoted root E:\ expands to E:\MyFinderDeviceBattery'
+    $migRoot=Join-Path $fixtureRoot 'pending-migration'
+    $migData=Join-Path $migRoot 'data'
+    $migStartup=Join-Path $migRoot 'startup'
+    $migPrograms=Join-Path $migRoot 'programs'
+    $migOldDir=Join-Path $migRoot 'old-install'
+    $migNewDir=Join-Path $migRoot 'new-install'
+    New-Item -ItemType Directory -Path $migData,$migStartup,$migPrograms -Force | Out-Null
+    $null=& (Join-Path $source 'scripts\Install-Startup.ps1') -InstallDirectory $migOldDir -DataDirectory $migData -StartupDirectory $migStartup -ProgramsDirectory $migPrograms -StopRunning -CanPrompt {$false}
+    Assert (Test-Path -LiteralPath (Join-Path $migOldDir 'outputs\AtkMouseBattery.exe')) 'initial install lands at migOldDir'
+    $settingsJson=(@{SchemaVersion=1;UpdateInstallDirectory=$migNewDir} | ConvertTo-Json -Compress)
+    [IO.File]::WriteAllText((Join-Path $migData 'audio-settings.json'),$settingsJson,(New-Object Text.UTF8Encoding($false)))
+    $migOut=& (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $migData -StartupDirectory $migStartup -ProgramsDirectory $migPrograms -StopRunning -CanPrompt {$false}
+    $migRes=@($migOut | Where-Object { $_ -is [pscustomobject] -and $_.PSObject.Properties['InstalledExecutable'] })[0]
+    Assert ($null -ne $migRes -and ($migRes.InstalledExecutable -ieq (Join-Path $migNewDir 'outputs\AtkMouseBattery.exe'))) 'Install-Startup migrates automatically to Control Center UpdateInstallDirectory'
+    Assert (-not (Test-Path -LiteralPath (Join-Path $migOldDir 'outputs\AtkMouseBattery.exe'))) 'migrated installation removes old install directory files cleanly'
+
     Assert-Rejected {Assert-DeviceBatteryInstallDirectory $source $source $data} 'unowned source is never an install target'
     Assert-Rejected {Resolve-DeviceBatteryPayloadPath $target '../outside.txt'} 'traversal paths are rejected'
     Assert-Rejected {Resolve-DeviceBatteryPayloadPath $target 'engine\..\outside.txt'} 'alternate separators are rejected'

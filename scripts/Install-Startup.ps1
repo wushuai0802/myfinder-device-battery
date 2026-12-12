@@ -22,38 +22,81 @@ param(
 $ErrorActionPreference='Stop'
 if($StopRunning){[Console]::OutputEncoding=New-Object Text.UTF8Encoding($false)}
 . (Join-Path $PSScriptRoot 'Install.Common.ps1')
+function Expand-DeviceBatteryInstallInput([string]$Raw) {
+    if([string]::IsNullOrWhiteSpace($Raw)) { return $null }
+    $trimmed=$Raw.Trim()
+    if($trimmed.Length -ge 2 -and (($trimmed.StartsWith('"') -and $trimmed.EndsWith('"')) -or ($trimmed.StartsWith("'") -and $trimmed.EndsWith("'")))){
+        $trimmed=$trimmed.Substring(1,$trimmed.Length-2).Trim()
+    }
+    if([string]::IsNullOrWhiteSpace($trimmed)) { return $null }
+    if($trimmed -match '^([A-Za-z])(?::[\\/]?)?$') {
+        return ($matches[1].ToUpperInvariant()+':\MyFinderDeviceBattery')
+    }
+    return $trimmed
+}
 $source=Split-Path -Parent $PSScriptRoot
 $data=if($DataDirectory){$DataDirectory}else{Get-DeviceBatteryDataDirectory}
 if(-not $StartupDirectory){$StartupDirectory=[Environment]::GetFolderPath('Startup')}
 if(-not $ProgramsDirectory){$ProgramsDirectory=[Environment]::GetFolderPath('Programs')}
 $previous=$null
+$migratingFromPrevious=$null
+if(-not [string]::IsNullOrWhiteSpace($InstallDirectory)) {
+    $expandedParam=Expand-DeviceBatteryInstallInput $InstallDirectory
+    if(-not [string]::IsNullOrWhiteSpace($expandedParam)){ $InstallDirectory=$expandedParam }
+}
 if ([string]::IsNullOrWhiteSpace($InstallDirectory)) {
     $previous=Read-DeviceBatteryReceipt $data
-    $usePrevious=$false
-    if($previous) {
-        $prevRoot=try{[IO.Path]::GetPathRoot([string]$previous.InstallDirectory)}catch{''}
-        $prevFixed=$false
-        if(-not [string]::IsNullOrWhiteSpace($prevRoot) -and $prevRoot -match '^[A-Za-z]:\\$' -and (Test-Path -LiteralPath $prevRoot)) {
-            $prevFixed=try{(New-Object IO.DriveInfo($prevRoot)).DriveType -eq [IO.DriveType]::Fixed}catch{$false}
-        }
-        if(-not $StopRunning -or $prevFixed) {
-            $InstallDirectory=$previous.InstallDirectory
-            $usePrevious=$true
+    $settingsPath=Join-Path $data 'audio-settings.json'
+    if(Test-Path -LiteralPath $settingsPath -PathType Leaf) {
+        try {
+            $cfgJson=Get-Content -LiteralPath $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if($cfgJson -and ($cfgJson.PSObject.Properties.Name -contains 'UpdateInstallDirectory')) {
+                $cand=Expand-DeviceBatteryInstallInput ([string]$cfgJson.UpdateInstallDirectory)
+                if(-not [string]::IsNullOrWhiteSpace($cand) -and $cand -match '^[A-Za-z]:[\\/]') {
+                    $candFull=[IO.Path]::GetFullPath($cand).TrimEnd([char]92)
+                    $currentRef=if($previous){[string]$previous.InstallDirectory}else{''}
+                    $null=Assert-DeviceBatteryInstallDirectory $candFull $source $data $currentRef
+                    $InstallDirectory=$candFull
+                    if($previous -and -not [string]::IsNullOrWhiteSpace([string]$previous.InstallDirectory)) {
+                        $prevFull=[IO.Path]::GetFullPath([string]$previous.InstallDirectory).TrimEnd([char]92)
+                        if($candFull -ine $prevFull) {
+                            $migratingFromPrevious=$previous
+                            Write-Output ('检测到控制中心预设的安装迁移目录：{0}（原目录：{1}）' -f $candFull,$prevFull)
+                        }
+                    } else {
+                        Write-Output ('检测到控制中心预设的安装目录：{0}' -f $candFull)
+                    }
+                }
+            }
+        } catch {
+            Write-Verbose ('Pending UpdateInstallDirectory check skipped: ' + $_.Exception.Message)
         }
     }
-    if(-not $usePrevious) {
-        $defaultDirectory=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\MyFinderDeviceBattery'
-        $InstallDirectory=$defaultDirectory
-        if($StopRunning -and (& $CanPrompt)) {
-            $chosen=$null
-            try { $chosen=& $PromptInstallDirectory ("安装目录 [直接回车使用默认路径: {0}]（也可输入自定义空目录，如 D:\MyFinderDeviceBattery）" -f $defaultDirectory) }
-            catch { $chosen=$null }
-            if(-not [string]::IsNullOrWhiteSpace($chosen)) {
-                $trimmed=$chosen.Trim()
-                if($trimmed.Length -ge 2 -and (($trimmed.StartsWith('"') -and $trimmed.EndsWith('"')) -or ($trimmed.StartsWith("'") -and $trimmed.EndsWith("'")))){
-                    $trimmed=$trimmed.Substring(1,$trimmed.Length-2).Trim()
+    if([string]::IsNullOrWhiteSpace($InstallDirectory)) {
+        $usePrevious=$false
+        if($previous) {
+            $prevRoot=try{[IO.Path]::GetPathRoot([string]$previous.InstallDirectory)}catch{''}
+            $prevFixed=$false
+            if(-not [string]::IsNullOrWhiteSpace($prevRoot) -and $prevRoot -match '^[A-Za-z]:\\$' -and (Test-Path -LiteralPath $prevRoot)) {
+                $prevFixed=try{(New-Object IO.DriveInfo($prevRoot)).DriveType -eq [IO.DriveType]::Fixed}catch{$false}
+            }
+            if(-not $StopRunning -or $prevFixed) {
+                $InstallDirectory=$previous.InstallDirectory
+                $usePrevious=$true
+            }
+        }
+        if(-not $usePrevious) {
+            $defaultDirectory=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Programs\MyFinderDeviceBattery'
+            $InstallDirectory=$defaultDirectory
+            if($StopRunning -and (& $CanPrompt)) {
+                $chosen=$null
+                try { $chosen=& $PromptInstallDirectory ("安装目录 [直接回车使用默认路径: {0}]（可输入盘符如 D: 或自定义空目录，如 D:\MyFinderDeviceBattery）" -f $defaultDirectory) }
+                catch { $chosen=$null }
+                $expandedChosen=Expand-DeviceBatteryInstallInput $chosen
+                if(-not [string]::IsNullOrWhiteSpace($expandedChosen)) {
+                    $InstallDirectory=$expandedChosen
+                    Write-Output ('将安装到目标目录：{0}' -f $InstallDirectory)
                 }
-                if(-not [string]::IsNullOrWhiteSpace($trimmed)){ $InstallDirectory=$trimmed }
             }
         }
     }
@@ -75,6 +118,8 @@ if($StopRunning) {
     # Use the same canonical root and executable ownership rules as the transaction.
     $stopDirectory=[IO.Path]::GetFullPath($InstallDirectory).TrimEnd([char]92)
     $runningTarget=Get-DeviceBatteryOwnedProcesses $stopDirectory
+    $oldStopDirectory=if($migratingFromPrevious){[IO.Path]::GetFullPath([string]$migratingFromPrevious.InstallDirectory).TrimEnd([char]92)}else{''}
+    $runningOldTarget=if(-not [string]::IsNullOrWhiteSpace($oldStopDirectory) -and $oldStopDirectory -ine $stopDirectory){Get-DeviceBatteryOwnedProcesses $oldStopDirectory}else{@()}
     $portableExeToStop=$null
     $portablePidToStop=0
     $instanceStatePath=Join-Path $data 'running-instance.json'
@@ -84,7 +129,8 @@ if($StopRunning) {
             if($instanceState -and $instanceState.schema -eq 1 -and [int]$instanceState.pid -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$instanceState.executablePath)) {
                 $candidateExe=[IO.Path]::GetFullPath([string]$instanceState.executablePath)
                 $underStopRoot=$candidateExe.StartsWith($stopDirectory+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)
-                if(-not $underStopRoot -and [IO.Path]::GetFileName($candidateExe) -ieq 'AtkMouseBattery.exe' -and (Test-Path -LiteralPath $candidateExe -PathType Leaf)) {
+                $underOldRoot=(-not [string]::IsNullOrWhiteSpace($oldStopDirectory)) -and $candidateExe.StartsWith($oldStopDirectory+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)
+                if(-not $underStopRoot -and -not $underOldRoot -and [IO.Path]::GetFileName($candidateExe) -ieq 'AtkMouseBattery.exe' -and (Test-Path -LiteralPath $candidateExe -PathType Leaf)) {
                     $proc=Get-Process -Id ([int]$instanceState.pid) -ErrorAction SilentlyContinue
                     if($proc) {
                         $actualPath=$null
@@ -101,7 +147,7 @@ if($StopRunning) {
             $portablePidToStop=0
         }
     }
-    if(@($runningTarget).Count -gt 0 -or $portablePidToStop -gt 0) {
+    if(@($runningTarget).Count -gt 0 -or @($runningOldTarget).Count -gt 0 -or $portablePidToStop -gt 0) {
         if(@($runningTarget).Count -gt 0){$null=Assert-DeviceBatteryInstallDirectory $stopDirectory $source $data}
         $cancelled="已取消。请先在托盘图标上右键选择‘退出’，再重新运行安装。"
         if(-not (& $CanPrompt)){throw $cancelled}
@@ -113,10 +159,14 @@ if($StopRunning) {
             $executable=Resolve-DeviceBatteryPayloadPath $stopDirectory 'outputs/AtkMouseBattery.exe'
             $null=& $RequestExit $executable
         }
+        if(@($runningOldTarget).Count -gt 0) {
+            $oldExecutable=Resolve-DeviceBatteryPayloadPath $oldStopDirectory 'outputs/AtkMouseBattery.exe'
+            $null=& $RequestExit $oldExecutable
+        }
         if($portablePidToStop -gt 0 -and -not [string]::IsNullOrWhiteSpace($portableExeToStop)) {
             $null=& $RequestExit $portableExeToStop
         }
-        while(@(Get-DeviceBatteryOwnedProcesses $stopDirectory).Count -gt 0 -or ($portablePidToStop -gt 0 -and (Get-Process -Id $portablePidToStop -ErrorAction SilentlyContinue))) {
+        while(@(Get-DeviceBatteryOwnedProcesses $stopDirectory).Count -gt 0 -or (@($runningOldTarget).Count -gt 0 -and @(Get-DeviceBatteryOwnedProcesses $oldStopDirectory).Count -gt 0) -or ($portablePidToStop -gt 0 -and (Get-Process -Id $portablePidToStop -ErrorAction SilentlyContinue))) {
             $remaining=$StopTimeoutMilliseconds-$clock.ElapsedMilliseconds
             if($remaining -le 0){throw "程序没有在 20 秒内退出。请在任务栏托盘图标上右键选择‘退出’，然后重新运行安装。"}
             Start-Sleep -Milliseconds ([int][Math]::Min(250,$remaining))
@@ -125,6 +175,9 @@ if($StopRunning) {
 }
 $installResult = Install-DeviceBattery -SourceRoot $source -InstallDirectory $InstallDirectory -DataDirectory $data `
     -StartupDirectory $StartupDirectory -ProgramsDirectory $ProgramsDirectory -PreserveStartup:$PreserveStartup
+if($migratingFromPrevious) {
+    Remove-DeviceBatteryMigratedInstallation $migratingFromPrevious.InstallDirectory $migratingFromPrevious $InstallDirectory
+}
 if($LaunchAfterInstall) {
     $null = & $StartInstalled $installResult.InstalledExecutable
 }

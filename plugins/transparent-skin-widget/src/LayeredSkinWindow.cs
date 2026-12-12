@@ -583,10 +583,14 @@ namespace MyFinderSkinWidget {
 
             bool ctForPaint = configuredClickThrough && !tempUnlockActive && !dragging;
             var animFrame = IsMicroAnimationsEnabled() ? animController.CaptureFrame() : null;
-            surface.Commit(Handle, physPos, logicalSize, currentDpiScale, masterAlpha, delegate(Graphics g, SizeF sz) {
-                SkinRenderer.Paint(g, sz, currentSkin, currentSnapshot, connectionState, statusHint, ctForPaint, tempUnlockActive, reloadError, animFrame);
-            });
-            currentPhysicalBounds = new Rectangle(physPos, physSize);
+            try {
+                surface.Commit(Handle, physPos, logicalSize, currentDpiScale, masterAlpha, delegate(Graphics g, SizeF sz) {
+                    SkinRenderer.Paint(g, sz, currentSkin, currentSnapshot, connectionState, statusHint, ctForPaint, tempUnlockActive, reloadError, animFrame);
+                });
+                currentPhysicalBounds = new Rectangle(physPos, physSize);
+            } catch (Exception ex) {
+                SkinPluginContext.LogPluginError("render_now", ex);
+            }
         }
 
         Screen ResolveTargetScreen() {
