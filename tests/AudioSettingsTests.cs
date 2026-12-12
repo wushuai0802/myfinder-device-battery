@@ -257,6 +257,35 @@ static class AudioSettingsTests {
             var recoveredSup=DeviceSettings.LoadBindings(path);
             Check(recoveredSup.SupporterToken==null&&recoveredSup.SupporterBadgeStyle==null&&!recoveredSup.HideSupporterBadge,"malformed supporter JSON fields fall back safely without throwing");
 
+            // #2770 HiddenNoBatteryDeviceIds persistence, deduplication, deep clone, and malformed JSON sanitization
+            Check(defaults.HiddenNoBatteryDeviceIds!=null&&defaults.HiddenNoBatteryDeviceIds.Count==0&&!defaults.IsNoBatteryDeviceHidden("unadapted:1234:5678"),"hidden no-battery device list defaults to empty");
+            var nbCfg=new AudioBindings();
+            const string nbKey1="unadapted:1234:5678:AABBCCDD";
+            const string nbKey2="unadapted:2345:6789:11223344";
+            DeviceSettings.SetNoBatteryDeviceHidden(nbCfg,nbKey1,true);
+            DeviceSettings.SetNoBatteryDeviceHidden(nbCfg,nbKey1,true);
+            DeviceSettings.SetNoBatteryDeviceHidden(nbCfg,nbKey2,true);
+            Check(nbCfg.HiddenNoBatteryDeviceIds.Count==2&&nbCfg.IsNoBatteryDeviceHidden(nbKey1)&&nbCfg.HiddenDeviceIds.Count==0,"SetNoBatteryDeviceHidden deduplicates entries without affecting tray HiddenDeviceIds");
+            DeviceSettings.SaveBindings(path,nbCfg);
+            var nbLoaded=DeviceSettings.LoadBindings(path);
+            Check(nbLoaded.HiddenNoBatteryDeviceIds.Count==2&&nbLoaded.IsNoBatteryDeviceHidden(nbKey1)&&nbLoaded.IsNoBatteryDeviceHidden(nbKey2),"HiddenNoBatteryDeviceIds roundtrips cleanly");
+            var nbClone=nbLoaded.Clone();
+            DeviceSettings.SetNoBatteryDeviceHidden(nbClone,nbKey1,false);
+            Check(nbLoaded.IsNoBatteryDeviceHidden(nbKey1)&&!nbClone.IsNoBatteryDeviceHidden(nbKey1),"cloning HiddenNoBatteryDeviceIds isolates mutations");
+            DeviceSettings.ClearHiddenNoBatteryDevices(nbClone);
+            Check(nbClone.HiddenNoBatteryDeviceIds.Count==0&&nbLoaded.HiddenNoBatteryDeviceIds.Count==2,"ClearHiddenNoBatteryDevices clears clone only");
+            File.WriteAllText(path,"{\"SchemaVersion\":1,\"SpeakerEndpointId\":\"legacy\",\"HiddenNoBatteryDeviceIds\":\"bad\"}");
+            var nbBadType=DeviceSettings.LoadBindings(path);
+            Check(nbBadType.HiddenNoBatteryDeviceIds.Count==0&&nbBadType.SpeakerEndpointId=="legacy","malformed non-array HiddenNoBatteryDeviceIds node falls back to empty without discarding other bindings");
+            string overlongId=new string('x',65);
+            File.WriteAllText(path,"{\"SchemaVersion\":1,\"HiddenNoBatteryDeviceIds\":[\"  "+nbKey1+"  \",\"\",\""+nbKey1+"\",\"bad\\nctrl\",\""+overlongId+"\"]}");
+            var nbSanitized=DeviceSettings.LoadBindings(path);
+            Check(nbSanitized.HiddenNoBatteryDeviceIds.Count==1&&nbSanitized.IsNoBatteryDeviceHidden(nbKey1),"LoadBindings trims, deduplicates, and filters invalid HiddenNoBatteryDeviceIds entries");
+            var badNbSave=nbLoaded.Clone();badNbSave.HiddenNoBatteryDeviceIds.Add("bad\nid");
+            Reject(delegate{DeviceSettings.SaveBindings(path,badNbSave);},"control chars in HiddenNoBatteryDeviceIds are rejected on direct save");
+            badNbSave=nbLoaded.Clone();badNbSave.HiddenNoBatteryDeviceIds.Add(overlongId);
+            Reject(delegate{DeviceSettings.SaveBindings(path,badNbSave);},"oversized entries in HiddenNoBatteryDeviceIds are rejected on direct save");
+
             // BatteryHistoryStore.LoadFromFile path/reparse/size hardening & Clear() state reset
             var historyNow=new DateTime(2026,12,10,8,0,0,DateTimeKind.Utc);
             var historyStore=new BatteryHistoryStore();

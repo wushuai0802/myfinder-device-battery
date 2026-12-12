@@ -2912,6 +2912,172 @@ static class ControlCenterTests {
         }
     }
 
+    static void HideAndRestoreNoBatteryDevices() {
+        var speaker = new UnadaptedDevice { VendorId = 0x1234, ProductId = 0x0001, Product = "Desktop USB Speaker" };
+        var dock = new UnadaptedDevice { VendorId = 0x1234, ProductId = 0x0002, Product = "Thunderbolt USB Dock" };
+        var sameVidSamePidAlt = new UnadaptedDevice { VendorId = 0x1234, ProductId = 0x0001, Product = "Different USB Mic" };
+
+        Check(ControlCenterForm.BuildNoBatteryHideKey(null) == null, "BuildNoBatteryHideKey returns null for null device");
+        string speakerHideKey = ControlCenterForm.BuildNoBatteryHideKey(speaker);
+        string speakerHideKeyRepeat = ControlCenterForm.BuildNoBatteryHideKey(new UnadaptedDevice { VendorId = 0x1234, ProductId = 0x0001, Product = "  Desktop USB Speaker  " });
+        string dockHideKey = ControlCenterForm.BuildNoBatteryHideKey(dock);
+        string altHideKey = ControlCenterForm.BuildNoBatteryHideKey(sameVidSamePidAlt);
+        Check(!String.IsNullOrEmpty(speakerHideKey) && speakerHideKey.Length <= 64, "BuildNoBatteryHideKey fits device ID length bound");
+        Check(speakerHideKey == speakerHideKeyRepeat && speakerHideKey != dockHideKey && speakerHideKey != altHideKey,
+            "BuildNoBatteryHideKey is deterministic across instances and distinguishes different product names on same VID:PID");
+
+        using (var f = new Fixture("ocean", "dark")) {
+            f.Owner.Audio = new AudioReading { TimestampUtc = DateTime.UtcNow, Devices = new AudioDeviceChoice[0] };
+            SetField(f.Owner, "unadaptedDevices", new[] { speaker, dock });
+
+            f.Owner.ShowControlCenter(ControlCenterPage.Devices);
+            var form = f.Owner.ActiveControlCenter;
+            form.Opacity = 0;
+            form.Size = new Size(980, 760);
+            Application.DoEvents();
+
+            // Overview mode: both unadapted chips start visible and no restore bar yet
+            Check(FindByName(form, "CompactNoBatteryItem-unadapted:1234:0001:0") != null && FindByName(form, "CompactNoBatteryItem-unadapted:1234:0002:1") != null,
+                "Overview mode initially renders both unadapted devices");
+            Check(FindByName(form, "ToggleHiddenNoBatteryButton") == null && FindByName(form, "RestoreAllHiddenNoBatteryButton") == null,
+                "Overview header omits hidden toggle/restore links when nothing is hidden");
+
+            // Select speaker and toggle visibility off from detail card
+            InvokeClick(FindByName(form, "CompactNoBatteryItem-unadapted:1234:0001:0"));
+            Application.DoEvents();
+            var visToggle = FindByName(form, "NoBatteryVisibilityToggle") as ControlCenterToggle;
+            Check(visToggle != null && visToggle.Checked, "Selected unadapted device detail card exposes checked NoBatteryVisibilityToggle");
+            InvokeClick(visToggle);
+            Application.DoEvents();
+
+            Check(DeviceSettings.Current.IsNoBatteryDeviceHidden(speakerHideKey) && DeviceSettings.Current.HiddenDeviceIds.Count == 0,
+                "Hiding unadapted device stores key in HiddenNoBatteryDeviceIds without polluting tray HiddenDeviceIds");
+            Check(FindByName(form, "CompactNoBatteryItem-unadapted:1234:0001:0") == null && FindByName(form, "CompactNoBatteryItem-unadapted:1234:0002:1") != null,
+                "Hiding speaker removes its chip from default overview while keeping dock visible");
+            Check(FindByName(form, "NoBatteryVisibilityToggle") == null,
+                "Selection advances off newly hidden unadapted device to visible item");
+
+            // Verify right-click context menu option exists on dock chip
+            var dockChip = FindByName(form, "CompactNoBatteryItem-unadapted:1234:0002:1");
+            Check(dockChip != null, "Dock chip remains discoverable");
+            typeof(ControlCenterForm).GetMethod("ShowDeviceContextMenu", Private).Invoke(form, new object[] {
+                form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == "unadapted:1234:0002:1"; }),
+                dockChip,
+                new Point(4, 4)
+            });
+            var ctxMenu = Field(form, "pickerMenu") as ContextMenuStrip;
+            Check(ctxMenu != null && ctxMenu.Items.ContainsKey("ContextHideNoBatteryItem"),
+                "Right-click context menu on unadapted item includes ContextHideNoBatteryItem");
+            if (ctxMenu != null) ctxMenu.Close();
+            Application.DoEvents();
+
+            // Click "显示已隐藏 (1)" -> hidden speaker reappears with "已隐藏" state
+            var toggleHiddenBtn = FindByName(form, "ToggleHiddenNoBatteryButton");
+            var restoreAllBtn = FindByName(form, "RestoreAllHiddenNoBatteryButton");
+            Check(toggleHiddenBtn != null && restoreAllBtn != null, "Overview header shows toggle and restore-all controls when items are hidden");
+            InvokeClick(toggleHiddenBtn);
+            Application.DoEvents();
+            var revealedSpeaker = FindByName(form, "CompactNoBatteryItem-unadapted:1234:0001:0");
+            Check(revealedSpeaker != null, "Clicking ToggleHiddenNoBatteryButton temporarily reveals hidden speaker chip");
+            InvokeClick(revealedSpeaker);
+            Application.DoEvents();
+            var hiddenToggle = FindByName(form, "NoBatteryVisibilityToggle") as ControlCenterToggle;
+            Check(hiddenToggle != null && !hiddenToggle.Checked, "Selecting revealed hidden speaker shows NoBatteryVisibilityToggle unchecked");
+
+            // Hide dock too so ALL unadapted devices are hidden -> card keeps restore banner and clean bounds
+            InvokeClick(FindByName(form, "ToggleHiddenNoBatteryButton"));
+            Application.DoEvents();
+            InvokeClick(FindByName(form, "CompactNoBatteryItem-unadapted:1234:0002:1"));
+            Application.DoEvents();
+            InvokeClick(FindByName(form, "NoBatteryVisibilityToggle"));
+            Application.DoEvents();
+
+            var extraCard = FindByName(form, "DevicesExtraCard");
+            var extraHeader = FindByName(form, "DevicesExtraHeader");
+            var extraFlow = FindByName(form, "DevicesExtraFlow");
+            var allHiddenHint = FindByName(form, "AllNoBatteryHiddenHint");
+            Check(extraCard != null && extraHeader != null && extraFlow != null && allHiddenHint != null,
+                "When all unadapted devices are hidden, DevicesExtraCard renders AllNoBatteryHiddenHint with restore controls");
+            Check(extraHeader.Bottom <= extraFlow.Top + 1 && extraFlow.Bottom <= extraCard.ClientSize.Height,
+                "AllNoBatteryHiddenHint fits completely inside DevicesExtraCard without clipping");
+            Check(FindByName(form, "ToggleHiddenNoBatteryButton").Left > 120 && FindByName(form, "RestoreAllHiddenNoBatteryButton").Left > FindByName(form, "ToggleHiddenNoBatteryButton").Right,
+                "Header toggle and restore links do not collide in Overview header");
+
+            // Diagnostic FeedbackReport must remain completely unaffected by Control Center hiding
+            string reportText = f.Owner.CreateFeedbackReport().FullText;
+            Check(reportText.Contains("1234:0001") && reportText.Contains("1234:0002"),
+                "Hiding unadapted devices never omits them from diagnostic FeedbackReport");
+
+            // Switch to Split / List mode: verify SplitHiddenNoBatteryBar and RestoreAll work
+            var listPref = DeviceSettings.Current.Clone();
+            listPref.DevicesOverviewLayout = "list";
+            f.Owner.SavePreferences(listPref);
+            form.SelectPage(ControlCenterPage.Appearance);
+            form.SelectPage(ControlCenterPage.Devices);
+            Application.DoEvents();
+            Check(FindByName(form, "SplitHiddenNoBatteryBar") != null && FindByName(form, "RestoreAllHiddenNoBatteryButton") != null,
+                "Split mode displays SplitHiddenNoBatteryBar even when all unadapted devices are hidden");
+            InvokeClick(FindByName(form, "ToggleHiddenNoBatteryButton"));
+            Application.DoEvents();
+            Check(FindByName(form, "CompactNoBatteryItem-unadapted:1234:0001:0") != null && FindByName(form, "CompactNoBatteryItem-unadapted:1234:0002:1") != null,
+                "Split mode ToggleHiddenNoBatteryButton reveals both hidden items");
+            InvokeClick(FindByName(form, "RestoreAllHiddenNoBatteryButton"));
+            Application.DoEvents();
+            Check(DeviceSettings.Current.HiddenNoBatteryDeviceIds.Count == 0,
+                "RestoreAllHiddenNoBatteryButton clears HiddenNoBatteryDeviceIds");
+            Check(FindByName(form, "CompactNoBatteryItem-unadapted:1234:0001:0") != null && FindByName(form, "CompactNoBatteryItem-unadapted:1234:0002:1") != null && FindByName(form, "SplitHiddenNoBatteryBar") == null,
+                "After RestoreAll in Split mode, both devices remain visible and hidden bar disappears");
+
+            // Test Global Search finding a hidden unadapted device and auto-revealing it
+            var oneHiddenPref = DeviceSettings.Current.Clone();
+            DeviceSettings.SetNoBatteryDeviceHidden(oneHiddenPref, speakerHideKey, true);
+            oneHiddenPref.DevicesOverviewLayout = "grid";
+            f.Owner.SavePreferences(oneHiddenPref);
+            form.SelectPage(ControlCenterPage.Appearance);
+            form.SelectPage(ControlCenterPage.Devices);
+            form.RefreshData();
+            Application.DoEvents();
+            Check(FindByName(form, "CompactNoBatteryItem-unadapted:1234:0001:0") == null, "Speaker hidden again before search jump test");
+            form.ExpandGlobalSearch(false);
+            var searchBox = FindByName(form, "CompatibilitySearchTextBox") as TextBox;
+            searchBox.Text = "1234:0001";
+            Application.DoEvents();
+            var searchResults = FindByName(form, "CompatibilityResultsPanel");
+            Check(searchResults != null && searchResults.Controls.Count >= 2, "Global search still locates hidden unadapted device");
+            typeof(Control).GetMethod("OnMouseUp", Private).Invoke(searchResults.Controls[1], new object[] { new MouseEventArgs(MouseButtons.Left, 1, 4, 4, 0) });
+            Application.DoEvents();
+            Check(FindByName(form, "CompactNoBatteryItem-unadapted:1234:0001:0") != null,
+                "Selecting hidden unadapted device from global search reveals and selects it for immediate restoration");
+
+            form.Close();
+            Application.DoEvents();
+        }
+
+        // Edge case: system with ONLY hidden unadapted devices and zero supported/audio devices
+        using (var fOnly = new Fixture("ocean", "light")) {
+            fOnly.Owner.NativeMousePresent = false;
+            fOnly.Owner.Current = null;
+            fOnly.Owner.LastGood = null;
+            fOnly.Owner.Headset = null;
+            fOnly.Owner.WirelessDevices = new WirelessDevice[0];
+            fOnly.Owner.Audio = new AudioReading { TimestampUtc = DateTime.UtcNow, Devices = new AudioDeviceChoice[0] };
+            SetField(fOnly.Owner, "unadaptedDevices", new[] { speaker });
+            var prefOnly = DeviceSettings.Current.Clone();
+            DeviceSettings.SetNoBatteryDeviceHidden(prefOnly, speakerHideKey, true);
+            fOnly.Owner.SavePreferences(prefOnly);
+
+            fOnly.Owner.ShowControlCenter(ControlCenterPage.Devices);
+            var formOnly = fOnly.Owner.ActiveControlCenter;
+            formOnly.Opacity = 0;
+            formOnly.Size = new Size(980, 760);
+            Application.DoEvents();
+            Check(FindByName(formOnly, "DevicesExtraCard") != null && FindByName(formOnly, "AllNoBatteryHiddenHint") != null && FindByName(formOnly, "RestoreAllHiddenNoBatteryButton") != null,
+                "System with only hidden unadapted devices gracefully keeps detail card and restore controls reachable");
+            formOnly.Close();
+            Application.DoEvents();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -2943,6 +3109,7 @@ static class ControlCenterTests {
         Run("diagnostics voluntary support donation card and QR rendering", SupportDonationCardAndQrRendering);
         Run("supporter badge activation, style switching, rail visibility, and collector skins", SupporterBadgeActivationAndCollectorSkins);
         Run("supporter badge verify-before-parse, BOM, bidi, and surrogate guards", SupporterBadgeVerifyBeforeParseAndSanitizationGuards);
+        Run("#2770 hide and restore individual no-battery devices", HideAndRestoreNoBatteryDevices);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
