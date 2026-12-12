@@ -22,6 +22,8 @@ from standardhid import Values
 
 READ_TIMEOUT_MS = 1000
 MAX_READS = 32
+MAX_STACK_DEPTH = 32
+MAX_COLLECTION_DEPTH = 32
 
 
 def clamp_timeout_ms(remaining_s: float, max_ms: int) -> int:
@@ -29,7 +31,17 @@ def clamp_timeout_ms(remaining_s: float, max_ms: int) -> int:
 
     Prevents IEEE-754 float64 rounding from pushing math.ceil(remaining * 1000)
     above max_ms by +1 ms on long-uptime hosts."""
-    return max(1, min(int(max_ms), int(math.ceil(remaining_s * 1000))))
+    if isinstance(max_ms, bool) or not isinstance(max_ms, (int, float)) or not math.isfinite(max_ms):
+        cap = 1
+    else:
+        cap = max(1, int(max_ms))
+    if isinstance(remaining_s, bool) or not isinstance(remaining_s, (int, float)) or math.isnan(remaining_s):
+        return 1
+    if remaining_s <= 0:
+        return 1
+    if math.isinf(remaining_s):
+        return cap
+    return max(1, min(cap, int(math.ceil(remaining_s * 1000))))
 
 
 DESCRIPTOR_FAILURES = frozenset({
@@ -93,6 +105,8 @@ def _parse_report_descriptor(raw):
                 if size:
                     raise ValueError("invalid global item")
                 if tag == 10:
+                    if len(stack) >= MAX_STACK_DEPTH:
+                        raise ValueError("unbalanced global stack")
                     stack.append(dict(globals_))
                 elif stack:
                     globals_ = stack.pop()
@@ -137,6 +151,8 @@ def _parse_report_descriptor(raw):
                     if key in result:
                         raise ValueError("duplicate top-level collection")
                     result[key] = {"input": {}, "output": {}, "feature": {}}
+                if len(collections) >= MAX_COLLECTION_DEPTH:
+                    raise ValueError("unbalanced collection")
                 collections.append(collections[0] if collections else key)
             elif tag == 12:  # End Collection
                 if size:
@@ -193,6 +209,8 @@ def declared_report_summary(info):
     Raw descriptor declarations can disagree with caps; keep them separate
     from the *_report_sizes maps that authorize I/O. Unknown is not absence.
     """
+    if not isinstance(info, dict):
+        info = {}
     declared = info.get("declared_report_sizes")
     parts = []
     for direction, label in (("output", "out"), ("input", "in"), ("feature", "feature")):
@@ -205,6 +223,7 @@ def declared_report_summary(info):
         for key, length in sizes.items():
             if (isinstance(key, str) and key.isascii() and key.isdecimal()
                     and len(key) <= 3 and 0 <= int(key) <= 255
+                    and str(int(key)) == key
                     and type(length) is int and 1 <= length <= 4096):
                 safe[int(key)] = length
         parts.extend(f"{label}:{report_id:02X}/{length}"
@@ -220,6 +239,8 @@ def declared_report_summary(info):
 
 def report_proof_summary(info, direction, *, include_declared=False):
     """Render only our known proof codes; never echo arbitrary inventory text."""
+    if not isinstance(info, dict):
+        info = {}
     proof = info.get(direction + "_report_proof")
     summary = ""
     if proof in ("caps", "descriptor"):
@@ -345,7 +366,8 @@ class BatteryHidProvider(Provider):
 
     def _pick(self, infos):
         candidates = [info for info in infos
-                      if info.get("vendor_id") == self.vid
+                      if isinstance(info, dict)
+                      and info.get("vendor_id") == self.vid
                       and info.get("product_id") in self.pids
                       and (info.get("usage_page"), info.get("usage")) == self.collection]
         if len(candidates) != 1 or not candidates[0].get("path"):
@@ -373,14 +395,27 @@ class BatteryHidProvider(Provider):
             self._diag.append("short/failed battery query write; no retry")
             return None
         length = info["input_report_length"] - (self.input_id == 0)
-        deadline = time.monotonic() + self.read_timeout_ms / 1000
+        timeout_ms = self.read_timeout_ms if type(self.read_timeout_ms) is int and self.read_timeout_ms > 0 else READ_TIMEOUT_MS
+        timeout_s = timeout_ms / 1000.0
+        start = time.monotonic()
+        if not math.isfinite(start):
+            self._diag.append("no valid reply within deadline/read limit; connection unknown")
+            return None
+        deadline = start + timeout_s
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            if not math.isfinite(now):
+                break
+            deadline = min(deadline, now + timeout_s)
+            remaining = deadline - now
             if remaining <= 0:
                 break
-            raw = dev.read(length, clamp_timeout_ms(remaining, self.read_timeout_ms))
+            raw = dev.read(length, clamp_timeout_ms(remaining, timeout_ms))
             if not raw:
                 break
+            if not isinstance(raw, (bytes, bytearray, memoryview, list, tuple)):
+                self._diag.append("rejected battery reply")
+                continue
             if len(raw) != length:
                 self._diag.append("rejected input report length")
                 continue
@@ -405,6 +440,8 @@ class BatteryHidProvider(Provider):
             return []
         groups = {}
         for info in inventory:
+            if not isinstance(info, dict):
+                continue
             physical = info.get("physical_id", "")
             if not isinstance(physical, str) or physical.startswith("collection:"):
                 self._diag.append("physical parent unresolved; uniqueness unknown: nothing sent")
@@ -434,7 +471,7 @@ class BatteryHidProvider(Provider):
             finally:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
         return result
 
