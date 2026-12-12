@@ -98,8 +98,10 @@ namespace AtkBatteryTray {
             Rectangle workArea,
             Rectangle? detectedTopBar,
             bool openedNearCursor) {
+            int menuW = Math.Max(0, menuBounds.Width);
+            int menuH = Math.Max(0, menuBounds.Height);
             int minX = workArea.Left + 2;
-            int maxX = Math.Max(minX, workArea.Right - menuBounds.Width - 2);
+            int maxX = Math.Max(minX, workArea.Right - menuW - 2);
             int targetX = Math.Max(minX, Math.Min(menuBounds.Left, maxX));
 
             int hardTop = workArea.Top + 2;
@@ -115,7 +117,7 @@ namespace AtkBatteryTray {
                 // ensure a menu opened from a top-strip icon starts below the icon strip.
                 minY = Math.Max(minY, cursorPos.Y + 16);
             }
-            int fitBottomMaxY = Math.Max(hardTop, workArea.Bottom - menuBounds.Height - 4);
+            int fitBottomMaxY = Math.Max(hardTop, workArea.Bottom - menuH - 4);
             int effectiveMinY = Math.Min(minY, fitBottomMaxY);
             int targetY = Math.Max(effectiveMinY, Math.Min(menuBounds.Top, fitBottomMaxY));
             return new Point(targetX, targetY);
@@ -152,6 +154,7 @@ namespace AtkBatteryTray {
                     cursor.X >= menuBounds.Left - 64 && cursor.X <= menuBounds.Right + 64;
                 Point anchor = nearCursor ? cursor : menuBounds.Location;
                 Screen screen = Screen.FromPoint(anchor);
+                if (screen == null) return;
                 Rectangle workArea = TrayPanelPlacement.WorkingArea(screen);
                 Rectangle? topBar = nearCursor ? TryDetectTopBarBounds(menu.Handle, cursor, screen.Bounds) : null;
                 Point safe = ComputeSafeTopLevelLocation(menuBounds, cursor, screen.Bounds, workArea, topBar, nearCursor);
@@ -302,6 +305,7 @@ namespace AtkBatteryTray {
             }
 
             protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
+                if (e == null || e.Graphics == null || e.Item == null) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 bool active = e.Item.Enabled && (e.Item.Selected || e.Item.Pressed);
@@ -329,6 +333,7 @@ namespace AtkBatteryTray {
             }
 
             protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
+                if (e == null || e.Graphics == null || e.Item == null) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 var g = e.Graphics;
@@ -348,6 +353,7 @@ namespace AtkBatteryTray {
             }
 
             protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
+                if (e == null || e.Graphics == null || e.Item == null) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 int y = e.Item.Height / 2;
@@ -362,6 +368,7 @@ namespace AtkBatteryTray {
             }
 
             protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) {
+                if (e == null || e.Graphics == null || e.Item == null) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 Color fg = VisualDesign.HighContrast
