@@ -21,6 +21,7 @@ Safety contract (enforced here, not left to reviewers):
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from typing import Optional, Tuple
 
 SCHEMA = 1
@@ -30,6 +31,11 @@ LEVELS = ("A", "B", "C")
 MAX_REPORT = 4096
 MAX_READS = 64
 MAX_TIMEOUT_MS = 3000
+MAX_SPANS = 16
+_HEX_WORD_RE = re.compile(r"\A[0-9A-Fa-f]{4}\Z")
+_HEX_BYTE_RE = re.compile(r"\A[0-9A-Fa-f]{2}\Z")
+_FAMILY_ID_RE = re.compile(r"\A[a-z0-9_]+\Z")
+_FORBIDDEN_TEXT_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 
 
 class SpecError(ValueError):
@@ -51,30 +57,20 @@ def _fields(obj, required, optional=(), where="family"):
 
 
 def _word(value, where):
-    _check(isinstance(value, str) and len(value) == 4, f"{where}: 4-digit hex expected")
-    try:
-        result = int(value, 16)
-    except ValueError:
-        raise SpecError(f"{where}: invalid hex") from None
-    return result
+    _check(isinstance(value, str) and _HEX_WORD_RE.match(value) is not None, f"{where}: 4-digit hex expected")
+    return int(value, 16)
 
 
 def _byte(value, where):
-    _check(isinstance(value, str) and len(value) == 2, f"{where}: 2-digit hex expected")
-    try:
-        return int(value, 16)
-    except ValueError:
-        raise SpecError(f"{where}: invalid hex") from None
+    _check(isinstance(value, str) and _HEX_BYTE_RE.match(value) is not None, f"{where}: 2-digit hex expected")
+    return int(value, 16)
 
 
 def _hex_bytes(value, where):
     _check(isinstance(value, str), f"{where}: hex string expected")
     parts = value.split()
-    _check(parts and all(len(p) == 2 for p in parts), f"{where}: space-separated bytes expected")
-    try:
-        return bytes(int(p, 16) for p in parts)
-    except ValueError:
-        raise SpecError(f"{where}: invalid hex") from None
+    _check(parts and all(_HEX_BYTE_RE.match(p) is not None for p in parts), f"{where}: space-separated bytes expected")
+    return bytes(int(p, 16) for p in parts)
 
 
 def _int(value, lo, hi, where):
@@ -84,6 +80,7 @@ def _int(value, lo, hi, where):
 
 def _text(value, where, limit=400):
     _check(isinstance(value, str) and value.strip() and len(value) <= limit, f"{where}: text expected")
+    _check(_FORBIDDEN_TEXT_RE.search(value) is None, f"{where}: control or bidi characters forbidden")
     return value.strip()
 
 
@@ -248,16 +245,17 @@ class Family:
 
     def device_for(self, vendor_id, product_id, product_string):
         """The listed device this identity is, or None. Probe vendors return a generic row."""
+        text = product_string.strip() if isinstance(product_string, str) else ""
+        actual = text.casefold()
         for device in self.devices:
             if (device.vendor_id, device.product_id) != (vendor_id, product_id):
                 continue
             if device.product_string is not None:
-                actual = (product_string or "").strip().casefold()
                 if actual != device.product_string.casefold():
                     continue
             return device
         if self.probe and vendor_id in self.probe_vendor_ids:
-            return Device(vendor_id, product_id, (product_string or "").strip() or self.name)
+            return Device(vendor_id, product_id, text or self.name)
         return None
 
 
@@ -311,7 +309,7 @@ def _variant(obj, where):
     lo = _int(percent["min"], 0, 100, where + ".percent.min")
     hi = _int(percent["max"], lo, 100, where + ".percent.max")
     always = obj.get("chargingAlways", False)
-    _check(always in (True, False), where + ".chargingAlways: boolean")
+    _check(type(always) is bool, where + ".chargingAlways: boolean")
     _check(not (always and "charging" in obj), where + ": charging and chargingAlways are exclusive")
     return Variant(
         when=_rules(obj.get("when", []), where + ".when", 0, 8),
@@ -327,13 +325,19 @@ def _variant(obj, where):
 def _reply(obj, where):
     _fields(obj, ("match",), ("length", "percent", "charging", "chargingAlways", "asleep", "spans", "checksum", "variants"), where)
     rules = _rules(obj["match"], where + ".match", 1, 16)
+    raw_spans = obj.get("spans", [])
+    _check(isinstance(raw_spans, list) and len(raw_spans) <= MAX_SPANS,
+           f"{where}.spans: 0..{MAX_SPANS} spans expected")
     spans = []
-    for i, span in enumerate(obj.get("spans", [])):
+    for i, span in enumerate(raw_spans):
         w = f"{where}.spans[{i}]"
         _fields(span, ("at", "count", "min", "max"), where=w)
         lo, hi = _byte(span["min"], w + ".min"), _byte(span["max"], w + ".max")
         _check(lo <= hi, w + ": min > max")
-        spans.append(Span(_int(span["at"], 0, MAX_REPORT - 1, w + ".at"), _int(span["count"], 1, 64, w + ".count"), lo, hi))
+        at = _int(span["at"], 0, MAX_REPORT - 1, w + ".at")
+        count = _int(span["count"], 1, 64, w + ".count")
+        _check(at + count <= MAX_REPORT, w + ": span exceeds report length")
+        spans.append(Span(at, count, lo, hi))
     if "variants" in obj:
         _check(not any(k in obj for k in ("percent", "charging", "chargingAlways")), where + ": percent belongs in variants")
         variants = obj["variants"]
@@ -507,9 +511,10 @@ def parse_family(document):
     where = "family"
     _fields(document, ("schema", "id", "name", "kind", "verificationLevel", "source", "collections", "reports", "reads"),
             ("devices", "probeVendorIds", "standAsideFor", "interface", "preferProductName", "dpi"), where)
-    _check(document["schema"] == SCHEMA, "family: unsupported schema")
+    _check(type(document["schema"]) is int and document["schema"] == SCHEMA, "family: unsupported schema")
     family_id = _text(document["id"], "family.id", 48)
-    _check(family_id.replace("_", "").isalnum() and family_id.islower(), "family.id: lowercase [a-z0-9_]")
+    _check(_FAMILY_ID_RE.match(family_id) is not None and any(c != "_" for c in family_id),
+           "family.id: lowercase [a-z0-9_]")
     kind = document["kind"]
     _check(kind in KINDS, f"family.kind: one of {KINDS}")
     level = document["verificationLevel"]
@@ -519,8 +524,10 @@ def parse_family(document):
     for key in ("project", "url", "revision", "license", "evidence"):
         _text(source[key], f"family.source.{key}", 600)
 
+    raw_devices = document.get("devices", [])
+    _check(isinstance(raw_devices, list), "family.devices: list expected")
     devices = []
-    for i, row in enumerate(document.get("devices", [])):
+    for i, row in enumerate(raw_devices):
         w = f"family.devices[{i}]"
         _fields(row, ("vendorId", "productId", "name"), ("productString", "kind"), w)
         dev_kind = None
@@ -531,13 +538,18 @@ def parse_family(document):
                               _text(row["name"], w + ".name", 80),
                               _text(row["productString"], w + ".productString", 126) if "productString" in row else None,
                               dev_kind))
+    raw_probe = document.get("probeVendorIds", [])
+    _check(isinstance(raw_probe, list), "family.probeVendorIds: list expected")
     probe_vendors = tuple(_word(v, f"family.probeVendorIds[{i}]")
-                          for i, v in enumerate(document.get("probeVendorIds", [])))
+                          for i, v in enumerate(raw_probe))
     _check(devices or probe_vendors, "family: devices or probeVendorIds required")
-    _check(len({(d.vendor_id, d.product_id, d.product_string) for d in devices}) == len(devices), "family: duplicate device")
+    _check(len({(d.vendor_id, d.product_id, d.product_string.casefold() if d.product_string is not None else None)
+                for d in devices}) == len(devices), "family: duplicate device")
 
+    raw_collections = document["collections"]
+    _check(isinstance(raw_collections, list), "family.collections: list expected")
     collections = []
-    for i, row in enumerate(document["collections"]):
+    for i, row in enumerate(raw_collections):
         w = f"family.collections[{i}]"
         _fields(row, ("usagePage", "usage"), where=w)
         page = _word(row["usagePage"], w + ".usagePage")
@@ -555,10 +567,16 @@ def parse_family(document):
     _check(len({r.name for r in parsed_reads}) == len(parsed_reads), "family.reads: duplicate name")
 
     _check("dpi" not in document or kind == "mouse", "family.dpi: only mouse families")
+    raw_stand = document.get("standAsideFor", [])
+    _check(isinstance(raw_stand, list), "family.standAsideFor: list expected")
     stand = tuple(_text(p, f"family.standAsideFor[{i}]", 64).lower()
-                  for i, p in enumerate(document.get("standAsideFor", [])))
+                  for i, p in enumerate(raw_stand))
     _check(all(p.endswith(".exe") and "\\" not in p and "/" not in p for p in stand),
            "family.standAsideFor: bare .exe names")
+    prefer_product_name = False
+    if "preferProductName" in document:
+        _check(type(document["preferProductName"]) is bool, "family.preferProductName: boolean")
+        prefer_product_name = document["preferProductName"]
 
     return Family(
         id=family_id, name=_text(document["name"], "family.name", 80), kind=kind, level=level,
@@ -567,5 +585,5 @@ def parse_family(document):
         output_report=parsed_reports["output"], feature_report=parsed_reports["feature"],
         reads=parsed_reads, stand_aside_for=stand, source=dict(source),
         interface=_int(document["interface"], 0, 255, "family.interface") if "interface" in document else None,
-        prefer_product_name=document.get("preferProductName") is True,
+        prefer_product_name=prefer_product_name,
         dpi=_dpi(document["dpi"], "family.dpi", parsed_reports) if "dpi" in document else None)
