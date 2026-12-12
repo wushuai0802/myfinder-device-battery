@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import stat
 import sys
+import tempfile
 from typing import Iterable
 
 
@@ -28,6 +30,7 @@ SKIPPED_EXECUTABLE_EXTENSIONS = frozenset({".exe", ".dll", ".sys"})
 SKIP_REASONS = frozenset({
     "extension", "executable-header", "too-large", "link", "unreadable",
 })
+RESERVED_OUTPUT_NAMES = frozenset({"sha256sums.txt", "manifest.json"})
 
 
 class CollectError(ValueError):
@@ -71,6 +74,8 @@ def _hash_file(path: Path, chunk_size: int = 1024 * 1024) -> tuple[int, str]:
     digest = hashlib.sha256()
     size = 0
     with path.open("rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise OSError(f"not a regular file: {path}")
         while True:
             chunk = handle.read(chunk_size)
             if not chunk:
@@ -81,8 +86,13 @@ def _hash_file(path: Path, chunk_size: int = 1024 * 1024) -> tuple[int, str]:
 
 
 def _resolved_directory(path: str | os.PathLike[str], label: str) -> Path:
+    raw = Path(path)
     try:
-        resolved = Path(path).resolve(strict=True)
+        if _is_link(raw):
+            raise CollectError(f"{label} must not be a link: {path}")
+        resolved = raw.resolve(strict=True)
+    except CollectError:
+        raise
     except OSError as exc:
         raise CollectError(f"{label} does not exist or cannot be resolved: {path}") from exc
     if not resolved.is_dir():
@@ -192,6 +202,18 @@ def _scan(
     return copy_items, skipped, skipped_executables
 
 
+def _safe_relative_parts(relative: str) -> list[str]:
+    if not isinstance(relative, str) or not relative or "\x00" in relative or "\\" in relative:
+        raise CollectError(f"invalid relative path: {relative!r}")
+    parts = relative.split("/")
+    for segment in parts:
+        if not segment or segment in (".", "..") or ":" in segment:
+            raise CollectError(f"invalid relative path: {relative!r}")
+    if len(parts) == 1 and parts[0].casefold() in RESERVED_OUTPUT_NAMES:
+        raise CollectError(f"source file collides with reserved evidence file: {relative}")
+    return parts
+
+
 def _copy_files(
     copy_items: Iterable[tuple[Path, str]],
     destination: Path,
@@ -200,7 +222,13 @@ def _copy_files(
     sums: list[tuple[str, str]] = []
     copied_bytes = 0
     for source_path, relative in copy_items:
-        target_path = destination.joinpath(*relative.split("/"))
+        parts = _safe_relative_parts(relative)
+        target_path = destination.joinpath(*parts)
+        current = destination
+        for segment in parts[:-1]:
+            current = current / segment
+            if _is_link(current):
+                raise CollectError(f"destination subdirectory must not be a link: {current}")
         target_path.parent.mkdir(parents=True, exist_ok=True)
         digest = hashlib.sha256()
         file_bytes = 0
@@ -214,6 +242,8 @@ def _copy_files(
             header = bytearray()
             with source_path.open("rb") as source_handle, target_path.open("xb") as target_handle:
                 created_target = True
+                if not stat.S_ISREG(os.fstat(source_handle.fileno()).st_mode):
+                    raise CollectError(f"source file is not a regular file: {source_path}")
                 while True:
                     chunk = source_handle.read(1024 * 1024)
                     if not chunk:
@@ -229,17 +259,13 @@ def _copy_files(
                     target_handle.write(chunk)
         except CollectError:
             if created_target:
-                try:
+                with contextlib.suppress(OSError):
                     target_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
             raise
         except OSError as exc:
             if created_target:
-                try:
+                with contextlib.suppress(OSError):
                     target_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
             raise CollectError(f"cannot copy source file: {source_path}") from exc
         copied_bytes += file_bytes
         sums.append((relative, digest.hexdigest()))
@@ -247,10 +273,28 @@ def _copy_files(
 
 
 def _write_text(path: Path, text: str) -> None:
+    if _is_link(path):
+        raise CollectError(f"evidence file must not be a link: {path}")
+    tmp_path = None
     try:
-        with path.open("w", encoding="utf-8", newline="\n") as handle:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="\n",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
             handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
     except OSError as exc:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
         raise CollectError(f"cannot write evidence file: {path}") from exc
 
 
@@ -266,13 +310,24 @@ def collect(
 
     source_dir, dest_dir = _validate_paths(source, dest)
     copy_items, skipped, skipped_executables = _scan(source_dir, max_bytes)
+    for _, relative in copy_items:
+        _safe_relative_parts(relative)
     source_text = os.fspath(source)
 
     if dry_run:
-        try:
-            dry_bytes = sum(path.lstat().st_size for path, _ in copy_items)
-        except OSError as exc:
-            raise CollectError(f"cannot stat source file during dry-run: {exc.filename or source}") from exc
+        dry_bytes = 0
+        for path, _ in copy_items:
+            try:
+                if _is_link(path):
+                    raise CollectError(f"source file became a link during dry-run: {path}")
+                details = path.lstat()
+                if not stat.S_ISREG(details.st_mode):
+                    raise CollectError(f"source file is not a regular file during dry-run: {path}")
+                dry_bytes += details.st_size
+            except CollectError:
+                raise
+            except OSError as exc:
+                raise CollectError(f"cannot stat source file during dry-run: {exc.filename or source}") from exc
         return {
             "source": source_text,
             "generatedAt": "",
