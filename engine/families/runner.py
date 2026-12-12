@@ -18,7 +18,7 @@ from functools import reduce
 from operator import xor
 from typing import Optional
 
-from .spec import DpiSpec, DpiValue, Family, Gate, Read, Reply
+from .spec import MAX_REPORT, DpiSpec, DpiValue, Family, Gate, Read, Reply
 
 
 @dataclass(frozen=True)
@@ -60,8 +60,19 @@ def _envelope(data, match, spans=(), checksum=None, length=None):
     return None
 
 
+def _as_bytes(frame) -> Optional[bytes]:
+    if not isinstance(frame, (bytes, bytearray, memoryview, list, tuple)):
+        return None
+    try:
+        return bytes(frame)
+    except (TypeError, ValueError):
+        return None
+
+
 def parse(reply: Reply, frame) -> Outcome:
-    data = bytes(frame)
+    data = _as_bytes(frame)
+    if data is None:
+        return Outcome("rejected", note="invalid reply")
     note = _envelope(data, reply.match, reply.spans, reply.checksum, reply.length)
     if note:
         return Outcome("rejected", note=note)
@@ -92,7 +103,9 @@ def parse(reply: Reply, frame) -> Outcome:
 
 def parse_gate(gate: Gate, frame) -> Optional[bool]:
     """True online, False offline (asleep), None not the gate's answer."""
-    data = bytes(frame)
+    data = _as_bytes(frame)
+    if data is None:
+        return None
     if _envelope(data, gate.match, (), gate.checksum, gate.length) is not None:
         return None
     if len(data) > gate.online.at and _holds(data, gate.online):
@@ -111,19 +124,38 @@ def _echo(request: bytes, report_id: int) -> bytes:
     return request[1:] if report_id == 0 else request
 
 
+def _finite_clock(clock) -> Optional[float]:
+    now = clock()
+    if type(now) not in (int, float) or not math.isfinite(now):
+        return None
+    return float(now)
+
+
 def _read_inputs(dev, family: Family, read: Read, clock, request: bytes, accept):
+    if family.input_report is None:
+        return None
     length = family.input_report.length - (family.input_report.report_id == 0)
     echo = _echo(request, family.input_report.report_id) if request else b""
-    deadline = clock() + read.timeout_ms / 1000
+    timeout_s = max(0.0, read.timeout_ms / 1000.0)
+    start = _finite_clock(clock)
+    if start is None:
+        return None
+    deadline = start + timeout_s
     last = None
     for _ in range(read.max_reads):
-        remaining = deadline - clock()
+        now = _finite_clock(clock)
+        if now is None:
+            break
+        deadline = min(deadline, now + timeout_s)
+        remaining = deadline - now
         if remaining <= 0:
             break
         raw = dev.read(length, max(1, min(read.timeout_ms, math.ceil(remaining * 1000))))
         if not raw:
             break
-        frame = bytes(raw)
+        frame = _as_bytes(raw)
+        if frame is None:
+            continue
         if echo and frame[:len(echo)] == echo[:len(frame)]:
             # A T10 with all status fields zero can echo the query byte for byte.
             # Reserve the old-firmware fallback for a receiver that stayed silent.
@@ -148,18 +180,30 @@ def _next_feature_seq() -> int:
         return _feature_seq
 
 
-def _exchange(dev, family: Family, read: Read, request: bytes, accept, clock, output_length: Optional[int] = None):
+def _exchange(
+    dev,
+    family: Family,
+    read: Read,
+    request: bytes,
+    accept,
+    clock,
+    output_length: Optional[int] = None,
+    sleep=None,
+):
     """Send one request on the read's transport; returns (result, sent_ok)."""
     if read.transport == "output":
-        if family.output_report is None:
+        if not request or family.output_report is None:
             return None, False
-        target_len = (output_length if isinstance(output_length, int) and output_length > family.output_report.length
-                      else family.output_report.length)
+        target_len = (
+            output_length
+            if type(output_length) is int and family.output_report.length < output_length <= MAX_REPORT
+            else family.output_report.length
+        )
         padded = _padded(request, target_len)
         if dev.write(list(padded)) != len(padded):
             return None, False
         return _read_inputs(dev, family, read, clock, padded, accept), True
-    if read.transport not in ("feature", "featureGet") or family.feature_report is None:
+    if not request or read.transport not in ("feature", "featureGet") or family.feature_report is None:
         return None, False
     length = family.feature_report.length
     padded = bytearray(_padded(request, length))
@@ -172,13 +216,16 @@ def _exchange(dev, family: Family, read: Read, request: bytes, accept, clock, ou
     wait_ms = getattr(read, "wait_ms", 0) if read.transport == "feature" else 0
     if wait_ms > 0:
         attempts = min(max(1, read.max_reads), 4)
+        sleeper = time.sleep if sleep is None else sleep
         last = None
         for _ in range(attempts):
-            time.sleep(wait_ms / 1000.0)
+            sleeper(wait_ms / 1000.0)
             raw = dev.get_feature_report(request[0], length)
             if not raw:
                 continue
-            raw_bytes = bytes(raw)
+            raw_bytes = _as_bytes(raw)
+            if raw_bytes is None:
+                continue
             if raw_bytes == sent_bytes:
                 continue
             result, final = accept(raw_bytes)
@@ -189,7 +236,10 @@ def _exchange(dev, family: Family, read: Read, request: bytes, accept, clock, ou
     raw = dev.get_feature_report(request[0], length)
     if not raw:
         return None, True
-    result, _ = accept(bytes(raw))
+    raw_bytes = _as_bytes(raw)
+    if raw_bytes is None:
+        return None, True
+    result, _ = accept(raw_bytes)
     return result, True
 
 
@@ -257,7 +307,7 @@ def run(
             return outcome, outcome.kind in ("reading", "asleep")
 
         def ask():
-            return _exchange(dev, family, read, read.request, take, clock, output_length=output_length)
+            return _exchange(dev, family, read, read.request, take, clock, output_length=output_length, sleep=sleep)
 
         if read.transport == "listen":
             return _read_inputs(dev, family, read, clock, b"", take) or Outcome("silent", note="no report within deadline")
@@ -265,7 +315,9 @@ def run(
             def gate_answer(frame):
                 answer = parse_gate(read.gate, frame)
                 return answer, answer is not None
-            answer, sent = _exchange(dev, family, read, read.gate.request, gate_answer, clock, output_length=output_length)
+            answer, sent = _exchange(
+                dev, family, read, read.gate.request, gate_answer, clock, output_length=output_length, sleep=sleep
+            )
             if not sent:
                 return Outcome("anomaly", note="short gate write")
             if answer is False:
@@ -293,12 +345,14 @@ def _value(frames, field: DpiValue, offset=0):
     return (raw & field.mask) * field.scale
 
 
-def run_dpi(dev, family: Family, clock=time.monotonic):
+def run_dpi(dev, family: Family, clock=time.monotonic, sleep=None):
     """Read-only DPI evidence: (dict(current=, stages=, stageSource=), note).
 
     Each exchange is sent once in order on the open handle; any rejected,
     silent or short exchange stops the sequence and yields no DPI at all.
     """
+    if family is None or family.dpi is None or not family.dpi.exchanges:
+        return None, "dpi unsupported"
     spec: DpiSpec = family.dpi
     frames = {}
     try:
@@ -306,7 +360,7 @@ def run_dpi(dev, family: Family, clock=time.monotonic):
             def take(frame, exchange=exchange):
                 ok = _envelope(frame, exchange.match, exchange.spans, exchange.checksum, exchange.length) is None
                 return (frame if ok else None), ok
-            frame, sent = _exchange(dev, family, exchange, exchange.request, take, clock)
+            frame, sent = _exchange(dev, family, exchange, exchange.request, take, clock, sleep=sleep)
             if not sent:
                 return None, f"dpi {exchange.name}: short write"
             if frame is None:
