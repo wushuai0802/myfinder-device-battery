@@ -109,6 +109,27 @@ static class BackdropAndMicroAnimTests {
         var stripTopLeft = BackdropColorSampler.ComputeAdjacentStripRect(winTopLeft, bounds, true);
         Check(!stripTopLeft.IntersectsWith(winTopLeft) && bounds.Contains(stripTopLeft), "adjacent strip at top-left corner stays inside bounds and non-overlapping");
 
+        // Targets outside bounds on any side must never return out-of-bounds strip rects
+        foreach (var offscreen in new[] {
+            new Rectangle(2200, 500, 160, 28),
+            new Rectangle(500, 1400, 160, 28),
+            new Rectangle(500, -300, 160, 28),
+            new Rectangle(-400, 500, 160, 28),
+            new Rectangle(Int32.MinValue + 2, 100, 100, 20),
+            new Rectangle(Int32.MaxValue - 10, 100, 100, 20)
+        }) {
+            var s = BackdropColorSampler.ComputeAdjacentStripRect(offscreen, bounds, false);
+            Check(s.IsEmpty || (bounds.Contains(s) && !s.IntersectsWith(offscreen)), "offscreen target produces empty or strictly in-bounds strip");
+        }
+
+        // Small NTP clock rollback (<= 5s) preserves live taskbar cache; larger rollback expires cleanly
+        var sampleTime = new DateTime(2026, 12, 11, 12, 0, 0, DateTimeKind.Utc);
+        BackdropColorSampler.InvalidateTaskbarCache();
+        BackdropColorSampler.PublishTaskbarSample(lightSample, sampleTime);
+        Check(!BackdropColorSampler.ResolveTaskbarDarkForTray(true, sampleTime.AddSeconds(-3)), "cached taskbar sample survives -3s NTP jitter");
+        Check(BackdropColorSampler.ResolveTaskbarDarkForTray(true, sampleTime.AddSeconds(-10)), "cached taskbar sample expires on -10s clock jump");
+        BackdropColorSampler.InvalidateTaskbarCache();
+
         var debouncer = new BackdropSampleDebouncer(300);
         var t0 = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
         debouncer.Request(t0);

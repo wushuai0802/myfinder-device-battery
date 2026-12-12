@@ -402,29 +402,38 @@ namespace AtkBatteryTray {
             int stripW = 16;
             int stripH = taskbarMode ? 8 : 16;
             int margin = 4;
-            if (bounds.Width <= 0 || bounds.Height <= 0) return Rectangle.Empty;
+            if (bounds.Width < stripW || bounds.Height < stripH) return Rectangle.Empty;
+
+            long bLeft = bounds.Left;
+            long bTop = bounds.Top;
+            long bRight = (long)bounds.Left + bounds.Width;
+            long bBottom = (long)bounds.Top + bounds.Height;
+            long tLeft = targetPhysicalRect.Left;
+            long tTop = targetPhysicalRect.Top;
+            long tRight = (long)targetPhysicalRect.Left + targetPhysicalRect.Width;
+            long tBottom = (long)targetPhysicalRect.Top + targetPhysicalRect.Height;
 
             // Try left of target first (ideal for bottom/top taskbar overlay sitting to left of tray)
-            int leftX = targetPhysicalRect.Left - margin - stripW;
-            int centerY = targetPhysicalRect.Top + Math.Max(0, (targetPhysicalRect.Height - stripH) / 2);
-            if (leftX >= bounds.Left && centerY >= bounds.Top && centerY + stripH <= bounds.Bottom) {
-                return new Rectangle(leftX, centerY, stripW, stripH);
+            long leftX = tLeft - margin - stripW;
+            long centerY = tTop + Math.Max(0L, ((long)targetPhysicalRect.Height - stripH) / 2L);
+            if (leftX >= bLeft && leftX + stripW <= bRight && centerY >= bTop && centerY + stripH <= bBottom) {
+                return new Rectangle((int)leftX, (int)centerY, stripW, stripH);
             }
             // Try above target (vertical taskbar or bottom-docked widget)
-            int topY = targetPhysicalRect.Top - margin - stripH;
-            int centerX = targetPhysicalRect.Left + Math.Max(0, (targetPhysicalRect.Width - stripW) / 2);
-            if (topY >= bounds.Top && centerX >= bounds.Left && centerX + stripW <= bounds.Right) {
-                return new Rectangle(centerX, topY, stripW, stripH);
+            long topY = tTop - margin - stripH;
+            long centerX = tLeft + Math.Max(0L, ((long)targetPhysicalRect.Width - stripW) / 2L);
+            if (topY >= bTop && topY + stripH <= bBottom && centerX >= bLeft && centerX + stripW <= bRight) {
+                return new Rectangle((int)centerX, (int)topY, stripW, stripH);
             }
             // Try below target (top-docked widget)
-            int botY = targetPhysicalRect.Bottom + margin;
-            if (botY + stripH <= bounds.Bottom && centerX >= bounds.Left && centerX + stripW <= bounds.Right) {
-                return new Rectangle(centerX, botY, stripW, stripH);
+            long botY = tBottom + margin;
+            if (botY >= bTop && botY + stripH <= bBottom && centerX >= bLeft && centerX + stripW <= bRight) {
+                return new Rectangle((int)centerX, (int)botY, stripW, stripH);
             }
             // Try right of target (left-docked widget)
-            int rightX = targetPhysicalRect.Right + margin;
-            if (rightX + stripW <= bounds.Right && centerY >= bounds.Top && centerY + stripH <= bounds.Bottom) {
-                return new Rectangle(rightX, centerY, stripW, stripH);
+            long rightX = tRight + margin;
+            if (rightX >= bLeft && rightX + stripW <= bRight && centerY >= bTop && centerY + stripH <= bBottom) {
+                return new Rectangle((int)rightX, (int)centerY, stripW, stripH);
             }
             return Rectangle.Empty;
         }
@@ -531,7 +540,7 @@ namespace AtkBatteryTray {
             lock (cacheGate) {
                 if (cachedTaskbarSample != null) {
                     TimeSpan age = nowUtc - cachedTaskbarSampleAtUtc;
-                    if (age >= TimeSpan.Zero && age.TotalMinutes < 10) {
+                    if (age >= TimeSpan.FromSeconds(-5) && age.TotalMinutes < 10) {
                         return cachedTaskbarSample.IsDarkBackdrop;
                     }
                 }
