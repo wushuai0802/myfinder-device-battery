@@ -16,6 +16,7 @@ namespace MyFinderSkinWidget {
     internal static class PluginContextMenu {
         static readonly PluginMenuRenderer SharedRenderer = new PluginMenuRenderer();
         static readonly object FontGate = new object();
+        static readonly object SettingsGate = new object();
         const int MaxSettingsFileBytes = 65536;
         static Font normalMenuFont;
         static Font largeMenuFont;
@@ -42,10 +43,12 @@ namespace MyFinderSkinWidget {
         }
 
         internal static void ResetSettingsCacheForTest() {
-            lastMainSettingsWriteUtc = DateTime.MinValue;
-            cachedTheme = "auto";
-            cachedStyle = "ocean";
-            cachedLargeFont = false;
+            lock (SettingsGate) {
+                lastMainSettingsWriteUtc = DateTime.MinValue;
+                cachedTheme = "auto";
+                cachedStyle = "ocean";
+                cachedLargeFont = false;
+            }
         }
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
@@ -69,46 +72,56 @@ namespace MyFinderSkinWidget {
         static Color Rgb(int rgb) { return Color.FromArgb(unchecked((int)0xFF000000) | rgb); }
 
         static void RefreshMainSettingsCache() {
-            try {
-                string path = !String.IsNullOrEmpty(SettingsPathOverrideForTest)
-                    ? SettingsPathOverrideForTest
-                    : Path.Combine(
-                        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderDeviceBattery"),
-                        "audio-settings.json");
-                if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
-                FileAttributes attrs = File.GetAttributes(path);
-                if ((attrs & FileAttributes.Directory) != 0 || (attrs & FileAttributes.ReparsePoint) != 0) return;
-                var info = new FileInfo(path);
-                if (info.Length <= 0 || info.Length > MaxSettingsFileBytes) return;
-                DateTime wt = info.LastWriteTimeUtc;
-                if (wt == lastMainSettingsWriteUtc) return;
-                byte[] raw;
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                using (var ms = new MemoryStream((int)Math.Min(info.Length, MaxSettingsFileBytes))) {
-                    var buf = new byte[4096];
-                    int total = 0;
-                    int read;
-                    while ((read = fs.Read(buf, 0, Math.Min(buf.Length, MaxSettingsFileBytes + 1 - total))) > 0) {
-                        total += read;
-                        if (total > MaxSettingsFileBytes) return;
-                        ms.Write(buf, 0, read);
+            lock (SettingsGate) {
+                try {
+                    string path;
+                    if (!String.IsNullOrEmpty(SettingsPathOverrideForTest)) {
+                        path = SettingsPathOverrideForTest;
+                    } else {
+                        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                        if (String.IsNullOrWhiteSpace(localAppData)) return;
+                        string dataDir = Path.Combine(localAppData, "MyFinderDeviceBattery");
+                        if (!Directory.Exists(dataDir)) return;
+                        if ((File.GetAttributes(dataDir) & FileAttributes.ReparsePoint) != 0) return;
+                        path = Path.Combine(dataDir, "audio-settings.json");
                     }
-                    if (total == 0) return;
-                    raw = ms.ToArray();
-                }
-                int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
-                var ser = new DataContractJsonSerializer(typeof(MainThemeProbeDto));
-                using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
-                    var dto = ser.ReadObject(ms) as MainThemeProbeDto;
-                    if (dto != null) {
-                        if (!String.IsNullOrWhiteSpace(dto.Theme)) cachedTheme = dto.Theme.Trim().ToLowerInvariant();
-                        if (!String.IsNullOrWhiteSpace(dto.ThemeStyle)) cachedStyle = dto.ThemeStyle.Trim().ToLowerInvariant();
-                        cachedLargeFont = String.Equals(dto.FontSize, "large", StringComparison.OrdinalIgnoreCase);
-                        lastMainSettingsWriteUtc = wt;
+                    if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
+                    FileAttributes attrs = File.GetAttributes(path);
+                    if ((attrs & FileAttributes.Directory) != 0 || (attrs & FileAttributes.ReparsePoint) != 0) return;
+                    var info = new FileInfo(path);
+                    if (info.Length <= 0 || info.Length > MaxSettingsFileBytes) return;
+                    DateTime wt = info.LastWriteTimeUtc;
+                    if (wt == lastMainSettingsWriteUtc) return;
+                    byte[] raw;
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                        if (fs.Length <= 0 || fs.Length > MaxSettingsFileBytes) return;
+                        using (var ms = new MemoryStream((int)Math.Min(fs.Length, MaxSettingsFileBytes))) {
+                            var buf = new byte[4096];
+                            int total = 0;
+                            int read;
+                            while ((read = fs.Read(buf, 0, Math.Min(buf.Length, MaxSettingsFileBytes + 1 - total))) > 0) {
+                                total += read;
+                                if (total > MaxSettingsFileBytes) return;
+                                ms.Write(buf, 0, read);
+                            }
+                            if (total == 0) return;
+                            raw = ms.ToArray();
+                        }
                     }
+                    int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
+                    var ser = new DataContractJsonSerializer(typeof(MainThemeProbeDto));
+                    using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
+                        var dto = ser.ReadObject(ms) as MainThemeProbeDto;
+                        if (dto != null) {
+                            cachedTheme = !String.IsNullOrWhiteSpace(dto.Theme) ? dto.Theme.Trim().ToLowerInvariant() : "auto";
+                            cachedStyle = !String.IsNullOrWhiteSpace(dto.ThemeStyle) ? dto.ThemeStyle.Trim().ToLowerInvariant() : "ocean";
+                            cachedLargeFont = String.Equals(dto.FontSize, "large", StringComparison.OrdinalIgnoreCase);
+                            lastMainSettingsWriteUtc = wt;
+                        }
+                    }
+                } catch (Exception ex) {
+                    Debug.WriteLine("PluginContextMenu.RefreshMainSettingsCache: " + ex.Message);
                 }
-            } catch (Exception ex) {
-                Debug.WriteLine("PluginContextMenu.RefreshMainSettingsCache: " + ex.Message);
             }
         }
 
@@ -128,11 +141,15 @@ namespace MyFinderSkinWidget {
 
         static bool ResolveDark(out string styleKey, out bool largeFont) {
             RefreshMainSettingsCache();
-            styleKey = !String.IsNullOrEmpty(StyleOverrideForTest) ? StyleOverrideForTest : cachedStyle;
-            largeFont = cachedLargeFont;
+            string theme;
+            lock (SettingsGate) {
+                styleKey = !String.IsNullOrEmpty(StyleOverrideForTest) ? StyleOverrideForTest : cachedStyle;
+                largeFont = cachedLargeFont;
+                theme = cachedTheme;
+            }
             if (DarkOverrideForTest.HasValue) return DarkOverrideForTest.Value;
-            if (cachedTheme == "dark") return true;
-            if (cachedTheme == "light") return false;
+            if (theme == "dark") return true;
+            if (theme == "light") return false;
             return IsSystemDark();
         }
 
@@ -195,7 +212,7 @@ namespace MyFinderSkinWidget {
         }
 
         internal static void Apply(ContextMenuStrip menu) {
-            if (menu == null) return;
+            if (menu == null || menu.IsDisposed) return;
             menu.ShowImageMargin = false;
             menu.ShowCheckMargin = HasCheckableItems(menu.Items);
             menu.Padding = new Padding(0, 5, 0, 5);
@@ -256,7 +273,7 @@ namespace MyFinderSkinWidget {
         }
 
         static void SyncItem(ToolStripItem item, MenuPalette pal, bool parentHasChecks) {
-            if (item == null) return;
+            if (item == null || item.IsDisposed) return;
             item.ForeColor = SystemInformation.HighContrast ? SystemColors.MenuText : (item.Enabled ? pal.Foreground : pal.Muted);
             var menuItem = item as ToolStripMenuItem;
             if (menuItem != null) {
@@ -296,6 +313,7 @@ namespace MyFinderSkinWidget {
             }
 
             protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e) {
+                if (e == null || e.Graphics == null) return;
                 bool dark, large;
                 var pal = ResolvePalette(out dark, out large);
                 Color bg = SystemInformation.HighContrast ? SystemColors.Menu : pal.Card;
@@ -307,6 +325,7 @@ namespace MyFinderSkinWidget {
             }
 
             protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e) {
+                if (e == null || e.Graphics == null || e.ToolStrip == null || e.ToolStrip.Width < 2 || e.ToolStrip.Height < 2) return;
                 bool dark, large;
                 var pal = ResolvePalette(out dark, out large);
                 Color border = SystemInformation.HighContrast ? SystemColors.WindowText : pal.Border;
@@ -316,7 +335,7 @@ namespace MyFinderSkinWidget {
             }
 
             protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e) {
-                if (!e.Item.Enabled) return;
+                if (e == null || e.Graphics == null || e.Item == null || !e.Item.Enabled) return;
                 bool active = e.Item.Selected || e.Item.Pressed;
                 if (!active) return;
 
@@ -340,6 +359,7 @@ namespace MyFinderSkinWidget {
             }
 
             protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
+                if (e == null || e.Graphics == null || e.Item == null) return;
                 bool dark, large;
                 var pal = ResolvePalette(out dark, out large);
                 bool active = e.Item.Enabled && (e.Item.Selected || e.Item.Pressed);
@@ -366,6 +386,7 @@ namespace MyFinderSkinWidget {
             }
 
             protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
+                if (e == null || e.Graphics == null || e.Item == null) return;
                 bool dark, large;
                 var pal = ResolvePalette(out dark, out large);
                 var g = e.Graphics;
@@ -385,6 +406,7 @@ namespace MyFinderSkinWidget {
             }
 
             protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
+                if (e == null || e.Graphics == null || e.Item == null) return;
                 bool dark, large;
                 var pal = ResolvePalette(out dark, out large);
                 int y = e.Item.Height / 2;
@@ -399,6 +421,7 @@ namespace MyFinderSkinWidget {
             }
 
             protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) {
+                if (e == null || e.Graphics == null || e.Item == null) return;
                 bool dark, large;
                 var pal = ResolvePalette(out dark, out large);
                 Color fg = SystemInformation.HighContrast

@@ -54,8 +54,14 @@ namespace MyFinderSkinWidget {
     }
 
     internal static class SkinAnimationMath {
+        internal static bool IsFinite(float v) {
+            return !Single.IsNaN(v) && !Single.IsInfinity(v);
+        }
+
         internal static float Clamp01(float v) {
-            return v < 0f ? 0f : (v > 1f ? 1f : v);
+            if (Single.IsNaN(v) || v <= 0f) return 0f;
+            if (Single.IsInfinity(v) || v >= 1f) return 1f;
+            return v;
         }
 
         internal static float EaseInOutSine(float t) {
@@ -70,16 +76,19 @@ namespace MyFinderSkinWidget {
 
         internal static float BellPulse(float progress, float attackFraction) {
             float p = Clamp01(progress);
-            float atk = Math.Max(0.05f, Math.Min(0.8f, attackFraction));
+            float rawAtk = IsFinite(attackFraction) ? attackFraction : 0.25f;
+            float atk = Math.Max(0.05f, Math.Min(0.8f, rawAtk));
             if (p < atk) return EaseInOutSine(p / atk);
             return EaseInOutSine(1f - (p - atk) / (1f - atk));
         }
 
         internal static float HoldEnvelope(float progress, float riseEnd, float fallStart) {
             float p = Clamp01(progress);
-            if (p < riseEnd) return EaseInOutSine(p / Math.Max(0.01f, riseEnd));
-            if (p <= fallStart) return 1f;
-            return EaseInOutSine(1f - (p - fallStart) / Math.Max(0.01f, 1f - fallStart));
+            float rise = IsFinite(riseEnd) ? Math.Max(0.01f, Math.Min(0.95f, riseEnd)) : 0.16f;
+            float fall = IsFinite(fallStart) ? Math.Max(rise, Math.Min(0.99f, fallStart)) : 0.72f;
+            if (p < rise) return EaseInOutSine(p / rise);
+            if (p <= fall) return 1f;
+            return EaseInOutSine(1f - (p - fall) / Math.Max(0.01f, 1f - fall));
         }
 
         internal static Color LerpColor(Color a, Color b, float t) {
@@ -150,6 +159,14 @@ namespace MyFinderSkinWidget {
             SkinMicroEventKind kind = ParseEventKind(ev.Type);
             if (kind == SkinMicroEventKind.None) return false;
             string devId = String.IsNullOrWhiteSpace(ev.DeviceId) ? "*" : ev.DeviceId.Trim();
+            if (recentMicroEvents.Count >= 128) {
+                var staleKeys = new List<string>();
+                foreach (var kv in recentMicroEvents) {
+                    if (Math.Abs((nowUtc - kv.Value).TotalMilliseconds) >= 10000.0) staleKeys.Add(kv.Key);
+                }
+                for (int i = 0; i < staleKeys.Count; i++) recentMicroEvents.Remove(staleKeys[i]);
+                if (recentMicroEvents.Count >= 128) recentMicroEvents.Clear();
+            }
             recentMicroEvents[EventKey(devId, kind)] = nowUtc;
 
             if (hasBaseline && devId != "*") {
@@ -212,6 +229,9 @@ namespace MyFinderSkinWidget {
             if (active.Count == 0) return false;
             for (int i = active.Count - 1; i >= 0; i--) {
                 var entry = active[i];
+                if (nowUtc < entry.StartUtc) {
+                    entry.StartUtc = nowUtc;
+                }
                 double elapsedMs = Math.Max(0.0, (nowUtc - entry.StartUtc).TotalMilliseconds);
                 if (elapsedMs >= entry.DurationMs) {
                     active.RemoveAt(i);
@@ -401,38 +421,53 @@ namespace MyFinderSkinWidget {
             int footerH = Math.Max(0, Math.Min(SkinSecurity.MaxFooterHeight, layout.FooterHeight));
             string mode = (layout.Mode ?? "horizontal").ToLowerInvariant();
             if (mode == "absolute") {
-                return new Size(Math.Max(32, canvas.Width), Math.Min(SkinSecurity.MaxCanvasDimension, Math.Max(20, canvas.Height) + statusExtra));
+                long absW = Math.Max(32L, (long)canvas.Width);
+                long absH = Math.Max(20L, (long)canvas.Height) + statusExtra;
+                return new Size(
+                    (int)Math.Min(SkinSecurity.MaxCanvasDimension, absW),
+                    (int)Math.Min(SkinSecurity.MaxCanvasDimension, absH));
             }
 
             var devices = SelectDevices(doc, snap);
-            int pad = Math.Max(0, canvas.Padding);
-            int gap = Math.Max(0, layout.Gap);
-            int itemW = Math.Max(24, layout.ItemWidth);
-            int itemH = Math.Max(18, layout.ItemHeight);
+            long pad = Math.Max(0, canvas.Padding);
+            long gap = Math.Max(0, layout.Gap);
+            long itemW = Math.Max(24, layout.ItemWidth);
+            long itemH = Math.Max(18, layout.ItemHeight);
 
-            int contentW, contentH;
+            long contentW, contentH;
             if (devices.Count == 0) {
-                contentW = Math.Max(160, itemW);
-                contentH = Math.Max(32, itemH);
+                contentW = Math.Max(160L, itemW);
+                contentH = Math.Max(32L, itemH);
             } else if (mode == "vertical") {
                 contentW = itemW;
-                contentH = devices.Count * itemH + (devices.Count - 1) * gap;
+                contentH = (long)devices.Count * itemH + (long)(devices.Count - 1) * gap;
             } else if (mode == "grid") {
-                int cols = Math.Max(1, Math.Min(layout.Columns > 0 ? layout.Columns : 2, devices.Count));
-                int rows = (devices.Count + cols - 1) / cols;
-                contentW = cols * itemW + (cols - 1) * gap;
-                contentH = rows * itemH + (rows - 1) * gap;
+                long cols = Math.Max(1, Math.Min(layout.Columns > 0 ? layout.Columns : 2, devices.Count));
+                long rows = ((long)devices.Count + cols - 1L) / cols;
+                contentW = cols * itemW + (cols - 1L) * gap;
+                contentH = rows * itemH + (rows - 1L) * gap;
             } else {
-                contentW = devices.Count * itemW + (devices.Count - 1) * gap;
+                contentW = (long)devices.Count * itemW + (long)(devices.Count - 1) * gap;
                 contentH = itemH;
             }
 
-            int w = Math.Max(canvas.Width, contentW + pad * 2);
-            int h = Math.Max(canvas.Height, headerH + contentH + footerH + pad * 2) + statusExtra;
-            return new Size(Math.Min(SkinSecurity.MaxCanvasDimension, Math.Max(48, w)), Math.Min(SkinSecurity.MaxCanvasDimension, Math.Max(24, h)));
+            long w = Math.Max((long)canvas.Width, contentW + pad * 2L);
+            long h = Math.Max((long)canvas.Height, (long)headerH + contentH + (long)footerH + pad * 2L) + statusExtra;
+            return new Size(
+                (int)Math.Min(SkinSecurity.MaxCanvasDimension, Math.Max(48L, w)),
+                (int)Math.Min(SkinSecurity.MaxCanvasDimension, Math.Max(24L, h)));
+        }
+
+        static float SanitizeFontSize(float fontSize, float fallback = 12f) {
+            if (!SkinAnimationMath.IsFinite(fontSize)) return fallback;
+            return Math.Max(7f, Math.Min(256f, fontSize));
         }
 
         internal static void Paint(Graphics g, SizeF size, LoadedSkin skin, ApiSnapshot snap, ApiConnectionState state, string statusHint, bool clickThrough, bool tempUnlocked, string reloadError, SkinAnimationFrame animationFrame = null) {
+            if (g == null) return;
+            float safeW = SkinAnimationMath.IsFinite(size.Width) ? Math.Max(4f, Math.Min(SkinSecurity.MaxCanvasDimension, size.Width)) : 240f;
+            float safeH = SkinAnimationMath.IsFinite(size.Height) ? Math.Max(4f, Math.Min(SkinSecurity.MaxCanvasDimension, size.Height)) : 48f;
+            size = new SizeF(safeW, safeH);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -452,7 +487,8 @@ namespace MyFinderSkinWidget {
             var canvas = doc.Canvas ?? new SkinCanvas();
             var layout = doc.Layout ?? new SkinLayout();
             var rect = new RectangleF(1f, 1f, Math.Max(2f, size.Width - 2f), Math.Max(2f, size.Height - 2f));
-            float radius = Math.Min(canvas.CornerRadius, Math.Min(rect.Width, rect.Height) / 2f);
+            float rawCorner = SkinAnimationMath.IsFinite(canvas.CornerRadius) ? Math.Max(0f, canvas.CornerRadius) : 0f;
+            float radius = Math.Min(rawCorner, Math.Min(rect.Width, rect.Height) / 2f);
             string semanticMode = ResolveSemanticMode(snap);
             SkinThemeContext theme = ResolveSkinThemeContext(doc);
 
@@ -465,8 +501,9 @@ namespace MyFinderSkinWidget {
             Color innerHighlight = Color.Transparent;
             bool hasInnerHighlight = !String.IsNullOrWhiteSpace(canvas.InnerHighlightColor) && SkinColorParser.TryParseHex(canvas.InnerHighlightColor, out innerHighlight) && innerHighlight.A > 0;
 
-            if (canvas.ShadowOpacity > 0 && (bg.A > 16 || (hasBgGrad && bgEnd.A > 16))) {
-                int sa = Math.Min(80, canvas.ShadowOpacity * 70 / 100);
+            int clampedShadowOpacity = Math.Max(0, Math.Min(100, canvas.ShadowOpacity));
+            if (clampedShadowOpacity > 0 && (bg.A > 16 || (hasBgGrad && bgEnd.A > 16))) {
+                int sa = Math.Min(80, clampedShadowOpacity * 70 / 100);
                 using (var sp = RoundRect(rect.X, rect.Y + 2f, rect.Width, rect.Height, radius))
                 using (var sb = new SolidBrush(Color.FromArgb(sa, 0, 0, 0))) {
                     g.FillPath(sb, sp);
@@ -501,9 +538,9 @@ namespace MyFinderSkinWidget {
                 }
             }
 
-            if (border.A > 0 && canvas.BorderWidth > 0f) {
+            if (border.A > 0 && SkinAnimationMath.IsFinite(canvas.BorderWidth) && canvas.BorderWidth > 0f) {
                 using (var p = RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
-                using (var pen = new Pen(border, canvas.BorderWidth)) {
+                using (var pen = new Pen(border, Math.Min(32f, canvas.BorderWidth))) {
                     g.DrawPath(pen, p);
                 }
             }
@@ -727,7 +764,7 @@ namespace MyFinderSkinWidget {
 
         static float MeasureTextWidth(Graphics g, string text, string fontFamily, float fontSize, bool bold) {
             if (String.IsNullOrEmpty(text)) return 0f;
-            float px = Math.Max(7f, fontSize);
+            float px = SanitizeFontSize(fontSize);
             if (g == null) return text.Length * px * 0.72f;
             string fam = String.IsNullOrWhiteSpace(fontFamily) ? "Segoe UI" : fontFamily;
             using (var font = new Font(fam, px, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
@@ -889,7 +926,8 @@ namespace MyFinderSkinWidget {
 
                     if (el.Segments > 1) {
                         int segCount = Math.Min(SkinSecurity.MaxBarSegments, el.Segments);
-                        float gap = Math.Min(el.SegmentGap, rect.Width / Math.Max(2, segCount * 2));
+                        float rawGap = SkinAnimationMath.IsFinite(el.SegmentGap) ? Math.Max(0f, el.SegmentGap) : 0f;
+                        float gap = Math.Min(rawGap, rect.Width / Math.Max(2, segCount * 2));
                         float segW = (rect.Width - gap * (segCount - 1)) / segCount;
                         if (segW < 1.5f) break;
                         int lit = ratio <= 0f ? 0 : Math.Max(1, (int)Math.Round(ratio * segCount));
@@ -999,8 +1037,12 @@ namespace MyFinderSkinWidget {
         }
 
         static void FillPathSolidOrGradient(Graphics g, GraphicsPath path, RectangleF bounds, Color startCol, Color? endCol, float angle) {
-            if (endCol.HasValue && endCol.Value != startCol && bounds.Width > 1.5f && bounds.Height > 1.5f) {
-                using (var lgb = new LinearGradientBrush(bounds, startCol, endCol.Value, angle)) {
+            if (endCol.HasValue && endCol.Value != startCol
+                && SkinAnimationMath.IsFinite(bounds.X) && SkinAnimationMath.IsFinite(bounds.Y)
+                && SkinAnimationMath.IsFinite(bounds.Width) && SkinAnimationMath.IsFinite(bounds.Height)
+                && bounds.Width > 1.5f && bounds.Height > 1.5f) {
+                float safeAngle = SkinAnimationMath.IsFinite(angle) ? angle : 0f;
+                using (var lgb = new LinearGradientBrush(bounds, startCol, endCol.Value, safeAngle)) {
                     g.FillPath(lgb, path);
                 }
             } else {
@@ -1229,11 +1271,15 @@ namespace MyFinderSkinWidget {
         }
 
         static void DrawContrastText(Graphics g, string text, RectangleF rect, string fontFamily, float fontSize, bool bold, Color fg, StringAlignment align, Color halo, float haloWidth) {
-            if (String.IsNullOrEmpty(text)) return;
+            if (g == null || String.IsNullOrEmpty(text)) return;
+            if (!SkinAnimationMath.IsFinite(rect.X) || !SkinAnimationMath.IsFinite(rect.Y)
+                || !SkinAnimationMath.IsFinite(rect.Width) || !SkinAnimationMath.IsFinite(rect.Height)
+                || rect.Width <= 0f || rect.Height <= 0f) return;
             string fam = String.IsNullOrWhiteSpace(fontFamily) ? "Segoe UI" : fontFamily;
-            using (var font = new Font(fam, Math.Max(7f, fontSize), bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+            float safeFontPx = SanitizeFontSize(fontSize);
+            using (var font = new Font(fam, safeFontPx, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
             using (var sf = new StringFormat { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
-                if (halo.A > 0 && haloWidth > 0.1f) {
+                if (halo.A > 0 && SkinAnimationMath.IsFinite(haloWidth) && haloWidth > 0.1f) {
                     float d = Math.Min(SkinSecurity.MaxHaloWidth, Math.Max(0.8f, haloWidth));
                     float[] ox = { -d, d, 0f, 0f, 0f };
                     float[] oy = { 0f, 0f, -d, d, d * 1.25f };
@@ -1251,12 +1297,14 @@ namespace MyFinderSkinWidget {
         }
 
         static void DrawVectorIcon(Graphics g, string kind, RectangleF r, Color color) {
+            if (g == null || !SkinAnimationMath.IsFinite(r.X) || !SkinAnimationMath.IsFinite(r.Y)
+                || !SkinAnimationMath.IsFinite(r.Width) || !SkinAnimationMath.IsFinite(r.Height)) return;
             float side = Math.Min(r.Width, r.Height);
-            if (side < 6f) return;
+            if (!(side >= 6f)) return;
             var state = g.Save();
-            g.TranslateTransform(r.X + (r.Width - side) / 2f, r.Y + (r.Height - side) / 2f);
-            g.ScaleTransform(side / 20f, side / 20f);
             try {
+                g.TranslateTransform(r.X + (r.Width - side) / 2f, r.Y + (r.Height - side) / 2f);
+                g.ScaleTransform(side / 20f, side / 20f);
                 using (var pen = new Pen(color, 1.55f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
                 using (var br = new SolidBrush(color)) {
                     if (kind == "mouse") {
@@ -1314,25 +1362,35 @@ namespace MyFinderSkinWidget {
         }
 
         static Color ScaleAlpha(Color c, float factor) {
-            int a = Math.Max(0, Math.Min(255, (int)Math.Round(c.A * factor)));
+            int a = Math.Max(0, Math.Min(255, (int)Math.Round(c.A * SkinAnimationMath.Clamp01(factor))));
             return Color.FromArgb(a, c.R, c.G, c.B);
         }
 
         internal static GraphicsPath RoundRect(float x, float y, float w, float h, float r) {
             var path = new GraphicsPath();
-            if (w <= 0f || h <= 0f) return path;
-            float rad = Math.Max(0f, Math.Min(r, Math.Min(w, h) / 2f));
-            if (rad <= 0.1f) {
-                path.AddRectangle(new RectangleF(x, y, w, h));
+            if (!SkinAnimationMath.IsFinite(x) || !SkinAnimationMath.IsFinite(y)
+                || !SkinAnimationMath.IsFinite(w) || !SkinAnimationMath.IsFinite(h)
+                || w <= 0f || h <= 0f) {
                 return path;
             }
-            float d = rad * 2f;
-            path.AddArc(x, y, d, d, 180f, 90f);
-            path.AddArc(x + w - d, y, d, d, 270f, 90f);
-            path.AddArc(x + w - d, y + h - d, d, d, 0f, 90f);
-            path.AddArc(x, y + h - d, d, d, 90f, 90f);
-            path.CloseFigure();
-            return path;
+            try {
+                float safeR = SkinAnimationMath.IsFinite(r) ? r : 0f;
+                float rad = Math.Max(0f, Math.Min(safeR, Math.Min(w, h) / 2f));
+                if (rad <= 0.1f) {
+                    path.AddRectangle(new RectangleF(x, y, w, h));
+                    return path;
+                }
+                float d = rad * 2f;
+                path.AddArc(x, y, d, d, 180f, 90f);
+                path.AddArc(x + w - d, y, d, d, 270f, 90f);
+                path.AddArc(x + w - d, y + h - d, d, d, 0f, 90f);
+                path.AddArc(x, y + h - d, d, d, 90f, 90f);
+                path.CloseFigure();
+                return path;
+            } catch {
+                path.Dispose();
+                throw;
+            }
         }
     }
 }
