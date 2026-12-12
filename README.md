@@ -4,16 +4,16 @@
 
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
-> **快速下载（当前最新正式版 `v1.4.2` · 开源免费无广告）**
-> - **GitHub 官方源**：[最新正式版 `v1.4.2`](https://github.com/wushuai0802/myfinder-device-battery/releases/latest) ｜ [全部版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)
+> **快速下载（当前最新正式版 `v1.4.3` · 开源免费无广告）**
+> - **GitHub 官方源**：[最新正式版 `v1.4.3`](https://github.com/wushuai0802/myfinder-device-battery/releases/latest) ｜ [全部版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)
 > - **国内高速网盘分流**（三大网盘目录均**仅保留最新版本**，打开即可直接下载，无需纠结选哪个）：
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 
-当前源码版本 **1.4.3-beta.9**（公开测试版；最新正式版仍为 **1.4.2**），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
+当前源码版本 **1.4.3**（最新正式版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
-最新测试版 `1.4.3-beta.9` 在 `1.4.3-beta.8` 基础上合入 **56 个双绿主干 PR**（内置读取器 **124 个**、声明式方案族 **50 个**、静态索引设备增至 **1,089 台**、双语词条 **318 条**、透明桌面皮肤 **15 套**，`0/0/0` 静态卫生零违规）：新增华硕 ROG Pelta 有线（`0B05:1B82`）、瓦尔基里 VK-87 / Loki（`05AC:024F`）、京造 JZ M5（`362D:D107`）、ATK RS8 Neo（`373B:1255`）、狼蛛 L9（`38A6:28FD`）、OnMicro `32C2:0066` 等外设 C 级支持与 HyperX 飓风 3 无线轮询防抖（#2675），登记前行者 X87 V2 / RK K99 / Rival 650 等实机验证，并落地全仓 UI/引擎/更新器安全加固、OneDrive 云占位符重解析点豁免与 `-5s` NTP 容差。各版本逐条变更与历史测试版详情见 [完整更新日志](CHANGELOG.md)。
+最新正式版 `1.4.3` 完整合卷 `1.4.3-beta.1`–`beta.9` 及发版前夕 UI/引擎安全加固与外设修复（内置读取器 **124 个**、声明式方案族 **50 个**、静态索引设备增至 **1,092 台**、双语词条 **318 条**、透明桌面皮肤 **15 套**，全仓保持 `0/0/0` 静态卫生零违规）：新增华硕 ROG Gladius IV Ace OMNI（`0B05:1DBF`）、WLmouse Beast X 4K 有线（`36A7:A888`）、雷蛇 Nari Essential（`1532:051E`）等 C 级支持，修复 HyperX Cloud III 显式离线、MpandaMouse Ultra 4K 充电判定、雷柏被动防虚报、罗技 GPW4 板载只读 DPI 与狼蛛有线误报，新增**无电池设备隐藏与恢复**，并完成 AirPods BLE / Phone Link、悬浮卡内联 DPI 切换、双连接合并、任务栏左置与自动隐藏适配、发行包瘦身约 40%、OneDrive 云占位符豁免与三网盘直连分发体系。各版本逐条变更见 [完整更新日志](CHANGELOG.md)。
 
 ---
 
@@ -21,11 +21,11 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 | 维度 | 能力概览 |
 | --- | --- |
-| **开箱即用设备覆盖** | 内置 **124 个读取器** 与 **50 个声明式方案族**（静态索引 **1,089 台**设备），叠加 AirPods BLE 原生 WinRT 三电量、Windows Phone Link 手机电量、蓝牙系统属性、XInput 手柄与标准 HID 电量字段；插入接收器或蓝牙配对即可识别，不虚报百分比。 |
+| **开箱即用设备覆盖** | 内置 **124 个读取器** 与 **50 个声明式方案族**（静态索引 **1,092 台**设备），叠加 AirPods BLE 原生 WinRT 三电量、Windows Phone Link 手机电量、蓝牙系统属性、XInput 手柄与标准 HID 电量字段；插入接收器或蓝牙配对即可识别，不虚报百分比。 |
 | **安全只读防火墙（`P0-3`）** | `GuardedHidDevice` 运行时写防火墙 + 精确 VID/PID 与物理父设备隔离 + 运行时报告长度逐项证明；被动设备零写入，绝不发送配对、改键、灯效或固件指令。 |
 | **多形态桌面呈现** | 环形 / 电量条 / 网格 3 种主面板布局（浅/深双色、4 套配色、Per-Monitor V2 高 DPI）；最多 4 个托盘分组图标；1–6 台任务栏左/右/顶/底电量浮层；透明桌面小组件与 `MyFinderSkinWidget.exe`（15 套内置皮肤）。 |
 | **快捷音频与混音台** | 共用系统音量滑块、扬声器/耳机一键切换、麦克风静音、全局热键与 Per-App 应用级音量混音器，支持自定义绑定物理音频端点。 |
-| **免账号反馈与签名网盘更新** | 程序内加密提交反馈并在「我的反馈」追踪回复（无需 GitHub 账号，双线故障转移 + 自动去 EXIF 截图）；更新检查拉取离线 RSA-2048 防回滚签名的 Manifest v2 清单并直达夸克 / 百度 / UC 三网盘完整文件夹。 |
+| **免账号反馈与签名网盘更新** | 程序内加密提交反馈并在「我的反馈」追踪回复（无需 GitHub 账号，双线故障转移 + 自动去 EXIF 截图）；更新检查拉取离线 RSA-3072 防回滚签名的 Manifest v2 清单并直达夸克 / 百度 / UC 三网盘完整文件夹。 |
 
 ---
 
@@ -33,7 +33,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 官方发布**：[最新正式版 `v1.4.2`](https://github.com/wushuai0802/myfinder-device-battery/releases/latest) ｜ [全部版本与测试版 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)
+- **GitHub 官方发布**：[最新正式版 `v1.4.3`](https://github.com/wushuai0802/myfinder-device-battery/releases/latest) ｜ [全部版本与测试版 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)
 - **国内网盘分流镜像**（**仅保留最新版本**，直接下载整个完整文件夹即可，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
@@ -102,7 +102,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Uninstall-Star
 - **读取与写保护原则**：未知或休眠设备显示 `--` 或保留带原确认时间的历史缓存（90 秒新鲜度窗口，7 天重启缓存），不编造百分比、不用缓存声明设备在线。所有读取操作受 `GuardedHidDevice` 运行时写防火墙保护；DPI 仅面向明确支持且核对物理目标的鼠标开放易失性切换，不改写板载配置或固件。
 - **桌面插件与托盘避让**：支持最多 4 个托盘分组图标（「数字」「设备图标」「设备+数字」样式）、左/右/顶/底任务栏电量浮层、零锁死鼠标穿透桌面小组件（`Ctrl+左Alt` 临时解锁），以及顶部任务栏 / MyDockFinder 顶栏托盘右键菜单自动下移避让。
 - **音频与反馈隐私**：程序不读取账号、浏览器或密码管理器数据，不开启公网监听或额外常驻服务；仅在用户主动提交反馈时向反馈中转服务发送所填内容与脱敏诊断（无个人路径、序列号或设备别名）。
-- **软件更新验签链**：支持 `ETag / If-None-Match` 304 零配额检查及 `api.github.com` 限流时自动回退至 `github.com` 发布流；正式版仅提示正式版，测试版可接收 `-beta.N`；应用内下载强制执行内置 RSA-2048 公钥签名校验、`release.json` / `package-manifest.json` 完整性校验及事务回滚；GitHub 不可达时在更新窗口和控制中心直接提供 UC / 夸克 / 百度网盘下载入口。
+- **软件更新验签链**：支持 `ETag / If-None-Match` 304 零配额检查及 `api.github.com` 限流时自动回退至 `github.com` 发布流；正式版仅提示正式版，测试版可接收 `-beta.N`；应用内下载强制执行内置 RSA-3072 公钥签名校验、`release.json` / `package-manifest.json` 完整性校验及事务回滚；GitHub 不可达时在更新窗口和控制中心直接提供 UC / 夸克 / 百度网盘下载入口。
 
 ---
 
