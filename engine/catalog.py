@@ -2,13 +2,48 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import sys
+import tempfile
 
 START = "<!-- BEGIN GENERATED COMPATIBILITY CATALOG -->"
 END = "<!-- END GENERATED COMPATIBILITY CATALOG -->"
+MAX_CATALOG_BYTES = 2 * 1024 * 1024
+MAX_DOCS_BYTES = 4 * 1024 * 1024
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    return bool(is_junction and is_junction())
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value):
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _read_bounded_text(path: Path, limit: int) -> str:
+    if _is_link_or_junction(path):
+        raise ValueError(f"linked path is not allowed: {path.name}")
+    with path.open("rb") as stream:
+        raw = stream.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError(f"file exceeds size limit: {path.name}")
+    return raw.decode("utf-8")
 
 
 def docs_path():
@@ -17,8 +52,9 @@ def docs_path():
 
 @lru_cache(maxsize=1)
 def load_catalog():
-    data = json.loads(Path(__file__).with_name("compatibility.json").read_text(encoding="utf-8"))
-    if data.get("schema") != 1:
+    text = _read_bounded_text(Path(__file__).with_name("compatibility.json"), MAX_CATALOG_BYTES)
+    data = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+    if type(data) is not dict or type(data.get("schema")) is not int or data.get("schema") != 1:
         raise ValueError("unsupported compatibility schema")
     return data
 
@@ -47,11 +83,12 @@ def validate_catalog():
     if any(entry.get("compatible") for entry in data["observedUnsupported"]):
         raise ValueError("observed-only device incorrectly declared compatible")
     target = docs_path()
+    if _is_link_or_junction(target):
+        raise ValueError("linked compatibility documentation is not allowed")
     if target.is_file():
-        with target.open("r", encoding="utf-8", newline="") as stream:
-            text = stream.read()
-        if START in text:
-            if text.count(START) != 1 or text.count(END) != 1:
+        text = _read_bounded_text(target, MAX_DOCS_BYTES)
+        if START in text or END in text:
+            if text.count(START) != 1 or text.count(END) != 1 or text.index(END) < text.index(START):
                 raise ValueError("invalid generated compatibility markers")
             section = text[text.index(START):text.index(END) + len(END)].replace("\r\n", "\n")
             if section != markdown():
@@ -83,8 +120,9 @@ def markdown():
 def sync_docs():
     """Mechanical generation limited to our marked section; retain manual text."""
     target = docs_path()
-    with target.open("r", encoding="utf-8", newline="") as stream:
-        text = stream.read()
+    if _is_link_or_junction(target):
+        raise ValueError("linked compatibility documentation is not allowed")
+    text = _read_bounded_text(target, MAX_DOCS_BYTES)
     newline = "\r\n" if "\r\n" in text else "\n"
     generated = markdown().replace("\n", newline)
     if START in text or END in text:
@@ -93,8 +131,27 @@ def sync_docs():
         text = text[:text.index(START)] + generated + text[text.index(END) + len(END):]
     else:
         text += ("" if text.endswith(newline) else newline) + newline + generated + newline
-    with target.open("w", encoding="utf-8", newline="") as stream:
-        stream.write(text)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=target.parent,
+            prefix=".compatibility.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            tmp_path = Path(stream.name)
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def main():
