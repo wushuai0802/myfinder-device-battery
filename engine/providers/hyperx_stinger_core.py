@@ -52,7 +52,7 @@ POLL_WAIT_S = 0.02
 CLOUD_CORE_WAIT_S = 0.015
 CLOUD_CORE_MAX_READS = 4
 HP_MAX_READS = 10
-KINGSTON_MAX_READS = 1
+KINGSTON_MAX_READS = 6
 
 MIN_VALID_MV = 2500
 MAX_VALID_MV = 5000
@@ -275,7 +275,9 @@ class HyperXStingerCoreProvider(Provider):
             raw = dev.get_feature_report(REPORT_ID, feat_len)
             if not _valid_bytes(raw, feat_len):
                 continue
-            if is_hp and is_stale_hp_connection_reply(raw, feat_len):
+            # Skip echoed requests and stale `FF 01 00` frames rejected by parse_connection_reply()
+            # on both HP and Kingston firmware revisions within the read budget.
+            if bytes(raw[:len(CONNECTION_PREFIX)]) == CONNECTION_PREFIX or is_stale_hp_connection_reply(raw, feat_len):
                 continue
             conn_raw = raw
             break

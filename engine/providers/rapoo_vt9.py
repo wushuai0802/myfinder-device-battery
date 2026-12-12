@@ -1,15 +1,17 @@
 """Grade-C Rapoo VT9 PRO read-only status (Feature 0x2A) and passive 0xBB input.
 
 Evidence: OpenMouse 93c4cc601d448ea481eb59d7b785eec75ae16ec2 (docs/rapoo-vt9-pro-testing.md,
-src/rapoo/index.ts for 24AE:1205 receiver & 24AE:4405 cable), user diagnostics for
-24AE:1221 (Rapoo VT9 PRO Dual 8K exposing FF0B:0104 + FF00:000E), and #1172 live capture
-for 24AE:1601 (Rapoo VT9 PRO, FF00:0002 passive Input 0xBB 7B, corroborated with Rapoo HUB
-_F parser). Pending maintainer hardware verification.
+src/rapoo/index.ts for 24AE:4405 cable), user diagnostics for
+24AE:1221 (Rapoo VT9 PRO Dual 8K exposing FF0B:0104 + FF00:000E), #1172 live capture
+for 24AE:1601, #2809 live hardware report for 24AE:1205 (Feature 0x2A overstated +43% vs
+official while exposing FF00:0002 Input 0xBB=7B and no FF00:000E 0xBB), and
+ferloom/Wireless-Device-Battery-Monitor src/drivers/rapoo.rs@66bdecaa (mapping
+24AE:1205 & 24AE:1211 to passive 7B FF00:0002 0xBB B0 .. LL).
 
 Strictly read-only / zero writes: never calls write(), send_feature_report(), or 0xBA.
-- Primary channel (24AE:1221/1205/4405): FF0B:0104 GET_FEATURE report 0x2A (ID 42), proven >= 10 bytes.
-- Fallback channel (24AE:1221/1205/4405): FF00:000E passive Input report 0xBB (ID 187), proven >= 7 bytes.
-- Passive-only channel (24AE:1200/1214/1244/1601/1851/185A): unique Input 0xBB-proven
+- Primary channel (24AE:1221/4405): FF0B:0104 GET_FEATURE report 0x2A (ID 42), proven >= 10 bytes.
+- Fallback channel (24AE:1221/4405): FF00:000E passive Input report 0xBB (ID 187), proven >= 7 bytes.
+- Passive-only channel (24AE:1200/1205/1211/1214/1244/1601/1851/185A): unique Input 0xBB-proven
   FF00:0002 collection (>= 7 bytes; sibling FF00:0002 0xBC / FF00:000E / FF0B:0104 are never
   opened); fails closed if any FF00:0002 sibling lacks proven input_report_sizes.
 Unverified older VT9 PIDs (e.g. 24AE:1849) remain strictly excluded.
@@ -40,6 +42,7 @@ VID = 0x24AE
 PIDS = {
     0x1200: "Rapoo VT9 Air",
     0x1205: "Rapoo VT9 PRO",
+    0x1211: "Rapoo VT9 PRO",
     0x1214: "Rapoo Wireless Mouse",
     0x1221: "Rapoo VT9 PRO Dual 8K",
     0x1244: "Rapoo Wireless Mouse",
@@ -55,6 +58,8 @@ MIN_FEATURE_LEN = 10
 INPUT_COLLECTION = (0xFF00, 0x000E)
 PASSIVE_ONLY_COLLECTIONS = {
     0x1200: (0xFF00, 0x0002),
+    0x1205: (0xFF00, 0x0002),
+    0x1211: (0xFF00, 0x0002),
     0x1214: (0xFF00, 0x0002),
     0x1244: (0xFF00, 0x0002),
     0x1601: (0xFF00, 0x0002),

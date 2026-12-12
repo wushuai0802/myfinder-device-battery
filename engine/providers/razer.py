@@ -43,7 +43,8 @@ WIRELESS_WORDS = ("hyperspeed", "wireless", "receiver", "dongle", "dock",
 
 def maybe_wireless(pid: int, name: str) -> bool:
     n = name.lower()
-    return pid in KNOWN or pid in blackshark.PA_PIDS or any(w in n for w in WIRELESS_WORDS)
+    return (pid in KNOWN or pid in blackshark.PA_PIDS or pid in blackshark2020.PIDS
+            or any(w in n for w in WIRELESS_WORDS))
 
 STATUS_OK = 0x02
 STATUS_BUSY = 0x01
@@ -607,10 +608,13 @@ class RazerProvider(Provider):
         for (pid, serial), ifaces in groups.items():
             pack_entry = self._pack_entries.get(pid)
             name, pref_tid = self._known.get(pid, (None, None))
+            if not name and not pack_entry:
+                name = blackshark2020.PIDS.get(pid)
             if not name:
                 name = (ifaces[0].get("product_string") or f"Razer {pid:04x}").strip()
             key = f"razer:{pid:04x}:{serial}"
-            kind = pack_entry.kind if pack_entry else "keyboard" if pid in KEYBOARD_INTERFACE else ""
+            kind = (pack_entry.kind if pack_entry else "keyboard" if pid in KEYBOARD_INTERFACE
+                    else "headset" if pid in blackshark2020.PIDS else "")
             diag_from = len(self._diag)
             self._diag.append(f"[Razer] {name} pid={pid:04x}, interfaces: {len(ifaces)}")
             if pid == blackshark2020.CABLE_PID:
@@ -631,14 +635,14 @@ class RazerProvider(Provider):
                 self._diag.append("  skipped: read by families BlackShark V3 reader")
                 continue
             is_headset = (pack_entry.kind == "headset" if pack_entry
-                          else pid in blackshark.PA_PIDS or "blackshark" in name.lower())
+                          else pid in blackshark.PA_PIDS or pid in blackshark2020.PIDS or "blackshark" in name.lower())
             self._read_errors = set()
             self._dpi_result = None
             if pack_entry:
                 # Pack metadata cannot activate PA remote mode or another TID.
                 st = self._poll_group((pid, serial), ifaces, pref_tid, profile_only=True)
-            elif pid == blackshark2020.PID:
-                # Deliberately no generic/PA fallback: the 0528 hardware rejects
+            elif pid in blackshark2020.PIDS:
+                # Deliberately no generic/PA fallback: 0528/051E hardware rejects
                 # their reads/writes. A missing fresh feature reply means no reading.
                 st = self._poll_2020(ifaces)
             elif pid in blackshark.PA_PIDS:
@@ -683,19 +687,20 @@ class RazerProvider(Provider):
                 if level is not None:
                     self._last[key] = (level, bool(charging), time.time())
                 approx = ""
-                if pid == blackshark2020.PID and level is None:
+                if pid in blackshark2020.PIDS and level is None:
                     approx = "battery level unknown"
                     if charging:
                         approx += ", charging"
-                if pid == blackshark2020.PID and charging is None:
+                if pid in blackshark2020.PIDS and charging is None:
                     approx = (approx or f"{level}%") + ", charging state unknown"
                 dpi = dpi_target = None
                 res = self._dpi_result
                 if (res is not None and not is_headset and not pack_entry
                         and any(d["path"] == res[0] for d in ifaces)):
                     dpi, dpi_target = res[1], res[2]
+                extra = {"verification_level": "C"} if pid in blackshark2020.NARI_PIDS else {}
                 out.append(DeviceStatus(key, name, level, bool(charging), True, "razer",
-                                        approx=approx, kind=kind, dpi=dpi, dpi_target=dpi_target))
+                                        approx=approx, kind=kind, dpi=dpi, dpi_target=dpi_target, **extra))
         return [replace(status, model_source="pack", pack_version=self.device_pack.version,
                         verification_level=entry.level, model_reference=entry.source,
                         dpi=None, dpi_target=None)

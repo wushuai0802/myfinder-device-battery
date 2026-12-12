@@ -1083,8 +1083,8 @@ def discover(paths, excluded=(), *, full=False):
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))
                 caps_complete = bool(info["input_report_sizes"])
-            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1205, 0x1221, 0x4405):
-                # Rapoo VT9 PRO read-only status (Feature 0x2A on FF0B:0104)
+            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1221, 0x4405):
+                # Rapoo VT9 PRO Dual 8K / wired read-only status (Feature 0x2A on FF0B:0104)
                 # and passive fallback (Input 0xBB on FF00:000E); zero writes.
                 if (caps.page, caps.usage) == (0xFF0B, 0x0104):
                     from battery_hid import byte_report_sizes
@@ -1097,8 +1097,8 @@ def discover(paths, excluded=(), *, full=False):
                     info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                     _descriptor_fallback(info, caps, ("input",))
                     caps_complete = bool(info["input_report_sizes"] and "187" in info["input_report_sizes"])
-            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1200, 0x1214, 0x1244, 0x1601, 0x1851, 0x185A) and (caps.page, caps.usage) == (0xFF00, 0x0002):
-                # VT9/VT9S/VT3 passive-only 2.4G receivers (#1172/#2113/#2117/#2477): prove FF00:0002 BB vs BC
+            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1200, 0x1205, 0x1211, 0x1214, 0x1244, 0x1601, 0x1851, 0x185A) and (caps.page, caps.usage) == (0xFF00, 0x0002):
+                # VT9/VT9S/VT3 passive-only 2.4G receivers (#1172/#2113/#2117/#2477/#2809): prove FF00:0002 BB vs BC
                 # collections so only the unique Input 0xBB collection opens (never Feature 0x2A).
                 from battery_hid import byte_report_sizes
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
@@ -1254,6 +1254,25 @@ def discover(paths, excluded=(), *, full=False):
                                 feature_report_sizes=byte_report_sizes(hid, data, caps, 2))
                     _descriptor_fallback(info, caps, ("feature",))
                     caps_complete = info["feature_report_sizes"] is not None
+            if (caps_complete and attrs.vendor == 0x1532 and attrs.product in (0x051E, 0x0528)
+                    and (caps.page, caps.usage) == (0xFF00, 0x0001)):
+                # Razer BlackShark V2 Pro (2020) / Nari Essential (#2767): prove Feature 0xFF/64B.
+                info["feature_report_length"] = caps.feature
+                if caps.feature == 64:
+                    from battery_hid import byte_report_sizes
+                    sizes = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                    if sizes is not None and sizes.get("255") != 64:
+                        sizes = None
+                    info["feature_report_sizes"] = sizes
+                    _descriptor_fallback(info, caps, ("feature",))
+                    caps_complete = bool(
+                        isinstance(info.get("feature_report_sizes"), dict)
+                        and info["feature_report_sizes"].get("255") == 64
+                    )
+                else:
+                    info["feature_report_sizes"] = None
+                    info["feature_report_proof"] = "failed"
+                    caps_complete = False
             if (caps_complete and attrs.vendor == 0x1532 and attrs.product in (0x00E5, 0x00E6)
                     and (info["interface_number"], caps.page, caps.usage) == (3, 0x000C, 1)):
                 from battery_hid import byte_report_sizes

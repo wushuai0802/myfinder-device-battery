@@ -44,6 +44,14 @@ from .base import hexdump
 
 PID = 0x0528
 CABLE_PID = 0x052E
+NARI_ESSENTIAL_PID = 0x051E
+NARI_PIDS = {
+    NARI_ESSENTIAL_PID: "Razer Nari Essential",
+}
+PIDS = {
+    PID: "Razer BlackShark V2 Pro (2020)",
+    **NARI_PIDS,
+}
 REPORT_ID = 0xFF
 REPORT_LEN = 64
 REQUEST = bytes.fromhex("ff 0a 00 fd 04 12 f1 02 05").ljust(REPORT_LEN, b"\x00")
@@ -53,8 +61,36 @@ REPLY_PREFIX = bytes.fromhex("ff 0f 05 fe 12 04 1f 08 05")
 NO_REPLY_PREFIX = bytes.fromhex("ff 01 00 fe 12 04 1f 08 05")
 
 
+_TOPOLOGY_KEYS = (
+    "feature_report_length",
+    "feature_report_sizes",
+    "feature_report_proof",
+    "input_report_length",
+    "output_report_length",
+)
+
+
 def is_candidate(info: dict) -> bool:
-    return info.get("usage_page") == 0xFF00 and info.get("usage") == 0x01
+    if info.get("usage_page") != 0xFF00 or info.get("usage") != 0x01:
+        return False
+    vid = info.get("vendor_id")
+    if vid is not None and vid != 0x1532:
+        return False
+    pid = info.get("product_id")
+    if pid is not None and pid not in PIDS:
+        return False
+    require_proof = pid in NARI_PIDS or any(k in info for k in _TOPOLOGY_KEYS)
+    feat_len = info.get("feature_report_length")
+    if feat_len is not None and feat_len != REPORT_LEN:
+        return False
+    feat_sizes = info.get("feature_report_sizes")
+    if require_proof:
+        return (
+            feat_len == REPORT_LEN
+            and isinstance(feat_sizes, dict)
+            and feat_sizes.get(str(REPORT_ID)) == REPORT_LEN
+        )
+    return True
 
 
 def parse_reply(data) -> Optional[Tuple[int, int, int]]:

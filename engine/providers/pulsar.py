@@ -292,6 +292,7 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xD017: "HECATE G5M Ultra",  # #1894-#1897; strict FF02/report-8 17B; C / 待实机验证
     },
     0x373B: {
+        0x101A: "ATK 1K 接收器",  # #2821 ATK official 1K dongle ("ATK Mouse 1K Dongle"), CompX FF02/FF04/DPI verified; C
         0x1085: "ATK VXE R1 SE+ (2.4 GHz)",
         0x11D9: "ATK 烈空 F1 V2 / 魂 Ghost",  # #2112/#2228 Wireless mouse 8k dongle-L, FF02/report-8 17B; live 95% confirmed
     },

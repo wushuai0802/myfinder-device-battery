@@ -407,11 +407,12 @@ class Triage20261211Wave1Tests(unittest.TestCase):
         self.assertEqual((out_a[0].level, out_a[0].online, out_a[0].cached, out_a[0].connection_known),
                          (75, True, False, True))
 
-        # Subtest B: 1 transient no_reply keeps cached online once, 2nd consecutive goes offline
+        # Subtest B: TRANSIENT_MISS_GRACE=2 keeps cached online across 2 consecutive no_reply polls, 3rd goes offline
         bus_b = _StatefulHyperXBus([
             lambda pkt: [bat_75] if pkt[1] == HC3.CMD_BATTERY else [chg_0],
-            lambda _pkt: [],  # poll 2: retry happens and also gets no_reply -> 1-poll grace
-            lambda _pkt: [],  # poll 3: grace exhausted -> offline
+            lambda _pkt: [],  # poll 2: retry happens and also gets no_reply -> grace 1/2
+            lambda _pkt: [],  # poll 3: grace 2/2
+            lambda _pkt: [],  # poll 4: grace exhausted -> offline
         ])
         prov_b = HC3.HyperXCloud3Provider()
         with patch.object(HC3.hid, "device", bus_b.device_class()), \
@@ -423,12 +424,15 @@ class Triage20261211Wave1Tests(unittest.TestCase):
             p2 = prov_b.poll()
             bus_b.next_poll()
             p3 = prov_b.poll()
+            bus_b.next_poll()
+            p4 = prov_b.poll()
         self.assertEqual((p1[0].level, p1[0].cached, p1[0].online, p1[0].connection_known), (75, False, True, True))
         self.assertEqual((p2[0].level, p2[0].cached, p2[0].online, p2[0].connection_known), (75, True, True, False))
-        self.assertEqual(p3, [])
+        self.assertEqual((p3[0].level, p3[0].cached, p3[0].online, p3[0].connection_known), (75, True, True, False))
+        self.assertEqual(p4, [])
         self.assertEqual(len([w for idx, w in bus_b.writes if idx == 1 and w[1] == HC3.CMD_BATTERY]), 2)
 
-        # Subtest C: explicit offline (66 89 00 00) emits explicit disconnected immediately with 0 retries / 0 grace
+        # Subtest C: explicit offline (66 89 00 00) from online state performs 1 read-only confirmation query (=2 writes) and emits explicit disconnected with 0 grace
         bus_c = _StatefulHyperXBus([
             lambda pkt: [bat_75] if pkt[1] == HC3.CMD_BATTERY else [chg_0],
             lambda pkt: [bat_00] if pkt[1] == HC3.CMD_BATTERY else [],
@@ -444,7 +448,7 @@ class Triage20261211Wave1Tests(unittest.TestCase):
         self.assertEqual(len(off_c), 1)
         self.assertEqual((off_c[0].key, off_c[0].level, off_c[0].online, off_c[0].connection_known, off_c[0].charging_known),
                          ("hyperx:05b7", None, False, True, False))
-        self.assertEqual(len([w for idx, w in bus_c.writes if idx == 1 and w[1] == HC3.CMD_BATTERY]), 1)
+        self.assertEqual(len([w for idx, w in bus_c.writes if idx == 1 and w[1] == HC3.CMD_BATTERY]), 2)
 
         # Subtest D: unplugging clears cache so replug without reply does not hold old cached online
         bus_d = _StatefulHyperXBus([

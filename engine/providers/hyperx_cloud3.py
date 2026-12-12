@@ -65,7 +65,7 @@ READ_ATTEMPTS = 16
 MAX_EMPTY_READS = 4
 DRAIN_MAX_READS = 16
 BATTERY_RETRY_ATTEMPTS = 2
-TRANSIENT_MISS_GRACE = 1
+TRANSIENT_MISS_GRACE = 2
 _MISS_SEVERITY = {
     "no_reply": 0,
     "open_failed": 1,
@@ -237,6 +237,8 @@ class HyperXCloud3Provider(Provider):
                 return None, "write_failed"
             time.sleep(WRITE_PAUSE)
             empty_reads = 0
+            saw_explicit_offline = None
+            saw_invalid_reply = None
             for _ in range(READ_ATTEMPTS):
                 r = list(dev.read(READ_LEN, READ_TIMEOUT_MS) or [])
                 if not r:
@@ -246,10 +248,22 @@ class HyperXCloud3Provider(Provider):
                     continue
                 if r[0] == REPORT_ID and len(r) > 1 and r[1] in expected:
                     self._diag.append(f"  cmd {cmd:02x} reply: {hexdump(r, 8)}")
-                    if cmd == CMD_BATTERY and len(r) > 3 and r[2] == 0 and r[3] == 0:
-                        return r, "explicit_offline"
+                    if cmd == CMD_BATTERY:
+                        if len(r) > 3 and r[2] == 0 and r[3] == 0:
+                            # Dongles may echo `66 89 00 00` before the RF battery frame arrives;
+                            # keep reading this window before treating it as powered off.
+                            saw_explicit_offline = r
+                            continue
+                        if parse_battery(r) is None:
+                            # Keep reading the window in case a valid RF frame follows a bad echo.
+                            saw_invalid_reply = r
+                            continue
                     return r, "ok"
                 self._diag.append(f"  cmd {cmd:02x} ignored: {hexdump(r, 8)}")
+            if saw_explicit_offline is not None:
+                return saw_explicit_offline, "explicit_offline"
+            if saw_invalid_reply is not None:
+                return saw_invalid_reply, "invalid_reply"
             self._diag.append(f"  cmd {cmd:02x}: no reply carrying "
                               f"{'/'.join(f'{e:02x}' for e in expected)}")
             return None, "no_reply"
@@ -298,12 +312,25 @@ class HyperXCloud3Provider(Provider):
                               f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
             raw_battery = None
             outcome = "no_reply"
+            seen_explicit_offline = None
+            was_online = (canon, cid) in self._last
             for attempt in range(BATTERY_RETRY_ATTEMPTS):
                 raw_battery, outcome = self._query_ex(
                     d["path"], CMD_BATTERY, (CMD_BATTERY, RESP_BATTERY)
                 )
-                if outcome != "no_reply" or attempt + 1 >= BATTERY_RETRY_ATTEMPTS:
+                if outcome == "ok":
+                    seen_explicit_offline = None
                     break
+                if outcome == "explicit_offline":
+                    seen_explicit_offline = raw_battery
+                # Re-verify an online -> explicit_offline transition once in case a sleepy
+                # receiver echoed `66 89 00 00` on the first request without waking RF yet.
+                should_retry = outcome == "no_reply" or (outcome == "explicit_offline" and was_online)
+                if not should_retry or attempt + 1 >= BATTERY_RETRY_ATTEMPTS:
+                    break
+            if outcome in ("no_reply", "invalid_reply") and seen_explicit_offline is not None:
+                # Never overwrite verified explicit_offline evidence with a silent/invalid retry miss.
+                raw_battery, outcome = seen_explicit_offline, "explicit_offline"
             level = parse_battery(raw_battery)
             if level is None:
                 final_outcome = outcome if outcome != "ok" else "invalid_reply"
