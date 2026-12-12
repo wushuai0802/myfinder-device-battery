@@ -55,9 +55,13 @@ PIDS = {
     0x201C: "VGN V98Pro V4 TIMI",
 }
 # ATK HUB 3.2.34 (bykb-keyboard-controller / bykb-advanced-keys.util,
-# productId 4693 = 0x1255): ATK RS8 Neo uses the same FF60:0061 vendor-bytech
-# 0x87/0x66 Wireless8K framing wrapped in 20-byte HID reports (rid + 19B body).
+# productIds 4674=0x1242, 4676=0x1244, 4683=0x124B, 4693=0x1255):
+# ATK A87/A98/V75X Ultra & RS8 Neo share the FF60:0061 vendor-bytech 0x87/0x66
+# Wireless8K framing wrapped in 20-byte HID reports (rid + 19B body).
 ATK_PIDS = {
+    (0x373B, 0x1242): "ATK A87 Ultra",
+    (0x373B, 0x1244): "ATK A98 Ultra",
+    (0x373B, 0x124B): "ATK V75X Ultra",
     (0x373B, 0x1255): "ATK RS8 Neo",
 }
 W8K_20B_REPORT_BYTES = 20

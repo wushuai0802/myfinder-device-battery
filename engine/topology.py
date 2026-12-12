@@ -352,7 +352,7 @@ def _read_report_descriptor(path):
     return raw, reason
 
 
-def _descriptor_fallback(info, caps, directions):
+def _descriptor_fallback(info, caps, directions, *, ignore_zero_caps_feature=False):
     """Called only inside explicit provider identity/usage gates."""
     # Diagnostic metadata only: do not turn declarations into I/O permission.
     info["declared_report_sizes"] = {
@@ -375,11 +375,12 @@ def _descriptor_fallback(info, caps, directions):
             if collection is not None:
                 # Retain exactly this collection even if caps disagree below.
                 info["declared_report_sizes"] = collection
+            max_checks = [("input", caps.input), ("output", caps.output)]
+            if not (ignore_zero_caps_feature and caps.feature == 0 and "feature" not in directions):
+                max_checks.append(("feature", caps.feature))
             if collection is None:
                 reason = "collection not found"
-            elif any(max(collection[d].values(), default=0) != maximum
-                     for d, maximum in (("input", caps.input), ("output", caps.output),
-                                        ("feature", caps.feature))):
+            elif any(max(collection[d].values(), default=0) != maximum for d, maximum in max_checks):
                 reason = "collection maximum mismatch"
             elif any(info[d + "_report_sizes"] != collection[d]
                      for d in directions if d not in missing):
@@ -1084,8 +1085,8 @@ def discover(paths, excluded=(), *, full=False):
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))
                 caps_complete = bool(info["input_report_sizes"])
-            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1221, 0x4405):
-                # Rapoo VT9 PRO Dual 8K / wired read-only status (Feature 0x2A on FF0B:0104)
+            if caps_complete and attrs.vendor == 0x24AE and attrs.product == 0x1221:
+                # Rapoo VT9 PRO Dual 8K read-only status (Feature 0x2A on FF0B:0104)
                 # and passive fallback (Input 0xBB on FF00:000E); zero writes.
                 if (caps.page, caps.usage) == (0xFF0B, 0x0104):
                     from battery_hid import byte_report_sizes
@@ -1098,8 +1099,8 @@ def discover(paths, excluded=(), *, full=False):
                     info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                     _descriptor_fallback(info, caps, ("input",))
                     caps_complete = bool(info["input_report_sizes"] and "187" in info["input_report_sizes"])
-            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1200, 0x1205, 0x1211, 0x1214, 0x1244, 0x1601, 0x1851, 0x185A) and (caps.page, caps.usage) == (0xFF00, 0x0002):
-                # VT9/VT9S/VT3 passive-only 2.4G receivers (#1172/#2113/#2117/#2477/#2809): prove FF00:0002 BB vs BC
+            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1200, 0x1205, 0x1211, 0x1214, 0x1244, 0x1601, 0x1851, 0x185A, 0x4405) and (caps.page, caps.usage) == (0xFF00, 0x0002):
+                # VT9/VT9S/VT3 passive-only receivers & wired 4405 (#1172/#2113/#2117/#2477/#2809/#2853): prove FF00:0002 BB vs BC
                 # collections so only the unique Input 0xBB collection opens (never Feature 0x2A).
                 from battery_hid import byte_report_sizes
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
@@ -1180,19 +1181,33 @@ def discover(paths, excluded=(), *, full=False):
                          or info.get("product_string") == "2.4G 8K HS Receiver")):
                 # FA6x is receive-only: prove Input 03 (or unnumbered 0/5 for FA60/FA2A/SC680 8K).
                 from battery_hid import byte_report_sizes
+                is_fa65_8k_hs = (
+                    (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x1D57, 0xFA65, 0x000A, 0x0000)
+                    and info.get("product_string") == "2.4G 8K HS Receiver"
+                    and caps.input == 5 and caps.output == 0 and caps.feature == 0
+                )
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0)
                 if info["input_report_sizes"] is None:
-                    _descriptor_fallback(info, caps, ("input",))
+                    _descriptor_fallback(info, caps, ("input",), ignore_zero_caps_feature=is_fa65_8k_hs)
                 else:
                     info["input_report_proof"] = "caps"
                 is_fa2a = (attrs.vendor, attrs.product, caps.page, caps.usage) == (
                     0x1D57, 0xFA2A, 0x000A, 0x0000)
+                is_fa65_8k_hs_named = (
+                    (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x1D57, 0xFA65, 0x000A, 0x0000)
+                    and info.get("product_string") == "2.4G 8K HS Receiver"
+                )
                 is_fa65_000a_unnumbered = (
                     (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x1D57, 0xFA65, 0x000A, 0x0000)
-                    and (info.get("product_string") == "2.4G 8K HS Receiver"
+                    and (is_fa65_8k_hs_named
                          or (attrs.release == 0x0016 and info.get("product_string") == "Inphic IN10")
                          or (attrs.release == 0x0116 and info.get("product_string") in (
                              "Inphic KP 8K", "Inphic 2.4G 8K Receiver")))
+                )
+                unnumbered_proof_ok = (
+                    info.get("input_report_proof") in ("caps", "descriptor")
+                    if is_fa65_8k_hs_named
+                    else info.get("input_report_proof") == "descriptor"
                 )
                 caps_complete = bool(
                     info["input_report_sizes"]
@@ -1201,7 +1216,7 @@ def discover(paths, excluded=(), *, full=False):
                              (0x1D57, 0xFA60, 0x000A, 0x0000),
                              (0x1D57, 0xFA2A, 0x000A, 0x0000)) or is_fa65_000a_unnumbered)
                              and info["input_report_sizes"] == {"0": 5}
-                             and info.get("input_report_proof") == "descriptor")))
+                             and unnumbered_proof_ok)))
             if caps_complete and (
                     (attrs.vendor == 0x260D and attrs.product in (0x1016, 0x1026, 0x1074, 0x1090, 0x1125))
                     or (attrs.vendor == 0x25A7 and attrs.product == 0xFA7C
@@ -1313,7 +1328,7 @@ def discover(paths, excluded=(), *, full=False):
                     and attrs.product in (0xA00B, 0xA217, 0xA226, 0xA228, 0xA22B, 0xA22C, 0xA22D, 0xA23F, 0xA211, 0xA229, 0xA23E)
                     and (caps.page, caps.usage) == (0xFF02, 0x0002)):
                 from battery_hid import battery_caps
-                info.update(battery_caps(hid, data, caps))
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = all(info[k] is not None for k in ("input_report_sizes", "output_report_sizes"))
             if (caps_complete and attrs.vendor == 0xB6A4
