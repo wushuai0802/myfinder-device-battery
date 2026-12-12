@@ -440,6 +440,10 @@ namespace AtkBattery {
         [DataMember(Order=70, EmitDefaultValue=false)] public string SupporterToken;
         [DataMember(Order=71, EmitDefaultValue=false)] public string SupporterBadgeStyle;
         [DataMember(Order=72, EmitDefaultValue=false)] public bool HideSupporterBadge;
+        [DataMember(Order=73, EmitDefaultValue=false)] public List<string> HiddenNoBatteryDeviceIds = new List<string>();
+        internal bool IsNoBatteryDeviceHidden(string hideKey) {
+            return !String.IsNullOrEmpty(hideKey) && HiddenNoBatteryDeviceIds != null && HiddenNoBatteryDeviceIds.Contains(hideKey);
+        }
         internal static string NormalizeBatteryEstimateMode(string mode) {
             if(mode!=null&&String.Equals(mode.Trim(),"active",StringComparison.OrdinalIgnoreCase))return "active";
             return "daily";
@@ -463,7 +467,7 @@ namespace AtkBattery {
             BatteryEstimateMode="daily";InlineAppVolume=false;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
-            HiddenDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
+            HiddenDeviceIds=new List<string>();HiddenNoBatteryDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
             MutedNotificationDeviceIds=new List<string>();DeviceThresholds=new Dictionary<string,int>();
             KnownAdaptedDeviceIds=new List<string>();
             TrayGroups=new List<TrayGroup>();TrayIconStyle="number";
@@ -480,7 +484,7 @@ namespace AtkBattery {
                 LowBatteryNotifications=LowBatteryNotifications,Theme=Theme,ThemeStyle=ThemeStyle,FontSize=FontSize,PanelLayout=PanelLayout,ReducedMotion=ReducedMotion,VolumeCollapsed=VolumeCollapsed,AutoCheckUpdates=AutoCheckUpdates,ShowUpdateBadge=ShowUpdateBadge,CheckFeedbackReplies=CheckFeedbackReplies,IncludeBetaUpdates=IncludeBetaUpdates,AutoDetectMoreDevices=AutoDetectMoreDevices,
                 RememberReadings=RememberReadings,WarningThreshold=WarningThreshold,MouseAlias=MouseAlias,
                 HeadsetAlias=HeadsetAlias,BackgroundSeconds=BackgroundSeconds,DeviceAliases=DeviceAliases==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceAliases),
-                HiddenDeviceIds=HiddenDeviceIds==null?new List<string>():new List<string>(HiddenDeviceIds),DeviceOrder=DeviceOrder==null?new List<string>():new List<string>(DeviceOrder),ExplicitAudioBindingsOnly=ExplicitAudioBindingsOnly };
+                HiddenDeviceIds=HiddenDeviceIds==null?new List<string>():new List<string>(HiddenDeviceIds),HiddenNoBatteryDeviceIds=HiddenNoBatteryDeviceIds==null?new List<string>():new List<string>(HiddenNoBatteryDeviceIds),DeviceOrder=DeviceOrder==null?new List<string>():new List<string>(DeviceOrder),ExplicitAudioBindingsOnly=ExplicitAudioBindingsOnly };
             if(AudioDeviceBindings!=null)foreach(var pair in AudioDeviceBindings)copy.AudioDeviceBindings[pair.Key]=pair.Value==null?null:pair.Value.Clone();
             copy.TrayIconStyle=TrayIconStyle;copy.TrayGroupHintShown=TrayGroupHintShown;
             copy.LastTrayIconPosition=LastTrayIconPosition==null?null:LastTrayIconPosition.Clone();
@@ -806,6 +810,17 @@ namespace AtkBattery {
             if(hidden){if(!settings.HiddenDeviceIds.Contains(deviceId))settings.HiddenDeviceIds.Add(deviceId);}else settings.HiddenDeviceIds.Remove(deviceId);
             ValidateDeviceIds(settings.HiddenDeviceIds);
         }
+        internal static void SetNoBatteryDeviceHidden(AudioBindings settings,string deviceId,bool hidden) {
+            if(settings==null)throw new ArgumentNullException("settings");
+            ValidateDeviceId(deviceId);if(settings.HiddenNoBatteryDeviceIds==null)settings.HiddenNoBatteryDeviceIds=new List<string>();
+            if(hidden){if(!settings.HiddenNoBatteryDeviceIds.Contains(deviceId))settings.HiddenNoBatteryDeviceIds.Add(deviceId);}else settings.HiddenNoBatteryDeviceIds.Remove(deviceId);
+            ValidateDeviceIds(settings.HiddenNoBatteryDeviceIds);
+        }
+        internal static void ClearHiddenNoBatteryDevices(AudioBindings settings) {
+            if(settings==null)throw new ArgumentNullException("settings");
+            if(settings.HiddenNoBatteryDeviceIds==null)settings.HiddenNoBatteryDeviceIds=new List<string>();
+            else settings.HiddenNoBatteryDeviceIds.Clear();
+        }
         internal static void MoveDevice(AudioBindings settings,string deviceId,int newIndex,IEnumerable<string> currentOrder) {
             if(settings==null)throw new ArgumentNullException("settings");
             ValidateDeviceId(deviceId);var order=new List<string>();var seen=new HashSet<string>(StringComparer.Ordinal);
@@ -846,8 +861,9 @@ namespace AtkBattery {
             if(settings.DeviceAliases.Count>128)throw new InvalidDataException("Too many device aliases");
             foreach(var id in new List<string>(settings.DeviceAliases.Keys)){ValidateDeviceId(id);settings.DeviceAliases[id]=CleanAlias(settings.DeviceAliases[id],"无线设备");}
             if(settings.HiddenDeviceIds==null)settings.HiddenDeviceIds=new List<string>();
+            if(settings.HiddenNoBatteryDeviceIds==null)settings.HiddenNoBatteryDeviceIds=new List<string>();
             if(settings.DeviceOrder==null)settings.DeviceOrder=new List<string>();
-            ValidateDeviceIds(settings.HiddenDeviceIds);ValidateDeviceIds(settings.DeviceOrder);
+            ValidateDeviceIds(settings.HiddenDeviceIds);ValidateDeviceIds(settings.HiddenNoBatteryDeviceIds);ValidateDeviceIds(settings.DeviceOrder);
             if(settings.AudioDeviceBindings==null)settings.AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
             if(settings.AudioDeviceBindings.Count>128)throw new InvalidDataException("Too many device audio bindings");
             foreach(var pair in settings.AudioDeviceBindings){ValidateDeviceId(pair.Key);if(pair.Value==null)throw new InvalidDataException("Invalid device audio bindings");foreach(string role in new[]{"speaker","headset","microphone"})pair.Value.SetEndpoint(role,pair.Value.EndpointFor(role));}
@@ -1073,12 +1089,14 @@ namespace AtkBattery {
                 while(document.DocumentElement["SupporterToken"]!=null&&document.DocumentElement["SupporterToken"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterToken"]);
                 while(document.DocumentElement["SupporterBadgeStyle"]!=null&&document.DocumentElement["SupporterBadgeStyle"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeStyle"]);
                 while(document.DocumentElement["HideSupporterBadge"]!=null&&document.DocumentElement["HideSupporterBadge"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideSupporterBadge"]);
+                while(document.DocumentElement["HiddenNoBatteryDeviceIds"]!=null&&document.DocumentElement["HiddenNoBatteryDeviceIds"].GetAttribute("type")!="array")document.DocumentElement.RemoveChild(document.DocumentElement["HiddenNoBatteryDeviceIds"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;
                 if(settings==null)throw new InvalidDataException("Invalid audio settings");
                 settings.TrayGroups=fields.TrayGroups;settings.TrayIconStyle=fields.TrayIconStyle;settings.TrayGroupHintShown=fields.TrayGroupHintShown;settings.PrimaryTrayGroupName=fields.PrimaryTrayGroupName;
                 settings.HiddenDeviceIds=SanitizeLoadedDeviceIds(settings.HiddenDeviceIds);
+                settings.HiddenNoBatteryDeviceIds=SanitizeLoadedDeviceIds(settings.HiddenNoBatteryDeviceIds);
                 settings.DeviceOrder=SanitizeLoadedDeviceIds(settings.DeviceOrder);
                 Validate(settings);
                 return settings;

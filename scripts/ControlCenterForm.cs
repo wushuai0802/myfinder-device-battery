@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using AtkBattery;
 
@@ -186,6 +187,8 @@ namespace AtkBatteryTray {
         internal BatteryView Battery;
         internal WirelessCard Card;
         internal UnadaptedDevice Unadapted;
+        internal string NoBatteryHideKey;
+        internal bool HiddenFromNoBatteryList;
         internal bool CanRename;
         internal bool CanHide;
         internal bool Hidden;
@@ -3406,6 +3409,7 @@ namespace AtkBatteryTray {
         int selectedPlacementCard;
         int selectedPlacementPreset = -1;
         bool showNoBatteryDevices;
+        bool showHiddenNoBatteryDevices;
         bool loadingBounds, closing, rebuilding, deferredDataRefresh, inSizeMove;
         string lastDataSignature;
 
@@ -3952,6 +3956,10 @@ namespace AtkBatteryTray {
                                 : (dev.NoBatteryReason ?? dev.Transport ?? "设备详情");
                             Action goDev = delegate {
                                 CollapseGlobalSearch();
+                                if (dev.HiddenFromNoBatteryList) {
+                                    showHiddenNoBatteryDevices = true;
+                                    showNoBatteryDevices = true;
+                                }
                                 SelectDeviceKey(dev.Key);
                                 SelectPage(ControlCenterPage.Devices);
                                 ShowNotice("已定位到设备：" + dev.Name);
@@ -4529,6 +4537,10 @@ namespace AtkBatteryTray {
             if (pref.HiddenDeviceIds != null) {
                 foreach (string hid in pref.HiddenDeviceIds) sb.Append("hid:").Append(hid).Append(';');
             }
+            if (pref.HiddenNoBatteryDeviceIds != null) {
+                foreach (string hnb in pref.HiddenNoBatteryDeviceIds) sb.Append("hnb:").Append(hnb).Append(';');
+            }
+            sb.Append("shnb:").Append(showHiddenNoBatteryDevices).Append('|');
             if (pref.DeviceOrder != null) {
                 foreach (string oid in pref.DeviceOrder) sb.Append("ord:").Append(oid).Append(';');
             }
@@ -4545,6 +4557,20 @@ namespace AtkBatteryTray {
             noticeBar.Visible = true;
             noticeTimer.Stop();
             noticeTimer.Start();
+        }
+
+        internal static string BuildNoBatteryHideKey(UnadaptedDevice u) {
+            if (u == null) return null;
+            string baseKey = String.Format("unadapted:{0:X4}:{1:X4}", u.VendorId & 0xFFFF, u.ProductId & 0xFFFF);
+            string clean = UnadaptedDevice.CleanProduct(u.Product);
+            if (String.IsNullOrEmpty(clean)) return baseKey;
+            uint hash = 2166136261u;
+            byte[] utf8 = Encoding.UTF8.GetBytes(clean.ToLowerInvariant());
+            for (int i = 0; i < utf8.Length; i++) {
+                hash ^= utf8[i];
+                hash *= 16777619u;
+            }
+            return baseKey + ":" + hash.ToString("X8");
         }
 
         internal List<ControlCenterDeviceItem> BuildDeviceItems() {
@@ -4679,20 +4705,26 @@ namespace AtkBatteryTray {
                     var stepAside = stepAsideEntries.Count > 0
                         ? VendorStepAsideHelper.MatchUnadapted(u, stepAsideEntries, CompatibilityCatalog.FindEntryIdsForVidPid)
                         : null;
+                    string hideKey = BuildNoBatteryHideKey(u);
+                    bool isHiddenNoBat = pref.IsNoBatteryDeviceHidden(hideKey);
                     list.Add(new ControlCenterDeviceItem {
                         Key = String.Format("unadapted:{0:X4}:{1:X4}:{2}", u.VendorId, u.ProductId, i),
                         Name = clean,
                         Kind = "other",
                         Transport = String.Format("USB ({0:X4}:{1:X4})", u.VendorId, u.ProductId),
-                        StateText = stepAside != null
-                            ? ("检测到 " + stepAside.AppName + " 正在运行，已自动避让（退出后自动显示）")
-                            : "已连接（未适配或无电量接口）",
-                        NoBatteryReason = stepAside != null ? "官方驱动避让" : "读不到电量",
+                        StateText = isHiddenNoBat
+                            ? "已从未读电量列表隐藏（不影响诊断导出与后续新协议适配）"
+                            : (stepAside != null
+                                ? ("检测到 " + stepAside.AppName + " 正在运行，已自动避让（退出后自动显示）")
+                                : "已连接（未适配或无电量接口）"),
+                        NoBatteryReason = isHiddenNoBat ? "已隐藏" : (stepAside != null ? "官方驱动避让" : "读不到电量"),
                         VerificationText = stepAside != null
                             ? ("已适配设备 · 为避免与官方驱动冲突已自动避让，完全退出 " + stepAside.AppName + " 后自动恢复")
                             : "尚未适配，可在「诊断与反馈」提交资料",
                         Capability = DeviceBatteryCapability.NoBatteryPlaceholder,
-                        Unadapted = u
+                        Unadapted = u,
+                        NoBatteryHideKey = hideKey,
+                        HiddenFromNoBatteryList = isHiddenNoBat
                     });
                 }
             }
@@ -5235,14 +5267,23 @@ namespace AtkBatteryTray {
                 root.Controls.SetChildIndex(mbSpacer, 0);
             }
 
-            if (String.IsNullOrEmpty(selectedDeviceKey) || !items.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })) {
-                selectedDeviceKey = items[0].Key;
-            }
-            var selected = items.Find(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; });
             var supported = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.Supported; });
             if (urgentSort && supported.Count > 1) supported = SortDevicesByUrgency(supported);
             var audioCards = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.IsAudioOnly; });
             var noBat = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !it.IsAudioOnly; });
+            var visibleNoBat = noBat.FindAll(delegate(ControlCenterDeviceItem it) { return !it.HiddenFromNoBatteryList; });
+            var hiddenNoBat = noBat.FindAll(delegate(ControlCenterDeviceItem it) { return it.HiddenFromNoBatteryList; });
+            var displayNoBat = showHiddenNoBatteryDevices ? noBat : visibleNoBat;
+
+            var visibleItems = new List<ControlCenterDeviceItem>(supported.Count + audioCards.Count + displayNoBat.Count);
+            visibleItems.AddRange(supported);
+            visibleItems.AddRange(audioCards);
+            visibleItems.AddRange(displayNoBat);
+
+            if (String.IsNullOrEmpty(selectedDeviceKey) || !visibleItems.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })) {
+                selectedDeviceKey = visibleItems.Count > 0 ? visibleItems[0].Key : items[0].Key;
+            }
+            var selected = items.Find(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; });
 
             // Dedicated toolbar row cleanly separated from the page header (zero overlap at any width or DPI)
             int chargingCount = 0, lowCount = 0, onlineCount = 0;
@@ -5382,13 +5423,16 @@ namespace AtkBatteryTray {
                     extraCard.Dock = DockStyle.Top;
                     var extraItems = new List<ControlCenterDeviceItem>();
                     extraItems.AddRange(audioCards);
-                    extraItems.AddRange(noBat);
+                    extraItems.AddRange(displayNoBat);
 
+                    string hiddenSuffix = hiddenNoBat.Count > 0 && !showHiddenNoBatteryDevices ? (" · 已隐藏 " + hiddenNoBat.Count + " 台") : "";
                     string extraTitle = audioCards.Count > 0 && noBat.Count > 0
-                        ? "有线 / 音频与未读到电量的设备 (" + extraItems.Count + ")"
+                        ? ("有线 / 音频与未读到电量的设备 (" + extraItems.Count + ")" + hiddenSuffix)
                         : (audioCards.Count > 0
                             ? "有线 / 音频卡片 (" + audioCards.Count + ")"
-                            : "其他未读到电量的设备 (" + noBat.Count + ")");
+                            : (visibleNoBat.Count == 0 && !showHiddenNoBatteryDevices
+                                ? "其他未读到电量的设备（已隐藏 " + hiddenNoBat.Count + " 台）"
+                                : "其他未读到电量的设备 (" + displayNoBat.Count + ")" + hiddenSuffix));
                     var extraHeader = new Panel {
                         Name = "DevicesExtraHeader",
                         Dock = DockStyle.Top,
@@ -5403,6 +5447,7 @@ namespace AtkBatteryTray {
                         ForeColor = secondary,
                         BackColor = palette.Card,
                         AutoSize = true,
+                        AutoEllipsis = true,
                         Location = new Point(S(2), S(2))
                     };
                     var extraHintLbl = new Label {
@@ -5414,12 +5459,48 @@ namespace AtkBatteryTray {
                     };
                     extraHeader.Controls.Add(extraTitleLbl);
                     extraHeader.Controls.Add(extraHintLbl);
+                    Label toggleHiddenLbl = null;
+                    Label restoreAllLbl = null;
+                    if (hiddenNoBat.Count > 0) {
+                        extraHintLbl.Visible = false;
+                        toggleHiddenLbl = CreateHiddenNoBatteryActionLink(
+                            "ToggleHiddenNoBatteryButton",
+                            showHiddenNoBatteryDevices ? "收起已隐藏" : ("显示已隐藏 (" + hiddenNoBat.Count + ")"),
+                            palette.Card,
+                            delegate {
+                                showHiddenNoBatteryDevices = !showHiddenNoBatteryDevices;
+                                if (showHiddenNoBatteryDevices) showNoBatteryDevices = true;
+                                RebuildCurrentPage();
+                            });
+                        restoreAllLbl = CreateHiddenNoBatteryActionLink(
+                            "RestoreAllHiddenNoBatteryButton",
+                            "全部恢复",
+                            palette.Card,
+                            delegate {
+                                showHiddenNoBatteryDevices = false;
+                                showNoBatteryDevices = true;
+                                UpdatePreference(delegate(AudioBindings p) { DeviceSettings.ClearHiddenNoBatteryDevices(p); });
+                                ShowNotice("已恢复全部隐藏的未读电量设备");
+                            },
+                            true);
+                        extraHeader.Controls.Add(toggleHiddenLbl);
+                        extraHeader.Controls.Add(restoreAllLbl);
+                    }
                     Action layoutExtraHeader = delegate {
                         int cw = extraHeader.ClientSize.Width;
                         if (cw <= 0) return;
-                        bool fits = cw - extraTitleLbl.Right >= extraHintLbl.Width + S(12);
-                        extraHintLbl.Visible = fits;
-                        if (fits) extraHintLbl.Location = new Point(cw - extraHintLbl.Width - S(2), S(2));
+                        if (restoreAllLbl != null && toggleHiddenLbl != null) {
+                            int rightEdge = cw - S(2);
+                            int restoreW = Math.Max(restoreAllLbl.Width, restoreAllLbl.GetPreferredSize(Size.Empty).Width);
+                            int toggleW = Math.Max(toggleHiddenLbl.Width, toggleHiddenLbl.GetPreferredSize(Size.Empty).Width);
+                            restoreAllLbl.Location = new Point(Math.Max(S(140), rightEdge - restoreW), S(2));
+                            toggleHiddenLbl.Location = new Point(Math.Max(S(80), restoreAllLbl.Left - S(12) - toggleW), S(2));
+                            extraTitleLbl.MaximumSize = new Size(Math.Max(S(60), toggleHiddenLbl.Left - S(10)), S(22));
+                        } else {
+                            bool fits = cw - extraTitleLbl.Right >= extraHintLbl.Width + S(12);
+                            extraHintLbl.Visible = fits;
+                            if (fits) extraHintLbl.Location = new Point(cw - extraHintLbl.Width - S(2), S(2));
+                        }
                     };
                     extraHeader.Resize += delegate { layoutExtraHeader(); };
 
@@ -5434,10 +5515,24 @@ namespace AtkBatteryTray {
                         Margin = Padding.Empty
                     };
                     var extraCtrls = new List<Control>();
-                    foreach (var it in extraItems) {
-                        var chip = CreateCompactNoBatteryItem(it, selected != null && it.Key == selected.Key, true);
-                        extraCtrls.Add(chip);
-                        extraFlow.Controls.Add(chip);
+                    Label allHiddenHint = null;
+                    if (extraItems.Count > 0) {
+                        foreach (var it in extraItems) {
+                            var chip = CreateCompactNoBatteryItem(it, selected != null && it.Key == selected.Key, true);
+                            extraCtrls.Add(chip);
+                            extraFlow.Controls.Add(chip);
+                        }
+                    } else if (hiddenNoBat.Count > 0) {
+                        allHiddenHint = new Label {
+                            Name = "AllNoBatteryHiddenHint",
+                            Text = "已隐藏全部 " + hiddenNoBat.Count + " 台未读到电量的设备，点击右上角「显示已隐藏」或「全部恢复」可随时找回（不影响诊断资料导出）。",
+                            Font = subFont,
+                            ForeColor = secondary,
+                            BackColor = palette.Card,
+                            AutoSize = true,
+                            Margin = Sp(2, 4, 2, 4)
+                        };
+                        extraFlow.Controls.Add(allHiddenHint);
                     }
                     bool inExtraLayout = false;
                     Action layoutExtra = delegate {
@@ -5448,6 +5543,18 @@ namespace AtkBatteryTray {
                                 ? extraFlow.ClientSize.Width
                                 : Math.Max(S(200), root.ClientSize.Width - root.Padding.Horizontal - extraCard.Padding.Horizontal);
                             int innerW = Math.Max(1, availW - extraFlow.Padding.Horizontal);
+                            if (extraCtrls.Count == 0 && allHiddenHint != null) {
+                                int maxHintW = Math.Max(S(160), innerW - S(4));
+                                allHiddenHint.MaximumSize = new Size(maxHintW, S(80));
+                                var prefSz = allHiddenHint.GetPreferredSize(new Size(maxHintW, 0));
+                                int desiredHintH = extraFlow.Padding.Vertical + Math.Max(S(22), prefSz.Height) + allHiddenHint.Margin.Vertical + S(4);
+                                if (extraFlow.Height != desiredHintH) {
+                                    extraFlow.Height = desiredHintH;
+                                    extraCard.PerformLayout();
+                                }
+                                layoutExtraHeader();
+                                return;
+                            }
                             int gapX = S(10);
                             int gapY = S(8);
                             int minItemW = S(240);
@@ -5511,9 +5618,44 @@ namespace AtkBatteryTray {
             }
             if (noBat.Count > 0) {
                 if (selected.Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !selected.IsAudioOnly) showNoBatteryDevices = true;
-                left.Controls.Add(CreateNoBatteryExpander(noBat.Count, showNoBatteryDevices));
+                left.Controls.Add(CreateNoBatteryExpander(displayNoBat.Count, hiddenNoBat.Count, showNoBatteryDevices));
                 if (showNoBatteryDevices) {
-                    foreach (var it in noBat) left.Controls.Add(CreateCompactNoBatteryItem(it, it.Key == selected.Key));
+                    foreach (var it in displayNoBat) left.Controls.Add(CreateCompactNoBatteryItem(it, it.Key == selected.Key));
+                }
+                if (hiddenNoBat.Count > 0 && (showNoBatteryDevices || displayNoBat.Count == 0)) {
+                    var splitHiddenBar = new Panel {
+                        Name = "SplitHiddenNoBatteryBar",
+                        Width = S(278),
+                        Height = S(24),
+                        BackColor = palette.WindowBackground,
+                        Margin = Sp(8, 2, 0, 2)
+                    };
+                    var toggleHiddenBtn = CreateHiddenNoBatteryActionLink(
+                        "ToggleHiddenNoBatteryButton",
+                        showHiddenNoBatteryDevices ? "收起已隐藏" : ("显示已隐藏 (" + hiddenNoBat.Count + ")"),
+                        palette.WindowBackground,
+                        delegate {
+                            showHiddenNoBatteryDevices = !showHiddenNoBatteryDevices;
+                            if (showHiddenNoBatteryDevices) showNoBatteryDevices = true;
+                            RebuildCurrentPage();
+                        });
+                    toggleHiddenBtn.Location = new Point(0, S(2));
+                    var restoreAllBtn = CreateHiddenNoBatteryActionLink(
+                        "RestoreAllHiddenNoBatteryButton",
+                        "全部恢复",
+                        palette.WindowBackground,
+                        delegate {
+                            showHiddenNoBatteryDevices = false;
+                            showNoBatteryDevices = true;
+                            UpdatePreference(delegate(AudioBindings p) { DeviceSettings.ClearHiddenNoBatteryDevices(p); });
+                            ShowNotice("已恢复全部隐藏的未读电量设备");
+                        },
+                        true);
+                    splitHiddenBar.Controls.Add(toggleHiddenBtn);
+                    splitHiddenBar.Controls.Add(restoreAllBtn);
+                    int splitToggleW = Math.Max(toggleHiddenBtn.Width, toggleHiddenBtn.GetPreferredSize(Size.Empty).Width);
+                    restoreAllBtn.Location = new Point(splitToggleW + S(14), S(2));
+                    left.Controls.Add(splitHiddenBar);
                 }
             }
             left.Controls.Add(new Label {
@@ -5599,7 +5741,27 @@ namespace AtkBatteryTray {
             return card;
         }
 
-        Control CreateNoBatteryExpander(int count, bool expanded) {
+        Label CreateHiddenNoBatteryActionLink(string name, string text, Color hostBg, EventHandler onClick, bool mutedTone = false) {
+            Color baseCol = VisualDesign.HighContrast
+                ? SystemColors.HotTrack
+                : (mutedTone ? secondary : palette.Accent);
+            Color hoverCol = VisualDesign.HighContrast ? SystemColors.HotTrack : palette.Foreground;
+            var lbl = new Label {
+                Name = name,
+                Text = text,
+                Font = subFont,
+                ForeColor = baseCol,
+                BackColor = hostBg,
+                AutoSize = true,
+                Cursor = NativeCursors.Hand
+            };
+            lbl.MouseEnter += delegate { lbl.ForeColor = hoverCol; };
+            lbl.MouseLeave += delegate { lbl.ForeColor = baseCol; };
+            lbl.Click += onClick;
+            return lbl;
+        }
+
+        Control CreateNoBatteryExpander(int visibleCount, int hiddenCount, bool expanded) {
             bool hoveredExp = false;
             float rowScale = uiScale;
             var hdr = new Panel {
@@ -5624,7 +5786,8 @@ namespace AtkBatteryTray {
                         CompactRenderer.Fill(g, new RectangleF(1f, 2f, lw - 2f, lh - 4f), Color.FromArgb(dark ? 12 : 10, palette.Foreground), 6f);
                     }
                     string arrow = expanded ? "▾" : "▸";
-                    CompactRenderer.DrawLabel(g, arrow + "  其他未读到电量的设备 (" + count + ")", new RectangleF(8, 0, lw - 16, lh), 12f, false, hoveredExp ? palette.Foreground : secondary, StringAlignment.Near);
+                    string hiddenPart = hiddenCount > 0 && !showHiddenNoBatteryDevices ? (" · 已隐藏 " + hiddenCount) : "";
+                    CompactRenderer.DrawLabel(g, arrow + "  其他未读到电量的设备 (" + visibleCount + ")" + hiddenPart, new RectangleF(8, 0, lw - 16, lh), 12f, false, hoveredExp ? palette.Foreground : secondary, StringAlignment.Near);
                 } finally { g.Restore(st); }
             };
             hdr.Click += delegate {
@@ -5692,8 +5855,9 @@ namespace AtkBatteryTray {
                         CompactRenderer.Fill(g, rect, Color.FromArgb(dark ? 12 : 10, palette.Foreground), radius);
                     }
                     bool hcSel = insideCard && isSelected && VisualDesign.HighContrast;
-                    Color iconCol = hcSel ? SystemColors.HighlightText : (isSelected ? palette.Accent : secondary);
-                    Color nameCol = hcSel ? SystemColors.HighlightText : (isSelected ? palette.Foreground : secondary);
+                    Color mutedCol = item.HiddenFromNoBatteryList && !VisualDesign.HighContrast ? Color.FromArgb(dark ? 150 : 165, secondary) : secondary;
+                    Color iconCol = hcSel ? SystemColors.HighlightText : (isSelected ? palette.Accent : mutedCol);
+                    Color nameCol = hcSel ? SystemColors.HighlightText : (isSelected ? palette.Foreground : mutedCol);
                     Color reasonCol = hcSel ? SystemColors.HighlightText : secondary;
                     float reasonW = Math.Min(76f, Math.Max(0f, lw - 48f));
                     float reasonX = lw - reasonW - 10f;
@@ -5708,6 +5872,9 @@ namespace AtkBatteryTray {
                     selectedDeviceKey = item.Key;
                     RebuildCurrentPage();
                 }
+            };
+            row.MouseUp += delegate(object sender, MouseEventArgs e) {
+                if (e.Button == MouseButtons.Right) ShowDeviceContextMenu(item, row, e.Location);
             };
             return row;
         }
@@ -5972,7 +6139,8 @@ namespace AtkBatteryTray {
                 pickerMenu.Items.Add(resetIconItem);
             }
 
-            if (item.CanPinTray || item.CanHide) pickerMenu.Items.Add(new ToolStripSeparator());
+            bool hasNoBatHide = item.Unadapted != null && !String.IsNullOrEmpty(item.NoBatteryHideKey);
+            if (item.CanPinTray || item.CanHide || hasNoBatHide) pickerMenu.Items.Add(new ToolStripSeparator());
             if (item.CanPinTray) {
                 var pinItem = new ToolStripMenuItem(item.PinnedTray ? "取消固定为托盘图标" : "设为托盘主图标");
                 pinItem.Click += delegate {
@@ -5991,6 +6159,18 @@ namespace AtkBatteryTray {
                     ShowNotice(item.Hidden ? "已恢复显示「" + item.Name + "」" : "已在主面板隐藏「" + item.Name + "」");
                 };
                 pickerMenu.Items.Add(hideItem);
+            }
+            if (hasNoBatHide) {
+                var hideNoBatItem = new ToolStripMenuItem(item.HiddenFromNoBatteryList ? "恢复在未读电量列表显示" : "在未读电量列表中隐藏") {
+                    Name = "ContextHideNoBatteryItem"
+                };
+                hideNoBatItem.Click += delegate {
+                    bool nextHidden = !item.HiddenFromNoBatteryList;
+                    if (nextHidden && selectedDeviceKey == item.Key && !showHiddenNoBatteryDevices) selectedDeviceKey = null;
+                    UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetNoBatteryDeviceHidden(p, item.NoBatteryHideKey, nextHidden); });
+                    ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时点击「显示已隐藏」恢复") : ("已恢复显示「" + item.Name + "」"));
+                };
+                pickerMenu.Items.Add(hideNoBatItem);
             }
 
             ThemedContextMenu.Apply(pickerMenu);
@@ -6188,6 +6368,19 @@ namespace AtkBatteryTray {
                     ? "关闭后不在托盘弹出面板显示此有线/音源卡片，仍可在音源设置中控制"
                     : "关闭后不在托盘弹出面板展示，后台仍继续读取电量";
                 rows.Add(CreateSettingRow("在主面板显示", hideDesc, showToggle, true));
+            }
+            if (item.Unadapted != null && !String.IsNullOrEmpty(item.NoBatteryHideKey)) {
+                var noBatShowToggle = new ControlCenterToggle(palette, dark, uiScale) {
+                    Name = "NoBatteryVisibilityToggle",
+                    Checked = !item.HiddenFromNoBatteryList
+                };
+                noBatShowToggle.Toggled += delegate {
+                    bool nextHidden = !noBatShowToggle.Checked;
+                    if (nextHidden && selectedDeviceKey == item.Key && !showHiddenNoBatteryDevices) selectedDeviceKey = null;
+                    UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetNoBatteryDeviceHidden(p, item.NoBatteryHideKey, nextHidden); });
+                    ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时在未读电量设备区恢复") : ("已恢复显示「" + item.Name + "」"));
+                };
+                rows.Add(CreateSettingRow("在未读电量列表中显示", "关闭后不在控制中心列表展示此设备（如音响、拓展坞），不影响诊断导出", noBatShowToggle, true));
             }
 
             if (item.Unadapted == null) {
