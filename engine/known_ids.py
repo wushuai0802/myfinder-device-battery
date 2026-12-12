@@ -363,6 +363,9 @@ def build_index(root=None, *, engine_root=None):
             if "HYPERSPEED_RX_PID" in headset.values:
                 add("razer", headset.get("RAZER_VID"), headset.get("HYPERSPEED_RX_PID"),
                     headset.get("HYPERSPEED_RX_NAME"), "headset")
+            if "NARI_ESSENTIAL_PID" in headset.values:
+                add("razer", headset.get("RAZER_VID"), headset.get("NARI_ESSENTIAL_PID"),
+                    headset.get("NARI_ESSENTIAL_NAME"), "headset")
         except (KeyError, ValueError, TypeError, SyntaxError):
             unparsed.add("blackshark_hyperspeed")
 
