@@ -17,6 +17,7 @@ namespace AtkBatteryTray {
         internal const uint ModControl = 0x0002;
         internal const uint ModShift = 0x0004;
         internal const uint ModWin = 0x0008;
+        internal const uint ValidModifiers = ModAlt | ModControl | ModShift | ModWin;
         internal const uint ModNoRepeat = 0x4000;
 
         static readonly Dictionary<string, Keys> NamedKeys = new Dictionary<string, Keys>(StringComparer.OrdinalIgnoreCase) {
@@ -72,6 +73,7 @@ namespace AtkBatteryTray {
         }
 
         static bool IsReservedSystemCombo(uint mods, Keys keyCode) {
+            mods &= ValidModifiers;
             if (keyCode == Keys.Escape || keyCode == Keys.Return || keyCode == Keys.Back || keyCode == Keys.Delete) return true;
             // Win32 RegisterHotKey reserves F12 for the debugger at all times.
             if (keyCode == Keys.F12) return true;
@@ -114,6 +116,10 @@ namespace AtkBatteryTray {
         internal static bool TryBuild(uint mods, Keys keyCode, out ParsedHotkey parsed, out string error) {
             parsed = default(ParsedHotkey);
             error = null;
+            if ((mods & ~ValidModifiers) != 0) {
+                error = "包含不支持的修饰键标志";
+                return false;
+            }
             if (IsModifierOnly(keyCode)) {
                 error = "不支持仅使用修饰键";
                 return false;
@@ -290,6 +296,7 @@ namespace AtkBatteryTray {
             if (disposed) return;
             disposed = true;
             UnregisterAll();
+            slotErrors.Clear();
             boundHwnd = IntPtr.Zero;
             lastSettings = null;
         }

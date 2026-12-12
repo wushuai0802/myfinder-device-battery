@@ -287,6 +287,10 @@ static class AudioSettingsTests {
             Check(!GlobalHotkeySpec.TryParse("Ctrl+F+1",out parsedKey),"signed function key Ctrl+F+1 is rejected");
             Check(GlobalHotkeySpec.TryParse("Ctrl+Alt+F9",out parsedKey)&&parsedKey.Canonical=="Ctrl+Alt+F9","valid function key Ctrl+Alt+F9 parses cleanly");
             Check(GlobalHotkeySpec.TryParse("Ctrl+Num+",out parsedKey)&&parsedKey.Canonical=="Ctrl+Num+","trailing plus token Ctrl+Num+ still parses cleanly");
+            string buildErr;
+            Check(!GlobalHotkeySpec.TryBuild(0x8000u,System.Windows.Forms.Keys.A,out parsedKey,out buildErr)&&buildErr!=null,"TryBuild rejects unknown modifier bits instead of allowing bare key");
+            Check(!GlobalHotkeySpec.TryBuild(GlobalHotkeySpec.ModAlt|GlobalHotkeySpec.ModNoRepeat,System.Windows.Forms.Keys.F4,out parsedKey,out buildErr),"TryBuild rejects ModNoRepeat or extra bits attempting to bypass Alt+F4 system combo guard");
+            Check(!GlobalHotkeySpec.TryBuild(GlobalHotkeySpec.ModWin|0x100u,System.Windows.Forms.Keys.L,out parsedKey,out buildErr),"TryBuild rejects unknown bits attempting to bypass Win+L system combo guard");
 
             int registerCalls=0;
             int unregisterCalls=0;
@@ -296,12 +300,13 @@ static class AudioSettingsTests {
                 GlobalHotkeyManager.RegisterOverride=delegate(IntPtr h,int id,uint mods,uint vk){registerCalls++;return true;};
                 GlobalHotkeyManager.UnregisterOverride=delegate(IntPtr h,int id){unregisterCalls++;return true;};
                 var hotkeys=new GlobalHotkeyManager();
-                var hkSettings=new AudioHotkeySettings {ToggleOutput="Ctrl+Alt+F9"};
+                var hkSettings=new AudioHotkeySettings {ToggleOutput="Ctrl+Alt+F9",SwitchSpeaker="invalid-key"};
                 hotkeys.Apply(new IntPtr(1234),hkSettings);
-                Check(registerCalls==1&&hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"active GlobalHotkeyManager registers configured hotkey");
+                Check(registerCalls==1&&hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput)&&hotkeys.ErrorFor("speaker")!=null,"active GlobalHotkeyManager registers configured hotkey and records invalid slot error");
                 hotkeys.SetSuspended(true);
                 Check(unregisterCalls==1&&!hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"SetSuspended(true) unregisters active hotkey");
                 hotkeys.Dispose();
+                Check(hotkeys.ErrorFor("speaker")==null,"Dispose clears recorded slotErrors");
                 hotkeys.SetSuspended(false);
                 hotkeys.Apply(new IntPtr(1234),hkSettings);
                 Check(registerCalls==1&&!hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"disposed GlobalHotkeyManager ignores SetSuspended(false) and Apply without re-registering");
