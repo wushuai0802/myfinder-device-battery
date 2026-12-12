@@ -193,6 +193,12 @@ def _collection_identity(info: dict) -> Tuple[object, ...]:
     return tuple(info.get(k) for k in ("path", "vendor_id", "product_id", "physical_id", "usage_page", "usage"))
 
 
+def _device_name(pid: int, info: dict) -> str:
+    if pid == 0x106C and str((info or {}).get("product_string") or "").strip().casefold() == "x98":
+        return "EWEADN X98 Pro"
+    return PIDS[pid]
+
+
 class EweadnX98Provider(Provider):
     name = "eweadn_x98_8k"
     kind = "keyboard"
@@ -349,7 +355,7 @@ class EweadnX98Provider(Provider):
             if reading is not None:
                 level, charging = reading
                 status = DeviceStatus(
-                    f"{self.name}:{physical}", PIDS[pid], level, charging, True, self.name,
+                    f"{self.name}:{physical}", _device_name(pid, info), level, charging, True, self.name,
                     kind="keyboard", physical_id=physical,
                     connection_known=True, charging_known=True,
                     wake_on_input=True, verification_level="C",

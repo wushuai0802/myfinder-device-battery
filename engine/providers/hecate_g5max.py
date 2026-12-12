@@ -132,7 +132,7 @@ class HecateG5MaxProvider(Provider):
             if lengths is not None:
                 matched.append((info, lengths[0], lengths[1]))
         if len(matched) != 1:
-            self._diag.append("HECATE G5 Max report 0x%02X collection missing or ambiguous" % report_id)
+            self._diag.append("HECATE G5Max 0x%02X collection missing/ambiguous" % report_id)
             return None
         return matched[0]
 
@@ -142,7 +142,7 @@ class HecateG5MaxProvider(Provider):
             dev.open_path(info["path"])
             req = make_request(report_id, out_len)
             if dev.write(req) != len(req):
-                self._diag.append("HECATE G5 Max battery query write short/failed")
+                self._diag.append("HECATE G5Max battery query write short/failed")
                 return None
             deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
             for _ in range(MAX_READS):
@@ -157,7 +157,7 @@ class HecateG5MaxProvider(Provider):
                     if parsed[0] is None:
                         return None
                     return parsed
-            self._diag.append("HECATE G5 Max no valid battery reply within timeout")
+            self._diag.append("HECATE G5Max no battery reply within timeout")
             return None
         except (OSError, ValueError):
             self._diag.append("HECATE G5 Max HID I/O failed")

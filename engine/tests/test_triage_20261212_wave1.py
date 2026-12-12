@@ -49,7 +49,7 @@ class RapooVt9Passive1205Tests(unittest.TestCase):
         }
 
     def test_1205_and_1211_use_passive_ff00_0002_and_never_read_feature_0x2a(self):
-        for pid in (0x1205, 0x1211):
+        for pid in (0x1205, 0x1211, 0x4405):
             with self.subTest(pid=hex(pid)):
                 col_bb = self._vt9_iface(pid, "mi_01&col05", 0xFF00, 0x0002, in_sizes={"187": 7}, in_max=7)
                 col_bc = self._vt9_iface(pid, "mi_01&col06", 0xFF00, 0x0002, in_sizes={"188": 10}, in_max=10)
@@ -168,7 +168,7 @@ class RapooVt9Passive1205Tests(unittest.TestCase):
                 self.assertEqual(silent_features, [])
 
     def test_1221_and_4405_retain_primary_feature_0x2a_channel(self):
-        for pid, want_name in ((0x1221, "Rapoo VT9 PRO Dual 8K"), (0x4405, "Rapoo VT9 PRO")):
+        for pid, want_name in ((0x1221, "Rapoo VT9 PRO Dual 8K"),):
             with self.subTest(pid=hex(pid)):
                 col_feat = self._vt9_iface(pid, "mi_01&col07", 0xFF0B, 0x0104, feat_sizes={"42": 11}, feat_max=11)
                 feature_calls = []

@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "id": "atk_z87_ff1c",
+  "name": "ATK Z87 键盘 (FF1C:0092)",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "source": {
+    "project": "ATK HUB; MyFinder #2834 user capture",
+    "url": "https://github.com/wushuai0802/myfinder-device-battery/issues/2834",
+    "revision": "atk-hub-demoMode-and-issue-2834",
+    "license": "Protocol facts only; no third-party code copied",
+    "origin": "ATK HUB (demoMode.store: VID 14139 PID 4114/4115 FF1C:0092 Z87 Series) & MyFinder #2834 live hidapi capture",
+    "evidence": "FF1C:0092 numbered 64B Report 04: read-only 04 00 00 1A 06 -> reply 04 00 00 1A 06 .. .. .. <percent 1..100, 0=asleep> <charging==02>. Wired 373B:1013 (64 02 = 100% charging) & 2.4G 373B:1012 (5A 00 = 90% discharging) captured in #2834; Grade C pending maintainer hardware test."
+  },
+  "devices": [
+    {"vendorId": "373B", "productId": "1012", "name": "ATK Z87"},
+    {"vendorId": "373B", "productId": "1013", "name": "ATK Z87"}
+  ],
+  "collections": [{"usagePage": "FF1C", "usage": "0092"}],
+  "reports": {
+    "input": {"id": "04", "length": 64},
+    "output": {"id": "04", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "atk-z87-1a06",
+      "transport": "output",
+      "request": "04 00 00 1A 06",
+      "timeoutMs": 1200,
+      "maxReads": 8,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "04"},
+          {"at": 3, "eq": "1A"},
+          {"at": 4, "eq": "06"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "percent": {"at": 8, "min": 1, "max": 100},
+        "charging": {"at": 9, "eq": "02"}
+      }
+    }
+  ]
+}

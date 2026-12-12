@@ -20,7 +20,7 @@ from __future__ import annotations
 import math
 import re
 import time
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 try:
     import hid
@@ -44,8 +44,9 @@ INPUT_PAYLOAD_BYTES = 32  # hidapi strips leading 0 on unnumbered input reports
 CMD_GET_KEYBOARD_VALUE = 0x02
 CUSTOM_ID = 0x96
 BATTERY_SUBCMD = 0x24
-READ_TIMEOUT_MS = 1000
-MAX_READS = 16
+READ_TIMEOUT_MS = 1500
+MAX_READS = 32
+TRANSIENT_MISS_GRACE = 2
 REQUEST = bytes((REPORT_ID, CMD_GET_KEYBOARD_VALUE, CUSTOM_ID, BATTERY_SUBCMD)) + bytes(REPORT_BYTES - 4)
 
 
@@ -107,6 +108,8 @@ class AtkHfdKeyboardProvider(Provider):
 
     def __init__(self):
         self._diag: List[str] = []
+        self._last: Dict[str, DeviceStatus] = {}
+        self._misses: Dict[str, int] = {}
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -129,6 +132,11 @@ class AtkHfdKeyboardProvider(Provider):
                 continue
             groups.setdefault((physical, pid), []).append(info)
 
+        present_physicals = {physical for physical, _ in groups}
+        for gone in [p for p in self._last if p not in present_physicals]:
+            self._last.pop(gone, None)
+            self._misses.pop(gone, None)
+
         result = []
         for (physical, pid), candidates in groups.items():
             if (len(candidates) != 1
@@ -147,9 +155,15 @@ class AtkHfdKeyboardProvider(Provider):
                 continue
             reading = self._read(info["path"])
             if reading is None:
+                misses = self._misses.get(physical, 0) + 1
+                self._misses[physical] = misses
+                if physical in self._last and misses <= TRANSIENT_MISS_GRACE:
+                    self._diag.append(f"ATK HFD transient miss ({misses}/{TRANSIENT_MISS_GRACE}); keeping recent reading")
+                    result.append(self._last[physical])
                 continue
+            self._misses[physical] = 0
             level, charging = reading
-            result.append(DeviceStatus(
+            status = DeviceStatus(
                 f"{self.name}:{physical}",
                 PIDS[pid],
                 level=level,
@@ -161,8 +175,11 @@ class AtkHfdKeyboardProvider(Provider):
                 connection_known=True,
                 charging_known=True,
                 level_unavailable=(level is None),
+                wake_on_input=True,
                 verification_level="C",
-            ))
+            )
+            self._last[physical] = status
+            result.append(status)
         return result
 
     def _read(self, path) -> Optional[Tuple[Optional[int], bool]]:

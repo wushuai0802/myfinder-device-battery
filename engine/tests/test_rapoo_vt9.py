@@ -176,7 +176,7 @@ class RapooVT9ParserTests(unittest.TestCase):
 
 class RapooVT9ProviderTests(unittest.TestCase):
     def test_primary_feature_read_all_verified_pids_zero_writes(self):
-        for pid, model_name in ((0x1221, "Rapoo VT9 PRO Dual 8K"), (0x4405, "Rapoo VT9 PRO")):
+        for pid, model_name in ((0x1221, "Rapoo VT9 PRO Dual 8K"),):
             with self.subTest(pid=hex(pid)):
                 f_info = _vt9_feature_info(pid=pid)
                 i_info = _vt9_input_info(pid=pid)
@@ -315,7 +315,7 @@ class RapooVT9ProviderTests(unittest.TestCase):
             provider.close()
 
     def test_1601_passive_ff00_0002_opens_unique_bb_ignores_bc_and_never_writes(self):
-        for pid in (0x1601, 0x1205, 0x1211):
+        for pid in (0x1601, 0x1205, 0x1211, 0x4405):
             with self.subTest(pid=hex(pid)):
                 col05 = _vt9_input_info(pid=pid, suffix="mi_01&col05", sizes={"187": 7}, maximum=7)
                 col05["usage_page"], col05["usage"] = 0xFF00, 0x0002

@@ -258,9 +258,11 @@ class Fa6xPassiveProvider(Provider):
             return dict(info, fa6x_variant="kp_8k_unnumbered")
         if info.get("fa6x_variant") == "sc680_8k":
             if (isinstance(sizes, dict) and "0" in sizes):
+                # SC680/Delux 8K HS Receiver is strictly scoped by exact product_string and {"0": 5};
+                # HidP caps proof is at least as strict as raw descriptor fallback.
                 if (type(maximum) is not int or maximum != 5 or sizes != {"0": 5}
                         or type(sizes["0"]) is not int
-                        or info.get("input_report_proof") != "descriptor"):
+                        or info.get("input_report_proof") not in ("caps", "descriptor")):
                     self._diag.append("SC680 8K input proof incomplete; not opened")
                     return None
                 return dict(info, fa6x_variant="sc680_8k_unnumbered")

@@ -36,7 +36,7 @@ class VgnV4KeyboardEngineTests(unittest.TestCase):
         self.assertEqual(
             indexed,
             {(0x391D, pid) for pid in (0x2A03, 0x2A04, 0x2A0A, 0x200B, 0x200C, 0x201C)}
-            | {(0x373B, 0x1255)},
+            | {(0x373B, pid) for pid in (0x1242, 0x1244, 0x124B, 0x1255)},
         )
 
     def test_asus_azoth_omni_models_include_azoth_extreme_and_scope_rx(self):

@@ -9,11 +9,12 @@ ferloom/Wireless-Device-Battery-Monitor src/drivers/rapoo.rs@66bdecaa (mapping
 24AE:1205 & 24AE:1211 to passive 7B FF00:0002 0xBB B0 .. LL).
 
 Strictly read-only / zero writes: never calls write(), send_feature_report(), or 0xBA.
-- Primary channel (24AE:1221/4405): FF0B:0104 GET_FEATURE report 0x2A (ID 42), proven >= 10 bytes.
-- Fallback channel (24AE:1221/4405): FF00:000E passive Input report 0xBB (ID 187), proven >= 7 bytes.
-- Passive-only channel (24AE:1200/1205/1211/1214/1244/1601/1851/185A): unique Input 0xBB-proven
+- Primary channel (24AE:1221): FF0B:0104 GET_FEATURE report 0x2A (ID 42), proven >= 10 bytes.
+- Fallback channel (24AE:1221): FF00:000E passive Input report 0xBB (ID 187), proven >= 7 bytes.
+- Passive-only channel (24AE:1200/1205/1211/1214/1244/1601/1851/185A/4405): unique Input 0xBB-proven
   FF00:0002 collection (>= 7 bytes; sibling FF00:0002 0xBC / FF00:000E / FF0B:0104 are never
-  opened); fails closed if any FF00:0002 sibling lacks proven input_report_sizes.
+  opened); #2853 live v1.4.3 report showed wired 24AE:4405 Feature 0x2A overstated 98% over
+  24AE:1205 (43%); fails closed if any FF00:0002 sibling lacks proven input_report_sizes.
 Unverified older VT9 PIDs (e.g. 24AE:1849) remain strictly excluded.
 """
 from __future__ import annotations
@@ -65,6 +66,7 @@ PASSIVE_ONLY_COLLECTIONS = {
     0x1601: (0xFF00, 0x0002),
     0x1851: (0xFF00, 0x0002),
     0x185A: (0xFF00, 0x0002),
+    0x4405: (0xFF00, 0x0002),
 }
 INPUT_ID = 0xBB
 MIN_INPUT_LEN = 7

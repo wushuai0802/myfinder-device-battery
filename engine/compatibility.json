@@ -140,13 +140,13 @@
     },
     {
       "provider": "vgn_v4_keyboard",
-      "name": "VGN V98Pro V4 / TIMI / ATK RS8 Neo（2.4G / 有线）",
+      "name": "VGN V98Pro V4 / TIMI / ATK A87 Ultra / A98 Ultra / V75X Ultra / RS8 Neo（2.4G / 有线）",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/vgn_v4_keyboard.py",
-      "matchScope": "仅391D:2A03（#530/#447/#567/#949 V98Pro V4 8K 2.4G，#1333 贡献者实机验证 96%）、2A04（#702/#1306）、2A0A（TIMI 2.4G）、有线200B/200C/201C 以及 ATK RS8 Neo（373B:1255，FF60:0061 20B Report ID 0x09 Wireless8K 0x66 分帧，#2667/#2668，C 级待实机验证）；须解析匹配VID/PID的原生pnp:usb父设备与唯一FF60:0061集合，且运行时描述符证明同一非零编号Output/Input报告均恰为对应长度（391D 为 64B，373B:1255 为 20B）；有线直发64字节只读getBatteryStatus（cmd 0x87），391D 8K 接收器先探直连64B再回退0x66分5帧（14B/帧+3bit syncFlag+累加校验和+双向ACK），373B:1255（20B）直接走 20B Wireless8K 0x66 分帧（不发64B直探），过滤气泡与回显后取body[6]为1..100%电量、body[7]高4位为充电态（待实机验证暂标充电未知）",
+      "matchScope": "仅391D:2A03（#530/#447/#567/#949 V98Pro V4 8K 2.4G，#1333 贡献者实机验证 96%）、2A04（#702/#1306）、2A0A（TIMI 2.4G）、有线200B/200C/201C 以及 ATK BYKB 20B 键盘（#2837 ATK A87 Ultra 373B:1242、ATK A98 Ultra 373B:1244、ATK V75X Ultra 373B:124B、ATK RS8 Neo 373B:1255，FF60:0061 20B Report ID 0x09 Wireless8K 0x66 分帧，#2667/#2668/#2837，均保持 C 级待实机验证）；须解析匹配VID/PID的原生pnp:usb父设备与唯一FF60:0061集合，且运行时描述符证明同一非零编号Output/Input报告均恰为对应长度（391D 为 64B，373B 为 20B）；有线直发64字节只读getBatteryStatus（cmd 0x87），391D 8K 接收器先探直连64B再回退0x66分5帧（14B/帧+3bit syncFlag+累加校验和+双向ACK），373B（20B）直接走 20B Wireless8K 0x66 分帧（不发64B直探），过滤气泡与回显后取body[6]为1..100%电量、body[7]高4位为充电态（待实机验证暂标充电未知）",
       "reference": "engine/upstream-protocols.md#keyboard-receiver-fixes-ajazz-ak980-pro-33b-vgn-v98pro-v4-64b-vendor-bytech-aula-mi_03--mini-60-he-pro"
     },
     {
@@ -793,7 +793,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/rapoo_vt9.py",
-      "matchScope": "仅24AE:1221（VT9 PRO双8K 2.4G）、24AE:4405（VT9 PRO 有线）与纯被动接收器24AE:1601/1851/185A/1200/1205/1211/1214/1244（VT9/VT9S #2477/VT9 PRO #2809/VT9 Air/VT3 PRO MAX 等，须匹配USB父设备与HID路径且无歧义）；1221/4405主通道为唯一FF0B:0104集合（经描述符证明Feature 0x2A不少于10字节且GET_FEATURE返回等长）读取raw[9]电量，无有效读数时回退唯一FF00:000E集合（经描述符证明Input BB不少于7字节）被动接收BB B0...01/02 <0..100>；1601/1851/185A/1200/1205/1211/1214/1244仅纯被动监听唯一证明包含Input BB（7字节）的FF00:0002集合（#1172/#2117/#2113/#2477/#2809，绝不查询FF0B:0104 Feature 0x2A以避免偏差或卡固定值，亦不打开0xBC或FF00:000E，任一同族兄弟未证明均拒绝打开）；全程纯只读零写入，绝不发送0xBA控制包，充电始终未知；不扩展至1849等未验证PID，不开放DPI",
+      "matchScope": "仅24AE:1221（VT9 PRO双8K 2.4G）与纯被动接收器/有线24AE:1601/1851/185A/1200/1205/1211/1214/1244/4405（VT9/VT9S #2477/VT9 PRO #2809/#2853/VT9 Air/VT3 PRO MAX 等，须匹配USB父设备与HID路径且无歧义）；1221主通道为唯一FF0B:0104集合（经描述符证明Feature 0x2A不少于10字节且GET_FEATURE返回等长）读取raw[9]电量，无有效读数时回退唯一FF00:000E集合（经描述符证明Input BB不少于7字节）被动接收BB B0...01/02 <0..100>；1601/1851/185A/1200/1205/1211/1214/1244/4405仅纯被动监听唯一证明包含Input BB（7字节）的FF00:0002集合（#1172/#2117/#2113/#2477/#2809/#2853，绝不查询FF0B:0104 Feature 0x2A以避免有线/无线虚高偏差覆盖，亦不打开0xBC或FF00:000E，任一同族兄弟未证明均拒绝打开）；全程纯只读零写入，绝不发送0xBA控制包，充电始终未知；不扩展至1849等未验证PID，不开放DPI",
       "reference": "engine/upstream-protocols.md#rapoo-vt9-pro-read-only-statusnotification-24ae1221-1205-4405-1601"
     },
     {
