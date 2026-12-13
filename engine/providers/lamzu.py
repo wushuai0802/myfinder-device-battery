@@ -1,26 +1,25 @@
-"""LAMZU Maya X on its 8K dongle (373E:001E) or on the cable (373E:001C).
+"""LAMZU mice on their CompX/Aurora 64B Feature 0 transport (0x373E & 0x37B0).
 
-Source: Sheroune/lamzu-battery-monitory (MIT), and its Linux port in
-Quitsoon/gnome-shell-extension-lamzu-battery (MIT); anany1702/lamzu-ctl (MIT) reads
-it the same way ("Aurora", the newer revision). The exchange is the one the WLmouse
-and G-Wolves providers use - the same firmware family - on the vendor collection
-(usage page 0xFFFF) of interface 2:
+Source: Sheroune/lamzu-battery-monitory (MIT), Quitsoon/gnome-shell-extension-lamzu-battery
+(MIT), anany1702/lamzu-ctl (MIT), and OpenMouse-Project/mouse-protocol (`src/lamzu/index.ts`,
+`docs/lamzu-inca-testing.md`; MIT, protocol facts & product IDs restated cleanly, no code copied).
+Both 0x373E (Maya X / Maya X V2) and Lamzu's own 0x37B0 (Aurora line: Inca, Maya, Thorn, Paro,
+Tachi, Atlantis OG Champion / Mini, Orcus, LX11, Aurora receivers) share the identical vendor
+collection (interface 2, usage page 0xFFFF, 64B/65B Feature report 0):
 
     request   feature report 0, 64 bytes: 00 00 02 02 00 83 00 ...
     reply     feature report 0:           a1 00 02 02 00 83 <charging> <battery %>
 
-Nothing else is ever written to the mouse. The request and the reply parser are
-the ones in wlmouse.py. The dongle cannot tell a sleeping mouse from one that is
-switched off, so a silent mouse keeps its last level, greyed out, for a while.
-
-Only the Maya X ids are listed: they are the ones the sources and a diagnostics
-report from a real Maya X 8K dongle agree on. Other Lamzu mice use other vendor ids
-(0x3554, 0x37B0) and, according to lamzu-ctl, other protocols.
+Nothing else is ever written to the mouse during battery polling. DFU bootloaders
+(`0x0002`, `0x0004`, `0x0008`, `0x000A` under `0x37B0`) are intentionally excluded.
+DPI write eligibility remains scoped strictly to 0x373E (Maya X) until 0x37B0 DPI flash
+layouts are separately hardware-verified.
 """
 from __future__ import annotations
 
+import re
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Tuple
 
 try:
     import hid
@@ -39,10 +38,108 @@ from .wlmouse import (
 )
 
 LAMZU_VID = 0x373E
+LAMZU_AURORA_VID = 0x37B0
+LAMZU_VIDS = (LAMZU_VID, LAMZU_AURORA_VID)
 DONGLE = 0x001E
 WIRED = 0x001C
 PIDS = {DONGLE: "dongle", WIRED: "cable"}
 NAME = "LAMZU Maya X"
+
+# Clean-room runtime ID map from OpenMouse `src/lamzu/index.ts` and #2898 (`37B0:0015`).
+# DFU bootloader IDs (0x0002, 0x0004, 0x0008, 0x000A under 0x37B0) are deliberately omitted.
+IDENTITIES: Dict[Tuple[int, int], str] = {
+    (LAMZU_VID, 0x0016): "LAMZU Maya X V2",
+    (LAMZU_VID, 0x001C): NAME,
+    (LAMZU_VID, 0x001D): NAME,
+    (LAMZU_VID, 0x001E): NAME,
+    (LAMZU_AURORA_VID, 0x0001): "LAMZU Aurora 8K Receiver",
+    (LAMZU_AURORA_VID, 0x0003): "LAMZU Aurora 1K Receiver",
+    (LAMZU_AURORA_VID, 0x0005): "LAMZU Tachi",
+    (LAMZU_AURORA_VID, 0x0007): "LAMZU Paro Aurora",
+    (LAMZU_AURORA_VID, 0x0009): "LAMZU Inca 8K",
+    (LAMZU_AURORA_VID, 0x000B): "LAMZU Tachi",
+    (LAMZU_AURORA_VID, 0x000C): "LAMZU Tachi",
+    (LAMZU_AURORA_VID, 0x000D): "LAMZU Paro Aurora",
+    (LAMZU_AURORA_VID, 0x000E): "LAMZU Paro Aurora",
+    (LAMZU_AURORA_VID, 0x000F): "LAMZU Inca 8K",
+    (LAMZU_AURORA_VID, 0x0010): "LAMZU Inca 8K",
+    (LAMZU_AURORA_VID, 0x0011): "LAMZU Maya",
+    (LAMZU_AURORA_VID, 0x0013): "LAMZU Maya",
+    (LAMZU_AURORA_VID, 0x0015): "LAMZU Maya",
+    (LAMZU_AURORA_VID, 0x0017): "LAMZU Thorn",
+    (LAMZU_AURORA_VID, 0x0019): "LAMZU Thorn",
+    (LAMZU_AURORA_VID, 0x001B): "LAMZU Thorn",
+    (LAMZU_AURORA_VID, 0x001C): "LAMZU Tachi Lite",
+    (LAMZU_AURORA_VID, 0x001E): "LAMZU Tachi Lite",
+    (LAMZU_AURORA_VID, 0x001F): "LAMZU Maya X V2",
+    (LAMZU_AURORA_VID, 0x0021): "LAMZU Thorn V2",
+    (LAMZU_AURORA_VID, 0x0023): "LAMZU Thorn V2",
+    (LAMZU_AURORA_VID, 0x0025): "LAMZU Atlantis OG Champion",
+    (LAMZU_AURORA_VID, 0x0027): "LAMZU Atlantis OG Champion",
+    (LAMZU_AURORA_VID, 0x0028): "LAMZU Atlantis Mini",
+    (LAMZU_AURORA_VID, 0x002A): "LAMZU Atlantis Mini",
+    (LAMZU_AURORA_VID, 0x002B): "LAMZU Atlantis Mini",
+    (LAMZU_AURORA_VID, 0x002C): "LAMZU Maya M",
+    (LAMZU_AURORA_VID, 0x002E): "LAMZU Maya M / Thorn V2",
+    (LAMZU_AURORA_VID, 0x0030): "LAMZU Thorn V2",
+    (LAMZU_AURORA_VID, 0x0032): "LAMZU Thorn V2",
+    (LAMZU_AURORA_VID, 0x0034): "LAMZU DM198",
+    (LAMZU_AURORA_VID, 0x0036): "LAMZU Aurora 8K Receiver",
+    (LAMZU_AURORA_VID, 0x0038): "LAMZU DM198_OP",
+    (LAMZU_AURORA_VID, 0x003A): "LAMZU Maya X",
+    (LAMZU_AURORA_VID, 0x003B): "LAMZU Maya X",
+    (LAMZU_AURORA_VID, 0x003C): "LAMZU Maya",
+    (LAMZU_AURORA_VID, 0x003E): "LAMZU Atlantis Mini",
+    (LAMZU_AURORA_VID, 0x003F): "LAMZU Atlantis Mini",
+    (LAMZU_AURORA_VID, 0x0040): "LAMZU Thorn V2",
+    (LAMZU_AURORA_VID, 0x0042): "LAMZU Orcus",
+    (LAMZU_AURORA_VID, 0x0044): "LAMZU Maya X",
+    (LAMZU_AURORA_VID, 0x0046): "LAMZU Mini",
+    (LAMZU_AURORA_VID, 0x0048): "LAMZU Aurora 8K Receiver",
+    (LAMZU_AURORA_VID, 0x0050): "LAMZU Maya",
+    (LAMZU_AURORA_VID, 0x0052): "LAMZU Maya M",
+    (LAMZU_AURORA_VID, 0x0054): "LAMZU Mini",
+    (LAMZU_AURORA_VID, 0x0056): "LAMZU Orcus V2",
+    (LAMZU_AURORA_VID, 0x0058): "LAMZU LX11",
+    (LAMZU_AURORA_VID, 0x005A): "LAMZU Inca V2",
+}
+
+WIRED_IDENTITIES: FrozenSet[Tuple[int, int]] = frozenset({
+    (LAMZU_VID, WIRED),
+    (LAMZU_AURORA_VID, 0x0005),
+    (LAMZU_AURORA_VID, 0x0007),
+    (LAMZU_AURORA_VID, 0x0009),
+    (LAMZU_AURORA_VID, 0x0011),
+    (LAMZU_AURORA_VID, 0x0017),
+    (LAMZU_AURORA_VID, 0x001C),
+    (LAMZU_AURORA_VID, 0x001F),
+    (LAMZU_AURORA_VID, 0x0021),
+    (LAMZU_AURORA_VID, 0x0025),
+    (LAMZU_AURORA_VID, 0x0028),
+    (LAMZU_AURORA_VID, 0x002C),
+    (LAMZU_AURORA_VID, 0x0030),
+    (LAMZU_AURORA_VID, 0x0034),
+    (LAMZU_AURORA_VID, 0x0038),
+    (LAMZU_AURORA_VID, 0x003A),
+    (LAMZU_AURORA_VID, 0x003C),
+    (LAMZU_AURORA_VID, 0x003E),
+    (LAMZU_AURORA_VID, 0x0040),
+    (LAMZU_AURORA_VID, 0x0042),
+    (LAMZU_AURORA_VID, 0x0044),
+    (LAMZU_AURORA_VID, 0x0046),
+    (LAMZU_AURORA_VID, 0x0050),
+    (LAMZU_AURORA_VID, 0x0052),
+    (LAMZU_AURORA_VID, 0x0056),
+    (LAMZU_AURORA_VID, 0x0058),
+    (LAMZU_AURORA_VID, 0x005A),
+})
+
+_SHARED_RECEIVER_IDENTITIES: FrozenSet[Tuple[int, int]] = frozenset({
+    (LAMZU_AURORA_VID, 0x0001),
+    (LAMZU_AURORA_VID, 0x0003),
+    (LAMZU_AURORA_VID, 0x0036),
+    (LAMZU_AURORA_VID, 0x0048),
+})
 
 INTERFACE = 2                    # the vendor collection is on interface 2 ...
 USAGE_PAGE = 0xFFFF              # ... with usage page 0xFFFF
@@ -53,10 +150,21 @@ ASLEEP_KEEP = 300                # s, as in the WLmouse and G-Wolves providers
 Reading = Tuple[int, bool]
 
 
+def _logical_key(vid: int, pid: int, model_name: str) -> str:
+    if vid == LAMZU_VID and pid in PIDS:
+        return "lamzu"
+    if (vid, pid) in _SHARED_RECEIVER_IDENTITIES:
+        return f"lamzu:aurora_{vid:04x}_{pid:04x}"
+    slug = re.sub(r"[^a-z0-9]+", "_", model_name.casefold()).strip("_")
+    return f"lamzu:{slug or f'{vid:04x}_{pid:04x}'}"
+
+
 def vendor_collection(ifaces: List[dict]) -> Optional[dict]:
     """The one collection the request may go to: interface 2, usage page 0xFFFF."""
     for d in ifaces:
-        if d.get("interface_number") == INTERFACE and d.get("usage_page") == USAGE_PAGE:
+        if (d.get("interface_number") == INTERFACE
+                and d.get("usage_page") == USAGE_PAGE
+                and d.get("feature_report_length") in (None, 65)):
             return d
     return None
 
@@ -111,6 +219,7 @@ class LamzuProvider(Provider):
     def __init__(self):
         self._diag: List[str] = []
         self._last: Optional[Tuple[int, bool, float]] = None
+        self._last_by_key: Dict[str, Tuple[int, bool, float]] = {}
 
     def _read(self, path: bytes) -> Optional[Reading]:
         dev = hid_guard.open_device(self.name, allowed_paths=(path,))
@@ -147,49 +256,120 @@ class LamzuProvider(Provider):
         self._diag = []
         if hid is None:
             return []
-        try:
-            infos = hidlist.enumerate(LAMZU_VID)
-        except Exception as e:  # pragma: no cover
-            log.warning("hid.enumerate(lamzu): %s", e)
-            return []
-        groups: Dict[int, List[dict]] = {}
-        for d in infos:
-            if d["product_id"] in PIDS:
-                groups.setdefault(d["product_id"], []).append(d)
-        if not groups:
-            return []
-
-        readings: List[Reading] = []
-        winning_info: Optional[dict] = None
-        # the cable first: it charges, and the dongle has nothing to add then
-        for pid in sorted(groups, key=lambda p: p != WIRED):
-            self._diag.append(f"[Lamzu] pid={pid:04x} ({PIDS[pid]}) "
-                              f"'{(groups[pid][0].get('product_string') or '').strip()}'")
-            d = vendor_collection(groups[pid])
-            if d is None:
-                self._diag.append(f"  no interface {INTERFACE} collection with usage page "
-                                  f"{USAGE_PAGE:04x}: nothing sent")
+        infos: List[dict] = []
+        seen_entries = set()
+        for vid in LAMZU_VIDS:
+            try:
+                rows = hidlist.enumerate(vid)
+            except Exception as e:  # pragma: no cover
+                log.warning("hid.enumerate(lamzu %04x): %s", vid, e)
                 continue
-            self._diag.append(f"  iface={d.get('interface_number')} usage="
-                              f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
-            res = self._read(d["path"])
-            if res is not None:
-                readings.append(res)
-                winning_info = d
-                break
+            for entry in rows:
+                marker = (
+                    entry.get("path"),
+                    entry.get("vendor_id"),
+                    entry.get("product_id"),
+                    entry.get("interface_number"),
+                    entry.get("usage_page"),
+                    entry.get("usage"),
+                )
+                if marker not in seen_entries:
+                    seen_entries.add(marker)
+                    infos.append(entry)
 
-        key = "lamzu"
-        if readings:
-            batt, chg = readings[0]
-            self._last = (batt, chg, time.time())
-            dpi, dpi_target = (_capture_dpi(winning_info)
-                               if getattr(self, "_read_dpi_enabled", True) else (None, None))
-            return [DeviceStatus(key, NAME, batt, chg, True, "lamzu", kind="mouse",
-                                 dpi=dpi, dpi_target=dpi_target)]
-        if self._last and time.time() - self._last[2] < ASLEEP_KEEP:
-            return [DeviceStatus(key, NAME, self._last[0], self._last[1], False, "lamzu",
-                                 kind="mouse")]
-        return []
+        by_key: Dict[str, Dict[Tuple[int, int], List[dict]]] = {}
+        key_names: Dict[str, str] = {}
+        for d in infos:
+            vid = d.get("vendor_id")
+            if vid is None:
+                vid = LAMZU_VID
+            pid = d.get("product_id")
+            identity = (vid, pid)
+            model_name = IDENTITIES.get(identity)
+            if model_name is None:
+                continue
+            key = _logical_key(vid, pid, model_name)
+            key_names[key] = model_name
+            by_key.setdefault(key, {}).setdefault(identity, []).append(d)
+        if not by_key:
+            return []
+
+        statuses: List[DeviceStatus] = []
+        for key, groups in by_key.items():
+            model_name = key_names[key]
+            winning_reading: Optional[Reading] = None
+            winning_info: Optional[dict] = None
+            winning_identity: Optional[Tuple[int, int]] = None
+            # The cable first: it charges, and the dongle has nothing to add then.
+            for identity in sorted(groups, key=lambda vp: vp not in WIRED_IDENTITIES):
+                vid, pid = identity
+                transport = "cable" if identity in WIRED_IDENTITIES else PIDS.get(pid, "dongle")
+                self._diag.append(
+                    f"[Lamzu] {vid:04x}:{pid:04x} ({transport}) "
+                    f"'{(groups[identity][0].get('product_string') or '').strip()}'"
+                )
+                d = vendor_collection(groups[identity])
+                if d is None:
+                    self._diag.append(
+                        f"  no interface {INTERFACE} collection with usage page "
+                        f"{USAGE_PAGE:04x} (Feature 65B): nothing sent"
+                    )
+                    continue
+                self._diag.append(
+                    f"  iface={d.get('interface_number')} usage="
+                    f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}"
+                )
+                res = self._read(d["path"])
+                if res is not None:
+                    winning_reading = res
+                    winning_info = d
+                    winning_identity = identity
+                    break
+
+            is_legacy_maya_x = winning_identity in ((LAMZU_VID, DONGLE), (LAMZU_VID, WIRED))
+            if winning_reading is not None:
+                batt, chg = winning_reading
+                now = time.time()
+                self._last_by_key[key] = (batt, chg, now)
+                if key == "lamzu":
+                    self._last = (batt, chg, now)
+                dpi, dpi_target = (
+                    _capture_dpi(winning_info)
+                    if getattr(self, "_read_dpi_enabled", True)
+                    else (None, None)
+                )
+                statuses.append(
+                    DeviceStatus(
+                        key,
+                        model_name,
+                        batt,
+                        chg,
+                        True,
+                        "lamzu",
+                        kind="mouse",
+                        dpi=dpi,
+                        dpi_target=dpi_target,
+                        verification_level="" if is_legacy_maya_x else "C",
+                    )
+                )
+                continue
+
+            cached = self._last if key == "lamzu" else self._last_by_key.get(key)
+            if cached and time.time() - cached[2] < ASLEEP_KEEP:
+                only_legacy = all(id_ in ((LAMZU_VID, DONGLE), (LAMZU_VID, WIRED)) for id_ in groups)
+                statuses.append(
+                    DeviceStatus(
+                        key,
+                        model_name,
+                        cached[0],
+                        cached[1],
+                        False,
+                        "lamzu",
+                        kind="mouse",
+                        verification_level="" if only_legacy else "C",
+                    )
+                )
+        return statuses
 
     def diagnostics(self) -> List[str]:
         return list(self._diag)

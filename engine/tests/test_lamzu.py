@@ -131,6 +131,68 @@ class PollTest(unittest.TestCase):
         self.assertEqual(self.poll(e, cols), [])
         self.assertEqual(cols[e[0]["path"]].opened, 0)
 
+    def test_0x37b0_maya_8k_2898_reads_and_wired_priority(self):
+        dongle = [
+            {"vendor_id": 0x37B0, "product_id": 0x0015, "interface_number": 0, "usage_page": 0x0001, "usage": 0x0002,
+             "path": b"maya8k-0", "product_string": "LAMZU MAYA 8K Receiver"},
+            {"vendor_id": 0x37B0, "product_id": 0x0015, "interface_number": 1, "usage_page": 0xFFA0, "usage": 0x0001,
+             "path": b"maya8k-1a", "product_string": "LAMZU MAYA 8K Receiver"},
+            {"vendor_id": 0x37B0, "product_id": 0x0015, "interface_number": 1, "usage_page": 0xFFFF, "usage": 0x0001,
+             "path": b"maya8k-1b", "product_string": "LAMZU MAYA 8K Receiver"},
+            {"vendor_id": 0x37B0, "product_id": 0x0015, "interface_number": 2, "usage_page": 0xFFFF, "usage": 0x0000,
+             "feature_report_length": 65, "path": b"maya8k-2", "physical_id": r"pnp:usb\vid_37b0&pid_0015\rx",
+             "product_string": "LAMZU MAYA 8K Receiver"},
+        ]
+        cols = self.cols(dongle, answer=(0, 77))
+        res = self.poll(dongle, cols)
+        self.assertEqual([(r.key, r.name, r.level, r.charging, r.online, r.kind, r.verification_level) for r in res],
+                         [("lamzu:lamzu_maya", "LAMZU Maya", 77, False, True, "mouse", "C")])
+        self.assertEqual([n for n, e in enumerate(dongle) if cols[e["path"]].opened], [3])
+        self.assertIsNone(res[0].dpi_target)
+        self.assertFalse(L._dpi_eligible(dongle[3]))
+
+        # Sleep keepalive uses the per-key cache cleanly without clobbering legacy _last
+        for c in cols.values():
+            c.answer = None
+        asleep_res = self.poll(dongle, cols)
+        self.assertEqual([(r.key, r.level, r.online) for r in asleep_res],
+                         [("lamzu:lamzu_maya", 77, False)])
+
+        # Wired 37B0:0011 ("LAMZU Maya") beats 37B0:0015 dongle in the same logical group
+        wired = [
+            {"vendor_id": 0x37B0, "product_id": 0x0011, "interface_number": 2, "usage_page": 0xFFFF, "usage": 0x0000,
+             "feature_report_length": 65, "path": b"maya-wired-2", "physical_id": r"pnp:usb\vid_37b0&pid_0011\cable",
+             "product_string": "LAMZU MAYA"},
+        ]
+        cols2 = {**self.cols(dongle, answer=(0, 77)), **self.cols(wired, answer=(1, 78))}
+        res2 = self.poll(dongle + wired, cols2)
+        self.assertEqual([(r.key, r.name, r.level, r.charging) for r in res2],
+                         [("lamzu:lamzu_maya", "LAMZU Maya", 78, True)])
+        self.assertFalse(any(c.sent for p, c in cols2.items() if p.startswith(b"maya8k")))
+
+    def test_0x37b0_dfu_bootloaders_ignored_and_coexists_with_0x373e(self):
+        bootloaders = [
+            {"vendor_id": 0x37B0, "product_id": pid, "interface_number": 2, "usage_page": 0xFFFF, "usage": 0x0000,
+             "feature_report_length": 65, "path": f"bl-{pid}".encode()}
+            for pid in (0x0002, 0x0004, 0x0008, 0x000A)
+        ]
+        cols_bl = self.cols(bootloaders)
+        self.assertEqual(self.poll(bootloaders, cols_bl), [])
+        self.assertTrue(all(c.opened == 0 for c in cols_bl.values()))
+
+        # Coexistence of 0x373E Maya X and 0x37B0 Maya produces distinct non-overwriting statuses
+        maya_x = dict(maya_x_entries()[6], vendor_id=0x373E)
+        maya_aurora = {"vendor_id": 0x37B0, "product_id": 0x0015, "interface_number": 2, "usage_page": 0xFFFF,
+                       "usage": 0x0000, "feature_report_length": 65, "path": b"maya8k-2",
+                       "product_string": "LAMZU MAYA 8K Receiver"}
+        both = [maya_x, maya_aurora]
+        cols_both = {**self.cols([maya_x], answer=(0, 81)), **self.cols([maya_aurora], answer=(1, 55))}
+        res_both = self.poll(both, cols_both)
+        self.assertEqual({(r.key, r.name, r.level, r.charging) for r in res_both}, {
+            ("lamzu", "LAMZU Maya X", 81, False),
+            ("lamzu:lamzu_maya", "LAMZU Maya", 55, True),
+        })
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -91,7 +91,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/aula_keyboard.py",
-      "matchScope": "F87ProV2 与 MINI 60 HE PRO：仅0C45:FEFE / FF60:0061，精确产品名AULA F87ProV2D Dongle或MINI 60 HE PRO Dongle（忽略大小写以兼容MINI 60 HE Pro Dongle；与前行者X87的2.4G Dongle严格互斥）、先筛接口3排除同级MI_04 65字节集合、无编号报告33字节，读取AA 10 18 00状态页；MINI 60 HE PRO（PR #901，贡献者实机76%）仅单发一次0x10、不发0xA0双栈探测，且0%全零休眠帧不输出电量，充电未知。F99 MAX：仅05AC:024F / FF60:0061，产品名F99 MAX Dongle、唯一物理父设备、先筛接口3排除同级MI_04 65字节集合、输入输出report 0均为33字节；仅先后发送两包32字节GET_DEVICE_INFO，回复须完整，第二包回显结束标志/地址，首包自报固件0C45:800A后才取payload[17]电量与payload[18] chargeStatus；电量仅1..100，错误帧、全零、错误回显、未知身份、短帧、静默、重复集合或未证明报告均拒绝；不复用F87读取器，不发送危险命令；F99充电语义未作跨状态硬件验证。F108 Pro / GANSS GS3104T-PRO & GS3108T-PRO / 瓦尔基里 VK99 Pro & VK75 & VK-87（含 VK-87 Wireless Receiver，用户实机验证，#2717，2026-12-11 beta.9 正常读数 50%，保持 C 级）/ 05AC:024F 通用接收器：使用 05AC:024F 与 FF60:0061，产品名须精确为 F108Pro Dongle 或 MI_03 的白名单产品名，排除 MI_04 65 字节集合，报告 0 双向 33 字节，发送 20 01（部分型号含 AA 10 18 00 只读回退），回复校验和正确时显示 1–100%（C 级待本项目实机验证）",
+      "matchScope": "F87ProV2 与 MINI 60 HE PRO：仅0C45:FEFE / FF60:0061，精确产品名AULA F87ProV2D Dongle或MINI 60 HE PRO Dongle（忽略大小写以兼容MINI 60 HE Pro Dongle；与前行者X87的2.4G Dongle严格互斥）、先筛接口3排除同级MI_04 65字节集合、无编号报告33字节，读取AA 10 18 00状态页；MINI 60 HE PRO（PR #901，贡献者实机76%）仅单发一次0x10、不发0xA0双栈探测，且0%全零休眠帧不输出电量，充电未知。F99 MAX：仅05AC:024F / FF60:0061，产品名F99 MAX Dongle、唯一物理父设备、先筛接口3排除同级MI_04 65字节集合、输入输出report 0均为33字节；仅先后发送两包32字节GET_DEVICE_INFO，回复须完整，第二包回显结束标志/地址，首包自报固件0C45:800A后才取payload[17]电量与payload[18] chargeStatus；电量仅1..100，错误帧、全零、错误回显、未知身份、短帧、静默、重复集合或未证明报告均拒绝；不复用F87读取器，不发送危险命令；F99充电语义未作跨状态硬件验证。F108 Pro / GANSS GS3104T-PRO & GS3108T-PRO / 瓦尔基里 VK99 Pro & VK75 & VK-87（含 VK-87 Wireless Receiver，用户实机验证，#2717，2026-12-11 beta.9 正常读数 50%，保持 C 级）/ INFI100 等 05AC:024F 通用接收器：使用 05AC:024F 与 FF60:0061，产品名须精确为 F108Pro Dongle 或 MI_03 的白名单产品名（其中 2.4G Wireless Keyboard 如 #2895 INFI100 额外要求同一物理父设备同时存在 MI_04 FF60:0061 65/65B 兄弟集合以严格隔离 INFI75 与纯 QMK/VIA 键盘），排除 MI_04 65 字节集合后使用报告 0 双向 33 字节发送 20 01（部分型号含 AA 10 18 00 只读回退），回复校验和正确时显示 1–100%（C 级待本项目实机验证）",
       "reference": "engine/upstream-protocols.md#aula-f99-max-05ac024f-24-ghz-receiver"
     },
     {
@@ -916,12 +916,14 @@
     },
     {
       "provider": "lamzu",
-      "name": "LAMZU Maya X",
+      "name": "LAMZU Maya X / Maya / Inca / Thorn / Paro / Tachi Aurora 系列（0x373E & 0x37B0）",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
-      "source": "engine/providers/lamzu.py"
+      "source": "engine/providers/lamzu.py",
+      "matchScope": "覆盖 0x373E（Maya X / Maya X V2）与 Lamzu 自有 VID 0x37B0 Aurora 全系（含 #2898 37B0:0015 LAMZU MAYA 8K、Inca 8K、Maya、Maya M、Thorn / V2、Paro Aurora、Tachi / Lite、Atlantis OG Champion / Mini、Orcus / V2、LX11、DM198 与 Aurora 1K/8K 接收器，严格排除 0x37B0 的 0x0002/0x0004/0x0008/0x000A DFU bootloader）。仅匹配接口 2 且 usage_page=0xFFFF 的 65B 无编号 Feature 集合发送 0x83 只读电量查询；有线优先于接收器。DPI 读取与切换仅限 0x373E Maya X，0x37B0 保持纯只读电量查询（C 级待实机验证）",
+      "reference": "engine/upstream-protocols.md#triage-20261213-midday"
     },
     {
       "provider": "ajazz_aj179_nlp",

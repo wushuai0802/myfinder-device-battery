@@ -55,6 +55,11 @@
     },
     {
       "vendorId": "3151",
+      "productId": "502D",
+      "name": "MonsGeek 2.4G 键盘"
+    },
+    {
+      "vendorId": "3151",
       "productId": "5037",
       "name": "2.4G 接收器"
     },
@@ -102,6 +107,11 @@
     {
       "vendorId": "3151",
       "productId": "505A",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "3151",
+      "productId": "5072",
       "name": "2.4G 接收器"
     },
     {
@@ -246,6 +256,16 @@
       "kind": "mouse"
     },
     {
+      "vendorId": "374A",
+      "productId": "A355",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "374A",
+      "productId": "A364",
+      "name": "2.4G 接收器"
+    },
+    {
       "vendorId": "38EE",
       "productId": "0000",
       "name": "2.4G 接收器"
@@ -258,6 +278,11 @@
     {
       "vendorId": "38EE",
       "productId": "0004",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "38EE",
+      "productId": "0039",
       "name": "2.4G 接收器"
     },
     {
@@ -318,6 +343,26 @@
     {
       "vendorId": "145F",
       "productId": "038D",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "145F",
+      "productId": "03B5",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "145F",
+      "productId": "03B6",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "14A5",
+      "productId": "C045",
+      "name": "2.4G 接收器"
+    },
+    {
+      "vendorId": "046A",
+      "productId": "012F",
       "name": "2.4G 接收器"
     }
   ],

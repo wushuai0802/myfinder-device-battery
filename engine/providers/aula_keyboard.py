@@ -71,16 +71,43 @@ T88_NAME = "狼途 T88"
 # AULA F-NB98 (05AC:024F, #2322): identical MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix layout.
 FNB98_PRODUCT = "KB98 Dongle"
 FNB98_NAME = "狼蛛 F-NB98"
+# INFI100 (#2895, 05AC:024F "2.4G Wireless Keyboard"): shares MI_03 FF60:0061 33/33B + MI_04 65/65B Sonix
+# layout; requires BOTH collections on the same physical parent to exclude single-interface QMK/VIA & INFI75.
+INFI100_GENERIC = "2.4G Wireless Keyboard"
+INFI100_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 SONIX_AA1018_FALLBACK_PRODUCTS = frozenset({
     *GANSS_PRODUCTS, LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, VK75_PRODUCT, VK87_PRODUCT,
-    T88_PRODUCT, FNB98_PRODUCT,
+    T88_PRODUCT, FNB98_PRODUCT, INFI100_GENERIC,
 })
 F108_PRODUCTS = (
     F108_PRODUCT, F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT, VK87_PRODUCT,
-    LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, *GANSS_PRODUCTS,
+    LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, INFI100_GENERIC, *GANSS_PRODUCTS,
 )
 F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
+
+
+def _sonix_report_65(info, direction):
+    length = info.get(f"{direction}_report_length")
+    sizes = info.get(f"{direction}_report_sizes")
+    if type(length) is int:
+        if length != 65:
+            return False
+        return sizes is None or (isinstance(sizes, dict) and sizes.get("0") == 65)
+    return isinstance(sizes, dict) and sizes.get("0") == 65
+
+
+def _has_sonix_mi4_sibling(physical, vendor_cols):
+    if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+        return False
+    return any(
+        c.get("physical_id") == physical
+        and type(c.get("interface_number")) is int
+        and c["interface_number"] == 4
+        and _sonix_report_65(c, "input")
+        and _sonix_report_65(c, "output")
+        for c in vendor_cols
+    )
 
 
 def is_candidate_info(info):
@@ -143,6 +170,8 @@ class AulaF108ProProvider(BatteryHidProvider):
             return GANSS_PRODUCTS[product]
         if product == F108_GENERIC:
             return F108_GENERIC_NAME
+        if product == INFI100_GENERIC:
+            return INFI100_GENERIC_NAME
         if product == VK99_PRODUCT:
             return VK99_NAME
         if product == VK75_PRODUCT:
@@ -167,9 +196,10 @@ class AulaF108ProProvider(BatteryHidProvider):
             if i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
             and (i.get("usage_page"), i.get("usage")) == self.collection
         ]
+        raw_vendor_cols = list(vendor_cols)
         allowed_mi3 = (
             F108_GENERIC, VK99_PRODUCT, VK75_PRODUCT, VK87_PRODUCT,
-            LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, *GANSS_PRODUCTS,
+            LT95PRO_PRODUCT, LT75PRO_PRODUCT, PD100M_PRODUCT, T88_PRODUCT, FNB98_PRODUCT, INFI100_GENERIC, *GANSS_PRODUCTS,
         )
         if any(i.get("product_string") in allowed_mi3 for i in vendor_cols):
             if any(i.get("product_string") not in allowed_mi3 for i in vendor_cols):
@@ -209,6 +239,9 @@ class AulaF108ProProvider(BatteryHidProvider):
         if product in allowed_mi3:
             if type(info.get("interface_number")) is not int or info["interface_number"] != INTERFACE:
                 self._diag.append("unverified AULA F108 product: nothing sent")
+                return None
+            if product == INFI100_GENERIC and not _has_sonix_mi4_sibling(physical, raw_vendor_cols):
+                self._diag.append("unproven generic 05AC:024F dual-interface layout: nothing sent")
                 return None
             return info
         self._diag.append("unverified AULA F108 product: nothing sent")

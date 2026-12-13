@@ -47,7 +47,7 @@ TABLES = {
     "hyperx": ("PIDS",), "hyperx_cloud3": ("PIDS",),
     "hyperx_cloud_flight": ("PIDS",),
     "hyperx_cloud3s": ("PIDS",), "jbl": ("PIDS",),
-    "keychron": ("PIDS",), "lamzu": ("PIDS",), "lofree": ("DONGLES",),
+    "keychron": ("PIDS",), "lamzu": ("IDENTITIES",), "lofree": ("DONGLES",),
     "logitech": ("HEADSETS",), "logitech_centurion": ("PIDS",),
     "mchose": ("A5_PIDS",), "mchose_headset": ("PIDS",), "nzxt": ("PIDS",), "pulsar": ("PIDS", "NANO_PIDS"),
     "mchose_qhw_keyboard": ("PIDS",), "mchose_glw_keyboard": ("PIDS",), "mchose_k99v3": ("PIDS",),
@@ -258,17 +258,25 @@ def build_index(root=None, *, engine_root=None):
                     continue  # Older external snapshots predate the BITMOUSE reader.
                 if module == "vgn_v4_keyboard" and table == "ATK_PIDS" and table not in source.values:
                     continue  # Older external snapshots predate 20B ATK BYKB entries.
+                if module == "lamzu" and table == "IDENTITIES" and table not in source.values:
+                    table = "PIDS"  # Older snapshots only define LAMZU_VID + PIDS.
                 # Each table has an explicit VID relation, not a cross product.
-                if module in ("astro", "mchose_headset", "mchose_by_keyboard", "vgn_beiying", "vgn_v4_keyboard", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se", "logitech_f2", "edifier_audio", "atk_axe_gamepad"):
+                if module in ("astro", "lamzu", "mchose_headset", "mchose_by_keyboard", "vgn_beiying", "vgn_v4_keyboard", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se", "logitech_f2", "edifier_audio", "atk_axe_gamepad"):
                     for key, value in source.table(table):
                         identity = source.literal(key)
                         # Older snapshots used one VID and integer PID keys.
                         if isinstance(identity, list):
                             vid, pid = identity
+                            item_name = source.name(value)
                         else:
-                            vid = source.get("ASTRO_VID") if "ASTRO_VID" in source.values else source.get("VID")
+                            if module == "lamzu":
+                                vid = source.get("LAMZU_VID")
+                                item_name = source.get("NAME")
+                            else:
+                                vid = source.get("ASTRO_VID") if "ASTRO_VID" in source.values else source.get("VID")
+                                item_name = source.name(value)
                             pid = identity
-                        add(module, vid, pid, source.name(value), default_kind)
+                        add(module, vid, pid, item_name, default_kind)
                     continue
                 if module == "mchose":
                     vid = source.get("A5_VID")

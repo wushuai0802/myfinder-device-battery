@@ -212,7 +212,7 @@ PROVIDER_VIDS = {
     "logitech": (0x046D,), "steelseries": (0x1038,), "barracuda": (0x1532,),
     "asus": (0x0B05,), "gwolves": (0x33E4,), "lofree": (0x388D,),
     "asus_omni": (0x0B05,), "asus_headset": (0x0B05,),
-    "astro": (0x046D, 0x9886), "corsair": (0x1B1C,), "lamzu": (0x373E,),
+    "astro": (0x046D, 0x9886), "corsair": (0x1B1C,), "lamzu": (0x373E, 0x37B0),
     "am_infinity": (0x3151,), "steelseries_elite": (0x1038,),
     "logitech_centurion": (0x046D,), "hyperx_cloud3s": (0x03F0,), "nzxt": (0x1E71,),
     "xiaomi_mouse": (0x2717,),
