@@ -134,7 +134,7 @@ if((Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $zip)){throw 'Pac
 $runtime=Join-Path $root 'engine\runtime'
 $null=& (Join-Path $PSScriptRoot 'Build-Backend.ps1') -OutputDirectory $runtime
 New-Item -ItemType Directory -Path (Join-Path $stage 'outputs'),(Join-Path $stage 'scripts') -Force|Out-Null
-foreach($file in @('AtkMouseBattery.exe','AtkBatteryProbe.exe')){Copy-Item -LiteralPath (Join-Path $BuildDirectory $file) -Destination (Join-Path $stage 'outputs')}
+Copy-Item -LiteralPath (Join-Path $BuildDirectory 'AtkMouseBattery.exe') -Destination (Join-Path $stage 'outputs')
 $builtSkinPlugin=Join-Path $BuildDirectory 'plugins\transparent-skin-widget'
 if(Test-Path -LiteralPath (Join-Path $builtSkinPlugin 'MyFinderSkinWidget.exe') -PathType Leaf) {
     $stagePlugin=Join-Path $stage 'plugins\transparent-skin-widget'

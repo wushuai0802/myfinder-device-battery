@@ -209,17 +209,12 @@ class Triage20261210Wave2Tests(unittest.TestCase):
         self.assertEqual(bus.sent, [])
 
     def test_xiberia_actions_4801_k01s_vs_baseus_negative_assertion(self):
-        spec_path = ENGINE / "families" / "builtin" / "xiberia_actions_4801.json"
-        spec_raw = json.loads(spec_path.read_text(encoding="utf-8"))
-        self.assertIn("#2557", spec_raw.get("source", {}).get("origin", ""))
-
         loaded = families.load()
         xib = loaded["xiberia_actions_4801"]
-        k01s = xib.device_for(0x10D6, 0x4801, "K01S")
-        self.assertIsNotNone(k01s)
-        self.assertEqual(k01s.name, "XIBERIA K01S")
+        self.assertIsNone(xib.device_for(0x10D6, 0x4801, "K01S"))
         self.assertIsNone(xib.device_for(0x10D6, 0x4801, "Baseus AeQur G10"))
-        self.assertIn(("xiberia_actions_4801", 0x10D6, 0x4801), families._RECEIVER_PARENTS)
+        self.assertNotIn(("xiberia_actions_4801", 0x10D6, 0x4801), families._RECEIVER_PARENTS)
+        self.assertIn(("xiberia_actions_4801", 0x36F9, 0xC009), families._RECEIVER_PARENTS)
 
 
 if __name__ == "__main__":

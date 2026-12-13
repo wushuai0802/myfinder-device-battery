@@ -143,7 +143,7 @@ namespace AtkBatteryTray {
         }
         internal GridLayout Grid;
         internal float VolumeTop;
-        internal RectangleF VolumeRect {get{return new RectangleF(0,VolumeTop,VisualDesign.PanelWidth,VisualDesign.SystemVolumeHeightFor(VolumeCollapsed));}}
+        internal RectangleF VolumeRect {get{return HasVolume?new RectangleF(0,VolumeTop,VisualDesign.PanelWidth,VisualDesign.SystemVolumeHeightFor(VolumeCollapsed)):new RectangleF(0,VolumeTop,VisualDesign.PanelWidth,0f);}}
         internal bool Paged {get{return Start>0||End<All.Count;}}
         internal Size Size {get{return new Size(VisualDesign.PanelWidth,(int)Footer+VisualDesign.FooterHeight+(ReaderNotice?ReaderNoticeHeight:0));}}
         internal const float InlineAppRowHeight=54f;
@@ -179,7 +179,7 @@ namespace AtkBatteryTray {
             var layout=new WirelessLayout();if(owner==null)return layout;
             var pref=DeviceSettings.Current??new AudioBindings();var now=owner.ClockNow;
             var wirelessDevices=owner.WirelessDevices??new WirelessDevice[0];
-            layout.VolumeCollapsed=pref.VolumeCollapsed;string folded=null;
+            layout.VolumeCollapsed=pref.VolumeCollapsed;layout.HasVolume=!pref.HideMainPanelVolume;string folded=null;
             layout.InlineApps=includeInlineAppVolume&&CanShowInlineAppVolume(owner)&&layout.HasVolume;
             layout.InlineLoaded=owner.Audio!=null&&owner.Audio.AppSessionsLoaded;
             layout.InlineTotal=layout.InlineApps?InlineSessionTotal(owner):0;
@@ -247,7 +247,7 @@ namespace AtkBatteryTray {
                 if(layout.Cards.Count>0&&y+card.Height+VisualDesign.DeviceGap+layout.VolumeRect.Height+inlineReserve+VisualDesign.MainFooterGap+VisualDesign.FooterHeight>maximumHeight)break;
                 card.Top=y;layout.Cards.Add(card);y+=card.Height+VisualDesign.DeviceGap;end++;
             }
-            layout.End=end;layout.VolumeTop=Math.Max(0,y);
+            layout.End=end;layout.VolumeTop=Math.Max(0,y-(!layout.HasVolume&&layout.Cards.Count>0?VisualDesign.DeviceGap:0));
             if(layout.InlineApps) {
                 layout.InlineAppsTop=layout.VolumeRect.Bottom;
                 layout.InlineAppsBottom=layout.InlineAppsTop+InlineAppSectionHeight(layout.InlineTotal);

@@ -378,7 +378,7 @@ static class UiFeedbackTests {
             }
         }
     }
-    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);Run("InteractionLayout non-finite, null and tiny bounds safety",InteractionLayoutGuards);Run("#2857 AlwaysShowAudioSwitchCard keeps audio switcher visible",AlwaysShowAudioSwitchCardRegression);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
+    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);Run("InteractionLayout non-finite, null and tiny bounds safety",InteractionLayoutGuards);Run("#2857 AlwaysShowAudioSwitchCard keeps audio switcher visible",AlwaysShowAudioSwitchCardRegression);Run("#2887 HideMainPanelVolume battery-only mode hides volume controls cleanly",HideMainPanelVolumeRegression);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
     static void SpringPhysicsNonFiniteGuards(){
         var badParams=new SpringParams(float.NaN,float.PositiveInfinity,float.NaN,float.NegativeInfinity);
         Check(badParams.Stiffness>=1f&&!Single.IsNaN(badParams.Stiffness)&&badParams.DampingRatio>=0.05f&&!Single.IsInfinity(badParams.DampingRatio),"SpringParams sanitizes NaN/Infinity inputs");
@@ -438,6 +438,39 @@ static class UiFeedbackTests {
             f.Owner.Audio.Devices=new[]{Endpoint("speaker",1)};
             var speakerOnlyCard=VisualDesign.AudioCardFor(f.Owner.Headset,f.Owner.Audio);
             Check(speakerOnlyCard!=null&&WirelessLayout.Build(f.Owner,0,1000).All.Exists(delegate(WirelessCard c){return c.Id=="native:audio";}),"AlwaysShowAudioSwitchCard keeps speaker/headset quick-switch bar visible whenever any render endpoint exists (#2857)");
+        }
+    }
+    static void HideMainPanelVolumeRegression(){
+        using(var f=new Fixture()){
+            f.Owner.GenericReady=true;
+            f.Owner.WirelessDevices=new[]{Mouse(A,PhysA,80)};
+            var pref=DeviceSettings.Current.Clone();
+            pref.HideMainPanelVolume=false;pref.InlineAppVolume=true;pref.PanelLayout="ring";
+            DeviceSettings.UseTransientConfiguration(pref);
+            var withVolume=WirelessLayout.Build(f.Owner,0,1000,false,0,true);
+            Check(withVolume.HasVolume&&withVolume.VolumeRect.Height>0f,"ring layout includes main panel volume bar by default");
+
+            pref.HideMainPanelVolume=true;DeviceSettings.UseTransientConfiguration(pref);
+            f.Popup.SyncDevices();
+            var batteryOnly=WirelessLayout.Build(f.Owner,0,1000,false,0,true);
+            Check(!batteryOnly.HasVolume&&batteryOnly.VolumeRect.Height==0f&&!batteryOnly.InlineApps&&batteryOnly.Size.Height<withVolume.Size.Height,"HideMainPanelVolume clears VolumeRect height, disables inline app volume, and shrinks main panel (#2887)");
+            var mainControls=f.Controls();
+            Check(!mainControls.Exists(delegate(PopupControl c){return c.Id==240||c.Id==241||c.Id==242;}),"HideMainPanelVolume leaves zero ghost volume hit targets on ring main panel (#2887)");
+
+            pref.PanelLayout="grid";DeviceSettings.UseTransientConfiguration(pref);
+            f.Popup.SyncDevices();
+            var gridLayout=WirelessLayout.Build(f.Owner,0,1000);
+            Check(!gridLayout.HasVolume&&gridLayout.VolumeRect.Height==0f,"GridLayout shrinks volumeHeight to zero under HideMainPanelVolume (#2887)");
+            Check(!f.Controls().Exists(delegate(PopupControl c){return c.Id==240||c.Id==241||c.Id==242;}),"GridLayout main panel exposes zero volume controls under HideMainPanelVolume (#2887)");
+
+            f.Owner.GenericReady=false;pref.PanelLayout="ring";DeviceSettings.UseTransientConfiguration(pref);
+            f.Popup.SyncDevices();
+            Check(VisualDesign.CurrentSystemVolumeHeight==0&&VisualDesign.SystemVolumeRectFor(false,f.Owner.Dpi).Height==0f,"classic fallback shrinks SystemVolumeRect height to zero under HideMainPanelVolume (#2887)");
+            Check(!f.Controls().Exists(delegate(PopupControl c){return c.Id==240||c.Id==241||c.Id==242;}),"classic fallback main panel exposes zero volume controls under HideMainPanelVolume (#2887)");
+
+            // ControlCenter/audio subpage stays usable when main-panel volume bar is hidden
+            f.Navigation.Page=PopupPage.Audio;
+            Check(f.Controls().Exists(delegate(PopupControl c){return c.Id==240;}),"PopupPage.Audio retains master volume slider even when HideMainPanelVolume is on (#2887)");
         }
     }
 }

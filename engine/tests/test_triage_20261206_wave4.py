@@ -253,13 +253,17 @@ class Wave4XiberiaFamilyTests(unittest.TestCase):
         self.assertEqual(len(chosen), 1, notes)
         self.assertEqual((chosen[0][0].id, chosen[0][1].name), ("xiberia_k03s_c001", "XIBERIA K02S Pro"))
 
-        # 2) #2053 XIBERIA K03S & #2074 K02BS (10D6:4801) with companion FF82 ignored
-        for prod, want_name in (("XIBERIA K03S", "XIBERIA K03S"), ("K02BS", "XIBERIA K02BS")):
-            with self.subTest(prod=prod):
-                phys = r"pnp:usb\vid_10d6&pid_4801\act1"
+        # 2) #2230/#2363 XIBERIA 36F9:F039 S21GS & 36F9:C009 K03S select FF90 constant output
+        # while companion FF82 is ignored; retired 10D6:4801 stays excluded (zero sends).
+        for rx_pid, prod, want_name in (
+            (0xF039, "S21GS", "XIBERIA S21GS"),
+            (0xC009, "XIBERIA K03S", "XIBERIA K03S"),
+        ):
+            with self.subTest(rx_pid=hex(rx_pid), prod=prod):
+                phys = rf"pnp:usb\vid_36f9&pid_{rx_pid:04x}\act1"
                 ff90 = {
-                    "vendor_id": 0x10D6,
-                    "product_id": 0x4801,
+                    "vendor_id": 0x36F9,
+                    "product_id": rx_pid,
                     "product_string": prod,
                     "usage_page": 0xFF90,
                     "usage": 0x0001,
@@ -269,11 +273,11 @@ class Wave4XiberiaFamilyTests(unittest.TestCase):
                     "output_report_sizes": None,
                     "output_constant_only": True,
                     "physical_id": phys,
-                    "path": b"10d6-ff90",
+                    "path": b"36f9-ff90",
                 }
                 ff82 = {
-                    "vendor_id": 0x10D6,
-                    "product_id": 0x4801,
+                    "vendor_id": 0x36F9,
+                    "product_id": rx_pid,
                     "product_string": prod,
                     "usage_page": 0xFF82,
                     "usage": 0x0001,
@@ -282,12 +286,30 @@ class Wave4XiberiaFamilyTests(unittest.TestCase):
                     "input_report_sizes": {"65": 64},
                     "output_report_sizes": {"65": 64},
                     "physical_id": phys,
-                    "path": b"10d6-ff82",
+                    "path": b"36f9-ff82",
                 }
                 chosen2, notes2 = families.select([ff82, ff90])
                 self.assertEqual(len(chosen2), 1, notes2)
                 self.assertEqual((chosen2[0][0].id, chosen2[0][1].name, chosen2[0][2]["path"]),
-                                 ("xiberia_actions_4801", want_name, b"10d6-ff90"))
+                                 ("xiberia_actions_4801", want_name, b"36f9-ff90"))
+
+        for prod in ("XIBERIA K03S", "K02BS", "XIBERIA WG500S", "S21GS", "K01S"):
+            retired_ff90 = {
+                "vendor_id": 0x10D6,
+                "product_id": 0x4801,
+                "product_string": prod,
+                "usage_page": 0xFF90,
+                "usage": 0x0001,
+                "input_report_length": 64,
+                "output_report_length": 64,
+                "input_report_sizes": {"85": 64},
+                "output_report_sizes": None,
+                "output_constant_only": True,
+                "physical_id": r"pnp:usb\vid_10d6&pid_4801\act1",
+                "path": b"10d6-ff90",
+            }
+            chosen_retired, _ = families.select([retired_ff90])
+            self.assertEqual(chosen_retired, [])
 
 
 if __name__ == "__main__":

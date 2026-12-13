@@ -297,9 +297,28 @@ static class AudioSettingsTests {
             uxClone.AlwaysShowAudioSwitchCard=false;
             uxClone.TaskbarOverlay.PrioritizeLowestBattery=false;
             Check(uxLoaded.AlwaysShowAudioSwitchCard&&uxLoaded.TaskbarOverlay.PrioritizeLowestBattery,"Clone isolates AlwaysShowAudioSwitchCard and TaskbarOverlay.PrioritizeLowestBattery");
-            File.WriteAllText(path,"{\"SchemaVersion\":1,\"AlwaysShowAudioSwitchCard\":\"bad\",\"SpeakerEndpointId\":\"spk-ok\"}");
+            File.WriteAllText(path,"{\"SchemaVersion\":1,\"AlwaysShowAudioSwitchCard\":\"bad\",\"HideMainPanelVolume\":\"bad\",\"SpeakerEndpointId\":\"spk-ok\"}");
             var uxBad=DeviceSettings.LoadBindings(path);
-            Check(!uxBad.AlwaysShowAudioSwitchCard&&uxBad.SpeakerEndpointId=="spk-ok","malformed AlwaysShowAudioSwitchCard boolean node falls back cleanly without discarding other bindings");
+            Check(!uxBad.AlwaysShowAudioSwitchCard&&!uxBad.HideMainPanelVolume&&uxBad.SpeakerEndpointId=="spk-ok","malformed AlwaysShowAudioSwitchCard/HideMainPanelVolume boolean nodes fall back cleanly without discarding other bindings");
+
+            // #1029 30%/40% warning thresholds & #2887 HideMainPanelVolume roundtrip + invalid rejection
+            Check(!defaults.HideMainPanelVolume,"HideMainPanelVolume defaults to false (#2887)");
+            var thCfg=loaded.Clone();
+            foreach(int th in new[]{30,40}){
+                thCfg.WarningThreshold=th;
+                thCfg.SetDeviceWarningThreshold("dev-th-40",th);
+                DeviceSettings.SaveBindings(path,thCfg);
+                var thLoaded=DeviceSettings.LoadBindings(path);
+                Check(thLoaded.WarningThreshold==th&&thLoaded.EffectiveWarningThreshold("dev-th-40")==th,"warning threshold "+th+"% persists for global and per-device overrides (#1029)");
+            }
+            var thInvalid=thCfg.Clone();thInvalid.WarningThreshold=45;
+            Reject(delegate{DeviceSettings.SaveBindings(path,thInvalid);},"unsupported warning threshold 45 is rejected (#1029)");
+            var hideCfg=thCfg.Clone();hideCfg.HideMainPanelVolume=true;
+            DeviceSettings.SaveBindings(path,hideCfg);
+            var hideLoaded=DeviceSettings.LoadBindings(path);
+            Check(hideLoaded.HideMainPanelVolume,"HideMainPanelVolume=true persists across SaveBindings/LoadBindings (#2887)");
+            var hideClone=hideLoaded.Clone();hideClone.HideMainPanelVolume=false;
+            Check(hideLoaded.HideMainPanelVolume&&!hideClone.HideMainPanelVolume,"Clone isolates HideMainPanelVolume (#2887)");
 
             // BatteryHistoryStore.LoadFromFile path/reparse/size hardening & Clear() state reset
             var historyNow=new DateTime(2026,12,10,8,0,0,DateTimeKind.Utc);

@@ -57,6 +57,7 @@ PASSIVE_READ_ONLY_PROVIDERS: FrozenSet[str] = frozenset({
     "dareu_headset",
     "incott",
     "hyperx_flight2",
+    "betop_t9",
     "standard_hid",
     "bluetooth",
     "xinput",
@@ -239,10 +240,13 @@ def _leobog_feature_validator(frame: bytes) -> Optional[str]:
 
 
 def _hecate_g5max_write_validator(frame: bytes) -> Optional[str]:
-    # Strict allowlist: only read-only battery query [0xD0|0xE0, 0x35, 0xBB, 0x01, 0x00, ...].
-    if len(frame) < 5 or frame[0] not in (0xD0, 0xE0) or frame[1:5] != b"\x35\xbb\x01\x00":
-        return "HECATE G5 Max non-battery command forbidden (allowlist: 0xD0/0xE0 35 BB 01 00)"
-    return None
+    # Allowlist: read-only battery query [0xD0|0xE0, 0x35, 0xBB, 0x01, 0x00, ...]
+    # or exact silent-batch wake [0xED, 0x01, 0x00, ...] with zero-only padding.
+    if len(frame) >= 5 and frame[0] in (0xD0, 0xE0) and frame[1:5] == b"\x35\xbb\x01\x00":
+        return None
+    if len(frame) >= 2 and frame[0] == 0xED and frame[1] == 0x01 and not any(frame[2:]):
+        return None
+    return "HECATE G5 Max non-battery command forbidden (allowlist: 0xD0/0xE0 35 BB 01 00 or zero-padded ED 01)"
 
 
 def _hyperx_flight_s_write_validator(frame: bytes) -> Optional[str]:

@@ -113,7 +113,7 @@ namespace AtkBatteryTray {
                 var feedback=owner.GetFeedback();
                 rows.Insert(0,new PopupControl {Id=0,Rect=VisualDesign.RefreshRectFor(secondCard,owner.Dpi),Text=feedback.DpiFailure??feedback.AudioFailure??Localization.T("popup.refresh_all","立即同步全部设备")});
                 rows.Insert(1,new PopupControl {Id=1,Rect=VisualDesign.MoreRectFor(secondCard,owner.Dpi),Text=Localization.T("popup.more_options","更多选项")});
-                AddMainVolume(rows,owner,nav,VisualDesign.SystemVolumeRectFor(secondCard,owner.Dpi),pref.VolumeCollapsed);
+                if(!pref.HideMainPanelVolume)AddMainVolume(rows,owner,nav,VisualDesign.SystemVolumeRectFor(secondCard,owner.Dpi),pref.VolumeCollapsed);
                 return WithIdentity(rows,nav,owner);
             }
             if(nav.Page==PopupPage.More) {
@@ -499,7 +499,7 @@ namespace AtkBatteryTray {
                 }
                 for(int i=first;i<rows.Count;i++)rows[i].Viewport=layout.Grid.Viewport;
             }
-            AddMainVolume(rows,owner,nav,layout.VolumeRect,layout.VolumeCollapsed);
+            if(layout.HasVolume)AddMainVolume(rows,owner,nav,layout.VolumeRect,layout.VolumeCollapsed);
             rows.Add(new PopupControl {Id=0,Text=Localization.T("popup.refresh_all","立即同步全部设备"),Rect=VisualDesign.FooterRefreshRect(layout.Footer)});rows.Add(new PopupControl {Id=1,Text=Localization.T("popup.more_options","更多选项"),Rect=VisualDesign.FooterMoreRect(layout.Footer)});
             AddReaderNotice(rows,owner,layout);
             if(layout.Paged){rows.Add(new PopupControl {Id=902,Text=Localization.T("popup.prev_devices","上一组设备"),Rect=VisualDesign.FooterPageRect(layout.Footer,false),Enabled=layout.Start>0});rows.Add(new PopupControl {Id=903,Text=Localization.T("popup.next_devices","下一组设备"),Rect=VisualDesign.FooterPageRect(layout.Footer,true),Enabled=layout.End<layout.All.Count});}

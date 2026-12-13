@@ -42,7 +42,7 @@ namespace AtkBatteryTray {
             if(audio!=null){grid.Groups.Add(new GridControlGroup {Card=audio,Audio=true,Count=2,Title=new RectangleF(12,y,VisualDesign.PanelWidth-24,TitleHeight),Track=new RectangleF(10,y+TitleHeight,VisualDesign.PanelWidth-VisualDesign.MicrophoneWidth-26,VisualDesign.SelectionHeight)});y+=TitleHeight+VisualDesign.SelectionHeight+8;}
             if(grid.Groups.Count==0)y=0;
             grid.ContentHeight=(int)y;
-            int volumeHeight=VisualDesign.SystemVolumeHeightFor(layout.VolumeCollapsed)+2;
+            int volumeHeight=layout.HasVolume?VisualDesign.SystemVolumeHeightFor(layout.VolumeCollapsed)+2:0;
             int groupHeight=Math.Min(grid.ContentHeight,Math.Max(0,safeMaxHeight-(TileHeight+8)-VisualDesign.FooterHeight-volumeHeight));
             int controlsHeight=groupHeight+volumeHeight;
             grid.MaximumScroll=grid.ContentHeight-groupHeight;
@@ -81,7 +81,7 @@ namespace AtkBatteryTray {
         }
         internal static WirelessLayout Native(bool second,DpiConfig dpi) {
             var pref=DeviceSettings.Current??new AudioBindings();
-            var layout=new WirelessLayout {VolumeCollapsed=pref.VolumeCollapsed};
+            var layout=new WirelessLayout {VolumeCollapsed=pref.VolumeCollapsed,HasVolume=!pref.HideMainPanelVolume};
             var hidden=pref.HiddenDeviceIds;
             if(hidden==null||!hidden.Contains("native:mouse"))layout.All.Add(new WirelessCard {Id="native:mouse",Name=pref.MouseAlias,Kind="mouse",NativeMouse=true,Dpi=dpi});
             if(second&&(hidden==null||!hidden.Contains("native:headset")))layout.All.Add(new WirelessCard {Id="native:headset",Name=pref.HeadsetAlias,Kind="headset",NativeHeadset=true});

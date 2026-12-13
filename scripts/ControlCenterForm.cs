@@ -4508,7 +4508,7 @@ namespace AtkBatteryTray {
                 var tb = pref.TaskbarOverlay;
                 sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.PrioritizeLowestBattery).Append('|').Append(tb.DockSide ?? "").Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
             }
-            sb.Append(pref.AlwaysShowAudioSwitchCard).Append('|');
+            sb.Append(pref.AlwaysShowAudioSwitchCard).Append('|').Append(pref.HideMainPanelVolume).Append('|');
             sb.Append(pref.SuggestDuplicateMerge).Append('|').Append(pref.ManualMergedPairs != null ? pref.ManualMergedPairs.Count : 0).Append('|').Append(pref.DismissedMergePromptKeys != null ? pref.DismissedMergePromptKeys.Count : 0).Append('|');
             if (pref.GamepadVibrationAlert != null) {
                 var gv = pref.GamepadVibrationAlert;
@@ -6441,10 +6441,10 @@ namespace AtkBatteryTray {
                 int overrideVal = 0;
                 string normKey = AudioBindings.NormalizeDevicePreferenceKey(item.Key);
                 bool hasOverride = normKey != null && pref.DeviceThresholds != null && pref.DeviceThresholds.TryGetValue(normKey, out overrideVal);
-                int thSel = !hasOverride ? 0 : (overrideVal == 10 ? 1 : overrideVal == 15 ? 2 : overrideVal == 20 ? 3 : 4);
-                var devThSeg = CreateSegmentedChoices(new[] { "跟随全局", "10%", "15%", "20%", "30%" }, thSel, delegate(int idx) {
+                int thSel = !hasOverride ? 0 : (overrideVal == 10 ? 1 : overrideVal == 15 ? 2 : overrideVal == 20 ? 3 : overrideVal == 30 ? 4 : 5);
+                var devThSeg = CreateSegmentedChoices(new[] { "跟随全局", "10%", "15%", "20%", "30%", "40%" }, thSel, delegate(int idx) {
                     UpdatePreference(delegate(AudioBindings p) {
-                        p.SetDeviceWarningThreshold(item.Key, idx == 0 ? (int?)null : (idx == 1 ? 10 : idx == 2 ? 15 : idx == 3 ? 20 : 30));
+                        p.SetDeviceWarningThreshold(item.Key, idx == 0 ? (int?)null : (idx == 1 ? 10 : idx == 2 ? 15 : idx == 3 ? 20 : idx == 4 ? 30 : 40));
                     });
                 });
                 devThSeg.Name = "DeviceThresholdSegments";
@@ -8173,9 +8173,9 @@ namespace AtkBatteryTray {
             var card = CreateCard(new Padding(16, 8, 16, 8));
             card.Dock = DockStyle.Top;
 
-            int threshIdx = pref.WarningThreshold == 10 ? 0 : pref.WarningThreshold == 15 ? 1 : 2;
-            var threshSeg = CreateSegmentedChoices(new[] { "10%", "15%", "20%" }, threshIdx, delegate(int idx) {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.WarningThreshold = idx == 0 ? 10 : idx == 1 ? 15 : 20; });
+            int threshIdx = pref.WarningThreshold == 10 ? 0 : pref.WarningThreshold == 15 ? 1 : pref.WarningThreshold == 30 ? 3 : pref.WarningThreshold == 40 ? 4 : 2;
+            var threshSeg = CreateSegmentedChoices(new[] { "10%", "15%", "20%", "30%", "40%" }, threshIdx, delegate(int idx) {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.WarningThreshold = idx == 0 ? 10 : idx == 1 ? 15 : idx == 3 ? 30 : idx == 4 ? 40 : 20; });
             });
             threshSeg.Name = "WarningThresholdSegments";
             var row2 = CreateSettingRow(
@@ -9304,6 +9304,14 @@ namespace AtkBatteryTray {
             var alwaysAudioRow = CreateSettingRow("主面板常驻扬声器/耳机切换", "开启后即使无线耳机离线或休眠，托盘主面板仍保留一键输出切换按钮", alwaysAudioToggle, true);
             alwaysAudioRow.Name = "AlwaysShowAudioSwitchCardRow";
             audioRows.Add(alwaysAudioRow);
+
+            var hideVolumeToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "HideMainPanelVolumeToggle", Checked = pref.HideMainPanelVolume };
+            hideVolumeToggle.Toggled += delegate {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.HideMainPanelVolume = hideVolumeToggle.Checked; });
+            };
+            var hideVolumeRow = CreateSettingRow("主面板仅显示电量（隐藏音量模块）", "默认关闭；开启后托盘主面板仅显示外设电量，隐藏底部系统音量条与应用音量滑块，控制中心音频页与全局快捷键不受影响", hideVolumeToggle, true);
+            hideVolumeRow.Name = "HideMainPanelVolumeRow";
+            audioRows.Add(hideVolumeRow);
 
             int autoSwIdx = Math.Max(0, Array.IndexOf(autoSwKeys, AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio)));
             var autoSwSeg = CreateSegmentedChoices(autoSwLabels, autoSwIdx, delegate(int idx) {

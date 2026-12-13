@@ -443,6 +443,7 @@ namespace AtkBattery {
         [DataMember(Order=72, EmitDefaultValue=false)] public bool HideSupporterBadge;
         [DataMember(Order=73, EmitDefaultValue=false)] public List<string> HiddenNoBatteryDeviceIds = new List<string>();
         [DataMember(Order=74, EmitDefaultValue=false)] public bool AlwaysShowAudioSwitchCard;
+        [DataMember(Order=75, EmitDefaultValue=false)] public bool HideMainPanelVolume;
         internal bool IsNoBatteryDeviceHidden(string hideKey) {
             return !String.IsNullOrEmpty(hideKey) && HiddenNoBatteryDeviceIds != null && HiddenNoBatteryDeviceIds.Contains(hideKey);
         }
@@ -466,7 +467,7 @@ namespace AtkBattery {
             GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
             DeviceCustomIcons=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
             DeviceCustomDpiStages=new Dictionary<string,int[]>();AppAudioRoutes=new Dictionary<string,string>();
-            BatteryEstimateMode="daily";InlineAppVolume=false;AlwaysShowAudioSwitchCard=false;
+            BatteryEstimateMode="daily";InlineAppVolume=false;AlwaysShowAudioSwitchCard=false;HideMainPanelVolume=false;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();HiddenNoBatteryDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
@@ -534,6 +535,7 @@ namespace AtkBattery {
             copy.SupporterBadgeStyle=SupporterBadgeStyle;
             copy.HideSupporterBadge=HideSupporterBadge;
             copy.AlwaysShowAudioSwitchCard=AlwaysShowAudioSwitchCard;
+            copy.HideMainPanelVolume=HideMainPanelVolume;
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -558,7 +560,7 @@ namespace AtkBattery {
             return trimmed;
         }
         public static bool IsValidCustomWarningThreshold(int value) {
-            return value==10||value==15||value==20||value==30;
+            return value==10||value==15||value==20||value==30||value==40;
         }
         public static bool IsValidCriticalThreshold(int value) {
             return value==5||value==10||value==15;
@@ -856,7 +858,7 @@ namespace AtkBattery {
             settings.DesktopWidget.Normalize();
             if(settings.LocalApi==null)settings.LocalApi=new LocalApiSettings();
             settings.LocalApi.Normalize();
-            if(settings.WarningThreshold!=10&&settings.WarningThreshold!=15&&settings.WarningThreshold!=20)throw new InvalidDataException("Invalid notification threshold");
+            if(!AudioBindings.IsValidCustomWarningThreshold(settings.WarningThreshold))throw new InvalidDataException("Invalid notification threshold");
             if(settings.BackgroundSeconds!=60&&settings.BackgroundSeconds!=120&&settings.BackgroundSeconds!=300)throw new InvalidDataException("Invalid background interval");
             settings.MouseAlias=CleanAlias(settings.MouseAlias,"ATK A9 Air+");
             settings.HeadsetAlias=CleanAlias(settings.HeadsetAlias,"HyperX Cloud Alpha");
@@ -1094,6 +1096,7 @@ namespace AtkBattery {
                 while(document.DocumentElement["HideSupporterBadge"]!=null&&document.DocumentElement["HideSupporterBadge"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideSupporterBadge"]);
                 while(document.DocumentElement["HiddenNoBatteryDeviceIds"]!=null&&document.DocumentElement["HiddenNoBatteryDeviceIds"].GetAttribute("type")!="array")document.DocumentElement.RemoveChild(document.DocumentElement["HiddenNoBatteryDeviceIds"]);
                 while(document.DocumentElement["AlwaysShowAudioSwitchCard"]!=null&&document.DocumentElement["AlwaysShowAudioSwitchCard"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["AlwaysShowAudioSwitchCard"]);
+                while(document.DocumentElement["HideMainPanelVolume"]!=null&&document.DocumentElement["HideMainPanelVolume"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideMainPanelVolume"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;

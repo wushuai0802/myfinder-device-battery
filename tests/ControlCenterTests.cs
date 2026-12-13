@@ -1897,9 +1897,12 @@ static class ControlCenterTests {
         var idsFor363c = CompatibilityCatalog.FindEntryIdsForVidPid(0x363C, 0xEA00);
         Check(idsFor363c.Contains("family:ajazz_aj200"),
             "CompatibilityCatalog.FindEntryIdsForVidPid resolves declarative family devices[] VID:PIDs for step-aside matching");
-        var hitXiberiaModel = CompatibilityCatalog.Search("XIBERIA K02BS");
+        var hitXiberiaModel = CompatibilityCatalog.Search("XIBERIA S21GS");
         Check(hitXiberiaModel.Exists(delegate(CompatibilityCatalogEntry e) { return e.Id == "family:xiberia_actions_4801"; }),
             "CompatibilityCatalog indexes declarative family product names for xiberia_actions_4801");
+        var idsFor10d6 = CompatibilityCatalog.FindEntryIdsForVidPid(0x10D6, 0x4801);
+        Check(!idsFor10d6.Contains("family:xiberia_actions_4801"),
+            "CompatibilityCatalog does not advertise retired 10D6:4801 under active xiberia_actions_4801");
 
         // 6. ControlCenter: Onboarding banner dismiss, PausePollingInFullscreen toggle, offline search UI, Toast mute action, and 100%/150%/200% DPI zero-overlap gate
         using (var f = new Fixture("v142-complete-ui")) {
@@ -3100,6 +3103,29 @@ static class ControlCenterTests {
             InvokeClick(alwaysAudioToggle);
             Application.DoEvents();
             Check(DeviceSettings.Current.AlwaysShowAudioSwitchCard, "Clicking AlwaysShowAudioSwitchCardToggle persists AlwaysShowAudioSwitchCard=true");
+
+            var hideVolumeToggle = FindByName(form, "HideMainPanelVolumeToggle") as ControlCenterToggle;
+            Check(hideVolumeToggle != null && !hideVolumeToggle.Checked, "Settings page renders HideMainPanelVolumeToggle unchecked by default (#2887)");
+            InvokeClick(hideVolumeToggle);
+            Application.DoEvents();
+            Check(DeviceSettings.Current.HideMainPanelVolume, "Clicking HideMainPanelVolumeToggle persists HideMainPanelVolume=true");
+
+            form.SelectPage(ControlCenterPage.Reminders);
+            Application.DoEvents();
+            var lowToggle = FindByName(form, "LowBatteryNotifyToggle") as ControlCenterToggle;
+            if (lowToggle != null && !lowToggle.Checked) {
+                InvokeClick(lowToggle);
+                Application.DoEvents();
+            }
+            var threshSeg = FindByName(form, "WarningThresholdSegments") as ControlCenterSegments;
+            Check(threshSeg != null && threshSeg.Enabled && threshSeg.SelectedIndex == 2, "Reminders page renders global WarningThresholdSegments defaulting to 20%");
+            var rectsField = threshSeg.GetType().GetField("rects", BindingFlags.Instance | BindingFlags.NonPublic);
+            var segRects = (RectangleF[])rectsField.GetValue(threshSeg);
+            Check(segRects != null && segRects.Length == 5, "WarningThresholdSegments exposes 5 tiers (10%/15%/20%/30%/40%) (#1029)");
+            var mouseDown = typeof(Control).GetMethod("OnMouseDown", BindingFlags.Instance | BindingFlags.NonPublic);
+            mouseDown.Invoke(threshSeg, new object[] { new MouseEventArgs(MouseButtons.Left, 1, (int)Math.Round(segRects[4].X + segRects[4].Width / 2f), (int)Math.Round(segRects[4].Y + segRects[4].Height / 2f), 0) });
+            Application.DoEvents();
+            Check(DeviceSettings.Current.WarningThreshold == 40, "Selecting 40% in WarningThresholdSegments persists WarningThreshold=40 (#1029)");
 
             form.Close();
             Application.DoEvents();

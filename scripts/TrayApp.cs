@@ -117,6 +117,7 @@ namespace AtkBatteryTray {
         bool draggingVolume;
         bool draggingSessionVolume;
         bool volumeCollapsed;
+        bool hideMainPanelVolume;
         string panelLayout;
         int gridControlScroll;
         string gridControlKey;
@@ -157,6 +158,7 @@ namespace AtkBatteryTray {
             Text="设备电量与音频控制";AccessibleName=Text;
             displayHeadset=owner.Headset;displayAudio=owner.Audio;
             volumeCollapsed=DeviceSettings.Current.VolumeCollapsed;
+            hideMainPanelVolume=DeviceSettings.Current.HideMainPanelVolume;
             panelLayout=DeviceSettings.Current.PanelLayout;
             headsetProgress=VisualDesign.HasAudioCard(displayHeadset,displayAudio)?1f:0f;
             layoutTarget=headsetProgress;
@@ -667,8 +669,9 @@ namespace AtkBatteryTray {
         public void SyncDevices() {
             bool layoutChanged=panelLayout!=DeviceSettings.Current.PanelLayout;panelLayout=DeviceSettings.Current.PanelLayout;
             if(layoutChanged){CancelPointerInteraction();gridControlScroll=0;gridControlKey=null;gridFocusNeedsReveal=true;}
-            bool volumeChanged=volumeCollapsed!=DeviceSettings.Current.VolumeCollapsed;volumeCollapsed=DeviceSettings.Current.VolumeCollapsed;
-            if(draggingVolume&&(!VolumeTargetAvailable(volumeEndpoint)||navigation.Page==PopupPage.Main&&volumeCollapsed))CancelPointerInteraction();
+            bool hideVolChanged=hideMainPanelVolume!=DeviceSettings.Current.HideMainPanelVolume;hideMainPanelVolume=DeviceSettings.Current.HideMainPanelVolume;
+            bool volumeChanged=hideVolChanged||volumeCollapsed!=DeviceSettings.Current.VolumeCollapsed;volumeCollapsed=DeviceSettings.Current.VolumeCollapsed;
+            if(draggingVolume&&(!VolumeTargetAvailable(volumeEndpoint)||navigation.Page==PopupPage.Main&&(volumeCollapsed||hideMainPanelVolume)))CancelPointerInteraction();
             if(draggingSessionVolume&&(!SessionEndpointAvailable(draggingSessionEndpoint)||(navigation.Page!=PopupPage.VolumeMixer&&!IsInlineAppVolumeOpen)))CancelPointerInteraction();
             if(volumeChanged){pageAnimation.Stop();pageProgress=1;}
             if(!volumeChanged&&(MainUsesDeviceLayout||layoutChanged)&&navigation.Page==PopupPage.Main&&!pageAnimation.Enabled&&!PopupPages.Reduced&&(MainUsesDeviceLayout?MainWireless().Size.Height:VisualDesign.PanelSizeFor(VisualDesign.HasAudioCard(owner.Headset,owner.Audio),owner.Dpi).Height)!=targetSize.Height){pageStartHeight=targetSize.Height;pageProgress=0;pageClock.Restart();pageAnimation.Start();}
@@ -705,13 +708,15 @@ namespace AtkBatteryTray {
         void UpdateFallbackRegion() {
             Region mask;
             int panelWidth=VisualDesign.PanelWidth;
+            bool hideVol=DeviceSettings.Current!=null&&DeviceSettings.Current.HideMainPanelVolume;
             if(navigation.Page==PopupPage.Main&&VisualDesign.GridLayout){
                 mask=new Region();mask.MakeEmpty();var layout=MainWireless();foreach(var card in layout.Cards)using(var shape=Style.Round(card.Tile,VisualDesign.MainCardRadius))mask.Union(shape);
                 using(var shape=Style.Round(layout.Grid.Controls,VisualDesign.MainCardRadius))mask.Union(shape);
                 using(var shape=Style.Round(new RectangleF(0,VisualDesign.FooterCardTop(layout.Footer),panelWidth,VisualDesign.FooterCardHeight+(layout.ReaderNotice?WirelessLayout.ReaderNoticeHeight:0)),VisualDesign.MainCardRadius))mask.Union(shape);
             }else if(navigation.Page==PopupPage.Main&&VisualDesign.RingLayout) {
                 var layout=owner.UseWirelessLayout?MainWireless():null;
-                float bottom=layout!=null?(layout.InlineApps?layout.InlineAppsBottom:layout.VolumeRect.Bottom):VisualDesign.MouseCardHeight(owner.Dpi)+VisualDesign.SecondCardStep*headsetProgress+VisualDesign.DeviceGap+VisualDesign.CurrentSystemVolumeHeight;
+                float fallbackBottom=VisualDesign.MouseCardHeight(owner.Dpi)+VisualDesign.SecondCardStep*headsetProgress+(hideVol?0:(VisualDesign.DeviceGap+VisualDesign.CurrentSystemVolumeHeight));
+                float bottom=layout!=null?(layout.InlineApps?layout.InlineAppsBottom:layout.VolumeRect.Bottom):fallbackBottom;
                 using(var shape=Style.Round(new RectangleF(0,0,panelWidth,bottom),14))mask=new Region(shape);
                 bool notice=layout!=null&&layout.ReaderNotice;
                 float footerTop=layout!=null?layout.Footer:bottom+VisualDesign.MainFooterGap;
@@ -727,8 +732,9 @@ namespace AtkBatteryTray {
                 float height=Math.Max(1,VisualDesign.HeadsetCardHeight*headsetProgress);
                 if(headsetProgress>0f)using(var shape=Style.Round(new RectangleF(0,headsetTop,targetSize.Width,height),Math.Min(VisualDesign.MainCardRadius,height/2)))mask.Union(shape);
                 float volumeTop=mouse+VisualDesign.SecondCardStep*headsetProgress+VisualDesign.CardGap;
-                using(var shape=Style.Round(new RectangleF(0,volumeTop,targetSize.Width,VisualDesign.CurrentSystemVolumeHeight),VisualDesign.MainCardRadius))mask.Union(shape);
-                using(var shape=Style.Round(new RectangleF(0,VisualDesign.FooterCardTop(volumeTop+VisualDesign.CurrentSystemVolumeHeight),targetSize.Width,VisualDesign.FooterCardHeight),VisualDesign.MainCardRadius))mask.Union(shape);
+                float footerBase=hideVol?(mouse+VisualDesign.SecondCardStep*headsetProgress):(volumeTop+VisualDesign.CurrentSystemVolumeHeight);
+                if(!hideVol)using(var shape=Style.Round(new RectangleF(0,volumeTop,targetSize.Width,VisualDesign.CurrentSystemVolumeHeight),VisualDesign.MainCardRadius))mask.Union(shape);
+                using(var shape=Style.Round(new RectangleF(0,VisualDesign.FooterCardTop(footerBase),targetSize.Width,VisualDesign.FooterCardHeight),VisualDesign.MainCardRadius))mask.Union(shape);
             }
             }
             using(var transform=new Matrix()){transform.Scale(dpiScale,dpiScale);mask.Transform(transform);}
@@ -927,7 +933,7 @@ namespace AtkBatteryTray {
             visible.Append('|').Append(navigation.Page).Append('|').Append(navigation.Offset).Append('|').Append(navigation.Notice).Append('|').Append(navigation.VolumePreview).Append('|').Append(navigation.SessionVolumePreviewKey).Append('|').Append(navigation.SessionVolumePreviewValue).Append('|').Append(pageProgress);
             visible.Append('|').Append(navigation.AudioDeviceKey).Append('|').Append(navigation.AudioDeviceName);
             visible.Append('|').Append(preferences.MouseAlias).Append('|').Append(preferences.HeadsetAlias).Append('|').Append(preferences.Theme).Append('|').Append(preferences.ThemeStyle).Append('|').Append(preferences.FontSize).Append('|').Append(preferences.TraySource).Append('|').Append(preferences.TrayDeviceId).Append('|').Append(preferences.LowBatteryNotifications).Append('|').Append(preferences.WarningThreshold).Append('|').Append(preferences.RememberReadings).Append('|').Append(preferences.ReducedMotion).Append('|').Append(preferences.BackgroundSeconds);
-            visible.Append('|').Append(preferences.VolumeCollapsed).Append('|').Append(preferences.InlineAppVolume);
+            visible.Append('|').Append(preferences.VolumeCollapsed).Append('|').Append(preferences.InlineAppVolume).Append('|').Append(preferences.HideMainPanelVolume);
             visible.Append('|').Append(preferences.PanelLayout);
             visible.Append('|').Append(gridControlScroll);
             visible.Append('|').Append(preferences.AutoCheckUpdates).Append('|').Append(preferences.ShowUpdateBadge).Append('|').Append(preferences.IncludeBetaUpdates).Append('|').Append(owner.UpdateStatus).Append('|').Append(owner.UpdateDotColor.ToArgb()).Append('|').Append(preferences.CheckFeedbackReplies).Append('|').Append(owner.FeedbackReplies.Store.Unread);

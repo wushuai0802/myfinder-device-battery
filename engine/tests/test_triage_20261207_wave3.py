@@ -120,7 +120,8 @@ class Wave3DevicesAndGamepadsTests(unittest.TestCase):
 
     def test_issue2230_xiberia_s21gs_enrolled(self):
         loaded = families.builtin_families()
-        dev = loaded["xiberia_actions_4801"].device_for(0x10D6, 0x4801, "S21GS")
+        self.assertIsNone(loaded["xiberia_actions_4801"].device_for(0x10D6, 0x4801, "S21GS"))
+        dev = loaded["xiberia_actions_4801"].device_for(0x36F9, 0xF039, "S21GS")
         self.assertIsNotNone(dev)
         self.assertEqual(dev.name, "XIBERIA S21GS")
 

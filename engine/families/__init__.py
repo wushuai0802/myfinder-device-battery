@@ -29,7 +29,6 @@ _probe_enabled = False
 _RECEIVER_PARENTS = {
     ("xiberia", 0x36F9, 0xF001),
     ("xiberia_k03s_c001", 0x36F9, 0xC001),
-    ("xiberia_actions_4801", 0x10D6, 0x4801),
     ("xiberia_actions_4801", 0x36F9, 0xF039),
     ("xiberia_actions_4801", 0x36F9, 0xC009),
     ("machenike_l7_air", 0x320F, 0x226F),

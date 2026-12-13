@@ -193,8 +193,8 @@ class Wave2DeclarativeAndProviderExpansionsTests(unittest.TestCase):
 
     def test_declarative_family_enrollments_2179_2180_2194_2174(self):
         loaded = families.builtin_families()
-        # #2179 XIBERIA WG500S
-        self.assertIsNotNone(loaded["xiberia_actions_4801"].device_for(0x10D6, 0x4801, "XIBERIA WG500S"))
+        # #2179 XIBERIA WG500S (10D6:4801) retired from active polling to observedUnsupported
+        self.assertIsNone(loaded["xiberia_actions_4801"].device_for(0x10D6, 0x4801, "XIBERIA WG500S"))
         # #2180 Dareu 260D:1257
         self.assertIsNotNone(loaded["dareu_jm_24g"].device_for(0x260D, 0x1257, "DAREU Receiver"))
         self.assertIn(("dareu_jm_24g", 0x260D, 0x1257), families._RECEIVER_PARENTS)

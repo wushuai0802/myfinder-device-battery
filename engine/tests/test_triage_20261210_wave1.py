@@ -292,9 +292,10 @@ class Triage20261210Wave1Tests(unittest.TestCase):
     def test_xiberia_k01s_and_vk87_max_v2_declarative_specs(self):
         loaded = families.load()
         xib = loaded["xiberia_actions_4801"]
-        k01s = xib.device_for(0x10D6, 0x4801, "K01S")
-        self.assertIsNotNone(k01s)
-        self.assertEqual(k01s.name, "XIBERIA K01S")
+        self.assertIsNone(xib.device_for(0x10D6, 0x4801, "K01S"))
+        k03s = xib.device_for(0x36F9, 0xC009, "XIBERIA K03S")
+        self.assertIsNotNone(k03s)
+        self.assertEqual(k03s.name, "XIBERIA K03S")
 
         ry = loaded["rongyuan"]
         vk87 = ry.device_for(0x374A, 0xA272, "VK 87 Max V2")
@@ -369,7 +370,8 @@ class Triage20261210Wave1Tests(unittest.TestCase):
         self.assertIn(("razer", 0x1532, 0x00F0), entries)
         self.assertIn(("edifier_audio", 0x2D99, 0xE048), entries)
         self.assertIn(("asus", 0x0B05, 0x1B16), entries)
-        self.assertIn(("families", 0x10D6, 0x4801), entries)
+        self.assertNotIn(("families", 0x10D6, 0x4801), entries)
+        self.assertIn(("families", 0x36F9, 0xC009), entries)
         self.assertIn(("families", 0x374A, 0xA272), entries)
 
 

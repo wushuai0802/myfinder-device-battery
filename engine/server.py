@@ -84,6 +84,7 @@ PROVIDERS = (
     ("ninjutso_legacy", "NinjutsoLegacyProvider"),
     ("flydigi", "FlydigiProvider"),
     ("betop", "BetopProvider"),
+    ("betop_t9", "BetopT9Provider"),
     ("mchose_qhw_keyboard", "MchoseQhwKeyboardProvider"),
     ("mchose_glw_keyboard", "MchoseGlwKeyboardProvider"),
     ("mchose_k99v3", "MchoseK99V3Provider"), ("mchose_v9pro2", "MchoseV9Pro2Provider"),
@@ -174,6 +175,7 @@ PROVIDER_VIDS = {
     "zhuaudio": (0x3654,),
     "g3m": (0x320F,), "eweadn": (0x089D,), "flydigi": (0x37D7,),
     "betop": (0x20BC, 0x20DD),
+    "betop_t9": (0x20BC,),
     "eweadn_s9pro": (0x372E,),
     "valkyrie": (0x374A,),
     "vgn_keyboard": (0x320F,), "vgn_keyboard_wired": (0x320F,),
@@ -253,7 +255,7 @@ BLUETOOTH_EMPTY_POLL_SECONDS = 300
 AIRPODS_BLE_POLL_SECONDS = 8
 PHONE_LINK_POLL_SECONDS = 12
 SYSTEM_PROVIDERS = frozenset({"bluetooth", "xinput", "airpods_ble", "phone_link"})
-GAMEPAD_PROVIDERS = frozenset({"flydigi", "betop", "bigbigwon", "gamesir", "sony_gamepad", "nintendo_switch", "eightbitdo", "bluetooth", "xinput", "atk_axe_gamepad"})
+GAMEPAD_PROVIDERS = frozenset({"flydigi", "betop", "betop_t9", "bigbigwon", "gamesir", "sony_gamepad", "nintendo_switch", "eightbitdo", "bluetooth", "xinput", "atk_axe_gamepad"})
 # Providers whose per-physical query is gated by recognized_candidate_count()
 # so unrecognised PIDs under a shared vendor ID never spawn empty queries.
 CANDIDATE_GATED_PROVIDERS = frozenset({
@@ -274,8 +276,8 @@ CANDIDATE_GATED_PROVIDERS = frozenset({
 IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
 IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "dareu_headset", "incott", "hyperx_flight2", "atk_axe_gamepad", "standard_hid"}) | SYSTEM_PROVIDERS
-NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "atk_mercury", "misiom_scorpio", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3", "dareu_hs", "dareu_headset", "bloody_r72pro"}
-READER_DIAGNOSTICS = {"families", "betop", "bigbigwon", "gamesir", "sony_inzone", "sony_inzone_h9", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "aula_sc580se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_axe_gamepad", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud3", "hyperx_cloud_flight", "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "edifier_audio", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "zowie", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink", "razer_kraken_v3pro", "vgn_f1_compx", "xinput", "airpods_ble", "phone_link"}
+NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "atk_mercury", "misiom_scorpio", "betop_t9", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3", "dareu_hs", "dareu_headset", "bloody_r72pro"}
+READER_DIAGNOSTICS = {"families", "betop", "betop_t9", "bigbigwon", "gamesir", "sony_inzone", "sony_inzone_h9", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "aula_sc580se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_axe_gamepad", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud3", "hyperx_cloud_flight", "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "edifier_audio", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "zowie", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink", "razer_kraken_v3pro", "vgn_f1_compx", "xinput", "airpods_ble", "phone_link"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
@@ -338,6 +340,7 @@ DEDICATED_GAMEPAD_PROVIDERS = frozenset({
     "flydigi",
     "bigbigwon",
     "betop",
+    "betop_t9",
 })
 
 
@@ -1316,7 +1319,7 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
                 "cherry_mw5500", "vgn_kc2", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial",
                 "vaxee", "nuphy_io", "atk_holtek", "nintendo_switch",
                 "dareu_hs", "dareu_headset", "eightbitdo",
-                "aula_sc580se", "bigbigwon", "gamesir", "zowie", "hyperx_flight2", "sony_inzone_h9", "atk_nearlink", "razer_kraken_v3pro"):
+                "aula_sc580se", "bigbigwon", "gamesir", "zowie", "hyperx_flight2", "sony_inzone_h9", "atk_nearlink", "razer_kraken_v3pro", "betop_t9"):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS})
     if name == "vgn_f1_compx":

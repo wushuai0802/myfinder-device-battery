@@ -734,13 +734,16 @@ namespace AtkBatteryTray {
         static void PaintRing(Graphics g,BatteryReading current,BatteryReading lastGood,DpiConfig dpi,string dpiError,bool dark,HeadsetReading headset,AudioReading audio,float headsetProgress,PanelFeedback feedback,float batteryProgress) {
             feedback=feedback??new PanelFeedback();var pref=DeviceSettings.Current;var mouse=UiState.Mouse(current,lastGood,DateTime.UtcNow);var ear=UiState.Headset(headset,DateTime.UtcNow);var audioCard=VisualDesign.AudioCardFor(headset,audio);
             bool visible=VisualDesign.ShouldShowHeadset(headset)||audioCard!=null;float progress=visible?Math.Max(0,Math.Min(1,headsetProgress)):0;
-            float top=VisualDesign.MouseCardHeight(dpi)+VisualDesign.DeviceGap;var volume=new RectangleF(0,VisualDesign.MouseCardHeight(dpi)+VisualDesign.SecondCardStep*progress+VisualDesign.DeviceGap,VisualDesign.PanelWidth,VisualDesign.CurrentSystemVolumeHeight);
-            var saved=BeginRingPanel(g,volume.Bottom,dark);
+            bool hideVol=pref!=null&&pref.HideMainPanelVolume;
+            float top=VisualDesign.MouseCardHeight(dpi)+VisualDesign.DeviceGap;
+            float cardBottom=VisualDesign.MouseCardHeight(dpi)+VisualDesign.SecondCardStep*progress;
+            var volume=hideVol?new RectangleF(0,cardBottom,VisualDesign.PanelWidth,0):new RectangleF(0,cardBottom+VisualDesign.DeviceGap,VisualDesign.PanelWidth,VisualDesign.CurrentSystemVolumeHeight);
+            var saved=BeginRingPanel(g,hideVol?cardBottom:volume.Bottom,dark);
             RingHeader(g,pref.MouseAlias,MouseSubtitle(mouse,dpi,dpiError),"mouse",mouse,0,dark,feedback,2,false,false,batteryProgress,"native:mouse");NativeDpiControls(g,dpi,0,dark,feedback);
             if(progress>0){RingSeparator(g,top,dark);var clip=g.Save();g.SetClip(new RectangleF(0,top,VisualDesign.PanelWidth,VisualDesign.HeadsetCardHeight*progress),CombineMode.Intersect);
                 RingHeader(g,audioCard==null?pref.HeadsetAlias:(audioCard.Title??"耳机"),audioCard==null?HeadsetSubtitle(ear):audioCard.Subtitle,audioCard==null?"headset":(audioCard.Kind??"headset"),audioCard==null?ear:null,top,dark,feedback,audioCard==null?3:200,audioCard!=null,false,batteryProgress,audioCard==null?"native:headset":null);AudioControls(g,top,audio,audioCard,dark,feedback);g.Restore(clip);
             }
-            RingSeparator(g,volume.Top,dark);SystemVolume(g,volume,audio,dark,feedback,false);g.Restore(saved);
+            if(!hideVol){RingSeparator(g,volume.Top,dark);SystemVolume(g,volume,audio,dark,feedback,false);}g.Restore(saved);
             string failure=feedback.DpiFailure??feedback.AudioFailure;
             string status=!String.IsNullOrEmpty(failure)?failure:feedback.ManualRefreshing?"正在同步…":feedback.ShowPendingHints&&feedback.PendingStage>=0?"DPI等待确认…":feedback.ShowPendingHints&&!String.IsNullOrEmpty(feedback.PendingOutput)?"音源等待确认…":mouse.Percent.HasValue&&!mouse.Fresh?"上次确认 "+mouse.TimeText:visible&&ear.Percent.HasValue&&!ear.Fresh?"耳机上次 "+ear.TimeText:UiState.SyncText(mouse,DateTime.UtcNow);
             float footer=volume.Bottom+VisualDesign.MainFooterGap;DrawFooterCard(g,footer,dark);DrawSync(g,status,footer,VisualDesign.FooterTextRight(false),dark,!String.IsNullOrEmpty(failure),feedback);DrawMore(g,footer,dark,feedback);
@@ -818,7 +821,7 @@ namespace AtkBatteryTray {
                 Fill(g,new RectangleF(VisualDesign.PanelWidth-5,view.Top+2,2,Math.Max(1,view.Height-4)),Track(dark),1);
                 Fill(g,new RectangleF(VisualDesign.PanelWidth-5,top+2,2,Math.Max(1,height-4)),Muted(dark),1);
             }
-            if(layout.Grid.Groups.Count>0)RingSeparator(g,layout.VolumeTop,dark);SystemVolume(g,layout.VolumeRect,audio,dark,feedback,false);
+            if(layout.HasVolume){if(layout.Grid.Groups.Count>0)RingSeparator(g,layout.VolumeTop,dark);SystemVolume(g,layout.VolumeRect,audio,dark,feedback,false);}
         }
         static void PaintGrid(Graphics g,BatteryReading current,BatteryReading lastGood,DpiConfig dpi,string dpiError,HeadsetReading headset,AudioReading audio,bool dark,PanelFeedback feedback,float batteryProgress) {
             var layout=GridLayout.Native(current,lastGood,dpi,headset,audio);PaintGridContent(g,layout,dpi,audio,VisualDesign.AudioCardFor(headset,audio),dark,feedback,null,batteryProgress);
@@ -939,9 +942,11 @@ namespace AtkBatteryTray {
                 var saved=g.Save();g.SetClip(new RectangleF(0,top,panelWidth,Math.Max(0,VisualDesign.SecondCardStep*progress-8)),CombineMode.Intersect);
                 using(var attributes=new ImageAttributes()){var matrix=new ColorMatrix();matrix.Matrix33=progress;attributes.SetColorMatrix(matrix);g.DrawImage(layer,new Rectangle(0,(int)top,panelWidth,headsetHeight),0,0,layer.Width,layer.Height,GraphicsUnit.Pixel,attributes);}g.Restore(saved);
             }
-            var volume=new RectangleF(0,mouseHeight+VisualDesign.SecondCardStep*progress+VisualDesign.CardGap,panelWidth,VisualDesign.CurrentSystemVolumeHeight);
-            SystemVolume(g,volume,audio,dark,feedback);
-            float footer=volume.Bottom;string status;
+            bool hideVol=preferences!=null&&preferences.HideMainPanelVolume;
+            float cardBottom=mouseHeight+VisualDesign.SecondCardStep*progress;
+            var volume=hideVol?new RectangleF(0,cardBottom,panelWidth,0):new RectangleF(0,cardBottom+VisualDesign.CardGap,panelWidth,VisualDesign.CurrentSystemVolumeHeight);
+            if(!hideVol)SystemVolume(g,volume,audio,dark,feedback);
+            float footer=hideVol?cardBottom:volume.Bottom;string status;
             string failure=feedback==null?null:feedback.DpiFailure??feedback.AudioFailure;
             if(!String.IsNullOrEmpty(failure))status=failure;
             else if(feedback!=null&&feedback.ManualRefreshing)status="正在同步…";

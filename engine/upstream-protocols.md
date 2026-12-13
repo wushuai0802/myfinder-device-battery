@@ -5885,3 +5885,8 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
 - **Evening Triage Deferred Leads (static analysis complete; awaiting user captures / official installers)**:
   - `#2848` (`3554:FA09 ver=3000` Mechanike KG98 misread as `MCHOSE G87` `03000000021c`): shared BY receiver protocol collision (M HUB & Mechanike share byte code `0x021C`; cannot split safely via HID without model/UI override or USB capture).
   - `#2858` (`3151:4017` AULA M75 `rongyuan: rejected`), `#2835` (`A8A5:2255` VIPERADE X12 `X12 2.4G` not in EWEADN freq-c allowlist), `#2856` (Betop Ashura 2 Pro NearLink `20BC:511C` `00FF:0003`), `#2461` (MoJhon `E2B7:122C`, `#2461` 19:33 comment contained no capture dump/url), `#2842` (`3206:9061` + `39A5:3D21`), `#2841` (`10D6:4801`), `#2851` (`36F9:AB18`/`F027`), `#2852` (`3151:3020`), `#2844` (`258A:02D7` / `36B0:3071`), `#2829` (`41E4:2132`), `#2839` (`38FF:0001`), `#2832` (`3654:4255`).
+
+### 2026-12-13: BETOP Zeus 2 (BTP-T9) passive Report 0x04 (`20BC:5073 / 5075`, `#2882`)
+- **BETOP Zeus 2 (`20BC:5073` active 2.4G receiver, `20BC:5075` wireless pair PID, `engine/providers/betop_t9.py`, Grade C)**:
+  - Restated from BETOP Gaming Hall 1.5.0 bundled JS (`devid == 1 && rid == 0x04`, `extkeyevent_o` `batlevel: 3`) and verified `#2882` user captures (`20BC:5073` `FF00:0002` Input 24B / Output 16B / Feature 0B, where `SetOutputReport(02)` fails with `ERROR_INVALID_FUNCTION`):
+  - Unsolicited Input Report `0x04` encodes a 5-step discrete level in `raw[1] & 0x07` (`[0, 50, 80, 100, 100]`, e.g. `04 02 80 80 80 80 00 00` = `80%`, `04 0c 80...` = `100%`). Registered in `PASSIVE_READ_ONLY_PROVIDERS` and `NO_CHARGING_EVIDENCE` (pure read-only listen, zero writes, `approximate=True`, `unconfirmed=True`).

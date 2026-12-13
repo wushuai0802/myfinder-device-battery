@@ -1369,6 +1369,21 @@ class CompatibilityCatalogTests(unittest.TestCase):
         self.assertEqual((entry["match"]["vendorId"], entry["match"]["productId"]), ("10D6", "4801"))
         self.assertEqual(entry["capabilities"], [])
 
+    def test_whole_vidpid_observed_unsupported_never_conflicts_with_builtin_families(self):
+        import families as fam_mod
+        blocked = {
+            (int(e["match"]["vendorId"], 16), int(e["match"]["productId"], 16))
+            for e in load_catalog()["observedUnsupported"]
+            if not e["match"].get("productName")
+        }
+        active_builtin = {
+            (fam.id, dev.vendor_id, dev.product_id)
+            for fam in fam_mod.builtin_families().values()
+            for dev in fam.devices
+        }
+        conflicts = [(fid, hex(vid), hex(pid)) for fid, vid, pid in sorted(active_builtin) if (vid, pid) in blocked]
+        self.assertEqual(conflicts, [])
+
     def test_normalized_readings_carry_catalog_evidence(self):
         value = normalise(DeviceStatus("a", "A", 25, source="lofree"), None, utcnow())
         self.assertEqual(value["verificationLevel"], "C")

@@ -48,7 +48,7 @@ namespace AtkBatteryTray {
         internal const float ToggleWidth=30,ToggleHeight=18,ToggleKnobSize=14,ToggleInset=2;
         public static int SystemVolumeHeight {get{return LargeFont?40:36;}}
         public static int SystemVolumeHeightFor(bool collapsed){return collapsed?(LargeFont?36:32):SystemVolumeHeight;}
-        public static int CurrentSystemVolumeHeight {get{return SystemVolumeHeightFor(DeviceSettings.Current.VolumeCollapsed);}}
+        public static int CurrentSystemVolumeHeight {get{return (DeviceSettings.Current!=null&&DeviceSettings.Current.HideMainPanelVolume)?0:SystemVolumeHeightFor(DeviceSettings.Current.VolumeCollapsed);}}
         static bool IsFinite(float value){return !Single.IsNaN(value)&&!Single.IsInfinity(value);}
         internal static float SnapFontSize(float size){if(!IsFinite(size))return 1f;return (float)Math.Max(1,Math.Round(size,MidpointRounding.AwayFromZero));}
         internal static RectangleF SnapTextRect(RectangleF rect){
@@ -125,7 +125,12 @@ namespace AtkBatteryTray {
         public static RectangleF MouseMeterRect {get{return HeaderMeterHitRect(0);}}
         public static RectangleF HeadsetNameRectFor(DpiConfig dpi){return HeaderNameHitRect(MouseCardHeight(dpi)+DeviceGap);}
         public static RectangleF HeadsetMeterRectFor(DpiConfig dpi){return HeaderMeterHitRect(MouseCardHeight(dpi)+DeviceGap);}
-        public static RectangleF SystemVolumeRectFor(bool headset,DpiConfig dpi){return GridLayout?AtkBatteryTray.GridLayout.Native(headset,dpi).VolumeRect:new RectangleF(0,MouseCardHeight(dpi)+(headset?SecondCardStep:0)+DeviceGap,PanelWidth,CurrentSystemVolumeHeight);}
+        public static RectangleF SystemVolumeRectFor(bool headset,DpiConfig dpi){
+            if(GridLayout)return AtkBatteryTray.GridLayout.Native(headset,dpi).VolumeRect;
+            bool hideVol=DeviceSettings.Current!=null&&DeviceSettings.Current.HideMainPanelVolume;
+            float cardBottom=MouseCardHeight(dpi)+(headset?SecondCardStep:0);
+            return hideVol?new RectangleF(0,cardBottom,PanelWidth,0):new RectangleF(0,cardBottom+DeviceGap,PanelWidth,CurrentSystemVolumeHeight);
+        }
         public static RectangleF FooterRectFor(bool headset,DpiConfig dpi){return new RectangleF(0,GridLayout?AtkBatteryTray.GridLayout.Native(headset,dpi).Footer:SystemVolumeRectFor(headset,dpi).Bottom+MainFooterGap,PanelWidth,FooterHeight);}
         internal static float FooterCardTop(float top){return top+FooterTopGap;}
         internal static RectangleF FooterSurfaceRect(float top){return PanelCardRect(FooterCardTop(top),FooterCardHeight);}

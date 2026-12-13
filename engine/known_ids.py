@@ -115,6 +115,7 @@ TABLES = {
     "atk_nearlink": ("PIDS",),
     "razer_kraken_v3pro": ("PIDS",),
     "vgn_f1_compx": ("PIDS",),
+    "betop_t9": ("PIDS",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2"}
 # Receiver IDs shared by unrelated device models.
