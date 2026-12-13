@@ -208,6 +208,58 @@ static class RuntimeTests {
         ReadingCache.Save(null,mouse,headset);
         ReadingCache.SaveWireless(null,null);
         Check(true,"null paths in Save/SaveWireless are safely ignored");
+
+        // 4. Native UTF-8 BOM, malformed colon paths, wireless bounds & future-timestamp tolerance.
+        byte[] nativeBytes=File.ReadAllBytes(nativePath);
+        byte[] nativeBom=new byte[nativeBytes.Length+3];
+        nativeBom[0]=0xEF;nativeBom[1]=0xBB;nativeBom[2]=0xBF;
+        Buffer.BlockCopy(nativeBytes,0,nativeBom,3,nativeBytes.Length);
+        string nativeBomPath=Path.Combine(dir,"native-bom.json");
+        File.WriteAllBytes(nativeBomPath,nativeBom);
+        ReadingCache.Load(nativeBomPath,out outM,out outH);
+        Check(outM!=null&&outM.Percent==82&&outH!=null&&outH.Percent==64,"native ReadingCache.Load accepts UTF-8 BOM cache file");
+
+        string badColonPath=Path.Combine(dir,"bad:colon.json");
+        Check(ReadingCache.LoadWireless(badColonPath).Length==0,"LoadWireless handles malformed colon path without NotSupportedException");
+        ReadingCache.Load(badColonPath,out outM,out outH);
+        Check(outM==null&&outH==null,"native Load handles malformed colon path without NotSupportedException");
+        ReadingCache.SaveWireless(badColonPath,new[]{new WirelessDevice {Id=validId,Name="BadPath",Kind="mouse",Provider="pulsar",Percent=50,Online=true,Fresh=true,ConfirmedAtUtc=now.ToString("o")}});
+        ReadingCache.Save(badColonPath,mouse,headset);
+        Check(true,"SaveWireless and Save handle malformed colon paths without NotSupportedException");
+
+        var futureDev=new WirelessDevice {Id="device-future000000000000000001",Name="Future",Kind="mouse",Provider="pulsar",Percent=80,Online=true,Fresh=true,ConfirmedAtUtc=now.AddHours(2).ToString("o")};
+        var skewDev=new WirelessDevice {Id="device-skew00000000000000000002",Name="Skew",Kind="mouse",Provider="pulsar",Percent=81,Online=true,Fresh=true,ConfirmedAtUtc=now.AddSeconds(3).ToString("o")};
+        var outOfRangeLow=new WirelessDevice {Id="device-neg000000000000000000003",Name="Neg",Kind="mouse",Provider="pulsar",Percent=-5,Online=true,Fresh=true,ConfirmedAtUtc=now.ToString("o")};
+        var outOfRangeHigh=new WirelessDevice {Id="device-high00000000000000000004",Name="High",Kind="mouse",Provider="pulsar",Percent=105,Online=true,Fresh=true,ConfirmedAtUtc=now.ToString("o")};
+        string encodedBounds=ReadingCache.EncodeWireless(new[]{futureDev,skewDev,outOfRangeLow,outOfRangeHigh});
+        Check(encodedBounds.Contains(skewDev.Id)&&!encodedBounds.Contains(futureDev.Id)&&!encodedBounds.Contains(outOfRangeLow.Id)&&!encodedBounds.Contains(outOfRangeHigh.Id),"EncodeWireless enforces 0..100 percent bounds and -5s future-timestamp tolerance");
+        string sigBounds=ReadingCache.WirelessCacheSignature(new[]{futureDev,skewDev,outOfRangeLow,outOfRangeHigh});
+        Check(sigBounds.Contains(skewDev.Id)&&!sigBounds.Contains(futureDev.Id)&&!sigBounds.Contains(outOfRangeLow.Id)&&!sigBounds.Contains(outOfRangeHigh.Id),"WirelessCacheSignature applies identical Valid bounds filtering");
+
+        // 5. Ancestor directory junction fails closed cleanly on Load/LoadWireless/Save/SaveWireless without uncaught InvalidDataException.
+        string realSub=Path.Combine(dir,"real-target");
+        string juncSub=Path.Combine(dir,"junc-target");
+        Directory.CreateDirectory(realSub);
+        File.Copy(wirelessPath,Path.Combine(realSub,"wireless.json"),true);
+        File.Copy(nativePath,Path.Combine(realSub,"native.json"),true);
+        using(var mk=Process.Start(new ProcessStartInfo("cmd.exe","/c mklink /J \""+juncSub+"\" \""+realSub+"\"") {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true})){
+            Check(mk!=null&&mk.WaitForExit(5000)&&mk.ExitCode==0,"create ReadingCache ancestor junction fixture");
+        }
+        try{
+            string linkedWireless=Path.Combine(juncSub,"wireless.json");
+            string linkedNative=Path.Combine(juncSub,"native.json");
+            string linkedWriteWireless=Path.Combine(juncSub,"blocked-wireless.json");
+            string linkedWriteNative=Path.Combine(juncSub,"blocked-native.json");
+            Check(ReadingCache.HasReparsePointInPath(linkedWireless),"ReadingCache.HasReparsePointInPath detects ancestor directory junction");
+            Check(ReadingCache.LoadWireless(linkedWireless).Length==0,"LoadWireless fails closed cleanly on ancestor junction without throwing InvalidDataException");
+            ReadingCache.Load(linkedNative,out outM,out outH);
+            Check(outM==null&&outH==null,"native Load fails closed cleanly on ancestor junction without throwing InvalidDataException");
+            ReadingCache.SaveWireless(linkedWriteWireless,new[]{skewDev});
+            ReadingCache.Save(linkedWriteNative,mouse,headset);
+            Check(!File.Exists(Path.Combine(realSub,"blocked-wireless.json"))&&!File.Exists(Path.Combine(realSub,"blocked-native.json")),"SaveWireless and Save refuse writing through ancestor directory junction");
+        }finally{
+            try{if(Directory.Exists(juncSub))Directory.Delete(juncSub,false);}catch(IOException ex){SafeDiagnostic.Transition("reading_cache","test_cleanup:"+ex.GetType().Name);}
+        }
     }
     static void DiagnosticsHardeningRegressions(string root,string binary) {
         // 1. AtomicText.Write null path/text guards
