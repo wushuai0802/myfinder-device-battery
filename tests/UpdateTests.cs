@@ -912,8 +912,39 @@ static class UpdateTests {
         Check(!UpdateSchedule.CanCheck(null,now,now.AddMinutes(-5),true,true),"UpdateSchedule.CanCheck tolerates null state");
         var rolledBack=new UpdateState {LastCheckUtc=now.AddHours(3)};
         Check(UpdateSchedule.CanCheck(rolledBack,now,now.AddMinutes(-5),true,true),"UpdateSchedule.CanCheck recovers when LastCheckUtc is in the future after clock rollback");
+        Check(UpdateSchedule.CanCheck(new UpdateState(),now,now.AddMinutes(10),true,true),"UpdateSchedule.CanCheck recovers when clock rolls backward past started timestamp");
+        Check(!UpdateSchedule.CanCheck(new UpdateState(),now,now.AddSeconds(3),true,true),"UpdateSchedule.CanCheck preserves startup delay within 5s NTP clock jitter");
 
-        // 4. UpdateDownload guards null release and empty CleanStale path
+        // 4. CachedRelease validates CloudMirrors even when CloudMirrorOnly=false and Assets when CloudMirrorOnly&&SponsorDirectAvailable
+        var tamperedMirrors=Release("1.3.9");
+        tamperedMirrors.CloudMirrorOnly=false;
+        tamperedMirrors.CloudMirrors=new[]{new CloudMirrorLink("evil","Evil","https://evil.example/dropper")};
+        string tamperedMirrorPath=Path.Combine(root,"tampered-mirror-cache.json");
+        File.WriteAllText(tamperedMirrorPath,UpdateJson.Text(new UpdateState {AvailableRelease=tamperedMirrors}));
+        var tamperedMirrorChecker=new UpdateChecker(new Http(),tamperedMirrorPath,"1.3.4",now.AddDays(-1));
+        Check(tamperedMirrorChecker.CachedRelease==null,"CachedRelease rejects tampered CloudMirrors even when CloudMirrorOnly=false");
+
+        var tamperedSponsor=new UpdateRelease {
+            Tag="v1.3.9",
+            CloudMirrorOnly=true,
+            SponsorDirectAvailable=true,
+            CloudMirrors=UpdateCloudMirrors.All,
+            Assets=new[]{new UpdateAsset {Name=UpdateTrust.ZipName("1.3.9"),Size=1024,Url="https://evil.example/fake.zip"}}
+        };
+        string tamperedSponsorPath=Path.Combine(root,"tampered-sponsor-cache.json");
+        File.WriteAllText(tamperedSponsorPath,UpdateJson.Text(new UpdateState {AvailableRelease=tamperedSponsor}));
+        var tamperedSponsorChecker=new UpdateChecker(new Http(),tamperedSponsorPath,"1.3.4",now.AddDays(-1));
+        Check(tamperedSponsorChecker.CachedRelease==null,"CachedRelease rejects tampered sponsor Assets even when CloudMirrorOnly=true");
+
+        // 5. TryServerDeadline and ApplyBackoff cap extreme server headers and carried-over future clocks at MaxBackoffHorizon (7 days)
+        string capPath=Path.Combine(root,"backoff-cap-state.json");
+        File.WriteAllText(capPath,UpdateJson.Text(new UpdateState {AssetNotBeforeUtc=now.AddYears(20),AssetBackoffSource="server"}));
+        var capChecker=new UpdateChecker(new Http(),capPath,"1.3.4",now.AddDays(-1));
+        capChecker.Defer(new UpdateHttpFailure(429,"999999999","0","4102444800"),now,UpdateBackoffScope.Asset);
+        var capped=capChecker.Backoff(UpdateBackoffScope.Asset,now);
+        Check(capped.UntilUtc==now.Add(UpdateChecker.MaxBackoffHorizon),"ApplyBackoff caps extreme Retry-After/X-RateLimit-Reset and stale future clocks at 7 days");
+
+        // 6. UpdateDownload guards null release and empty CleanStale path
         var dl=new UpdateDownload(new Http(),new Installer(),"1.3.4",Path.Combine(root,"null-rel-install"),Path.Combine(root,"null-rel-updates"));
         Throws<ArgumentNullException>(()=>dl.Install(null,CancellationToken.None,null),"UpdateDownload.Install rejects null release");
         UpdateDownload.CleanStale(null,now);
