@@ -583,10 +583,53 @@ static class BackdropAndMicroAnimTests {
         }
         Check(ticks == 3 && !SharedMotionDriver.IsRunning && SharedMotionDriver.ActiveCount == 0, "SharedMotionDriver auto-stops immediately after all subscribers settle (0% idle CPU)");
 
-        // 6. Closed-form EvaluateStepResponse starts at 0 and converges smoothly to 1
+        // 6. Closed-form EvaluateStepResponse starts at 0 and converges smoothly to 1 (including overdamped zeta > 1)
         float r0 = SpringChannel.EvaluateStepResponse(0f, SpringParams.PopupOpen);
         float rEnd = SpringChannel.EvaluateStepResponse(0.6f, SpringParams.PopupOpen);
         Check(r0 == 0f && Math.Abs(rEnd - 1f) < 0.01f, "EvaluateStepResponse matches 0 -> 1 analytical boundary");
+
+        var overSpec = new SpringParams(100f, 2.0f);
+        var critSpec = new SpringParams(100f, 1.0f);
+        float overT = SpringChannel.EvaluateStepResponse(0.1f, overSpec);
+        float critT = SpringChannel.EvaluateStepResponse(0.1f, critSpec);
+        var overStepCheck = new SpringChannel(0f, overSpec);
+        overStepCheck.SetTarget(1f, true);
+        overStepCheck.Step(0.05f);
+        overStepCheck.Step(0.05f);
+        Check(overT > 0.1f && overT < critT - 0.05f && Math.Abs(overT - overStepCheck.Value) < 0.002f,
+            "EvaluateStepResponse uses exact overdamped branch matching Step(): eval=" + overT + " step=" + overStepCheck.Value + " crit=" + critT);
+        float hugeZeta = SpringChannel.EvaluateStepResponse(0.2f, new SpringParams(400f, 1e8f));
+        Check(!Single.IsNaN(hugeZeta) && !Single.IsInfinity(hugeZeta) && hugeZeta >= 0f && hugeZeta <= 1f,
+            "EvaluateStepResponse stays finite and bounded under extreme overdamping");
+
+        // 7. Step() guards double->float overflow to Infinity and snaps cleanly to target
+        var hugeSpring = new SpringChannel(-1e38f, new SpringParams(10000f, 0.8f));
+        hugeSpring.SetTarget(1e38f, true);
+        bool hugeRunning = hugeSpring.Step(0.016f);
+        Check(!hugeRunning && !Single.IsNaN(hugeSpring.Value) && !Single.IsInfinity(hugeSpring.Value)
+            && !Single.IsNaN(hugeSpring.Velocity) && !Single.IsInfinity(hugeSpring.Velocity)
+            && hugeSpring.Value == 1e38f && hugeSpring.Velocity == 0f,
+            "SpringChannel.Step guards double->float overflow without leaking Infinity");
+
+        // 8. Mid-tick Unsubscribe prevents a sibling subscriber cancelled by an earlier callback from running
+        int firstTickRuns = 0, cancelledSiblingRuns = 0;
+        object siblingHandle = null;
+        object firstHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+            firstTickRuns++;
+            SharedMotionDriver.Unsubscribe(siblingHandle);
+            return false;
+        });
+        siblingHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+            cancelledSiblingRuns++;
+            return false;
+        });
+        var swCancel = System.Diagnostics.Stopwatch.StartNew();
+        while (SharedMotionDriver.IsRunning && swCancel.ElapsedMilliseconds < 1500) {
+            Application.DoEvents();
+            Thread.Sleep(5);
+        }
+        Check(firstHandle != null && firstTickRuns == 1 && cancelledSiblingRuns == 0 && !SharedMotionDriver.IsRunning && SharedMotionDriver.ActiveCount == 0,
+            "SharedMotionDriver skips sibling subscriber unsubscribed earlier in the same tick");
 
         Console.WriteLine("PASS SpringPhysics closed-form ODE, retargeting and 0% idle SharedMotionDriver");
     }
