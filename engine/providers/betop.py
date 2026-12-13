@@ -244,17 +244,93 @@ def _device_name(info):
     return PIDS[(info["vendor_id"], info["product_id"])]
 
 
-def _xinput_any_connected() -> bool:
-    """Read-only check via System32 xinput1_4.dll whether any XInput gamepad slot is active."""
+def _xinput_connected_count() -> int:
+    """Read-only check via System32 xinput1_4.dll returning how many XInput slots are active."""
     funcs = _xinput._load_functions()
     if funcs is None:
-        return False
+        return 0
     get_state, _ = funcs
+    count = 0
     for slot in range(4):
         state = _xinput.XINPUT_STATE()
         if get_state(slot, ctypes.byref(state)) == 0:
-            return True
-    return False
+            count += 1
+    return count
+
+
+def _xinput_any_connected() -> bool:
+    """Read-only check via System32 xinput1_4.dll whether any XInput gamepad slot is active."""
+    return _xinput_connected_count() > 0
+
+
+def _is_xinput_hid_entry(info: dict) -> bool:
+    if (info.get("usage_page"), info.get("usage")) != (0x0001, 0x0005):
+        return False
+    path = info.get("path")
+    if isinstance(path, bytes) and b"&ig_" in path.lower():
+        return True
+    if isinstance(path, str) and "&ig_" in path.lower():
+        return True
+    return (info.get("vendor_id"), info.get("product_id")) == (0x045E, 0x028E)
+
+
+def _device_identity_key(info: dict):
+    physical = info.get("physical_id")
+    if isinstance(physical, str) and physical:
+        return ("phys", physical.casefold())
+    path = info.get("path")
+    if isinstance(path, (bytes, str)) and path:
+        return ("path", path)
+    return ("vidpid", info.get("vendor_id"), info.get("product_id"))
+
+
+def _xinput_device_online(
+    physical: str,
+    info: dict,
+    all_hid: list,
+    active_slots: int,
+    gated_target_count: int,
+):
+    if active_slots <= 0:
+        return False, "gamepad offline (no active XInput slot): nothing sent"
+    if all_hid is None:
+        return False, "XInput topology unavailable: nothing sent"
+
+    self_keys = {("phys", physical)}
+    has_self_gamepad = False
+    for entry in all_hid:
+        if not isinstance(entry, dict):
+            continue
+        if (entry.get("usage_page"), entry.get("usage")) != (0x0001, 0x0005):
+            continue
+        ep_phys = entry.get("physical_id")
+        if isinstance(ep_phys, str) and ep_phys.casefold() == physical:
+            has_self_gamepad = True
+            self_keys.add(_device_identity_key(entry))
+            continue
+        if (
+            gated_target_count == 1
+            and entry.get("vendor_id") == 0x045E
+            and entry.get("product_id") == 0x028E
+        ):
+            prod = str(entry.get("product_string") or "").upper()
+            if "BEITONG" in prod or "BETOP" in prod:
+                has_self_gamepad = True
+                self_keys.add(_device_identity_key(entry))
+
+    if not has_self_gamepad:
+        return False, "gamepad XInput child absent under target parent: nothing sent"
+
+    foreign_xinput_keys = {
+        _device_identity_key(entry)
+        for entry in all_hid
+        if isinstance(entry, dict)
+        and _is_xinput_hid_entry(entry)
+        and _device_identity_key(entry) not in self_keys
+    }
+    if active_slots <= len(foreign_xinput_keys):
+        return False, "gamepad XInput ownership ambiguous (another controller active): nothing sent"
+    return True, ""
 
 
 class BetopProvider(Provider):
@@ -262,10 +338,11 @@ class BetopProvider(Provider):
     kind = "gamepad"
     charging_known = True
 
-    def __init__(self, xinput_online=None):
+    def __init__(self, xinput_online=None, xinput_slots=None):
         self._diag = []
         self._last = {}   # physical USB parent -> last measured DeviceStatus
-        self._xinput_online = xinput_online or _xinput_any_connected
+        self._xinput_online = xinput_online
+        self._xinput_slots = xinput_slots
 
     @staticmethod
     def _historical(status):
@@ -340,8 +417,24 @@ class BetopProvider(Provider):
         if unresolved:
             self._diag.append("target USB parent unresolved; uniqueness unknown: nothing sent")
 
+        active_items = list(groups.items()) if not unresolved else ()
+        gated_targets = [
+            candidates[0]
+            for _, candidates in active_items
+            if len(candidates) == 1 and candidates[0]["product_id"] in XINPUT_GATED_PIDS
+        ]
+        all_hid = None
+        active_slots = None
+        if gated_targets and self._xinput_online is None:
+            active_slots = (self._xinput_slots or _xinput_connected_count)()
+            if active_slots > 0:
+                try:
+                    all_hid = hidlist.enumerate(0)
+                except OSError:
+                    all_hid = None
+
         result, found = [], set()
-        for physical, candidates in groups.items() if not unresolved else ():
+        for physical, candidates in active_items:
             if len(candidates) != 1:
                 self._diag.append("ambiguous target collection: nothing sent")
                 continue
@@ -354,9 +447,22 @@ class BetopProvider(Provider):
             if sizes is None:
                 self._diag.append("numbered IN/OUT report 02 unproven: nothing sent")
                 continue
-            if info["product_id"] in XINPUT_GATED_PIDS and not self._xinput_online():
-                self._diag.append("gamepad offline (no active XInput slot): nothing sent")
-                continue
+            if info["product_id"] in XINPUT_GATED_PIDS:
+                if self._xinput_online is not None:
+                    if not self._xinput_online():
+                        self._diag.append("gamepad offline (no active XInput slot): nothing sent")
+                        continue
+                else:
+                    ok, reason = _xinput_device_online(
+                        physical,
+                        info,
+                        all_hid,
+                        active_slots or 0,
+                        len(gated_targets),
+                    )
+                    if not ok:
+                        self._diag.append(reason)
+                        continue
             dev = None
             try:
                 dev = hid_guard.open_device(self.name, allowed_paths=(path,))

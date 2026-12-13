@@ -3151,6 +3151,28 @@ static class ControlCenterTests {
         foreach(string reason in new[]{"user_exit","host_exit"}) {
             dog.ManualReset();Check(!dog.Observe(clock,false,reason)&&!dog.Observe(clock.AddHours(1),false,null),reason+" never restarts automatically");
         }
+        // Re-running plugin after user_exit/host_exit clears stopped and re-arms watchdog.
+        Check(!dog.Observe(clock,true,null)&&!dog.Observe(clock.AddSeconds(1),false,null),"re-observed running re-arms stopped watchdog");
+        Check(dog.Observe(clock.AddSeconds(4),false,null),"re-armed watchdog resumes restart policy on subsequent crash");
+
+        // Stale exit-state older than LastLaunchUtc is ignored for the current launch epoch.
+        var prevLaunch=SkinPluginLauncher.LastLaunchUtc;
+        var prevSkinDir=Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
+        string exitIsoDir=Path.Combine(output,"exit-epoch-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(exitIsoDir);
+        try {
+            Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR",exitIsoDir);
+            DateTime launchTime=DateTime.UtcNow;
+            SkinPluginLauncher.LastLaunchUtc=launchTime;
+            File.WriteAllText(SkinPluginLauncher.ExitStatePath,"{\"reason\":\"user_exit\",\"pid\":1234,\"utc\":\""+launchTime.AddSeconds(-30).ToString("o")+"\"}");
+            Check(SkinPluginLauncher.ReadExitReason()==null,"stale exit-state predating LastLaunchUtc is ignored");
+            File.WriteAllText(SkinPluginLauncher.ExitStatePath,"{\"reason\":\"user_exit\",\"pid\":1234,\"utc\":\""+launchTime.AddSeconds(1).ToString("o")+"\"}");
+            Check(SkinPluginLauncher.ReadExitReason()=="user_exit","fresh exit-state after LastLaunchUtc is honored");
+        } finally {
+            SkinPluginLauncher.LastLaunchUtc=prevLaunch;
+            Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR",prevSkinDir);
+            if(Directory.Exists(exitIsoDir))Directory.Delete(exitIsoDir,true);
+        }
         dog=new SkinPluginWatchdog();dog.ManualReset();
         for(int i=0;i<3;i++){dog.Observe(clock,false,null);clock=clock.AddSeconds(31);Check(dog.Observe(clock,false,null),"rolling window attempt");clock=clock.AddMinutes(11);}
         Check(!dog.CircuitOpen,"attempts outside rolling 10 minute window do not trip breaker");

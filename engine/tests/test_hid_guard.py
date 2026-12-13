@@ -258,7 +258,8 @@ class GuardedHidDeviceTests(unittest.TestCase):
         hecate_dev = HG.GuardedHidDevice(raw, HG.policy_for("hecate_g5max", allowed_paths=HG.UNRESTRICTED_PATHS))
         self.assertEqual(hecate_dev.write([0xD0, 0x35, 0xBB, 0x01, 0x00]), 5)
         self.assertEqual(hecate_dev.write([0xE0, 0x35, 0xBB, 0x01, 0x00, 0x00]), 6)
-        self.assertEqual(hecate_dev.write([0xED, 0x01] + [0x00] * 62), 64)
+        with self.assertRaises(PermissionError):
+            hecate_dev.write([0xED, 0x01] + [0x00] * 62)
         with self.assertRaises(HG.HidWriteBlockedError):
             hecate_dev.write([0xED, 0x02] + [0x00] * 62)
         with self.assertRaises(HG.HidWriteBlockedError):

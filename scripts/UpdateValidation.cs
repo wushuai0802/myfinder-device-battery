@@ -262,17 +262,35 @@ namespace AtkBattery {
                 throw;
             }
         }
+        static bool BytesEqual(byte[] a,byte[] b){
+            if(a==null||b==null||a.Length!=b.Length)return false;
+            for(int i=0;i<a.Length;i++)if(a[i]!=b[i])return false;
+            return true;
+        }
+        static void CollectFilesNoLinks(string root,string current,List<string> files){
+            UpdatePaths.NoLinks(current);
+            foreach(string file in Directory.GetFiles(current)){UpdatePaths.NoLinks(file);files.Add(file);}
+            foreach(string dir in Directory.GetDirectories(current))CollectFilesNoLinks(root,dir,files);
+        }
         internal static void VerifyUnpackedDirectory(string unpackedDirectory,string expectedVersion,string signaturePath,CancellationToken token,string publicKeyXml=null){
             token.ThrowIfCancellationRequested();UpdateVersion.Parse(expectedVersion);
             unpackedDirectory=Path.GetFullPath(unpackedDirectory);UpdatePaths.NoLinks(unpackedDirectory);
             if(!Directory.Exists(unpackedDirectory))throw new DirectoryNotFoundException("Unpacked package directory is missing.");
             string manifestPath=UpdatePaths.Resolve(unpackedDirectory,"package-manifest.json");
-            if(String.IsNullOrWhiteSpace(signaturePath))signaturePath=Path.Combine(unpackedDirectory,"package-manifest.json.sig");
-            UpdatePaths.NoLinks(manifestPath);UpdatePaths.NoLinks(signaturePath);
-            byte[] manifestBytes=UpdateJson.ReadBytes(manifestPath,2097152),sigBytes=UpdateJson.ReadBytes(signaturePath,16384);
-            VerifySignature(manifestBytes,sigBytes,publicKeyXml??UpdateTrust.PublicKeyXml);
+            string rootSignaturePath=UpdatePaths.Resolve(unpackedDirectory,"package-manifest.json.sig");
+            string activeSignaturePath=String.IsNullOrWhiteSpace(signaturePath)?rootSignaturePath:Path.GetFullPath(signaturePath);
+            UpdatePaths.NoLinks(manifestPath);UpdatePaths.NoLinks(rootSignaturePath);UpdatePaths.NoLinks(activeSignaturePath);
+            byte[] manifestBytes=UpdateJson.ReadBytes(manifestPath,2097152),sigBytes=UpdateJson.ReadBytes(activeSignaturePath,16384);
+            string resolvedKey=publicKeyXml??UpdateTrust.PublicKeyXml;
+            VerifySignature(manifestBytes,sigBytes,resolvedKey);
+            if(!String.Equals(activeSignaturePath,rootSignaturePath,StringComparison.OrdinalIgnoreCase)){
+                if(!File.Exists(rootSignaturePath))throw new InvalidDataException("Package manifest signature is missing.");
+                byte[] rootSigBytes=UpdateJson.ReadBytes(rootSignaturePath,16384);
+                VerifySignature(manifestBytes,rootSigBytes,resolvedKey);
+                if(!BytesEqual(sigBytes,rootSigBytes))throw new InvalidDataException("Root package manifest signature does not match external signature.");
+            }
             token.ThrowIfCancellationRequested();
-            ValidateDirectory(unpackedDirectory,expectedVersion,token,allowManifestSignature:true);
+            ValidateDirectory(unpackedDirectory,expectedVersion,token,allowManifestSignature:true,preverifiedManifestBytes:manifestBytes);
         }
         internal static int RunCliVerifyUnpacked(string[] args){
             try {
@@ -282,9 +300,9 @@ namespace AtkBattery {
                 return 0;
             }catch(Exception){return 1;}
         }
-        internal static void ValidateDirectory(string directory,string version,CancellationToken token,bool allowManifestSignature=false){
+        internal static void ValidateDirectory(string directory,string version,CancellationToken token,bool allowManifestSignature=false,byte[] preverifiedManifestBytes=null){
             var release=UpdateJson.ReadFile<UpdateReleaseIdentity>(UpdatePaths.Resolve(directory,"release.json"),65536);
-            var manifest=UpdateJson.ReadFile<UpdateManifest>(UpdatePaths.Resolve(directory,"package-manifest.json"),2097152);
+            var manifest=preverifiedManifestBytes!=null?UpdateJson.Read<UpdateManifest>(preverifiedManifestBytes):UpdateJson.ReadFile<UpdateManifest>(UpdatePaths.Resolve(directory,"package-manifest.json"),2097152);
             if(release==null||manifest==null||release.Schema!=1||release.AppId!=UpdateTrust.AppId||release.Version!=version||release.ConfigSchema!=1||release.EngineSchema!=1&&release.EngineSchema!=2||manifest.Schema!=1||manifest.AppId!=UpdateTrust.AppId||manifest.Version!=version||manifest.ConfigSchema!=release.ConfigSchema||manifest.EngineSchema!=release.EngineSchema||manifest.Files==null||manifest.Files.Length==0||manifest.Files.Length>5000)throw new InvalidDataException("Update package identity, version or schema mismatch.");
             var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var entry in manifest.Files){
@@ -298,7 +316,11 @@ namespace AtkBattery {
                 seen.Add("package-manifest.json.sig");
             }
             // Unlike a manual installation, the signed update must not carry unlisted executables/scripts.
-            seen.Add("package-manifest.json");foreach(string file in Directory.GetFiles(directory,"*",SearchOption.AllDirectories))if(!seen.Contains(file.Substring(directory.TrimEnd('\\','/').Length+1).Replace('\\','/')))throw new InvalidDataException("Unlisted update payload.");
+            seen.Add("package-manifest.json");
+            var diskFiles=new List<string>();
+            CollectFilesNoLinks(directory,directory,diskFiles);
+            string normRoot=Path.GetFullPath(directory).TrimEnd('\\','/');
+            foreach(string file in diskFiles)if(!seen.Contains(file.Substring(normRoot.Length+1).Replace('\\','/')))throw new InvalidDataException("Unlisted update payload.");
         }
     }
 

@@ -20,7 +20,31 @@ namespace MyFinderSkinWidget {
         [DataMember(Name="pid")] public int Pid;
         [DataMember(Name="utc")] public string Utc;
         internal static string DataRoot {
-            get {var custom=Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");return !String.IsNullOrWhiteSpace(custom)?custom:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MyFinderSkinWidget");}
+            get {
+                string custom=Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
+                if(!String.IsNullOrWhiteSpace(custom)) {
+                    string trimmed=custom.Trim();
+                    if(trimmed.IndexOfAny(Path.GetInvalidPathChars())<0) {
+                        try {
+                            if(Path.IsPathRooted(trimmed)) {
+                                string full=Path.GetFullPath(trimmed);
+                                if(!HasReparsePoint(full))return full;
+                            }
+                        } catch(Exception ex){Debug.WriteLine("skin_data_root: "+ex);}
+                    }
+                }
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MyFinderSkinWidget");
+            }
+        }
+        static bool HasReparsePoint(string fullPath) {
+            for(string cur=fullPath;!String.IsNullOrEmpty(cur);cur=Path.GetDirectoryName(cur)) {
+                try {
+                    if((File.GetAttributes(cur)&FileAttributes.ReparsePoint)!=0)return true;
+                } catch(FileNotFoundException) {
+                } catch(DirectoryNotFoundException) {
+                }
+            }
+            return false;
         }
         internal static string PathName {get{return Path.Combine(DataRoot,"exit-state.json");}}
         internal static void Clear() {

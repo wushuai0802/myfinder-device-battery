@@ -23,21 +23,62 @@ REQUIRED_THIRD_PARTY_ATTRIBUTIONS = (
 CATALOG_START = "<!-- BEGIN GENERATED COMPATIBILITY CATALOG -->"
 CATALOG_END = "<!-- END GENERATED COMPATIBILITY CATALOG -->"
 
-PASSIVE_READ_ONLY_PROVIDERS = frozenset({
-    "rapoo",
-    "rapoo_mt560",
-    "rapoo_vt9",
-    "fa6x_passive",
-    "rainyrt",
-    "inphic",
-    "jbl",
-    "eweadn_x23",
-    "sony_gamepad",
-    "incott",
-    "hyperx_flight2",
-    "airpods_ble",
-    "phone_link",
+# Non-HID writer modules and delegated helper sub-modules registered under another capability key.
+NON_HID_WRITERS = frozenset({"atk_n9_serial"})
+HELPER_MODULE_STEMS = frozenset({
+    "__init__", "base", "hidlist", "profiles", "razer_profiles", "families",
+    "aula_f99max", "blackshark", "blackshark2020", "razer_v4",
 })
+
+
+def _extract_string_frozenset(node: ast.AST) -> frozenset[str]:
+    if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], (ast.Set, ast.Tuple, ast.List)):
+        return frozenset(
+            elt.value
+            for elt in node.args[0].elts
+            if isinstance(elt, ast.Constant) and isinstance(elt.value, str)
+        )
+    return frozenset()
+
+
+def load_hid_guard_contracts(
+    errors: list[str] | None = None,
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Derive write-capable, passive-only, and system-non-HID sets directly from engine/hid_guard.py."""
+    guard_path = ROOT / "engine" / "hid_guard.py"
+    tree = ast.parse(guard_path.read_text(encoding="utf-8", errors="replace"), filename=str(guard_path))
+    write_capable: set[str] = set()
+    passive: frozenset[str] = frozenset()
+    system_non_hid: frozenset[str] = frozenset()
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if node.target.id == "PASSIVE_READ_ONLY_PROVIDERS" and node.value is not None:
+                passive = _extract_string_frozenset(node.value)
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if not isinstance(target, ast.Name):
+                    continue
+                if target.id == "PROVIDER_WRITE_CAPABILITIES":
+                    value = node.value
+                    if isinstance(value, ast.Call) and value.args and isinstance(value.args[0], ast.Dict):
+                        for key in value.args[0].keys:
+                            if isinstance(key, ast.Constant) and isinstance(key.value, str):
+                                write_capable.add(key.value)
+                elif target.id == "PASSIVE_READ_ONLY_PROVIDERS":
+                    passive = _extract_string_frozenset(node.value)
+                elif target.id == "SYSTEM_NON_HID_PROVIDERS":
+                    system_non_hid = _extract_string_frozenset(node.value)
+
+    if errors is not None:
+        if not write_capable:
+            errors.append("tools/check_code_hygiene.py: failed to derive PROVIDER_WRITE_CAPABILITIES from engine/hid_guard.py")
+        if not passive:
+            errors.append("tools/check_code_hygiene.py: failed to derive PASSIVE_READ_ONLY_PROVIDERS from engine/hid_guard.py")
+    return frozenset(write_capable), passive, system_non_hid
+
+
+WRITE_CAPABLE_PROVIDERS, PASSIVE_READ_ONLY_PROVIDERS, SYSTEM_NON_HID_PROVIDERS = load_hid_guard_contracts()
 
 CS_EMPTY_CATCH_RE = re.compile(r"catch\s*(?:\([^)]*\))?\s*\{\s*\}")
 PY_BROAD_EXCEPT_RE = re.compile(
@@ -122,20 +163,35 @@ def _is_hid_module_str(node: ast.AST) -> bool:
     )
 
 
-def check_provider_ast_guards(source: str, rel_path: Path, stem: str, errors: list[str]) -> int:
-    """AST security gates for engine/providers/*.py (P0-3):
+def check_provider_ast_guards(
+    source: str,
+    rel_path: Path,
+    stem: str,
+    errors: list[str],
+    write_capable: frozenset[str] = WRITE_CAPABLE_PROVIDERS,
+) -> int:
+    """AST security gates for engine/providers/*.py (P0-3 & P2-5):
     1. Ban .read(..., 0) / .read(..., timeout_ms=0) blocking reads.
     2. Ban `from hid import ...`, dynamic `import_module("hid")` / `__import__("hid")`,
        any `hid.Device` reference, non-call `hid.device` reference capture (including
        `import hid as <alias>`), and `._inner` guard unwrap access.
-    3. Ban any `.write` / `.send_feature_report` attribute access in passive read-only providers.
+    3. Ban any `.write` / `.send_feature_report` attribute access in passive read-only providers
+       derived from engine/hid_guard.py PASSIVE_READ_ONLY_PROVIDERS / PROVIDER_WRITE_CAPABILITIES.
     4. Ban raw `.open(vid, pid)` (2+ positional args, vid/pid kwargs, or handle.open) bypassing open_path().
     5. Ban dynamic `getattr(..., "open")` and passive `getattr(..., "write" | "send_feature_report")`.
     6. Count raw `hid.device()` calls against zero-regression ceiling (new code must use hid_guard.open_device()).
     """
     tree = ast.parse(source, filename=str(rel_path))
     raw_hid_device_count = 0
-    is_passive = stem in PASSIVE_READ_ONLY_PROVIDERS
+    is_passive = (
+        stem in PASSIVE_READ_ONLY_PROVIDERS
+        or (
+            stem not in write_capable
+            and stem not in SYSTEM_NON_HID_PROVIDERS
+            and stem not in NON_HID_WRITERS
+            and stem not in HELPER_MODULE_STEMS
+        )
+    )
 
     hid_names: set[str] = {"hid"}
     for node in ast.walk(tree):
@@ -229,6 +285,7 @@ def check_provider_ast_guards(source: str, rel_path: Path, stem: str, errors: li
 
 
 def check_provider_stdout_clean(errors: list[str]) -> int:
+    write_capable, _, _ = load_hid_guard_contracts(errors)
     providers_dir = ROOT / "engine" / "providers"
     raw_hid_total = 0
     for path in sorted(providers_dir.glob("*.py")):
@@ -239,7 +296,7 @@ def check_provider_stdout_clean(errors: list[str]) -> int:
                 continue
             if PY_PRINT_RE.search(line):
                 errors.append(f"{path.relative_to(ROOT)}:{lineno}: print() forbidden in engine/providers (pollutes IPC stdout)")
-        raw_hid_total += check_provider_ast_guards(source, path.relative_to(ROOT), path.stem, errors)
+        raw_hid_total += check_provider_ast_guards(source, path.relative_to(ROOT), path.stem, errors, write_capable)
     if raw_hid_total > MAX_PROVIDER_RAW_HID_DEVICE:
         errors.append(
             f"Raw hid.device() count in engine/providers regressed: {raw_hid_total} > ceiling {MAX_PROVIDER_RAW_HID_DEVICE} "

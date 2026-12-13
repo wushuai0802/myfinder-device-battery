@@ -239,11 +239,13 @@ class CherryM50AndRongyuanGS01Tests(unittest.TestCase):
         self.assertEqual(runner.parse(fam.reads[0].reply, frame[:22]).kind, "rejected")
         self.assertEqual(runner.parse(fam.reads[0].reply, bytes([0x01, 0, 0, 0, 4, 0, 0])).kind, "rejected")
 
-    def test_eweadn_gs01_enrolled_in_rongyuan_mouse_family(self):
-        fam = families.builtin_families()["rongyuan_mouse"]
+    def test_eweadn_gs01_enrolled_in_rongyuan_mouse_gs01_family(self):
+        loaded = families.builtin_families()
+        fam = loaded["rongyuan_mouse_gs01"]
         dev = fam.device_for(0x3151, 0x5031, "EWEADN GS01")
         self.assertIsNotNone(dev)
         self.assertEqual(dev.name, "EWEADN GS01")
+        self.assertIsNone(loaded["rongyuan_mouse"].device_for(0x3151, 0x5031, "EWEADN GS01"))
 
 
 class Wave5ExistingProviderExpansionsTests(unittest.TestCase):

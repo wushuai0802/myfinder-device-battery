@@ -1,0 +1,114 @@
+{
+  "schema": 1,
+  "id": "rongyuan_mouse_gs01",
+  "name": "前行者 GS01 2.4G 鼠标接收器",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "BrimDeck & Wireless-Device-Battery-Monitor",
+    "url": "https://github.com/MoFeng2223/BrimDeck/blob/f1510d0/src/BrimDeck.Core/Brands/RongyuanStatus.cs",
+    "revision": "f1510d0",
+    "license": "Apache-2.0 (BrimDeck); MIT (ferloom/Wireless-Device-Battery-Monitor rongyuan.rs)",
+    "origin": "Corroborated cleanly with BrimDeck RongyuanStatus.cs and ferloom rongyuan.rs plus #2874 real 3151:5031 diagnostics",
+    "evidence": "3151:5031 (EWEADN GS01) reports valid battery in byte[3] without requiring byte[9] & 1 == 0 while still rejecting keyboard-only byte[7] == 0x01 combo replies."
+  },
+  "devices": [
+    {
+      "vendorId": "3151",
+      "productId": "5031",
+      "name": "EWEADN GS01"
+    }
+  ],
+  "preferProductName": true,
+  "collections": [
+    {
+      "usagePage": "FFFF",
+      "usage": "0002"
+    }
+  ],
+  "reports": {
+    "feature": {
+      "id": "00",
+      "length": 65
+    }
+  },
+  "reads": [
+    {
+      "name": "status",
+      "transport": "feature",
+      "request": "00 F7",
+      "waitMs": 20,
+      "reply": {
+        "length": 65,
+        "match": [
+          {
+            "at": 0,
+            "eq": "00"
+          },
+          {
+            "at": 1,
+            "mask": "FE",
+            "eq": "00"
+          }
+        ],
+        "variants": [
+          {
+            "when": [
+              {
+                "at": 7,
+                "mask": "02",
+                "eq": "02"
+              }
+            ],
+            "asleep": [
+              {
+                "at": 5,
+                "eq": "01"
+              }
+            ],
+            "require": [
+              {
+                "at": 5,
+                "eq": "00"
+              }
+            ],
+            "percent": {
+              "at": 3,
+              "min": 1,
+              "max": 100
+            }
+          },
+          {
+            "when": [
+              {
+                "at": 7,
+                "eq": "00"
+              },
+              {
+                "at": 2,
+                "eq": "00"
+              }
+            ],
+            "asleep": [
+              {
+                "at": 5,
+                "eq": "01"
+              }
+            ],
+            "require": [
+              {
+                "at": 5,
+                "eq": "00"
+              }
+            ],
+            "percent": {
+              "at": 3,
+              "min": 1,
+              "max": 100
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

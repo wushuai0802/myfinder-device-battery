@@ -730,6 +730,75 @@ class BetopTests(unittest.TestCase):
                   and isinstance(n.func, ast.Attribute) and n.func.attr == "write"]
         self.assertEqual(len(writes), 1)
 
+    def test_511c_ownership_gate_blocks_when_only_foreign_controller_is_online(self):
+        phys_511c = physical(0x20BC, 0x511C, "rx1")
+        phys_xbox = physical(0x045E, 0x0B12, "xbox1")
+        rx_entry = entry(vid=0x20BC, pid=0x511C, tail="rx1")
+        self_gamepad = {
+            "vendor_id": 0x20BC, "product_id": 0x511C,
+            "usage_page": 0x0001, "usage": 0x0005,
+            "path": rb"\\?\hid#vid_20bc&pid_511c&col02#rx1",
+            "physical_id": phys_511c,
+        }
+        beitong_xinput = {
+            "vendor_id": 0x045E, "product_id": 0x028E,
+            "usage_page": 0x0001, "usage": 0x0005,
+            "product_string": "Controller (BEITONG A2P3A XINPUT DONGLE)",
+            "path": rb"\\?\hid#vid_045e&pid_028e&ig_01#beitong",
+            "physical_id": r"pnp:usb\vid_045e&pid_028e\beitong",
+        }
+        foreign_xbox = {
+            "vendor_id": 0x045E, "product_id": 0x0B12,
+            "usage_page": 0x0001, "usage": 0x0005,
+            "product_string": "Xbox Wireless Controller",
+            "path": rb"\\?\hid#vid_045e&pid_0b12&ig_00#xbox1",
+            "physical_id": phys_xbox,
+        }
+
+        def enum_with(extra_items):
+            all_items = [rx_entry] + list(extra_items)
+            return lambda vid: [dict(x) for x in all_items] if vid == 0 else [
+                dict(x) for x in all_items if x.get("vendor_id") == vid
+            ]
+
+        # 1) Another controller online (active_slots=1, foreign=1) -> 511C powered off -> MUST write zero bytes.
+        with fixture(asura_ns_replies=[asura_ns_reply(68)], inventory=[rx_entry]) as env:
+            with patch.object(B.hidlist, "enumerate", side_effect=enum_with([self_gamepad, foreign_xbox])):
+                p = P(xinput_slots=lambda: 1)
+                self.assertEqual(p.poll(), [])
+            self.assert_no_io(env)
+            self.assertIn("ownership ambiguous", p.diagnostics()[0])
+
+        # 2) Only foreign Xbox online and 511C has no XInput/gamepad child at all -> MUST write zero bytes.
+        with fixture(asura_ns_replies=[asura_ns_reply(68)], inventory=[rx_entry]) as env:
+            with patch.object(B.hidlist, "enumerate", side_effect=enum_with([foreign_xbox])):
+                p = P(xinput_slots=lambda: 2)
+                self.assertEqual(p.poll(), [])
+            self.assert_no_io(env)
+            self.assertIn("XInput child absent", p.diagnostics()[0])
+
+        # 3) #2856 real layout: 511C + BEITONG 045E:028E virtual XInput child, active_slots=1 -> reads 68%.
+        with fixture(asura_ns_replies=[asura_ns_reply(68)], inventory=[rx_entry]) as env:
+            with patch.object(B.hidlist, "enumerate", side_effect=enum_with([self_gamepad, beitong_xinput])):
+                status, = P(xinput_slots=lambda: 1).poll()
+            self.assertEqual((status.level, status.charging_known), (68, False))
+            self.assertEqual(env.bus.writes, [asura_ns_request()])
+
+        # 4) Both 511C (via BEITONG 045E:028E) and foreign Xbox active (active_slots=2, foreign=1) -> reads 68%.
+        with fixture(asura_ns_replies=[asura_ns_reply(68)], inventory=[rx_entry]) as env:
+            with patch.object(B.hidlist, "enumerate", side_effect=enum_with([self_gamepad, beitong_xinput, foreign_xbox])):
+                status, = P(xinput_slots=lambda: 2).poll()
+            self.assertEqual((status.level, status.charging_known), (68, False))
+            self.assertEqual(env.bus.writes, [asura_ns_request()])
+
+        # 5) Two gated BETOP devices without own IG_ path cannot borrow a shared 045E:028E child name -> zero writes.
+        rx2 = entry(vid=0x20BC, pid=0x5191, tail="rx2")
+        with fixture(plain_replies=[plain(55, 0x50)], inventory=[rx_entry, rx2]) as env:
+            with patch.object(B.hidlist, "enumerate", side_effect=lambda vid: [dict(rx_entry), dict(rx2), dict(beitong_xinput)] if vid in (0, 0x20BC) else []):
+                p = P(xinput_slots=lambda: 1)
+                self.assertEqual(p.poll(), [])
+            self.assert_no_io(env)
+
 
 if __name__ == "__main__":
     unittest.main()

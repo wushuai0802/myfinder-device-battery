@@ -36,6 +36,8 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertIn("[Environment]::GetEnvironmentVariable($AuthenticodePfxPasswordEnv)", script)
         self.assertIn("Get-AuthenticodeSignature", script)
         self.assertIn("signtool.exe", script)
+        self.assertIn("outputs/plugins/transparent-skin-widget/MyFinderSkinWidget.exe", script)
+        self.assertIn("Authenticode was requested, but no executable files were found to sign.", script)
         self.assertNotRegex(script, r"(?i)<(?:D|P|Q|DP|DQ|InverseQ)>|BEGIN (?:RSA )?PRIVATE KEY")
         self.assertNotRegex(script, r"(?i)\[string\]\$(?:Password|AuthenticodePfxPassword)\b")
 

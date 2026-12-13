@@ -101,6 +101,19 @@ function Test-ReleaseManifestSignatures {
                 Assert $rejected 'PowerShell manifest reader rejects self-listed signature'
             }
         }
+        # Authenticode hooks must fail closed when ZIP already exists or when zero EXEs exist to sign.
+        $authZipRelease=Join-Path $testRoot 'auth-zip-guard';New-Item -ItemType Directory -Path $authZipRelease -Force|Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $authZipRelease 'SHA256SUMS.txt'),([Text.Encoding]::UTF8.GetBytes(('0'*64)+'  fixture.zip'+[Environment]::NewLine)))
+        [IO.File]::WriteAllText((Join-Path $authZipRelease 'myfinder-device-battery-v1.3.6-windows-x64.zip'),'dummy-zip')
+        $authZipRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $authZipRelease -PrivateKeyPath $keyPath -AuthenticodeThumbprint '0123456789ABCDEF0123456789ABCDEF01234567'|Out-Null}catch{$authZipRejected=($_.Exception.Message -like '*before Package.ps1*')}
+        Assert $authZipRejected 'Authenticode refuses to run when release ZIP already exists'
+
+        $authZeroExeRelease=Join-Path $testRoot 'auth-zero-guard';New-Item -ItemType Directory -Path $authZeroExeRelease -Force|Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $authZeroExeRelease 'SHA256SUMS.txt'),([Text.Encoding]::UTF8.GetBytes(('0'*64)+'  fixture.zip'+[Environment]::NewLine)))
+        $authZeroRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $authZeroExeRelease -PrivateKeyPath $keyPath -AuthenticodeThumbprint '0123456789ABCDEF0123456789ABCDEF01234567'|Out-Null}catch{$authZeroRejected=($_.Exception.Message -like '*no executable files were found*')}
+        Assert $authZeroRejected 'Authenticode rejects directories with zero matching executables'
     }finally{
         $key.Dispose()
         if(Test-Path -LiteralPath $keyPath){Remove-Item -LiteralPath $keyPath -Force}

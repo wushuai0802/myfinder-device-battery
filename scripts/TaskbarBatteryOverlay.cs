@@ -425,20 +425,29 @@ namespace AtkBatteryTray {
                 }
                 if(!(child is int)||((int)child)!=0)return;
                 int count=Math.Min(128,Math.Max(0,accessible.accChildCount));
-                var children=new object[count];int obtained;
+                var children=new object[count];int obtained=0;
                 if(count==0||AccessibleChildren(accessible,0,count,children,out obtained)<0)return;
-                for(int i=0;i<Math.Min(count,obtained)&&budget>0&&watch.ElapsedMilliseconds<=180;i++) {
-                    var nested=children[i] as Accessibility.IAccessible;
-                    if(nested!=null) {
-                        try {ReadAccessibleButtons(nested,0,depth+1,result,ref budget,watch);}
-                        finally {if(Marshal.IsComObject(nested))Marshal.ReleaseComObject(nested);}
-                    } else if(children[i] is int)ReadAccessibleButtons(accessible,children[i],depth+1,result,ref budget,watch);
+                int limit=Math.Min(count,obtained);
+                try {
+                    for(int i=0;i<limit&&budget>0&&watch.ElapsedMilliseconds<=180;i++) {
+                        var nested=children[i] as Accessibility.IAccessible;
+                        if(nested!=null) {
+                            children[i]=null;
+                            try {ReadAccessibleButtons(nested,0,depth+1,result,ref budget,watch);}
+                            finally {if(Marshal.IsComObject(nested))Marshal.ReleaseComObject(nested);}
+                        } else if(children[i] is int)ReadAccessibleButtons(accessible,children[i],depth+1,result,ref budget,watch);
+                    }
+                } finally {
+                    for(int i=0;i<limit;i++) {
+                        var leftover=children[i];
+                        if(leftover!=null&&Marshal.IsComObject(leftover))Marshal.ReleaseComObject(leftover);
+                    }
                 }
             } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","accessible_read:"+ex.GetType().Name);}
         }
         static void ProbeButtonBounds(TaskbarEnvironmentSnapshot snap) {
             snap.CenteredAlignment=ReadCenteredAlignment();
-            if(!IsHorizontalEdge(snap.TaskbarEdge))return;
+            if(snap.TaskbarHwnd==IntPtr.Zero||!IsHorizontalEdge(snap.TaskbarEdge))return;
             ButtonBounds cached;
             lock(buttonProbeGate) {
                 cached=buttonBounds;

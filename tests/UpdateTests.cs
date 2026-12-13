@@ -229,6 +229,9 @@ static class UpdateTests {
         string external=Path.Combine(root,"external.sig");File.WriteAllBytes(external,signed);
         UpdatePackageVerifier.VerifyUnpackedDirectory(directory,"1.3.6",external,CancellationToken.None,publicKey);
         Check(true,"explicit external signature verifies with root signature present");
+        byte[] badRootSig=(byte[])signed.Clone();badRootSig[0]^=1;File.WriteAllBytes(signature,badRootSig);
+        Throws<InvalidDataException>(delegate{UpdatePackageVerifier.VerifyUnpackedDirectory(directory,"1.3.6",external,CancellationToken.None,publicKey);},"external signature rejects tampered root signature content");
+        File.WriteAllBytes(signature,signed);
         Throws<InvalidDataException>(delegate{UpdatePackageVerifier.VerifyUnpackedDirectory(directory,"1.3.6",null,CancellationToken.None,other.ToXmlString(false));},"unpacked package rejects wrong key");
         var changedPayload=(byte[])originalPayload.Clone();changedPayload[0]^=1;File.WriteAllBytes(payload,changedPayload);
         Throws<InvalidDataException>(verify,"unpacked payload hash tampering rejected");

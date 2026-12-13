@@ -49,7 +49,10 @@ namespace AtkBatteryTray {
         internal bool Observe(DateTime now,bool running,string reason) {
             if(reason=="user_exit"||reason=="host_exit"){Stop(reason);return false;}
             while(restarts.Count>0&&now-restarts.Peek()>=TimeSpan.FromMinutes(10))restarts.Dequeue();
-            if(stopped)return false;
+            if(stopped){
+                if(!running)return false;
+                stopped=false;
+            }
             if(running) {
                 armed=true;nextAttempt=null;
                 if(!healthySince.HasValue)healthySince=now;
@@ -75,6 +78,7 @@ namespace AtkBatteryTray {
     // Never links plugin assemblies in-process; communicates only via CLI launch, atomic settings.json, and Win32 named messages.
     internal static class SkinPluginLauncher {
         internal static readonly SkinPluginWatchdog Watchdog=new SkinPluginWatchdog();
+        internal static DateTime? LastLaunchUtc;
         [DataContract]
         sealed class ExitState {
             [DataMember(Name="reason")] public string Reason;
@@ -89,8 +93,11 @@ namespace AtkBatteryTray {
                     if(stream.Length<=0||stream.Length>4096)throw new InvalidDataException("exit_state_size");
                     var state=(ExitState)new DataContractJsonSerializer(typeof(ExitState)).ReadObject(stream);
                     DateTime utc;
-                    if(state!=null&&state.Pid>0&&DateTime.TryParse(state.Utc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out utc)
-                        &&utc.ToUniversalTime()<=DateTime.UtcNow.AddMinutes(1)&&(state.Reason=="user_exit"||state.Reason=="host_exit"))return state.Reason;
+                    if(state!=null&&state.Pid>0&&DateTime.TryParse(state.Utc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out utc)) {
+                        DateTime stateUtc=utc.ToUniversalTime();
+                        if(LastLaunchUtc.HasValue&&stateUtc<LastLaunchUtc.Value.AddSeconds(-2))return null;
+                        if(stateUtc<=DateTime.UtcNow.AddMinutes(1)&&(state.Reason=="user_exit"||state.Reason=="host_exit"))return state.Reason;
+                    }
                 }
             } catch(Exception ex){SafeDiagnostic.Transition("skin_plugin","exit_state:"+ex.GetType().Name);}
             return null;
@@ -588,6 +595,7 @@ namespace AtkBatteryTray {
                     string persistErr;
                     UpdateOptions(delegate(SkinPluginOptions o) { o.SkinName = safeSkin; }, out persistErr);
                 }
+                LastLaunchUtc = DateTime.UtcNow;
                 if(!automaticRestart)Watchdog.ManualReset();
                 LaunchActionOverride(executablePath, safeSkin);
                 return true;
@@ -615,6 +623,7 @@ namespace AtkBatteryTray {
             }
             try {
                 if(File.Exists(ExitStatePath))File.Delete(ExitStatePath);
+                LastLaunchUtc = DateTime.UtcNow;
                 if(!automaticRestart)Watchdog.ManualReset();
                 var psi = new ProcessStartInfo {
                     FileName = executablePath,

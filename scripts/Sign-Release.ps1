@@ -24,9 +24,17 @@ function Write-ReleaseSignature([string]$Destination,[byte[]]$Signature){
         if(Test-Path -LiteralPath $Destination){[IO.File]::Replace($temporary,$Destination,[NullString]::Value)}else{[IO.File]::Move($temporary,$Destination)}
     }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
 }
-function Invoke-ReleaseAuthenticode([string]$Directory){
+function Invoke-ReleaseAuthenticode([string]$Directory,[string]$ReleaseDir){
     if(-not $AuthenticodePfxPath -and -not $AuthenticodeThumbprint){return}
     if($AuthenticodePfxPath -and $AuthenticodeThumbprint){throw 'Specify either a PFX path or a certificate thumbprint.'}
+    $existingZips=@(Get-ChildItem -LiteralPath $ReleaseDir -File -Filter '*.zip' -ErrorAction SilentlyContinue)
+    if($existingZips.Count -gt 0){throw 'Authenticode must run before Package.ps1 builds the release ZIP and SHA256SUMS.txt to avoid archive/unpacked divergence.'}
+    $targetFiles=New-Object 'System.Collections.Generic.List[object]'
+    foreach($relative in @('AtkMouseBattery.exe','MyFinderSkinWidget.exe','outputs/AtkMouseBattery.exe','outputs/MyFinderSkinWidget.exe','plugins/transparent-skin-widget/MyFinderSkinWidget.exe','outputs/plugins/transparent-skin-widget/MyFinderSkinWidget.exe')){
+        $file=Join-Path $Directory $relative
+        if(Test-Path -LiteralPath $file -PathType Leaf){$targetFiles.Add(@{Relative=$relative;Full=$file})}
+    }
+    if($targetFiles.Count -eq 0){throw 'Authenticode was requested, but no executable files were found to sign.'}
     $tool=Get-Command signtool.exe -ErrorAction SilentlyContinue | Select-Object -First 1
     $toolPath=$null
     if($tool){$toolPath=$tool.Source}
@@ -50,15 +58,16 @@ function Invoke-ReleaseAuthenticode([string]$Directory){
             }
         }else{$signArgs+=@('/sha1',$AuthenticodeThumbprint)}
         $signedFiles=@{}
-        foreach($relative in @('AtkMouseBattery.exe','MyFinderSkinWidget.exe','outputs/AtkMouseBattery.exe','outputs/MyFinderSkinWidget.exe')){
-            $file=Join-Path $Directory $relative
-            if(-not (Test-Path -LiteralPath $file -PathType Leaf)){continue}
+        foreach($item in $targetFiles){
+            $relative=$item.Relative
+            $file=$item.Full
             # Capture tool diagnostics so command-line passwords cannot enter release logs.
             try{$toolOutput=& $toolPath @signArgs $file 2>&1}catch{throw 'Authenticode signing failed.'}
             if($LASTEXITCODE -ne 0){throw 'Authenticode signing failed.'}
             if((Get-AuthenticodeSignature -LiteralPath $file).Status -ne 'Valid'){throw 'Authenticode verification failed.'}
             $signedFiles[$relative]=$file
         }
+        if($signedFiles.Count -eq 0){throw 'Authenticode was requested, but no executable files were found to sign.'}
         if($signedFiles.Count -gt 0 -and (Test-Path -LiteralPath (Join-Path $Directory 'package-manifest.json'))){
             . (Join-Path $PSScriptRoot 'Manifest.Common.ps1')
             # Refresh only signed payload entries; release attachments are not package payload.
@@ -98,7 +107,7 @@ try {
         if($directories.Count -eq 1){$unpacked=$directories[0].FullName}
     }
     $authTarget=$release;if($unpacked){$authTarget=$unpacked}
-    Invoke-ReleaseAuthenticode $authTarget
+    Invoke-ReleaseAuthenticode $authTarget $release
     if($unpacked){$manifestBytes=[IO.File]::ReadAllBytes((Join-Path $unpacked 'package-manifest.json'))}
     else {
         $zips=@(Get-ChildItem -LiteralPath $release -File -Filter '*.zip')

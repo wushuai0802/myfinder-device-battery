@@ -3531,18 +3531,22 @@ namespace AtkBatteryTray {
         }
         [STAThread] static void Main(string[] args) {
             // Offline entry points run before single-instance, UI, settings or hardware initialization.
-            if(args.Length==6&&args[0]=="--verify-update-package"){
+            if(args.Length>0&&args[0]=="--verify-update-package"){
                 try{
+                    if(args.Length!=6)throw new ArgumentException("Expected archive, checksums, signature, version and destination.");
                     string version=args[4];if(UpdateVersion.Parse(version).CompareTo(UpdateVersion.Parse(AppRuntime.Version))<=0)throw new InvalidDataException("Update downgrade refused.");
                     byte[] sums=UpdateJson.ReadBytes(args[2],262144),signature=UpdateJson.ReadBytes(args[3],16384);
                     UpdatePackageVerifier.VerifyAndExtract(args[1],sums,signature,UpdateTrust.PublicKeyXml,args[5],version,CancellationToken.None);
                 }catch(Exception){Environment.ExitCode=1;}return;
             }
-            if((args.Length==3||args.Length==4)&&args[0]=="--verify-unpacked-package"){
+            if(args.Length>0&&args[0]=="--verify-unpacked-package"){
                 Environment.ExitCode=UpdatePackageVerifier.RunCliVerifyUnpacked(args);return;
             }
-            if(args.Length==3&&args[0]=="--validate-update-directory"){
-                try{UpdateVersion.Parse(args[2]);UpdatePackageVerifier.ValidateDirectory(Path.GetFullPath(args[1]),args[2],CancellationToken.None);}catch(Exception){Environment.ExitCode=1;}return;
+            if(args.Length>0&&args[0]=="--validate-update-directory"){
+                try{
+                    if(args.Length!=3)throw new ArgumentException("Expected directory and version.");
+                    UpdateVersion.Parse(args[2]);UpdatePackageVerifier.ValidateDirectory(Path.GetFullPath(args[1]),args[2],CancellationToken.None);
+                }catch(Exception){Environment.ExitCode=1;}return;
             }
             if(args.Length>0&&args[0]=="--validate-update-archive"){
                 try{
