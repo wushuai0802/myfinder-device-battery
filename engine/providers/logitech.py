@@ -180,6 +180,11 @@ UNIFIED_CHARGING_COMPLETE = 3
 APPROX_LEVELS = {8: (90, "full"), 4: (50, "good"), 2: (20, "low"), 1: (5, "critical")}
 
 
+def _monotonic_now() -> float:
+    fn = getattr(time, "monotonic", None)
+    return fn() if fn is not None else time.time()
+
+
 def voltage_to_percent(mv: int) -> int:
     if mv >= VOLTAGE_CURVE[0][0]:
         return 100
@@ -194,6 +199,8 @@ def parse_battery(feature: int, p) -> Tuple[Optional[int], bool, str]:
     A full battery that is still on the charger counts as charging.
     Level None: no valid reading (for 0x1F20 also: the headset is off).
     The text is set only when the device gives an approximate level, not a percentage."""
+    if not isinstance(p, (bytes, bytearray, list, tuple)) or len(p) < 3:
+        return None, False, ""
     if feature == F_UNIFIED:
         status = p[2]
         ext_power = len(p) >= 4 and p[3] == 1
@@ -242,12 +249,18 @@ def parse_register_battery(reg: int, p) -> Tuple[Optional[int], bool, str]:
     0x0D a percentage and a status whose top nibble is 30 discharging, 50
     recharging, 90 full. Nothing is claimed when the bytes do not fit.
     """
+    if not isinstance(p, (bytes, bytearray, list, tuple)):
+        return None, False, ""
     if reg == REG_BATTERY_CHARGE:
+        if len(p) < 3:
+            return None, False, ""
         charge = p[0]
         if not 0 < charge <= 100:
             return None, False, ""
         return charge, p[2] & 0xF0 in (0x50, 0x90), ""
     if reg == REG_BATTERY_STATUS:
+        if len(p) < 2:
+            return None, False, ""
         status_byte, charging_byte = p[0], p[1]
         charging = charging_byte & 0x21 == 0x21 or charging_byte & 0x22 == 0x22
         if status_byte in STATUS_LEVELS:
@@ -268,17 +281,38 @@ class _Channel:
         self.last_reply_length = 0
         self._feat_cache = {}
         self.long = hid_guard.open_device("logitech", allowed_paths=(long_path,))
-        self.long.open_path(long_path)
-        self.long.set_nonblocking(True)
+        long_opened = False
+        try:
+            self.long.open_path(long_path)
+            long_opened = True
+            nb = self.long.set_nonblocking(True)
+            if type(nb) is int and nb < 0:
+                raise OSError(f"set_nonblocking failed: {nb}")
+        except Exception:
+            if long_opened:
+                try:
+                    self.long.close()
+                except (OSError, ValueError):
+                    pass
+            raise
         self.devs.append(self.long)
         if short_path:           # a receiver sends its error replies as short reports
+            s = None
+            short_opened = False
             try:
                 s = hid_guard.open_device("logitech", allowed_paths=(short_path,))
                 s.open_path(short_path)
-                s.set_nonblocking(True)
+                short_opened = True
+                nb = s.set_nonblocking(True)
+                if type(nb) is int and nb < 0:
+                    raise OSError(f"set_nonblocking failed: {nb}")
                 self.devs.append(s)
-            except (OSError, IOError):
-                pass
+            except (OSError, IOError, ValueError):
+                if short_opened and s is not None:
+                    try:
+                        s.close()
+                    except (OSError, ValueError):
+                        pass
 
     def close(self):
         for d in self.devs:
@@ -295,9 +329,16 @@ class _Channel:
         self._swid = (self._swid + 1) % len(SWIDS)
         fn = (func << 4) | SWIDS[self._swid]
         req = [0x11, idx, feat, fn] + list(params)
-        self.long.write(req + [0] * (20 - len(req)))
-        end = time.time() + timeout
-        while time.time() < end:
+        frame = req + [0] * (20 - len(req))
+        written = self.long.write(frame)
+        if written is not None and (type(written) is not int or written != len(frame)):
+            return None
+        start = _monotonic_now()
+        end = start + timeout
+        while True:
+            now = _monotonic_now()
+            if now < start or now >= end:
+                break
             for d in self.devs:
                 r = d.read(64)
                 if not r or len(r) < 4 or r[1] != idx:
@@ -328,9 +369,17 @@ class _Channel:
         if len(self.devs) < 2:        # register reads go on the short collection
             return None
         self.error, self.error_code = False, 0
-        self.devs[1].write([0x10, idx, 0x81, reg, 0, 0, 0])
-        end = time.time() + timeout
-        while time.time() < end:
+        self.last_reply_length = 0
+        frame = [0x10, idx, 0x81, reg, 0, 0, 0]
+        written = self.devs[1].write(frame)
+        if written is not None and (type(written) is not int or written != len(frame)):
+            return None
+        start = _monotonic_now()
+        end = start + timeout
+        while True:
+            now = _monotonic_now()
+            if now < start or now >= end:
+                break
             for d in self.devs:
                 r = d.read(64)
                 if not r or len(r) < 4 or r[1] != idx:
@@ -339,6 +388,7 @@ class _Channel:
                     self.error, self.error_code = True, r[5]
                     return None
                 if r[2] == 0x81 and r[3] == reg:
+                    self.last_reply_length = len(r) - 4
                     return list(r[4:]) + [0] * 16
             time.sleep(0.005)
         return None
@@ -533,22 +583,22 @@ def parse_dpi_list(reply):
         if word == 0:
             if values:
                 return tuple(values)
-            break
+            raise ValueError("dpi_invalid_supported_list")
         if word & 0xE000 == 0xE000:
             if not values or offset + 1 >= len(reply):
-                break
+                raise ValueError("dpi_invalid_supported_list")
             step = word & 0x1FFF
             last = (reply[offset] << 8) | reply[offset + 1]
             offset += 2
             if not step or last <= values[-1]:
-                break
+                raise ValueError("dpi_invalid_supported_list")
             count = (last - values[-1]) // step
             if count < 1 or len(values) + count > 65536:
-                break
+                raise ValueError("dpi_invalid_supported_list")
             first = values[-1]
             values.extend(first + step * index for index in range(1, count + 1))
         elif values and word < values[-1]:
-            break
+            raise ValueError("dpi_invalid_supported_list")
         elif values and word == values[-1]:
             continue
         else:
@@ -746,7 +796,7 @@ def _read_onboard_sector_info(ch, slot, feature, *, sector=None):
         sector = current[0] << 8 | current[1]
     if sector in (0, 0xFFFF):
         raise ValueError("dpi_onboard_profile_invalid")
-    info = _dpi_reply(ch, slot, feature, PROFILE_FN_INFO, minimum=7)
+    info = _dpi_reply(ch, slot, feature, PROFILE_FN_INFO, minimum=9)
     profile_format = info[1]
     _onboard_layout(profile_format)
     size = info[7] << 8 | info[8]
@@ -770,10 +820,10 @@ def _fetch_onboard_sector(ch, slot, feature, unit, cache, now=None):
     sector = current[0] << 8 | current[1]
     if sector in (0, 0xFFFF):
         raise ValueError("dpi_onboard_profile_invalid")
-    now = time.time() if now is None else now
+    now = _monotonic_now() if now is None else now
     key = (unit, sector)
     hit = cache.get(slot) if (cache is not None and unit) else None
-    if hit and hit[0] == key and now - hit[1] < ONBOARD_TTL:
+    if hit and hit[0] == key and 0 <= now - hit[1] < ONBOARD_TTL:
         return hit[2], hit[3]
     ctx = _read_onboard_sector_info(ch, slot, feature, sector=sector)
     if cache is not None and unit:
@@ -889,7 +939,7 @@ def _nearest_supported(value, supported, min_dpi, max_dpi):
     return min(eligible, key=lambda v: (abs(v - value), v))
 
 
-def _send_onboard_dpi_index(channel, slot, target_value, *, pre_read=None):
+def _send_onboard_dpi_index(channel, slot, target_value, *, pre_read=None, target_slot=None):
     """Send volatile 0x8100 fn 12 when onboard slots contain target_value.
 
     Returns `(sent, acknowledged, rejected)` without mode/profile/flash writes.
@@ -897,10 +947,15 @@ def _send_onboard_dpi_index(channel, slot, target_value, *, pre_read=None):
     mode, slots, prof_feat = pre_read if pre_read is not None else _read_onboard_active_slots(channel, slot)
     if not prof_feat or mode != PROFILE_MODE_ONBOARD or not slots:
         return False, False, False
-    try:
-        stage_idx = slots.index(target_value)
-    except ValueError:
-        return False, False, False
+    if target_slot is not None:
+        if not 0 <= target_slot < PROFILE_SLOTS or target_slot >= len(slots) or slots[target_slot] != target_value:
+            return False, False, False
+        stage_idx = target_slot
+    else:
+        try:
+            stage_idx = slots.index(target_value)
+        except ValueError:
+            return False, False, False
     if not 0 <= stage_idx < PROFILE_SLOTS:
         return False, False, False
     reply = channel.request(slot, prof_feat, PROFILE_FN_SET_DPI_INDEX, [stage_idx])
@@ -947,6 +1002,8 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
     if not isinstance(target_token, str) or target_token != _target_token(target):
         return result("dpi_stale_target")
     if mode not in ("stage", "value"):
+        return result("dpi_invalid_value")
+    if stage_index is not None and (type(stage_index) is not int or not 0 <= stage_index < 8):
         return result("dpi_invalid_value")
     if type(value) is not int or type(expected_dpi) is not int or not 0 < expected_dpi <= 65535:
         return result("dpi_invalid_value")
@@ -1014,13 +1071,13 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
                 return None, False, result("dpi_target_changed", unknown=True)
             return confirmed, (not has_lod) or (after_lod == live_lod), None
 
-        def execute_onboard_switch(pre_read, stages_view):
+        def execute_onboard_switch(pre_read, stages_view, target_slot=None):
             nonlocal view, attempted
             if _fresh_unit(channel, slot) != target["unit"]:
                 return result("dpi_target_changed")
             attempted = True
             _sent, fn12_ack, fn12_rejected = _send_onboard_dpi_index(
-                channel, slot, target_value, pre_read=pre_read
+                channel, slot, target_value, pre_read=pre_read, target_slot=target_slot
             )
             try:
                 confirmed, lod_ok, unit_err = readback()
@@ -1039,25 +1096,33 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
                 return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
             return result("dpi_readback_mismatch", unknown=False, confirmed=confirmed)
 
-        def execute_onboard_patch(ob_ctx, stages_view):
+        def execute_onboard_patch(ob_ctx, stages_view, explicit_slot=None):
             nonlocal view, attempted
             prof_feat = ob_ctx["prof_feat"]
             sector_id = ob_ctx["sector"]
             slots_ctx = ob_ctx["slots"]
             if not 0 < sector_id < 0xFFFF:
                 return result("dpi_device_readonly", unknown=False, confirmed=current)
-            curr_reply = channel.request(slot, prof_feat, PROFILE_FN_GET_DPI_INDEX)
-            curr_idx = curr_reply[0] if (curr_reply and 0 <= curr_reply[0] < PROFILE_SLOTS) else None
-            if curr_idx is not None and slots_ctx[curr_idx] == expected_dpi:
-                target_slot = curr_idx
-            elif expected_dpi in slots_ctx:
-                target_slot = slots_ctx.index(expected_dpi)
-            elif curr_idx is not None and slots_ctx[curr_idx]:
-                target_slot = curr_idx
-            elif ob_ctx["default"] is not None:
-                target_slot = ob_ctx["default"]
+            if explicit_slot is not None:
+                target_slot = explicit_slot
+            elif stage_index is not None:
+                active_indices = [i for i, v in enumerate(slots_ctx) if v]
+                if stage_index >= len(active_indices):
+                    return result("dpi_invalid_value", confirmed=current)
+                target_slot = active_indices[stage_index]
             else:
-                target_slot = next((i for i, v in enumerate(slots_ctx) if v), 0)
+                curr_reply = channel.request(slot, prof_feat, PROFILE_FN_GET_DPI_INDEX)
+                curr_idx = curr_reply[0] if (curr_reply and 0 <= curr_reply[0] < PROFILE_SLOTS) else None
+                if curr_idx is not None and slots_ctx[curr_idx] == expected_dpi:
+                    target_slot = curr_idx
+                elif expected_dpi in slots_ctx:
+                    target_slot = slots_ctx.index(expected_dpi)
+                elif curr_idx is not None and slots_ctx[curr_idx]:
+                    target_slot = curr_idx
+                elif ob_ctx["default"] is not None:
+                    target_slot = ob_ctx["default"]
+                else:
+                    target_slot = next((i for i, v in enumerate(slots_ctx) if v), 0)
             try:
                 patched, new_slots = _patch_onboard_sector_dpi(
                     ob_ctx["raw"], ob_ctx["format"], target_slot, target_value
@@ -1115,9 +1180,25 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
             nonlocal ob_stages_for_view, view
             if ob_mode != PROFILE_MODE_ONBOARD or not ob_slots:
                 return None
-            ob_list = [v for v in ob_slots if v]
+            active_indices = [i for i, v in enumerate(ob_slots) if v]
+            ob_list = [ob_slots[i] for i in active_indices]
             ob_stages_for_view = ob_list if len(ob_list) >= 2 else None
             view = make_view(dpi_for_view, ob_stages_for_view)
+            if stage_index is not None:
+                if stage_index >= len(active_indices):
+                    return result("dpi_invalid_value", confirmed=dpi_for_view)
+                mapped_slot = active_indices[stage_index]
+                if ob_slots[mapped_slot] == target_value:
+                    return execute_onboard_switch(
+                        (ob_mode, ob_slots, ob_feat), ob_stages_for_view, target_slot=mapped_slot
+                    )
+                if mode == "value" and ob_ctx is not None:
+                    return execute_onboard_patch(ob_ctx, ob_stages_for_view, explicit_slot=mapped_slot)
+                if target_value in ob_slots:
+                    return execute_onboard_switch((ob_mode, ob_slots, ob_feat), ob_stages_for_view)
+                if ob_ctx is not None:
+                    return execute_onboard_patch(ob_ctx, ob_stages_for_view, explicit_slot=mapped_slot)
+                return None
             if target_value in ob_slots:
                 return execute_onboard_switch((ob_mode, ob_slots, ob_feat), ob_stages_for_view)
             if ob_ctx is not None:
@@ -1262,7 +1343,11 @@ class LogitechProvider(Provider):
                 if feature == F_ADC and ch.error:
                     self._diag.append(f"  idx={idx} '{name}': headset connected but inactive")
                 continue
-            level, chg, approx = parse_battery(feature, r)
+            actual = getattr(ch, "last_reply_length", len(r))
+            if actual < 3:
+                self._diag.append(f"  idx={idx} '{name}' feature {feature:04x}: short reply ({actual}B)")
+                continue
+            level, chg, approx = parse_battery(feature, r[:actual])
             self._diag.append(f"  idx={idx} '{name}' unit={unit or '?'} feature {feature:04x}: "
                               f"{hexdump(r, 4)} -> {approx or f'{level}%'}{' (charging)' if chg else ''}")
             if level is not None:
@@ -1314,7 +1399,11 @@ class LogitechProvider(Provider):
             r = ch.read_register(idx, reg)
             if r is None:
                 continue
-            level, chg, approx = parse_register_battery(reg, r)
+            min_len = 2 if reg == REG_BATTERY_STATUS else 3
+            actual = getattr(ch, "last_reply_length", len(r))
+            if actual < min_len:
+                continue
+            level, chg, approx = parse_register_battery(reg, r[:actual])
             if level is None:
                 continue
             name = self._ids.get(slot, ("",))[0] or "Logitech device"
@@ -1356,14 +1445,20 @@ class LogitechProvider(Provider):
         headset: Dict[Tuple[int, str], bytes] = {}
         passthrough: Dict[Tuple[int, str], Dict[int, List[dict]]] = {}
         for d in infos:
+            if not isinstance(d, dict):
+                continue
             vid = d.get("vendor_id", LOGITECH_VID)
             if vid != LOGITECH_VID:
                 continue
-            pid, page, usage = d["product_id"], d.get("usage_page"), d.get("usage")
+            pid = d.get("product_id")
+            path = d.get("path")
+            if type(pid) is not int or not isinstance(path, (bytes, str)) or not path:
+                continue
+            page, usage = d.get("usage_page"), d.get("usage")
             inst = _instance(d)
             key = (pid, inst)
             if page == 0xFF00 and usage in (1, 2):
-                groups.setdefault(key, {})[usage] = d["path"]
+                groups.setdefault(key, {})[usage] = path
             elif pid in PASSTHROUGH_PIDS and (page, usage) in PASSTHROUGH_COLLECTIONS:
                 if not inst:
                     continue
@@ -1376,7 +1471,7 @@ class LogitechProvider(Provider):
             elif pid in HEADSETS and (page, usage) == HEADSET_COLLECTION.get(pid, (0xFF43, 0x0202)):
                 # only the headsets in the list: other devices never got a request on
                 # these collections, and must not get one now
-                headset[key] = d["path"]
+                headset[key] = path
         # the ff00 collections win; passthrough FF43:0301/0302 requires unique proven reports
         for key, by_slot in passthrough.items():
             if 2 in groups.get(key, {}):
@@ -1414,7 +1509,10 @@ class LogitechProvider(Provider):
         for (pid, inst), paths in groups.items():
             if 2 not in paths:
                 continue
-            product = next((d.get("product_string") or "" for d in infos if d["product_id"] == pid), "")
+            product = next(
+                (d.get("product_string") or "" for d in infos if isinstance(d, dict) and d.get("product_id") == pid),
+                "",
+            )
             receiver = (pid not in PASSTHROUGH_WIRED and not _is_bt_hidpp_pid(pid)
                         and (pid in RECEIVERS or "receiver" in product.lower()))
             tag = f" instance {inst}" if pid in repeats else ""
@@ -1438,7 +1536,7 @@ class LogitechProvider(Provider):
             finally:
                 ch.close()
 
-        now = time.time()
+        now = _monotonic_now()
         out = list(found.values())
         for st in out:
             self._last[st.key] = (st, now)
@@ -1446,9 +1544,10 @@ class LogitechProvider(Provider):
         for key, (st, t) in list(self._last.items()):
             if key in found:
                 continue
-            if now - t < ASLEEP_KEEP and groups:
-                out.append(DeviceStatus(key, st.name, st.level, st.charging, False, "logitech",
-                                        approx=st.approx, kind=st.kind, via=st.via))
+            if 0 <= now - t < ASLEEP_KEEP and groups:
+                out.append(DeviceStatus(key, st.name, st.level, False, False, "logitech",
+                                        approx=st.approx, kind=st.kind, via=st.via,
+                                        charging_known=False))
             else:
                 del self._last[key]
         return out

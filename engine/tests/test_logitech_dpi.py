@@ -742,6 +742,152 @@ class OnboardDpiTests(unittest.TestCase):
         self.assertFalse(dpi["canSet"])
         self.assertEqual((dpi["stageSource"], dpi["current"]), ("onboard", 800))
 
+    def test_parse_dpi_list_rejects_full_page_dangling_range_and_decreasing_tail(self):
+        # 16+ byte reply whose final word is a dangling range descriptor (0xE032)
+        dangling = [0, 0x01, 0x90, 0x03, 0x20, 0x04, 0xB0, 0x06, 0x40, 0x09, 0x60, 0x0C, 0x80, 0xE0, 0x32, 0x00]
+        # 16+ byte reply whose final word decreases below the previous DPI
+        decreasing = [0, 0x01, 0x90, 0x03, 0x20, 0x04, 0xB0, 0x06, 0x40, 0x09, 0x60, 0x0C, 0x80, 0x03, 0x20, 0x00]
+        for bad in (dangling, decreasing):
+            with self.assertRaises(ValueError):
+                L.parse_dpi_list(bad)
+
+    def test_onboard_info_shorter_than_nine_bytes_is_rejected(self):
+        orig_write = self.bus.write
+
+        def short_info_write(path, data):
+            if data[1] == self.bus.slot and data[2] == 13 and (data[3] >> 4) == L.PROFILE_FN_INFO:
+                # 11-byte HID++ reply -> 7 param bytes (missing info[7..8] sector size)
+                self.bus.queues[path].append([0x11, self.bus.slot, 13, data[3], 1, 7, 1, 5, 1, 5, 16])
+                return
+            return orig_write(path, data)
+
+        self.bus.write = short_info_write
+        status = self.poll()
+        self.assertFalse(status.dpi["supported"])
+        self.assertEqual(status.dpi["error"], "dpi_invalid_reply")
+
+    def test_stage_index_validation_and_onboard_slot_mapping(self):
+        # 1. Invalid stage_index values fail fast before opening HID handles
+        target = {"provider": "logitech", "pid": 0xC54D, "instance": L._instance(self.inventory[1]),
+                  "slot": 1, "unit": "12345678", "name": "PRO X 2", "sensor": 0,
+                  "long_path": LONG, "short_path": SHORT}
+        tok = L._target_token(target)
+        for bad_idx in (True, False, -1, 8, "1"):
+            self.bus.writes.clear()
+            res = L.set_device_dpi(self.inventory, target, 800, 400, tok, mode="stage", stage_index=bad_idx)
+            self.assertEqual(res["error"], "dpi_invalid_value")
+            self.assertEqual(self.bus.writes, [])
+
+        # 2. Sparse onboard slots [400, 0, 800, 1600, 0]: active stages=[400, 800, 1600].
+        #    Editing stage_index=1 with mode="value" to 1600 (already in slot 3) must patch physical slot 2!
+        #    Duplicate onboard slots [800, 800, 1600, 0, 0]: switching stage_index=1 must send fn12([1])!
+        sparse_sector = profile_sector(7, [400, 0, 800, 1600, 0], 2, size=256)
+        dup_sector = profile_sector(7, [800, 800, 1600, 0, 0], 0, size=256)
+
+        def make_channel(initial_sector, initial_dpi, initial_idx):
+            state = {
+                "dpi": initial_dpi, "lod": 2, "active_idx": initial_idx,
+                "sector": bytes(initial_sector), "write_buf": None, "write_len": 0,
+                "fn12_calls": [], "flash_writes": 0,
+            }
+
+            class _Ch:
+                def __init__(self, _s, _l):
+                    self.error = False
+                    self.error_code = 0
+                    self.last_reply_length = 0
+
+                def close(self):
+                    pass
+
+                def feature_index(self, _slot, fid):
+                    return {L.F_ROOT: 0, L.F_INFO: 2, L.F_NAME: 3, L.F_EXTENDED_DPI: 11, L.F_PROFILES: 13}.get(fid, 0)
+
+                def identity(self, _slot):
+                    return ("PRO X 2", "mouse", "12345678")
+
+                def request(self, _slot, feat, func, params=(), timeout=L.TIMEOUT):
+                    self.error, self.error_code = False, 0
+                    if feat == L.F_ROOT and func == 1:
+                        reply = [4, 5, 0]
+                    elif feat == 2 and func == 0:
+                        reply = [1, 0x12, 0x34, 0x56, 0x78]
+                    elif feat == 11:
+                        if func == 1:
+                            reply = [0, 0, 0x03]
+                        elif func == 2:
+                            reply = [0, 0, 0, 0x00, 0x64, 0xE0, 0x32, 0x0C, 0x80, 0x00, 0x00]
+                        elif func == 5:
+                            d = state["dpi"]
+                            reply = [0, d >> 8, d & 0xFF, 0, 0, d >> 8, d & 0xFF, 0, 0, state["lod"]]
+                        else:
+                            self.error, self.error_code = True, 0x05
+                            return None
+                    elif feat == 13:
+                        if func == L.PROFILE_FN_INFO:
+                            sz = len(state["sector"])
+                            reply = [1, 7, 1, 5, 1, 5, 16, sz >> 8, sz & 0xFF]
+                        elif func == L.PROFILE_FN_GET_MODE:
+                            reply = [1]
+                        elif func == L.PROFILE_FN_GET_CURRENT:
+                            reply = [0, 1]
+                        elif func == L.PROFILE_FN_MEMORY_READ:
+                            off = (params[2] << 8) | params[3]
+                            reply = list(state["sector"][off:off + 16])
+                        elif func == L.PROFILE_FN_MEMORY_ADDR_WRITE:
+                            state["write_len"] = (params[4] << 8) | params[5]
+                            state["write_buf"] = bytearray()
+                            reply = [0]
+                        elif func == L.PROFILE_FN_MEMORY_WRITE:
+                            state["write_buf"].extend(params[:16])
+                            reply = [0]
+                        elif func == L.PROFILE_FN_MEMORY_WRITE_END:
+                            state["sector"] = bytes(state["write_buf"][:state["write_len"]])
+                            state["flash_writes"] += 1
+                            reply = [0]
+                        elif func == L.PROFILE_FN_SET_CURRENT:
+                            reply = [0]
+                        elif func == L.PROFILE_FN_GET_DPI_INDEX:
+                            reply = [state["active_idx"]]
+                        elif func == L.PROFILE_FN_SET_DPI_INDEX:
+                            state["active_idx"] = params[0]
+                            state["fn12_calls"].append(params[0])
+                            decoded, _ = L.parse_onboard_dpi(state["sector"], 7)
+                            state["dpi"] = decoded[state["active_idx"]]
+                            reply = [params[0]]
+                        else:
+                            return None
+                    else:
+                        return None
+                    self.last_reply_length = len(reply)
+                    return reply + [0] * max(0, 16 - len(reply))
+
+            return _Ch, state
+
+        target_ob = dict(target, onboard_mode=True)
+        tok_ob = L._target_token(target_ob)
+
+        ch_sparse, st_sparse = make_channel(sparse_sector, 800, 2)
+        with patch.object(L, "_Channel", ch_sparse):
+            # Out-of-bounds stage_index against 3 active stages is rejected without flash write
+            res_oob = L.set_device_dpi(self.inventory, target_ob, 1200, 800, tok_ob, mode="value", stage_index=3)
+            self.assertEqual(res_oob["error"], "dpi_invalid_value")
+            self.assertEqual(st_sparse["flash_writes"], 0)
+            # stage_index=1 maps to physical slot 2 (not slot 1!) and patches it even when 1600 exists in slot 3
+            res_patch = L.set_device_dpi(self.inventory, target_ob, 1600, 800, tok_ob, mode="value", stage_index=1)
+            self.assertTrue(res_patch["success"])
+            self.assertEqual(st_sparse["flash_writes"], 1)
+            patched_slots, _ = L.parse_onboard_dpi(st_sparse["sector"], 7)
+            self.assertEqual(patched_slots, (400, 0, 1600, 1600, 0))
+            self.assertEqual(st_sparse["fn12_calls"], [2])
+
+        ch_dup, st_dup = make_channel(dup_sector, 1600, 2)
+        with patch.object(L, "_Channel", ch_dup):
+            res_dup = L.set_device_dpi(self.inventory, target_ob, 800, 1600, tok_ob, mode="stage", stage_index=1)
+            self.assertTrue(res_dup["success"])
+            self.assertEqual(st_dup["flash_writes"], 0)
+            self.assertEqual(st_dup["fn12_calls"], [1])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

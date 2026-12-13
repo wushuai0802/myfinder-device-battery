@@ -595,6 +595,159 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(L.voltage_to_percent(3744), 28)      # G502, matches G HUB (hardware)
         self.assertEqual(L.voltage_to_percent(3000), 0)
 
+    def test_truncated_battery_and_register_payloads_never_raise(self):
+        for feature in (L.F_UNIFIED, L.F_STATUS, L.F_VOLTAGE, L.F_ADC):
+            for bad in (None, [], [50], [50, 4]):
+                self.assertEqual(L.parse_battery(feature, bad), (None, False, ""))
+        for bad in (None, [], [87], [87, 0]):
+            self.assertEqual(L.parse_register_battery(L.REG_BATTERY_CHARGE, bad), (None, False, ""))
+        for bad in (None, [], [7]):
+            self.assertEqual(L.parse_register_battery(L.REG_BATTERY_STATUS, bad), (None, False, ""))
+
+
+class HardeningTests(LogitechTestCase):
+    def test_channel_init_closes_handles_when_set_nonblocking_fails_or_raises(self):
+        for mode in ("raise", "negative"):
+            with self.subTest(target="long", mode=mode):
+                created = []
+
+                class _FailLong:
+                    def __init__(self):
+                        self.closed = False
+                        created.append(self)
+
+                    def open_path(self, _path):
+                        pass
+
+                    def set_nonblocking(self, _on):
+                        if mode == "raise":
+                            raise OSError("nb failed")
+                        return -1
+
+                    def close(self):
+                        self.closed = True
+
+                L.hid.device = _FailLong
+                with self.assertRaises(OSError):
+                    L._Channel(b"short", b"long")
+                self.assertEqual(len(created), 1)
+                self.assertTrue(created[0].closed)
+
+            with self.subTest(target="short", mode=mode):
+                created = []
+
+                class _FailShort:
+                    def __init__(self):
+                        self.closed = False
+                        self.path = None
+                        created.append(self)
+
+                    def open_path(self, path):
+                        self.path = path
+
+                    def set_nonblocking(self, _on):
+                        if self.path == b"short":
+                            if mode == "raise":
+                                raise OSError("short nb failed")
+                            return -1
+                        return 0
+
+                    def close(self):
+                        self.closed = True
+
+                L.hid.device = _FailShort
+                ch = L._Channel(b"short", b"long")
+                try:
+                    self.assertEqual(len(ch.devs), 1)
+                    self.assertEqual(len(created), 2)
+                    self.assertFalse(created[0].closed)
+                    self.assertTrue(created[1].closed)
+                finally:
+                    ch.close()
+                self.assertTrue(created[0].closed)
+
+    def test_short_or_failed_write_aborts_request_and_read_register_immediately(self):
+        for bad_ret in (-1, 0, 5, False):
+            with self.subTest(bad_ret=bad_ret):
+                reads = []
+
+                class _ShortWriteDev:
+                    def open_path(self, _path):
+                        pass
+
+                    def set_nonblocking(self, _on):
+                        return 0
+
+                    def write(self, _data):
+                        return bad_ret
+
+                    def read(self, _n):
+                        reads.append(1)
+                        return []
+
+                    def close(self):
+                        pass
+
+                L.hid.device = _ShortWriteDev
+                ch = L._Channel(b"short", b"long")
+                try:
+                    self.assertIsNone(ch.request(1, 0, 1, timeout=1.0))
+                    self.assertIsNone(ch.read_register(1, L.REG_BATTERY_CHARGE, timeout=1.0))
+                    self.assertEqual(reads, [])
+                finally:
+                    ch.close()
+
+    def test_truncated_hidpp_battery_and_register_packets_are_rejected(self):
+        class _TruncBus(FakeBus):
+            def _reply(self, path, idx, feat, fn, params):
+                if feat == 5 and (fn >> 4) == 1:
+                    # 5-byte frame: only 1 param byte (80%), missing status/charging bytes
+                    self.queues[path].append([0x11, idx, feat, fn, 80])
+                    return
+                super()._reply(path, idx, feat, fn, params)
+
+            def _register_reply(self, path, idx, reg, params):
+                short = self.short_of.get(path) or path
+                # 5-byte short frame: only 1 param byte, missing register charging byte
+                self.queues.setdefault(short, []).append([0x10, idx, 0x81, reg, params[0]])
+
+        dev = FakeHidpp({L.F_UNIFIED: (5, {1: [80, 4, 1]})}, registers={0x0D: [87, 0, 0x50], 0x07: [7, 0x21]})
+        bus = _TruncBus({b"long": ({1: dev}, b"short")})
+        L.hid.device = bus.device_class()
+        L.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: receiver())
+        p = L.LogitechProvider()
+        self.assertEqual(p.poll(), [])
+        self.assertTrue(any("short reply" in line for line in p.diagnostics()))
+
+    def test_offline_cached_device_clears_charging_and_respects_monotonic_clock(self):
+        charging_mouse = FakeHidpp({
+            L.F_UNIFIED: (6, {1: [88, 8, 1, 1]}),
+            L.F_NAME: (3, {2: [3]}),
+            L.F_INFO: (2, {0: [3, 0xAA, 0xBB, 0xCC, 0xDD]}),
+        }, name="G PRO X")
+        bus = self.use(
+            receiver() + [None, {"vendor_id": L.LOGITECH_VID}, {"vendor_id": L.LOGITECH_VID, "product_id": 0xC539}],
+            {b"long": ({1: charging_mouse}, b"short")},
+        )
+        now = [1000.0]
+        saved_time = L.time
+        L.time = types.SimpleNamespace(monotonic=lambda: now[0], time=lambda: now[0], sleep=lambda _s: None)
+        try:
+            p = L.LogitechProvider()
+            [st1] = p.poll()
+            self.assertEqual((st1.level, st1.charging, st1.online), (88, True, True))
+
+            bus.slots[b"long"][1] = FakeHidpp(error=L.ERR_UNREACHABLE)
+            now[0] += 30.0
+            [st2] = p.poll()
+            self.assertEqual((st2.level, st2.online, st2.charging, st2.charging_known), (88, False, False, False))
+
+            # Clock rollback invalidates stale cache immediately
+            now[0] = 900.0
+            self.assertEqual(p.poll(), [])
+        finally:
+            L.time = saved_time
+
 
 if __name__ == "__main__":
     unittest.main()
