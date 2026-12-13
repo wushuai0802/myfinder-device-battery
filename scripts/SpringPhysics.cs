@@ -137,26 +137,39 @@ namespace AtkBatteryTray {
                 x = (c1 + c2 * dt) * decay;
                 v = (c2 - wn * (c1 + c2 * dt)) * decay;
             } else {
-                // Overdamped: smooth heavy deceleration
-                double disc = wn * Math.Sqrt(zeta * zeta - 1.0);
-                double r1 = -zeta * wn + disc;
-                double r2 = -zeta * wn - disc;
-                double c1 = (v0 - r2 * x0) / (r1 - r2);
-                double c2 = x0 - c1;
-                double e1 = Math.Exp(r1 * dt);
-                double e2 = Math.Exp(r2 * dt);
-                x = c1 * e1 + c2 * e2;
-                v = c1 * r1 * e1 + c2 * r2 * e2;
+                // Overdamped: smooth heavy deceleration (cancellation-free root pair)
+                double rootSum = zeta + Math.Sqrt(zeta * zeta - 1.0);
+                double r2 = -wn * rootSum;
+                double r1 = -wn / rootSum;
+                double denom = r1 - r2;
+                if (denom > 0.0 && !double.IsInfinity(denom) && !double.IsNaN(denom)) {
+                    double c1 = (v0 - r2 * x0) / denom;
+                    double c2 = x0 - c1;
+                    double e1 = Math.Exp(r1 * dt);
+                    double e2 = Math.Exp(r2 * dt);
+                    x = c1 * e1 + c2 * e2;
+                    v = c1 * r1 * e1 + c2 * r2 * e2;
+                } else {
+                    double decay = Math.Exp(-wn * dt);
+                    double c1 = x0;
+                    double c2 = v0 + wn * x0;
+                    x = (c1 + c2 * dt) * decay;
+                    v = (c2 - wn * (c1 + c2 * dt)) * decay;
+                }
             }
 
-            if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(v) || double.IsInfinity(v)) {
+            float nextValue = (float)(target + x);
+            float nextVelocity = (float)v;
+            if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(v) || double.IsInfinity(v)
+                || Single.IsNaN(nextValue) || Single.IsInfinity(nextValue)
+                || Single.IsNaN(nextVelocity) || Single.IsInfinity(nextVelocity)) {
                 value = target;
                 velocity = 0f;
                 return false;
             }
 
-            value = (float)(target + x);
-            velocity = (float)v;
+            value = nextValue;
+            velocity = nextVelocity;
             if (Settled) {
                 value = target;
                 velocity = 0f;
@@ -173,14 +186,31 @@ namespace AtkBatteryTray {
             double t = elapsedSeconds;
             double wn = Math.Sqrt(p.Stiffness);
             double zeta = p.DampingRatio;
+            double val;
             if (zeta < 0.9999) {
                 double wd = wn * Math.Sqrt(1.0 - zeta * zeta);
                 double decay = Math.Exp(-zeta * wn * t);
-                double val = 1.0 - decay * (Math.Cos(wd * t) + (zeta * wn / wd) * Math.Sin(wd * t));
-                return (float)val;
+                val = 1.0 - decay * (Math.Cos(wd * t) + (zeta * wn / wd) * Math.Sin(wd * t));
+            } else if (zeta <= 1.0001) {
+                double dec = Math.Exp(-wn * t);
+                val = 1.0 - dec * (1.0 + wn * t);
+            } else {
+                double rootSum = zeta + Math.Sqrt(zeta * zeta - 1.0);
+                double r2 = -wn * rootSum;
+                double r1 = -wn / rootSum;
+                double denom = r1 - r2;
+                if (denom > 0.0 && !double.IsInfinity(denom) && !double.IsNaN(denom)) {
+                    double e1 = Math.Exp(r1 * t);
+                    double e2 = Math.Exp(r2 * t);
+                    val = 1.0 - (r1 * e2 - r2 * e1) / denom;
+                } else {
+                    double dec = Math.Exp(-wn * t);
+                    val = 1.0 - dec * (1.0 + wn * t);
+                }
             }
-            double dec = Math.Exp(-wn * t);
-            return (float)(1.0 - dec * (1.0 + wn * t));
+            if (double.IsNaN(val) || double.IsInfinity(val)) return 1f;
+            float result = (float)val;
+            return (Single.IsNaN(result) || Single.IsInfinity(result)) ? 1f : result;
         }
     }
 
@@ -189,6 +219,7 @@ namespace AtkBatteryTray {
     internal static class SharedMotionDriver {
         sealed class Entry {
             internal Func<float, bool> Step;
+            internal bool Cancelled;
         }
 
         [ThreadStatic] static Timer timer;
@@ -221,6 +252,8 @@ namespace AtkBatteryTray {
         }
 
         internal static void Unsubscribe(object handle) {
+            var target = handle as Entry;
+            if (target != null) target.Cancelled = true;
             if (handle == null || entries == null) return;
             for (int i = entries.Count - 1; i >= 0; i--) {
                 if (ReferenceEquals(entries[i], handle)) {
@@ -258,11 +291,16 @@ namespace AtkBatteryTray {
             var snapshot = entries.ToArray();
             for (int i = 0; i < snapshot.Length; i++) {
                 var entry = snapshot[i];
+                if (entry.Cancelled) {
+                    entries.Remove(entry);
+                    continue;
+                }
                 bool keep = false;
                 try { keep = entry.Step(dt); }
                 catch (ObjectDisposedException) { keep = false; }
                 catch (InvalidOperationException) { keep = false; }
-                if (!keep) {
+                if (!keep || entry.Cancelled) {
+                    entry.Cancelled = true;
                     entries.Remove(entry);
                 }
             }
