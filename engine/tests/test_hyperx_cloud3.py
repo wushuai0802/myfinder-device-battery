@@ -320,5 +320,106 @@ class Cloud2Core(Base):
         self.assertEqual([s.key for s in out], ["hyperx:05b7"])
 
 
+class HardeningTests(Base):
+    def test_short_zero_none_and_bool_writes_are_rejected_on_both_paths(self):
+        for bad_ret in (None, 0, 10, False, True):
+            with self.subTest(stage="write", bad_ret=bad_ret):
+                class _BadWriteDongle(FakeDongle):
+                    def write(self, packet):
+                        self.writes.append(list(packet))
+                        return bad_ret
+
+                d = _BadWriteDongle(error_text="short write")
+                out, _ = self.poll(d)
+                self.assertEqual(out, [])
+                self.assertEqual(d.features, [])
+
+            with self.subTest(stage="feature", bad_ret=bad_ret):
+                class _BadFeatureDongle(FakeDongle):
+                    def send_feature_report(self, packet):
+                        self.features.append(list(packet))
+                        return bad_ret
+
+                d = _BadFeatureDongle(write="-1", error_text=INCORRECT_FUNCTION)
+                out, diag = self.poll(d)
+                self.assertEqual(out, [])
+                self.assertEqual(len(d.features), 1)
+                self.assertFalse(any("feature report accepted" in line for line in diag), diag)
+
+    def test_malformed_and_none_usage_entries_do_not_crash_pick_or_poll(self):
+        entries = [
+            None,
+            {"product_id": 0x05B7},
+            {"product_id": 0x05B7, "path": b"", "usage_page": H.USAGE_PAGE, "usage": H.USAGE},
+            {"product_id": 0x05B7, "path": PATH + b"-none", "usage_page": None, "usage": None},
+        ]
+        out, diag = self.poll_entries(FakeDongle(), entries)
+        self.assertEqual(out, [])
+        self.assertTrue(any("found: 0000:0000" in line for line in diag), diag)
+
+    def test_canonical_merge_evicts_stale_secondary_pid_cache(self):
+        cable_path = CORE_PATH_VENDOR + b"-cable"
+        dongle_path = CORE_PATH_VENDOR
+        entries = [
+            {"product_id": 0x0795, "path": cable_path, "interface_number": 3,
+             "usage_page": H.USAGE_PAGE, "usage": H.USAGE},
+            {"product_id": 0x0995, "path": dongle_path, "interface_number": 3,
+             "usage_page": H.USAGE_PAGE, "usage": H.USAGE},
+        ]
+        state = {"poll": 0}
+
+        class _SilentDongle(FakeDongle):
+            def _answer(self, packet):
+                pass
+
+        p1_cable = FakeDongle(level=49, charging=1)
+        p1_dongle = FakeDongle(level=48, charging=0)
+        p2_cable = _SilentDongle()
+        p2_dongle = FakeDongle(level=82, charging=0)
+        p3_cable = _SilentDongle()
+        p3_dongle = _SilentDongle()
+        per_poll = [
+            {cable_path: p1_cable, dongle_path: p1_dongle},
+            {cable_path: p2_cable, dongle_path: p2_dongle},
+            {cable_path: p3_cable, dongle_path: p3_dongle},
+        ]
+
+        class _MultiDev:
+            def open_path(self, path):
+                self._impl = per_poll[state["poll"]][path]
+
+            def write(self, packet):
+                return self._impl.write(packet)
+
+            def send_feature_report(self, packet):
+                return self._impl.send_feature_report(packet)
+
+            def read(self, n, timeout_ms=0):
+                return self._impl.read(n, timeout_ms)
+
+            def error(self):
+                return self._impl.error()
+
+            def close(self):
+                pass
+
+        H.hid.device = _MultiDev
+        H.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
+        prov = H.HyperXCloud3Provider()
+
+        state["poll"] = 0
+        [s1] = prov.poll()
+        self.assertEqual((s1.level, s1.charging, s1.cached), (49, True, False))
+
+        state["poll"] = 1
+        [s2] = prov.poll()
+        self.assertEqual((s2.level, s2.charging, s2.cached), (82, False, False))
+
+        # Poll 3: both PIDs transiently silent — must serve fresh 82%/False, NOT resurrect stale 49%/True from 0x0795!
+        state["poll"] = 2
+        [s3] = prov.poll()
+        self.assertEqual((s3.level, s3.charging, s3.cached, s3.online), (82, False, True, True))
+
+
 if __name__ == "__main__":
     unittest.main()

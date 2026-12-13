@@ -156,9 +156,17 @@ class HyperXCloud3Provider(Provider):
         """The battery collection by usage page/usage. Without it nothing is written: the
         other collections on that interface are consumer control and telephony."""
         for d in infos:
-            if (d.get("usage_page"), d.get("usage")) == (USAGE_PAGE, USAGE):
+            if (isinstance(d, dict)
+                    and (d.get("usage_page"), d.get("usage")) == (USAGE_PAGE, USAGE)
+                    and isinstance(d.get("path"), (bytes, str))
+                    and bool(d.get("path"))):
                 return d
-        offered = ", ".join(f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}" for d in infos)
+        offered = ", ".join(
+            f"{(d.get('usage_page') if type(d.get('usage_page')) is int else 0):04x}:"
+            f"{(d.get('usage') if type(d.get('usage')) is int else 0):04x}"
+            for d in infos
+            if isinstance(d, dict)
+        )
         self._diag.append(f"  no usage {USAGE_PAGE:04x}:{USAGE:04x} collection (found: {offered})")
         return None
 
@@ -177,7 +185,7 @@ class HyperXCloud3Provider(Provider):
         text. Some builds raise instead; both paths end up in the same check."""
         try:
             n = dev.write(packet)
-            if n is not None and n >= 0:
+            if type(n) is int and n >= len(packet):
                 return True
             err = f"-> {n} {self._error(dev)}".rstrip()
         except (OSError, IOError, ValueError) as e:
@@ -188,7 +196,7 @@ class HyperXCloud3Provider(Provider):
         self._diag.append(f"  write: {err} -> retrying as a feature report")
         try:
             n = dev.send_feature_report(packet)
-            if n is not None and n < 0:
+            if type(n) is not int or n < len(packet):
                 self._diag.append(f"  feature report -> {n} {self._error(dev)}".rstrip())
                 return False
             self._diag.append("  feature report accepted")
@@ -295,7 +303,14 @@ class HyperXCloud3Provider(Provider):
         miss_by_canon: Dict[int, List[Tuple[str, str, str, str]]] = {}
         seen = set()
         for pid in PIDS:
-            mine = [d for d in infos if d["product_id"] == pid and d["path"] not in seen]
+            mine = [
+                d for d in infos
+                if isinstance(d, dict)
+                and d.get("product_id") == pid
+                and isinstance(d.get("path"), (bytes, str))
+                and bool(d.get("path"))
+                and d["path"] not in seen
+            ]
             if not mine:
                 continue
             d = self._pick(mine)
@@ -307,13 +322,15 @@ class HyperXCloud3Provider(Provider):
             phys = d.get("physical_id") or ""
             cid = _cache_id(d)
             present_keys.add((canon, cid))
+            up = d.get("usage_page") if type(d.get("usage_page")) is int else 0
+            us = d.get("usage") if type(d.get("usage")) is int else 0
             self._diag.append(f"[HyperX] pid={pid:04x} '{name}' "
                               f"iface={d.get('interface_number')} "
-                              f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
+                              f"{up:04x}:{us:04x}")
             raw_battery = None
             outcome = "no_reply"
             seen_explicit_offline = None
-            was_online = (canon, cid) in self._last
+            was_online = any(k[0] == canon for k in self._last)
             for attempt in range(BATTERY_RETRY_ATTEMPTS):
                 raw_battery, outcome = self._query_ex(
                     d["path"], CMD_BATTERY, (CMD_BATTERY, RESP_BATTERY)
@@ -355,6 +372,9 @@ class HyperXCloud3Provider(Provider):
         out = []
         for canon, (level, charging, chg_known, name, phys, cid) in found.items():
             key = (canon, cid)
+            for stale_key in [k for k in self._last if k[0] == canon and k != key]:
+                self._last.pop(stale_key, None)
+                self._misses.pop(stale_key, None)
             self._last[key] = (level, charging, chg_known, name, phys)
             self._misses.pop(key, None)
             out.append(DeviceStatus(
