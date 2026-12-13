@@ -126,7 +126,8 @@ TABLES = {
 }
 SINGLE = {"am_infinity", "hyperx_alpha2"}
 # Receiver IDs shared by unrelated device models.
-SHARED_UNINDEXED = frozenset({(0x05AC, 0x024F), (0x093A, 0x522C), (0x36B0, 0x3002)})
+SHARED_UNINDEXED = frozenset({(0x05AC, 0x024F), (0x093A, 0x522C), (0x36B0, 0x3002),
+                              (0x3554, 0xFB35)})  # Reload, G53 Ultra and others share this PID.
 HELPERS = {"__init__", "base", "hidlist", "blackshark", "blackshark2020", "blackshark_hyperspeed",
            "profiles", "razer_v4",
            "aula_f99max"}

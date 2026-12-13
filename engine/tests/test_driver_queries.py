@@ -28,6 +28,11 @@ def case_frames(data=b'{"UPDATE-BAT-CHA":74}'):
             for i in range(total)]
 
 
+def reload_frame(level, flag, mv=0):
+    data = bytes((8, 4, 0, 0, 0, 4, level, flag, mv >> 8, mv & 255)).ljust(16, b"\0")
+    return data + bytes([(0x55 - sum(data)) & 255])
+
+
 def sample(key):
     gate = q.GATES[key]
     vid, pid = key
@@ -66,6 +71,9 @@ SAMPLES = {
               [checksum(frame("08 FD 00 01", 13).hex(), inverse=True),
                checksum("08 02 00 00 04 00 01 4A 00", inverse=True)], False),
     "v12": ([frame("08 2E", 63) + b"\x36"], [checksum(frame("08 2E 00 00 4A 01 01", 63).hex())], True),
+    "reload": ([frame("08 04", 16) + b"\x49"], [reload_frame(74, 1)], True),
+    "k99_usb": ([frame("00 55 05 00 38 38", 65)], [frame("AA 05 00 02 38", 40) + b"\xca" + bytes(23)], True),
+    "p729": ([frame("00 12 07", 65)], [frame("12 07 00 00 4A 00 00 00 00 01")], True),
     "g87": ([frame("06 87 00 00 01 00 02", 520)], [frame("06 87 00 00 01 00 02 00 4A 10", 520)], True),
     "ajazz": ([frame("20 11 64 29 01 00 01 00 08", 65)],
               [frame("20 11 00 29 01 00 01 00 08", 17) + b"J" + bytes(47)], None),
@@ -118,7 +126,7 @@ class DriverQueryTests(unittest.TestCase):
         index = known_ids.build_index()
         self.assertNotIn(name, index["unparsed"])
         self.assertEqual({(x["vendorId"], x["productId"]) for x in index["devices"] if x["provider"] == name},
-                         set(q.IDENTITIES) - {(0x05AC, 0x024F)})
+                         set(q.IDENTITIES) - {(0x05AC, 0x024F), (0x3554, 0xFB35)})
         for key, (_, _, protocol) in q.IDENTITIES.items():
             info = sample(key)
             self.assertEqual(server.recognized_candidate_count(name, [info]), 1)
@@ -129,7 +137,7 @@ class DriverQueryTests(unittest.TestCase):
             self.assertEqual(dev.opens, [info["path"]])
 
     def test_exact_transactions_and_charging(self):
-        self.assertEqual(len(q.IDENTITIES), 15)
+        self.assertEqual(len(q.IDENTITIES), 19)
         self.assertEqual(set(q.GATES), set(q.IDENTITIES))
         for key, (name, kind, protocol) in q.IDENTITIES.items():
             with self.subTest(key=key):
@@ -150,7 +158,8 @@ class DriverQueryTests(unittest.TestCase):
     def test_fail_closed_on_bad_identity_missing_proofs_and_duplicate_collections(self):
         for key, gate in q.GATES.items():
             info = sample(key)
-            bad = [dict(info, physical_id="collection:unknown"), dict(info, usage_page=1), dict(info, path=b"")]
+            bad = [dict(info, physical_id="collection:unknown"), dict(info, usage_page=2 if info["usage_page"] == 1 else 1),
+                   dict(info, path=b"")]
             if gate.products:
                 bad.append(dict(info, product_string="2.4G"))
             if gate.interface is not None:
@@ -209,6 +218,86 @@ class DriverQueryTests(unittest.TestCase):
         for key in ((0x391D, 0x1A2E), (0x391D, 0x2A06)):
             self.assertFalse(q.matches_collection(dict(sample(key), usage_page=0xFF00, usage=1)))
         self.assertFalse(q.matches_collection(dict(sample((0x05AC, 0x024F)), product_string="F108Pro Dongle")))
+
+    def test_v12m_ultra_is_not_v12m_or_v12l(self):
+        info = sample((0x395A, 0x000A))
+        self.assertEqual(info["product_string"], "V12M Ultra RECEIVER")
+        for change in (dict(product_id=6), dict(product_id=4), dict(product_string="V12L RECEIVER")):
+            self.assertFalse(poll([dict(info, **change)])[0].opens)
+        reply = checksum(frame("08 2E 00 00 4A 00 00", 63).hex())
+        self.assertFalse(poll([info], [reply])[1])  # offline, not a stale 74%
+
+    def test_reload_not_generic_g53_and_no_placeholder_battery(self):
+        info = sample((0x3554, 0xFB35))
+        self.assertEqual(info["product_string"], "Reload")
+        for change in (dict(product_string="2.4G Wireless 8K Receiver"), dict(interface_number=0),
+                       dict(usage_page=0xFF04), dict(input_report_sizes={"8": 16})):
+            self.assertFalse(poll([dict(info, **change)])[0].opens)
+        for reply in (reload_frame(0, 0), reload_frame(255, 0), reload_frame(82, 2),
+                      reload_frame(63, 1, 1000), reload_frame(74, 1)[:-1]+b"\0"):
+            self.assertFalse(poll([info], [reply])[1])
+        self.assertEqual(q.parse("reload", reload_frame(1, 0, 3880)), (50, False))
+        self.assertEqual(q.parse("reload", reload_frame(1, 1, 4110)), (99, True))
+
+    def test_p729_usb_uses_only_the_proven_report_on_its_own_parent(self):
+        info = sample((0x0B05, 0x1DB0))
+        self.assertEqual(info["product_string"], "ROG GLADIUS IV ACE")
+        for change in (dict(product_id=0x1DBF), dict(usage_page=0xFFC1),
+                       dict(output_report_sizes={"0": 65, "3": 64}), dict(input_report_sizes={"3": 64})):
+            self.assertFalse(poll([dict(info, **change)])[0].opens)
+        numbered = dict(info, input_report_length=64, output_report_length=64,
+                        input_report_sizes={"3": 64}, output_report_sizes={"3": 64})
+        dev, rows = poll([numbered], [frame("03 12 07 00 00 3D 00 00 00 00 00")])
+        self.assertEqual(dev.outputs, [frame("03 12 07")])
+        self.assertEqual([(row.level, row.charging) for row in rows], [(61, False)])
+        for bad in ("03 12 01 00 00 30", "03 12 07 01 00 30", "03 12 07 00 00 65",
+                    "03 12 07 00 00 30 00 00 00 00 02", "03 FF AA"):
+            self.assertFalse(poll([numbered], [frame(bad)])[1])
+        self.assertFalse(poll([info, numbered])[0].opens)
+
+    def test_p729_numbered_guard_never_falls_back_or_changes_command(self):
+        info = dict(sample((0x0B05, 0x1DB0)), input_report_length=64, output_report_length=64,
+                    input_report_sizes={"3": 64}, output_report_sizes={"3": 64})
+        path = info["path"]
+        inner = Fake()
+        dev = hid_guard.GuardedHidDevice(inner, hid_guard.policy_for("driver_queries", allowed_paths=[path]))
+        dev.bind_driver_queries(info)
+        dev.open_path(path)
+        with self.assertLogs("halo_battery", level="WARNING"):
+            for write, packet in ((dev.write, frame("00 12 07", 65)), (dev.write, frame("03 12 01")),
+                                  (dev.send_feature_report, frame("03 12 07"))):
+                with self.assertRaises(hid_guard.HidWriteBlockedError):
+                    write(packet)
+            self.assertEqual(dev.write(frame("03 12 07")), 64)
+            with self.assertRaises(hid_guard.HidWriteBlockedError):
+                dev.write(frame("03 12 07"))
+        self.assertEqual((inner.outputs, inner.features), ([frame("03 12 07")], []))
+
+    def test_conflicting_sibling_never_yields_an_apparently_unique_target(self):
+        for key in ((0x0B05, 0x1DB0), (0x3554, 0xFB35), (0x3837, 0x2020), (0x395A, 0x000A)):
+            info = sample(key)
+            sibling = dict(info, path=info["path"] + b"2", product_string="")
+            self.assertFalse(poll([info, sibling])[0].opens)
+            sibling["physical_id"] += "2"
+            self.assertEqual(poll([info, sibling])[0].opens, [info["path"]])
+
+    def test_k99_wired_single_checked_config_read_no_firmware_or_radio(self):
+        info = sample((0x3837, 0x2020))
+        self.assertEqual((info["usage_page"], info["usage"], info["product_string"]), (1, 0, "MCHOSE K99 V3"))
+        for change in (dict(usage_page=0xFF00), dict(usage=6), dict(product_id=0x3033),
+                       dict(product_string="MCHOSE K99 V3 2.4G"), dict(product_id=0x2010),
+                       dict(output_report_sizes={"0": 65, "3": 65})):
+            self.assertFalse(poll([dict(info, **change)])[0].opens)
+        reply = frame("AA 05 00 6D 38", 40) + b"\x35" + bytes(23)
+        dev, cards = poll([info], [reply])
+        self.assertEqual(dev.outputs, [frame("00 55 05 00 38 38", 65)])
+        self.assertEqual([(c.level, c.charging, c.unconfirmed) for c in cards], [(53, False, True)])
+        for idx, value in ((1, 3), (2, 1), (3, 0), (4, 55), (5, 64), (7, 1), (40, 0), (40, 101)):
+            bad = bytearray(reply)
+            bad[idx] = value
+            if idx != 3:
+                bad[3] = sum(bad[4:]) & 255
+            self.assertEqual(poll([info], [bytes(bad)])[1], [])
 
     def test_no_second_write_after_failed_handshake(self):
         for key in ((0x391D, 0x1A37), (0x046A, 0x01E8), (0x248A, 0x60AB), (0x0E8D, 0x0101)):

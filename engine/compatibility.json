@@ -1535,7 +1535,7 @@
     },
     {
       "provider": "driver_queries",
-      "name": "厂商协议定向读取（15 组，含有线 G87 与怒喵充电盒）",
+      "name": "厂商协议定向读取（19 组，含有线 K99 V3 与怒喵充电盒）",
       "kinds": [
         "mouse",
         "keyboard",
@@ -1543,7 +1543,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/driver_queries.py",
-      "matchScope": "CHERRY 046A:00EC/01E8、狼蛛 F98Pro V3（05AC:024F 限产品串）/ V5Pro 0738:A0AF、钛度 0D8C:035B、怒喵 0E8D:0101（仅充电盒）、MicLink 248A:60AB、Hi87 Pro / X98 Pro 258A:02D7、雷魔人 2B0D:0168、VGN 391D:1A2E/1A37/2A06、Scyrox 395A:0004、迈从 41E4:2201、黑爵 997C:7003；须实机证明指定集合、报告编号和长度，缺证不发送",
+      "matchScope": "CHERRY 046A:00EC/01E8、狼蛛 F98Pro V3（05AC:024F 限产品串）/ V5Pro 0738:A0AF、ROG Gladius IV Ace 0B05:1DB0（USB）、钛度 0D8C:035B、怒喵 0E8D:0101（仅充电盒）、MicLink 248A:60AB、Hi87 Pro / X98 Pro 258A:02D7、雷魔人 2B0D:0168、Ulu Games 3554:FB35（仅 Reload，估算，不含红龙 G53）、迈从 K99 V3 3837:2020（有线）、VGN 391D:1A2E/1A37/2A06、Scyrox V12L 395A:0004 / V12M Ultra 395A:000A、迈从 G87 41E4:2201、黑爵 997C:7003；须实机证明指定集合、报告编号和长度，缺证不发送",
       "reference": "engine/upstream-protocols.md#2026-12-14-static-driver-queries"
     }
   ],

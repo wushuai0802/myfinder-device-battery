@@ -949,7 +949,7 @@ class GuardedHidDevice:
                 or not (pol.allow_any_path or path in pol.allowed_paths)
                 or not driver.reports_proven(info) or not driver.valid_parent(info)):
             self._block("invalid or repeated driver binding")
-        protocol = driver.IDENTITIES[driver.identity(info)][2]
+        protocol = driver.protocol_for(info)
         pending = deque(driver.QUERIES[protocol])
 
         def validate(frame):
