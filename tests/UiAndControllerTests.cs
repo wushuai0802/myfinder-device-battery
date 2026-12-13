@@ -197,10 +197,26 @@ static class UiAndControllerTests {
                 Check(!hotplugPolicy.TryConsume(rolled.AddMilliseconds(200))&&hotplugPolicy.Pending,"HotplugDebouncePolicy keeps 350ms window after re-anchor");
                 Check(hotplugPolicy.TryConsume(rolled.AddMilliseconds(350))&&!hotplugPolicy.Pending,"HotplugDebouncePolicy fires cleanly after 350ms post-rollback");
 
-                var eventsWin=new DeviceEventsWindow(delegate{});
+                var duePolicy=new HotplugDebouncePolicy(350);
+                duePolicy.Observe(t0);
+                Check(!duePolicy.IsDue(rolled)&&duePolicy.Pending,"HotplugDebouncePolicy.IsDue re-anchors on backward clock jump instead of stalling");
+                Check(!duePolicy.IsDue(rolled.AddMilliseconds(200)),"HotplugDebouncePolicy.IsDue honors debounce window after re-anchor");
+                Check(duePolicy.IsDue(rolled.AddMilliseconds(350))&&duePolicy.TryConsume(rolled.AddMilliseconds(350)),"HotplugDebouncePolicy.IsDue becomes due after 350ms post-rollback");
+
+                int observedHotKeyId=0,wmNullCount=0,postDisposeHotKey=0;
+                var eventsWin=new DeviceEventsWindow(delegate{},null,null,delegate{wmNullCount++;},null,null,delegate(int id){observedHotKeyId=id;postDisposeHotKey++;});
+                var wndProc=typeof(DeviceEventsWindow).GetMethod("WndProc",BindingFlags.Instance|BindingFlags.NonPublic);
+                var bigWParam=IntPtr.Size==8?new IntPtr(unchecked((long)0x0000000180000042L)):new IntPtr(unchecked((int)0x80000042));
+                var hotKeyMsg=Message.Create(eventsWin.Handle,0x0312,bigWParam,IntPtr.Zero);
+                wndProc.Invoke(eventsWin,new object[]{hotKeyMsg});
+                Check(observedHotKeyId==unchecked((int)0x80000042),"DeviceEventsWindow.WndProc decodes 64-bit WM_HOTKEY WParam without OverflowException");
+                var wmNullMsg=Message.Create(eventsWin.Handle,0,IntPtr.Zero,IntPtr.Zero);
+                wndProc.Invoke(eventsWin,new object[]{wmNullMsg});
+                Check(wmNullCount==0,"DeviceEventsWindow.WndProc never mistakes WM_NULL for TaskbarCreated");
                 eventsWin.Dispose();
                 eventsWin.Dispose();
-                Check(eventsWin.Handle==IntPtr.Zero&&eventsWin.RegisteredDeviceNotificationCount==0,"DeviceEventsWindow Dispose is idempotent and releases handle");
+                wndProc.Invoke(eventsWin,new object[]{hotKeyMsg});
+                Check(eventsWin.Handle==IntPtr.Zero&&eventsWin.RegisteredDeviceNotificationCount==0&&postDisposeHotKey==1,"DeviceEventsWindow Dispose is idempotent, releases handle, and ignores post-dispose messages");
 
                 using(var fired=new System.Threading.ManualResetEventSlim(false)){
                     int firstCalls=0,secondCalls=0;
@@ -214,6 +230,30 @@ static class UiAndControllerTests {
                     sig.Request();
                     sig.Listen(delegate{});
                     Check(true,"ShowPanelSignal is idempotent and safe after Dispose");
+                }
+                using(var entered=new System.Threading.ManualResetEventSlim(false))
+                using(var release=new System.Threading.ManualResetEventSlim(false))
+                using(var completed=new System.Threading.ManualResetEventSlim(false)){
+                    bool callbackFinishedBeforeDisposeReturned=false;
+                    int cbDone=0;
+                    var sig=new ShowPanelSignal("Local\\MyFinderTestSyncDispose."+Guid.NewGuid().ToString("N"));
+                    sig.Listen(delegate{entered.Set();release.Wait(2000);System.Threading.Interlocked.Exchange(ref cbDone,1);});
+                    sig.Request();
+                    Check(entered.Wait(3000),"ShowPanelSignal enters callback before concurrent Dispose");
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate{
+                        sig.Dispose();
+                        callbackFinishedBeforeDisposeReturned=System.Threading.Interlocked.CompareExchange(ref cbDone,0,0)==1;
+                        completed.Set();
+                    });
+                    System.Threading.Thread.Sleep(60);
+                    release.Set();
+                    Check(completed.Wait(3000)&&callbackFinishedBeforeDisposeReturned,"ShowPanelSignal.Dispose waits for in-flight callback before disposing wait handle");
+                }
+                using(var selfDone=new System.Threading.ManualResetEventSlim(false)){
+                    var selfSig=new ShowPanelSignal("Local\\MyFinderTestSelfDispose."+Guid.NewGuid().ToString("N"));
+                    selfSig.Listen(delegate{selfSig.Dispose();selfDone.Set();});
+                    selfSig.Request();
+                    Check(selfDone.Wait(3000),"ShowPanelSignal.Dispose called re-entrantly from callback completes without deadlock");
                 }
             }
             {
