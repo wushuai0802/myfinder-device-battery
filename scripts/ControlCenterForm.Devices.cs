@@ -110,10 +110,11 @@ namespace AtkBatteryTray {
                 };
                 var mbActions = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, BackColor = palette.Card, Margin = Padding.Empty };
                 var doMergeBtn = CreateActionButton("合并为同一设备", delegate {
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (UpdatePreference(delegate(AudioBindings p) {
                         DeviceMergeHelper.MergeDevices(p, dupSuggestion.PrimaryId, dupSuggestion.SecondaryId, dupSuggestion.PrimaryName, dupSuggestion.SecondaryName);
-                    });
-                    ShowNotice("已合并双连接为同一设备卡片");
+                    })) {
+                        ShowNotice("已合并双连接为同一设备卡片");
+                    }
                 }, true);
                 doMergeBtn.Name = "AcceptDuplicateMergeButton";
                 var skipMergeBtn = CreateActionButton("暂不合并", delegate {
@@ -122,10 +123,11 @@ namespace AtkBatteryTray {
                     });
                 });
                 var muteMergeBtn = CreateActionButton("不再提示", delegate {
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (UpdatePreference(delegate(AudioBindings p) {
                         p.SuggestDuplicateMerge = false;
-                    });
-                    ShowNotice("已关闭同名双连接合并提示");
+                    })) {
+                        ShowNotice("已关闭同名双连接合并提示");
+                    }
                 });
                 mbActions.Controls.Add(doMergeBtn);
                 mbActions.Controls.Add(skipMergeBtn);
@@ -180,13 +182,17 @@ namespace AtkBatteryTray {
                 Padding = Sp(0, 0, 0, 10)
             };
             var viewSeg = CreateSegmentedChoices(new[] { "总览卡片", "分栏详情" }, overviewMode ? 0 : 1, delegate(int idx) {
-                UpdatePreference(delegate(AudioBindings p) { p.DevicesOverviewLayout = idx == 0 ? "grid" : "list"; });
+                if (!UpdatePreference(delegate(AudioBindings p) { p.DevicesOverviewLayout = idx == 0 ? "grid" : "list"; })) {
+                    RebuildCurrentPage();
+                }
             });
             viewSeg.Name = "DeviceViewModeSegments";
             viewSeg.Location = new Point(0, S(1));
 
             var sortSeg = CreateSegmentedChoices(new[] { "手动顺序", "最紧急优先" }, urgentSort ? 1 : 0, delegate(int idx) {
-                UpdatePreference(delegate(AudioBindings p) { p.DeviceSortMode = idx == 1 ? "urgent" : "manual"; });
+                if (!UpdatePreference(delegate(AudioBindings p) { p.DeviceSortMode = idx == 1 ? "urgent" : "manual"; })) {
+                    RebuildCurrentPage();
+                }
             });
             sortSeg.Name = "DeviceSortModeSegments";
             sortSeg.Location = new Point(viewSeg.Right + S(10), S(1));
@@ -350,10 +356,17 @@ namespace AtkBatteryTray {
                             "全部恢复",
                             palette.Card,
                             delegate {
+                                bool prevShowHidden = showHiddenNoBatteryDevices;
+                                bool prevShowNoBat = showNoBatteryDevices;
                                 showHiddenNoBatteryDevices = false;
                                 showNoBatteryDevices = true;
-                                UpdatePreference(delegate(AudioBindings p) { DeviceSettings.ClearHiddenNoBatteryDevices(p); });
-                                ShowNotice("已恢复全部隐藏的未读电量设备");
+                                if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.ClearHiddenNoBatteryDevices(p); })) {
+                                    ShowNotice("已恢复全部隐藏的未读电量设备");
+                                } else {
+                                    showHiddenNoBatteryDevices = prevShowHidden;
+                                    showNoBatteryDevices = prevShowNoBat;
+                                    RebuildCurrentPage();
+                                }
                             },
                             true);
                         extraHeader.Controls.Add(toggleHiddenLbl);
@@ -518,10 +531,17 @@ namespace AtkBatteryTray {
                         "全部恢复",
                         palette.WindowBackground,
                         delegate {
+                            bool prevShowHidden = showHiddenNoBatteryDevices;
+                            bool prevShowNoBat = showNoBatteryDevices;
                             showHiddenNoBatteryDevices = false;
                             showNoBatteryDevices = true;
-                            UpdatePreference(delegate(AudioBindings p) { DeviceSettings.ClearHiddenNoBatteryDevices(p); });
-                            ShowNotice("已恢复全部隐藏的未读电量设备");
+                            if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.ClearHiddenNoBatteryDevices(p); })) {
+                                ShowNotice("已恢复全部隐藏的未读电量设备");
+                            } else {
+                                showHiddenNoBatteryDevices = prevShowHidden;
+                                showNoBatteryDevices = prevShowNoBat;
+                                RebuildCurrentPage();
+                            }
                         },
                         true);
                     splitHiddenBar.Controls.Add(toggleHiddenBtn);
@@ -566,8 +586,9 @@ namespace AtkBatteryTray {
                 Location = new Point(0, S(4))
             };
             var dismissBtn = CreateActionButton("知道了", delegate {
-                UpdatePreference(delegate(AudioBindings p) { p.OnboardingDismissed = true; });
-                ShowNotice("已收起新手引导，可随时在左侧各标签页调整体验");
+                if (UpdatePreference(delegate(AudioBindings p) { p.OnboardingDismissed = true; })) {
+                    ShowNotice("已收起新手引导，可随时在左侧各标签页调整体验");
+                }
             });
             dismissBtn.Name = "DismissOnboardingButton";
             header.Controls.Add(title);
@@ -878,20 +899,54 @@ namespace AtkBatteryTray {
             return row;
         }
 
+        static string SanitizeDeviceAlias(string raw, int maxChars) {
+            if (String.IsNullOrEmpty(raw)) return "";
+            var sb = new StringBuilder(Math.Min(raw.Length, maxChars));
+            for (int i = 0; i < raw.Length; i++) {
+                char ch = raw[i];
+                if (ch < 0x20 || (ch >= 0x7F && ch <= 0x9F)
+                    || ch == '\u200E' || ch == '\u200F' || ch == '\u061C'
+                    || (ch >= '\u202A' && ch <= '\u202E')
+                    || (ch >= '\u2066' && ch <= '\u2069')
+                    || ch == '\u2028' || ch == '\u2029') {
+                    continue;
+                }
+                if (Char.IsHighSurrogate(ch)) {
+                    if (i + 1 < raw.Length && Char.IsLowSurrogate(raw[i + 1])) {
+                        if (sb.Length + 2 > maxChars) break;
+                        sb.Append(ch);
+                        sb.Append(raw[++i]);
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(ch)) continue;
+                if (sb.Length + 1 > maxChars) break;
+                sb.Append(ch);
+            }
+            return sb.ToString().Trim();
+        }
+
+        static string EscapeMenuMnemonic(string text) {
+            return String.IsNullOrEmpty(text) ? "" : text.Replace("&", "&&");
+        }
+
         void ShowDeviceContextMenu(ControlCenterDeviceItem item, Control anchor, Point location) {
             if (item == null || anchor == null || anchor.IsDisposed) return;
-            var oldItems = new ToolStripItem[pickerMenu.Items.Count];
-            pickerMenu.Items.CopyTo(oldItems, 0);
-            pickerMenu.Items.Clear();
-            foreach (var old in oldItems) old.Dispose();
+            ClearPickerMenu();
 
             var copyItem = new ToolStripMenuItem("复制设备信息");
             copyItem.Click += delegate {
                 string pctStr = item.Battery != null && item.Battery.Percent.HasValue ? item.Battery.Percent.Value + "%" : "无读数";
                 string etaStr = owner.EstimatedRemainingText(item.Key, item.Battery, false);
                 string summary = item.Name + " | " + item.Transport + " | " + pctStr + " | " + (item.StateText ?? "") + (String.IsNullOrEmpty(etaStr) ? "" : " | " + etaStr);
-                if (copyText != null) copyText(summary);
-                ShowNotice("已复制设备信息");
+                try {
+                    if (copyText != null) copyText(summary);
+                    else ControlCenterTokens.SafeCopyToClipboard(summary);
+                    ShowNotice("已复制设备信息");
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("control_center", "dev_copy_err:" + ex.GetType().Name);
+                    ShowNotice("复制失败，请稍后再试。");
+                }
             };
             pickerMenu.Items.Add(copyItem);
 
@@ -899,12 +954,13 @@ namespace AtkBatteryTray {
                 pickerMenu.Items.Add(new ToolStripSeparator());
                 string muteLbl = owner.DeviceMuteLabel(item.Key);
                 if (!String.IsNullOrEmpty(muteLbl)) {
-                    var unmuteItem = new ToolStripMenuItem("取消静音提醒（" + muteLbl + "）");
+                    var unmuteItem = new ToolStripMenuItem("取消静音提醒（" + EscapeMenuMnemonic(muteLbl) + "）");
                     unmuteItem.Click += delegate {
-                        owner.UnmuteDeviceNotifications(item.Key);
                         if (DeviceSettings.Current.IsDeviceNotificationMuted(item.Key)) {
-                            UpdatePreference(delegate(AudioBindings p) { p.SetDeviceNotificationMuted(item.Key, false); });
+                            if (!UpdatePreference(delegate(AudioBindings p) { p.SetDeviceNotificationMuted(item.Key, false); })) return;
+                            owner.UnmuteDeviceNotifications(item.Key);
                         } else {
+                            owner.UnmuteDeviceNotifications(item.Key);
                             RebuildCurrentPage();
                         }
                         ShowNotice("已恢复「" + item.Name + "」的电量提醒");
@@ -925,8 +981,9 @@ namespace AtkBatteryTray {
                     };
                     var mutePerm = new ToolStripMenuItem("永久静音此设备提醒");
                     mutePerm.Click += delegate {
-                        UpdatePreference(delegate(AudioBindings p) { p.SetDeviceNotificationMuted(item.Key, true); });
-                        ShowNotice("已永久静音「" + item.Name + "」的电量提醒");
+                        if (UpdatePreference(delegate(AudioBindings p) { p.SetDeviceNotificationMuted(item.Key, true); })) {
+                            ShowNotice("已永久静音「" + item.Name + "」的电量提醒");
+                        }
                     };
                     pickerMenu.Items.Add(mute1h);
                     pickerMenu.Items.Add(muteSess);
@@ -943,10 +1000,11 @@ namespace AtkBatteryTray {
                     string partnerLabel = isMergedPrimary
                         ? (String.IsNullOrWhiteSpace(existingPair.SecondaryName) ? existingPair.SecondaryId : existingPair.SecondaryName)
                         : (String.IsNullOrWhiteSpace(existingPair.PrimaryName) ? existingPair.PrimaryId : existingPair.PrimaryName);
-                    var unmergeItem = new ToolStripMenuItem("解除双连接合并（" + partnerLabel + "）");
+                    var unmergeItem = new ToolStripMenuItem("解除双连接合并（" + EscapeMenuMnemonic(partnerLabel) + "）");
                     unmergeItem.Click += delegate {
-                        UpdatePreference(delegate(AudioBindings p) { DeviceMergeHelper.UnmergeDevice(p, item.Key); });
-                        ShowNotice("已解除「" + item.Name + "」的双连接合并，历史曲线与卡片已分别恢复");
+                        if (UpdatePreference(delegate(AudioBindings p) { DeviceMergeHelper.UnmergeDevice(p, item.Key); })) {
+                            ShowNotice("已解除「" + item.Name + "」的双连接合并，历史曲线与卡片已分别恢复");
+                        }
                     };
                     pickerMenu.Items.Add(unmergeItem);
                 } else {
@@ -959,12 +1017,13 @@ namespace AtkBatteryTray {
                         for (int ci = 0; ci < cands.Count; ci++) {
                             var cand = cands[ci];
                             string candLabel = cand.Name + "（" + cand.Transport + (cand.Online ? "" : " · 当前离线") + "）";
-                            var mi = new ToolStripMenuItem(candLabel);
+                            var mi = new ToolStripMenuItem(EscapeMenuMnemonic(candLabel));
                             mi.Click += delegate {
-                                UpdatePreference(delegate(AudioBindings p) {
+                                if (UpdatePreference(delegate(AudioBindings p) {
                                     DeviceMergeHelper.MergeDevices(p, item.Key, cand.DeviceId, item.Name, cand.Name);
-                                });
-                                ShowNotice("已将「" + item.Name + "」与「" + cand.Name + "」合并为同一设备");
+                                })) {
+                                    ShowNotice("已将「" + item.Name + "」与「" + cand.Name + "」合并为同一设备");
+                                }
                             };
                             mergeMenu.DropDownItems.Add(mi);
                         }
@@ -983,6 +1042,7 @@ namespace AtkBatteryTray {
                     dlg.CheckFileExists = true;
                     dlg.Multiselect = false;
                     if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    if (closing || IsDisposed) return;
                     string managedPath, iconErr;
                     if (!CustomDeviceIconStore.ImportIconForDevice(item.Key, dlg.FileName, out managedPath, out iconErr)) {
                         ShowNotice(iconErr ?? Localization.T("icon.err.corrupt", "图标文件已损坏或格式无效"));
@@ -1017,19 +1077,21 @@ namespace AtkBatteryTray {
             if (item.CanPinTray) {
                 var pinItem = new ToolStripMenuItem(item.PinnedTray ? "取消固定为托盘图标" : "设为托盘主图标");
                 pinItem.Click += delegate {
-                    UpdatePreference(delegate(AudioBindings p) { p.TrayDeviceId = item.PinnedTray ? null : item.Key; });
-                    ShowNotice(item.PinnedTray ? "已恢复自动选择托盘图标" : "已将「" + item.Name + "」设为托盘主图标");
+                    if (UpdatePreference(delegate(AudioBindings p) { p.TrayDeviceId = item.PinnedTray ? null : item.Key; })) {
+                        ShowNotice(item.PinnedTray ? "已恢复自动选择托盘图标" : "已将「" + item.Name + "」设为托盘主图标");
+                    }
                 };
                 pickerMenu.Items.Add(pinItem);
             }
             if (item.CanHide) {
                 var hideItem = new ToolStripMenuItem(item.Hidden ? "恢复在主面板显示" : "在主面板隐藏");
                 hideItem.Click += delegate {
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (UpdatePreference(delegate(AudioBindings p) {
                         if (item.Hidden) p.HiddenDeviceIds.Remove(item.Key);
                         else if (!p.HiddenDeviceIds.Contains(item.Key)) p.HiddenDeviceIds.Add(item.Key);
-                    });
-                    ShowNotice(item.Hidden ? "已恢复显示「" + item.Name + "」" : "已在主面板隐藏「" + item.Name + "」");
+                    })) {
+                        ShowNotice(item.Hidden ? "已恢复显示「" + item.Name + "」" : "已在主面板隐藏「" + item.Name + "」");
+                    }
                 };
                 pickerMenu.Items.Add(hideItem);
             }
@@ -1039,9 +1101,14 @@ namespace AtkBatteryTray {
                 };
                 hideNoBatItem.Click += delegate {
                     bool nextHidden = !item.HiddenFromNoBatteryList;
+                    string prevSelected = selectedDeviceKey;
                     if (nextHidden && selectedDeviceKey == item.Key && !showHiddenNoBatteryDevices) selectedDeviceKey = null;
-                    UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetNoBatteryDeviceHidden(p, item.NoBatteryHideKey, nextHidden); });
-                    ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时点击「显示已隐藏」恢复") : ("已恢复显示「" + item.Name + "」"));
+                    if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetNoBatteryDeviceHidden(p, item.NoBatteryHideKey, nextHidden); })) {
+                        ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时点击「显示已隐藏」恢复") : ("已恢复显示「" + item.Name + "」"));
+                    } else {
+                        selectedDeviceKey = prevSelected;
+                        RebuildCurrentPage();
+                    }
                 };
                 pickerMenu.Items.Add(hideNoBatItem);
             }
@@ -1144,21 +1211,24 @@ namespace AtkBatteryTray {
                 rows.Add(CreateBatteryHistorySection(item, estimate, effectiveThresh));
             }
             if (item.CanRename) {
-                var input = new ControlCenterTextBox(item.Name, palette, dark, subFont, 224, uiScale);
+                var input = new ControlCenterTextBox(item.Name, palette, dark, subFont, 224, uiScale) { Name = "DeviceRenameTextBox" };
                 input.Committed += delegate {
                     if (rebuilding || closing || IsDisposed) return;
-                    string trimmed = (input.ValueText ?? "").Trim();
+                    string trimmed = SanitizeDeviceAlias(input.ValueText, 64);
                     if (trimmed == item.Name) {
                         if (deferredDataRefresh) RefreshData();
                         return;
                     }
-                    UpdatePreference(delegate(AudioBindings p) {
-                        if (item.IsNativeMouse) p.MouseAlias = trimmed;
-                        else if (item.IsNativeHeadset) p.HeadsetAlias = trimmed;
+                    if (UpdatePreference(delegate(AudioBindings p) {
+                        if (item.IsNativeMouse) p.MouseAlias = String.IsNullOrEmpty(trimmed) ? null : trimmed;
+                        else if (item.IsNativeHeadset) p.HeadsetAlias = String.IsNullOrEmpty(trimmed) ? null : trimmed;
                         else if (String.IsNullOrEmpty(trimmed)) p.DeviceAliases.Remove(item.Key);
                         else p.DeviceAliases[item.Key] = trimmed;
-                    });
-                    ShowNotice("显示名称已保存");
+                    })) {
+                        ShowNotice("显示名称已保存");
+                    } else {
+                        RebuildCurrentPage();
+                    }
                 };
                 rows.Add(CreateSettingRow("显示名称", "留空恢复默认名", input, true, false, 110));
             }
@@ -1189,6 +1259,7 @@ namespace AtkBatteryTray {
                     var customBtn = CreateActionButton("自定义档位", delegate {
                         using (var dlg = new CustomDpiStagesDialog(item.Name, item.DpiStages, item.HardwareDpiStages ?? item.DpiStages, item.CanEditDpiValue, item.DpiMin, item.DpiMax, item.DpiStep)) {
                             if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                            if (closing || IsDisposed) return;
                             int[] nextStages = dlg.ResetRequested ? null : dlg.ResultStages;
                             if (UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomDpiStages(item.Key, nextStages); })) {
                                 ShowNotice(nextStages == null ? "已恢复设备默认 DPI 档位" : ("已保存 " + nextStages.Length + " 个自定义 DPI 档位"));
@@ -1209,6 +1280,7 @@ namespace AtkBatteryTray {
                             int hwIdx = item.HardwareDpiStages != null ? Array.IndexOf(item.HardwareDpiStages, curVal) : -1;
                             int? stageIdx = hwIdx >= 0 ? (int?)hwIdx : null;
                             var pop = new InlineDpiEditPopup(anchor, curVal, item.DpiMin, item.DpiMax, item.DpiStep, dark, uiScale, delegate(int val, bool snapped) {
+                                if (closing || IsDisposed) return;
                                 owner.EditWirelessDpiValue(item.Key, item.DpiTargetToken, val, stageIdx);
                                 ShowNotice(snapped ? ("已对齐并请求设置 DPI 至 " + val) : ("已请求设置 DPI 至 " + val));
                             }, null);
@@ -1233,9 +1305,12 @@ namespace AtkBatteryTray {
             }
 
             if (item.CanHide) {
-                var showToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = !item.Hidden };
+                var showToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "DeviceShowInMainToggle", Checked = !item.Hidden };
                 showToggle.Toggled += delegate {
-                    UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetDeviceHidden(p, item.Key, !showToggle.Checked); });
+                    bool nextHidden = !showToggle.Checked;
+                    if (!UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetDeviceHidden(p, item.Key, nextHidden); })) {
+                        RebuildCurrentPage();
+                    }
                 };
                 string hideDesc = item.IsAudioOnly
                     ? "关闭后不在托盘弹出面板显示此有线/音源卡片，仍可在音源设置中控制"
@@ -1249,9 +1324,14 @@ namespace AtkBatteryTray {
                 };
                 noBatShowToggle.Toggled += delegate {
                     bool nextHidden = !noBatShowToggle.Checked;
+                    string prevSelected = selectedDeviceKey;
                     if (nextHidden && selectedDeviceKey == item.Key && !showHiddenNoBatteryDevices) selectedDeviceKey = null;
-                    UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetNoBatteryDeviceHidden(p, item.NoBatteryHideKey, nextHidden); });
-                    ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时在未读电量设备区恢复") : ("已恢复显示「" + item.Name + "」"));
+                    if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetNoBatteryDeviceHidden(p, item.NoBatteryHideKey, nextHidden); })) {
+                        ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时在未读电量设备区恢复") : ("已恢复显示「" + item.Name + "」"));
+                    } else {
+                        selectedDeviceKey = prevSelected;
+                        RebuildCurrentPage();
+                    }
                 };
                 rows.Add(CreateSettingRow("在未读电量列表中显示", "关闭后不在控制中心列表展示此设备（如音响、拓展坞），不影响诊断导出", noBatShowToggle, true));
             }
@@ -1266,24 +1346,27 @@ namespace AtkBatteryTray {
                 if (orderIdx >= 0 && currentOrder.Count > 1) {
                     var orderBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
                     var topBtn = CreateActionButton("置顶", delegate {
-                        UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, 0, currentOrder); });
-                        ShowNotice("已将「" + item.Name + "」置顶");
+                        if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, 0, currentOrder); })) {
+                            ShowNotice("已将「" + item.Name + "」置顶");
+                        }
                     });
                     topBtn.Name = "DeviceMoveTopButton";
                     topBtn.Enabled = orderIdx > 0;
                     topBtn.Margin = Sp(0, 0, 6, 0);
 
                     var upBtn = CreateActionButton("上移", delegate {
-                        UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, orderIdx - 1, currentOrder); });
-                        ShowNotice("已将「" + item.Name + "」上移一位");
+                        if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, orderIdx - 1, currentOrder); })) {
+                            ShowNotice("已将「" + item.Name + "」上移一位");
+                        }
                     });
                     upBtn.Name = "DeviceMoveUpButton";
                     upBtn.Enabled = orderIdx > 0;
                     upBtn.Margin = Sp(0, 0, 6, 0);
 
                     var downBtn = CreateActionButton("下移", delegate {
-                        UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, orderIdx + 1, currentOrder); });
-                        ShowNotice("已将「" + item.Name + "」下移一位");
+                        if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, orderIdx + 1, currentOrder); })) {
+                            ShowNotice("已将「" + item.Name + "」下移一位");
+                        }
                     });
                     downBtn.Name = "DeviceMoveDownButton";
                     downBtn.Enabled = orderIdx < currentOrder.Count - 1;
@@ -1302,9 +1385,10 @@ namespace AtkBatteryTray {
             }
 
             if (item.CanPinTray) {
-                var pinToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = item.PinnedTray };
+                var pinToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "DevicePinTrayToggle", Checked = item.PinnedTray };
                 pinToggle.Toggled += delegate {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TrayDeviceId = pinToggle.Checked ? item.Key : null; });
+                    bool nextPin = pinToggle.Checked;
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TrayDeviceId = nextPin ? item.Key : null; });
                 };
                 rows.Add(CreateSettingRow("固定为托盘图标", "主托盘图标始终显示这台设备的电量", pinToggle, true));
             }
@@ -1315,9 +1399,11 @@ namespace AtkBatteryTray {
                 bool hasOverride = normKey != null && pref.DeviceThresholds != null && pref.DeviceThresholds.TryGetValue(normKey, out overrideVal);
                 int thSel = !hasOverride ? 0 : (overrideVal == 10 ? 1 : overrideVal == 15 ? 2 : overrideVal == 20 ? 3 : overrideVal == 30 ? 4 : 5);
                 var devThSeg = CreateSegmentedChoices(new[] { "跟随全局", "10%", "15%", "20%", "30%", "40%" }, thSel, delegate(int idx) {
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (!UpdatePreference(delegate(AudioBindings p) {
                         p.SetDeviceWarningThreshold(item.Key, idx == 0 ? (int?)null : (idx == 1 ? 10 : idx == 2 ? 15 : idx == 3 ? 20 : idx == 4 ? 30 : 40));
-                    });
+                    })) {
+                        RebuildCurrentPage();
+                    }
                 });
                 devThSeg.Name = "DeviceThresholdSegments";
                 string threshDesc = hasOverride ? "已单独覆盖阈值" : "跟随全局（" + pref.WarningThreshold + "%）";
@@ -1330,10 +1416,11 @@ namespace AtkBatteryTray {
                 Control muteCtrl;
                 if (!String.IsNullOrEmpty(muteLbl)) {
                     var unmuteBtn = CreateActionButton("取消静音", delegate {
-                        owner.UnmuteDeviceNotifications(item.Key);
                         if (DeviceSettings.Current.IsDeviceNotificationMuted(item.Key)) {
-                            UpdatePreference(delegate(AudioBindings p) { p.SetDeviceNotificationMuted(item.Key, false); });
+                            if (!UpdatePreference(delegate(AudioBindings p) { p.SetDeviceNotificationMuted(item.Key, false); })) return;
+                            owner.UnmuteDeviceNotifications(item.Key);
                         } else {
+                            owner.UnmuteDeviceNotifications(item.Key);
                             RebuildCurrentPage();
                         }
                         ShowNotice("已恢复「" + item.Name + "」的电量提醒");
@@ -1350,8 +1437,9 @@ namespace AtkBatteryTray {
                     mute1hBtn.Name = "DeviceMuteButton";
                     mute1hBtn.Margin = Sp(0, 0, 6, 0);
                     var mutePermBtn = CreateActionButton("永久静音", delegate {
-                        UpdatePreference(delegate(AudioBindings p) { p.SetDeviceNotificationMuted(item.Key, true); });
-                        ShowNotice("已永久静音「" + item.Name + "」的电量提醒");
+                        if (UpdatePreference(delegate(AudioBindings p) { p.SetDeviceNotificationMuted(item.Key, true); })) {
+                            ShowNotice("已永久静音「" + item.Name + "」的电量提醒");
+                        }
                     });
                     mutePermBtn.Name = "DevicePermanentMuteButton";
                     mutePermBtn.Margin = Padding.Empty;
@@ -1362,12 +1450,13 @@ namespace AtkBatteryTray {
                 rows.Add(CreateSettingRow("单设备静音提醒", !String.IsNullOrEmpty(muteLbl) ? muteLbl : "可临时静音 1 小时或永久屏蔽该设备的电量通知", muteCtrl, true));
             }
 
-            var verBadge = new ControlCenterBadge(item.VerificationText, palette, dark, subFont, item.VerificationText.Contains("A 级") ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, true, uiScale);
+            string verText = item.VerificationText ?? "";
+            var verBadge = new ControlCenterBadge(verText, palette, dark, subFont, verText.Contains("A 级") ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, true, uiScale);
             rows.Add(CreateSettingRow("适配验证", "设备电量协议的实机校验等级", verBadge, true));
 
-            if (item.Capability == DeviceBatteryCapability.Supported && item.Card != null && item.Card.Device != null && item.VerificationText != null && item.VerificationText.Contains("C 级")) {
+            if (item.Capability == DeviceBatteryCapability.Supported && item.Card != null && item.Card.Device != null && verText.Contains("C 级")) {
                 var fbBtn = CreateActionButton("一键带资料反馈", delegate {
-                    owner.OpenFeedbackFromHost(this, true, copyText, openLink);
+                    owner.OpenFeedbackFromHost(this, true, copyText ?? ControlCenterTokens.SafeCopyToClipboard, openLink ?? ControlCenterTokens.SafeOpenWebUrl);
                 });
                 fbBtn.Name = "CGradePositiveFeedbackButton";
                 rows.Add(CreateSettingRow("实机校验反馈", "实机电量准不准、充电亮不亮？一键附带脱敏适配资料反馈，助力完善适配", fbBtn, true));
