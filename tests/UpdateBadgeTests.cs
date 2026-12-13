@@ -299,6 +299,31 @@ static class UpdateBadgeTests {
         Check(!UpdateDialog.IsSafeHttpsUrl("javascript:alert(1)"),"IsSafeHttpsUrl rejects javascript: URI");
         Check(!UpdateDialog.IsSafeHttpsUrl("cmd.exe"),"IsSafeHttpsUrl rejects bare executable command");
         Check(!UpdateDialog.IsSafeHttpsUrl("https://github.com/a\r\nb"),"IsSafeHttpsUrl rejects control characters");
+        Check(!UpdateDialog.IsSafeHttpsUrl("https://github.com/a\u0085b"),"IsSafeHttpsUrl rejects C1 control characters");
+        Check(!UpdateDialog.IsSafeHttpsUrl("https://github.com/a\u202Eb"),"IsSafeHttpsUrl rejects Unicode Bidi format characters");
+        Check(!UpdateDialog.IsSafeHttpsUrl("https://github.com/a b"),"IsSafeHttpsUrl rejects embedded whitespace");
+        Check(!UpdateDialog.IsSafeHttpsUrl(@"https://github.com\evil"),"IsSafeHttpsUrl rejects backslashes");
+        Check(!UpdateDialog.IsSafeHttpsUrl("https://github.com@evil.example/pkg"),"IsSafeHttpsUrl rejects UserInfo phishing URLs");
+        Uri canonicalUri;
+        Check(UpdateDialog.TryParseSafeHttpsUri("  https://pan.quark.cn/s/830cd77d3acc  ",out canonicalUri)&&canonicalUri.AbsoluteUri=="https://pan.quark.cn/s/830cd77d3acc","TryParseSafeHttpsUri outputs canonical AbsoluteUri");
+
+        // OpenMirrorUrl enforces mirror host allowlist when launching directly (no custom linkOpener).
+        using(var mirrorDlg=new UpdateDialog(Release("99.0.9"),true)){
+            var openMirror=typeof(UpdateDialog).GetMethod("OpenMirrorUrl",BindingFlags.Instance|BindingFlags.NonPublic);
+            openMirror.Invoke(mirrorDlg,new object[]{"https://evil.example/dropper"});
+            var statusLbl=(Label)Field(mirrorDlg,"status");
+            Check(statusLbl.Text.Contains("无法打开网盘链接"),"OpenMirrorUrl rejects non-allowlisted HTTPS host without launching browser");
+        }
+
+        // Disposed UpdateDialog ignores Downloading/Finished/Handoff/Shutdown/BeginSkip without ObjectDisposedException.
+        var disposedDlg=new UpdateDialog(Release("99.0.9"),true);
+        disposedDlg.Dispose();
+        disposedDlg.BeginSkip();
+        disposedDlg.Downloading();
+        disposedDlg.Finished("after dispose",true);
+        disposedDlg.Handoff();
+        disposedDlg.Shutdown();
+        Check(disposedDlg.IsDisposed,"UpdateDialog lifecycle methods no-op cleanly after Dispose");
 
         string boundaryEmoji=new string('A',88)+"😀tail";
         string[] summary=UpdateDialog.ExtractFriendlySummary("- "+boundaryEmoji);
@@ -330,6 +355,14 @@ static class UpdateBadgeTests {
                 Pump(delegate{return installBtn.Enabled;});
                 Check((int)Field(controller,"installing")==0,"BeginInstall clears installing flag before form.Finished re-enables install button");
                 Check(dlg.CloudMirrorsVisible,"backoff finish surfaces cloud mirrors fallback");
+
+                // HandleSkipRequested guards re-entrancy and completes safely even if dialog disposes mid-flight.
+                var skipBtn=(Control)Field(dlg,"skip");
+                Call(controller,"HandleSkipRequested",Release("99.0.9"),dlg);
+                Check(!skipBtn.Enabled,"HandleSkipRequested disables skip button while skip save is in flight");
+                dlg.Dispose();
+                Pump(delegate{return (int)Field(controller,"skipping")==0&&(string)Field(controller,"status")=="已跳过 99.0.9";});
+                Check(dlg.IsDisposed&&(int)Field(controller,"skipping")==0&&(string)Field(controller,"status")=="已跳过 99.0.9","HandleSkipRequested completes cleanly without throwing when dialog disposes mid-flight");
             }
         }
         Console.WriteLine("PASS UpdateUiGuards");
