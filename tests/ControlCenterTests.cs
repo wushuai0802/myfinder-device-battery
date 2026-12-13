@@ -416,9 +416,19 @@ static class ControlCenterTests {
             string gid = DeviceSettings.Current.TrayGroups[0].Id;
             Check(form.Controls.Find("TrayGroupRow_" + gid, true).Length == 1, "new tray group renders rename/delete row");
 
+            // A host click or focus in the name editor can legitimately defer a refresh.
+            // Exercise the hold and release explicitly, without consuming desktop input.
+            form.ActiveControl = null;
+            bool held = true;
+            form.PointerPressedReader = delegate { return held; };
             var pGrp = DeviceSettings.Current;
             TrayConfiguration.Move(pGrp, "dev-headset", gid);
             f.Owner.SavePreferences(pGrp);
+            form.RefreshData();
+            var beforeRelease = form.Controls.Find("PickTrayGroupMembersButton_" + gid, true);
+            Check(form.HasDeferredDataRefresh && beforeRelease.Length == 1 && beforeRelease[0].Text.Contains("0 台"),
+                "member picker preserves its previous count while pressed");
+            held = false;
             form.RefreshData();
             Application.DoEvents();
             var memBtnArr = form.Controls.Find("PickTrayGroupMembersButton_" + gid, true);
