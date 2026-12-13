@@ -336,10 +336,10 @@ class ZowieProvider(Provider):
             )
         is_wired = pid == CW_WIRED_PID
         return DeviceStatus(
-            f"zowie:{physical}", PIDS[pid], level, is_wired, True, self.name,
+            f"zowie:{physical}", PIDS[pid], level, False, True, self.name,
             approx="estimated from voltage" if estimated else "",
             kind="mouse", wake_on_input=not is_wired,
-            connection_known=True, charging_known=is_wired,
+            connection_known=True, charging_known=False,
             physical_id=physical, verification_level="C",
         )
 

@@ -119,6 +119,56 @@ def _padded(request: bytes, length: int) -> bytes:
     return request + bytes(max(0, length - len(request)))
 
 
+def query_validators(family, reads, output_length, read_dpi):
+    """Freeze the selected family's authorized reads separately from transport I/O."""
+    from . import dpi
+    outputs, features, sequences = set(), set(), []
+    exchanges = list(reads)
+    if any(read not in family.reads for read in exchanges):
+        raise ValueError("foreign family read")
+    if read_dpi and family.dpi is not None:
+        exchanges.extend(family.dpi.exchanges)
+    if read_dpi:
+        adapter = dpi.adapter_for(family)
+        if adapter is not None and hasattr(adapter, "query_frames"):
+            outputs.update(adapter.query_frames())
+    for read in exchanges:
+        if read.transport not in ("output", "feature"):
+            continue
+        output = read.transport == "output"
+        size = (family.output_report if output else family.feature_report).length
+        allowed = outputs if output else features
+        for prelude in getattr(read, "prelude", ()):
+            allowed.add(_padded(prelude, size))
+        gate = getattr(read, "gate", None)
+        requests = [read.request] + ([gate.request] if gate else [])
+        if output and output_length is not None and read in family.reads:
+            size = output_length
+        for request in requests:
+            if not request or len(request) > size:
+                raise ValueError("invalid query size")
+            frame = _padded(request, size)
+            seq = getattr(read, "sequence_at", None)
+            if not output and seq is not None:
+                sequences.append((seq, frame))
+            else:
+                allowed.add(frame)
+
+    def check_output(frame):
+        return None if frame in outputs else "unlisted family Output query"
+
+    def check_feature(frame):
+        if frame in features:
+            return None
+        for seq, template in sequences:
+            if (len(frame) == len(template) and 0 < seq < len(frame) and frame[seq]
+                    and frame[:seq] == template[:seq] and frame[seq+1:] == template[seq+1:]):
+                return None
+        return "unlisted family Feature query"
+
+    return check_output, check_feature
+
+
 def _echo(request: bytes, report_id: int) -> bytes:
     """The request as it would come back on the input side (no ID byte for report 0)."""
     return request[1:] if report_id == 0 else request

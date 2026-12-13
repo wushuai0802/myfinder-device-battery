@@ -256,6 +256,19 @@ class SweepIncottTests(unittest.TestCase):
         finally:
             provider.close()
 
+    def test_ambiguous_first_packet_waits_for_an_unambiguous_layout(self):
+        provider = incott.IncottProvider()
+        stop = threading.Event()
+        ambiguous = _pad33("09 01 24 04 00 0F 0F 10")
+        for unit, sample, expected in (("packed", "09 02 24 04 00 0F 0F 10", (1, False)),
+                                       ("legacy", "09 00 50 00 00 00 00 00", (36, True))):
+            provider._gen[unit] = 1
+            decode = lambda packet: provider._decode_packet(unit, 1, stop, "auto", packet)
+            self.assertIsNone(decode(ambiguous))
+            self.assertNotIn(unit, provider._layout)
+            self.assertIsNotNone(decode(_pad33(sample)))
+            self.assertEqual(decode(ambiguous), expected)
+
     def test_auto_layout_lock_disambiguates_one_percent_packed_vs_legacy_charging(self):
         info = _make_info(product="incott 8K wireless mouse")
 

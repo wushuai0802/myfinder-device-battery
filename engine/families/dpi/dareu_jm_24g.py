@@ -91,6 +91,15 @@ def _query(dev, address: int, count: int) -> list[int]:
     raise ValueError("dareu_read_timeout")
 
 
+def query_frames():
+    """All read-only header and table requests for 1..MAX_STAGES."""
+    yield _frame(CMD_READ_BUFFER, ADDR_DPI_HEADER, 4)
+    for count in range(1, MAX_STAGES + 1):
+        for offset in range(0, count * 4, MAX_BUFFER_CHUNK):
+            yield _frame(CMD_READ_BUFFER, ADDR_LEGACY_STAGES + offset,
+                         min(MAX_BUFFER_CHUNK, count * 4 - offset))
+
+
 def read_stages(dev, info) -> dict:
     header = _query(dev, ADDR_DPI_HEADER, 4)
     if (((header[0] + header[1]) & 0xFF) != CHECKSUM_TARGET

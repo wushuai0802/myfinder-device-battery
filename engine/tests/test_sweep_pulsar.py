@@ -200,7 +200,7 @@ class SweepPulsarCandidatesTests(unittest.TestCase):
                 self.assertEqual(dev.writes, [])
 
         # Also reject wrong HidP output_length when report size maps are absent.
-        for bad_len in (0, 8, 16, 18, 64):
+        for bad_len in (None, 0, 8, 16, 18, 64):
             with self.subTest(bad_len=bad_len):
                 no_maps = [
                     {
@@ -219,6 +219,19 @@ class SweepPulsarCandidatesTests(unittest.TestCase):
                     self.assertEqual(P.PulsarProvider().poll(), [])
                 self.assertEqual(dev.opened, [])
                 self.assertEqual(dev.writes, [])
+
+    def test_f54b_probe_failure_and_conflicting_descriptor_never_open(self):
+        rows = _compx_infos(0xF54B, "2.4G Wireless Receiver")
+        for changes in (dict(input_report_sizes=None, output_report_sizes=None,
+                             input_report_length=None, output_report_length=None),
+                        dict(report_descriptor_error="conflict")):
+            control = dict(rows[1], **changes)
+            dev = _FakeCompXDevice()
+            with patch.object(P.hidlist, "enumerate", side_effect=lambda vid=0: [control] if vid == 0x3554 else []), \
+                 patch.object(P.hid, "device", return_value=dev), \
+                 patch.object(P, "output_length", side_effect=OSError("no caps")):
+                self.assertEqual(P.PulsarProvider().poll(), [])
+            self.assertEqual((dev.opened, dev.writes), ([], []))
 
     def test_f502_f54b_fb29_send_exact_readonly_query_and_decode_valid_replies(self):
         cases = (

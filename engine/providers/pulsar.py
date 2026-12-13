@@ -1111,6 +1111,8 @@ def _pick_gravastar_control(infos):
     if len(controls) != 1 or not controls[0].get("path"):
         return None
     info = controls[0]
+    if info.get("report_descriptor_error"):
+        return None
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
     if in_sizes is not None or out_sizes is not None:
@@ -1122,7 +1124,12 @@ def _pick_gravastar_control(infos):
     if (info.get("input_report_length") not in (None, PAYLOAD_LEN)
             or info.get("output_report_length") not in (None, PAYLOAD_LEN)):
         return None
-    return info if output_length(info["path"]) in (None, PAYLOAD_LEN) else None
+    # Missing report maps need positive Windows OutputReportByteLength proof.
+    try:
+        proven = output_length(info["path"])
+    except OSError:
+        return None
+    return info if proven == PAYLOAD_LEN else None
 
 
 def voltage_mv(r) -> Optional[int]:
@@ -1394,11 +1401,10 @@ class PulsarProvider(Provider):
                         self._note_reader("output=17 unproven; nothing sent" if has_control
                                           else "FF02:0002 missing; nothing sent")
                     continue
-                out_length = (d["output_report_length"] if link8k or strict_r8
-                              else (d.get("output_report_length")
-                                    if (vid, pid) in GRAVASTAR_DPI_BATTERY_IDS
-                                    and d.get("output_report_sizes") == {"8": PAYLOAD_LEN}
-                                    else output_length(d["path"])))
+                if (vid, pid) in GRAVASTAR_DPI_BATTERY_IDS:
+                    out_length = PAYLOAD_LEN  # Proven at selection. Do not probe twice.
+                else:
+                    out_length = d["output_report_length"] if link8k or strict_r8 else output_length(d["path"])
                 self._diag.append(f"[Pulsar] pid={vid:04x}:{pid:04x} '{name}' "
                                   f"iface={d.get('interface_number')} "
                                   f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}"

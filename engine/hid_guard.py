@@ -795,6 +795,59 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
 })
 
 
+def _pulsar_poll(frame: bytes) -> Optional[str]:
+    # Only battery, identity, and reads of the reviewed system/stage rows.
+    if frame in (b"\x08\x7d\x72\x02\0\x01\x07\x01" + bytes(56),
+                 b"\x08\x85\x72\x02\0\x01\x0f\x01" + bytes(56)):
+        return None
+    if (len(frame) == 17 and frame[0] == 8 and frame[2] == 0
+            and not any(frame[6:16]) and sum(frame) % 256 == 0x55):
+        cmd, addr, length = frame[1], int.from_bytes(frame[3:5], "big"), frame[5]
+        if cmd in (4, 0x10) and addr == length == 0:
+            return None
+        if cmd == 8 and ((addr, length) == (0, 6)
+                         or (length == 4 and addr in range(12, 44, 4))
+                         or (length == 6 and addr in range(0x1B00, 0x1B24, 6))):
+            return None
+    return "not a Pulsar poll request"
+
+
+def _razer_poll_output(frame: bytes) -> Optional[str]:
+    from providers import blackshark as bs
+    if frame in (bs.frame_query(bs.CMD_BATTERY), bs.frame_query(bs.CMD_CHARGING),
+                 bs.frame_remote(True), bs.frame_remote(False)):
+        return None
+    return "not a BlackShark poll request"
+
+
+def _razer_poll_feature(frame: bytes) -> Optional[str]:
+    from providers import blackshark2020, razer
+    if frame == blackshark2020.REQUEST:
+        return None
+    if len(frame) == 91 and frame[2] in razer.TRANSACTION_IDS:
+        tid = frame[2]
+        # Match the complete packet including padding, arguments and XOR.
+        for cls, cmd, size, args in ((7, 0x80, 2, b""), (7, 0x84, 2, b""),
+                                     (4, 0x85, 7, b"\x01"), (4, 0x86, 0x26, b""),
+                                     (4, 0x86, 0x50, b"")):
+            if size == 0x50 and tid != 0x1F:
+                continue
+            if frame == b"\0" + razer.build_request(tid, cls, cmd, size, args):
+                return None
+    return "not a Razer poll request"
+
+
+def _unbound_family(frame: bytes) -> str:
+    return "family query set not bound"
+
+
+_POLL_CHECKS = {
+    "pulsar": (_pulsar_poll, None),
+    "razer": (_razer_poll_output, _razer_poll_feature),
+    "families": (_unbound_family, _unbound_family),
+}
+
+
 def policy_for(
     provider: str,
     *,
@@ -810,11 +863,14 @@ def policy_for(
     if capability is None or name in PASSIVE_READ_ONLY_PROVIDERS or name in SYSTEM_NON_HID_PROVIDERS:
         return base
     control = allow_dpi_write and capability.supports_explicit_user_control
+    write_validator = capability.write_validator
     feature_validator = capability.feature_validator
+    if not control and name in _POLL_CHECKS:
+        write_validator, feature_validator = _POLL_CHECKS[name]
     if control and name == "mchose":
         feature_validator = lambda frame: _mchose_feature_validator(frame, True)
     return replace(base, read_only=False, allow_write=capability.allow_write,
-                   allow_feature=capability.allow_feature, write_validator=capability.write_validator,
+                   allow_feature=capability.allow_feature, write_validator=write_validator,
                    feature_validator=feature_validator, explicit_user_control=control,
                    tier=capability.tier if control else WriteTier.TIER_1_BATTERY_QUERY)
 
@@ -864,6 +920,20 @@ class GuardedHidDevice:
             if not norm or norm not in self._policy.allowed_paths:
                 self._block("open_path outside scoped physical receiver inventory")
         return self._inner.open_path(path)
+
+    def bind_family_queries(self, path, family, reads, output_length, read_dpi):
+        """Narrow a single unbound poll handle, even inside a shared guard scope."""
+        from families.runner import query_validators
+        pol = self._policy
+        norm = _normalize_path(path)
+        if (pol.provider != "families" or pol.explicit_user_control or not norm
+                or pol.write_validator is not _unbound_family
+                or pol.feature_validator is not _unbound_family
+                or not (pol.allow_any_path or norm in pol.allowed_paths)):
+            self._block("invalid or repeated family binding")
+        output, feature = query_validators(family, reads, output_length, read_dpi)
+        self._policy = replace(pol, allowed_paths=frozenset((norm,)), allow_any_path=False,
+                               write_validator=output, feature_validator=feature)
 
     def _consume_write_budget(self) -> None:
         limit = self._policy.max_writes_per_scope

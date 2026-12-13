@@ -209,25 +209,15 @@ class IncottProvider(Provider):
             return parse_packed_battery(raw)
         legacy = parse_battery(raw)
         packed = parse_packed_battery(raw)
-        detected: Optional[str] = None
-        if legacy is not None and packed is None:
-            detected = "legacy"
-            parsed = legacy
-        elif packed is not None and legacy is None:
-            detected = "packed"
-            parsed = packed
-        elif legacy is not None:
-            # Ambiguous only at raw[1]==0x01 with raw[2] matching (dpi<<4)|rate; wait for an
-            # unambiguous frame (0x00, 2..100, 129..228, or non-table raw[2]) to lock.
-            parsed = legacy
-        else:
+        # A first 09 01 24 frame can be 1% packed or 36% charging legacy.
+        # Wait for positive layout evidence before publishing either value.
+        if (legacy is None) == (packed is None):
             return None
-        if detected is not None:
-            with self._lock:
-                if stop.is_set() or self._gen.get(physical) != gen:
-                    return None
-                self._layout[physical] = detected
-        return parsed
+        with self._lock:
+            if stop.is_set() or self._gen.get(physical) != gen:
+                return None
+            self._layout[physical] = "legacy" if legacy is not None else "packed"
+        return legacy if legacy is not None else packed
 
     def _start_reader(
         self,

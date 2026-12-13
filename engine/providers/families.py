@@ -156,7 +156,15 @@ class FamiliesProvider(Provider):
             if cooldown is not None and last_at is not None and (now - last_at) < cooldown:
                 self._diag.append(f"{family.id}.{plan[0]}: throttled (<{int(cooldown)}s)")
                 return self._throttled_status(family.id, unit, plan[0])
+        output_length = None
+        if (family.id == "ajazz_aj200" and family.output_report is not None
+                and type(info.get("output_report_length")) is int
+                and info["output_report_length"] in (128, 256)
+                and info["output_report_length"] > family.output_report.length):
+            output_length = info["output_report_length"]
         dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
+        dev.bind_family_queries(info["path"], family, [reads[name] for name in plan],
+                                output_length, getattr(self, "_read_dpi_enabled", True))
         try:
             dev.open_path(info["path"])
         except (OSError, ValueError):
@@ -177,11 +185,8 @@ class FamiliesProvider(Provider):
                     self._active_cooldown[(family.id, unit, name)] = now
                 kwargs = {"clock": self._clock} if self._clock else {}
                 read_obj = reads[name]
-                if (family.id == "ajazz_aj200" and family.output_report is not None
-                        and type(info.get("output_report_length")) is int
-                        and info["output_report_length"] in (128, 256)
-                        and info["output_report_length"] > family.output_report.length):
-                    kwargs["output_length"] = info["output_report_length"]
+                if output_length is not None:
+                    kwargs["output_length"] = output_length
                 if read_obj.prelude:
                     last_prelude = self._prelude_cooldown.get((family.id, unit, name))
                     min_gap = _PRELUDE_FORCE_MIN_SECONDS if force else _PRELUDE_COOLDOWN_SECONDS

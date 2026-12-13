@@ -215,10 +215,62 @@ class GuardedHidDeviceTests(unittest.TestCase):
         pol = HG.policy_for("pulsar", allowed_paths=HG.UNRESTRICTED_PATHS, max_writes_per_scope=1)
         dev = HG.GuardedHidDevice(raw, pol)
         dev.open_path(b"\\\\?\\hid#a")
-        self.assertEqual(dev.write([0x08, 0x04]), 2)
+        query = bytes.fromhex("08 04") + bytes(14) + b"\x49"
+        self.assertEqual(dev.write(query), 17)
         dev.open_path(b"\\\\?\\hid#a")
         with self.assertRaises(HG.HidWriteBlockedError):
-            dev.write([0x08, 0x04])
+            dev.write(query)
+
+    def test_background_rejects_real_control_frames_and_corrupt_queries(self):
+        from providers import pulsar, razer
+        for name, method, request, setting in (
+            ("pulsar", "write", bytes(pulsar.make_request()),
+             bytes(pulsar._dpi_frame(7, 4, 2, [1, 0x54]))),
+            ("razer", "send_feature_report", b"\0" + razer.build_request(31, 7, 0x80),
+             b"\0" + razer.build_request(31, 4, 5, 7, bytes.fromhex("01 03 20 03 20 00 00"))),
+        ):
+            raw = FakeRawHid()
+            dev = HG.GuardedHidDevice(raw, HG.policy_for(name, allowed_paths=(b"receiver",)))
+            dev.open_path(b"receiver")
+            send = getattr(dev, method)
+            self.assertEqual(send(request), len(request))
+            for blocked in (setting, request[:-1], request + b"\0", request[:-1] + b"\x01"):
+                with self.assertRaises(HG.HidWriteBlockedError):
+                    send(blocked)
+            self.assertEqual(raw.writes + raw.features, [request])
+            explicit = HG.GuardedHidDevice(raw, HG.policy_for(name, allowed_paths=(b"receiver",),
+                                                              allow_dpi_write=True, max_writes_per_scope=1))
+            explicit.open_path(b"receiver")
+            self.assertEqual(getattr(explicit, method)(setting), len(setting))
+            with self.assertRaises(HG.HidWriteBlockedError):
+                getattr(explicit, method)(setting)
+
+    def test_family_queries_restricted_to_bound_plan_and_one_path(self):
+        import families
+        family = families.builtin_families()["bytech_mouse_uni"]
+        read = family.reads[0]
+        raw = FakeRawHid()
+        pol = HG.policy_for("families", allowed_paths=(b"first", b"second"))
+        dev = HG.GuardedHidDevice(raw, pol)
+        request = read.request.ljust(64, b"\0")
+        gate = read.gate.request.ljust(64, b"\0")
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev.write(request)
+        dev.bind_family_queries(b"first", family, [read], None, False)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev.open_path(b"second")
+        dev.open_path(b"first")
+        dev.write(gate)
+        dev.write(request)
+        for frame in (b"\x08\x07" + bytes(62), request[:-1], request[:-1]+b"\x01"):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                dev.write(frame)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev.send_feature_report(request)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev.bind_family_queries(b"second", family, [read], None, False)
+        self.assertEqual(raw.writes, [gate, request])
+        self.assertEqual(raw.features, [])
 
     def test_mchose_blocks_factory_reset_undocumented_0x12_06_and_poll_config_write(self):
         raw = FakeRawHid()

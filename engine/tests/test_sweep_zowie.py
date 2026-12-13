@@ -264,14 +264,15 @@ class ZowieEcCwTests(unittest.TestCase):
         self.assertFalse(st_off.charging_known)
         self.assertTrue(st_off.wake_on_input)
 
-        # 04A5:8005 wired USB online -> charging=True, charging_known=True, wake_on_input=False
+        # A USB connection proves the transport, but gives no charging status.
         dev_wired = _FakeHidDevice(replies=[_cw_frame(4048, 85)])
         [st_wired], _ = _poll_with_inventory(_ec_cw_inventory(0x8005), dev_wired)
         self.assertEqual(st_wired.name, "BenQ ZOWIE EC-CW (有线)")
         self.assertEqual(st_wired.level, 85)
         self.assertTrue(st_wired.online)
-        self.assertTrue(st_wired.charging)
-        self.assertTrue(st_wired.charging_known)
+        self.assertFalse(st_wired.charging)
+        self.assertFalse(st_wired.charging_known)
+        self.assertTrue(st_wired.connection_known)
         self.assertFalse(st_wired.wake_on_input)
         self.assertEqual(st_wired.verification_level, "C")
 
