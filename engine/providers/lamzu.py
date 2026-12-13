@@ -159,12 +159,20 @@ def _logical_key(vid: int, pid: int, model_name: str) -> str:
     return f"lamzu:{slug or f'{vid:04x}_{pid:04x}'}"
 
 
+def _monotonic_now() -> float:
+    fn = getattr(time, "monotonic", None)
+    return fn() if fn is not None else time.time()
+
+
 def vendor_collection(ifaces: List[dict]) -> Optional[dict]:
     """The one collection the request may go to: interface 2, usage page 0xFFFF."""
     for d in ifaces:
-        if (d.get("interface_number") == INTERFACE
+        if (isinstance(d, dict)
+                and d.get("interface_number") == INTERFACE
                 and d.get("usage_page") == USAGE_PAGE
-                and d.get("feature_report_length") in (None, 65)):
+                and d.get("feature_report_length") in (None, 65)
+                and isinstance(d.get("path"), (bytes, str))
+                and bool(d.get("path"))):
             return d
     return None
 
@@ -229,10 +237,14 @@ class LamzuProvider(Provider):
             self._diag.append(f"    open: {e}")
             return None
         try:
+            frame = [0x00] + QUERY + [0x00] * (64 - len(QUERY))
             try:
-                dev.send_feature_report([0x00] + QUERY + [0x00] * (64 - len(QUERY)))
+                written = dev.send_feature_report(frame)
             except (OSError, ValueError) as e:
                 self._diag.append(f"    send: {e}")
+                return None
+            if written is not None and (type(written) is not int or written not in (64, 65)):
+                self._diag.append(f"    send short/failed: {written}")
                 return None
             for _ in range(REPLY_TRIES):
                 time.sleep(0.05)
@@ -265,6 +277,8 @@ class LamzuProvider(Provider):
                 log.warning("hid.enumerate(lamzu %04x): %s", vid, e)
                 continue
             for entry in rows:
+                if not isinstance(entry, dict):
+                    continue
                 marker = (
                     entry.get("path"),
                     entry.get("vendor_id"),
@@ -283,6 +297,8 @@ class LamzuProvider(Provider):
             vid = d.get("vendor_id")
             if vid is None:
                 vid = LAMZU_VID
+            if vid not in LAMZU_VIDS:
+                continue
             pid = d.get("product_id")
             identity = (vid, pid)
             model_name = IDENTITIES.get(identity)
@@ -329,7 +345,7 @@ class LamzuProvider(Provider):
             is_legacy_maya_x = winning_identity in ((LAMZU_VID, DONGLE), (LAMZU_VID, WIRED))
             if winning_reading is not None:
                 batt, chg = winning_reading
-                now = time.time()
+                now = _monotonic_now()
                 self._last_by_key[key] = (batt, chg, now)
                 if key == "lamzu":
                     self._last = (batt, chg, now)
@@ -355,7 +371,8 @@ class LamzuProvider(Provider):
                 continue
 
             cached = self._last if key == "lamzu" else self._last_by_key.get(key)
-            if cached and time.time() - cached[2] < ASLEEP_KEEP:
+            now = _monotonic_now()
+            if cached and 0 <= now - cached[2] < ASLEEP_KEEP:
                 only_legacy = all(id_ in ((LAMZU_VID, DONGLE), (LAMZU_VID, WIRED)) for id_ in groups)
                 statuses.append(
                     DeviceStatus(
