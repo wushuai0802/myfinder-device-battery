@@ -55,9 +55,87 @@ static class UnadaptedDiagnosticTests {
                 Check(cc.Controls.Find("CopyDiagnosticsButton",true).Length==1||all.Contains("复制诊断摘要"),"Control Center diagnostics page exposes copy diagnostics action");
             }
             DevicePackStoreGuards(args.Length>0?Path.GetFullPath(args[0]):Path.GetTempPath());
+            DiagnosticsPageSaveFailureAndDelegateGuards();
             Console.WriteLine("PASS "+checks+" unadapted diagnostics/license checks; fake devices only");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{if(owner!=null)owner.ExitThread();}
+    }
+    static string Base64Url(byte[] data){
+        return Convert.ToBase64String(data).TrimEnd('=').Replace('+','-').Replace('/','_');
+    }
+    static void InvokeControlClick(Control control){
+        typeof(Control).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(control,new object[]{EventArgs.Empty});
+    }
+    static string ReadNoticeText(ControlCenterForm form){
+        var lbl=(Label)typeof(ControlCenterForm).GetField("noticeLabel",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(form);
+        return lbl!=null?lbl.Text:"";
+    }
+    static void DiagnosticsPageSaveFailureAndDelegateGuards(){
+        var origPub=SupporterBadgeVerifier.PublicKeyOverride;
+        var origPref=DeviceSettings.Current.Clone();
+        TrayContext failOwner=null;
+        try {
+            using(var rsa=new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                rsa.PersistKeyInCsp=false;
+                SupporterBadgeVerifier.PublicKeyOverride=rsa.ToXmlString(false);
+                byte[] payload=System.Text.Encoding.UTF8.GetBytes("{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\"测试支持者\",\"badge\":\"star\",\"tier\":\"supporter\",\"issued\":\"2026-12-13\",\"key_id\":\"primary\"}");
+                byte[] sig=rsa.SignData(payload,System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+                string token=SupporterBadgeVerifier.TokenPrefix+Base64Url(payload)+"."+Base64Url(sig);
+
+                var pref=new AudioBindings {RememberReadings=false,SupporterToken=token,HideSupporterBadge=false};
+                DeviceSettings.UseTransientConfiguration(pref);
+                failOwner=new TrayContext(false,delegate(bool battery){return new MouseSnapshot();},delegate(int stage){throw new Exception("Unexpected DPI write");});
+                typeof(TrayContext).GetField("saveConfiguration",BindingFlags.Instance|BindingFlags.NonPublic)
+                    .SetValue(failOwner,(Action<AudioBindings>)delegate{throw new IOException("disk readonly");});
+
+                // 1. Null copyText fallback does not throw NullReferenceException
+                using(var ccNull=new ControlCenterForm(failOwner,ControlCenterPage.Diagnostics,null,null)) {
+                    var copyBtn=ccNull.Controls.Find("CopyDiagnosticsButton",true)[0];
+                    InvokeControlClick(copyBtn);
+                    Check(ReadNoticeText(ccNull).Contains("已复制诊断摘要"),"null copyText falls back to SafeCopyToClipboard without NRE");
+                }
+
+                // 2. Throwing copyText/openLink delegates surface graceful notices instead of crashing
+                using(var ccErr=new ControlCenterForm(failOwner,ControlCenterPage.Diagnostics,
+                    delegate{throw new System.Runtime.InteropServices.ExternalException("clipboard busy");},
+                    delegate{throw new System.ComponentModel.Win32Exception("no browser");})) {
+                    ccErr.Opacity=0;ccErr.ShowInTaskbar=false;ccErr.Show();Application.DoEvents();
+                    InvokeControlClick(ccErr.Controls.Find("CopyDiagnosticsButton",true)[0]);
+                    Check(ReadNoticeText(ccErr).Contains("复制失败"),"copyText exception is caught and surfaced via notice");
+                    InvokeControlClick(ccErr.Controls.Find("DiagnosticsCompatButton",true)[0]);
+                    Check(ReadNoticeText(ccErr).Contains("无法打开链接"),"compat openLink exception is caught and surfaced via notice");
+                    InvokeControlClick(ccErr.Controls.Find("DiagnosticsSourceButton",true)[0]);
+                    Check(ReadNoticeText(ccErr).Contains("无法打开链接"),"source openLink exception is caught and surfaced via notice");
+
+                    // 3. Save failure reverts ShowSupporterBadgeToggle and never overwrites error notice for style/clear buttons
+                    var toggle=(ControlCenterToggle)ccErr.Controls.Find("ShowSupporterBadgeToggle",true)[0];
+                    Check(toggle.Checked,"ShowSupporterBadgeToggle starts checked");
+                    InvokeControlClick(toggle);
+                    Application.DoEvents();
+                    var rebuiltToggle=(ControlCenterToggle)ccErr.Controls.Find("ShowSupporterBadgeToggle",true)[0];
+                    Check(rebuiltToggle.Checked,"ShowSupporterBadgeToggle reverts to checked after save failure");
+                    Check(ReadNoticeText(ccErr).Contains("设置未保存"),"ShowSupporterBadgeToggle failure preserves save-error notice");
+
+                    string targetStyle=SupporterBadgeVerifier.AllStyles[SupporterBadgeVerifier.AllStyles.Length-1];
+                    InvokeControlClick(ccErr.Controls.Find("SupporterStyle_"+targetStyle,true)[0]);
+                    Application.DoEvents();
+                    Check(ReadNoticeText(ccErr).Contains("设置未保存")&&!ReadNoticeText(ccErr).Contains("已切换支持者勋章样式"),
+                        "style button failure does not overwrite save-error notice with success text");
+
+                    InvokeControlClick(ccErr.Controls.Find("ClearSupporterTokenButton",true)[0]);
+                    Application.DoEvents();
+                    Check(ReadNoticeText(ccErr).Contains("设置未保存")&&!ReadNoticeText(ccErr).Contains("已清除支持者感谢码"),
+                        "clear supporter token failure does not overwrite save-error notice");
+                    Check(ccErr.Controls.Find("ClearSupporterTokenButton",true).Length==1,"supporter controls remain intact after failed clear");
+
+                    ccErr.Close();
+                }
+            }
+        } finally {
+            SupporterBadgeVerifier.PublicKeyOverride=origPub;
+            DeviceSettings.UseTransientConfiguration(origPref);
+            if(failOwner!=null)failOwner.ExitThread();
+        }
     }
     sealed class BlockingTransport:IUpdateTransport {
         internal readonly System.Threading.ManualResetEventSlim Entered=new System.Threading.ManualResetEventSlim(false);

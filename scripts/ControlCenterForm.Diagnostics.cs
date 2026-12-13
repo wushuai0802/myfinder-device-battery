@@ -11,6 +11,27 @@ using AtkBattery;
 
 namespace AtkBatteryTray {
     internal sealed partial class ControlCenterForm : Form {
+        void CopyDiagnosticTextSafely(string text, string successNotice) {
+            try {
+                if (copyText != null) copyText(text);
+                else ControlCenterTokens.SafeCopyToClipboard(text);
+                if (!String.IsNullOrEmpty(successNotice)) ShowNotice(successNotice);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("control_center", "diag_copy_err:" + ex.GetType().Name);
+                ShowNotice("复制失败，请稍后再试。");
+            }
+        }
+
+        void OpenDiagnosticLinkSafely(string url) {
+            try {
+                if (openLink != null) openLink(url);
+                else ControlCenterTokens.SafeOpenWebUrl(url);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("control_center", "diag_open_link_err:" + ex.GetType().Name);
+                ShowNotice("无法打开链接，请稍后再试。");
+            }
+        }
+
         // ==================== PAGE 5: DIAGNOSTICS & FEEDBACK ====================
         Control BuildDiagnosticsPage() {
             var root = CreatePageRoot(
@@ -33,7 +54,7 @@ namespace AtkBatteryTray {
 
             var pref = DeviceSettings.Current;
             Control rTaskbar = null;
-            if (pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled) {
+            if (pref != null && pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled) {
                 rTaskbar = CreateSettingRow("任务栏浮层状态", owner.TaskbarOverlayShortStatus + " · " + owner.TaskbarOverlayStatusMessage, CreateActionButton("重建浮层", delegate {
                     if (owner.RecreateTaskbarOverlay("manual")) {
                         ShowNotice("已重建任务栏电量浮层");
@@ -48,7 +69,7 @@ namespace AtkBatteryTray {
                 Localization.T("diagnostics.feedback.title", "反馈问题"),
                 Localization.T("diagnostics.feedback.desc", "在程序内提交新设备请求或异常，不需要 GitHub 账号"),
                 CreateActionButton(Localization.T("diagnostics.feedback.btn", "写反馈"), delegate {
-                    owner.OpenFeedbackFromHost(this, false, copyText, openLink);
+                    owner.OpenFeedbackFromHost(this, false, copyText ?? ControlCenterTokens.SafeCopyToClipboard, openLink ?? ControlCenterTokens.SafeOpenWebUrl);
                 }, false, true), true);
 
             var r3 = CreateSettingRow(
@@ -58,13 +79,14 @@ namespace AtkBatteryTray {
                     owner.OpenMyFeedback();
                 }), true);
 
+            var copySummaryBtn = CreateActionButton(Localization.T("diagnostics.copy_summary.btn", "复制"), delegate {
+                CopyDiagnosticTextSafely(owner.DiagnosticSummary(), "已复制诊断摘要（不含序列号和路径）");
+            });
+            copySummaryBtn.Name = "CopyDiagnosticsButton";
             var r4 = CreateSettingRow(
                 Localization.T("diagnostics.copy_summary.title", "复制诊断摘要"),
                 Localization.T("diagnostics.copy_summary.desc", "已自动脱敏，不含设备序列号与本机路径"),
-                CreateActionButton(Localization.T("diagnostics.copy_summary.btn", "复制"), delegate {
-                    copyText(owner.DiagnosticSummary());
-                    ShowNotice("已复制诊断摘要（不含序列号和路径）");
-                }), true);
+                copySummaryBtn, true);
 
             var exportBtn = CreateActionButton(
                 owner.IsAdaptationExportBusy
@@ -83,12 +105,14 @@ namespace AtkBatteryTray {
                 exportBtn, true);
             rExport.Name = "ExportAdaptationEvidenceRow";
 
+            var compatBtn = CreateActionButton(Localization.T("diagnostics.compat.btn", "打开清单"), delegate {
+                OpenDiagnosticLinkSafely("https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md");
+            });
+            compatBtn.Name = "DiagnosticsCompatButton";
             var r5 = CreateSettingRow(
                 Localization.T("diagnostics.compat.title", "查看兼容设备清单"),
                 Localization.T("diagnostics.compat.desc", "在浏览器打开项目支持的全部设备与验证等级说明"),
-                CreateActionButton(Localization.T("diagnostics.compat.btn", "打开清单"), delegate {
-                    openLink("https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md");
-                }), true);
+                compatBtn, true);
 
             card.Controls.Add(r5);
             card.Controls.Add(rExport);
@@ -110,7 +134,7 @@ namespace AtkBatteryTray {
             e1.Name = "DiagnosticsEnvRow";
 
             var sourceBtn = CreateActionButton(Localization.T("diagnostics.license.btn", "查看源码"), delegate {
-                openLink("https://github.com/wushuai0802/myfinder-device-battery");
+                OpenDiagnosticLinkSafely("https://github.com/wushuai0802/myfinder-device-battery");
             });
             sourceBtn.Name = "DiagnosticsSourceButton";
             var e2 = CreateSettingRow(Localization.T("diagnostics.license.title", "开源许可与源码"), "AGPL-3.0-only · 按现状提供（无担保）· github.com/wushuai0802/myfinder-device-battery", sourceBtn, true);
@@ -369,7 +393,10 @@ namespace AtkBatteryTray {
                     Margin = Sp(0, 3, 6, 0)
                 };
                 showRailToggle.Toggled += delegate {
-                    UpdatePreference(delegate(AudioBindings p) { p.HideSupporterBadge = !showRailToggle.Checked; });
+                    bool nextHide = !showRailToggle.Checked;
+                    if (!UpdatePreference(delegate(AudioBindings p) { p.HideSupporterBadge = nextHide; })) {
+                        RebuildCurrentPage();
+                    }
                 };
                 var showRailLbl = new Label {
                     Text = "侧栏显示勋章",
@@ -383,13 +410,14 @@ namespace AtkBatteryTray {
                 changeTokenBtn.Name = "ActivateSupporterTokenButton";
                 changeTokenBtn.Margin = Sp(0, 0, 8, 0);
                 var clearTokenBtn = CreateActionButton("清除勋章", delegate {
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (UpdatePreference(delegate(AudioBindings p) {
                         p.SupporterToken = null;
                         p.SupporterBadgeStyle = null;
                         p.HideSupporterBadge = false;
-                    });
-                    SyncSupporterRail();
-                    ShowNotice("已清除支持者感谢码");
+                    })) {
+                        SyncSupporterRail();
+                        ShowNotice("已清除支持者感谢码");
+                    }
                 });
                 clearTokenBtn.Name = "ClearSupporterTokenButton";
                 clearTokenBtn.Margin = Padding.Empty;
@@ -424,8 +452,9 @@ namespace AtkBatteryTray {
 
         Control CreateSupporterStyleButton(string styleId, bool selected) {
             var btn = CreateActionButton(SupporterBadgeVerifier.LabelForStyle(styleId), delegate {
-                UpdatePreference(delegate(AudioBindings p) { p.SupporterBadgeStyle = styleId; });
-                ShowNotice("已切换支持者勋章样式：" + SupporterBadgeVerifier.LabelForStyle(styleId));
+                if (UpdatePreference(delegate(AudioBindings p) { p.SupporterBadgeStyle = styleId; })) {
+                    ShowNotice("已切换支持者勋章样式：" + SupporterBadgeVerifier.LabelForStyle(styleId));
+                }
             }, false, selected);
             btn.Name = "SupporterStyle_" + styleId;
             btn.Margin = Sp(0, 0, 6, 4);
