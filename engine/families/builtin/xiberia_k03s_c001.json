@@ -15,6 +15,7 @@
   "devices": [
     {"vendorId": "36F9", "productId": "C001", "name": "XIBERIA K03S", "productString": "XIBERIA K03S Wireless 7.1"},
     {"vendorId": "36F9", "productId": "C001", "name": "XIBERIA K02S Pro", "productString": "K02S PRO"},
+    {"vendorId": "36F9", "productId": "C001", "name": "XIBERIA K05S", "productString": "K05S"},
     {"vendorId": "36F9", "productId": "C001", "name": "XIBERIA S21", "productString": "XIBERIA S21 Wireless 7.1"}
   ],
   "collections": [

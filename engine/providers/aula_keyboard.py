@@ -85,6 +85,11 @@ F108_PRODUCTS = (
 )
 F108_GENERIC_NAME = "2.4G 无线键盘（05AC:024F）"
 F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
+RK_SONIX_VID = 0x342D
+RK_SONIX_PID = 0xE487
+RK_SONIX_INTERFACE = 1
+RK_SONIX_PRODUCT = "RK2.4G Dongle"
+RK_SONIX_NAME = "Royal Kludge R87 (2.4G)"
 
 
 def _sonix_report_65(info, direction):
@@ -119,6 +124,8 @@ def is_candidate_info(info):
         return isinstance(product, str) and product.casefold() in PRODUCTS_FOLDED
     if vid == F108_VID and pid == F108_PID:
         return product in F108_PRODUCTS or product == "F99 MAX Dongle"
+    if vid == RK_SONIX_VID and pid == RK_SONIX_PID:
+        return product == RK_SONIX_PRODUCT
     return False
 
 
@@ -284,6 +291,50 @@ class AulaF108ProProvider(BatteryHidProvider):
         return fallback
 
 
+class RkSonix33Provider(BatteryHidProvider):
+    """Isolated 342D:E487 (RK R87 / RK2.4G Dongle) MI_01 FF60:0061 33-byte Sonix reader (Grade C)."""
+    name = "aula_keyboard"
+    vid, pids = RK_SONIX_VID, {RK_SONIX_PID: RK_SONIX_NAME}
+    collection = (0xFF60, 0x0061)
+    input_id = output_id = 0
+    input_bounds = (33, 33)
+    output_bytes = 33
+    kind = "keyboard"
+    charging_known = False
+    make_request = staticmethod(make_f108_request)
+    parse_reply = staticmethod(parse_f108_reply)
+
+    def _pick(self, infos):
+        vendor_cols = [
+            i for i in infos
+            if i.get("vendor_id") == RK_SONIX_VID and i.get("product_id") == RK_SONIX_PID
+            and (i.get("usage_page"), i.get("usage")) == self.collection
+        ]
+        if any(i.get("product_string") == RK_SONIX_PRODUCT for i in vendor_cols):
+            infos = [
+                i for i in infos
+                if not (i.get("vendor_id") == RK_SONIX_VID and i.get("product_id") == RK_SONIX_PID
+                        and (i.get("usage_page"), i.get("usage")) == self.collection)
+                or (type(i.get("interface_number")) is int and i["interface_number"] == RK_SONIX_INTERFACE)
+            ]
+        info = super()._pick(infos)
+        if info is None:
+            return None
+        physical = info.get("physical_id")
+        if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+            self._diag.append("physical parent unresolved; uniqueness unknown: nothing sent")
+            return None
+        if (type(info.get("interface_number")) is not int
+                or info["interface_number"] != RK_SONIX_INTERFACE
+                or info.get("product_string") != RK_SONIX_PRODUCT):
+            self._diag.append("unverified AULA keyboard interface/product: nothing sent")
+            return None
+        if info["input_report_sizes"] != {"0": 33} or info["output_report_sizes"] != {"0": 33}:
+            self._diag.append("single unnumbered report 0/33 not proven: nothing sent")
+            return None
+        return info
+
+
 class AulaKeyboardProvider(BatteryHidProvider):
     name = "aula_keyboard"
     vid, pids = VID, PIDS
@@ -312,6 +363,15 @@ class AulaKeyboardProvider(BatteryHidProvider):
             f108 = AulaF108ProProvider()
             result.extend(f108.poll())
             self._diag.extend(f108.diagnostics())
+        try:
+            rk_inventory = hidlist.enumerate(RK_SONIX_VID)
+        except OSError:
+            rk_inventory = ()
+        if any(info.get("product_id") == RK_SONIX_PID and info.get("product_string") == RK_SONIX_PRODUCT
+               for info in rk_inventory):
+            rk = RkSonix33Provider()
+            result.extend(rk.poll())
+            self._diag.extend(rk.diagnostics())
         return result
 
     def device_name(self, info):
