@@ -11,6 +11,17 @@ using AtkBattery;
 
 namespace AtkBatteryTray {
     internal sealed partial class ControlCenterForm : Form {
+        static string SafeSkinBaseName(string skinFileName) {
+            if (String.IsNullOrWhiteSpace(skinFileName)) return "默认皮肤";
+            if (skinFileName.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return skinFileName;
+            try {
+                string stem = Path.GetFileNameWithoutExtension(skinFileName);
+                return String.IsNullOrWhiteSpace(stem) ? skinFileName : stem;
+            } catch (ArgumentException) {
+                return skinFileName;
+            }
+        }
+
         // ==================== PAGE 4: DESKTOP PLUGINS ====================
         void LaunchOrSwitchSkinFromControlCenter(string skinExe, string skinFileName, string displayName) {
             if (skinExe == null) {
@@ -20,10 +31,12 @@ namespace AtkBatteryTray {
             bool autoEnabledApi = false;
             var curPref = DeviceSettings.Current;
             if (curPref.LocalApi == null || !curPref.LocalApi.Enabled) {
-                UpdatePreference(delegate(AudioBindings p) {
+                if (!UpdatePreference(delegate(AudioBindings p) {
                     if (p.LocalApi == null) p.LocalApi = new LocalApiSettings();
                     p.LocalApi.Enabled = true;
-                });
+                })) {
+                    return;
+                }
                 autoEnabledApi = true;
                 if (!owner.LocalApiRunning) {
                     ShowNotice("无法启动本机只读开放接口：" + (owner.LocalApiError ?? "请检查端口占用后重试"));
@@ -112,7 +125,7 @@ namespace AtkBatteryTray {
             var cardSkins = new List<SkinPluginEntry>();
             var compactSkins = new List<SkinPluginEntry>();
             var customSkins = new List<SkinPluginEntry>();
-            string activeDisplayName = Path.GetFileNameWithoutExtension(selectedSkin);
+            string activeDisplayName = SafeSkinBaseName(selectedSkin);
             for (int i = 0; i < discoveredSkins.Count; i++) {
                 var item = discoveredSkins[i];
                 if (!item.IsUserCustom && !supporterUnlocked && SkinPluginLauncher.IsSupporterCollectorSkin(item.FileName)) {
@@ -217,17 +230,21 @@ namespace AtkBatteryTray {
                         ShowNotice("未找到桌面插件程序，无法开启随主程序自动启动");
                         return;
                     }
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (!UpdatePreference(delegate(AudioBindings p) {
                         p.SkinPluginAutoStart = true;
                         if (p.LocalApi == null) p.LocalApi = new LocalApiSettings();
                         p.LocalApi.Enabled = true;
-                    });
+                    })) {
+                        skinAutoToggle.Checked = false;
+                        return;
+                    }
                     ShowNotice(owner.LocalApiRunning
                         ? "已开启桌面插件随主程序自动启动（已同步启用本机只读接口）"
                         : "已开启随主程序自启，但本机只读接口未就绪：" + (owner.LocalApiError ?? "请检查端口占用"));
                 } else {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.SkinPluginAutoStart = false; });
-                    ShowNotice("已关闭桌面插件随主程序自动启动（本机只读接口保持现状）");
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.SkinPluginAutoStart = false; }, delegate {
+                        ShowNotice("已关闭桌面插件随主程序自动启动（本机只读接口保持现状）");
+                    });
                 }
             };
             var skinAutoRow = CreateSettingRow(Localization.T("plugins.autostart.title", "随主程序自动启动"), Localization.T("plugins.autostart.desc", "主程序启动且本机只读接口就绪时，自动拉起上次选定的桌面插件皮肤"), skinAutoToggle, true);
@@ -276,10 +293,16 @@ namespace AtkBatteryTray {
                 int diff = Math.Abs(pluginOpts.OpacityPercent - opacityValues[i]);
                 if (diff < minOpacityDiff) { minOpacityDiff = diff; opacityIdx = i; }
             }
-            var opacitySeg = CreateSegmentedChoices(opacityLabels, opacityIdx, delegate(int idx) {
+            int committedOpacityIdx = opacityIdx;
+            ControlCenterSegments opacitySeg = null;
+            opacitySeg = (ControlCenterSegments)CreateSegmentedChoices(opacityLabels, opacityIdx, delegate(int idx) {
                 int targetOpacity = opacityValues[idx];
-                UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.OpacityPercent = targetOpacity; },
-                    "桌面插件整体不透明度已调整为 " + targetOpacity + "%");
+                if (UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.OpacityPercent = targetOpacity; },
+                    "桌面插件整体不透明度已调整为 " + targetOpacity + "%")) {
+                    committedOpacityIdx = idx;
+                } else if (opacitySeg != null && !opacitySeg.IsDisposed) {
+                    opacitySeg.SetSelectedIndex(committedOpacityIdx);
+                }
             });
             opacitySeg.Name = "SkinPluginOpacitySegments";
             var opacityRow = CreateSettingRow(Localization.T("plugins.opacity.title", "整体不透明度"), Localization.T("plugins.opacity.desc", "实时调节桌面插件的整体显示强度，支持 60%–100% 快捷档位"), opacitySeg, true);
@@ -287,8 +310,17 @@ namespace AtkBatteryTray {
             behaviorRows.Add(opacityRow);
 
             var openSkinDirBtn = CreateActionButton(Localization.T("plugins.folder.open_btn", "打开目录"), delegate {
-                string dir = SkinPluginLauncher.OpenUserSkinsFolder(skinExe);
-                ShowNotice("已打开自定义皮肤目录（升级主程序不覆盖）：" + dir);
+                try {
+                    if (SkinPluginLauncher.HasReparsePointInPath(SkinPluginLauncher.UserSkinsDirectory)) {
+                        ShowNotice("自定义皮肤目录包含符号链接，已拒绝打开");
+                        return;
+                    }
+                    string dir = SkinPluginLauncher.OpenUserSkinsFolder(skinExe);
+                    ShowNotice("已打开自定义皮肤目录（升级主程序不覆盖）：" + dir);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("skin_plugin", "open_folder_ui:" + ex.GetType().Name);
+                    ShowNotice("无法打开自定义皮肤目录：" + SafeDiagnostic.Clean(ex.Message));
+                }
             });
             openSkinDirBtn.Name = "SkinPluginOpenFolderButton";
             var skinFolderRow = CreateSettingRow(Localization.T("plugins.folder.title", "自定义皮肤目录"), Localization.T("plugins.folder.desc", "将 .json 皮肤放入该目录即可实时热重载，主程序升级不会覆盖"), openSkinDirBtn, true);

@@ -674,6 +674,41 @@ static class ControlCenterTests {
                 Check(exitCount == 1, "stop button broadcasts graceful exit signal");
                 Check(openedDir == mockUserSkins && File.Exists(Path.Combine(mockUserSkins, "skin.schema.json")), "open folder creates user skins dir and copies skin.schema.json");
 
+                // Opacity segment reverts selection when UpdateSkinPluginOption fails (e.g., settings path points to a directory).
+                var opacitySeg = form.Controls.Find("SkinPluginOpacitySegments", true)[0] as ControlCenterSegments;
+                Check(opacitySeg != null && opacitySeg.SelectedIndex == 3, "opacity segment defaults to 100% (index 3)");
+                var prevSettingsPath = SkinPluginLauncher.SettingsPathOverride;
+                try {
+                    SkinPluginLauncher.SettingsPathOverride = delegate { return mockRoot; }; // directory -> UpdateOptions fails
+                    var onSelectField = typeof(ControlCenterSegments).GetField("onSelect", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var onSelect = onSelectField != null ? (Action<int>)onSelectField.GetValue(opacitySeg) : null;
+                    opacitySeg.SetSelectedIndex(0);
+                    if (onSelect != null) onSelect(0);
+                    Application.DoEvents();
+                    Check(opacitySeg.SelectedIndex == 3, "opacity segment reverts to committed index when UpdateSkinPluginOption fails");
+                } finally {
+                    SkinPluginLauncher.SettingsPathOverride = prevSettingsPath;
+                }
+
+                // Open folder button catches exceptions cleanly without crashing UI and shows error notice.
+                var prevOpenOverride = SkinPluginLauncher.OpenFolderActionOverride;
+                try {
+                    SkinPluginLauncher.OpenFolderActionOverride = delegate(string d) { throw new IOException("simulated folder error"); };
+                    openBtns = form.Controls.Find("SkinPluginOpenFolderButton", true);
+                    openBtns[0].GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(openBtns[0], new object[] { EventArgs.Empty });
+                    Application.DoEvents();
+                    var noticeField = typeof(ControlCenterForm).GetField("noticeLabel", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var noticeLbl = noticeField != null ? noticeField.GetValue(form) as Label : null;
+                    Check(noticeLbl != null && noticeLbl.Text.Contains("无法打开自定义皮肤目录"), "open folder button catches exceptions and reports error notice");
+                } finally {
+                    SkinPluginLauncher.OpenFolderActionOverride = prevOpenOverride;
+                }
+
+                // SafeSkinBaseName handles invalid path chars safely without ArgumentException.
+                var safeNameMethod = typeof(ControlCenterForm).GetMethod("SafeSkinBaseName", BindingFlags.Static | BindingFlags.NonPublic);
+                Check(safeNameMethod != null && (string)safeNameMethod.Invoke(null, new object[] { "bad|skin<name>.json" }) == "bad|skin<name>.json",
+                    "SafeSkinBaseName tolerates invalid path characters without throwing ArgumentException");
+
                 // Symmetric cross-navigation: Placement page header button jumps straight to DesktopPlugins page.
                 form.SelectPage(ControlCenterPage.Placement);
                 Application.DoEvents();
