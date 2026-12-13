@@ -401,6 +401,10 @@ static class DesktopWidgetTests {
 
     static void LiveWidgetLifecycleAndSurface() {
         var pref = new AudioBindings { ThemeStyle = "graphite", Theme = "dark", ReducedMotion = true, RememberReadings = false };
+        // Exercise the visible widget even when a fullscreen or maximized app owns the desktop.
+        // DisplayWatch separately tests the default hide and compact policies.
+        pref.DesktopWidget.FullscreenPolicy = "ignore";
+        pref.DesktopWidget.CompactOnMaximized = false;
         DeviceSettings.UseTransientConfiguration(pref);
         string settingsPath = Path.Combine(output, "widget-live.json");
         using (var owner = new TrayContext(false,
@@ -877,6 +881,9 @@ static class DesktopWidgetTests {
             var pref = new AudioBindings { Theme = "auto", ThemeStyle = "graphite", ReducedMotion = true, RememberReadings = false };
             pref.DesktopWidget.Enabled = true;
             pref.DesktopWidget.SurfaceMode = "auto_blend";
+            // Hidden widgets intentionally skip painting and defer the theme cache refresh.
+            pref.DesktopWidget.FullscreenPolicy = "ignore";
+            pref.DesktopWidget.CompactOnMaximized = false;
             pref.DesktopWidget.DockEdge = "right";
             pref.DesktopWidget.AutoHideOnEdge = false;
             DeviceSettings.UseTransientConfiguration(pref);
