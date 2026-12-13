@@ -939,18 +939,20 @@ class GuardedHidDevice:
                 self._block("open_path outside scoped physical receiver inventory")
         return self._inner.open_path(path)
 
-    def bind_driver_queries(self, info):
-        """Only the ordered, fixed battery frames for this proven collection."""
+    def bind_driver_queries(self, info, *, peers=()):
+        """Bind one ordered battery transaction, including any identity nonces."""
         from providers import driver_queries as driver
         pol = self._policy
         path = _normalize_path(info.get("path"))
         if (pol.provider != "driver_queries" or pol.explicit_user_control
                 or pol.write_validator is not _unbound_driver or not path
                 or not (pol.allow_any_path or path in pol.allowed_paths)
-                or not driver.reports_proven(info) or not driver.valid_parent(info)):
+                or not driver.reports_proven(info) or not driver.valid_parent(info)
+                or not driver.peers_proven(info, peers)):
             self._block("invalid or repeated driver binding")
         protocol = driver.protocol_for(info)
-        pending = deque(driver.QUERIES[protocol])
+        requests = driver.transaction(protocol)
+        pending = deque(requests)
 
         def validate(frame):
             if not pending or pending[0] != frame:
@@ -958,9 +960,11 @@ class GuardedHidDevice:
             pending.popleft()
             return None
 
+        feature = protocol in driver.FEATURE_PROTOCOLS
         self._policy = replace(pol, allowed_paths=frozenset((path,)), allow_any_path=False,
-                               allow_feature=protocol == "g87", allow_write=protocol != "g87",
+                               allow_feature=feature, allow_write=not feature,
                                write_validator=validate, feature_validator=validate)
+        return requests
 
     def bind_family_queries(self, path, family, reads, output_length, read_dpi):
         """Narrow a single unbound poll handle, even inside a shared guard scope."""

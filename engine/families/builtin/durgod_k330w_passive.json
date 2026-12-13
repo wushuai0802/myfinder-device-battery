@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "id": "durgod_k330w_passive",
+  "name": "DURGOD K330W via Infinite Link V2 (passive)",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "source": {
+    "project": "Durgod Zeus Engine",
+    "url": "https://www.durgod.com/driver-download/",
+    "revision": "1.0.9.27-1",
+    "license": "Official driver, protocol facts only; no code or binaries copied",
+    "origin": "Static analysis of the vendor reader (514F70..5150E8) and display (520410); dongle8041 and durgod-k330w INF identities. MyFinder #1840: Hoksi rev 0111 MI_02 FFC2:0002, unnumbered 65-byte input.",
+    "evidence": "Listen only. Accept 83 07 E3, flags 00/10, paired PID 01C1 little-endian, device not dongle, numeric state 1 only. State 2/4 icons cannot prove a percentage. Unsolicited delivery without Zeus is not confirmed."
+  },
+  "devices": [
+    {"vendorId": "2F68", "productId": "8041", "productString": "DURGOD Infinite Link", "name": "DURGOD K330W"}
+  ],
+  "interface": 2,
+  "collections": [{"usagePage": "FFC2", "usage": "0002"}],
+  "reports": {"input": {"id": "00", "length": 65}},
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "k330w-passive",
+      "transport": "listen",
+      "timeoutMs": 650,
+      "maxReads": 12,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "83"}, {"at": 1, "eq": "07"}, {"at": 2, "eq": "E3"},
+          {"at": 3, "mask": "EF", "eq": "00"},
+          {"at": 4, "eq": "C1"}, {"at": 5, "eq": "01"},
+          {"at": 6, "eq": "00"}, {"at": 7, "eq": "01"}
+        ],
+        "percent": {"at": 8, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

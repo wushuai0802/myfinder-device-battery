@@ -27,6 +27,7 @@ _builtin: Optional[Dict[str, Family]] = None
 _pack: Tuple[Family, ...] = ()
 _probe_enabled = False
 _RECEIVER_PARENTS = {
+    ("durgod_k330w_passive", 0x2F68, 0x8041),
     ("xiberia", 0x36F9, 0xF001),
     ("xiberia_k03s_c001", 0x36F9, 0xC001),
     ("xiberia_actions_4801", 0x36F9, 0xF039),
@@ -330,6 +331,13 @@ def select(infos: List[dict]):
             matches.append((device, info))
         if not matches:
             continue
+        if family.id == "durgod_k330w_passive":
+            # The USB identity is the hub, not a paired keyboard (#1840).
+            endpoints = [i for i in rows if (i.get("vendor_id"), i.get("product_id"),
+                         i.get("usage_page"), i.get("usage")) == (0x2F68, 0x8041, 0xFFC2, 2)]
+            if (len(endpoints) != 1 or endpoints[0].get("manufacturer_string") != "Hoksi Technology"
+                    or endpoints[0].get("release_number") != 0x0111):
+                continue
         proved = [(d, i) for d, i in matches if proven(family, i) and i.get("path")]
         if (len(proved) == 1 and family.id in _XIBERIA_CONSTANT_OUTPUT_FAMILIES
                 and _xiberia_constant_output_proven(family, proved[0][1])):

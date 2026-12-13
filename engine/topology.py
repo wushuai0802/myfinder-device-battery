@@ -406,7 +406,7 @@ def _windows_report_id_supported(hid, data, report_id, length):
                           length) == 0x00110000 for direction in (0, 1))
 
 
-def _exact_caps_maximum(hid, data, caps, direction):
+def _exact_caps_maximum(hid, data, caps, direction, *, initialized_unnumbered=False):
     """按照设备摘要的 caps_maximum 规则核实唯一报告的完整长度。"""
     from hid_inventory import ButtonCaps, ValueCaps, WindowsInventory, report_lengths
     kind, buttons, values, maximum = (
@@ -426,6 +426,9 @@ def _exact_caps_maximum(hid, data, caps, direction):
     rows = report_lengths(kind, maximum, *fields)
     if len(rows) == 1 and rows[0]["lengthBasis"] == "caps_maximum":
         return {str(int(rows[0]["reportId"], 16)): maximum}
+    if (initialized_unnumbered and len(rows) == 1 and rows[0]["lengthBasis"] == "single_id_caps_maximum"
+            and rows[0]["reportId"] == "00" and rows[0]["reportByteLength"] == maximum):
+        return {"0": maximum}
     return None
 
 
@@ -2072,6 +2075,27 @@ def discover(paths, excluded=(), *, full=False):
                                     feature_report_sizes=byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True))
                     else:
                         info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                        if (attrs.vendor, attrs.product) in ((0x36EB, 0x1074), (0x3654, 0x4255), (0x342D, 0xE554)):
+                            info["feature_report_length"] = caps.feature
+                        if ((attrs.vendor, attrs.product) == (0x36EB, 0x1074)
+                                and caps.input == caps.output == 64 and not caps.feature):
+                            # #2893: only accept all 63 data bytes accounted for by ID 02.
+                            for index, direction in enumerate(dirs):
+                                key = direction + "_report_sizes"
+                                if info[key] is None:
+                                    info[key] = _exact_caps_maximum(hid, data, caps, index)
+                        if ((attrs.vendor, attrs.product) == (0x3654, 0x4255)
+                                and attrs.release == 0x0100 and info["manufacturer_string"] == "Jieli Technology"
+                                and caps.input == caps.output == 65 and not caps.feature
+                                and any(info[d + "_report_sizes"] is None for d in dirs)
+                                and _windows_report_id_supported(hid, data, 0, 65)):
+                            # #2812: only MI_03 / unnumbered, both HidP initializations
+                            # and each direction's own single-ID evidence required.
+                            for index, direction in enumerate(dirs):
+                                key = direction + "_report_sizes"
+                                if info[key] is None:
+                                    info[key] = _exact_caps_maximum(
+                                        hid, data, caps, index, initialized_unnumbered=True)
                     _descriptor_fallback(info, caps, dirs)
                     caps_complete = driver_queries.reports_proven(info)
             if caps_complete and info.get("input_report_sizes") is None:

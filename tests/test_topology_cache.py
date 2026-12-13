@@ -132,6 +132,117 @@ class DescriptorCacheTests(unittest.TestCase):
         self.assertNotIn("input_report_length", info)
         self.assertNotIn("output_report_length", info)
 
+    def receiver_scan(self, identity, product, maker, endpoints, *, initialize=True, revision=0x100):
+        # Synthetic HidP data, not pre-populated report maps. Each endpoint:
+        # interface/collection suffix, page, usage, input, output, report ID, fields.
+        vid, pid = identity
+        prefix = fr"\\?\hid#vid_{vid:04x}&pid_{pid:04x}&mi_"
+        rows = {prefix + suffix + "#fixture": shape for suffix, *shape in endpoints}
+        self.cache.clear()
+        self.parent.side_effect = lambda path: fr"pnp:usb\vid_{vid:04x}&pid_{pid:04x}\test"
+        self.identities.update(dict.fromkeys(rows, identity))
+        self.products.update(dict.fromkeys(rows, product))
+
+        def attributes(handle, pointer):
+            self.attributes(handle, pointer)
+            ctypes.cast(pointer, ctypes.POINTER(topology._Attributes)).contents.release = revision
+            return 1
+
+        def manufacturer(handle, buffer, size):
+            buffer.value = maker
+            return 1
+
+        def caps(data, pointer):
+            c = ctypes.cast(pointer, ctypes.POINTER(Caps)).contents
+            c.page, c.usage, c.input, c.output, _, fields = rows[self.handles[data.value]]
+            if identity == (0x3837, 0x3016):
+                c.feature, c.fv = fields[0] + 1, 1
+            elif fields:
+                c.iv = c.ov = len(fields)
+            else:
+                c.ib = c.ob = 1  # Array with no data bit count (#2812).
+            return 0x00110000
+
+        def fields(direction, values, count, data):
+            report, widths = rows[self.handles[data.value]][-2:]
+            for i, field in enumerate(values):
+                if hasattr(field, "report_id"):
+                    field.report_id = report
+                    if widths:
+                        field.bit_size, field.report_count = 8, widths[i]
+                else:
+                    field.report = report
+                    if widths:
+                        field.bits, field.count = 8, widths[i]
+            return 0x00110000
+
+        self.hid.HidD_GetAttributes.side_effect = attributes
+        self.hid.HidD_GetManufacturerString.side_effect = manufacturer
+        self.hid.HidP_GetCaps.side_effect = caps
+        self.hid.HidP_GetValueCaps.side_effect = self.hid.HidP_GetButtonCaps.side_effect = fields
+        self.hid.HidP_InitializeReportForID.return_value = 0x00110000 if initialize else 0
+        with patch.object(topology, "_read_report_descriptor", return_value=(None, "not available")):
+            inventory = self.scan(list(rows))
+        return sorted(inventory, key=lambda row: row["path"])
+
+    def test_dailing_identical_maximum_without_id_proof_is_not_enough(self):
+        from providers import driver_queries as q
+        for report, initialized, expected in ((0, False, False), (2, True, False), (0, True, True)):
+            rows = self.receiver_scan((0x3654, 0x4255), "DaiLingG4", "Jieli Technology", [
+                ("03", 0xFF02, 2, 65, 65, report, ()),
+                ("04&col02", 0xFF02, 2, 64, 64, 2, ())], initialize=initialized)
+            self.assertEqual(q.reports_proven(rows[0]), expected)
+            self.assertTrue(q.peers_proven(rows[0], rows))
+            self.assertFalse(q.reports_proven(rows[1]))
+        calls = self.hid.HidP_InitializeReportForID.call_args_list[-2:]
+        self.assertEqual([(c.args[0], c.args[1], c.args[4]) for c in calls], [(0, 0, 65), (1, 0, 65)])
+
+    def test_tr50_split_fields_prove_all_bytes_or_nothing(self):
+        from providers import driver_queries as q
+        for widths, expected in (((31, 31), False), ((31, 32), True)):
+            rows = self.receiver_scan((0x36EB, 0x1074), "SAVAGE TR50", "GTAI", [
+                ("03&col01", 12, 1, 3, 0, 1, (2,)),
+                ("03&col02", 0x8C, 1, 64, 64, 2, widths)])
+            self.assertTrue(q.peers_proven(rows[1], rows))
+            self.assertEqual(q.reports_proven(rows[1]), expected)
+            self.assertFalse(q.reports_proven(rows[0]))
+
+    def test_infinite_link_input_only_proof_selects_passive_family(self):
+        import families
+        rows = self.receiver_scan((0x2F68, 0x8041), "DURGOD Infinite Link", "Hoksi Technology",
+                                  [("02", 0xFFC2, 2, 65, 65, 0, (64,))], revision=0x111)
+        self.assertEqual(rows[0]["input_report_sizes"], {"0": 65})
+        self.assertEqual([f.id for f, d, i in families.select(rows)[0]], ["durgod_k330w_passive"])
+
+    def test_g75_usb_three_siblings_select_only_520_byte_feature(self):
+        from providers import driver_queries as q
+        rows = self.receiver_scan((0x3837, 0x3016), "MCHOSE G75 V2", "MCHOSE", [
+            ("01&col04", 0xFF00, 1, 8, 0, 6, (5,)),
+            ("01&col05", 0xFF00, 1, 8, 0, 6, (519,)),
+            ("01&col06", 0xFF00, 1, 64, 64, 8, (63,))])
+        self.assertEqual([q.matches_collection(row) for row in rows], [False, True, False])
+        self.assertEqual(rows[1]["feature_report_sizes"], {"6": 520})
+        self.assertTrue(q.reports_proven(rows[1]))
+        self.hid.HidD_SetFeature.assert_not_called()
+        self.hid.HidD_GetFeature.assert_not_called()
+
+    def test_shared_mouse_ikf_and_nut108_proof_from_descriptor_metadata(self):
+        from providers import driver_queries as q
+        rows = self.receiver_scan((0x3554, 0xFB35), "2.4G Wireless 8K Receiver", "", [
+            ("01&col05", 0xFF02, 2, 17, 17, 8, (16,)),
+            ("01&col06", 0xFF03, 0, 8, 0, 2, (7,)),
+            ("01&col07", 0xFF04, 2, 8, 0, 3, (7,))])
+        self.assertTrue(q.reports_proven(rows[0]))
+        self.assertTrue(q.peers_proven(rows[0], rows))
+        for rid in (2, 0x55):
+            item, = self.receiver_scan((0x0D8C, 0x0334), "iKF-V11 Max", "",
+                                       [("03&col02", 0xFF02, 2, 64, 64, rid, (63,))])
+            self.assertEqual(q.reports_proven(item), rid == 0x55)
+        item, = self.receiver_scan((0x342D, 0xE554), "NUT108 2.4G WIRELESS", "LEKU",
+                                   [("02", 0xFF60, 0x61, 33, 33, 0, (32,))], revision=0x2004)
+        self.assertTrue(q.reports_proven(item))
+        self.kernel.WriteFile.assert_not_called()
+
     def a5v2_descriptor(self, reports=None, *, maximum=None, collection=(0xFF01, 1),
                          identity=(0x3837, 0x100C), product="MCHOSE A5 V2 Ultra"):
         # Entirely synthetic Windows metadata; no target descriptor/capture.

@@ -7,6 +7,7 @@ proven USB collection; the HID guard independently enforces the frame sequence.
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -24,13 +25,18 @@ IDENTITIES = {
     (0x05AC, 0x024F): ("AULA F98Pro V3", "keyboard", "sonix"),
     (0x0738, 0xA0AF): ("AULA V5Pro", "mouse", "v5"),
     (0x0B05, 0x1DB0): ("ROG Gladius IV Ace USB", "mouse", "p729"),
+    (0x0D8C, 0x0334): ("iKF-V11 Max (report 55)", "headset", "ikf55"),
     (0x0D8C, 0x035B): ("TAIDU THS326", "headset", "taidu"),
     (0x0E8D, 0x0101): ("Angry Miao 充电盒", "headset", "am_case"),
     (0x248A, 0x60AB): ("MicLink AiMouse", "mouse", "miclink"),
     (0x258A, 0x02D7): ("LEOBOG Hi87 Pro / EWEADN X98 Pro", "keyboard", "bykb"),
     (0x2B0D, 0x0168): ("Lomz Clear W", "headset", "lomz"),
+    (0x342D, 0xE554): ("NUT108 2.4G (SignalRGB)", "keyboard", "nut108"),
     (0x3554, 0xFB35): ("Ulu Games Reload", "mouse", "reload"),
+    (0x3654, 0x4255): ("DaiLing G4", "headset", "g4"),
+    (0x36EB, 0x1074): ("SAVAGE TR50", "headset", "tr50"),
     (0x3837, 0x2020): ("MCHOSE K99 V3 有线", "keyboard", "k99_usb"),
+    (0x3837, 0x3016): ("MCHOSE G75 V2 有线", "keyboard", "g75_usb"),
     (0x391D, 0x1A2E): ("VGN Dragonfly F1 V2 SE+", "mouse", "uni21"),
     (0x391D, 0x1A37): ("VGN Dragonfly F1 V2 Pro+", "mouse", "uni64"),
     (0x391D, 0x2A06): ("VGN V87Pro V2", "keyboard", "bykb"),
@@ -41,6 +47,7 @@ IDENTITIES = {
 }
 VENDORS = tuple(sorted({vid for vid, _ in IDENTITIES}))
 BYKB_NAMES = {"LB Hi87 Pro": "LEOBOG Hi87 Pro", "X98 Wireless 8K Dongle": "EWEADN X98 Pro"}
+COMPX_8K = "2.4G Wireless 8K Receiver"
 
 
 class Gate(NamedTuple):
@@ -55,6 +62,7 @@ GATES = {
     (0x05AC, 0x024F): Gate((0xFF60, 0x61), 3, ("F98Pro V3 Dongle",)),
     (0x0738, 0xA0AF): Gate((0xFF00, 0xFF00), 2, ("AULA-V5Pro",)),
     (0x0B05, 0x1DB0): Gate((0xFF01, 1), None, ("ROG GLADIUS IV ACE",)),
+    (0x0D8C, 0x0334): Gate((0xFF02, 2), 3, ("iKF-V11 Max",)),
     (0x0D8C, 0x035B): Gate((0xFF02, 2)),
     (0x0E8D, 0x0101): Gate((0xFFA0, 1)),
     (0x248A, 0x60AB): Gate((0xFF91, 0), 2, ("AiMouse",)),
@@ -62,9 +70,13 @@ GATES = {
     # C-Media selects by report 55, not MI. Only consider the three vendor
     # pages actually seen on this model and require a unique proven endpoint.
     (0x2B0D, 0x0168): Gate((), None, ("Lomz Clear W",)),
-    # Redragon G53 Ultra shares this PID but reports a different product.
-    (0x3554, 0xFB35): Gate((0xFF02, 2), 1, ("Reload",)),
+    (0x342D, 0xE554): Gate((0xFF60, 0x61), 2, ("NUT108 2.4G WIRELESS",)),
+    # Different products and transactions. The generic string never selects Reload.
+    (0x3554, 0xFB35): Gate((0xFF02, 2), 1, ("Reload", COMPX_8K)),
+    (0x3654, 0x4255): Gate((0xFF02, 2), 3, ("DaiLingG4",)),
+    (0x36EB, 0x1074): Gate((0x008C, 1), 3, ("SAVAGE TR50",)),
     (0x3837, 0x2020): Gate((1, 0), None, ("MCHOSE K99 V3",)),
+    (0x3837, 0x3016): Gate((0xFF00, 1), None, ("MCHOSE G75 V2",)),
     (0x391D, 0x1A2E): Gate((0xFF04, 1), 1),
     (0x391D, 0x1A37): Gate((0xFF04, 1), 1),
     (0x391D, 0x2A06): Gate((0xFF60, 0x61), 3, ("VGN V87Pro V2 2.4G Dongle",)),
@@ -80,7 +92,9 @@ def _frame(prefix, length=64):
 
 
 _CMEDIA = (_frame("55 65 01"),)
-# Output except for the G87, which only uses Feature. No command is taken
+_KEYBOARD_FEATURE = (_frame("06 87 00 00 01 00 02", 520),)
+FEATURE_PROTOCOLS = frozenset(("g87", "g75_usb"))
+# Output except for the two MCHOSE Feature readers. No command is taken
 # from a reply, model pack, user setting or external driver at runtime.
 QUERIES = {
     "cherry": (_frame("04 AA 00 AA"), _frame("04 20 00 1A 06")),
@@ -89,6 +103,15 @@ QUERIES = {
     "p729": (_frame("00 12 07", 65),),
     "p729_03": (_frame("03 12 07"),),
     "reload": (_frame("08 04", 16) + b"\x49",),
+    # For the shared 8K receiver these two reads are sandwiched between
+    # independently generated, read-only paired-model queries (see transaction).
+    "compx8k": (_frame("08 03", 16) + b"\x4a", _frame("08 04", 16) + b"\x49"),
+    "ikf55": _CMEDIA,
+    "g4": (_frame("00 55 65 01", 65),),
+    # SignalRGB firmware-type GET gates status. Never use 21 (stock vendor config).
+    "nut108": (_frame("00 28", 33), _frame("00 2E", 33)),
+    # SAVAGE Audio 1.6-261103, RVA 193CD0. CRC over the first 62 bytes.
+    "tr50": (_frame("02 12 01", 62) + b"\x71\x12",),
     # GLW getFuncConfig, first 56 bytes of profile 0. Never query 03 (firmware).
     "k99_usb": (_frame("00 55 05 00 38 38", 65),),
     "taidu": _CMEDIA,
@@ -101,7 +124,8 @@ QUERIES = {
     "uni21": (_frame("08 02 00 00 00 F5", 21),),
     "uni64": (_frame("08 FD 00 FA"), _frame("08 02 00 00 00 F5")),
     "v12": (_frame("08 2E", 63) + b"\x36",),
-    "g87": (_frame("06 87 00 00 01 00 02", 520),),
+    "g87": _KEYBOARD_FEATURE,
+    "g75_usb": _KEYBOARD_FEATURE,
     "ajazz": (_frame("20 11 64 29 01 00 01 00 08", 65),),
 }
 
@@ -137,17 +161,25 @@ def _matches_endpoint(info, gate):
         return bool(re.search(r"&mi_01&col01(?:#|$)", path, re.I))
     if key == (0x41E4, 0x2201) and not re.search(r"&mi_01&col06(?:#|$)", path, re.I):
         return False
+    if key == (0x3837, 0x3016):
+        # #380 lists three FF00 siblings. Only the 8-in, zero-out Feature
+        # interface is eligible. Do not select by collection order.
+        if (info.get("input_report_length") != 8 or info.get("output_report_length") != 0
+                or ("feature_report_length" in info and info["feature_report_length"] != 520)):
+            return False
     return (page, usage) == gate.collection
 
 
 def directions(info):
-    return ("feature",) if identity(info) == (0x41E4, 0x2201) else ("input", "output")
+    return ("feature",) if IDENTITIES[identity(info)][2] in FEATURE_PROTOCOLS else ("input", "output")
 
 
 def protocol_for(info):
     # GearLink uses the control collection's own output ID and byte count.
     # Select once, before opening; never probe for a different framing.
     protocol = IDENTITIES[identity(info)][2]
+    if protocol == "reload" and info.get("product_string") == COMPX_8K:
+        return "compx8k"
     if protocol == "p729" and info.get("output_report_sizes") == {"3": 64}:
         return "p729_03"
     return protocol
@@ -157,10 +189,29 @@ def reports_proven(info):
     if not matches_collection(info):
         return False
     protocol = protocol_for(info)
+    if protocol in ("tr50", "g4"):
+        mfr = "GTAI" if protocol == "tr50" else "Jieli Technology"
+        if (info.get("release_number") != 0x0100 or info.get("manufacturer_string") != mfr
+                or info.get("feature_report_length") != 0):
+            return False
+    if protocol == "nut108" and (info.get("manufacturer_string") != "LEKU"
+                                or info.get("release_number") != 0x2004 or info.get("feature_report_length") != 0):
+        return False
+    if protocol in ("tr50", "g4", "ikf55", "compx8k", "g75_usb", "nut108"):
+        path = info["path"]
+        if isinstance(path, bytes):
+            path = path.decode("ascii", "replace")
+        vid, pid = identity(info)
+        mi = info.get("interface_number")
+        if type(mi) is not int or not 0 <= mi <= 255:
+            return False
+        col = {"tr50": "&col02", "g4": "", "nut108": ""}.get(protocol, r"(?:&col[0-9a-f]{2})?")
+        if not re.match(rf"^\\\\\?\\hid#vid_{vid:04x}&pid_{pid:04x}&mi_{mi:02x}{col}#", path, re.I):
+            return False
     query = QUERIES[protocol][0]
     for direction in directions(info):
         sizes = info.get(direction + "_report_sizes")
-        if protocol in ("p729", "p729_03", "reload", "k99_usb") and (
+        if protocol in ("p729", "p729_03", "reload", "k99_usb", "tr50", "g4", "ikf55", "compx8k", "g75_usb", "nut108") and (
                 type(info.get(direction + "_report_length")) is not int
                 or not isinstance(sizes, dict) or len(sizes) != 1
                 or type(sizes.get(str(query[0]))) is not int):
@@ -177,6 +228,55 @@ def valid_parent(info):
     parent = info.get("physical_id")
     pattern = rf"pnp:usb\\vid_{vid:04x}&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\/\s\x00-\x1f]+"
     return isinstance(parent, str) and bool(re.fullmatch(pattern, parent, re.I | re.ASCII))
+
+
+def peers_proven(info, peers):
+    """The normal TR50, G4 and shared 8K layouts must exist on this parent."""
+    protocol = protocol_for(info)
+    if protocol not in ("g4", "tr50", "compx8k"):
+        return True
+    same = [p for p in peers if identity(p) == identity(info) and valid_parent(p)
+            and p["physical_id"].casefold() == info["physical_id"].casefold()]
+    paths = [p.get("path") for p in same]
+    if not all(isinstance(path, (str, bytes)) and path for path in paths):
+        return False
+    paths = [(path.decode("utf-8", "replace") if isinstance(path, bytes) else path).casefold()
+             for path in paths]
+    if (info not in same or any(p.get("product_string") != info["product_string"] for p in same)
+            or len(set(paths)) != len(same)):
+        return False
+
+    def unique(page, usage, mi, lengths=None):
+        rows = [p for p in same if (p.get("usage_page"), p.get("usage"), p.get("interface_number"))
+                == (page, usage, mi)]
+        if len(rows) != 1 or not rows[0].get("path") or rows[0]["path"] == info["path"]:
+            return False
+        p = rows[0]
+        return lengths is None or (
+            p.get("manufacturer_string") == info["manufacturer_string"]
+            and p.get("release_number") == 0x0100
+            and (p.get("input_report_length"), p.get("output_report_length")) == lengths)
+    if protocol == "tr50":
+        # Controllers 2 and 5 share this query. Boot identities reuse the PID;
+        # require the normal consumer-control sibling seen in #2893.
+        return (len(same) == 2 and unique(0x0C, 1, 3, (3, 0))
+                and any(path.startswith(r"\\?\hid#vid_36eb&pid_1074&mi_03&col01#") for path in paths))
+    if protocol == "g4":
+        # The MI_04 report 02 is only corroboration and is NEVER opened.
+        return unique(0xFF02, 2, 4, (64, 64))
+    return unique(0xFF03, 0, 1) and unique(0xFF04, 2, 1)
+
+
+def _paired_id_query():
+    prefix = b"\x08\x01\0\0\0\x08" + os.urandom(4) + bytes(6)
+    return prefix + bytes([(0x55 - sum(prefix)) & 255])
+
+
+def transaction(protocol):
+    reads = QUERIES[protocol]
+    if protocol == "compx8k":
+        return (_paired_id_query(), *reads, _paired_id_query())
+    return reads
 
 
 def _reading(level, charging=None):
@@ -211,6 +311,8 @@ def _reload_status(raw):
 def parse(protocol, raw):
     """Single-frame status only. Never infer charging from a wired path."""
     query = QUERIES[protocol][-1]
+    if protocol == "g4" and len(raw) == 65 and raw[:2] == b"\x55\x65" and raw[-1] == 0:
+        raw = raw[:-1]  # ID already stripped, one trailing pad byte (MouseDock).
     if query[0] == 0 and len(raw) == len(query) - 1:
         raw = b"\0" + raw
     if len(raw) != len(query) or raw[0] != query[0] or raw in QUERIES[protocol]:
@@ -224,7 +326,22 @@ def parse(protocol, raw):
     elif protocol == "v5":
         if raw[:5] == query[:5]:
             return _reading(raw[5])
-    elif protocol in ("taidu", "lomz"):
+    elif protocol == "tr50":
+        # The vendor consumes byte 4 as a percentage, not a band. BC means
+        # charging with no level; FF is unavailable. Neither yields a card.
+        if raw[:4] == b"\x02\x12\x01\0":
+            return _reading(raw[4], False)
+    elif protocol == "g4":
+        if raw[:3] == b"\0\x55\x65" and raw[4] in (2, 3, 4):
+            return _reading(raw[3], raw[4] == 3)
+    elif protocol == "nut108":
+        # The wireless module starts with a cached 100 even when absent.
+        # Require 2.4G, wireless transport and connected; 100 also needs the full pin.
+        level, flags = raw[3], raw[7]
+        if (raw[1:3] == b"\x2e\0" and raw[4:7] == b"\x06\x02\x02"
+                and not flags & 0xC0 and not any(raw[8:]) and (level < 100 or flags & 2)):
+            return _reading(level, bool(flags & 1))
+    elif protocol in ("taidu", "lomz", "ikf55"):
         if raw[1] == 0x65:
             if protocol == "lomz":
                 return _reading(raw[2])
@@ -254,6 +371,9 @@ def parse(protocol, raw):
         if (raw[1] == 0x2E and raw[5] in (0, 1) and raw[6] == 1
                 and raw[62] == 0 and sum(raw[:-1]) & 255 == raw[-1]):
             return _reading(raw[4], raw[5] == 1)
+    elif protocol == "g75_usb":
+        if raw[:8] == query[:8]:
+            return _reading(raw[8], True if raw[9] == 0x10 else None)
     elif protocol == "g87":
         if raw[1] == 0x87:
             return _reading(raw[8], raw[9] >> 4 == 1 and raw[8] < 100)
@@ -267,6 +387,8 @@ def parse(protocol, raw):
 
 def _ready(protocol, raw):
     first = QUERIES[protocol][0]
+    if protocol == "nut108":
+        return raw in (_frame("28 02", 32), _frame("00 28 02", 33))
     if len(raw) != len(first) or raw[0] != first[0] or raw == first:
         return False
     if protocol == "cherry":
@@ -319,15 +441,43 @@ def _case_status(dev):
     return None
 
 
-def _query(dev, protocol):
-    requests = QUERIES[protocol]
+def _compx8k_status(dev, requests):
+    paired = reading = None
+    for request in requests:
+        if dev.write(request) != 17:
+            return None
+        reply = bytes(dev.read(17, 250))
+        if (len(reply) != 17 or reply[:3] != request[:3] or reply == request
+                or sum(reply) & 255 != 0x55 or not 1 <= reply[5] <= 10):
+            return None
+        if request[1] == 1:
+            model = reply[10:13]
+            if (reply[5] < 7 or model[0] != 41 or model[1] not in (13, 19, 20, 23)
+                    or model[2] != 5 or (paired is not None and model != paired)):
+                return None
+            paired = model
+        elif request[1] == 3:
+            if reply[6] != 1:
+                return None
+        elif request[1] == 4:
+            if reply[5] < 2 or reply[7] not in (0, 1):
+                return None
+            reading = _reading(reply[6], reply[7] == 1)
+            if reading is None:
+                return None
+    return reading
+
+
+def _query(dev, protocol, requests):
     query = requests[-1]
-    if protocol == "g87":
+    if protocol in FEATURE_PROTOCOLS:
         if dev.send_feature_report(query) != len(query):
             return None
         return parse(protocol, bytes(dev.get_feature_report(6, 520)))
     if not _drain(dev, len(query)):
         return None
+    if protocol == "compx8k":
+        return _compx8k_status(dev, requests)
     if protocol == "am_case":
         return _case_status(dev)
     if len(requests) == 2:
@@ -353,15 +503,19 @@ class DriverQueriesProvider(Provider):
     def poll(self):
         self._diag = []
         groups = {}
+        peers = {}
         for vid in VENDORS:
             for info in hidlist.enumerate(vid):
                 gate = GATES.get(identity(info))
                 # Count sibling endpoints before filtering by product. A missing
                 # or conflicting string must not make a duplicate appear unique.
-                if gate and _matches_endpoint(info, gate) and valid_parent(info):
-                    groups.setdefault(info["physical_id"].casefold(), []).append(info)
+                if gate and valid_parent(info):
+                    parent = info["physical_id"].casefold()
+                    peers.setdefault(parent, []).append(info)
+                    if _matches_endpoint(info, gate):
+                        groups.setdefault(parent, []).append(info)
         out = []
-        for candidates in groups.values():
+        for parent, candidates in groups.items():
             if not any(matches_collection(item) for item in candidates):
                 continue
             usable = [item for item in candidates if reports_proven(item)]
@@ -369,17 +523,22 @@ class DriverQueriesProvider(Provider):
                 self._diag.append("Battery collection missing, unproven or ambiguous: nothing sent")
                 continue
             info = usable[0]
+            if not peers_proven(info, peers[parent]):
+                self._diag.append("Receiver layout missing or ambiguous: nothing sent")
+                continue
             name, kind, _ = IDENTITIES[identity(info)]
             protocol = protocol_for(info)
+            if protocol == "compx8k":
+                name = COMPX_8K  # No evidence for a specific retail model.
             if identity(info) == (0x258A, 0x02D7):
                 name = BYKB_NAMES[info["product_string"]]
             path = info["path"]
             try:
                 dev = hid_guard.open_device(self.name, allowed_paths=[path])
                 try:
-                    dev.bind_driver_queries(info)
+                    requests = dev.bind_driver_queries(info, peers=peers[parent])
                     dev.open_path(path)
-                    reading = _query(dev, protocol)
+                    reading = _query(dev, protocol, requests)
                 finally:
                     dev.close()
             except (OSError, ValueError, TypeError, hid_guard.HidWriteBlockedError):

@@ -8,7 +8,9 @@
 
 - 纳入 32 项夜间适配，涉及 VGN、GravaStar、机械师、达摩鲨、雷蛇、卓威、雷柏、Sony、iKBC、LeadJoy 等；IPI 雾 `372E:10F9/10F8` 改用 MouseUni 协议。包含配对编号与有线模式，条目数不等于独立型号数。
 - 按厂商软件静态证据接入 15 组定向读取：CHERRY MX 8.2 / PIXIU98、狼蛛 F98Pro V3 / V5Pro、钛度 THS326、怒喵充电盒、MicLink AiMouse、Hi87 Pro / X98 Pro、雷魔人 Clear W、VGN F1 V2 SE+ / Pro+ / V87Pro V2、Scyrox V12L、迈从 G87 有线、黑爵 8K。完整条件见[兼容清单](docs/compatibility.md)。怒喵仅显示充电盒，V87Pro V2 仅接受 FF60:0061，G87 有线仅使用已证明的 520 字节 Feature 报告。
-- 另增 4 组定向读取候选：Scyrox V12M Ultra 接收器、ROG Gladius IV Ace 有线、迈从 K99 V3 有线和 Ulu Games Reload。K99 V3 不按插线推断充电；Reload 的电压换算属于估算，同编号的红龙 G53 Ultra 不在本次支持范围内。
+- 另增 4 组定向读取候选：Scyrox V12M Ultra 接收器、ROG Gladius IV Ace 有线、迈从 K99 V3 有线和 Ulu Games Reload。K99 V3 不按插线推断充电；Reload 的电压换算属于估算。
+- 补充迈从 G75 V2 有线、戴灵 G4（不含 G3）、野蛮部落 TR50 正常模式和杜伽 K330W 的 C 级读取候选。K330W 只接收带键盘型号的电量帧，不发送命令；若接收器不主动上报就没有卡片。
+- 另有三项条件读取：`3554:FB35` 的 8K 接收器须核实配对型号，不等于已确认红龙 G53 Ultra；NUT108 仅限已有 SignalRGB 状态扩展的 2.4G 版本；iKF V11 Max 仅限报告 `55`，现有反馈中的 `02` 版本仍无读法。详见[逐项对账](engine/research/receiver-followup-2026-12-14.md)。
 - 保留 GPW5 满电充电显示修正；避免卓威仅因有线连接就标为充电、因科特多种首帧布局产生错误电量。GravaStar F54B 无长度证明不发查询，收紧后台读取与手动控制的边界。
 - 改进 LAMZU、WLmouse、HyperX Cloud III 和罗技的通信失败处理与缓存。修复罗技板载 DPI 重复、空槽时编辑错误挡位的问题，切换挡位与编辑数值分开处理。
 
