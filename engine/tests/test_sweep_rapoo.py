@@ -14,7 +14,12 @@ from providers import rapoo as R
 from providers import rapoo_mt560 as MT560
 import server
 from test_rapoo import PassiveBus
-from tools.check_code_hygiene import check_provider_ast_guards
+# CI uses python -I and omits the repository root from sys.path.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+try:
+    from tools.check_code_hygiene import check_provider_ast_guards
+finally:
+    sys.path.pop(0)
 
 
 def kb_descriptor(

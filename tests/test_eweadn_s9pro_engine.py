@@ -31,7 +31,12 @@ class EweadnS9ProBridgeTests(unittest.TestCase):
         rows = [r for r in index["devices"] if r["provider"] == E.P.name]
         by_pid = {(r["vendorId"], r["productId"]): (r["name"], r["kind"]) for r in rows}
         self.assertEqual(by_pid[(0x372E, 0x1026)], ("EWEADN S9 PRO 8K", "mouse"))
-        self.assertEqual(by_pid[(0x372E, 0x10F9)], ("IPI 雾", "mouse"))
+        # IPI 雾 moved to the FF04 MouseUni family. Never route it to S9 Feature 03.
+        for pid in (0x10F8, 0x10F9):
+            self.assertNotIn((0x372E, pid), by_pid)
+            self.assertEqual([(r["provider"], r["name"], r["kind"]) for r in index["devices"]
+                              if (r["vendorId"], r["productId"]) == (0x372E, pid)],
+                             [("families", "IPI 雾", "mouse")])
         legacy, = [r for r in index["devices"] if r["provider"] == "eweadn"]
         self.assertEqual((legacy["vendorId"], legacy["productId"]), (0x089D, 0x062F))
 

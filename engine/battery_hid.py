@@ -149,7 +149,7 @@ def _parse_report_descriptor(raw, *, target=None):
                         raise ValueError("ambiguous collection usage")
                     key = usages[0]
                     key_counts[key] = key_counts.get(key, 0) + 1
-                    if target is None and key_counts[key] > 1:
+                    if key_counts[key] > 1 and (target is None or key == target):
                         raise ValueError("duplicate top-level collection")
                     tlc_index = len(tlcs)
                     tlcs.append((key, {"input": {}, "output": {}, "feature": {}}))
@@ -203,8 +203,6 @@ def _parse_report_descriptor(raw, *, target=None):
                     raise ValueError("non-byte-aligned report")
                 fields[report_id] = bits // 8 + 1
     if target is not None:
-        if key_counts.get(target, 0) > 1:
-            raise ValueError("duplicate top-level collection")
         return {key: directions for key, directions in tlcs if key_counts[key] == 1}
     return {key: directions for key, directions in tlcs}
 

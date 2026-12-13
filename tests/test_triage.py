@@ -763,7 +763,7 @@ class KnownIdsTests(unittest.TestCase):
     def test_razer_registry_preserves_builtin_ids_and_adds_viper_v3_pro_se(self):
         result = known_ids.build_index()
         rows = {d["productId"]: d for d in result["devices"] if d["provider"] == "razer"}
-        self.assertEqual(len(rows), 88)
+        self.assertEqual(len(rows), 90)
         for pid, name, kind in (
             (0x02F5, "Razer Reclusa Mini 65% HyperSpeed", "keyboard"),
             (0x051E, "Razer Nari Essential", "headset"),
@@ -772,6 +772,8 @@ class KnownIdsTests(unittest.TestCase):
             (0x00D7, "Razer Basilisk V3 Pro 35K Phantom Green", "mouse"),
             (0x00DE, "Razer Viper V3 Pro SE", "mouse"),
             (0x00DF, "Razer Viper V3 Pro SE", "mouse"),
+            (0x00E2, "Razer Basilisk V4 Pro", "mouse"),
+            (0x00E3, "Razer Basilisk V4 Pro", "mouse"),
             (0x00E5, "Razer Viper V4 Pro", "mouse"),
             (0x00E6, "Razer Viper V4 Pro", "mouse"),
             (0x00F0, "Razer DeathAdder V4 Pro", "mouse"),
