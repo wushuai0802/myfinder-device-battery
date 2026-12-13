@@ -306,16 +306,44 @@ namespace AtkBatteryTray {
                 return Path.Combine(dir,"feedback-draft.json");
             }
         }
+        static bool IsReparseOrDirectory(string path) {
+            if(String.IsNullOrWhiteSpace(path))return true;
+            if(ReadingCache.HasReparsePointInPath(path))return true;
+            try {
+                FileAttributes attrs=File.GetAttributes(path);
+                return (attrs&FileAttributes.Directory)!=0
+                    ||((attrs&FileAttributes.ReparsePoint)!=0&&!AtkBattery.AdaptationEvidence.IsCloudPlaceholderReparsePoint(path));
+            } catch(FileNotFoundException) {
+                return false;
+            } catch(DirectoryNotFoundException) {
+                return false;
+            }
+        }
         internal static void LoadFromDisk() {
             // Do not overwrite a draft still being edited by another in-process window.
             if(Category!=null)return;
             var restored=new List<FeedbackImageAttachment>();
             try {
                 string path=DraftPath;
-                if(!File.Exists(path))return;
-                using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+                if(String.IsNullOrWhiteSpace(path))return;
+                string fullPath=Path.GetFullPath(path);
+                if(IsReparseOrDirectory(fullPath))throw new InvalidDataException("draft_reparse");
+                if(!File.Exists(fullPath))return;
+                byte[] raw;
+                using(var stream=new FileStream(fullPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+                using(var buffer=new MemoryStream()) {
                     if(stream.Length<=0||stream.Length>MaxDraftBytes)throw new InvalidDataException("draft_size");
-                    var value=(DiskDraft)new DataContractJsonSerializer(typeof(DiskDraft)).ReadObject(stream);
+                    byte[] chunk=new byte[4096];
+                    int read;
+                    while((read=stream.Read(chunk,0,chunk.Length))>0) {
+                        if(buffer.Length+read>MaxDraftBytes)throw new InvalidDataException("draft_size");
+                        buffer.Write(chunk,0,read);
+                    }
+                    if(IsReparseOrDirectory(fullPath))throw new InvalidDataException("draft_reparse");
+                    raw=buffer.ToArray();
+                }
+                using(var payloadStream=new MemoryStream(raw,false)) {
+                    var value=(DiskDraft)new DataContractJsonSerializer(typeof(DiskDraft)).ReadObject(payloadStream);
                     if(value==null||value.Category==null||(value.Description!=null&&value.Description.Length>8000))throw new InvalidDataException("draft_content");
                     if(value.Images!=null) {
                         if(value.Images.Count>FeedbackImageEncoder.MaxImages)throw new InvalidDataException("draft_images");
@@ -324,9 +352,14 @@ namespace AtkBatteryTray {
                             byte[] bytes=Convert.FromBase64String(image.Data);
                             if(bytes.Length>FeedbackImageEncoder.MaxEncodedBytes)throw new InvalidDataException("draft_image_size");
                             using(var ms=new MemoryStream(bytes))using(var decoded=Image.FromStream(ms)) {
-                                if(decoded.Width>FeedbackImageEncoder.MaxLongEdge||decoded.Height>FeedbackImageEncoder.MaxLongEdge)throw new InvalidDataException("draft_dimensions");
-                                var thumb=new Bitmap(decoded,new Size(Math.Min(160,decoded.Width),Math.Min(120,decoded.Height)));
-                                restored.Add(new FeedbackImageAttachment(image.Mime,image.Data,bytes.Length,decoded.Width,decoded.Height,"草稿图片",thumb));
+                                if(decoded.Width<=0||decoded.Height<=0||decoded.Width>FeedbackImageEncoder.MaxLongEdge||decoded.Height>FeedbackImageEncoder.MaxLongEdge)throw new InvalidDataException("draft_dimensions");
+                                var thumb=new Bitmap(decoded,new Size(Math.Max(1,Math.Min(160,decoded.Width)),Math.Max(1,Math.Min(120,decoded.Height))));
+                                try {
+                                    restored.Add(new FeedbackImageAttachment(image.Mime,image.Data,bytes.Length,decoded.Width,decoded.Height,"草稿图片",thumb));
+                                    thumb=null;
+                                } finally {
+                                    if(thumb!=null)thumb.Dispose();
+                                }
                             }
                         }
                     }
@@ -339,20 +372,44 @@ namespace AtkBatteryTray {
             finally { foreach(var image in restored)image.Dispose(); }
         }
         static void Persist() {
+            string temp=null;
             try {
                 var value=new DiskDraft {Category=Category,Description=Description,EntryCategory=EntryCategory,Diagnostics=Diagnostics,
                     AdaptationEvidence=AdaptationEvidence,AdaptationEvidenceTouched=AdaptationEvidenceTouched,ComparisonChoice=ComparisonChoice,ComparisonDifference=ComparisonDifference,
                     Images=new List<FeedbackImageDto>()};
                 if(images!=null)foreach(var image in images)value.Images.Add(image.ToDto());
+                byte[] payload;
                 using(var ms=new MemoryStream()) {
                     new DataContractJsonSerializer(typeof(DiskDraft)).WriteObject(ms,value);
                     if(ms.Length>MaxDraftBytes)throw new InvalidDataException("draft_size");
-                    string path=DraftPath;Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    string temp=path+".tmp";
-                    File.WriteAllBytes(temp,ms.ToArray());
-                    if(File.Exists(path))File.Replace(temp,path,null);else File.Move(temp,path);
+                    payload=ms.ToArray();
                 }
+                string path=DraftPath;
+                if(String.IsNullOrWhiteSpace(path))return;
+                string fullPath=Path.GetFullPath(path);
+                string dir=Path.GetDirectoryName(fullPath);
+                if(String.IsNullOrEmpty(dir)||ReadingCache.HasReparsePointInPath(fullPath))throw new InvalidDataException("draft_reparse");
+                Directory.CreateDirectory(dir);
+                if(IsReparseOrDirectory(fullPath))throw new InvalidDataException("draft_reparse");
+                temp=fullPath+"."+Guid.NewGuid().ToString("N")+".tmp";
+                using(var fs=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+                    fs.Write(payload,0,payload.Length);
+                    fs.Flush(true);
+                }
+                if(IsReparseOrDirectory(fullPath)||IsReparseOrDirectory(temp))throw new InvalidDataException("draft_reparse");
+                AtomicText.ReplaceFile(temp,fullPath);
             } catch(Exception ex) { SafeDiagnostic.Transition("feedback_draft","save:"+ex.GetType().Name); }
+            finally {
+                if(!String.IsNullOrEmpty(temp)) {
+                    try {
+                        if(!IsReparseOrDirectory(temp)&&File.Exists(temp))File.Delete(temp);
+                    } catch(IOException ex) {
+                        SafeDiagnostic.Transition("feedback_draft","temp_cleanup:"+ex.GetType().Name);
+                    } catch(UnauthorizedAccessException ex) {
+                        SafeDiagnostic.Transition("feedback_draft","temp_cleanup:"+ex.GetType().Name);
+                    }
+                }
+            }
         }
         internal static List<FeedbackImageAttachment> CloneImages(){
             var copy=new List<FeedbackImageAttachment>();
@@ -367,7 +424,15 @@ namespace AtkBatteryTray {
                 for(int i=0;i<next.Count;i++)if(next[i]!=null)images.Add(next[i].Clone());
             }
         }
-        internal static void Clear(){Category=null;Description=null;EntryCategory=null;Diagnostics=true;AdaptationEvidence=false;AdaptationEvidenceTouched=false;ComparisonChoice=0;ComparisonDifference=0;ReplaceImages(null);try{if(File.Exists(DraftPath))File.Delete(DraftPath);}catch(Exception ex){SafeDiagnostic.Transition("feedback_draft","clear:"+ex.GetType().Name);}}
+        internal static void Clear(){
+            Category=null;Description=null;EntryCategory=null;Diagnostics=true;AdaptationEvidence=false;AdaptationEvidenceTouched=false;ComparisonChoice=0;ComparisonDifference=0;ReplaceImages(null);
+            try{
+                string path=DraftPath;
+                if(String.IsNullOrWhiteSpace(path))return;
+                string fullPath=Path.GetFullPath(path);
+                if(!IsReparseOrDirectory(fullPath)&&File.Exists(fullPath))File.Delete(fullPath);
+            }catch(Exception ex){SafeDiagnostic.Transition("feedback_draft","clear:"+ex.GetType().Name);}
+        }
         internal static void SaveIfChanged(string category,string description,bool diagnostics,string initialCategory,int comparisonChoice=0,int comparisonDifference=0,IList<FeedbackImageAttachment> attachedImages=null,bool adaptationEvidence=false,bool adaptationEvidenceTouched=false){
             bool hasImages=attachedImages!=null&&attachedImages.Count>0;
             bool defaultAdapt=initialCategory=="device"&&diagnostics;
@@ -389,7 +454,7 @@ namespace AtkBatteryTray {
         readonly TextBox description=new TextBox();readonly CheckBox diagnostics,adaptationEvidence;readonly LinkLabel preview=new ThemedLinkLabel(),previewAdaptation=new ThemedLinkLabel();
         readonly FeedbackImageStrip imageStrip;
         readonly System.Windows.Forms.Timer draftTimer=new System.Windows.Forms.Timer {Interval=400};
-        bool draftReady;
+        bool draftReady,draftTimerDisposed;
         string draftInitialCategory;
         readonly TextBox difference = new TextBox { Name="BatteryComparisonDifference", AccessibleName="相差百分比", MaxLength=3, TextAlign=HorizontalAlignment.Right };
         readonly Label remaining=new Label(),status=new Label();
@@ -583,8 +648,8 @@ namespace AtkBatteryTray {
             diagnostics.CheckedChanged+=delegate{InputChanged();};
             adaptationEvidence.CheckedChanged+=delegate{InputChanged();};
             imageStrip.ImagesChanged+=delegate{InputChanged();};
-            draftTimer.Tick+=delegate{draftTimer.Stop();SaveDraft();};
-            FormClosed+=delegate{draftTimer.Dispose();};
+            draftTimer.Tick+=delegate{if(IsDisposed||Disposing||draftTimerDisposed)return;draftTimer.Stop();SaveDraft();};
+            FormClosed+=delegate{DisposeDraftTimer();};
             Shown+=delegate{LayoutFooter();};
             FormClosing+=delegate{draftTimer.Stop();AbortSubmission();if(receipt==null)FeedbackDraft.SaveIfChanged(SelectedCategory,description.Text,diagnostics.Checked,initialCategory,comparison.SelectedIndex,DifferenceValue,imageStrip.SnapshotAttachments(),adaptationEvidence.Checked,adaptationUserToggled);else FeedbackDraft.Clear();};UpdateValidation();
         }
@@ -743,10 +808,12 @@ namespace AtkBatteryTray {
             LayoutFooter();
         }
         void SaveDraft(){
-            if(draftReady&&receipt==null)FeedbackDraft.SaveIfChanged(SelectedCategory,description.Text,diagnostics.Checked,draftInitialCategory,comparison.SelectedIndex,DifferenceValue,imageStrip.SnapshotAttachments(),adaptationEvidence.Checked,adaptationUserToggled);
+            if(IsDisposed||Disposing||!draftReady||receipt!=null)return;
+            FeedbackDraft.SaveIfChanged(SelectedCategory,description.Text,diagnostics.Checked,draftInitialCategory,comparison.SelectedIndex,DifferenceValue,imageStrip.SnapshotAttachments(),adaptationEvidence.Checked,adaptationUserToggled);
         }
         void InputChanged(){
-            if(draftReady&&receipt==null){draftTimer.Stop();draftTimer.Start();}
+            if(IsDisposed||Disposing)return;
+            if(draftReady&&receipt==null&&!draftTimerDisposed){draftTimer.Stop();draftTimer.Start();}
             if(inputError){inputError=false;SetStatus("");}
             UpdateValidation();
         }
@@ -889,7 +956,13 @@ namespace AtkBatteryTray {
         }
         void ShowDiagnostics(){using(var dialog=CreateDiagnosticsDialog())dialog.ShowDialog(this);}
         void ShowAdaptationEvidence(){using(var dialog=CreateAdaptationEvidenceDialog(true))dialog.ShowDialog(this);}
+        void DisposeDraftTimer(){
+            if(draftTimerDisposed)return;
+            draftTimerDisposed=true;
+            try{draftTimer.Stop();}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("feedback_form","timer_stop:"+ex.GetType().Name);}
+            try{draftTimer.Dispose();}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("feedback_form","timer_dispose:"+ex.GetType().Name);}
+        }
         void AbortSubmission(){var cancellation=pending;if(cancellation!=null)try{cancellation.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_form","abort_disposed");}}
-        protected override void Dispose(bool disposing){if(disposing)AbortSubmission();base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing){DisposeDraftTimer();AbortSubmission();}base.Dispose(disposing);}
     }
 }

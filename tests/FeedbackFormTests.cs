@@ -623,6 +623,84 @@ static class FeedbackFormTests {
         }
         FeedbackDraft.Clear();
     }
+    static void DraftReparseAtomicAndTimerDispose() {
+        FeedbackDraft.Clear();
+        string prevDir=Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
+        string root=Path.Combine(Path.GetTempPath(),"mf-feedback-draft-"+Guid.NewGuid().ToString("N"));
+        string realDir=Path.Combine(root,"real");
+        string junctionDir=Path.Combine(root,"link");
+        string normalDir=Path.Combine(root,"normal");
+        string dirTargetDir=Path.Combine(root,"dirtarget");
+        try {
+            Directory.CreateDirectory(realDir);
+            Directory.CreateDirectory(normalDir);
+            Directory.CreateDirectory(dirTargetDir);
+            string sentinelDraft="{\"Category\":\"other\",\"Description\":\"来自联接目标的哨兵草稿\",\"Diagnostics\":true}";
+            string realDraftFile=Path.Combine(realDir,"feedback-draft.json");
+            File.WriteAllText(realDraftFile,sentinelDraft);
+
+            var mklink=new System.Diagnostics.ProcessStartInfo {
+                FileName="cmd.exe",
+                Arguments="/c mklink /J \""+junctionDir+"\" \""+realDir+"\"",
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
+            };
+            using(var proc=System.Diagnostics.Process.Start(mklink)) {
+                proc.WaitForExit(5000);
+                Check(proc.ExitCode==0&&Directory.Exists(junctionDir),"created NTFS junction for FeedbackDraft reparse test");
+            }
+
+            // 1. Reparse point ancestor blocks LoadFromDisk, Persist, and Clear without touching target
+            Environment.SetEnvironmentVariable("MYFINDER_DATA_DIR",junctionDir);
+            FeedbackDraft.Clear();
+            Check(File.Exists(realDraftFile),"Clear refuses to delete draft through reparse point ancestor");
+            FeedbackDraft.LoadFromDisk();
+            Check(FeedbackDraft.Category==null,"LoadFromDisk refuses draft behind reparse point ancestor");
+            FeedbackDraft.SaveIfChanged("other","不应写入联接目标的草稿内容",true,"other");
+            Check(File.ReadAllText(realDraftFile)==sentinelDraft,"Persist refuses to overwrite draft through reparse point ancestor");
+            Check(Directory.GetFiles(realDir,"*.tmp").Length==0,"Persist leaves no .tmp files inside reparse target");
+            FeedbackDraft.Clear();
+            Check(File.Exists(realDraftFile),"Clear preserves target file behind reparse point");
+
+            // 2. Directory at DraftPath is rejected safely on load/persist/clear
+            Environment.SetEnvironmentVariable("MYFINDER_DATA_DIR",dirTargetDir);
+            string dirAtDraft=Path.Combine(dirTargetDir,"feedback-draft.json");
+            Directory.CreateDirectory(dirAtDraft);
+            FeedbackDraft.LoadFromDisk();
+            Check(FeedbackDraft.Category==null,"LoadFromDisk ignores directory at DraftPath");
+            FeedbackDraft.SaveIfChanged("other","目标为目录时安全放弃写入",true,"other");
+            Check(Directory.Exists(dirAtDraft)&&Directory.GetFiles(dirTargetDir,"*.tmp").Length==0,"Persist cleans up temp file when DraftPath is a directory");
+            FeedbackDraft.Clear();
+            Check(Directory.Exists(dirAtDraft),"Clear does not delete directory at DraftPath");
+
+            // 3. Normal atomic persist leaves zero .tmp files and round-trips cleanly
+            Environment.SetEnvironmentVariable("MYFINDER_DATA_DIR",normalDir);
+            FeedbackDraft.Clear();
+            FeedbackDraft.SaveIfChanged("other","正常原子落盘草稿内容",true,"other");
+            Check(File.Exists(FeedbackDraft.DraftPath),"normal atomic persist writes feedback-draft.json");
+            Check(Directory.GetFiles(normalDir,"*.tmp").Length==0,"normal atomic persist leaves no .tmp files");
+            FeedbackDraft.Clear();
+            Check(!File.Exists(FeedbackDraft.DraftPath),"normal Clear deletes regular draft file");
+
+            // 4. Disposing an unshown FeedbackForm stops & disposes draftTimer so late tick cannot fire
+            var form=Form(new FakeHttp());
+            var desc=Find<TextBox>(form,"Description");
+            desc.Text="未展示窗体直接释放时的草稿输入";
+            var timerField=typeof(FeedbackForm).GetField("draftTimer",BindingFlags.Instance|BindingFlags.NonPublic);
+            var disposedField=typeof(FeedbackForm).GetField("draftTimerDisposed",BindingFlags.Instance|BindingFlags.NonPublic);
+            var timer=(System.Windows.Forms.Timer)timerField.GetValue(form);
+            Check(timer.Enabled,"InputChanged arms draftTimer on unshown form");
+            form.Dispose();
+            Check(!timer.Enabled&&(bool)disposedField.GetValue(form),"Dispose(bool) stops and disposes draftTimer even when FormClosed never ran");
+            var sw=System.Diagnostics.Stopwatch.StartNew();
+            while(sw.ElapsedMilliseconds<500){Application.DoEvents();System.Threading.Thread.Sleep(15);}
+            Check(FeedbackDraft.Category==null&&!File.Exists(FeedbackDraft.DraftPath),"disposed unshown form never fires late SaveDraft tick");
+        } finally {
+            Environment.SetEnvironmentVariable("MYFINDER_DATA_DIR",prevDir);
+            FeedbackDraft.Clear();
+            try { if(Directory.Exists(junctionDir))Directory.Delete(junctionDir,false); } catch (Exception ex) { SafeDiagnostic.Transition("feedback_draft_test","cleanup_link:"+ex.GetType().Name); }
+            try { if(Directory.Exists(root))Directory.Delete(root,true); } catch (Exception ex) { SafeDiagnostic.Transition("feedback_draft_test","cleanup_root:"+ex.GetType().Name); }
+        }
+    }
 
     [STAThread] static int Main(string[] args){
         if(args.Length==1&&args[0].StartsWith("--draft-",StringComparison.Ordinal))return DraftChild(args[0].Substring(8));
@@ -633,6 +711,7 @@ static class FeedbackFormTests {
             Console.WriteLine(checks+" feedback fit checks, "+failures+" failed groups");return failures==0?0:1;
         }
         Run("disk draft cross-process persistence and taskbar",DiskDraftPersistence);
+        Run("disk draft reparse/atomic safety and unshown timer dispose",DraftReparseAtomicAndTimerDispose);
         Run("shipped relay configuration",RelayConfiguration);Run("validation and defaults",Validation);Run("exact payload and HTTP policy",PayloadAndPolicy);Run("HTTP failure boundaries",Failures);Run("cancellation during send and read",Cancellation);Run("browser fallback",BrowserFallback);Run("success and repeat confirmation",SuccessAndRepeat);Run("draft and deactivation",DraftAndDeactivation);Run("diagnostic preview and DPI bounds",delegate{PreviewAndLayout(args.Length>0?args[0]:null);});
         Run("modal dismissal and selected feedback navigation",ModalHistoryNavigation);
         Run("short description click",ShortDescriptionClick);
