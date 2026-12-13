@@ -285,14 +285,28 @@ namespace AtkBatteryTray {
             if(length>0&&Char.IsHighSurrogate(text[length-1]))length--;
             return length<=0?"":text.Substring(0,length);
         }
-        internal static bool IsSafeHttpsUrl(string url){
+        static bool IsBidiOrSeparator(char c){
+            return c=='\u061C'||c=='\u200E'||c=='\u200F'||c=='\u2028'||c=='\u2029'||(c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069');
+        }
+        internal static bool TryParseSafeHttpsUri(string url,out Uri uri){
+            uri=null;
             if(String.IsNullOrWhiteSpace(url))return false;
             string trimmed=url.Trim();
-            for(int i=0;i<trimmed.Length;i++)if(trimmed[i]<0x20||trimmed[i]==0x7f)return false;
-            Uri uri;
-            return Uri.TryCreate(trimmed,UriKind.Absolute,out uri)
-                &&String.Equals(uri.Scheme,Uri.UriSchemeHttps,StringComparison.OrdinalIgnoreCase)
-                &&!String.IsNullOrEmpty(uri.Host);
+            if(trimmed.Length==0||trimmed.Length>2048)return false;
+            for(int i=0;i<trimmed.Length;i++){
+                char c=trimmed[i];
+                if(Char.IsControl(c)||Char.IsWhiteSpace(c)||c=='\\'||IsBidiOrSeparator(c))return false;
+            }
+            Uri parsed;
+            if(!Uri.TryCreate(trimmed,UriKind.Absolute,out parsed))return false;
+            if(!String.Equals(parsed.Scheme,Uri.UriSchemeHttps,StringComparison.OrdinalIgnoreCase))return false;
+            if(String.IsNullOrEmpty(parsed.Host)||parsed.UserInfo.Length!=0)return false;
+            uri=parsed;
+            return true;
+        }
+        internal static bool IsSafeHttpsUrl(string url){
+            Uri unused;
+            return TryParseSafeHttpsUri(url,out unused);
         }
         internal static string[] ExtractFriendlySummary(string releaseNotes,int maxLines=3){
             if(maxLines<=0||String.IsNullOrWhiteSpace(releaseNotes))return new string[0];
@@ -362,15 +376,21 @@ namespace AtkBatteryTray {
         void OpenMirrorUrl(string url){
             if(String.IsNullOrWhiteSpace(url))return;
             try{
-                if(openLink!=null)openLink(url);
-                else{
-                    if(!IsSafeHttpsUrl(url))throw new InvalidOperationException("Mirror URL must use https.");
-                    Process.Start(new ProcessStartInfo(url.Trim()) {UseShellExecute=true});
+                if(openLink!=null){
+                    openLink(url);
+                    return;
                 }
+                Uri uri;
+                if(!TryParseSafeHttpsUri(url,out uri)||!UpdateManifestV2Validator.IsAllowedMirrorUri(uri)){
+                    throw new InvalidOperationException("Mirror URL is not an allowed https mirror.");
+                }
+                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) {UseShellExecute=true});
             }catch(Exception ex){
                 SafeDiagnostic.Transition("updates","cloud_mirror_open_failed:"+ex.GetType().Name);
-                status.ForeColor=Theme.Error;
-                status.Text="无法打开网盘链接，请稍后再试。";
+                if(!IsDisposed){
+                    status.ForeColor=Theme.Error;
+                    status.Text="无法打开网盘链接，请稍后再试。";
+                }
             }
         }
         ThemedButton CreateMirrorButton(CloudMirrorLink entry,int index){
@@ -387,7 +407,7 @@ namespace AtkBatteryTray {
             return mirrorButton;
         }
         internal bool OpenMirrorEntry(CloudMirrorLink mirror){
-            if(mirror==null)return false;
+            if(mirror==null||IsDisposed)return false;
             if(!String.IsNullOrEmpty(mirror.ExtractCode)){
                 if(writeClipboard!=null)writeClipboard(mirror.ExtractCode);
                 else UpdateCloudMirrorMenu.CopyExtractCodeSafely(mirror.ExtractCode);
@@ -410,15 +430,16 @@ namespace AtkBatteryTray {
             if(mirror==null)mirror=UpdateCloudMirrors.Find(id);
             return OpenMirrorEntry(mirror);
         }
-        internal void Downloading(){downloading=true;handedOff=false;cloudMirrorsShown=false;cancel.Enabled=true;FocusAction(cancel);if(install!=null)install.Enabled=false;skip.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;status.ForeColor=Theme.Muted;status.Text=isSponsorDirectMode&&!String.IsNullOrEmpty(supporterFinishPrefix)?(supporterFinishPrefix+" 正在通过专属直连通道下载并验签…"):"正在下载和校验…";tips.SetToolTip(status,status.Text);ShowProgress(true);progress.Value=0;progress.Indeterminate=true;}
+        internal void BeginSkip(){if(IsDisposed)return;skip.Enabled=false;}
+        internal void Downloading(){if(IsDisposed)return;downloading=true;handedOff=false;cloudMirrorsShown=false;cancel.Enabled=true;FocusAction(cancel);if(install!=null)install.Enabled=false;skip.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;status.ForeColor=Theme.Muted;status.Text=isSponsorDirectMode&&!String.IsNullOrEmpty(supporterFinishPrefix)?(supporterFinishPrefix+" 正在通过专属直连通道下载并验签…"):"正在下载和校验…";tips.SetToolTip(status,status.Text);ShowProgress(true);progress.Value=0;progress.Indeterminate=true;}
         internal void Progress(long bytes,long total){
             if(IsDisposed)return;int percent=total>0?(int)Math.Max(0,Math.Min(100,bytes*100.0/total)):0;
             status.Text="已下载 "+(Math.Max(0,bytes)/1048576.0).ToString("F1",CultureInfo.InvariantCulture)+" MB"+(total>0?" / "+(total/1048576.0).ToString("F1",CultureInfo.InvariantCulture)+" MB（"+percent.ToString(CultureInfo.InvariantCulture)+"%）":"");
             progress.Indeterminate=total<=0;progress.Value=percent;
         }
-        internal void Finished(string text,bool showCloudMirrors=false){text=text??"";downloading=false;handedOff=false;bool keepMirrors=isCloudMirrorMode||isSponsorDirectMode||showCloudMirrors;cloudMirrorsShown=keepMirrors;status.Text=text;tips.SetToolTip(status,text);status.ForeColor=text.StartsWith("已取消",StringComparison.Ordinal)||text.StartsWith("下载仍在本地等待",StringComparison.Ordinal)?Theme.Muted:Theme.Error;if(install!=null)install.Enabled=true;skip.Enabled=true;cancel.Enabled=true;if(cloudMirrors!=null){cloudMirrors.Visible=keepMirrors;cloudMirrors.Enabled=keepMirrors;}if(changeLocation!=null)changeLocation.Enabled=true;progress.Indeterminate=false;progress.Value=0;ShowProgress(false);FocusAction(isCloudMirrorMode?(Control)(primaryMirrorButton??cancel):(showCloudMirrors?(Control)cloudMirrors:install));}
-        internal void Handoff(){handedOff=true;cloudMirrorsShown=false;FocusAction(null);cancel.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;ShowProgress(true);progress.Indeterminate=false;progress.Value=100;status.ForeColor=Theme.Muted;status.Text=portableInstallMode?"签名与文件校验通过，正在退出并安装到所选目录…":IsMigratingLocation()?"签名与文件校验通过，正在退出并迁移安装…":"签名与文件校验通过，正在退出并安装…";}
-        internal void Shutdown(){handedOff=true;downloading=false;Close();}
+        internal void Finished(string text,bool showCloudMirrors=false){if(IsDisposed)return;text=text??"";downloading=false;handedOff=false;bool keepMirrors=isCloudMirrorMode||isSponsorDirectMode||showCloudMirrors;cloudMirrorsShown=keepMirrors;status.Text=text;tips.SetToolTip(status,text);status.ForeColor=text.StartsWith("已取消",StringComparison.Ordinal)||text.StartsWith("下载仍在本地等待",StringComparison.Ordinal)?Theme.Muted:Theme.Error;if(install!=null)install.Enabled=true;skip.Enabled=true;cancel.Enabled=true;if(cloudMirrors!=null){cloudMirrors.Visible=keepMirrors;cloudMirrors.Enabled=keepMirrors;}if(changeLocation!=null)changeLocation.Enabled=true;progress.Indeterminate=false;progress.Value=0;ShowProgress(false);FocusAction(isCloudMirrorMode?(Control)(primaryMirrorButton??cancel):(showCloudMirrors?(Control)cloudMirrors:install));}
+        internal void Handoff(){if(IsDisposed)return;handedOff=true;cloudMirrorsShown=false;FocusAction(null);cancel.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;ShowProgress(true);progress.Indeterminate=false;progress.Value=100;status.ForeColor=Theme.Muted;status.Text=portableInstallMode?"签名与文件校验通过，正在退出并安装到所选目录…":IsMigratingLocation()?"签名与文件校验通过，正在退出并迁移安装…":"签名与文件校验通过，正在退出并安装…";}
+        internal void Shutdown(){if(IsDisposed)return;handedOff=true;downloading=false;Close();}
         protected override void Dispose(bool disposing){if(disposing)tips.Dispose();base.Dispose(disposing);}
     }
     [DataContract] internal sealed class UpdateResult {
@@ -436,7 +457,7 @@ namespace AtkBatteryTray {
         readonly System.Threading.Timer timer;
         volatile UpdateChecker checker;bool? betaChoice;UpdateRelease available;UpdateDialog dialog;bool availableCached;
         CancellationTokenSource checkCancel,downloadCancel;volatile bool automaticInFlight;bool downloadCommitted;
-        volatile bool disposed;int checking,installing;
+        volatile bool disposed;int checking,installing,skipping;
         string status="尚未检查";
         bool useCloudManifest=true;
         internal bool UseCloudManifest {get{return useCloudManifest;} set{useCloudManifest=value;if(checker!=null)checker.PreferCloudManifest=value;}}
@@ -491,7 +512,12 @@ namespace AtkBatteryTray {
             timer=new System.Threading.Timer(delegate{Check(true);},null,Timeout.Infinite,Timeout.Infinite);
             if(runTimer)timer.Change(0,60000);
         }
-        void Post(Action action){if(disposed||dispatch==null)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)action();});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("update_ui","post:"+ex.GetType().Name);}}
+        void Post(Action action){
+            if(disposed||dispatch==null||dispatch.IsDisposed)return;
+            try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)action();});}
+            catch(ObjectDisposedException ex){SafeDiagnostic.Transition("update_ui","post:"+ex.GetType().Name);}
+            catch(InvalidOperationException ex){SafeDiagnostic.Transition("update_ui","post:"+ex.GetType().Name);}
+        }
         void Initialize(){
             if(checker!=null)return;
             checker=new UpdateChecker(http,Path.Combine(data,"update-state.json"),AppRuntime.Version,started) {
@@ -551,11 +577,38 @@ namespace AtkBatteryTray {
             normalizedToken=clean;
             return badge;
         }
+        void HandleSkipRequested(UpdateRelease release,UpdateDialog form){
+            if(disposed||release==null||form==null||form.IsDisposed)return;
+            if(Interlocked.CompareExchange(ref skipping,1,0)!=0)return;
+            form.BeginSkip();
+            ThreadPool.QueueUserWorkItem(delegate{
+                bool succeeded=false;
+                try{
+                    if(checker==null)Initialize();
+                    checker.Skip(release.Version);
+                    succeeded=true;
+                }catch(Exception ex){
+                    SafeDiagnostic.Transition("updates","skip_save_failed:"+ex.GetType().Name);
+                }finally{
+                    Interlocked.Exchange(ref skipping,0);
+                }
+                if(succeeded){
+                    Post(delegate{
+                        if(available!=null&&available.Version==release.Version)available=null;
+                        status="已跳过 "+release.Version;
+                        changed();
+                        if(!form.IsDisposed)form.Close();
+                    });
+                }else{
+                    Post(delegate{
+                        if(!form.IsDisposed)form.Finished("无法保存跳过记录，请稍后再试。");
+                    });
+                }
+            });
+        }
         void ShowCloudMirrorsDialog(UpdateRelease release,bool userInitiated){
             var form=new UpdateDialog(release,true,availableCached,null,null,null,null,false,null,true);dialog=form;
-            form.SkipRequested+=delegate{
-                ThreadPool.QueueUserWorkItem(delegate{try{checker.Skip(release.Version);Post(delegate{if(available!=null&&available.Version==release.Version)available=null;status="已跳过 "+release.Version;changed();form.Close();});}catch(Exception ex){SafeDiagnostic.Transition("updates","skip_save_failed:"+ex.GetType().Name);Post(delegate{form.Finished("无法保存跳过记录，请稍后再试。");});}});
-            };
+            form.SkipRequested+=delegate{HandleSkipRequested(release,form);};
             form.Show();Viewed(form,userInitiated);
         }
         void ShowAvailable(bool userInitiated){
@@ -602,14 +655,13 @@ namespace AtkBatteryTray {
                             changed();
                         }catch(Exception ex){SafeDiagnostic.Transition("updates","update_dir_save_failed:"+ex.GetType().Name);}
                     };
-                    form.SkipRequested+=delegate{
-                        ThreadPool.QueueUserWorkItem(delegate{try{checker.Skip(release.Version);Post(delegate{if(available!=null&&available.Version==release.Version)available=null;status="已跳过 "+release.Version;changed();form.Close();});}catch(Exception){Post(delegate{form.Finished("无法保存跳过记录，请稍后再试。");});}});
-                    };
+                    form.SkipRequested+=delegate{HandleSkipRequested(release,form);};
                     form.InstallRequested+=delegate{
                         if(!installed&&!canPortable){
-                            if(!UpdateDialog.IsSafeHttpsUrl(release.PageUrl)){form.Finished("无法打开 GitHub 发布页面，可点击「网盘下载」获取。",true);return;}
-                            try{Process.Start(new ProcessStartInfo(release.PageUrl.Trim()) {UseShellExecute=true});form.Close();}
-                            catch(Exception){form.Finished("无法打开 GitHub 发布页面，可点击「网盘下载」获取。",true);}
+                            Uri pageUri;
+                            if(!UpdateDialog.TryParseSafeHttpsUri(release.PageUrl,out pageUri)){form.Finished("无法打开 GitHub 发布页面，可点击「网盘下载」获取。",true);return;}
+                            try{Process.Start(new ProcessStartInfo(pageUri.AbsoluteUri) {UseShellExecute=true});if(!form.IsDisposed)form.Close();}
+                            catch(Exception){if(!form.IsDisposed)form.Finished("无法打开 GitHub 发布页面，可点击「网盘下载」获取。",true);}
                             return;
                         }
                         BeginInstallWithToken(release,form,canPortable,useSponsorDirect?sponsorToken:null);
@@ -700,9 +752,12 @@ namespace AtkBatteryTray {
                     var download=new UpdateDownload(http,installer,AppRuntime.Version,targetDirectory,Path.Combine(data,"updates")) {AllowBeta=IncludeBetaPreference(),AllowPortableInstall=portableInstall,SupporterToken=release.SponsorDirectAvailable?supporterToken:null};
                     long lastProgress=0;
                     download.Install(release,cancellation.Token,delegate(long bytes,long total){long now=Stopwatch.GetTimestamp();if(now-lastProgress<Stopwatch.Frequency/5&&bytes!=total)return;lastProgress=now;Post(delegate{if(!form.IsDisposed)form.Progress(bytes,total);});},delegate{
-                        if(disposed)throw new OperationCanceledException();
+                        if(disposed||dispatch==null||dispatch.IsDisposed||!dispatch.IsHandleCreated)throw new OperationCanceledException();
                         // Finish cancellation on the UI thread before starting the auxiliary process.
-                        dispatch.Invoke((MethodInvoker)delegate{lock(gate){cancellation.Token.ThrowIfCancellationRequested();if(disposed||form.IsDisposed)throw new OperationCanceledException();downloadCommitted=true;form.Handoff();}try{DeviceSettings.FlushLoadedConfiguration();}catch(Exception){SafeDiagnostic.Transition("updates","pre_update_settings_flush_failed");}});
+                        try{
+                            dispatch.Invoke((MethodInvoker)delegate{lock(gate){cancellation.Token.ThrowIfCancellationRequested();if(disposed||form.IsDisposed)throw new OperationCanceledException();downloadCommitted=true;form.Handoff();}try{DeviceSettings.FlushLoadedConfiguration();}catch(Exception){SafeDiagnostic.Transition("updates","pre_update_settings_flush_failed");}});
+                        }catch(ObjectDisposedException){throw new OperationCanceledException();}
+                        catch(InvalidOperationException){if(disposed||dispatch.IsDisposed||!dispatch.IsHandleCreated)throw new OperationCanceledException();throw;}
                     });
                     checker.Complete(UpdateBackoffScope.Asset);
                     installer.RequestExit();
