@@ -11,6 +11,26 @@ using AtkBattery;
 
 namespace AtkBatteryTray {
     internal sealed partial class ControlCenterForm : Form {
+        internal static string SafeWavDisplayName(string rawPath) {
+            if (String.IsNullOrWhiteSpace(rawPath)) return null;
+            string trimmed = rawPath.Trim();
+            if (trimmed.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return null;
+            try {
+                string fileName = Path.GetFileName(trimmed);
+                if (String.IsNullOrWhiteSpace(fileName)) return null;
+                var sb = new StringBuilder(fileName.Length);
+                for (int i = 0; i < fileName.Length; i++) {
+                    char c = fileName[i];
+                    if (Char.IsControl(c) || DeviceSettings.IsBidiChar(c)) continue;
+                    sb.Append(c);
+                }
+                string cleaned = sb.ToString().Trim();
+                return cleaned.Length == 0 ? null : cleaned;
+            } catch (ArgumentException) {
+                return null;
+            }
+        }
+
         // ==================== PAGE 4: REMINDERS ====================
         Control BuildRemindersPage() {
             var root = CreatePageRoot(
@@ -115,15 +135,24 @@ namespace AtkBatteryTray {
             soundCard.Dock = DockStyle.Top;
             var soundToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "LowBatterySoundToggle", Checked = soundCfg.Enabled };
             soundToggle.Toggled += delegate {
-                UpdatePreference(delegate(AudioBindings p) { p.LowBatterySoundAlert.Enabled = soundToggle.Checked; });
+                bool next = soundToggle.Checked;
+                if (!UpdatePreference(delegate(AudioBindings p) { p.LowBatterySoundAlert.Enabled = next; })) {
+                    soundToggle.Checked = !next;
+                }
             };
             var sRow1 = CreateSettingRow(
                 Localization.T("alerts.sound.title", "低电量提示音"),
                 Localization.T("alerts.sound.desc", "电量低于 20% / 10% 阈值时播放提示音（+5% 回差防刷屏，充电中不触发）"),
                 soundToggle, false);
             int sModeIdx = LowBatterySoundAlertSettings.NormalizeMode(soundCfg.Mode) == "custom_wav" ? 1 : 0;
-            var sModeSeg = CreateSegmentedChoices(new[] { "系统默认音", "自选 .wav" }, sModeIdx, delegate(int idx) {
-                UpdatePreference(delegate(AudioBindings p) { p.LowBatterySoundAlert.Mode = idx == 1 ? "custom_wav" : "system"; });
+            int committedSoundModeIdx = sModeIdx;
+            ControlCenterSegments sModeSeg = null;
+            sModeSeg = (ControlCenterSegments)CreateSegmentedChoices(new[] { "系统默认音", "自选 .wav" }, sModeIdx, delegate(int idx) {
+                if (UpdatePreference(delegate(AudioBindings p) { p.LowBatterySoundAlert.Mode = idx == 1 ? "custom_wav" : "system"; })) {
+                    committedSoundModeIdx = idx;
+                } else if (sModeSeg != null && !sModeSeg.IsDisposed) {
+                    sModeSeg.SetSelectedIndex(committedSoundModeIdx);
+                }
             });
             sModeSeg.Name = "LowBatterySoundModeSegments";
             var sRow2 = CreateSettingRow("提示音来源", "使用 Windows 默认提示音或选择自定义 .wav 音频文件", sModeSeg, true);
@@ -136,11 +165,13 @@ namespace AtkBatteryTray {
                             ShowNotice("所选文件不是有效的 WAV 音频（需标准 RIFF/WAVE 且不超过 4 MB）");
                             return;
                         }
-                        UpdatePreference(delegate(AudioBindings p) {
+                        if (UpdatePreference(delegate(AudioBindings p) {
                             p.LowBatterySoundAlert.Mode = "custom_wav";
                             p.LowBatterySoundAlert.CustomWavPath = dlg.FileName;
-                        });
-                        ShowNotice("已选择自定义低电提示音：" + Path.GetFileName(dlg.FileName));
+                        })) {
+                            string chosenName = SafeWavDisplayName(dlg.FileName) ?? "custom.wav";
+                            ShowNotice("已选择自定义低电提示音：" + chosenName);
+                        }
                     }
                 }
             });
@@ -151,7 +182,8 @@ namespace AtkBatteryTray {
             testSoundBtn.Name = "TestLowBatterySoundButton";
             wavWrap.Controls.Add(pickWavBtn);
             wavWrap.Controls.Add(testSoundBtn);
-            string wavDesc = !String.IsNullOrEmpty(soundCfg.CustomWavPath) ? ("当前文件：" + Path.GetFileName(soundCfg.CustomWavPath)) : "未选择自定义文件（自动使用系统默认提示音）";
+            string wavName = SafeWavDisplayName(soundCfg.CustomWavPath);
+            string wavDesc = wavName != null ? ("当前文件：" + wavName) : "未选择自定义文件（自动使用系统默认提示音）";
             var sRow3 = CreateSettingRow("音频文件与试听", wavDesc, wavWrap, true);
 
             int trigIdx = soundCfg.TriggerAtWarning && soundCfg.TriggerAtCritical ? 0 : (soundCfg.TriggerAtCritical ? 1 : 2);
@@ -174,7 +206,10 @@ namespace AtkBatteryTray {
             vibeCard.Dock = DockStyle.Top;
             var vibeToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "GamepadVibrateToggle", Checked = vibeCfg.Enabled };
             vibeToggle.Toggled += delegate {
-                UpdatePreference(delegate(AudioBindings p) { p.GamepadVibrationAlert.Enabled = vibeToggle.Checked; });
+                bool next = vibeToggle.Checked;
+                if (!UpdatePreference(delegate(AudioBindings p) { p.GamepadVibrationAlert.Enabled = next; })) {
+                    vibeToggle.Checked = !next;
+                }
             };
             var vRow1 = CreateSettingRow("手柄低电量震动提醒（XInput）", "默认关闭；手柄触发低电告警时通过 XInputSetState 脉冲震动提示（充电中不触发）", vibeToggle, false);
 
