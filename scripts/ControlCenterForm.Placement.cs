@@ -57,7 +57,9 @@ namespace AtkBatteryTray {
                     Localization.T("appearance.theme.light", "浅色"),
                     Localization.T("appearance.theme.dark", "深色")
                 }, themeIdx, delegate(int idx) {
-                    UpdatePreference(delegate(AudioBindings p) { p.Theme = idx == 1 ? "light" : idx == 2 ? "dark" : "auto"; }, false, true);
+                    if (!UpdatePreference(delegate(AudioBindings p) { p.Theme = idx == 1 ? "light" : idx == 2 ? "dark" : "auto"; }, false, true)) {
+                        RebuildCurrentPage();
+                    }
                 }), true);
 
             var preview = new ControlCenterLivePreview(owner, palette, dark, uiScale) { Dock = DockStyle.Top, Height = S(360) };
@@ -79,7 +81,9 @@ namespace AtkBatteryTray {
                     Localization.T("appearance.font.normal", "标准"),
                     Localization.T("appearance.font.large", "偏大")
                 }, fontIdx, delegate(int idx) {
-                    UpdatePreference(delegate(AudioBindings p) { p.FontSize = idx == 1 ? "large" : "normal"; }, false, true);
+                    if (!UpdatePreference(delegate(AudioBindings p) { p.FontSize = idx == 1 ? "large" : "normal"; }, false, true)) {
+                        RebuildCurrentPage();
+                    }
                 }), true);
 
             var motionToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.ReducedMotion };
@@ -202,15 +206,18 @@ namespace AtkBatteryTray {
 
             var rows = new List<Control>();
             if (selectedPlacementCard == 0) {
-                var showTrayToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = !pref.HideTrayIcon };
+                var showTrayToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "PlacementShowTrayToggle", Checked = !pref.HideTrayIcon };
                 showTrayToggle.Toggled += delegate {
-                    if (!showTrayToggle.Checked && !TrayVisibilityPolicy.HasAlternativeSurface(DeviceSettings.Current)) {
+                    bool nextShow = showTrayToggle.Checked;
+                    if (!nextShow && !TrayVisibilityPolicy.HasAlternativeSurface(DeviceSettings.Current)) {
                         showTrayToggle.Checked = true;
                         showTrayToggle.Invalidate();
                         ShowNotice("请先开启「任务栏电量」或「桌面小组件」，再隐藏托盘图标");
                         return;
                     }
-                    UpdatePreference(delegate(AudioBindings p) { p.HideTrayIcon = !showTrayToggle.Checked; });
+                    if (!UpdatePreference(delegate(AudioBindings p) { p.HideTrayIcon = !nextShow; })) {
+                        RebuildCurrentPage();
+                    }
                 };
                 string trayToggleDesc = trayFallbackVisible
                     ? "任务栏电量当前处于降级隐藏状态，已临时恢复托盘图标以确保可随时打开控制中心"
@@ -232,6 +239,7 @@ namespace AtkBatteryTray {
                 }), true));
                 if (pref.TrayGroups != null && pref.TrayGroups.Count > 0) {
                     foreach (var grp in pref.TrayGroups) {
+                        if (grp == null) continue;
                         string groupId = grp.Id;
                         string normalizedGroupStyle = TrayConfiguration.NormalizeGroupTrayIconStyle(grp.IconStyle);
                         int grpStyleIdx = Math.Max(0, Array.IndexOf(TrayConfiguration.GroupTrayIconStyleKeys, normalizedGroupStyle ?? ""));
@@ -250,11 +258,15 @@ namespace AtkBatteryTray {
                 }
             } else if (selectedPlacementCard == 1) {
                 var w = pref.DesktopWidget ?? new DesktopWidgetSettings();
-                var enableToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.Enabled };
+                var enableToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "PlacementWidgetEnableToggle", Checked = w.Enabled };
                 enableToggle.Toggled += delegate {
+                    bool nextEnabled = enableToggle.Checked;
                     bool wasHidden = DeviceSettings.Current.HideTrayIcon;
-                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.Enabled = enableToggle.Checked; });
-                    if (wasHidden && !DeviceSettings.Current.HideTrayIcon) ShowNotice("已自动恢复托盘图标，确保可随时打开控制中心");
+                    if (UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.Enabled = nextEnabled; })) {
+                        if (wasHidden && !DeviceSettings.Current.HideTrayIcon) ShowNotice("已自动恢复托盘图标，确保可随时打开控制中心");
+                    } else {
+                        RebuildCurrentPage();
+                    }
                 };
                 rows.Add(CreateSettingRow(Localization.T("placement.widget.enable.title", "启用桌面小组件"), "在桌面显示独立悬浮电量胶囊，左键按住可自由拖动，单击展开、右键可调样式与重置位置", enableToggle, true));
 
@@ -267,12 +279,14 @@ namespace AtkBatteryTray {
                 int dwSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, dwSurface));
                 var dwSurfaceSeg = CreateSegmentedChoices(surfaceLabels, dwSurfaceIdx, delegate(int idx) {
                     string nextSurface = surfaceKeys[idx];
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (!UpdatePreference(delegate(AudioBindings p) {
                         p.DesktopWidget.SurfaceMode = nextSurface;
                         if (nextSurface != "transparent" && p.DesktopWidget.BackgroundOpacityPercent <= 0) {
                             p.DesktopWidget.BackgroundOpacityPercent = 100;
                         }
-                    });
+                    })) {
+                        RebuildCurrentPage();
+                    }
                 });
                 dwSurfaceSeg.Name = "WidgetSurfaceModeSegments";
                 rows.Add(CreateSettingRow(Localization.T("placement.widget.surface.title", "外观融合模式"), "自动融合根据背后壁纸明暗自适应文字与轻柔底板，花纹壁纸下自动加保护幕", dwSurfaceSeg, true));
@@ -281,14 +295,16 @@ namespace AtkBatteryTray {
                     int bgOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(w.BackgroundOpacityPercent);
                     var bgOpRow = CreateSettingRow(Localization.T("placement.widget.opacity.title", "背景不透明度"), "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
                         int nextPct = DesktopWidgetGeometry.BackgroundOpacitySteps[idx];
-                        UpdatePreference(delegate(AudioBindings p) {
+                        if (!UpdatePreference(delegate(AudioBindings p) {
                             p.DesktopWidget.BackgroundOpacityPercent = nextPct;
                             if (nextPct <= 0) {
                                 p.DesktopWidget.SurfaceMode = "transparent";
                             } else if (BackdropColorSampler.NormalizeSurfaceMode(p.DesktopWidget.SurfaceMode) == "transparent") {
                                 p.DesktopWidget.SurfaceMode = "card";
                             }
-                        });
+                        })) {
+                            RebuildCurrentPage();
+                        }
                     }), true);
                     bgOpRow.Name = "WidgetBackgroundOpacityRow";
                     rows.Add(bgOpRow);
@@ -308,22 +324,31 @@ namespace AtkBatteryTray {
                     w.CustomTextColor,
                     dark ? Color.FromArgb(27, 29, 34) : Color.FromArgb(255, 255, 255),
                     dark ? Color.FromArgb(248, 250, 252) : Color.FromArgb(20, 24, 32),
-                    delegate(string hex) {
+                    delegate(string hex, Action onSaved) {
                         UpdatePreferenceInPlace(delegate(AudioBindings p) {
                             p.DesktopWidget.CustomBackgroundColor = hex;
                             if (!String.IsNullOrEmpty(hex) && p.DesktopWidget.BackgroundOpacityPercent <= 0) {
                                 p.DesktopWidget.BackgroundOpacityPercent = 100;
                             }
-                        }, refreshPreview);
+                        }, delegate {
+                            if (onSaved != null) onSaved();
+                            refreshPreview();
+                        });
                     },
-                    delegate(string hex) {
-                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.CustomTextColor = hex; }, refreshPreview);
+                    delegate(string hex, Action onSaved) {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.CustomTextColor = hex; }, delegate {
+                            if (onSaved != null) onSaved();
+                            refreshPreview();
+                        });
                     },
-                    delegate {
+                    delegate(Action onSaved) {
                         UpdatePreferenceInPlace(delegate(AudioBindings p) {
                             p.DesktopWidget.CustomBackgroundColor = null;
                             p.DesktopWidget.CustomTextColor = null;
-                        }, refreshPreview);
+                        }, delegate {
+                            if (onSaved != null) onSaved();
+                            refreshPreview();
+                        });
                     },
                     "WidgetCustom",
                     dwSurface == "transparent");
@@ -344,14 +369,18 @@ namespace AtkBatteryTray {
                 };
                 rows.Add(CreateSettingRow(Localization.T("placement.widget.micro_anim.title", "趣味状态微动画"), "插入充电、外设连断与新设备首次适配时展示克制的纯平微动效（静置 0% CPU）", dwMicroToggle, true));
 
-                var clickThroughToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.ClickThrough };
+                var clickThroughToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "WidgetClickThroughToggle", Checked = w.ClickThrough };
                 clickThroughToggle.Toggled += delegate {
+                    bool nextClickThrough = clickThroughToggle.Checked;
                     bool wasHidden = DeviceSettings.Current.HideTrayIcon;
-                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.ClickThrough = clickThroughToggle.Checked; });
-                    if (clickThroughToggle.Checked && wasHidden && !DeviceSettings.Current.HideTrayIcon) {
-                        ShowNotice("已开启鼠标穿透并自动恢复托盘图标，确保可随时解锁");
-                    } else if (clickThroughToggle.Checked) {
-                        ShowNotice("已开启鼠标穿透 · 按住 Ctrl+Alt 悬停小组件可临时拖动或右键解锁");
+                    if (UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.ClickThrough = nextClickThrough; })) {
+                        if (nextClickThrough && wasHidden && !DeviceSettings.Current.HideTrayIcon) {
+                            ShowNotice("已开启鼠标穿透并自动恢复托盘图标，确保可随时解锁");
+                        } else if (nextClickThrough) {
+                            ShowNotice("已开启鼠标穿透 · 按住 Ctrl+Alt 悬停小组件可临时拖动或右键解锁");
+                        }
+                    } else {
+                        RebuildCurrentPage();
                     }
                 };
                 var ctRow = CreateSettingRow(Localization.T("placement.widget.click_through.title", "锁定位置（鼠标穿透）"), "点击直接穿透不挡桌面操作；按住 Ctrl+Alt 悬停可临时拖动，或在托盘右键/此处关闭", clickThroughToggle, true);
@@ -403,11 +432,15 @@ namespace AtkBatteryTray {
                 rows.Add(CreateSettingRow(Localization.T("placement.widget.max_devices.title", "收起时最多显示设备数"), "默认 3 台，可按外设数量调整至 1–6 台", dwMaxSeg, true));
             } else {
                 var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
-                var tbEnable = new ControlCenterToggle(palette, dark, uiScale) { Checked = tb.Enabled };
+                var tbEnable = new ControlCenterToggle(palette, dark, uiScale) { Name = "PlacementTaskbarEnableToggle", Checked = tb.Enabled };
                 tbEnable.Toggled += delegate {
+                    bool nextEnabled = tbEnable.Checked;
                     bool wasHidden = DeviceSettings.Current.HideTrayIcon;
-                    UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.Enabled = tbEnable.Checked; });
-                    if (wasHidden && !DeviceSettings.Current.HideTrayIcon) ShowNotice("已自动恢复托盘图标，确保可随时打开控制中心");
+                    if (UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.Enabled = nextEnabled; })) {
+                        if (wasHidden && !DeviceSettings.Current.HideTrayIcon) ShowNotice("已自动恢复托盘图标，确保可随时打开控制中心");
+                    } else {
+                        RebuildCurrentPage();
+                    }
                 };
                 rows.Add(CreateSettingRow(Localization.T("placement.taskbar.enable.title", "启用任务栏电量（实验）"), "采用独立无焦点贴合层，绝不注入 Explorer；不支持环境自动降级隐藏", tbEnable, true));
 
@@ -415,12 +448,14 @@ namespace AtkBatteryTray {
                 int tbSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, tbSurface));
                 var tbSurfaceSeg = CreateSegmentedChoices(surfaceLabels, tbSurfaceIdx, delegate(int idx) {
                     string nextSurface = surfaceKeys[idx];
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (!UpdatePreference(delegate(AudioBindings p) {
                         p.TaskbarOverlay.SurfaceMode = nextSurface;
                         if (nextSurface != "transparent" && p.TaskbarOverlay.OpacityPercent <= 0) {
                             p.TaskbarOverlay.OpacityPercent = 100;
                         }
-                    });
+                    })) {
+                        RebuildCurrentPage();
+                    }
                 });
                 tbSurfaceSeg.Name = "TaskbarSurfaceModeSegments";
                 rows.Add(CreateSettingRow(Localization.T("placement.widget.surface.title", "外观融合模式"), "自动融合实时贴合任务栏主题色与明暗，全透明隐藏底板，纯平卡片可自定义不透明度", tbSurfaceSeg, true));
@@ -430,10 +465,12 @@ namespace AtkBatteryTray {
                     var tbOpSeg = CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, tbOpIdx, delegate(int idx) {
                         int nextPct = DesktopWidgetGeometry.BackgroundOpacitySteps[idx];
                         if (nextPct <= 0) {
-                            UpdatePreference(delegate(AudioBindings p) {
+                            if (!UpdatePreference(delegate(AudioBindings p) {
                                 p.TaskbarOverlay.OpacityPercent = 0;
                                 p.TaskbarOverlay.SurfaceMode = "transparent";
-                            });
+                            })) {
+                                RebuildCurrentPage();
+                            }
                         } else {
                             UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OpacityPercent = nextPct; }, refreshPreview);
                         }
@@ -447,22 +484,31 @@ namespace AtkBatteryTray {
                     tb.CustomTextColor,
                     dark ? Color.FromArgb(35, 37, 43) : Color.FromArgb(255, 255, 255),
                     dark ? Color.FromArgb(243, 244, 246) : Color.FromArgb(20, 23, 31),
-                    delegate(string hex) {
+                    delegate(string hex, Action onSaved) {
                         UpdatePreferenceInPlace(delegate(AudioBindings p) {
                             p.TaskbarOverlay.CustomBackgroundColor = hex;
                             if (!String.IsNullOrEmpty(hex) && p.TaskbarOverlay.OpacityPercent <= 0) {
                                 p.TaskbarOverlay.OpacityPercent = 100;
                             }
-                        }, refreshPreview);
+                        }, delegate {
+                            if (onSaved != null) onSaved();
+                            refreshPreview();
+                        });
                     },
-                    delegate(string hex) {
-                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.CustomTextColor = hex; }, refreshPreview);
+                    delegate(string hex, Action onSaved) {
+                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.CustomTextColor = hex; }, delegate {
+                            if (onSaved != null) onSaved();
+                            refreshPreview();
+                        });
                     },
-                    delegate {
+                    delegate(Action onSaved) {
                         UpdatePreferenceInPlace(delegate(AudioBindings p) {
                             p.TaskbarOverlay.CustomBackgroundColor = null;
                             p.TaskbarOverlay.CustomTextColor = null;
-                        }, refreshPreview);
+                        }, delegate {
+                            if (onSaved != null) onSaved();
+                            refreshPreview();
+                        });
                     },
                     "TaskbarCustom",
                     tbSurface == "transparent");
@@ -571,33 +617,42 @@ namespace AtkBatteryTray {
                         : "当前为单屏环境；连接副屏后可选择固定显示在副屏任务栏";
                     var tbMonSeg = CreateSegmentedChoices(monLabels.ToArray(), monSelected, delegate(int idx) {
                         string chosen = idx >= 0 && idx < monValues.Count ? monValues[idx] : null;
-                        UpdatePreference(delegate(AudioBindings p) {
+                        if (!UpdatePreference(delegate(AudioBindings p) {
                             p.TaskbarOverlay.MonitorDeviceName = chosen;
                             p.TaskbarOverlay.OffsetX = 0;
-                        });
+                        })) {
+                            RebuildCurrentPage();
+                        }
                     });
                     tbMonSeg.Name = "TaskbarOverlayMonitorSegments";
                     rows.Add(CreateSettingRow(Localization.T("placement.taskbar.monitor.title", "显示屏幕"), monDesc, tbMonSeg, true));
 
                     var tbMirrorToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarMirrorMonitorsToggle", Checked = tb.MirrorOtherMonitors };
                     tbMirrorToggle.Toggled += delegate {
-                        UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.MirrorOtherMonitors = tbMirrorToggle.Checked; });
+                        bool nextMirror = tbMirrorToggle.Checked;
+                        if (!UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.MirrorOtherMonitors = nextMirror; })) {
+                            RebuildCurrentPage();
+                        }
                     };
                     rows.Add(CreateSettingRow(Localization.T("placement.taskbar.mirror.title", "镜像其他屏幕"), "关闭后可在多块屏幕任务栏独立配置位置偏移、排版模式与风格", tbMirrorToggle, true));
 
                     if (!tb.MirrorOtherMonitors && screens.Length > 0) {
+                        int secLayoutNum = 0;
                         for (int mi = 0; mi < screens.Length && mi < 4; mi++) {
                             var sc = screens[mi];
                             if (sc == null) continue;
                             string devName = sc.DeviceName;
-                            string scrLabel = sc.Primary ? "主屏独立排版" : ("副屏 " + mi + " 独立排版");
+                            if (!sc.Primary) secLayoutNum++;
+                            string scrLabel = FormatMonitorLayoutLabel(sc.Primary, secLayoutNum);
                             string curLm = tb.EffectiveLayoutMode(devName);
                             int lmIdx = curLm == "stacked" ? 1 : 0;
                             var monLmSeg = CreateSegmentedChoices(new[] { "标准", "上下窄版" }, lmIdx, delegate(int idx) {
-                                UpdatePreference(delegate(AudioBindings p) {
+                                if (!UpdatePreference(delegate(AudioBindings p) {
                                     var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(devName);
                                     if (ov != null) ov.LayoutMode = idx == 1 ? "stacked" : "standard";
-                                });
+                                })) {
+                                    RebuildCurrentPage();
+                                }
                             });
                             rows.Add(CreateSettingRow(scrLabel, devName + " · 拖动该屏浮层可独立保存偏移量", monLmSeg, true));
                         }
@@ -612,10 +667,12 @@ namespace AtkBatteryTray {
                     Localization.T("placement.taskbar.dock_side.left", "任务栏左侧（居中适用）")
                 }, tbDockIdx, delegate(int idx) {
                     string nextSide = idx >= 0 && idx < tbDockSideKeys.Length ? tbDockSideKeys[idx] : "right";
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (!UpdatePreference(delegate(AudioBindings p) {
                         p.TaskbarOverlay.DockSide = nextSide;
                         p.TaskbarOverlay.OffsetX = 0;
-                    });
+                    })) {
+                        RebuildCurrentPage();
+                    }
                 });
                 tbDockSideSeg.Name = "TaskbarDockSideSegments";
                 rows.Add(CreateSettingRow(
@@ -677,6 +734,10 @@ namespace AtkBatteryTray {
             }
         }
 
+        internal static string FormatMonitorLayoutLabel(bool primary, int secondaryIndex) {
+            return primary ? "主屏独立排版" : ("副屏 " + Math.Max(1, secondaryIndex) + " 独立排版");
+        }
+
         List<WirelessCard> CollectTrayMemberCandidates(AudioBindings pref) {
             var cards = WirelessLayout.Build(owner, 0, 100000, true).All.FindAll(delegate(WirelessCard card) {
                 return card != null && card.Id != "empty" && !card.AudioOnly && card.Id != "native:audio";
@@ -685,11 +746,13 @@ namespace AtkBatteryTray {
                 foreach (var group in pref.TrayGroups) {
                     if (group == null || group.Members == null) continue;
                     foreach (string id in group.Members) {
+                        if (String.IsNullOrEmpty(id)) continue;
                         if (!cards.Exists(delegate(WirelessCard c) { return c.Id == id; })) {
-                            string alias;
+                            string alias = null;
                             string name = id == "native:mouse" ? pref.MouseAlias :
                                 id == "native:headset" ? pref.HeadsetAlias :
-                                pref.DeviceAliases.TryGetValue(id, out alias) ? alias : "已断开的设备";
+                                (pref.DeviceAliases != null && pref.DeviceAliases.TryGetValue(id, out alias) ? alias : null);
+                            if (String.IsNullOrWhiteSpace(name)) name = "已断开的设备";
                             cards.Add(new WirelessCard { Id = id, Name = name, Kind = "device" });
                         }
                     }
@@ -706,11 +769,12 @@ namespace AtkBatteryTray {
             var groups = pref.TrayGroups ?? new List<TrayGroup>();
 
             var addBtn = CreateActionButton("添加托盘图标", delegate {
-                UpdatePreference(delegate(AudioBindings p) {
+                if (UpdatePreference(delegate(AudioBindings p) {
                     TrayConfiguration.Add(p);
                     p.TrayGroupHintShown = true;
-                });
-                ShowNotice("已添加附加托盘图标（若被收纳，请在任务栏设置中展开）");
+                })) {
+                    ShowNotice("已添加附加托盘图标（若被收纳，请在任务栏设置中展开）");
+                }
             }, false, false);
             addBtn.Name = "AddTrayGroupButton";
             addBtn.Enabled = groups.Count < 3;
@@ -732,10 +796,13 @@ namespace AtkBatteryTray {
                     if (deferredDataRefresh) RefreshData();
                     return;
                 }
-                UpdatePreference(delegate(AudioBindings p) {
+                if (UpdatePreference(delegate(AudioBindings p) {
                     TrayConfiguration.Rename(p, TrayConfiguration.FirstId, nextPrimary);
-                });
-                ShowNotice("主托盘分组名称已保存");
+                })) {
+                    ShowNotice("主托盘分组名称已保存");
+                } else {
+                    RebuildCurrentPage();
+                }
             };
             var primaryNameRow = CreateSettingRow("分组名称 · " + primaryName, "最多 12 个字符，回车或失焦保存；主托盘不可删除，自动包含未分组设备", primaryNameInput, true);
             primaryNameRow.Name = "TrayGroupRow_" + TrayConfiguration.FirstId;
@@ -759,16 +826,20 @@ namespace AtkBatteryTray {
                         if (deferredDataRefresh) RefreshData();
                         return;
                     }
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (UpdatePreference(delegate(AudioBindings p) {
                         if (TrayConfiguration.Find(p, gid) != null) TrayConfiguration.Rename(p, gid, nextName);
-                    });
-                    ShowNotice("分组名称已保存");
+                    })) {
+                        ShowNotice("分组名称已保存");
+                    } else {
+                        RebuildCurrentPage();
+                    }
                 };
                 var delBtn = CreateActionButton("删除", delegate {
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (UpdatePreference(delegate(AudioBindings p) {
                         if (TrayConfiguration.Find(p, gid) != null) TrayConfiguration.Remove(p, gid);
-                    });
-                    ShowNotice("已删除「" + gName + "」，成员已回到主托盘图标");
+                    })) {
+                        ShowNotice("已删除「" + gName + "」，成员已回到主托盘图标");
+                    }
                 }, true);
                 delBtn.Name = "DeleteTrayGroupButton_" + gid;
                 delBtn.Margin = Padding.Empty;
@@ -784,13 +855,15 @@ namespace AtkBatteryTray {
                 var ruleAndPin = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
                 int grpRuleIdx = !String.IsNullOrEmpty(grp.DeviceId) ? -1 : (grp.Source == "active" ? 1 : 0);
                 var ruleSeg = CreateSegmentedChoices(new[] { "最低电量", "当前使用" }, grpRuleIdx, delegate(int idx) {
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (!UpdatePreference(delegate(AudioBindings p) {
                         var target = TrayConfiguration.Find(p, gid);
                         if (target != null) {
                             target.Source = idx == 1 ? "active" : "lowest";
                             target.DeviceId = null;
                         }
-                    });
+                    })) {
+                        RebuildCurrentPage();
+                    }
                 });
                 ruleSeg.Margin = Sp(0, 0, 8, 0);
                 ruleAndPin.Controls.Add(ruleSeg);
@@ -798,7 +871,8 @@ namespace AtkBatteryTray {
                 string pinnedLabel = "固定设备";
                 if (!String.IsNullOrEmpty(grp.DeviceId)) {
                     var pinnedCard = candidates.Find(delegate(WirelessCard c) { return c.Id == grp.DeviceId; });
-                    pinnedLabel = "固定：" + (pinnedCard != null ? pinnedCard.Name : "已断开设备");
+                    string pinnedName = pinnedCard != null && !String.IsNullOrWhiteSpace(pinnedCard.Name) ? pinnedCard.Name : "已断开设备";
+                    pinnedLabel = "固定：" + pinnedName;
                 }
                 ControlCenterButton pinBtn = null;
                 pinBtn = CreateActionButton(pinnedLabel, delegate {
@@ -818,14 +892,15 @@ namespace AtkBatteryTray {
                         pickerMenu.Items.Add(new ToolStripSeparator());
                         var latestCandidates = CollectTrayMemberCandidates(latestPref);
                         foreach (string memberId in latestGroup.Members) {
+                            if (String.IsNullOrEmpty(memberId)) continue;
                             string mid = memberId;
                             var cardInfo = latestCandidates.Find(delegate(WirelessCard c) { return c.Id == mid; });
-                            string mName = cardInfo != null ? cardInfo.Name : "已断开设备";
+                            string mName = (cardInfo != null && !String.IsNullOrWhiteSpace(cardInfo.Name)) ? cardInfo.Name : "已断开设备";
                             var mItem = new ToolStripMenuItem(mName.Replace("&", "&&")) { Checked = latestGroup.DeviceId == mid };
                             mItem.Click += delegate {
                                 UpdatePreference(delegate(AudioBindings p) {
                                     var target = TrayConfiguration.Find(p, gid);
-                                    if (target != null && target.Members.Contains(mid)) target.DeviceId = mid;
+                                    if (target != null && target.Members != null && target.Members.Contains(mid)) target.DeviceId = mid;
                                 });
                             };
                             pickerMenu.Items.Add(mItem);
@@ -848,8 +923,9 @@ namespace AtkBatteryTray {
                 var memberNames = new List<string>();
                 if (grp.Members != null) {
                     foreach (string mid in grp.Members) {
+                        if (String.IsNullOrEmpty(mid)) continue;
                         var cardInfo = candidates.Find(delegate(WirelessCard c) { return c.Id == mid; });
-                        memberNames.Add(cardInfo != null ? cardInfo.Name : "已断开设备");
+                        memberNames.Add(cardInfo != null && !String.IsNullOrWhiteSpace(cardInfo.Name) ? cardInfo.Name : "已断开设备");
                     }
                 }
                 string memberDesc = memberNames.Count > 0
@@ -867,17 +943,19 @@ namespace AtkBatteryTray {
                     } else {
                         foreach (var c in latestCandidates) {
                             string cid = c.Id;
-                            bool inThis = latestGroup.Members.Contains(cid);
+                            bool inThis = latestGroup.Members != null && latestGroup.Members.Contains(cid);
                             string ownerGroupId = TrayConfiguration.Owner(latestPref, cid);
                             string suffix = (!inThis && ownerGroupId != TrayConfiguration.FirstId)
                                 ? "（当前在 " + TrayConfiguration.Name(latestPref, ownerGroupId) + "）"
                                 : "";
-                            var item = new ToolStripMenuItem((c.Name + suffix).Replace("&", "&&")) { Checked = inThis };
+                            string cName = String.IsNullOrWhiteSpace(c.Name) ? "已断开设备" : c.Name;
+                            var item = new ToolStripMenuItem((cName + suffix).Replace("&", "&&")) { Checked = inThis };
                             item.Click += delegate {
                                 UpdatePreference(delegate(AudioBindings p) {
                                     var target = TrayConfiguration.Find(p, gid);
                                     if (target != null) {
-                                        TrayConfiguration.Move(p, cid, target.Members.Contains(cid) ? TrayConfiguration.FirstId : gid);
+                                        bool alreadyIn = target.Members != null && target.Members.Contains(cid);
+                                        TrayConfiguration.Move(p, cid, alreadyIn ? TrayConfiguration.FirstId : gid);
                                     }
                                 });
                             };
@@ -923,15 +1001,16 @@ namespace AtkBatteryTray {
             Action<int> applyOffset = delegate(int next) {
                 int clamped = Math.Max(minBound, Math.Min(maxBound, next));
                 if (clamped == current) return;
-                current = clamped;
-                syncUi();
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OffsetX = current; });
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OffsetX = clamped; }, delegate {
+                    current = clamped;
+                    if (!panel.IsDisposed) syncUi();
+                });
             };
 
-            leftBtn = new ControlCenterButton("← 20px", palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale);
-            valBtn = new ControlCenterButton(Localization.T("placement.taskbar.offset.default", "0 px (默认)"), palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale);
-            rightBtn = new ControlCenterButton("20px →", palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale);
-            resetBtn = new ControlCenterButton(Localization.T("placement.taskbar.offset.reset", "重置"), palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale);
+            leftBtn = new ControlCenterButton("← 20px", palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale) { Name = "TaskbarOffsetLeftButton" };
+            valBtn = new ControlCenterButton(Localization.T("placement.taskbar.offset.default", "0 px (默认)"), palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale) { Name = "TaskbarOffsetValueButton" };
+            rightBtn = new ControlCenterButton("20px →", palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale) { Name = "TaskbarOffsetRightButton" };
+            resetBtn = new ControlCenterButton(Localization.T("placement.taskbar.offset.reset", "重置"), palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale) { Name = "TaskbarOffsetResetButton" };
             leftBtn.Click += delegate { applyOffset(current - 20); };
             rightBtn.Click += delegate { applyOffset(current + 20); };
             resetBtn.Click += delegate { applyOffset(0); };
@@ -965,7 +1044,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        Control CreateCustomColorControl(string initialBg, string initialText, Color fallbackBg, Color fallbackText, Action<string> onBg, Action<string> onText, Action onReset, string namePrefix, bool bgDisabledForTransparent = false) {
+        Control CreateCustomColorControl(string initialBg, string initialText, Color fallbackBg, Color fallbackText, Action<string, Action> onBg, Action<string, Action> onText, Action<Action> onReset, string namePrefix, bool bgDisabledForTransparent = false) {
             string curBg = BackdropColorSampler.NormalizeHexColor(initialBg);
             string curText = BackdropColorSampler.NormalizeHexColor(initialText);
             int btnH = S(ControlCenterTokens.ButtonHeight);
@@ -975,6 +1054,7 @@ namespace AtkBatteryTray {
             var resetBtn = new ControlCenterButton("恢复自动", palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale) { Name = namePrefix + "ResetColorButton", Height = btnH, Width = S(68) };
 
             Action syncUi = delegate {
+                if (panel.IsDisposed) return;
                 bgBtn.Enabled = !bgDisabledForTransparent;
                 bgBtn.Text = bgDisabledForTransparent ? "背景 · 全透明" : (curBg != null ? ("背景 " + curBg) : "背景 · 自动");
                 bgBtn.AccessibleName = bgBtn.Text;
@@ -988,24 +1068,33 @@ namespace AtkBatteryTray {
 
             bgBtn.Click += delegate {
                 string picked = PickHexColorDialog(curBg, fallbackBg);
-                if (picked == null) return;
-                curBg = picked;
-                syncUi();
-                if (onBg != null) onBg(picked);
+                if (picked == null || closing || IsDisposed || panel.IsDisposed) return;
+                if (onBg != null) {
+                    onBg(picked, delegate { curBg = picked; syncUi(); });
+                } else {
+                    curBg = picked;
+                    syncUi();
+                }
             };
             textBtn.Click += delegate {
                 string picked = PickHexColorDialog(curText, fallbackText);
-                if (picked == null) return;
-                curText = picked;
-                syncUi();
-                if (onText != null) onText(picked);
+                if (picked == null || closing || IsDisposed || panel.IsDisposed) return;
+                if (onText != null) {
+                    onText(picked, delegate { curText = picked; syncUi(); });
+                } else {
+                    curText = picked;
+                    syncUi();
+                }
             };
             resetBtn.Click += delegate {
                 if (curBg == null && curText == null) return;
-                curBg = null;
-                curText = null;
-                syncUi();
-                if (onReset != null) onReset();
+                if (onReset != null) {
+                    onReset(delegate { curBg = null; curText = null; syncUi(); });
+                } else {
+                    curBg = null;
+                    curText = null;
+                    syncUi();
+                }
             };
 
             bgBtn.Location = new Point(0, 0);
