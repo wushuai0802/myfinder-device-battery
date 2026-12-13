@@ -113,8 +113,10 @@ class GuardedHidHeadsetTests(unittest.TestCase):
             sess = blackshark.PASession(path, [])
             try:
                 self.assertIsInstance(sess.dev, hid_guard.GuardedHidDevice)
-                # Registered active provider 'razer' permits legitimate writes on scoped path.
-                sess.dev.write(b"\x00\x01")
+                # A scoped path alone is not permission to send an arbitrary frame.
+                sess.dev.write(blackshark.frame_query(blackshark.CMD_BATTERY))
+                with self.assertRaises(hid_guard.HidWriteBlockedError):
+                    sess.dev.write(b"\x00\x01")
                 with self.assertRaises(hid_guard.HidWriteBlockedError):
                     sess.dev.open_path(rb"\\?\hid#vid_1532&pid_0528#other")
                 with self.assertRaises(hid_guard.HidWriteBlockedError):

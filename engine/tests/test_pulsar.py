@@ -666,7 +666,7 @@ class PulsarTest(unittest.TestCase):
                                 col.info["physical_id"] = rf"pnp:usb\vid_{vid:04x}&pid_{pid:04x}\fixture"
                     # Newly admitted CompX IDs require descriptor evidence; legacy models still
                     # exercise the established unknown-length allowance here.
-                    strict = (vid, pid) in ((0x3554, 0xF517), (0x3554, 0xFB56),
+                    strict = (vid, pid) in ((0x3554, 0xF54B), (0x3554, 0xF517), (0x3554, 0xFB56),
                                             (0x3554, 0xF58E), (0x3554, 0xF505),
                                             (0x3554, 0xF503), (0x3554, 0xF506),
                                             (0x3554, 0xFB5F))

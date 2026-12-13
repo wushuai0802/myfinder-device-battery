@@ -171,7 +171,7 @@ class DriverQueryTests(unittest.TestCase):
             dev = hid_guard.GuardedHidDevice(inner, hid_guard.policy_for("driver_queries", allowed_paths=[path]))
             call = dev.send_feature_report if protocol == "g87" else dev.write
             cmd = SAMPLES[protocol][0][0]
-            with self.assertLogs(level="WARNING"):
+            with self.assertLogs("halo_battery", level="WARNING"):
                 with self.assertRaises(hid_guard.HidWriteBlockedError):
                     call(cmd)
                 dev.bind_driver_queries(info)

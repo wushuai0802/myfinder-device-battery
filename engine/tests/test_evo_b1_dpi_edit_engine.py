@@ -108,6 +108,12 @@ class ContractANormaliseTests(unittest.TestCase):
 
 
 class LogitechDpiEditTests(unittest.TestCase):
+    def _edit(self, inv, *args, **kwargs):
+        # Match server dispatch: only this simulated user action may write.
+        with L.hid_guard.explicit_user_control_context("logitech", allowed_paths=[d["path"] for d in inv],
+                                                       max_writes_per_scope=L.hid_guard.LOGITECH_USER_CONTROL_WRITE_BUDGET):
+            return L.set_device_dpi(inv, *args, **kwargs)
+
     def _inv(self):
         return [
             dict(logi_entry(0xC547, 0xFF00, 1, SHORT), vendor_id=L.LOGITECH_VID),
@@ -129,12 +135,12 @@ class LogitechDpiEditTests(unittest.TestCase):
             tok = status.dpi["targetToken"]
 
             w_before = len(bus.writes)
-            res_oor = L.set_device_dpi(inv, status.dpi_target, 25000, 1600, tok, mode="value")
+            res_oor = self._edit(inv, status.dpi_target, 25000, 1600, tok, mode="value")
             self.assertFalse(res_oor["success"])
             self.assertEqual(res_oor["error"], "dpi_out_of_range")
             self.assertEqual(len(bus.writes), w_before)
 
-            res_snap = L.set_device_dpi(inv, status.dpi_target, 1820, 1600, tok, mode="value")
+            res_snap = self._edit(inv, status.dpi_target, 1820, 1600, tok, mode="value")
             self.assertTrue(res_snap["success"])
             self.assertEqual(res_snap["error"], "dpi_step_adjusted")
             self.assertEqual(res_snap["confirmedDpi"], 1800)
@@ -142,7 +148,7 @@ class LogitechDpiEditTests(unittest.TestCase):
 
             bus.ignore_set = True
             bus.missing_ack = True
-            res_ro = L.set_device_dpi(inv, status.dpi_target, 2000, 1800, tok, mode="value")
+            res_ro = self._edit(inv, status.dpi_target, 2000, 1800, tok, mode="value")
             self.assertFalse(res_ro["success"])
             self.assertEqual(res_ro["error"], "dpi_device_readonly")
             self.assertEqual(res_ro["confirmedDpi"], 1800)
@@ -164,7 +170,7 @@ class LogitechDpiEditTests(unittest.TestCase):
             [status] = L.LogitechProvider().poll()
             self.assertEqual(status.dpi_target["feature_id"], L.F_EXTENDED_DPI)
             self.assertEqual(bus.set_calls, [])
-            res = L.set_device_dpi(inv, status.dpi_target, 2400, 1600, status.dpi["targetToken"], mode="value")
+            res = self._edit(inv, status.dpi_target, 2400, 1600, status.dpi["targetToken"], mode="value")
             self.assertTrue(res["success"])
             self.assertIsNone(res["error"])
             self.assertEqual(res["confirmedDpi"], 2400)
@@ -189,7 +195,7 @@ class LogitechDpiEditTests(unittest.TestCase):
                 patch.object(L.hid, "device", bus.device_class()), \
                 patch.object(L._Channel, "request", lambda ch, idx, feat, fn, params=(), timeout=None: orig_req(ch, idx, feat, fn, params, timeout=0.01)):
             [status] = L.LogitechProvider().poll()
-            res = L.set_device_dpi(inv, status.dpi_target, 1850, 1600, status.dpi["targetToken"], mode="value")
+            res = self._edit(inv, status.dpi_target, 1850, 1600, status.dpi["targetToken"], mode="value")
             self.assertTrue(res["success"])
             self.assertEqual(res["confirmedDpi"], 1850)
             # When has_lod=False, lod byte in fn 6 payload MUST be 0
@@ -203,7 +209,7 @@ class LogitechDpiEditTests(unittest.TestCase):
                 patch.object(L.hid, "device", bus2.device_class()), \
                 patch.object(L._Channel, "request", lambda ch, idx, feat, fn, params=(), timeout=None: orig_req(ch, idx, feat, fn, params, timeout=0.01)):
             [status] = L.LogitechProvider().poll()
-            res_drift = L.set_device_dpi(inv, status.dpi_target, 2000, 1600, status.dpi["targetToken"], mode="value")
+            res_drift = self._edit(inv, status.dpi_target, 2000, 1600, status.dpi["targetToken"], mode="value")
             self.assertFalse(res_drift["success"])
             self.assertTrue(res_drift["outcomeUnknown"])
             self.assertEqual(res_drift["error"], "dpi_readback_mismatch")

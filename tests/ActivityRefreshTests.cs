@@ -100,8 +100,16 @@ static class ActivityRefreshTests {
                 Check(PhysicalRequests(folder)==before&&!((System.Windows.Forms.Timer)Field(context,"activityTimer")).Enabled,"session lock suppresses new activity and retry scheduling");
                 Set(context,"sessionLocked",false);context.HandleMouseActivity(Source(PhysA));Pump(delegate{return !context.GenericScanning&&Policy(context).Pending==0;});
                 Check(PhysicalRequests(folder)==before+1,"activity can refresh the stale receiver after unlocking");
+                // The desktop running the test may itself be fullscreen. Inject
+                // both states so that a real foreground window cannot decide it.
+                context.IsFullscreenBusy=delegate{return false;};
                 reads=nativeReads;total=Requests(folder).Length;Set(context,"genericChecked",DateTime.MinValue);var timer=(System.Windows.Forms.Timer)Field(context,"refresh");Call(timer,"OnTick",EventArgs.Empty);
                 Pump(delegate{return !context.IsRefreshing&&!context.GenericScanning;});Check(nativeReads==reads+1&&Requests(folder).Length==total+1,"the original background timer remains an independent read fallback");
+                reads=nativeReads;total=Requests(folder).Length;Set(context,"genericChecked",DateTime.MinValue);
+                context.IsFullscreenBusy=delegate{return true;};
+                Call(timer,"OnTick",EventArgs.Empty);
+                Check((bool)Field(context,"wasFullscreenBusy")&&!context.IsRefreshing&&!context.GenericScanning
+                      &&nativeReads==reads&&Requests(folder).Length==total,"fullscreen pauses both background reads");
                 reads=nativeReads;total=Requests(folder).Length;context.ExitThread();context.HandleMouseActivity(Source(PhysNative,true));context.HandleMouseActivity(Source(PhysA));Call(context,"DrainActivityRefresh");
                 Check(nativeReads==reads&&Requests(folder).Length==total,"disposed context rejects late activity and deferred work");context=null;
             }finally{if(context!=null)context.ExitThread();}
