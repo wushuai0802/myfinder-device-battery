@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "id": "huawei_cd28s",
+  "name": "华为星跃鼠标 GT 竞技版 / HUAWEI Mouse CD28S (FFB3:0001)",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "battery-hub; HUAWEI GoPlay",
+    "url": "https://github.com/battery-hub/battery-hub/blob/380f3ff50d93180f4c17914bd7cb6097de326c77/src/main/hid/drivers/table.js#L1021-L1033",
+    "revision": "380f3ff50d93180f4c17914bd7cb6097de326c77",
+    "license": "MIT (battery-hub); independently restated protocol facts from HUAWEI GoPlay 13.0.5.185 HidReadDevicePowerInfo, no third-party code copied",
+    "origin": "battery-hub@380f3ff5 (table.js L1021-1033, research-1210.test.js L132-137, battery-hub#319) & MyFinder #1980 (12D1:10DB MI_01 Col05 FFB3:0001 live descriptor: i:05=64/-(single_id_caps_maximum), o:05=64/2(single_id_caps_maximum)).",
+    "evidence": "12D1:10DB MI_01 FFB3:0001 Report 0x05/64B In+Out: read-only 05 20 00 1A 06 (bytes[1..2] LE 16-bit sum of bytes[3..63]) -> reply 05 .. .. 1A .. .. .. <not FE/FF> <level 1..100, 0=asleep> <state 0=discharging, 1=charging, 2=full>; 0xAA at byte 3 = no data. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {
+      "vendorId": "12D1",
+      "productId": "10DB",
+      "name": "华为星跃鼠标 GT 竞技版（CD28S）"
+    }
+  ],
+  "interface": 1,
+  "collections": [
+    {
+      "usagePage": "FFB3",
+      "usage": "0001"
+    }
+  ],
+  "reports": {
+    "input": {
+      "id": "05",
+      "length": 64
+    },
+    "output": {
+      "id": "05",
+      "length": 64
+    }
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-query",
+      "transport": "output",
+      "request": "05 20 00 1A 06",
+      "timeoutMs": 2000,
+      "maxReads": 16,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "05"},
+          {"at": 3, "eq": "1A"}
+        ],
+        "spans": [
+          {"at": 7, "count": 1, "min": "00", "max": "FD"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 9, "eq": "00"}],
+            "percent": {"at": 8, "min": 1, "max": 100},
+            "charging": {"at": 9, "eq": "01"}
+          },
+          {
+            "when": [{"at": 9, "eq": "01"}],
+            "percent": {"at": 8, "min": 1, "max": 100},
+            "chargingAlways": true
+          },
+          {
+            "when": [{"at": 9, "eq": "02"}],
+            "percent": {"at": 8, "min": 1, "max": 100},
+            "chargingAlways": true
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,16 +1,22 @@
-"""Receive-only Incott GHERO / G23 / G24 wireless mouse battery (093A:522C / 622C, #1517).
+"""Receive-only Incott & AULA SC900 PixArt 8K wireless mouse battery (093A:522C / 622C).
 
-Evidence: Static disassembly of the official Incott GHERO+G23+G24 driver
-(`incott-g23-g24.rar`, SHA-256 `376f5a181aacc3d2479672998134905a6e2165364181a958762adf6dade9d529`,
-`_E4773F9044EB47A8A6E26090479827EF`, Grade C pending hardware validation):
-- Targets `VID_093A&PID_522C` (2.4G 8K receiver) and `VID_093A&PID_622C` strictly
-  when the product string identifies Incott. Generic 522C receivers require the
-  exact paired PixArt MI_02 collections reported in #2883 and use a neutral name.
-- Opens only the unique `0xFF05:0x0001` collection (`0x4443ab: cmp UsagePage, 0xff05`)
-  whose runtime descriptor proves Input Report ID `0x09` is 33 bytes (`0x21`).
-- Passively reads 33-byte Input Report `0x09` (`0x44625e` / `0x446298` -> `0x434610`
-  -> `0x401524`): `raw[2]` is battery percent (`1..100`, `0` ignored), and `raw[1]`
-  is charging status (`0x00` = discharging, `0x01` = charging).
+Evidence:
+- Legacy layout (#1517, static disassembly of official `incott-g23-g24.rar`
+  `376f5a181aacc3d2479672998134905a6e2165364181a958762adf6dade9d529`):
+  Passively reads 33-byte Input Report `0x09` on `FF05:0001`: `raw[1]` is charging
+  (`0x00` = discharging, `0x01` = charging), `raw[2]` is battery percent (`1..100`, `0` ignored).
+- Packed layout (#2508 / #1358 / #331 / #838, Clean-Room protocol facts from
+  OpenMouse `93c4cc601d448ea481eb59d7b785eec75ae16ec2`, AulaToolkit
+  `db2f41924b70333738757c98c1582716c7c66992`, BrimDeck `f1510d09677492a13a31d26bc37c3509da1b818f`,
+  WDBM `63125a93b0ac75d86aec8aa9a1a9c984d0817744`, and Octans `498c9ba7b75b4e161818599ae7f31ebab4475171`):
+  Passively reads unsolicited Input Report `0x09` on `FF05:0001`: `raw[1]` encodes
+  `1..100` (discharging) or `129..228` (`128 + percent`, charging; `0` / `128` ignored),
+  and `raw[2]` encodes `(dpi_stage << 4) | polling_index` (`dpi_stage` `0..5`,
+  `polling_index` `0..6`).
+- Targets `VID_093A&PID_522C` / `PID_622C` strictly when product string identifies Incott
+  or exact AULA SC900/SC900PRO models (excluding unverified shared 522C models such as
+  `LB-M9PRO` and `IYX AM35.68`); generic `522C` receivers require the exact paired PixArt
+  MI_02 collections reported in #2883 and use a neutral name.
 - Zero writes are ever performed (enforced by `hid_guard.PASSIVE_READ_ONLY_PROVIDERS`).
 """
 from __future__ import annotations
@@ -39,16 +45,30 @@ PIDS = {
 COLLECTION = (0xFF05, 0x0001)
 INPUT_ID = 0x09
 INPUT_LEN = 33
+PACKED_MIN_LEN = 8
 MAX_INPUT_LEN = 65
+PACKED_MAX_DPI_STAGE = 5
+PACKED_MAX_POLLING_INDEX = 6
 FRESH_SECONDS = 180
 READ_LOOP_MS = 200
 FIRST_OPEN_WAIT_SECONDS = 0.05
 THREAD_JOIN_SECONDS = 0.5
+AULA_SC900_PRODUCTS = {
+    "sc900": "AULA SC900",
+    "sc900pro": "AULA SC900PRO",
+    "sc900 pro": "AULA SC900 Pro",
+    "aula sc900": "AULA SC900",
+    "aula sc900pro": "AULA SC900PRO",
+    "aula sc900 pro": "AULA SC900 Pro",
+}
 
 
 def product_allowed(product_string: object) -> bool:
-    """Strictly require an Incott product string on shared PixArt 093A:522C/622C."""
-    return isinstance(product_string, str) and "incott" in product_string.strip().casefold()
+    """Strictly require an Incott or exact AULA SC900/SC900PRO product string on shared PixArt 093A:522C/622C."""
+    if not isinstance(product_string, str):
+        return False
+    folded = product_string.strip().casefold()
+    return "incott" in folded or folded in AULA_SC900_PRODUCTS
 
 
 def parse_battery(raw: object) -> Optional[Tuple[int, bool]]:
@@ -64,6 +84,25 @@ def parse_battery(raw: object) -> Optional[Tuple[int, bool]]:
     if charge_raw not in (0, 1) or not 1 <= level <= 100:
         return None
     return int(level), charge_raw == 1
+
+
+def parse_packed_battery(raw: object) -> Optional[Tuple[int, bool]]:
+    """Decode `(percent, charging)` from OpenMouse/AulaToolkit Input Report 0x09."""
+    if not isinstance(raw, (bytes, bytearray, list, tuple)) or not PACKED_MIN_LEN <= len(raw) <= MAX_INPUT_LEN:
+        return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
+    if raw[0] != INPUT_ID:
+        return None
+    status_raw, dpi_poll = raw[1], raw[2]
+    if (dpi_poll >> 4) > PACKED_MAX_DPI_STAGE or (dpi_poll & 0x0F) > PACKED_MAX_POLLING_INDEX:
+        return None
+    if 1 <= status_raw <= 100:
+        return int(status_raw), False
+    if 129 <= status_raw <= 228:
+        return int(status_raw - 128), True
+    return None
 
 
 def reports_proven(info: dict) -> bool:
@@ -83,10 +122,21 @@ def collection_identity(info: dict) -> Tuple[object, ...]:
 
 
 def _display_name(info: dict) -> str:
-    if info.get("product_string") == "Wireless Gaming Mouse":
+    raw_product = info.get("product_string")
+    if raw_product == "Wireless Gaming Mouse":
         return "2.4G 无线鼠标（093A:522C）"
-    product = str(info.get("product_string") or "").strip()
+    product = str(raw_product or "").strip()
+    sc900_name = AULA_SC900_PRODUCTS.get(product.casefold())
+    if sc900_name is not None:
+        return sc900_name
     return product or PIDS.get(info.get("product_id"), "Incott Wireless Mouse")
+
+
+def _protocol_mode(info: dict) -> str:
+    product = str(info.get("product_string") or "").strip().casefold()
+    if product in AULA_SC900_PRODUCTS:
+        return "packed"
+    return "auto"
 
 
 class IncottProvider(Provider):
@@ -99,6 +149,7 @@ class IncottProvider(Provider):
         self._paths: Dict[str, set] = {}
         self._handles: Dict[str, Tuple[Tuple[object, ...], object, threading.Event, threading.Thread]] = {}
         self._value: Dict[str, Tuple[int, bool, float, str]] = {}
+        self._layout: Dict[str, str] = {}
         self._gen: Dict[str, int] = {}
         self._next_gen = 0
         self._lock = threading.Lock()
@@ -138,7 +189,53 @@ class IncottProvider(Provider):
             self._diag.append("Incott FF05:0001 passive collection missing or ambiguous; not opened")
         return None
 
-    def _start_reader(self, physical: str, dev, read_len: int) -> Tuple[threading.Event, threading.Thread, threading.Event]:
+    def _decode_packet(
+        self,
+        physical: str,
+        gen: int,
+        stop: threading.Event,
+        mode_hint: str,
+        raw: bytes,
+    ) -> Optional[Tuple[int, bool]]:
+        if mode_hint == "packed":
+            return parse_packed_battery(raw)
+        with self._lock:
+            if stop.is_set() or self._gen.get(physical) != gen:
+                return None
+            locked = self._layout.get(physical)
+        if locked == "legacy":
+            return parse_battery(raw)
+        if locked == "packed":
+            return parse_packed_battery(raw)
+        legacy = parse_battery(raw)
+        packed = parse_packed_battery(raw)
+        detected: Optional[str] = None
+        if legacy is not None and packed is None:
+            detected = "legacy"
+            parsed = legacy
+        elif packed is not None and legacy is None:
+            detected = "packed"
+            parsed = packed
+        elif legacy is not None:
+            # Ambiguous only at raw[1]==0x01 with raw[2] matching (dpi<<4)|rate; wait for an
+            # unambiguous frame (0x00, 2..100, 129..228, or non-table raw[2]) to lock.
+            parsed = legacy
+        else:
+            return None
+        if detected is not None:
+            with self._lock:
+                if stop.is_set() or self._gen.get(physical) != gen:
+                    return None
+                self._layout[physical] = detected
+        return parsed
+
+    def _start_reader(
+        self,
+        physical: str,
+        dev,
+        read_len: int,
+        mode_hint: str = "auto",
+    ) -> Tuple[threading.Event, threading.Thread, threading.Event]:
         stop = threading.Event()
         got_first = threading.Event()
         with self._lock:
@@ -154,7 +251,7 @@ class IncottProvider(Provider):
                     except OSError:
                         return
                     if raw and not stop.is_set():
-                        parsed = parse_battery(bytes(raw))
+                        parsed = self._decode_packet(physical, gen, stop, mode_hint, bytes(raw))
                         if parsed is not None:
                             level, charging = parsed
                             measured_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -178,6 +275,7 @@ class IncottProvider(Provider):
         with self._lock:
             self._gen.pop(physical, None)
             self._value.pop(physical, None)
+            self._layout.pop(physical, None)
         if entry is not None:
             _, _dev, stop, thread = entry
             stop.set()
@@ -188,6 +286,7 @@ class IncottProvider(Provider):
             with self._lock:
                 if physical not in self._gen:
                     self._value.pop(physical, None)
+                    self._layout.pop(physical, None)
 
     def close(self) -> None:
         for physical in list(self._handles):
@@ -262,7 +361,9 @@ class IncottProvider(Provider):
                     if physical in self._last:
                         result.append(self._historical(self._last[physical]))
                     continue
-                stop, thread, got_first = self._start_reader(physical, dev, info["input_report_length"])
+                stop, thread, got_first = self._start_reader(
+                    physical, dev, info["input_report_length"], _protocol_mode(info)
+                )
                 self._handles[physical] = (identity, dev, stop, thread)
                 got_first.wait(timeout=FIRST_OPEN_WAIT_SECONDS)
             with self._lock:

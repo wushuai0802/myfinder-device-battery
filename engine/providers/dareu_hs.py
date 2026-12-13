@@ -40,6 +40,7 @@ DEVICES = {
     0x0037: (3, 0x00, TARGET_FIRST, "keyboard", "Dareu 2.4G Keyboard"),
     0x0042: (None, 0x0A, TARGET_FIRST, "keyboard", "Dareu EK75 Pro"),
     0x0046: (None, 0x0A, 0x00, "keyboard", "Dareu EK75 Pro"),
+    0x0211: (1, 0x0A, TARGET_FIRST, "keyboard", "Dareu Flex 87"),
 }
 PIDS = {
     0x1131: "Dareu A980 Pro",
@@ -47,6 +48,7 @@ PIDS = {
     0x0037: "Dareu 2.4G Keyboard",
     0x0042: "Dareu EK75 Pro",
     0x0046: "Dareu EK75 Pro",
+    0x0211: "Dareu Flex 87",
 }
 
 
@@ -110,9 +112,9 @@ class DareuHsProvider(BatteryHidProvider):
             sizes = info.get("feature_report_sizes")
             if (info.get("feature_report_length") == REPORT_LEN
                     and isinstance(sizes, dict)
-                    and sizes.get(str(report_id)) == REPORT_LEN
-                    and set(sizes.values()) == {REPORT_LEN}
-                    and (report_id != 0 or set(sizes) == {"0"})):
+                    and set(sizes) == {str(report_id)}
+                    and type(sizes.get(str(report_id))) is int
+                    and sizes[str(report_id)] == REPORT_LEN):
                 proven.append(info)
         if len(proven) != 1 or not proven[0].get("path"):
             suffix = report_proof_summary(candidates[0], "feature", include_declared=True) if len(candidates) == 1 else ""

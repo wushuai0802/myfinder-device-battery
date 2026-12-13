@@ -416,6 +416,7 @@ class RapooTests(unittest.TestCase):
                              0x1B01, 0x1B02, 0x1B03, 0x1B04, 0x1B05, 0x1B06, 0x1B07, 0x1B08,
                              0x1B09, 0x1B0A, 0x1B0B, 0x1B0C, 0x1B0D, 0x1B0E, 0x1B0F, 0x1B10,
                              0x1B11, 0x1B12, 0x1B13, 0x1B14, 0x1B15,
+                             0x1924, 0x4824,
                          )})
         reader, = [e for e in load_catalog()["readers"] if e["provider"] == "rapoo"]
         self.assertEqual(reader["verificationLevel"], "C")

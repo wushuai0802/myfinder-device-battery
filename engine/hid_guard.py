@@ -65,6 +65,7 @@ PASSIVE_READ_ONLY_PROVIDERS: FrozenSet[str] = frozenset({
     "phone_link",
     "lingbao",
     "veekos_shine60",
+    "ikbc_1a81",
 })
 
 SYSTEM_NON_HID_PROVIDERS = frozenset({
@@ -523,6 +524,90 @@ def _flydigi_write_validator(frame: bytes) -> Optional[str]:
     return None
 
 
+_AKKO_YZW_FORBID_WRITE = _forbid_output_write("Akko YZW 2.4G")
+_AKKO_YZW_ALLOWED_FEATURES: FrozenSet[bytes] = frozenset({
+    bytes((0x00, 0xFD)) + bytes(63),
+    bytes((0x00, 0xFB)) + bytes(63),
+})
+
+
+def _akko_yzw_feature_validator(frame: bytes) -> Optional[str]:
+    if frame not in _AKKO_YZW_ALLOWED_FEATURES:
+        return "Akko YZW 2.4G non-readonly feature command forbidden (allowlist: 65B 00 FD|FB 00...)"
+    return None
+
+
+_BIGBIGWON_ALLOWED_WRITES: FrozenSet[bytes] = frozenset({
+    bytes((0xA5, 0x04, 0x04, 0xAD)) + bytes(60),
+    bytes((0x00, 0xA5, 0x04, 0x04, 0xAD)) + bytes(60),
+    bytes((0xA5, 0x04, 0xE2, 0x8B)) + bytes(60),
+    bytes((0x00, 0xA5, 0x04, 0xE2, 0x8B)) + bytes(60),
+})
+_BIGBIGWON_FORBID_FEATURE = _forbid_feature_write("BIGBIG WON / MOJHON")
+
+
+def _bigbigwon_write_validator(frame: bytes) -> Optional[str]:
+    if frame not in _BIGBIGWON_ALLOWED_WRITES:
+        return "BIGBIG WON / MOJHON non-readonly command forbidden (allowlist: 64/65B A5 04 04|E2)"
+    return None
+
+
+_LEADJOY_ZHIWAN_FORBID_FEATURE = _forbid_feature_write("LeadJoy zhiwan")
+_LEADJOY_ZHIWAN_BATTERY_FRAME: bytes = bytes((0x00, 0xA5, 0x08, 0xCC, 0x81, 0xA1, 0x63, 0x0E, 0x0C)) + bytes(56)
+
+
+def _leadjoy_zhiwan_write_validator(frame: bytes) -> Optional[str]:
+    if frame != _LEADJOY_ZHIWAN_BATTERY_FRAME:
+        return "LeadJoy zhiwan non-readonly command forbidden (allowlist: 65B 00 A5 08 CC 81 A1 63 0E 0C)"
+    return None
+
+
+_MACHENIKE_ITON_FORBID_FEATURE = _forbid_feature_write("Machenike ITON")
+
+
+def _machenike_iton_write_validator(frame: bytes) -> Optional[str]:
+    if len(frame) != 64 or frame[0] != 0xA0 or frame[1] not in (0x50, 0x02) or any(frame[2:]):
+        return "Machenike ITON non-battery command forbidden (allowlist: 64B A0 50|02 00...)"
+    return None
+
+
+_SONY_INZONE_MOUSE_ALLOWED_WRITES: FrozenSet[bytes] = frozenset({
+    bytes((0x00, 0xA0, 0x03, 0x00, 0x00)) + bytes(60),
+    bytes((0x00, 0xA0, 0x04, 0x00, 0x00)) + bytes(60),
+    bytes((0x00, 0xA0, 0x09, 0x00, 0x00)) + bytes(60),
+})
+_SONY_INZONE_MOUSE_FORBID_FEATURE = _forbid_feature_write("Sony INZONE Mouse-A")
+
+
+def _sony_inzone_mouse_write_validator(frame: bytes) -> Optional[str]:
+    if frame not in _SONY_INZONE_MOUSE_ALLOWED_WRITES:
+        return "Sony INZONE Mouse-A non-readonly command forbidden (allowlist: 65B 0x03A0/0x04A0/0x09A0 GET)"
+    return None
+
+
+_VGN_SIREN_V2_BATTERY_FRAME: bytes = bytes((0x02, 0x0B, 0x01)) + bytes(62)
+_VGN_SIREN_V2_FORBID_FEATURE = _forbid_feature_write("VGN Siren V2")
+
+
+def _vgn_siren_v2_write_validator(frame: bytes) -> Optional[str]:
+    if frame != _VGN_SIREN_V2_BATTERY_FRAME:
+        return "VGN Siren V2 non-readonly output command forbidden (allowlist: 65B 02 0B 01 00...)"
+    return None
+
+
+_ZOWIE_ALLOWED_WRITES: FrozenSet[bytes] = frozenset({
+    bytes((0x08, 0xB4, 0x15)) + bytes(13),
+    bytes((0x00, 0xA5, 0x03)) + bytes(62),
+})
+_ZOWIE_FORBID_FEATURE = _forbid_feature_write("ZOWIE")
+
+
+def _zowie_write_validator(frame: bytes) -> Optional[str]:
+    if frame not in _ZOWIE_ALLOWED_WRITES:
+        return "ZOWIE non-readonly command forbidden (allowlist: 16B 08 B4 15 / 65B 00 A5 03)"
+    return None
+
+
 @dataclass(frozen=True)
 class ProviderWriteCapability:
     tier: WriteTier
@@ -551,6 +636,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
         feature_validator=_ACER_OKR239_FORBID_FEATURE),
     "ajazz_aj179_nlp": QUERY_OUTPUT,
     "ajazz_ak980": QUERY_OUTPUT,
+    "akko_yzw": replace(QUERY_FEATURE,
+        write_validator=_AKKO_YZW_FORBID_WRITE,
+        feature_validator=_akko_yzw_feature_validator),
     "am_infinity": QUERY_FEATURE,
     "am_infinity_97": QUERY_OUTPUT,
     "astro": QUERY_OUTPUT,
@@ -583,7 +671,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "barracuda": QUERY_OUTPUT,
     "barracuda_x": QUERY_OUTPUT,
     "betop": QUERY_OUTPUT,
-    "bigbigwon": QUERY_OUTPUT,
+    "bigbigwon": replace(QUERY_OUTPUT,
+        write_validator=_bigbigwon_write_validator,
+        feature_validator=_BIGBIGWON_FORBID_FEATURE),
     "bloody_r72pro": replace(QUERY_FEATURE,
         write_validator=_BLOODY_R72PRO_FORBID_WRITE,
         feature_validator=_bloody_r72pro_feature_validator),
@@ -628,6 +718,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "keychron": QUERY_BOTH,
     "lamzu": CONTROL_FEATURE,
     "langtu_m8led": QUERY_FEATURE,
+    "leadjoy_zhiwan": replace(QUERY_OUTPUT,
+        write_validator=_leadjoy_zhiwan_write_validator,
+        feature_validator=_LEADJOY_ZHIWAN_FORBID_FEATURE),
     "leobog_gm3": replace(QUERY_FEATURE,
         feature_validator=_leobog_feature_validator),
     "lofree": QUERY_OUTPUT,
@@ -637,6 +730,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
         write_validator=_logitech_f2_write_validator,
         feature_validator=_LOGITECH_F2_FORBID_FEATURE),
     "lunafury": QUERY_FEATURE,
+    "machenike_iton": replace(QUERY_OUTPUT,
+        write_validator=_machenike_iton_write_validator,
+        feature_validator=_MACHENIKE_ITON_FORBID_FEATURE),
     "machenike_l7mix": replace(QUERY_FEATURE,
         write_validator=_MACHENIKE_L7MIX_FORBID_WRITE,
         feature_validator=_machenike_l7mix_feature_validator),
@@ -662,6 +758,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "pulsar": CONTROL_OUTPUT,
     "razer": CONTROL_BOTH,
     "sony_inzone": QUERY_OUTPUT,
+    "sony_inzone_mouse": replace(QUERY_OUTPUT,
+        write_validator=_sony_inzone_mouse_write_validator,
+        feature_validator=_SONY_INZONE_MOUSE_FORBID_FEATURE),
     "steelseries": QUERY_OUTPUT,
     "steelseries_elite": QUERY_OUTPUT,
     "valkyrie": QUERY_FEATURE,
@@ -677,6 +776,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "vgn_keyboard": QUERY_OUTPUT,
     "vgn_keyboard_wired": QUERY_OUTPUT,
     "vgn_ry_ms": QUERY_FEATURE,
+    "vgn_siren_v2": replace(QUERY_OUTPUT,
+        write_validator=_vgn_siren_v2_write_validator,
+        feature_validator=_VGN_SIREN_V2_FORBID_FEATURE),
     "vgn_v4_keyboard": QUERY_OUTPUT,
     "vgn_zhou": replace(QUERY_OUTPUT,
         write_validator=_vgn_zhou_write_validator,
@@ -687,7 +789,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "wlmouse": CONTROL_BOTH,
     "xiaomi_mouse": QUERY_OUTPUT,
     "zhuaudio": QUERY_OUTPUT,
-    "zowie": QUERY_OUTPUT,
+    "zowie": replace(QUERY_OUTPUT,
+        write_validator=_zowie_write_validator,
+        feature_validator=_ZOWIE_FORBID_FEATURE),
 })
 
 

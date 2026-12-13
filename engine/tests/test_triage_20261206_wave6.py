@@ -182,7 +182,7 @@ class Wave6Tests(unittest.TestCase):
         loaded = families.load()
         x5 = loaded["aula_x5"]
         self.assertEqual(x5.kind, "mouse")
-        self.assertEqual([(d.vendor_id, d.product_id) for d in x5.devices], [(0x38A6, 0x28F9), (0x38A6, 0x28FD)])
+        self.assertEqual([(d.vendor_id, d.product_id) for d in x5.devices], [(0x38A6, 0x28F9), (0x38A6, 0x28FD), (0x38A6, 0x2F1A)])
         gate_on = bytes([0x0A, 0xD0, 0x00, 0x00, 0x01]) + bytes(59)
         bat = bytearray(64)
         bat[0:4] = bytes([0x0A, 0x81, 0x00, 0x00])

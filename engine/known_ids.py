@@ -81,8 +81,8 @@ TABLES = {
     "aula_mouse": ("PIDS",), "aula_keyboard": ("PIDS",), "aula_f87v2c": ("PIDS",),
     "lingbao": ("PIDS",),
     "vgn_beiying": ("PIDS",),
-    "vgn_v4_keyboard": ("PIDS", "ATK_PIDS"),
-    "rapoo": ("PIDS",),
+    "vgn_v4_keyboard": ("PIDS", "ATK_PIDS", "GRAVASTAR_PIDS"),
+    "rapoo": ("PIDS", "KEYBOARD_PIDS"),
     "rapoo_mt560": ("PIDS",),
     "rapoo_vt9": ("PIDS",),
     "fa6x_passive": ("PIDS",),
@@ -103,7 +103,7 @@ TABLES = {
     "vgn_zhou": ("PIDS",),
     "incott": ("PIDS",),
     "aula_sc580se": ("PIDS",),
-    "bigbigwon": ("PIDS",),
+    "bigbigwon": ("IDENTITIES",),
     "gamesir": ("PIDS",),
     "zowie": ("PIDS",),
     "hyperx_flight2": ("PIDS",),
@@ -116,6 +116,12 @@ TABLES = {
     "razer_kraken_v3pro": ("PIDS",),
     "vgn_f1_compx": ("PIDS",),
     "betop_t9": ("PIDS",),
+    "machenike_iton": ("PIDS",),
+    "vgn_siren_v2": ("PIDS",),
+    "sony_inzone_mouse": ("PIDS",),
+    "akko_yzw": ("PIDS",),
+    "ikbc_1a81": ("PIDS",),
+    "leadjoy_zhiwan": ("PIDS",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2"}
 # Receiver IDs shared by unrelated device models.
@@ -256,12 +262,16 @@ def build_index(root=None, *, engine_root=None):
             for table in TABLES.get(module, ()):
                 if module == "pulsar" and table == "NANO_PIDS" and table not in source.values:
                     continue  # Older external snapshots predate the BITMOUSE reader.
-                if module == "vgn_v4_keyboard" and table == "ATK_PIDS" and table not in source.values:
-                    continue  # Older external snapshots predate 20B ATK BYKB entries.
+                if module == "vgn_v4_keyboard" and table in ("ATK_PIDS", "GRAVASTAR_PIDS") and table not in source.values:
+                    continue  # Older external snapshots predate 20B ATK BYKB / GravaStar entries.
+                if module == "rapoo" and table == "KEYBOARD_PIDS" and table not in source.values:
+                    continue  # Older external snapshots predate Rapoo keyboard entries.
                 if module == "lamzu" and table == "IDENTITIES" and table not in source.values:
                     table = "PIDS"  # Older snapshots only define LAMZU_VID + PIDS.
+                if module == "bigbigwon" and table == "IDENTITIES" and table not in source.values:
+                    table = "PIDS"  # Older snapshots only define VID + PIDS.
                 # Each table has an explicit VID relation, not a cross product.
-                if module in ("astro", "lamzu", "mchose_headset", "mchose_by_keyboard", "vgn_beiying", "vgn_v4_keyboard", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se", "logitech_f2", "edifier_audio", "atk_axe_gamepad"):
+                if module in ("astro", "lamzu", "mchose_headset", "mchose_by_keyboard", "vgn_beiying", "vgn_v4_keyboard", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se", "logitech_f2", "edifier_audio", "atk_axe_gamepad", "misiom_scorpio", "bigbigwon"):
                     for key, value in source.table(table):
                         identity = source.literal(key)
                         # Older snapshots used one VID and integer PID keys.
@@ -302,7 +312,9 @@ def build_index(root=None, *, engine_root=None):
                     if module == "lamzu":
                         name = source.get("NAME")  # PIDS values describe transport.
                     elif module == "dareu_hs":
-                        kind = "keyboard" if pid == 0x0037 else "mouse"
+                        kind = "keyboard" if pid in (0x0037, 0x0042, 0x0046, 0x0211) else "mouse"
+                    elif module == "rapoo":
+                        kind = "keyboard" if table == "KEYBOARD_PIDS" else "mouse"
                     elif module == "acer_okr239":
                         kind = "keyboard" if pid == 0x3351 else "mouse"
                     elif module == "steelseries":

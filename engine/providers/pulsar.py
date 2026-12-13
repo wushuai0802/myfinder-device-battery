@@ -164,7 +164,11 @@ MPANDA_STRICT_IDS = frozenset((
     (0x3554, 0xF5A2),  # #1451 user hardware capture (100% / 4163mV, CompX 0x55 checksum); strict Report 08/17B
     (0x3554, 0xF5AC),  # #2464 MpandaMouse Ultra 4K (MI_01 FF02:0002 i/o:08=17B); strict Report 08/17B; C / 待实机验证
 ))
+VGN_F1_WIRED_STRICT_IDS = frozenset((
+    (0x3554, 0xF502),  # #2030 & VGN HUB vgn-f1-pm wired VGN F1 Pro (MI_01 FF02:0002 i/o:08=17B); strict Report 08/17B
+))
 AKKO_STRICT_IDS = frozenset((
+    (0x3554, 0xFB29),  # #1645 & Akko Control HUB wired Pulse01 (MI_01 FF02:0002 i/o:08=17B); strict Report 08/17B
     (0x3554, 0xFB2A),  # #1419 user hardware verified (Akko Pulse01 8K Receiver, 50% vs official 47%); strict Report 08/17B
 ))
 HECATE_STRICT_IDS = frozenset((
@@ -175,12 +179,18 @@ IROK_STRICT_IDS = frozenset((
     (0x3554, 0xF5E1),  # #2093 IROK HE3 (Compx MI_01 FF02:0002 i/o:08=17B); strict Report 08/17B
 ))
 STRICT_REPORT8_PREFIXES = {
-    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in (VGN_Y2_STRICT_IDS | THUNDEROBOT_STRICT_IDS | AULA_STRICT_IDS | MPANDA_STRICT_IDS | AKKO_STRICT_IDS | HECATE_STRICT_IDS | IROK_STRICT_IDS)},
+    **{pair: f"pulsar:{pair[0]:04x}{pair[1]:04x}:" for pair in (VGN_Y2_STRICT_IDS | VGN_F1_WIRED_STRICT_IDS | THUNDEROBOT_STRICT_IDS | AULA_STRICT_IDS | MPANDA_STRICT_IDS | AKKO_STRICT_IDS | HECATE_STRICT_IDS | IROK_STRICT_IDS)},
     FB3E_ID: FB3E_KEY_PREFIX,
     FB49_ID: FB49_KEY_PREFIX,
     FB50_ID: FB50_KEY_PREFIX,
     F3_MASTERGT_ID: F3_MASTERGT_KEY_PREFIX,
 }
+GRAVASTAR_DPI_BATTERY_IDS = frozenset((
+    (0x3554, 0xF54B),  # #1933 + OpenMouse + GravaStar Control HUB 2.4G receiver; FF02:0002-only + DPI preserved
+))
+_CHARGING_UNKNOWN_KEYS = frozenset((
+    "pulsar:3554f54b",
+))
 _GENERIC_RECEIVER_NAMES = frozenset((
     "vgn usb receiver", "2.4g wireless receiver", "2.4g wireless 8k receiver", "wireless receiver",
 ))
@@ -270,13 +280,16 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xFB56: "VGN Dragonfly F2 Master+",  # 待实机验证; batch3 V2/V3
         0xF58E: "VXE R1 SE 1K 接收器",  # 待实机验证; OpenMouse ATK CompX PID
         0xF505: "VGN Dragonfly 4K Receiver",  # maintainer's VGN F1 Pro, 2026-11-05
+        0xF502: "VGN F1 Pro",  # #2030 + VGN HUB vgn-f1-pm wired; strict FF02/report-8 17B; C / 待实机验证
         0xF503: "VGN F1 Moba F503",  # #592 user capture; C / 待实机验证
         0xF506: "VGN F1 MOBA",  # #644; official VGN HUB FF02/report-8 route
+        0xF54B: "GravaStar Mercury 2.4G 接收器",  # #1933 + OpenMouse + GravaStar Control HUB; FF02/report-8 17B + DPI; C / 待实机验证
         0xF54F: "Thunderobot ML6PRO",  # #1234 / #607; strict FF02/report-8 17B candidate; C / 待实机验证
         0xF5A2: "玄熊猫 P1",  # #1451 user capture (100%/4163mV); strict FF02/report-8 17B; C / 用户实机验证
         0xF5AC: "玄熊猫 Ultra 4K",  # #2464 MpandaMouse Ultra 4K (MI_01 FF02:0002 i/o:08=17B); strict FF02/report-8 17B; C / 待实机验证
         0xF5D5: "AULA V3 SE",  # #165/#486/#503 & user capture (75%->70%/3981mV); strict FF02/report-8 17B; C / 用户实机验证
         0xF5E1: "IROK HE3",  # #2093 Compx MI_01 FF02:0002 i/o:08=17B; strict FF02/report-8 17B; C / 待实机验证
+        0xFB29: "Akko Pulse01 (wired)",  # #1645 + Akko Control HUB wired; strict FF02/report-8 17B; C / 待实机验证
         0xFB2A: "Akko Pulse01 8K Receiver",  # #1419 user hardware verified (50% vs official 47%); strict FF02/report-8 17B; C / 用户实机验证
         0xFB3E: "VGN 2.4G 接收器 (FB3E)",  # Shared by multiple mouse models, #733 / #802.
         0xFB49: "VGN DragonFly F2 Ultra+",  # #1217; official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
@@ -1082,6 +1095,36 @@ def parse_fb50_power(raw):
     return parsed
 
 
+def parse_gravastar_power(raw):
+    """GravaStar 2.4G report-8 power reply (17B, never echo; charging unknown)."""
+    if (not isinstance(raw, (list, tuple, bytes, bytearray)) or len(raw) != PAYLOAD_LEN
+            or any(type(v) is not int or not 0 <= v <= 255 for v in raw)
+            or list(raw) == make_request()):
+        return None
+    parsed = parse_link8k_power(raw)
+    return (parsed[0], False) if parsed is not None else None
+
+
+def _pick_gravastar_control(infos):
+    """Select the single FF02:0002 collection for cataloged GravaStar DPI+battery IDs."""
+    controls = [d for d in infos if (d.get("usage_page"), d.get("usage")) == CONTROL_USAGE]
+    if len(controls) != 1 or not controls[0].get("path"):
+        return None
+    info = controls[0]
+    in_sizes = info.get("input_report_sizes")
+    out_sizes = info.get("output_report_sizes")
+    if in_sizes is not None or out_sizes is not None:
+        if (in_sizes != {"8": PAYLOAD_LEN} or out_sizes != {"8": PAYLOAD_LEN}
+                or info.get("input_report_length") not in (None, PAYLOAD_LEN)
+                or info.get("output_report_length") not in (None, PAYLOAD_LEN)):
+            return None
+        return info
+    if (info.get("input_report_length") not in (None, PAYLOAD_LEN)
+            or info.get("output_report_length") not in (None, PAYLOAD_LEN)):
+        return None
+    return info if output_length(info["path"]) in (None, PAYLOAD_LEN) else None
+
+
 def voltage_mv(r) -> Optional[int]:
     if not r or len(r) < VOLTAGE_SLICE[1]:
         return None
@@ -1177,7 +1220,7 @@ class PulsarProvider(Provider):
         return infos[0] if infos else None
 
     def _query(self, path: bytes, parse_reply=parse_power) -> Optional[List[int]]:
-        strict_query = parse_reply in (parse_fb3e_power, parse_fb49_power)
+        strict_query = parse_reply in (parse_fb3e_power, parse_fb49_power, parse_gravastar_power)
         dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
@@ -1284,7 +1327,7 @@ class PulsarProvider(Provider):
                                 and product_name.casefold() not in _GENERIC_RECEIVER_NAMES
                                 else pids[pid])
                         parse_reply = parse_fb50_power
-                    elif (vid, pid) in VGN_Y2_STRICT_IDS or (vid, pid) in THUNDEROBOT_STRICT_IDS or (vid, pid) in AULA_STRICT_IDS or (vid, pid) in MPANDA_STRICT_IDS:
+                    elif (vid, pid) in (VGN_Y2_STRICT_IDS | VGN_F1_WIRED_STRICT_IDS | THUNDEROBOT_STRICT_IDS | AULA_STRICT_IDS | MPANDA_STRICT_IDS):
                         product_name = str(d.get("product_string") or "").strip()
                         if (vid, pid) == FB49_ID and product_name:
                             name = product_name
@@ -1292,6 +1335,9 @@ class PulsarProvider(Provider):
                             name = product_name
                         else:
                             name = pids[pid]
+                        parse_reply = parse_fb49_power
+                    elif (vid, pid) == (0x3554, 0xFB29):
+                        name = pids[pid]
                         parse_reply = parse_fb49_power
                     else:
                         name = pids[pid]
@@ -1320,6 +1366,14 @@ class PulsarProvider(Provider):
                                 if (vid, pid) == (0x3554, 0xF505) else "待实机验证")
                     self._diag.append(f"  {pids[pid]} {vid:04x}:{pid:04x}: {evidence}; "
                                       "requires FF02:0002 / output=17")
+                elif (vid, pid) in GRAVASTAR_DPI_BATTERY_IDS:
+                    d = _pick_gravastar_control(mine)
+                    if d is not None:
+                        present.add(key)
+                    name = pids[pid]
+                    parse_reply = parse_gravastar_power
+                    self._diag.append(f"  {pids[pid]} {vid:04x}:{pid:04x}: 待实机验证; "
+                                      "requires FF02:0002 / report-8 17B")
                 elif pid in pids:
                     present.add(key)
                     d = self._pick(mine)
@@ -1340,7 +1394,11 @@ class PulsarProvider(Provider):
                         self._note_reader("output=17 unproven; nothing sent" if has_control
                                           else "FF02:0002 missing; nothing sent")
                     continue
-                out_length = d["output_report_length"] if link8k or strict_r8 else output_length(d["path"])
+                out_length = (d["output_report_length"] if link8k or strict_r8
+                              else (d.get("output_report_length")
+                                    if (vid, pid) in GRAVASTAR_DPI_BATTERY_IDS
+                                    and d.get("output_report_sizes") == {"8": PAYLOAD_LEN}
+                                    else output_length(d["path"])))
                 self._diag.append(f"[Pulsar] pid={vid:04x}:{pid:04x} '{name}' "
                                   f"iface={d.get('interface_number')} "
                                   f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}"
@@ -1371,7 +1429,7 @@ class PulsarProvider(Provider):
                                         kind="mouse", dpi=dpi, dpi_target=target,
                                         physical_id=d["physical_id"] if strict_r8 else "",
                                         charging_known=(True if (vid, pid) in STRICT_CHARGING_PROVEN_IDS
-                                                        else (False if strict_r8 else None)),
+                                                        else (False if strict_r8 or (vid, pid) in GRAVASTAR_DPI_BATTERY_IDS else None)),
                                         model_source="pack" if pack_model else "builtin"))
         # A mouse that stopped answering is not necessarily a mouse that went away
         # (idle it stops answering - see the docstring), so its last reading stays
@@ -1392,7 +1450,7 @@ class PulsarProvider(Provider):
                                         kind="mouse", wake_on_input=True,
                                         physical_id=key[len(matched_prefix):] if matched_prefix else "",
                                         charging_known=(True if matched_prefix in STRICT_CHARGING_PROVEN_PREFIXES
-                                                        else (False if matched_prefix else None))))
+                                                        else (False if matched_prefix or key in _CHARGING_UNKNOWN_KEYS else None))))
             else:
                 del self._last[key]
         return out

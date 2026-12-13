@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "id": "inphic_hs6219",
+  "name": "OnMicro HS6219 / BYKC6239 2.4G Wireless Mouse (32C2:0027)",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "BruceZhang1993/open-inphic-driver; s0ng1v/Octans (facts only); BatteryHub #1141",
+    "url": "https://github.com/BruceZhang1993/open-inphic-driver/blob/834ee5f55630b14307abec76ed13e5c76ec805b0/open_inphic/hid.py",
+    "revision": "834ee5f55630b14307abec76ed13e5c76ec805b0",
+    "license": "MIT (open-inphic-driver); protocol facts corroborated by GPL-3.0 s0ng1v/Octans@498c9ba7 (facts only) and ferloom/Wireless-Device-Battery-Monitor#1141; independently restated, no third-party code copied",
+    "origin": "open-inphic-driver@834ee5f5 (INPHIC YU_SetupV2.2.11 disassembly + Linux hidraw check on 32C2:0027); Octans@498c9ba7 (#144 Fenglingdu A7S 80%); BatteryHub #1141 (A9 Explorer V2 captures); MyFinder #1396/#2139/#2274/#2800/#900.",
+    "evidence": "32C2:0027 MI_02 Col03 FF0F:0001 Report 0x0E (16B out / 32B in, no Feature): read-only query 0E 20 (padded to 16B) returns 32B 0E 20 .. byte[8]&0x7F percent (1..100), byte[8]&0x80 charging, byte[9]&0x80 online (0=offline/asleep; 00 80 transient rejected). Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {
+      "vendorId": "32C2",
+      "productId": "0027",
+      "name": "2.4G 无线鼠标（HS6219）"
+    }
+  ],
+  "interface": 2,
+  "collections": [
+    {
+      "usagePage": "FF0F",
+      "usage": "0001"
+    }
+  ],
+  "reports": {
+    "input": {
+      "id": "0E",
+      "length": 32
+    },
+    "output": {
+      "id": "0E",
+      "length": 16
+    }
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "status-0e20",
+      "transport": "output",
+      "request": "0E 20 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+      "timeoutMs": 500,
+      "maxReads": 8,
+      "reply": {
+        "length": 32,
+        "match": [
+          {"at": 0, "eq": "0E"},
+          {"at": 1, "eq": "20"}
+        ],
+        "asleep": [
+          {"at": 9, "mask": "80", "eq": "00"}
+        ],
+        "percent": {"at": 8, "mask": "7F", "min": 1, "max": 100},
+        "charging": {"at": 8, "mask": "80", "eq": "80"}
+      }
+    }
+  ]
+}

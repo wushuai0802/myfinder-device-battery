@@ -1,0 +1,57 @@
+{
+  "schema": 1,
+  "id": "cherry_mx2s_ff1c",
+  "name": "CHERRY MX 2.0S Wireless (FF1C:0092)",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "source": {
+    "project": "zcmk123/cherry-battery-state; 1gcat/BatteryTool",
+    "url": "https://github.com/zcmk123/cherry-battery-state/blob/af82d4d98cbad872a586302ba44e6a6b75ba65f4/cherry_battery.py",
+    "revision": "af82d4d98cbad872a586302ba44e6a6b75ba65f4",
+    "license": "MIT (cherry-battery-state README declaration; protocol facts cross-checked with GPL-3.0 1gcat/BatteryTool@cd7dc1ad); independently restated protocol facts, no third-party code copied",
+    "origin": "zcmk123/cherry-battery-state@af82d4d9 (Frida hook of CHERRY Utility on 046A:01AC) & 1gcat/BatteryTool@cd7dc1ad (BatteryProtocol.cs IsSupportedCherryChannel 0x01AC/0x00EA col04).",
+    "evidence": "046A:01AC FF1C:0092 (Col04) numbered 64B Output/Input Report 04: read-only 04 20 00 1A 06 (padded to 64B) -> reply 04 20 .. 1A .. .. .. 00 <percent 1..100, 0=asleep> <charging 0/1>. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {"vendorId": "046A", "productId": "01AC", "name": "CHERRY MX 2.0S Wireless"}
+  ],
+  "collections": [{"usagePage": "FF1C", "usage": "0092"}],
+  "reports": {
+    "input": {"id": "04", "length": 64},
+    "output": {"id": "04", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "cherry-mx2s-1a",
+      "transport": "output",
+      "request": "04 20 00 1A 06",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "04"},
+          {"at": 1, "eq": "20"},
+          {"at": 3, "eq": "1A"},
+          {"at": 7, "eq": "00"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 9, "eq": "00"}],
+            "percent": {"at": 8, "min": 1, "max": 100},
+            "charging": {"at": 9, "eq": "01"}
+          },
+          {
+            "when": [{"at": 9, "eq": "01"}],
+            "percent": {"at": 8, "min": 1, "max": 100},
+            "chargingAlways": true
+          }
+        ]
+      }
+    }
+  ]
+}

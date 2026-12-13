@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "id": "bytech_916_wired",
+  "name": "银雕 YD-Y95 / Bytech 916 有线键盘",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "MoFeng2223/BrimDeck (Bytech916.OneKHub); GravaStar 1khub",
+    "url": "https://github.com/MoFeng2223/BrimDeck/blob/572e678ef1bc8cf2d09cb9e0f9984807c590bd14/src/BrimDeck.Core/Brands/Bytech916.cs",
+    "revision": "572e678ef1bc8cf2d09cb9e0f9984807c590bd14",
+    "license": "Apache-2.0 (BrimDeck); independently restated protocol facts, no third-party code copied",
+    "origin": "BrimDeck@572e678 (Bytech916.OneKHub 258A:019D, 258A:024E PR #327 capture 09 87 00 00 01 00 02 00 64 11); MyFinder #2669 live descriptor.",
+    "evidence": "258A:019D (#2669 YD-Y95) MI_01 Col07 FF02:0002 with Input 0x09 (8B) and Feature 0x09 (520B): read-only SET_FEATURE 09 87 00 00 01 00 02 + zeros (520B), 25ms wait, GET_FEATURE(0x09, 520). Reply len>=10 matching 09 87 00 00 01 00 02: byte[8] percent 1..100 (00 asleep; echo/out-of-range rejected). Charging omitted pending #2669 live comparison. Grade C."
+  },
+  "devices": [
+    {
+      "vendorId": "258A",
+      "productId": "019D",
+      "name": "银雕 YD-Y95"
+    }
+  ],
+  "interface": 1,
+  "collections": [
+    {
+      "usagePage": "FF02",
+      "usage": "0002"
+    }
+  ],
+  "reports": {
+    "input": {
+      "id": "09",
+      "length": 8
+    },
+    "feature": {
+      "id": "09",
+      "length": 520
+    }
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-feature",
+      "transport": "feature",
+      "request": "09 87 00 00 01 00 02",
+      "waitMs": 25,
+      "maxReads": 3,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "09"},
+          {"at": 1, "eq": "87"},
+          {"at": 2, "eq": "00"},
+          {"at": 3, "eq": "00"},
+          {"at": 4, "eq": "01"},
+          {"at": 5, "eq": "00"},
+          {"at": 6, "eq": "02"}
+        ],
+        "spans": [
+          {"at": 9, "count": 1, "min": "00", "max": "FF"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "percent": {"at": 8, "min": 1, "max": 100}
+      }
+    }
+  ]
+}

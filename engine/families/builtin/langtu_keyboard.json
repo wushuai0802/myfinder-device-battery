@@ -6,17 +6,18 @@
   "verificationLevel": "C",
   "preferProductName": true,
   "source": {
-    "project": "User hardware captures (2026-12-03 LANGTU T98/T75; 2026-12-04/05 AOC GKM100 #1678)",
-    "url": "https://github.com/wushuai0802/myfinder-device-battery/issues/1678",
-    "revision": "2026-12-05-user-capture",
+    "project": "User hardware captures (2026-12-03 LANGTU T98/T75; 2026-12-04/05 AOC GKM100 #1678; #2073 LANGTU T75 wired)",
+    "url": "https://github.com/wushuai0802/myfinder-device-battery/issues/2073",
+    "revision": "2026-12-06-user-capture",
     "license": "Independently restated protocol facts from maintainer-reviewed user hardware captures, no third-party code copied",
-    "origin": "2026-12-03 real-hardware capture on LANGTU T98/T75 (1A2C:8FFF, 83% verified, at4=0x0E) and 2026-12-04/05 real-hardware capture on AOC GKM100 (1A2C:8FFF Shinetek Technology, #1678, 100→99→98% monotonic drop verified, at4=0xFD); MyFinder user diagnostics #159/#192/#206/#296/#487/#1344/#1460/#1579/#1678 confirming unique FF02:0002 collection on 1A2C:8FFF.",
-    "evidence": "1A2C:8FFF FF02:0002 unnumbered 65B in/out (64B payload after hidapi strips report ID 00): read-only query 00 AA 55 CC 33 0E returns AA 55 CC 33 <0E|FD> <percent@5> (1..100, 00 asleep). Charging semantics at byte 6 unconfirmed -> charging omitted. Grade C pending broader MyFinder user validation."
+    "origin": "2026-12-03 real-hardware capture on LANGTU T98/T75 (1A2C:8FFF, 83% verified, at4=0x0E) and 2026-12-04/05 real-hardware capture on AOC GKM100 (1A2C:8FFF Shinetek Technology, #1678, 100→99→98% monotonic drop verified, at4=0xFD); #2073 real-hardware capture on LANGTU T75 wired (1A2C:A071) confirming identical FF02:0002 65B AA 55 CC 33 0E protocol (byte[6]=0x01 2.4G / 0x03 USB wired, not charging); MyFinder diagnostics #159/#192/#206/#296/#487/#1344/#1460/#1579/#1678/#2073.",
+    "evidence": "1A2C:8FFF/A034/A036/A071 FF02:0002 unnumbered 65B in/out (64B payload after hidapi strips report ID 00): read-only query 00 AA 55 CC 33 0E returns AA 55 CC 33 <0E|FD> <percent@5> (1..100, 00 asleep). Byte 6 reports link mode (01=2.4G, 03=USB wired in #2073), not charging -> charging omitted. Grade C pending broader MyFinder user validation."
   },
   "devices": [
     {"vendorId": "1A2C", "productId": "8FFF", "name": "2.4G 无线键盘（1A2C:8FFF）"},
     {"vendorId": "1A2C", "productId": "A034", "name": "Attack Shark X98"},
-    {"vendorId": "1A2C", "productId": "A036", "name": "AJAZZ AK820 Max Plus"}
+    {"vendorId": "1A2C", "productId": "A036", "name": "AJAZZ AK820 Max Plus"},
+    {"vendorId": "1A2C", "productId": "A071", "name": "LANGTU T75 (Wired)"}
   ],
   "collections": [{"usagePage": "FF02", "usage": "0002"}],
   "reports": {

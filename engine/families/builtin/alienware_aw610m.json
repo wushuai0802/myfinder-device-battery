@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "id": "alienware_aw610m",
+  "name": "Alienware AW610M",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "Wireless-Device-Battery-Monitor",
+    "url": "https://github.com/ferloom/Wireless-Device-Battery-Monitor/blob/63125a93b0ac75d86aec8aa9a1a9c984d0817744/src/drivers/aw610m.rs",
+    "revision": "63125a93b0ac75d86aec8aa9a1a9c984d0817744",
+    "license": "GPL-3.0 (Wireless-Device-Battery-Monitor); independently restated protocol facts, no third-party code copied",
+    "origin": "ferloom/Wireless-Device-Battery-Monitor#1069 & commit 63125a93 (zhanghaotian98 hardware captures vs AWCC on 0461:4EC0 / 0461:4E9D); MyFinder #2737 & #2271 live descriptors (0461:4EC0 & 0461:4E9D MI_02 FF00:0001 i:00=65 / o:00=65).",
+    "evidence": "0461:4EC0 (2.4G) & 0461:4E9D (USB) MI_02 FF00:0001 unnumbered 65B in/out (64B payload): read-only output 00 C0 0A 00 ... (65B); reply C0 0A 04 .. byte[6]<=1 charging (1=charging, 0=discharging), byte[10]=percent (1..100); C0 0A 03 ignored until reply within 800ms. Grade C pending MyFinder validation."
+  },
+  "devices": [
+    {
+      "vendorId": "0461",
+      "productId": "4EC0",
+      "name": "Alienware AW610M (2.4G)"
+    },
+    {
+      "vendorId": "0461",
+      "productId": "4E9D",
+      "name": "Alienware AW610M (USB)"
+    }
+  ],
+  "interface": 2,
+  "collections": [
+    {
+      "usagePage": "FF00",
+      "usage": "0001"
+    }
+  ],
+  "reports": {
+    "input": {
+      "id": "00",
+      "length": 65
+    },
+    "output": {
+      "id": "00",
+      "length": 65
+    }
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "aw610m-battery-query",
+      "transport": "output",
+      "request": "00 C0 0A 00",
+      "timeoutMs": 800,
+      "maxReads": 12,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "C0"},
+          {"at": 1, "eq": "0A"},
+          {"at": 2, "eq": "04"},
+          {"at": 6, "mask": "FE", "eq": "00"}
+        ],
+        "percent": {"at": 10, "min": 1, "max": 100},
+        "charging": {"at": 6, "eq": "01"}
+      }
+    }
+  ]
+}

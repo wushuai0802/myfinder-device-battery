@@ -640,7 +640,7 @@ def discover(paths, excluded=(), *, full=False):
             continue
         info, caps_complete, attrs, caps, handle, data = payload
         try:
-            if caps_complete and (attrs.vendor, attrs.product) == (0x1532, 0x00AB):
+            if caps_complete and attrs.vendor == 0x1532 and attrs.product in (0x00AB, 0x00E2, 0x00E3):
                 info["feature_report_length"] = caps.feature
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
                     == (0x3837, 0x100C, 0xFF01, 0x0001)
@@ -681,6 +681,15 @@ def discover(paths, excluded=(), *, full=False):
                     caps_complete = reports_proven(info)
             if caps_complete and attrs.vendor == 0x054C and caps.page == 0xFF04:
                 from providers.sony_inzone import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
+            if (caps_complete and attrs.vendor == 0x054C
+                    and attrs.product in (0x0FAE, 0x0FAF)
+                    and caps.page in (0xFF00, 0xFF90)):
+                from providers.sony_inzone_mouse import matches_collection, reports_proven
                 if matches_collection(info):
                     from battery_hid import battery_caps
                     info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
@@ -771,7 +780,7 @@ def discover(paths, excluded=(), *, full=False):
                     _descriptor_fallback(info, caps, ("input", "output"))
                     caps_complete = all(info.get(k) is not None
                                         for k in ("input_report_sizes", "output_report_sizes"))
-            if caps_complete and attrs.vendor in (0x391D, 0x373B) and (caps.page, caps.usage) == (0xFF60, 0x0061):
+            if caps_complete and attrs.vendor in (0x391D, 0x373B, 0x372E) and (caps.page, caps.usage) == (0xFF60, 0x0061):
                 from providers.vgn_v4_keyboard import matches_collection, reports_proven
                 if matches_collection(info):
                     from battery_hid import battery_caps
@@ -793,6 +802,13 @@ def discover(paths, excluded=(), *, full=False):
                                     for key in ("input_report_ids", "output_report_ids"))
             if caps_complete and attrs.vendor == 0x373B and (caps.page, caps.usage) == (0xFFA0, 0x0002):
                 from providers.atk_hechi import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
+            if caps_complete and attrs.vendor == 0x369B and (caps.page, caps.usage) == (0xFFA0, 0x0002):
+                from providers.machenike_iton import matches_collection, reports_proven
                 if matches_collection(info):
                     from battery_hid import battery_caps
                     info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
@@ -994,6 +1010,9 @@ def discover(paths, excluded=(), *, full=False):
                     (0x3554, 0xF5D5, 0xFF02, 0x0002),
                     (0x3554, 0xF5E1, 0xFF02, 0x0002),
                     (0x3554, 0xFB2A, 0xFF02, 0x0002),
+                    (0x3554, 0xF502, 0xFF02, 0x0002),
+                    (0x3554, 0xF54B, 0xFF02, 0x0002),
+                    (0x3554, 0xFB29, 0xFF02, 0x0002),
                     (0x35BB, 0xD3FB, 0xFF02, 0x0002),
                     (0x35BB, 0xD017, 0xFF02, 0x0002),
                     (0x391D, 0x1005, 0xFF02, 0x0002),
@@ -1043,6 +1062,9 @@ def discover(paths, excluded=(), *, full=False):
                         (0x3554, 0xF5D5),
                         (0x3554, 0xF5E1),
                         (0x3554, 0xFB2A),
+                        (0x3554, 0xF502),
+                        (0x3554, 0xF54B),
+                        (0x3554, 0xFB29),
                         (0x35BB, 0xD3FB),
                         (0x35BB, 0xD017),
                         (0x391D, 0x1005), (0x391D, 0x102D), (0x391D, 0x1039), (0x391D, 0x1A03), (0x391D, 0x1A05), (0x391D, 0x1A1A),
@@ -1105,6 +1127,7 @@ def discover(paths, excluded=(), *, full=False):
             # Fixed-usage arrays are enabled only for VGN HUB's exact beiying
             # receiver pairs/collection, never for M HUB's FF04 BY endpoint.
             if caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                    (0x258A, 0x0150, 0xFF02, 0x0002),
                     (0x258A, 0x0233, 0xFF02, 0x0002),
                     (0x258A, 0x024F, 0xFF02, 0x0002),
                     (0x258A, 0x027F, 0xFF02, 0x0002),
@@ -1138,6 +1161,15 @@ def discover(paths, excluded=(), *, full=False):
                     (0x24AE, 0x1872, 0xFF00, 0x0002)):
                 # MT760 (1870 FF00:0002) and MT560 (1872 FF00:000E/0002) passive input only;
                 # prove exact per-report input sizes so only the unique BB collection opens.
+                from battery_hid import byte_report_sizes
+                info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
+                _descriptor_fallback(info, caps, ("input",))
+                caps_complete = bool(info["input_report_sizes"])
+            if caps_complete and attrs.vendor == 0x24AE and attrs.product in (0x1924, 0x4824) and (caps.page, caps.usage) in (
+                    (0xFF00, 0x0002),
+                    (0xFF00, 0x000E)):
+                # Rapoo V700DIY-98 Long Battery Edition (1924 wireless / 4824 wired):
+                # passive input only; prove exact per-report input sizes for 0xBD / 0x07.
                 from battery_hid import byte_report_sizes
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("input",))
@@ -1747,7 +1779,8 @@ def discover(paths, excluded=(), *, full=False):
                         (0x260D, 0x1148, 0x000C, 0x0001),
                         (0x260D, 0x0037, 0x000C, 0x0001),
                         (0x260D, 0x0042, 0x000C, 0x0001),
-                        (0x260D, 0x0046, 0x000C, 0x0001))
+                        (0x260D, 0x0046, 0x000C, 0x0001),
+                        (0x260D, 0x0211, 0x000C, 0x0001))
                     and caps.feature == 65):
                 # Dareu HS/TG dongles (A980/A980Pro 260D:1131 & A98 260D:0037, #1420):
                 # prove 65B Feature report 0x0A / 0x00 on 000C:0001.
@@ -1839,6 +1872,16 @@ def discover(paths, excluded=(), *, full=False):
                     and isinstance(info.get("input_report_sizes"), dict)
                     and 3 <= (info["input_report_sizes"].get("85") or 0) <= caps.input
                 )
+            if (caps_complete and attrs.vendor == 0x391D and attrs.product == 0x0010
+                    and (caps.page, caps.usage) == (0x008C, 0x0001)
+                    and info["interface_number"] == 3
+                    and caps.input == 13 and caps.output == 65):
+                from providers.vgn_siren_v2 import matches_collection, reports_proven
+                if matches_collection(info):
+                    from battery_hid import battery_caps
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    caps_complete = reports_proven(info)
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x093A, 0x522C, 0xFF05, 1)
                     and info.get("product_string") == "Wireless Gaming Mouse" and info.get("manufacturer_string") == "PIXART"
                     and info.get("interface_number") == 2 and caps.input == caps.output == 33 and caps.feature in (0, 9)):
@@ -1891,9 +1934,12 @@ def discover(paths, excluded=(), *, full=False):
                 _descriptor_fallback(info, caps, ("feature",))
                 caps_complete = info.get("feature_report_sizes") is not None
             if (caps_complete and info.get("input_report_sizes") is None
-                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x413D, 0x2104, 0xFF7A, 0x0001)
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) in (
+                        (0x413D, 0x2104, 0xFF7A, 0x0001),
+                        (0xE2B7, 0x122C, 0xFFAB, 0x0001))
                     and caps.input in (64, 65) and caps.output in (64, 65)):
-                # BIGBIG WON controllers (413D:2104 FF7A:0001, #1930): prove unnumbered 64/65B IN/OUT.
+                # BIGBIG WON (413D:2104 FF7A:0001, #1930) & MOJHON GALE2 (E2B7:122C FFAB:0001, #2461):
+                # prove unnumbered 64/65B IN/OUT.
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
@@ -1918,6 +1964,17 @@ def discover(paths, excluded=(), *, full=False):
                 dirs = ("output",) if caps.page == 0xFF03 else ("input",)
                 _descriptor_fallback(info, caps, dirs)
                 caps_complete = all(info.get(d + "_report_sizes") is not None for d in dirs)
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and attrs.vendor == 0x04A5 and attrs.product in (0x8005, 0x8006)
+                    and info.get("interface_number") == 1
+                    and (caps.page, caps.usage) == (0x00FF, 0x0001)
+                    and caps.input == 65 and caps.output == 65):
+                # BenQ ZOWIE EC-CW wired/receiver (04A5:8005/8006, #752/#2854): prove 65B unnumbered 00FF:0001 pair.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = (info.get("input_report_sizes") == {"0": 65}
+                                 and info.get("output_report_sizes") == {"0": 65})
             if (caps_complete and info.get("input_report_sizes") is None
                     and attrs.vendor == 0x2D99 and attrs.product in (0xE048, 0xE049)
                     and (caps.page, caps.usage) == (0xFF14, 0x0001)
@@ -1962,6 +2019,49 @@ def discover(paths, excluded=(), *, full=False):
                     info["feature_report_length"] = caps.feature
                 else:
                     caps_complete = False
+            if (caps_complete and info.get("feature_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
+                        0x25A7, 0x2420, 0x0001, 0x0006)
+                    and info.get("interface_number") == 0
+                    and caps.feature == 65):
+                # Akko / DeviceYZW 2.4G receiver (25A7:2420 MI_00 0001:0006): prove Feature 0x00 (65B).
+                from battery_hid import byte_report_sizes
+                info["feature_report_length"] = caps.feature
+                info["feature_report_sizes"] = byte_report_sizes(
+                    hid, data, caps, 2, allow_fixed_usage=True)
+                _descriptor_fallback(info, caps, ("feature",))
+                if info["feature_report_sizes"] is None:
+                    sizes = _single_id_windows_feature_proof(hid, data, caps, 0x00, 65)
+                    if sizes is not None:
+                        info["feature_report_sizes"] = sizes
+                        info["feature_report_proof"] = "caps"
+                        info.pop("report_descriptor_error", None)
+                caps_complete = info["feature_report_sizes"] == {"0": 65}
+            if (caps_complete and info.get("feature_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x1A81, 0x1202, 0xFF02, 0x0002)
+                    and info.get("interface_number") == 1
+                    and caps.input == 0 and caps.output == 0 and caps.feature == 8):
+                # Holtek/MOSART 1A81:1202 (iKBC W200/W210) MI_01 FF02:0002: prove Feature 0x06 (8B) with in/out=0.
+                from battery_hid import byte_report_sizes
+                sizes = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
+                if sizes is None:
+                    sizes = _exact_caps_maximum(hid, data, caps, 2)
+                info.update(feature_report_length=caps.feature, feature_report_sizes=sizes)
+                _descriptor_fallback(info, caps, ("feature",))
+                caps_complete = bool(
+                    isinstance(info.get("feature_report_sizes"), dict)
+                    and info["feature_report_sizes"] == {"6": 8}
+                )
+            if (caps_complete and info.get("input_report_sizes") is None
+                    and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x4131, 0x830A, 0xFF80, 0x0001)
+                    and info.get("interface_number") == 3
+                    and caps.input == 65 and caps.output == 65):
+                # LeadJoy Xeno Pro / 天剑 Pro (4131:830A MI_03 FF80:0001, #2765): prove unnumbered 65B IN/OUT.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = (info.get("input_report_sizes") == {"0": 65}
+                                 and info.get("output_report_sizes") == {"0": 65})
             if caps_complete and info.get("input_report_sizes") is None:
                 # Architecture v2: a declarative family asks for per-report
                 # proof only on its own identities and vendor-page collections.

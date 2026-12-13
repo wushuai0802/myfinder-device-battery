@@ -114,8 +114,10 @@ def parse_reply(data: List[int], cmd_class: int, cmd_id: int) -> Tuple[int, Opti
 DPI_STORAGE = 0x01
 QUICK_DPI = (400, 800, 1600, 3200)
 DPI_MIN, DPI_MAX = 50, 65535
-# KNOWN rows registered under "mouse" whose USB product is a charging dock.
-DPI_EXCLUDED = frozenset({0x00A4, 0x003F})
+# KNOWN rows registered under "mouse" whose USB product is a charging dock,
+# plus models verified in OpenRazer PR #2975 not to use classic 0x04:0x05 DPI writes.
+BASILISK_V4_PRO_PIDS = frozenset({0x00E2, 0x00E3})
+DPI_EXCLUDED = frozenset({0x00A4, 0x003F}) | BASILISK_V4_PRO_PIDS
 DPI_MICE = frozenset(d.product_id for d in builtins() if d.provider == "razer" and d.kind == "mouse"
                      and d.vendor_id == RAZER_VID) - DPI_EXCLUDED - razer_v4.PIDS
 _NON_MOUSE_WORDS = ("blackshark", "barracuda", "nari", "kraken", "headset",
@@ -367,6 +369,8 @@ class RazerProvider(Provider):
         self._dpi_result = None                       # (path, view, target) of the last good read
         self._dpi_no_table: set = set()               # (pid, path) that answered 0x04:0x86 "unsupported"
         self._dpi_no_xy: set = set()                  # (pid, path) that answered 0x04:0x85 "unsupported"
+        self._strict_reply: bool = False
+        self._last_charging_known: Optional[bool] = None
         self.configure_pack(device_pack)
 
     def configure_pack(self, device_pack):
@@ -396,6 +400,8 @@ class RazerProvider(Provider):
         self._dpi_result = None
         self._dpi_no_table = set()
         self._dpi_no_xy = set()
+        self._strict_reply = False
+        self._last_charging_known = None
 
     def failure_code(self) -> str:
         """One bounded, identity-free cause for the existing reader-health UI.
@@ -439,12 +445,20 @@ class RazerProvider(Provider):
                 self._diag.append(f"    get tid={tid:02x}: {e}")
                 self._read_errors.add("get_failed")
                 return None, None
+            if self._strict_reply and (
+                    not resp or len(resp) not in (90, 91) or (len(resp) == 91 and resp[0] != 0x00)):
+                self._diag.append(f"    short reply: {hexdump(resp)}")
+                self._read_errors.add("short_reply")
+                return None, None
             data = normalize_reply(resp)
             if data is None:
                 self._diag.append(f"    short reply: {hexdump(resp)}")
                 self._read_errors.add("short_reply")
                 return None, None
             status, value = parse_reply(data, cmd_class, cmd_id)
+            if self._strict_reply and status == STATUS_OK and value is not None:
+                if data[1] != tid or data[5] < 0x02 or not _crc_ok(data):
+                    value = None
             self._diag.append(
                 f"    tid={tid:02x} cmd={cmd_class:02x}:{cmd_id:02x} -> status={status:02x} "
                 f"tid'={data[1]:02x} raw={hexdump(data, 12)}")
@@ -525,7 +539,13 @@ class RazerProvider(Provider):
                 return status, None, None
             level = round(raw / 255 * 100)
             cst, craw = self._query(dev, tid, 0x07, 0x84)
-            charging = bool(craw) if cst == STATUS_OK and craw is not None else False
+            if self._strict_reply:
+                charging_ok = (cst == STATUS_OK and craw in (0, 1))
+                self._last_charging_known = charging_ok
+                charging = (craw == 1) if charging_ok else False
+            else:
+                self._last_charging_known = None
+                charging = bool(craw) if cst == STATUS_OK and craw is not None else False
             self._read_dpi(dev, path, tid)
             return status, level, charging
         finally:
@@ -640,6 +660,7 @@ class RazerProvider(Provider):
                           else pid in blackshark.PA_PIDS or pid in blackshark2020.PIDS or "blackshark" in name.lower())
             self._read_errors = set()
             self._dpi_result = None
+            self._last_charging_known = None
             if pack_entry:
                 # Pack metadata cannot activate PA remote mode or another TID.
                 st = self._poll_group((pid, serial), ifaces, pref_tid, profile_only=True)
@@ -680,7 +701,8 @@ class RazerProvider(Provider):
                 # sleeping one, so they keep exactly the behaviour they had before.
                 last = self._last.get(key)
                 if not is_headset and last and time.time() - last[2] < ASLEEP_KEEP:
-                    out.append(DeviceStatus(key, name, last[0], last[1], False, "razer", kind=kind))
+                    asleep_extra = {"verification_level": "C"} if pid in BASILISK_V4_PRO_PIDS else {}
+                    out.append(DeviceStatus(key, name, last[0], last[1], False, "razer", kind=kind, **asleep_extra))
                 continue
             elif self._failing.pop(key, None) is not None:
                 log.info("[Razer] %s: answering again", name)
@@ -700,7 +722,9 @@ class RazerProvider(Provider):
                 if (res is not None and not is_headset and not pack_entry
                         and any(d["path"] == res[0] for d in ifaces)):
                     dpi, dpi_target = res[1], res[2]
-                extra = {"verification_level": "C"} if pid in blackshark2020.NARI_PIDS else {}
+                extra = {"verification_level": "C"} if (pid in blackshark2020.NARI_PIDS or pid in BASILISK_V4_PRO_PIDS) else {}
+                if pid in BASILISK_V4_PRO_PIDS and self._last_charging_known is not None:
+                    extra["charging_known"] = self._last_charging_known
                 out.append(DeviceStatus(key, name, level, bool(charging), True, "razer",
                                         approx=approx, kind=kind, dpi=dpi, dpi_target=dpi_target, **extra))
         return [replace(status, model_source="pack", pack_version=self.device_pack.version,
@@ -715,17 +739,32 @@ class RazerProvider(Provider):
         self._rediscovery.pop(gkey, None)
 
     def _poll_group(self, gkey, ifaces, pref_tid, profile_only=False):
-        if gkey[0] == 0x00AB:
+        is_basilisk_v4 = gkey[0] in BASILISK_V4_PRO_PIDS
+        if is_basilisk_v4:
+            ifaces = [
+                d for d in ifaces
+                if type(d.get("feature_report_length")) is int
+                and d.get("feature_report_length") in (90, 91)
+            ]
+        elif gkey[0] == 0x00AB:
             ifaces = [d for d in ifaces if d.get("feature_report_length") in (None, 90, 91)]
-            if not ifaces:
-                self._cache.pop(gkey, None)
-                self._clear_foreign(gkey)
-                self._read_errors.add("no_eligible_feature_interface")
-                self._diag.append("no_eligible_feature_interface：没有支持电量查询的 Feature 接口")
-                return None
+        if (is_basilisk_v4 or gkey[0] == 0x00AB) and not ifaces:
+            self._cache.pop(gkey, None)
+            self._clear_foreign(gkey)
+            self._read_errors.add("no_eligible_feature_interface")
+            self._diag.append("no_eligible_feature_interface：没有支持电量查询的 Feature 接口")
+            return None
         tids = [pref_tid] if pref_tid else []
-        if not profile_only:
+        if not profile_only and not is_basilisk_v4:
             tids += [t for t in TRANSACTION_IDS if t not in tids]
+        prev_strict = self._strict_reply
+        self._strict_reply = is_basilisk_v4
+        try:
+            return self._poll_group_inner(gkey, ifaces, tids, is_basilisk_v4)
+        finally:
+            self._strict_reply = prev_strict
+
+    def _poll_group_inner(self, gkey, ifaces, tids, is_basilisk_v4=False):
         cached = self._cache.get(gkey)
         if cached and (cached.path not in {d["path"] for d in ifaces} or cached.tid not in tids):
             self._cache.pop(gkey, None)
@@ -750,14 +789,14 @@ class RazerProvider(Provider):
 
         # Probe order: vendor / main collection interfaces first, then the rest.
         # Collections Windows re-parented (interface number -1) go last.
-        want = KEYBOARD_INTERFACE.get(gkey[0], EXTRA_KEYBOARD_INTERFACE.get(gkey[0]))
+        want = KEYBOARD_INTERFACE.get(gkey[0], EXTRA_KEYBOARD_INTERFACE.get(gkey[0], 3 if is_basilisk_v4 else None))
 
         def rank(d):
             up = d.get("usage_page", 0)
             iface = d.get("interface_number", 0)
             if iface is None or iface < 0:
                 iface = 99
-            feature_first = (gkey[0] == 0x00AB or gkey[0] in EXTRA_KEYBOARD_INTERFACE) and d.get("feature_report_length") in (90, 91)
+            feature_first = (gkey[0] == 0x00AB or is_basilisk_v4 or gkey[0] in EXTRA_KEYBOARD_INTERFACE) and d.get("feature_report_length") in (90, 91)
             return (not feature_first, 0 if iface == want else 1, 0 if up in (0x0001, 0xFF00) else 1, iface)
 
         ifaces = sorted(ifaces, key=rank)

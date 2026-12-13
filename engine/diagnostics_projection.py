@@ -116,7 +116,9 @@ PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
     "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se", "lingbao", "zhuaudio", "asus_azoth", "asus_omni", "darkrim_headset", "eweadn_s9pro", "lunafury",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eweadn_x98_8k", "eightbitdo", "incott",
-    "atk_axe_gamepad", "atk_mercury", "vgn_zhou", "bloody_r72pro", "acer_okr239", "atk_nearlink", "xinput", "airpods_ble", "phone_link",
+    "atk_axe_gamepad", "atk_mercury", "vgn_zhou", "bloody_r72pro", "acer_okr239", "atk_nearlink",
+    "machenike_iton", "vgn_siren_v2", "sony_inzone_mouse", "akko_yzw", "ikbc_1a81", "leadjoy_zhiwan",
+    "xinput", "airpods_ble", "phone_link",
 })
 
 FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
@@ -125,7 +127,9 @@ FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
     "asus_azoth", "cherry_mw5500", "lunafury", "vgn_ry_ms", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eweadn_x98_8k", "eightbitdo", "incott",
-    "atk_axe_gamepad", "atk_mercury", "vgn_zhou", "keychron", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink", "xinput", "airpods_ble", "phone_link",
+    "atk_axe_gamepad", "atk_mercury", "vgn_zhou", "keychron", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink",
+    "machenike_iton", "vgn_siren_v2", "sony_inzone_mouse", "akko_yzw", "ikbc_1a81", "leadjoy_zhiwan",
+    "xinput", "airpods_ble", "phone_link",
 })
 
 _MCHOSE_HEADSET_REASONS = (

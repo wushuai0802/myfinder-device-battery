@@ -1,11 +1,14 @@
-"""VGN V98Pro V4 / TIMI keyboard battery queries via official vendor-bytech SDK protocol.
+"""VGN V98Pro V4 / TIMI & GravaStar K98 PRO keyboard battery queries via official vendor-bytech SDK protocol.
 
 Protocol derived from live VGN HUB (`hub.vgnlab.com/assets/index-t0bwHwFj.js` +
 `vendor-bytech-Chc84dq5.js`, `class Mi` -> `un` protocol + `gi`/`hi` Wireless8K
-transport, corroborated by `#530` real `391D:2A03` USBPcap & Windows HID inventory
-showing MI_03 FF60:0061 Report ID 0x09 64B Input + 64B Output):
+transport), corroborated by `#530` real `391D:2A03` USBPcap & Windows HID inventory
+showing MI_03 FF60:0061 Report ID 0x09 64B Input + 64B Output, and GravaStar K98 Pro
+WebHID (`support.gravastar.com/k98pro-app/`, `device-C2fVxG9X.js` + `index-CGDkZAwr.js`
+`ip`/`Kd`/`yp`, corroborated by `#1281` `372E:10E5` MI_02 FF60:0061 RID 0x09 64B I/O):
 - 2.4G Wireless8K receivers: 391D:2A03 (#530 V98Pro V4 8K), 391D:2A04 (#702), 391D:2A0A (TIMI)
-- Wired USB: 391D:200B, 391D:200C, 391D:201C (TIMI)
+- Wired USB: 391D:200B, 391D:200C, 391D:201C (TIMI), 372E:10E5 (#1281 GravaStar K98 PRO),
+  372E:10FE (GravaStar K98 PRO wired variant)
 
 Transport and framing:
 - Requires resolved `pnp:usb` parent, unique `FF60:0061` collection, and runtime
@@ -14,7 +17,8 @@ Transport and framing:
 - Inner read-only `getBatteryStatus` `un` command (63-byte body, plus leading `rid` = 64B):
   `[rid, 0x87, 0x00, 0x00, 0x01, 0x00, 0x00, <56 zeros>, crc]` where
   `crc = (255 - ((rid + sum(body[:62])) % 256)) & 0xFF`.
-- Wired PIDs (`200B`/`200C`/`201C`) send the 64-byte report directly (no write retries).
+- Wired PIDs (`200B`/`200C`/`201C` and `372E:10E5`/`10FE`) send the 64-byte report
+  directly (no write retries).
 - 2.4G receiver PIDs (`2A03`/`2A04`/`2A0A`) first try the same direct 64-byte
   query/reply; firmware revisions that do not answer it fall back to wrapping
   the 64-byte `[rid] + body63` inner packet (`gi.doSend`) into the `hi`
@@ -44,6 +48,7 @@ from .base import DeviceStatus, Provider
 
 VID = 0x391D
 ATK_VID = 0x373B
+GRAVASTAR_VID = 0x372E
 WIRELESS_8K_PIDS = frozenset((0x2A03, 0x2A04, 0x2A0A))
 WIRED_PIDS = frozenset((0x200B, 0x200C, 0x201C))
 PIDS = {
@@ -64,9 +69,20 @@ ATK_PIDS = {
     (0x373B, 0x124B): "ATK V75X Ultra",
     (0x373B, 0x1255): "ATK RS8 Neo",
 }
+# GravaStar K98 Pro WebHID (`support.gravastar.com/k98pro-app/`, `device-C2fVxG9X.js`
+# + `index-CGDkZAwr.js` `ip`/`Kd`/`yp`): wired PIDs 4325=0x10E5 (#1281 MI_02 FF60:0061
+# RID 0x09, 64B I/O) and 4350=0x10FE share the exact 64B direct `0x87` protocol.
+GRAVASTAR_PIDS = {
+    (0x372E, 0x10E5): "GravaStar Mercury K98 PRO",
+    (0x372E, 0x10FE): "GravaStar Mercury K98 PRO",
+}
 W8K_20B_REPORT_BYTES = 20
 W8K_20B_DEVICES = frozenset(ATK_PIDS)
-ALL_DEVICES = {**{(VID, pid): name for pid, name in PIDS.items()}, **ATK_PIDS}
+ALL_DEVICES = {
+    **{(VID, pid): name for pid, name in PIDS.items()},
+    **ATK_PIDS,
+    **GRAVASTAR_PIDS,
+}
 COLLECTION = (0xFF60, 0x0061)
 REPORT_BYTES = 64
 BODY_BYTES = 63
@@ -306,7 +322,7 @@ class VgnV4KeyboardProvider(Provider):
             return []
         try:
             inventory = []
-            for vendor in (VID, ATK_VID):
+            for vendor in (VID, ATK_VID, GRAVASTAR_VID):
                 for item in hidlist.enumerate(vendor):
                     if item.get("vendor_id") == vendor:
                         inventory.append(item)

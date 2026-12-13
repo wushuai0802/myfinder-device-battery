@@ -5,16 +5,18 @@
   "kind": "mouse",
   "verificationLevel": "C",
   "source": {
-    "project": "battery-hub; HaloBattery #430",
+    "project": "battery-hub; ferloom/Wireless-Device-Battery-Monitor; Darmoshark WebHID",
     "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
-    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
-    "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
-    "origin": "battery-hub@577c5991 (HaloBattery #430 1915:073C wired 63% hardware-verified).",
-    "evidence": "1915:073C FF0A:0001 unnumbered 65B in/out (64B payload): read-only output 00 01 00 81 01 .. 1E (sum 0..63 & FF == A1), same Nordic reply layout as 1915:0723. Grade C pending MyFinder validation."
+    "revision": "577c5991101add85d162b24fa1b899510589fc6e; ferloom@63125a93b0ac75d86aec8aa9a1a9c984d0817744",
+    "license": "MIT (battery-hub) / GPL-3.0 (ferloom, compatible with AGPL-3.0-only); independently restated protocol facts, no third-party code copied",
+    "origin": "battery-hub@577c5991 (HaloBattery #430 1915:073C); ferloom@63125a93 (darmoshark_m3pro.rs); Darmoshark WebHID (main.47068c4b56a18ed4.js) + MyFinder #1307 (1915:073E) & #1315 (1915:073F).",
+    "evidence": "1915:072D/073C/073E/073F FF0A:0001 unnumbered 65B in/out (64B payload): read-only output 00 01 00 81 01 .. 1E (sum 0..63 & FF == A1); dms_v2 (bytes 6..7 == 15 19) percent[11], charging[10]==01 (03->00); dms v1 percent[6], charging[5] in (01,03). Grade C pending MyFinder validation."
   },
   "devices": [
     {"vendorId": "1915", "productId": "072D", "name": "Darmoshark M3 PRO (USB)"},
-    {"vendorId": "1915", "productId": "073C", "name": "Darmoshark N5"}
+    {"vendorId": "1915", "productId": "073C", "name": "Darmoshark N5"},
+    {"vendorId": "1915", "productId": "073E", "name": "Darmoshark M3 Micro Pro (USB)"},
+    {"vendorId": "1915", "productId": "073F", "name": "Darmoshark M2 PRO (USB)"}
   ],
   "collections": [{"usagePage": "FF0A", "usage": "0001"}],
   "reports": {
@@ -39,11 +41,13 @@
         "variants": [
           {
             "when": [{"at": 6, "eq": "15"}, {"at": 7, "eq": "19"}],
-            "percent": {"at": 11, "min": 1, "max": 100}
+            "percent": {"at": 11, "min": 1, "max": 100},
+            "charging": {"at": 10, "eq": "01"}
           },
           {
             "when": [],
-            "percent": {"at": 6, "min": 1, "max": 100}
+            "percent": {"at": 6, "min": 1, "max": 100},
+            "charging": {"at": 5, "mask": "FD", "eq": "01"}
           }
         ]
       }

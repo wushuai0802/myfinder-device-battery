@@ -291,7 +291,7 @@ class Triage20261211Wave1Tests(unittest.TestCase):
 
     def test_atk_rs8_neo_373b_1255_pulsar_exclusion_and_vgn_v4_20b_w8k(self):
         self.assertIn(0x1255, PU.ATK_DEDICATED_PIDS)
-        self.assertEqual(server.PROVIDER_VIDS["vgn_v4_keyboard"], (0x391D, 0x373B))
+        self.assertEqual(server.PROVIDER_VIDS["vgn_v4_keyboard"], (0x391D, 0x373B, 0x372E))
         phys = r"pnp:usb\vid_373b&pid_1255\5&rs8_neo"
         compx_info = {
             "vendor_id": 0x373B,
@@ -364,7 +364,7 @@ class Triage20261211Wave1Tests(unittest.TestCase):
         self.assertTrue(all(len(pkt) == 20 for pkt in fake_dongle.writes))
 
         topo_src = (ENGINE / "topology.py").read_text(encoding="utf-8")
-        self.assertIn("attrs.vendor in (0x391D, 0x373B)", topo_src)
+        self.assertIn("attrs.vendor in (0x391D, 0x373B, 0x372E)", topo_src)
 
     def test_hyperx_cloud3_noise_drain_retry_and_transient_miss_grace(self):
         entry = {
