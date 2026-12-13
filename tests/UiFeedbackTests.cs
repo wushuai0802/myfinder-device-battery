@@ -390,11 +390,19 @@ static class UiFeedbackTests {
                 Check(accept!=null&&accept.Visible&&accept.Height>=accept.Font.Height&&accept.RectangleToScreen(accept.ClientRectangle).Bottom<=update.RectangleToScreen(update.ClientRectangle).Bottom,"200% update action stays inside client bounds");
                 update.Close();
             }
-            using(var fixture=new Fixture())using(var settings=new SettingsForm(fixture.Owner)) {
-                settings.Scale(new SizeF(2,2));
-                Check(settings.MinimumSize.Width>=1000&&settings.MinimumSize.Height>=980,"settings logical minimum scales to 200%");
-                var actual=(Label)Field(settings,"actual");
-                Check(actual.MaximumSize.Width==840,"settings wrapping maximum scales with the text");
+            using(var fixture=new Fixture()) {
+                using(var settings125=new SettingsForm(fixture.Owner)) {
+                    settings125.Scale(new SizeF(1.25f,1.25f));
+                    Check(settings125.MinimumSize.Width>=625&&settings125.MinimumSize.Height>=612,"settings logical minimum scales proportionally at 125%");
+                }
+                Size expectedMin200;
+                using(var probe=new Form {FormBorderStyle=FormBorderStyle.FixedDialog,MinimumSize=new Size(1000,980)})expectedMin200=probe.MinimumSize;
+                using(var settings=new SettingsForm(fixture.Owner)) {
+                    settings.Scale(new SizeF(2,2));
+                    Check(settings.MinimumSize.Width>=expectedMin200.Width&&settings.MinimumSize.Height>=expectedMin200.Height&&settings.MinimumSize.Width>=1000&&settings.MinimumSize.Height>490,"settings logical minimum scales to 200% within OS window limits");
+                    var actual=(Label)Field(settings,"actual");
+                    Check(actual.MaximumSize.Width==840,"settings wrapping maximum scales with the text");
+                }
             }
             using(var toast=new ThemedToastPopup(new ThemedToastRequest {Body="低电量",Severity=BatteryAlertSeverity.Warning},true,2f,delegate{})) {
                 var rect=toast.CloseButtonRectForTest;
