@@ -182,10 +182,10 @@ namespace AtkBattery {
             Mode = NormalizeMode(Mode);
             CustomWavPath = String.IsNullOrWhiteSpace(CustomWavPath) ? null : CustomWavPath.Trim();
             if (CustomWavPath != null) {
-                if (CustomWavPath.Length > 260) CustomWavPath = null;
+                if (CustomWavPath.Length > 260 || CustomWavPath.IndexOfAny(Path.GetInvalidPathChars()) >= 0) CustomWavPath = null;
                 else {
                     foreach (char c in CustomWavPath) {
-                        if (Char.IsControl(c)) { CustomWavPath = null; break; }
+                        if (Char.IsControl(c) || DeviceSettings.IsBidiChar(c)) { CustomWavPath = null; break; }
                     }
                     if (CustomWavPath != null && !CustomWavPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)) {
                         CustomWavPath = null;

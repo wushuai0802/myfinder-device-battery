@@ -492,6 +492,43 @@ static class AudioSettingsTests {
                     try{var ignored=ownedFont.Height;}catch(ArgumentException){fontDisposed=true;}
                     Check(fontDisposed,"SettingsForm.Dispose releases its created GDI Font");
                 }
+
+                // Reminders page: invalid CustomWavPath normalization, safe filename display, and save-failure toggle rollback
+                var badWavPipe=new LowBatterySoundAlertSettings {Mode="custom_wav",CustomWavPath="C:\\bad|alert.wav"};
+                badWavPipe.Normalize();
+                Check(badWavPipe.CustomWavPath==null,"LowBatterySoundAlertSettings.Normalize rejects pipe character in CustomWavPath");
+                var badWavBidi=new LowBatterySoundAlertSettings {Mode="custom_wav",CustomWavPath="C:\\alert\u202E.wav"};
+                badWavBidi.Normalize();
+                Check(badWavBidi.CustomWavPath==null,"LowBatterySoundAlertSettings.Normalize rejects Unicode Bidi in CustomWavPath");
+                var goodWav=new LowBatterySoundAlertSettings {Mode="custom_wav",CustomWavPath="C:\\sounds\\low.wav"};
+                goodWav.Normalize();
+                Check(goodWav.CustomWavPath=="C:\\sounds\\low.wav","LowBatterySoundAlertSettings.Normalize preserves valid .wav path");
+                Check(ControlCenterForm.SafeWavDisplayName("C:\\bad|alert.wav")==null&&ControlCenterForm.SafeWavDisplayName("C:\\a<b.wav")==null,"ControlCenterForm.SafeWavDisplayName handles invalid path chars without throwing");
+                Check(ControlCenterForm.SafeWavDisplayName("C:\\sounds\\low\u202E.wav")=="low.wav","ControlCenterForm.SafeWavDisplayName strips Bidi characters from displayed filename");
+
+                var badMemPref=new AudioBindings();
+                badMemPref.LowBatterySoundAlert=new LowBatterySoundAlertSettings {Mode="custom_wav",CustomWavPath="C:\\bad|in-memory.wav"};
+                DeviceSettings.UseTransientConfiguration(badMemPref);
+                bool failSave=true;
+                using(var remCtx=new TrayContext(false,
+                    delegate(bool b){return new MouseSnapshot();},
+                    delegate(int s){return null;},
+                    null,null,false,null,null,null,
+                    delegate{return false;},
+                    null,null,null,null,
+                    delegate(AudioBindings b){if(failSave)throw new IOException("simulated save failure");DeviceSettings.UseTransientConfiguration(b);})){
+                    using(var cc=new ControlCenterForm(remCtx,ControlCenterPage.Reminders,null,null)){
+                        cc.Opacity=0;cc.ShowInTaskbar=false;cc.Show();System.Windows.Forms.Application.DoEvents();
+                        var soundToggle=cc.Controls.Find("LowBatterySoundToggle",true)[0] as ControlCenterToggle;
+                        var vibeToggle=cc.Controls.Find("GamepadVibrateToggle",true)[0] as ControlCenterToggle;
+                        Check(soundToggle!=null&&!soundToggle.Checked&&vibeToggle!=null&&!vibeToggle.Checked,"Reminders page builds cleanly even when CustomWavPath contains invalid path chars");
+                        soundToggle.GetType().GetMethod("OnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(soundToggle,new object[]{EventArgs.Empty});
+                        vibeToggle.GetType().GetMethod("OnClick",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(vibeToggle,new object[]{EventArgs.Empty});
+                        System.Windows.Forms.Application.DoEvents();
+                        Check(!soundToggle.Checked&&!vibeToggle.Checked,"Reminders toggles revert visual state when SavePreferences fails");
+                        cc.Close();
+                    }
+                }
             }finally{DeviceSettings.UseTransientConfiguration(prevTransient);}
 
             Console.WriteLine("PASS "+passed+" audio/settings tests; no audio endpoint opened or changed");
