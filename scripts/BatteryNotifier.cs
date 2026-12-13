@@ -59,6 +59,32 @@ namespace AtkBatteryTray {
             return false;
         }
 
+        static bool IsBidiOrSeparator(char c) {
+            return c == '\u061C' || c == '\u200E' || c == '\u200F' || c == '\u2028' || c == '\u2029'
+                || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069');
+        }
+
+        static string SanitizeLabel(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return null;
+            var sb = new System.Text.StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++) {
+                char c = raw[i];
+                if (Char.IsControl(c) || IsBidiOrSeparator(c)) continue;
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < raw.Length && Char.IsLowSurrogate(raw[i + 1])) {
+                        sb.Append(c);
+                        sb.Append(raw[i + 1]);
+                        i++;
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(c)) continue;
+                sb.Append(c);
+            }
+            string cleaned = sb.ToString().Trim();
+            return cleaned.Length == 0 ? null : cleaned;
+        }
+
         public BatteryAlertSeverity ObserveDevice(
             string latchKey,
             string preferenceKey,
@@ -71,11 +97,9 @@ namespace AtkBatteryTray {
             BatteryAlertBatch batch,
             string deviceKind = null,
             string deviceProvider = null) {
-            if (String.IsNullOrEmpty(latchKey) || view == null || pref == null) return BatteryAlertSeverity.None;
-            string prefKey = String.IsNullOrEmpty(preferenceKey) ? latchKey : preferenceKey;
-            string safeLabel = String.IsNullOrWhiteSpace(displayLabel)
-                ? (String.IsNullOrWhiteSpace(view.Name) ? "无线设备" : view.Name.Trim())
-                : displayLabel.Trim();
+            if (String.IsNullOrWhiteSpace(latchKey) || view == null || pref == null) return BatteryAlertSeverity.None;
+            string prefKey = String.IsNullOrWhiteSpace(preferenceKey) ? latchKey : preferenceKey;
+            string safeLabel = SanitizeLabel(displayLabel) ?? SanitizeLabel(view.Name) ?? "无线设备";
             bool muted = IsMuted(prefKey, pref, tempMute, utcNow);
             bool allowed = systemMayNotify && !muted;
 

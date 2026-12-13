@@ -1012,6 +1012,31 @@ static class BatteryHistoryTests {
         var field = typeof(BatteryNotifier).GetField("lastChargingState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
         var map = (System.Collections.IDictionary)field.GetValue(notifier);
         Check(map.Count <= 512, "lastChargingState map stays bounded across ephemeral device churn: " + map.Count);
+
+        // C0/C1 control chars, Bidi overrides, line separators, and lone surrogates are stripped while preserving valid surrogate pairs.
+        Check(notifier.ObserveDevice("   ", null, "Mouse", viewLow, true, pref, null, t0, null) == BatteryAlertSeverity.None,
+            "whitespace-only latchKey is safely ignored");
+        var batchSan = new BatteryAlertBatch();
+        var viewSan = new BatteryView { Name = "Fallback\u202EName", Percent = 7, Fresh = true, Charging = false };
+        var sevSan = notifier.ObserveDevice("san-dev-1", "san-dev-1", "Mouse\r\n\u0085\u202E\u2066\u200F\u061C\u2028\uD800\uD83D\uDD0B", viewSan, true, pref, null, t0, batchSan);
+        Check(sevSan == BatteryAlertSeverity.Critical && batchSan.Items.Count == 1
+            && batchSan.Items[0].DisplayName == "Mouse\uD83D\uDD0B"
+            && batchSan.CriticalMessages[0].StartsWith("Mouse\uD83D\uDD0B剩余"),
+            "ObserveDevice strips C0/C1/Bidi/lone surrogates while preserving valid emoji surrogate pairs");
+
+        var batchFallback = new BatteryAlertBatch();
+        var sevFallback = notifier.ObserveDevice("san-dev-2", "san-dev-2", "\r\n\u202E\u200F", viewSan, true, pref, null, t0, batchFallback);
+        Check(sevFallback == BatteryAlertSeverity.Critical && batchFallback.Items.Count == 1
+            && batchFallback.Items[0].DisplayName == "FallbackName",
+            "control/Bidi-only displayLabel falls back to sanitized view.Name");
+
+        var batchFull = new BatteryAlertBatch();
+        var prefFull = new AudioBindings { FullChargeNotifications = true, ChargingNotifications = true };
+        notifier.ObserveDevice("san-full", "san-full", "Headset\u202E\tPro", new BatteryView { Name = "Headset", Percent = 90, Fresh = true, Charging = true }, true, prefFull, null, t0, batchFull);
+        var sevFull = notifier.ObserveDevice("san-full", "san-full", "Headset\u202E\tPro", new BatteryView { Name = "Headset", Percent = 100, Fresh = true, Charging = true }, true, prefFull, null, t0.AddMinutes(1), batchFull);
+        Check(sevFull == BatteryAlertSeverity.FullCharge && batchFull.FullChargeMessages.Count == 1
+            && batchFull.FullChargeMessages[0] == "HeadsetPro",
+            "FullChargeMessages receives sanitized displayLabel");
     }
 
     static BatteryHistoryPoint PtSeg(DateTime utc, int pct, bool chg, bool segStart) {
