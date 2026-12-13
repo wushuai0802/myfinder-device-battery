@@ -1,0 +1,346 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+using AtkBattery;
+
+namespace AtkBatteryTray {
+    internal sealed partial class ControlCenterForm : Form {
+        // ==================== PAGE 4: DESKTOP PLUGINS ====================
+        void LaunchOrSwitchSkinFromControlCenter(string skinExe, string skinFileName, string displayName) {
+            if (skinExe == null) {
+                ShowNotice("请先运行 plugins\\transparent-skin-widget\\build.ps1 构建插件");
+                return;
+            }
+            bool autoEnabledApi = false;
+            var curPref = DeviceSettings.Current;
+            if (curPref.LocalApi == null || !curPref.LocalApi.Enabled) {
+                UpdatePreference(delegate(AudioBindings p) {
+                    if (p.LocalApi == null) p.LocalApi = new LocalApiSettings();
+                    p.LocalApi.Enabled = true;
+                });
+                autoEnabledApi = true;
+                if (!owner.LocalApiRunning) {
+                    ShowNotice("无法启动本机只读开放接口：" + (owner.LocalApiError ?? "请检查端口占用后重试"));
+                    return;
+                }
+            }
+            string launchErr;
+            if (SkinPluginLauncher.LaunchOrSwitchSkin(skinExe, skinFileName, out launchErr)) {
+                string label = String.IsNullOrWhiteSpace(displayName) ? (skinFileName ?? "默认皮肤") : displayName;
+                ShowNotice(autoEnabledApi
+                    ? "已自动开启本机只读开放接口并启用皮肤：" + label
+                    : (SkinPluginLauncher.IsRunning() ? "已切换桌面插件皮肤：" + label : "已启动桌面插件：" + label));
+                RebuildCurrentPage();
+                skinStateTimer.Stop();
+                skinStateTimer.Start();
+            } else {
+                ShowNotice(launchErr ?? "启动或切换桌面插件失败");
+            }
+        }
+
+        bool UpdateSkinPluginOption(Action<SkinPluginOptions> mutate, string successNotice) {
+            string err;
+            if (!SkinPluginLauncher.UpdateOptions(mutate, out err)) {
+                ShowNotice(err ?? "保存桌面插件设置失败");
+                return false;
+            }
+            if (SkinPluginLauncher.IsRunning()) {
+                SkinPluginLauncher.SendReload();
+            }
+            lastDataSignature = ComputeDataSignature();
+            if (!String.IsNullOrEmpty(successNotice)) ShowNotice(successNotice);
+            return true;
+        }
+
+        Control CreateSkinGalleryGrid(string name, List<SkinPluginEntry> entries, string selectedSkin, bool skinRunning, string skinExe) {
+            int rows = (entries.Count + 1) / 2;
+            int rowH = S(116);
+            var grid = new TableLayoutPanel {
+                Name = name,
+                Dock = DockStyle.Top,
+                ColumnCount = 2,
+                RowCount = Math.Max(1, rows),
+                Height = Math.Max(1, rows) * rowH,
+                BackColor = palette.WindowBackground,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            for (int r = 0; r < rows; r++) {
+                grid.RowStyles.Add(new RowStyle(SizeType.Absolute, rowH));
+            }
+            for (int i = 0; i < entries.Count; i++) {
+                var item = entries[i];
+                bool isSel = String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase);
+                var card = new ControlCenterSkinGalleryCard(item, palette, dark, isSel, skinRunning, uiScale);
+                int col = i % 2;
+                int row = i / 2;
+                card.Margin = Sp(col == 0 ? 0 : 6, 0, col == 0 ? 6 : 0, 10);
+                card.Chosen += delegate {
+                    LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName);
+                };
+                grid.Controls.Add(card, col, row);
+            }
+            return grid;
+        }
+
+        Control BuildDesktopPluginsPage() {
+            var widgetJumpBtn = CreateActionButton(Localization.T("plugins.widget_btn", "内置悬浮小组件"), delegate {
+                selectedPlacementCard = 1;
+                SelectPage(ControlCenterPage.Placement);
+            });
+            widgetJumpBtn.Name = "DesktopPluginsOpenWidgetButton";
+            var root = CreatePageRoot(
+                Localization.T("plugins.title", "桌面插件"),
+                Localization.T("plugins.subtitle", "常驻桌面的独立声明式 JSON 透明卡片插件，与内置悬浮小组件互不干扰，支持一键切换与热重载"),
+                widgetJumpBtn);
+            var pref = DeviceSettings.Current;
+            string skinExe = SkinPluginLauncher.FindExecutable();
+            bool skinRunning = SkinPluginLauncher.IsRunning();
+            var pluginOpts = SkinPluginLauncher.ReadOptions();
+            string selectedSkin = pluginOpts.SkinName ?? SkinPluginLauncher.DefaultSkinFileName;
+            var discoveredSkins = SkinPluginLauncher.DiscoverSkins(skinExe);
+            bool supporterUnlocked = SupporterBadgeVerifier.ResolveActive(pref) != null;
+
+            var cardSkins = new List<SkinPluginEntry>();
+            var compactSkins = new List<SkinPluginEntry>();
+            var customSkins = new List<SkinPluginEntry>();
+            string activeDisplayName = Path.GetFileNameWithoutExtension(selectedSkin);
+            for (int i = 0; i < discoveredSkins.Count; i++) {
+                var item = discoveredSkins[i];
+                if (!item.IsUserCustom && !supporterUnlocked && SkinPluginLauncher.IsSupporterCollectorSkin(item.FileName)) {
+                    continue;
+                }
+                if (String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase) && !String.IsNullOrWhiteSpace(item.DisplayName)) {
+                    activeDisplayName = item.DisplayName;
+                }
+                if (item.IsUserCustom) customSkins.Add(item);
+                else if (String.Equals(item.Category, "card", StringComparison.OrdinalIgnoreCase)) cardSkins.Add(item);
+                else compactSkins.Add(item);
+            }
+
+            // 1. Status & Auto-start card
+            var statusCard = CreateCard(new Padding(16, 8, 16, 8));
+            statusCard.Dock = DockStyle.Top;
+            statusCard.Name = "SkinPluginCard";
+            var statusRows = new List<Control>();
+
+            var statusBtns = new FlowLayoutPanel {
+                AutoSize = false,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = palette.Card,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            var statusBadge = new ControlCenterBadge(
+                skinRunning ? Localization.T("plugins.badge.running", "运行中") : (skinExe != null ? Localization.T("plugins.badge.stopped", "未运行") : Localization.T("plugins.badge.unbuilt", "未构建")),
+                palette,
+                dark,
+                subFont,
+                skinRunning ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted,
+                skinRunning,
+                true,
+                uiScale);
+            statusBadge.Margin = Sp(0, 4, 10, 0);
+            statusBtns.Controls.Add(statusBadge);
+
+            if (skinRunning) {
+                var rescueBtn = CreateActionButton(Localization.T("plugins.btn.rescue", "归位解锁"), delegate {
+                    SkinPluginLauncher.SendRescue();
+                    ShowNotice("已向桌面插件发送归位与解除穿透指令");
+                });
+                rescueBtn.Name = "SkinPluginRescueButton";
+                rescueBtn.Margin = Sp(0, 0, 8, 0);
+                statusBtns.Controls.Add(rescueBtn);
+
+                var stopBtn = CreateActionButton(Localization.T("plugins.btn.stop", "停止插件"), delegate {
+                    SkinPluginLauncher.SendExit();
+                    ShowNotice("已发送停止信号，桌面插件即将优雅退出");
+                    RebuildCurrentPage();
+                    skinStateTimer.Stop();
+                    skinStateTimer.Start();
+                });
+                stopBtn.Name = "SkinPluginStopButton";
+                stopBtn.Margin = Padding.Empty;
+                statusBtns.Controls.Add(stopBtn);
+            } else {
+                var launchBtn = CreateActionButton(skinExe != null ? Localization.T("plugins.btn.launch", "一键启动") : Localization.T("plugins.badge.unbuilt", "未构建"), delegate {
+                    LaunchOrSwitchSkinFromControlCenter(skinExe, selectedSkin, activeDisplayName);
+                }, false, skinExe != null);
+                launchBtn.Name = "SkinPluginLaunchButton";
+                launchBtn.Enabled = skinExe != null;
+                launchBtn.Margin = Padding.Empty;
+                statusBtns.Controls.Add(launchBtn);
+            }
+            if(skinExe!=null) {
+                var recoverBtn=CreateActionButton("恢复并重启",delegate {
+                    if(SkinPluginLauncher.IsRunning()) {
+                        SkinPluginLauncher.SendRescue();
+                        SkinPluginLauncher.Watchdog.ManualReset();
+                        ShowNotice("已复位看门狗并恢复桌面插件");
+                    } else {
+                        SkinPluginLauncher.Watchdog.ManualReset();
+                        LaunchOrSwitchSkinFromControlCenter(skinExe,selectedSkin,activeDisplayName);
+                    }
+                    RebuildCurrentPage();
+                });
+                recoverBtn.Name="SkinPluginRecoverButton";statusBtns.Controls.Add(recoverBtn);
+            }
+            statusBtns.PerformLayout();
+            var skinBtnPref = statusBtns.GetPreferredSize(Size.Empty);
+            statusBtns.Size = new Size(Math.Max(S(148), skinBtnPref.Width + S(6)), Math.Max(S(30), skinBtnPref.Height));
+
+            string skinStatusSub = skinRunning
+                ? "运行中 · 当前皮肤：" + activeDisplayName + "（按住 Ctrl+左Alt 可临时解锁拖动）"
+                : skinExe != null
+                    ? "未运行 · 点击右侧「一键启动」或下方任意卡片即可拉起（自动开启本机只读接口）"
+                    : "未找到 MyFinderSkinWidget.exe（运行 plugins\\transparent-skin-widget\\build.ps1 生成）";
+            if(!String.IsNullOrEmpty(owner.SkinWatchdogStatus))skinStatusSub+=" · "+owner.SkinWatchdogStatus;
+            var skinStatusRow = CreateSettingRow(Localization.T("plugins.process.title", "透明桌面插件进程"), skinStatusSub, statusBtns, false);
+            skinStatusRow.Name = "SkinPluginStatusRow";
+            statusRows.Add(skinStatusRow);
+
+            var skinAutoToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.SkinPluginAutoStart, Enabled = skinExe != null || pref.SkinPluginAutoStart };
+            skinAutoToggle.Name = "SkinPluginAutoStartToggle";
+            skinAutoToggle.Toggled += delegate {
+                if (skinAutoToggle.Checked) {
+                    if (SkinPluginLauncher.FindExecutable() == null) {
+                        skinAutoToggle.Checked = false;
+                        ShowNotice("未找到桌面插件程序，无法开启随主程序自动启动");
+                        return;
+                    }
+                    UpdatePreference(delegate(AudioBindings p) {
+                        p.SkinPluginAutoStart = true;
+                        if (p.LocalApi == null) p.LocalApi = new LocalApiSettings();
+                        p.LocalApi.Enabled = true;
+                    });
+                    ShowNotice(owner.LocalApiRunning
+                        ? "已开启桌面插件随主程序自动启动（已同步启用本机只读接口）"
+                        : "已开启随主程序自启，但本机只读接口未就绪：" + (owner.LocalApiError ?? "请检查端口占用"));
+                } else {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.SkinPluginAutoStart = false; });
+                    ShowNotice("已关闭桌面插件随主程序自动启动（本机只读接口保持现状）");
+                }
+            };
+            var skinAutoRow = CreateSettingRow(Localization.T("plugins.autostart.title", "随主程序自动启动"), Localization.T("plugins.autostart.desc", "主程序启动且本机只读接口就绪时，自动拉起上次选定的桌面插件皮肤"), skinAutoToggle, true);
+            skinAutoRow.Name = "SkinPluginAutoStartRow";
+            statusRows.Add(skinAutoRow);
+
+            for (int i = statusRows.Count - 1; i >= 0; i--) statusCard.Controls.Add(statusRows[i]);
+
+            // 2. Bidirectional plugin window options & custom folder card
+            var behaviorCard = CreateCard(new Padding(16, 8, 16, 8));
+            behaviorCard.Dock = DockStyle.Top;
+            behaviorCard.Name = "SkinPluginBehaviorCard";
+            var behaviorRows = new List<Control>();
+
+            var clickThroughToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pluginOpts.ClickThrough };
+            clickThroughToggle.Name = "SkinPluginClickThroughToggle";
+            clickThroughToggle.Toggled += delegate {
+                bool next = clickThroughToggle.Checked;
+                if (!UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.ClickThrough = next; },
+                    next ? "已开启桌面插件鼠标穿透（按住 Ctrl+左Alt 可临时解锁拖动）" : "已关闭桌面插件鼠标穿透，可直接拖动卡片")) {
+                    clickThroughToggle.Checked = !next;
+                }
+            };
+            var clickThroughRow = CreateSettingRow(Localization.T("plugins.click_through.title", "锁定位置（鼠标穿透）"), Localization.T("plugins.click_through.desc", "开启后点击直接穿透到底层窗口；按住 Ctrl+左Alt 可临时恢复拖动"), clickThroughToggle, false);
+            clickThroughRow.Name = "SkinPluginClickThroughRow";
+            behaviorRows.Add(clickThroughRow);
+
+            var topMostToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pluginOpts.TopMost };
+            topMostToggle.Name = "SkinPluginTopMostToggle";
+            topMostToggle.Toggled += delegate {
+                bool next = topMostToggle.Checked;
+                if (!UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.TopMost = next; },
+                    next ? "已开启桌面插件窗口置顶（总在最前）" : "已取消桌面插件置顶，适合常驻桌面壁纸")) {
+                    topMostToggle.Checked = !next;
+                }
+            };
+            var topMostRow = CreateSettingRow(Localization.T("plugins.topmost.title", "总在最前（窗口置顶）"), Localization.T("plugins.topmost.desc", "开启后悬浮于普通窗口之上；关闭时更适合作为常驻桌面壁纸卡片"), topMostToggle, true);
+            topMostRow.Name = "SkinPluginTopMostRow";
+            behaviorRows.Add(topMostRow);
+
+            int[] opacityValues = { 60, 75, 90, 100 };
+            string[] opacityLabels = { "60%", "75%", "90%", "100%" };
+            int opacityIdx = 3;
+            int minOpacityDiff = int.MaxValue;
+            for (int i = 0; i < opacityValues.Length; i++) {
+                int diff = Math.Abs(pluginOpts.OpacityPercent - opacityValues[i]);
+                if (diff < minOpacityDiff) { minOpacityDiff = diff; opacityIdx = i; }
+            }
+            var opacitySeg = CreateSegmentedChoices(opacityLabels, opacityIdx, delegate(int idx) {
+                int targetOpacity = opacityValues[idx];
+                UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.OpacityPercent = targetOpacity; },
+                    "桌面插件整体不透明度已调整为 " + targetOpacity + "%");
+            });
+            opacitySeg.Name = "SkinPluginOpacitySegments";
+            var opacityRow = CreateSettingRow(Localization.T("plugins.opacity.title", "整体不透明度"), Localization.T("plugins.opacity.desc", "实时调节桌面插件的整体显示强度，支持 60%–100% 快捷档位"), opacitySeg, true);
+            opacityRow.Name = "SkinPluginOpacityRow";
+            behaviorRows.Add(opacityRow);
+
+            var openSkinDirBtn = CreateActionButton(Localization.T("plugins.folder.open_btn", "打开目录"), delegate {
+                string dir = SkinPluginLauncher.OpenUserSkinsFolder(skinExe);
+                ShowNotice("已打开自定义皮肤目录（升级主程序不覆盖）：" + dir);
+            });
+            openSkinDirBtn.Name = "SkinPluginOpenFolderButton";
+            var skinFolderRow = CreateSettingRow(Localization.T("plugins.folder.title", "自定义皮肤目录"), Localization.T("plugins.folder.desc", "将 .json 皮肤放入该目录即可实时热重载，主程序升级不会覆盖"), openSkinDirBtn, true);
+            skinFolderRow.Name = "SkinPluginFolderRow";
+            behaviorRows.Add(skinFolderRow);
+
+            for (int i = behaviorRows.Count - 1; i >= 0; i--) behaviorCard.Controls.Add(behaviorRows[i]);
+
+            // Assemble sections top-to-bottom
+            var sections = new List<Control>();
+            sections.Add(CreateSectionHeading(Localization.T("plugins.section.status", "运行状态与启动"), 2));
+            sections.Add(statusCard);
+
+            if (cardSkins.Count > 0) {
+                sections.Add(CreateSectionHeading(Localization.Format("plugins.section.card_skins", "常驻桌面卡片（{0} 套）", cardSkins.Count), 16));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCardGrid", cardSkins, selectedSkin, skinRunning, skinExe));
+            }
+            if (compactSkins.Count > 0) {
+                sections.Add(CreateSectionHeading(Localization.Format("plugins.section.compact_skins", "经典紧凑皮肤（{0} 套）", compactSkins.Count), 12));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCompactGrid", compactSkins, selectedSkin, skinRunning, skinExe));
+            }
+            if (customSkins.Count > 0) {
+                sections.Add(CreateSectionHeading(Localization.Format("plugins.section.custom_skins", "我的自定义皮肤（{0} 套）", customSkins.Count), 12));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe));
+            }
+            if (cardSkins.Count == 0 && compactSkins.Count == 0 && customSkins.Count == 0) {
+                sections.Add(CreateSectionHeading(Localization.T("plugins.section.gallery", "皮肤画廊"), 16));
+                var emptySkinsCard = CreateCard(new Padding(16));
+                emptySkinsCard.Dock = DockStyle.Top;
+                emptySkinsCard.Controls.Add(new Label {
+                    Text = Localization.T("plugins.gallery.empty", "未发现可用皮肤文件。请先构建桌面插件或在下方自定义目录中放入 .json 皮肤。"),
+                    Font = subFont,
+                    ForeColor = secondary,
+                    BackColor = palette.Card,
+                    AutoSize = true
+                });
+                sections.Add(emptySkinsCard);
+            }
+
+            sections.Add(CreateSectionHeading(Localization.T("plugins.section.behavior", "窗口行为与自定义目录"), 12));
+            sections.Add(behaviorCard);
+            sections.Add(CreateSpacer(18));
+
+            // DockStyle.Top stacks bottom-to-top in child index order; assign TabIndex top-to-bottom so initial focus stays at top
+            int z = 0;
+            for (int i = sections.Count - 1; i >= 0; i--) {
+                sections[i].TabIndex = i;
+                root.Controls.Add(sections[i]);
+                root.Controls.SetChildIndex(sections[i], z++);
+            }
+            return root;
+        }
+
+    }
+}
