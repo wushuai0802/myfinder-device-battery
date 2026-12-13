@@ -11,6 +11,24 @@ using AtkBattery;
 
 namespace AtkBatteryTray {
     internal sealed partial class ControlCenterForm : Form {
+        static string SafeEllipsis(string text, int maxChars) {
+            if (String.IsNullOrEmpty(text) || maxChars <= 1 || text.Length <= maxChars) return text ?? "";
+            int cut = maxChars - 1;
+            if (cut > 0 && Char.IsHighSurrogate(text[cut - 1])) cut--;
+            return text.Substring(0, cut) + "…";
+        }
+
+        void CopySettingsTextSafely(string text, string successNotice) {
+            try {
+                if (copyText != null) copyText(text);
+                else ControlCenterTokens.SafeCopyToClipboard(text);
+                if (!String.IsNullOrEmpty(successNotice)) ShowNotice(successNotice);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("control_center", "settings_copy_err:" + ex.GetType().Name);
+                ShowNotice("复制失败，请稍后再试。");
+            }
+        }
+
         // ==================== PAGE 6: SETTINGS ====================
         Control BuildSettingsPage() {
             var headerCheckUpdateBtn = CreateActionButton(
@@ -54,9 +72,10 @@ namespace AtkBatteryTray {
             autoStartToggle.Toggled += delegate {
                 string nextState, msg;
                 StartupDiagnostics.TrySetEnabled(autoStartToggle.Checked, out nextState, out msg);
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoStartInitialized = true; });
-                ShowNotice(msg);
-                RebuildCurrentPage();
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoStartInitialized = true; }, delegate {
+                    ShowNotice(msg);
+                    RebuildCurrentPage();
+                });
             };
             var autoStartRow = CreateSettingRow(Localization.T("settings.autostart.title", "开机自启"), startupSub, autoStartToggle, false);
             autoStartRow.Name = "AutoStartSettingRow";
@@ -87,8 +106,11 @@ namespace AtkBatteryTray {
             dpiControlToggle.Name = "DpiControlToggle";
             dpiControlToggle.Toggled += delegate {
                 bool next = dpiControlToggle.Checked;
-                UpdatePreference(delegate(AudioBindings p) { p.DpiControlEnabled = next; });
-                ShowNotice(next ? "已开启鼠标 DPI 切换" : "已关闭鼠标 DPI 切换，不再发送 DPI 修改指令");
+                if (UpdatePreference(delegate(AudioBindings p) { p.DpiControlEnabled = next; })) {
+                    ShowNotice(next ? "已开启鼠标 DPI 切换" : "已关闭鼠标 DPI 切换，不再发送 DPI 修改指令");
+                } else {
+                    RebuildCurrentPage();
+                }
             };
             var dpiControlRow = CreateSettingRow(
                 Localization.T("settings.dpi.title", "悬浮卡显示并允许调节鼠标 DPI"),
@@ -101,10 +123,11 @@ namespace AtkBatteryTray {
             pinCardToggle.Name = "PinHoverCardOnClickToggle";
             pinCardToggle.Toggled += delegate {
                 bool next = pinCardToggle.Checked;
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PinHoverCardOnClick = next; });
-                ShowNotice(next
-                    ? Localization.T("settings.pin_card.notice_on", "已开启「点击固定悬浮卡」，点击托盘或任务栏打开后将固定显示")
-                    : Localization.T("settings.pin_card.notice_off", "已关闭「点击固定悬浮卡」，恢复点击外部自动收起"));
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PinHoverCardOnClick = next; }, delegate {
+                    ShowNotice(next
+                        ? Localization.T("settings.pin_card.notice_on", "已开启「点击固定悬浮卡」，点击托盘或任务栏打开后将固定显示")
+                        : Localization.T("settings.pin_card.notice_off", "已关闭「点击固定悬浮卡」，恢复点击外部自动收起"));
+                });
             };
             var pinCardRow = CreateSettingRow(
                 Localization.T("settings.pin_card.title", "点击固定悬浮卡 (Card on click)"),
@@ -136,12 +159,13 @@ namespace AtkBatteryTray {
             }
             var langSeg = CreateSegmentedChoices(langLabels, langIdx, delegate(int idx) {
                 string chosen = langCodes[idx];
-                Localization.SetLanguage(chosen);
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.Language = chosen; });
-                Text = Localization.T("app.title", "MyFinder 控制中心");
-                if (rail != null && !rail.IsDisposed) rail.RefreshLocalizedLabels();
-                ShowNotice(Localization.Format("settings.language.switched", "界面语言已切换为：{0}", Localization.DisplayNameForLanguage(chosen)));
-                RebuildCurrentPage();
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.Language = chosen; }, delegate {
+                    Localization.SetLanguage(chosen);
+                    Text = Localization.T("app.title", "MyFinder 控制中心");
+                    if (rail != null && !rail.IsDisposed) rail.RefreshLocalizedLabels();
+                    ShowNotice(Localization.Format("settings.language.switched", "界面语言已切换为：{0}", Localization.DisplayNameForLanguage(chosen)));
+                    RebuildCurrentPage();
+                });
             });
             langSeg.Name = "LanguageSelectorSegments";
             var langRow = CreateSettingRow(
@@ -187,8 +211,9 @@ namespace AtkBatteryTray {
             pauseFullscreenToggle.Name = "PauseFullscreenPollingToggle";
             pauseFullscreenToggle.Toggled += delegate {
                 bool next = pauseFullscreenToggle.Checked;
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PausePollingInFullscreen = next; });
-                ShowNotice(next ? "已开启全屏游戏暂停主动轮询（退回桌面自动刷新）" : "已关闭全屏暂停轮询");
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PausePollingInFullscreen = next; }, delegate {
+                    ShowNotice(next ? "已开启全屏游戏暂停主动轮询（退回桌面自动刷新）" : "已关闭全屏暂停轮询");
+                });
             };
             var pauseFullscreenRow = CreateSettingRow(
                 Localization.T("settings.fullscreen_pause.title", "全屏游戏时暂停主动轮询"),
@@ -215,10 +240,11 @@ namespace AtkBatteryTray {
                 Localization.T("settings.estimate.active", "按连续使用")
             }, estModeIdx, delegate(int idx) {
                 string nextMode = idx == 1 ? BatteryEstimate.ModeActive : BatteryEstimate.ModeDaily;
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatteryEstimateMode = nextMode; });
-                ShowNotice(nextMode == BatteryEstimate.ModeDaily
-                    ? "已切换为按日均耗电与使用习惯预估续航（样本不足 1 天时自动按连续使用估算）"
-                    : "已切换为按活跃耗电速率预估连续使用时长");
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatteryEstimateMode = nextMode; }, delegate {
+                    ShowNotice(nextMode == BatteryEstimate.ModeDaily
+                        ? "已切换为按日均耗电与使用习惯预估续航（样本不足 1 天时自动按连续使用估算）"
+                        : "已切换为按活跃耗电速率预估连续使用时长");
+                });
             });
             estModeSeg.Name = "BatteryEstimateModeSegments";
             var estModeRow = CreateSettingRow(
@@ -265,7 +291,7 @@ namespace AtkBatteryTray {
             var captureDevs = AudioControl.ActiveCaptureDevices(owner.Audio);
             string curInputName = AudioControl.CurrentInputName(owner.Audio);
             string curInputId = AudioControl.CurrentInputId(owner.Audio);
-            string inputBtnText = curInputName.Length > 18 ? curInputName.Substring(0, 17) + "…" : curInputName;
+            string inputBtnText = SafeEllipsis(curInputName, 18);
             Control inputPickBtn = null;
             inputPickBtn = CreateActionButton((captureDevs.Length > 0 ? inputBtnText : "未检测到") + " ▾", delegate {
                 var freshCaps = AudioControl.ActiveCaptureDevices(owner.Audio);
@@ -283,7 +309,7 @@ namespace AtkBatteryTray {
                     mi.Click += delegate {
                         owner.SelectAudioInput(capId);
                         if (inputPickBtn != null && !inputPickBtn.IsDisposed) {
-                            inputPickBtn.Text = (capName.Length > 18 ? capName.Substring(0, 17) + "…" : capName) + " ▾";
+                            inputPickBtn.Text = SafeEllipsis(capName, 18) + " ▾";
                         }
                         ShowNotice("已请求切换默认麦克风至「" + capName + "」");
                     };
@@ -320,8 +346,10 @@ namespace AtkBatteryTray {
             string[] autoSwLabels = { "关闭", "连入切耳机", "连入切换 · 断开切回" };
             var inlineMixerToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "AudioInlineMixerToggle", Checked = pref.InlineAppVolume };
             inlineMixerToggle.Toggled += delegate {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.InlineAppVolume = inlineMixerToggle.Checked; });
-                if (inlineMixerToggle.Checked) owner.RefreshAudioSessions();
+                bool next = inlineMixerToggle.Checked;
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.InlineAppVolume = next; }, delegate {
+                    if (next) owner.RefreshAudioSessions();
+                });
             };
             var inlineMixerRow = CreateSettingRow("在主面板常驻应用音量", "默认关闭；开启后在环形主面板底部直接显示最活跃的 2 个发声应用滑块，更多应用仍可进入完整混音器", inlineMixerToggle, true);
             inlineMixerRow.Name = "AudioInlineMixerRow";
@@ -346,8 +374,9 @@ namespace AtkBatteryTray {
             int autoSwIdx = Math.Max(0, Array.IndexOf(autoSwKeys, AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio)));
             var autoSwSeg = CreateSegmentedChoices(autoSwLabels, autoSwIdx, delegate(int idx) {
                 string nextMode = autoSwKeys[idx];
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoSwitchHeadsetAudio = nextMode; });
-                owner.ResetHeadsetAutoSwitchBaseline();
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoSwitchHeadsetAudio = nextMode; }, delegate {
+                    owner.ResetHeadsetAutoSwitchBaseline();
+                });
             });
             autoSwSeg.Name = "AudioAutoSwitchHeadsetSegments";
             var autoSwRow = CreateSettingRow("连接耳机自动切换音源", "默认关闭；开启后检测到无线/蓝牙耳机上线时自动切换默认输出，也可在断开后自动切回扬声器", autoSwSeg, true);
@@ -527,7 +556,7 @@ namespace AtkBatteryTray {
             refreshAudioBtn.Margin = Sp(0, 0, 8, 0);
             var resetAudioBtn = CreateActionButton(audioBindingScopeKey == null ? "恢复自动识别" : "清除此耳机绑定", delegate {
                 string scope = audioBindingScopeKey;
-                UpdatePreference(delegate(AudioBindings p) {
+                if (UpdatePreference(delegate(AudioBindings p) {
                     if (String.IsNullOrEmpty(scope)) {
                         p.SpeakerEndpointId = null;
                         p.HeadsetEndpointId = null;
@@ -535,8 +564,9 @@ namespace AtkBatteryTray {
                     } else if (p.AudioDeviceBindings != null) {
                         p.AudioDeviceBindings.Remove(scope);
                     }
-                }, true);
-                ShowNotice(String.IsNullOrEmpty(scope) ? "已恢复默认音源自动识别" : "已清除该耳机的独立端点绑定");
+                }, true)) {
+                    ShowNotice(String.IsNullOrEmpty(scope) ? "已恢复默认音源自动识别" : "已清除该耳机的独立端点绑定");
+                }
             });
             resetAudioBtn.Name = "AudioResetBindingsButton";
             resetAudioBtn.Margin = Padding.Empty;
@@ -678,18 +708,20 @@ namespace AtkBatteryTray {
                         return;
                     }
                     bool sameAsCurrent = UpdateInstallPaths.IsSameDirectory(normalized, currentInstallDir);
-                    UpdatePreference(delegate(AudioBindings p) { p.UpdateInstallDirectory = sameAsCurrent ? null : normalized; });
-                    ShowNotice(sameAsCurrent
-                        ? "已恢复沿用当前安装目录"
-                        : ((owner.UseCloudMirrorUpdates ? "已保存，下次运行「一键安装自启.bat」将迁移至：" : "已保存，下次自动更新将迁移至：") + normalized));
+                    if (UpdatePreference(delegate(AudioBindings p) { p.UpdateInstallDirectory = sameAsCurrent ? null : normalized; })) {
+                        ShowNotice(sameAsCurrent
+                            ? "已恢复沿用当前安装目录"
+                            : ((owner.UseCloudMirrorUpdates ? "已保存，下次运行「一键安装自启.bat」将迁移至：" : "已保存，下次自动更新将迁移至：") + normalized));
+                    }
                 });
                 changeDirBtn.Name = "ChangeInstallDirectoryButton";
                 changeDirBtn.Margin = Sp(0, 0, hasPendingMigration ? 8 : 0, 0);
                 installBtns.Controls.Add(changeDirBtn);
                 if (hasPendingMigration) {
                     var resetDirBtn = CreateActionButton(Localization.T("settings.install.reset_btn", "恢复当前"), delegate {
-                        UpdatePreference(delegate(AudioBindings p) { p.UpdateInstallDirectory = null; });
-                        ShowNotice("已取消迁移，将继续沿用当前安装目录");
+                        if (UpdatePreference(delegate(AudioBindings p) { p.UpdateInstallDirectory = null; })) {
+                            ShowNotice("已取消迁移，将继续沿用当前安装目录");
+                        }
                     });
                     resetDirBtn.Name = "ResetInstallDirectoryButton";
                     resetDirBtn.Margin = Padding.Empty;
@@ -714,21 +746,27 @@ namespace AtkBatteryTray {
             replyToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.CheckFeedbackReplies = replyToggle.Checked; }); };
             extRows.Add(CreateSettingRow(Localization.T("settings.feedback_replies.title", "自动检查反馈回复"), null, replyToggle, true));
 
-            var apiToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.LocalApi != null && pref.LocalApi.Enabled };
-            apiToggle.Toggled += delegate { UpdatePreference(delegate(AudioBindings p) { p.LocalApi.Enabled = apiToggle.Checked; }); };
+            var apiToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "LocalApiToggle", Checked = pref.LocalApi != null && pref.LocalApi.Enabled };
+            apiToggle.Toggled += delegate {
+                bool next = apiToggle.Checked;
+                if (!UpdatePreference(delegate(AudioBindings p) { p.LocalApi.Enabled = next; })) {
+                    RebuildCurrentPage();
+                }
+            };
             string apiSub = owner.LocalApiRunning
                 ? "已监听 127.0.0.1:" + owner.LocalApiPort + "（仅本机只读 JSON-RPC 2.0 / SSE，凭据仅当前用户可读）"
                 : !String.IsNullOrEmpty(owner.LocalApiError) ? "启动失败：" + owner.LocalApiError : Localization.T("settings.local_api.desc_off", "默认关闭 · 开启后供 MyDockFinder / Rainmeter / OBS 等读取电量");
             extRows.Add(CreateSettingRow(Localization.T("settings.local_api.title", "本机只读开放接口（JSON-RPC 2.0）"), apiSub, apiToggle, true));
 
             if (owner.LocalApiRunning) {
+                var copyApiPathBtn = CreateActionButton(Localization.T("settings.local_api.copy_path_btn", "复制文件路径"), delegate {
+                    CopySettingsTextSafely(owner.LocalApiSessionPath, "已复制 api-session.json 路径（令牌请从受保护文件读取）");
+                });
+                copyApiPathBtn.Name = "LocalApiCopySessionPathButton";
                 extRows.Add(CreateSettingRow(
                     Localization.T("settings.local_api.info_title", "接口连接信息"),
                     Localization.T("settings.local_api.info_desc", "凭据文件仅当前 Windows 用户可读，不含写入权限"),
-                    CreateActionButton(Localization.T("settings.local_api.copy_path_btn", "复制文件路径"), delegate {
-                        copyText(owner.LocalApiSessionPath);
-                        ShowNotice("已复制 api-session.json 路径（令牌请从受保护文件读取）");
-                    }), true));
+                    copyApiPathBtn, true));
             }
 
             bool skinRunningLink = SkinPluginLauncher.IsRunning();
@@ -777,11 +815,12 @@ namespace AtkBatteryTray {
                 string latestSelected = latestPref.EndpointFor(role);
                 var autoItem = new ToolStripMenuItem(defaultLabel) { Checked = String.IsNullOrEmpty(latestSelected) };
                 autoItem.Click += delegate {
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (UpdatePreference(delegate(AudioBindings p) {
                         if (String.IsNullOrEmpty(scopeDeviceKey)) p.SetEndpoint(role, null);
                         else p.SetAudioDeviceEndpoint(scopeDeviceKey, role, null);
-                    }, true);
-                    ShowNotice("已将" + title + (String.IsNullOrEmpty(scopeDeviceKey) ? "恢复为自动识别" : "清除独立绑定"));
+                    }, true)) {
+                        ShowNotice("已将" + title + (String.IsNullOrEmpty(scopeDeviceKey) ? "恢复为自动识别" : "清除独立绑定"));
+                    }
                 };
                 pickerMenu.Items.Add(autoItem);
                 pickerMenu.Items.Add(new ToolStripSeparator());
@@ -796,11 +835,12 @@ namespace AtkBatteryTray {
                         bool isSel = AudioControl.SameId(devId, latestSelected);
                         var item = new ToolStripMenuItem(label.Replace("&", "&&")) { Checked = isSel };
                         item.Click += delegate {
-                            UpdatePreference(delegate(AudioBindings p) {
+                            if (UpdatePreference(delegate(AudioBindings p) {
                                 if (String.IsNullOrEmpty(scopeDeviceKey)) p.SetEndpoint(role, devId);
                                 else p.SetAudioDeviceEndpoint(scopeDeviceKey, role, devId);
-                            }, true);
-                            ShowNotice(title + "已绑定至「" + label + "」");
+                            }, true)) {
+                                ShowNotice(title + "已绑定至「" + label + "」");
+                            }
                         };
                         pickerMenu.Items.Add(item);
                         count++;
@@ -897,10 +937,13 @@ namespace AtkBatteryTray {
         }
 
         void SaveAudioHotkey(string slot, string canonical) {
-            UpdatePreference(delegate(AudioBindings p) {
+            if (!UpdatePreference(delegate(AudioBindings p) {
                 if (p.AudioHotkeys == null) p.AudioHotkeys = new AudioHotkeySettings();
                 p.AudioHotkeys.SetSlot(slot, canonical);
-            });
+            })) {
+                RebuildCurrentPage();
+                return;
+            }
             if (String.IsNullOrEmpty(canonical)) {
                 ShowNotice("已清除该项音源切换快捷键");
             } else {

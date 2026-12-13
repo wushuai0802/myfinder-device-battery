@@ -412,7 +412,7 @@ static class UiFeedbackTests {
         } finally {DialogDpi.DeviceDpiReader=dpi;ThemedDialog.WorkingAreaProvider=area;}
     }
 
-    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("Wave 3A 200% DPI and native cursor",Wave3DpiAndCursor);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);Run("InteractionLayout non-finite, null and tiny bounds safety",InteractionLayoutGuards);Run("#2857 AlwaysShowAudioSwitchCard keeps audio switcher visible",AlwaysShowAudioSwitchCardRegression);Run("#2887 HideMainPanelVolume battery-only mode hides volume controls cleanly",HideMainPanelVolumeRegression);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
+    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("Wave 3A 200% DPI and native cursor",Wave3DpiAndCursor);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);Run("InteractionLayout non-finite, null and tiny bounds safety",InteractionLayoutGuards);Run("#2857 AlwaysShowAudioSwitchCard keeps audio switcher visible",AlwaysShowAudioSwitchCardRegression);Run("#2887 HideMainPanelVolume battery-only mode hides volume controls cleanly",HideMainPanelVolumeRegression);Run("Control Center Settings save-failure, surrogate, and copy guards",ControlCenterSettingsSaveAndSurrogateGuards);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
     static void SpringPhysicsNonFiniteGuards(){
         var badParams=new SpringParams(float.NaN,float.PositiveInfinity,float.NaN,float.NegativeInfinity);
         Check(badParams.Stiffness>=1f&&!Single.IsNaN(badParams.Stiffness)&&badParams.DampingRatio>=0.05f&&!Single.IsInfinity(badParams.DampingRatio),"SpringParams sanitizes NaN/Infinity inputs");
@@ -505,6 +505,142 @@ static class UiFeedbackTests {
             // ControlCenter/audio subpage stays usable when main-panel volume bar is hidden
             f.Navigation.Page=PopupPage.Audio;
             Check(f.Controls().Exists(delegate(PopupControl c){return c.Id==240;}),"PopupPage.Audio retains master volume slider even when HideMainPanelVolume is on (#2887)");
+        }
+    }
+    static void ControlCenterSettingsSaveAndSurrogateGuards(){
+        string prevLang=Localization.CurrentLanguage;
+        var prevPref=DeviceSettings.Current.Clone();
+        try {
+            Localization.SetLanguage("zh-CN");
+            // 1. SafeEllipsis never splits a UTF-16 surrogate pair at index 16-17
+            var safeEllipsis=typeof(ControlCenterForm).GetMethod("SafeEllipsis",BindingFlags.Static|BindingFlags.NonPublic);
+            string micWithEmoji="0123456789abcdef\uD83C\uDFA4Mic";
+            string clipped=(string)safeEllipsis.Invoke(null,new object[]{micWithEmoji,18});
+            Check(clipped=="0123456789abcdef…","SafeEllipsis trims before high surrogate spanning index 16-17");
+            for(int i=0;i<clipped.Length;i++)Check(!Char.IsSurrogate(clipped[i]),"SafeEllipsis output contains no dangling surrogate");
+
+            // 2. Settings page save failures never desync toggles, language, hotkey capture button, or notices
+            var pref=new AudioBindings {
+                RememberReadings=false,
+                Language="zh-CN",
+                DpiControlEnabled=true,
+                PinHoverCardOnClick=false,
+                PausePollingInFullscreen=false,
+                BatteryEstimateMode=BatteryEstimate.ModeDaily,
+                InlineAppVolume=false,
+                AutoSwitchHeadsetAudio="off",
+                LocalApi=new LocalApiSettings {Enabled=false}
+            };
+            using(var f=new Fixture(pref)) {
+                f.Owner.Audio.MicrophoneAvailable=true;
+                f.Owner.Audio.MicrophoneId="mic-emoji";
+                f.Owner.Audio.ConsoleInputId="mic-emoji";
+                f.Owner.Audio.MicrophoneName=micWithEmoji;
+                f.Owner.Audio.Devices=new[]{
+                    Endpoint("speaker",1,0),
+                    Endpoint("headphones",3,0),
+                    new AudioDeviceChoice {Id="mic-emoji",Name=micWithEmoji,Flow=1,FormFactor=4}
+                };
+                Set(f.Owner,"saveConfiguration",(Action<AudioBindings>)delegate{throw new IOException("disk readonly");});
+
+                Action<Control> invokeClick=delegate(Control c){
+                    typeof(Control).GetMethod("OnClick",Private).Invoke(c,new object[]{EventArgs.Empty});
+                };
+                Func<ControlCenterForm,string> noticeText=delegate(ControlCenterForm cc){
+                    var lbl=(Label)Field(cc,"noticeLabel");
+                    return lbl!=null?lbl.Text:"";
+                };
+                Action<Control,int> selectSegment=delegate(Control seg,int idx){
+                    ((Action<int>)Field(seg,"onSelect"))(idx);
+                };
+
+                using(var form=new ControlCenterForm(f.Owner,ControlCenterPage.Settings,
+                    delegate{throw new System.Runtime.InteropServices.ExternalException("clipboard busy");},
+                    delegate{})) {
+                    form.Opacity=0;form.ShowInTaskbar=false;form.Show();Application.DoEvents();
+
+                    // Live Settings mic button uses surrogate-safe truncation
+                    var micBtn=form.Controls.Find("AudioDefaultInputButton",true)[0];
+                    Check(micBtn.Text=="0123456789abcdef… ▾","AudioDefaultInputButton truncates emoji mic name without splitting surrogate pair");
+
+                    // Language switch failure keeps Localization.CurrentLanguage and title unchanged
+                    var langSeg=form.Controls.Find("LanguageSelectorSegments",true)[0];
+                    selectSegment(langSeg,1);
+                    Application.DoEvents();
+                    Check(Localization.CurrentLanguage=="zh-CN","failed language save does not mutate Localization.CurrentLanguage");
+                    Check(noticeText(form).Contains("设置未保存")&&!noticeText(form).Contains("界面语言已切换"),
+                        "failed language save preserves error notice instead of showing switched notice");
+
+                    // DpiControlToggle failure reverts checked state and preserves error notice
+                    var dpiToggle=(ControlCenterToggle)form.Controls.Find("DpiControlToggle",true)[0];
+                    invokeClick(dpiToggle);
+                    Application.DoEvents();
+                    var dpiAfter=(ControlCenterToggle)form.Controls.Find("DpiControlToggle",true)[0];
+                    Check(dpiAfter.Checked,"DpiControlToggle reverts to checked after save failure");
+                    Check(noticeText(form).Contains("设置未保存")&&!noticeText(form).Contains("已关闭鼠标 DPI"),
+                        "DpiControlToggle failure does not overwrite save-error notice");
+
+                    // PinHoverCardOnClickToggle failure preserves error notice
+                    var pinToggle=(ControlCenterToggle)form.Controls.Find("PinHoverCardOnClickToggle",true)[0];
+                    invokeClick(pinToggle);
+                    Application.DoEvents();
+                    var pinAfter=(ControlCenterToggle)form.Controls.Find("PinHoverCardOnClickToggle",true)[0];
+                    Check(!pinAfter.Checked&&noticeText(form).Contains("设置未保存")&&!noticeText(form).Contains("已开启「点击固定"),
+                        "PinHoverCardOnClickToggle failure reverts toggle and keeps save-error notice");
+
+                    // PauseFullscreenPollingToggle failure preserves error notice
+                    var fsToggle=(ControlCenterToggle)form.Controls.Find("PauseFullscreenPollingToggle",true)[0];
+                    invokeClick(fsToggle);
+                    Application.DoEvents();
+                    var fsAfter=(ControlCenterToggle)form.Controls.Find("PauseFullscreenPollingToggle",true)[0];
+                    Check(!fsAfter.Checked&&noticeText(form).Contains("设置未保存")&&!noticeText(form).Contains("已开启全屏"),
+                        "PauseFullscreenPollingToggle failure reverts toggle and keeps save-error notice");
+
+                    // BatteryEstimateModeSegments failure preserves error notice
+                    var estSeg=form.Controls.Find("BatteryEstimateModeSegments",true)[0];
+                    selectSegment(estSeg,1);
+                    Application.DoEvents();
+                    Check(noticeText(form).Contains("设置未保存")&&!noticeText(form).Contains("已切换为"),
+                        "BatteryEstimateModeSegments failure keeps save-error notice");
+
+                    // LocalApiToggle failure reverts toggle
+                    var apiToggle=(ControlCenterToggle)form.Controls.Find("LocalApiToggle",true)[0];
+                    invokeClick(apiToggle);
+                    Application.DoEvents();
+                    var apiAfter=(ControlCenterToggle)form.Controls.Find("LocalApiToggle",true)[0];
+                    Check(!apiAfter.Checked&&noticeText(form).Contains("设置未保存"),
+                        "LocalApiToggle reverts to unchecked after save failure");
+
+                    // Audio hotkey capture save failure restores button text instead of leaving "按下快捷键…"
+                    var hkBtn=(ControlCenterButton)form.Controls.Find("AudioHotkeyToggleButton",true)[0];
+                    invokeClick(hkBtn);
+                    Application.DoEvents();
+                    Check(hkBtn.Text=="按下快捷键…","hotkey button enters capture mode");
+                    Check(form.HandleHotkeyCaptureKey(Keys.Control|Keys.Alt|Keys.S,false),"HandleHotkeyCaptureKey processes captured combo");
+                    Application.DoEvents();
+                    var hkAfter=(ControlCenterButton)form.Controls.Find("AudioHotkeyToggleButton",true)[0];
+                    Check(hkAfter.Text=="未设置","hotkey button reverts to 未设置 instead of staying stuck on 按下快捷键… after save failure");
+                    Check(noticeText(form).Contains("设置未保存")&&!noticeText(form).Contains("已设置全局快捷键"),
+                        "SaveAudioHotkey failure does not overwrite save-error notice");
+
+                    // CopySettingsTextSafely catches throwing copyText delegate cleanly
+                    var copyMethod=typeof(ControlCenterForm).GetMethod("CopySettingsTextSafely",Private);
+                    copyMethod.Invoke(form,new object[]{"C:\\tmp\\api-session.json","已复制"});
+                    Check(noticeText(form).Contains("复制失败"),"CopySettingsTextSafely catches clipboard exception and displays notice");
+
+                    form.Close();
+                }
+
+                // Null copyText falls back safely without NullReferenceException
+                using(var formNull=new ControlCenterForm(f.Owner,ControlCenterPage.Settings,null,null)) {
+                    var copyMethod=typeof(ControlCenterForm).GetMethod("CopySettingsTextSafely",Private);
+                    copyMethod.Invoke(formNull,new object[]{"","已复制空文本"});
+                    Check(noticeText(formNull)=="已复制空文本","null copyText falls back to SafeCopyToClipboard without throwing");
+                }
+            }
+        } finally {
+            Localization.SetLanguage(prevLang);
+            DeviceSettings.UseTransientConfiguration(prevPref);
         }
     }
 }
