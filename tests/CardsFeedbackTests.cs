@@ -249,5 +249,14 @@ static class CardsFeedbackTests {
         GridLayout.Arrange(null,0,500);
         GridLayout.Arrange(layoutWithNull,0,Int32.MinValue);
         Check(layoutWithNull.Grid!=null&&layoutWithNull.Cards.Count==1,"GridLayout.Arrange handles null elements and negative maximumHeight safely");
+        GridLayout.Arrange(layoutWithNull,0,500);
+        Check(layoutWithNull.Cards.Count==1,"GridLayout.Arrange clears prior visible Cards before re-layout instead of duplicating");
+        var layoutMulti=new WirelessLayout();
+        for(int i=0;i<6;i++)layoutMulti.All.Add(new WirelessCard {Id="m"+i,Name="Mouse "+i,Kind="mouse"});
+        GridLayout.Arrange(layoutMulti,0,260);
+        int firstPassCount=layoutMulti.Cards.Count;
+        GridLayout.Arrange(layoutMulti,2,260);
+        Check(firstPassCount>0&&layoutMulti.Cards.Count==firstPassCount&&layoutMulti.Cards[0].Id=="m2","GridLayout.Arrange replaces Cards cleanly across scroll offset re-layouts");
+        Check(GridLayout.Status(new BatteryView {Percent=15,Fresh=true},false)=="电量低"&&GridLayout.Status(null,false)==null&&GridLayout.Status(null,true)=="休眠","GridLayout.Status evaluates warning threshold, null view, and sleeping safely");
     }
 }
