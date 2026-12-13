@@ -34,6 +34,7 @@ namespace AtkBatteryTray {
         internal static void Arrange(WirelessLayout layout,int offset,int maximumHeight,int controlOffset=0) {
             if(layout==null)return;
             int safeMaxHeight=Math.Max(0,maximumHeight);
+            layout.Cards.Clear();
             var grid=new GridLayout();layout.Grid=grid;float y=9;
             var mice=layout.All.FindAll(delegate(WirelessCard card){return card!=null&&!card.Hidden&&DpiCount(card)>0;});
             mice.Sort(delegate(WirelessCard a,WirelessCard b){return a.NativeMouse==b.NativeMouse?layout.All.IndexOf(a).CompareTo(layout.All.IndexOf(b)):a.NativeMouse?-1:1;});
@@ -47,7 +48,8 @@ namespace AtkBatteryTray {
             int controlsHeight=groupHeight+volumeHeight;
             grid.MaximumScroll=grid.ContentHeight-groupHeight;
             int rows=Math.Max(1,(layout.All.Count+1)/2),available=safeMaxHeight-controlsHeight-8-VisualDesign.FooterHeight;
-            grid.VisibleRows=Math.Min(rows,Math.Max(1,(available+8)/(TileHeight+8)));
+            long visibleCapacity=((long)available+8)/(TileHeight+8);
+            grid.VisibleRows=Math.Min(rows,(int)Math.Max(1L,Math.Min((long)rows,visibleCapacity)));
             layout.Start=Math.Max(0,Math.Min(offset/2,rows-grid.VisibleRows))*2;
             layout.End=Math.Min(layout.All.Count,layout.Start+grid.VisibleRows*2);
             for(int i=layout.Start;i<layout.End;i++){
@@ -105,7 +107,11 @@ namespace AtkBatteryTray {
         internal static float NumberBaseline(RectangleF tile){return tile.Y+(VisualDesign.LargeFont?62:54);}
         internal static RectangleF Tag(RectangleF tile,string status){if(String.IsNullOrEmpty(status))return RectangleF.Empty;float height=VisualDesign.LargeFont?18:16,extra=(status=="充电"||status=="插线充")?10f:0f,width=status.Length*(VisualDesign.LargeFont?11:10)+12+extra;return new RectangleF(tile.Right-Inset-width,tile.Y+Inset,width,height);}
         internal static RectangleF Chevron(RectangleF tile,string status){return new RectangleF(String.IsNullOrEmpty(status)?tile.Right-Inset-7:Tag(tile,status).Left-13,tile.Y+Inset+3,7,10);}
-        internal static string Status(BatteryView view,bool sleeping){return sleeping?"休眠":view==null?null:view.Fresh&&view.ExternalChargeSpike?"外接充":view.Fresh&&view.Charging?(view.WiredCharging?"插线充":"充电"):ThemePalette.IsLow(view,DeviceSettings.Current.WarningThreshold)?"电量低":view.Percent.HasValue&&!view.Fresh?"上次":null;}
+        internal static string Status(BatteryView view,bool sleeping){
+            var settings=DeviceSettings.Current;
+            int threshold=settings!=null?settings.WarningThreshold:20;
+            return sleeping?"休眠":view==null?null:view.Fresh&&view.ExternalChargeSpike?"外接充":view.Fresh&&view.Charging?(view.WiredCharging?"插线充":"充电"):ThemePalette.IsLow(view,threshold)?"电量低":view.Percent.HasValue&&!view.Fresh?"上次":null;
+        }
         internal static string KindName(string kind){return kind=="mouse"?"鼠标":kind=="keyboard"?"键盘":kind=="headset"?"耳机":kind=="earbuds"?"真无线耳机":kind=="phone"?"手机":kind=="speaker"?"扬声器":kind=="gamepad"?"手柄":"设备";}
         internal static PopupControl Spatial(List<PopupControl> tiles,PopupControl current,int dx,int dy){
             if(tiles==null||tiles.Count==0)return null;
