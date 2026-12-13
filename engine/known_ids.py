@@ -251,6 +251,8 @@ def build_index(root=None, *, engine_root=None):
             default_kind = kinds[0] if len(kinds) == 1 else None
             keyboard_ids = ({word(source.literal(key)) for key, _ in source.table("KEYBOARD_INTERFACE")}
                             if module == "razer" and "KEYBOARD_INTERFACE" in source.values else set())
+            if module == "razer" and "EXTRA_KEYBOARD_INTERFACE" in source.values:
+                keyboard_ids.update(word(source.literal(key)) for key, _ in source.table("EXTRA_KEYBOARD_INTERFACE"))
             for table in TABLES.get(module, ()):
                 if module == "pulsar" and table == "NANO_PIDS" and table not in source.values:
                     continue  # Older external snapshots predate the BITMOUSE reader.

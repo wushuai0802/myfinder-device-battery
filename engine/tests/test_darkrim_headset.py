@@ -143,6 +143,21 @@ class DarkrimHeadsetTests(unittest.TestCase):
         dev.write.assert_called_once()
         dev.close.assert_called_once()
 
+    def test_diagnostics_projection_projects_safe_darkrim_reason(self):
+        import diagnostics_projection as DP
+        self.assertIn("darkrim_headset", DP.PROJECTED_DIAGNOSTIC_PROVIDERS)
+        dev = MagicMock()
+        dev.write.return_value = 65
+        dev.read.side_effect = [list(make_notice(bytes((0x01, 0x03, 0, 0, 0))))]
+        provider = darkrim.DarkrimHeadsetProvider()
+        with patch.object(provider, "_client_running", return_value=False), \
+             patch.object(darkrim.hidlist, "enumerate", return_value=[collection()]), \
+             patch.object(darkrim.hid, "device", return_value=dev):
+            self.assertEqual(provider.poll(), [])
+        entry = {}
+        DP.apply_reader_diagnostics(entry, "darkrim_headset", False, provider.diagnostics(), [])
+        self.assertEqual(entry.get("diagnosticSummary"), "DARKRIM headset asleep or unlinked")
+
 
 if __name__ == "__main__":
     unittest.main()

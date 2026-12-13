@@ -113,14 +113,14 @@ PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
     "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "vgn_kc2", "vgn_v4_keyboard", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "am_infinity_97", "mchose",
     "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "pulsar", "fa6x_passive", "eweadn_x23",
     "rainyrt", "inphic", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "cherry", "cherry_mw5500",
-    "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se", "lingbao", "zhuaudio", "asus_omni", "lunafury",
+    "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se", "lingbao", "zhuaudio", "asus_omni", "darkrim_headset", "eweadn_s9pro", "lunafury",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eweadn_x98_8k", "eightbitdo", "incott",
     "atk_axe_gamepad", "atk_mercury", "vgn_zhou", "bloody_r72pro", "acer_okr239", "atk_nearlink", "xinput", "airpods_ble", "phone_link",
 })
 
 FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
-    "rapoo", "rapoo_mt560", "rapoo_vt9", "rainyrt", "inphic", "ajazz_ak980", "aula_f87v2c",
+    "rapoo", "rapoo_mt560", "rapoo_vt9", "rainyrt", "inphic", "eweadn_s9pro", "ajazz_ak980", "aula_f87v2c",
     "moondrop", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se",
     "cherry_mw5500", "lunafury", "vgn_ry_ms", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
@@ -214,6 +214,20 @@ _RAZER_FAILURE_RE = re.compile(
     r"busy_timeout|device_timeout_04|foreign_reply|reply_status_[0-9a-f]{2})"
 )
 
+
+_DARKRIM_RULES = (
+    ("DARKRIM.exe running: standing aside to avoid receiver link reset", "DARKRIM.exe running; standing aside"),
+    ("DARKRIM headset enumeration failed: nothing sent", "DARKRIM enumeration failed"),
+    ("DARKRIM headset physical parent unproven: nothing sent", "DARKRIM physical parent unproven"),
+    ("DARKRIM headset FF02:0002 MI_03 collection ambiguous: nothing sent", "DARKRIM MI_03 collection ambiguous"),
+    ("DARKRIM headset report lengths unproven", "DARKRIM report lengths unproven"),
+    ("DARKRIM headset open failed: nothing sent", "DARKRIM open failed"),
+    ("DARKRIM headset GetBasicInfo write failed", "DARKRIM query write failed"),
+    ("DARKRIM headset unlinked or asleep", "DARKRIM headset asleep or unlinked"),
+    ("DARKRIM headset did not return a valid battery notice", "DARKRIM no valid battery reply"),
+    ("DARKRIM headset I/O failed", "DARKRIM headset I/O failed"),
+    ("DARKRIM headset handle close failed", "DARKRIM HID close failed"),
+)
 
 _BIDI_OR_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 
@@ -329,6 +343,9 @@ def filter_provider_diagnostics(name, lines):
         lines = [line for line in lines if isinstance(line, str) and line in LINGBAO_DIAGNOSTICS]
     elif name == "asus_omni":
         lines = [line for line in lines if isinstance(line, str) and line in ASUS_OMNI_DIAGNOSTICS]
+    elif name == "darkrim_headset":
+        lines = [line for line in lines if isinstance(line, str)
+                 and any(line == prefix or line.startswith(prefix) for prefix, _ in _DARKRIM_RULES)]
     elif name == "mchose_headset":
         for reason in _MCHOSE_HEADSET_REASONS:
             if any(isinstance(line, str) and line.strip() == reason for line in lines):
@@ -417,6 +434,13 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
             diagnostics = [line for line in diagnostics if isinstance(line, str) and line in ASUS_OMNI_DIAGNOSTICS]
             if diagnostics and not measured:
                 health_entry["diagnosticSummary"] = ASUS_OMNI_DIAGNOSTICS[diagnostics[0]]
+        elif name == "darkrim_headset":
+            diagnostics = filter_provider_diagnostics("darkrim_headset", diagnostics)
+            if not measured and diagnostics:
+                for prefix, summary in _DARKRIM_RULES:
+                    if any(line == prefix or line.startswith(prefix) for line in diagnostics):
+                        health_entry["diagnosticSummary"] = summary
+                        break
         elif name == "mchose_headset":
             diagnostics = filter_provider_diagnostics("mchose_headset", diagnostics)
             if diagnostics and not measured:

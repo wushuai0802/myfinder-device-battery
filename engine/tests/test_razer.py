@@ -248,6 +248,18 @@ class PollRazerTest(PollTest):
             read.assert_not_called()
             self.assertIn("no_eligible_feature_interface", p._read_errors)
 
+    def test_2876_reclusa_mini_02f5_prefers_mi03_feature_and_keyboard_kind(self):
+        kbd = FakeMouse(tid=0x9F, raw_level=0xC0, charging=0)
+        entries = [
+            entry(0x02F5, b"if0", "Razer Reclusa Mini 65% HyperSpeed Dongle", 0),
+            dict(entry(0x02F5, b"if3", "Razer Reclusa Mini 65% HyperSpeed Dongle", 3),
+                 usage_page=0x000C, usage=1, feature_report_length=91),
+        ]
+        res = self.poll(entries, {b"if3": kbd})
+        self.assertEqual([(r.name, r.level, r.kind) for r in res],
+                         [("Razer Reclusa Mini 65% HyperSpeed", 75, "keyboard")])
+        self.assertEqual(kbd.tids, [0x9F, 0x9F])
+
     def test_viper_v3_pro_se_uses_1f_on_both_transports(self):
         for pid in (0x00DE, 0x00DF):
             with self.subTest(pid=f"{pid:04X}"):

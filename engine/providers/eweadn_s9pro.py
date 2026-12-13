@@ -23,6 +23,8 @@ PIDS = {
 }
 SEQ2_PIDS = frozenset({0x1019, 0x102A, 0x101F, 0x1020, 0x104F})
 FALLBACK_SEQ2_PIDS = frozenset({0x10F9})
+PIAO_PIDS = frozenset({0x1014, 0x10F9})
+PIAO_RETRY_READS = 3
 COLLECTIONS = {(0xFF00, 0x0001), (0xFF06, 0x0001)}
 REPORT_ID = 0x03
 REPORT_BYTES = 64
@@ -35,7 +37,7 @@ def make_request(seq: int = 0):
     return [REPORT_ID, checksum, 0x50, 0x00, seq_byte, 0x4F, 0x81] + [0] * 57
 
 
-def parse_reply(reply):
+def parse_reply(reply, piao_subcmd: bool = False):
     if reply and len(reply) == 16:
         # #315: short replies despite a descriptor-proven Feature 03/64.
         if (reply[0] != REPORT_ID or reply[1] != 0x50 or reply[2] != 0
@@ -49,13 +51,21 @@ def parse_reply(reply):
             or reply[2] != 0 or reply[4] != 0):
         return None
     # IPI PIAO / BY-tech command-echo format (ferloom piao.rs):
-    # reply[1] == 0x50, reply[3] > 0, reply[5] == 0x4F -> raw byte at reply[7].
-    if reply[1] == 0x50 and reply[3] > 0 and reply[5] == 0x4F:
-        raw_level = reply[7]
-        level = raw_level & 0x7F
-        if not 1 <= level <= 100:
-            return None
-        return level, bool(raw_level & 0x80), ""
+    # reply[1] == 0x50, reply[3] > 0 -> reply[7] when reply[5] == 0x4F;
+    # or reply[6] when reply[5] echoes 0x81/0x01 for PIAO_PIDS (#2862).
+    if reply[1] == 0x50 and reply[3] > 0:
+        if reply[5] == 0x4F:
+            raw_level = reply[7]
+            level = raw_level & 0x7F
+            if not 1 <= level <= 100:
+                return None
+            return level, bool(raw_level & 0x80), ""
+        if piao_subcmd and reply[5] in (0x81, 0x01):
+            raw_level = reply[6]
+            level = raw_level & 0x7F
+            if not 1 <= level <= 100:
+                return None
+            return level, bool(raw_level & 0x80), ""
     if not 7 <= reply[3] <= REPORT_BYTES - 6:
         return None
     # SDK response signature: ACK=0, encapsulation index=0. TYPE/OFFSET
@@ -106,20 +116,34 @@ class EweadnS9ProProvider(BatteryHidProvider):
                           + report_proof_summary(info, "feature"))
         return info
 
-    def _query_seq(self, dev, seq: int):
+    def _query_seq(self, dev, seq: int, piao_subcmd: bool = False, extra_reads: int = 0):
         request = make_request(seq)
         if dev.send_feature_report(request) != len(request):
             self._diag.append("short/failed battery read request; no retry")
             return None, True
-        time.sleep(0.100)  # SDK receive delay, without its generic retry policy.
-        return parse_reply(dev.get_feature_report(REPORT_ID, REPORT_BYTES)), False
+        for attempt in range(1 + max(0, extra_reads)):
+            time.sleep(0.100)  # SDK receive delay; read-only polling on PIAO_PIDS when not ready.
+            raw = dev.get_feature_report(REPORT_ID, REPORT_BYTES)
+            parsed = parse_reply(raw, piao_subcmd=piao_subcmd)
+            if parsed is not None:
+                return parsed, False
+            if not raw and attempt == 0 and extra_reads > 0:
+                continue
+        return None, False
 
     def _query(self, dev, info):
         pid = info.get("product_id")
+        piao_mode = pid in PIAO_PIDS
         first_seq = 2 if pid in SEQ2_PIDS else 0
-        reading, write_failed = self._query_seq(dev, first_seq)
+        # On 0x10F9 fallback, keep 1 read on seq=0 before falling back to seq=2 (multi-read on seq=2).
+        first_extra = PIAO_RETRY_READS if (piao_mode and pid not in FALLBACK_SEQ2_PIDS) else 0
+        reading, write_failed = self._query_seq(
+            dev, first_seq, piao_subcmd=piao_mode, extra_reads=first_extra,
+        )
         if reading is None and not write_failed and pid in FALLBACK_SEQ2_PIDS:
-            reading, _ = self._query_seq(dev, 2)
+            reading, _ = self._query_seq(
+                dev, 2, piao_subcmd=True, extra_reads=PIAO_RETRY_READS,
+            )
         if reading is None:
             self._diag.append("no valid battery reply; no new reading; connection unknown")
         return reading

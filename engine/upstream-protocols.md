@@ -5903,3 +5903,15 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
 - **Archived Unconfirmed / No-Public-2.4G-Battery Models (negative evidence; zero blind writes)**:
   - `1A2C:7FFF` (AULA S98/S99/GK65, `#2802` / `#956` / `#2299`): confirmed via `shengengfun/OpenALUA` (`ShinetekTools.exe` MIT disassembly) and `#2802` 11-read probe that Semico `00 AA 55 CC 33 0E` receives 0 replies and no public 2.4G HID battery command exists.
   - `258A:010C` (`#2792` K500E-B94, `FF00:0001` `06`) and `258A:0150` (`#2308`/`#2293` LEOBOG K98 Pro / KZZI `#2141`): wired/SINOWEALTH shared PIDs without public battery-query frame in `ferloom`, `BrimDeck`, or `OpenALUA`; retained in archive pending official driver/USB capture.
+
+## triage-20261213-morning
+- **Razer Reclusa Mini 65% HyperSpeed (`1532:02F5`, `#2876`, `engine/providers/razer_profiles.py`, Grade C)**:
+  - Live `#2876` descriptor (`1532:02F5`, `MI_03 000C:0001 len=[0, 0, 91] f:00=91/91(caps_maximum)`) matches Razer's standard 90-byte Feature battery query (`0x07:0x80` / `0x07:0x84`) on `KEYBOARD_INTERFACE` 3 with transaction ID `0x9F`. Enrolled in `KNOWN` and `KEYBOARD_INTERFACE`.
+- **IPI 雾 (`372E:10F9`, `#2862`, `engine/providers/eweadn_s9pro.py`, Grade C)**:
+  - Cross-checked with `ferloom/Wireless-Device-Battery-Monitor` `src/drivers/piao.rs`: enabled `PIAO_PIDS` (`0x1014`, `0x10F9`) read-only `0x81/0x01` subcommand echo (`reply[6]`, `reply[3] > 0`) alongside `0x4F` (`reply[7]`), plus bounded read-only `get_feature_report` retries (`+3`, zero extra writes) on `seq=2` / `0x1014`.
+- **EWEADN GS01 (`3151:5031`, `#2874`, `engine/families/builtin/rongyuan_mouse.json`, Grade C)**:
+  - Cross-checked with `ferloom/src/drivers/rongyuan.rs` (`3151:5031` EWEADN GS01): removed the uncorroborated `byte[9] & 0x01 == 0` rejection from `rongyuan_mouse.json` while keeping keyboard-only `byte[7] == 0x01` rejection intact.
+- **`darkrim_headset` & `eweadn_s9pro` Safe Diagnostic Projection (`#2878` / `#2862`, `engine/diagnostics_projection.py`)**:
+  - Enrolled both in `PROJECTED_DIAGNOSTIC_PROVIDERS` (`eweadn_s9pro` in `FIXED_FIRST_DIAGNOSTIC_PROVIDERS`; `darkrim_headset` via bounded `_DARKRIM_RULES` <= 48 chars) so `unavailable` health lines expose exact causes without leaking paths.
+- **Morning Queue Archived Pending Captures/Installers (zero blind writes)**:
+  - `#2877` HECATE G5M Pro (`35BB:D3F8/D3F9` ITON BS25) & `G4 S PRO` (`2D99:E032`), `#2880` Misiom-Scorpio Base (`3A95:3EE3` Jieli), `#2888` BlackCanyon X3 (`062A:38CF` MosArt `FF41:FF41`), `#2861` SAVAGE SG5 PRO (`38C4:C795 ver=0013`), `#2863` EWEADN E9 (`A8A5:2255` static 100%) / X87 (`0C45:8006`), `#2885` DaiLing G4 (`3654:4255`), `#2879/#2868` iKF V11 Pro, `#2869/#2871` on beta.7 / S9 PRO DPI; `#2867` user confirmed working, `#2873` Grade D unsupported (`35BB:A209`), `#2875`/`#2881` old `1.4.2`, `#2866` (`24AE:4405`) fixed for next beta.

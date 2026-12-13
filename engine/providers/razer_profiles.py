@@ -37,6 +37,7 @@ KNOWN = {
     0x02B9: ("Razer BlackWidow V4 Mini HyperSpeed", 0x1F),
     0x02D5: ("Razer BlackWidow V4 Tenkeyless HyperSpeed", 0x9F),
     0x02D7: ("Razer BlackWidow V4 Tenkeyless HyperSpeed", 0x1F),
+    0x02F5: ("Razer Reclusa Mini 65% HyperSpeed", 0x9F),  # #2876 MI_03 000C:0001 Feature 91B
     # ---- mice, from OpenRazer (wired / wireless PIDs of one mouse share a name)
     0x001F: ("Razer Naga Epic", 0xFF),
     0x0024: ("Razer Mamba (2012)", 0xFF),
@@ -126,6 +127,10 @@ KEYBOARD_INTERFACE = {
     0x0292: 3, 0x0298: 3, 0x02D7: 3,
     0x0271: 3, 0x0258: 3, 0x02BA: 3, 0x02B9: 3,
 }
+# Additional hardware-descriptor-verified keyboard interfaces outside the legacy OpenRazer snapshot.
+EXTRA_KEYBOARD_INTERFACE = {
+    0x02F5: 3,  # #2876 Razer Reclusa Mini 65% HyperSpeed MI_03 000C:0001 Feature 91B
+}
 
 
 # Preserve the historical tables exactly; their PID-specific special readers
@@ -146,7 +151,7 @@ for (_kind, _tid), _name in PROFILE_NAMES.items():
                              MATCH_FIELDS, (("transaction_id", _tid),)))
 
 for _pid, (_name, _tid) in KNOWN.items():
-    _kind = ("keyboard" if _pid in KEYBOARD_INTERFACE or _pid in (0x025A, 0x025C)
+    _kind = ("keyboard" if _pid in KEYBOARD_INTERFACE or _pid in EXTRA_KEYBOARD_INTERFACE or _pid in (0x025A, 0x025C)
              else "headset" if _pid in (0x0528, 0x0555, 0x0556, 0x0557) else "mouse")
     register_builtin(Builtin("razer", RAZER_VID, _pid, _name, _kind, PROFILE_NAMES[_kind, _tid]))
 

@@ -322,7 +322,7 @@ class RazerPackTests(unittest.TestCase):
     def test_builtin_tables_preserve_historical_data_with_se_additions(self):
         # Captured from the unmodified worktree before moving the 80-row table.
         old_digest = "dd1e3a2112d861c70bced5408bad19322be85a152e3c16645db7aaeeb85ffe67"
-        legacy_known = {pid: value for pid, value in R.KNOWN.items() if pid not in (0x00DE, 0x00DF, 0x00E5, 0x00E6, 0x00F0)}
+        legacy_known = {pid: value for pid, value in R.KNOWN.items() if pid not in (0x00DE, 0x00DF, 0x00E5, 0x00E6, 0x00F0, 0x02F5)}
         tables = {"KNOWN": legacy_known, "KEYBOARD_INTERFACE": R.KEYBOARD_INTERFACE}
         self.assertEqual(hashlib.sha256(json.dumps(tables, sort_keys=True).encode()).hexdigest(), old_digest)
         self.assertEqual({pid: R.KNOWN[pid] for pid in (0x00DE, 0x00DF)},
@@ -330,6 +330,8 @@ class RazerPackTests(unittest.TestCase):
         self.assertEqual({pid: R.KNOWN[pid] for pid in (0x00E5, 0x00E6)},
                          {pid: ("Razer Viper V4 Pro", 0x1F) for pid in (0x00E5, 0x00E6)})
         self.assertEqual(R.KNOWN[0x00F0], ("Razer DeathAdder V4 Pro", 0x1F))
+        self.assertEqual(R.KNOWN[0x02F5], ("Razer Reclusa Mini 65% HyperSpeed", 0x9F))
+        self.assertEqual(R.EXTRA_KEYBOARD_INTERFACE[0x02F5], 3)
         self.assertEqual(R.RazerProvider()._known, R.KNOWN)
         for pid in list(R.KNOWN) + [0, 0x053A, 0xFE01, 0xFFFF]:
             for name in ("", "wired keyboard", "Wireless Mouse", "HyperSpeed", "BlackShark"):
@@ -339,11 +341,11 @@ class RazerPackTests(unittest.TestCase):
     def test_offline_registry_never_imports_hidapi(self):
         code = ("import sys; sys.path.insert(0, " + repr(str(ENGINE)) + "); "
                 "sys.modules['hid'] = None; from providers.profiles import registered_ids; "
-                "rows=registered_ids(); assert len(rows)==85; "
+                "rows=registered_ids(); assert len(rows)==86; "
                 "assert 'providers.razer' not in sys.modules; print(len(rows))")
         result = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "85")
+        self.assertEqual(result.stdout.strip(), "86")
 
 
 class EngineIntegrationTests(unittest.TestCase):

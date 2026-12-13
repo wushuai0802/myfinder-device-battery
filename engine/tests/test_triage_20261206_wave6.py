@@ -215,6 +215,21 @@ class Wave6Tests(unittest.TestCase):
         self.assertEqual(reading, (55, True, ""))
         self.assertEqual([f[4] for f in dev.feat_sent], [0, 2])
 
+        # #2862: IPI 雾 (372E:10F9) also accepts subcommand 0x81/0x01 echo at byte[5] with short len reply[3]=2
+        # and retries read-only get_feature_report without resending Feature writes
+        for sub in (0x81, 0x01):
+            sub_reply = [0] * 64
+            sub_reply[0], sub_reply[1], sub_reply[2], sub_reply[3], sub_reply[4], sub_reply[5], sub_reply[6] = (
+                0x03, 0x50, 0x00, 0x02, 0x00, sub, 64
+            )
+            self.assertIsNone(eweadn_s9pro.parse_reply(sub_reply))
+            self.assertEqual(eweadn_s9pro.parse_reply(sub_reply, piao_subcmd=True), (64, False, ""))
+            dev2 = _FakeDev(features=[[0] * 64, [0] * 64, [0] * 64, sub_reply])
+            with mock.patch.object(eweadn_s9pro.time, "sleep"):
+                r2 = eweadn_s9pro.EweadnS9ProProvider()._query(dev2, info)
+            self.assertEqual(r2, (64, False, ""))
+            self.assertEqual([f[4] for f in dev2.feat_sent], [0, 2])
+
     def test_sxs_w910_in_langtu_m8led_provider(self):
         req = langtu_m8led.make_request(7, pid=0x4101)
         self.assertEqual(req[:9], [0x06, 0x00, 0x01, 0x81, 7, 0, 0, 0, 0x03])

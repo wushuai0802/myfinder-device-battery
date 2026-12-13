@@ -28,7 +28,7 @@ import hid_guard
 from . import blackshark, blackshark2020, blackshark_hyperspeed, hidlist, razer_v4
 from .base import DeviceStatus, Provider, hexdump, log
 
-from .razer_profiles import RAZER_VID, KNOWN, KEYBOARD_INTERFACE
+from .razer_profiles import RAZER_VID, KNOWN, KEYBOARD_INTERFACE, EXTRA_KEYBOARD_INTERFACE
 from .razer_v4 import dpi_result, dpi_token, dpi_view
 from .profiles import builtins, profiles
 
@@ -615,7 +615,7 @@ class RazerProvider(Provider):
             if not name:
                 name = (ifaces[0].get("product_string") or f"Razer {pid:04x}").strip()
             key = f"razer:{pid:04x}:{serial}"
-            kind = (pack_entry.kind if pack_entry else "keyboard" if pid in KEYBOARD_INTERFACE
+            kind = (pack_entry.kind if pack_entry else "keyboard" if (pid in KEYBOARD_INTERFACE or pid in EXTRA_KEYBOARD_INTERFACE)
                     else "headset" if pid in blackshark2020.PIDS else "")
             diag_from = len(self._diag)
             self._diag.append(f"[Razer] {name} pid={pid:04x}, interfaces: {len(ifaces)}")
@@ -750,14 +750,14 @@ class RazerProvider(Provider):
 
         # Probe order: vendor / main collection interfaces first, then the rest.
         # Collections Windows re-parented (interface number -1) go last.
-        want = KEYBOARD_INTERFACE.get(gkey[0])
+        want = KEYBOARD_INTERFACE.get(gkey[0], EXTRA_KEYBOARD_INTERFACE.get(gkey[0]))
 
         def rank(d):
             up = d.get("usage_page", 0)
             iface = d.get("interface_number", 0)
             if iface is None or iface < 0:
                 iface = 99
-            feature_first = gkey[0] == 0x00AB and d.get("feature_report_length") in (90, 91)
+            feature_first = (gkey[0] == 0x00AB or gkey[0] in EXTRA_KEYBOARD_INTERFACE) and d.get("feature_report_length") in (90, 91)
             return (not feature_first, 0 if iface == want else 1, 0 if up in (0x0001, 0xFF00) else 1, iface)
 
         ifaces = sorted(ifaces, key=rank)

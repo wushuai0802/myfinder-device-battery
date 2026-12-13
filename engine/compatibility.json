@@ -181,7 +181,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/razer.py",
-      "matchScope": "Viper V4 Pro（1532:00E5 / 00E6）只在 MI_03 消费控制集合的无编号 Feature 91 字节报告上查询电量，0–255 折算，充电未知；DeathAdder V4 Pro 碳纤维 2.4G（1532:00F0，#2565）纳入内置 table，经 MI_03 000C:0001 无编号 Feature 91 字节报告与 transaction 0x1F 读取，待实机验证；含 Viper V3 Pro SE（1532:00DE / 00DF，transaction 0x1F），待实机验证。BlackShark V2 HyperSpeed 2.4G（1532:0565）使用 MI_03 的唯一 FF14:0001，报告 02 双向 64 字节，按序号核对回复后显示百分比（C 级）。Razer Nari Essential 雷蛇影蛟无线版（1532:051E，#2767）复用 blackshark2020 的 FF00:0001 64 字节 Feature 0xFF 只读查询协议，充电中隐藏虚高百分比仅报充电，FF 01 00 或 0 mV 判离线，C 级待实机验证",
+      "matchScope": "Viper V4 Pro（1532:00E5 / 00E6）只在 MI_03 消费控制集合的无编号 Feature 91 字节报告上查询电量，0–255 折算，充电未知；DeathAdder V4 Pro 碳纤维 2.4G（1532:00F0，#2565）与 Reclusa Mini 65% HyperSpeed（1532:02F5，#2876，MI_03 000C:0001 无编号 Feature 91 字节，transaction 0x9F）纳入内置 table，待实机验证；含 Viper V3 Pro SE（1532:00DE / 00DF，transaction 0x1F），待实机验证。BlackShark V2 HyperSpeed 2.4G（1532:0565）使用 MI_03 的唯一 FF14:0001，报告 02 双向 64 字节，按序号核对回复后显示百分比（C 级）。Razer Nari Essential 雷蛇影蛟无线版（1532:051E，#2767）复用 blackshark2020 的 FF00:0001 64 字节 Feature 0xFF 只读查询协议，充电中隐藏虚高百分比仅报充电，FF 01 00 或 0 mV 判离线，C 级待实机验证",
       "reference": "engine/upstream-protocols.md#razer-viper-v3-pro-se"
     },
     {
@@ -288,7 +288,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/eweadn_s9pro.py",
-      "matchScope": "覆盖 BY-tech 372E 鼠标（1026/1033/1055 EWEADN、1014 IPI PIAO、10F9 IPI 雾、1019/102A RK M3、101F/1020/104F 机械师 L9 X1）；每个物理接收器在 FF00:0001 与 FF06:0001 中唯一经运行时描述符证明 Feature 03 为 64 字节的集合才打开；仅发送只读 Feature 03 查询（按型号选 seq=0 或 seq=2，10F9 支持 seq=0 静默时单次 seq=2 回退），解析标准 byte[6]&7F 与 PIAO/雾 byte[5]==4F->byte[7] 电量及 bit7 充电位；无有效回复不报错，保持 C 级待实机验证",
+      "matchScope": "覆盖 BY-tech 372E 鼠标（1026/1033/1055 EWEADN、1014 IPI PIAO、10F9 IPI 雾、1019/102A RK M3、101F/1020/104F 机械师 L9 X1）；每个物理接收器在 FF00:0001 与 FF06:0001 中唯一经运行时描述符证明 Feature 03 为 64 字节的集合才打开；仅发送只读 Feature 03 查询（按型号选 seq=0 或 seq=2，10F9 支持 seq=0 静默时单次 seq=2 回退及最多 4 次只读轮询），解析标准 byte[6]&7F 与 PIAO/雾 byte[5]==4F->byte[7] 或 81/01->byte[6] 电量及 bit7 充电位；保持 C 级待实机验证",
       "reference": "engine/upstream-protocols.md#eweadn-s9-pro-8k-372e1026"
     },
     {

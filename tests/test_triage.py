@@ -763,8 +763,9 @@ class KnownIdsTests(unittest.TestCase):
     def test_razer_registry_preserves_builtin_ids_and_adds_viper_v3_pro_se(self):
         result = known_ids.build_index()
         rows = {d["productId"]: d for d in result["devices"] if d["provider"] == "razer"}
-        self.assertEqual(len(rows), 87)
+        self.assertEqual(len(rows), 88)
         for pid, name, kind in (
+            (0x02F5, "Razer Reclusa Mini 65% HyperSpeed", "keyboard"),
             (0x051E, "Razer Nari Essential", "headset"),
             (0x0565, "Razer BlackShark V2 HS 2.4", "headset"),
             (0x001F, "Razer Naga Epic", "mouse"),

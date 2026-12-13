@@ -146,6 +146,28 @@ class ProviderConsistencyTests(unittest.TestCase):
         )
         self.assertEqual(ff.get("diagnosticSummary"), "no reply")
 
+        # darkrim_headset & eweadn_s9pro project safe bounded diagnostics (#2878/#2862)
+        dr = {}
+        diagnostics_projection.apply_reader_diagnostics(
+            dr,
+            "darkrim_headset",
+            False,
+            ["DARKRIM.exe running: standing aside to avoid receiver link reset", "untrusted raw path C:\\secret"],
+            [],
+        )
+        self.assertEqual(dr.get("diagnosticSummary"), "DARKRIM.exe running; standing aside")
+        self.assertEqual(dr.get("diagnostics"), ["DARKRIM.exe running: standing aside to avoid receiver link reset"])
+
+        s9 = {}
+        diagnostics_projection.apply_reader_diagnostics(
+            s9,
+            "eweadn_s9pro",
+            False,
+            ["no valid battery reply; no new reading; connection unknown"],
+            [],
+        )
+        self.assertEqual(s9.get("diagnosticSummary"), "no valid battery reply; no new reading; ...")
+
 
 if __name__ == "__main__":
     unittest.main()

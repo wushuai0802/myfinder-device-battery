@@ -202,13 +202,13 @@ class Triage20261208Wave2Tests(unittest.TestCase):
         gs01 = rm.device_for(0x3151, 0x5031, "EWEADN GS01")
         self.assertIsNotNone(gs01)
         reply = rm.reads[0].reply
-        # Standard mouse slot (byte[7]=0x02, byte[3]=67, byte[5]=0)
+        # Standard mouse slot (byte[7]=0x02, byte[3]=67, byte[5]=0, and non-zero byte[9] allowed per rongyuan.rs)
         f_std = bytearray(65)
-        f_std[3], f_std[5], f_std[7] = 67, 0, 0x02
+        f_std[3], f_std[5], f_std[7], f_std[9] = 67, 0, 0x02, 0x01
         self.assertEqual((family_runner.parse(reply, bytes(f_std)).kind, family_runner.parse(reply, bytes(f_std)).level), ("reading", 67))
-        # Single-slot mouse dongle (byte[7]=0x00, byte[2]=0, byte[3]=54, byte[5]=0)
+        # Single-slot mouse dongle (byte[7]=0x00, byte[2]=0, byte[3]=54, byte[5]=0, byte[9]=0x01 tolerated)
         f_single = bytearray(65)
-        f_single[3], f_single[5], f_single[7] = 54, 0, 0x00
+        f_single[3], f_single[5], f_single[7], f_single[9] = 54, 0, 0x00, 0x01
         self.assertEqual((family_runner.parse(reply, bytes(f_single)).kind, family_runner.parse(reply, bytes(f_single)).level), ("reading", 54))
         # Keyboard-only combo reply (byte[7]=0x01) must still be rejected by rongyuan_mouse
         f_kb_only = bytearray(65)
