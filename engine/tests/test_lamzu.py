@@ -193,6 +193,54 @@ class PollTest(unittest.TestCase):
             ("lamzu:lamzu_maya", "LAMZU Maya", 55, True),
         })
 
+    def test_short_or_failed_feature_write_aborts_without_polling_stale_reply(self):
+        entries = [dict(maya_x_entries()[6], vendor_id=0x373E)]
+        gets = []
+
+        class ShortWriteDev:
+            def open_path(self, path):
+                pass
+
+            def send_feature_report(self, data):
+                return -1
+
+            def get_feature_report(self, report_id, length):
+                gets.append((report_id, length))
+                return [0x00, 0xA1, 0x00, 0x02, 0x02, 0x00, 0x83, 0, 99] + [0] * 56
+
+            def close(self):
+                pass
+
+        L.hid.device = ShortWriteDev
+        L.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
+        self.assertEqual(self.provider.poll(), [])
+        self.assertEqual(gets, [])
+        self.assertTrue(any("short/failed" in line for line in self.provider.diagnostics()))
+
+    def test_vendor_collection_requires_non_empty_path_and_poll_skips_non_dict(self):
+        missing_path = {"vendor_id": 0x373E, "product_id": L.DONGLE, "interface_number": 2, "usage_page": 0xFFFF, "usage": 0}
+        empty_path = dict(missing_path, path=b"")
+        self.assertIsNone(L.vendor_collection([None, missing_path, empty_path]))
+        self.assertEqual(self.poll([None, missing_path, empty_path], {}), [])
+
+    def test_asleep_cache_uses_monotonic_clock_and_rejects_rollback_timestamp(self):
+        clock = {"now": 500.0}
+        L.time = types.SimpleNamespace(
+            monotonic=lambda: clock["now"],
+            time=lambda: 999999.0,
+            sleep=lambda s: None,
+        )
+        entries = [dict(maya_x_entries()[6], vendor_id=0x373E)]
+        cols = self.cols(entries, answer=(0, 74))
+        res = self.poll(entries, cols)
+        self.assertEqual([(r.level, r.online) for r in res], [(74, True)])
+        cols[entries[0]["path"]].answer = None
+        clock["now"] += 120.0
+        res_asleep = self.poll(entries, cols)
+        self.assertEqual([(r.level, r.online) for r in res_asleep], [(74, False)])
+        clock["now"] = 400.0  # simulated backward clock jump never pins stale entry forever
+        self.assertEqual(self.poll(entries, cols), [])
+
 
 if __name__ == "__main__":
     unittest.main()
