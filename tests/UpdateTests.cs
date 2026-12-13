@@ -208,6 +208,57 @@ static class UpdateTests {
             }return output.ToArray();
         }
     }
+    static void UnpackedPackages(string root,RSACryptoServiceProvider key,RSACryptoServiceProvider other){
+        string directory=Path.Combine(root,"unpacked"),archive=Path.Combine(root,"unpacked.zip");
+        File.WriteAllBytes(archive,Zip("1.3.6"));
+        UpdatePackageVerifier.ExtractAndValidate(archive,directory,"1.3.6",CancellationToken.None);
+        string manifest=Path.Combine(directory,"package-manifest.json"),signature=manifest+".sig",payload=Path.Combine(directory,"engine","server.py");
+        byte[] originalManifest=File.ReadAllBytes(manifest),originalPayload=File.ReadAllBytes(payload);
+        byte[] signed=key.SignData(originalManifest,CryptoConfig.MapNameToOID("SHA256"));string publicKey=key.ToXmlString(false);
+        File.WriteAllBytes(signature,signed);
+        Action verify=delegate{UpdatePackageVerifier.VerifyUnpackedDirectory(directory,"1.3.6",null,CancellationToken.None,publicKey);};
+        verify();Check(true,"signed unpacked package accepts raw binary signature");
+        byte[] largeManifest=Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(originalManifest)+new string(' ',262144));
+        File.WriteAllBytes(manifest,largeManifest);File.WriteAllBytes(signature,key.SignData(largeManifest,CryptoConfig.MapNameToOID("SHA256")));
+        verify();Check(true,"signed manifest above checksum size limit remains valid within manifest limit");
+        File.WriteAllBytes(manifest,originalManifest);File.WriteAllBytes(signature,signed);
+        Throws<InvalidDataException>(delegate{UpdatePackageVerifier.VerifyAndExtract(archive,largeManifest,signed,publicKey,Path.Combine(root,"oversized-sums"),"1.3.6",CancellationToken.None);},"checksum verification retains its smaller size limit");
+        Throws<InvalidDataException>(delegate{UpdatePackageVerifier.ValidateDirectory(directory,"1.3.6",CancellationToken.None);},"default ZIP directory gate rejects standalone signature");
+        File.WriteAllBytes(archive,Zip("1.3.6",extra:"package-manifest.json.sig"));
+        Throws<InvalidDataException>(delegate{UpdatePackageVerifier.ExtractAndValidate(archive,Path.Combine(root,"zip-with-signature"),"1.3.6",CancellationToken.None);},"ZIP extraction rejects unlisted standalone signature");
+        string external=Path.Combine(root,"external.sig");File.WriteAllBytes(external,signed);
+        UpdatePackageVerifier.VerifyUnpackedDirectory(directory,"1.3.6",external,CancellationToken.None,publicKey);
+        Check(true,"explicit external signature verifies with root signature present");
+        Throws<InvalidDataException>(delegate{UpdatePackageVerifier.VerifyUnpackedDirectory(directory,"1.3.6",null,CancellationToken.None,other.ToXmlString(false));},"unpacked package rejects wrong key");
+        var changedPayload=(byte[])originalPayload.Clone();changedPayload[0]^=1;File.WriteAllBytes(payload,changedPayload);
+        Throws<InvalidDataException>(verify,"unpacked payload hash tampering rejected");
+        File.WriteAllBytes(payload,new byte[0]);Throws<InvalidDataException>(verify,"unpacked payload length tampering rejected");
+        File.WriteAllBytes(payload,originalPayload);
+        File.WriteAllText(manifest,Encoding.UTF8.GetString(originalManifest)+" ",new UTF8Encoding(false));
+        Throws<InvalidDataException>(verify,"unpacked raw manifest byte tampering rejected");File.WriteAllBytes(manifest,originalManifest);
+        File.Delete(signature);Throws<FileNotFoundException>(verify,"missing unpacked signature rejected");
+        Throws<InvalidDataException>(delegate{UpdatePackageVerifier.VerifyUnpackedDirectory(directory,"1.3.6",external,CancellationToken.None,publicKey);},"external signature cannot bypass missing root signature");
+        File.WriteAllBytes(signature,new byte[0]);Throws<InvalidDataException>(verify,"empty unpacked signature rejected");
+        byte[] damaged=(byte[])signed.Clone();damaged[0]^=1;File.WriteAllBytes(signature,damaged);
+        Throws<InvalidDataException>(verify,"corrupt unpacked signature rejected");File.WriteAllBytes(signature,signed);
+        string evil=Path.Combine(directory,"evil.dll");File.WriteAllText(evil,"unlisted");
+        Throws<InvalidDataException>(verify,"unlisted unpacked executable rejected");File.Delete(evil);
+        var identity=UpdateJson.Read<UpdateManifest>(originalManifest);
+        var entries=new List<UpdateManifestFile>(identity.Files);
+        entries.Add(new UpdateManifestFile {Path="package-manifest.json.sig",Length=signed.Length,Sha256=Hash(signed)});
+        identity.Files=entries.ToArray();byte[] selfListed=Encoding.UTF8.GetBytes(UpdateJson.Text(identity));
+        File.WriteAllBytes(manifest,selfListed);File.WriteAllBytes(signature,key.SignData(selfListed,CryptoConfig.MapNameToOID("SHA256")));
+        Throws<InvalidDataException>(verify,"authentic manifest cannot self-list its standalone signature");
+        File.WriteAllBytes(manifest,originalManifest);File.WriteAllBytes(signature,signed);
+        Throws<InvalidDataException>(delegate{UpdatePackageVerifier.VerifyUnpackedDirectory(directory,"1.3.7",null,CancellationToken.None,publicKey);},"unpacked version mismatch rejected");
+        Throws<OperationCanceledException>(delegate{UpdatePackageVerifier.VerifyUnpackedDirectory(directory,"1.3.6",null,new CancellationToken(true),publicKey);},"unpacked verification honors cancellation");
+        Check(UpdatePackageVerifier.RunCliVerifyUnpacked(new[]{"--verify-unpacked-package",directory,"1.3.6"})==1,"CLI always rejects ephemeral key with built-in trust");
+        Check(UpdatePackageVerifier.RunCliVerifyUnpacked(new[]{"--verify-unpacked-package",directory,"1.3.6",external})==1,"CLI explicit signature still uses built-in trust");
+        Check(UpdatePackageVerifier.RunCliVerifyUnpacked(new[]{"--verify-unpacked-package",directory,"bad-version"})==1,"CLI rejects invalid version");
+        Check(UpdatePackageVerifier.RunCliVerifyUnpacked(new[]{"--verify-unpacked-package",directory,"1.3.6",external,publicKey})==1,"CLI rejects external public key argument");
+        Check(UpdatePackageVerifier.RunCliVerifyUnpacked(null)==1&&UpdatePackageVerifier.RunCliVerifyUnpacked(new string[0])==1&&UpdatePackageVerifier.RunCliVerifyUnpacked(new[]{"wrong-command",directory,"1.3.6"})==1,"CLI rejects malformed command lines");
+        verify();Check(true,"unpacked fixture restored after negative cases");
+    }
     static void UpdateBackoffPolicy(string root){
         var now=new DateTime(2026,1,2,0,0,0,DateTimeKind.Utc);string path;UpdateBackoffInfo wait;Http http;UpdateChecker checker;
         path=Path.Combine(root,"backoff-seconds.json");http=new Http();http.Reply("limited",403,null,-1,"120");checker=new UpdateChecker(http,path,"1.3.4",now.AddDays(-1));Check(checker.Check(true,true,now)==null,"120-second rate limit is quiet");wait=checker.Backoff(UpdateBackoffScope.Catalog,now);Check(wait.Source=="server"&&wait.UntilUtc==now.AddMinutes(2)&&wait.FailureCount==1,"valid Retry-After seconds set a two-minute catalog wait");Check(checker.DownloadsAllowed(now.AddMinutes(3)),"catalog wait does not block the asset channel");
@@ -951,6 +1002,7 @@ static class UpdateTests {
             }finally{DeviceSettings.UseTransientConfiguration(savedSettings);}
             using(var key=new RSACryptoServiceProvider(2048))using(var other=new RSACryptoServiceProvider(2048)){
                 key.PersistKeyInCsp=false;other.PersistKeyInCsp=false;
+                UnpackedPackages(root,key,other);
                 byte[] zip=Zip("1.3.6"),sums=Encoding.UTF8.GetBytes(Hash(zip)+"  "+UpdateTrust.ZipName("1.3.6")+"\r\n"),sig=key.SignData(sums,CryptoConfig.MapNameToOID("SHA256"));
                 UpdatePackageVerifier.VerifySignature(sums,sig,key.ToXmlString(false));Check(true,"valid signature over raw bytes");
                 Reject(()=>UpdatePackageVerifier.VerifySignature(sums,new byte[0],key.ToXmlString(false)),"missing signature");

@@ -97,6 +97,9 @@ namespace AtkBatteryTray {
             bool showSummary=summaryItems.Length>0;
             Text="MyFinder 设备电量 · 软件更新";StartPosition=FormStartPosition.CenterScreen;ShowInTaskbar=true;
             FormBorderStyle=FormBorderStyle.Sizable;
+            // ThemedDialog scales these 96-DPI logical dimensions and pixel fonts together.
+            AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
+            MaximumSize=Size.Empty;
             ClientSize=new Size(isCloudMirrorMode?520:480,showLocation?460:isCloudMirrorMode?440:404);
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=showLocation?5:4,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));

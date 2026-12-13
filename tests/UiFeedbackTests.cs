@@ -378,7 +378,33 @@ static class UiFeedbackTests {
             }
         }
     }
-    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);Run("InteractionLayout non-finite, null and tiny bounds safety",InteractionLayoutGuards);Run("#2857 AlwaysShowAudioSwitchCard keeps audio switcher visible",AlwaysShowAudioSwitchCardRegression);Run("#2887 HideMainPanelVolume battery-only mode hides volume controls cleanly",HideMainPanelVolumeRegression);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
+    static void Wave3DpiAndCursor() {
+        var dpi=DialogDpi.DeviceDpiReader;var area=ThemedDialog.WorkingAreaProvider;
+        try {
+            DialogDpi.DeviceDpiReader=delegate{return 192;};ThemedDialog.WorkingAreaProvider=delegate{return new Rectangle(0,0,3840,2160);};
+            using(var update=new UpdateDialog(new UpdateRelease {Tag="v9.0.0",Body="高 DPI 更新说明",Highlights=new[]{"高分屏按钮与文字"}},true)) {
+                float logicalFont=update.Font.Size;update.Opacity=0;update.Show();Application.DoEvents();
+                Check(update.AutoScaleMode==AutoScaleMode.Dpi&&update.ClientSize.Width>=960,"update client scales to 192 DPI");
+                Check(update.MaximumSize==Size.Empty&&update.Font.Size>=logicalFont*1.9f,"update font scales without a fixed maximum clipping it");
+                var accept=update.AcceptButton as Control;
+                Check(accept!=null&&accept.Visible&&accept.Height>=accept.Font.Height&&accept.RectangleToScreen(accept.ClientRectangle).Bottom<=update.RectangleToScreen(update.ClientRectangle).Bottom,"200% update action stays inside client bounds");
+                update.Close();
+            }
+            using(var fixture=new Fixture())using(var settings=new SettingsForm(fixture.Owner)) {
+                settings.Scale(new SizeF(2,2));
+                Check(settings.MinimumSize.Width>=1000&&settings.MinimumSize.Height>=980,"settings logical minimum scales to 200%");
+                var actual=(Label)Field(settings,"actual");
+                Check(actual.MaximumSize.Width==840,"settings wrapping maximum scales with the text");
+            }
+            using(var toast=new ThemedToastPopup(new ThemedToastRequest {Body="低电量",Severity=BatteryAlertSeverity.Warning},true,2f,delegate{})) {
+                var rect=toast.CloseButtonRectForTest;
+                typeof(Control).GetMethod("OnMouseMove",Private).Invoke(toast,new object[]{new MouseEventArgs(MouseButtons.None,0,(int)rect.Left+1,(int)rect.Top+1,0)});
+                Check(toast.Cursor.Handle==NativeCursors.Hand.Handle,"toast uses native hand at 192 DPI");
+            }
+        } finally {DialogDpi.DeviceDpiReader=dpi;ThemedDialog.WorkingAreaProvider=area;}
+    }
+
+    [STAThread] static int Main(string[] args){output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Run("Wave 3A 200% DPI and native cursor",Wave3DpiAndCursor);Run("battery text fitting",BatteryTextFits);Run("configuration",Configuration);Run("active tray",ActiveTray);Run("volume layouts",VolumeLayouts);Run("collapsed volume targets",CollapsedVolumeTargets);Run("collapse during drag/queue",VolumeDuringDrag);Run("audio detection",AudioDetection);Run("automatic audio round trip",AutomaticAudioRoundTrip);Run("ambiguous speaker hint",AmbiguousSpeakerHint);Run("audio cards",AudioCards);Run("native receiver audio",NativeReceiverAudio);Run("native receiver with wired headphones",NativeReceiverWithWired);Run("native receiver identity",NativeReceiverIdentity);Run("bound native receiver",BoundNativeReceiver);Run("generic receiver audio",GenericReceiverAudio);Run("generic receiver with wired headphones and binding",GenericReceiverWithWiredAndBinding);Run("paging and classic tray",PagingAndClassicTray);Run("SpringPhysics non-finite and default-params safety",SpringPhysicsNonFiniteGuards);Run("InteractionLayout non-finite, null and tiny bounds safety",InteractionLayoutGuards);Run("#2857 AlwaysShowAudioSwitchCard keeps audio switcher visible",AlwaysShowAudioSwitchCardRegression);Run("#2887 HideMainPanelVolume battery-only mode hides volume controls cleanly",HideMainPanelVolumeRegression);if(failures==0)Run("previews",Previews);Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices/audio only");return failures==0?0:1;}
     static void SpringPhysicsNonFiniteGuards(){
         var badParams=new SpringParams(float.NaN,float.PositiveInfinity,float.NaN,float.NegativeInfinity);
         Check(badParams.Stiffness>=1f&&!Single.IsNaN(badParams.Stiffness)&&badParams.DampingRatio>=0.05f&&!Single.IsInfinity(badParams.DampingRatio),"SpringParams sanitizes NaN/Infinity inputs");

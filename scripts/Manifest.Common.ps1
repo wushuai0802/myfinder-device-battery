@@ -91,7 +91,7 @@ function New-DeviceBatteryPackageManifest([string]$Root) {
             if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Linked package entries are not supported.'}
             if($item.PSIsContainer){$pending.Push($item.FullName);continue}
             $relative=$item.FullName.Substring($base.Length+1).Replace('\','/')
-            if($relative -eq 'package-manifest.json' -or $relative -eq '.myfinder-device-battery-install.json'){continue}
+            if($relative -eq 'package-manifest.json' -or $relative -eq 'package-manifest.json.sig' -or $relative -eq '.myfinder-device-battery-install.json'){continue}
             $null=Resolve-DeviceBatteryPayloadPath $base $relative
             $files.Add([pscustomobject][ordered]@{path=$relative;length=$item.Length;sha256=(Get-DeviceBatteryFileHash $item.FullName).ToLowerInvariant()})
             if($files.Count -gt 5000){throw 'Package exceeds the file limit.'}
@@ -116,7 +116,7 @@ function Read-DeviceBatteryPackageManifest([string]$Root) {
     $seen=@{}
     foreach($entry in @($manifest.files)) {
         $file=Resolve-DeviceBatteryPayloadPath $Root ([string]$entry.path)
-        if($seen.ContainsKey([string]$entry.path) -or $entry.path -in @('package-manifest.json','.myfinder-device-battery-install.json') -or
+        if($seen.ContainsKey([string]$entry.path) -or $entry.path -in @('package-manifest.json','package-manifest.json.sig','.myfinder-device-battery-install.json') -or
             [string]$entry.sha256 -notmatch '^[a-fA-F0-9]{64}$' -or $entry.length -isnot [ValueType] -or $entry.length -lt 0) {throw 'Invalid or duplicate package file entry.'}
         $seen[[string]$entry.path]=$true
         if(-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -ne $entry.length -or

@@ -331,7 +331,7 @@ namespace AtkBatteryTray {
             }
             if (next != hoveredAction) {
                 hoveredAction = next;
-                Cursor = next >= 0 ? Cursors.Hand : Cursors.Default;
+                Cursor = next >= 0 ? NativeCursors.Hand : Cursors.Default;
                 Invalidate();
             }
         }

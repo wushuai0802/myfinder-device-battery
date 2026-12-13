@@ -475,6 +475,7 @@ static class SkinWidgetTests {
                 Application.DoEvents();
             }
             Check(exited, "named exit event triggers SkinPluginContext.ExitThread cleanly");
+            Check(File.ReadAllText(PluginExitState.PathName).Contains("host_exit"), "named host exit writes host_exit receipt");
         }
         try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch (IOException ex) { Console.Error.WriteLine("ipc temp cleanup: " + ex.Message); }
     }
@@ -1214,6 +1215,27 @@ static class SkinWidgetTests {
         Check(true, "SkinRenderer.Paint survives null Graphics, NaN/Infinity floats, ShadowOpacity overflow, and negative SegmentGap");
     }
 
+    static void ExitStatePersistence() {
+        PluginExitState.Clear();
+        Check(PluginSettings.DefaultPath==Path.Combine(PluginExitState.DataRoot,"settings.json"),"skin settings honor isolated data root");
+        foreach(string reason in new[]{"user_exit","host_exit"}) {
+            PluginExitState.Write(reason);
+            using(var stream=File.OpenRead(PluginExitState.PathName)) {
+                var value=(PluginExitState)new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(PluginExitState)).ReadObject(stream);
+                DateTime utc;
+                Check(value.Reason==reason&&value.Pid==Process.GetCurrentProcess().Id&&DateTime.TryParse(value.Utc,out utc),"atomic exit state reason, pid and timestamp: "+reason);
+            }
+            Check(!File.Exists(PluginExitState.PathName+".tmp"),"atomic write consumes temporary file");
+        }
+        // Startup clears a previous deliberate exit so a new crash is not misclassified.
+        using(var context=new SkinPluginContext(skinsDir,null,Path.Combine(outputDir,"exit-state-settings.json"),Path.Combine(outputDir,"absent-session.json"),null,false)) {
+            Check(!File.Exists(PluginExitState.PathName),"plugin startup clears stale exit receipt");
+            context.RequestExit("user_exit");
+            Check(File.ReadAllText(PluginExitState.PathName).Contains("user_exit"),"user exit path writes user receipt before disposal");
+        }
+        PluginExitState.Clear();
+    }
+
     [STAThread]
     static int Main(string[] args) {
         outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-skin-widget-tests");
@@ -1222,6 +1244,7 @@ static class SkinWidgetTests {
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         Application.EnableVisualStyles();
 
+        Run("Wave 3A exit-state persistence and stale cleanup",ExitStatePersistence);
         Run("JSON skin schema, CSS colors, templates, and PNG/path security", SkinSchemaAndSecurity);
         Run("GetExtendedTcpTable PID port guard and live chunked SSE + 401 rotation", LoopbackPortGuardAndLiveSse);
         Run("LayeredSkinWindow click-through, Ctrl+LeftAlt unlock, WM_CANCELMODE, atomic settings", LayeredWindowClickThroughAndSettings);

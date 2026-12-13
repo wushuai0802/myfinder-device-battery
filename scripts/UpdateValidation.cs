@@ -197,7 +197,8 @@ namespace AtkBattery {
     internal static class UpdatePackageVerifier {
         internal static readonly string[] RequiredFiles={"release.json","LICENSE","THIRD_PARTY_NOTICES.md","outputs/AtkMouseBattery.exe","scripts/Manifest.Common.ps1","scripts/Install.Common.ps1","scripts/Install-Startup.ps1","scripts/Uninstall-Startup.ps1","engine/server.py","engine/runtime/python.exe"};
         internal static void VerifySignature(byte[] sums,byte[] signature,string publicKey){
-            if(sums==null||sums.Length==0||sums.Length>262144||signature==null||signature.Length==0||signature.Length>16384)throw new InvalidDataException("Release signature is missing or invalid.");
+            // Package manifests permit 2 MiB; checksum callers retain their smaller limit.
+            if(sums==null||sums.Length==0||sums.Length>2097152||signature==null||signature.Length==0||signature.Length>16384)throw new InvalidDataException("Release signature is missing or invalid.");
             if(String.IsNullOrWhiteSpace(publicKey))throw new InvalidDataException("Release signing public key is missing.");
             using(var rsa=new RSACryptoServiceProvider()){
                 rsa.PersistKeyInCsp=false;rsa.FromXmlString(publicKey);
@@ -216,6 +217,7 @@ namespace AtkBattery {
         }
         internal static string HashFile(string file){using(var stream=File.OpenRead(file))using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","").ToLowerInvariant();}
         internal static void VerifyAndExtract(string zipPath,byte[] sums,byte[] signature,string publicKey,string directory,string version,CancellationToken token){
+            if(sums==null||sums.Length>262144)throw new InvalidDataException("Release checksums are missing or too large.");
             VerifySignature(sums,signature,publicKey);string name=UpdateTrust.ZipName(version);
             if(Path.GetFileName(zipPath)!=name)throw new InvalidDataException("The archive filename is not exact.");
             string expected=ExpectedHash(sums,name);UpdatePaths.NoLinks(zipPath);
@@ -260,16 +262,41 @@ namespace AtkBattery {
                 throw;
             }
         }
-        internal static void ValidateDirectory(string directory,string version,CancellationToken token){
+        internal static void VerifyUnpackedDirectory(string unpackedDirectory,string expectedVersion,string signaturePath,CancellationToken token,string publicKeyXml=null){
+            token.ThrowIfCancellationRequested();UpdateVersion.Parse(expectedVersion);
+            unpackedDirectory=Path.GetFullPath(unpackedDirectory);UpdatePaths.NoLinks(unpackedDirectory);
+            if(!Directory.Exists(unpackedDirectory))throw new DirectoryNotFoundException("Unpacked package directory is missing.");
+            string manifestPath=UpdatePaths.Resolve(unpackedDirectory,"package-manifest.json");
+            if(String.IsNullOrWhiteSpace(signaturePath))signaturePath=Path.Combine(unpackedDirectory,"package-manifest.json.sig");
+            UpdatePaths.NoLinks(manifestPath);UpdatePaths.NoLinks(signaturePath);
+            byte[] manifestBytes=UpdateJson.ReadBytes(manifestPath,2097152),sigBytes=UpdateJson.ReadBytes(signaturePath,16384);
+            VerifySignature(manifestBytes,sigBytes,publicKeyXml??UpdateTrust.PublicKeyXml);
+            token.ThrowIfCancellationRequested();
+            ValidateDirectory(unpackedDirectory,expectedVersion,token,allowManifestSignature:true);
+        }
+        internal static int RunCliVerifyUnpacked(string[] args){
+            try {
+                if(args==null||(args.Length!=3&&args.Length!=4)||args[0]!="--verify-unpacked-package")return 1;
+                string version=args[2];UpdateVersion.Parse(version);
+                VerifyUnpackedDirectory(Path.GetFullPath(args[1]),version,args.Length==4?Path.GetFullPath(args[3]):null,CancellationToken.None);
+                return 0;
+            }catch(Exception){return 1;}
+        }
+        internal static void ValidateDirectory(string directory,string version,CancellationToken token,bool allowManifestSignature=false){
             var release=UpdateJson.ReadFile<UpdateReleaseIdentity>(UpdatePaths.Resolve(directory,"release.json"),65536);
             var manifest=UpdateJson.ReadFile<UpdateManifest>(UpdatePaths.Resolve(directory,"package-manifest.json"),2097152);
             if(release==null||manifest==null||release.Schema!=1||release.AppId!=UpdateTrust.AppId||release.Version!=version||release.ConfigSchema!=1||release.EngineSchema!=1&&release.EngineSchema!=2||manifest.Schema!=1||manifest.AppId!=UpdateTrust.AppId||manifest.Version!=version||manifest.ConfigSchema!=release.ConfigSchema||manifest.EngineSchema!=release.EngineSchema||manifest.Files==null||manifest.Files.Length==0||manifest.Files.Length>5000)throw new InvalidDataException("Update package identity, version or schema mismatch.");
             var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach(var entry in manifest.Files){
                 token.ThrowIfCancellationRequested();if(entry==null)throw new InvalidDataException("Invalid manifest entry.");string file=UpdatePaths.Resolve(directory,entry.Path);
-                if(!seen.Add(entry.Path)||entry.Path.Equals("package-manifest.json",StringComparison.OrdinalIgnoreCase)||entry.Path.Equals(".myfinder-device-battery-install.json",StringComparison.OrdinalIgnoreCase)||entry.Length<0||!Regex.IsMatch(entry.Sha256??"",@"\A[a-fA-F0-9]{64}\z")||!File.Exists(file)||new FileInfo(file).Length!=entry.Length||!HashFile(file).Equals(entry.Sha256,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Update package file is missing or changed.");
+                if(!seen.Add(entry.Path)||entry.Path.Equals("package-manifest.json",StringComparison.OrdinalIgnoreCase)||entry.Path.Equals("package-manifest.json.sig",StringComparison.OrdinalIgnoreCase)||entry.Path.Equals(".myfinder-device-battery-install.json",StringComparison.OrdinalIgnoreCase)||entry.Length<0||!Regex.IsMatch(entry.Sha256??"",@"\A[a-fA-F0-9]{64}\z")||!File.Exists(file)||new FileInfo(file).Length!=entry.Length||!HashFile(file).Equals(entry.Sha256,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Update package file is missing or changed.");
             }
             foreach(string file in RequiredFiles)if(!seen.Contains(file))throw new InvalidDataException("Required installer payload is absent.");
+            if(allowManifestSignature){
+                string signature=UpdatePaths.Resolve(directory,"package-manifest.json.sig");
+                if(!File.Exists(signature))throw new InvalidDataException("Package manifest signature is missing.");
+                seen.Add("package-manifest.json.sig");
+            }
             // Unlike a manual installation, the signed update must not carry unlisted executables/scripts.
             seen.Add("package-manifest.json");foreach(string file in Directory.GetFiles(directory,"*",SearchOption.AllDirectories))if(!seen.Contains(file.Substring(directory.TrimEnd('\\','/').Length+1).Replace('\\','/')))throw new InvalidDataException("Unlisted update payload.");
         }

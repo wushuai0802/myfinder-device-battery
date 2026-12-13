@@ -15,6 +15,33 @@ using System.Windows.Forms;
 
 namespace MyFinderSkinWidget {
     [DataContract]
+    internal sealed class PluginExitState {
+        [DataMember(Name="reason")] public string Reason;
+        [DataMember(Name="pid")] public int Pid;
+        [DataMember(Name="utc")] public string Utc;
+        internal static string DataRoot {
+            get {var custom=Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");return !String.IsNullOrWhiteSpace(custom)?custom:Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MyFinderSkinWidget");}
+        }
+        internal static string PathName {get{return Path.Combine(DataRoot,"exit-state.json");}}
+        internal static void Clear() {
+            try {if(File.Exists(PathName))File.Delete(PathName);}
+            catch(Exception ex){Debug.WriteLine("exit_state_clear: "+ex);}
+        }
+        internal static void Write(string reason) {
+            try {
+                if(reason!="user_exit"&&reason!="host_exit")throw new ArgumentException("reason");
+                Directory.CreateDirectory(DataRoot);
+                string temp=PathName+".tmp";
+                using(var stream=new FileStream(temp,FileMode.Create,FileAccess.Write,FileShare.None)) {
+                    var value=new PluginExitState {Reason=reason,Pid=Process.GetCurrentProcess().Id,Utc=DateTime.UtcNow.ToString("o")};
+                    new DataContractJsonSerializer(typeof(PluginExitState)).WriteObject(stream,value);stream.Flush(true);
+                }
+                if(File.Exists(PathName))File.Replace(temp,PathName,null);else File.Move(temp,PathName);
+            } catch(Exception ex){Debug.WriteLine("exit_state_write: "+ex);}
+        }
+    }
+
+    [DataContract]
     internal sealed class PluginSettings {
         [DataMember(Order = 1)] public int Schema = 1;
         [DataMember(Order = 2)] public string SkinName = "bento-glass.json";
@@ -51,7 +78,7 @@ namespace MyFinderSkinWidget {
         internal static string DefaultUserSkinsDir {
             get {
                 return Path.Combine(
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderSkinWidget"),
+                    PluginExitState.DataRoot,
                     "skins");
             }
         }
@@ -59,7 +86,7 @@ namespace MyFinderSkinWidget {
         internal static string DefaultPath {
             get {
                 return Path.Combine(
-                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderSkinWidget"),
+                    PluginExitState.DataRoot,
                     "settings.json");
             }
         }
@@ -151,7 +178,8 @@ namespace MyFinderSkinWidget {
                 if (msg.Length > 280) msg = msg.Substring(0, 280);
                 msg = msg.Replace('\r', ' ').Replace('\n', ' ');
                 Debug.WriteLine("SkinPlugin [" + (stage ?? "unknown") + "] " + msg);
-                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderDeviceBattery");
+                string dir = Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
+                if(String.IsNullOrWhiteSpace(dir))dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderDeviceBattery");
                 Directory.CreateDirectory(dir);
                 string path = Path.Combine(dir, "skin-plugin-errors.log");
                 string line = DateTime.UtcNow.ToString("o") + " [" + (stage ?? "unknown") + "] " + msg + Environment.NewLine;
@@ -192,6 +220,7 @@ namespace MyFinderSkinWidget {
         bool disposed;
 
         internal SkinPluginContext(string skinsDirectory, string userSkinsDirectory, string settingsFilePath, string sessionFilePath, string overrideSkinName, bool resetOnStart) {
+            PluginExitState.Clear();
             builtInSkinsDir = Path.GetFullPath(skinsDirectory);
             userSkinsDir = String.IsNullOrWhiteSpace(userSkinsDirectory) ? null : Path.GetFullPath(userSkinsDirectory);
             settingsPath = settingsFilePath;
@@ -213,7 +242,7 @@ namespace MyFinderSkinWidget {
             window.PositionCommitted += OnPositionCommitted;
             window.RescueRequested += OnRescueRequested;
             window.ReloadRequested += OnExternalReloadRequested;
-            window.ExitRequested += delegate { ExitThread(); };
+            window.ExitRequested += delegate { RequestExit("host_exit"); };
             window.TaskbarRecreated += RecreateTrayIcon;
             window.SessionUnlocked += delegate { if (apiClient != null) apiClient.TriggerReconnect(); };
 
@@ -235,6 +264,8 @@ namespace MyFinderSkinWidget {
             PushViewState();
             StartCommandListener();
 
+            string appData=Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
+            if(String.IsNullOrWhiteSpace(sessionFilePath)&&!String.IsNullOrWhiteSpace(appData))sessionFilePath=Path.Combine(appData,"api-session.json");
             apiClient = new LocalApiClient(sessionFilePath);
             apiClient.SnapshotReceived += OnSnapshotReceived;
             apiClient.MicroEventReceived += OnMicroEventReceived;
@@ -281,7 +312,7 @@ namespace MyFinderSkinWidget {
                 if (idx == 1) MarshalToUiThread(OnExternalReloadRequested);
                 else if (idx == 2) MarshalToUiThread(OnRescueRequested);
                 else if (idx == 3) {
-                    MarshalToUiThread(delegate { ExitThread(); });
+                    MarshalToUiThread(delegate { RequestExit("host_exit"); });
                     return;
                 }
             }
@@ -619,7 +650,7 @@ namespace MyFinderSkinWidget {
 
                 menu.Items.Add(new ToolStripSeparator());
                 var exitItem = new ToolStripMenuItem("退出透明皮肤插件");
-                exitItem.Click += delegate { ExitThread(); };
+                exitItem.Click += delegate { RequestExit("user_exit"); };
                 menu.Items.Add(exitItem);
                 PluginContextMenu.SyncMenuTheme(menu);
             };
@@ -678,6 +709,11 @@ namespace MyFinderSkinWidget {
                 DestroyIcon(ownedIconHandle);
                 ownedIconHandle = IntPtr.Zero;
             }
+        }
+
+        internal void RequestExit(string reason) {
+            PluginExitState.Write(reason);
+            ExitThread();
         }
 
         protected override void Dispose(bool disposing) {

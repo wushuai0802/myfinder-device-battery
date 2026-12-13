@@ -7,7 +7,10 @@ ROOT = Path(__file__).resolve().parent.parent
 
 class ReleasePolicyTests(unittest.TestCase):
     def test_release_sh_creates_text_only_github_release_without_binary_assets(self):
-        script = (ROOT / ".ai" / "release" / "release.sh").read_text(encoding="utf-8")
+        path = ROOT / ".ai" / "release" / "release.sh"
+        if not path.is_file():
+            self.skipTest("Local-only .ai/release/release.sh is absent from this checkout")
+        script = path.read_text(encoding="utf-8")
         create_lines = [line.strip() for line in script.splitlines() if line.strip().startswith("gh release create")]
         self.assertEqual(len(create_lines), 1)
         create_cmd = create_lines[0]
@@ -18,6 +21,23 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertNotIn("gh release download", script)
         self.assertIn("gh release view \"v$v\" --json assets", script)
         self.assertIn('[ "$assets_count" = "0" ]', script)
+
+    def test_sign_release_supports_manifest_and_optional_authenticode(self):
+        script = (ROOT / "scripts" / "Sign-Release.ps1").read_text(encoding="utf-8")
+        for name in ("ReleaseDirectory", "PrivateKeyPath", "UnpackedDirectory",
+                     "AuthenticodePfxPath", "AuthenticodePfxPasswordEnv",
+                     "AuthenticodeThumbprint", "TimestampUrl"):
+            self.assertRegex(script, r"\[string\]\$" + name + r"\b")
+        self.assertIn("SHA256SUMS.txt", script)
+        self.assertIn("package-manifest.json.sig", script)
+        self.assertIn(".SignData(", script)
+        self.assertIn(".VerifyData(", script)
+        self.assertIn("[IO.File]::WriteAllBytes", script)
+        self.assertIn("[Environment]::GetEnvironmentVariable($AuthenticodePfxPasswordEnv)", script)
+        self.assertIn("Get-AuthenticodeSignature", script)
+        self.assertIn("signtool.exe", script)
+        self.assertNotRegex(script, r"(?i)<(?:D|P|Q|DP|DQ|InverseQ)>|BEGIN (?:RSA )?PRIVATE KEY")
+        self.assertNotRegex(script, r"(?i)\[string\]\$(?:Password|AuthenticodePfxPassword)\b")
 
     def test_package_ps1_excludes_probe_exe_while_build_keeps_it(self):
         package_ps1 = (ROOT / "scripts" / "Package.ps1").read_text(encoding="utf-8")

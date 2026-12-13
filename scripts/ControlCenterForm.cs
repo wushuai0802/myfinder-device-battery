@@ -3665,7 +3665,7 @@ namespace AtkBatteryTray {
                 AutoSize = true,
                 Location = new Point(S(4), S(6))
             };
-            var reqBtn = new LinkLabel {
+            var reqBtn = new ThemedLinkLabel {
                 Name = "RequestDeviceSupportButton",
                 Text = "申请新设备适配 →",
                 Font = subFont,
@@ -4456,7 +4456,8 @@ namespace AtkBatteryTray {
                   .Append(pref.AudioHotkeys.SwitchHeadset ?? "").Append('|')
                   .Append(owner.AudioHotkeyError("toggle") ?? "").Append('|')
                   .Append(owner.AudioHotkeyError("speaker") ?? "").Append('|')
-                  .Append(owner.AudioHotkeyError("headset") ?? "").Append('|');
+                  .Append(owner.AudioHotkeyError("headset") ?? "").Append('|')
+                  .Append(owner.AudioHotkeyReadinessWarning("toggle") ?? "").Append('|');
             }
             if (owner.Audio != null) {
                 sb.Append("aout:").Append(owner.Audio.ActiveOutput ?? "").Append('|').Append(owner.Audio.ConsoleOutputId ?? "").Append('|')
@@ -4500,7 +4501,7 @@ namespace AtkBatteryTray {
             }
             sb.Append(pref.LocalApi != null && pref.LocalApi.Enabled).Append('|').Append(owner.LocalApiRunning).Append('|').Append(owner.LocalApiPort).Append('|');
             if (currentPage == ControlCenterPage.DesktopPlugins) {
-                sb.Append(SkinPluginLauncher.IsRunning()).Append('|').Append(SkinPluginLauncher.ReadOptionsSignature()).Append('|');
+                sb.Append(owner.SkinWatchdogStatus).Append('|').Append(SkinPluginLauncher.IsRunning()).Append('|').Append(SkinPluginLauncher.ReadOptionsSignature()).Append('|');
             } else if (currentPage == ControlCenterPage.Settings) {
                 sb.Append(SkinPluginLauncher.IsRunning()).Append('|');
             }
@@ -7468,6 +7469,20 @@ namespace AtkBatteryTray {
                 launchBtn.Margin = Padding.Empty;
                 statusBtns.Controls.Add(launchBtn);
             }
+            if(skinExe!=null) {
+                var recoverBtn=CreateActionButton("恢复并重启",delegate {
+                    if(SkinPluginLauncher.IsRunning()) {
+                        SkinPluginLauncher.SendRescue();
+                        SkinPluginLauncher.Watchdog.ManualReset();
+                        ShowNotice("已复位看门狗并恢复桌面插件");
+                    } else {
+                        SkinPluginLauncher.Watchdog.ManualReset();
+                        LaunchOrSwitchSkinFromControlCenter(skinExe,selectedSkin,activeDisplayName);
+                    }
+                    RebuildCurrentPage();
+                });
+                recoverBtn.Name="SkinPluginRecoverButton";statusBtns.Controls.Add(recoverBtn);
+            }
             statusBtns.PerformLayout();
             var skinBtnPref = statusBtns.GetPreferredSize(Size.Empty);
             statusBtns.Size = new Size(Math.Max(S(148), skinBtnPref.Width + S(6)), Math.Max(S(30), skinBtnPref.Height));
@@ -7477,6 +7492,7 @@ namespace AtkBatteryTray {
                 : skinExe != null
                     ? "未运行 · 点击右侧「一键启动」或下方任意卡片即可拉起（自动开启本机只读接口）"
                     : "未找到 MyFinderSkinWidget.exe（运行 plugins\\transparent-skin-widget\\build.ps1 生成）";
+            if(!String.IsNullOrEmpty(owner.SkinWatchdogStatus))skinStatusSub+=" · "+owner.SkinWatchdogStatus;
             var skinStatusRow = CreateSettingRow(Localization.T("plugins.process.title", "透明桌面插件进程"), skinStatusSub, statusBtns, false);
             skinStatusRow.Name = "SkinPluginStatusRow";
             statusRows.Add(skinStatusRow);

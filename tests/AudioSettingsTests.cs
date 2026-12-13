@@ -127,8 +127,50 @@ static class AudioSettingsTests {
         bindings.SpeakerEndpointId="receiver";
         Check(memory.FindSpeaker(endpoints,bindings,"receiver",out ambiguous)==receiver&&!ambiguous,"device-only scopes preserve explicit shared endpoint bindings");
     }
+    static void HotkeyUnavailableDiagnostics() {
+        var previous=DeviceSettings.Current;
+        DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=false,ReducedMotion=true});
+        try {
+            using(var owner=new TrayContext(false,delegate(bool battery){return new MouseSnapshot {Battery=new BatteryReading {Percent=60,TimestampUtc=DateTime.UtcNow}};},delegate(int stage){return new DpiConfig();},null,
+                delegate{return new AudioReading {OperationSucceeded=true,TimestampUtc=DateTime.UtcNow};},false)) {
+                var until=DateTime.UtcNow.AddSeconds(5);
+                while(owner.IsAudioBusy&&DateTime.UtcNow<until){System.Windows.Forms.Application.DoEvents();System.Threading.Thread.Sleep(2);}
+                var flags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+                owner.Audio=null;
+                Check(owner.AudioHotkeyReadinessWarning("toggle").Contains("无可用输出设备"),"missing audio snapshot has actionable unavailable reason");
+                owner.Audio=new AudioReading {OperationSucceeded=true};
+                typeof(TrayContext).GetField("audioCheckedUtc",flags).SetValue(owner,DateTime.UtcNow);
+                typeof(TrayContext).GetField("audioNeedsReconcile",flags).SetValue(owner,false);
+                owner.HandleAudioHotkey(GlobalHotkeyManager.IdSwitchSpeaker);
+                Check(!String.IsNullOrEmpty(owner.GetFeedback().AudioFailure),"hotkey dispatch without an output surfaces failure");
+                typeof(TrayContext).GetField("audioActionFailure",flags).SetValue(owner,"权限不足（Win32 5）");
+                typeof(TrayContext).GetField("audioFailureAt",flags).SetValue(owner,DateTime.UtcNow);
+                typeof(TrayContext).GetField("audioNeedsReconcile",flags).SetValue(owner,true);
+                Check(owner.AudioHotkeyReadinessWarning("speaker").Contains("权限不足"),"audio setting retains the concrete runtime failure during reconcile");
+                owner.ExitThread();
+            }
+        } finally {DeviceSettings.UseTransientConfiguration(previous);}
+    }
+    static void HotkeyWin32Diagnostics() {
+        Check(GlobalHotkeyManager.RegistrationFailure(1409)=="热键已被其他程序占用（Win32 1409），请更换快捷键","Win32 1409 has exact occupied guidance");
+        Check(GlobalHotkeyManager.RegistrationFailure(5).Contains("Win32 5")&&!GlobalHotkeyManager.RegistrationFailure(5).Contains("占用"),"access denied is not mislabeled as occupied");
+        var register=GlobalHotkeyManager.RegisterOverride;var unregister=GlobalHotkeyManager.UnregisterOverride;var last=GlobalHotkeyManager.LastErrorOverride;
+        try {
+            GlobalHotkeyManager.RegisterOverride=delegate{return false;};GlobalHotkeyManager.UnregisterOverride=delegate{return true;};
+            foreach(int code in new[]{1409,5,87,0}) {
+                int error=code;GlobalHotkeyManager.LastErrorOverride=delegate{return error;};
+                using(var manager=new GlobalHotkeyManager()) {
+                    manager.Apply(new IntPtr(123),new AudioHotkeySettings {ToggleOutput="Ctrl+Alt+J"});
+                    Check(manager.ErrorFor("toggle")==GlobalHotkeyManager.RegistrationFailure(code),"registration retains immediate Win32 code "+code);
+                }
+            }
+        } finally {GlobalHotkeyManager.RegisterOverride=register;GlobalHotkeyManager.UnregisterOverride=unregister;GlobalHotkeyManager.LastErrorOverride=last;}
+    }
+
     static int Main(string[] args) {
         try {
+            HotkeyWin32Diagnostics();
+            HotkeyUnavailableDiagnostics();
             SpeakerFallbacks();
             SpeakerExcludesHeadset();
             HeadsetPreservesSpeakerMemory();

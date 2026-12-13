@@ -35,6 +35,77 @@ function New-Package([string]$Directory,[string]$Version){
     Copy-Item -LiteralPath (Join-Path $Directory 'outputs\AtkMouseBattery.exe') -Destination (Join-Path $Directory 'engine\runtime\python.exe')
     $null=New-DeviceBatteryPackageManifest $Directory
 }
+function Test-ReleaseManifestSignatures {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $testRoot=Join-Path $fixture 'ephemeral release signing'
+    $scripts=Join-Path $testRoot 'scripts'
+    New-Item -ItemType Directory -Path $scripts -Force|Out-Null
+    Copy-Item -LiteralPath (Join-Path $project 'scripts\Sign-Release.ps1') -Destination $scripts
+    $key=New-Object Security.Cryptography.RSACryptoServiceProvider -ArgumentList 2048
+    $key.PersistKeyInCsp=$false
+    $keyPath=Join-Path $testRoot 'ephemeral.xml'
+    try {
+        # Test-only copy trusts this process's generated public key. Production trust is untouched.
+        $validation=[IO.File]::ReadAllText((Join-Path $project 'scripts\UpdateValidation.cs'))
+        $pattern='internal const string PublicKeyXml = @"[^"]+";'
+        $validation=[regex]::Replace($validation,$pattern,('internal const string PublicKeyXml = @"'+$key.ToXmlString($false)+'";'))
+        [IO.File]::WriteAllText((Join-Path $scripts 'UpdateValidation.cs'),$validation)
+        [IO.File]::WriteAllText($keyPath,$key.ToXmlString($true))
+        $oid=[Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256')
+        $manifestBytes=[IO.File]::ReadAllBytes((Join-Path $candidate 'package-manifest.json'))
+        foreach($mode in @('zip-only','unpacked-child','explicit-unpacked','root-manifest','legacy')){
+            $release=Join-Path $testRoot $mode
+            New-Item -ItemType Directory -Path $release|Out-Null
+            $zipPath=Join-Path $release 'myfinder-device-battery-v1.3.6-windows-x64.zip'
+            if($mode -ne 'legacy'){
+                [IO.Compression.ZipFile]::CreateFromDirectory($candidate,$zipPath)
+                $zipHash=Get-DeviceBatteryFileHash $zipPath
+            }
+            $sumBytes=[Text.Encoding]::UTF8.GetBytes(('0'*64)+'  fixture.zip'+[Environment]::NewLine)
+            [IO.File]::WriteAllBytes((Join-Path $release 'SHA256SUMS.txt'),$sumBytes)
+            $parameters=@{ReleaseDirectory=$release;PrivateKeyPath=$keyPath}
+            $unpacked=$null
+            if($mode -in @('unpacked-child','explicit-unpacked')){
+                $name=if($mode -eq 'unpacked-child'){'myfinder-device-battery-v1.3.6'}else{'custom unpacked'}
+                $unpacked=Join-Path $release $name
+                Copy-Item -LiteralPath $candidate -Destination $unpacked -Recurse
+                if($mode -eq 'explicit-unpacked'){$parameters.UnpackedDirectory=$unpacked}
+                [IO.File]::WriteAllText((Join-Path $unpacked 'package-manifest.json.sig'),'old signature')
+                $regenerated=New-DeviceBatteryPackageManifest $unpacked
+                Assert (@($regenerated.files | Where-Object {$_.path -ieq 'package-manifest.json.sig'}).Count -eq 0) 'manifest generation excludes the root signature'
+                $manifestBytes=[IO.File]::ReadAllBytes((Join-Path $unpacked 'package-manifest.json'))
+            }elseif($mode -eq 'root-manifest'){
+                [IO.File]::WriteAllBytes((Join-Path $release 'package-manifest.json'),$manifestBytes)
+            }
+            # Repeated signing also covers atomic replacement of existing signature files.
+            foreach($attempt in @(1,2)){
+                & (Join-Path $scripts 'Sign-Release.ps1') @parameters|Out-Null
+                $sumSig=[IO.File]::ReadAllBytes((Join-Path $release 'SHA256SUMS.txt.sig'))
+                Assert ($key.VerifyData($sumBytes,$oid,$sumSig)) ($mode+' checksum signature verifies from disk, attempt '+$attempt)
+                if($mode -eq 'legacy'){continue}
+                $manifestSig=[IO.File]::ReadAllBytes((Join-Path $release 'package-manifest.json.sig'))
+                Assert ($manifestSig.Length -eq 256 -and $key.VerifyData($manifestBytes,$oid,$manifestSig)) ($mode+' manifest signature is raw RSA bytes and verifies')
+                if($unpacked){
+                    $copySig=[IO.File]::ReadAllBytes((Join-Path $unpacked 'package-manifest.json.sig'))
+                    Assert ($key.VerifyData($manifestBytes,$oid,$copySig)) ($mode+' synchronized unpacked signature verifies')
+                    $null=Read-DeviceBatteryPackageManifest $unpacked
+                }
+                Assert ((Get-DeviceBatteryFileHash $zipPath) -ceq $zipHash) ($mode+' signing leaves ZIP bytes unchanged')
+            }
+            if($unpacked){
+                $bad=Get-Content -LiteralPath (Join-Path $unpacked 'package-manifest.json') -Raw|ConvertFrom-Json
+                $bad.files+= [pscustomobject]@{path='package-manifest.json.sig';length=256;sha256=('0'*64)}
+                [IO.File]::WriteAllText((Join-Path $unpacked 'package-manifest.json'),($bad|ConvertTo-Json -Depth 8))
+                $rejected=$false
+                try{$null=Read-DeviceBatteryPackageManifest $unpacked}catch{$rejected=$true}
+                Assert $rejected 'PowerShell manifest reader rejects self-listed signature'
+            }
+        }
+    }finally{
+        $key.Dispose()
+        if(Test-Path -LiteralPath $keyPath){Remove-Item -LiteralPath $keyPath -Force}
+    }
+}
 function Test-ModuleIndependentHashes {
     Assert ([bool](Get-Command Get-DeviceBatteryFileHash -ErrorAction SilentlyContinue)) 'shared module-independent SHA256 function exists'
     foreach($name in @('empty.txt','ordinary.txt',(([string][char]0x4e2d)+[char]0x6587+'.txt'),'hash with spaces.txt')) {
@@ -161,6 +232,7 @@ function Test-RecoveryRestart([string]$Fault,[switch]$LaunchFailure,[switch]$Res
 New-Item -ItemType Directory -Path $fixture -Force|Out-Null
 try {
     New-Package $old '1.3.4';New-Package $candidate '1.3.6'
+    Test-ReleaseManifestSignatures
     $install=@{SourceRoot=$old;InstallDirectory=$target;DataDirectory=$data;StartupDirectory=$startup;ProgramsDirectory=$programs}
     $null=Install-DeviceBattery @install
     $exe=Join-Path $target 'outputs\AtkMouseBattery.exe'

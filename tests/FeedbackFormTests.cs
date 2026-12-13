@@ -89,7 +89,7 @@ static class FeedbackFormTests {
         foreach(string text in new[]{"12345"," \r\n12345\t ",new string('中',2000)})Check(FeedbackInput.Valid("device",text),"valid trimmed boundary");
         Check(!FeedbackInput.Valid("invented","12345"),"unknown category rejected");
         foreach(bool missing in new[]{false,true})using(var form=new FeedbackForm(Report(),missing,false,delegate{},delegate{},"")){
-            Check(form.SelectedCategory==FeedbackInput.DefaultCategory(missing),"actual radio default");Check(form.Text=="反馈问题"&&!form.ShowInTaskbar&&form.AutoScaleMode==AutoScaleMode.Dpi,"modal/DPI window properties");
+            Check(form.SelectedCategory==FeedbackInput.DefaultCategory(missing),"actual radio default");Check(form.Text=="反馈问题"&&form.ShowInTaskbar&&form.AutoScaleMode==AutoScaleMode.Dpi,"modal/DPI window properties");
             Check(Find<CheckBox>(form,"IncludeDiagnostics").Checked,"diagnostics checked by default");
             Check(Find<Label>(form,"FeedbackNotice").Text=="将打开 GitHub 提交，需要 GitHub 账号","explicit empty relay retains the browser account notice");
             var submit=Find<Button>(form,"SubmitFeedback");var input=Find<TextBox>(form,"Description");Check(submit.Enabled&&submit.Text=="在浏览器中提交","browser submission can explain invalid input");
@@ -587,13 +587,52 @@ static class FeedbackFormTests {
         }
         FeedbackDraft.Clear();
     }
+    static int DraftChild(string operation) {
+        if(operation=="write") {
+            using(var bitmap=new Bitmap(2,2))using(var ms=new MemoryStream()) {
+                bitmap.Save(ms,System.Drawing.Imaging.ImageFormat.Png);byte[] data=ms.ToArray();
+                using(var image=new FeedbackImageAttachment("image/png",Convert.ToBase64String(data),data.Length,2,2,"test",new Bitmap(bitmap)))
+                    FeedbackDraft.SaveIfChanged("other","跨重启的反馈草稿",false,"bug",2,17,new[]{image});
+            }
+            return File.Exists(FeedbackDraft.DraftPath)?0:1;
+        }
+        FeedbackDraft.LoadFromDisk();
+        if(operation=="read")return FeedbackDraft.Description=="跨重启的反馈草稿"&&!FeedbackDraft.Diagnostics&&FeedbackDraft.ComparisonDifference==17&&FeedbackDraft.HasImages?0:2;
+        FeedbackDraft.Clear();return File.Exists(FeedbackDraft.DraftPath)?3:0;
+    }
+    static void DiskDraftPersistence() {
+        FeedbackDraft.Clear();
+        foreach(string operation in new[]{"write","read","clear"}) {
+            var start=new System.Diagnostics.ProcessStartInfo {FileName=Application.ExecutablePath,Arguments="--draft-"+operation,UseShellExecute=false,CreateNoWindow=true};
+            using(var child=System.Diagnostics.Process.Start(start)) {
+                bool exited=child.WaitForExit(5000);if(!exited)child.Kill();
+                Check(exited&&child.ExitCode==0,"independent process draft "+operation);
+            }
+        }
+        File.WriteAllText(FeedbackDraft.DraftPath,"broken JSON");FeedbackDraft.LoadFromDisk();
+        Check(FeedbackDraft.Category==null,"corrupt JSON does not create a draft");
+        using(var stream=new FileStream(FeedbackDraft.DraftPath,FileMode.Create))stream.SetLength(3*1024*1024+1);
+        FeedbackDraft.LoadFromDisk();Check(FeedbackDraft.Category==null,"oversized draft is rejected before reading");FeedbackDraft.Clear();
+        using(var form=Form(new FakeHttp())) {
+            Check(form.ShowInTaskbar,"feedback remains discoverable in taskbar");
+            form.Show();Find<TextBox>(form,"Description").Text="输入时持久化反馈草稿";
+            Pump(delegate{return File.Exists(FeedbackDraft.DraftPath);});
+            Find<Button>(form,"SubmitFeedback").PerformClick();
+            Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==Submitted;});
+            Check(!File.Exists(FeedbackDraft.DraftPath),"successful submission removes disk draft");form.Close();
+        }
+        FeedbackDraft.Clear();
+    }
+
     [STAThread] static int Main(string[] args){
+        if(args.Length==1&&args[0].StartsWith("--draft-",StringComparison.Ordinal))return DraftChild(args[0].Substring(8));
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         if(args.Length==1&&args[0]=="--fit-only"){
             Run("small work area feedback states",SmallWorkAreaStates);
             Run("native bounds after submission",NativeBoundsAfterSubmission);
             Console.WriteLine(checks+" feedback fit checks, "+failures+" failed groups");return failures==0?0:1;
         }
+        Run("disk draft cross-process persistence and taskbar",DiskDraftPersistence);
         Run("shipped relay configuration",RelayConfiguration);Run("validation and defaults",Validation);Run("exact payload and HTTP policy",PayloadAndPolicy);Run("HTTP failure boundaries",Failures);Run("cancellation during send and read",Cancellation);Run("browser fallback",BrowserFallback);Run("success and repeat confirmation",SuccessAndRepeat);Run("draft and deactivation",DraftAndDeactivation);Run("diagnostic preview and DPI bounds",delegate{PreviewAndLayout(args.Length>0?args[0]:null);});
         Run("modal dismissal and selected feedback navigation",ModalHistoryNavigation);
         Run("short description click",ShortDescriptionClick);

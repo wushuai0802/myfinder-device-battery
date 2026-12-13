@@ -29,9 +29,78 @@ namespace AtkBatteryTray {
         internal int OpacityPercent = 100;
     }
 
+    // Clock-driven policy; never touches WinForms, processes, or disk.
+    internal sealed class SkinPluginWatchdog {
+        readonly Queue<DateTime> restarts=new Queue<DateTime>();
+        DateTime? healthySince,nextAttempt;
+        bool armed,stopped;
+        int backoff;
+        internal bool CircuitOpen {get;private set;}
+        internal int RestartCount {get{return restarts.Count;}}
+        internal string Status {get;private set;}
+        internal void ManualReset() {
+            restarts.Clear();healthySince=null;nextAttempt=null;backoff=0;
+            armed=true;stopped=false;CircuitOpen=false;Status="看门狗已复位，正在等待插件运行";
+        }
+        internal void Stop(string reason) {
+            stopped=true;armed=false;healthySince=null;nextAttempt=null;
+            Status=reason=="user_exit"?"用户已退出桌面插件，自动重启已暂停":"宿主已停止桌面插件，自动重启已暂停";
+        }
+        internal bool Observe(DateTime now,bool running,string reason) {
+            if(reason=="user_exit"||reason=="host_exit"){Stop(reason);return false;}
+            while(restarts.Count>0&&now-restarts.Peek()>=TimeSpan.FromMinutes(10))restarts.Dequeue();
+            if(stopped)return false;
+            if(running) {
+                armed=true;nextAttempt=null;
+                if(!healthySince.HasValue)healthySince=now;
+                if(now-healthySince.Value>=TimeSpan.FromSeconds(120)){restarts.Clear();backoff=0;CircuitOpen=false;}
+                Status="桌面插件运行正常";return false;
+            }
+            healthySince=null;
+            if(!armed||CircuitOpen)return false;
+            if(restarts.Count>=3) {
+                CircuitOpen=true;nextAttempt=null;Status="桌面插件 10 分钟内已自动重启 3 次，已停止自动重启；请点击恢复并重启";return false;
+            }
+            if(!nextAttempt.HasValue) {
+                int delay=backoff==0?3:backoff==1?10:30;
+                nextAttempt=now.AddSeconds(delay);Status="桌面插件意外退出，"+delay+" 秒后自动重启";return false;
+            }
+            if(now<nextAttempt.Value)return false;
+            restarts.Enqueue(now);backoff=Math.Min(2,backoff+1);nextAttempt=null;
+            Status="正在自动重启桌面插件（"+restarts.Count+"/3）";return true;
+        }
+    }
+
     // Zero-coupling companion process launcher & IPC bridge for plugins/transparent-skin-widget.
     // Never links plugin assemblies in-process; communicates only via CLI launch, atomic settings.json, and Win32 named messages.
     internal static class SkinPluginLauncher {
+        internal static readonly SkinPluginWatchdog Watchdog=new SkinPluginWatchdog();
+        [DataContract]
+        sealed class ExitState {
+            [DataMember(Name="reason")] public string Reason;
+            [DataMember(Name="pid")] public int Pid;
+            [DataMember(Name="utc")] public string Utc;
+        }
+        internal static string ExitStatePath {get{return Path.Combine(DefaultUserRoot,"exit-state.json");}}
+        internal static string ReadExitReason() {
+            try {
+                if(!File.Exists(ExitStatePath))return null;
+                using(var stream=new FileStream(ExitStatePath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
+                    if(stream.Length<=0||stream.Length>4096)throw new InvalidDataException("exit_state_size");
+                    var state=(ExitState)new DataContractJsonSerializer(typeof(ExitState)).ReadObject(stream);
+                    DateTime utc;
+                    if(state!=null&&state.Pid>0&&DateTime.TryParse(state.Utc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out utc)
+                        &&utc.ToUniversalTime()<=DateTime.UtcNow.AddMinutes(1)&&(state.Reason=="user_exit"||state.Reason=="host_exit"))return state.Reason;
+                }
+            } catch(Exception ex){SafeDiagnostic.Transition("skin_plugin","exit_state:"+ex.GetType().Name);}
+            return null;
+        }
+        internal static void PollWatchdog(DateTime now) {
+            bool running=IsRunning();
+            if(!Watchdog.Observe(now,running,running?null:ReadExitReason()))return;
+            string error;string exe=FindExecutable();
+            if(!LaunchOrSwitchSkin(exe,ReadSelectedSkinName(),out error,true))SafeDiagnostic.Transition("skin_plugin","watchdog_launch_failed:"+error);
+        }
         internal const string DefaultSkinFileName = "bento-glass.json";
 
         const string SingleInstanceMutexName = @"Local\MyFinderSkinWidget_SingleInstance";
@@ -116,7 +185,6 @@ namespace AtkBatteryTray {
 
         internal static string DefaultUserRoot {
             get {
-#if MYFINDER_TESTS
                 string custom = Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
                 if (!String.IsNullOrWhiteSpace(custom)) {
                     string trimmed = custom.Trim();
@@ -126,7 +194,6 @@ namespace AtkBatteryTray {
                         } catch (Exception ex) { SafeDiagnostic.Transition("skin_plugin", "invalid_data_dir:" + ex.GetType().Name); }
                     }
                 }
-#endif
                 return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderSkinWidget");
             }
         }
@@ -509,7 +576,7 @@ namespace AtkBatteryTray {
             return entry;
         }
 
-        internal static bool LaunchOrSwitchSkin(string executablePath, string skinFileName, out string error) {
+        internal static bool LaunchOrSwitchSkin(string executablePath, string skinFileName, out string error, bool automaticRestart = false) {
             error = null;
             if (!String.IsNullOrEmpty(skinFileName) && !IsSafeSkinFileName(skinFileName)) {
                 error = "非法皮肤文件名";
@@ -521,6 +588,7 @@ namespace AtkBatteryTray {
                     string persistErr;
                     UpdateOptions(delegate(SkinPluginOptions o) { o.SkinName = safeSkin; }, out persistErr);
                 }
+                if(!automaticRestart)Watchdog.ManualReset();
                 LaunchActionOverride(executablePath, safeSkin);
                 return true;
             }
@@ -546,6 +614,8 @@ namespace AtkBatteryTray {
                 UpdateOptions(delegate(SkinPluginOptions o) { o.SkinName = safeSkin; }, out persistErr);
             }
             try {
+                if(File.Exists(ExitStatePath))File.Delete(ExitStatePath);
+                if(!automaticRestart)Watchdog.ManualReset();
                 var psi = new ProcessStartInfo {
                     FileName = executablePath,
                     Arguments = safeSkin != null ? ("--skin \"" + safeSkin + "\"") : "",
@@ -580,6 +650,7 @@ namespace AtkBatteryTray {
         }
 
         internal static void SendExit() {
+            Watchdog.Stop("host_exit");
             if (ExitActionOverride != null) {
                 ExitActionOverride();
                 return;

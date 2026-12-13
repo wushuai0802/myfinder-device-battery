@@ -205,6 +205,11 @@ namespace AtkBatteryTray {
 
         internal static Func<IntPtr, int, uint, uint, bool> RegisterOverride = null;
         internal static Func<IntPtr, int, bool> UnregisterOverride = null;
+        internal static Func<int> LastErrorOverride;
+        internal static string RegistrationFailure(int code) {
+            return code == 1409 ? "热键已被其他程序占用（Win32 1409），请更换快捷键"
+                : "热键注册失败（Win32 " + code + "），请检查权限或更换快捷键";
+        }
 
         IntPtr boundHwnd;
         readonly HashSet<int> registeredIds = new HashSet<int>();
@@ -280,7 +285,11 @@ namespace AtkBatteryTray {
                 return;
             }
             bool ok = false;
-            try { ok = DoRegister(hwnd, id, parsed.Modifiers | GlobalHotkeySpec.ModNoRepeat, parsed.VirtualKey); }
+            int code = 0;
+            try {
+                ok = DoRegister(hwnd, id, parsed.Modifiers | GlobalHotkeySpec.ModNoRepeat, parsed.VirtualKey);
+                if (!ok) code = LastErrorOverride != null ? LastErrorOverride() : Marshal.GetLastWin32Error();
+            }
             catch (Exception ex) {
                 SafeDiagnostic.Transition("global_hotkeys", "register:" + ex.GetType().Name);
                 ok = false;
@@ -288,7 +297,8 @@ namespace AtkBatteryTray {
             if (ok) {
                 registeredIds.Add(id);
             } else {
-                slotErrors[slot] = "已被其他程序占用，请更换组合";
+                slotErrors[slot] = RegistrationFailure(code);
+                SafeDiagnostic.Transition("global_hotkeys", "register_failed:slot=" + slot + ":win32=" + code);
             }
         }
 

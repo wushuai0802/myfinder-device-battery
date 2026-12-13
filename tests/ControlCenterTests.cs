@@ -3132,6 +3132,52 @@ static class ControlCenterTests {
         }
     }
 
+    static void WatchdogPolicyAndRecovery() {
+        var clock=new DateTime(2026,12,13,0,0,0,DateTimeKind.Utc);var dog=new SkinPluginWatchdog();
+        Check(!dog.Observe(clock,false,null),"idle watchdog does not start an unrequested plugin");dog.ManualReset();
+        int[] delays={3,10,30};
+        for(int i=0;i<3;i++) {
+            Check(!dog.Observe(clock,false,null),"failure schedules backoff "+i);
+            Check(!dog.Observe(clock.AddSeconds(delays[i]-1),false,null),"backoff never fires early "+i);
+            clock=clock.AddSeconds(delays[i]);Check(dog.Observe(clock,false,null),"backoff fires at deadline "+i);clock=clock.AddSeconds(1);
+        }
+        Check(!dog.Observe(clock,false,null)&&dog.CircuitOpen&&dog.RestartCount==3&&dog.Status.Contains("10 分钟"),"fourth automatic restart is blocked with Chinese warning");
+        Check(!dog.Observe(clock.AddHours(1),false,null)&&dog.CircuitOpen,"circuit stays open until manual reset");
+        dog.ManualReset();Check(!dog.CircuitOpen&&dog.RestartCount==0,"manual recovery clears breaker");
+        dog.Observe(clock,false,null);Check(dog.Observe(clock.AddSeconds(3),false,null),"first restart after reset");
+        dog.Observe(clock.AddSeconds(4),true,null);dog.Observe(clock.AddSeconds(123),true,null);Check(dog.RestartCount==1,"119 healthy seconds retain history");
+        dog.Observe(clock.AddSeconds(124),true,null);Check(dog.RestartCount==0,"120 continuous healthy seconds reset history");
+        dog.Observe(clock.AddSeconds(125),false,null);Check(dog.Observe(clock.AddSeconds(128),false,null),"healthy reset restores 3 second backoff");
+        foreach(string reason in new[]{"user_exit","host_exit"}) {
+            dog.ManualReset();Check(!dog.Observe(clock,false,reason)&&!dog.Observe(clock.AddHours(1),false,null),reason+" never restarts automatically");
+        }
+        dog=new SkinPluginWatchdog();dog.ManualReset();
+        for(int i=0;i<3;i++){dog.Observe(clock,false,null);clock=clock.AddSeconds(31);Check(dog.Observe(clock,false,null),"rolling window attempt");clock=clock.AddMinutes(11);}
+        Check(!dog.CircuitOpen,"attempts outside rolling 10 minute window do not trip breaker");
+        var exe=SkinPluginLauncher.ExecutableOverride;var running=SkinPluginLauncher.RunningStateOverride;var launch=SkinPluginLauncher.LaunchActionOverride;
+        var dpi=DialogDpi.DeviceDpiReader;
+        try {
+            int launches=0;SkinPluginLauncher.ExecutableOverride=delegate{return Path.Combine(output,"fake-widget.exe");};
+            SkinPluginLauncher.RunningStateOverride=delegate{return false;};SkinPluginLauncher.LaunchActionOverride=delegate{launches++;};
+            SkinPluginLauncher.Watchdog.ManualReset();
+            for(int i=0;i<4;i++){SkinPluginLauncher.Watchdog.Observe(clock,false,null);clock=clock.AddSeconds(31);SkinPluginLauncher.Watchdog.Observe(clock,false,null);}
+            DialogDpi.DeviceDpiReader=delegate{return 192;};
+            using(var fixture=new Fixture()) {
+                fixture.Owner.ShowControlCenter(ControlCenterPage.Devices);var form=fixture.Owner.ActiveControlCenter;form.ApplyDpiScale(2f,false);Application.DoEvents();
+                var support=form.Controls.Find("RequestDeviceSupportButton",true);
+                Check(support.Length==1&&support[0] is ThemedLinkLabel,"device support link uses native hand-aware themed label at 200%");
+                Check(Math.Abs(form.CurrentDpiScale-2f)<0.01f,"control center remains at 192 DPI");
+                form.SelectPage(ControlCenterPage.DesktopPlugins);Application.DoEvents();
+                Check(fixture.Owner.SkinWatchdogStatus.Contains("已停止自动重启"),"owner exposes circuit warning");
+                var recover=form.Controls.Find("SkinPluginRecoverButton",true);
+                Check(recover.Length==1,"plugin page has one-click recovery");
+                Check(recover[0].Cursor.Handle==NativeCursors.Hand.Handle,"200% control center recovery action uses native hand cursor");
+                recover[0].GetType().GetMethod("OnClick",Private).Invoke(recover[0],new object[]{EventArgs.Empty});
+                Check(!SkinPluginLauncher.Watchdog.CircuitOpen&&launches==1,"recovery button resets and launches once");form.Close();
+            }
+        } finally {SkinPluginLauncher.ExecutableOverride=exe;SkinPluginLauncher.RunningStateOverride=running;SkinPluginLauncher.LaunchActionOverride=launch;SkinPluginLauncher.Watchdog.Stop("host_exit");DialogDpi.DeviceDpiReader=dpi;}
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -3142,6 +3188,7 @@ static class ControlCenterTests {
         DialogVisibility.ConsumeStartupShowCommand();
         VisualDesign.HighContrastOverride = false;
 
+        Run("Wave 3A watchdog backoff, breaker and recovery UI",WatchdogPolicyAndRecovery);
         Run("single instance and dispose lifecycle", SingleInstanceAndLifecycle);
         Run("device capability grouping", DeviceCapabilityGrouping);
         Run("all 7 pages navigation and bounds clamp", AllPagesAndBoundsClamp);

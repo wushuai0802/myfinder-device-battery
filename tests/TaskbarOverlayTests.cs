@@ -1692,6 +1692,20 @@ static class TaskbarOverlayTests {
         }
     }
 
+    static void CenteredButtonProbeLayout() {
+        Check(TaskbarEnvironmentProbe.ResolveCenteredAlignment(22631,null),"Win11 missing TaskbarAl defaults to centered");
+        Check(!TaskbarEnvironmentProbe.ResolveCenteredAlignment(19045,1)&&!TaskbarEnvironmentProbe.ResolveCenteredAlignment(22631,0),"Win10 and explicit left alignment stay left");
+        var snap=MakeValidBottomBar();snap.CenteredAlignment=true;
+        TaskbarEnvironmentProbe.ApplyButtonBounds(snap,new[]{new Rectangle(760,1032,400,48),new Rectangle(-100,1032,20,48),new Rectangle(0,0,1920,1080)},new[]{new Rectangle(0,1032,180,48)});
+        Check(snap.HasAppButtonBounds&&snap.HasLeftReservedBounds&&snap.AppButtonsLeftEdgePx==760&&snap.AppButtonsRightEdgePx==1160&&snap.LeftReservedRightEdgePx==180,"bounded probe preserves central buttons and widgets separately");
+        var left=TaskbarOverlayEvaluator.Evaluate(snap,new Size(160,32),0,"left");
+        Check(left.CanDisplay&&left.PhysicalLocation.X>=188&&left.PhysicalLocation.X+160<760,"left overlay avoids Widgets and central icons");
+        var right=TaskbarOverlayEvaluator.Evaluate(snap,new Size(160,32),0,"right");
+        Check(right.CanDisplay&&right.PhysicalLocation.X>1160&&right.PhysicalLocation.X+160<1680,"right overlay avoids central icons and notification tray");
+        snap.LeftReservedRightEdgePx=740;
+        Check(!TaskbarOverlayEvaluator.Evaluate(snap,new Size(160,32),0,"left").CanDisplay,"crowded Widgets gap degrades safely");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -1699,6 +1713,7 @@ static class TaskbarOverlayTests {
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         NativeDisplay.EnableDpiAwareness();
 
+        Run("Win11 centered button probe and Widgets avoidance", CenteredButtonProbeLayout);
         Run("TaskbarOverlaySettings defaults and normalization", SettingsDefaultsAndNormalization);
         Run("Taskbar environment gating and degradation matrix", EnvironmentGatingAndDegradationMatrix);
         Run("Taskbar overlay recovery policy state machine", RecoveryPolicyStateMachine);

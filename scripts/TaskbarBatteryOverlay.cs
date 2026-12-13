@@ -42,6 +42,9 @@ namespace AtkBatteryTray {
         internal bool SelfCloaked; // True when DWMWA_CLOAKED reports non-zero on selfHandle
         internal bool ShellFlyoutActive; // True when a transient Windows shell flyout (Quick Settings WiFi/Volume, Start, Overflow) owns foreground
         internal bool TaskbarForeground; // True when Shell_TrayWnd / Shell_SecondaryTrayWnd currently owns foreground focus (#1701)
+        internal bool CenteredAlignment;
+        internal bool HasAppButtonBounds;
+        internal bool HasLeftReservedBounds;
         internal int AppButtonsRightEdgePx; // Right edge of horizontal taskbar app buttons (0 = unknown/use default 1/3 guard)
         internal int? AppButtonsLeftEdgePx; // Left edge of centered horizontal taskbar app buttons (null = unknown/use default left-dock right guard)
         internal int? LeftReservedRightEdgePx; // Right edge of left-pinned taskbar widgets/buttons when docking on the left edge (null = none)
@@ -370,6 +373,116 @@ namespace AtkBatteryTray {
             return FindWindow("Shell_TrayWnd", null);
         }
 
+        [DllImport("oleacc.dll",PreserveSig=true)]
+        static extern int AccessibleObjectFromWindow(IntPtr hwnd,uint objectId,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out Accessibility.IAccessible accessible);
+        [DllImport("oleacc.dll",PreserveSig=true)]
+        static extern int AccessibleChildren(Accessibility.IAccessible container,int start,int count,[Out,MarshalAs(UnmanagedType.LPArray,SizeParamIndex=2)] object[] children,out int obtained);
+        sealed class ButtonBounds {
+            internal IntPtr Hwnd;internal Rectangle Bar;internal bool Centered;
+            internal DateTime Utc;internal List<Rectangle> Buttons=new List<Rectangle>();
+            internal List<Rectangle> Reserved=new List<Rectangle>();
+        }
+        static readonly object buttonProbeGate=new object();
+        static ButtonBounds buttonBounds;
+        static bool buttonProbeBusy;
+        static DateTime buttonProbeStarted;
+        internal static bool ResolveCenteredAlignment(int build,object alignment) {
+            return build>=22000&&(alignment==null||Convert.ToString(alignment,System.Globalization.CultureInfo.InvariantCulture)=="1");
+        }
+        static bool ReadCenteredAlignment() {
+            try {
+                Version version;
+                int build=Version.TryParse(WindowsVersion.Read(),out version)?version.Build:0;
+                using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",false))
+                    return ResolveCenteredAlignment(build,key==null?null:key.GetValue("TaskbarAl"));
+            } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","alignment:"+ex.GetType().Name);return false;}
+        }
+        internal static void ApplyButtonBounds(TaskbarEnvironmentSnapshot snap,IList<Rectangle> buttons,IList<Rectangle> reserved) {
+            Rectangle bar=snap.TaskbarRect;int trayLeft=snap.HasTrayNotifyRect?snap.TrayNotifyRect.Left:bar.Right;
+            int left=Int32.MaxValue,right=Int32.MinValue;
+            if(buttons!=null)foreach(var r in buttons) {
+                if(r.Width<=0||r.Height<=0||r.Left<bar.Left||r.Right>trayLeft||r.Top<bar.Top||r.Bottom>bar.Bottom||r.Width>bar.Width*2/3)continue;
+                left=Math.Min(left,r.Left);right=Math.Max(right,r.Right);
+            }
+            if(right>left) {snap.AppButtonsLeftEdgePx=left;snap.AppButtonsRightEdgePx=right;snap.HasAppButtonBounds=true;}
+            if(reserved!=null)foreach(var r in reserved) {
+                if(r.Width<=0||r.Height<=0||r.Left<bar.Left||r.Right>bar.Left+bar.Width/3||r.Top<bar.Top||r.Bottom>bar.Bottom)continue;
+                if(snap.HasAppButtonBounds&&r.Right>left)continue;
+                snap.LeftReservedRightEdgePx=Math.Max(snap.LeftReservedRightEdgePx??bar.Left,r.Right);snap.HasLeftReservedBounds=true;
+            }
+        }
+        static void ReadAccessibleButtons(Accessibility.IAccessible accessible,object child,int depth,ButtonBounds result,ref int budget,System.Diagnostics.Stopwatch watch) {
+            if(accessible==null||depth>4||budget--<=0||watch.ElapsedMilliseconds>180)return;
+            try {
+                int x,y,w,h;
+                accessible.accLocation(out x,out y,out w,out h,child);
+                int role=Convert.ToInt32(accessible.get_accRole(child),System.Globalization.CultureInfo.InvariantCulture);
+                int state=Convert.ToInt32(accessible.get_accState(child),System.Globalization.CultureInfo.InvariantCulture);
+                if((state&0x18000)==0&&(role==43||role==37)&&w>0&&h>0) {
+                    var rect=new Rectangle(x,y,w,h);
+                    if(result.Centered&&rect.Right<=result.Bar.Left+result.Bar.Width/4)result.Reserved.Add(rect);
+                    else result.Buttons.Add(rect);
+                }
+                if(!(child is int)||((int)child)!=0)return;
+                int count=Math.Min(128,Math.Max(0,accessible.accChildCount));
+                var children=new object[count];int obtained;
+                if(count==0||AccessibleChildren(accessible,0,count,children,out obtained)<0)return;
+                for(int i=0;i<Math.Min(count,obtained)&&budget>0&&watch.ElapsedMilliseconds<=180;i++) {
+                    var nested=children[i] as Accessibility.IAccessible;
+                    if(nested!=null) {
+                        try {ReadAccessibleButtons(nested,0,depth+1,result,ref budget,watch);}
+                        finally {if(Marshal.IsComObject(nested))Marshal.ReleaseComObject(nested);}
+                    } else if(children[i] is int)ReadAccessibleButtons(accessible,children[i],depth+1,result,ref budget,watch);
+                }
+            } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","accessible_read:"+ex.GetType().Name);}
+        }
+        static void ProbeButtonBounds(TaskbarEnvironmentSnapshot snap) {
+            snap.CenteredAlignment=ReadCenteredAlignment();
+            if(!IsHorizontalEdge(snap.TaskbarEdge))return;
+            ButtonBounds cached;
+            lock(buttonProbeGate) {
+                cached=buttonBounds;
+                if(!buttonProbeBusy&&(DateTime.UtcNow-buttonProbeStarted).TotalSeconds>=2) {
+                    buttonProbeBusy=true;buttonProbeStarted=DateTime.UtcNow;
+                    var result=new ButtonBounds {Hwnd=snap.TaskbarHwnd,Bar=snap.TaskbarRect,Centered=snap.CenteredAlignment};
+                    // A single background worker contains even a hung cross-process COM provider.
+                    // UI never waits; native rectangles and the previous conservative guards remain available.
+                    var worker=new System.Threading.Thread(delegate() {
+                        try {
+                            var watch=System.Diagnostics.Stopwatch.StartNew();int windows=0;
+                            EnumChildWindows(result.Hwnd,delegate(IntPtr hwnd,IntPtr unused) {
+                                if(++windows>256||watch.ElapsedMilliseconds>180)return false;
+                                if(!IsWindowVisible(hwnd))return true;
+                                string cls=ReadClassName(hwnd);NativeRect nr;
+                                if((cls=="Start"||cls=="Widgets")&&GetWindowRect(hwnd,out nr)) {
+                                    Rectangle rect=nr.ToRectangle();
+                                    if(result.Centered&&rect.Right<=result.Bar.Left+result.Bar.Width/4)result.Reserved.Add(rect);else result.Buttons.Add(rect);
+                                }
+                                if(cls!="MSTaskListWClass"&&cls!="Windows.UI.Input.InputSite.WindowClass")return true;
+                                if(cls=="MSTaskListWClass"&&GetWindowRect(hwnd,out nr)&&nr.Right-nr.Left<=result.Bar.Width*2/3)result.Buttons.Add(nr.ToRectangle());
+                                Accessibility.IAccessible acc=null;
+                                try {
+                                    Guid iid=new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
+                                    int hr=AccessibleObjectFromWindow(hwnd,0xFFFFFFFC,ref iid,out acc);
+                                    if(hr>=0&&acc!=null){int budget=256;ReadAccessibleButtons(acc,0,0,result,ref budget,watch);}
+                                    else SafeDiagnostic.Transition("taskbar_overlay","accessible_unavailable:"+hr);
+                                } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","accessible_probe:"+ex.GetType().Name);}
+                                finally {if(acc!=null&&Marshal.IsComObject(acc))Marshal.ReleaseComObject(acc);}
+                                return true;
+                            },IntPtr.Zero);
+                            result.Utc=DateTime.UtcNow;
+                            lock(buttonProbeGate)buttonBounds=result;
+                        } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","buttons_probe:"+ex.GetType().Name);}
+                        finally {lock(buttonProbeGate)buttonProbeBusy=false;}
+                    });
+                    worker.IsBackground=true;worker.SetApartmentState(System.Threading.ApartmentState.STA);
+                    try {worker.Start();}catch(Exception ex){buttonProbeBusy=false;SafeDiagnostic.Transition("taskbar_overlay","buttons_worker:"+ex.GetType().Name);}
+                } else if(buttonProbeBusy&&(DateTime.UtcNow-buttonProbeStarted).TotalSeconds>2)SafeDiagnostic.Transition("taskbar_overlay","accessible_pending_using_fallback");
+            }
+            if(cached!=null&&cached.Hwnd==snap.TaskbarHwnd&&cached.Bar==snap.TaskbarRect&&cached.Centered==snap.CenteredAlignment&&(DateTime.UtcNow-cached.Utc).TotalSeconds<5)
+                ApplyButtonBounds(snap,cached.Buttons,cached.Reserved);
+        }
+
         internal static TaskbarEnvironmentSnapshot Capture() {
             return Capture(IntPtr.Zero, null);
         }
@@ -463,6 +576,8 @@ namespace AtkBatteryTray {
             snap.ShellFlyoutActive = DesktopDisplayWatch.IsShellFlyoutForeground();
             snap.TaskbarForeground = DesktopDisplayWatch.IsTaskbarForeground();
 
+            try {ProbeButtonBounds(snap);}
+            catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","buttons_fallback:"+ex.GetType().Name);}
             return snap;
         }
     }

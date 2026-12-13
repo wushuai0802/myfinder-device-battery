@@ -52,6 +52,19 @@ namespace AtkBatteryTray {
             }
             catch(Exception error){settings=new AudioBindings();if(traySource.Items.Count>0)traySource.SelectedIndex=0;Fill(speaker,null,0);Fill(headset,null,0);Fill(microphone,null,1);status.Text="设置读取失败："+error.Message;}
         }
+        protected override void ScaleControl(SizeF factor,BoundsSpecified specified) {
+            Size minimum=MinimumSize;
+            base.ScaleControl(factor,specified);
+            MinimumSize=new Size((int)Math.Round(minimum.Width*factor.Width),(int)Math.Round(minimum.Height*factor.Height));
+        }
+        protected override void OnLoad(EventArgs e) {
+            base.OnLoad(e);
+            Rectangle area=Screen.FromControl(this).WorkingArea;
+            if(Width>area.Width||Height>area.Height) {
+                AutoSize=false;AutoScroll=true;MinimumSize=Size.Empty;
+                Size=new Size(Math.Min(Width,area.Width),Math.Min(Height,area.Height));
+            }
+        }
         protected override void Dispose(bool disposing) {
             base.Dispose(disposing);
             if(disposing&&formFont!=null)formFont.Dispose();
