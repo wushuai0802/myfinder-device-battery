@@ -18,7 +18,8 @@
     {"vendorId": "38A6", "productId": "001A", "name": "AULA G7Pro V2 / A7Max"},
     {"vendorId": "38A6", "productId": "0025", "name": "AULA G7 V2"},
     {"vendorId": "38A6", "productId": "0027", "name": "AULA G7Max"},
-    {"vendorId": "38A6", "productId": "0029", "name": "AULA G7L"}
+    {"vendorId": "38A6", "productId": "0029", "name": "AULA G7L"},
+    {"vendorId": "4C4A", "productId": "4155", "name": "AULA G7Pro", "productString": "AULA-G7Pro"}
   ],
   "collections": [
     {"usagePage": "FF90", "usage": "0001"}

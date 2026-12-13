@@ -1,11 +1,12 @@
-"""LEOBOG GM3 / AULA SC380 Pro (258A:0138 SINOWEALTH) read-only battery reader (Grade C).
+"""LEOBOG GM3 / AULA SC380 Pro / EWEADN A5 Ultra / RK M30 (258A:0138 SINOWEALTH) reader (Grade C).
 
 Protocol facts restated cleanly from:
 - #1476 / #1477 / #963 user hardware captures on LEOBOG GM3 (258A:0138, product
   "Gaming MS ", manufacturer "SINOWEALTH", MI_01 Col07 FF02:0002, Feature report
-  0x09 = 520B [ID + 519B payload], 65% verified).
-- OpenMouse mouse-protocol AULA SC380 Pro documentation/codec (same 258A:0138
-  FF02:0002 Feature report 0x09 = 520B, model signature 04 00 00 00 00 2E).
+  0x09 = 520B [ID + 519B payload], 65% verified) and #2925 EWEADN A5 Ultra
+  (258A:0138 "Gaming MS", verified signature 04 00 00 00 00 1D on Feature 0x09).
+- OpenMouse mouse-protocol sinowealth-520/hid.ts (MIT; AULA SC380 Pro 0x2E,
+  LEOBOG GM3 0x22, Royal Kludge M30 0x26 on 258A:0138 FF02:0002 Feature 0x09).
 
 Strict safety gates:
 - Exact VID:PID 258A:0138, USB parent pnp:usb\\vid_258a&pid_0138\\*, matching HID path.
@@ -38,7 +39,7 @@ from .base import DeviceStatus, Provider
 
 VID = 0x258A
 PIDS: Dict[int, str] = {
-    0x0138: "LEOBOG GM3 / AULA SC380 Pro",
+    0x0138: "LEOBOG GM3 / AULA SC380 Pro / EWEADN A5 Ultra / RK M30",
 }
 COLLECTION = (0xFF02, 0x0002)
 INTERFACE = 1
@@ -52,7 +53,9 @@ CMD_LINK = 0x07
 CMD_BATTERY = 0x09
 
 MODEL_SIGNATURES: Dict[Tuple[int, ...], str] = {
+    (0x04, 0x00, 0x00, 0x00, 0x00, 0x1D): "EWEADN A5 Ultra",
     (0x04, 0x00, 0x00, 0x00, 0x00, 0x22): "LEOBOG GM3",
+    (0x04, 0x00, 0x00, 0x00, 0x00, 0x26): "Royal Kludge M30",
     (0x04, 0x00, 0x00, 0x00, 0x00, 0x2E): "AULA SC380 Pro",
 }
 

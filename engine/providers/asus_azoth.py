@@ -121,12 +121,13 @@ def read_echo(dev, packet, echo, *, timeout_ms=350):
     return None
 
 
-def omni_keyboard_pid(frame):
+def omni_pair_inspect(frame):
+    """Inspect a 64-byte 01 A0 pairing reply and return (keyboard_pid_or_None, reason)."""
     if not isinstance(frame, (bytes, bytearray, memoryview)):
-        return None
+        return None, "invalid"
     frame = bytes(frame)
     if len(frame) != 64 or frame[0] != 0x01 or frame[1] != 0xA0:
-        return None
+        return None, "invalid"
     pids = []
     pos = 5
     terminated = False
@@ -137,16 +138,27 @@ def omni_keyboard_pid(frame):
             break
         pids.append(pid)
         if len(pids) > 2:
-            return None
+            return None, "ambiguous"
         pos += 4
-    if not terminated or not pids:
-        return None
+    if not terminated:
+        return None, "invalid"
+    if not pids:
+        return None, "no_keyboard"
     if len(pids) == 2 and pids[0] == pids[1]:
-        return None
+        return None, "ambiguous"
+    unknown = [pid for pid in pids if pid not in _MOUSE_PIDS and pid not in KEYBOARDS]
+    if unknown:
+        return None, "unknown_pid:" + ",".join(f"{pid:04X}" for pid in unknown[:2])
     keyboards = [pid for pid in pids if pid in KEYBOARDS]
-    if len(keyboards) != 1 or any(pid not in _MOUSE_PIDS and pid not in KEYBOARDS for pid in pids):
-        return None
-    return keyboards[0]
+    if len(keyboards) > 1:
+        return None, "ambiguous"
+    if not keyboards:
+        return None, "no_keyboard"
+    return keyboards[0], "ok"
+
+
+def omni_keyboard_pid(frame):
+    return omni_pair_inspect(frame)[0]
 
 
 class AsusAzothProvider(BatteryHidProvider):
@@ -159,28 +171,35 @@ class AsusAzothProvider(BatteryHidProvider):
         routes = [(info, collection_role(info)) for info in infos]
         keyboard = [info for info, role in routes if role in ("direct", "keyboard")]
         if len(keyboard) != 1:
+            if len(keyboard) > 1:
+                self._diag.append("OMNI kb collection ambiguous")
             return None
         info = keyboard[0]
         pid = info["product_id"]
         parent = info.get("physical_id")
         if not isinstance(parent, str) or not re.fullmatch(
                 rf"pnp:usb\\vid_0b05&pid_{pid:04x}\\[^\\/\s\x00-\x1f]+", parent, re.I):
+            self._diag.append("Azoth physical parent unproven")
             return None
         if pid == 0x1A85:
-            return info if proven(info, 0, 65) else None
+            if not proven(info, 0, 65):
+                self._diag.append("Azoth report 00/65 unproven")
+                return None
+            return info
 
         # FF00's battery offset depends on the downstream keyboard, even for
         # receivers with identical USB descriptors. Confirm it on this parent.
         ids = [row for row, role in routes if role == "identity" and row.get("physical_id") == parent]
         if len(ids) != 1 or not proven(info, 2, 64) or not proven(ids[0], 1, 64):
+            self._diag.append("OMNI kb report unproven")
             return None
         dev = None
         try:
             dev = hid_guard.open_device(self.name, allowed_paths=(ids[0]["path"],))
             dev.open_path(ids[0]["path"])
             reply = read_echo(dev, b"\x01\xa0".ljust(64, b"\0"), b"\x01\xa0")
-            model = omni_keyboard_pid(reply)
         except (OSError, ValueError):
+            self._diag.append("OMNI pair query failed/empty")
             return None
         finally:
             if dev is not None:
@@ -188,7 +207,21 @@ class AsusAzothProvider(BatteryHidProvider):
                     dev.close()
                 except OSError:
                     pass
-        return dict(info, keyboard_pid=model) if model in KEYBOARDS else None
+        if reply is None:
+            self._diag.append("OMNI pair query failed/empty")
+            return None
+        model, reason = omni_pair_inspect(reply)
+        if model not in KEYBOARDS:
+            if reason == "no_keyboard":
+                self._diag.append("OMNI pair no keyboard")
+            elif reason.startswith("unknown_pid:"):
+                self._diag.append("OMNI pair unknown pid=" + reason.split(":", 1)[1])
+            elif reason == "ambiguous":
+                self._diag.append("OMNI pair ambiguous")
+            else:
+                self._diag.append("OMNI pair reply invalid")
+            return None
+        return dict(info, keyboard_pid=model)
 
     def device_name(self, info):
         return KEYBOARDS[info.get("keyboard_pid", info["product_id"])]
@@ -206,6 +239,7 @@ class AsusAzothProvider(BatteryHidProvider):
         request = (b"\x02\x12\x01" if omni else b"\x00\x12\x01").ljust(64 if omni else 65, b"\0")
         reply = read_echo(dev, request, request[:3] if omni else request[1:3])
         if reply is None:
+            self._diag.append("OMNI kb query empty/asleep" if omni else "Azoth kb query empty/asleep")
             return None
         model_pid = info.get("keyboard_pid", info["product_id"])
         if omni:
@@ -214,7 +248,11 @@ class AsusAzothProvider(BatteryHidProvider):
         else:
             level, charge = reply[5], reply[8]
         if not 1 <= level <= 100:
+            self._diag.append("OMNI kb battery zero/invalid" if omni else "Azoth kb battery zero/invalid")
             return None
         if model_pid in _VERIFIED_CHARGING_PIDS:
-            return (level, bool(charge), "") if charge in (0, 1) else None
+            if charge not in (0, 1):
+                self._diag.append("OMNI kb invalid charge flag" if omni else "Azoth kb invalid charge flag")
+                return None
+            return (level, bool(charge), "")
         return (level, False, "")

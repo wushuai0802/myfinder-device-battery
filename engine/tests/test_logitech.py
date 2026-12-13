@@ -537,8 +537,13 @@ class ParseTests(unittest.TestCase):
         (L.F_UNIFIED, [55, 4, 0], (55, False, "")),       # discharging
         (L.F_UNIFIED, [55, 4, 1], (55, True, "")),        # charging
         (L.F_UNIFIED, [95, 8, 2], (95, True, "")),        # almost full
-        (L.F_UNIFIED, [100, 8, 3], (100, True, "")),      # full, on the charger
-        (L.F_UNIFIED, [40, 4, 4], (40, True, "")),        # slow charging
+        (L.F_UNIFIED, [100, 8, 3], (100, False, "")),     # complete without ext power
+        (L.F_UNIFIED, [100, 8, 3, 0], (100, False, "")),  # complete, unplugged (#2924)
+        (L.F_UNIFIED, [100, 8, 3, 1], (100, True, "")),   # complete, on external power
+        (L.F_UNIFIED, [97, 8, 3, 0], (97, False, "")),    # stale full after unplug (#2926)
+        (L.F_UNIFIED, [97, 8, 3, 1], (97, False, "")),    # below 100% never stays full-charging
+        (L.F_UNIFIED, [40, 4, 4], (40, False, "")),       # 0x1004 state 4 = charging error
+        (L.F_UNIFIED, [40, 4, 2, 0], (40, True, "")),     # 0x1004 state 2 = slow charging
         (L.F_UNIFIED, [40, 4, 5], (40, False, "")),       # invalid battery
         (L.F_STATUS, [40, 30, 4], (40, True, "")),
         (L.F_STATUS, [0, 0, 0], (None, False, "")),       # no level
@@ -554,7 +559,8 @@ class ParseTests(unittest.TestCase):
         (L.F_ADC, [0x10, 0x6C, 0x01], (100, False, "estimated from voltage")),
         (L.F_ADC, [0x0F, 0x7B, 0x02], (None, False, "")),     # bit 0 clear: headset off
         (L.F_ADC, [0x00, 0x00, 0x01], (None, False, "")),     # no real voltage
-        (L.F_UNIFIED, [0, 8, 3], (90, True, "about 90% (full)")),   # no percentage
+        (L.F_UNIFIED, [0, 8, 3], (90, False, "about 90% (full)")),   # no pct, ext power unknown
+        (L.F_UNIFIED, [0, 8, 3, 1], (90, True, "about 90% (full)")), # no pct, on external power
         (L.F_UNIFIED, [0, 1, 0], (5, False, "about 5% (critical)")),
         (L.F_UNIFIED, [0, 0, 0], (None, False, "")),                 # nothing reported
     ]

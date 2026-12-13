@@ -22,10 +22,10 @@ How the app talks to a device:
   * a paired device that is asleep does not answer at all
 
 Features the app reads (the first battery feature that the device has):
-  * 0x1004 unified battery, fn 1: <percent> <level flags> <status> ...
+  * 0x1004 unified battery, fn 1: <percent> <level flags> <chargingStatus> <externalPower> ...
+      0 discharging, 1 charging, 2 slow charging, 3 complete (FULL), 4 charging error
   * 0x1000 battery status,  fn 0: <percent> <next level> <status>
-      status for both: 0 discharging, 1 charging, 2 almost full, 3 full,
-      4 slow charging (Solaar's BatteryStatus)
+      0 discharging, 1 charging, 2 almost full, 3 full, 4 slow charging (Solaar)
   * 0x1001 battery voltage, fn 0: <mV hi> <mV lo> <flags>, flags bit 7 = charging
   * 0x1F20 ADC measurement (headsets), fn 0: <mV hi> <mV lo> <flags>,
       flags bit 0 = headset connected, bit 1 = charging. An error reply means the
@@ -168,8 +168,13 @@ KINDS = {0: "keyboard", 2: "keyboard", 3: "mouse", 4: "mouse", 5: "mouse"}
 VOLTAGE_CURVE = ((4186, 100), (4067, 90), (3989, 80), (3922, 70), (3859, 60), (3811, 50),
                  (3778, 40), (3751, 30), (3717, 20), (3671, 10), (3646, 5), (3579, 2), (3500, 0))
 
-# battery status values that mean "on the charger" (0x1004 and 0x1000)
+# battery status values that mean "on the charger" for 0x1000 BATTERY_STATUS
 ON_CHARGER = (1, 2, 3, 4)
+# 0x1004 UNIFIED_BATTERY chargingStatus: 0 discharging, 1 charging, 2 slow charging,
+# 3 complete/full (counts as charging only while externalPower byte p[3]==1 and at full level),
+# 4 charging error (not charging).
+UNIFIED_ACTIVE_CHARGING = (1, 2)
+UNIFIED_CHARGING_COMPLETE = 3
 
 # 0x1004 without a percentage: the level flags give an approximate level (Solaar)
 APPROX_LEVELS = {8: (90, "full"), 4: (50, "good"), 2: (20, "low"), 1: (5, "critical")}
@@ -190,7 +195,14 @@ def parse_battery(feature: int, p) -> Tuple[Optional[int], bool, str]:
     Level None: no valid reading (for 0x1F20 also: the headset is off).
     The text is set only when the device gives an approximate level, not a percentage."""
     if feature == F_UNIFIED:
-        charging = p[2] in ON_CHARGER
+        status = p[2]
+        ext_power = len(p) >= 4 and p[3] == 1
+        if status in UNIFIED_ACTIVE_CHARGING:
+            charging = True
+        elif status == UNIFIED_CHARGING_COMPLETE:
+            charging = ext_power and p[0] in (0, 100)
+        else:
+            charging = False
         if 0 < p[0] <= 100:
             return p[0], charging, ""
         if p[0] == 0 and p[1] in APPROX_LEVELS:

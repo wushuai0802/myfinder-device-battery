@@ -319,7 +319,12 @@ def build_index(root=None, *, engine_root=None):
             # branch of aula_keyboard. Its shared 05AC:024F identity stays out
             # of the generic triage index so other keyboards with that PID are
             # never presented as supported by static enumeration.
-            if module == "aula_f87v2c":
+            if module == "aula_keyboard":
+                if "RK_SONIX_VID" in source.values and "RK_SONIX_PID" in source.values:
+                    rk_vid = source.get("RK_SONIX_VID")
+                    vendors[module].add(rk_vid)
+                    add(module, rk_vid, source.get("RK_SONIX_PID"), source.get("RK_SONIX_NAME"), "keyboard")
+            elif module == "aula_f87v2c":
                 # Older snapshots used VID=0x38A6 and did not list 0x0C45:0xFEFC in PIDS.
                 if not any(row[0] == "aula_f87v2c" and row[1] == 0x0C45 and row[2] == 0xFEFC for row in devices):
                     vendors[module].add(0x0C45)
