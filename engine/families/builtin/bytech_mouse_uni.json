@@ -1,0 +1,64 @@
+{
+  "schema": 1,
+  "id": "bytech_mouse_uni",
+  "name": "BY-tech MouseUni Wireless/Wired Mice (372E FF04:0001 Report 08)",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "IPI Hub Web Driver (qbz.ipigame.cn MouseUni) + #2862 live capture",
+    "url": "https://qbz.ipigame.cn/assets/wujieProps-DRxzPvDM.js",
+    "revision": "wujieProps-DRxzPvDM.js (2026-12-13 static inspection) + #2862 hardware capture",
+    "license": "Independently restated read-only protocol facts from static inspection and user hardware capture; no third-party code copied",
+    "evidence": "372E:10F9 (WU-mouse) MI_03 Col04 FF04:0001 Report 0x08 (64B IN/OUT): read-only initial-info gate 08 FD 00 FA -> 08 FD 00 .. 40 84 (sum[0:14]==FF), then status query 08 02 00 00 00 F5 -> 08 02 00 00 04 <mode> <connect> <bat|chg> <low> <chk> (sum[0:10]==FF); user capture 08 02 00 00 04 01 01 1F 00 D0 = 31% matching IPI Hub (#2862). Charging bit (byte[7]&0x80) and offline/asleep (byte[6]==0) corroborated from Zi.getDeviceStatus(). Wired 372E:10F8 (#2084) exposes identical MI_03 FF04:0001 08/64."
+  },
+  "devices": [
+    {"vendorId": "372E", "productId": "10F9", "name": "IPI 雾"},
+    {"vendorId": "372E", "productId": "10F8", "name": "IPI 雾"}
+  ],
+  "interface": 3,
+  "collections": [
+    {"usagePage": "FF04", "usage": "0001"}
+  ],
+  "reports": {
+    "input": {"id": "08", "length": 64},
+    "output": {"id": "08", "length": 64}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "uni-status",
+      "transport": "output",
+      "gate": {
+        "request": "08 FD 00 FA",
+        "match": [
+          {"at": 0, "eq": "08"},
+          {"at": 1, "eq": "FD"},
+          {"at": 2, "eq": "00"}
+        ],
+        "checksum": {"sum": [0, 14], "equals": "FF"},
+        "online": {"at": 1, "eq": "FD"}
+      },
+      "request": "08 02 00 00 00 F5",
+      "timeoutMs": 800,
+      "maxReads": 20,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "08"},
+          {"at": 1, "eq": "02"},
+          {"at": 2, "eq": "00"},
+          {"at": 3, "mask": "10", "eq": "00"},
+          {"at": 4, "eq": "04"}
+        ],
+        "checksum": {"sum": [0, 10], "equals": "FF"},
+        "asleep": [{"at": 6, "eq": "00"}],
+        "variants": [
+          {
+            "when": [{"at": 6, "eq": "01"}],
+            "percent": {"at": 7, "mask": "7F", "min": 1, "max": 100},
+            "charging": {"at": 7, "mask": "80", "eq": "80"}
+          }
+        ]
+      }
+    }
+  ]
+}

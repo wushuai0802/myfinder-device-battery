@@ -143,6 +143,38 @@ class ReportDescriptorTests(unittest.TestCase):
         self.assertEqual(parse_report_descriptor(descriptor("75 08 96 ff 0f 81 00"))[
             (0xFF00, 2)]["input"], {"0": 4096})
 
+    def test_targeted_proof_allows_unrelated_duplicate_tlcs_but_fails_closed_otherwise(self):
+        # Model 372E:10F9 MI_03: unique FF00:0001 Feature 03/64 alongside two FF04:0001 TLCs.
+        raw = bytes.fromhex(
+            "06 00 ff 09 01 a1 01 85 03 75 08 95 3f b1 00 c0 "
+            "06 04 ff 09 01 a1 01 85 0a 75 08 95 3f 81 00 c0 "
+            "06 04 ff 09 01 a1 01 85 08 75 08 95 3f 81 00 c0"
+        )
+        parsed, reason = report_descriptor_proof(raw, target=(0xFF00, 1))
+        self.assertIsNone(reason)
+        self.assertEqual(parsed, {(0xFF00, 1): {"input": {}, "output": {}, "feature": {"3": 64}}})
+        self.assertNotIn((0xFF04, 1), parsed)
+
+        # Default behavior (target=None) and duplicated target itself remain rejected.
+        self.assertIsNone(parse_report_descriptor(raw))
+        self.assertEqual(report_descriptor_proof(raw), (None, "duplicate top-level collection"))
+        self.assertEqual(report_descriptor_proof(raw, target=(0xFF04, 1)),
+                         (None, "duplicate top-level collection"))
+
+        # Missing target is excluded so _descriptor_fallback reports "collection not found".
+        missing_parsed, missing_reason = report_descriptor_proof(raw, target=(0xFF06, 1))
+        self.assertIsNone(missing_reason)
+        self.assertNotIn((0xFF06, 1), missing_parsed)
+
+        # Report IDs shared across sibling duplicate TLCs remain rejected fail-closed.
+        shared_raw = bytes.fromhex(
+            "06 00 ff 09 01 a1 01 85 03 75 08 95 3f b1 00 c0 "
+            "06 04 ff 09 01 a1 01 85 0a 75 08 95 3f 81 00 c0 "
+            "06 04 ff 09 01 a1 01 85 0a 75 08 95 3f 81 00 c0"
+        )
+        self.assertEqual(report_descriptor_proof(shared_raw, target=(0xFF00, 1)),
+                         (None, "report shared across collections"))
+
 
 if __name__ == "__main__":
     unittest.main()

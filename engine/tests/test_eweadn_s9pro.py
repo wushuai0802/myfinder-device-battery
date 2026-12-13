@@ -249,6 +249,180 @@ class EweadnS9ProTests(unittest.TestCase):
                     self.assertEqual(bus.reads, [])
                 self.assertNotIn("private-device-path", " ".join(provider.diagnostics()))
 
+    def test_expected_seq2_parse_and_seq2_pid_poll(self):
+        # 64B standard reply with seq=2 echoed at byte[4]
+        std_seq2 = reply(84, True)
+        std_seq2[4] = 2
+        self.assertIsNone(E.parse_reply(std_seq2))
+        self.assertEqual(E.parse_reply(std_seq2, expected_seq=2), (84, True, ""))
+        self.assertIsNone(E.parse_reply(reply(84, True), expected_seq=2))
+
+        # 16B #315 short reply with expected_seq=2
+        short_seq2 = short_reply(41, False)
+        short_seq2[4] = 2
+        self.assertIsNone(E.parse_reply(short_seq2))
+        self.assertEqual(E.parse_reply(short_seq2, expected_seq=2), (41, False, ""))
+
+        # PIAO 0x4F and piao_subcmd 0x81/0x01/0x00 with seq=2
+        piao_4f = [0x03, 0x50, 0x00, 0x02, 0x02, 0x4F, 0x00, 0x80 | 63] + [0] * 56
+        self.assertIsNone(E.parse_reply(piao_4f, expected_seq=0))
+        self.assertEqual(E.parse_reply(piao_4f, expected_seq=2), (63, True, ""))
+        for sub in (0x81, 0x01, 0x00):
+            sub_frame = [0x03, 0x50, 0x00, 0x02, 0x02, sub, 52] + [0] * 57
+            self.assertIsNone(E.parse_reply(sub_frame, piao_subcmd=True, expected_seq=0))
+            self.assertEqual(E.parse_reply(sub_frame, piao_subcmd=True, expected_seq=2), (52, False, ""))
+
+        # SEQ2_PIDS (e.g. RK M3 0x1019) end-to-end poll sends seq=2 and accepts reply[4]==2
+        req2 = E.make_request(2)
+        writes, reads = [], []
+        frames = [std_seq2]
+
+        class Seq2Handle:
+            def open_path(self, path):
+                self.path = path
+
+            def send_feature_report(self, frame):
+                writes.append(list(frame))
+                return len(frame)
+
+            def get_feature_report(self, report_id, length):
+                reads.append((report_id, length))
+                return frames.pop(0) if frames else []
+
+            def close(self):
+                pass
+
+        info = entry(product_id=0x1019, path=b"rk-m3", product_string="RK M3")
+        with patch.object(H, "hid", SimpleNamespace(device=Seq2Handle)), \
+                patch.object(H.hidlist, "enumerate", return_value=[info]), \
+                patch.object(E, "time", SimpleNamespace(sleep=lambda _: None)):
+            status, = P().poll()
+        self.assertEqual(writes, [req2])
+        self.assertEqual(reads, [(3, 64)])
+        self.assertEqual((status.name, status.level, status.charging, status.charging_known),
+                         ("RK M3", 84, True, True))
+
+    def test_piao_multicolumn_selection_and_failure_diagnostic_priority(self):
+        # IPI 雾 (372E:10F9 / 10F8) moved to declarative bytech_mouse_uni; never opened by eweadn_s9pro.
+        self.assertNotIn(0x10F9, E.PIDS)
+        self.assertNotIn(0x10F8, E.PIDS)
+        wu_only = [entry(product_id=0x10F9, path=b"wu-mi03-col02")]
+        with patch.object(H, "hid", SimpleNamespace(device=lambda: None)), \
+                patch.object(H.hidlist, "enumerate", return_value=wu_only):
+            self.assertEqual(P().poll(), [])
+
+        # Model multi-collection BY-tech inventory for IPI PIAO (0x1014)
+        infos = [
+            entry(product_id=0x1014, path=b"mi02-col03", feature_report_length=6,
+                  feature_report_sizes=None, feature_report_proof="failed", report_descriptor_error="collection not found"),
+            entry(product_id=0x1014, path=b"mi02-col04", feature_report_length=1032,
+                  feature_report_sizes=None, feature_report_proof="failed", report_descriptor_error="collection not found"),
+            entry(product_id=0x1014, path=b"mi03-col02", feature_report_length=64,
+                  feature_report_sizes={"3": 64}, feature_report_proof="descriptor"),
+            entry(product_id=0x1014, path=b"mi03-col04", usage_page=0xFF04, usage=1,
+                  feature_report_length=0, feature_report_sizes={}),
+        ]
+        # Silent query -> fails with concrete failure first, retaining selection note at the tail.
+        frames = [[0] * 64 for _ in range(8)]
+        opened = []
+
+        class SilentHandle:
+            def open_path(self, path):
+                opened.append(path)
+
+            def send_feature_report(self, frame):
+                return len(frame)
+
+            def get_feature_report(self, report_id, length):
+                return frames.pop(0) if frames else []
+
+            def close(self):
+                pass
+
+        provider = P()
+        with patch.object(H, "hid", SimpleNamespace(device=SilentHandle)), \
+                patch.object(H.hidlist, "enumerate", return_value=infos), \
+                patch.object(E, "time", SimpleNamespace(sleep=lambda _: None)):
+            self.assertEqual(provider.poll(), [])
+        self.assertEqual(opened, [b"mi03-col02"])
+        diags = provider.diagnostics()
+        self.assertEqual(diags[0], "no valid battery reply; no new reading; connection unknown")
+        self.assertTrue(diags[-1].startswith("selected unique Feature 03/64 collection; proof=descriptor"))
+        self.assertFalse(any("Feature 03 length unproven" in d for d in diags))
+
+        # Successful read suppresses MI_02 unproven noise completely.
+        ok_frames = [reply(77, False)]
+        provider2 = P()
+        with patch.object(H, "hid", SimpleNamespace(device=SilentHandle)), \
+                patch.object(H.hidlist, "enumerate", return_value=infos), \
+                patch.object(E, "time", SimpleNamespace(sleep=lambda _: None)):
+            frames[:] = ok_frames
+            opened.clear()
+            status, = provider2.poll()
+        self.assertEqual((status.name, status.level, status.charging), ("IPI PIAO", 77, False))
+        self.assertEqual(opened, [b"mi03-col02"])
+        self.assertFalse(any("Feature 03 length unproven" in d for d in provider2.diagnostics()))
+
+    def test_topology_single_id_windows_feature_proof_for_372e(self):
+        import ctypes as c
+        import topology
+        from hid_inventory import ButtonCaps, ValueCaps
+        from standardhid import Caps
+
+        def make_fake_hid(value_rows, button_rows=(), init_status=0x00110000, has_init=True):
+            def get_value_caps(report_type, arr, actual_ptr, _data):
+                assert report_type == 2
+                for idx, vals in enumerate(value_rows):
+                    for k, v in vals.items():
+                        setattr(arr[idx], k, v)
+                c.cast(actual_ptr, c.POINTER(c.c_ushort))[0] = len(value_rows)
+                return 0x00110000
+
+            def get_button_caps(report_type, arr, actual_ptr, _data):
+                assert report_type == 2
+                for idx, vals in enumerate(button_rows):
+                    for k, v in vals.items():
+                        setattr(arr[idx], k, v)
+                c.cast(actual_ptr, c.POINTER(c.c_ushort))[0] = len(button_rows)
+                return 0x00110000
+
+            ns = SimpleNamespace(
+                HidP_GetValueCaps=get_value_caps,
+                HidP_GetButtonCaps=get_button_caps,
+            )
+            if has_init:
+                ns.HidP_InitializeReportForID = lambda rtype, rid, _data, _buf, _len: init_status if (rtype, rid) == (2, 3) else 0xC0110002
+            return ns
+
+        # Pass: single Feature report ID 0x03 with single_id_caps_maximum (feature=64, 1 byte value -> min=2, max=64)
+        caps_ok = Caps(usage=1, page=0xFF00, feature=64, fv=1, fb=0)
+        hid_ok = make_fake_hid([{"report_id": 3, "bit_size": 8, "report_count": 1}])
+        self.assertEqual(topology._single_id_windows_feature_proof(hid_ok, None, caps_ok, 0x03, 64), {"3": 64})
+
+        # Reject: wrong report ID (e.g. 0x05 / 0x06 on MI_02)
+        hid_id5 = make_fake_hid([{"report_id": 5, "bit_size": 8, "report_count": 1}])
+        self.assertIsNone(topology._single_id_windows_feature_proof(hid_id5, None, caps_ok, 0x03, 64))
+
+        # Reject: multiple report IDs (data_bits_only, not unique)
+        caps_multi = Caps(usage=1, page=0xFF00, feature=64, fv=2, fb=0)
+        hid_multi = make_fake_hid([
+            {"report_id": 3, "bit_size": 8, "report_count": 1},
+            {"report_id": 4, "bit_size": 8, "report_count": 1},
+        ])
+        self.assertIsNone(topology._single_id_windows_feature_proof(hid_multi, None, caps_multi, 0x03, 64))
+
+        # Reject: wrong collection feature length (6 or 1032)
+        for bad_len in (6, 1032):
+            caps_bad_len = Caps(usage=1, page=0xFF00, feature=bad_len, fv=1, fb=0)
+            self.assertIsNone(topology._single_id_windows_feature_proof(hid_ok, None, caps_bad_len, 0x03, 64))
+
+        # Reject: HidP_InitializeReportForID fails or is missing
+        hid_bad_init = make_fake_hid([{"report_id": 3, "bit_size": 8, "report_count": 1}], init_status=0xC0110002)
+        self.assertIsNone(topology._single_id_windows_feature_proof(hid_bad_init, None, caps_ok, 0x03, 64))
+        hid_no_init = make_fake_hid([{"report_id": 3, "bit_size": 8, "report_count": 1}], has_init=False)
+        self.assertIsNone(topology._single_id_windows_feature_proof(hid_no_init, None, caps_ok, 0x03, 64))
+        self.assertTrue(ValueCaps is not None and ButtonCaps is not None)
+
 
 if __name__ == "__main__":
     unittest.main()

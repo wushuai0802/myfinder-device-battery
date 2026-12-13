@@ -370,7 +370,7 @@ def _descriptor_fallback(info, caps, directions, *, ignore_zero_caps_feature=Fal
     from battery_hid import report_descriptor_proof
     raw, reason = _read_report_descriptor(info["path"])
     if reason is None:
-        parsed, reason = report_descriptor_proof(raw)
+        parsed, reason = report_descriptor_proof(raw, target=(caps.page, caps.usage))
         if parsed is not None:
             collection = parsed.get((caps.page, caps.usage))
             if collection is not None:
@@ -427,6 +427,37 @@ def _exact_caps_maximum(hid, data, caps, direction):
     if len(rows) == 1 and rows[0]["lengthBasis"] == "caps_maximum":
         return {str(int(rows[0]["reportId"], 16)): maximum}
     return None
+
+
+def _single_id_windows_feature_proof(hid, data, caps, report_id, length):
+    """在内存 HidP caps 中核实唯一 Feature 报告 ID 与长度（零设备指令写入）。"""
+    if caps.feature != length or not 2 <= length <= 4096 or not 1 <= caps.fb + caps.fv <= 512:
+        return None
+    from hid_inventory import ButtonCaps, ValueCaps, WindowsInventory, report_lengths
+    fields = []
+    for fn, struct, count in ((hid.HidP_GetValueCaps, ValueCaps, caps.fv),
+                              (hid.HidP_GetButtonCaps, ButtonCaps, caps.fb)):
+        fn.argtypes = [c.c_int, c.POINTER(struct), c.POINTER(c.c_ushort), c.c_void_p]
+        fn.restype = c.c_int32
+        items = WindowsInventory._read_caps(fn, struct, 2, count, data)
+        if items is None:
+            return None
+        fields.append(items)
+    rows = report_lengths("feature", caps.feature, *fields, complete=True)
+    if (len(rows) != 1
+            or rows[0]["lengthBasis"] not in ("caps_maximum", "single_id_caps_maximum")
+            or rows[0]["reportByteLength"] != length
+            or int(rows[0]["reportId"], 16) != report_id):
+        return None
+    try:
+        initialize = hid.HidP_InitializeReportForID
+    except AttributeError:
+        return None
+    initialize.argtypes = [c.c_int, c.c_ubyte, c.c_void_p, c.c_void_p, c.c_uint32]
+    initialize.restype = c.c_int32
+    if initialize(2, report_id, data, c.create_string_buffer(length), length) != 0x00110000:
+        return None
+    return {str(report_id): length}
 
 
 def discover(paths, excluded=(), *, full=False):
@@ -1285,12 +1316,20 @@ def discover(paths, excluded=(), *, full=False):
                         and (caps.page, caps.usage) in ((0xFF00, 0x0001), (0xFF06, 0x0001))
                         and attrs.product in (
                             0x1026, 0x1033, 0x1055,
-                            0x1014, 0x10F9, 0x1019, 0x102A, 0x101F, 0x1020, 0x104F,
+                            0x1014, 0x1019, 0x102A, 0x101F, 0x1020, 0x104F,
                         ))):
                 from battery_hid import byte_report_sizes
                 info.update(feature_report_length=caps.feature,
-                            feature_report_sizes=byte_report_sizes(hid, data, caps, 2))
+                            feature_report_sizes=byte_report_sizes(
+                                hid, data, caps, 2, allow_fixed_usage=(attrs.vendor == 0x372E)))
                 _descriptor_fallback(info, caps, ("feature",))
+                if (attrs.vendor == 0x372E and info["feature_report_sizes"] is None
+                        and caps.feature == 64):
+                    sizes = _single_id_windows_feature_proof(hid, data, caps, 0x03, 64)
+                    if sizes is not None:
+                        info["feature_report_sizes"] = sizes
+                        info["feature_report_proof"] = "caps"
+                        info.pop("report_descriptor_error", None)
                 caps_complete = info["feature_report_sizes"] is not None
             if caps_complete and attrs.vendor == 0x374A:
                 from providers.valkyrie import matches_collection

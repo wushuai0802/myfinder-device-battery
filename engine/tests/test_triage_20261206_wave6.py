@@ -200,35 +200,57 @@ class Wave6Tests(unittest.TestCase):
     def test_bytech_372e_ipi_wu_piao_and_seq2_models(self):
         self.assertEqual(eweadn_s9pro.make_request(0)[:7], [0x03, 0x20, 0x50, 0x00, 0x00, 0x4F, 0x81])
         self.assertEqual(eweadn_s9pro.make_request(2)[:7], [0x03, 0x22, 0x50, 0x00, 0x02, 0x4F, 0x81])
-        # PIAO / IPI 雾 reply format: reply[1]==0x50, reply[3]>0, reply[5]==0x4F -> reply[7]
+        # PIAO reply format: reply[1]==0x50, 1<=reply[3]<=58, reply[5]==0x4F -> reply[7]
         piao_reply = [0] * 64
         piao_reply[0], piao_reply[1], piao_reply[2], piao_reply[3], piao_reply[4], piao_reply[5], piao_reply[7] = (
             0x03, 0x50, 0x00, 0x02, 0x00, 0x4F, 0x80 | 55
         )
         self.assertEqual(eweadn_s9pro.parse_reply(piao_reply), (55, True, ""))
 
-        # IPI 雾 (372E:10F9): seq=0 silent -> single seq=2 fallback succeeds
-        dev = _FakeDev(features=[[0] * 64, piao_reply])
-        info = {"vendor_id": 0x372E, "product_id": 0x10F9}
+        # IPI PIAO (372E:1014): seq=0 retries up to 4 read-only get_feature_report calls on Feature 03
+        info_piao = {"vendor_id": 0x372E, "product_id": 0x1014}
+        dev_seq0 = _FakeDev(features=[[0] * 64, [0] * 64, [0] * 64, piao_reply])
         with mock.patch.object(eweadn_s9pro.time, "sleep"):
-            reading = eweadn_s9pro.EweadnS9ProProvider()._query(dev, info)
-        self.assertEqual(reading, (55, True, ""))
-        self.assertEqual([f[4] for f in dev.feat_sent], [0, 2])
+            reading0 = eweadn_s9pro.EweadnS9ProProvider()._query(dev_seq0, info_piao)
+        self.assertEqual(reading0, (55, True, ""))
+        self.assertEqual([f[4] for f in dev_seq0.feat_sent], [0])
+        self.assertEqual(len(dev_seq0.feat_gets), 4)
 
-        # #2862: IPI 雾 (372E:10F9) also accepts subcommand 0x81/0x01 echo at byte[5] with short len reply[3]=2
-        # and retries read-only get_feature_report without resending Feature writes
-        for sub in (0x81, 0x01):
-            sub_reply = [0] * 64
-            sub_reply[0], sub_reply[1], sub_reply[2], sub_reply[3], sub_reply[4], sub_reply[5], sub_reply[6] = (
+        # PIAO also accepts subcommand 0x81/0x01/0x00 echo at byte[5] with short len 1 <= reply[3] < 7
+        for sub in (0x81, 0x01, 0x00):
+            sub_reply_seq0 = [0] * 64
+            sub_reply_seq0[0], sub_reply_seq0[1], sub_reply_seq0[2], sub_reply_seq0[3], sub_reply_seq0[4], sub_reply_seq0[5], sub_reply_seq0[6] = (
                 0x03, 0x50, 0x00, 0x02, 0x00, sub, 64
             )
-            self.assertIsNone(eweadn_s9pro.parse_reply(sub_reply))
-            self.assertEqual(eweadn_s9pro.parse_reply(sub_reply, piao_subcmd=True), (64, False, ""))
-            dev2 = _FakeDev(features=[[0] * 64, [0] * 64, [0] * 64, sub_reply])
+            self.assertIsNone(eweadn_s9pro.parse_reply(sub_reply_seq0))
+            self.assertEqual(eweadn_s9pro.parse_reply(sub_reply_seq0, piao_subcmd=True), (64, False, ""))
+            dev2 = _FakeDev(features=[[0] * 64, [0] * 64, [0] * 64, sub_reply_seq0])
             with mock.patch.object(eweadn_s9pro.time, "sleep"):
-                r2 = eweadn_s9pro.EweadnS9ProProvider()._query(dev2, info)
+                r2 = eweadn_s9pro.EweadnS9ProProvider()._query(dev2, info_piao)
             self.assertEqual(r2, (64, False, ""))
-            self.assertEqual([f[4] for f in dev2.feat_sent], [0, 2])
+            self.assertEqual([f[4] for f in dev2.feat_sent], [0])
+            self.assertEqual(len(dev2.feat_gets), 4)
+
+        # SEQ2_PIDS (e.g. RK M3 0x1019) sends seq=2, checks expected_seq==2 and rejects reply[4]==0
+        piao_reply_seq2 = list(piao_reply)
+        piao_reply_seq2[4] = 2
+        self.assertIsNone(eweadn_s9pro.parse_reply(piao_reply, expected_seq=2))
+        self.assertEqual(eweadn_s9pro.parse_reply(piao_reply_seq2, expected_seq=2), (55, True, ""))
+        dev_seq2 = _FakeDev(features=[piao_reply_seq2])
+        with mock.patch.object(eweadn_s9pro.time, "sleep"):
+            reading2 = eweadn_s9pro.EweadnS9ProProvider()._query(dev_seq2, {"vendor_id": 0x372E, "product_id": 0x1019})
+        self.assertEqual(reading2, (55, True, ""))
+        self.assertEqual([f[4] for f in dev_seq2.feat_sent], [2])
+
+        # IPI 雾 (372E:10F9 & wired 372E:10F8) is now owned by declarative bytech_mouse_uni (FF04:0001 08/64)
+        self.assertNotIn(0x10F9, eweadn_s9pro.PIDS)
+        wu = families.load()["bytech_mouse_uni"]
+        self.assertEqual([(d.vendor_id, d.product_id) for d in wu.devices], [(0x372E, 0x10F9), (0x372E, 0x10F8)])
+        cap_hs = bytes.fromhex("08 FD 00 23 00 00 00 00 02 01 10 00 40 84").ljust(64, b"\0")
+        cap_bat = bytes.fromhex("08 02 00 00 04 01 01 1F 00 D0").ljust(64, b"\0")
+        wu_dev = _FakeDev(reads=[cap_hs, cap_bat])
+        out = family_runner.run(wu_dev, wu, wu.reads[0])
+        self.assertEqual((out.kind, out.level, out.charging, out.charging_known), ("reading", 31, False, True))
 
     def test_sxs_w910_in_langtu_m8led_provider(self):
         req = langtu_m8led.make_request(7, pid=0x4101)

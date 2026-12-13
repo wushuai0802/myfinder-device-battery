@@ -1,4 +1,4 @@
-"""BY-tech 372E wireless mouse battery reader (EWEADN S7/S9, IPI PIAO/雾, RK M3, MACHENIKE L9 X1).
+"""BY-tech 372E wireless mouse battery reader (EWEADN S7/S9, IPI PIAO, RK M3, MACHENIKE L9 X1).
 
 Read-only Feature 03/64 query from EWEADN Hub's Bytech getBasics path and
 ferloom/Wireless-Device-Battery-Monitor (eweadn_s9.rs, piao.rs; protocol facts
@@ -14,7 +14,6 @@ PIDS = {
     0x1033: "EWEADN 2.4G 无线鼠标",
     0x1055: "EWEADN 2.4G 无线鼠标",
     0x1014: "IPI PIAO",
-    0x10F9: "IPI 雾",
     0x1019: "RK M3",
     0x102A: "RK M3",
     0x101F: "MACHENIKE L9 X1",
@@ -22,8 +21,8 @@ PIDS = {
     0x104F: "MACHENIKE L9 X1",
 }
 SEQ2_PIDS = frozenset({0x1019, 0x102A, 0x101F, 0x1020, 0x104F})
-FALLBACK_SEQ2_PIDS = frozenset({0x10F9})
-PIAO_PIDS = frozenset({0x1014, 0x10F9})
+FALLBACK_SEQ2_PIDS = frozenset()
+PIAO_PIDS = frozenset({0x1014})
 PIAO_RETRY_READS = 3
 COLLECTIONS = {(0xFF00, 0x0001), (0xFF06, 0x0001)}
 REPORT_ID = 0x03
@@ -37,30 +36,31 @@ def make_request(seq: int = 0):
     return [REPORT_ID, checksum, 0x50, 0x00, seq_byte, 0x4F, 0x81] + [0] * 57
 
 
-def parse_reply(reply, piao_subcmd: bool = False):
+def parse_reply(reply, piao_subcmd: bool = False, expected_seq: int = 0):
+    seq_byte = expected_seq & 0xFF
     if reply and len(reply) == 16:
         # #315: short replies despite a descriptor-proven Feature 03/64.
         if (reply[0] != REPORT_ID or reply[1] != 0x50 or reply[2] != 0
-                or reply[5] != 1):
+                or reply[4] != seq_byte or reply[5] != 1):
             return None
         level = reply[6] & 0x7F
         if not 1 <= level <= 100:
             return None
         return level, bool(reply[6] & 0x80), ""
     if (not reply or len(reply) != REPORT_BYTES or reply[0] != REPORT_ID
-            or reply[2] != 0 or reply[4] != 0):
+            or reply[2] != 0 or reply[4] != seq_byte):
         return None
     # IPI PIAO / BY-tech command-echo format (ferloom piao.rs):
-    # reply[1] == 0x50, reply[3] > 0 -> reply[7] when reply[5] == 0x4F;
-    # or reply[6] when reply[5] echoes 0x81/0x01 for PIAO_PIDS (#2862).
-    if reply[1] == 0x50 and reply[3] > 0:
+    # reply[1] == 0x50, 1 <= reply[3] <= 58 -> reply[7] when reply[5] == 0x4F;
+    # or reply[6] when reply[3] < 7 and reply[5] echoes 0x81/0x01/0x00 for PIAO_PIDS (#2862).
+    if reply[1] == 0x50 and 1 <= reply[3] <= REPORT_BYTES - 6:
         if reply[5] == 0x4F:
             raw_level = reply[7]
             level = raw_level & 0x7F
             if not 1 <= level <= 100:
                 return None
             return level, bool(raw_level & 0x80), ""
-        if piao_subcmd and reply[5] in (0x81, 0x01):
+        if piao_subcmd and reply[3] < 7 and reply[5] in (0x81, 0x01, 0x00):
             raw_level = reply[6]
             level = raw_level & 0x7F
             if not 1 <= level <= 100:
@@ -68,8 +68,8 @@ def parse_reply(reply, piao_subcmd: bool = False):
             return level, bool(raw_level & 0x80), ""
     if not 7 <= reply[3] <= REPORT_BYTES - 6:
         return None
-    # SDK response signature: ACK=0, encapsulation index=0. TYPE/OFFSET
-    # and a reply checksum are not established constants; do not invent them.
+    # SDK response signature: ACK=0, encapsulation index matches expected_seq.
+    # TYPE/OFFSET and a reply checksum are not established constants; do not invent them.
     level = reply[6] & 0x7F
     if level > 100:
         return None
@@ -86,10 +86,17 @@ class EweadnS9ProProvider(BatteryHidProvider):
         result = super().poll()
         if not result and not self._diag:
             self._diag.append("no eligible S9 PRO collection or HID backend; not opened; nothing sent")
+        elif not result:
+            # Keep the selection note in diagnostics, but place concrete failure causes first
+            # so FIXED_FIRST_DIAGNOSTIC_PROVIDERS reports the actual failure reason.
+            selected = [d for d in self._diag if d.startswith("selected unique Feature 03/64 collection")]
+            others = [d for d in self._diag if not d.startswith("selected unique Feature 03/64 collection")]
+            self._diag = others + selected
         return result
 
     def _pick(self, infos):
         candidates = []
+        unproven = []
         for info in infos:
             if (info.get("vendor_id") != VID or info.get("product_id") not in PIDS
                     or (info.get("usage_page"), info.get("usage")) not in COLLECTIONS):
@@ -103,9 +110,10 @@ class EweadnS9ProProvider(BatteryHidProvider):
                     and sizes.get(str(REPORT_ID)) == REPORT_BYTES):
                 candidates.append(info)
             else:
-                self._diag.append(f"{info['usage_page']:04X}:0001 Feature 03 length unproven"
-                                  + report_proof_summary(info, "feature") + "; not opened; nothing sent")
+                unproven.append(f"{info['usage_page']:04X}:0001 Feature 03 length unproven"
+                                + report_proof_summary(info, "feature") + "; not opened; nothing sent")
         if len(candidates) != 1:
+            self._diag.extend(unproven)
             self._diag.append("missing or ambiguous proven Feature 03 collection; not opened; nothing sent")
             return None
         info = candidates[0]
@@ -121,22 +129,20 @@ class EweadnS9ProProvider(BatteryHidProvider):
         if dev.send_feature_report(request) != len(request):
             self._diag.append("short/failed battery read request; no retry")
             return None, True
-        for attempt in range(1 + max(0, extra_reads)):
+        for _ in range(1 + max(0, extra_reads)):
             time.sleep(0.100)  # SDK receive delay; read-only polling on PIAO_PIDS when not ready.
             raw = dev.get_feature_report(REPORT_ID, REPORT_BYTES)
-            parsed = parse_reply(raw, piao_subcmd=piao_subcmd)
+            parsed = parse_reply(raw, piao_subcmd=piao_subcmd, expected_seq=seq)
             if parsed is not None:
                 return parsed, False
-            if not raw and attempt == 0 and extra_reads > 0:
-                continue
         return None, False
 
     def _query(self, dev, info):
         pid = info.get("product_id")
         piao_mode = pid in PIAO_PIDS
         first_seq = 2 if pid in SEQ2_PIDS else 0
-        # On 0x10F9 fallback, keep 1 read on seq=0 before falling back to seq=2 (multi-read on seq=2).
-        first_extra = PIAO_RETRY_READS if (piao_mode and pid not in FALLBACK_SEQ2_PIDS) else 0
+        # IPI PIAO 0x1014 performs up to 4 read-only polls (receiveRetry=3 @ 100ms) on seq=0.
+        first_extra = PIAO_RETRY_READS if piao_mode else 0
         reading, write_failed = self._query_seq(
             dev, first_seq, piao_subcmd=piao_mode, extra_reads=first_extra,
         )

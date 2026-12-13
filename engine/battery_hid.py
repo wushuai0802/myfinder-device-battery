@@ -69,15 +69,15 @@ def parse_report_descriptor(raw):
     return report_descriptor_proof(raw)[0]
 
 
-def report_descriptor_proof(raw):
+def report_descriptor_proof(raw, *, target=None):
     """The pure parser plus a fixed, privacy-safe failure reason for diagnostics."""
     try:
-        return _parse_report_descriptor(raw), None
+        return _parse_report_descriptor(raw, target=target), None
     except ValueError as error:
         return None, str(error)
 
 
-def _parse_report_descriptor(raw):
+def _parse_report_descriptor(raw, *, target=None):
     if not isinstance(raw, (bytes, bytearray)):
         raise ValueError("invalid descriptor bytes")
     if not 1 <= len(raw) <= 4096:
@@ -85,7 +85,7 @@ def _parse_report_descriptor(raw):
     globals_ = {0: None, 7: None, 8: 0, 9: None}
     stack, collections, usages = [], [], []
     usage_range = {}
-    result, owners, report_ids = {}, {}, set()
+    tlcs, key_counts, owners, report_ids = [], {}, {}, set()
     offset, numbered = 0, False
     while offset < len(raw):
         prefix = raw[offset]
@@ -148,12 +148,14 @@ def _parse_report_descriptor(raw):
                     if len(usages) != 1 or usage_range:
                         raise ValueError("ambiguous collection usage")
                     key = usages[0]
-                    if key in result:
+                    key_counts[key] = key_counts.get(key, 0) + 1
+                    if target is None and key_counts[key] > 1:
                         raise ValueError("duplicate top-level collection")
-                    result[key] = {"input": {}, "output": {}, "feature": {}}
+                    tlc_index = len(tlcs)
+                    tlcs.append((key, {"input": {}, "output": {}, "feature": {}}))
                 if len(collections) >= MAX_COLLECTION_DEPTH:
                     raise ValueError("unbalanced collection")
-                collections.append(collections[0] if collections else key)
+                collections.append(collections[0] if collections else tlc_index)
             elif tag == 12:  # End Collection
                 if size:
                     raise ValueError("invalid main item")
@@ -172,12 +174,12 @@ def _parse_report_descriptor(raw):
                     raise ValueError("report size out of bounds")
                 direction = {8: "input", 9: "output", 11: "feature"}[tag]
                 owner_key = direction, report_id
-                key = collections[0]
-                if owner_key in owners and owners[owner_key] != key:
+                tlc_index = collections[0]
+                if owner_key in owners and owners[owner_key] != tlc_index:
                     raise ValueError("report shared across collections")
-                owners[owner_key] = key
+                owners[owner_key] = tlc_index
                 report_ids.add(report_id)
-                fields = result[key][direction]
+                fields = tlcs[tlc_index][1][direction]
                 fields[str(report_id)] = fields.get(str(report_id), 0) + width * count
                 if fields[str(report_id)] > 4095 * 8:
                     raise ValueError("report size out of bounds")
@@ -194,13 +196,17 @@ def _parse_report_descriptor(raw):
         raise ValueError("mixed report IDs")
     if not report_ids:
         raise ValueError("no reports")
-    for directions in result.values():
+    for _, directions in tlcs:
         for fields in directions.values():
             for report_id, bits in fields.items():
                 if bits % 8:
                     raise ValueError("non-byte-aligned report")
                 fields[report_id] = bits // 8 + 1
-    return result
+    if target is not None:
+        if key_counts.get(target, 0) > 1:
+            raise ValueError("duplicate top-level collection")
+        return {key: directions for key, directions in tlcs if key_counts[key] == 1}
+    return {key: directions for key, directions in tlcs}
 
 
 def declared_report_summary(info):
