@@ -1733,6 +1733,7 @@ static class TaskbarOverlayTests {
         Run("DesktopDisplayWatch trusted Windows flyout image fail-closed check", DisplayWatchFlyoutImageTrust);
         Run("Taskbar overlay NaN scales, null items, and secondary monitor swap guards", TaskbarOverlayResilienceGuards);
         Run("#128 lowest battery sorting & #1701/#2759 flyout settle intervals", PrioritizeLowestAndFlyoutSettleRegression);
+        Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -1867,6 +1868,110 @@ static class TaskbarOverlayTests {
                 Check(settleArr != null && settleArr.Length >= 4 && settleArr[settleArr.Length - 1] >= 350,
                     "FlyoutSettleIntervalsMs includes >=350ms settle pass for Win11 26H2 flyout dismissal animation (#2759/#1701)");
 
+                owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static void ControlCenterPlacementNullSaveAndMonitorGuards() {
+        var prev = DeviceSettings.Current.Clone();
+        try {
+            // 1. Secondary monitor layout labels are 1-based regardless of Screen.AllScreens order
+            Check(ControlCenterForm.FormatMonitorLayoutLabel(true, 0) == "主屏独立排版",
+                "primary screen uses 主屏独立排版");
+            Check(ControlCenterForm.FormatMonitorLayoutLabel(false, 1) == "副屏 1 独立排版"
+                && ControlCenterForm.FormatMonitorLayoutLabel(false, 2) == "副屏 2 独立排版",
+                "secondary screens use 1-based 副屏 N 独立排版 without ever emitting 副屏 0");
+
+            // 2. Disconnected tray group members with null/empty aliases, null group entry, and null Members never throw NRE
+            var pref = new AudioBindings {
+                RememberReadings = false,
+                ReducedMotion = true,
+                MouseAlias = null,
+                HeadsetAlias = "",
+                DeviceAliases = null,
+                DesktopWidget = new DesktopWidgetSettings { Enabled = true, ClickThrough = false },
+                TaskbarOverlay = new TaskbarOverlaySettings { Enabled = true, OffsetX = 0, CustomBackgroundColor = "#112233", CustomTextColor = "#FFFFFF" },
+                TrayGroups = new List<TrayGroup> {
+                    null,
+                    new TrayGroup { Id = "grp-a", Name = "耳机组", Source = "lowest", DeviceId = "native:mouse", Members = new List<string> { null, "native:mouse", "native:headset", "ghost-id" } },
+                    new TrayGroup { Id = "grp-null-members", Name = "空成员组", Source = "lowest", Members = null }
+                }
+            };
+            DeviceSettings.UseTransientConfiguration(pref);
+
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; })) {
+                ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+                typeof(TrayContext).GetField("saveConfiguration", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .SetValue(owner, (Action<AudioBindings>)delegate { throw new IOException("disk readonly"); });
+
+                Func<ControlCenterForm, string> noticeText = delegate(ControlCenterForm cc) {
+                    var lbl = (Label)Field(cc, "noticeLabel");
+                    return lbl != null ? lbl.Text : "";
+                };
+                Action<Control> invokeClick = delegate(Control c) {
+                    typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(c, new object[] { EventArgs.Empty });
+                };
+
+                using (var form = new ControlCenterForm(owner, ControlCenterPage.Placement, delegate { }, delegate { })) {
+                    form.Opacity = 0; form.ShowInTaskbar = false; form.Show(); Application.DoEvents();
+
+                    // Tray group member candidate collection handles null/blank aliases without null names
+                    var collectMethod = typeof(ControlCenterForm).GetMethod("CollectTrayMemberCandidates", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var candidates = (List<WirelessCard>)collectMethod.Invoke(form, new object[] { pref });
+                    Check(candidates.Count >= 3 && candidates.TrueForAll(delegate(WirelessCard c) { return c != null && !String.IsNullOrWhiteSpace(c.Name); }),
+                        "CollectTrayMemberCandidates guarantees non-blank names for disconnected members with null/empty aliases");
+
+                    // Opening pin/member menus on null-alias & null-Members groups must not throw NullReferenceException
+                    invokeClick(form.Controls.Find("PinTrayGroupDeviceButton_grp-a", true)[0]);
+                    Application.DoEvents();
+                    invokeClick(form.Controls.Find("PickTrayGroupMembersButton_grp-null-members", true)[0]);
+                    Application.DoEvents();
+                    typeof(ControlCenterForm).GetMethod("ClearPickerMenu", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null);
+
+                    // Save failure on AddTrayGroupButton / DeleteTrayGroupButton preserves save-error notice
+                    invokeClick(form.Controls.Find("AddTrayGroupButton", true)[0]);
+                    Application.DoEvents();
+                    Check(noticeText(form).Contains("设置未保存") && !noticeText(form).Contains("已添加附加托盘图标"),
+                        "AddTrayGroupButton failure preserves save-error notice");
+
+                    invokeClick(form.Controls.Find("DeleteTrayGroupButton_grp-a", true)[0]);
+                    Application.DoEvents();
+                    Check(noticeText(form).Contains("设置未保存") && !noticeText(form).Contains("已删除"),
+                        "DeleteTrayGroupButton failure preserves save-error notice");
+
+                    // Desktop widget card: ClickThrough save failure reverts toggle and does not claim click-through enabled
+                    typeof(ControlCenterForm).GetField("selectedPlacementCard", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(form, 1);
+                    typeof(ControlCenterForm).GetMethod("RebuildCurrentPage", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { false });
+                    Application.DoEvents();
+                    var ctToggle = (ControlCenterToggle)form.Controls.Find("WidgetClickThroughToggle", true)[0];
+                    Check(!ctToggle.Checked, "WidgetClickThroughToggle starts unchecked");
+                    invokeClick(ctToggle);
+                    Application.DoEvents();
+                    var ctAfter = (ControlCenterToggle)form.Controls.Find("WidgetClickThroughToggle", true)[0];
+                    Check(!ctAfter.Checked && noticeText(form).Contains("设置未保存") && !noticeText(form).Contains("已开启鼠标穿透"),
+                        "WidgetClickThroughToggle failure reverts toggle and keeps save-error notice");
+
+                    // Taskbar card: offset stepper & custom color reset stay synced to persisted values on save failure
+                    typeof(ControlCenterForm).GetField("selectedPlacementCard", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(form, 2);
+                    typeof(ControlCenterForm).GetMethod("RebuildCurrentPage", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { false });
+                    Application.DoEvents();
+                    invokeClick(form.Controls.Find("TaskbarOffsetLeftButton", true)[0]);
+                    Application.DoEvents();
+                    var valBtn = (ControlCenterButton)form.Controls.Find("TaskbarOffsetValueButton", true)[0];
+                    Check(valBtn.Text == "0 px (默认)" && noticeText(form).Contains("设置未保存"),
+                        "CreateTaskbarOffsetStepper does not advance displayed offset when save fails");
+
+                    invokeClick(form.Controls.Find("TaskbarCustomResetColorButton", true)[0]);
+                    Application.DoEvents();
+                    var bgBtnAfter = (ControlCenterButton)form.Controls.Find("TaskbarCustomBgColorButton", true)[0];
+                    Check(bgBtnAfter.Text.Contains("#112233") && noticeText(form).Contains("设置未保存"),
+                        "CreateCustomColorControl reset preserves persisted color label when save fails");
+
+                    form.Close();
+                }
                 owner.ExitThread();
             }
         } finally {
