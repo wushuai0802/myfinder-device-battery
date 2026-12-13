@@ -212,12 +212,14 @@ namespace AtkBattery {
     internal static class UpdateSchedule {
         internal static readonly TimeSpan NormalInterval=TimeSpan.FromHours(6);
         static readonly TimeSpan RecoveryInterval=TimeSpan.FromMinutes(15);
+        static readonly TimeSpan ClockRollbackTolerance=TimeSpan.FromSeconds(5);
         internal static bool CanCheck(UpdateState state,DateTime now,DateTime started,bool automatic,bool enabled){
             if(state==null)return false;
             now=UpdateChecker.Utc(now);started=UpdateChecker.Utc(started);DateTime lastCheck=UpdateChecker.Utc(state.LastCheckUtc);
             if(now<UpdateChecker.EffectiveNotBefore(state,UpdateBackoffScope.Catalog))return false;if(!automatic)return true;
             var interval=state.CatalogRetryPending?RecoveryInterval:NormalInterval;
-            return enabled&&now>=started.AddMinutes(2)&&(lastCheck==DateTime.MinValue||lastCheck>now||now-lastCheck>=interval);
+            bool startupReady=now>=started.AddMinutes(2)||(started-now)>ClockRollbackTolerance;
+            return enabled&&startupReady&&(lastCheck==DateTime.MinValue||lastCheck>now||now-lastCheck>=interval);
         }
     }
     internal sealed class UpdateChecker {
@@ -249,6 +251,21 @@ namespace AtkBattery {
                 // Corrupt or linked state waits for the automatic check interval instead of hammering the API at each launch.
                 try{UpdatePaths.NoLinks(path);state=UpdateJson.ReadFile<UpdateState>(path,65536);if(state==null)throw new InvalidDataException();}catch(Exception){state=new UpdateState {LastCheckUtc=DateTime.UtcNow};ErrorCode="update_state_invalid";}
             }else state=new UpdateState();
+            NormalizeLoadedDeadlines();
+        }
+        // Persist a fixed bound before either gate can short-circuit the request.
+        // Recomputing min(saved, now + horizon) on every check never expires.
+        void NormalizeLoadedDeadlines(){
+            DateTime legacy=ClampBackoff(started,Utc(state.NotBeforeUtc));
+            DateTime catalog=ClampBackoff(started,Utc(state.CatalogNotBeforeUtc));
+            DateTime asset=ClampBackoff(started,Utc(state.AssetNotBeforeUtc));
+            DateTime api=Utc(state.ApiNotBeforeUtc);
+            if(api-started>TimeSpan.FromHours(2))api=started.AddHours(2);
+            if(legacy==Utc(state.NotBeforeUtc)&&catalog==Utc(state.CatalogNotBeforeUtc)
+                &&asset==Utc(state.AssetNotBeforeUtc)&&api==Utc(state.ApiNotBeforeUtc))return;
+            state.NotBeforeUtc=legacy;state.CatalogNotBeforeUtc=catalog;
+            state.AssetNotBeforeUtc=asset;state.ApiNotBeforeUtc=api;
+            try{Save();}catch(Exception ex){SafeDiagnostic.Transition("updates","deadline_migration_failed:"+ex.GetType().Name);}
         }
         void Save(){UpdatePaths.NoLinks(path);AtomicText.Write(path,UpdateJson.Text(state));}
         internal static DateTime EffectiveNotBefore(UpdateState value,UpdateBackoffScope scope){
@@ -265,8 +282,12 @@ namespace AtkBattery {
             try{
                 var release=UpdateCatalog.Select(new[]{state.AvailableRelease},current,state.SkippedVersion,Betas);
                 if(release!=null){
-                    if(release.CloudMirrorOnly)UpdateManifestV2Validator.ValidateCloudMirrors(release.CloudMirrors);
-                    else UpdateCatalog.ValidateAssets(release,release.Version);
+                    if(release.CloudMirrorOnly||(release.CloudMirrors!=null&&release.CloudMirrors.Length>0)){
+                        UpdateManifestV2Validator.ValidateCloudMirrors(release.CloudMirrors);
+                    }
+                    if(!release.CloudMirrorOnly||release.SponsorDirectAvailable){
+                        UpdateCatalog.ValidateAssets(release,release.Version);
+                    }
                 }
                 return release;
             }catch(Exception ex){
@@ -630,10 +651,17 @@ namespace AtkBattery {
         static void SetFailure(UpdateState value,UpdateBackoffScope scope,int count){if(scope==UpdateBackoffScope.Catalog)value.CatalogFailureCount=count;else value.AssetFailureCount=count;}
         static void SetDeadline(UpdateState value,UpdateBackoffScope scope,DateTime until,string source){until=Utc(until);if(scope==UpdateBackoffScope.Catalog){value.CatalogNotBeforeUtc=until;value.CatalogBackoffSource=source;}else{value.AssetNotBeforeUtc=until;value.AssetBackoffSource=source;}}
         void Clear(UpdateBackoffScope scope){if(scope==UpdateBackoffScope.Catalog){state.CatalogNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);state.CatalogFailureCount=0;state.CatalogBackoffSource=null;}else{state.AssetNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);state.AssetFailureCount=0;state.AssetBackoffSource=null;}}
+        internal static readonly TimeSpan MaxBackoffHorizon=TimeSpan.FromDays(7);
+        static DateTime ClampBackoff(DateTime now,DateTime deadline){
+            DateTime maxWait;
+            try{maxWait=now.Add(MaxBackoffHorizon);}catch(ArgumentOutOfRangeException){maxWait=DateTime.MaxValue;}
+            return deadline>maxWait?maxWait:deadline;
+        }
         void ApplyBackoff(UpdateBackoffScope scope,UpdateHttpFailure error,DateTime now){
             int previous=Failures(state,scope);int count=previous==Int32.MaxValue?Int32.MaxValue:previous+1;SetFailure(state,scope,count);DateTime deadline;string source;
             if(TryServerDeadline(now,error.RetryAfter,error.RateLimitRemaining,error.RateLimitReset,out deadline))source="server";else{deadline=FallbackDeadline(now,count);source="fallback";}
-            DateTime old=Scoped(state,scope);if(old>deadline){deadline=old;string oldSource=scope==UpdateBackoffScope.Catalog?state.CatalogBackoffSource:state.AssetBackoffSource;if(!String.IsNullOrEmpty(oldSource))source=oldSource;}SetDeadline(state,scope,deadline,source);
+            deadline=ClampBackoff(now,deadline);
+            DateTime old=ClampBackoff(now,Scoped(state,scope));if(old>deadline){deadline=old;string oldSource=scope==UpdateBackoffScope.Catalog?state.CatalogBackoffSource:state.AssetBackoffSource;if(!String.IsNullOrEmpty(oldSource))source=oldSource;}SetDeadline(state,scope,deadline,source);
         }
         static DateTime FallbackDeadline(DateTime now,int failures){double minutes=failures<=1?5:failures==2?10:failures==3?20:failures==4?40:60;try{return now.AddMinutes(minutes);}catch(ArgumentOutOfRangeException){return DateTime.MaxValue;}}
         static DateTime Max(DateTime first,DateTime second){return first>second?first:second;}
@@ -643,6 +671,7 @@ namespace AtkBattery {
             DateTime date;string httpDate=String.IsNullOrWhiteSpace(retry)?null:retry.Trim();
             if(httpDate!=null&&DateTime.TryParseExact(httpDate,"R",CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal|DateTimeStyles.AssumeUniversal,out date)&&Utc(date)>now){deadline=found?Max(deadline,Utc(date)):Utc(date);found=true;}
             long left,epoch;if(Int64.TryParse((remaining??"").Trim(),NumberStyles.Integer,CultureInfo.InvariantCulture,out left)&&left==0&&Int64.TryParse((reset??"").Trim(),NumberStyles.Integer,CultureInfo.InvariantCulture,out epoch)&&TryEpoch(epoch,out date)&&date>now){deadline=found?Max(deadline,date):date;found=true;}
+            if(found)deadline=ClampBackoff(now,deadline);
             return found;
         }
         static bool TryAdd(DateTime now,long seconds,out DateTime result){try{result=now.AddSeconds(seconds);return true;}catch(ArgumentOutOfRangeException){result=DateTime.MinValue;return false;}}
