@@ -26,8 +26,10 @@ namespace AtkBatteryTray {
             }
             int snapped = parsed;
             if (step > 1) {
-                snapped = lo + (int)Math.Round((parsed - lo) / (double)step) * step;
-                snapped = Math.Max(lo, Math.Min(hi, snapped));
+                int maxAligned = lo + ((hi - lo) / step) * step;
+                snapped = lo + (int)Math.Round((parsed - lo) / (double)step, MidpointRounding.AwayFromZero) * step;
+                if (snapped > maxAligned) snapped = maxAligned;
+                if (snapped < lo) snapped = lo;
             }
             snappedValue = snapped;
             wasSnapped = snapped != parsed;
@@ -122,7 +124,7 @@ namespace AtkBatteryTray {
             // Position centered horizontally on the DPI chip and clamped safely inside current screen working area.
             int x = screenAnchorBounds.Left + (screenAnchorBounds.Width - w) / 2;
             int y = screenAnchorBounds.Top + (screenAnchorBounds.Height - h) / 2;
-            Screen scr = Screen.FromPoint(new Point(screenAnchorBounds.Left, screenAnchorBounds.Top));
+            Screen scr = Screen.FromPoint(new Point(screenAnchorBounds.Left, screenAnchorBounds.Top)) ?? Screen.PrimaryScreen;
             if (scr != null) {
                 Rectangle wa = scr.WorkingArea;
                 if (x < wa.Left + 4) x = wa.Left + 4;
@@ -219,7 +221,7 @@ namespace AtkBatteryTray {
         }
 
         internal bool CommitAndClose() {
-            if (finished) return false;
+            if (finished || IsDisposed || Disposing || input == null || input.IsDisposed) return false;
             int snapped;
             bool wasSnapped;
             string err;
@@ -246,6 +248,15 @@ namespace AtkBatteryTray {
             if (!IsDisposed && !Disposing) {
                 try { Close(); } catch (Exception ex) { SafeDiagnostic.Transition("inline_dpi_edit", "close_err:" + ex.GetType().Name); }
             }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e) {
+            if (!finished) {
+                finished = true;
+                Action cb = onCancel;
+                if (cb != null) cb();
+            }
+            base.OnFormClosed(e);
         }
 
         protected override void Dispose(bool disposing) {
@@ -341,6 +352,7 @@ namespace AtkBatteryTray {
             var cancelButton = new ThemedButton(Theme, ThemedButtonKind.Secondary) { Name = "CustomDpiCancelButton", Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true, TabIndex = 1 };
 
             saveButton.Click += delegate {
+                if (IsDisposed || Disposing || Input == null || Input.IsDisposed) return;
                 string trimmed = (Input.Text ?? "").Trim();
                 if (trimmed.Length == 0) {
                     ResetRequested = true;
