@@ -54,7 +54,7 @@ namespace AtkBatteryTray {
             SetProcessDPIAware();
         }
         public static int DpiAt(Point point) {
-            try {uint x,y;if(GetDpiForMonitor(MonitorFromPoint(new NativePoint(point),2),0,out x,out y)==0&&x>=96)return (int)x;}
+            try {IntPtr monitor=MonitorFromPoint(new NativePoint(point),2);if(monitor==IntPtr.Zero)return 0;uint x,y;if(GetDpiForMonitor(monitor,0,out x,out y)==0&&x>=96&&x<=Int32.MaxValue)return (int)x;}
             catch(DllNotFoundException){return 0;}catch(EntryPointNotFoundException){return 0;}
             return 0;
         }
@@ -63,8 +63,8 @@ namespace AtkBatteryTray {
             uint dpi=0;
             try {dpi=GetDpiForWindow(hwnd);}
             catch(DllNotFoundException){dpi=0;}catch(EntryPointNotFoundException){dpi=0;}
-            if(dpi>=96)return (int)dpi;
-            try {uint x,y;if(GetDpiForMonitor(MonitorFromWindow(hwnd,2),0,out x,out y)==0&&x>=96)return (int)x;}
+            if(dpi>=96&&dpi<=Int32.MaxValue)return (int)dpi;
+            try {IntPtr monitor=MonitorFromWindow(hwnd,2);if(monitor==IntPtr.Zero)return 0;uint x,y;if(GetDpiForMonitor(monitor,0,out x,out y)==0&&x>=96&&x<=Int32.MaxValue)return (int)x;}
             catch(DllNotFoundException){return 0;}catch(EntryPointNotFoundException){return 0;}
             return 0;
         }
@@ -91,7 +91,7 @@ namespace AtkBatteryTray {
         }
         public static float ScaleAt(Point point) {
             int dpi=DpiAt(point);if(dpi>=96)return dpi/96f;
-            using(var graphics=Graphics.FromHwnd(IntPtr.Zero))return Math.Max(1f,graphics.DpiX/96f);
+            using(var graphics=Graphics.FromHwnd(IntPtr.Zero)){float scale=graphics.DpiX/96f;return Single.IsNaN(scale)||Single.IsInfinity(scale)||scale<1f?1f:scale;}
         }
         public static bool IsFullscreenAppActive() {
             var window=GetForegroundWindow();
@@ -154,15 +154,15 @@ namespace AtkBatteryTray {
         }
 
         internal bool IsDue(DateTime nowUtc) {
-            return pending && (nowUtc - lastEventUtc).TotalMilliseconds >= debounceMs;
-        }
-
-        internal bool TryConsume(DateTime nowUtc) {
             if (!pending) return false;
             if (nowUtc < lastEventUtc) {
                 lastEventUtc = nowUtc;
                 return false;
             }
+            return (nowUtc - lastEventUtc).TotalMilliseconds >= debounceMs;
+        }
+
+        internal bool TryConsume(DateTime nowUtc) {
             if (!IsDue(nowUtc)) return false;
             pending = false;
             return true;
@@ -203,7 +203,8 @@ namespace AtkBatteryTray {
         readonly Action sessionEnding;readonly Action<bool> endSession;
         readonly Action<int> hotKey;
         readonly List<IntPtr> deviceNotifications = new List<IntPtr>();
-        bool disposed;
+        int disposed;
+        bool wtsRegistered;
         [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int RegisterWindowMessage(string message);
         internal static readonly int TaskbarCreated=RegisterWindowMessage("TaskbarCreated");
         [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(IntPtr hwnd,int flags);
@@ -213,7 +214,7 @@ namespace AtkBatteryTray {
             changed=callback;hotplug=onHotplug;appearance=appearanceChanged;session=sessionChanged;taskbarCreated=trayRecreated;sessionEnding=onSessionEnding;endSession=onEndSession;hotKey=onHotKey;
             try {
                 CreateHandle(new CreateParams {Caption="MyFinder Device Battery Events"});
-                if(session!=null)try{WTSRegisterSessionNotification(Handle,0);}catch(DllNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}catch(EntryPointNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}
+                if(session!=null)try{wtsRegistered=WTSRegisterSessionNotification(Handle,0);}catch(DllNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}catch(EntryPointNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}
                 RegisterHotplugInterfaces();
             } catch {
                 Dispose();
@@ -253,8 +254,12 @@ namespace AtkBatteryTray {
             return spi==SPI_SETHIGHCONTRAST||spi==SPI_SETNONCLIENTMETRICS;
         }
         protected override void WndProc(ref Message message) {
+            if(Interlocked.CompareExchange(ref disposed,0,0)!=0){
+                base.WndProc(ref message);
+                return;
+            }
             if(message.Msg==0x0312&&hotKey!=null){
-                hotKey(message.WParam.ToInt32());
+                hotKey(unchecked((int)message.WParam.ToInt64()));
                 message.Result=IntPtr.Zero;
                 return;
             }
@@ -285,12 +290,11 @@ namespace AtkBatteryTray {
             }
             if((message.Msg==WM_THEMECHANGED||message.Msg==BackdropColorSampler.WmDwmColorizationColorChanged)&&appearance!=null)appearance();
             if(message.Msg==0x02B1&&session!=null&&(value==7||value==8))session(value==7);
-            if(message.Msg==TaskbarCreated&&taskbarCreated!=null)taskbarCreated();
+            if(TaskbarCreated!=0&&message.Msg==TaskbarCreated&&taskbarCreated!=null)taskbarCreated();
             base.WndProc(ref message);
         }
         public void Dispose(){
-            if(disposed)return;
-            disposed=true;
+            if(Interlocked.Exchange(ref disposed,1)!=0)return;
             try{
                 for(int i=0;i<deviceNotifications.Count;i++){
                     IntPtr token=deviceNotifications[i];
@@ -298,7 +302,8 @@ namespace AtkBatteryTray {
                     try{UnregisterDeviceNotification(token);}catch(DllNotFoundException){break;}catch(EntryPointNotFoundException){break;}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("device_events","unregister_dev:"+ex.GetType().Name);}
                 }
                 deviceNotifications.Clear();
-                if(session!=null&&Handle!=IntPtr.Zero){
+                if(wtsRegistered&&Handle!=IntPtr.Zero){
+                    wtsRegistered=false;
                     try{WTSUnRegisterSessionNotification(Handle);}
                     catch(DllNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}
                     catch(EntryPointNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}
@@ -313,27 +318,83 @@ namespace AtkBatteryTray {
         }
     }
     internal sealed class ShowPanelSignal:IDisposable {
+        [ThreadStatic] static ShowPanelSignal currentCallbackOwner;
         readonly object gate=new object();
         readonly EventWaitHandle signal;
         RegisteredWaitHandle registration;
+        int listenGeneration;
+        int activeCallbacks;
         bool disposed;
-        public ShowPanelSignal(string name=null) {signal=new EventWaitHandle(false,EventResetMode.AutoReset,name??"Local\\MyFinderDeviceBattery.ShowPanel");}
-        public void Request(){lock(gate){if(disposed)return;signal.Set();}}
+        bool signalDisposed;
+        public ShowPanelSignal(string name=null) {
+            string safeName=String.IsNullOrWhiteSpace(name)?"Local\\MyFinderDeviceBattery.ShowPanel":name;
+            signal=new EventWaitHandle(false,EventResetMode.AutoReset,safeName);
+        }
+        public void Request(){lock(gate){if(disposed||signalDisposed)return;signal.Set();}}
+        void UnregisterHandle(RegisteredWaitHandle handle) {
+            if(handle==null)return;
+            if(ReferenceEquals(currentCallbackOwner,this)){
+                handle.Unregister(null);
+                return;
+            }
+            using(var done=new ManualResetEvent(false)){
+                if(handle.Unregister(done))done.WaitOne(2000);
+            }
+        }
         public void Listen(Action callback) {
             if(callback==null)throw new ArgumentNullException("callback");
+            RegisteredWaitHandle previous=null;
+            int gen;
             lock(gate){
                 if(disposed)return;
-                if(registration!=null){registration.Unregister(null);registration=null;}
-                registration=ThreadPool.RegisterWaitForSingleObject(signal,delegate {callback();},null,Timeout.Infinite,false);
+                gen=++listenGeneration;
+                previous=registration;
+                registration=null;
+            }
+            UnregisterHandle(previous);
+            lock(gate){
+                if(disposed||gen!=listenGeneration)return;
+                registration=ThreadPool.RegisterWaitForSingleObject(signal,delegate {
+                    lock(gate){
+                        if(disposed||gen!=listenGeneration)return;
+                        activeCallbacks++;
+                    }
+                    var prevOwner=currentCallbackOwner;
+                    currentCallbackOwner=this;
+                    try{callback();}
+                    finally{
+                        currentCallbackOwner=prevOwner;
+                        EventWaitHandle toDispose=null;
+                        lock(gate){
+                            activeCallbacks--;
+                            if(disposed&&activeCallbacks==0&&!signalDisposed){
+                                signalDisposed=true;
+                                toDispose=signal;
+                            }
+                        }
+                        if(toDispose!=null)toDispose.Dispose();
+                    }
+                },null,Timeout.Infinite,false);
             }
         }
         public void Dispose(){
+            RegisteredWaitHandle previous=null;
             lock(gate){
                 if(disposed)return;
                 disposed=true;
-                if(registration!=null){registration.Unregister(null);registration=null;}
-                signal.Dispose();
+                listenGeneration++;
+                previous=registration;
+                registration=null;
             }
+            UnregisterHandle(previous);
+            EventWaitHandle toDispose=null;
+            lock(gate){
+                if(activeCallbacks==0&&!signalDisposed){
+                    signalDisposed=true;
+                    toDispose=signal;
+                }
+            }
+            if(toDispose!=null)toDispose.Dispose();
         }
     }
     public static class NativeCursors {
