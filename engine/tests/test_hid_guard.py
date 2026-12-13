@@ -79,6 +79,12 @@ class GuardedHidDeviceTests(unittest.TestCase):
             self.assertEqual((policy.read_only, policy.tier, policy.allow_write, policy.allow_feature),
                              (True, HG.WriteTier.TIER_0_FORBIDDEN, False, False))
 
+    def test_logitech_poll_cannot_change_stages_dpi_or_onboard_sectors(self):
+        dev = HG.GuardedHidDevice(FakeRawHid(), HG.policy_for("logitech"))
+        for function in (3, 6, 7, 8, 12):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                dev.write([0x11, 1, 13, (function << 4) | 0xA] + [0] * 16)
+
     def test_logitech_short_register_reads_and_long_reports(self):
         dev = HG.GuardedHidDevice(FakeRawHid(), HG.policy_for("logitech"))
         for register in (0x07, 0x0D):

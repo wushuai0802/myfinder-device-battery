@@ -800,6 +800,18 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
 })
 
 
+def _logitech_poll(frame: bytes) -> Optional[str]:
+    problem = _logitech_write_validator(frame)
+    if problem or frame[0] == 0x10:
+        return problem
+    # HID++ negotiated feature indexes vary by mouse. Poll only uses
+    # discovery, identity, battery, DPI reads and profile-sector reads.
+    # Excludes fn 3/6 (DPI), fn 6..8 (sector writes) and fn 12 (stage).
+    if frame[3] >> 4 in (0, 1, 2, 4, 5) and not any(frame[8:]):
+        return None
+    return "not a Logitech poll request"
+
+
 def _pulsar_poll(frame: bytes) -> Optional[str]:
     # Only battery, identity, and reads of the reviewed system/stage rows.
     if frame in (b"\x08\x7d\x72\x02\0\x01\x07\x01" + bytes(56),
@@ -847,6 +859,7 @@ def _unbound_family(frame: bytes) -> str:
 
 
 _POLL_CHECKS = {
+    "logitech": (_logitech_poll, None),
     "pulsar": (_pulsar_poll, None),
     "razer": (_razer_poll_output, _razer_poll_feature),
     "families": (_unbound_family, _unbound_family),
