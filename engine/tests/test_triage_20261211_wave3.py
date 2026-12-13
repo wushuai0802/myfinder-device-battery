@@ -300,7 +300,7 @@ class Logitech0x2202OnboardAndReadonly2736Tests(unittest.TestCase):
             self.assertEqual(st.dpi["stages"], [400, 800, 1200, 1600])
             self.assertEqual(st.dpi["stageSource"], "onboard")
             self.assertTrue(st.dpi["canSet"])
-            self.assertFalse(st.dpi["canEditValue"])
+            self.assertTrue(st.dpi["canEditValue"])
             self.assertTrue(st.dpi_target["onboard_mode"])
 
             res = L.set_device_dpi(inventory, st.dpi_target, 1200, 800, st.dpi["targetToken"], mode="stage", stage_index=2)
@@ -310,9 +310,9 @@ class Logitech0x2202OnboardAndReadonly2736Tests(unittest.TestCase):
             self.assertEqual(state["fn12_calls"], [2])
             self.assertEqual(res["dpi"]["stageSource"], "onboard")
             self.assertEqual(res["dpi"]["stages"], [400, 800, 1200, 1600])
-            self.assertFalse(res["dpi"]["canEditValue"])
+            self.assertTrue(res["dpi"]["canEditValue"])
 
-            # Value missing from decoded onboard slots must stop cleanly without falling back to fn 6
+            # When firmware leaves 0x8100 fn 6 unimplemented/rejected, missing stages stop cleanly as readonly
             res_missing = L.set_device_dpi(inventory, st.dpi_target, 2400, 1200, st.dpi["targetToken"], mode="stage")
             self.assertFalse(res_missing["success"])
             self.assertFalse(res_missing["outcomeUnknown"])
@@ -389,6 +389,158 @@ class Logitech0x2202OnboardAndReadonly2736Tests(unittest.TestCase):
             self.assertEqual(eng.previous[did]["dpi"]["error"], "dpi_device_readonly")
         finally:
             eng.close()
+
+    def test_onboard_sector_patch_preserves_other_bytes_and_updates_v6_and_v1_dpi(self):
+        for fmt, size, use_extended in ((7, 256, True), (4, 255, False)):
+            with self.subTest(fmt=fmt, size=size, use_extended=use_extended):
+                raw_sector = bytearray(profile_sector(fmt, [400, 800, 1200, 1600, 0] if fmt == 7 else [400, 0, 0, 0, 0], 1 if fmt == 7 else 0, size=size))
+                # Inject distinctive macro/button bytes outside DPI table + LOD byte on V6 slot 1
+                marker = bytes(range(0xA0, 0xB4))
+                raw_sector[60:80] = marker
+                if fmt == 7:
+                    raw_sector[4 + 5 * 1 + 4] = 0x02
+                crc = L._profile_crc(raw_sector)
+                raw_sector[-2], raw_sector[-1] = (crc >> 8) & 0xFF, crc & 0xFF
+
+                state = {
+                    "dpi": 800 if fmt == 7 else 400,
+                    "lod": 2,
+                    "active_idx": 1 if fmt == 7 else 0,
+                    "sector": bytes(raw_sector),
+                    "write_buf": None,
+                    "write_sector": None,
+                    "write_len": 0,
+                    "writes": [],
+                }
+
+                tester = self
+
+                class _PatchChannel:
+                    def __init__(self, _short, _long):
+                        self.error = False
+                        self.error_code = 0
+                        self.last_reply_length = 0
+
+                    def close(self):
+                        pass
+
+                    def feature_index(self, _slot, feature_id):
+                        table = {L.F_ROOT: 0, L.F_INFO: 2, L.F_NAME: 3, L.F_UNIFIED: 6, L.F_PROFILES: 13}
+                        table[L.F_EXTENDED_DPI if use_extended else L.F_DPI] = 11
+                        return table.get(feature_id, 0)
+
+                    def identity(self, _slot):
+                        return ("PRO X Wireless", "mouse", "F4B27001")
+
+                    def request(self, _slot, feat, func, params=(), timeout=L.TIMEOUT):
+                        self.error, self.error_code = False, 0
+                        state["writes"].append((feat, func, list(params)))
+                        if feat == L.F_ROOT and func == 1:
+                            reply = [4, 5, 0]
+                        elif feat == 2 and func == 0:
+                            reply = [1, 0xF4, 0xB2, 0x70, 0x01]
+                        elif feat == 3:
+                            reply = [14] if func == 0 else (list(b"PRO X Wireless") if func == 1 else [3])
+                        elif feat == 6 and func == 1:
+                            reply = [99, 4, 0]
+                        elif feat == 11:
+                            if use_extended:
+                                if func == 1:
+                                    reply = [0, 0, 0x03]
+                                elif func == 2:
+                                    reply = [0, 0, 0, 0x00, 0x64, 0xE0, 0x32, 0x0C, 0x80, 0x00, 0x00]
+                                elif func == 5:
+                                    d = state["dpi"]
+                                    reply = [0, d >> 8, d & 0xFF, 0, 0, d >> 8, d & 0xFF, 0, 0, state["lod"]]
+                                elif func == 6:
+                                    self.error, self.error_code = True, 0x05
+                                    return None
+                                else:
+                                    return None
+                            else:
+                                if func == 0:
+                                    reply = [1]
+                                elif func == 1:
+                                    reply = [0, 0x00, 0x64, 0xE0, 0x32, 0x64, 0x00, 0x00, 0x00]
+                                elif func == 2:
+                                    d = state["dpi"]
+                                    reply = [0, d >> 8, d & 0xFF, 0x03, 0x20]
+                                elif func == 3:
+                                    # Volatile write ignored in onboard mode
+                                    reply = [0]
+                                else:
+                                    return None
+                        elif feat == 13:
+                            if func == L.PROFILE_FN_INFO:
+                                reply = [1, fmt, 1, 5, 1, 5, 16, 0, size, 10, 4]
+                            elif func == L.PROFILE_FN_GET_MODE:
+                                reply = [1]
+                            elif func == L.PROFILE_FN_GET_CURRENT:
+                                reply = [0x00, 0x01]
+                            elif func == L.PROFILE_FN_MEMORY_READ:
+                                off = (params[2] << 8) | params[3]
+                                reply = list(state["sector"][off:off + 16])
+                            elif func == L.PROFILE_FN_MEMORY_ADDR_WRITE:
+                                state["write_sector"] = (params[0] << 8) | params[1]
+                                state["write_len"] = (params[4] << 8) | params[5]
+                                state["write_buf"] = bytearray()
+                                reply = [0]
+                            elif func == L.PROFILE_FN_MEMORY_WRITE:
+                                state["write_buf"].extend(params[:16])
+                                reply = [0]
+                            elif func == L.PROFILE_FN_MEMORY_WRITE_END:
+                                committed = bytes(state["write_buf"][:state["write_len"]])
+                                tester.assertEqual(state["write_sector"], 1)
+                                tester.assertEqual(len(committed), size)
+                                tester.assertEqual(L._profile_crc(committed), (committed[-2] << 8) | committed[-1])
+                                state["sector"] = committed
+                                reply = [0]
+                            elif func == L.PROFILE_FN_SET_CURRENT:
+                                reply = [0]
+                            elif func == L.PROFILE_FN_GET_DPI_INDEX:
+                                reply = [state["active_idx"]]
+                            elif func == L.PROFILE_FN_SET_DPI_INDEX:
+                                state["active_idx"] = params[0]
+                                decoded, _ = L.parse_onboard_dpi(state["sector"], fmt)
+                                state["dpi"] = decoded[state["active_idx"]]
+                                reply = [params[0]]
+                            else:
+                                return None
+                        else:
+                            return None
+                        self.last_reply_length = len(reply)
+                        return reply + [0] * max(0, 16 - len(reply))
+
+                inventory = [
+                    {"vendor_id": L.LOGITECH_VID, "product_id": 0xC094, "usage_page": 0xFF00, "usage": 1,
+                     "path": rb"\\?\HID#VID_046D&PID_C094&MI_01&Col01#7&patch&0&0000#{x}", "physical_id": "inst-patch"},
+                    {"vendor_id": L.LOGITECH_VID, "product_id": 0xC094, "usage_page": 0xFF00, "usage": 2,
+                     "path": rb"\\?\HID#VID_046D&PID_C094&MI_01&Col02#7&patch&0&0001#{x}", "physical_id": "inst-patch"},
+                ]
+                cols = {(0xC094, "7&patch&0"): {1: inventory[0]["path"], 2: inventory[1]["path"]}}
+                with patch.object(L, "_Channel", _PatchChannel), \
+                     patch.object(L, "hidlist", types.SimpleNamespace(enumerate=lambda vid=0: inventory)), \
+                     patch.object(L.LogitechProvider, "_collections", return_value=cols):
+                    provider = L.LogitechProvider()
+                    [st] = provider.poll()
+                    self.assertTrue(st.dpi["canEditValue"])
+                    new_target = 1050 if use_extended else 800
+                    expected_now = 800 if fmt == 7 else 400
+                    res = L.set_device_dpi(
+                        inventory, st.dpi_target, new_target, expected_now, st.dpi["targetToken"],
+                        mode="value" if use_extended else "stage",
+                    )
+                    [st_after] = provider.poll()
+                self.assertTrue(res["success"])
+                self.assertEqual(res["confirmedDpi"], new_target)
+                self.assertEqual(st_after.dpi["current"], new_target)
+                if use_extended:
+                    self.assertEqual(st_after.dpi["stages"], [400, 1050, 1200, 1600])
+                self.assertEqual(state["sector"][60:80], marker)
+                if fmt == 7:
+                    self.assertEqual(state["sector"][4 + 5 * 1 + 4], 0x02)
+                # fn 1 (setMode) is NEVER sent and sector 0 is NEVER written
+                self.assertFalse(any(w[0] == 13 and w[1] == 1 for w in state["writes"]))
 
 
 class AulaWiredRetirement2738Tests(unittest.TestCase):

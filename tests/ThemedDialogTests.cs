@@ -1255,7 +1255,38 @@ static class Host {
             toast.UpdateAppearance(false,1f);
             toast.ShowNonActivating();
         }
-        Check(true,"double Dispose and post-dispose appearance/show calls stay safe");
+        var fullReq=new ThemedToastRequest {
+            Severity=BatteryAlertSeverity.FullCharge,
+            Title="外设已充满电",
+            Body="PRO X Wireless 已充满至 100%",
+            DeviceKeys=new[]{"logitech:pro_x_wireless"},
+            PrimaryDeviceKey="logitech:pro_x_wireless",
+            DeviceName="PRO X Wireless",
+            DeviceKind="mouse",
+            Percent=100,
+            Charging=true
+        };
+        foreach(bool hc in new[]{false,true}){
+            VisualDesign.HighContrastOverride=hc;
+            try{
+                foreach(bool darkMode in new[]{false,true}){
+                    foreach(float scale in new[]{1.0f,1.5f,2.0f}){
+                        using(var fullToast=new ThemedToastPopup(fullReq,darkMode,scale,delegate{})){
+                            Check(fullToast.ButtonsForTest.Count==2,"full charge toast exposes MuteToday and ViewDetails actions");
+                            var lastBtn=fullToast.ButtonsForTest[fullToast.ButtonsForTest.Count-1];
+                            Check(lastBtn.Primary&&lastBtn.Rect.Right<=fullToast.ClientSize.Width&&lastBtn.Rect.Right>=fullToast.ClientSize.Width-Math.Ceiling(24f*scale),"full charge primary button right-aligns cleanly at "+scale+"x");
+                            for(int b=0;b<fullToast.ButtonsForTest.Count-1;b++){
+                                Check(!fullToast.ButtonsForTest[b].Rect.IntersectsWith(fullToast.ButtonsForTest[b+1].Rect),"full charge toast buttons never overlap");
+                            }
+                            using(var bmp=new Bitmap(Math.Max(1,fullToast.ClientSize.Width),Math.Max(1,fullToast.ClientSize.Height))){
+                                fullToast.DrawToBitmap(bmp,new Rectangle(0,0,bmp.Width,bmp.Height));
+                            }
+                        }
+                    }
+                }
+            }finally{VisualDesign.HighContrastOverride=null;}
+        }
+        Check(true,"double Dispose, full-charge ring/pill render, and high-contrast fallback stay safe");
     }
     static void ThemedDialogSafetyGuards(){
         // 1. ThemedTitleBar.Apply safely no-ops on null theme or null setter

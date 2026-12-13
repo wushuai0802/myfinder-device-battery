@@ -2231,18 +2231,30 @@ namespace AtkBatteryTray {
         void ShowThemedBatteryToast(BatteryAlertSeverity severity,string title,string text,BatteryAlertBatch batch,ToolTipIcon fallbackIcon) {
             if(disposed)return;
             var keys=new List<string>();
+            BatteryAlertItem primaryItem=null;
+            int matchCount=0;
             if(batch!=null&&batch.Items!=null){
                 for(int i=0;i<batch.Items.Count;i++){
                     var it=batch.Items[i];
-                    if(it!=null&&it.Severity==severity&&!String.IsNullOrEmpty(it.DeviceKey)&&!keys.Contains(it.DeviceKey))keys.Add(it.DeviceKey);
+                    if(it!=null&&it.Severity==severity){
+                        matchCount++;
+                        if(primaryItem==null)primaryItem=it;
+                        if(!String.IsNullOrEmpty(it.DeviceKey)&&!keys.Contains(it.DeviceKey))keys.Add(it.DeviceKey);
+                    }
                 }
             }
+            bool singleDevice=primaryItem!=null&&matchCount==1;
             var req=new ThemedToastRequest {
                 Severity=severity,
                 Title=title,
                 Body=text,
                 DeviceKeys=keys.ToArray(),
-                PrimaryDeviceKey=keys.Count>0?keys[0]:null
+                PrimaryDeviceKey=keys.Count>0?keys[0]:null,
+                DeviceName=singleDevice?primaryItem.DisplayName:null,
+                DeviceKind=singleDevice?primaryItem.Kind:null,
+                Percent=singleDevice?primaryItem.Percent:null,
+                Approximate=singleDevice&&primaryItem.Approximate,
+                Charging=singleDevice&&primaryItem.Charging
             };
             LastToastRequest=req;
             try {

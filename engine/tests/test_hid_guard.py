@@ -551,6 +551,32 @@ class GuardedHidDeviceTests(unittest.TestCase):
             self.assertTrue(summary and summary != "...", f"Bad summary for {p.name}: {summary!r}")
             self.assertLessEqual(len(summary), dp.READER_HEALTH_LIMIT)
 
+    def test_logitech_explicit_user_control_budget_allows_full_sector_patch_and_caps_above_max(self):
+        path = rb"\\?\hid#vid_046d&pid_c094&mi_01&col02#7&gpw&0&0001#{x}"
+        self.assertGreaterEqual(HG.LOGITECH_USER_CONTROL_WRITE_BUDGET, 60)
+        self.assertEqual(HG.MAX_USER_CONTROL_WRITE_BUDGET, HG.LOGITECH_USER_CONTROL_WRITE_BUDGET)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            with HG.explicit_user_control_context(
+                "logitech",
+                allowed_paths=[path],
+                max_writes_per_scope=HG.MAX_USER_CONTROL_WRITE_BUDGET + 1,
+            ):
+                pass
+        with HG.explicit_user_control_context(
+            "logitech",
+            allowed_paths=[path],
+            max_writes_per_scope=HG.LOGITECH_USER_CONTROL_WRITE_BUDGET,
+        ):
+            pol, counter = HG._active_entry()
+            scoped = HG.GuardedHidDevice(FakeRawHid(), pol, budget_counter=counter)
+            scoped.open_path(path)
+            frame = [0x11, 0xFF, 0x07, 0x7A] + [0x00] * 16
+            for _ in range(HG.LOGITECH_USER_CONTROL_WRITE_BUDGET):
+                self.assertEqual(scoped.write(frame), 20)
+            self.assertEqual(counter.count, HG.LOGITECH_USER_CONTROL_WRITE_BUDGET)
+            with self.assertRaises(HG.HidWriteBlockedError):
+                scoped.write(frame)
+
 
 if __name__ == "__main__":
     unittest.main()

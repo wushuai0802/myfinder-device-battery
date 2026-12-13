@@ -37,6 +37,14 @@ namespace AtkBattery {
             get { return TierCode=="founder"; }
         }
 
+        internal bool IsCoffeeOrHigher {
+            get { return TierCode=="coffee"||TierCode=="founder"; }
+        }
+
+        internal bool CanDirectUpdate {
+            get { return IsCoffeeOrHigher; }
+        }
+
         internal string Glyph {
             get { return SupporterBadgeVerifier.GlyphForStyle(BadgeStyle); }
         }
@@ -51,8 +59,8 @@ namespace AtkBattery {
 
         internal string BannerText {
             get {
-                if(TierCode=="founder")return Glyph+" 感谢核心赞助者「"+Nickname+"」的鼎力支持！已激活专属小勋章与典藏桌面皮肤。";
-                if(TierCode=="coffee")return Glyph+" 感谢咖啡支持者「"+Nickname+"」请的一杯咖啡！已激活支持者小勋章与典藏桌面皮肤。";
+                if(TierCode=="founder")return Glyph+" 感谢核心赞助者「"+Nickname+"」的鼎力支持！已激活专属小勋章、典藏桌面皮肤与尊享一键直连更新。";
+                if(TierCode=="coffee")return Glyph+" 感谢咖啡支持者「"+Nickname+"」请的一杯咖啡！已激活支持者小勋章、典藏桌面皮肤与一键直连更新。";
                 return Glyph+" 感谢支持项目维护，"+Nickname+"！已激活支持者小勋章与典藏桌面皮肤。";
             }
         }

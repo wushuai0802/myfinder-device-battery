@@ -1210,7 +1210,7 @@ def reader_child():
                     raise ValueError("pack writes forbidden")
                 from hid_guard import (
                     DEFAULT_USER_CONTROL_WRITE_BUDGET,
-                    MAX_USER_CONTROL_WRITE_BUDGET,
+                    LOGITECH_USER_CONTROL_WRITE_BUDGET,
                     explicit_user_control_context,
                     guard_hid_context,
                 )
@@ -1253,8 +1253,8 @@ def reader_child():
                     if supports_stage_index:
                         extra_kwargs["stage_index"] = stage_index
                     write_budget = (
-                        MAX_USER_CONTROL_WRITE_BUDGET if name in ("pulsar", "families")
-                        else DEFAULT_USER_CONTROL_WRITE_BUDGET
+                        LOGITECH_USER_CONTROL_WRITE_BUDGET if name == "logitech"
+                        else (16 if name in ("pulsar", "families") else DEFAULT_USER_CONTROL_WRITE_BUDGET)
                     )
                     ctx = (
                         explicit_user_control_context(

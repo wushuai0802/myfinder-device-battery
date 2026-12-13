@@ -69,7 +69,8 @@ class AtkN9SerialTests(unittest.TestCase):
             enumerate_ports=lambda: [(physical, "COM4")],
             open_port=open_port,
         )
-        statuses = provider.poll()
+        with patch.object(N.hidlist, "enumerate", return_value=[]):
+            statuses = provider.poll()
         self.assertEqual(opened, ["COM4"])
         self.assertTrue(port.closed)
         self.assertEqual(port.writes, [N.STATUS_REQUEST, N.BATTERY_REQUEST])
@@ -96,7 +97,8 @@ class AtkN9SerialTests(unittest.TestCase):
             enumerate_ports=lambda: [(r"pnp:usb\vid_373b&pid_1204\abc", "COM7")],
             open_port=lambda _c: port,
         )
-        status, = provider.poll()
+        with patch.object(N.hidlist, "enumerate", return_value=[]):
+            status, = provider.poll()
         self.assertEqual((status.level, status.charging, status.charging_known), (85, True, False))
         self.assertTrue(port.closed)
 
@@ -106,7 +108,8 @@ class AtkN9SerialTests(unittest.TestCase):
             enumerate_ports=lambda: [(r"pnp:usb\vid_373b&pid_1204\abc", "COM4")],
             open_port=lambda _c: port,
         )
-        self.assertEqual(provider.poll(), [])
+        with patch.object(N.hidlist, "enumerate", return_value=[]):
+            self.assertEqual(provider.poll(), [])
         self.assertEqual(port.writes, [N.STATUS_REQUEST])
         self.assertEqual(provider.diagnostics(), ["N9 headset disconnected"])
         self.assertTrue(port.closed)
@@ -155,7 +158,8 @@ class AtkN9SerialTests(unittest.TestCase):
             enumerate_ports=lambda: [(r"pnp:usb\vid_373b&pid_1204\1", "COM4")],
             open_port=lambda _c: (_ for _ in ()).throw(N.SerialPortBusyError("busy")),
         )
-        self.assertEqual(provider_busy.poll(), [])
+        with patch.object(N.hidlist, "enumerate", return_value=[]):
+            self.assertEqual(provider_busy.poll(), [])
         self.assertEqual(provider_busy.diagnostics(), ["N9 serial port busy (ATK HUB open?)"])
 
         # Ambiguous ports for same parent
@@ -166,7 +170,8 @@ class AtkN9SerialTests(unittest.TestCase):
             ],
             open_port=lambda _c: (_ for _ in ()).throw(AssertionError("must not open ambiguous port")),
         )
-        self.assertEqual(provider_amb.poll(), [])
+        with patch.object(N.hidlist, "enumerate", return_value=[]):
+            self.assertEqual(provider_amb.poll(), [])
         self.assertEqual(provider_amb.diagnostics(), ["N9 serial port ambiguous for parent"])
 
         # HID present but COM missing
@@ -181,7 +186,8 @@ class AtkN9SerialTests(unittest.TestCase):
             enumerate_ports=lambda: [(r"pnp:usb\vid_373b&pid_1204\1", "COM4")],
             open_port=lambda _c: port_err,
         )
-        self.assertEqual(provider_io.poll(), [])
+        with patch.object(N.hidlist, "enumerate", return_value=[]):
+            self.assertEqual(provider_io.poll(), [])
         self.assertTrue(port_err.closed)
         self.assertEqual(provider_io.diagnostics(), ["N9 serial I/O failed"])
 

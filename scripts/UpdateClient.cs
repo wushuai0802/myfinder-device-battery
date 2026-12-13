@@ -12,6 +12,7 @@ using System.Threading;
 namespace AtkBattery {
     internal interface IUpdateTransport {UpdateResponse Get(Uri uri,CancellationToken token);}
     internal interface IConditionalUpdateTransport:IUpdateTransport {UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token);}
+    internal interface IAuthorizedUpdateTransport:IConditionalUpdateTransport {UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,CancellationToken token);}
     internal enum UpdateBackoffScope {Catalog,Asset}
     internal sealed class UpdateBackoffInfo {
         internal readonly DateTime UntilUtc;internal readonly string Source;internal readonly int FailureCount;
@@ -26,7 +27,7 @@ namespace AtkBattery {
         internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,string remaining,string reset,string etag,Action dispose=null){Status=status;Body=body;Length=length;Location=location;RetryAfter=retryAfter;RateLimitRemaining=remaining;RateLimitReset=reset;ETag=etag;close=dispose;}
         public void Dispose(){if(Interlocked.Exchange(ref disposed,1)!=0)return;try{if(Body!=null)Body.Dispose();}finally{if(close!=null)close();}}
     }
-    internal sealed class UpdateHttp:IConditionalUpdateTransport {
+    internal sealed class UpdateHttp:IAuthorizedUpdateTransport {
         readonly string userAgent;readonly int timeout;
         internal UpdateHttp(string version,int timeoutMilliseconds=30000){userAgent="MyFinderDeviceBattery/"+UpdateVersion.Parse(version);timeout=timeoutMilliseconds>0?timeoutMilliseconds:30000;}
         internal static bool IsSafeETag(string value){
@@ -45,14 +46,19 @@ namespace AtkBattery {
             // and avoids process-wide ServicePointManager races with FeedbackHttp.
             ServicePointManager.CheckCertificateRevocationList=false;
         }
-        public UpdateResponse Get(Uri uri,CancellationToken token){return Get(uri,null,false,token);}
-        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){
+        public UpdateResponse Get(Uri uri,CancellationToken token){return Get(uri,null,false,null,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){return Get(uri,ifNoneMatch,acceptCompressed,null,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,CancellationToken token){
             if(uri==null||!uri.IsAbsoluteUri||!String.Equals(uri.Scheme,Uri.UriSchemeHttps,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Update HTTP transport requires an HTTPS URI.");
             ConfigureTls();
             var request=(HttpWebRequest)WebRequest.Create(uri);request.Method="GET";request.UserAgent=userAgent;
             request.AllowAutoRedirect=false;request.Timeout=timeout;request.ReadWriteTimeout=timeout;request.UseDefaultCredentials=false;request.Credentials=null;
             request.AutomaticDecompression=acceptCompressed?(DecompressionMethods.GZip|DecompressionMethods.Deflate):DecompressionMethods.None;
             if(IsSafeETag(ifNoneMatch))request.Headers[HttpRequestHeader.IfNoneMatch]=ifNoneMatch.Trim();
+            if(!String.IsNullOrWhiteSpace(supporterToken)&&UpdateNetwork.IsAllowedSponsorEndpoint(uri,false)){
+                string cleanToken=SupporterBadgeVerifier.NormalizeTokenInput(supporterToken);
+                if(!String.IsNullOrEmpty(cleanToken))request.Headers[UpdateTrust.SupporterTokenHeader]=cleanToken;
+            }
             var registration=token.Register(request.Abort);
             try {
                 token.ThrowIfCancellationRequested();HttpWebResponse response;
@@ -101,23 +107,46 @@ namespace AtkBattery {
             return String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestUrl,StringComparison.Ordinal)
                 ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestSigUrl,StringComparison.Ordinal);
         }
+        internal static bool IsAllowedSponsorEndpoint(Uri uri,bool redirect){
+            if(redirect||uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0)return false;
+            if(!String.Equals(uri.IdnHost,"fb.ugnas.cc",StringComparison.OrdinalIgnoreCase))return false;
+            string absolute=uri.AbsoluteUri;
+            if(!absolute.StartsWith(UpdateTrust.SponsorDownloadPrefix,StringComparison.Ordinal))return false;
+            if(absolute.IndexOf("..",StringComparison.Ordinal)>=0||absolute.IndexOf('\\')>=0||absolute.IndexOf('%')>=0)return false;
+            string rest=absolute.Substring(UpdateTrust.SponsorDownloadPrefix.Length);
+            int slash=rest.IndexOf('/');
+            if(slash<=0||slash==rest.Length-1||rest.IndexOf('/',slash+1)>=0)return false;
+            string version=rest.Substring(0,slash);
+            string fileName=rest.Substring(slash+1);
+            UpdateVersion parsed;
+            if(!UpdateVersion.TryParse(version,out parsed)||!String.Equals(parsed.ToString(),version,StringComparison.Ordinal))return false;
+            return String.Equals(fileName,UpdateTrust.ZipName(version),StringComparison.Ordinal)
+                ||String.Equals(fileName,"SHA256SUMS.txt",StringComparison.Ordinal)
+                ||String.Equals(fileName,"SHA256SUMS.txt.sig",StringComparison.Ordinal);
+        }
         internal static void ValidateUri(Uri uri,bool redirect){
-            if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||!(DownloadHosts.Contains(uri.IdnHost)||(!redirect&&uri.AbsoluteUri.StartsWith(UpdateTrust.ApiUrl,StringComparison.Ordinal)&&uri.Host=="api.github.com")||IsAllowedManifestEndpoint(uri,redirect)))throw new InvalidDataException("Update URL or redirect is not allowed.");
+            if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||!(DownloadHosts.Contains(uri.IdnHost)||(!redirect&&uri.AbsoluteUri.StartsWith(UpdateTrust.ApiUrl,StringComparison.Ordinal)&&uri.Host=="api.github.com")||IsAllowedManifestEndpoint(uri,redirect)||IsAllowedSponsorEndpoint(uri,redirect)))throw new InvalidDataException("Update URL or redirect is not allowed.");
         }
-        internal static byte[] Fetch(IUpdateTransport transport,Uri uri,long limit,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null){bool unusedNotModified;string unusedEtag;using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,progress,false,clock,null,false,out unusedNotModified,out unusedEtag);return output.ToArray();}}
-        internal static byte[] FetchConditional(IUpdateTransport transport,Uri uri,long limit,string ifNoneMatch,CancellationToken token,out bool notModified,out string etag,Func<TimeSpan> clock=null){using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,null,false,clock,ifNoneMatch,true,out notModified,out etag);return notModified?null:output.ToArray();}}
-        internal static void Download(IUpdateTransport transport,Uri uri,Stream output,long limit,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null){
+        internal static byte[] Fetch(IUpdateTransport transport,Uri uri,long limit,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null,string supporterToken=null){bool unusedNotModified;string unusedEtag;using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,progress,false,clock,null,false,supporterToken,out unusedNotModified,out unusedEtag);return output.ToArray();}}
+        internal static byte[] FetchConditional(IUpdateTransport transport,Uri uri,long limit,string ifNoneMatch,CancellationToken token,out bool notModified,out string etag,Func<TimeSpan> clock=null){using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,null,false,clock,ifNoneMatch,true,null,out notModified,out etag);return notModified?null:output.ToArray();}}
+        internal static void Download(IUpdateTransport transport,Uri uri,Stream output,long limit,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null,string supporterToken=null){
             bool unusedNotModified;string unusedEtag;
-            Transfer(transport,uri,output,limit,token,progress,true,clock,null,false,out unusedNotModified,out unusedEtag);
+            Transfer(transport,uri,output,limit,token,progress,true,clock,null,false,supporterToken,out unusedNotModified,out unusedEtag);
         }
-        static void Transfer(IUpdateTransport transport,Uri uri,Stream output,long limit,CancellationToken token,Action<long,long> progress,bool download,Func<TimeSpan> clock,string ifNoneMatch,bool acceptCompressed,out bool notModified,out string etag){
-            try{DownloadCore(transport,uri,output,limit,token,progress,download,clock,ifNoneMatch,acceptCompressed,out notModified,out etag);}catch(Exception){token.ThrowIfCancellationRequested();throw;}
+        static void Transfer(IUpdateTransport transport,Uri uri,Stream output,long limit,CancellationToken token,Action<long,long> progress,bool download,Func<TimeSpan> clock,string ifNoneMatch,bool acceptCompressed,string supporterToken,out bool notModified,out string etag){
+            try{DownloadCore(transport,uri,output,limit,token,progress,download,clock,ifNoneMatch,acceptCompressed,supporterToken,out notModified,out etag);}catch(Exception){token.ThrowIfCancellationRequested();throw;}
         }
         static void CheckTimeout(TimeSpan elapsed,TimeSpan idle,bool download){
             if(download?elapsed.TotalMinutes>=30:elapsed.TotalSeconds>120)throw new TimeoutException("Update download timed out.");
             if(download&&idle.TotalSeconds>=30)throw new TimeoutException("Update download stalled.");
         }
-        static void DownloadCore(IUpdateTransport transport,Uri uri,Stream output,long limit,CancellationToken token,Action<long,long> progress,bool download,Func<TimeSpan> clock,string ifNoneMatch,bool acceptCompressed,out bool notModified,out string etag){
+        static UpdateResponse SendRequest(IUpdateTransport transport,IConditionalUpdateTransport conditional,IAuthorizedUpdateTransport authorized,Uri uri,int redirects,string ifNoneMatch,bool acceptCompressed,bool download,string supporterToken,CancellationToken token){
+            bool sendAuth=redirects==0&&!String.IsNullOrWhiteSpace(supporterToken)&&IsAllowedSponsorEndpoint(uri,false);
+            if(sendAuth&&authorized!=null)return authorized.Get(uri,ifNoneMatch,acceptCompressed&&!download,supporterToken,token);
+            if(conditional!=null)return conditional.Get(uri,redirects==0?ifNoneMatch:null,acceptCompressed&&!download,token);
+            return transport.Get(uri,token);
+        }
+        static void DownloadCore(IUpdateTransport transport,Uri uri,Stream output,long limit,CancellationToken token,Action<long,long> progress,bool download,Func<TimeSpan> clock,string ifNoneMatch,bool acceptCompressed,string supporterToken,out bool notModified,out string etag){
             if(transport==null)throw new ArgumentNullException("transport");
             if(output==null)throw new ArgumentNullException("output");
             if(limit<0)throw new ArgumentOutOfRangeException("limit");
@@ -126,9 +155,10 @@ namespace AtkBattery {
             var started=clock();var lastData=started;
             Action checkTimeout=delegate{var now=clock();CheckTimeout(now-started,now-lastData,download);};
             var conditional=transport as IConditionalUpdateTransport;
+            var authorized=transport as IAuthorizedUpdateTransport;
             for(int redirects=0;;redirects++){
                 token.ThrowIfCancellationRequested();ValidateUri(uri,redirects!=0);checkTimeout();
-                using(var response=conditional!=null?conditional.Get(uri,redirects==0?ifNoneMatch:null,acceptCompressed&&!download,token):transport.Get(uri,token)){
+                using(var response=SendRequest(transport,conditional,authorized,uri,redirects,ifNoneMatch,acceptCompressed,download,supporterToken,token)){
                     token.ThrowIfCancellationRequested();checkTimeout();
                     if(response==null)throw new InvalidDataException("Empty update response.");
                     if(response.Status==301||response.Status==302||response.Status==303||response.Status==307||response.Status==308){
@@ -668,6 +698,7 @@ namespace AtkBattery {
         internal readonly string UpdatesDirectory;
         internal bool? AllowBeta;
         internal bool AllowPortableInstall;
+        internal string SupporterToken;
         internal UpdateDownload(IUpdateTransport http,IUpdateInstaller runner,string version,string target,string updatesDirectory){
             if(http==null)throw new ArgumentNullException("http");
             if(runner==null)throw new ArgumentNullException("runner");
@@ -714,14 +745,20 @@ namespace AtkBattery {
             string version=release.Version;var targetVersion=UpdateVersion.Parse(version);var installedVersion=UpdateVersion.Parse(current);
             if(targetVersion.CompareTo(installedVersion)<=0||!(AllowBeta??installedVersion.IsBeta)&&(release.Prerelease||targetVersion.IsBeta))throw new InvalidDataException("Update downgrade or channel mismatch refused.");
             var assets=UpdateCatalog.ValidateAssets(release,version);
+            string activeSupporterToken=null;
+            if(release.SponsorDirectAvailable){
+                if(String.IsNullOrWhiteSpace(SupporterToken))throw new InvalidOperationException("Supporter token is required for sponsor direct update.");
+                activeSupporterToken=SupporterBadgeVerifier.NormalizeTokenInput(SupporterToken);
+                if(String.IsNullOrEmpty(activeSupporterToken))throw new InvalidOperationException("Supporter token is invalid for sponsor direct update.");
+            }
             CheckSpace(assets[UpdateTrust.ZipName(version)].Size);
             string versionDirectory=UpdatePaths.Resolve(UpdatesDirectory,version);UpdatePaths.NoLinks(versionDirectory);
             Directory.CreateDirectory(versionDirectory);string work=Path.Combine(versionDirectory,"run-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(work);bool handedOff=false;
             try {
-                byte[] sums=UpdateNetwork.Fetch(transport,new Uri(assets["SHA256SUMS.txt"].Url),262144,token,null);
-                byte[] sig=UpdateNetwork.Fetch(transport,new Uri(assets["SHA256SUMS.txt.sig"].Url),16384,token,null);
+                byte[] sums=UpdateNetwork.Fetch(transport,new Uri(assets["SHA256SUMS.txt"].Url),262144,token,null,null,activeSupporterToken);
+                byte[] sig=UpdateNetwork.Fetch(transport,new Uri(assets["SHA256SUMS.txt.sig"].Url),16384,token,null,null,activeSupporterToken);
                 UpdatePackageVerifier.VerifySignature(sums,sig,key);string name=UpdateTrust.ZipName(version);UpdatePackageVerifier.ExpectedHash(sums,name);
-                string zip=Path.Combine(work,name);using(var output=new FileStream(zip,FileMode.CreateNew,FileAccess.Write,FileShare.None))UpdateNetwork.Download(transport,new Uri(assets[name].Url),output,UpdateTrust.MaxDownloadBytes,token,progress);
+                string zip=Path.Combine(work,name);using(var output=new FileStream(zip,FileMode.CreateNew,FileAccess.Write,FileShare.None))UpdateNetwork.Download(transport,new Uri(assets[name].Url),output,UpdateTrust.MaxDownloadBytes,token,progress,null,activeSupporterToken);
                 string package=Path.Combine(work,"package");UpdatePackageVerifier.VerifyAndExtract(zip,sums,sig,key,package,version,token);
                 token.ThrowIfCancellationRequested();if(!portableInstall&&!installer.IsStable(token))throw new InvalidOperationException("The installation changed during download.");
                 // Retain signed input for an independent recheck by the helper after this process exits.

@@ -57,15 +57,17 @@ static class UpdateTests {
             }
         }
     }
-    sealed class Http:IConditionalUpdateTransport {
+    sealed class Http:IAuthorizedUpdateTransport {
         internal readonly Queue<UpdateResponse> Responses=new Queue<UpdateResponse>();
         internal readonly List<Uri> Requests=new List<Uri>();
         internal readonly List<string> SentETags=new List<string>();
         internal readonly List<bool> SentCompressed=new List<bool>();
+        internal readonly List<string> SentSupporterTokens=new List<string>();
         internal bool Timeout;
         internal WebExceptionStatus? Failure;
-        public UpdateResponse Get(Uri uri,CancellationToken token){return Get(uri,null,false,token);}
-        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){token.ThrowIfCancellationRequested();Requests.Add(uri);SentETags.Add(ifNoneMatch);SentCompressed.Add(acceptCompressed);if(Timeout||Failure.HasValue)throw new WebException("fixture network failure",Failure??WebExceptionStatus.Timeout);return Responses.Dequeue();}
+        public UpdateResponse Get(Uri uri,CancellationToken token){return Get(uri,null,false,null,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){return Get(uri,ifNoneMatch,acceptCompressed,null,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,CancellationToken token){token.ThrowIfCancellationRequested();Requests.Add(uri);SentETags.Add(ifNoneMatch);SentCompressed.Add(acceptCompressed);SentSupporterTokens.Add(supporterToken);if(Timeout||Failure.HasValue)throw new WebException("fixture network failure",Failure??WebExceptionStatus.Timeout);return Responses.Dequeue();}
         internal void Reply(string text,int status=200,string location=null,long length=-1,string retry=null,string remaining=null,string reset=null,string etag=null){Responses.Enqueue(new UpdateResponse(status,new MemoryStream(Encoding.UTF8.GetBytes(text)),length,location,retry,remaining,reset,etag));}
         internal void Bytes(byte[] bytes){Responses.Enqueue(new UpdateResponse(200,new MemoryStream(bytes),bytes.Length,null,null));}
     }
@@ -1074,6 +1076,7 @@ static class UpdateTests {
             CloudDriveFallbackUiAndLinks();
             CloudManifestV2AndUpgradeDialog(root);
             SupporterBadgeOfflineVerification();
+            SponsorDirectUpdateAndConfettiEgg(root);
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
             DanglingJunctionAndReadBytesProtection(root);
@@ -1104,5 +1107,173 @@ static class UpdateTests {
         var dupProc=new UpdateProcess(Path.Combine(root,"portable-copy","outputs","AtkMouseBattery.exe"),dupData);
         string fallbackTarget=dupProc.DefaultPortableInstallTarget();
         Check(!UpdateInstallPaths.IsSameDirectory(fallbackTarget,dupTarget),"DefaultPortableInstallTarget ignores receipts with duplicate case-insensitive InstallDirectory keys");
+    }
+    static void SponsorDirectUpdateAndConfettiEgg(string root){
+        int before=passed;
+        Check(UpdateNetwork.IsAllowedSponsorEndpoint(new Uri("https://fb.ugnas.cc/update/v2/sponsor/1.4.4-beta.1/SHA256SUMS.txt"),false),"allows exact sponsor SHA256SUMS endpoint");
+        Check(UpdateNetwork.IsAllowedSponsorEndpoint(new Uri("https://fb.ugnas.cc/update/v2/sponsor/1.4.4-beta.1/"+UpdateTrust.ZipName("1.4.4-beta.1")),false),"allows exact sponsor zip endpoint");
+        Check(!UpdateNetwork.IsAllowedSponsorEndpoint(new Uri("https://fb.ugnas.cc/update/v2/sponsor/1.4.4-beta.1/SHA256SUMS.txt"),true),"rejects redirect to sponsor endpoint");
+        Check(!UpdateNetwork.IsAllowedSponsorEndpoint(new Uri("https://fb.ugnas.cc/update/v2/sponsor/1.4.4-beta.1/other.zip"),false),"rejects wrong filename under sponsor endpoint");
+        Check(!UpdateNetwork.IsAllowedSponsorEndpoint(new Uri("https://fb.ugnas.cc/update/v2/sponsor/1.4.4-beta.1/%2e%2e/SHA256SUMS.txt"),false),"rejects percent-encoded traversal under sponsor endpoint");
+
+        var now=new DateTime(2026,12,13,4,0,0,DateTimeKind.Utc);
+        using(var rsa=new RSACryptoServiceProvider(2048)){
+            rsa.PersistKeyInCsp=false;
+            string pub=rsa.ToXmlString(false);
+            string supporterTok=SignTestSupporterToken(rsa,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"\u5c0f\u8d5e\u52a9\u8005\",\"badge\":\"star\",\"tier\":\"supporter\"}");
+            string coffeeTok=SignTestSupporterToken(rsa,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"\u5496\u5561\u8001\u53cb\",\"badge\":\"coffee\",\"tier\":\"coffee\"}");
+            string founderTok=SignTestSupporterToken(rsa,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"\u6838\u5fc3\u8d5e\u52a9\u53cb\",\"badge\":\"star\",\"tier\":\"founder\"}");
+
+            SupporterBadgeInfo lowInfo,coffeeInfo,founderInfo;string unusedErr;
+            Check(SupporterBadgeVerifier.TryVerify(supporterTok,out lowInfo,out unusedErr,pub)&&!lowInfo.CanDirectUpdate&&!lowInfo.IsCoffeeOrHigher,"supporter tier (<9.9) stays ineligible for sponsor direct update");
+            Check(SupporterBadgeVerifier.TryVerify(coffeeTok,out coffeeInfo,out unusedErr,pub)&&coffeeInfo.CanDirectUpdate&&coffeeInfo.IsCoffeeOrHigher&&!coffeeInfo.IsFounder,"coffee tier (>=9.9) enables sponsor direct update");
+            Check(SupporterBadgeVerifier.TryVerify(founderTok,out founderInfo,out unusedErr,pub)&&founderInfo.CanDirectUpdate&&founderInfo.IsCoffeeOrHigher&&founderInfo.IsFounder,"founder tier enables sponsor direct update with founder honor");
+
+            byte[] zip=Zip("1.4.4-beta.1");
+            byte[] sums=Encoding.UTF8.GetBytes(Hash(zip)+"  "+UpdateTrust.ZipName("1.4.4-beta.1")+"\r\n");
+            byte[] sumSig=rsa.SignData(sums,CryptoConfig.MapNameToOID("SHA256"));
+
+            var manifest=new UpdateManifestV2 {
+                Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=12,
+                PublishedAtUtc=now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+                ExpiresAtUtc=now.AddDays(90).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+                Mirrors=new[]{
+                    new UpdateMirrorEntry {Id="quark",Label="夸克网盘",Url="https://pan.quark.cn/s/830cd77d3acc"},
+                    new UpdateMirrorEntry {Id="baidu",Label="百度网盘",Url="https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787",ExtractCode="w787"},
+                    new UpdateMirrorEntry {Id="uc",Label="UC 网盘",Url="https://drive.uc.cn/s/bb1c3997ffb14?public=1"}
+                },
+                Channels=new UpdateMirrorChannels {
+                    Stable=new UpdateMirrorChannel {Version="1.4.3",Highlights=new[]{"正式版"}},
+                    Beta=new UpdateMirrorChannel {
+                        Version="1.4.4-beta.1",
+                        Highlights=new[]{"咖啡以上支持者直连更新与礼花彩蛋"},
+                        Notes="直连更新说明",
+                        SponsorPackage=new UpdateSponsorPackage {ZipSize=zip.Length,SumsSize=sums.Length,SigSize=sumSig.Length}
+                    }
+                }
+            };
+            byte[] manBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(manifest));
+            var verifiedMan=UpdateManifestV2Validator.VerifyAndParse(manBytes,rsa.SignData(manBytes,CryptoConfig.MapNameToOID("SHA256")),0,pub,now);
+            var projected=UpdateManifestV2Validator.ToReleases(verifiedMan);
+            Check(projected.Length==2&&!projected[0].SponsorDirectAvailable&&projected[1].SponsorDirectAvailable&&projected[1].CloudMirrorOnly,"ToReleases enables SponsorDirectAvailable only on channels carrying sponsor_package");
+            var sponsorBeta=projected[1];
+            var validatedAssets=UpdateCatalog.ValidateAssets(sponsorBeta,"1.4.4-beta.1");
+            Check(validatedAssets.Count==3&&validatedAssets["SHA256SUMS.txt"].Url==UpdateTrust.SponsorAssetUrl("1.4.4-beta.1","SHA256SUMS.txt"),"ValidateAssets validates 3 sponsor asset URLs under fb.ugnas.cc");
+
+            var mixedRelease=new UpdateRelease {
+                Tag=sponsorBeta.Tag,Prerelease=true,SponsorDirectAvailable=true,
+                Assets=new[]{
+                    new UpdateAsset {Name=UpdateTrust.ZipName("1.4.4-beta.1"),Size=zip.Length,Url=UpdateTrust.SponsorAssetUrl("1.4.4-beta.1",UpdateTrust.ZipName("1.4.4-beta.1"))},
+                    Asset("1.4.4-beta.1","SHA256SUMS.txt"),
+                    new UpdateAsset {Name="SHA256SUMS.txt.sig",Size=sumSig.Length,Url=UpdateTrust.SponsorAssetUrl("1.4.4-beta.1","SHA256SUMS.txt.sig")}
+                }
+            };
+            Reject(()=>UpdateCatalog.ValidateAssets(mixedRelease,"1.4.4-beta.1"),"ValidateAssets refuses mixing GitHub and sponsor URLs");
+
+            var badSizeMan=new UpdateManifestV2 {
+                Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=13,
+                PublishedAtUtc=manifest.PublishedAtUtc,ExpiresAtUtc=manifest.ExpiresAtUtc,Mirrors=manifest.Mirrors,
+                Channels=new UpdateMirrorChannels {
+                    Stable=new UpdateMirrorChannel {Version="1.4.4",SponsorPackage=new UpdateSponsorPackage {ZipSize=0,SumsSize=10,SigSize=10}}
+                }
+            };
+            byte[] badSizeBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(badSizeMan));
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(badSizeBytes,rsa.SignData(badSizeBytes,CryptoConfig.MapNameToOID("SHA256")),0,pub,now),"rejects zero-size sponsor_package");
+
+            // End-to-end UpdateDownload sponsor direct install & token isolation checks
+            string installDir=Path.Combine(root,"sponsor-install");
+            Directory.CreateDirectory(installDir);
+            var installer=new Installer();
+            var noTokenPipe=new UpdateDownload(new Http(),installer,"1.4.3",installDir,Path.Combine(root,"sponsor-notok")) {AllowBeta=true};
+            Reject(()=>noTokenPipe.InstallForTests(sponsorBeta,CancellationToken.None,null,pub),"sponsor direct package fails closed when SupporterToken is missing");
+
+            var authHttp=new Http();
+            authHttp.Bytes(sums);authHttp.Bytes(sumSig);authHttp.Bytes(zip);
+            var sponsorPipe=new UpdateDownload(authHttp,installer,"1.4.3",installDir,Path.Combine(root,"sponsor-dl")) {AllowBeta=true,SupporterToken=coffeeTok};
+            sponsorPipe.InstallForTests(sponsorBeta,CancellationToken.None,null,pub);
+            Check(installer.Starts==1&&authHttp.Requests.Count==3,"sponsor download completes full signature/hash verification and starts installer");
+            Check(authHttp.Requests.All(u=>u.AbsoluteUri.StartsWith(UpdateTrust.SponsorDownloadPrefix))&&authHttp.SentSupporterTokens.All(t=>t==coffeeTok),"X-MyFinder-Supporter token sent on all 3 sponsor asset requests");
+
+            // Token must NEVER be sent to manifest endpoints even if passed explicitly.
+            var leakGuardHttp=new Http();
+            leakGuardHttp.Reply("{}",200);
+            UpdateNetwork.Fetch(leakGuardHttp,new Uri(UpdateTrust.MirrorManifestUrl),1024,CancellationToken.None,null,null,founderTok);
+            Check(leakGuardHttp.SentSupporterTokens.Count==1&&leakGuardHttp.SentSupporterTokens[0]==null,"supporter token is never sent to public manifest URL");
+
+            // Supporter 401/403 status error copy stays sanitized and friendly.
+            var dlFailureMethod=typeof(UpdateController).GetMethod("SponsorDownloadFailure",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+            string msg401=(string)dlFailureMethod.Invoke(null,new object[]{new UpdateHttpFailure(401,null),new UpdateBackoffInfo(DateTime.MinValue,"none",0),now});
+            string msg403=(string)dlFailureMethod.Invoke(null,new object[]{new UpdateHttpFailure(403,null),new UpdateBackoffInfo(DateTime.MinValue,"none",0),now});
+            Check(msg401.Contains("感谢码")&&msg403.Contains("咖啡支持者"),"sponsor HTTP 401/403 copy guides user without leaking token");
+
+            // Tiered UpdateDialog & Confetti Easter Egg tests
+            SupporterConfettiOverlay.ResetTestTelemetry();
+            SupporterConfettiOverlay.SuppressAnimationForTests=true;
+            try {
+                using(var lowDlg=new UpdateDialog(sponsorBeta,true,false,installDir,installDir,null,null,false,null,false,null,lowInfo)){
+                    Check(lowDlg.IsCloudMirrorMode&&!lowDlg.IsSponsorDirectMode,"low supporter (<9.9) stays in cloud mirror mode");
+                }
+
+                using(var coffeeDlg=new UpdateDialog(sponsorBeta,true,false,installDir,installDir,null,null,false,null,false,null,coffeeInfo)){
+                    Check(coffeeDlg.IsSponsorDirectMode&&!coffeeDlg.IsCloudMirrorMode&&coffeeDlg.CloudMirrorsVisible,"coffee tier unlocks sponsor direct update mode with cloud mirror fallback visible");
+                    var banner=coffeeDlg.Controls.Find("SponsorDirectBanner",true).SingleOrDefault() as Label;
+                    var installBtn=coffeeDlg.Controls.Find("InstallUpdate",true).SingleOrDefault() as Button;
+                    var statusLbl=coffeeDlg.Controls.Find("UpdateStatus",true).SingleOrDefault() as Label;
+                    Check(banner!=null&&banner.Text.Contains("咖啡支持者")&&installBtn!=null&&installBtn.Text.Contains("一键直连更新"),"coffee dialog displays coffee banner and direct button");
+                    int requested=0;
+                    coffeeDlg.InstallRequested+=delegate{requested++;coffeeDlg.Downloading();};
+                    coffeeDlg.Opacity=0;coffeeDlg.ShowInTaskbar=false;coffeeDlg.Show();Application.DoEvents();
+                    installBtn.PerformClick();Application.DoEvents();
+                    Check(requested==1&&SupporterConfettiOverlay.LaunchCount==1&&SupporterConfettiOverlay.LastLaunchedStyle==SupporterConfettiStyle.Coffee,"clicking coffee update triggers Coffee confetti and starts install");
+                    Check(statusLbl.Text.Contains("感谢咖啡支持者"),"coffee downloading status displays warm coffee thanks");
+                    coffeeDlg.Finished("已取消更新。");
+                    Check(coffeeDlg.CloudMirrorsVisible,"cancelling sponsor download restores cloud mirror fallback visibility");
+                    // Retry click on same dialog must not replay confetti a second time
+                    installBtn.PerformClick();Application.DoEvents();
+                    Check(requested==2&&SupporterConfettiOverlay.LaunchCount==1,"retry click on same dialog skips duplicate confetti replay");
+                    coffeeDlg.Close();
+                }
+
+                using(var founderDlg=new UpdateDialog(sponsorBeta,true,false,installDir,installDir,null,null,false,null,false,null,founderInfo)){
+                    Check(founderDlg.IsSponsorDirectMode&&!founderDlg.IsCloudMirrorMode,"founder tier unlocks sponsor direct update mode");
+                    var banner=founderDlg.Controls.Find("SponsorDirectBanner",true).SingleOrDefault() as Label;
+                    var installBtn=founderDlg.Controls.Find("InstallUpdate",true).SingleOrDefault() as Button;
+                    var statusLbl=founderDlg.Controls.Find("UpdateStatus",true).SingleOrDefault() as Label;
+                    Check(banner!=null&&banner.Text.Contains("核心赞助者")&&installBtn!=null&&installBtn.Text.Contains("尊享一键更新"),"founder dialog displays gold honor banner and founder action button");
+                    founderDlg.InstallRequested+=delegate{founderDlg.Downloading();};
+                    founderDlg.Opacity=0;founderDlg.ShowInTaskbar=false;founderDlg.Show();Application.DoEvents();
+                    installBtn.PerformClick();Application.DoEvents();
+                    Check(SupporterConfettiOverlay.LaunchCount==2&&SupporterConfettiOverlay.LastLaunchedStyle==SupporterConfettiStyle.Founder,"clicking founder update triggers dual-wave Founder confetti");
+                    Check(statusLbl.Text.Contains("核心赞助者"),"founder downloading status highlights core sponsor honor");
+                    founderDlg.Close();
+                }
+
+                // Real live non-suppressed ConfettiOverlay smoke test + ReducedMotion guard
+                SupporterConfettiOverlay.SuppressAnimationForTests=false;
+                bool? oldHc=VisualDesign.HighContrastOverride;
+                VisualDesign.HighContrastOverride=false;
+                try {
+                    using(var smokeDlg=new UpdateDialog(sponsorBeta,true,false,installDir,installDir,null,null,false,null,false,null,founderInfo)){
+                        var installBtn=smokeDlg.Controls.Find("InstallUpdate",true).Single() as Button;
+                        smokeDlg.Opacity=0;smokeDlg.ShowInTaskbar=false;smokeDlg.Show();Application.DoEvents();
+                        bool launched=SupporterConfettiOverlay.LaunchFromControl(smokeDlg,installBtn,SupporterConfettiStyle.Founder);
+                        Check(launched==SystemInformation.IsMenuAnimationEnabled,"live SupporterConfettiOverlay matches OS animation setting and commits UpdateLayeredWindow cleanly");
+                        DeviceSettings.UseTransientConfiguration(new AudioBindings {ReducedMotion=true});
+                        Check(!SupporterConfettiOverlay.LaunchFromControl(smokeDlg,installBtn,SupporterConfettiStyle.Founder),"SupporterConfettiOverlay honors ReducedMotion=true");
+                        DeviceSettings.UseTransientConfiguration(new AudioBindings());
+                        Application.DoEvents();
+                        smokeDlg.Close();
+                        Application.DoEvents();
+                    }
+                } finally {
+                    VisualDesign.HighContrastOverride=oldHc;
+                }
+            } finally {
+                SupporterConfettiOverlay.SuppressAnimationForTests=false;
+                SupporterConfettiOverlay.ResetTestTelemetry();
+                DeviceSettings.UseTransientConfiguration(new AudioBindings());
+            }
+        }
+        Console.WriteLine("PASS SponsorDirectUpdateAndConfettiEgg: "+(passed-before)+" checks");
     }
 }

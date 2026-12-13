@@ -17,7 +17,9 @@ param(
     [string]$KeyId='primary',
     [Parameter(Mandatory=$true)][string]$PrivateKeyPath,
     [Parameter(Mandatory=$true)][string]$OutputDirectory,
-    [string]$ExpectedPublicKeyXml=''
+    [string]$ExpectedPublicKeyXml='',
+    [string]$PackageDirectory='',
+    [string]$BetaPackageDirectory=''
 )
 
 $ErrorActionPreference='Stop'
@@ -94,6 +96,66 @@ $mirrors=@(
     [ordered]@{id='uc';label='UC 网盘';url=$UcUrl}
 )
 
+function Build-SponsorPackageMetadata([string]$Directory,[string]$TargetVersion,[string]$ExpectedPubKey) {
+    $dirFull = [IO.Path]::GetFullPath($Directory)
+    if(-not (Test-Path -LiteralPath $dirFull -PathType Container)) {
+        throw "Sponsor package directory not found: $Directory"
+    }
+    $zipName = "myfinder-device-battery-v$TargetVersion-windows-x64.zip"
+    $zipPath = Join-Path $dirFull $zipName
+    $sumsPath = Join-Path $dirFull 'SHA256SUMS.txt'
+    $sigPath = Join-Path $dirFull 'SHA256SUMS.txt.sig'
+    foreach($req in @($zipPath,$sumsPath,$sigPath)) {
+        if(-not (Test-Path -LiteralPath $req -PathType Leaf)) {
+            throw "Required sponsor package artifact missing: $req"
+        }
+    }
+    $zipLen = (Get-Item -LiteralPath $zipPath).Length
+    $sumsLen = (Get-Item -LiteralPath $sumsPath).Length
+    $sigLen = (Get-Item -LiteralPath $sigPath).Length
+    if($zipLen -lt 1 -or $zipLen -gt 104857600) { throw "Sponsor ZIP size out of bounds: $zipLen" }
+    if($sumsLen -lt 1 -or $sumsLen -gt 262144) { throw "Sponsor SHA256SUMS.txt size out of bounds: $sumsLen" }
+    if($sigLen -lt 1 -or $sigLen -gt 16384) { throw "Sponsor SHA256SUMS.txt.sig size out of bounds: $sigLen" }
+
+    $sumsBytes = [IO.File]::ReadAllBytes($sumsPath)
+    $sigBytes = [IO.File]::ReadAllBytes($sigPath)
+    $pub = New-Object Security.Cryptography.RSACryptoServiceProvider
+    try {
+        $pub.PersistKeyInCsp = $false
+        $pub.FromXmlString($ExpectedPubKey)
+        if(-not $pub.VerifyData($sumsBytes,[Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256'),$sigBytes)) {
+            throw "Sponsor SHA256SUMS.txt signature verification failed in $Directory."
+        }
+    } finally {
+        $pub.Dispose()
+    }
+
+    $sumsText = (New-Object Text.UTF8Encoding($false,$true)).GetString($sumsBytes)
+    $recordedHash = $null
+    foreach($line in ($sumsText -split "`n")) {
+        $clean = $line.TrimEnd("`r")
+        if([string]::IsNullOrEmpty($clean)) { continue }
+        $m = [regex]::Match($clean,'^([a-fA-F0-9]{64})  ([^\r\n]+)$')
+        if(-not $m.Success) { throw "Malformed line inside sponsor SHA256SUMS.txt." }
+        if($m.Groups[2].Value -ceq $zipName) {
+            if($null -ne $recordedHash) { throw "Duplicate zip entry inside sponsor SHA256SUMS.txt." }
+            $recordedHash = $m.Groups[1].Value.ToLowerInvariant()
+        }
+    }
+    if([string]::IsNullOrEmpty($recordedHash)) {
+        throw "Sponsor SHA256SUMS.txt does not contain exact entry $zipName."
+    }
+    $actualHash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if($actualHash -cne $recordedHash) {
+        throw "Sponsor ZIP SHA-256 mismatch against SHA256SUMS.txt ($actualHash != $recordedHash)."
+    }
+    return [ordered]@{
+        zip_size  = [long]$zipLen
+        sums_size = [long]$sumsLen
+        sig_size  = [long]$sigLen
+    }
+}
+
 $channels=[ordered]@{
     stable=[ordered]@{
         version=$Version
@@ -102,12 +164,18 @@ $channels=[ordered]@{
         notes=$notes
     }
 }
+if(-not [string]::IsNullOrWhiteSpace($PackageDirectory)) {
+    $channels.stable.sponsor_package = Build-SponsorPackageMetadata $PackageDirectory $Version $publicKey
+}
 if(-not [string]::IsNullOrWhiteSpace($BetaVersion)) {
     $channels.beta=[ordered]@{
         version=$BetaVersion
         published_at_utc=$publishedAt
         highlights=@(Normalize-Highlights $BetaHighlights)
         notes=$betaNotes
+    }
+    if(-not [string]::IsNullOrWhiteSpace($BetaPackageDirectory)) {
+        $channels.beta.sponsor_package = Build-SponsorPackageMetadata $BetaPackageDirectory $BetaVersion $publicKey
     }
 }
 

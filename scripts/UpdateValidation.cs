@@ -23,9 +23,16 @@ namespace AtkBattery {
         internal const string ApiUrl="https://api.github.com/repos/wushuai0802/myfinder-device-battery/releases";
         internal const string MirrorManifestUrl="https://fb.ugnas.cc/update/v2/latest.json";
         internal const string MirrorManifestSigUrl="https://fb.ugnas.cc/update/v2/latest.json.sig";
+        internal const string SponsorDownloadPrefix="https://fb.ugnas.cc/update/v2/sponsor/";
+        internal const string SupporterTokenHeader="X-MyFinder-Supporter";
         internal const long MaxDownloadBytes=100L*1024*1024;
         internal const long MaxExpandedBytes=512L*1024*1024;
         internal static string ZipName(string version){return "myfinder-device-battery-v"+UpdateVersion.Parse(version)+"-windows-x64.zip";}
+        internal static string SponsorAssetUrl(string version,string fileName){
+            var parsed=UpdateVersion.Parse(version);
+            if(String.IsNullOrWhiteSpace(fileName)||fileName.IndexOf('/')>=0||fileName.IndexOf('\\')>=0)throw new InvalidDataException("Invalid sponsor asset name.");
+            return SponsorDownloadPrefix+Uri.EscapeDataString(parsed.ToString())+"/"+Uri.EscapeDataString(fileName);
+        }
         internal static string ResolvePublicKey(string keyId){
             if(String.IsNullOrWhiteSpace(keyId)||String.Equals(keyId,PrimaryKeyId,StringComparison.OrdinalIgnoreCase))return PublicKeyXml;
             if(String.Equals(keyId,"backup",StringComparison.OrdinalIgnoreCase)&&!String.IsNullOrWhiteSpace(BackupPublicKeyXml))return BackupPublicKeyXml;
@@ -73,6 +80,7 @@ namespace AtkBattery {
         [DataMember(Name="cloud_notice",EmitDefaultValue=false)] public string CloudNotice {get;set;}
         [DataMember(Name="highlights",EmitDefaultValue=false)] public string[] Highlights {get;set;}
         [DataMember(Name="cloud_mirror_only",EmitDefaultValue=false)] public bool CloudMirrorOnly {get;set;}
+        [DataMember(Name="sponsor_direct",EmitDefaultValue=false)] public bool SponsorDirectAvailable {get;set;}
         internal string Version {get{return Tag!=null&&Tag.StartsWith("v",StringComparison.Ordinal)?Tag.Substring(1):Tag;}}
         internal string PageUrl {get{UpdateVersion.Parse(Version);return UpdateTrust.Repository+"/releases/tag/"+Uri.EscapeDataString(Tag);}}
     }
@@ -95,7 +103,10 @@ namespace AtkBattery {
             foreach(string name in new[]{UpdateTrust.ZipName(version),"SHA256SUMS.txt","SHA256SUMS.txt.sig"}){
                 var matches=(release.Assets??new UpdateAsset[0]).Where(a=>a!=null&&a.Name==name).ToArray();
                 if(matches.Length!=1)throw new InvalidDataException("A required signed release attachment is missing or duplicated.");
-                var asset=matches[0];string expected=UpdateTrust.Repository+"/releases/download/"+Uri.EscapeDataString(release.Tag)+"/"+Uri.EscapeDataString(name);
+                var asset=matches[0];
+                string expected=release.SponsorDirectAvailable
+                    ?UpdateTrust.SponsorAssetUrl(version,name)
+                    :UpdateTrust.Repository+"/releases/download/"+Uri.EscapeDataString(release.Tag)+"/"+Uri.EscapeDataString(name);
                 Uri uri;if(asset.Size<1||asset.Size>UpdateTrust.MaxDownloadBytes||!Uri.TryCreate(asset.Url,UriKind.Absolute,out uri)||uri.AbsoluteUri!=expected||asset.Url!=expected)throw new InvalidDataException("Release attachment does not belong to this repository.");
                 result.Add(name,asset);
             }return result;

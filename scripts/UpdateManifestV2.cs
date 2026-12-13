@@ -15,6 +15,12 @@ namespace AtkBattery {
         [DataMember(Name="extract_code",EmitDefaultValue=false)] public string ExtractCode {get;set;}
     }
 
+    [DataContract] internal sealed class UpdateSponsorPackage {
+        [DataMember(Name="zip_size")] public long ZipSize {get;set;}
+        [DataMember(Name="sums_size")] public long SumsSize {get;set;}
+        [DataMember(Name="sig_size")] public long SigSize {get;set;}
+    }
+
     [DataContract] internal sealed class UpdateMirrorChannel {
         [DataMember(Name="version")] public string Version {get;set;}
         [DataMember(Name="published_at_utc",EmitDefaultValue=false)] public string PublishedAtUtc {get;set;}
@@ -22,6 +28,7 @@ namespace AtkBattery {
         [DataMember(Name="notes",EmitDefaultValue=false)] public string Notes {get;set;}
         [DataMember(Name="notice",EmitDefaultValue=false)] public string Notice {get;set;}
         [DataMember(Name="mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] Mirrors {get;set;}
+        [DataMember(Name="sponsor_package",EmitDefaultValue=false)] public UpdateSponsorPackage SponsorPackage {get;set;}
     }
 
     [DataContract] internal sealed class UpdateMirrorChannels {
@@ -125,6 +132,14 @@ namespace AtkBattery {
             UpdateText.Notes(channel.Notes);
             UpdateMirrorEntry[] effective=(channel.Mirrors!=null&&channel.Mirrors.Length>0)?channel.Mirrors:fallbackMirrors;
             ValidateMirrorEntries(effective,true);
+            if(channel.SponsorPackage!=null) {
+                var pkg=channel.SponsorPackage;
+                if(pkg.ZipSize<1||pkg.ZipSize>UpdateTrust.MaxDownloadBytes
+                    ||pkg.SumsSize<1||pkg.SumsSize>262144
+                    ||pkg.SigSize<1||pkg.SigSize>16384) {
+                    throw new InvalidDataException("Invalid sponsor package metadata.");
+                }
+            }
         }
 
         internal static UpdateMirrorEntry[] ValidateMirrorEntries(UpdateMirrorEntry[] entries,bool requireNonEmpty) {
@@ -197,16 +212,25 @@ namespace AtkBattery {
             string[] highlights=SanitizeHighlights(channel.Highlights);
             string notes=UpdateText.Notes(channel.Notes);
             string notice=SanitizeText(!String.IsNullOrWhiteSpace(channel.Notice)?channel.Notice:manifest.Notice,MaxNoticeLength);
+            bool hasSponsorPkg=channel.SponsorPackage!=null;
+            UpdateAsset[] assets=hasSponsorPkg
+                ?new[]{
+                    new UpdateAsset {Name=UpdateTrust.ZipName(parsed.ToString()),Size=channel.SponsorPackage.ZipSize,Url=UpdateTrust.SponsorAssetUrl(parsed.ToString(),UpdateTrust.ZipName(parsed.ToString()))},
+                    new UpdateAsset {Name="SHA256SUMS.txt",Size=channel.SponsorPackage.SumsSize,Url=UpdateTrust.SponsorAssetUrl(parsed.ToString(),"SHA256SUMS.txt")},
+                    new UpdateAsset {Name="SHA256SUMS.txt.sig",Size=channel.SponsorPackage.SigSize,Url=UpdateTrust.SponsorAssetUrl(parsed.ToString(),"SHA256SUMS.txt.sig")}
+                }
+                :new UpdateAsset[0];
             return new UpdateRelease {
                 Tag="v"+parsed.ToString(),
                 Draft=false,
                 Prerelease=isBeta||parsed.IsBeta,
                 Highlights=highlights,
                 Body=BuildChannelBody(highlights,notes),
-                Assets=new UpdateAsset[0],
+                Assets=assets,
                 CloudMirrors=ToCloudMirrors(entries),
                 CloudNotice=notice,
-                CloudMirrorOnly=true
+                CloudMirrorOnly=true,
+                SponsorDirectAvailable=hasSponsorPkg
             };
         }
 
