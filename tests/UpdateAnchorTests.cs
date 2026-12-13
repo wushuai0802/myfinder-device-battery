@@ -452,8 +452,55 @@ static class UpdateAnchorTests {
             Check(releases[0].Highlights.Length==1&&releases[0].Highlights[0].IndexOf('\u202E')<0&&releases[0].Highlights[0].IndexOf('\u2028')<0,"highlights strip bidi and Unicode line separator");
         }
     }
+    static void SupporterConfettiGuards() {
+        Check(SupporterConfettiOverlay.SafeScale(float.NaN)==1f
+            &&SupporterConfettiOverlay.SafeScale(float.PositiveInfinity)==1f
+            &&SupporterConfettiOverlay.SafeScale(float.NegativeInfinity)==1f
+            &&SupporterConfettiOverlay.SafeScale(0f)==1f
+            &&SupporterConfettiOverlay.SafeScale(10f)==4f
+            &&Math.Abs(SupporterConfettiOverlay.SafeScale(1.75f)-1.75f)<0.001f,
+            "SupporterConfettiOverlay.SafeScale sanitizes non-finite values and clamps to [1,4]");
+
+        SupporterConfettiOverlay.ResetTestTelemetry();
+        bool prevSuppress=SupporterConfettiOverlay.SuppressAnimationForTests;
+        bool? prevHc=VisualDesign.HighContrastOverride;
+        var prevDpi=DialogDpi.DeviceDpiReader;
+        var activeField=typeof(SupporterConfettiOverlay).GetField("activeOverlay",BindingFlags.Static|BindingFlags.NonPublic);
+        try {
+            SupporterConfettiOverlay.SuppressAnimationForTests=false;
+            VisualDesign.HighContrastOverride=false;
+            DeviceSettings.UseTransientConfiguration(new AudioBindings {ReducedMotion=false});
+
+            // Null or handle-less owner fails safely without setting activeOverlay.
+            Check(!SupporterConfettiOverlay.LaunchFromControl(null,null,SupporterConfettiStyle.Coffee),"null owner returns false cleanly");
+            using(var uncreated=new Form()) {
+                Check(!SupporterConfettiOverlay.LaunchFromControl(uncreated,null,SupporterConfettiStyle.Coffee),"uncreated handle owner returns false cleanly");
+            }
+
+            // Failed DPI reader inside try block leaves activeOverlay null and cleans up without leaking.
+            using(var owner=new Form {ShowInTaskbar=false,Opacity=0,FormBorderStyle=FormBorderStyle.None,StartPosition=FormStartPosition.Manual,Bounds=new Rectangle(40,40,120,80)}) {
+                owner.Show();Application.DoEvents();
+                DialogDpi.DeviceDpiReader=delegate {throw new InvalidOperationException("simulated dpi error");};
+                Check(!SupporterConfettiOverlay.LaunchFromControl(owner,null,SupporterConfettiStyle.Founder),"LaunchFromControl catches startup errors and returns false");
+                Check(activeField.GetValue(null)==null,"failed LaunchFromControl leaves activeOverlay null");
+
+                // Normal launch under valid DPI cleans up activeOverlay cleanly when owner closes.
+                DialogDpi.DeviceDpiReader=delegate {return 144;};
+                bool launched=SupporterConfettiOverlay.LaunchFromControl(owner,null,SupporterConfettiStyle.Coffee);
+                Check(launched==SystemInformation.IsMenuAnimationEnabled,"LaunchFromControl succeeds cleanly with valid owner and DPI");
+                owner.Close();Application.DoEvents();
+                Check(activeField.GetValue(null)==null,"closing owner shuts down and clears activeOverlay");
+            }
+        } finally {
+            DialogDpi.DeviceDpiReader=prevDpi;
+            VisualDesign.HighContrastOverride=prevHc;
+            SupporterConfettiOverlay.SuppressAnimationForTests=prevSuppress;
+            SupporterConfettiOverlay.ResetTestTelemetry();
+            DeviceSettings.UseTransientConfiguration(new AudioBindings());
+        }
+    }
     [STAThread] static int Main() {
-        try{Application.EnableVisualStyles();ArgumentsAndForwarding();TakeoverInstanceStateTests();Positions();AnchorPriority();AutoHiddenTaskbarAreas();ReservedPanelLimits();SettingsMenuPositions();PositionSettings();Retries();OpeningThenDeactivation();PopupRouting();NullAndReentrantDisposeGuards();ManifestV2HardeningTests();Console.WriteLine("PASS "+checks+" update anchor checks; shell visibility/overflow behavior still requires Explorer verification");return 0;}
+        try{Application.EnableVisualStyles();ArgumentsAndForwarding();TakeoverInstanceStateTests();Positions();AnchorPriority();AutoHiddenTaskbarAreas();ReservedPanelLimits();SettingsMenuPositions();PositionSettings();Retries();OpeningThenDeactivation();PopupRouting();NullAndReentrantDisposeGuards();ManifestV2HardeningTests();SupporterConfettiGuards();Console.WriteLine("PASS "+checks+" update anchor checks; shell visibility/overflow behavior still requires Explorer verification");return 0;}
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
 }

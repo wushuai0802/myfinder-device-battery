@@ -84,9 +84,14 @@ namespace AtkBatteryTray {
         double lastElapsedSec;
         bool closingStarted;
 
+        internal static float SafeScale(float value) {
+            if (Single.IsNaN(value) || Single.IsInfinity(value)) return 1f;
+            return Math.Max(1f, Math.Min(4f, value));
+        }
+
         SupporterConfettiOverlay(Form owner, Rectangle overlayBounds, PointF originLocal, SupporterConfettiStyle style, float scale) {
             boundOwner = owner;
-            dpiScale = Math.Max(1f, Math.Min(4f, scale));
+            dpiScale = SafeScale(scale);
             durationSec = style == SupporterConfettiStyle.Founder ? 1.65f : 1.35f;
             particleSeed = unchecked((int)(DateTime.UtcNow.Ticks & 0x7FFFFFFF)) ^ 0x5A17C3;
 
@@ -125,22 +130,24 @@ namespace AtkBatteryTray {
             if (SuppressAnimationForTests || VisualDesign.HighContrast || reduced) return false;
             if (owner == null || owner.IsDisposed || !owner.IsHandleCreated) return false;
 
+            SupporterConfettiOverlay overlay = null;
             try {
                 if (activeOverlay != null && !activeOverlay.IsDisposed) {
                     activeOverlay.BeginShutdown();
                 }
-                float scale = Math.Max(1f, DialogDpi.Scale(owner));
+                float scale = SafeScale(DialogDpi.Scale(owner));
                 int padX = (int)Math.Round(56f * scale);
                 int padY = (int)Math.Round(72f * scale);
                 Rectangle ownerRect = owner.Bounds;
-                Rectangle area = Screen.FromControl(owner).WorkingArea;
+                Screen screen = Screen.FromControl(owner);
                 Rectangle rawOverlay = Rectangle.FromLTRB(
                     ownerRect.Left - padX,
                     ownerRect.Top - padY,
                     ownerRect.Right + padX,
                     ownerRect.Bottom + padY);
-                Rectangle overlayBounds = Rectangle.Intersect(rawOverlay, area);
+                Rectangle overlayBounds = screen != null ? Rectangle.Intersect(rawOverlay, screen.WorkingArea) : rawOverlay;
                 if (overlayBounds.Width < 40 || overlayBounds.Height < 40) overlayBounds = ownerRect;
+                if (overlayBounds.Width <= 0 || overlayBounds.Height <= 0) return false;
 
                 Point screenOrigin;
                 if (originControl != null && !originControl.IsDisposed && originControl.IsHandleCreated) {
@@ -148,15 +155,32 @@ namespace AtkBatteryTray {
                 } else {
                     screenOrigin = new Point(ownerRect.Left + ownerRect.Width / 2, ownerRect.Bottom - (int)Math.Round(48f * scale));
                 }
+                float marginX = Math.Min(12f, overlayBounds.Width * 0.5f);
+                float marginY = Math.Min(12f, overlayBounds.Height * 0.5f);
                 var originLocal = new PointF(
-                    Math.Max(12f, Math.Min(overlayBounds.Width - 12f, screenOrigin.X - overlayBounds.Left)),
-                    Math.Max(12f, Math.Min(overlayBounds.Height - 12f, screenOrigin.Y - overlayBounds.Top)));
+                    Math.Max(marginX, Math.Min(overlayBounds.Width - marginX, screenOrigin.X - overlayBounds.Left)),
+                    Math.Max(marginY, Math.Min(overlayBounds.Height - marginY, screenOrigin.Y - overlayBounds.Top)));
 
-                var overlay = new SupporterConfettiOverlay(owner, overlayBounds, originLocal, style, scale);
-                activeOverlay = overlay;
+                overlay = new SupporterConfettiOverlay(owner, overlayBounds, originLocal, style, scale);
                 overlay.StartOverlay();
+                activeOverlay = overlay;
                 return true;
             } catch (Exception ex) {
+                if (overlay != null) {
+                    try {
+                        overlay.BeginShutdown();
+                    } catch (Exception cleanupEx) {
+                        SafeDiagnostic.Transition("updates", "confetti_cleanup:" + cleanupEx.GetType().Name);
+                    }
+                    if (!overlay.IsDisposed) {
+                        try {
+                            overlay.Dispose();
+                        } catch (Exception disposeEx) {
+                            SafeDiagnostic.Transition("updates", "confetti_dispose_fail:" + disposeEx.GetType().Name);
+                        }
+                    }
+                    if (ReferenceEquals(activeOverlay, overlay)) activeOverlay = null;
+                }
                 SafeDiagnostic.Transition("updates", "confetti_failed:" + ex.GetType().Name);
                 return false;
             }
