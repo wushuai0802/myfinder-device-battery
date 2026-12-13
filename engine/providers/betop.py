@@ -28,6 +28,8 @@ BETOP_VIDS = (0x20BC, 0x20DD)
 # Exact (VID, PID) rows; every ID here was published by the pinned sources. Names are
 # generic unless the source states a model family; the USB product string is preferred.
 PIDS = {
+    # 20BC:511C (Asura 2 Pro NearLink, BrimDeck Betop.cs AsuraNs 02 00 00 10 -> reply[6], Grade C).
+    (0x20BC, 0x511C): "BETOP Asura 2 Pro NearLink",
     (0x20BC, 0x5125): "BETOP Kunpeng 40",
     (0x20BC, 0x5126): "BETOP Kunpeng 20",
     (0x20BC, 0x5127): "BETOP Kunpeng 40",
@@ -115,12 +117,15 @@ PLAIN_ONLY = frozenset({
     0x5133, 0x5134, 0x5149, 0x514A, 0x5150, 0x5151, 0x5152, 0x5153, 0x512F, 0x5130,
     0x515F, 0x5160, 0x516D, 0x516E, 0x5174, 0x5191,
 })
-# Hardware safety gate: 20BC:5191 must NOT be written when the gamepad is powered off
+ASURA_NS_PIDS = frozenset({0x511C})
+# Hardware safety gate: 20BC:5191 and 20BC:511C must NOT be written when the gamepad is powered off
 # (only receiver present), so require a read-only XInput online slot before querying.
-XINPUT_GATED_PIDS = frozenset({0x5191})
+XINPUT_GATED_PIDS = frozenset({0x5191, 0x511C})
 COLLECTIONS = ((0x00FF, 0x0003), (0xFF00, 0x0003))   # Windows order / HID spec order
 REPORT_ID = 0x02
 COMMAND = 0x15
+ASURA_NS_PREFIX = (REPORT_ID, 0x00, 0x00, 0x10)
+ASURA_NS_MIN_IN = 9
 MIN_REPORT, MAX_REPORT = 5, 64
 READ_TIMEOUT_MS = 800
 MAX_READS = 16
@@ -147,6 +152,8 @@ _PARENT = re.compile(
 
 
 def modes_for(product_id):
+    if product_id in ASURA_NS_PIDS:
+        return ("asura_ns", "plain", "scrambled")
     if product_id in SCRAMBLED_ONLY:
         return ("scrambled",)
     if product_id in BOTH_MODES:
@@ -187,6 +194,8 @@ def reports_proven(info):
 
 
 def make_request(mode, length):
+    if mode == "asura_ns":
+        return bytes(ASURA_NS_PREFIX) + bytes(length - len(ASURA_NS_PREFIX))
     command = scramble(COMMAND) if mode == "scrambled" else COMMAND
     return bytes([REPORT_ID, command]) + bytes(length - 2)
 
@@ -215,7 +224,15 @@ def parse_scrambled(raw, length):
     return level, unscramble(raw[4]) & 0x0F != 0
 
 
-PARSERS = {"scrambled": parse_scrambled, "plain": parse_plain}
+def parse_asura_ns(raw, length):
+    if (not _frame(raw, length) or len(raw) < ASURA_NS_MIN_IN
+            or tuple(raw[:len(ASURA_NS_PREFIX)]) != ASURA_NS_PREFIX
+            or not 1 <= raw[6] <= 100):
+        return None
+    return raw[6], False
+
+
+PARSERS = {"asura_ns": parse_asura_ns, "scrambled": parse_scrambled, "plain": parse_plain}
 
 
 def _device_name(info):
@@ -257,6 +274,8 @@ class BetopProvider(Provider):
 
     def _exchange(self, dev, mode, in_len, out_len):
         """Returns (reading, fatal). One write per mode; never retried."""
+        if mode == "asura_ns" and (out_len < len(ASURA_NS_PREFIX) or in_len < ASURA_NS_MIN_IN):
+            return None, False
         request = make_request(mode, out_len)
         written = dev.write(request)
         if type(written) is not int or written != len(request):
@@ -280,8 +299,11 @@ class BetopProvider(Provider):
         in_len, out_len = sizes
         for mode in modes_for(info["product_id"]):
             reading, fatal = self._exchange(dev, mode, in_len, out_len)
-            if reading is not None or fatal:
-                return reading
+            if reading is not None:
+                level, charging = reading
+                return level, charging, mode != "asura_ns"
+            if fatal:
+                return None
         self._diag.append("no valid battery reply within bounds; connection unknown")
         return None
 
@@ -342,7 +364,7 @@ class BetopProvider(Provider):
                 reading = self._query(dev, info, sizes)
                 if reading is None:
                     continue
-                level, charging = reading
+                level, charging, charging_known = reading
                 received = (datetime.now(timezone.utc).isoformat(timespec="milliseconds")
                             .replace("+00:00", "Z"))
                 status = DeviceStatus(
@@ -355,7 +377,7 @@ class BetopProvider(Provider):
                     kind=self.kind,
                     physical_id=physical,
                     connection_known=True,
-                    charging_known=True,
+                    charging_known=charging_known,
                     verification_level="C",
                     unconfirmed=True,
                     measured_at_utc=received,

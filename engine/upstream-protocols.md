@@ -5894,3 +5894,12 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
 ### ZhuAudio ZG2 (4C4A:4155)
 
 #2890 / #2891 的诊断中，产品串为 `ZhuAudio ZG2` 的接收器仅暴露 UAC 音频和 MI_03 媒体键（`000C:0001`，输入 `i:01=3B`）。未发现厂商 HID 集合或电量读数，登记为 D 级，零发送。共享 VID/PID 的其他产品（如 Legion）需独立判定。
+
+### 2026-12-13 Wave 2 Open-Source Protocol Additions & Negative-Evidence Archives
+- **BETOP Asura 2 Pro NearLink (`20BC:511C`, `#2856`/`#2766`, `engine/providers/betop.py`, Grade C)**:
+  - Clean-Room protocol facts from `MoFeng2223/BrimDeck` (`src/BrimDeck.Core/Brands/Betop.cs`, `Apache-2.0`, `AsuraNs -> Plain -> Scrambled`): Report ID `0x02` on `(0x00FF/0xFF00, 0x0003)` sends `[0x02, 0x00, 0x00, 0x10]` + zero pad (`>=4B`), reading `len >= 9` reply starting `[0x02, 0x00, 0x00, 0x10]` with `reply[6]` (`1..100`) as percent (`charging_known=False`; falls back once to `plain` then `scrambled` where `charging_known=True`). Enforces `XINPUT_GATED_PIDS` read-only `XInputGetState` gate (`045E:028E` active slot) so powered-off NearLink receivers receive zero HID writes.
+- **GameSir Nova Vision Unlinked Dongle (`3537:2106`, `#2819`/`#2771`, `engine/providers/gamesir.py`, zero-write diagnostic)**:
+  - Cross-checked with `ferloom/Wireless-Device-Battery-Monitor` (`src/drivers/gamesir.rs:25-28`): `3537:2106` is the Nova Vision 2.4G dongle idling unlinked while the gamepad is off/unpaired; once linked it re-enumerates to `3537:10BD` (already supported). Never opens or writes `0x2106`; emits a Chinese diagnostic hint when `0x2106` is seen without `0x10BD`.
+- **Archived Unconfirmed / No-Public-2.4G-Battery Models (negative evidence; zero blind writes)**:
+  - `1A2C:7FFF` (AULA S98/S99/GK65, `#2802` / `#956` / `#2299`): confirmed via `shengengfun/OpenALUA` (`ShinetekTools.exe` MIT disassembly) and `#2802` 11-read probe that Semico `00 AA 55 CC 33 0E` receives 0 replies and no public 2.4G HID battery command exists.
+  - `258A:010C` (`#2792` K500E-B94, `FF00:0001` `06`) and `258A:0150` (`#2308`/`#2293` LEOBOG K98 Pro / KZZI `#2141`): wired/SINOWEALTH shared PIDs without public battery-query frame in `ferloom`, `BrimDeck`, or `OpenALUA`; retained in archive pending official driver/USB capture.

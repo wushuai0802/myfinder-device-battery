@@ -34,6 +34,7 @@ from .base import DeviceStatus, Provider
 
 VID = 0x3537
 STATUS_PAD_PID = 0x1098
+UNLINKED_NOVA_VISION_PID = 0x2106  # Standby Nova Vision dongle; switches to 0x10BD once paired.
 STATUS_PAD_PIDS = {
     0x1098: "GameSir Nova 2",
     0x10BD: "GameSir Nova 2 Lite / Nova Vision",
@@ -243,9 +244,16 @@ class GameSirProvider(Provider):
         if hid is None:
             return []
         try:
-            infos = [d for d in hidlist.enumerate(VID) if d.get("product_id") in PIDS]
+            all_devices = list(hidlist.enumerate(VID))
         except OSError as error:  # pragma: no cover
             self._diag.append(f"enumerate failed: {error}")
+            return []
+        infos = [d for d in all_devices if d.get("product_id") in PIDS]
+        if any(d.get("product_id") == UNLINKED_NOVA_VISION_PID for d in all_devices) and not any(
+            d.get("product_id") == 0x10BD for d in infos
+        ):
+            self._diag.append("3537:2106 空载接收器未联机（手柄开机联机后将切为 3537:10BD 读取电量）")
+        if not infos:
             return []
         out: List[DeviceStatus] = []
         for physical, group in physical_groups(infos).items():

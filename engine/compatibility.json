@@ -316,13 +316,13 @@
     },
     {
       "provider": "betop",
-      "name": "北通 BETOP 无线/有线手柄（含鲲鹏 20/40/70C 等）",
+      "name": "北通 BETOP 无线/有线手柄（含鲲鹏 20/40/70C、阿修罗 2 Pro 星闪等）",
       "kinds": [
         "gamepad"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/betop.py",
-      "matchScope": "仅20BC/20DD下engine/providers/betop.py列出的精确VID:PID（73项，含 20BC:5191 鲲鹏20 EB，显式排除 20DD:5191）/ 供应商集合00FF:0003或FF00:0003（不打开用法2/5/6，不通配未列PID）；要求原生pnp:usb父设备且每父设备仅一个目标集合，并由描述符证明输入与输出报告02各自为该方向最大长度且在5–64字节内；20BC:5191 额外要求只读 XInput 在线槽位门控（手柄关机零写入）；仅发送一次只读电量查询02 15（加扰型号发送02 AD，混合型号先加扰后明文各一次），回复须长度吻合、状态字节校验通过且电量1–100，零电量占位与回显一律丢弃；不发送模式/配置/震动/复位/配对/固件命令。20BC:5191 已有 2026-12-03 用户实机验证（69%），其余待实机验证，统一保持 C 级",
+      "matchScope": "仅20BC/20DD下engine/providers/betop.py列出的精确VID:PID（75项，含 20BC:5191 鲲鹏20 EB、20BC:511C 阿修罗 2 Pro 星闪，显式排除 20DD:5191）/ 供应商集合00FF:0003或FF00:0003（不打开用法2/5/6，不通配未列PID）；要求原生pnp:usb父设备且每父设备仅一个目标集合，并由描述符证明输入与输出报告02各自为该方向最大长度且在5–64字节内；20BC:5191 与 20BC:511C 额外要求只读 XInput 在线槽位门控（手柄关机零写入）；仅发送只读电量查询（常规型号 02 15 / 加扰 02 AD，20BC:511C 优先 AsuraNs 02 00 00 10 取第6字节电量且充电状态未知），回复须长度吻合、特征前缀或状态字节校验通过且电量1–100，零电量占位与回显一律丢弃；不发送模式/配置/震动/复位/配对/固件命令。20BC:5191 已有 2026-12-03 用户实机验证（69%），其余含 20BC:511C 待实机验证，统一保持 C 级",
       "reference": "engine/upstream-protocols.md#betop-gamepads-20bc--20dd"
     },
     {
@@ -1325,7 +1325,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/gamesir.py",
-      "matchScope": "精确 3537:1098（FF7A:0001 65B）、103E/1050/100E（FFA0 07/06）、0575（限 Cyclone 产品名）/100B/1035/10C5/10C6/10B7..10FE（FFF0:0040 0F/12）",
+      "matchScope": "精确 3537:1098/10BD（FF7A:0001 65B，另有 3537:2106 Nova Vision 未联机空载接收器纯只读诊断提示待手柄切至 10BD）、103E/1050/100E（FFA0 07/06）、0575（限 Cyclone 产品名）/100B/1035/10C5/10C6/10B7..10FE（FFF0:0040 0F/12）",
       "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
     },
     {

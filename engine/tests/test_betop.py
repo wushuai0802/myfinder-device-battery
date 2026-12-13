@@ -60,6 +60,17 @@ def scrambled_request(size=64):
     return bytes([2, 0xAD]) + bytes(size - 2)
 
 
+def asura_ns_reply(level=73, size=64, prefix=(2, 0, 0, 0x10)):
+    raw = [0] * size
+    raw[0:len(prefix)] = list(prefix)
+    raw[6] = level
+    return raw
+
+
+def asura_ns_request(size=64):
+    return bytes([2, 0, 0, 0x10]) + bytes(size - 4)
+
+
 class Clock:
     def __init__(self, step=0.0001):
         self.value = 0
@@ -73,9 +84,13 @@ class Clock:
 class FakeHid:
     """Answers only the two whitelisted requests; anything else raises."""
 
-    def __init__(self, scrambled_replies=(), plain_replies=(), write_result=None,
-                 fail=None, endless=None, size=64):
-        self.responses = {0xAD: list(scrambled_replies), 0x15: list(plain_replies)}
+    def __init__(self, scrambled_replies=(), plain_replies=(), asura_ns_replies=(),
+                 write_result=None, fail=None, endless=None, size=64):
+        self.responses = {
+            0xAD: list(scrambled_replies),
+            0x15: list(plain_replies),
+            0x00: list(asura_ns_replies),
+        }
         self.write_result = write_result
         self.fail = fail
         self.endless = endless
@@ -95,7 +110,8 @@ class FakeHid:
 
             def write(self, packet):
                 if (type(packet) is not bytes or len(packet) != bus.size
-                        or packet not in (plain_request(bus.size), scrambled_request(bus.size))):
+                        or packet not in (plain_request(bus.size), scrambled_request(bus.size),
+                                          asura_ns_request(bus.size))):
                     raise AssertionError("output outside the fixed whitelist")
                 bus.writes.append(packet)
                 if bus.fail == "write":
@@ -142,8 +158,8 @@ class Env:
 
 
 @contextmanager
-def fixture(scrambled_replies=(), plain_replies=(), inventory=None, clock_step=0.0001, **kwargs):
-    bus = FakeHid(scrambled_replies, plain_replies, **kwargs)
+def fixture(scrambled_replies=(), plain_replies=(), asura_ns_replies=(), inventory=None, clock_step=0.0001, **kwargs):
+    bus = FakeHid(scrambled_replies, plain_replies, asura_ns_replies=asura_ns_replies, **kwargs)
     clock = Clock(clock_step)
     env = Env(bus, [entry()] if inventory is None else inventory, clock)
     with patch.object(B.hid, "device", bus.device), patch.object(
@@ -178,20 +194,76 @@ class BetopTests(unittest.TestCase):
         self.assertEqual(B.make_request("scrambled", 5), bytes([2, 0xAD, 0, 0, 0]))
 
     def test_pid_tables_are_exact_and_disjoint(self):
-        groups = (B.SCRAMBLED_ONLY, B.BOTH_MODES, B.PLAIN_ONLY)
+        groups = (B.ASURA_NS_PIDS, B.SCRAMBLED_ONLY, B.BOTH_MODES, B.PLAIN_ONLY)
         self.assertEqual(sum(len(g) for g in groups), len(set().union(*groups)))
         self.assertEqual(set().union(*groups), {pid for _, pid in B.PIDS})
         self.assertEqual({vid for vid, _ in B.PIDS}, {0x20BC, 0x20DD})
-        self.assertEqual(len(B.PIDS), 2 * 36 + 2)
+        self.assertEqual(len(B.PIDS), 2 * 36 + 3)
+        self.assertIn((0x20BC, 0x511C), B.PIDS)
+        self.assertNotIn((0x20DD, 0x511C), B.PIDS)
         self.assertIn((0x20BC, 0x5191), B.PIDS)
         self.assertNotIn((0x20DD, 0x5191), B.PIDS)
         self.assertEqual(B.BOTH_MODES, {0x5125, 0x5127})
         for vid, pid in ((0x20BC, 0x5073), (0x20BC, 0x5075), (0x20DD, 0x5073), (0x20BC, 0x5000)):
             self.assertNotIn((vid, pid), B.PIDS)
+        self.assertEqual(B.modes_for(0x511C), ("asura_ns", "plain", "scrambled"))
         self.assertEqual(B.modes_for(0x5126), ("scrambled",))
         self.assertEqual(B.modes_for(0x5125), ("scrambled", "plain"))
         self.assertEqual(B.modes_for(0x5158), ("plain",))
         self.assertEqual(B.modes_for(0x5073), ())
+
+    def test_asura_ns_reading_fallback_and_xinput_gate(self):
+        with fixture(
+            asura_ns_replies=[asura_ns_reply(68)],
+            inventory=[entry(pid=0x511C, product_string="")],
+        ) as env:
+            self.assertEqual(P(xinput_online=lambda: False).poll(), [])
+            self.assert_no_io(env)
+
+        with fixture(
+            asura_ns_replies=[asura_ns_reply(68)],
+            inventory=[entry(pid=0x511C, product_string="")],
+        ) as env:
+            reading, = P(xinput_online=lambda: True).poll()
+            self.assertEqual((reading.name, reading.level, reading.charging), ("BETOP Asura 2 Pro NearLink", 68, False))
+            self.assertFalse(reading.charging_known)
+            self.assertEqual(reading.verification_level, "C")
+            self.assertEqual(env.bus.writes, [asura_ns_request()])
+            public = server.normalise(reading, None, "2026-12-13T00:00:00Z")
+            self.assertIsNone(public["charging"])
+            self.assertFalse(public["chargingKnown"])
+
+        for bad in (
+            asura_ns_reply(0),
+            asura_ns_reply(101),
+            asura_ns_reply(50, prefix=(2, 0, 0, 0x11)),
+            [2, 0, 0, 0x10] + [0] * 60,
+        ):
+            with self.subTest(bad=bad[:8]), fixture(
+                asura_ns_replies=[bad],
+                inventory=[entry(pid=0x511C)],
+            ) as env:
+                self.assertEqual(P(xinput_online=lambda: True).poll(), [])
+                self.assertEqual(env.bus.writes, [asura_ns_request(), plain_request(), scrambled_request()])
+
+        with fixture(
+            asura_ns_replies=[],
+            plain_replies=[plain(52, 0x51)],
+            inventory=[entry(pid=0x511C)],
+        ) as env:
+            reading, = P(xinput_online=lambda: True).poll()
+            self.assertEqual((reading.level, reading.charging, reading.charging_known), (52, True, True))
+            self.assertEqual(env.bus.writes, [asura_ns_request(), plain_request()])
+
+        with fixture(
+            asura_ns_replies=[asura_ns_reply(77, size=8)],
+            plain_replies=[plain(55, 0x50, size=8)],
+            size=8,
+            inventory=[entry(pid=0x511C, size=8)],
+        ) as env:
+            reading, = P(xinput_online=lambda: True).poll()
+            self.assertEqual((reading.level, reading.charging_known), (55, True))
+            self.assertEqual(env.bus.writes, [plain_request(8)])
 
     # -- plain / scrambled readings -------------------------------------------
     def test_plain_reading_levels_and_charging(self):

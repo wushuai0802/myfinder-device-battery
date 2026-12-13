@@ -140,6 +140,16 @@ class TestGameSir(unittest.TestCase):
         self.assertTrue(gamesir.is_cyclone_product("GameSir Cyclone 2"))
         self.assertFalse(gamesir.is_cyclone_product("GameSir G7 Pro"))
 
+    def test_unlinked_nova_vision_2106_diagnostic_is_zero_write(self):
+        from unittest.mock import patch
+        p = gamesir.GameSirProvider()
+        unlinked = [{"vendor_id": 0x3537, "product_id": 0x2106, "usage_page": 0xFF7A, "usage": 1}]
+        with patch.object(gamesir.hidlist, "enumerate", return_value=unlinked), \
+             patch.object(gamesir, "open_hid_device", side_effect=AssertionError("must not open 2106")):
+            self.assertEqual(p.poll(), [])
+        self.assertIn("3537:2106", " ".join(p.diagnostics()))
+        self.assertNotIn(0x2106, gamesir.PIDS)
+
 
 class TestZowie(unittest.TestCase):
     def test_voltage_curve_and_trend(self):
