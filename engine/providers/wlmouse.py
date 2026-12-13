@@ -60,6 +60,11 @@ BACKOFF_FIRST = 3
 BACKOFF_EVERY = 5
 
 
+def _monotonic_now() -> float:
+    fn = getattr(time, "monotonic", None)
+    return fn() if fn is not None else time.time()
+
+
 def parse_feature(resp) -> Tuple[Optional[int], Optional[bool]]:
     if not resp:
         return None, None
@@ -391,7 +396,7 @@ class WLmouseProvider(Provider):
 
     def __init__(self):
         self._diag: List[str] = []
-        self._last: Dict[str, Tuple[int, bool, float]] = {}
+        self._last: Dict[str, tuple] = {}
         self._name: Optional[str] = None      # mouse name (remembered from a known PID)
         self._silent = 0                      # polls in a row with no reading (#62 item 5)
         self._silent_sig = None               # the device set of the last silent poll
@@ -449,9 +454,13 @@ class WLmouseProvider(Provider):
         try:
             report = [0x00] + QUERY + [0x00] * (64 - len(QUERY))
             try:
-                dev.send_feature_report(report)
+                written = dev.send_feature_report(report)
             except (OSError, ValueError) as e:
                 self._diag.append(f"    send: {e}")
+                return None, None
+            if written is not None and (type(written) is not int or written not in (64, 65)):
+                self._diag.append(f"    send short/failed: {written}")
+                return None, None
             for _ in range(15):
                 time.sleep(0.05)
                 for length in (65, 64):
@@ -473,15 +482,27 @@ class WLmouseProvider(Provider):
                 pass
 
     def _read_passive(self, path: bytes, seconds: float) -> Tuple[Optional[int], Optional[bool]]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
-        try:
-            dev.open_path(path)
-            dev.set_nonblocking(True)
-        except (OSError, IOError):
+        if not isinstance(seconds, (int, float)) or seconds <= 0:
             return None, None
-        deadline = time.time() + seconds
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        opened = False
         try:
-            while time.time() < deadline:
+            try:
+                dev.open_path(path)
+                opened = True
+                nb = dev.set_nonblocking(True)
+            except (OSError, IOError, ValueError):
+                return None, None
+            if type(nb) is int and nb < 0:
+                self._diag.append(f"    passive set_nonblocking failed: {nb}")
+                return None, None
+            start = _monotonic_now()
+            deadline = start + seconds
+            max_reads = max(1, int(seconds / 0.02) + 16)
+            for _ in range(max_reads):
+                now = _monotonic_now()
+                if now < start or now >= deadline:
+                    break
                 try:
                     data = dev.read(64)
                 except (OSError, ValueError):
@@ -493,10 +514,11 @@ class WLmouseProvider(Provider):
                         return batt, chg
                 time.sleep(0.02)
         finally:
-            try:
-                dev.close()
-            except (OSError, ValueError):
-                pass
+            if opened:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    pass
         return None, None
 
     def _read_group(self, ifaces: List[dict]) -> Tuple[Optional[int], Optional[bool]]:
@@ -516,7 +538,14 @@ class WLmouseProvider(Provider):
             else:
                 self._diag.append("  WLmouse 4K FF1C:0092 report 04/64 unproven; not opened")
             return None, None
-        vendor = [d for d in ifaces if d.get("usage_page") == 0xFFFF]
+        vendor = [
+            d for d in ifaces
+            if isinstance(d, dict)
+            and d.get("usage_page") == 0xFFFF
+            and d.get("feature_report_length") in (None, 64, 65)
+            and isinstance(d.get("path"), (bytes, str))
+            and bool(d.get("path"))
+        ]
         vendor.sort(key=lambda d: 0 if d.get("usage") == 0 else 1)
         for d in vendor:
             self._diag.append(f"  iface={d.get('interface_number')} usage="
@@ -527,7 +556,14 @@ class WLmouseProvider(Provider):
                 return batt, chg
         # fallback: listen for the heartbeat, but only on vendor interfaces and
         # for ~2 s in total (listening on all 7 interfaces took 2 s each)
-        listen = [d for d in ifaces if d.get("usage_page", 0) >= 0xFF00][:2]
+        listen = [
+            d for d in ifaces
+            if isinstance(d, dict)
+            and type(d.get("usage_page")) is int
+            and d["usage_page"] >= 0xFF00
+            and isinstance(d.get("path"), (bytes, str))
+            and bool(d.get("path"))
+        ][:2]
         for d in listen:
             batt, chg = self._read_passive(d["path"], 2.0 / max(1, len(listen)))
             if batt is not None:
@@ -557,7 +593,14 @@ class WLmouseProvider(Provider):
 
         groups: Dict[int, List[dict]] = {}
         for d in infos:
-            groups.setdefault(d["product_id"], []).append(d)
+            if not isinstance(d, dict):
+                continue
+            pid_val = d.get("product_id")
+            if type(pid_val) is not int:
+                continue
+            groups.setdefault(pid_val, []).append(d)
+        if not groups:
+            return []
 
         key = "wlmouse"
         readings = []           # (batt, charging, pid)
@@ -568,8 +611,9 @@ class WLmouseProvider(Provider):
         # the first tries run, every poll walks; once nothing is shown, only every
         # BACKOFF_EVERY-th does - and a change in the receiver's device set (the
         # charging cable appearing) walks at once.
+        now = _monotonic_now()
         last_v = self._last.get(key)
-        fresh = last_v is not None and time.time() - last_v[2] < ASLEEP_KEEP
+        fresh = last_v is not None and 0 <= now - last_v[2] < ASLEEP_KEEP
         sig = tuple(sorted((pid, len(ifaces)) for pid, ifaces in groups.items()))
         if not fresh:
             if self._silent < BACKOFF_FIRST:
@@ -607,7 +651,6 @@ class WLmouseProvider(Provider):
             readings.sort(key=lambda r: (not r[1],))
             batt, chg, pid = readings[0]
             self._diag.append(f"  -> using pid={pid:04x}: {batt}%{' (charging)' if chg else ''}")
-            self._last[key] = (batt, chg, time.time())
             self._silent = 0
             self._silent_sig = None
             self._skip = 0
@@ -616,6 +659,7 @@ class WLmouseProvider(Provider):
             extra = {}
             if not self._charging_known.get(pid, True):
                 extra = {"kind": "mouse", "charging_known": False, "verification_level": "C"}
+            self._last[key] = (batt, chg, _monotonic_now(), extra)
             return [DeviceStatus(key, name, batt, chg, True, "wlmouse", dpi=dpi, dpi_target=dpi_target, **extra)]
 
         # The receiver is silent. It cannot tell a switched-off mouse from one that
@@ -625,8 +669,10 @@ class WLmouseProvider(Provider):
         self._silent += 1
         self._silent_sig = sig
         last = self._last.get(key)
-        if last and time.time() - last[2] < ASLEEP_KEEP:
-            return [DeviceStatus(key, name, last[0], last[1], False, "wlmouse")]
+        now_after = _monotonic_now()
+        if last and 0 <= now_after - last[2] < ASLEEP_KEEP:
+            cached_extra = last[3] if len(last) > 3 and isinstance(last[3], dict) else {}
+            return [DeviceStatus(key, name, last[0], last[1], False, "wlmouse", **cached_extra)]
         return []
 
     def diagnostics(self) -> List[str]:

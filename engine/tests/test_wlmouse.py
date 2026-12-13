@@ -218,6 +218,144 @@ class PollTest(ProviderTest):
         self.assertEqual([(r.level, r.charging, r.online) for r in res], [(91, True, True)])
         self.assertEqual(cable.sends, 1)
 
+    def test_feature_short_write_or_error_aborts_without_polling_stale_buffer(self):
+        gets = []
+
+        class BadSendDev:
+            def open_path(self, path):
+                pass
+
+            def send_feature_report(self, data):
+                return -1
+
+            def get_feature_report(self, report_id, length):
+                gets.append((report_id, length))
+                return feature_reply(88, 0)
+
+            def close(self):
+                pass
+
+        W.hid.device = BadSendDev
+        self.assertEqual(self.provider._read_feature(b"wl-short"), (None, None))
+        self.assertEqual(gets, [])
+
+    def test_passive_closes_handle_when_set_nonblocking_fails_and_rejects_negative(self):
+        closed = []
+        reads = []
+
+        class FailingNbDev:
+            def open_path(self, path):
+                pass
+
+            def set_nonblocking(self, on):
+                raise OSError("nb failed")
+
+            def close(self):
+                closed.append("exc")
+
+        W.hid.device = FailingNbDev
+        self.assertEqual(self.provider._read_passive(b"wl-nb-exc", 0.5), (None, None))
+        self.assertEqual(closed, ["exc"])
+
+        class NegNbDev:
+            def open_path(self, path):
+                pass
+
+            def set_nonblocking(self, on):
+                return -1
+
+            def read(self, n):
+                reads.append(n)
+                return []
+
+            def close(self):
+                closed.append("neg")
+
+        W.hid.device = NegNbDev
+        self.assertEqual(self.provider._read_passive(b"wl-nb-neg", 0.5), (None, None))
+        self.assertEqual(reads, [])
+        self.assertEqual(closed, ["exc", "neg"])
+
+    def test_passive_breaks_on_clock_rollback_and_poll_skips_malformed_entries(self):
+        ticks = iter([1000.0, 999.0])
+        W.time = types.SimpleNamespace(monotonic=lambda: next(ticks, 999.0), sleep=lambda s: None)
+
+        class SilentDev:
+            def open_path(self, path):
+                pass
+
+            def set_nonblocking(self, on):
+                return 0
+
+            def read(self, n):
+                return []
+
+            def close(self):
+                pass
+
+        W.hid.device = SilentDev
+        self.assertEqual(self.provider._read_passive(b"wl-rb", 2.0), (None, None))
+
+        bad_entries = [
+            None,
+            {"usage_page": 0xFFFF},
+            {"product_id": RECEIVER_PID, "usage_page": 0xFFFF, "feature_report_length": 16, "path": b"wrong-len"},
+            {"product_id": RECEIVER_PID, "usage_page": 0xFFFF},
+        ]
+        self.assertEqual(self.poll(bad_entries, {}), [])
+
+    def test_w4k_cached_asleep_status_preserves_charging_known_false(self):
+        w4k_entry = {
+            "vendor_id": 0x36A7,
+            "product_id": 0xA888,
+            "usage_page": W.W4K_USAGE_PAGE,
+            "usage": W.W4K_USAGE,
+            "path": b"w4k-path",
+            "input_report_length": 64,
+            "output_report_length": 64,
+            "input_report_proof": "caps",
+            "output_report_proof": "caps",
+            "input_report_sizes": {"4": 64},
+            "output_report_sizes": {"4": 64},
+            "product_string": "WLmouse Beast X 4K",
+        }
+        replies = [bytes([0x04, 0, 0, 0x1A, 0, 0, 0, 0, 67] + [0] * 55)]
+
+        class W4kDev:
+            def __init__(self):
+                self.wrote = False
+
+            def open_path(self, path):
+                pass
+
+            def set_nonblocking(self, on):
+                return 0
+
+            def write(self, data):
+                self.wrote = True
+                return len(data)
+
+            def read(self, n):
+                if not self.wrote:
+                    return b""
+                return replies.pop(0) if replies else b""
+
+            def close(self):
+                pass
+
+        W.hid.device = W4kDev
+        W.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: [w4k_entry])
+        online = self.provider.poll()
+        self.assertEqual(len(online), 1)
+        self.assertFalse(online[0].charging_known)
+        self.assertEqual(online[0].verification_level, "C")
+        self.clock.now += 60
+        asleep = self.provider.poll()
+        self.assertEqual(len(asleep), 1)
+        self.assertFalse(asleep[0].online)
+        self.assertFalse(asleep[0].charging_known)
+        self.assertEqual(asleep[0].verification_level, "C")
+
 
 if __name__ == "__main__":
     unittest.main()
