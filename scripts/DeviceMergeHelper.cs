@@ -27,11 +27,32 @@ namespace AtkBatteryTray {
         internal const int MaxMergedPairs = 64;
         internal const int MaxDismissedPrompts = 128;
 
+        static bool IsBidiOrSeparator(char c) {
+            return c == '\u061C' || c == '\u200E' || c == '\u200F' || c == '\u2028' || c == '\u2029'
+                || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069');
+        }
+
+        static bool IsValidMergeEndpointKey(string normalizedKey) {
+            return !String.IsNullOrEmpty(normalizedKey) && normalizedKey != "empty" && normalizedKey != "native:audio";
+        }
+
         static string CleanDisplayName(string value) {
             if (String.IsNullOrWhiteSpace(value)) return null;
             var sb = new System.Text.StringBuilder(Math.Min(128, value.Length));
             for (int i = 0; i < value.Length && sb.Length < 128; i++) {
-                if (!Char.IsControl(value[i])) sb.Append(value[i]);
+                char c = value[i];
+                if (Char.IsControl(c) || IsBidiOrSeparator(c)) continue;
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < value.Length && Char.IsLowSurrogate(value[i + 1])) {
+                        if (sb.Length + 2 > 128) break;
+                        sb.Append(c);
+                        sb.Append(value[i + 1]);
+                        i++;
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(c)) continue;
+                sb.Append(c);
             }
             string cleaned = sb.ToString().Trim();
             return cleaned.Length == 0 ? null : cleaned;
@@ -41,16 +62,19 @@ namespace AtkBatteryTray {
             isPrimary = false;
             if (pref == null || pref.ManualMergedPairs == null || String.IsNullOrWhiteSpace(deviceId)) return null;
             string norm = AudioBindings.NormalizeDevicePreferenceKey(deviceId);
-            if (norm == null) return null;
+            if (!IsValidMergeEndpointKey(norm)) return null;
             for (int i = 0; i < pref.ManualMergedPairs.Count; i++) {
                 var p = pref.ManualMergedPairs[i];
-                if (p == null || String.IsNullOrEmpty(p.PrimaryId) || String.IsNullOrEmpty(p.SecondaryId)
-                    || String.Equals(p.PrimaryId, p.SecondaryId, StringComparison.Ordinal)) continue;
-                if (String.Equals(p.PrimaryId, norm, StringComparison.Ordinal)) {
+                if (p == null) continue;
+                string pp = AudioBindings.NormalizeDevicePreferenceKey(p.PrimaryId);
+                string ps = AudioBindings.NormalizeDevicePreferenceKey(p.SecondaryId);
+                if (!IsValidMergeEndpointKey(pp) || !IsValidMergeEndpointKey(ps)
+                    || String.Equals(pp, ps, StringComparison.Ordinal)) continue;
+                if (String.Equals(pp, norm, StringComparison.Ordinal)) {
                     isPrimary = true;
                     return p;
                 }
-                if (String.Equals(p.SecondaryId, norm, StringComparison.Ordinal)) {
+                if (String.Equals(ps, norm, StringComparison.Ordinal)) {
                     isPrimary = false;
                     return p;
                 }
@@ -63,26 +87,29 @@ namespace AtkBatteryTray {
             if (norm == null) return deviceId;
             bool isPrimary;
             var pair = FindPairFor(pref, norm, out isPrimary);
-            return pair != null ? pair.PrimaryId : norm;
+            if (pair == null) return norm;
+            return AudioBindings.NormalizeDevicePreferenceKey(pair.PrimaryId) ?? norm;
         }
 
         internal static string PartnerId(AudioBindings pref, string deviceId) {
             bool isPrimary;
             var pair = FindPairFor(pref, deviceId, out isPrimary);
             if (pair == null) return null;
-            return isPrimary ? pair.SecondaryId : pair.PrimaryId;
+            return AudioBindings.NormalizeDevicePreferenceKey(isPrimary ? pair.SecondaryId : pair.PrimaryId);
         }
 
         internal static bool MergeDevices(AudioBindings pref, string primaryId, string secondaryId, string primaryName, string secondaryName) {
             if (pref == null) return false;
             string pid = AudioBindings.NormalizeDevicePreferenceKey(primaryId);
             string sid = AudioBindings.NormalizeDevicePreferenceKey(secondaryId);
-            if (String.IsNullOrEmpty(pid) || String.IsNullOrEmpty(sid) || pid == sid) return false;
-            if (pid == "empty" || sid == "empty" || pid == "native:audio" || sid == "native:audio") return false;
+            if (!IsValidMergeEndpointKey(pid) || !IsValidMergeEndpointKey(sid) || pid == sid) return false;
             if (pref.ManualMergedPairs == null) pref.ManualMergedPairs = new List<DeviceMergePair>();
             // Remove any prior membership involving either endpoint so each device belongs to at most one pair.
             pref.ManualMergedPairs.RemoveAll(delegate(DeviceMergePair p) {
-                return p == null || p.PrimaryId == pid || p.SecondaryId == pid || p.PrimaryId == sid || p.SecondaryId == sid;
+                if (p == null) return true;
+                string pp = AudioBindings.NormalizeDevicePreferenceKey(p.PrimaryId);
+                string ps = AudioBindings.NormalizeDevicePreferenceKey(p.SecondaryId);
+                return pp == pid || ps == pid || pp == sid || ps == sid;
             });
             if (pref.ManualMergedPairs.Count >= MaxMergedPairs) return false;
             pref.ManualMergedPairs.Add(new DeviceMergePair {
@@ -98,16 +125,24 @@ namespace AtkBatteryTray {
             if (pref == null || pref.ManualMergedPairs == null) return false;
             string norm = AudioBindings.NormalizeDevicePreferenceKey(deviceId);
             if (String.IsNullOrEmpty(norm)) return false;
-            int removed = pref.ManualMergedPairs.RemoveAll(delegate(DeviceMergePair p) {
-                return p == null || p.PrimaryId == norm || p.SecondaryId == norm;
+            bool matched = false;
+            pref.ManualMergedPairs.RemoveAll(delegate(DeviceMergePair p) {
+                if (p == null) return true;
+                string pp = AudioBindings.NormalizeDevicePreferenceKey(p.PrimaryId);
+                string ps = AudioBindings.NormalizeDevicePreferenceKey(p.SecondaryId);
+                if (pp == norm || ps == norm) {
+                    matched = true;
+                    return true;
+                }
+                return false;
             });
-            return removed > 0;
+            return matched;
         }
 
         internal static void DismissPrompt(AudioBindings pref, string promptKey) {
             if (pref == null || String.IsNullOrWhiteSpace(promptKey)) return;
             for (int i = 0; i < promptKey.Length; i++) {
-                if (Char.IsControl(promptKey[i])) return;
+                if (Char.IsControl(promptKey[i]) || IsBidiOrSeparator(promptKey[i])) return;
             }
             string key = promptKey.Trim();
             if (key.Length == 0 || key.Length > 256) return;
@@ -177,12 +212,14 @@ namespace AtkBatteryTray {
             for (int i = 0; i < cards.Count; i++) {
                 var a = cards[i];
                 if (!IsEligibleDuplicateCard(a, pref)) continue;
+                string normA = AudioBindings.NormalizeDevicePreferenceKey(a.Id);
                 string stemA = WirelessLayout.NormalizeTwinStem(a.Name);
                 if (stemA.Length < 3) continue;
                 for (int j = i + 1; j < cards.Count; j++) {
                     var b = cards[j];
                     if (!IsEligibleDuplicateCard(b, pref)) continue;
-                    if (String.Equals(a.Id, b.Id, StringComparison.Ordinal)) continue;
+                    string normB = AudioBindings.NormalizeDevicePreferenceKey(b.Id);
+                    if (String.Equals(normA, normB, StringComparison.Ordinal)) continue;
                     if (!String.Equals(a.Kind ?? "device", b.Kind ?? "device", StringComparison.OrdinalIgnoreCase)) continue;
                     if (WirelessLayout.NormalizeTwinStem(b.Name) != stemA) continue;
                     string promptKey = (a.Kind ?? "device").ToLowerInvariant() + ":" + stemA;
@@ -193,9 +230,9 @@ namespace AtkBatteryTray {
                     var sec = swap ? a : b;
                     return new DuplicateOnlineMergeSuggestion {
                         PromptKey = promptKey,
-                        PrimaryId = pri.Id,
+                        PrimaryId = swap ? normB : normA,
                         PrimaryName = pri.Name,
-                        SecondaryId = sec.Id,
+                        SecondaryId = swap ? normA : normB,
                         SecondaryName = sec.Name,
                         Kind = pri.Kind ?? "device"
                     };
@@ -205,10 +242,12 @@ namespace AtkBatteryTray {
         }
 
         static bool IsEligibleDuplicateCard(WirelessCard card, AudioBindings pref) {
-            if (card == null || card.AudioOnly || card.Hidden || card.Id == "empty") return false;
+            if (card == null || card.AudioOnly || card.Hidden) return false;
+            string normId = AudioBindings.NormalizeDevicePreferenceKey(card.Id);
+            if (!IsValidMergeEndpointKey(normId)) return false;
             if (card.Battery == null || !card.Battery.Fresh) return false;
             bool unused;
-            if (FindPairFor(pref, card.Id, out unused) != null) return false;
+            if (FindPairFor(pref, normId, out unused) != null) return false;
             return true;
         }
     }

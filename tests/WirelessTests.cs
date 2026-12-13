@@ -324,6 +324,37 @@ static class WirelessTests {
         var sameCardA=new WirelessCard {Id="same-id",Name="GPW 2.4G",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=70}};
         var sameCardB=new WirelessCard {Id="same-id",Name="GPW BT",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=70,SystemProvided=true}};
         Check(DeviceMergeHelper.FindDuplicateOnlinePair(new[]{sameCardA,sameCardB},new AudioBindings())==null,"FindDuplicateOnlinePair never suggests merging a device ID with itself");
+
+        // Surrogate-pair-safe 128-char truncation & Bidi stripping in stored names and DismissPrompt.
+        var bidiPref=new AudioBindings();
+        string nearLimit=new string('A',127)+"\uD83D\uDE00";
+        Check(DeviceMergeHelper.MergeDevices(bidiPref,"dev-surr-1","dev-surr-2",nearLimit,"Mouse\u202ESpoof\u2066Name\u200F"),"MergeDevices accepts names needing surrogate/Bidi sanitization");
+        var surrPair=DeviceMergeHelper.FindPairFor(bidiPref,"dev-surr-1",out isPrimary);
+        Check(surrPair!=null&&surrPair.PrimaryName.Length==127&&!Char.IsSurrogate(surrPair.PrimaryName[126]),"CleanDisplayName stops before splitting a UTF-16 surrogate pair at index 127");
+        Check(surrPair.SecondaryName=="MouseSpoofName","CleanDisplayName strips Unicode Bidi format characters");
+        DeviceMergeHelper.DismissPrompt(bidiPref,"mouse:spoof\u202Ekey");
+        Check(bidiPref.DismissedMergePromptKeys.Count==0,"DismissPrompt rejects prompt keys containing Unicode Bidi characters");
+
+        // Persisted unnormalized pair keys (legacy "mouse" / padded IDs) still resolve, canonicalize, re-merge, and unmerge cleanly.
+        var selfLegacyPref=new AudioBindings();
+        selfLegacyPref.ManualMergedPairs.Add(new DeviceMergePair {PrimaryId="mouse",SecondaryId="native:mouse"});
+        Check(DeviceMergeHelper.FindPairFor(selfLegacyPref,"native:mouse",out isPrimary)==null,"FindPairFor skips normalized self-loop pair (mouse == native:mouse)");
+
+        var legacyPref=new AudioBindings();
+        legacyPref.ManualMergedPairs.Add(null);
+        legacyPref.ManualMergedPairs.Add(new DeviceMergePair {PrimaryId="mouse",SecondaryId=" dev-bt "});
+        legacyPref.ManualMergedPairs.Add(new DeviceMergePair {PrimaryId="other-1",SecondaryId="other-2"});
+        Check(!DeviceMergeHelper.UnmergeDevice(legacyPref,"unrelated-id"),"UnmergeDevice returns false when only stray null entries are compacted");
+        Check(DeviceMergeHelper.FindPairFor(legacyPref,"native:mouse",out isPrimary)!=null&&isPrimary,"FindPairFor matches persisted unnormalized PrimaryId");
+        Check(DeviceMergeHelper.CanonicalId(legacyPref,"dev-bt")=="native:mouse"&&DeviceMergeHelper.PartnerId(legacyPref,"native:mouse")=="dev-bt","CanonicalId and PartnerId return normalized endpoint IDs");
+        Check(DeviceMergeHelper.UnmergeDevice(legacyPref,"native:mouse")&&legacyPref.ManualMergedPairs.Count==1&&legacyPref.ManualMergedPairs[0].PrimaryId=="other-1","UnmergeDevice removes persisted unnormalized pair while preserving unrelated pairs");
+
+        // Duplicate detection skips invalid/empty/native:audio IDs and normalized self-duplicates ("mouse" vs "native:mouse").
+        var dupNormA=new WirelessCard {Id="mouse",Name="GPW 2.4G",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=75}};
+        var dupNormB=new WirelessCard {Id="native:mouse",Name="GPW BT",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=75,SystemProvided=true}};
+        var dupAudio=new WirelessCard {Id="native:audio",Name="GPW Audio",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=75}};
+        var dupBlank=new WirelessCard {Id="   ",Name="GPW Blank",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=75}};
+        Check(DeviceMergeHelper.FindDuplicateOnlinePair(new[]{dupNormA,dupNormB,dupAudio,dupBlank},new AudioBindings())==null,"FindDuplicateOnlinePair rejects invalid, native:audio, and normalized-duplicate IDs");
     }
     static void WirelessLayoutGuards() {
         Check(WirelessLayout.Build(null,0,500).All.Count==0,"Build(null) returns empty layout safely");
