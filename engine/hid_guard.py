@@ -629,11 +629,16 @@ CONTROL_OUTPUT = ProviderWriteCapability(WriteTier.TIER_2_EXPLICIT_USER_CONTROL,
 CONTROL_FEATURE = ProviderWriteCapability(WriteTier.TIER_2_EXPLICIT_USER_CONTROL, False, True, True)
 CONTROL_BOTH = ProviderWriteCapability(WriteTier.TIER_2_EXPLICIT_USER_CONTROL, True, True, True)
 
+def _unbound_driver(frame: bytes) -> str:
+    return "driver transaction not bound"
+
+
 # Membership grants only these channels. The tier is the highest permitted lane.
 PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "acer_okr239": replace(QUERY_OUTPUT,
         write_validator=_acer_okr239_write_validator,
         feature_validator=_ACER_OKR239_FORBID_FEATURE),
+    "driver_queries": replace(QUERY_BOTH, write_validator=_unbound_driver, feature_validator=_unbound_driver),
     "ajazz_aj179_nlp": QUERY_OUTPUT,
     "ajazz_ak980": QUERY_OUTPUT,
     "akko_yzw": replace(QUERY_FEATURE,
@@ -920,6 +925,29 @@ class GuardedHidDevice:
             if not norm or norm not in self._policy.allowed_paths:
                 self._block("open_path outside scoped physical receiver inventory")
         return self._inner.open_path(path)
+
+    def bind_driver_queries(self, info):
+        """Only the ordered, fixed battery frames for this proven collection."""
+        from providers import driver_queries as driver
+        pol = self._policy
+        path = _normalize_path(info.get("path"))
+        if (pol.provider != "driver_queries" or pol.explicit_user_control
+                or pol.write_validator is not _unbound_driver or not path
+                or not (pol.allow_any_path or path in pol.allowed_paths)
+                or not driver.reports_proven(info) or not driver.valid_parent(info)):
+            self._block("invalid or repeated driver binding")
+        protocol = driver.IDENTITIES[driver.identity(info)][2]
+        pending = deque(driver.QUERIES[protocol])
+
+        def validate(frame):
+            if not pending or pending[0] != frame:
+                return "unexpected driver query or sequence"
+            pending.popleft()
+            return None
+
+        self._policy = replace(pol, allowed_paths=frozenset((path,)), allow_any_path=False,
+                               allow_feature=protocol == "g87", allow_write=protocol != "g87",
+                               write_validator=validate, feature_validator=validate)
 
     def bind_family_queries(self, path, family, reads, output_length, read_dpi):
         """Narrow a single unbound poll handle, even inside a shared guard scope."""

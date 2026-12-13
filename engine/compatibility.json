@@ -1532,6 +1532,19 @@
       "source": "engine/providers/leadjoy_zhiwan.py",
       "matchScope": "仅限 4131:830A（\\\"Hid Gamepade\\\" / mfr=\\\"LiteEMF\\\"，MI_03，FF80:0001），严格证明无编号 Input/Output Report 0x00=65B 与原生 pnp:usb 父设备及 mi_03 路径（排除 MI_00..MI_02 与 R20 待机 4131:8008）；先 drain 旧帧再发送单条只读 zhiwan_usb 0x0E 帧（00 A5 08 CC 81 A1 63 0E 0C + 56*00），校验 A5 <len> CC + sum8 + MessagePack（c=0x0E, e=0, sb/mb 0..100, cs bool/0..1），#2765 实机描述符及 wirebatt MIT 实机抓包交叉核实，保持 C 级待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-13-night-sweep-unadapted-device-sweep"
+    },
+    {
+      "provider": "driver_queries",
+      "name": "厂商协议定向读取（15 组，含有线 G87 与怒喵充电盒）",
+      "kinds": [
+        "mouse",
+        "keyboard",
+        "headset"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/driver_queries.py",
+      "matchScope": "CHERRY 046A:00EC/01E8、狼蛛 F98Pro V3（05AC:024F 限产品串）/ V5Pro 0738:A0AF、钛度 0D8C:035B、怒喵 0E8D:0101（仅充电盒）、MicLink 248A:60AB、Hi87 Pro / X98 Pro 258A:02D7、雷魔人 2B0D:0168、VGN 391D:1A2E/1A37/2A06、Scyrox 395A:0004、迈从 41E4:2201、黑爵 997C:7003；须实机证明指定集合、报告编号和长度，缺证不发送",
+      "reference": "engine/upstream-protocols.md#2026-12-14-static-driver-queries"
     }
   ],
   "observedUnsupported": [

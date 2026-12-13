@@ -122,6 +122,7 @@ TABLES = {
     "akko_yzw": ("PIDS",),
     "ikbc_1a81": ("PIDS",),
     "leadjoy_zhiwan": ("PIDS",),
+    "driver_queries": ("IDENTITIES",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2"}
 # Receiver IDs shared by unrelated device models.
@@ -270,6 +271,11 @@ def build_index(root=None, *, engine_root=None):
                     table = "PIDS"  # Older snapshots only define LAMZU_VID + PIDS.
                 if module == "bigbigwon" and table == "IDENTITIES" and table not in source.values:
                     table = "PIDS"  # Older snapshots only define VID + PIDS.
+                if module == "driver_queries":
+                    for key, value in source.table(table):
+                        name, kind, _protocol = source.literal(value)
+                        add(module, *source.literal(key), name, kind)
+                    continue
                 # Each table has an explicit VID relation, not a cross product.
                 if module in ("astro", "lamzu", "mchose_headset", "mchose_by_keyboard", "vgn_beiying", "vgn_v4_keyboard", "betop", "hyperx_stinger_core", "hyperx_cloud_flight", "aula_sc360se", "logitech_f2", "edifier_audio", "atk_axe_gamepad", "misiom_scorpio", "bigbigwon"):
                     for key, value in source.table(table):

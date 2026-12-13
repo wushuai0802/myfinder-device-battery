@@ -52,7 +52,7 @@ BRAND_PROVIDERS = frozenset((
     "asus", "asus_omni", "asus_azoth", "asus_headset", "gwolves", "lofree", "astro", "corsair", "lamzu", "am_infinity",
     "steelseries_elite", "logitech_centurion", "hyperx_cloud3s", "nzxt", "xiaomi_mouse", "lunafury",
     "atk_mercury", "vgn_zhou", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink",
-    "machenike_iton", "vgn_siren_v2", "sony_inzone_mouse", "akko_yzw", "ikbc_1a81", "leadjoy_zhiwan",
+    "machenike_iton", "vgn_siren_v2", "sony_inzone_mouse", "akko_yzw", "ikbc_1a81", "leadjoy_zhiwan", "driver_queries",
 ))
 
 

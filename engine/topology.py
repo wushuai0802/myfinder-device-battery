@@ -2062,6 +2062,18 @@ def discover(paths, excluded=(), *, full=False):
                 _descriptor_fallback(info, caps, ("input", "output"))
                 caps_complete = (info.get("input_report_sizes") == {"0": 65}
                                  and info.get("output_report_sizes") == {"0": 65})
+            if caps_complete:
+                from providers import driver_queries
+                if driver_queries.matches_collection(info):
+                    from battery_hid import battery_caps, byte_report_sizes
+                    dirs = driver_queries.directions(info)
+                    if "feature" in dirs:
+                        info.update(feature_report_length=caps.feature,
+                                    feature_report_sizes=byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True))
+                    else:
+                        info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, dirs)
+                    caps_complete = driver_queries.reports_proven(info)
             if caps_complete and info.get("input_report_sizes") is None:
                 # Architecture v2: a declarative family asks for per-report
                 # proof only on its own identities and vendor-page collections.

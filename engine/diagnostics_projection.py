@@ -108,6 +108,7 @@ ZHUAUDIO_DIAGNOSTICS = frozenset({
 # Providers whose safe diagnosticSummary may be projected onto outgoing
 # ReaderHealth.errorCode when no real errorCode is set.
 PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
+    "driver_queries",
     "families",
     "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard",
     "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "vgn_kc2", "vgn_v4_keyboard", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "am_infinity_97", "mchose",
@@ -122,6 +123,7 @@ PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
 })
 
 FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
+    "driver_queries",
     "rapoo", "rapoo_mt560", "rapoo_vt9", "rainyrt", "inphic", "eweadn_s9pro", "ajazz_ak980", "aula_f87v2c",
     "moondrop", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se",
     "asus_azoth", "cherry_mw5500", "lunafury", "vgn_ry_ms", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
