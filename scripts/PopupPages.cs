@@ -94,7 +94,7 @@ namespace AtkBatteryTray {
                 string mouseTitle=owner.EffectiveNativeMouseName(pref);
                 rows.Add(new PopupControl {Id=2,Rect=VisualDesign.MouseNameRect,Text=mouseTitle});
                 if(!VisualDesign.RingLayout)rows.Add(new PopupControl {Id=4,Rect=VisualDesign.MouseMeterRect,Text=UiState.Mouse(owner.Current,owner.LastGood,DateTime.UtcNow).Tooltip+"，点击刷新"});
-                if(pref.DpiControlEnabled&&owner.Dpi!=null&&owner.Dpi.Stages!=null)for(int i=0;i<owner.Dpi.Stages.Count;i++) {
+                if(pref!=null&&pref.DpiControlEnabled&&owner.Dpi!=null&&owner.Dpi.Stages!=null)for(int i=0;i<owner.Dpi.Stages.Count;i++) {
                     var stage=owner.Dpi.Stages[i];if(stage==null)continue;
                     var hit=VisualDesign.StageRect(i,owner.Dpi.Stages.Count);
                     rows.Add(new PopupControl {Id=10+i,Rect=hit,Text=stage.XDpi+" DPI"});
@@ -102,7 +102,7 @@ namespace AtkBatteryTray {
                 if(secondCard) {
                     if(audioCard!=null)rows.Add(new PopupControl {Id=200,Rect=VisualDesign.AudioHeaderHitRect(VisualDesign.MouseCardHeight(owner.Dpi)+VisualDesign.DeviceGap),Text=Localization.T("popup.more.audio","音源与麦克风"),Value=audioCard.Subtitle,DeviceKey="native:audio"});
                     else {
-                        rows.Add(new PopupControl {Id=3,Rect=VisualDesign.HeadsetNameRectFor(owner.Dpi),Text=pref.HeadsetAlias});
+                        rows.Add(new PopupControl {Id=3,Rect=VisualDesign.HeadsetNameRectFor(owner.Dpi),Text=pref!=null?pref.HeadsetAlias:null});
                         if(!VisualDesign.RingLayout)rows.Add(new PopupControl {Id=5,Rect=VisualDesign.HeadsetMeterRectFor(owner.Dpi),Text=UiState.Headset(owner.Headset,DateTime.UtcNow).Tooltip+"，点击刷新"});
                     }
                     rows.Add(new PopupControl {Id=100,Rect=VisualDesign.SpeakerOutputRectFor(owner.Dpi),Text="输出到："+(audio==null?"未连接":audio.SpeakerName),Enabled=audio!=null&&audio.SpeakerAvailable});
@@ -113,7 +113,7 @@ namespace AtkBatteryTray {
                 var feedback=owner.GetFeedback();
                 rows.Insert(0,new PopupControl {Id=0,Rect=VisualDesign.RefreshRectFor(secondCard,owner.Dpi),Text=feedback.DpiFailure??feedback.AudioFailure??Localization.T("popup.refresh_all","立即同步全部设备")});
                 rows.Insert(1,new PopupControl {Id=1,Rect=VisualDesign.MoreRectFor(secondCard,owner.Dpi),Text=Localization.T("popup.more_options","更多选项")});
-                if(!pref.HideMainPanelVolume)AddMainVolume(rows,owner,nav,VisualDesign.SystemVolumeRectFor(secondCard,owner.Dpi),pref.VolumeCollapsed);
+                if(pref==null||!pref.HideMainPanelVolume)AddMainVolume(rows,owner,nav,VisualDesign.SystemVolumeRectFor(secondCard,owner.Dpi),pref!=null&&pref.VolumeCollapsed);
                 return WithIdentity(rows,nav,owner);
             }
             if(nav.Page==PopupPage.More) {
@@ -154,7 +154,7 @@ namespace AtkBatteryTray {
                     }
                 }
                 rows.Add(Row(203,Localization.T("popup.audio.change_bindings","在控制中心更换按钮绑定"),null,"settings"));
-                bool audioCardHidden=pref.HiddenDeviceIds.Contains("native:audio");
+                bool audioCardHidden=pref!=null&&pref.HiddenDeviceIds!=null&&pref.HiddenDeviceIds.Contains("native:audio");
                 if(nav.AudioDeviceKey==null&&(audioCardHidden||(!VisualDesign.ShouldShowHeadset(owner.Headset)&&UiState.AudioCard(owner.Audio,pref,owner.Headset,owner.WirelessDevices)!=null))){
                     var showAudioCard=Toggle(252,Localization.T("popup.audio.show_card","在主界面显示耳机卡片"),!audioCardHidden);
                     showAudioCard.DeviceKey="native:audio";
@@ -388,13 +388,14 @@ namespace AtkBatteryTray {
                     rows.Add(new PopupControl {Id=1000,Text=layout.AllHidden?Localization.T("popup.empty.restore","打开控制中心恢复设备"):Localization.T("popup.empty.compat","在控制中心查看兼容表"),Detail=card.Subtitle,Rect=new RectangleF(0,card.Top,VisualDesign.PanelWidth,card.Height),DeviceKey=card.Id,ActionKey=layout.AllHidden?"devices":"device-missing",Enabled=!owner.GenericScanning});
                 }else if(card.NativeMouse) {
                     var name=VisualDesign.MouseNameRect;name.Y+=card.Top;var meter=VisualDesign.MouseMeterRect;meter.Y+=card.Top;
-                    rows.Add(new PopupControl {Id=2,Text=card.Name,Rect=name,DeviceKey=card.Id});if(!VisualDesign.RingLayout)rows.Add(new PopupControl {Id=4,Text=card.Battery.Tooltip+"，点击刷新",Rect=meter,DeviceKey=card.Id});
-                    if(DeviceSettings.Current.DpiControlEnabled&&owner.Dpi!=null&&owner.Dpi.Stages!=null)for(int i=0;i<owner.Dpi.Stages.Count;i++){var stage=owner.Dpi.Stages[i];if(stage==null)continue;var hit=VisualDesign.StageRect(i,owner.Dpi.Stages.Count);hit.Y+=card.Top;rows.Add(new PopupControl {Id=10+i,Text=stage.XDpi+" DPI",Rect=hit,DeviceKey=card.Id});}
+                    var prefCur=DeviceSettings.Current;
+                    rows.Add(new PopupControl {Id=2,Text=card.Name,Rect=name,DeviceKey=card.Id});if(!VisualDesign.RingLayout)rows.Add(new PopupControl {Id=4,Text=(card.Battery!=null?card.Battery.Tooltip:"未知")+"，点击刷新",Rect=meter,DeviceKey=card.Id});
+                    if(prefCur!=null&&prefCur.DpiControlEnabled&&owner.Dpi!=null&&owner.Dpi.Stages!=null)for(int i=0;i<owner.Dpi.Stages.Count;i++){var stage=owner.Dpi.Stages[i];if(stage==null)continue;var hit=VisualDesign.StageRect(i,owner.Dpi.Stages.Count);hit.Y+=card.Top;rows.Add(new PopupControl {Id=10+i,Text=stage.XDpi+" DPI",Rect=hit,DeviceKey=card.Id});}
                 }else if(card.NativeHeadset||card.AudioOnly) {
                     float delta=card.Top-VisualDesign.MouseCardHeight(owner.Dpi)-VisualDesign.DeviceGap;
                     var name=VisualDesign.HeadsetNameRectFor(owner.Dpi);name.Y+=delta;var meter=VisualDesign.HeadsetMeterRectFor(owner.Dpi);meter.Y+=delta;
                     if(card.AudioOnly)rows.Add(new PopupControl {Id=200,Text=Localization.T("popup.more.audio","音源与麦克风"),Value=card.Subtitle,Rect=VisualDesign.AudioHeaderHitRect(card.Top),DeviceKey=card.Id});
-                    else {rows.Add(new PopupControl {Id=3,Text=card.Name,Rect=name,DeviceKey=card.Id});if(!VisualDesign.RingLayout)rows.Add(new PopupControl {Id=5,Text=card.Battery.Tooltip+"，点击刷新",Rect=meter,DeviceKey=card.Id});}
+                    else {rows.Add(new PopupControl {Id=3,Text=card.Name,Rect=name,DeviceKey=card.Id});if(!VisualDesign.RingLayout)rows.Add(new PopupControl {Id=5,Text=(card.Battery!=null?card.Battery.Tooltip:"未知")+"，点击刷新",Rect=meter,DeviceKey=card.Id});}
                     foreach(int id in new[]{100,101,102}) {
                         var hit=id==100?VisualDesign.SpeakerOutputRectFor(owner.Dpi):id==101?VisualDesign.HeadsetOutputRectFor(owner.Dpi):VisualDesign.MicrophoneMuteRectFor(owner.Dpi);hit.Y+=delta;
                         var audio=owner.Audio;bool enabled=audio!=null&&(id==100?audio.SpeakerAvailable:id==101?audio.HeadsetAvailable:audio.MicrophoneAvailable&&audio.MicrophoneMuted.HasValue);
@@ -404,15 +405,18 @@ namespace AtkBatteryTray {
                 }else {
                     int index=layout.All.IndexOf(card);
                     rows.Add(new PopupControl {Id=1000+index,Text=card.Name,Rect=VisualDesign.HeaderNameHitRect(card.Top),DeviceKey=card.Id,Enabled=card.Id!="empty"});
-                    if(!VisualDesign.RingLayout)rows.Add(new PopupControl {Id=2000+index,Text=card.Battery.Tooltip+"，"+WirelessLayout.RefreshText(card.Device),Rect=VisualDesign.HeaderMeterHitRect(card.Top),DeviceKey=card.Id,Enabled=card.Id!="empty"});
-                    int[] effectiveStages=WirelessLayout.EffectiveDpiStages(card.Device);
-                    int count=effectiveStages.Length;
-                    for(int i=0;i<count;i++) {
-                        var dpi=card.Device.Dpi;int value=effectiveStages[i];var rect=WirelessLayout.DpiRect(card,i);
-                        int hwIdx=dpi.Stages!=null?Array.IndexOf(dpi.Stages,value):-1;
-                        bool canEdit=dpi.CanEditCustomValue(card.Device,dpi.TargetToken);
-                        string dpiDetail=canEdit?"左键切档 · 右键或双击就地修改数值":(WirelessLayout.HasCustomDpiStages(card.Device)?"自定义快捷 DPI 档位":(dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":"设备板载DPI档位"));
-                        rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(index,i),DpiValue=value,StageIndex=hwIdx,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=rect,Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpiDetail,Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});
+                    if(!VisualDesign.RingLayout)rows.Add(new PopupControl {Id=2000+index,Text=(card.Battery!=null?card.Battery.Tooltip:"未知")+"，"+WirelessLayout.RefreshText(card.Device),Rect=VisualDesign.HeaderMeterHitRect(card.Top),DeviceKey=card.Id,Enabled=card.Id!="empty"});
+                    if(card.Device!=null&&card.Device.Dpi!=null) {
+                        var dpi=card.Device.Dpi;
+                        int[] effectiveStages=WirelessLayout.EffectiveDpiStages(card.Device);
+                        int count=effectiveStages!=null?effectiveStages.Length:0;
+                        for(int i=0;i<count;i++) {
+                            int value=effectiveStages[i];var rect=WirelessLayout.DpiRect(card,i);
+                            int hwIdx=dpi.Stages!=null?Array.IndexOf(dpi.Stages,value):-1;
+                            bool canEdit=dpi.CanEditCustomValue(card.Device,dpi.TargetToken);
+                            string dpiDetail=canEdit?"左键切档 · 右键或双击就地修改数值":(WirelessLayout.HasCustomDpiStages(card.Device)?"自定义快捷 DPI 档位":(dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":"设备板载DPI档位"));
+                            rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(index,i),DpiValue=value,StageIndex=hwIdx,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=rect,Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpiDetail,Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});
+                        }
                     }
                 }
             }
@@ -426,8 +430,9 @@ namespace AtkBatteryTray {
             if(layout==null||!layout.InlineApps)return;
             rows.Add(new PopupControl {Id=-1,Text=Localization.T("popup.title.mixer","应用音量"),Rect=layout.InlineHeaderRect,Information=true,ActionKey="inline:app-heading"});
             rows.Add(new PopupControl {Id=VolumeMixerRefreshId,Text=Localization.T("popup.mixer.refresh","刷新正在发声的应用"),Rect=layout.InlineRefreshRect});
-            for(int i=0;i<layout.InlineRows.Count;i++) {
+            if(layout.InlineRows!=null)for(int i=0;i<layout.InlineRows.Count;i++) {
                 var item=layout.InlineRows[i];
+                if(item==null)continue;
                 var s=item.Session;
                 if(s==null||String.IsNullOrEmpty(s.Key))continue;
                 int displayVol=item.Volume;
@@ -446,7 +451,8 @@ namespace AtkBatteryTray {
                     SessionExePath=s.ExecutablePath,
                     SessionMuted=displayMuted,
                     SessionVolumePercent=displayVol,
-                    SessionCount=Math.Max(1,s.SessionCount)
+                    SessionCount=Math.Max(1,s.SessionCount),
+                    ActionKey="session:mute:"+s.Key
                 });
                 rows.Add(new PopupControl {
                     Id=SessionSliderIdBase+i,
@@ -480,7 +486,8 @@ namespace AtkBatteryTray {
         static List<PopupControl> BuildGrid(TrayContext owner,WirelessLayout layout,PopupNavigation nav) {
             var rows=new List<PopupControl>();
             foreach(var card in layout.Cards)rows.Add(new PopupControl {Id=GridLayout.DetailAction(layout,card),Text=card.Id=="empty"?layout.AllHidden?Localization.T("popup.empty.restore","打开控制中心恢复设备"):Localization.T("popup.empty.compat","在控制中心查看兼容表"):card.AudioOnly?Localization.T("popup.more.audio","音源与麦克风"):card.Name,Value=card.AudioOnly?card.Subtitle:null,Detail=card.Subtitle,DeviceKey=card.Id,Rect=card.Tile,ActionKey=card.Id=="empty"?layout.AllHidden?"devices":"device-missing":null,Enabled=card.Id!="empty"||!owner.GenericScanning});
-            foreach(var group in layout.Grid.Groups){
+            if(layout.Grid.Groups!=null)foreach(var group in layout.Grid.Groups){
+                if(group==null||group.Card==null)continue;
                 int first=rows.Count;
                 var card=group.Card;rows.Add(new PopupControl {Id=-1,Text=group.Audio?"音源":card.Name+" · DPI",Rect=group.Title,Information=true,Section=true,DeviceKey=card.Id,ActionKey=group.Audio?"grid:audio-heading":"grid:dpi-heading"});
                 if(group.Audio){
@@ -495,7 +502,7 @@ namespace AtkBatteryTray {
                         var stage=card.Dpi.Stages[i];
                         rows.Add(new PopupControl {Id=10+i,Rect=hit,Text=card.Name+" DPI "+stage.XDpi+(stage.XDpi==stage.YDpi?"":"，Y "+stage.YDpi),DeviceKey=card.Id});
                     }
-                    else {if(card.Device==null||card.Device.Dpi==null)continue;var dpi=card.Device.Dpi;int[] effStages=WirelessLayout.EffectiveDpiStages(card.Device);if(i>=effStages.Length)continue;int value=effStages[i];int hwIdx=dpi.Stages!=null?Array.IndexOf(dpi.Stages,value):-1;bool canEdit=dpi.CanEditCustomValue(card.Device,dpi.TargetToken);string dpiDetail=canEdit?"左键切档 · 右键或双击就地修改数值":(WirelessLayout.HasCustomDpiStages(card.Device)?"自定义快捷 DPI 档位":(dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":"设备板载DPI档位"));rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(layout.All.IndexOf(card),i),DpiValue=value,StageIndex=hwIdx,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=WirelessLayout.DpiRect(card,i),Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpiDetail,Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});}
+                    else {if(card.Device==null||card.Device.Dpi==null)continue;var dpi=card.Device.Dpi;int[] effStages=WirelessLayout.EffectiveDpiStages(card.Device);if(effStages==null||i>=effStages.Length)continue;int value=effStages[i];int hwIdx=dpi.Stages!=null?Array.IndexOf(dpi.Stages,value):-1;bool canEdit=dpi.CanEditCustomValue(card.Device,dpi.TargetToken);string dpiDetail=canEdit?"左键切档 · 右键或双击就地修改数值":(WirelessLayout.HasCustomDpiStages(card.Device)?"自定义快捷 DPI 档位":(dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":"设备板载DPI档位"));rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(layout.All.IndexOf(card),i),DpiValue=value,StageIndex=hwIdx,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=hit,Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpiDetail,Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});}
                 }
                 for(int i=first;i<rows.Count;i++)rows[i].Viewport=layout.Grid.Viewport;
             }
@@ -509,6 +516,7 @@ namespace AtkBatteryTray {
         internal static PopupControl Hit(List<PopupControl> controls,PointF point){if(controls==null)return null;foreach(var c in controls)if(c!=null&&c.Id>=0&&c.Enabled&&!c.Information&&c.VisibleRect.Contains(point))return c;return null;}
         internal static string StartupState() { return StartupDiagnostics.Describe(); }
         internal static string Title(PopupNavigation nav) {
+            if(nav==null)return Localization.T("popup.title.main","设备电量");
             switch(nav.Page){
                 case PopupPage.More: return Localization.T("popup.title.more","更多选项");
                 case PopupPage.Audio: return Localization.T("popup.title.audio","音源与麦克风");
@@ -542,6 +550,7 @@ namespace AtkBatteryTray {
         }
 
         internal static void Paint(Graphics g,TrayContext owner,PopupNavigation nav,List<PopupControl> controls,bool dark,int hover,int pressed,int focus) {
+            if(g==null||owner==null||nav==null||controls==null)return;
             Size size=SizeFor(controls);var palette=ThemePalette.Current(dark);var fg=palette.Foreground;var muted=palette.Muted;var blue=palette.Accent;
             g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             VisualDesign.DrawSurface(g,new RectangleF(.5f,.5f,size.Width-1,size.Height-1),dark);
@@ -672,13 +681,14 @@ namespace AtkBatteryTray {
                 }else if(row.Slider) {
                     int? actual=owner.Audio==null?null:owner.Audio.OutputVolumePercent;
                     int? value=nav.VolumePreview>=0?(int?)nav.VolumePreview:owner.DesiredVolume??actual;
+                    int? clampedValue=value.HasValue?(int?)Math.Max(0,Math.Min(100,value.Value)):null;
                     int valueWidth=VisualDesign.LargeFont?48:40,sliderLabelHeight=VisualDesign.LargeFont?26:23;
                     string masterTitle=nav.VolumePreview>=0||owner.DesiredVolume.HasValue?Localization.T("popup.volume.pending","系统音量 · 待应用"):(nav.Page==PopupPage.VolumeMixer&&!String.IsNullOrEmpty(row.Detail)&&row.Detail!="未检测到系统输出"?Localization.Format("popup.volume.named","系统音量 · {0}",row.Detail):Localization.T("popup.volume.master","系统输出音量"));
                     VisualDesign.DrawLabel(g,masterTitle,new RectangleF(x,rect.Y+1,rect.Width-valueWidth-16,sliderLabelHeight),VisualDesign.DeviceNameFontSize,false,color,StringAlignment.Near);
-                    VisualDesign.DrawLabel(g,value.HasValue?value+"%":"--",new RectangleF(rect.Right-(valueWidth+8),rect.Y+1,valueWidth,sliderLabelHeight),VisualDesign.SubtitleFontSize,false,detailColor,StringAlignment.Far);
-                    var meter=VolumeTrack(rect);CompactRenderer.DrawVolumeTrack(g,meter,dark,value.GetValueOrDefault()/100f,0,row.Enabled?blue:muted);
-                    float fill=value.HasValue?meter.Width*value.Value/100f:0;
-                    if(value.HasValue) {
+                    VisualDesign.DrawLabel(g,clampedValue.HasValue?clampedValue+"%":"--",new RectangleF(rect.Right-(valueWidth+8),rect.Y+1,valueWidth,sliderLabelHeight),VisualDesign.SubtitleFontSize,false,detailColor,StringAlignment.Far);
+                    var meter=VolumeTrack(rect);CompactRenderer.DrawVolumeTrack(g,meter,dark,clampedValue.GetValueOrDefault()/100f,0,row.Enabled?blue:muted);
+                    float fill=clampedValue.HasValue?meter.Width*clampedValue.Value/100f:0;
+                    if(clampedValue.HasValue) {
                         float diameter=row.Id==hover||row.Id==pressed?14:12;
                         var knob=new RectangleF(meter.X+fill-diameter/2,meter.Y+meter.Height/2-diameter/2,diameter,diameter);
                         var ink=knob;ink.Inflate(.5f,.5f);InteractionLayout.Include(ink);

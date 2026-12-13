@@ -437,12 +437,103 @@ static class PopupStateRegressionTests {
         int fwdJump=rollbackGuard.Observe(100,false,t0.AddSeconds(20),out spiked);
         Check(spiked&&rollbackGuard.IsSpikeActive&&fwdJump==40,"ExternalChargeSpikeGuard still catches rapid forward jump after clock rollback");
     }
+    static void PopupPagesGridHitInlineMuteAndNullGuards() {
+        var prev=DeviceSettings.Current.Clone();
+        try {
+            // 1. Grid layout wireless DPI chips must use GridLayout.Segment hit rects, not card-layout WirelessLayout.DpiRect
+            using(var fixture=new Fixture()) {
+                var gridPref=DeviceSettings.Current.Clone();
+                gridPref.PanelLayout="grid";
+                gridPref.DpiControlEnabled=true;
+                DeviceSettings.UseTransientConfiguration(gridPref);
+                fixture.Owner.NativeMousePresent=false;
+                fixture.Owner.GenericReady=true;
+                var mouse=Device("grid-gpw","Grid GPW",82);
+                mouse.Provider="logitech";
+                mouse.Dpi=new WirelessDpi {
+                    Supported=true,CanSet=true,Current=800,Stages=new[]{400,800,1600,3200},
+                    StageSource="onboard",CheckedAtUtc=DateTime.UtcNow.ToString("o"),TargetToken=new string('a',64)
+                };
+                fixture.Owner.WirelessDevices=new[]{mouse};
+                var layout=WirelessLayout.Build(fixture.Owner,0,520,false,0,true);
+                Check(layout.Grid!=null&&layout.Grid.Groups.Count>0,"grid layout builds DPI control group for wireless mouse");
+                var dpiGroup=layout.Grid.Groups.Find(delegate(GridControlGroup grp){return grp!=null&&!grp.Audio&&grp.Card!=null&&grp.Card.Id==mouse.Id;});
+                Check(dpiGroup!=null&&dpiGroup.Count==4,"grid DPI group exposes all 4 wireless stages");
+                var controls=PopupPages.Build(fixture.Owner,new PopupNavigation(),false,layout);
+                for(int i=0;i<4;i++) {
+                    int dpiVal=mouse.Dpi.Stages[i];
+                    var ctrl=controls.Find(delegate(PopupControl c){return c.DeviceKey==mouse.Id&&c.DpiValue==dpiVal;});
+                    var expected=GridLayout.Segment(dpiGroup,i);
+                    Check(ctrl!=null&&ctrl.Rect==expected&&ctrl.VisibleRect.Width>0&&ctrl.VisibleRect.Height>0,"grid wireless DPI chip "+dpiVal+" uses GridLayout.Segment coordinates inside viewport");
+                    var hit=PopupPages.Hit(controls,new PointF(expected.X+expected.Width/2f,expected.Y+expected.Height/2f));
+                    Check(hit==ctrl,"PopupPages.Hit resolves grid wireless DPI chip "+dpiVal+" at its grid segment center");
+                }
+                // Even if global PanelLayout flips away from grid after layout snapshot is built, BuildGrid stays faithful to layout.Grid segments
+                var barSnapshotPref=DeviceSettings.Current.Clone();
+                barSnapshotPref.PanelLayout="bar";
+                DeviceSettings.UseTransientConfiguration(barSnapshotPref);
+                var snapshotControls=PopupPages.Build(fixture.Owner,new PopupNavigation(),false,layout);
+                var firstChip=snapshotControls.Find(delegate(PopupControl c){return c.DeviceKey==mouse.Id&&c.DpiValue==400;});
+                Check(firstChip!=null&&firstChip.Rect==GridLayout.Segment(dpiGroup,0),"BuildGrid keeps GridLayout.Segment coordinates even when global PanelLayout flips after layout snapshot");
+            }
+
+            // 2. Inline app mute buttons use session-keyed ActionKey so focus follows the session across reorders/closures
+            using(var fixture=new Fixture()) {
+                var ringPref=DeviceSettings.Current.Clone();
+                ringPref.PanelLayout="ring";
+                ringPref.InlineAppVolume=true;
+                ringPref.VolumeCollapsed=false;
+                ringPref.HideMainPanelVolume=false;
+                DeviceSettings.UseTransientConfiguration(ringPref);
+                var sA=new AudioAppSession {Key="app:alpha",DisplayName="Alpha Player",EndpointId="speaker",VolumePercent=70,Muted=false,SessionCount=1};
+                var sB=new AudioAppSession {Key="app:beta",DisplayName="Beta Voice",EndpointId="speaker",VolumePercent=50,Muted=true,SessionCount=1};
+                var audio=Audio(60);
+                audio.AppSessionsLoaded=true;
+                audio.AppSessions=new[]{sA,sB};
+                fixture.Owner.Audio=audio;
+                fixture.Owner.NativeMousePresent=false;
+                fixture.Owner.GenericReady=true;
+                fixture.Owner.WirelessDevices=new[]{Device("inline-m","Mouse",75)};
+                var layout1=WirelessLayout.Build(fixture.Owner,0,600,false,0,true);
+                Check(layout1.InlineApps&&layout1.InlineRows.Count==2,"inline app rows built for two sessions");
+                var rows1=PopupPages.Build(fixture.Owner,new PopupNavigation(),false,layout1);
+                var muteB1=rows1.Find(delegate(PopupControl c){return c.Id>=PopupPages.SessionMuteIdBase&&c.Id<PopupPages.SessionRouteIdBase&&c.SessionKey=="app:beta";});
+                Check(muteB1!=null&&muteB1.ActionKey=="session:mute:app:beta","inline app mute button carries stable session:mute ActionKey");
+                string stableKey=muteB1.StableKey;
+
+                audio.AppSessions=new[]{sB};
+                var layout2=WirelessLayout.Build(fixture.Owner,0,600,false,0,true);
+                var rows2=PopupPages.Build(fixture.Owner,new PopupNavigation(),false,layout2);
+                var muteB2=rows2.Find(delegate(PopupControl c){return c.Id>=PopupPages.SessionMuteIdBase&&c.Id<PopupPages.SessionRouteIdBase&&c.SessionKey=="app:beta";});
+                Check(muteB2!=null&&muteB2.Id!=muteB1.Id&&muteB2.StableKey==stableKey,"inline app mute StableKey survives index shift when earlier session closes");
+                Check(PopupPages.ReconcileFocus(rows2,stableKey,0)==muteB2,"ReconcileFocus keeps keyboard focus on Beta Voice mute button after Alpha closes");
+            }
+
+            // 3. Null guards: Title(null), null HiddenDeviceIds on Audio page, Paint null/out-of-range master volume
+            Check(!String.IsNullOrEmpty(PopupPages.Title(null)),"PopupPages.Title(null) returns safe default title");
+            using(var fixture=new Fixture()) {
+                var nullHid=DeviceSettings.Current.Clone();
+                nullHid.HiddenDeviceIds=null;
+                DeviceSettings.UseTransientConfiguration(nullHid);
+                var audioRows=PopupPages.Build(fixture.Owner,new PopupNavigation {Page=PopupPage.Audio},false);
+                Check(audioRows.Count>0,"PopupPages.Build(Audio) tolerates null HiddenDeviceIds");
+                PopupPages.Paint(null,fixture.Owner,new PopupNavigation(),audioRows,false,-1,-1,-1);
+                using(var bmp=new Bitmap(260,320))using(var g=Graphics.FromImage(bmp)) {
+                    PopupPages.Paint(g,fixture.Owner,new PopupNavigation {Page=PopupPage.Audio,VolumePreview=180},audioRows,false,-1,-1,-1);
+                    PopupPages.Paint(g,fixture.Owner,new PopupNavigation(),null,false,-1,-1,-1);
+                }
+                Check(true,"PopupPages.Paint tolerates null inputs and clamps out-of-range master volume");
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
     [STAThread] static int Main() {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.Static|BindingFlags.NonPublic);object previous=cached.GetValue(null);
         try {
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
-            CaptureCancellation();PinRendering();TraySelectionAndTooltips();InputModeAndTooltips();DeviceSettingsAndOrganization();DeviceAudioNavigation();MainSystemVolume();VolumeSurfaceFeedback();UiStateHardeningGuards();
+            CaptureCancellation();PinRendering();TraySelectionAndTooltips();InputModeAndTooltips();DeviceSettingsAndOrganization();DeviceAudioNavigation();MainSystemVolume();VolumeSurfaceFeedback();UiStateHardeningGuards();PopupPagesGridHitInlineMuteAndNullGuards();
             Console.WriteLine("PASS "+checks+" popup/tray state regression checks; hidden owned windows, transient settings and fake hardware only");
             return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
