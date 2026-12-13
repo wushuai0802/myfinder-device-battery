@@ -95,6 +95,24 @@ def fixture(frames=(), inventory=None, **kwargs):
 
 
 class PmoKeyboardTests(unittest.TestCase):
+    def test_unknown_receiver_start_backoff_and_replug(self):
+        provider = P.PmoKeyboardProvider()
+        inventory = [entry()]
+        with fixture(inventory=inventory) as bus:
+            for attempt, delay in enumerate((60, 300, 1800, 1800), 1):
+                self.assertEqual(provider.poll(), [])
+                self.assertIn(f"冷却 {delay} 秒", " ".join(provider.diagnostics()))
+                bus.now += delay - 0.5
+                self.assertEqual(provider.poll(), [])
+                self.assertEqual(len(bus.opened), attempt)
+                bus.now += 0.5
+            inventory.clear()
+            provider.poll()
+            inventory.append(entry())
+            provider.poll()
+            self.assertEqual([data[2] for _, data in bus.writes], [P.CMD_START_COMM] * 5)
+            self.assertIn("冷却 60 秒", " ".join(provider.diagnostics()))
+
     def test_receiver_3002_identifies_aurora80_queries_battery_and_always_stops_comm(self):
         provider = P.PmoKeyboardProvider()
         frames = [

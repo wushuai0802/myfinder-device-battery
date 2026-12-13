@@ -66,6 +66,23 @@ PRO_MIN_RECEIVER_VERSIONS = {
 }
 
 
+FIXED_P1_GUIDANCE = "该 MCHOSE 耳机属于早期 BLK P1 硬件版本，官方 M HUB 亦不支持电量读取"
+FIRMWARE_GUIDANCE = {
+    (model, version): (
+        f"{model.upper()} 接收器固件过旧（当前 {version:04d}，需 {minimum:04d} 及以上），"
+        "官方 M HUB 亦不支持电量读取，请先使用官方驱动升级接收器固件"
+    )
+    for model, minimum in PRO_MIN_RECEIVER_VERSIONS.items()
+    for version in range(minimum)
+}
+# Only these locally constructed messages may cross the diagnostics IPC boundary.
+GUIDANCE_SUMMARIES = {
+    message: f"{model.upper()} 固件 {version:04d}，请用官方驱动升级至 {PRO_MIN_RECEIVER_VERSIONS[model]:04d} 及以上"
+    for (model, version), message in FIRMWARE_GUIDANCE.items()
+}
+GUIDANCE_SUMMARIES[FIXED_P1_GUIDANCE] = FIXED_P1_GUIDANCE
+
+
 def make_request():
     return [0x55, 0x65, 0x01] + [0] * 61
 
@@ -269,6 +286,7 @@ class MchoseHeadsetProvider(Provider):
         for physical, group in physical_groups(matched).items():
             # Official M HUB marks MCHOSE S9 PRO / G9 / V9 as BLK P1 without battery reads (#1766).
             if any(_is_fixed_p1(item) for item in group):
+                self._diag.append(FIXED_P1_GUIDANCE)
                 self._diag.append("  官方驱动确认该型号（BLK P1）不支持电量读取")
                 continue
             # Keep cached results while the receiver path is still present,
@@ -291,6 +309,7 @@ class MchoseHeadsetProvider(Provider):
                 if version is None:
                     self._diag.append("  接收器固件版本未知，按原方式查询")
                 elif version < min_version:
+                    self._diag.append(FIRMWARE_GUIDANCE[_device_name(info).casefold(), version])
                     self._diag.append(f"  接收器固件低于 {min_version:04d}，官方驱动也不支持电量")
                     continue
             reading = self._query(info["path"], allow_full=_is_original_v9_pro(info))

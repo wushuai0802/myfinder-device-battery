@@ -543,6 +543,8 @@ class MchoseHeadsetTests(unittest.TestCase):
             else:
                 self.assertEqual(statuses, [])
                 self.assertEqual(bus.writes, [])
+                self.assertIn("MCHOSE G9 PRO 接收器固件过旧（当前 0005，需 0006 及以上）",
+                              " ".join(provider.diagnostics()))
                 self.assertIn("接收器固件低于 0006，官方驱动也不支持电量",
                               " ".join(provider.diagnostics()))
         # G9 PRO still rejects state 04 (full) even on firmware >= 0006.

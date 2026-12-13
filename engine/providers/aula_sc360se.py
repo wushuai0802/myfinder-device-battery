@@ -145,7 +145,7 @@ def _reports_proven(info: dict) -> bool:
         sizes = info.get(direction + "_report_sizes")
         if type(length) is not int or length != REPORT_LEN:
             return False
-        if sizes is None:
+        if sizes is None and info.get(direction + "_report_proof") != "failed":
             continue
         if (not isinstance(sizes, dict) or sizes != {"0": REPORT_LEN}
                 or type(sizes.get("0")) is not int):
@@ -183,6 +183,7 @@ class AulaSc360SeProvider(Provider):
             self._diag.append(
                 "249A/248A unnumbered 33B reports unproven"
                 + report_proof_summary(info, "input", include_declared=True)
+                + report_proof_summary(info, "output", include_declared=True)
                 + ": nothing sent"
             )
             return None

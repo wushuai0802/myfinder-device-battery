@@ -473,8 +473,10 @@ class RazerProvider(Provider):
                 continue
             if is_foreign:
                 # a success status on somebody else's packet is not an answer to ours
-                self._diag.append("    reply command did not match; cause unconfirmed")
+                self._diag.append("    foreign_reply: reply command did not match; cause unconfirmed")
                 return STATUS_FOREIGN, None
+            if status == STATUS_TIMEOUT:
+                self._diag.append("    device_asleep_04：设备返回状态 04")
             return status, value
 
     def _read_dpi(self, dev, path: bytes, tid: int) -> None:
@@ -713,6 +715,14 @@ class RazerProvider(Provider):
         self._rediscovery.pop(gkey, None)
 
     def _poll_group(self, gkey, ifaces, pref_tid, profile_only=False):
+        if gkey[0] == 0x00AB:
+            ifaces = [d for d in ifaces if d.get("feature_report_length") in (None, 90, 91)]
+            if not ifaces:
+                self._cache.pop(gkey, None)
+                self._clear_foreign(gkey)
+                self._read_errors.add("no_eligible_feature_interface")
+                self._diag.append("no_eligible_feature_interface：没有支持电量查询的 Feature 接口")
+                return None
         tids = [pref_tid] if pref_tid else []
         if not profile_only:
             tids += [t for t in TRANSACTION_IDS if t not in tids]
@@ -747,7 +757,8 @@ class RazerProvider(Provider):
             iface = d.get("interface_number", 0)
             if iface is None or iface < 0:
                 iface = 99
-            return (0 if iface == want else 1, 0 if up in (0x0001, 0xFF00) else 1, iface)
+            feature_first = gkey[0] == 0x00AB and d.get("feature_report_length") in (90, 91)
+            return (not feature_first, 0 if iface == want else 1, 0 if up in (0x0001, 0xFF00) else 1, iface)
 
         ifaces = sorted(ifaces, key=rank)
         if gkey in self._rediscovery:

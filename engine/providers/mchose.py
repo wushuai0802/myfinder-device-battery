@@ -1702,6 +1702,9 @@ class MchoseProvider(Provider):
                     found.setdefault(key, []).append((got_v7[0], got_v7[1], pid, 0, None))
                 continue
             if vid == V3_VID and pid in V3_PIDS:
+                if mhub_running:
+                    self._note_v3("M HUB running; stepping aside（本轮跳过 V3 电量查询）")
+                    continue
                 self._note_v3(f"[MCHOSE] 3837:{pid:04x} V3 power reader (C / 待实机验证)")
                 self._names[key] = next(((d.get("product_string") or "").strip()
                                          for d in ifaces if (d.get("product_string") or "").strip()),

@@ -147,6 +147,30 @@ class GanssKeyboardWave3Tests(unittest.TestCase):
 
 
 class IncottWave3Tests(unittest.TestCase):
+    def test_2883_exact_pixart_siblings(self):
+        target = dict(_incott_info(), product_string="Wireless Gaming Mouse", manufacturer_string="PIXART",
+                      interface_number=2, output_report_length=33, output_report_sizes={"9": 33},
+                      feature_report_length=9, feature_report_sizes={"9": 9})
+        sibling = dict(target, path=b"col01", input_report_sizes={"8": 33}, output_report_sizes={"8": 33},
+                       feature_report_length=0, feature_report_sizes={})
+        provider = incott.IncottProvider()
+        self.addCleanup(provider.close)
+        for rows in ([sibling, target], [target, sibling]):
+            self.assertIs(provider._pick(rows), target)
+        named = dict(target, product_string="Incott G23")
+        self.assertIs(provider._pick([dict(sibling, product_string="Incott G23"), named]), named)
+        for rows in ([target], [sibling, target, sibling], [sibling, dict(target, feature_report_sizes={})],
+                     [target, dict(sibling, physical_id="elsewhere")]):
+            self.assertIsNone(provider._pick(rows))
+        fake = _FakeHidDevice(reads=[bytes([9, 0, 63]) + bytes(30)])
+        backend = types.SimpleNamespace(device=lambda: fake)
+        with mock.patch.dict(sys.modules, {"hid": backend}), mock.patch.object(incott, "hid", backend), \
+                mock.patch.object(hid_guard, "_hid_mod", backend), \
+                mock.patch.object(incott.hidlist, "enumerate", return_value=[sibling, target]):
+            card, = provider.poll()
+        self.assertEqual((card.name, card.level), ("2.4G 无线鼠标（093A:522C）", 63))
+        self.assertEqual((fake.opened, fake.writes, fake.features), ([target["path"]], [], []))
+
     def test_parse_battery_charging_and_discharging(self):
         self.assertEqual(incott.parse_battery(bytes([0x09, 0x00, 80, 0x00, 0x00] + [0] * 28)), (80, False))
         self.assertEqual(incott.parse_battery(bytes([0x09, 0x01, 60, 0x00, 0x00] + [0] * 28)), (60, True))

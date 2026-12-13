@@ -101,7 +101,14 @@ class AulaSc360SeTests(unittest.TestCase):
         reply[12] = 0x00  # not charging
         reply[13] = 64    # 64%
         reply[14] = 0x01  # online
-        info_0001 = _sc_info(usage_page=0x0001, usage=0x0000)
+        info_0001 = _sc_info(usage_page=0x0001, usage=0x0000, release_number=0x0184,
+                             physical_id=r"pnp:usb\vid_249a&pid_5c2f&rev_0184\sample",
+                             input_report_proof="descriptor", output_report_proof="descriptor")
+        for bad in (dict(info_0001, input_report_sizes={}, input_report_proof="failed"),
+                    dict(info_0001, output_report_sizes=None, output_report_proof="failed"),
+                    dict(info_0001, input_report_length=32)):
+            statuses, _, dev = self._poll([bad], reads=[[], reply])
+            self.assertEqual((statuses, dev.opened, dev.writes), ([], [], []))
         statuses, _, dev = self._poll([info_0001], reads=[[], reply])
         self.assertEqual(len(statuses), 1)
         self.assertEqual((statuses[0].level, statuses[0].charging, statuses[0].charging_known), (64, False, True))

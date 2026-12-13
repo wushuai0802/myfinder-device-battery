@@ -4,8 +4,8 @@ Evidence: Static disassembly of the official Incott GHERO+G23+G24 driver
 (`incott-g23-g24.rar`, SHA-256 `376f5a181aacc3d2479672998134905a6e2165364181a958762adf6dade9d529`,
 `_E4773F9044EB47A8A6E26090479827EF`, Grade C pending hardware validation):
 - Targets `VID_093A&PID_522C` (2.4G 8K receiver) and `VID_093A&PID_622C` strictly
-  when the trimmed USB product string identifies Incott (excluding all unrelated
-  devices sharing PixArt's `093A:522C` receiver ID).
+  when the product string identifies Incott. Generic 522C receivers require the
+  exact paired PixArt MI_02 collections reported in #2883 and use a neutral name.
 - Opens only the unique `0xFF05:0x0001` collection (`0x4443ab: cmp UsagePage, 0xff05`)
   whose runtime descriptor proves Input Report ID `0x09` is 33 bytes (`0x21`).
 - Passively reads 33-byte Input Report `0x09` (`0x44625e` / `0x446298` -> `0x434610`
@@ -83,6 +83,8 @@ def collection_identity(info: dict) -> Tuple[object, ...]:
 
 
 def _display_name(info: dict) -> str:
+    if info.get("product_string") == "Wireless Gaming Mouse":
+        return "2.4G 无线鼠标（093A:522C）"
     product = str(info.get("product_string") or "").strip()
     return product or PIDS.get(info.get("product_id"), "Incott Wireless Mouse")
 
@@ -107,21 +109,34 @@ class IncottProvider(Provider):
             d for d in infos
             if d.get("vendor_id") == VID
             and d.get("product_id") in PIDS
-            and product_allowed(d.get("product_string"))
             and (d.get("usage_page"), d.get("usage")) == COLLECTION
         ]
-        if len(candidates) != 1 or not candidates[0].get("path"):
+        proven = [d for d in candidates if product_allowed(d.get("product_string")) and reports_proven(d)]
+        if not proven and len(candidates) == 2:
+            parent = candidates[0].get("physical_id")
+            if (isinstance(parent, str) and parent and not parent.startswith("collection:")
+                    and all(d.get("physical_id") == parent and d.get("path")
+                            and d.get("product_id") == 0x522C and d.get("interface_number") == 2
+                            and d.get("manufacturer_string") == "PIXART"
+                            and d.get("product_string") == "Wireless Gaming Mouse"
+                            and d.get("input_report_length") == d.get("output_report_length") == 33
+                            for d in candidates)
+                    and candidates[0]["path"] != candidates[1]["path"]):
+                for sibling, target in (candidates, candidates[::-1]):
+                    if (sibling.get("input_report_sizes") == sibling.get("output_report_sizes") == {"8": 33}
+                            and sibling.get("feature_report_length") == 0
+                            and target.get("input_report_sizes") == target.get("output_report_sizes") == {"9": 33}
+                            and target.get("feature_report_length") == 9 and target.get("feature_report_sizes") == {"9": 9}):
+                        return target
+        if len(proven) == 1 and proven[0].get("path"):
+            return proven[0]
+        if len(candidates) == 1 and product_allowed(candidates[0].get("product_string")) and not proven:
+            self._diag.append("input report 09 length unproven"
+                              + report_proof_summary(candidates[0], "input", include_declared=True)
+                              + "; not opened")
+        else:
             self._diag.append("Incott FF05:0001 passive collection missing or ambiguous; not opened")
-            return None
-        info = candidates[0]
-        if not reports_proven(info):
-            self._diag.append(
-                "input report 09 length unproven"
-                + report_proof_summary(info, "input", include_declared=True)
-                + "; not opened"
-            )
-            return None
-        return info
+        return None
 
     def _start_reader(self, physical: str, dev, read_len: int) -> Tuple[threading.Event, threading.Thread, threading.Event]:
         stop = threading.Event()
@@ -191,6 +206,7 @@ class IncottProvider(Provider):
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
+        self.candidate_count = 0
         if hid is None:
             return []
         try:
@@ -199,13 +215,15 @@ class IncottProvider(Provider):
             self._diag.append("enumeration failed; retaining history")
             return [self._historical(s) for s in self._last.values()]
         groups: Dict[str, List[dict]] = {}
+        candidates = set()
         present_paths = set()
         for info in inventory:
             if (info.get("vendor_id") != VID
-                    or info.get("product_id") not in PIDS
-                    or not product_allowed(info.get("product_string"))):
+                    or info.get("product_id") not in PIDS):
                 continue
             present_paths.add(info.get("path"))
+            if product_allowed(info.get("product_string")):
+                candidates.add(info["product_id"])
             physical = info.get("physical_id", "")
             if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
                 self._diag.append("USB parent unproven; not opened")
@@ -219,9 +237,12 @@ class IncottProvider(Provider):
             info = self._pick(infos)
             if info is None:
                 self._release(physical)
-                if physical in self._last:
+                if physical in self._last and any(product_allowed(i.get("product_string")) for i in infos):
                     result.append(self._historical(self._last[physical]))
+                else:
+                    self._last.pop(physical, None)
                 continue
+            candidates.add(info["product_id"])
             identity = collection_identity(info)
             handle_entry = self._handles.get(physical)
             if handle_entry is None or handle_entry[0] != identity or not handle_entry[3].is_alive():
@@ -281,6 +302,7 @@ class IncottProvider(Provider):
                 if not (self._paths.get(physical, set()) & present_paths):
                     self._last.pop(physical, None)
                     self._paths.pop(physical, None)
+        self.candidate_count = len(candidates)
         return result
 
     def diagnostics(self) -> List[str]:

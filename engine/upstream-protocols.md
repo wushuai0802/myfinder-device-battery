@@ -5890,3 +5890,7 @@ Open-source-first Clean-Room adaptations added in `v1.4.3-beta.3` (all Grade C, 
 - **BETOP Zeus 2 (`20BC:5073` active 2.4G receiver, `20BC:5075` wireless pair PID, `engine/providers/betop_t9.py`, Grade C)**:
   - Restated from BETOP Gaming Hall 1.5.0 bundled JS (`devid == 1 && rid == 0x04`, `extkeyevent_o` `batlevel: 3`) and verified `#2882` user captures (`20BC:5073` `FF00:0002` Input 24B / Output 16B / Feature 0B, where `SetOutputReport(02)` fails with `ERROR_INVALID_FUNCTION`):
   - Unsolicited Input Report `0x04` encodes a 5-step discrete level in `raw[1] & 0x07` (`[0, 50, 80, 100, 100]`, e.g. `04 02 80 80 80 80 00 00` = `80%`, `04 0c 80...` = `100%`). Registered in `PASSIVE_READ_ONLY_PROVIDERS` and `NO_CHARGING_EVIDENCE` (pure read-only listen, zero writes, `approximate=True`, `unconfirmed=True`).
+
+### ZhuAudio ZG2 (4C4A:4155)
+
+#2890 / #2891 的诊断中，产品串为 `ZhuAudio ZG2` 的接收器仅暴露 UAC 音频和 MI_03 媒体键（`000C:0001`，输入 `i:01=3B`）。未发现厂商 HID 集合或电量读数，登记为 D 级，零发送。共享 VID/PID 的其他产品（如 Legion）需独立判定。

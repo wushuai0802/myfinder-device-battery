@@ -352,7 +352,7 @@ def _read_report_descriptor(path):
     return raw, reason
 
 
-def _descriptor_fallback(info, caps, directions, *, ignore_zero_caps_feature=False):
+def _descriptor_fallback(info, caps, directions, *, ignore_zero_caps_feature=False, retry_empty=False):
     """Called only inside explicit provider identity/usage gates."""
     # Diagnostic metadata only: do not turn declarations into I/O permission.
     info["declared_report_sizes"] = {
@@ -361,7 +361,8 @@ def _descriptor_fallback(info, caps, directions, *, ignore_zero_caps_feature=Fal
                                   ("output", (caps.output, caps.ob, caps.ov)),
                                   ("feature", (caps.feature, caps.fb, caps.fv)))
     }
-    missing = [d for d in directions if info.get(d + "_report_sizes") is None]
+    missing = [d for d in directions if info.get(d + "_report_sizes") is None
+               or (retry_empty and getattr(caps, d) and info.get(d + "_report_sizes") == {})]
     for direction in directions:
         info[direction + "_report_proof"] = "failed" if direction in missing else "caps"
     if not missing:
@@ -403,6 +404,29 @@ def _windows_report_id_supported(hid, data, report_id, length):
     initialize.restype = c.c_int32
     return all(initialize(direction, report_id, data, c.create_string_buffer(length),
                           length) == 0x00110000 for direction in (0, 1))
+
+
+def _exact_caps_maximum(hid, data, caps, direction):
+    """按照设备摘要的 caps_maximum 规则核实唯一报告的完整长度。"""
+    from hid_inventory import ButtonCaps, ValueCaps, WindowsInventory, report_lengths
+    kind, buttons, values, maximum = (
+        ("input", caps.ib, caps.iv, caps.input), ("output", caps.ob, caps.ov, caps.output),
+        ("feature", caps.fb, caps.fv, caps.feature))[direction]
+    if not 1 <= buttons + values <= 512:
+        return None
+    fields = []
+    for fn, struct, count in ((hid.HidP_GetValueCaps, ValueCaps, values),
+                              (hid.HidP_GetButtonCaps, ButtonCaps, buttons)):
+        fn.argtypes = [c.c_int, c.POINTER(struct), c.POINTER(c.c_ushort), c.c_void_p]
+        fn.restype = c.c_int32
+        items = WindowsInventory._read_caps(fn, struct, direction, count, data)
+        if items is None:
+            return None
+        fields.append(items)
+    rows = report_lengths(kind, maximum, *fields)
+    if len(rows) == 1 and rows[0]["lengthBasis"] == "caps_maximum":
+        return {str(int(rows[0]["reportId"], 16)): maximum}
+    return None
 
 
 def discover(paths, excluded=(), *, full=False):
@@ -585,6 +609,8 @@ def discover(paths, excluded=(), *, full=False):
             continue
         info, caps_complete, attrs, caps, handle, data = payload
         try:
+            if caps_complete and (attrs.vendor, attrs.product) == (0x1532, 0x00AB):
+                info["feature_report_length"] = caps.feature
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
                     == (0x3837, 0x100C, 0xFF01, 0x0001)
                     and info["product_string"].strip() == "MCHOSE A5 V2 Ultra"):
@@ -1138,8 +1164,9 @@ def discover(paths, excluded=(), *, full=False):
                 # AULA SC360SE / shared 249A:5C2F MI_02: prove unnumbered 33B in/out reports.
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
-                _descriptor_fallback(info, caps, ("input", "output"))
-                caps_complete = (caps.input == caps.output == 33)
+                _descriptor_fallback(info, caps, ("input", "output"), retry_empty=caps.input == caps.output == 33)
+                caps_complete = (caps.input == caps.output == 33
+                                 and all(info.get(d + "_report_sizes") == {"0": 33} for d in ("input", "output")))
             if caps_complete and (attrs.vendor, attrs.product) in (
                     (0x0951, 0x16C4), (0x0951, 0x1723), (0x0951, 0x1749), (0x03F0, 0x0E90)) \
                     and caps.usage == 0x0303 and caps.page in (0xFF53, 0xFF90):
@@ -1187,8 +1214,14 @@ def discover(paths, excluded=(), *, full=False):
                     and caps.input == 5 and caps.output == 0 and caps.feature == 0
                 )
                 info["input_report_sizes"] = byte_report_sizes(hid, data, caps, 0)
-                if info["input_report_sizes"] is None:
-                    _descriptor_fallback(info, caps, ("input",), ignore_zero_caps_feature=is_fa65_8k_hs)
+                if (attrs.product == 0xFA65 and caps.page == 0xFF00 and attrs.release == 0x0018
+                        and info.get("product_string") == "2.4G 8K HS Receiver"):
+                    info["feature_report_length"] = caps.feature
+                    if not info["input_report_sizes"] and caps.input == 5 and caps.feature == caps.output == 0:
+                        info["input_report_sizes"] = _exact_caps_maximum(hid, data, caps, 0)
+                if info["input_report_sizes"] is None or (is_fa65_8k_hs and not info["input_report_sizes"]):
+                    _descriptor_fallback(info, caps, ("input",), ignore_zero_caps_feature=is_fa65_8k_hs,
+                                         retry_empty=is_fa65_8k_hs)
                 else:
                     info["input_report_proof"] = "caps"
                 is_fa2a = (attrs.vendor, attrs.product, caps.page, caps.usage) == (
@@ -1763,6 +1796,23 @@ def discover(paths, excluded=(), *, full=False):
                     and isinstance(info.get("input_report_sizes"), dict)
                     and 3 <= (info["input_report_sizes"].get("85") or 0) <= caps.input
                 )
+            if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x093A, 0x522C, 0xFF05, 1)
+                    and info.get("product_string") == "Wireless Gaming Mouse" and info.get("manufacturer_string") == "PIXART"
+                    and info.get("interface_number") == 2 and caps.input == caps.output == 33 and caps.feature in (0, 9)):
+                from battery_hid import battery_caps, byte_report_sizes
+                info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                info.update(feature_report_length=caps.feature,
+                            feature_report_sizes=byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True))
+                for index, (direction, maximum) in enumerate((("input", caps.input), ("output", caps.output),
+                                                             ("feature", caps.feature))):
+                    key = direction + "_report_sizes"
+                    if not maximum:
+                        info[key] = {}
+                    elif not info.get(key):
+                        info[key] = _exact_caps_maximum(hid, data, caps, index)
+                _descriptor_fallback(info, caps, ("input", "output", "feature"), retry_empty=True)
+                caps_complete = all(info.get(d + "_report_sizes") for d in ("input", "output"))
+                caps_complete = bool(caps_complete and (not caps.feature or info.get("feature_report_sizes")))
             if (caps_complete and info.get("input_report_sizes") is None
                     and (attrs.vendor, attrs.product) in ((0x093A, 0x522C), (0x093A, 0x622C))
                     and (caps.page, caps.usage) == (0xFF05, 0x0001)

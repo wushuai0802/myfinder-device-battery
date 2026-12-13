@@ -149,7 +149,7 @@ class AsusOmniBridgeTests(unittest.TestCase):
                  ([F.entry()], [], {"error_at": "open"}, "OMNI open failed"),
                  ([F.entry()], [], {"error_at": "write"}, "OMNI battery query write failed; no retry"),
                  ([F.entry()], [], {}, "OMNI no echo within read limit"),
-                 ([F.entry()], [error], {}, "OMNI device error FF AA"),
+                 ([F.entry()], [error], {}, "OMNI empty reply or asleep; no new reading"),
                  ([F.entry()], [empty], {}, "OMNI empty reply or asleep; no new reading"),
                  ([F.entry()], [F.reply(0, 1)], {}, "OMNI zero battery; no new reading"),
                  ([F.entry()], [F.reply(101)], {}, "OMNI battery out of range"),

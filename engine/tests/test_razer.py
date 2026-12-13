@@ -232,6 +232,22 @@ class TableTest(unittest.TestCase):
 
 
 class PollRazerTest(PollTest):
+    def test_2889_prefers_proven_feature_and_excludes_auxiliary_collections(self):
+        from unittest.mock import patch
+        p = R.RazerProvider()
+        p._read_errors = set()
+        group = (0x00AB, "receiver")
+        base = entry(group[0], b"unknown", "Basilisk V3 Pro")
+        aux = dict(base, path=b"aux", feature_report_length=8)
+        proven = dict(base, path=b"feature", feature_report_length=91, interface_number=3)
+        with patch.object(p, "_read", return_value=(R.STATUS_OK, 63, False)) as read:
+            self.assertEqual(p._poll_group(group, [aux, base, proven], 0x1F), (R.STATUS_OK, 63, False))
+            read.assert_called_once_with(b"feature", 0x1F)
+            read.reset_mock()
+            self.assertIsNone(p._poll_group(group, [aux], 0x1F))
+            read.assert_not_called()
+            self.assertIn("no_eligible_feature_interface", p._read_errors)
+
     def test_viper_v3_pro_se_uses_1f_on_both_transports(self):
         for pid in (0x00DE, 0x00DF):
             with self.subTest(pid=f"{pid:04X}"):

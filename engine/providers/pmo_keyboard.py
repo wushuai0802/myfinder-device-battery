@@ -191,6 +191,7 @@ class PmoKeyboardProvider(Provider):
         self._diag: List[str] = []
         # Cache verified model name (or False for rejected non-PMO 36B0:3002) until unplug.
         self._models: Dict[Tuple[str, object], Optional[object]] = {}
+        self._start_failures = {}
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -214,6 +215,9 @@ class PmoKeyboardProvider(Provider):
             groups.setdefault((physical, pid), []).append(info)
 
         seen_keys = set()
+        for physical in list(self._start_failures):
+            if (physical, RECEIVER_PID) not in groups:
+                del self._start_failures[physical]
         result = []
         for (physical, pid), candidates in groups.items():
             if (len(candidates) != 1
@@ -233,6 +237,12 @@ class PmoKeyboardProvider(Provider):
                 continue
             key = (physical, info["path"])
             seen_keys.add(key)
+            cooldown = self._start_failures.get(physical)
+            if cooldown and cooldown[1] == info["path"] and time.monotonic() < cooldown[2]:
+                self._diag.append("未知 PMO 接收器启动查询处于冷却期")
+                continue
+            if cooldown and cooldown[1] != info["path"]:
+                del self._start_failures[physical]
             if self._models.get(key) is False:
                 self._diag.append("PMO non-matching 36B0:3002 remembered: nothing sent")
                 continue
@@ -300,9 +310,19 @@ class PmoKeyboardProvider(Provider):
             for _ in range(MAX_DRAIN_READS):
                 if not dev.read(payload_bytes, DRAIN_TIMEOUT_MS):
                     break
-            if self._exchange(dev, CMD_START_COMM, report_bytes=report_bytes) is None:
+            try:
+                start_reply = self._exchange(dev, CMD_START_COMM, report_bytes=report_bytes)
+            except OSError:
+                start_reply = None
+            if start_reply is None:
                 self._diag.append("PMO RDR start-comm no valid reply")
+                if pid == RECEIVER_PID and key not in self._models:
+                    stage = self._start_failures.get(key[0], (0,))[0]
+                    delay = (60, 300, 1800)[stage]
+                    self._start_failures[key[0]] = (min(stage + 1, 2), path, time.monotonic() + delay)
+                    self._diag.append(f"未知 PMO 接收器启动查询无回复，冷却 {delay} 秒")
                 return None
+            self._start_failures.pop(key[0], None)
             started = True
 
             model_name = self._models.get(key)

@@ -169,6 +169,12 @@ class EweadnX98ProTests(unittest.TestCase):
             "input_report_sizes": {"9": 64}, "output_report_sizes": {"9": 64},
         }
         self.assertFalse(eweadn_x98_8k.reports_proven(wired_64b))
+        with patch.object(eweadn_x98_8k.hidlist, "enumerate", return_value=[wired_64b]), \
+                patch.object(eweadn_x98_8k.hid_guard, "open_device") as opened:
+            provider = eweadn_x98_8k.EweadnX98Provider()
+            self.assertEqual(provider.poll(), [])
+            opened.assert_not_called()
+            self.assertIn("跳过有线 64B 接口（仅支持 2.4G 20B Report 09）", provider.diagnostics())
 
         row = {
             "vendor_id": 0x372E, "product_id": 0x106C, "usage_page": 0xFF60, "usage": 0x0061,

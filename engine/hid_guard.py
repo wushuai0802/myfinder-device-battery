@@ -20,8 +20,9 @@ from __future__ import annotations
 from collections import deque
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import IntEnum
+from types import MappingProxyType
 import logging
 import sys
 import threading
@@ -59,10 +60,20 @@ PASSIVE_READ_ONLY_PROVIDERS: FrozenSet[str] = frozenset({
     "hyperx_flight2",
     "betop_t9",
     "standard_hid",
-    "bluetooth",
-    "xinput",
+    # These system readers also have a public passive-only contract.
     "airpods_ble",
     "phone_link",
+    "lingbao",
+    "veekos_shine60",
+})
+
+SYSTEM_NON_HID_PROVIDERS = frozenset({
+    "atk_n9_serial",
+    "sony_inzone_h9",
+    "razer_kraken_v3pro",
+    "misiom_scorpio",
+    "bluetooth",
+    "xinput",
 })
 
 FrameCheck = Callable[[bytes], Optional[str]]
@@ -148,6 +159,8 @@ def _chain_validators(
 class WritePolicy:
     provider: str = ""
     read_only: bool = True
+    allow_write: bool = False
+    allow_feature: bool = False
     allowed_paths: FrozenSet[str] = frozenset()
     allow_any_path: bool = False
     blocked_writes: Tuple[bytes, ...] = ()
@@ -206,17 +219,6 @@ def _to_bytes(data: object) -> bytes:
             out.append(b & 0xFF)
         return bytes(out)
     raise TypeError("HID payload must be bytes or int iterable")
-
-
-def _known_registered_providers() -> FrozenSet[str]:
-    srv = sys.modules.get("server")
-    if srv is None:
-        try:
-            import server as srv  # type: ignore[no-redef]
-        except Exception:
-            return frozenset()
-    providers = getattr(srv, "PROVIDERS", ())
-    return frozenset(name for name, _ in providers if isinstance(name, str) and name)
 
 
 def _mchose_feature_validator(frame: bytes, allow_dpi_write: bool) -> Optional[str]:
@@ -326,6 +328,17 @@ def _atk_holtek_feature_validator(frame: bytes) -> Optional[str]:
     if len(frame) != 9 or frame[0] != 0x00 or frame[1] != 0x82 or any(frame[2:]):
         return "ATK Holtek non-readonly feature command forbidden (allowlist: 9B 00 82 00...)"
     return None
+
+
+def _logitech_write_validator(frame: bytes) -> Optional[str]:
+    # HID++ 1.0 is only used for the two battery registers. HID++ 2.0
+    # feature indices are negotiated by the provider on the selected device.
+    if len(frame) == 7 and frame[0] == 0x10 and frame[2] == 0x81:
+        if frame[3] in (0x07, 0x0D) and frame[4:] == bytes(3):
+            return None
+    if len(frame) == 20 and frame[0] == 0x11 and (frame[3] & 0x0F) >= 0x0A:
+        return None
+    return "Logitech Output must be a battery register read or a negotiated HID++ long report"
 
 
 def _logitech_f2_write_validator(frame: bytes) -> Optional[str]:
@@ -511,6 +524,174 @@ def _flydigi_write_validator(frame: bytes) -> Optional[str]:
     return None
 
 
+@dataclass(frozen=True)
+class ProviderWriteCapability:
+    tier: WriteTier
+    allow_write: bool
+    allow_feature: bool
+    supports_explicit_user_control: bool
+    write_validator: Optional[FrameCheck] = None
+    feature_validator: Optional[FrameCheck] = None
+
+
+def _mchose_poll_feature_validator(frame: bytes) -> Optional[str]:
+    return _mchose_feature_validator(frame, False)
+
+
+QUERY_OUTPUT = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, True, False, False)
+QUERY_FEATURE = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, False, True, False)
+QUERY_BOTH = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, True, True, False)
+CONTROL_OUTPUT = ProviderWriteCapability(WriteTier.TIER_2_EXPLICIT_USER_CONTROL, True, False, True)
+CONTROL_FEATURE = ProviderWriteCapability(WriteTier.TIER_2_EXPLICIT_USER_CONTROL, False, True, True)
+CONTROL_BOTH = ProviderWriteCapability(WriteTier.TIER_2_EXPLICIT_USER_CONTROL, True, True, True)
+
+# Membership grants only these channels. The tier is the highest permitted lane.
+PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
+    "acer_okr239": replace(QUERY_OUTPUT,
+        write_validator=_acer_okr239_write_validator,
+        feature_validator=_ACER_OKR239_FORBID_FEATURE),
+    "ajazz_aj179_nlp": QUERY_OUTPUT,
+    "ajazz_ak980": QUERY_OUTPUT,
+    "am_infinity": QUERY_FEATURE,
+    "am_infinity_97": QUERY_OUTPUT,
+    "astro": QUERY_OUTPUT,
+    "asus": CONTROL_OUTPUT,
+    "asus_azoth": QUERY_OUTPUT,
+    "asus_headset": QUERY_OUTPUT,
+    "asus_omni": QUERY_OUTPUT,
+    "atk_axe_gamepad": replace(QUERY_OUTPUT,
+        write_validator=_atk_axe_gamepad_write_validator,
+        feature_validator=_ATK_AXE_FORBID_FEATURE),
+    "atk_headset": QUERY_OUTPUT,
+    "atk_hechi": QUERY_OUTPUT,
+    "atk_hfd_keyboard": QUERY_OUTPUT,
+    "atk_holtek": replace(QUERY_FEATURE,
+        write_validator=_ATK_HOLTEK_FORBID_WRITE,
+        feature_validator=_atk_holtek_feature_validator),
+    "atk_mercury": replace(QUERY_FEATURE,
+        write_validator=_ATK_MERCURY_FORBID_WRITE,
+        feature_validator=_atk_mercury_feature_validator),
+    "atk_nearlink": replace(QUERY_OUTPUT,
+        write_validator=_atk_nearlink_write_validator,
+        feature_validator=_ATK_NEARLINK_FORBID_FEATURE),
+    "audeze": QUERY_OUTPUT,
+    "aula_f87v2c": QUERY_OUTPUT,
+    "aula_keyboard": QUERY_OUTPUT,
+    "aula_mouse": QUERY_OUTPUT,
+    "aula_sc360se": replace(QUERY_OUTPUT,
+        write_validator=_aula_sc360se_write_validator),
+    "aula_sc580se": QUERY_FEATURE,
+    "barracuda": QUERY_OUTPUT,
+    "barracuda_x": QUERY_OUTPUT,
+    "betop": QUERY_OUTPUT,
+    "bigbigwon": QUERY_OUTPUT,
+    "bloody_r72pro": replace(QUERY_FEATURE,
+        write_validator=_BLOODY_R72PRO_FORBID_WRITE,
+        feature_validator=_bloody_r72pro_feature_validator),
+    "cherry": QUERY_OUTPUT,
+    "cherry_mw5500": QUERY_FEATURE,
+    "corsair": QUERY_OUTPUT,
+    "dareu": QUERY_FEATURE,
+    "dareu_hs": replace(QUERY_FEATURE,
+        write_validator=_DAREU_HS_FORBID_WRITE,
+        feature_validator=_dareu_hs_feature_validator),
+    "darkrim_headset": QUERY_OUTPUT,
+    "darmoshark_m3": QUERY_FEATURE,
+    "delux": QUERY_OUTPUT,
+    "edifier_audio": QUERY_OUTPUT,
+    "eightbitdo": replace(QUERY_OUTPUT,
+        write_validator=_eightbitdo_write_validator,
+        feature_validator=_EIGHTBITDO_FORBID_FEATURE),
+    "eweadn": QUERY_OUTPUT,
+    "eweadn_s9pro": QUERY_FEATURE,
+    "eweadn_x87": QUERY_OUTPUT,
+    "eweadn_x98_8k": replace(QUERY_OUTPUT,
+        write_validator=_eweadn_x98_write_validator,
+        feature_validator=_X98_FORBID_FEATURE),
+    "families": CONTROL_BOTH,
+    "flydigi": replace(QUERY_OUTPUT,
+        write_validator=_flydigi_write_validator,
+        feature_validator=_FLYDIGI_FORBID_FEATURE),
+    "g3m": QUERY_OUTPUT,
+    "gamesir": QUERY_OUTPUT,
+    "gwolves": CONTROL_FEATURE,
+    "hecate_g5max": replace(QUERY_OUTPUT,
+        write_validator=_hecate_g5max_write_validator),
+    "hyperx": QUERY_OUTPUT,
+    "hyperx_alpha2": QUERY_OUTPUT,
+    "hyperx_cloud3": QUERY_BOTH,
+    "hyperx_cloud3s": QUERY_OUTPUT,
+    "hyperx_cloud_flight": QUERY_OUTPUT,
+    "hyperx_flight_s": replace(QUERY_OUTPUT,
+        write_validator=_hyperx_flight_s_write_validator),
+    "hyperx_stinger_core": QUERY_FEATURE,
+    "ikf_headset": QUERY_OUTPUT,
+    "keychron": QUERY_BOTH,
+    "lamzu": CONTROL_FEATURE,
+    "langtu_m8led": QUERY_FEATURE,
+    "leobog_gm3": replace(QUERY_FEATURE,
+        feature_validator=_leobog_feature_validator),
+    "lofree": QUERY_OUTPUT,
+    "logitech": replace(CONTROL_OUTPUT, write_validator=_logitech_write_validator),
+    "logitech_centurion": QUERY_OUTPUT,
+    "logitech_f2": replace(QUERY_OUTPUT,
+        write_validator=_logitech_f2_write_validator,
+        feature_validator=_LOGITECH_F2_FORBID_FEATURE),
+    "lunafury": QUERY_FEATURE,
+    "machenike_l7mix": replace(QUERY_FEATURE,
+        write_validator=_MACHENIKE_L7MIX_FORBID_WRITE,
+        feature_validator=_machenike_l7mix_feature_validator),
+    "mchose": replace(CONTROL_BOTH,
+        feature_validator=_mchose_poll_feature_validator),
+    "mchose_by_keyboard": QUERY_OUTPUT,
+    "mchose_g3v2": QUERY_OUTPUT,
+    "mchose_glw_keyboard": QUERY_OUTPUT,
+    "mchose_headset": QUERY_BOTH,
+    "mchose_k99v3": QUERY_OUTPUT,
+    "mchose_qhw_keyboard": QUERY_OUTPUT,
+    "mchose_v9pro2": QUERY_OUTPUT,
+    "moondrop": QUERY_OUTPUT,
+    "ninjutso_legacy": QUERY_FEATURE,
+    "nintendo_switch": replace(QUERY_OUTPUT,
+        write_validator=_nintendo_switch_write_validator,
+        feature_validator=_SWITCH_FORBID_FEATURE),
+    "nuphy_io": replace(QUERY_OUTPUT,
+        write_validator=_nuphy_io_write_validator,
+        feature_validator=_NUPHY_FORBID_FEATURE),
+    "nzxt": QUERY_OUTPUT,
+    "pmo_keyboard": QUERY_OUTPUT,
+    "pulsar": CONTROL_OUTPUT,
+    "razer": CONTROL_BOTH,
+    "sony_inzone": QUERY_OUTPUT,
+    "steelseries": QUERY_OUTPUT,
+    "steelseries_elite": QUERY_OUTPUT,
+    "valkyrie": QUERY_FEATURE,
+    "vaxee": replace(QUERY_FEATURE,
+        write_validator=_VAXEE_FORBID_WRITE,
+        feature_validator=_vaxee_feature_validator),
+    "vgn_beiying": QUERY_OUTPUT,
+    "vgn_dragonfly3": QUERY_OUTPUT,
+    "vgn_f1_compx": replace(QUERY_FEATURE,
+        write_validator=_VGN_F1_COMPX_FORBID_WRITE,
+        feature_validator=_vgn_f1_compx_feature_validator),
+    "vgn_kc2": QUERY_OUTPUT,
+    "vgn_keyboard": QUERY_OUTPUT,
+    "vgn_keyboard_wired": QUERY_OUTPUT,
+    "vgn_ry_ms": QUERY_FEATURE,
+    "vgn_v4_keyboard": QUERY_OUTPUT,
+    "vgn_zhou": replace(QUERY_OUTPUT,
+        write_validator=_vgn_zhou_write_validator,
+        feature_validator=_VGN_ZHOU_FORBID_FEATURE),
+    "weikav_nut75": replace(QUERY_OUTPUT,
+        write_validator=_weikav_nut75_write_validator,
+        feature_validator=_NUT75_FORBID_FEATURE),
+    "wlmouse": CONTROL_BOTH,
+    "xiaomi_mouse": QUERY_OUTPUT,
+    "zhuaudio": QUERY_OUTPUT,
+    "zowie": QUERY_OUTPUT,
+})
+
+
 def policy_for(
     provider: str,
     *,
@@ -520,262 +701,19 @@ def policy_for(
 ) -> WritePolicy:
     name = (provider or "").strip()
     paths, allow_any = _resolve_allowed_paths(allowed_paths)
-    if not name or name in PASSIVE_READ_ONLY_PROVIDERS:
-        return WritePolicy(
-            provider=name,
-            read_only=True,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            max_writes_per_scope=max_writes_per_scope,
-            tier=WriteTier.TIER_0_FORBIDDEN,
-            explicit_user_control=False,
-        )
-    if name == "mchose":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            feature_validator=lambda f: _mchose_feature_validator(f, allow_dpi_write),
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "leobog_gm3":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            feature_validator=_leobog_feature_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "hecate_g5max":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_hecate_g5max_write_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "hyperx_flight_s":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_hyperx_flight_s_write_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "aula_sc360se":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_aula_sc360se_write_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "vaxee":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_VAXEE_FORBID_WRITE,
-            feature_validator=_vaxee_feature_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "nuphy_io":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_nuphy_io_write_validator,
-            feature_validator=_NUPHY_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "atk_holtek":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_ATK_HOLTEK_FORBID_WRITE,
-            feature_validator=_atk_holtek_feature_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "logitech_f2":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_logitech_f2_write_validator,
-            feature_validator=_LOGITECH_F2_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "nintendo_switch":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_nintendo_switch_write_validator,
-            feature_validator=_SWITCH_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "dareu_hs":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_DAREU_HS_FORBID_WRITE,
-            feature_validator=_dareu_hs_feature_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "eweadn_x98_8k":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_eweadn_x98_write_validator,
-            feature_validator=_X98_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "vgn_f1_compx":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_VGN_F1_COMPX_FORBID_WRITE,
-            feature_validator=_vgn_f1_compx_feature_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "eightbitdo":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_eightbitdo_write_validator,
-            feature_validator=_EIGHTBITDO_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "flydigi":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_flydigi_write_validator,
-            feature_validator=_FLYDIGI_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "atk_axe_gamepad":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_atk_axe_gamepad_write_validator,
-            feature_validator=_ATK_AXE_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "atk_mercury":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_ATK_MERCURY_FORBID_WRITE,
-            feature_validator=_atk_mercury_feature_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "vgn_zhou":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_vgn_zhou_write_validator,
-            feature_validator=_VGN_ZHOU_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "weikav_nut75":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_weikav_nut75_write_validator,
-            feature_validator=_NUT75_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "acer_okr239":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_acer_okr239_write_validator,
-            feature_validator=_ACER_OKR239_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "bloody_r72pro":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_BLOODY_R72PRO_FORBID_WRITE,
-            feature_validator=_bloody_r72pro_feature_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "machenike_l7mix":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_MACHENIKE_L7MIX_FORBID_WRITE,
-            feature_validator=_machenike_l7mix_feature_validator,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    if name == "atk_nearlink":
-        return WritePolicy(
-            provider=name,
-            read_only=False,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            write_validator=_atk_nearlink_write_validator,
-            feature_validator=_ATK_NEARLINK_FORBID_FEATURE,
-            max_writes_per_scope=max_writes_per_scope,
-        )
-    known = _known_registered_providers()
-    if name not in known:
-        # Fail-closed: unknown/unregistered provider names are read-only by default.
-        return WritePolicy(
-            provider=name,
-            read_only=True,
-            allowed_paths=paths,
-            allow_any_path=allow_any,
-            max_writes_per_scope=max_writes_per_scope,
-            tier=WriteTier.TIER_0_FORBIDDEN,
-            explicit_user_control=False,
-        )
-    return WritePolicy(
-        provider=name,
-        read_only=False,
-        allowed_paths=paths,
-        allow_any_path=allow_any,
-        max_writes_per_scope=max_writes_per_scope,
-        tier=WriteTier.TIER_2_EXPLICIT_USER_CONTROL if allow_dpi_write else WriteTier.TIER_1_BATTERY_QUERY,
-        explicit_user_control=bool(allow_dpi_write),
-    )
+    capability = PROVIDER_WRITE_CAPABILITIES.get(name)
+    base = WritePolicy(provider=name, allowed_paths=paths, allow_any_path=allow_any,
+                       max_writes_per_scope=max_writes_per_scope, tier=WriteTier.TIER_0_FORBIDDEN)
+    if capability is None or name in PASSIVE_READ_ONLY_PROVIDERS or name in SYSTEM_NON_HID_PROVIDERS:
+        return base
+    control = allow_dpi_write and capability.supports_explicit_user_control
+    feature_validator = capability.feature_validator
+    if control and name == "mchose":
+        feature_validator = lambda frame: _mchose_feature_validator(frame, True)
+    return replace(base, read_only=False, allow_write=capability.allow_write,
+                   allow_feature=capability.allow_feature, write_validator=capability.write_validator,
+                   feature_validator=feature_validator, explicit_user_control=control,
+                   tier=capability.tier if control else WriteTier.TIER_1_BATTERY_QUERY)
 
 
 class _WriteBudgetCounter:
@@ -832,6 +770,8 @@ class GuardedHidDevice:
     def write(self, data):
         if self._policy.read_only:
             self._block("write() forbidden on read-only/unregistered provider")
+        if not self._policy.allow_write:
+            self._block("write() forbidden by provider Output capability")
         frame = _to_bytes(data)
         for prefix in self._policy.blocked_writes:
             if frame.startswith(prefix):
@@ -847,6 +787,8 @@ class GuardedHidDevice:
     def send_feature_report(self, data):
         if self._policy.read_only:
             self._block("send_feature_report() forbidden on read-only/unregistered provider")
+        if not self._policy.allow_feature:
+            self._block("send_feature_report() forbidden by provider Feature capability")
         frame = _to_bytes(data)
         for prefix in self._policy.blocked_features:
             if frame.startswith(prefix):
@@ -1127,22 +1069,14 @@ def explicit_user_control_context(
         allow_dpi_write=True,
         max_writes_per_scope=max_writes_per_scope,
     )
-    if base.read_only or not base.allowed_paths:
+    if not base.explicit_user_control or not base.allowed_paths:
         raise HidWriteBlockedError(
             f"[{provider or 'unknown'}] explicit_user_control denied: unregistered/passive provider or empty target paths"
         )
-    pol = WritePolicy(
-        provider=base.provider,
-        read_only=False,
-        allowed_paths=base.allowed_paths,
-        allow_any_path=False,
-        blocked_writes=base.blocked_writes,
-        blocked_features=base.blocked_features,
+    pol = replace(
+        base,
         write_validator=_chain_validators(base.write_validator, write_validator),
         feature_validator=_chain_validators(base.feature_validator, feature_validator),
-        max_writes_per_scope=max_writes_per_scope,
-        tier=WriteTier.TIER_2_EXPLICIT_USER_CONTROL,
-        explicit_user_control=True,
     )
     with _install_policy_context(pol, strict=strict) as active_pol:
         yield active_pol

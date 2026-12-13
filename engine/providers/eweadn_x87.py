@@ -10,13 +10,14 @@ Supports:
   (exact additive checksum over bytes 0..30).
 """
 import math
+import re
 import time
 
 from battery_hid import BatteryHidProvider
 
 VID = 0x0C45
 PIDS = {0xFEFE: "前行者 EWEADN X87"}
-USB_PARENT = "pnp:usb\\vid_0c45&pid_fefe\\"
+USB_PARENT = re.compile(r"pnp:usb\\vid_0c45&pid_fefe(?:&rev_[0-9a-f]{4})?\\[^\\\s]+", re.I | re.ASCII)
 PRODUCT = "2.4G Dongle"
 INFO_REQUEST = bytes.fromhex("00 AA 10 18 00 00 00 01 00")
 SONIX_REQUEST = bytes([0x00, 0x20, 0x01] + [0] * 29 + [0x21])
@@ -70,8 +71,8 @@ class EweadnX87Provider(BatteryHidProvider):
         info = targets[0]
         physical = info.get("physical_id") or ""
         length = info.get("output_report_length")
-        if (not physical.lower().startswith(USB_PARENT) or not physical[len(USB_PARENT):]
-                or "\\" in physical[len(USB_PARENT):] or length not in (33, 65)
+        if (not isinstance(physical, str) or not USB_PARENT.fullmatch(physical)
+                or length not in (33, 65)
                 or info.get("input_report_length") != length
                 or info.get("input_report_sizes") != {"0": length}
                 or info.get("output_report_sizes") != {"0": length}):

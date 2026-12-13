@@ -298,6 +298,23 @@ class BluetoothBackgroundPollingTests(unittest.TestCase):
             self.assertTrue(current["online"])
             self.assertEqual(current["measurementState"], "current")
 
+    def test_foreground_bluetooth_timeout_preserves_same_round_hid_reading_and_timing(self):
+        self.engine._deferred.add("bluetooth")
+        with patch("server.time.perf_counter", side_effect=lambda: self.clock.return_value):
+            result = self.engine.poll(force=True, wait_bluetooth=True)
+        self.assertEqual(self.pool.calls, [("topology", ""), ("lofree", "physical-a"), ("bluetooth", "")])
+        self.assertEqual(result["errors"], ["bluetooth: timeout"])
+        mouse, = result["devices"]
+        self.assertTrue(mouse["fresh"])
+        self.assertEqual(mouse["percent"], 88)
+        timing = result["pollTiming"]
+        self.assertIs(timing["force"], True)
+        self.assertGreaterEqual(timing["queue_wait_ms"], 20)
+        self.assertGreaterEqual(timing["isolated_ms"], 14000)
+        self.assertGreaterEqual(timing["total_ms"], 14000)
+        for field in ("topology_ms", "merge_ms"):
+            self.assertGreaterEqual(timing[field], 0)
+
     def test_background_timeout_is_reported_without_counting_empty_success(self):
         self.engine.poll()
         self.engine._bluetooth_empty_polls = 2

@@ -709,10 +709,17 @@ def powershell_path() -> str:
     return os.path.join(system_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 
 
+POWERSHELL_QUERY_TIMEOUT = 11
+POWERSHELL_TIMEOUT_DIAGNOSTIC = (
+    f"[Bluetooth] PowerShell query timed out within {POWERSHELL_QUERY_TIMEOUT} s; keeping cached devices"
+)
+
+
 class BluetoothProvider(Provider):
     name = "bluetooth"
 
     def __init__(self):
+        self._query_timed_out = False
         self._diag: List[str] = []
         self._shown: Dict[str, DeviceStatus] = {}   # key -> last shown state
         self._misses: Dict[str, int] = {}
@@ -721,6 +728,7 @@ class BluetoothProvider(Provider):
 
     def _query(self) -> Optional[str]:
         """Raw JSON snapshot via fast cfgmgr32 + slim WinRT, falling back to full PowerShell."""
+        self._query_timed_out = False
         try:
             ps_exe = powershell_path()
             system_root = os.environ.get("SystemRoot", "")
@@ -740,7 +748,7 @@ class BluetoothProvider(Provider):
                     [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                      "-Command", PS_WINRT_ONLY],
                     stdin=subprocess.DEVNULL,
-                    capture_output=True, timeout=60, creationflags=flags, env=env)
+                    capture_output=True, timeout=POWERSHELL_QUERY_TIMEOUT, creationflags=flags, env=env)
                 raw = proc.stdout.decode("utf-8", errors="replace").strip().lstrip("\ufeff")
                 err = proc.stderr.decode("utf-8", errors="replace").strip()
                 if err:
@@ -763,7 +771,7 @@ class BluetoothProvider(Provider):
                 [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                  "-Command", PS_SCRIPT],
                 stdin=subprocess.DEVNULL,       # pythonw has no console: pass an explicit empty stdin
-                capture_output=True, timeout=60, creationflags=flags)
+                capture_output=True, timeout=POWERSHELL_QUERY_TIMEOUT, creationflags=flags)
             raw = proc.stdout.decode("utf-8", errors="replace").strip().lstrip("\ufeff")
             err = proc.stderr.decode("utf-8", errors="replace").strip()
             if err:
@@ -774,7 +782,8 @@ class BluetoothProvider(Provider):
             self._diag.append(f"[Bluetooth] PowerShell: {len(raw)} bytes of output")
             return raw
         except subprocess.TimeoutExpired:
-            self._diag.append("[Bluetooth] FAILURE: PowerShell did not answer within 60 s")
+            self._query_timed_out = True
+            self._diag.append(POWERSHELL_TIMEOUT_DIAGNOSTIC)
         except Exception as e:
             self._diag.append(f"[Bluetooth] FAILURE: {e}")
         return None
@@ -788,7 +797,7 @@ class BluetoothProvider(Provider):
         result = self.merge(fresh)
         for line in self._diag:          # every poll goes to the log in detail, to investigate disappearing icons
             log.info(line)
-        if fresh is None:
+        if fresh is None and not (self._query_timed_out and any(st.level is not None for st in result)):
             raise RuntimeError("Bluetooth query failed")
         return result
 

@@ -14,6 +14,28 @@ from providers import bluetooth as bt
 
 
 class BluetoothBleGattAndCfgmgrTests(unittest.TestCase):
+    def test_powershell_timeout_honors_slot_and_ages_cached_readings(self):
+        for pnp in (None, {"devs": [], "props": [], "roots": [{}]}):
+            provider = bt.BluetoothProvider()
+            with self.subTest(pnp=pnp), patch.object(bt.sys, "platform", "win32"), \
+                    patch.object(bt, "powershell_path", return_value="powershell.exe"), \
+                    patch.object(bt, "_read_pnp_cfgmgr32", return_value=pnp), \
+                    patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("ps", 11)) as query:
+                with self.assertRaisesRegex(RuntimeError, "Bluetooth query failed"):
+                    provider.poll()
+                sample = bt.DeviceStatus("bt:test", "Mouse", 72, source="bluetooth")
+                provider.merge([sample])
+                for _ in range(bt.MISS_LIMIT - 1):
+                    cached, = provider.poll()
+                    self.assertEqual(cached.level, 72)
+                    self.assertTrue(cached.cached)
+                    self.assertFalse(cached.connection_known)
+                with self.assertRaisesRegex(RuntimeError, "Bluetooth query failed"):
+                    provider.poll()
+                self.assertTrue(all(call.kwargs["timeout"] == 11 for call in query.call_args_list))
+                self.assertIn("[Bluetooth] PowerShell query timed out within 11 s; keeping cached devices",
+                              provider.diagnostics())
+
     def test_ble_gatt_fallback_rescues_connected_le_device_missing_pnp_battery(self):
         snap = {
             "devs": [

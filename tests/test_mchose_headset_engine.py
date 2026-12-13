@@ -147,9 +147,27 @@ class MchoseBridgeTests(unittest.TestCase):
         self.assertIsNone(stale["charging"])
         self.assertIn("接收器固件低于 0008，官方驱动也不支持电量", " ".join(provider.diagnostics()))
 
+    def test_fixed_p1_guidance_reaches_reader_health_without_any_hid_io(self):
+        provider = M.MchoseHeadsetProvider()
+        engine = BatteryEngine([], include_native=True)
+        self.addCleanup(engine.close)
+        inventory = pro_inventory()
+        for item in inventory:
+            item["product_string"] = "MCHOSE S9 PRO"
+        with fixture([], inventory) as bus:
+            statuses = scoped_poll(provider, inventory, "receiver-a")
+        self.assertEqual((statuses, bus.opened, bus.writes, bus.feature_writes), ([], [], [], []))
+        guidance = "该 MCHOSE 耳机属于早期 BLK P1 硬件版本，官方 M HUB 亦不支持电量读取"
+        self.assertEqual(reader_diagnostics(provider), [guidance])
+        engine._accept("mchose_headset|receiver-a", provider.name, [], T1, physical="receiver-a",
+                       candidate_count=1, diagnostics=[guidance + "/private", guidance])
+        health, = engine._snapshot()["health"]
+        self.assertEqual((health["errorCode"], health["diagnostics"]), (guidance, [guidance]))
+
     def test_firmware_reason_reaches_public_reader_health_without_blocking_unknown(self):
         cases = ((pro_inventory(), [firmware_reply((0, 0, 0, 7))], False,
-                  "接收器固件低于 0008，官方驱动也不支持电量"),
+                  "MCHOSE V9 PRO 接收器固件过旧（当前 0007，需 0008 及以上），"
+                  "官方 M HUB 亦不支持电量读取，请先使用官方驱动升级接收器固件"),
                  (pro_inventory(), [[]], True, "接收器固件版本未知，按原方式查询"),
                  ([entry()], None, True, "接收器固件版本未知，按原方式查询"))
         for inventory, frames, allowed, expected in cases:
@@ -177,7 +195,8 @@ class MchoseBridgeTests(unittest.TestCase):
                 health, = snapshot["health"]
                 self.assertEqual(health["provider"], "mchose_headset")
                 self.assertEqual(health["state"], "ok" if allowed else "unavailable")
-                self.assertEqual(health.get("errorCode"), None if allowed else expected)
+                self.assertEqual(health.get("errorCode"), None if allowed else
+                                 "MCHOSE V9 PRO 固件 0007，请用官方驱动升级至 0008 及以上")
                 self.assertEqual(health["diagnostics"], [expected])
                 self.assertFalse(engine.failures)
 

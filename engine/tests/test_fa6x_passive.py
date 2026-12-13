@@ -112,6 +112,17 @@ def fixture(frames=(), inventory=None):
 
 
 class Fa6xPassiveTests(unittest.TestCase):
+    def test_2769_sc680_unique_numbered_ff00(self):
+        info = descriptor(0xFA65, product_string="2.4G 8K HS Receiver", release_number=0x18,
+                          interface_number=2, input_report_length=5, input_report_sizes={"3": 5},
+                          output_report_length=0, feature_report_length=0)
+        with fixture([[3, 0x10, 0x40, 2, 100], [3, 0x10, 0x40, 1, 63]], [info]) as (bus, provider):
+            card, = provider.poll()
+            self.assertEqual(card.level, 63)
+            self.assertEqual(bus.opened, [info["path"]])
+            for rows in ([info, info], [dict(info, input_report_sizes={})], [dict(info, input_report_length=6)]):
+                self.assertIsNone(provider._pick(rows))
+
     def test_sc650_unnumbered_descriptor_proof_accepts_exact_five_byte_frame(self):
         info = descriptor(input_report_length=5, input_report_sizes={"0": 5},
                           input_report_proof="descriptor")

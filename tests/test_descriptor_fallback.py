@@ -27,6 +27,77 @@ MOONDROP_CONSUMER_DESCRIPTOR = bytes.fromhex(
 
 
 class DescriptorFallbackTests(unittest.TestCase):
+    def test_caps_maximum_requires_complete_bits_and_one_id(self):
+        caps = Caps()
+        caps.input, caps.iv = 5, 2
+        for second_id, second_bits, expected in ((3, 16, {"3": 5}), (3, 8, None), (8, 16, None)):
+            def values(direction, fields, count, data):
+                self.assertEqual(direction, 0)
+                for field, rid, bits in zip(fields, (3, second_id), (16, second_bits)):
+                    field.report_id, field.bit_size, field.report_count = rid, bits, 1
+                return 0x00110000
+
+            self.case.hid.HidP_GetValueCaps.side_effect = values
+            self.assertEqual(topology._exact_caps_maximum(self.case.hid, None, caps, 0), expected)
+
+    def test_discovery_retries_empty_maps_only_with_matching_raw_lengths(self):
+        from providers import aula_sc360se as aula, fa6x_passive as fa6x
+        for vid, pid, release, product, page, size, raw in (
+                (0x249A, 0x5C2F, 0x0184, "Wireless-Receiver", 1, 33,
+                 "05 01 09 00 a1 01 75 08 95 20 81 02 91 02 c0"),
+                (0x1D57, 0xFA65, 0x0016, "2.4G 8K HS Receiver", 10, 5,
+                 "05 0a 09 00 a1 01 75 08 95 04 81 02 c0")):
+            path = rf"\\?\hid#vid_{vid:04x}&pid_{pid:04x}&mi_02&col03#replay"
+            self.case.products[path] = product
+            self.case.identities[path] = vid, pid
+            self.case.parent.return_value = rf"pnp:usb\vid_{vid:04x}&pid_{pid:04x}\receiver"
+
+            def attributes(handle, ptr):
+                result = self.case.attributes(handle, ptr)
+                ctypes.cast(ptr, ctypes.POINTER(topology._Attributes)).contents.release = release
+                return result
+
+            def get_caps(data, ptr):
+                caps = ctypes.cast(ptr, ctypes.POINTER(Caps)).contents
+                caps.page, caps.usage, caps.input = page, 0, size
+                caps.output = 33 if page == 1 else 0
+                return 0x00110000
+
+            self.case.hid.HidD_GetAttributes.side_effect = attributes
+            self.case.hid.HidP_GetCaps.side_effect = get_caps
+            for descriptor, valid in ((raw.replace("95 20", "95 1f").replace("95 04", "95 03"), False),
+                                      (raw, True)):
+                self.case.cache.clear()
+                self.dev.get_report_descriptor.return_value = bytes.fromhex(descriptor)
+                with patch.object(H, "byte_report_sizes", return_value={}):
+                    info, = self.case.scan([path])
+                picked = (aula.AulaSc360SeProvider()._pick([info]) if page == 1 else
+                          fa6x.Fa6xPassiveProvider()._pick([info]))
+                self.assertEqual(picked is not None, valid, info)
+                if valid:
+                    self.assertEqual(info["input_report_proof"], "descriptor")
+                else:
+                    self.assertNotIn(path, self.case.cache)
+
+    def test_empty_caps_fall_back_to_exact_2830_and_249a_descriptors(self):
+        from providers import aula_sc360se as aula
+        for page, usage, size, directions, raw, expected in (
+                (10, 0, 5, ("input",), "05 0a 09 00 a1 01 75 08 95 04 81 02 c0", {"0": 5}),
+                (1, 0, 33, ("input", "output"), "05 01 09 00 a1 01 75 08 95 20 81 02 91 02 c0", {"0": 33})):
+            caps = Caps()
+            caps.page, caps.usage, caps.input, caps.output = page, usage, size, size if size == 33 else 0
+            info = dict(path=b"fixture", input_report_length=size, output_report_length=caps.output)
+            info.update({d + "_report_sizes": {} for d in directions})
+            self.dev.get_report_descriptor.return_value = bytes.fromhex(raw)
+            topology._descriptor_fallback(info, caps, directions, retry_empty=True)
+            for direction in directions:
+                self.assertEqual(info[direction + "_report_sizes"], expected)
+                self.assertEqual(info[direction + "_report_proof"], "descriptor")
+            if size == 33:
+                self.assertTrue(aula._reports_proven(info))
+                self.assertFalse(aula._reports_proven(dict(info, input_report_length=32)))
+                self.assertFalse(aula._reports_proven(dict(info, input_report_sizes={})))
+
     def setUp(self):
         self.case = T.DescriptorCacheTests()
         self.case.setUp()

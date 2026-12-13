@@ -5,6 +5,9 @@ docs/rog-omni-ghelper.md section 2.2. Independent implementation; no pairing
 table, Booster, keyboard, initialization, settings or DPI commands.
 """
 import re
+import time
+from dataclasses import replace
+from datetime import datetime, timezone
 
 try:
     import hid
@@ -31,6 +34,8 @@ REPORT_BYTES = 64
 READ_TIMEOUT_MS = 300
 MAX_READS = 4
 ECHO = (0x03, 0x12, 0x07)
+ASLEEP_KEEP = 300
+_ASLEEP = object()
 
 
 def make_request():
@@ -98,6 +103,7 @@ class AsusOmniProvider(Provider):
 
     def __init__(self):
         self._diag = []
+        self._last = {}
 
     def _pick(self, infos):
         identities = [info for info in infos if _receiver(info)]
@@ -145,8 +151,9 @@ class AsusOmniProvider(Provider):
             if raw[0] != REPORT_ID:
                 continue
             if tuple(raw[1:3]) == (0xFF, 0xAA):
-                self._diag.append("OMNI device error FF AA")
-                return None
+                self._diag.append("OMNI mouse offline/asleep (FF AA)")
+                self._diag.append("OMNI empty reply or asleep; no new reading")
+                return _ASLEEP
             if not any(raw[1:4]):
                 self._diag.append("OMNI empty reply or asleep; no new reading")
                 return None
@@ -184,6 +191,9 @@ class AsusOmniProvider(Provider):
                 continue
             groups.setdefault(physical, []).append(info)
         result = []
+        now = time.monotonic()
+        self._last = {key: sample for key, sample in self._last.items()
+                      if key in groups and now - sample[0] <= ASLEEP_KEEP}
         for physical, infos in groups.items():
             info = self._pick(infos)
             if info is None:
@@ -196,11 +206,18 @@ class AsusOmniProvider(Provider):
                 self._diag.append("OMNI open failed")
             else:
                 reading = self._query(dev)
-                if reading is not None:
-                    result.append(DeviceStatus(
+                if reading is _ASLEEP:
+                    sample = self._last.get(physical)
+                    if sample and sample[1] == info["path"] and time.monotonic() - sample[0] <= ASLEEP_KEEP:
+                        result.append(replace(sample[2], online=False, cached=True, charging_known=False))
+                elif reading is not None:
+                    status = DeviceStatus(
                         key=f"{self.name}:{physical}", name=PIDS[info["product_id"]], level=reading[0],
                         charging=reading[1], source=self.name, kind="mouse", physical_id=physical,
-                        connection_known=True, charging_known=True, verification_level="C"))
+                        connection_known=True, charging_known=True, verification_level="C")
+                    measured = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                    self._last[physical] = (time.monotonic(), info["path"], replace(status, measured_at_utc=measured))
+                    result.append(status)
             finally:
                 if dev is not None:
                     try:

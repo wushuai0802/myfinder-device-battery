@@ -1,6 +1,7 @@
 """Unit tests for P0-3 GuardedHidDevice runtime firewall and AST hygiene gates."""
 from __future__ import annotations
 
+import ast
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 from pathlib import Path
@@ -64,6 +65,90 @@ def _load_hygiene_module():
 
 
 class GuardedHidDeviceTests(unittest.TestCase):
+    def test_registered_providers_have_exactly_one_contract(self):
+        passive = HG.PASSIVE_READ_ONLY_PROVIDERS
+        system = HG.SYSTEM_NON_HID_PROVIDERS
+        active = HG.PROVIDER_WRITE_CAPABILITIES
+        registered = {name for name, _ in server.PROVIDERS}
+        self.assertFalse(passive & system or passive.intersection(active) or system.intersection(active))
+        self.assertEqual(registered | {"standard_hid"}, passive | system | active.keys())
+        self.assertEqual({name for name, cap in active.items() if cap.supports_explicit_user_control},
+                         set(server.DPI_PROVIDERS))
+        for name in passive | system:
+            policy = HG.policy_for(name, allow_dpi_write=True)
+            self.assertEqual((policy.read_only, policy.tier, policy.allow_write, policy.allow_feature),
+                             (True, HG.WriteTier.TIER_0_FORBIDDEN, False, False))
+
+    def test_logitech_short_register_reads_and_long_reports(self):
+        dev = HG.GuardedHidDevice(FakeRawHid(), HG.policy_for("logitech"))
+        for register in (0x07, 0x0D):
+            self.assertEqual(dev.write([0x10, 1, 0x81, register, 0, 0, 0]), 7)
+        self.assertEqual(dev.write([0x11, 0xFF, 2, 0x1B] + [0] * 16), 20)
+        for frame in ([0x10, 1, 0x80, 7, 0, 0, 0], [0x10, 1, 0x81, 0x10, 0, 0, 0],
+                      [0x11, 1, 2, 0x10] + [0] * 16):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                dev.write(frame)
+
+    def test_channel_bits_apply_even_without_a_frame_validator(self):
+        for name, blocked in (("lofree", "send_feature_report"), ("am_infinity", "write")):
+            with self.subTest(name=name):
+                raw = FakeRawHid()
+                dev = HG.GuardedHidDevice(raw, HG.policy_for(name))
+                with self.assertRaises(HG.HidWriteBlockedError):
+                    getattr(dev, blocked)([1])
+                self.assertEqual((raw.features, raw.writes), ([], []))
+
+    def test_registration_alone_never_grants_write_or_control(self):
+        with patch.object(server, "PROVIDERS", (*server.PROVIDERS, ("future_reader", "FutureReader"))), \
+                patch.object(HG, "_known_registered_providers", create=True, return_value={"future_reader"}):
+            policy = HG.policy_for("future_reader", allow_dpi_write=True)
+            self.assertTrue(policy.read_only)
+            self.assertEqual(policy.tier, HG.WriteTier.TIER_0_FORBIDDEN)
+            raw = FakeRawHid()
+            dev = HG.GuardedHidDevice(raw, policy)
+            for send in (dev.write, dev.send_feature_report):
+                with self.assertRaises(HG.HidWriteBlockedError):
+                    send([1])
+            self.assertEqual((raw.features, raw.writes), ([], []))
+        with self.assertRaises(HG.HidWriteBlockedError):
+            with HG.explicit_user_control_context("hecate_g5max", allowed_paths=["sample"]):
+                self.fail("battery-only provider entered control lane")
+
+    def test_provider_and_family_ast_channels_match_capabilities(self):
+        engine = Path(__file__).resolve().parents[1]
+        delegates = {"aula_f99max": "aula_keyboard", "blackshark": "razer",
+                     "blackshark2020": "razer", "razer_v4": "razer"}
+        observed = set()
+        for folder in ("providers", "families"):
+            for path in (engine / folder).rglob("*.py"):
+                name = "families" if folder == "families" else delegates.get(path.stem, path.stem)
+                policy = HG.policy_for(name)
+                tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+                # BatteryHidProvider._query issues Output. KeyboardProvider's
+                # _exchange is shared by both MCHOSE keyboard implementations.
+                for cls in (node for node in tree.body if isinstance(node, ast.ClassDef)):
+                    bases = {ast.unparse(base).split(".")[-1] for base in cls.bases}
+                    methods = {method.name for method in cls.body if isinstance(method, ast.FunctionDef)}
+                    calls = {ast.unparse(node.func) for node in ast.walk(cls) if isinstance(node, ast.Call)}
+                    if ("BatteryHidProvider" in bases and ("_query" not in methods or "super()._query" in calls)
+                            or "KeyboardProvider" in bases and "self._exchange" in calls):
+                        observed.add((name, "write"))
+                for call in ast.walk(tree):
+                    if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Attribute):
+                        continue
+                    method = call.func.attr
+                    if method not in ("write", "send_feature_report"):
+                        continue
+                    if name == "atk_n9_serial" and ast.unparse(call.func) == "port.write":
+                        continue  # COM serial transport
+                    observed.add((name, method))
+                    allowed = policy.allow_write if method == "write" else policy.allow_feature
+                    self.assertTrue(allowed, f"{path}:{call.lineno} {name}.{method}")
+        declared = {(name, method) for name, cap in HG.PROVIDER_WRITE_CAPABILITIES.items()
+                    for method, allowed in (("write", cap.allow_write), ("send_feature_report", cap.allow_feature))
+                    if allowed}
+        self.assertEqual(declared, observed)
+
     def test_passive_and_unknown_providers_default_to_read_only(self):
         for name in ("rapoo", "rapoo_mt560", "fa6x_passive", "sony_gamepad", "inphic", "", "unregistered_rogue"):
             raw = FakeRawHid()

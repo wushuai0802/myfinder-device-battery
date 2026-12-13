@@ -1604,6 +1604,32 @@
       ],
       "reference": "engine/upstream-protocols.md#hecate-g2-wireless-35bba209-grade-d-observed-unsupported",
       "notes": "#1648 楼主与独立实机复测（2026-12-09，Windows 10/11 + hidapi 0.15.0）交叉证实：35BB:A209 的 FF02:0002 仅接受 Report ID 0x02（不接受 hecate_g5max 的 0xD0/0xE0），被动监听 8–10 秒均 0 帧，以 0x02 封装 35 BB 01 00 等只读探测亦无回包且无可用 Input 通道；000C:0001 的 Feature 0xED 仅返回固定版本/状态字节（不发送会引起爆音的 ED 01 LED 唤醒帧）；官方软件不显示电量且蓝牙侧无 Battery 类属性（#857）。维持 D 级且零发送，避免重复适配投入，待有官方新协议或确凿抓包后再评估。"
+    },
+    {
+      "id": "zhuaudio_zg2_4c4a_4155_observed",
+      "name": "ZhuAudio ZG2（4C4A:4155）",
+      "kind": "headset",
+      "verificationLevel": "D",
+      "compatible": false,
+      "match": {
+        "vendorId": "4C4A",
+        "productId": "4155",
+        "productName": "ZhuAudio ZG2"
+      },
+      "transport": "USB Audio 与 MI_03 媒体键",
+      "capabilities": [],
+      "observations": [
+        {
+          "productName": "ZhuAudio ZG2",
+          "usagePage": "000C",
+          "usage": "0001",
+          "reportId": "0x01",
+          "inputBytes": 3,
+          "standardBatteryCandidates": 0
+        }
+      ],
+      "reference": "engine/upstream-protocols.md#zhuaudio-zg2-4c4a4155",
+      "notes": "#2890 / #2891：MI_03 仅暴露媒体键输入 i:01=3B，无厂商 HID 集合或已知电量通道。仅限该产品名。"
     }
   ]
 }

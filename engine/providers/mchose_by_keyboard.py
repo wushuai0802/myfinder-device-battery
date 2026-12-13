@@ -174,6 +174,7 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
         # or its FF02 sibling, keeping the physical/name/model gates intact.
         if len(candidates) != 1 or not candidates[0].get("path"):
             self._diag.append("missing or ambiguous eligible collection: nothing sent")
+            self._diag.append("FF04:0002 集合重复" if len(candidates) > 1 else "FF04:0002 集合或路径缺失")
             return None
         info = candidates[0]
         by = [item for item in receiver
@@ -182,6 +183,7 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
               and self._is_proven_by(item)]
         if len(by) > 1:
             self._diag.append("missing or ambiguous eligible collection: nothing sent")
+            self._diag.append("多个集合同时声明 Report 13/20B")
             return None
         if by:
             info = by[0]
@@ -201,8 +203,8 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
             self._diag.append("Feature06 battery path disabled: field does not track battery; nothing sent")
             return None
         else:
-            info = super()._pick(infos)
-        if info is None:
+            self._diag.append("single byte-array report not proven: nothing sent")
+            self._diag.append("BY Report 13 双向 20B 未证明")
             return None
         self._key = (info.get("physical_id", ""), info.get("path"))
         self._seen.add(self._key)
@@ -210,13 +212,11 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
                 or candidates[0].get("product_string") not in RECEIVER_NAMES):
             self._diag.append("unrecognized wireless receiver name: nothing sent")
             return None
-        if any(info.get(direction + "_report_sizes") != {"19": 20}
-               for direction in ("input", "output")):
-            self._diag.append("single byte-array report not proven: nothing sent")
-            return None
         return info
 
     def device_name(self, info):
+        if (info.get("vendor_id"), info.get("product_id")) == (0x3554, 0xFA09) and self._model == "G87":
+            return "MCHOSE G87 / 机械师 KG98（3554:FA09）"
         if self._model is False:
             return PIDS[(info["vendor_id"], info["product_id"])]
         return "MCHOSE " + self._model.replace("_", " ")
@@ -236,6 +236,9 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
             parsed = parse(raw)
             if parsed is not None:
                 return parsed
+            payload = _payload(raw, 0x4A)
+            if payload is not None and payload[0] == 0:
+                self._diag.append("忽略零电量回复，键盘可能处于休眠状态")
             # A complete unknown identity ends identification, even if a
             # previously queued recognized identity follows it. The query state
             # machine decides whether this exact receiver allows a generic read.
@@ -243,7 +246,7 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
                 self._diag.append("model not in M HUB table")
                 self._unknown = True
                 return None
-        self._diag.append("no valid reply; no new reading; connection unknown")
+        self._diag.append("no valid reply; no new reading; connection unknown（等待有效回复超时）")
         return None
 
     def _query(self, dev, info):
@@ -271,6 +274,8 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
             self._diag.append("unrecognized model remembered: nothing sent until re-plug")
             return None
         self._model = model
+        if model is False:
+            self._diag.append("未知共享型号，使用通用 4A 电量查询")
         self.charging_known = model is not False
         # Accept subscribed 0A notifications in this bounded post-4A window;
         # never use them as identity or open an unsolicited background reader.

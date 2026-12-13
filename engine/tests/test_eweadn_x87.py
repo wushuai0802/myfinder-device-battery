@@ -26,6 +26,32 @@ def fixture(size=32, percent=37):
 
 
 class X87Tests(unittest.TestCase):
+    def test_revision_parents_and_2732_device_info(self):
+        from providers.weikav_nut75 import Nut75Provider
+        for pid, provider in ((0xFEF9, Nut75Provider()), (0xFEFE, EweadnX87Provider())):
+            prefix = rf"pnp:usb\vid_0c45&pid_{pid:04x}"
+            for length in (33, 65):
+                info = receiver(length, product_id=pid, physical_id=prefix + r"&rev_0116\receiver")
+                self.assertIs(provider._pick([info]), info)
+                for bad in (prefix + r"&mi_03\x", prefix + r"&rev_0116\x\y", "collection:x"):
+                    self.assertIsNone(provider._pick([dict(info, physical_id=bad)]))
+                if pid == 0xFEF9:
+                    for fallback in ((False, True) if length == 65 else (False,)):
+                        dev = MagicMock()
+                        frame = bytearray(length - 1)
+                        command = 0x18 if length == 33 else 0x38 if fallback else 0x30
+                        frame[:4] = bytes((0x55, 0x10, command, 0))
+                        frame[25] = 0x3F
+                        dev.write.return_value = length
+                        dev.read.side_effect = ([[]] if fallback else []) + [frame] * 3
+                        self.assertEqual(provider._query(dev, info), (63, False, ""))
+                        if length == 65:
+                            expected = [bytes.fromhex("00 aa 10 30 00 00 00 01")]
+                            if fallback:
+                                expected.append(bytes.fromhex("00 aa 10 38 00 00 00 01"))
+                            self.assertEqual([c.args[0] for c in dev.write.call_args_list],
+                                             [cmd.ljust(65, b"\0") for cmd in expected])
+
     def test_one_identity_read_yields_level_on_both_proven_report_sizes(self):
         for length, level in ((33, 37), (65, 100)):
             dev = MagicMock()

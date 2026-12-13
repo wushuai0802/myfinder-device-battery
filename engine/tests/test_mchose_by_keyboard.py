@@ -438,6 +438,18 @@ class Mchose41e4G98V2KeyboardTests(unittest.TestCase):
 
 
 class SharedFa09Tests(unittest.TestCase):
+    def test_2848_shared_name_and_generic_zero_diagnostic(self):
+        provider = P()
+        with fixture([identity("03000000021c"), reply(63)]):
+            status, = provider.poll()
+        self.assertEqual(status.name, "MCHOSE G87 / 机械师 KG98（3554:FA09）")
+        provider = P()
+        with fixture([identity("000000000000"), reply(0)]):
+            self.assertEqual(provider.poll(), [])
+        messages = " ".join(provider.diagnostics())
+        for reason in ("通用 4A", "忽略零电量", "等待有效回复超时"):
+            self.assertIn(reason, messages)
+
     def test_both_collections_and_provider_orders_open_once_and_return_at_most_one_card(self):
         ff04 = entry(path=b"fa09-ff04")
         ff02 = entry(path=b"fa09-ff02", usage_page=0xFF02, input_report_sizes=None)

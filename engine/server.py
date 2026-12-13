@@ -277,7 +277,7 @@ IDLE_BACKOFF_SECONDS = (60, 120, 300)
 IDLE_BACKOFF_AFTER = 2
 IDLE_BACKOFF_EXEMPT = frozenset({"rapoo", "rapoo_mt560", "rapoo_vt9", "fa6x_passive", "rainyrt", "inphic", "jbl", "eweadn_x23", "sony_gamepad", "dareu_headset", "incott", "hyperx_flight2", "atk_axe_gamepad", "standard_hid"}) | SYSTEM_PROVIDERS
 NO_CHARGING_EVIDENCE = {"delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "atk_n9_serial", "atk_mercury", "misiom_scorpio", "betop_t9", "bluetooth", "xinput", "standard_hid", "lofree", "keychron", "am_infinity", "xiaomi_mouse", "rapoo_vt9", "hyperx_flight_s", "inphic", "ajazz_ak980", "aula_f87v2c", "langtu_m8led", "leobog_gm3", "dareu_hs", "dareu_headset", "bloody_r72pro"}
-READER_DIAGNOSTICS = {"families", "betop", "betop_t9", "bigbigwon", "gamesir", "sony_inzone", "sony_inzone_h9", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "aula_sc580se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_axe_gamepad", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud3", "hyperx_cloud_flight", "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "edifier_audio", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "zowie", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink", "razer_kraken_v3pro", "vgn_f1_compx", "xinput", "airpods_ble", "phone_link"}
+READER_DIAGNOSTICS = {"bluetooth", "families", "betop", "betop_t9", "bigbigwon", "gamesir", "sony_inzone", "sony_inzone_h9", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "darkrim_headset", "barracuda_x", "keychron", "eweadn_x23", "eweadn_x98_8k", "delux", "vgn_ry_ms", "vgn_kc2", "vgn_v4_keyboard", "vgn_zhou", "ajazz_aj179_nlp", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "aula_sc360se", "aula_sc580se", "am_infinity_97", "inphic", "incott", "mchose_qhw_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_by_keyboard", "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_axe_gamepad", "atk_holtek", "atk_mercury", "vgn_keyboard", "vgn_keyboard_wired", "vgn_beiying", "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "mchose", "eweadn_s9pro", "valkyrie", "pulsar", "fa6x_passive", "rainyrt", "cherry", "cherry_mw5500", "hyperx_cloud3", "hyperx_cloud_flight", "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "edifier_audio", "langtu_m8led", "leobog_gm3", "lingbao", "zhuaudio", "asus_omni", "xiaomi_mouse", "lunafury", "vaxee", "zowie", "nuphy_io", "logitech_f2", "nintendo_switch", "dareu_hs", "dareu_headset", "eightbitdo", "bloody_r72pro", "acer_okr239", "machenike_l7mix", "atk_nearlink", "razer_kraken_v3pro", "vgn_f1_compx", "xinput", "airpods_ble", "phone_link"}
 DPI_PROVIDERS = {
     "logitech": (0x046D,),
     "pulsar": (0x3554, 0x373B, 0x3770, 0x3710),
@@ -295,12 +295,36 @@ if _family_dpi.vendor_ids():
     DPI_PROVIDERS["families"] = _family_dpi.vendor_ids()
 
 
+def _headset_guidance(lines):
+    from providers.mchose_headset import GUIDANCE_SUMMARIES
+    if not isinstance(lines, (list, tuple)):
+        return None
+    for line in lines:
+        if isinstance(line, str) and line in GUIDANCE_SUMMARIES:
+            return line, GUIDANCE_SUMMARIES[line]
+    return None
+
+
+def _bluetooth_diagnostics(lines):
+    from providers.bluetooth import POWERSHELL_TIMEOUT_DIAGNOSTIC
+    if isinstance(lines, (list, tuple)) and POWERSHELL_TIMEOUT_DIAGNOSTIC in lines:
+        return [POWERSHELL_TIMEOUT_DIAGNOSTIC]
+    return []
+
+
 def reader_diagnostics(provider):
     # These new readers emit only bounded, protocol-owned messages (no paths,
     # serials, product strings or raw exception text). Do not expose legacy logs.
     if provider.name not in READER_DIAGNOSTICS:
         return []
+    if provider.name == "bluetooth":
+        diagnostics = getattr(provider, "diagnostics", None)
+        return _bluetooth_diagnostics(diagnostics()) if callable(diagnostics) else []
     lines = provider.reader_diagnostics() if provider.name in ("mchose", "pulsar", "keychron") else provider.diagnostics()
+    if provider.name == "mchose_headset":
+        guidance = _headset_guidance(lines)
+        if guidance:
+            return [guidance[0]]
     return filter_provider_diagnostics(provider.name, lines)
 
 
@@ -1692,6 +1716,8 @@ class BatteryEngine:
                                    "reason": "" if measured else "no_measurement" if candidate_count > 0 else "no_declared_battery" if name == "standard_hid" else "no_matched_model" if physical else "no_device",
                                    "scope": "device" if physical else "provider", "checkedAtUtc": now}
         if name in READER_DIAGNOSTICS or name == "razer":
+            if name == "bluetooth":
+                diagnostics = _bluetooth_diagnostics(diagnostics)
             apply_reader_diagnostics(
                 self.health[reader_key],
                 name,
@@ -1700,6 +1726,13 @@ class BatteryEngine:
                 statuses,
                 failure_code=failure_code,
             )
+            if name == "mchose_headset" and diagnostics:
+                guidance = _headset_guidance(diagnostics)
+                if guidance:
+                    message, summary = guidance
+                    self.health[reader_key]["diagnostics"] = [message]
+                    if not measured:
+                        self.health[reader_key]["diagnosticSummary"] = summary
 
     def _idle_backoff(self, reader_key, name, physical, candidate_count, statuses):
         measured = any(s.online and not s.cached and s.level is not None for s in statuses)
@@ -1790,7 +1823,8 @@ class BatteryEngine:
             statuses = [DeviceStatus(**value) for value in raw]
             self._accept("bluetooth", "bluetooth", statuses,
                          valid_time(result.get("checkedAtUtc")) or utcnow(),
-                         candidate_count=max(0, min(512, int(result.get("candidateCount", 0)))))
+                         candidate_count=max(0, min(512, int(result.get("candidateCount", 0)))),
+                         diagnostics=result.get("diagnostics", ()))
         except (IsolationError, TypeError, ValueError, AttributeError) as error:
             self._bluetooth_slot = None
             self._failure("bluetooth", "bluetooth", error.code if isinstance(error, IsolationError) else "invalid_response")
@@ -2035,7 +2069,13 @@ class BatteryEngine:
         if physical_id is None:
             self.health.pop("selection", None)
             self.health.pop("manager", None)
+        started = time.perf_counter()
         paths = frozenset() if self.package_smoke else self._hidlist.interface_paths()
+        topology_seconds = time.perf_counter() - started
+        queue_seconds = isolated_seconds = 0.0
+        queued_at, running_since = {}, {}
+        if self._bluetooth_slot is not None:
+            running_since[self._bluetooth_slot] = ("query", started)
         if paths != self._bluetooth_paths:
             self._bluetooth_paths = paths
             self._bluetooth_empty_polls = 0
@@ -2058,8 +2098,23 @@ class BatteryEngine:
                 return "topology:" + command["physicalId"]
             return name + ("|" + physical if physical else "")
 
+        def enqueue(item):
+            queued_at[task_key(item)] = time.perf_counter()
+            pending.append(item)
+
+        def finish_slot(slot):
+            nonlocal topology_seconds, isolated_seconds
+            stage, since = running_since.pop(slot)
+            elapsed = time.perf_counter() - since
+            if stage == "topology":
+                topology_seconds += elapsed
+            else:
+                isolated_seconds += elapsed
+
         def defer(item):
+            nonlocal queue_seconds
             reader_key = task_key(item)
+            queue_seconds += time.perf_counter() - queued_at.pop(reader_key)
             self._deferred.add(reader_key)
             self.health[reader_key] = {"provider": item[1], "readerId": public_id(reader_key),
                                       "state": "deferred", "deviceCount": len(self.by_provider.get(reader_key, {})),
@@ -2068,7 +2123,7 @@ class BatteryEngine:
 
         if self.package_smoke:
             self.imported_provider_count = 0
-            pending.append(("smoke", "package", "", {"action": "smoke"}, 5))
+            enqueue(("smoke", "package", "", {"action": "smoke"}, 5))
         else:
             if not device_id or target_name not in SYSTEM_PROVIDERS:
                 command = {"action": "topology", "paths": sorted(paths) if paths is not None else None}
@@ -2078,15 +2133,15 @@ class BatteryEngine:
                     command["stalledSkip"] = active_stalled
                 if physical_id is not None:
                     command["physicalId"] = physical_id
-                pending.append(("topology", "topology", "", command, 6))
+                enqueue(("topology", "topology", "", command, 6))
             if "xinput" in self.providers and physical_id is None and (not device_id or target_name == "xinput"):
-                pending.append(("query", "xinput", "", {"action": "query", "provider": "xinput"}, 5))
+                enqueue(("query", "xinput", "", {"action": "query", "provider": "xinput"}, 5))
             if "airpods_ble" in self.providers and physical_id is None and (not device_id or target_name == "airpods_ble"):
-                pending.append(("query", "airpods_ble", "", {"action": "query", "provider": "airpods_ble"}, 8))
+                enqueue(("query", "airpods_ble", "", {"action": "query", "provider": "airpods_ble"}, 8))
             if "phone_link" in self.providers and physical_id is None and (not device_id or target_name == "phone_link"):
-                pending.append(("query", "phone_link", "", {"action": "query", "provider": "phone_link"}, 4))
+                enqueue(("query", "phone_link", "", {"action": "query", "provider": "phone_link"}, 4))
             if self._bluetooth_slot is None and physical_id is None and (not device_id or target_name == "bluetooth"):
-                pending.append(("query", "bluetooth", "", {"action": "query", "provider": "bluetooth"}, 14))
+                enqueue(("query", "bluetooth", "", {"action": "query", "provider": "bluetooth"}, 14))
         while pending or active or wait_bluetooth and self._bluetooth_slot is not None:
             if self._event_wakeup:
                 self._wakeup.clear()
@@ -2136,9 +2191,9 @@ class BatteryEngine:
                             continue
                         if any(other[0] != "query" for other in pending) or any(other[0] != "query" for other in active.values()):
                             continue
-                        # Ordinary Bluetooth queries follow HID; a deferred
-                        # query gets the same next-round priority as HID.
-                        if reader_key not in priority and (active or any(other[1] != "bluetooth" for other in pending)):
+                        # Foreground HID work takes priority. A background round
+                        # can promote Bluetooth deferred by an earlier budget.
+                        if (force or reader_key not in priority) and (active or any(other[1] != "bluetooth" for other in pending)):
                             continue
                     if physical and any(v[2] == physical for v in active.values()):
                         continue
@@ -2146,6 +2201,9 @@ class BatteryEngine:
                     if action == "query" and deadline - time.monotonic() < budget:
                         defer(item)
                         break
+                    dispatch = time.perf_counter()
+                    queue_seconds += dispatch - queued_at.pop(reader_key)
+                    running_since[slot] = (action, dispatch)
                     self._deferred.discard(reader_key)
                     try:
                         child.start(self._reader_command(command), budget if action == "query" else min(budget, max(0.01, deadline - time.monotonic())))
@@ -2155,9 +2213,14 @@ class BatteryEngine:
                         else:
                             active[slot] = item
                     except IsolationError as error:
+                        finish_slot(slot)
                         self._failure(reader_key, name, error.code)
                     break
-            if self._collect_bluetooth() and progress and partial_count < MAX_PARTIALS:
+            bluetooth_slot = self._bluetooth_slot
+            collected = self._collect_bluetooth()
+            if collected and bluetooth_slot in running_since:
+                finish_slot(bluetooth_slot)
+            if collected and progress and partial_count < MAX_PARTIALS:
                 partial_count += 1
                 progress(self._snapshot(request_id, generation, False))
             for slot in list(active):
@@ -2168,6 +2231,7 @@ class BatteryEngine:
                     result = self.children[slot].result()
                     if result is None:
                         continue
+                    finish_slot(slot)
                     active.pop(slot)
                     if action == "topology":
                         inventory = result.get("inventory", [])
@@ -2238,7 +2302,7 @@ class BatteryEngine:
                                 query_cmd = {"action": "query", "provider": provider_name, "physicalId": group_id, "inventory": infos}
                                 if force and provider_name == "families":
                                     query_cmd["force"] = True
-                                pending.append(("query", provider_name, group_id, query_cmd, seconds))
+                                enqueue(("query", provider_name, group_id, query_cmd, seconds))
                             if len(matches) > 1 and physical_id is None:
                                 self._ambiguous_providers.add(provider_name)
                             elif full_round:
@@ -2292,6 +2356,8 @@ class BatteryEngine:
                         partial_count += 1
                         progress(self._snapshot(request_id, generation, False))
                 except IsolationError as error:
+                    if slot in running_since:
+                        finish_slot(slot)
                     active.pop(slot, None)
                     self._failure(reader_key, name, error.code)
                     if physical_id is not None and action == "topology":
@@ -2318,7 +2384,22 @@ class BatteryEngine:
                 if self._bluetooth_slot is not None and self._bluetooth_slot not in watched:
                     watched.append(self._bluetooth_slot)
                 self._wait_for_readers(self._next_reader_deadline(deadline, watched))
-        return self._snapshot(request_id, generation, unadapted_inventory=full_inventory)
+        # Slot/queue durations are cumulative across concurrent readers. Detached
+        # Bluetooth contributes only the portion of its query observed in this round.
+        for slot in list(running_since):
+            finish_slot(slot)
+        merge_started = time.perf_counter()
+        result = self._snapshot(request_id, generation, unadapted_inventory=full_inventory)
+        finished = time.perf_counter()
+        result["pollTiming"] = {
+            "force": bool(force),
+            "topology_ms": round(topology_seconds * 1000),
+            "queue_wait_ms": round(queue_seconds * 1000),
+            "isolated_ms": round(isolated_seconds * 1000),
+            "merge_ms": round((finished - merge_started) * 1000),
+            "total_ms": round((finished - started) * 1000),
+        }
+        return result
 
     def _fast_bt_pnp_state(self):
         """Query cfgmgr32-only Bluetooth PnP presence (~3 ms, zero WinRT/PowerShell)."""

@@ -306,6 +306,12 @@ class EweadnX98Provider(Provider):
 
         result: List[DeviceStatus] = []
         for (physical, pid), candidates in sorted(groups.items()):
+            if pid == 0x10B0 and all(
+                    item.get("input_report_length") == item.get("output_report_length") == 64
+                    for item in candidates):
+                self._diag.append("跳过有线 64B 接口（仅支持 2.4G 20B Report 09）")
+                self._release(physical)
+                continue
             if len(candidates) != 1 or not candidates[0].get("path"):
                 self._diag.append("X98 FF60:0061 collection missing or ambiguous: nothing sent")
                 self._release(physical)

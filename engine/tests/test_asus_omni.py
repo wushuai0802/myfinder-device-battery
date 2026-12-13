@@ -114,6 +114,23 @@ def fixture(frames=(), inventory=None, **options):
 
 
 class AsusOmniTests(unittest.TestCase):
+    def test_ff_aa_history_expires_and_clears_on_removal(self):
+        asleep = reply()
+        asleep[1:3] = [0xFF, 0xAA]
+        provider = P()
+        for remove in (False, True):
+            with fixture([reply(63)]), patch.object(A.time, "monotonic", return_value=10):
+                fresh, = provider.poll()
+            with fixture([asleep]), patch.object(A.time, "monotonic", return_value=309):
+                cached, = provider.poll()
+            self.assertEqual((fresh.level, cached.level, cached.online, cached.cached), (63, 63, False, True))
+            self.assertFalse(cached.charging_known)
+            if remove:
+                with fixture(inventory=[]), patch.object(A.time, "monotonic", return_value=309):
+                    self.assertEqual(provider.poll(), [])
+            with fixture([asleep]), patch.object(A.time, "monotonic", return_value=310 if remove else 311):
+                self.assertEqual(provider.poll(), [])
+
     def rejected(self, infos, reason):
         with fixture([reply()], infos) as bus:
             provider = P()
@@ -288,7 +305,7 @@ class AsusOmniTests(unittest.TestCase):
     def test_device_error_empty_and_zero_or_out_of_range_never_create_reading(self):
         error, empty = reply(), reply()
         error[1:3], empty[1:4] = [0xFF, 0xAA], [0, 0, 0]
-        cases = [(error, "OMNI device error FF AA"), (empty, "OMNI empty reply or asleep; no new reading"),
+        cases = [(error, "OMNI mouse offline/asleep (FF AA)"), (empty, "OMNI empty reply or asleep; no new reading"),
                  ([0] * 64, "OMNI empty reply or asleep; no new reading"),
                  (reply(0, 0), "OMNI zero battery; no new reading"),
                  (reply(0, 1), "OMNI zero battery; no new reading"),
@@ -298,7 +315,8 @@ class AsusOmniTests(unittest.TestCase):
                 self.assertIsNone(A.parse_reply(frame))
                 provider = P()
                 self.assertEqual(provider.poll(), [])
-                self.assertEqual(provider.diagnostics(), [reason])
+                expected = [reason, "OMNI empty reply or asleep; no new reading"] if frame is error else [reason]
+                self.assertEqual(provider.diagnostics(), expected)
                 self.assertEqual((len(bus.reads), len(bus.writes), len(bus.frames)), (1, 1, 1))
 
     def test_short_long_wrong_id_and_nonbyte_frames_skipped_not_coerced(self):

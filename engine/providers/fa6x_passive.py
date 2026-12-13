@@ -218,6 +218,19 @@ class Fa6xPassiveProvider(Provider):
                 self._diag.append("SC680 8K state collection missing or ambiguous; not opened")
                 return None
             info = dict(sc_states[0], fa6x_variant="sc680_8k")
+        elif not states and any(is_sc680_8k_receiver(d) and d.get("release_number") == 0x0018
+                                for d in companions):
+            if len(companions) != 1:
+                self._diag.append("SC680 8K FF00:0001 集合不唯一")
+                return None
+            item = companions[0]
+            if (not item.get("path") or item.get("interface_number") != 2
+                    or item.get("input_report_sizes") != {"3": 5}
+                    or item.get("input_report_length") != 5
+                    or item.get("output_report_length") != 0 or item.get("feature_report_length") != 0):
+                self._diag.append("SC680 8K FF00:0001 的纯输入 Report 03/5 未证明")
+                return None
+            info = dict(item, fa6x_variant="sc680_8k")
         # A proven release-16 marker on either side blocks web fallback even
         # if its peer or proof is missing; a bare state collection does not.
         elif any(legacy_release(d) for d in companions + states):

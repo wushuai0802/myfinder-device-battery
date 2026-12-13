@@ -140,6 +140,13 @@ def fixture(replies=(), infos=None, fail=None):
 
 
 class V3ProtocolTests(unittest.TestCase):
+    def test_1018_mhub_avoids_both_collections(self):
+        with fixture([CHARGING], alternate_inventory()) as bus:
+            provider = M.MchoseProvider(running=lambda names: True)
+            self.assertEqual(provider.poll(), [])
+            self.assertEqual((bus.opened, bus.sent), ([], []))
+            self.assertIn("跳过 V3", " ".join(provider.reader_diagnostics()))
+
     def test_101d_strict_parent_and_reply(self):
         frame = edited(CHARGING, **{"10": 0x3E, "11": 0x40})
         infos = v7_inventory()
