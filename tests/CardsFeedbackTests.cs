@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.Reflection;
+using System.Windows.Forms;
 using AtkBattery;
 using AtkBatteryTray;
 
@@ -225,6 +226,7 @@ static class CardsFeedbackTests {
             Check(!a5v2Report.Contains("stable_reply_C_pending_hardware")&&!a5v2Report.Contains("arbitrary_secret_reason")&&!a5v2Report.Contains("other | ok"),"FeedbackReport ignores non-whitelisted ok/no_devices reasons");
             ReaderFooterActions(owner);
             GridLayoutGuards();
+            ControlCenterDevicesGuards();
             Console.WriteLine("PASS "+checks+" cards/feedback checks; no HID or browser");return 0;
         }catch(Exception e){Console.Error.WriteLine(e);return 1;}finally{if(owner!=null)owner.ExitThread();}
     }
@@ -258,5 +260,98 @@ static class CardsFeedbackTests {
         GridLayout.Arrange(layoutMulti,2,260);
         Check(firstPassCount>0&&layoutMulti.Cards.Count==firstPassCount&&layoutMulti.Cards[0].Id=="m2","GridLayout.Arrange replaces Cards cleanly across scroll offset re-layouts");
         Check(GridLayout.Status(new BatteryView {Percent=15,Fresh=true},false)=="电量低"&&GridLayout.Status(null,false)==null&&GridLayout.Status(null,true)=="休眠","GridLayout.Status evaluates warning threshold, null view, and sleeping safely");
+    }
+    static void ControlCenterDevicesGuards() {
+        var origPref=DeviceSettings.Current.Clone();
+        TrayContext ccOwner=null;
+        try {
+            // 1. Alias sanitization strips C0/C1/Bidi/lone surrogates while preserving valid emoji pairs
+            var sanitize=typeof(ControlCenterForm).GetMethod("SanitizeDeviceAlias",BindingFlags.Static|BindingFlags.NonPublic);
+            string dirty="  My\u0007Mouse\u202E\u200F\u061C\uD800\uD83D\uDE80\uDC00  ";
+            string cleaned=(string)sanitize.Invoke(null,new object[]{dirty,64});
+            Check(cleaned=="MyMouse\uD83D\uDE80","SanitizeDeviceAlias strips control/Bidi/lone surrogates and keeps valid surrogate pair");
+            string capInput=new string('A',63)+"\uD83D\uDE80tail";
+            string capped=(string)sanitize.Invoke(null,new object[]{capInput,64});
+            Check(capped==new string('A',63),"SanitizeDeviceAlias stops cleanly before splitting surrogate pair at maxChars");
+
+            var escape=typeof(ControlCenterForm).GetMethod("EscapeMenuMnemonic",BindingFlags.Static|BindingFlags.NonPublic);
+            Check((string)escape.Invoke(null,new object[]{"A&B"})=="A&&B"&&(string)escape.Invoke(null,new object[]{null})=="","EscapeMenuMnemonic doubles ampersands and handles null");
+
+            // 2. BuildDeviceDetailCard handles null VerificationText without NullReferenceException
+            var pref=new AudioBindings {RememberReadings=false,OnboardingDismissed=true,DevicesOverviewLayout="list",DeviceSortMode="manual",MouseAlias="OldAlias"};
+            DeviceSettings.UseTransientConfiguration(pref);
+            ccOwner=new TrayContext(false,delegate(bool battery){return new MouseSnapshot {Battery=new BatteryReading {Percent=80,TimestampUtc=DateTime.UtcNow}};},delegate(int stage){throw new Exception("No DPI writes");});
+            ccOwner.NativeMousePresent=true;
+            ccOwner.Current=new BatteryReading {Product="ATK X1",Percent=80,TimestampUtc=DateTime.UtcNow};
+
+            using(var form=new ControlCenterForm(ccOwner,ControlCenterPage.Devices,delegate{},delegate{})) {
+                form.Opacity=0;form.ShowInTaskbar=false;form.Show();Application.DoEvents();
+                var item=new ControlCenterDeviceItem {
+                    Key="native:mouse",
+                    Name="ATK X1",
+                    Kind="mouse",
+                    Transport="2.4G",
+                    StateText="在线",
+                    VerificationText=null,
+                    Capability=DeviceBatteryCapability.Supported
+                };
+                var buildDetail=typeof(ControlCenterForm).GetMethod("BuildDeviceDetailCard",BindingFlags.Instance|BindingFlags.NonPublic);
+                using(var detail=(Control)buildDetail.Invoke(form,new object[]{item})) {
+                    Check(detail!=null,"BuildDeviceDetailCard renders cleanly when VerificationText is null");
+                }
+
+                // 3. Clearing native MouseAlias persists null (not empty string) on successful save
+                AudioBindings saved=null;
+                typeof(TrayContext).GetField("saveConfiguration",BindingFlags.Instance|BindingFlags.NonPublic)
+                    .SetValue(ccOwner,(Action<AudioBindings>)delegate(AudioBindings p){saved=p.Clone();DeviceSettings.UseTransientConfiguration(p);});
+                var renameBox=form.Controls.Find("DeviceRenameTextBox",true)[0];
+                var innerBox=(TextBox)renameBox.GetType().GetField("inner",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(renameBox);
+                innerBox.Text="   \u202E  ";
+                typeof(Control).GetMethod("OnKeyDown",BindingFlags.Instance|BindingFlags.NonPublic)
+                    .Invoke(innerBox,new object[]{new KeyEventArgs(Keys.Enter)});
+                Application.DoEvents();
+                Check(saved!=null&&saved.MouseAlias==null,"clearing native MouseAlias stores null instead of empty string");
+
+                // 4. Save failures revert toggles/segments and preserve save-error notices
+                typeof(TrayContext).GetField("saveConfiguration",BindingFlags.Instance|BindingFlags.NonPublic)
+                    .SetValue(ccOwner,(Action<AudioBindings>)delegate{throw new IOException("disk readonly");});
+                Func<string> noticeText=delegate{
+                    var lbl=(Label)typeof(ControlCenterForm).GetField("noticeLabel",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(form);
+                    return lbl!=null?lbl.Text:"";
+                };
+                Action<Control> invokeClick=delegate(Control c){
+                    typeof(Control).GetMethod("OnClick",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(c,new object[]{EventArgs.Empty});
+                };
+
+                var showToggle=(ControlCenterToggle)form.Controls.Find("DeviceShowInMainToggle",true)[0];
+                Check(showToggle.Checked,"DeviceShowInMainToggle starts checked");
+                invokeClick(showToggle);
+                Application.DoEvents();
+                var showAfter=(ControlCenterToggle)form.Controls.Find("DeviceShowInMainToggle",true)[0];
+                Check(showAfter.Checked&&noticeText().Contains("设置未保存"),"DeviceShowInMainToggle reverts after save failure");
+
+                var pinToggle=(ControlCenterToggle)form.Controls.Find("DevicePinTrayToggle",true)[0];
+                Check(!pinToggle.Checked,"DevicePinTrayToggle starts unchecked");
+                invokeClick(pinToggle);
+                Application.DoEvents();
+                var pinAfter=(ControlCenterToggle)form.Controls.Find("DevicePinTrayToggle",true)[0];
+                Check(!pinAfter.Checked&&noticeText().Contains("设置未保存"),"DevicePinTrayToggle reverts after save failure");
+
+                var permMuteBtn=form.Controls.Find("DevicePermanentMuteButton",true)[0];
+                invokeClick(permMuteBtn);
+                Application.DoEvents();
+                Check(noticeText().Contains("设置未保存")&&!noticeText().Contains("已永久静音"),"DevicePermanentMuteButton failure does not overwrite save-error notice");
+
+                var viewSeg=form.Controls.Find("DeviceViewModeSegments",true)[0];
+                ((Action<int>)viewSeg.GetType().GetField("onSelect",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(viewSeg))(0);
+                Application.DoEvents();
+                Check(noticeText().Contains("设置未保存")&&form.Controls.Find("DevicesOverviewGrid",true).Length==0,"DeviceViewModeSegments failure keeps list layout and save-error notice");
+
+                form.Close();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+            if(ccOwner!=null)ccOwner.ExitThread();
+        }
     }
 }
