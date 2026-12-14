@@ -24,6 +24,7 @@ Hardware & safety gates:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import math
 import re
 import time
 from typing import Dict, List, Optional
@@ -81,12 +82,21 @@ def _valid_path(path: object) -> bool:
 def matches_collection(info: object) -> bool:
     if not isinstance(info, dict):
         return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    iface = info.get("interface_number")
+    page = info.get("usage_page")
+    usage = info.get("usage")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
-        and type(info.get("interface_number")) is int
-        and info.get("interface_number") == INTERFACE
-        and (info.get("usage_page"), info.get("usage")) == COLLECTION
+        type(vid) is int
+        and vid == VID
+        and type(pid) is int
+        and pid in PIDS
+        and type(iface) is int
+        and iface == INTERFACE
+        and type(page) is int
+        and type(usage) is int
+        and (page, usage) == COLLECTION
     )
 
 
@@ -171,15 +181,18 @@ class VgnSirenV2Provider(Provider):
             if type(written) is not int or written != OUTPUT_REPORT_BYTES:
                 self._diag.append("VGN Siren V2 short/failed battery query write; no retry")
                 return None
-            deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+            start = time.monotonic()
+            deadline = start + READ_TIMEOUT_MS / 1000.0 if math.isfinite(start) else None
             for _ in range(MAX_READS):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                reply = dev.read(
-                    INPUT_REPORT_BYTES,
-                    clamp_timeout_ms(remaining, READ_TIMEOUT_MS),
-                )
+                if deadline is None:
+                    timeout_ms = READ_TIMEOUT_MS
+                else:
+                    now = time.monotonic()
+                    remaining = deadline - now
+                    if not math.isfinite(remaining) or remaining <= 0:
+                        break
+                    timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+                reply = dev.read(INPUT_REPORT_BYTES, timeout_ms)
                 if not reply:
                     break
                 level = parse_reply(reply)
@@ -194,7 +207,7 @@ class VgnSirenV2Provider(Provider):
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
@@ -205,6 +218,8 @@ class VgnSirenV2Provider(Provider):
             inventory = hidlist.enumerate(VID)
         except OSError:
             self._diag.append("VGN Siren V2 enumeration failed: nothing sent")
+            return []
+        if not inventory:
             return []
 
         groups: Dict[tuple, List[dict]] = {}
