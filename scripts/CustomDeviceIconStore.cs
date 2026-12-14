@@ -50,6 +50,15 @@ namespace AtkBatteryTray {
             }
         }
 
+        internal static Func<string, bool> CloudPlaceholderOverride;
+
+        internal static bool IsAllowedLeafReparsePoint(string path, FileAttributes attrs, bool allowCloudFileReparse) {
+            if ((attrs & FileAttributes.ReparsePoint) == 0) return true;
+            if (!allowCloudFileReparse) return false;
+            var fn = CloudPlaceholderOverride;
+            return fn != null ? fn(path) : AdaptationEvidence.IsCloudPlaceholderReparsePoint(path);
+        }
+
         internal static bool HasReparsePointComponent(string path, bool skipLeaf = false) {
             if (String.IsNullOrWhiteSpace(path)) return true;
             string full;
@@ -494,7 +503,7 @@ namespace AtkBatteryTray {
                     error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
                     return false;
                 }
-                if (!allowCloudFileReparse && (fi.Attributes & FileAttributes.ReparsePoint) != 0) {
+                if (!IsAllowedLeafReparsePoint(path, fi.Attributes, allowCloudFileReparse)) {
                     error = Localization.T("icon.err.format", "仅支持本地 .ico 或 .png 图标文件");
                     return false;
                 }
