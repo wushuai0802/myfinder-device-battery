@@ -678,20 +678,37 @@ UNADAPTED_NOISE_IDS = frozenset({
 UNADAPTED_NOISE_NAME = re.compile(r"\b(?:virtual|argb|led\s+controller|aura)\b", re.I)
 
 
+def _valid_hid_row(row):
+    return (isinstance(row, dict) and type(row.get("vendor_id")) is int
+            and type(row.get("product_id")) is int)
+
+
+def _checked_inventory(result):
+    """Reject a partial topology before it can evict previously known devices."""
+    from isolation import IsolationError
+
+    rows = result.get("inventory") if isinstance(result, dict) else None
+    if not isinstance(rows, list) or len(rows) > 512 or not all(map(_valid_hid_row, rows)):
+        raise IsolationError("invalid_response")
+    return [d for d in rows if (d["vendor_id"], d["product_id"]) not in NATIVE]
+
+
 def unadapted_devices(inventory, previous):
     """Allowlisted model metadata from existing inventory only; never probe HID."""
     from topology import physical_groups
-    known = {value.get("physicalId") for value in previous.values()}
+    known = {v["physicalId"] for v in previous.values()
+             if isinstance(v, dict) and isinstance(v.get("physicalId"), str)}
+    safe_inventory = [d for d in (inventory or ()) if _valid_hid_row(d)]
     out = []
-    for physical, infos in physical_groups(inventory).items():
+    for physical, infos in physical_groups(safe_inventory).items():
         if public_id(physical) in known or any((d.get("vendor_id"), d.get("product_id")) in NATIVE for d in infos):
             continue
         # Filter only diagnostic rows, leaving discovery and provider routing intact.
         # A lighting function must not hide a different peripheral in the same group.
         infos = [d for d in infos
-                 if (d.get("vendor_id"), d.get("product_id")) not in UNADAPTED_NOISE_IDS
+                 if (d["vendor_id"], d["product_id"]) not in UNADAPTED_NOISE_IDS
                  and not UNADAPTED_NOISE_NAME.search(str(d.get("product_string") or ""))]
-        if not any(d.get("usage_page", 0) >= 0xFF00 or
+        if not any((d.get("usage_page") if type(d.get("usage_page")) is int else 0) >= 0xFF00 or
                    (d.get("usage_page"), d.get("usage")) == (1, 2) for d in infos):
             continue
         # Product strings are untrusted, too. Remove any private inventory
@@ -716,7 +733,11 @@ def unadapted_devices(inventory, previous):
         models = sorted({(d["vendor_id"], d["product_id"]) for d in infos})
         vid, pid = models[0]
         # topology.discover currently supplies usage only, not report lengths.
-        collections = sorted((d.get("usage_page", 0), d.get("usage", 0)) for d in infos)[:8]
+        collections = sorted(
+            (d.get("usage_page") if type(d.get("usage_page")) is int else 0,
+             d.get("usage") if type(d.get("usage")) is int else 0)
+            for d in infos
+        )[:8]
         out.append({"vendorId": vid, "productId": pid, "product": min(names) if names else "",
                     "collections": [{"usagePage": page, "usage": usage} for page, usage in collections]})
     return sorted(out, key=lambda item: (item["vendorId"], item["productId"], item["product"],
@@ -1157,7 +1178,17 @@ def reader_child():
                 physical = command.get("physicalId")
                 stalled_skip = command.get("stalledSkip")
                 if isinstance(stalled_skip, list) and stalled_skip:
-                    _topo.mark_stalled_devices(stalled_skip)
+                    ttls = command.get("stalledSkipTtl")
+                    at = command.get("stalledSkipAt")
+                    if ttls is None:
+                        _topo.mark_stalled_devices(stalled_skip)
+                    elif (isinstance(ttls, dict) and type(at) in (int, float)
+                          and 0 <= at <= time.monotonic()):
+                        # IPC and queue time are part of the parent's cooldown.
+                        for tag in stalled_skip:
+                            ttl = ttls.get(tag) if isinstance(tag, str) else None
+                            if type(ttl) in (int, float) and 0 < ttl <= 300:
+                                _topo.mark_stalled_devices([tag], now=at, cooldown=ttl)
                 _topo.prune_absent_stalled(current)
                 if physical is not None:
                     if not valid_public_target(physical):
@@ -1823,6 +1854,8 @@ class BatteryEngine:
                     if not isinstance(result, dict):
                         raise IsolationError("invalid_response")
                     return result
+                if time.monotonic() >= deadline:
+                    raise IsolationError("timeout")
                 self._wait_for_readers(self._next_reader_deadline(deadline, (slot,)))
         except Exception:
             child.close()
@@ -1847,7 +1880,7 @@ class BatteryEngine:
                          valid_time(result.get("checkedAtUtc")) or utcnow(),
                          candidate_count=max(0, min(512, int(result.get("candidateCount", 0)))),
                          diagnostics=result.get("diagnostics", ()))
-        except (IsolationError, TypeError, ValueError, AttributeError) as error:
+        except (IsolationError, TypeError, ValueError, AttributeError, OverflowError) as error:
             self._bluetooth_slot = None
             self._failure("bluetooth", "bluetooth", error.code if isinstance(error, IsolationError) else "invalid_response")
         return True
@@ -2061,19 +2094,40 @@ class BatteryEngine:
                 if not any(token in p for p in lower_paths):
                     self._stalled_topology.pop(tag, None)
 
-    def _record_stalled_topology(self, stalled, paths):
+    def _add_stalled_skip(self, command):
+        now = time.monotonic()
+        for tag, end in list(self._stalled_topology.items()):
+            if end <= now:
+                del self._stalled_topology[tag]
+        if self._stalled_topology:
+            command["stalledSkip"] = sorted(self._stalled_topology)
+            command["stalledSkipAt"] = now
+            command["stalledSkipTtl"] = {
+                tag: min(300.0, end - now) for tag, end in self._stalled_topology.items()
+            }
+
+    def _record_stalled_topology(self, stalled, paths, skipped=()):
         if not isinstance(stalled, list) or not stalled:
             return
-        until = time.monotonic() + 300.0
+        now_mono = time.monotonic()
+        until = now_mono + 300.0
+        skipped_set = set(skipped) if skipped else set()
         lower_paths = {p.lower() for p in paths if isinstance(p, str)} if paths is not None else None
         for tag in stalled:
             if not isinstance(tag, str):
                 continue
             if tag.startswith("path:") and 6 <= len(tag) <= 520:
                 norm = tag[5:].strip().lower()
-                if norm and (lower_paths is None or norm in lower_paths):
-                    self._stalled_topology["path:" + norm] = until
+                if not norm:
+                    continue
+                key = "path:" + norm
+                if key in skipped_set or self._stalled_topology.get(key, 0.0) > now_mono:
+                    continue
+                if lower_paths is None or norm in lower_paths:
+                    self._stalled_topology[key] = until
             elif re.fullmatch(r"[0-9A-F]{4}:[0-9A-F]{4}", tag):
+                if tag in skipped_set or self._stalled_topology.get(tag, 0.0) > now_mono:
+                    continue
                 vid_s, _, pid_s = tag.partition(":")
                 token = f"vid_{vid_s.lower()}&pid_{pid_s.lower()}"
                 if lower_paths is None or any(token in p for p in lower_paths):
@@ -2149,10 +2203,7 @@ class BatteryEngine:
         else:
             if not device_id or target_name not in SYSTEM_PROVIDERS:
                 command = {"action": "topology", "paths": sorted(paths) if paths is not None else None}
-                now_mono = time.monotonic()
-                active_stalled = sorted(tag for tag, until in self._stalled_topology.items() if now_mono < until)
-                if active_stalled:
-                    command["stalledSkip"] = active_stalled
+                self._add_stalled_skip(command)
                 if physical_id is not None:
                     command["physicalId"] = physical_id
                 enqueue(("topology", "topology", "", command, 6))
@@ -2256,12 +2307,9 @@ class BatteryEngine:
                     finish_slot(slot)
                     active.pop(slot)
                     if action == "topology":
-                        inventory = result.get("inventory", [])
-                        if not isinstance(inventory, list) or len(inventory) > 512:
-                            raise IsolationError("invalid_response")
+                        inventory = _checked_inventory(result)
                         stalled = result.get("stalledDevices") or []
-                        self._record_stalled_topology(stalled, paths)
-                        inventory = [d for d in inventory if (d.get("vendor_id"), d.get("product_id")) not in NATIVE]
+                        self._record_stalled_topology(stalled, paths, skipped=command.get("stalledSkip") or ())
                         if full_round:
                             full_inventory = inventory
                         groups = dict(list(physical_groups(inventory).items())[:MAX_DEVICES])
@@ -2374,19 +2422,17 @@ class BatteryEngine:
                                      candidate_count=max(0, min(512, int(result.get("candidateCount", 0)))),
                                      diagnostics=result.get("diagnostics", ()),
                                      failure_code=result.get("failureCode", ""))
-                    if progress and partial_count < MAX_PARTIALS:
-                        partial_count += 1
-                        progress(self._snapshot(request_id, generation, False))
-                except IsolationError as error:
+                except (IsolationError, TypeError, ValueError, AttributeError, OverflowError) as error:
                     if slot in running_since:
                         finish_slot(slot)
                     active.pop(slot, None)
-                    self._failure(reader_key, name, error.code)
+                    code = error.code if isinstance(error, IsolationError) else "invalid_response"
+                    self._failure(reader_key, name, code)
                     if physical_id is not None and action == "topology":
                         self._affinity.pop(reader_key, None)
-                    if progress and partial_count < MAX_PARTIALS:
-                        partial_count += 1
-                        progress(self._snapshot(request_id, generation, False))
+                if progress and partial_count < MAX_PARTIALS:
+                    partial_count += 1
+                    progress(self._snapshot(request_id, generation, False))
             if time.monotonic() >= deadline:
                 for slot, item in active.items():
                     self.children[slot].close()
@@ -2485,22 +2531,16 @@ class BatteryEngine:
         slot = free_slots[0]
         try:
             topo_cmd = {"action": "topology", "paths": sorted(paths) if paths is not None else None}
-            now_mono = time.monotonic()
-            active_stalled = sorted(tag for tag, until in self._stalled_topology.items() if now_mono < until)
-            if active_stalled:
-                topo_cmd["stalledSkip"] = active_stalled
+            self._add_stalled_skip(topo_cmd)
             topology = self._single_reader(slot, topo_cmd, 6)
-            inventory = topology.get("inventory", [])
-            if not isinstance(inventory, list) or len(inventory) > 512:
-                raise IsolationError("invalid_response")
+            inventory = _checked_inventory(topology)
             stalled = topology.get("stalledDevices") or []
-            self._record_stalled_topology(stalled, paths)
+            self._record_stalled_topology(stalled, paths, skipped=topo_cmd.get("stalledSkip") or ())
         except Exception:
             self._failure("topology", "topology", "read_failed")
             snap = self._snapshot(request_id, generation)
             snap["hotplug"] = {"removed": 0, "added": 0, "bluetoothRemoved": 0}
             return snap
-        inventory = [d for d in inventory if (d.get("vendor_id"), d.get("product_id")) not in NATIVE]
         groups = dict(list(physical_groups(inventory).items())[:MAX_DEVICES])
         prev_physicals = set(self._inventory_groups) | {
             phys for dev_id, phys in self.physical_by_id.items()
@@ -2663,16 +2703,13 @@ class BatteryEngine:
                                      candidate_count=max(0, min(512, int(result.get("candidateCount", 0)))),
                                      diagnostics=result.get("diagnostics", ()),
                                      failure_code=result.get("failureCode", ""))
-                        if progress and partial_count < MAX_PARTIALS:
-                            partial_count += 1
-                            progress(self._snapshot(request_id, generation, False))
-                    except (IsolationError, TypeError, ValueError, AttributeError) as error:
+                    except (IsolationError, TypeError, ValueError, AttributeError, OverflowError) as error:
                         active.pop(child_slot, None)
                         code = error.code if isinstance(error, IsolationError) else "invalid_response"
                         self._failure(reader_key, name, code)
-                        if progress and partial_count < MAX_PARTIALS:
-                            partial_count += 1
-                            progress(self._snapshot(request_id, generation, False))
+                    if progress and partial_count < MAX_PARTIALS:
+                        partial_count += 1
+                        progress(self._snapshot(request_id, generation, False))
                 if time.monotonic() >= deadline:
                     for child_slot, item in active.items():
                         self.children[child_slot].close()
