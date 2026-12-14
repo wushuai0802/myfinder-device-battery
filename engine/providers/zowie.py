@@ -35,6 +35,7 @@ upstream code copied) and corroborated by user diagnostics:
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Callable, Dict, List, Optional, Tuple, TypeVar
 
@@ -44,7 +45,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import clamp_timeout_ms
-from hid_guard import open_device as open_hid_device
+from hid_guard import HidWriteBlockedError, open_device as open_hid_device
 from topology import physical_groups
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -187,33 +188,46 @@ def _valid_path(path: object) -> bool:
     if isinstance(path, bytes):
         return bool(path) and b"\x00" not in path
     if isinstance(path, str):
-        return bool(path) and "\x00" not in path
+        return bool(path.strip()) and "\x00" not in path
     return False
 
 
 def _valid_physical_parent(physical: object) -> bool:
-    return (
-        isinstance(physical, str)
-        and bool(physical)
-        and not physical.casefold().startswith("collection:")
-    )
+    if not isinstance(physical, str):
+        return False
+    cleaned = physical.strip()
+    return bool(cleaned) and not cleaned.casefold().startswith("collection:")
 
 
 def _proven_out(info: dict) -> bool:
+    if not isinstance(info, dict) or not _valid_path(info.get("path")):
+        return False
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    out_len = info.get("output_report_length")
     sizes = info.get("output_report_sizes")
+    rep = sizes.get(str(REPORT_OUT)) if isinstance(sizes, dict) else None
     return (
-        (info.get("usage_page"), info.get("usage")) == OUT_COLLECTION
-        and info.get("output_report_length") == REPORT_LEN
-        and isinstance(sizes, dict) and sizes.get(str(REPORT_OUT)) == REPORT_LEN
+        type(up) is int and type(usage) is int
+        and (up, usage) == OUT_COLLECTION
+        and type(out_len) is int and out_len == REPORT_LEN
+        and type(rep) is int and rep == REPORT_LEN
     )
 
 
 def _proven_in(info: dict) -> bool:
+    if not isinstance(info, dict) or not _valid_path(info.get("path")):
+        return False
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    in_len = info.get("input_report_length")
     sizes = info.get("input_report_sizes")
+    rep = sizes.get(str(REPORT_IN)) if isinstance(sizes, dict) else None
     return (
-        (info.get("usage_page"), info.get("usage")) == IN_COLLECTION
-        and info.get("input_report_length") == REPORT_LEN
-        and isinstance(sizes, dict) and sizes.get(str(REPORT_IN)) == REPORT_LEN
+        type(up) is int and type(usage) is int
+        and (up, usage) == IN_COLLECTION
+        and type(in_len) is int and in_len == REPORT_LEN
+        and type(rep) is int and rep == REPORT_LEN
     )
 
 
@@ -221,19 +235,26 @@ def _proven_cw(info: dict) -> bool:
     """Require unique if1 00FF:0001 with proven single Report ID 0 (65B IN / 65B OUT)."""
     if not isinstance(info, dict):
         return False
-    if info.get("interface_number") != CW_INTERFACE_NUMBER:
+    iface = info.get("interface_number")
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    if type(iface) is not int or iface != CW_INTERFACE_NUMBER:
         return False
-    if (info.get("usage_page"), info.get("usage")) != CW_COLLECTION:
+    if type(up) is not int or type(usage) is not int or (up, usage) != CW_COLLECTION:
         return False
     if not _valid_path(info.get("path")):
         return False
+    in_len = info.get("input_report_length")
+    out_len = info.get("output_report_length")
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
     return (
-        info.get("input_report_length") == CW_REPORT_LEN
-        and info.get("output_report_length") == CW_REPORT_LEN
-        and isinstance(in_sizes, dict) and in_sizes == {"0": CW_REPORT_LEN}
-        and isinstance(out_sizes, dict) and out_sizes == {"0": CW_REPORT_LEN}
+        type(in_len) is int and in_len == CW_REPORT_LEN
+        and type(out_len) is int and out_len == CW_REPORT_LEN
+        and isinstance(in_sizes, dict) and len(in_sizes) == 1
+        and type(in_sizes.get("0")) is int and in_sizes["0"] == CW_REPORT_LEN
+        and isinstance(out_sizes, dict) and len(out_sizes) == 1
+        and type(out_sizes.get("0")) is int and out_sizes["0"] == CW_REPORT_LEN
     )
 
 
@@ -256,12 +277,19 @@ class ZowieProvider(Provider):
             if not in_dev.read(read_len, 1):
                 break
         written = out_dev.write(req)
-        if type(written) is int and written != len(req):
+        if type(written) is not int or written != len(req):
             self._diag.append(f"short write ({written}/{len(req)})")
             return None
-        deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
+        start = time.monotonic()
+        if not math.isfinite(start):
+            self._diag.append("non-finite monotonic clock")
+            return None
+        deadline = start + READ_TIMEOUT_MS / 1000
         for _ in range(MAX_READS):
-            rem = deadline - time.monotonic()
+            now = time.monotonic()
+            if not math.isfinite(now):
+                break
+            rem = deadline - now
             if rem <= 0:
                 break
             raw = in_dev.read(read_len, clamp_timeout_ms(rem, READ_TIMEOUT_MS))
@@ -273,49 +301,56 @@ class ZowieProvider(Provider):
         return None
 
     def _query_mv(self, out_path, in_path) -> Optional[int]:
-        out_dev = open_hid_device(self.name, allowed_paths=(out_path,))
-        in_dev = open_hid_device(self.name, allowed_paths=(in_path,))
+        out_dev = None
+        in_dev = None
         try:
+            out_dev = open_hid_device(self.name, allowed_paths=(out_path,))
+            in_dev = open_hid_device(self.name, allowed_paths=(in_path,))
             in_dev.open_path(in_path)
             out_dev.open_path(out_path)
             return self._exchange(out_dev, in_dev, make_request(), REPORT_LEN, parse_voltage_mv)
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, HidWriteBlockedError) as error:
             self._diag.append(f"hid error: {error}")
         finally:
             for dev in (out_dev, in_dev):
-                try:
-                    dev.close()
-                except OSError:
-                    self._diag.append("close failed")
+                if dev is not None:
+                    try:
+                        dev.close()
+                    except (OSError, ValueError):
+                        self._diag.append("close failed")
         return None
 
     def _query_cw(self, pid: int, path) -> Optional[Tuple[int, Optional[int], bool]]:
-        dev = open_hid_device(self.name, allowed_paths=(path,))
+        dev = None
         try:
+            dev = open_hid_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             res = self._exchange(dev, dev, make_cw_request(), CW_REPORT_LEN, parse_cw_reply)
             if res is None:
                 self._diag.append(f"04A5:{pid:04X} no valid EC-CW reply")
             return res
-        except (OSError, ValueError):
+        except (OSError, ValueError, HidWriteBlockedError):
             self._diag.append(f"04A5:{pid:04X} battery I/O failed")
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("close failed")
         return None
 
     def _poll_cw_group(self, physical: str, pid: int, group: List[dict]) -> Optional[DeviceStatus]:
         if not _valid_physical_parent(physical):
             self._diag.append(f"04A5:{pid:04X} physical parent unresolved; nothing sent")
             return None
-        if len({d.get("product_id") for d in group}) != 1:
+        if any(type(d.get("product_id")) is not int for d in group) or len({d["product_id"] for d in group}) != 1:
             self._diag.append(f"04A5:{pid:04X} mixed product IDs on parent; nothing sent")
             return None
         cols = [
             d for d in group
-            if d.get("vendor_id") == VID and d.get("product_id") == pid and _proven_cw(d)
+            if type(d.get("vendor_id")) is int and d["vendor_id"] == VID
+            and type(d.get("product_id")) is int and d["product_id"] == pid
+            and _proven_cw(d)
         ]
         if len(cols) != 1:
             self._diag.append(f"04A5:{pid:04X} 00FF:0001 65B collection not uniquely proven; nothing sent")
@@ -348,20 +383,29 @@ class ZowieProvider(Provider):
         if hid is None:
             return []
         try:
-            infos = [d for d in hidlist.enumerate(VID) if d.get("product_id") in PIDS]
+            raw_inv = hidlist.enumerate(VID)
         except OSError as error:  # pragma: no cover
             self._diag.append(f"enumerate failed: {error}")
             return []
+        if not raw_inv:
+            return []
+        infos = [
+            d for d in raw_inv
+            if isinstance(d, dict)
+            and (d.get("vendor_id") is None or (type(d.get("vendor_id")) is int and d["vendor_id"] == VID))
+            and type(d.get("product_id")) is int
+            and d["product_id"] in PIDS
+        ]
         out: List[DeviceStatus] = []
         for physical, group in physical_groups(infos).items():
-            pid = group[0].get("product_id")
+            pid = group[0]["product_id"]
             if pid in CW_PIDS:
                 status = self._poll_cw_group(physical, pid, group)
                 if status is not None:
                     out.append(status)
                 continue
-            outs = [d for d in group if _proven_out(d) and d.get("path")]
-            ins = [d for d in group if _proven_in(d) and d.get("path")]
+            outs = [d for d in group if _proven_out(d)]
+            ins = [d for d in group if _proven_in(d)]
             if len(outs) != 1 or len(ins) != 1:
                 self._diag.append(f"04A5:{pid:04X} FF03/FF04 16B collections not uniquely proven; nothing sent")
                 continue
@@ -376,7 +420,7 @@ class ZowieProvider(Provider):
                     verification_level="C", level_unavailable=True,
                 ))
                 continue
-            trend = self._trends.setdefault(physical, _VoltageTrend())
+            trend = self._trends.setdefault(physical.casefold(), _VoltageTrend())
             charging = trend.update(mv)
             out.append(DeviceStatus(
                 f"zowie:{physical}", PIDS[pid], voltage_to_percent(mv), charging, True,
