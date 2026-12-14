@@ -72,6 +72,70 @@ static class AudioMenuTests {
             Check(dupPref.TrayGroups[0].Members.Count==0&&dupPref.TrayGroups[1].Members.Count==0&&dupPref.TrayGroups[1].DeviceId==null,
                 "TrayConfiguration.Move to FirstId clears duplicate members, stale pins, and stray g1 group");
 
+            // BatteryAlertMedia WAV path hardening, disposed lifecycle guards, and System32 DLL search paths
+            Check(!LowBatterySoundEngine.IsValidWavFile(@"\/192.0.2.1\share\alert.wav"),
+                "LowBatterySoundEngine rejects backslash-slash mixed UNC path");
+            Check(!LowBatterySoundEngine.IsValidWavFile(@"/\192.0.2.1/share/alert.wav"),
+                "LowBatterySoundEngine rejects slash-backslash mixed UNC path");
+            Check(!LowBatterySoundEngine.IsValidWavFile(@"\\?\C:\Windows\Media\chimes.wav"),
+                "LowBatterySoundEngine rejects Win32 device namespace path");
+            Check(!LowBatterySoundEngine.IsValidWavFile("alert.wav")&&!LowBatterySoundEngine.IsValidWavFile("C:alert.wav"),
+                "LowBatterySoundEngine rejects relative and drive-relative WAV paths");
+            Check(!LowBatterySoundEngine.IsValidWavFile(@"C:\temp\alert.wav:ads"),
+                "LowBatterySoundEngine rejects NTFS alternate data stream syntax");
+            Check(!LowBatterySoundEngine.IsValidWavFile("C:\\temp\\a\u202E.wav")
+                &&!LowBatterySoundEngine.IsValidWavFile("C:\\temp\\a\u061C.wav")
+                &&!LowBatterySoundEngine.IsValidWavFile("C:\\temp\\a\u2028.wav")
+                &&!LowBatterySoundEngine.IsValidWavFile("C:\\temp\\a\uD800.wav"),
+                "LowBatterySoundEngine rejects Bidi format chars, line separators, and lone surrogates");
+
+            int disposedSoundCalls=0;
+            var disposedSound=new LowBatterySoundEngine(delegate(string src,BatteryAlertSeverity sev){disposedSoundCalls++;});
+            disposedSound.Dispose();
+            Check(!disposedSound.TestPlay(new LowBatterySoundAlertSettings {Enabled=true,Mode="system"})&&disposedSoundCalls==0,
+                "disposed LowBatterySoundEngine ignores TestPlay");
+
+            int disposedVibeCalls=0;
+            var disposedVibe=new GamepadVibrationEngine(
+                delegate(uint slot,ushort l,ushort r){disposedVibeCalls++;},
+                delegate(int slot){disposedVibeCalls++;return true;});
+            disposedVibe.Dispose();
+            disposedVibe.ExecutePulsePatternSync(new GamepadVibrationAlertSettings {Enabled=true,PulseCount=1,DurationMs=100},0);
+            Check(disposedVibeCalls==0,"disposed GamepadVibrationEngine ignores ExecutePulsePatternSync");
+
+            var xi14=typeof(GamepadVibrationEngine).GetMethod("XInputSetState14",BindingFlags.NonPublic|BindingFlags.Static);
+            var xi91=typeof(GamepadVibrationEngine).GetMethod("XInputSetState910",BindingFlags.NonPublic|BindingFlags.Static);
+            var attr14=(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(
+                xi14,typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+            var attr91=(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(
+                xi91,typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+            Check(attr14!=null&&attr14.Paths==System.Runtime.InteropServices.DllImportSearchPath.System32
+                &&attr91!=null&&attr91.Paths==System.Runtime.InteropServices.DllImportSearchPath.System32,
+                "XInput P/Invokes restrict DLL search order to System32");
+
+            string wavTmpDir=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"mf_alert_media_"+Guid.NewGuid().ToString("N"));
+            System.IO.Directory.CreateDirectory(wavTmpDir);
+            try {
+                string okWav=System.IO.Path.Combine(wavTmpDir,"ok.wav");
+                byte[] okBytes=new byte[44];
+                okBytes[0]=(byte)'R';okBytes[1]=(byte)'I';okBytes[2]=(byte)'F';okBytes[3]=(byte)'F';
+                okBytes[8]=(byte)'W';okBytes[9]=(byte)'A';okBytes[10]=(byte)'V';okBytes[11]=(byte)'E';
+                System.IO.File.WriteAllBytes(okWav,okBytes);
+                Check(LowBatterySoundEngine.IsValidWavFile(okWav),"valid local drive RIFF/WAVE file accepted");
+                string linkDir=System.IO.Path.Combine(wavTmpDir,"junc");
+                var psi=new System.Diagnostics.ProcessStartInfo("cmd.exe","/c mklink /J \""+linkDir+"\" \""+wavTmpDir+"\"") {
+                    UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true
+                };
+                using(var proc=System.Diagnostics.Process.Start(psi)){proc.WaitForExit(5000);}
+                if(System.IO.Directory.Exists(linkDir)){
+                    Check(!LowBatterySoundEngine.IsValidWavFile(System.IO.Path.Combine(linkDir,"ok.wav")),
+                        "LowBatterySoundEngine rejects WAV file under directory junction reparse point");
+                    System.IO.Directory.Delete(linkDir);
+                }
+            } finally {
+                if(System.IO.Directory.Exists(wavTmpDir))System.IO.Directory.Delete(wavTmpDir,true);
+            }
+
             Console.WriteLine("PASS "+passed+" audio-menu checks; no hardware, tray icon or user settings accessed");
             return 0;
         } catch(Exception error){Console.Error.WriteLine(error);return 1;}
