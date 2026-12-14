@@ -227,6 +227,7 @@ static class CardsFeedbackTests {
             ReaderFooterActions(owner);
             GridLayoutGuards();
             ControlCenterDevicesGuards();
+            PopupPagesGuards();
             Console.WriteLine("PASS "+checks+" cards/feedback checks; no HID or browser");return 0;
         }catch(Exception e){Console.Error.WriteLine(e);return 1;}finally{if(owner!=null)owner.ExitThread();}
     }
@@ -352,6 +353,51 @@ static class CardsFeedbackTests {
         } finally {
             DeviceSettings.UseTransientConfiguration(origPref);
             if(ccOwner!=null)ccOwner.ExitThread();
+        }
+    }
+    static void PopupPagesGuards() {
+        var origPref=DeviceSettings.Current.Clone();
+        TrayContext ppOwner=null;
+        try {
+            // 1. VolumeAt rejects infinite track.Left and clamps tiny track.Width without int overflow
+            var infLeftRow=new RectangleF(Single.PositiveInfinity,0f,200f,54f);
+            Check(PopupPages.VolumeAt(infLeftRow,100f)==0,"VolumeAt returns 0 safely on infinite track.Left");
+            var tinyTrackRow=new RectangleF(0f,0f,34f+1e-5f,54f);
+            Check(PopupPages.VolumeAt(tinyTrackRow,1e6f)==100,"VolumeAt clamps huge ratio to 100 without overflowing int to 0");
+            Check(PopupPages.VolumeAt(tinyTrackRow,-1e6f)==0,"VolumeAt clamps huge negative ratio to 0 without overflow");
+
+            // 2. Native DPI stages > 8 are capped at 8 in both Main bar layout and BuildWireless (no ID collision)
+            var barPref=new AudioBindings {PanelLayout="bar",ReducedMotion=true,RememberReadings=false,DpiControlEnabled=true};
+            DeviceSettings.UseTransientConfiguration(barPref);
+            ppOwner=new TrayContext(false,delegate(bool battery){return new MouseSnapshot();},delegate(int s){throw new Exception("No DPI writes");});
+            ppOwner.NativeMousePresent=true;
+            ppOwner.Current=new BatteryReading {Percent=80,TimestampUtc=DateTime.UtcNow};
+            var manyDpi=new DpiConfig {ActiveStage=0,TimestampUtc=DateTime.UtcNow};
+            for(int i=0;i<12;i++)manyDpi.Stages.Add(new DpiStage {XDpi=400*(i+1),YDpi=400*(i+1)});
+            ppOwner.Dpi=manyDpi;
+            var mainRows=PopupPages.Build(ppOwner,new PopupNavigation {Page=PopupPage.Main},false);
+            int dpiCount=mainRows.FindAll(delegate(PopupControl c){return c!=null&&c.Id>=10&&c.Id<100;}).Count;
+            Check(dpiCount==8,"PopupPages.Build caps native DPI stage controls at 8");
+
+            // 3. PopupPages.Paint skips null controls safely without NullReferenceException
+            var audioNav=new PopupNavigation {Page=PopupPage.VolumeMixer,VisibleChoices=20};
+            var rowsWithNull=new List<PopupControl>{null,new PopupControl {Id=240,Slider=true,Enabled=false,Rect=new RectangleF(10,50,240,54)},null};
+            using(var bmp=new Bitmap(260,160))using(var g=Graphics.FromImage(bmp)) {
+                PopupPages.Paint(g,ppOwner,audioNav,rowsWithNull,false,-1,-1,-1);
+            }
+            Check(true,"PopupPages.Paint tolerates null elements in controls list");
+
+            // 4. Scoped Audio page with unavailable controls hides master volume value in Paint cleanly
+            ppOwner.Audio=new AudioReading {OutputVolumePercent=75,VolumeEndpointId="ep-spk",TimestampUtc=DateTime.UtcNow};
+            var scopedNav=new PopupNavigation {Page=PopupPage.Audio,AudioDeviceKey="other-headset",AudioDeviceName="Other"};
+            var scopedRows=PopupPages.Build(ppOwner,scopedNav,false);
+            using(var bmp=new Bitmap(260,240))using(var g=Graphics.FromImage(bmp)) {
+                PopupPages.Paint(g,ppOwner,scopedNav,scopedRows,false,-1,-1,-1);
+            }
+            Check(true,"PopupPages.Paint handles scoped Audio page cleanly");
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+            if(ppOwner!=null)ppOwner.ExitThread();
         }
     }
 }
