@@ -124,16 +124,24 @@ def _valid_path(path: object) -> bool:
 
 def matches_collection(info: object) -> bool:
     """True only for Sony INZONE Mouse-A MI_02 vendor control collections."""
-    if not isinstance(info, dict) or info.get("vendor_id") != VID:
+    if not isinstance(info, dict):
         return False
+    vid = info.get("vendor_id")
     pid = info.get("product_id")
+    if type(vid) is not int or vid != VID or type(pid) is not int:
+        return False
     expected_collection = COLLECTION_BY_PID.get(pid)
     if expected_collection is None:
         return False
+    iface = info.get("interface_number")
+    upage = info.get("usage_page")
+    usage = info.get("usage")
     return (
-        type(info.get("interface_number")) is int
-        and info.get("interface_number") == INTERFACE
-        and (info.get("usage_page"), info.get("usage")) == expected_collection
+        type(iface) is int
+        and iface == INTERFACE
+        and type(upage) is int
+        and type(usage) is int
+        and (upage, usage) == expected_collection
     )
 
 
@@ -245,7 +253,7 @@ class SonyInzoneMouseProvider(Provider):
             remaining = deadline - now
             if remaining <= 0:
                 break
-            reply = dev.read(PAYLOAD_BYTES, clamp_timeout_ms(remaining, READ_TIMEOUT_MS))
+            reply = dev.read(REPORT_BYTES, clamp_timeout_ms(remaining, READ_TIMEOUT_MS))
             if not reply:
                 break
             parsed = parser(reply)
@@ -259,7 +267,7 @@ class SonyInzoneMouseProvider(Provider):
             dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             for _ in range(MAX_DRAIN):
-                if not dev.read(PAYLOAD_BYTES, 1):
+                if not dev.read(REPORT_BYTES, 1):
                     break
 
             if pid == DONGLE_PID:
@@ -296,7 +304,7 @@ class SonyInzoneMouseProvider(Provider):
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
@@ -307,6 +315,8 @@ class SonyInzoneMouseProvider(Provider):
             inventory = hidlist.enumerate(VID)
         except OSError:
             self._diag.append("Sony INZONE Mouse-A enumeration failed: nothing sent")
+            return []
+        if not inventory:
             return []
 
         groups: Dict[Tuple[str, int], List[dict]] = {}
