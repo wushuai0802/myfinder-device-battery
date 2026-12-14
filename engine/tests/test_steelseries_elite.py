@@ -339,6 +339,75 @@ class EliteTest(unittest.TestCase):
         self.poll(station)
         self.assertLessEqual(self.clock.now - start, E.READ_WINDOW + 0.1)
 
+    def test_short_write_nonblocking_failure_bounded_listen_and_malformed_inventory(self):
+        # 1. Short/zero/bool/None write counts are rejected
+        class _ShortDev:
+            def __init__(self, ret):
+                self._ret = ret
+
+            def write(self, _data):
+                return self._ret
+
+        for bad_ret in (None, -1, 0, False, 10):
+            self.assertFalse(E.SteelSeriesEliteProvider._write(_ShortDev(bad_ret)))
+        self.assertTrue(E.SteelSeriesEliteProvider._write(_ShortDev(E.PACKET_LEN - 1)))
+
+        # 2. Failed set_nonblocking closes and skips handle; None usage formatting does not crash
+        closed = []
+
+        class _BadNbDev:
+            def open_path(self, path):
+                self.path = path
+
+            def set_nonblocking(self, _on):
+                return -1
+
+            def close(self):
+                closed.append(self.path)
+
+        E.hid.device = _BadNbDev
+        handles = self.provider._open([{"product_id": 0x2244, "interface_number": 3,
+                                        "usage_page": None, "usage": None, "path": b"nb-fail"}])
+        self.assertEqual(handles, [])
+        self.assertEqual(closed, [b"nb-fail"])
+        self.assertTrue(any("None:None" in line for line in self.provider.diagnostics()))
+
+        # 3. Continuous noise frames cannot spin _listen() past MAX_READ_ROUNDS even if clock never advances
+        reads = [0]
+
+        class _NoisyDev:
+            def open_path(self, _path):
+                pass
+
+            def set_nonblocking(self, _on):
+                return 0
+
+            def write(self, data):
+                return len(data)
+
+            def read(self, _n):
+                reads[0] += 1
+                return [0x07, 0xB8, 0x03] + [0] * 61
+
+            def close(self):
+                pass
+
+        E.hid.device = _NoisyDev
+        E.hidlist = types.SimpleNamespace(
+            enumerate=lambda vid=0: [
+                "not-a-dict",
+                {"product_id": [0x2244], "interface_number": 3, "path": b"bad-pid"},
+                {"product_id": 0x2244, "interface_number": 3, "path": b"bad\x00path"},
+                {"product_id": 0x2244, "interface_number": 3, "usage_page": 0xFFC0, "usage": None, "path": b"noisy"},
+            ]
+        )
+        self.assertEqual(self.provider.poll(), [])
+        self.assertEqual(reads[0], E.MAX_READ_ROUNDS)
+
+        # 4. None enumerate returns [] cleanly
+        E.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: None)
+        self.assertEqual(self.provider.poll(), [])
+
 
 class ExistingProviderTest(unittest.TestCase):
     """The Nova 7 / Nova 5 provider must leave 1038:2244 alone (it would send 00 b0)."""
