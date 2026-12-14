@@ -24,27 +24,47 @@ namespace AtkBatteryTray {
         internal const int DividerInset = 20;
 
         internal static float ScaleFor(Control control, float fallback = 1f) {
-            float safeFallback = (Single.IsNaN(fallback) || Single.IsInfinity(fallback) || fallback < 1f) ? 1f : fallback;
+            float safeFallback = (Single.IsNaN(fallback) || Single.IsInfinity(fallback) || fallback < 1f) ? 1f : Math.Min(5f, fallback);
             float s = control != null ? DialogDpi.Scale(control) : safeFallback;
             if (Single.IsNaN(s) || Single.IsInfinity(s) || s < 1f) s = safeFallback;
-            return s;
+            return Math.Min(5f, s);
         }
-        internal static bool IsSafeWebUrl(string url) {
+        static bool HasUnsafeUrlChar(char c) {
+            if (Char.IsControl(c) || Char.IsWhiteSpace(c) || c == '\\') return true;
+            if (c == '\u061C' || c == '\u200E' || c == '\u200F' || c == '\u2028' || c == '\u2029') return true;
+            if (c >= '\u202A' && c <= '\u202E') return true;
+            if (c >= '\u2066' && c <= '\u2069') return true;
+            return false;
+        }
+        internal static bool TryParseSafeWebUrl(string url, out Uri uri) {
+            uri = null;
             if (String.IsNullOrWhiteSpace(url)) return false;
             string trimmed = url.Trim();
             for (int i = 0; i < trimmed.Length; i++) {
-                if (Char.IsControl(trimmed[i]) || Char.IsWhiteSpace(trimmed[i])) return false;
+                if (HasUnsafeUrlChar(trimmed[i])) return false;
             }
+            Uri parsed;
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out parsed)) return false;
+            if (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps) return false;
+            if (!String.IsNullOrEmpty(parsed.UserInfo) || String.IsNullOrEmpty(parsed.Host)) return false;
+            uri = parsed;
+            return true;
+        }
+        internal static bool IsSafeWebUrl(string url) {
             Uri uri;
-            return Uri.TryCreate(trimmed, UriKind.Absolute, out uri)
-                && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps);
+            return TryParseSafeWebUrl(url, out uri);
         }
         internal static void SafeOpenWebUrl(string url) {
-            if (!IsSafeWebUrl(url)) {
+            Uri uri;
+            if (!TryParseSafeWebUrl(url, out uri)) {
                 SafeDiagnostic.Transition("control_center", "blocked_unsafe_url");
                 return;
             }
-            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url.Trim()) { UseShellExecute = true });
+            try {
+                using (var proc = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true })) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("control_center", "open_url_err:" + ex.GetType().Name);
+            }
         }
         internal static void SafeCopyToClipboard(string text) {
             if (String.IsNullOrEmpty(text)) return;
@@ -371,7 +391,7 @@ namespace AtkBatteryTray {
         internal ControlCenterCard(ThemePalette palette, bool dark, Padding padding, float dpi = 1f) {
             this.palette = palette;
             this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             AutoSize = true;
             AutoSizeMode = AutoSizeMode.GrowAndShrink;
             int rim = ControlCenterTokens.Px(2, this.dpi);
@@ -387,7 +407,7 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color outerBg = Parent != null ? Parent.BackColor : palette.WindowBackground;
+            Color outerBg = ControlCenterTokens.OpaqueHostColor(this, palette.WindowBackground);
             g.Clear(outerBg);
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
@@ -464,7 +484,7 @@ namespace AtkBatteryTray {
             this.variant = variant;
             this.symbolName = symbolName;
             this.labelFont = font;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             TabStop = true;
             Cursor = NativeCursors.Hand;
             AccessibleName = Text;
@@ -510,9 +530,11 @@ namespace AtkBatteryTray {
         }
         protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left && Enabled && !StaticText) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) {
-            bool fire = pressed && Enabled && ClientRectangle.Contains(e.Location);
-            pressed = false;
-            Invalidate();
+            bool fire = e.Button == MouseButtons.Left && pressed && Enabled && ClientRectangle.Contains(e.Location);
+            if (e.Button == MouseButtons.Left) {
+                pressed = false;
+                Invalidate();
+            }
             base.OnMouseUp(e);
             if (fire) Trigger();
         }
@@ -605,7 +627,7 @@ namespace AtkBatteryTray {
 
         void PaintSegment(Graphics g, float scale, float lw, float lh, float labelPx) {
             Control frame = FrameOwner ?? Parent;
-            Color outer = frame != null && frame.Parent != null ? frame.Parent.BackColor : BackColor;
+            Color outer = ControlCenterTokens.OpaqueHostColor(frame ?? this, BackColor);
             g.Clear(outer);
             bool hc = VisualDesign.HighContrast;
             bool active = Enabled && !StaticText && (hovered || pressed);
@@ -634,6 +656,7 @@ namespace AtkBatteryTray {
         }
 
         void PaintQuiet(Graphics g, Color hostBg, float lw, float lh, float labelPx) {
+            if (lw <= 6f || lh <= 8f) return;
             bool hc = VisualDesign.HighContrast;
             bool active = Enabled && (hovered || pressed);
             var rect = new RectangleF(1f, 3f, lw - 2f, lh - 6f);
@@ -675,7 +698,7 @@ namespace AtkBatteryTray {
             this.tone = tone;
             this.plain = plain;
             this.showDot = showDot && !plain;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             this.fontPx = plain ? (VisualDesign.LargeFont ? 13f : 12f) : (VisualDesign.LargeFont ? 12f : 11f);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
@@ -781,10 +804,12 @@ namespace AtkBatteryTray {
         const int WM_LBUTTONDOWN = 0x0201;
         const int MK_LBUTTON = 0x0001;
 
+        bool committingOnEnter;
+
         internal ControlCenterTextBox(string initialText, ThemePalette palette, bool dark, Font font, int width = 196, float dpi = 1f) {
             this.palette = palette;
             this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             Size = ControlCenterTokens.Sz(width, 32, this.dpi);
             BackColor = palette.Card;
             Cursor = Cursors.IBeam;
@@ -800,8 +825,17 @@ namespace AtkBatteryTray {
                 Location = new Point(ControlCenterTokens.Px(10, this.dpi), ControlCenterTokens.Px(7, this.dpi)),
                 Width = Math.Max(ControlCenterTokens.Px(40, this.dpi), Width - ControlCenterTokens.Px(20, this.dpi))
             };
-            inner.GotFocus += delegate { focused = true; SyncInnerBack(); Invalidate(); };
-            inner.LostFocus += delegate { focused = false; SyncInnerBack(); Invalidate(); if (Committed != null) Committed(this, EventArgs.Empty); };
+            inner.GotFocus += delegate {
+                if (IsDisposed || Disposing || inner.IsDisposed || inner.Disposing) return;
+                focused = true; SyncInnerBack(); Invalidate();
+            };
+            inner.LostFocus += delegate {
+                focused = false;
+                if (IsDisposed || Disposing || inner.IsDisposed || inner.Disposing) return;
+                SyncInnerBack();
+                Invalidate();
+                if (!committingOnEnter && Committed != null) Committed(this, EventArgs.Empty);
+            };
             inner.MouseEnter += delegate { hovered = true; Invalidate(); };
             inner.MouseLeave += delegate { hovered = false; Invalidate(); };
             inner.KeyDown += delegate(object sender, KeyEventArgs e) {
@@ -814,7 +848,12 @@ namespace AtkBatteryTray {
                 if (e.KeyCode == Keys.Enter) {
                     e.Handled = true;
                     e.SuppressKeyPress = true;
-                    if (Committed != null) Committed(this, EventArgs.Empty);
+                    if (IsDisposed || Disposing || inner.IsDisposed || inner.Disposing) return;
+                    if (Committed != null) {
+                        committingOnEnter = true;
+                        try { Committed(this, EventArgs.Empty); }
+                        finally { committingOnEnter = false; }
+                    }
                 }
             };
             Controls.Add(inner);
@@ -844,6 +883,7 @@ namespace AtkBatteryTray {
         }
 
         void SyncInnerBack() {
+            if (IsDisposed || Disposing || inner == null || inner.IsDisposed || inner.Disposing) return;
             Color c = FieldFill(focused);
             if (inner.BackColor != c) inner.BackColor = c;
         }
@@ -908,12 +948,12 @@ namespace AtkBatteryTray {
         internal ControlCenterToggle(ThemePalette palette, bool dark, float dpi = 1f) {
             this.palette = palette;
             this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             TabStop = true;
             Cursor = NativeCursors.Hand;
             AccessibleRole = AccessibleRole.CheckButton;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
+            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor | ControlStyles.StandardDoubleClick, false);
             Size = ControlCenterTokens.Sz(40, 22, this.dpi);
             BackColor = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
         }
@@ -1005,6 +1045,7 @@ namespace AtkBatteryTray {
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 float lw = Width / scale, lh = Height / scale;
+                if (lw <= 4f || lh <= 4f) return;
                 var rect = new RectangleF(1, 1, Math.Max(12, lw - 2), Math.Max(12, lh - 2));
                 float radius = rect.Height / 2f;
                 float rawT = knobPos.Value;
@@ -1037,7 +1078,7 @@ namespace AtkBatteryTray {
                     using (var pen = new Pen(Color.FromArgb((int)Math.Round(255 * (1f - colorT * 2f)), palette.Border), 1)) g.DrawPath(pen, kp);
                 }
                 if (Focused && ShowFocusCues) {
-                    var focusRect = new RectangleF(0.5f, 0.5f, lw - 1, lh - 1);
+                    var focusRect = new RectangleF(0.5f, 0.5f, Math.Max(2f, lw - 1f), Math.Max(2f, lh - 1f));
                     CompactRenderer.Outline(g, focusRect, palette.Accent, 1);
                 }
             } finally { g.Restore(st); }
@@ -1084,7 +1125,7 @@ namespace AtkBatteryTray {
         internal ControlCenterRail(ThemePalette palette, bool dark, float dpi = 1f) {
             this.palette = palette;
             this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             TabStop = true;
             Width = ControlCenterTokens.Px(ControlCenterTokens.SidebarWidth, this.dpi);
             Dock = DockStyle.Left;
@@ -1117,7 +1158,7 @@ namespace AtkBatteryTray {
         }
 
         internal void ApplyDpi(float scale) {
-            dpi = Math.Max(1f, scale);
+            dpi = ControlCenterTokens.ScaleFor(null, scale);
             Width = ControlCenterTokens.Px(ControlCenterTokens.SidebarWidth, dpi);
             Invalidate();
         }
@@ -1418,7 +1459,7 @@ namespace AtkBatteryTray {
         internal ControlCenterHeroRing(ThemePalette palette, bool dark, float dpi = 1f) {
             this.palette = palette;
             this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             Size = ControlCenterTokens.Sz(96, 96, this.dpi);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
@@ -1523,11 +1564,20 @@ namespace AtkBatteryTray {
             : this(palette, dark, dpi, new List<BatteryHistoryPoint>(), 24L * 3600 * 1000, DateTime.UtcNow, palette.Accent, 20) {
         }
 
+        internal static List<BatteryHistoryPoint> FilterValidPoints(IList<BatteryHistoryPoint> src) {
+            var clean = new List<BatteryHistoryPoint>();
+            if (src == null) return clean;
+            for (int i = 0; i < src.Count; i++) {
+                if (src[i] != null) clean.Add(src[i]);
+            }
+            return clean;
+        }
+
         internal ControlCenterHistoryChart(ThemePalette palette, bool dark, float dpi, List<BatteryHistoryPoint> points, long windowMs, DateTime nowUtc, Color lineColor, int warningThreshold = 20) {
             this.palette = palette;
             this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
-            this.points = points ?? new List<BatteryHistoryPoint>();
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
+            this.points = FilterValidPoints(points);
             this.windowMs = Math.Max(3600000L, windowMs);
             this.nowMs = BatteryHistoryStore.ToUnixMs(nowUtc);
             this.lineColor = lineColor;
@@ -1540,7 +1590,7 @@ namespace AtkBatteryTray {
         }
 
         internal void SetData(List<BatteryHistoryPoint> nextPoints, int nextWindowHours, DateTime nextNowUtc, int? nextCurrentPercent, bool nextCharging, int nextWarningThreshold = 20) {
-            points = nextPoints ?? new List<BatteryHistoryPoint>();
+            points = FilterValidPoints(nextPoints);
             windowMs = (nextWindowHours > 24 ? 168L : 24L) * 3600L * 1000L;
             nowMs = BatteryHistoryStore.ToUnixMs(nextNowUtc);
             lineColor = nextCharging
@@ -1563,20 +1613,65 @@ namespace AtkBatteryTray {
         internal static List<List<int>> SplitSegmentIndices(IList<BatteryHistoryPoint> src, long gapBreakMs) {
             var segments = new List<List<int>>();
             if (src == null || src.Count == 0) return segments;
-            var curSeg = new List<int> { 0 };
-            for (int i = 1; i < src.Count; i++) {
-                bool breakHere = src[i] == null || src[i - 1] == null
-                    || src[i].IsSegmentStart
-                    || (src[i].TimestampMs - src[i - 1].TimestampMs) > gapBreakMs;
+            List<int> curSeg = null;
+            int prevIdx = -1;
+            for (int i = 0; i < src.Count; i++) {
+                var pt = src[i];
+                if (pt == null) {
+                    if (curSeg != null && curSeg.Count > 0) {
+                        segments.Add(curSeg);
+                        curSeg = null;
+                    }
+                    prevIdx = -1;
+                    continue;
+                }
+                bool breakHere = curSeg == null || prevIdx < 0
+                    || pt.IsSegmentStart
+                    || (pt.TimestampMs - src[prevIdx].TimestampMs) > gapBreakMs;
                 if (breakHere) {
-                    segments.Add(curSeg);
+                    if (curSeg != null && curSeg.Count > 0) segments.Add(curSeg);
                     curSeg = new List<int> { i };
                 } else {
                     curSeg.Add(i);
                 }
+                prevIdx = i;
             }
-            segments.Add(curSeg);
+            if (curSeg != null && curSeg.Count > 0) segments.Add(curSeg);
             return segments;
+        }
+
+        internal static List<int[]> ComputeChargingRuns(IList<BatteryHistoryPoint> src, long gapBreakMs) {
+            var runs = new List<int[]>();
+            if (src == null || src.Count == 0) return runs;
+            int runStart = -1;
+            int prevIdx = -1;
+            for (int i = 0; i < src.Count; i++) {
+                var pt = src[i];
+                if (pt == null) {
+                    if (runStart >= 0 && prevIdx >= runStart) {
+                        runs.Add(new[] { runStart, prevIdx });
+                        runStart = -1;
+                    }
+                    prevIdx = -1;
+                    continue;
+                }
+                bool hasBreak = prevIdx >= 0 && (pt.IsSegmentStart || (pt.TimestampMs - src[prevIdx].TimestampMs) > gapBreakMs);
+                if (hasBreak && runStart >= 0) {
+                    runs.Add(new[] { runStart, prevIdx });
+                    runStart = -1;
+                }
+                if (pt.Charging) {
+                    if (runStart < 0) runStart = i;
+                } else if (runStart >= 0) {
+                    runs.Add(new[] { runStart, prevIdx });
+                    runStart = -1;
+                }
+                prevIdx = i;
+            }
+            if (runStart >= 0 && prevIdx >= runStart) {
+                runs.Add(new[] { runStart, prevIdx });
+            }
+            return runs;
         }
 
         PointF[] ComputePlotPoints(RectangleF plot) {
@@ -1662,19 +1757,14 @@ namespace AtkBatteryTray {
 
                 // 1. Translucent emerald vertical bands for charging intervals
                 if (!VisualDesign.HighContrast) {
+                    var chargingRuns = ComputeChargingRuns(points, gapBreakMs);
                     using (var bandBrush = new SolidBrush(Color.FromArgb(dark ? 24 : 18, chargeCol))) {
-                        int runStart = -1;
-                        for (int i = 0; i <= points.Count; i++) {
-                            bool isCh = i < points.Count && points[i].Charging && (i == 0 || points[i].TimestampMs - points[i - 1].TimestampMs <= gapBreakMs);
-                            if (isCh) {
-                                if (runStart < 0) runStart = i;
-                            } else if (runStart >= 0) {
-                                int runEnd = i - 1;
-                                float bx = Math.Max(plot.Left, coords[runStart].X - 2f);
-                                float bw = Math.Max(4f, coords[runEnd].X - coords[runStart].X + 4f);
-                                g.FillRectangle(bandBrush, bx, plot.Top, Math.Min(bw, plot.Right - bx), plot.Height);
-                                runStart = -1;
-                            }
+                        for (int r = 0; r < chargingRuns.Count; r++) {
+                            int runStart = chargingRuns[r][0];
+                            int runEnd = chargingRuns[r][1];
+                            float bx = Math.Max(plot.Left, coords[runStart].X - 2f);
+                            float bw = Math.Max(4f, coords[runEnd].X - coords[runStart].X + 4f);
+                            g.FillRectangle(bandBrush, bx, plot.Top, Math.Min(bw, plot.Right - bx), plot.Height);
                         }
                     }
                 }
@@ -1783,6 +1873,7 @@ namespace AtkBatteryTray {
         readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
         object motionHandle;
         bool hovered, hoveredMenu;
+        MouseButtons pressedButton;
 
         internal ControlCenterOverviewCard(
             ControlCenterDeviceItem item,
@@ -1800,16 +1891,19 @@ namespace AtkBatteryTray {
             this.item = item;
             this.palette = palette;
             this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             this.warningThreshold = Math.Max(5, Math.Min(50, warningThreshold));
             this.etaText = etaText;
             this.muteLabel = muteLabel;
-            this.sparkPoints = sparkPoints ?? new List<BatteryHistoryPoint>();
+            this.sparkPoints = ControlCenterHistoryChart.FilterValidPoints(sparkPoints);
             this.nowMs = BatteryHistoryStore.ToUnixMs(nowUtc);
             this.onOpenDetail = onOpenDetail;
             this.onContextMenu = onContextMenu;
             this.isSelected = isSelected;
-            Name = "OverviewCard-" + item.Key;
+            Name = "OverviewCard-" + (item != null ? item.Key : "");
+            TabStop = true;
+            AccessibleRole = AccessibleRole.PushButton;
+            AccessibleName = item != null ? (item.Name ?? item.Key ?? "") : "";
             Size = ControlCenterTokens.Sz(216, 222, this.dpi);
             Margin = ControlCenterTokens.Pad(0, 0, 12, 12, this.dpi);
             Cursor = NativeCursors.Hand;
@@ -1847,6 +1941,7 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnMouseLeave(EventArgs e) {
+            pressedButton = MouseButtons.None;
             if (hovered || hoveredMenu) {
                 hovered = false; hoveredMenu = false;
                 hoverT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
@@ -1856,21 +1951,43 @@ namespace AtkBatteryTray {
             base.OnMouseLeave(e);
         }
 
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { pressedButton = MouseButtons.None; Invalidate(); base.OnLostFocus(e); }
+
+        protected override void OnKeyDown(KeyEventArgs e) {
+            if ((e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) && item != null && onOpenDetail != null) {
+                e.Handled = true;
+                onOpenDetail(item);
+            }
+            base.OnKeyDown(e);
+        }
+
         protected override void Dispose(bool disposing) {
             if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
             base.Dispose(disposing);
         }
 
+        protected override void OnMouseDown(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right) {
+                pressedButton = e.Button;
+            }
+            base.OnMouseDown(e);
+        }
+
         protected override void OnMouseUp(MouseEventArgs e) {
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var pt = new PointF(e.X / scale, e.Y / scale);
-            if (e.Button == MouseButtons.Right) {
-                if (onContextMenu != null) onContextMenu(item, this, e.Location);
-            } else if (e.Button == MouseButtons.Left) {
-                if (MenuButtonRect(Width / scale).Contains(pt)) {
-                    if (onContextMenu != null) onContextMenu(item, this, new Point(e.X, e.Y + 4));
-                } else if (onOpenDetail != null) {
-                    onOpenDetail(item);
+            MouseButtons downBtn = pressedButton;
+            pressedButton = MouseButtons.None;
+            if (downBtn == e.Button && ClientRectangle.Contains(e.Location) && item != null) {
+                float scale = ControlCenterTokens.ScaleFor(this, dpi);
+                var pt = new PointF(e.X / scale, e.Y / scale);
+                if (e.Button == MouseButtons.Right) {
+                    if (onContextMenu != null) onContextMenu(item, this, e.Location);
+                } else if (e.Button == MouseButtons.Left) {
+                    if (MenuButtonRect(Width / scale).Contains(pt)) {
+                        if (onContextMenu != null) onContextMenu(item, this, new Point(e.X, e.Y + 4));
+                    } else if (onOpenDetail != null) {
+                        onOpenDetail(item);
+                    }
                 }
             }
             base.OnMouseUp(e);
@@ -1878,8 +1995,9 @@ namespace AtkBatteryTray {
 
         protected override void OnPaint(PaintEventArgs e) {
             var g = e.Graphics;
-            Color outerBg = Parent != null ? Parent.BackColor : palette.WindowBackground;
+            Color outerBg = ControlCenterTokens.OpaqueHostColor(this, palette.WindowBackground);
             g.Clear(outerBg);
+            if (item == null) return;
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var st = g.Save();
             g.ScaleTransform(scale, scale);
@@ -1920,6 +2038,9 @@ namespace AtkBatteryTray {
                         Color botB = isCharging ? Color.FromArgb(dark ? 98 : 112, baseB) : Color.FromArgb(dark ? 150 : 118, baseB);
                         using (var grad = new LinearGradientBrush(rect, topB, botB, LinearGradientMode.Vertical))
                         using (var pen = new Pen(grad, 1f)) g.DrawPath(pen, path);
+                    }
+                    if (Focused && ShowFocusCues) {
+                        using (var fp = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent, 1.5f)) g.DrawPath(fp, path);
                     }
                 }
 
@@ -2103,7 +2224,7 @@ namespace AtkBatteryTray {
             this.isNew = isNew;
             this.hostPalette = hostPalette;
             this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             TabStop = true;
             Cursor = NativeCursors.Hand;
             AccessibleName = styleName + "配色";
@@ -2198,7 +2319,7 @@ namespace AtkBatteryTray {
             this.dark = dark;
             this.selected = selected;
             this.pluginRunning = pluginRunning;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             TabStop = true;
             Cursor = NativeCursors.Hand;
             AccessibleName = (entry.DisplayName ?? entry.FileName) + "桌面插件皮肤";
@@ -2573,7 +2694,7 @@ namespace AtkBatteryTray {
             this.owner = owner;
             this.palette = palette;
             this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
             Size = ControlCenterTokens.Sz(300, 340, this.dpi);
@@ -2648,7 +2769,7 @@ namespace AtkBatteryTray {
             this.palette = palette;
             this.dark = dark;
             this.backdropPreset = dark ? 0 : 1;
-            this.dpi = Math.Max(1f, dpi);
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
             this.previewSettings = new AudioBindings();
             Size = ControlCenterTokens.Sz(600, 152, this.dpi);
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -2918,7 +3039,7 @@ namespace AtkBatteryTray {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
-                if (lw <= 4f || lh <= 4f) return;
+                if (lw <= 40f || lh <= 56f) return;
                 var box = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
                 var pref = previewSettings ?? new AudioBindings();
                 var wallSample = SimulatedWallpaperSample(backdropPreset);
@@ -2958,9 +3079,9 @@ namespace AtkBatteryTray {
                         var entries = BuildSampleWidgetEntries(dwCfg.MaxDevices, demoCharging);
                         string edge = DesktopWidgetGeometry.NormalizeEdge(dwCfg.DockEdge);
                         Size collapsed = DesktopWidgetGeometry.CollapsedLogicalSize(dwCfg.Style, entries.Count, false, "none", false, dwCfg.HiddenStyle);
-                        float desktopH = lh - 40f;
-                        float maxW = lw - 32f;
-                        float fitScale = collapsed.Width > maxW ? (maxW / collapsed.Width) : 1f;
+                        float desktopH = Math.Max(16f, lh - 40f);
+                        float maxW = Math.Max(40f, lw - 32f);
+                        float fitScale = collapsed.Width > maxW ? Math.Max(0.1f, maxW / collapsed.Width) : 1f;
                         float drawW = collapsed.Width * fitScale;
                         float drawH = collapsed.Height * fitScale;
                         float wx = lw - drawW - 22f;
@@ -3009,7 +3130,7 @@ namespace AtkBatteryTray {
                                 new SizeF(hiddenSz.Width, hiddenSz.Height),
                                 entries,
                                 dwPal,
-                                wallSample.IsDarkBackdrop,
+                                previewWidgetDark,
                                 hiddenCfg,
                                 false,
                                 false,
@@ -3164,17 +3285,19 @@ namespace AtkBatteryTray {
         int hovered = -1;
 
         internal ControlCenterSegments(string[] labels, int selectedIndex, Action<int> onSelect, ThemePalette palette, Font font, Font boldFont, float dpi = 1f) {
-            this.labels = labels;
-            this.signature = String.Join("|", labels);
+            this.labels = labels ?? new string[0];
+            this.signature = String.Join("|", this.labels);
             this.selectedIndex = selectedIndex;
             this.onSelect = onSelect;
             this.palette = palette;
             this.font = font;
             this.boldFont = boldFont;
-            this.dpi = Math.Max(1f, dpi);
-            this.rects = new RectangleF[labels.Length];
-            this.naturalWidths = new float[labels.Length];
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
+            this.rects = new RectangleF[this.labels.Length];
+            this.naturalWidths = new float[this.labels.Length];
             TabStop = true;
+            AccessibleRole = AccessibleRole.Grouping;
+            AccessibleName = this.labels.Length > 0 ? String.Join(" / ", this.labels) : "";
             Cursor = NativeCursors.Hand;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
@@ -3182,8 +3305,8 @@ namespace AtkBatteryTray {
 
             int h = ControlCenterTokens.Px(VisualDesign.LargeFont ? 34 : ControlCenterTokens.ButtonHeight, this.dpi);
             float sum = 3f;
-            for (int i = 0; i < labels.Length; i++) {
-                var sz = TextRenderer.MeasureText(labels[i], boldFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            for (int i = 0; i < this.labels.Length; i++) {
+                var sz = TextRenderer.MeasureText(this.labels[i] ?? "", boldFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
                 naturalWidths[i] = Math.Max(40f, sz.Width / this.dpi + 18f);
                 sum += naturalWidths[i] + 2f;
             }
@@ -3259,7 +3382,8 @@ namespace AtkBatteryTray {
         internal int NaturalWidth { get { return naturalTotalWidth; } }
 
         internal void FitMaxWidth(int maxWidth) {
-            int target = Math.Max(ControlCenterTokens.Px(120, dpi), Math.Min(naturalTotalWidth, maxWidth));
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            int target = Math.Max(ControlCenterTokens.Px(120, scale), Math.Min(naturalTotalWidth, maxWidth));
             if (Width != target) {
                 Width = target;
                 LayoutSegments();
@@ -3272,19 +3396,55 @@ namespace AtkBatteryTray {
         }
 
         void LayoutSegments() {
-            float lw = Width / dpi, lh = Height / dpi;
-            float avail = Math.Max(40f, lw - 6f - Math.Max(0, labels.Length - 1) * 2f);
+            if (labels.Length == 0) return;
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            float lw = Width / scale, lh = Height / scale;
+            if (lw <= 6f || lh <= 6f) {
+                for (int i = 0; i < rects.Length; i++) rects[i] = RectangleF.Empty;
+                return;
+            }
+            float gapTotal = Math.Max(0, labels.Length - 1) * 2f;
+            float avail = Math.Max(8f, lw - 6f - gapTotal);
             float totalNat = 0f;
             for (int i = 0; i < naturalWidths.Length; i++) totalNat += naturalWidths[i];
             float shrink = totalNat > 0f && avail < totalNat ? (avail / totalNat) : 1f;
+            float minSeg = Math.Min(22f, avail / labels.Length);
             float x = 3f;
-            float segH = Math.Max(18f, lh - 6f);
+            float segH = Math.Max(4f, lh - 6f);
+            float rightLimit = lw - 3f;
             for (int i = 0; i < labels.Length; i++) {
                 float w = (float)Math.Floor(naturalWidths[i] * shrink);
-                if (i == labels.Length - 1 && shrink < 1f) w = Math.Max(22f, lw - 3f - x);
-                rects[i] = new RectangleF(x, 3f, Math.Max(22f, w), segH);
+                if (i == labels.Length - 1 && shrink < 1f) w = rightLimit - x;
+                w = Math.Max(minSeg, w);
+                float remaining = Math.Max(1f, rightLimit - x - (labels.Length - 1 - i) * (minSeg + 2f));
+                if (shrink < 1f && w > remaining) w = remaining;
+                rects[i] = new RectangleF(x, 3f, w, segH);
                 x += rects[i].Width + 2f;
             }
+        }
+
+        protected override bool IsInputKey(Keys keyData) {
+            if (keyData == Keys.Left || keyData == Keys.Right || keyData == Keys.Home || keyData == Keys.End) return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override void OnKeyDown(KeyEventArgs e) {
+            if (Enabled && labels.Length > 0) {
+                int next = selectedIndex;
+                if (e.KeyCode == Keys.Left) next = Math.Max(0, (selectedIndex < 0 ? 0 : selectedIndex) - 1);
+                else if (e.KeyCode == Keys.Right) next = Math.Min(labels.Length - 1, (selectedIndex < 0 ? 0 : selectedIndex) + 1);
+                else if (e.KeyCode == Keys.Home) next = 0;
+                else if (e.KeyCode == Keys.End) next = labels.Length - 1;
+                if (next != selectedIndex) {
+                    e.Handled = true;
+                    SetSelectedIndex(next);
+                    if (onSelect != null) onSelect(next);
+                }
+            }
+            base.OnKeyDown(e);
         }
 
         protected override void OnResize(EventArgs e) {
@@ -3302,7 +3462,8 @@ namespace AtkBatteryTray {
         }
 
         int Hit(Point p) {
-            float lx = p.X / dpi, ly = p.Y / dpi;
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            float lx = p.X / scale, ly = p.Y / scale;
             for (int i = 0; i < rects.Length; i++) if (rects[i].Contains(lx, ly)) return i;
             return -1;
         }
@@ -3345,6 +3506,7 @@ namespace AtkBatteryTray {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
+                if (lw <= 6f || lh <= 6f) return;
                 var outer = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
                 CompactRenderer.Fill(g, outer, palette.RaisedSurface, 7f);
                 using (var path = VisualDesign.RoundRect(outer.X, outer.Y, outer.Width, outer.Height, 7f))
@@ -3352,18 +3514,18 @@ namespace AtkBatteryTray {
 
                 // Hover pill underneath the sliding active thumb
                 for (int i = 0; i < labels.Length; i++) {
-                    if (Enabled && i == hovered && i != selectedIndex) {
+                    if (Enabled && i == hovered && i != selectedIndex && rects[i].Width > 1f && rects[i].Height > 1f) {
                         var overlay = palette.Interaction(false);
                         CompactRenderer.Fill(g, rects[i], ThemePalette.Blend(palette.RaisedSurface, overlay, overlay.A), 5f);
                     }
                 }
 
                 // Sliding elastic active thumb
-                if (selectedIndex >= 0 && selectedIndex < rects.Length) {
+                if (selectedIndex >= 0 && selectedIndex < rects.Length && rects[selectedIndex].Width > 1f && rects[selectedIndex].Height > 1f) {
                     var targetR = rects[selectedIndex];
                     if (!thumbSeeded) { thumbX.Snap(targetR.X); thumbW.Snap(targetR.Width); thumbSeeded = true; }
                     float tx = Math.Max(2f, Math.Min(lw - 4f, thumbX.Value));
-                    float tw = Math.Max(18f, Math.Min(lw - tx - 2f, thumbW.Value));
+                    float tw = Math.Max(2f, Math.Min(lw - tx - 2f, thumbW.Value));
                     var thumbRect = new RectangleF(tx, targetR.Y, tw, targetR.Height);
                     Color selFill = Enabled ? palette.Selected : ThemePalette.Blend(palette.RaisedSurface, palette.Selected, 110);
                     CompactRenderer.Fill(g, thumbRect, selFill, 5f);
@@ -3376,6 +3538,9 @@ namespace AtkBatteryTray {
                         ? Color.FromArgb(135, palette.Muted)
                         : (active ? palette.SelectedForeground : hov ? palette.Foreground : palette.Muted);
                     CompactRenderer.DrawLabel(g, labels[i], rects[i], VisualDesign.LargeFont ? 13f : 12f, active, fg, StringAlignment.Center);
+                }
+                if (Focused && ShowFocusCues) {
+                    CompactRenderer.Outline(g, outer, VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent, 1f);
                 }
             } finally { g.Restore(st); }
         }
