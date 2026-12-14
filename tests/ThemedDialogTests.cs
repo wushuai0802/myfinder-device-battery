@@ -1316,6 +1316,123 @@ static class Host {
             Check(handled&&segments.SelectedIndex==0,"ThemedSegments Keys.Down wraps back to index 0");
         }
     }
+    static void ControlCenterWidgetsHardening(){
+        var pal=ThemePalette.For("ocean",true);
+        // 1. ScaleFor and SafeWebUrl hardening
+        Check(ControlCenterTokens.ScaleFor(null,float.NaN)==1f&&ControlCenterTokens.ScaleFor(null,float.PositiveInfinity)==1f&&ControlCenterTokens.ScaleFor(null,99f)==5f,"ScaleFor sanitizes NaN, Infinity, and extreme DPI scales");
+        Uri parsedUri;
+        Check(ControlCenterTokens.TryParseSafeWebUrl("https://github.com/wushuai0802/myfinder-device-battery",out parsedUri)&&parsedUri.Scheme=="https","TryParseSafeWebUrl accepts valid HTTPS URL");
+        Check(!ControlCenterTokens.IsSafeWebUrl("https://user:pass@example.com")&&!ControlCenterTokens.IsSafeWebUrl("https://example.com\\evil")&&!ControlCenterTokens.IsSafeWebUrl("https://example.com/\u202Eabc")&&!ControlCenterTokens.IsSafeWebUrl("javascript:alert(1)"),"IsSafeWebUrl rejects UserInfo, backslashes, Bidi controls, and non-HTTP schemes");
+
+        // 2. Non-finite DPI constructors + tiny-size OnPaint crash guards (PlacementPreview, Quiet button, Toggle, Segments)
+        using(var font=new Font("Segoe UI",12f,FontStyle.Regular,GraphicsUnit.Pixel))
+        using(var bold=new Font("Segoe UI",12f,FontStyle.Bold,GraphicsUnit.Pixel))
+        using(var bmp=new Bitmap(64,64))
+        using(var g=Graphics.FromImage(bmp)) {
+            using(var preview=new ControlCenterPlacementPreview(pal,true,float.NaN)) {
+                preview.UpdatePreview(pal,true,1);
+                preview.GetType().GetField("previewSettings",Members).SetValue(preview,new AudioBindings {Theme="light",DesktopWidget=new DesktopWidgetSettings {AutoHideOnEdge=true}});
+                preview.Size=new Size(32,60); // previously maxW = 0 -> g.ScaleTransform(0f,0f) ArgumentException
+                preview.GetType().GetMethod("OnPaint",Members).Invoke(preview,new object[]{new PaintEventArgs(g,new Rectangle(0,0,32,60))});
+                preview.Size=new Size(20,50);
+                preview.GetType().GetMethod("OnPaint",Members).Invoke(preview,new object[]{new PaintEventArgs(g,new Rectangle(0,0,20,50))});
+            }
+            using(var qbtn=new ControlCenterButton("Test",pal,true,font,ControlCenterButtonVariant.Quiet,null,float.PositiveInfinity)) {
+                qbtn.Size=new Size(10,6);
+                qbtn.GetType().GetMethod("OnPaint",Members).Invoke(qbtn,new object[]{new PaintEventArgs(g,new Rectangle(0,0,10,6))});
+                int clicks=0; qbtn.Click+=delegate{clicks++;};
+                qbtn.Size=new Size(80,30);
+                qbtn.GetType().GetMethod("OnMouseDown",Members).Invoke(qbtn,new object[]{new MouseEventArgs(MouseButtons.Left,1,10,10,0)});
+                qbtn.GetType().GetMethod("OnMouseUp",Members).Invoke(qbtn,new object[]{new MouseEventArgs(MouseButtons.Right,1,10,10,0)});
+                Check(clicks==0,"ControlCenterButton ignores non-left MouseUp while left button is pressed");
+                qbtn.GetType().GetMethod("OnMouseUp",Members).Invoke(qbtn,new object[]{new MouseEventArgs(MouseButtons.Left,1,10,10,0)});
+                Check(clicks==1,"ControlCenterButton fires Click on left MouseUp inside bounds");
+            }
+            using(var tog=new ControlCenterToggle(pal,true,float.NaN)) {
+                Check(!((bool)typeof(Control).GetMethod("GetStyle",Members).Invoke(tog,new object[]{ControlStyles.StandardDoubleClick})),"ControlCenterToggle disables StandardDoubleClick so rapid clicks do not swallow toggles");
+                tog.Size=new Size(2,2);
+                tog.GetType().GetMethod("OnPaint",Members).Invoke(tog,new object[]{new PaintEventArgs(g,new Rectangle(0,0,2,2))});
+            }
+            using(var seg=new ControlCenterSegments(new[]{"A","B","C","D","E","F"},0,null,pal,font,bold,float.NaN)) {
+                seg.Size=new Size(4,4);
+                seg.GetType().GetMethod("OnPaint",Members).Invoke(seg,new object[]{new PaintEventArgs(g,new Rectangle(0,0,4,4))});
+                seg.Height=32;
+                seg.FitMaxWidth(120);
+                var segRects=(RectangleF[])seg.GetType().GetField("rects",Members).GetValue(seg);
+                var lastRect=segRects[segRects.Length-1];
+                Check(lastRect.Width>0&&lastRect.Right<=seg.Width,"Six visible segments fit at the unhosted fallback DPI");
+                var hitPoint=new Point((int)(lastRect.Left+lastRect.Width/2),seg.Height/2);
+                Check((int)seg.GetType().GetMethod("Hit",Members).Invoke(seg,new object[]{hitPoint})==5,
+                    "The final segment is selectable at its painted center");
+                int selectedViaKey=-1;
+                using(var keySeg=new ControlCenterSegments(new[]{"一","二","三"},-1,delegate(int i){selectedViaKey=i;},pal,font,bold,1f)) {
+                    keySeg.GetType().GetMethod("OnKeyDown",Members).Invoke(keySeg,new object[]{new KeyEventArgs(Keys.Right)});
+                    Check(keySeg.SelectedIndex==0&&selectedViaKey==0,"Right from an unknown DPI stage selects the first stage");
+                    keySeg.GetType().GetMethod("OnKeyDown",Members).Invoke(keySeg,new object[]{new KeyEventArgs(Keys.Right)});
+                    Check(keySeg.SelectedIndex==1&&selectedViaKey==1,"ControlCenterSegments Right arrow advances selection");
+                    keySeg.GetType().GetMethod("OnKeyDown",Members).Invoke(keySeg,new object[]{new KeyEventArgs(Keys.End)});
+                    Check(keySeg.SelectedIndex==2&&selectedViaKey==2,"ControlCenterSegments End key selects last segment");
+                }
+            }
+            // 3. ControlCenterTextBox Enter commit + disposal must not double-fire Committed from LostFocus
+            int commitCount=0;
+            using(var host=new Form {Opacity=0,ShowInTaskbar=false}) {
+                var box=new ControlCenterTextBox("abc",pal,true,font,160,float.NaN);
+                box.Committed+=delegate{commitCount++;box.Dispose();};
+                host.Controls.Add(box);
+                host.Show();
+                box.InnerBox.Focus();
+                Application.DoEvents();
+                box.InnerBox.GetType().GetMethod("OnKeyDown",Members).Invoke(box.InnerBox,new object[]{new KeyEventArgs(Keys.Enter)});
+                Application.DoEvents();
+            }
+            Check(commitCount==1,"ControlCenterTextBox Enter handler disposing textbox fires Committed exactly once without LostFocus double-fire");
+        }
+
+        // 4. HistoryChart SplitSegmentIndices null filtering + ComputeChargingRuns after gap/IsSegmentStart + OverviewCard null sparks & MouseDown guard
+        long t0=BatteryHistoryStore.ToUnixMs(new DateTime(2026,12,14,1,0,0,DateTimeKind.Utc));
+        long gap=4L*3600*1000;
+        var sparse=new List<BatteryHistoryPoint> {
+            null,
+            new BatteryHistoryPoint {TimestampMs=t0,Percent=40,Charging=true},
+            null,
+            new BatteryHistoryPoint {TimestampMs=t0+60000,Percent=50,Charging=true},
+            new BatteryHistoryPoint {TimestampMs=t0+gap+120000,Percent=60,Charging=true},
+            new BatteryHistoryPoint {TimestampMs=t0+gap+180000,Percent=70,Charging=true}
+        };
+        var segs=ControlCenterHistoryChart.SplitSegmentIndices(sparse,gap);
+        Check(segs.Count==3&&segs[0].Count==1&&segs[0][0]==1&&segs[1].Count==1&&segs[1][0]==3&&segs[2].Count==2&&segs[2][0]==4&&segs[2][1]==5,"SplitSegmentIndices skips null elements cleanly without pushing null indices");
+        var filtered=ControlCenterHistoryChart.FilterValidPoints(sparse);
+        Check(filtered.Count==4&&filtered[1].IsSegmentStart&&!sparse[3].IsSegmentStart,
+            "Filtering preserves null gaps without modifying stored history");
+        var runs=ControlCenterHistoryChart.ComputeChargingRuns(filtered,gap);
+        Check(runs.Count==3&&runs[0][0]==0&&runs[0][1]==0&&runs[1][0]==1&&runs[1][1]==1&&runs[2][0]==2&&runs[2][1]==3,
+            "Charging runs break at missing samples and large time gaps");
+
+        using(var chart=new ControlCenterHistoryChart(pal,true,float.NaN,sparse,24L*3600*1000,DateTime.UtcNow,pal.Accent,20))
+        using(var bmp=new Bitmap(260,128))using(var g=Graphics.FromImage(bmp)) {
+            chart.Size=new Size(260,128);
+            chart.GetType().GetMethod("OnPaint",Members).Invoke(chart,new object[]{new PaintEventArgs(g,new Rectangle(0,0,260,128))});
+        }
+        int detailOpens=0;
+        var sampleItem=new ControlCenterDeviceItem {Key="m1",Name="Test Mouse",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=75}};
+        using(var card=new ControlCenterOverviewCard(sampleItem,pal,true,float.NaN,20,null,null,sparse,DateTime.UtcNow,delegate{detailOpens++;},null,false))
+        using(var bmp=new Bitmap(220,230))using(var g=Graphics.FromImage(bmp)) {
+            Check(card.TabStop&&card.AccessibleRole==AccessibleRole.PushButton,"ControlCenterOverviewCard exposes keyboard TabStop and PushButton role");
+            foreach(var key in new[]{Keys.Enter,Keys.Space})
+                Check((bool)card.GetType().GetMethod("IsInputKey",Members).Invoke(card,new object[]{key}),
+                    "Overview card accepts "+key+" as an input key");
+            card.GetType().GetMethod("OnPaint",Members).Invoke(card,new object[]{new PaintEventArgs(g,new Rectangle(0,0,220,230))});
+            // MouseUp without MouseDown or outside bounds must not open detail
+            card.GetType().GetMethod("OnMouseUp",Members).Invoke(card,new object[]{new MouseEventArgs(MouseButtons.Left,1,20,20,0)});
+            Check(detailOpens==0,"ControlCenterOverviewCard ignores stray MouseUp without MouseDown");
+            card.GetType().GetMethod("OnMouseDown",Members).Invoke(card,new object[]{new MouseEventArgs(MouseButtons.Left,1,20,20,0)});
+            card.GetType().GetMethod("OnMouseUp",Members).Invoke(card,new object[]{new MouseEventArgs(MouseButtons.Left,1,-5,-5,0)});
+            Check(detailOpens==0,"ControlCenterOverviewCard ignores MouseUp outside ClientRectangle");
+            card.GetType().GetMethod("OnKeyDown",Members).Invoke(card,new object[]{new KeyEventArgs(Keys.Enter)});
+            Check(detailOpens==1,"ControlCenterOverviewCard opens detail on keyboard Enter");
+        }
+    }
     [STAThread] static int Main(string[] args){
         // Install both handlers before initialization, including --render. Exiting here
         // prevents WinForms/Windows Error Reporting from leaving an unattended error box.
@@ -1368,7 +1485,7 @@ static class Host {
             Run("injected work areas",InjectedWorkAreas);Run("monitor and DPI changes",WorkAreaAndDpiChanges);
             Run("automatic PerMonitorV2 DPI scaling without manual Scale()",AutoPerMonitorDpiScaling);
             if(args.Length==1&&args[0]=="--fit-only")return failures==0?0:1;
-            Run("shared controls and flat regions",SharedPanelGeometry);Run("unified surface and rounded native chrome",DialogBackground);Run("accessible segments and switch",SegmentsAndSwitch);Run("content-sized release notes",AdaptiveReleaseNotes);Run("shared button, switch and progress painting",SharedControlPainting);Run("region spacing and panel typography",CardsAndTypography);Run("native high contrast controls",SystemControlsInHighContrast);Run("themed dialog safety guards",ThemedDialogSafetyGuards);
+            Run("shared controls and flat regions",SharedPanelGeometry);Run("unified surface and rounded native chrome",DialogBackground);Run("accessible segments and switch",SegmentsAndSwitch);Run("content-sized release notes",AdaptiveReleaseNotes);Run("shared button, switch and progress painting",SharedControlPainting);Run("region spacing and panel typography",CardsAndTypography);Run("native high contrast controls",SystemControlsInHighContrast);Run("themed dialog safety guards",ThemedDialogSafetyGuards);Run("ControlCenterWidgets DPI, bounds, null, lifecycle and a11y guards",ControlCenterWidgetsHardening);
             if(args.Length==1&&args[0]=="--soft-only")return failures==0?0:1;
             Run("window scrollbar themes and handle recreation",ScrollbarThemes);Run("scrollbars follow text and viewport",ConditionalScrollbars);Run("update progress adds only one row",UpdateProgressVisibility);Run("plain wrapped messages and bounded overflow",PlainMessageLayout);Run("update states and keyboard in all themes",delegate{foreach(string style in ThemePalette.Keys)foreach(bool dark in new[]{true,false}){SelectTheme(style,dark);StateAndKeyboard();}});Run("components and all theme contrasts",ComponentsAndContrast);Run("system-only high contrast and chrome",HighContrast);Run("progress motion and byte boundaries",ProgressMotion);Run("modal message return values",MessageResults);Run("message close and actual feedback repeat confirmation",MessageCloseAndRepeat);Run("alias and diagnostic dialogs",AliasAndDiagnostic);Run("dialog layout from 100 to 200 percent",LayoutBounds);Run("disabled button bitmap state",RenderedDisabledButtons);Run("themed toast popup GDI paint and single-fire action",ThemedToastPopupLifecycleAndPaint);Console.WriteLine(checks+" themed-dialog checks, "+failures+" failed groups");return failures==0?0:1;}
         finally{ThemedDialog.WorkingAreaProvider=previousArea;DeviceSettings.UseTransientConfiguration(previous);VisualDesign.HighContrastOverride=null;}
