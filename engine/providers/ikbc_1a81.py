@@ -92,17 +92,28 @@ def _valid_path(path: object) -> bool:
     )
 
 
-def matches_collection(info: object) -> bool:
-    """Return True when info identifies 1A81:1202 interface 1 FF02:0002."""
+def _is_target_vid_pid(info: object) -> bool:
     if not isinstance(info, dict):
         return False
-    return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
-        and type(info.get("interface_number")) is int
-        and info.get("interface_number") == INTERFACE
-        and (info.get("usage_page"), info.get("usage")) == COLLECTION
-    )
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    return type(vid) is int and vid == VID and type(pid) is int and pid in PIDS
+
+
+def _is_target_collection(info: object) -> bool:
+    if not _is_target_vid_pid(info):
+        return False
+    upage = info.get("usage_page")
+    usage = info.get("usage")
+    return type(upage) is int and type(usage) is int and (upage, usage) == COLLECTION
+
+
+def matches_collection(info: object) -> bool:
+    """Return True when info identifies 1A81:1202 interface 1 FF02:0002."""
+    if not _is_target_collection(info):
+        return False
+    iface = info.get("interface_number")
+    return type(iface) is int and iface == INTERFACE
 
 
 def reports_proven(info: object) -> bool:
@@ -159,13 +170,7 @@ class Ikbc1a81Provider(Provider):
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         # Count every FF02:0002 collection on the physical receiver before checking
         # interface/path/proof so an ambiguous sibling is never silently ignored.
-        candidates = [
-            d for d in infos
-            if isinstance(d, dict)
-            and d.get("vendor_id") == VID
-            and d.get("product_id") in PIDS
-            and (d.get("usage_page"), d.get("usage")) == COLLECTION
-        ]
+        candidates = [d for d in infos if _is_target_collection(d)]
         if len(candidates) != 1:
             self._diag.append("1A81:1202 FF02:0002 collection missing or ambiguous; nothing sent")
             return None
@@ -183,19 +188,20 @@ class Ikbc1a81Provider(Provider):
         return info
 
     def _query(self, info: dict) -> Optional[int]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
+        dev = None
         opened = False
         level: Optional[int] = None
         try:
             try:
+                dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 dev.open_path(info["path"])
                 opened = True
-            except (OSError, ValueError):
+            except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                 self._diag.append("HID open failed; nothing sent")
                 return None
             try:
                 raw = dev.get_feature_report(REPORT_ID, REPORT_BYTES)
-            except (OSError, ValueError):
+            except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                 self._diag.append("battery I/O failed")
                 return None
             level = parse_reply(raw)
@@ -203,7 +209,7 @@ class Ikbc1a81Provider(Provider):
                 self._diag.append("no valid battery reply; no new reading")
             return level
         finally:
-            if opened:
+            if opened and dev is not None:
                 try:
                     dev.close()
                 except (OSError, ValueError):
@@ -219,12 +225,12 @@ class Ikbc1a81Provider(Provider):
         except (OSError, ValueError):
             self._diag.append("enumeration failed; nothing sent")
             return []
+        if not inventory:
+            return []
 
         groups: Dict[tuple[str, int], List[dict]] = {}
         for info in inventory:
-            if not isinstance(info, dict):
-                continue
-            if info.get("vendor_id") != VID or info.get("product_id") not in PIDS:
+            if not _is_target_vid_pid(info):
                 continue
             physical = info.get("physical_id")
             if not _valid_parent(physical):
