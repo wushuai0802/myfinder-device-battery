@@ -384,6 +384,68 @@ class RapooVT9ProviderTests(unittest.TestCase):
         self.assertEqual(bad_bus.opened_paths, [])
         self.assertEqual(bad_bus.writes, [])
 
+    def test_malformed_inventory_casefold_grouping_open_isolation_and_close_value_error(self):
+        # 1. None enumerate, non-dict, unhashable product_id/path, float pid, NUL path, whitespace/case collection: parent
+        good_feat = _vt9_feature_info(pid=0x1221)
+        bad_rows = [
+            None,
+            "junk",
+            {"vendor_id": VT9.VID, "product_id": ["unhashable"], "path": ["unhashable"]},
+            dict(good_feat, product_id=float(0x1221)),
+            dict(good_feat, path=good_feat["path"] + "\x00evil"),
+            dict(good_feat, path=good_feat["path"].encode("ascii") + b"\x00evil"),
+            dict(good_feat, physical_id="  COLLECTION:synthetic"),
+        ]
+        prov_none = VT9.RapooVT9Provider()
+        with patch.object(VT9.hidlist, "enumerate", return_value=None), \
+             patch.object(VT9.hid_guard, "open_device") as mock_open:
+            self.assertEqual(prov_none.poll(), [])
+        mock_open.assert_not_called()
+
+        prov_bad = VT9.RapooVT9Provider()
+        with patch.object(VT9.hidlist, "enumerate", return_value=bad_rows), \
+             patch.object(VT9.hid_guard, "open_device") as mock_open:
+            self.assertEqual(prov_bad.poll(), [])
+        mock_open.assert_not_called()
+
+        # 2. Case-variant physical_id entries for duplicate collections must group together and fail closed
+        dup_a = _vt9_feature_info(pid=0x1221, suffix="mi_01&col01")
+        dup_b = _vt9_feature_info(pid=0x1221, suffix="mi_01&col02")
+        dup_b["physical_id"] = dup_a["physical_id"].upper()
+        prov_dup = VT9.RapooVT9Provider()
+        with patch.object(VT9.hidlist, "enumerate", return_value=[dup_a, dup_b]), \
+             patch.object(VT9.hid_guard, "open_device") as mock_open:
+            self.assertEqual(prov_dup.poll(), [])
+        mock_open.assert_not_called()
+
+        # 3. HidWriteBlockedError from open_device in _read_feature is isolated cleanly
+        prov_blk = VT9.RapooVT9Provider()
+        with patch.object(VT9.hidlist, "enumerate", return_value=[good_feat]), \
+             patch.object(VT9.hid_guard, "open_device", side_effect=VT9.HidWriteBlockedError("blocked")):
+            self.assertEqual(prov_blk.poll(), [])
+        self.assertTrue(any("feature read failed" in d for d in prov_blk.diagnostics()))
+
+        # 4. ValueError during close() in _read_feature must not discard a valid feature reading
+        feat_size = good_feat["feature_report_sizes"][str(VT9.FEATURE_ID)]
+
+        class _BadCloseFeatureDev:
+            def open_path(self, _p):
+                pass
+
+            def get_feature_report(self, _rid, _n):
+                return [0x2A, 0x01, 0, 0, 0, 0, 0, 0, 0, 77] + [0] * (feat_size - 10)
+
+            def close(self):
+                raise ValueError("already closed")
+
+        prov_close = VT9.RapooVT9Provider()
+        with patch.object(VT9.hidlist, "enumerate", return_value=[None, good_feat]), \
+             patch.object(VT9.hid_guard, "open_device", return_value=_BadCloseFeatureDev()):
+            statuses = prov_close.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 77)
+        self.assertIn("HID handle close failed", prov_close.diagnostics())
+
 
 class RapooVT9IntegrationTests(unittest.TestCase):
     def test_server_recognition_and_no_dpi(self):
