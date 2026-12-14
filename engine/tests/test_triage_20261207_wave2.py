@@ -310,6 +310,116 @@ class Wave2NewProvidersTests(unittest.TestCase):
         self.assertIn("razer_kraken_v3pro", providers)
         self.assertIn("vgn_f1_compx", providers)
 
+    def test_kraken_v3pro_process_fail_closed_port_isolation_and_win32_timeout_bounds(self):
+        # Process snapshot failure must fail closed and never open any COM port
+        queried = []
+        prov_fail = razer_kraken_v3pro.RazerKrakenV3ProProvider(
+            enumerate_ports=lambda: [("pnp:usb\\vid_1532&pid_052c\\1", "COM7")],
+            query_port=lambda p: (queried.append(p) or ("ok", (80, False))),
+            running_processes=lambda: (_ for _ in ()).throw(OSError("ps failed")),
+        )
+        self.assertEqual(prov_fail.poll(), [])
+        self.assertEqual(queried, [])
+        self.assertTrue(any("process check failed" in d for d in prov_fail.diagnostics()))
+
+        # Malformed entries, case-duplicate physical IDs, invalid COM names, and OSError port isolation
+        seen_ports = []
+
+        def _query(port):
+            seen_ports.append(port)
+            if port == "COM7":
+                raise OSError("port unplugged")
+            if port == "COM8":
+                return "ok", (True, False)  # bool level must be rejected
+            return "ok", (64, True)
+
+        prov_iso = razer_kraken_v3pro.RazerKrakenV3ProProvider(
+            enumerate_ports=lambda: [
+                None,
+                ("only_one",),
+                ("pnp:usb\\vid_1532&pid_052c\\bad", "COM0"),
+                ("pnp:usb\\vid_1532&pid_052c\\1", "com7"),
+                ("PNP:USB\\VID_1532&PID_052C\\1", "COM9"),  # case-dup of unit 1 -> skipped
+                ("pnp:usb\\vid_1532&pid_052c\\2", "COM8"),  # invalid bool level -> skipped
+                ("pnp:usb\\vid_1532&pid_052c\\3", "COM10"),
+            ],
+            query_port=_query,
+            running_processes=lambda: frozenset(),
+        )
+        statuses = prov_iso.poll()
+        self.assertEqual(seen_ports, ["COM7", "COM8", "COM10"])
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].level, statuses[0].charging), (64, True))
+
+        # Control chars rejected by DEV_ID_RE / normalize_port_entry
+        self.assertIsNone(
+            razer_kraken_v3pro.normalize_port_entry("USB\\VID_1532&PID_052C\\1\x07", "", "COM7")
+        )
+
+        # Win32 query must abort cleanly when SetCommTimeouts fails (preventing blocking ReadFile)
+        class _Fn:
+            def __init__(self, fn):
+                self._fn = fn
+                self.argtypes = None
+                self.restype = None
+
+            def __call__(self, *args):
+                return self._fn(*args)
+
+        class _FakeKernel32:
+            def __init__(self, *, timeout_ok=True, read_zero=False):
+                self.timeout_ok = timeout_ok
+                self.read_zero = read_zero
+                self.closed = 0
+                self.read_calls = 0
+                for name in ("CreateFileW", "CloseHandle", "GetCommState", "SetCommState",
+                             "SetCommTimeouts", "PurgeComm", "WriteFile", "ReadFile"):
+                    setattr(self, name, _Fn(getattr(self, f"_{name}")))
+
+            def _CreateFileW(self, *_a):
+                return 0x1234
+
+            def _CloseHandle(self, _h):
+                self.closed += 1
+                return 1
+
+            def _GetCommState(self, _h, _dcb):
+                return 1
+
+            def _SetCommState(self, _h, _dcb):
+                return 1
+
+            def _SetCommTimeouts(self, _h, _t):
+                return 1 if self.timeout_ok else 0
+
+            def _PurgeComm(self, _h, _f):
+                return 1
+
+            def _WriteFile(self, _h, _buf, n, written_ptr, _ov):
+                written_ptr._obj.value = n
+                return 1
+
+            def _ReadFile(self, _h, _buf, _n, got_ptr, _ov):
+                self.read_calls += 1
+                got_ptr._obj.value = 0 if self.read_zero else 0
+                return 1
+
+        fk_to = _FakeKernel32(timeout_ok=False)
+        with patch.object(razer_kraken_v3pro.sys, "platform", "win32"), \
+             patch.object(razer_kraken_v3pro.ctypes, "WinDLL", return_value=fk_to):
+            self.assertEqual(razer_kraken_v3pro._win32_query_port("COM7"), ("io_error", None))
+        self.assertEqual(fk_to.read_calls, 0)
+        self.assertEqual(fk_to.closed, 1)
+
+        # Read loop must cap iterations even when ReadFile returns 0 bytes repeatedly
+        fk_spin = _FakeKernel32(timeout_ok=True, read_zero=True)
+        with patch.object(razer_kraken_v3pro.sys, "platform", "win32"), \
+             patch.object(razer_kraken_v3pro.ctypes, "WinDLL", return_value=fk_spin), \
+             patch.object(razer_kraken_v3pro.time, "monotonic", return_value=10.0):
+            self.assertEqual(razer_kraken_v3pro._win32_query_port("COM7"), ("no_reply", None))
+        self.assertEqual(fk_spin.read_calls, razer_kraken_v3pro.MAX_READS)
+        self.assertEqual(fk_spin.closed, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

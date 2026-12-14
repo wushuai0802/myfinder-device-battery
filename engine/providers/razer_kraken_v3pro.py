@@ -20,6 +20,7 @@ diagnostics (#2165, #2166):
 from __future__ import annotations
 
 import ctypes
+import math
 import re
 import sys
 import time
@@ -34,9 +35,9 @@ PIDS = {
     PID: "Razer Kraken V3 Pro",
 }
 
-DEV_ID_RE = re.compile(r"^USB\\VID_1532&PID_052C(?:&MI_[0-9A-F]{2})?\\[^\\\s]+$", re.I)
-PARENT_ID_RE = re.compile(r"^USB\\VID_1532&PID_052C\\[^\\\s]+$", re.I)
-COM_NAME_RE = re.compile(r"^COM([1-9][0-9]{0,2})$")
+DEV_ID_RE = re.compile(r"^USB\\VID_1532&PID_052C(?:&MI_[0-9A-F]{2})?\\[^\\\s\x00-\x1f]{1,256}$", re.I | re.ASCII)
+PARENT_ID_RE = re.compile(r"^USB\\VID_1532&PID_052C\\[^\\\s\x00-\x1f]{1,256}$", re.I | re.ASCII)
+COM_NAME_RE = re.compile(r"^COM([1-9][0-9]{0,2})$", re.ASCII)
 
 SYNAPSE_PROCESSES: FrozenSet[str] = frozenset({
     "razerappengine.exe",
@@ -46,6 +47,7 @@ SYNAPSE_PROCESSES: FrozenSet[str] = frozenset({
 
 BAUD_RATE = 9600
 EXCHANGE_TIMEOUT_S = 0.70
+MAX_READS = 64
 
 BATTERY_REQUEST = bytes((0x01, 0xF3, 0xFF, 0x18, 0x02, 0x20, 0x24)) + bytes(21)
 REPLY_HEADER = bytes((0x04, 0x0E, 0x1C, 0x01, 0xF3, 0xFF, 0x00, 0x02, 0x20, 0x24))
@@ -229,11 +231,12 @@ def _win32_enumerate_ports() -> List[Tuple[str, str]]:
                 continue
             try:
                 vtype = ctypes.c_uint32(0)
-                vsize = ctypes.c_uint32(128)
                 vbuf = ctypes.create_unicode_buffer(64)
+                max_bytes = (len(vbuf) - 1) * ctypes.sizeof(ctypes.c_wchar)
+                vsize = ctypes.c_uint32(max_bytes)
                 if advapi32.RegQueryValueExW(
                     hkey, "PortName", None, ctypes.byref(vtype), vbuf, ctypes.byref(vsize)
-                ) == 0 and vtype.value == _REG_SZ:
+                ) == 0 and vtype.value == _REG_SZ and vsize.value <= max_bytes:
                     norm = normalize_port_entry(dev_id, par_id, vbuf.value)
                     if norm is not None:
                         ports.append(norm)
@@ -246,7 +249,7 @@ def _win32_enumerate_ports() -> List[Tuple[str, str]]:
 
 def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
     """Query one verified 1532:052C COM port. Returns (status_tag, (pct, charging)|None)."""
-    if sys.platform != "win32" or COM_NAME_RE.fullmatch(com_port) is None:
+    if sys.platform != "win32" or not isinstance(com_port, str) or COM_NAME_RE.fullmatch(com_port) is None:
         return "unsupported", None
     k32 = ctypes.WinDLL("kernel32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
     k32.CreateFileW.argtypes = [
@@ -255,12 +258,19 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
     ]
     k32.CreateFileW.restype = ctypes.c_void_p
     k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.restype = ctypes.c_int
     k32.GetCommState.argtypes = [ctypes.c_void_p, ctypes.POINTER(_DCB)]
+    k32.GetCommState.restype = ctypes.c_int
     k32.SetCommState.argtypes = [ctypes.c_void_p, ctypes.POINTER(_DCB)]
+    k32.SetCommState.restype = ctypes.c_int
     k32.SetCommTimeouts.argtypes = [ctypes.c_void_p, ctypes.POINTER(_COMMTIMEOUTS)]
+    k32.SetCommTimeouts.restype = ctypes.c_int
     k32.PurgeComm.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k32.PurgeComm.restype = ctypes.c_int
     k32.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    k32.WriteFile.restype = ctypes.c_int
     k32.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    k32.ReadFile.restype = ctypes.c_int
 
     handle = k32.CreateFileW(f"\\\\.\\{com_port}", _GENERIC_READ_WRITE, 0, None, _OPEN_EXISTING, 0, None)
     if not handle or handle == _INVALID_HANDLE_VALUE:
@@ -278,7 +288,8 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
         if not k32.SetCommState(handle, ctypes.byref(dcb)):
             return "io_error", None
         timeouts = _COMMTIMEOUTS(25, 0, 100, 0, 150)
-        k32.SetCommTimeouts(handle, ctypes.byref(timeouts))
+        if not k32.SetCommTimeouts(handle, ctypes.byref(timeouts)):
+            return "io_error", None
         k32.PurgeComm(handle, _PURGE_RX_TX)
 
         req = make_battery_request()
@@ -286,15 +297,21 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
         if not k32.WriteFile(handle, req, len(req), ctypes.byref(written), None) or written.value != len(req):
             return "io_error", None
 
+        start = time.monotonic()
+        if not math.isfinite(start):
+            return "io_error", None
         acc = bytearray()
         chunk = ctypes.create_string_buffer(128)
-        deadline = time.monotonic() + EXCHANGE_TIMEOUT_S
-        while time.monotonic() < deadline:
+        deadline = start + EXCHANGE_TIMEOUT_S
+        for _ in range(MAX_READS):
+            now = time.monotonic()
+            if not math.isfinite(now) or now >= deadline:
+                break
             got = ctypes.c_uint32(0)
             if not k32.ReadFile(handle, chunk, 128, ctypes.byref(got), None):
                 break
             if got.value > 0:
-                acc.extend(chunk.raw[:got.value])
+                acc.extend(chunk.raw[:min(got.value, 128)])
                 if len(acc) > 512:
                     del acc[:-64]
                 parsed = parse_battery_reply(bytes(acc))
@@ -332,33 +349,57 @@ class RazerKrakenV3ProProvider(Provider):
             return []
         if not ports:
             return []
-        active = {str(p).strip().casefold() for p in (self._running_processes() or ())}
+        try:
+            raw_procs = self._running_processes()
+        except Exception as error:
+            self._diag.append(f"Kraken V3 Pro skipped: process check failed ({error})")
+            return []
+        active = {str(p).strip().casefold() for p in (raw_procs or ())}
         if active & SYNAPSE_PROCESSES:
             self._diag.append("Kraken V3 Pro skipped: Razer Synapse running")
             return []
         out: List[DeviceStatus] = []
         seen = set()
-        for physical, com_port in ports:
-            if physical in seen:
+        for entry in ports:
+            if not isinstance(entry, (tuple, list)) or len(entry) != 2:
                 continue
-            seen.add(physical)
-            tag, result = self._query_port(com_port)
+            physical, com_port = entry
+            if not isinstance(physical, str) or not isinstance(com_port, str):
+                continue
+            phys_clean = physical.strip()
+            com_clean = com_port.strip().upper()
+            if not phys_clean or COM_NAME_RE.fullmatch(com_clean) is None:
+                continue
+            phys_key = phys_clean.casefold()
+            if phys_key in seen:
+                continue
+            seen.add(phys_key)
+            try:
+                query_res = self._query_port(com_clean)
+            except (OSError, ValueError) as error:
+                self._diag.append(f"Kraken V3 Pro COM query error: {error}")
+                continue
+            if not isinstance(query_res, tuple) or len(query_res) != 2:
+                continue
+            tag, result = query_res
             if tag == "busy":
                 self._diag.append("Kraken V3 Pro COM port busy (Razer Synapse open?)")
                 continue
             if tag == "offline":
                 out.append(DeviceStatus(
-                    f"razer_kraken_v3pro:{physical}", PIDS[PID], None, False, False, self.name,
+                    f"razer_kraken_v3pro:{phys_clean}", PIDS[PID], None, False, False, self.name,
                     kind="headset", connection_known=True, charging_known=False,
-                    physical_id=physical, verification_level="C", level_unavailable=True,
+                    physical_id=phys_clean, verification_level="C", level_unavailable=True,
                 ))
                 continue
-            if tag == "ok" and result is not None:
+            if tag == "ok" and isinstance(result, tuple) and len(result) == 2:
                 level, charging = result
+                if type(level) is not int or not 1 <= level <= 100 or not isinstance(charging, bool):
+                    continue
                 out.append(DeviceStatus(
-                    f"razer_kraken_v3pro:{physical}", PIDS[PID], level, charging, True, self.name,
+                    f"razer_kraken_v3pro:{phys_clean}", PIDS[PID], level, charging, True, self.name,
                     kind="headset", connection_known=True, charging_known=True,
-                    physical_id=physical, verification_level="C",
+                    physical_id=phys_clean, verification_level="C",
                 ))
         return out
 
