@@ -501,6 +501,52 @@ class VgnV4KeyboardTests(unittest.TestCase):
             if str(tools_dir) in sys.path:
                 sys.path.remove(str(tools_dir))
 
+    def test_casefold_grouping_inventory_nonfinite_clock_and_guard_isolation(self):
+        # None enumerate / non-dict / unhashable / NUL-path / mixed-case dup never open
+        with patch.object(V.hidlist, "enumerate", return_value=None):
+            self.assertEqual(P().poll(), [])
+
+        bad_inv = [
+            None,
+            "bad",
+            {"vendor_id": V.VID, "product_id": [0x2A03]},
+            entry(0x200B, path=b"bad\x00path"),
+            entry(0x200B, path="   "),
+            entry(0x200B, physical_id=r"pnp:usb\vid_391d&pid_200b\u1" + "\x07"),
+            # Mixed-case duplicate parent collapses into one ambiguous group
+            entry(0x200B, physical_id=r"pnp:usb\vid_391d&pid_200b\dup", path=b"p1"),
+            entry(0x200B, physical_id=r"PNP:USB\VID_391D&PID_200B\DUP", path=b"p2"),
+        ]
+        with patch.object(V.hidlist, "enumerate", side_effect=lambda v: bad_inv if v == V.VID else []), \
+             patch.object(V.hid_guard, "open_device") as open_mock:
+            self.assertEqual(P().poll(), [])
+            open_mock.assert_not_called()
+
+        # Non-finite monotonic clock aborts cleanly without raising ValueError from math.ceil(nan)
+        with fixture([reply(80, rid=9)], [entry(0x200B, rid=9)]) as bus, \
+             patch.object(V.time, "monotonic", return_value=float("nan")):
+            prov_nan = P()
+            self.assertEqual(prov_nan.poll(), [])
+            self.assertTrue(any("non-finite monotonic clock" in d for d in prov_nan.diagnostics()))
+        self.assertEqual(bus.opened, bus.closed)
+
+        # HidWriteBlockedError on first keyboard does not abort sibling keyboard
+        e1 = entry(0x200B, rid=9, physical_id=r"pnp:usb\vid_391d&pid_200b\u1", path=b"vgn-u1")
+        e2 = entry(0x200B, rid=9, physical_id=r"pnp:usb\vid_391d&pid_200b\u2", path=b"vgn-u2")
+        real_open = V.hid_guard.open_device
+
+        def _flaky_open(name, allowed_paths=()):
+            if allowed_paths == (b"vgn-u1",):
+                raise V.hid_guard.HidWriteBlockedError("blocked")
+            return real_open(name, allowed_paths=allowed_paths)
+
+        with fixture([reply(79, rid=9)], [e1, e2]) as bus_iso, \
+             patch.object(V.hid_guard, "open_device", side_effect=_flaky_open):
+            res_iso = P().poll()
+        self.assertEqual(len(res_iso), 1)
+        self.assertEqual(res_iso[0].level, 79)
+        self.assertEqual(bus_iso.opened, [b"vgn-u2"])
+
 
 if __name__ == "__main__":
     unittest.main()
