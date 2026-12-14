@@ -870,6 +870,11 @@ STALL_TIMEOUT = 180.0
 STALL_LIMIT = 2
 
 
+def _monotonic_now() -> float:
+    fn = getattr(time, "monotonic", None)
+    return float(fn()) if callable(fn) else float(time.time())
+
+
 class BluetoothWatcher:
     """Runs WATCH_SCRIPT in one long-lived PowerShell process and feeds every
     snapshot it prints to the provider. Restarts the process if it dies; after
@@ -883,6 +888,7 @@ class BluetoothWatcher:
         self.snapshots = 0
         self.stalls = 0
         self._stop = threading.Event()
+        self._proc_lock = threading.Lock()
         self._proc: Optional[subprocess.Popen] = None
         self._thread = threading.Thread(target=self._run, daemon=True)
 
@@ -899,12 +905,41 @@ class BluetoothWatcher:
 
     def stop(self) -> None:
         self._stop.set()
-        proc = self._proc
+        with self._proc_lock:
+            proc = self._proc
         if proc is not None and proc.poll() is None:
             try:
                 proc.terminate()
             except OSError:
                 pass
+
+    @staticmethod
+    def _close_proc(proc: subprocess.Popen, force_terminate: bool = False) -> None:
+        if force_terminate and proc.poll() is None:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        stdout = getattr(proc, "stdout", None)
+        close_fn = getattr(stdout, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+            except (OSError, ValueError):
+                pass
+        try:
+            proc.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=2.0)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        except OSError:
+            pass
 
     @staticmethod
     def _pump(stream, q: "queue.Queue") -> None:
@@ -922,57 +957,72 @@ class BluetoothWatcher:
     def _run(self) -> None:
         quick_failures = 0
         while not self._stop.is_set():
-            started = time.time()
+            started = _monotonic_now()
             try:
-                self._proc = subprocess.Popen(
+                proc = subprocess.Popen(
                     self.command(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, creationflags=0x08000000 if sys.platform == "win32" else 0)
             except Exception as e:
                 log.warning("bluetooth watcher: cannot start PowerShell: %s", e)
                 self.failed = True
                 return
+            with self._proc_lock:
+                if self._stop.is_set():
+                    self._proc = None
+                    stop_now = True
+                else:
+                    self._proc = proc
+                    stop_now = False
+            if stop_now:
+                self._close_proc(proc, force_terminate=True)
+                return
             got_output = False
             stalled = False
-            q: "queue.Queue" = queue.Queue()
-            reader = threading.Thread(target=self._pump, args=(self._proc.stdout, q), daemon=True)
-            reader.start()
-            last = time.time()
-            while True:
-                try:
-                    line = q.get(timeout=1.0)
-                except queue.Empty:
-                    if self._stop.is_set():
+            try:
+                q: "queue.Queue" = queue.Queue()
+                reader = threading.Thread(target=self._pump, args=(proc.stdout, q), daemon=True)
+                reader.start()
+                last = _monotonic_now()
+                while True:
+                    try:
+                        line = q.get(timeout=1.0)
+                    except queue.Empty:
+                        if self._stop.is_set():
+                            break
+                        if proc.poll() is not None and q.empty():
+                            break                 # the child is gone and its output is drained
+                        if _monotonic_now() - last > STALL_TIMEOUT:
+                            # Reading `for line in proc.stdout` parked this thread for ever
+                            # on a wedged child: no output, `failed` still False, running() still
+                            # True, and the app never fell back to its once-a-minute polling.
+                            log.warning("bluetooth watcher: no output for %.0f s, killing PowerShell",
+                                        STALL_TIMEOUT)
+                            try:
+                                proc.kill()
+                            except OSError:
+                                pass
+                            stalled = True
+                            break
+                        continue
+                    if line is None:              # end of the child's output
                         break
-                    if self._proc.poll() is not None and q.empty():
-                        break                 # the child is gone and its output is drained
-                    if time.time() - last > STALL_TIMEOUT:
-                        # Reading `for line in self._proc.stdout` parked this thread for ever
-                        # on a wedged child: no output, `failed` still False, running() still
-                        # True, and the app never fell back to its once-a-minute polling.
-                        log.warning("bluetooth watcher: no output for %.0f s, killing PowerShell",
-                                    STALL_TIMEOUT)
-                        try:
-                            self._proc.kill()
-                        except OSError:
-                            pass
-                        stalled = True
-                        break
-                    continue
-                if line is None:              # end of the child's output
-                    break
-                last = time.time()
-                text = line.decode("utf-8", errors="replace").strip().lstrip("\ufeff")
-                if not text:
-                    continue
-                got_output = True
-                try:
-                    devices = self.provider.handle(text)
-                except Exception:
-                    log.exception("bluetooth watcher")
-                    continue
-                self.snapshots += 1
-                self.on_update(devices)
-            self._proc.wait()
+                    last = _monotonic_now()
+                    text = line.decode("utf-8", errors="replace").strip().lstrip("\ufeff")
+                    if not text:
+                        continue
+                    got_output = True
+                    try:
+                        devices = self.provider.handle(text)
+                    except Exception:
+                        log.exception("bluetooth watcher")
+                        continue
+                    self.snapshots += 1
+                    self.on_update(devices)
+            finally:
+                self._close_proc(proc, force_terminate=self._stop.is_set())
+                with self._proc_lock:
+                    if self._proc is proc:
+                        self._proc = None
             if self._stop.is_set():
                 return
             if stalled:
@@ -984,8 +1034,8 @@ class BluetoothWatcher:
                     return
                 self._stop.wait(5)
                 continue
-            log.warning("bluetooth watcher: PowerShell exited with code %s", self._proc.returncode)
-            quick = not got_output or time.time() - started < 30
+            log.warning("bluetooth watcher: PowerShell exited with code %s", proc.returncode)
+            quick = not got_output or _monotonic_now() - started < 30
             quick_failures = quick_failures + 1 if quick else 0
             if quick_failures >= 3:
                 log.warning("bluetooth watcher: giving up, falling back to polling once a minute")
