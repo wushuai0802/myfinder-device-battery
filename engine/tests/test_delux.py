@@ -185,6 +185,43 @@ class DeluxTests(unittest.TestCase):
             self.assertEqual(provider.poll(), [])
         self.assertEqual(provider.diagnostics(), ["enumeration failed: nothing sent"])
 
+    def test_malformed_inventory_whitespace_collection_hid_guard_and_close_value_error(self):
+        # None enumerate return, non-dict entries, float descriptor lengths, NUL path, leading-space collection: parent
+        for bad_inv in (
+            None,
+            [None, "junk", {"vendor_id": delux.VID, "product_id": ["bad"]}],
+            [info(path=b"bad\x00path")],
+            [info(physical_id="  collection:synthetic")],
+            [info(input_report_length=17.0)],
+            [info(output_report_sizes={"8": 17.0})],
+        ):
+            prov = delux.DeluxProvider()
+            with patch.object(delux.hidlist, "enumerate", return_value=bad_inv), \
+                 patch.object(delux.hid_guard, "open_device") as mock_open:
+                self.assertEqual(prov.poll(), [])
+            mock_open.assert_not_called()
+
+        # HidWriteBlockedError is caught cleanly
+        prov_blk = delux.DeluxProvider()
+        with patch.object(delux.hidlist, "enumerate", return_value=[info()]), \
+             patch.object(delux.hid_guard, "open_device", side_effect=delux.HidWriteBlockedError("blocked")):
+            self.assertEqual(prov_blk.poll(), [])
+        self.assertEqual(prov_blk.diagnostics(), ["battery I/O failed; connection unknown"])
+
+        # ValueError during dev.close() must not discard a valid battery reading
+        prov_close = delux.DeluxProvider()
+        backend = MagicMock()
+        dev = backend.device.return_value
+        dev.write.return_value = 17
+        dev.read.side_effect = [[], reply()]
+        dev.close.side_effect = ValueError("already closed")
+        with patch.object(delux.hid, "device", backend.device), \
+             patch.object(delux.hidlist, "enumerate", return_value=[None, info()]):
+            statuses = prov_close.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 63)
+        self.assertIn("HID handle close failed", prov_close.diagnostics())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
