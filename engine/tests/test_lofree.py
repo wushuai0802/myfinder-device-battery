@@ -93,7 +93,8 @@ class ProviderTest(unittest.TestCase):
     def setUp(self):
         self._saved = (F.hid.device, F.hidlist, F.time)
         self.clock = [1000.0]
-        F.time = types.SimpleNamespace(time=lambda: self.clock[0],
+        F.time = types.SimpleNamespace(monotonic=lambda: self.clock[0],
+                                       time=lambda: self.clock[0],
                                        sleep=lambda s: None)
 
     def tearDown(self):
@@ -168,6 +169,70 @@ class PollTest(ProviderTest):
         kbd = FakeKeyboard()
         self.assertEqual(self.poll(e, {b"0024-1-ff1c-3": kbd}), [])
         self.assertEqual(kbd.opened, 0)
+
+    def test_padded_writes_and_failed_end_boundaries(self):
+        for fail_at, levels, count in ((None, [77], 6), (3, [], 3), (6, [77], 6)):
+            with self.subTest(fail_at=fail_at):
+                kbd = FakeKeyboard(battery=77)
+                bus = FakeBus({VENDOR: kbd})
+
+                class PaddedDevice(bus.device_class()):
+                    def write(self, data):
+                        super().write(data)
+                        return 31 if len(kbd.writes) == fail_at else 64
+
+                F.hid.device = PaddedDevice
+                F.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: issue_82_entries())
+                provider = F.LofreeProvider()
+                self.assertEqual([s.level for s in provider.poll()], levels)
+                self.assertEqual([len(req) for req in kbd.writes], [32] * count)
+                self.assertEqual(any("short/failed end" in msg for msg in provider.diagnostics()),
+                                 fail_at is not None)
+
+    def test_short_start_or_command_write_aborts_without_retry_or_wait(self):
+        for fail_on in (F.START, F.CMD_ONLINE):
+            with self.subTest(fail_on=fail_on):
+                kbd = FakeKeyboard(battery=77)
+                reads = []
+                bus = FakeBus({VENDOR: kbd})
+
+                class ShortWriteDev(bus.device_class()):
+                    def write(inner, data):
+                        kbd.on_write(data)
+                        return 0 if data[3] == fail_on else len(data)
+
+                    def read(inner, n, timeout=None):
+                        reads.append(n)
+                        self.clock[0] += (timeout or 0) / 1000.0
+                        return super().read(n, timeout)
+
+                F.hid.device = ShortWriteDev
+                F.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(issue_82_entries()))
+                prov = F.LofreeProvider()
+                self.assertEqual(prov.poll(), [])
+                if fail_on == F.START:
+                    self.assertEqual([w[3] for w in kbd.writes], [F.START])
+                    self.assertEqual(reads, [])
+                else:
+                    self.assertEqual([w[3] for w in kbd.writes], [F.START, F.CMD_ONLINE])
+                self.assertTrue(any("short/failed" in line for line in prov.diagnostics()))
+
+    def test_monotonic_deadline_immune_to_wall_clock_rollback_and_malformed_inventory(self):
+        F.time = types.SimpleNamespace(
+            monotonic=lambda: self.clock[0],
+            time=lambda: 0.0,
+            sleep=lambda s: None,
+        )
+        kbd = FakeKeyboard(silent=True)
+        entries = [
+            None,
+            "bad",
+            {"product_id": None, "usage_page": F.USAGE_PAGE, "usage": F.USAGE, "path": VENDOR},
+            {"product_id": 0x0025, "usage_page": F.USAGE_PAGE, "usage": F.USAGE, "path": None},
+            {"product_id": 0x0025, "usage_page": F.USAGE_PAGE, "usage": F.USAGE, "path": VENDOR, "product_string": 123},
+        ]
+        self.assertEqual(self.poll(entries, {VENDOR: kbd}), [])
+        self.assertEqual([w[3] for w in kbd.writes], [F.START])
 
 
 if __name__ == "__main__":

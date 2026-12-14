@@ -75,7 +75,7 @@ class LofreeProvider(Provider):
 
     def _wait(self, dev, want, deadline: float) -> Optional[List[int]]:
         """Read reports 0x04 until `want(payload)` is true, or until the deadline."""
-        while time.time() < deadline:
+        while time.monotonic() < deadline:
             try:
                 r = dev.read(64, READ_MS)
             except (OSError, ValueError) as e:
@@ -88,17 +88,34 @@ class LofreeProvider(Provider):
 
     def _command(self, dev, cmd: int) -> Optional[int]:
         """One transaction; the first answer byte, or None."""
-        deadline = time.time() + TIMEOUT
-        dev.write(frame(START))
+        deadline = time.monotonic() + TIMEOUT
+        start_req = frame(START)
+        written = dev.write(start_req)
+        if type(written) is not int or written <= 0 or written < len(start_req):
+            self._diag.append(f"    cmd {cmd:02x}: short/failed start write; no retry")
+            return None
         if self._wait(dev, lambda p: len(p) >= 3 and p[2] == START, deadline) is None:
             self._diag.append(f"    cmd {cmd:02x}: no start acknowledgement")
             return None
-        dev.write([REPORT_ID, 0x00, 0x00, cmd, 0x00, 0x00, 0x00, 0x00] + [0x00] * (FRAME - 7))
+        cmd_req = [REPORT_ID, 0x00, 0x00, cmd, 0x00, 0x00, 0x00, 0x00] + [0x00] * (FRAME - 7)
+        written = dev.write(cmd_req)
+        if type(written) is not int or written <= 0 or written < len(cmd_req):
+            self._diag.append(f"    cmd {cmd:02x}: short/failed command write; no retry")
+            return None
         p = self._wait(dev, lambda p: (len(p) > DATA_AT and p[2] in (cmd, 0x00)
                                        and p[4] == 0x00 and p[5] == 0x00), deadline)
         # close the transaction in any case, as the web driver does
-        dev.write(frame(END))
-        self._wait(dev, lambda p: len(p) >= 3 and p[2] == END, min(deadline, time.time() + 0.5))
+        end_req = frame(END)
+        try:
+            end_written = dev.write(end_req)
+        except (OSError, ValueError):
+            end_written = None
+        if type(end_written) is not int or end_written <= 0 or end_written < len(end_req):
+            self._diag.append(f"    cmd {cmd:02x}: short/failed end write")
+            if cmd == CMD_ONLINE:
+                return None
+        else:
+            self._wait(dev, lambda p: len(p) >= 3 and p[2] == END, min(deadline, time.monotonic() + 0.5))
         if p is None:
             self._diag.append(f"    cmd {cmd:02x}: no answer")
             return None
@@ -133,7 +150,7 @@ class LofreeProvider(Provider):
             try:
                 dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("    HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -144,19 +161,24 @@ class LofreeProvider(Provider):
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(lofree): %s", e)
             return []
-        present = {d["product_id"] for d in infos}
+        safe_infos = [d for d in (infos or ()) if isinstance(d, dict)]
+        present = {d.get("product_id") for d in safe_infos if type(d.get("product_id")) is int}
         out: List[DeviceStatus] = []
-        for d in infos:
-            pid = d["product_id"]
-            if pid not in DONGLES or (d.get("usage_page"), d.get("usage")) != (USAGE_PAGE, USAGE):
+        for d in safe_infos:
+            pid = d.get("product_id")
+            if type(pid) is not int or pid not in DONGLES or (d.get("usage_page"), d.get("usage")) != (USAGE_PAGE, USAGE):
                 continue
-            product = (d.get("product_string") or "").split("@")[0].strip()
+            path = d.get("path")
+            if not isinstance(path, (bytes, str)) or not path:
+                continue
+            raw_product = d.get("product_string")
+            product = raw_product.split("@")[0].strip() if isinstance(raw_product, str) else ""
             name = f"Lofree {product}" if product else DONGLES[pid]
             self._diag.append(f"[Lofree] {name} pid={pid:04x}")
             if WIRED_OF.get(pid) in present:
                 self._diag.append("  the keyboard is on its cable: the dongle is not read")
                 continue
-            level = self._read(d["path"])
+            level = self._read(path)
             if level is not None:
                 self._diag.append(f"  -> {level}%")
                 out.append(DeviceStatus(f"lofree:{pid:04x}", name, level, False, True, "lofree",
