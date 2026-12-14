@@ -86,8 +86,6 @@ namespace AtkBatteryTray {
             Size minimum=MinimumSize;
             base.ScaleControl(factor,specified);
             MinimumSize=new Size(SafeScaleDim(minimum.Width,factor.Width),SafeScaleDim(minimum.Height,factor.Height));
-            int maxTextWidth=SafeScaleDim(actual.MaximumSize.Width>0?actual.MaximumSize.Width:420,factor.Width);
-            if(maxTextWidth>0){actual.MaximumSize=new Size(maxTextWidth,0);status.MaximumSize=new Size(maxTextWidth,0);}
         }
         protected override void OnLoad(EventArgs e) {
             base.OnLoad(e);
