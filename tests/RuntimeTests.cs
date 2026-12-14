@@ -260,6 +260,46 @@ static class RuntimeTests {
         }finally{
             try{if(Directory.Exists(juncSub))Directory.Delete(juncSub,false);}catch(IOException ex){SafeDiagnostic.Transition("reading_cache","test_cleanup:"+ex.GetType().Name);}
         }
+
+        // 6. Local-kind timestamps normalize to UTC in Save/Load/EncodeNative and concurrent Save/SaveWireless stay consistent.
+        DateTime localNow=now.ToLocalTime();
+        string localNativePath=Path.Combine(dir,"native-local.json");
+        ReadingCache.Save(localNativePath,new BatteryReading {Percent=73,TimestampUtc=localNow},new HeadsetReading {Connected=true,Percent=55,BatteryTimestampUtc=localNow});
+        ReadingCache.Load(localNativePath,out outM,out outH);
+        Check(outM!=null&&outM.Percent==73&&outM.TimestampUtc.Kind==DateTimeKind.Utc&&outH!=null&&outH.Percent==55&&outH.BatteryTimestampUtc.Kind==DateTimeKind.Utc,"ReadingCache Save/Load normalizes DateTimeKind.Local timestamps to UTC");
+        long epochMs=(long)(now-new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc)).TotalMilliseconds;
+        string offsetJsonPath=Path.Combine(dir,"native-offset.json");
+        File.WriteAllText(offsetJsonPath,"{\"HeadsetPercent\":51,\"HeadsetTime\":\"\\/Date("+epochMs+"+0800)\\/\",\"MousePercent\":69,\"MouseTime\":\"\\/Date("+epochMs+"+0800)\\/\"}");
+        ReadingCache.Load(offsetJsonPath,out outM,out outH);
+        Check(outM!=null&&outM.Percent==69&&outM.TimestampUtc.Kind==DateTimeKind.Utc&&outH!=null&&outH.Percent==51&&outH.BatteryTimestampUtc.Kind==DateTimeKind.Utc,"ReadingCache Load accepts offset JSON dates serialized as Local kind");
+
+        string raceNativePath=Path.Combine(dir,"native-concurrent.json");
+        string raceWirelessPath=Path.Combine(dir,"wireless-concurrent.json");
+        var raceErrors=new System.Collections.Generic.List<Exception>();
+        var threads=new Thread[4];
+        for(int t=0;t<threads.Length;t++){
+            int worker=t;
+            threads[t]=new Thread((ThreadStart)delegate{
+                try{
+                    for(int i=0;i<25;i++){
+                        int pct=10+(worker*25+i)%90;
+                        DateTime stamp=DateTime.UtcNow;
+                        ReadingCache.Save(raceNativePath,new BatteryReading {Percent=pct,TimestampUtc=stamp},new HeadsetReading {Connected=true,Percent=100-pct,BatteryTimestampUtc=stamp});
+                        ReadingCache.SaveWireless(raceWirelessPath,new[]{new WirelessDevice {Id=validId,Name="Race",Kind="mouse",Provider="pulsar",Percent=pct,Online=true,Fresh=true,ConfirmedAtUtc=stamp.ToString("o")}});
+                    }
+                }catch(Exception ex){lock(raceErrors){raceErrors.Add(ex);}}
+            });
+            threads[t].Start();
+        }
+        foreach(var thread in threads)thread.Join();
+        Check(raceErrors.Count==0,"concurrent ReadingCache.Save and SaveWireless throw zero exceptions");
+        var finalStamp=DateTime.UtcNow;
+        ReadingCache.Save(raceNativePath,new BatteryReading {Percent=91,TimestampUtc=finalStamp},new HeadsetReading {Connected=true,Percent=44,BatteryTimestampUtc=finalStamp});
+        ReadingCache.Load(raceNativePath,out outM,out outH);
+        Check(outM!=null&&outM.Percent==91&&outH!=null&&outH.Percent==44,"post-concurrency ReadingCache.Save commits exact final values without stale lastKey skew");
+        var finalWireless=ReadingCache.LoadWireless(raceWirelessPath);
+        Check(finalWireless.Length==1&&finalWireless[0].Id==validId,"concurrent ReadingCache.SaveWireless leaves valid readable cache on disk");
+        Check(Directory.GetFiles(dir,"*.tmp").Length==0,"concurrent ReadingCache writes leave zero .tmp files");
     }
     static void DiagnosticsHardeningRegressions(string root,string binary) {
         // 1. AtomicText.Write null path/text guards
