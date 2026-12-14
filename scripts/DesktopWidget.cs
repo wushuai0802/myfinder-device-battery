@@ -1961,14 +1961,16 @@ namespace AtkBatteryTray {
             });
         }
 
-        void UpdateWidgetConfig(Action<DesktopWidgetSettings> mutate) {
+        bool UpdateWidgetConfig(Action<DesktopWidgetSettings> mutate) {
             var pref = DeviceSettings.Current;
             mutate(pref.DesktopWidget);
             try {
                 owner.SavePreferences(pref);
                 owner.ConfigurationChanged(false);
+                return true;
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("desktop_widget", "save_pref_err:" + ex.GetType().Name);
+                return false;
             }
         }
 
@@ -2099,6 +2101,7 @@ namespace AtkBatteryTray {
             var cfg = DeviceSettings.Current.DesktopWidget;
             autoHiddenOnEdge = cfg.AutoHideOnEdge && !cfg.ClickThrough && DesktopWidgetGeometry.NormalizeEdge(cfg.DockEdge) != "none";
             SyncClickThroughStyle();
+            EvaluateDisplayState(true);
             RenderNow(true);
             SyncHoverWatch();
             if (!watchTimer.Enabled) watchTimer.Start();
@@ -2111,6 +2114,18 @@ namespace AtkBatteryTray {
         }
 
         internal void InvalidateBackdrop() {
+            if (disposed || IsDisposed || Disposing) return;
+            if (InvokeRequired) {
+                if (!IsHandleCreated) return;
+                try { BeginInvoke((MethodInvoker)delegate { InvalidateBackdrop(); }); }
+                catch (ObjectDisposedException ex) { SafeDiagnostic.Transition("desktop_widget", "invoke_backdrop_err:" + ex.GetType().Name); }
+                catch (InvalidOperationException ex) { SafeDiagnostic.Transition("desktop_widget", "invoke_backdrop_err:" + ex.GetType().Name); }
+                return;
+            }
+            InvalidateBackdropUi();
+        }
+
+        void InvalidateBackdropUi() {
             currentBackdrop = null;
             backdropDirty = true;
             backdropDebouncer.Reset();
@@ -2298,60 +2313,87 @@ namespace AtkBatteryTray {
         }
 
         bool pendingSnapAnim;
+        bool pendingRefresh;
+        bool pendingRefreshForce;
+        bool pendingRefreshInvalidateBackdrop;
 
-        internal void RefreshFromSettingsOrData(bool force) {
-            if (disposed || IsDisposed || Disposing || refreshing) return;
+        internal void RefreshFromSettingsOrData(bool force, bool invalidateBackdrop = false) {
+            if (disposed || IsDisposed || Disposing) return;
             if (InvokeRequired) {
                 if (!IsHandleCreated) return;
-                try { BeginInvoke((MethodInvoker)delegate { RefreshFromSettingsOrData(force); }); }
+                try { BeginInvoke((MethodInvoker)delegate { RefreshFromSettingsOrData(force, invalidateBackdrop); }); }
+                catch (ObjectDisposedException ex) { SafeDiagnostic.Transition("desktop_widget", "invoke_refresh_err:" + ex.GetType().Name); }
                 catch (InvalidOperationException ex) { SafeDiagnostic.Transition("desktop_widget", "invoke_refresh_err:" + ex.GetType().Name); }
+                return;
+            }
+            if (refreshing) {
+                pendingRefresh = true;
+                pendingRefreshForce |= force;
+                pendingRefreshInvalidateBackdrop |= invalidateBackdrop;
                 return;
             }
             refreshing = true;
             try {
-                var cfg = DeviceSettings.Current.DesktopWidget;
-                string curSurfaceMode = BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode);
-                if (force && curSurfaceMode != lastAppliedSurfaceMode) {
-                    lastAppliedSurfaceMode = curSurfaceMode;
-                    backdropDirty = true;
+                bool nextForce = force;
+                bool nextInvalidate = invalidateBackdrop;
+                int pass = 0;
+                while (pass < 4 && !disposed && !IsDisposed && !Disposing) {
+                    pass++;
+                    pendingRefresh = false;
+                    pendingRefreshForce = false;
+                    pendingRefreshInvalidateBackdrop = false;
+                    if (nextInvalidate) InvalidateBackdropUi();
+                    RefreshFromSettingsOrDataCore(nextForce);
+                    if (!pendingRefresh) break;
+                    nextForce = pendingRefreshForce;
+                    nextInvalidate = pendingRefreshInvalidateBackdrop;
                 }
-                if (TopMost != cfg.TopMost) TopMost = cfg.TopMost;
-                if (cfg.ClickThrough && expanded) expanded = false;
-                bool docked = DesktopWidgetGeometry.NormalizeEdge(cfg.DockEdge) != "none";
-                bool wasHidden = autoHiddenOnEdge;
-                if (!docked || !cfg.AutoHideOnEdge || cfg.ClickThrough) {
-                    autoHiddenOnEdge = false;
-                } else if (!expanded && !dragging && !autoHiddenOnEdge) {
-                    if (IsPointNearWidget(Cursor.Position, 8)) lastCursorInsideUtc = DateTime.UtcNow;
-                }
-                SyncClickThroughStyle();
-                SyncHoverWatch();
-                if (force && !dragging) {
-                    EvaluateDisplayState();
-                }
-
-                if (pendingSnapAnim) {
-                    pendingSnapAnim = false;
-                    TransitionToCurrentState(260, true, 1.35);
-                    return;
-                }
-                if (wasHidden && !autoHiddenOnEdge) {
-                    TransitionToCurrentState(270, true, 1.40);
-                    return;
-                }
-                if (animating) {
-                    int maxDev = expanded ? DesktopWidgetSettings.MaxAllowedDevices : Math.Max(1, Math.Min(DesktopWidgetSettings.MaxAllowedDevices, cfg.MaxDevices));
-                    cachedEntries = CollectEntries(maxDev);
-                    cachedAudio = CollectAudioState();
-                    return;
-                }
-                RenderNow(force);
             } finally {
                 refreshing = false;
             }
         }
 
-        void EvaluateDisplayState() {
+        void RefreshFromSettingsOrDataCore(bool force) {
+            var cfg = DeviceSettings.Current.DesktopWidget;
+            string curSurfaceMode = BackdropColorSampler.NormalizeSurfaceMode(cfg.SurfaceMode);
+            if (force && curSurfaceMode != lastAppliedSurfaceMode) {
+                lastAppliedSurfaceMode = curSurfaceMode;
+                backdropDirty = true;
+            }
+            if (TopMost != cfg.TopMost) TopMost = cfg.TopMost;
+            if (cfg.ClickThrough && expanded) expanded = false;
+            bool docked = DesktopWidgetGeometry.NormalizeEdge(cfg.DockEdge) != "none";
+            bool wasHidden = autoHiddenOnEdge;
+            if (!docked || !cfg.AutoHideOnEdge || cfg.ClickThrough) {
+                autoHiddenOnEdge = false;
+            } else if (!expanded && !dragging && !autoHiddenOnEdge) {
+                if (IsPointNearWidget(Cursor.Position, 8)) lastCursorInsideUtc = DateTime.UtcNow;
+            }
+            SyncClickThroughStyle();
+            SyncHoverWatch();
+            if (force && !dragging) {
+                EvaluateDisplayState();
+            }
+
+            if (pendingSnapAnim) {
+                pendingSnapAnim = false;
+                TransitionToCurrentState(260, true, 1.35);
+                return;
+            }
+            if (wasHidden && !autoHiddenOnEdge) {
+                TransitionToCurrentState(270, true, 1.40);
+                return;
+            }
+            if (animating) {
+                int maxDev = expanded ? DesktopWidgetSettings.MaxAllowedDevices : Math.Max(1, Math.Min(DesktopWidgetSettings.MaxAllowedDevices, cfg.MaxDevices));
+                cachedEntries = CollectEntries(maxDev);
+                cachedAudio = CollectAudioState();
+                return;
+            }
+            RenderNow(force);
+        }
+
+        void EvaluateDisplayState(bool initialEvaluation = false) {
             if (disposed || IsDisposed || dragging) return;
             var cfg = DeviceSettings.Current.DesktopWidget;
             var screen = ResolveTargetScreen(cfg);
@@ -2359,6 +2401,11 @@ namespace AtkBatteryTray {
             var obs = DesktopDisplayWatch.Evaluate(snap);
             var nextMode = DesktopDisplayWatch.ResolveMode(obs, cfg.FullscreenPolicy, cfg.CompactOnMaximized);
             compactedByMaximized = nextMode == WidgetVisibilityMode.EdgeStrip && obs == DisplayObstruction.Maximized && cfg.CompactOnMaximized;
+            if (initialEvaluation) {
+                visibilityMode = nextMode;
+                if (visibilityMode == WidgetVisibilityMode.Hidden || visibilityMode == WidgetVisibilityMode.EdgeStrip) expanded = false;
+                return;
+            }
             if (nextMode != visibilityMode) {
                 bool wasHiddenByDisplay = visibilityMode == WidgetVisibilityMode.Hidden;
                 visibilityMode = nextMode;
@@ -2454,11 +2501,13 @@ namespace AtkBatteryTray {
 
         void CancelActiveDrag() {
             if (!dragging) return;
+            bool hadMoved = dragMoved;
             dragging = false;
             dragMoved = false;
             if (Capture) Capture = false;
             EvaluateClickThroughTick(IsCtrlAltHeld() && IsPointNearWidget(Cursor.Position, 10));
             SyncHoverWatch();
+            if (hadMoved) RenderNow(true);
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e) {
@@ -2642,12 +2691,16 @@ namespace AtkBatteryTray {
                 double rx, ry;
                 DesktopWidgetGeometry.ComputeAnchorRatios(physRect.Location, physRect.Size, workArea, out rx, out ry);
                 pendingSnapAnim = snapped != "none";
-                UpdateWidgetConfig(delegate(DesktopWidgetSettings w) {
+                bool saved = UpdateWidgetConfig(delegate(DesktopWidgetSettings w) {
                     w.DockEdge = snapped;
                     w.AnchorXRatio = rx;
                     w.AnchorYRatio = ry;
                     w.MonitorDeviceName = screen.DeviceName;
                 });
+                if (!saved) {
+                    pendingSnapAnim = false;
+                    RenderNow(true);
+                }
                 lastCursorInsideUtc = DateTime.UtcNow;
                 hovered = IsPointNearWidget(Cursor.Position, 8);
                 EvaluateClickThroughTick(IsCtrlAltHeld() && IsPointNearWidget(Cursor.Position, 10));
@@ -2792,9 +2845,9 @@ namespace AtkBatteryTray {
             if (!disposed && form != null && !form.IsDisposed && !form.Disposing) {
                 try {
                     Style.InvalidateTheme();
-                    form.InvalidateBackdrop();
-                    form.RefreshFromSettingsOrData(true);
+                    form.RefreshFromSettingsOrData(true, true);
                 }
+                catch (ObjectDisposedException) { SafeDiagnostic.Transition("desktop_widget", "theme_notify_skipped"); }
                 catch (InvalidOperationException) { SafeDiagnostic.Transition("desktop_widget", "theme_notify_skipped"); }
             }
         }

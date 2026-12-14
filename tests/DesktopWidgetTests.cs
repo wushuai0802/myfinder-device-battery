@@ -1052,6 +1052,7 @@ static class DesktopWidgetTests {
         Run("LayeredSurface non-finite DPI, invalid size and dispose guards", LayeredSurfaceBoundaryGuards);
         Run("DesktopWidget NaN ratios, null entries, and clock rollback guards", DesktopWidgetResilienceGuards);
         Run("SkinPluginLauncher local path and reparse point security guards", SkinPluginLauncherSecurityGuards);
+        Run("DesktopWidget threading, coalesced refresh, drag cancel, and failed save rollback guards", DesktopWidgetThreadingDragAndSaveGuards);
         Run("rendered widget showcase PNG", RenderWidgetShowcase);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -1243,6 +1244,101 @@ static class DesktopWidgetTests {
             SkinPluginLauncher.RunningStateOverride = prevRunningOverride;
             SkinPluginLauncher.LastLaunchUtc = prevLaunchUtc;
             if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    static void DesktopWidgetThreadingDragAndSaveGuards() {
+        var prevBindings = DeviceSettings.Current;
+        try {
+            var pref = new AudioBindings { Theme = "dark", ReducedMotion = true, RememberReadings = false };
+            pref.DesktopWidget.Enabled = true;
+            pref.DesktopWidget.FullscreenPolicy = "ignore";
+            pref.DesktopWidget.CompactOnMaximized = false;
+            pref.DesktopWidget.DockEdge = "none";
+            pref.DesktopWidget.AnchorXRatio = 0.5;
+            pref.DesktopWidget.AnchorYRatio = 0.5;
+            pref.DesktopWidget.AutoHideOnEdge = false;
+            pref.DesktopWidget.ClickThrough = false;
+            DeviceSettings.UseTransientConfiguration(pref);
+
+            bool failSaves = false;
+            using (var owner = new TrayContext(false,
+                delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 77, TimestampUtc = DateTime.UtcNow } }; },
+                delegate(int s) { return null; },
+                null, null, false, null, null, null, delegate { return false; },
+                null, null, null, null,
+                delegate(AudioBindings s) {
+                    if (failSaves) throw new IOException("disk full");
+                    DeviceSettings.UseTransientConfiguration(s);
+                })) {
+                ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+                Application.DoEvents();
+                var form = owner.ActiveDesktopWidget;
+                Check(form != null && !form.IsDisposed, "DesktopWidget launched for hardening checks");
+
+                // 1. Overlapping UI-thread RefreshFromSettingsOrData coalesces instead of dropping updates.
+                var refreshingField = typeof(DesktopWidgetForm).GetField("refreshing", Private);
+                var pendingField = typeof(DesktopWidgetForm).GetField("pendingRefresh", Private);
+                var pendingForceField = typeof(DesktopWidgetForm).GetField("pendingRefreshForce", Private);
+                var pendingInvField = typeof(DesktopWidgetForm).GetField("pendingRefreshInvalidateBackdrop", Private);
+                refreshingField.SetValue(form, true);
+                try {
+                    form.RefreshFromSettingsOrData(true, true);
+                    Check((bool)pendingField.GetValue(form) && (bool)pendingForceField.GetValue(form) && (bool)pendingInvField.GetValue(form),
+                        "overlapping RefreshFromSettingsOrData coalesces force and backdrop invalidation flags");
+                } finally {
+                    refreshingField.SetValue(form, false);
+                    pendingField.SetValue(form, false);
+                    pendingForceField.SetValue(form, false);
+                    pendingInvField.SetValue(form, false);
+                }
+
+                // 2. Cross-thread RefreshFromSettingsOrData(true, true) queues via BeginInvoke even while refreshing==true.
+                var sigField = typeof(DesktopWidgetForm).GetField("lastRenderSignature", Private);
+                sigField.SetValue(form, "sentinel-before-bg");
+                refreshingField.SetValue(form, true);
+                var bgDone = new ManualResetEventSlim(false);
+                var bg = new Thread((ThreadStart)delegate {
+                    form.RefreshFromSettingsOrData(true, true);
+                    bgDone.Set();
+                });
+                bg.Start();
+                Check(bgDone.Wait(2000), "cross-thread RefreshFromSettingsOrData marshals without blocking");
+                // Before pumping UI queue, lastRenderSignature must NOT have been mutated on background thread.
+                Check(String.Equals((string)sigField.GetValue(form), "sentinel-before-bg", StringComparison.Ordinal),
+                    "cross-thread RefreshFromSettingsOrData does not mutate UI backdrop fields off-thread");
+                refreshingField.SetValue(form, false);
+                Application.DoEvents();
+                Check(!String.Equals((string)sigField.GetValue(form), "sentinel-before-bg", StringComparison.Ordinal),
+                    "marshaled cross-thread refresh executes on UI thread instead of being dropped");
+
+                // 3. CancelActiveDrag restores saved position after dragMoved=true instead of stranding widget.
+                var boundsField = typeof(DesktopWidgetForm).GetField("currentPhysicalBounds", Private);
+                Point savedLoc = ((Rectangle)boundsField.GetValue(form)).Location;
+                typeof(DesktopWidgetForm).GetField("dragging", Private).SetValue(form, true);
+                typeof(DesktopWidgetForm).GetField("dragMoved", Private).SetValue(form, true);
+                typeof(DesktopWidgetForm).GetField("dragPhysicalLocation", Private).SetValue(form, new Point(savedLoc.X + 123, savedLoc.Y + 77));
+                form.RenderNow(true);
+                Check(((Rectangle)boundsField.GetValue(form)).Location != savedLoc, "dragged widget moved away from saved location");
+                typeof(DesktopWidgetForm).GetMethod("CancelActiveDrag", Private).Invoke(form, null);
+                Check(((Rectangle)boundsField.GetValue(form)).Location == savedLoc, "CancelActiveDrag re-renders widget back to saved location");
+
+                // 4. Failed UpdateWidgetConfig returns false and OnMouseUp clears pendingSnapAnim.
+                failSaves = true;
+                var updateCfg = typeof(DesktopWidgetForm).GetMethod("UpdateWidgetConfig", Private);
+                bool ok = (bool)updateCfg.Invoke(form, new object[] { new Action<DesktopWidgetSettings>(delegate(DesktopWidgetSettings w) { w.DockEdge = "left"; }) });
+                Check(!ok, "UpdateWidgetConfig returns false when owner.SavePreferences throws");
+                typeof(DesktopWidgetForm).GetField("dragging", Private).SetValue(form, true);
+                typeof(DesktopWidgetForm).GetField("dragMoved", Private).SetValue(form, true);
+                typeof(DesktopWidgetForm).GetField("dragPhysicalLocation", Private).SetValue(form, new Point(0, savedLoc.Y));
+                typeof(DesktopWidgetForm).GetField("pendingSnapAnim", Private).SetValue(form, true);
+                typeof(Control).GetMethod("OnMouseUp", Private).Invoke(form, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 5, 5, 0) });
+                Check(!(bool)Field(form, "pendingSnapAnim"), "failed save in OnMouseUp clears pendingSnapAnim instead of stranding it");
+
+                owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prevBindings);
         }
     }
 }
