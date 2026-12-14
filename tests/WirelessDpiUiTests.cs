@@ -276,6 +276,39 @@ static class WirelessDpiUiTests {
             }
             Check(cancelCalls==0,"disposing InlineDpiEditPopup directly suppresses onCancel callback");
 
+            // Closing InlineDpiEditPopup via Close() (Alt+F4 / WM_CLOSE path) invokes onCancel exactly once; Commit/Cancel never double-fire
+            int closeCancels=0;
+            using(var closePop=new InlineDpiEditPopup(new Rectangle(100,100,40,20),800,100,20000,50,true,1f,null,delegate{closeCancels++;})) {
+                closePop.Opacity=0;closePop.Show();Application.DoEvents();
+                closePop.Close();Application.DoEvents();
+            }
+            Check(closeCancels==1,"closing InlineDpiEditPopup via Close()/WM_CLOSE fires onCancel exactly once");
+
+            int commitCalls=0,commitCancels=0,committedDpi=0;
+            using(var commitPop=new InlineDpiEditPopup(new Rectangle(100,100,40,20),800,100,20000,50,true,1f,delegate(int v,bool s){commitCalls++;committedDpi=v;},delegate{commitCancels++;})) {
+                commitPop.Opacity=0;commitPop.Show();Application.DoEvents();
+                commitPop.InputText="1600";
+                Check(commitPop.CommitAndClose(),"CommitAndClose succeeds on live shown popup");
+                Application.DoEvents();
+            }
+            Check(commitCalls==1&&committedDpi==1600&&commitCancels==0,"CommitAndClose invokes onCommit once and never triggers onCancel during FormClosed");
+
+            int explicitCancels=0;
+            using(var cancelPop=new InlineDpiEditPopup(new Rectangle(100,100,40,20),800,100,20000,50,true,1f,null,delegate{explicitCancels++;})) {
+                cancelPop.Opacity=0;cancelPop.Show();Application.DoEvents();
+                cancelPop.CancelAndClose();Application.DoEvents();
+            }
+            Check(explicitCancels==1,"CancelAndClose invokes onCancel exactly once without double-firing on FormClosed");
+
+            // InlineDpiEditValidator step alignment when (hi - lo) % step != 0 and consistent AwayFromZero midpoint snapping
+            int snapVal; bool wasSnap; string valErr;
+            Check(InlineDpiEditValidator.TryValidate("65535",50,65535,50,out snapVal,out wasSnap,out valErr)&&snapVal==65500&&wasSnap,
+                "TryValidate aligns upper bound to max step-aligned multiple when (hi - lo) % step != 0");
+            Check(InlineDpiEditValidator.TryValidate("1025",100,20000,50,out snapVal,out wasSnap,out valErr)&&snapVal==1000&&wasSnap,
+                "TryValidate keeps 1025 on the existing midpoint-to-even rule (1000), same as shortcut stages and hid_guard");
+            Check(InlineDpiEditValidator.TryValidate("1075",100,20000,50,out snapVal,out wasSnap,out valErr)&&snapVal==1100&&wasSnap,
+                "TryValidate rounds 1075 midpoint to even (1100)");
+
             // Shared SanitizeDeviceName strips controls, Bidi overrides/marks, and lone surrogates while keeping valid pairs
             string validPair="\uD83D\uDDB1"; // U+1F5B1 computer mouse
             string sanitized=InlineDpiEditValidator.SanitizeDeviceName("GPW4\r\n\u202E\u200F\u2066\u061C\uD800"+validPair+"\uDC00\x85");
