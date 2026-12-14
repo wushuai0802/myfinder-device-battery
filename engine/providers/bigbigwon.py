@@ -25,6 +25,7 @@ No config, mapping, vibration, reset or firmware commands exist in this module.
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Dict, Optional, Tuple
 
@@ -34,7 +35,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 from battery_hid import BatteryHidProvider, MAX_READS, clamp_timeout_ms, report_proof_summary
-from hid_guard import open_device as open_hid_device
+from hid_guard import HidWriteBlockedError, open_device as open_hid_device
 from . import hidlist
 from .base import DeviceStatus
 
@@ -153,27 +154,60 @@ def parse_model_reply(raw: object) -> Optional[str]:
     return text
 
 
+def _valid_path(path: object):
+    if isinstance(path, (bytes, bytearray)):
+        raw = bytes(path)
+        return raw if raw and b"\x00" not in raw else None
+    if isinstance(path, str):
+        return path if path and "\x00" not in path else None
+    return None
+
+
+def _identity_pair(info: object) -> Optional[Tuple[int, int]]:
+    if not isinstance(info, dict):
+        return None
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    if type(vid) is int and type(pid) is int:
+        return (vid, pid)
+    return None
+
+
 def matches_collection(info: object) -> bool:
+    identity = _identity_pair(info)
+    if identity is None:
+        return False
+    expected = COLLECTIONS.get(identity)
+    if expected is None:
+        return False
+    upage = info.get("usage_page")
+    usage = info.get("usage")
+    return type(upage) is int and type(usage) is int and (upage, usage) == expected
+
+
+def _reports_proven(info: object) -> bool:
     if not isinstance(info, dict):
         return False
-    identity = (info.get("vendor_id"), info.get("product_id"))
-    expected = COLLECTIONS.get(identity)
-    return expected is not None and (info.get("usage_page"), info.get("usage")) == expected
-
-
-def _reports_proven(info: dict) -> bool:
     in_len = info.get("input_report_length")
     out_len = info.get("output_report_length")
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
-    path = info.get("path")
+    in_zero = in_sizes.get("0") if isinstance(in_sizes, dict) else None
+    out_zero = out_sizes.get("0") if isinstance(out_sizes, dict) else None
     return bool(
         type(in_len) is int and in_len in (MIN_REPORT_LEN, MAX_REPORT_LEN)
         and type(out_len) is int and out_len in (MIN_REPORT_LEN, MAX_REPORT_LEN)
-        and isinstance(in_sizes, dict) and set(in_sizes) == {"0"} and in_sizes.get("0") == in_len
-        and isinstance(out_sizes, dict) and set(out_sizes) == {"0"} and out_sizes.get("0") == out_len
-        and isinstance(path, (str, bytes)) and bool(path)
+        and isinstance(in_sizes, dict) and set(in_sizes) == {"0"} and type(in_zero) is int and in_zero == in_len
+        and isinstance(out_sizes, dict) and set(out_sizes) == {"0"} and type(out_zero) is int and out_zero == out_len
+        and _valid_path(info.get("path")) is not None
     )
+
+
+def _model_cache_key(info: dict):
+    physical = info.get("physical_id")
+    if isinstance(physical, str) and physical:
+        return physical.casefold()
+    return _valid_path(info.get("path"))
 
 
 class BigBigWonProvider(BatteryHidProvider):
@@ -193,10 +227,10 @@ class BigBigWonProvider(BatteryHidProvider):
         self._model_names: Dict[object, str] = {}
 
     def device_name(self, info):
-        key = info.get("physical_id") or info.get("path")
+        key = _model_cache_key(info)
         if key in self._model_names:
             return self._model_names[key]
-        identity = (info.get("vendor_id"), info.get("product_id"))
+        identity = _identity_pair(info)
         return IDENTITIES.get(identity, "BIGBIG WON Controller")
 
     def _pick(self, infos):
@@ -204,10 +238,10 @@ class BigBigWonProvider(BatteryHidProvider):
         if not candidates:
             target = next(
                 (
-                    COLLECTIONS[(info.get("vendor_id"), info.get("product_id"))]
+                    COLLECTIONS[pair]
                     for info in infos
-                    if isinstance(info, dict)
-                    and (info.get("vendor_id"), info.get("product_id")) in IDENTITIES
+                    for pair in (_identity_pair(info),)
+                    if pair is not None and pair in IDENTITIES
                 ),
                 None,
             )
@@ -237,36 +271,50 @@ class BigBigWonProvider(BatteryHidProvider):
         for _ in range(4):
             if not dev.read(in_len, 1):
                 break
-        key = info.get("physical_id") or info.get("path")
+        key = _model_cache_key(info)
         if key not in self._model_names:
             model_req = make_frame(CMD_MODEL, out_len)
             written_model = dev.write(model_req)
-            if not (type(written_model) is int and written_model != len(model_req)):
-                deadline = time.monotonic() + MODEL_TIMEOUT_MS / 1000.0
-                for _ in range(4):
-                    rem = deadline - time.monotonic()
-                    if rem <= 0:
-                        break
-                    raw = dev.read(in_len, clamp_timeout_ms(rem, MODEL_TIMEOUT_MS))
-                    if not raw:
-                        break
-                    name = parse_model_reply(raw)
-                    if name:
-                        vid = info.get("vendor_id")
-                        brand = BRANDS.get(vid, "BIGBIG WON")
-                        mapped = MODEL_MARKS.get(name, name) if vid == MOJHON_VENDOR_ID else name
-                        if len(self._model_names) >= 64:
-                            self._model_names.clear()
-                        self._model_names[key] = f"{brand} {mapped}"
-                        break
+            if type(written_model) is not int or written_model != len(model_req):
+                self._diag.append(f"short model write ({written_model!r}/{len(model_req)})")
+                return None
+            model_start = time.monotonic()
+            if not math.isfinite(model_start):
+                return None
+            deadline = model_start + MODEL_TIMEOUT_MS / 1000.0
+            for _ in range(4):
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                rem = deadline - now
+                if rem <= 0:
+                    break
+                raw = dev.read(in_len, clamp_timeout_ms(rem, MODEL_TIMEOUT_MS))
+                if not raw:
+                    break
+                name = parse_model_reply(raw)
+                if name:
+                    vid = info.get("vendor_id")
+                    brand = BRANDS.get(vid, "BIGBIG WON")
+                    mapped = MODEL_MARKS.get(name, name) if vid == MOJHON_VENDOR_ID else name
+                    if len(self._model_names) >= 64:
+                        self._model_names.clear()
+                    self._model_names[key] = f"{brand} {mapped}"
+                    break
         req = make_frame(CMD_POWER, out_len)
         written = dev.write(req)
-        if type(written) is int and written != len(req):
-            self._diag.append(f"short write ({written}/{len(req)})")
+        if type(written) is not int or written != len(req):
+            self._diag.append(f"short write ({written!r}/{len(req)})")
             return None
-        deadline = time.monotonic() + self.read_timeout_ms / 1000.0
+        start = time.monotonic()
+        if not math.isfinite(start):
+            return None
+        deadline = start + self.read_timeout_ms / 1000.0
         for _ in range(MAX_READS):
-            rem = deadline - time.monotonic()
+            now = time.monotonic()
+            if not math.isfinite(now):
+                break
+            rem = deadline - now
             if rem <= 0:
                 break
             raw = dev.read(in_len, clamp_timeout_ms(rem, self.read_timeout_ms))
@@ -289,7 +337,7 @@ class BigBigWonProvider(BatteryHidProvider):
         inventory = []
         for vid in self.vids:
             try:
-                inventory.extend(hidlist.enumerate(vid))
+                inventory.extend(hidlist.enumerate(vid) or ())
             except OSError:
                 self._diag.append(f"enumeration {vid:04x} failed: nothing sent")
         groups = {}
@@ -297,20 +345,25 @@ class BigBigWonProvider(BatteryHidProvider):
             if not isinstance(info, dict):
                 continue
             physical = info.get("physical_id", "")
-            if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
-                if (info.get("vendor_id"), info.get("product_id")) in IDENTITIES:
+            if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+                pair = _identity_pair(info)
+                if pair is not None and pair in IDENTITIES:
                     self._diag.append("physical parent unresolved; uniqueness unknown: nothing sent")
                 continue
-            groups.setdefault(physical, []).append(info)
+            groups.setdefault(physical.casefold(), []).append(info)
         result = []
-        for physical, infos in groups.items():
+        for _phys_key, infos in sorted(groups.items()):
             info = self._pick(infos)
             if info is None:
                 continue
+            physical = info["physical_id"]
+            path = _valid_path(info.get("path"))
+            if path is None:
+                continue
             dev = None
             try:
-                dev = open_hid_device(self.name, allowed_paths=(info["path"],))
-                dev.open_path(info["path"])
+                dev = open_hid_device(self.name, allowed_paths=(path,))
+                dev.open_path(path)
                 reading = self._query_detail(dev, info)
                 if reading is not None:
                     level, charging, approx, charging_known = reading
@@ -330,7 +383,7 @@ class BigBigWonProvider(BatteryHidProvider):
                         level_unavailable=level is None,
                         unconfirmed=self.unconfirmed,
                     ))
-            except (OSError, ValueError):
+            except (OSError, ValueError, HidWriteBlockedError):
                 self._diag.append("battery I/O failed; connection unknown")
             finally:
                 if dev is not None:
