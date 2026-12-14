@@ -203,7 +203,10 @@ def parse_battery(feature: int, p) -> Tuple[Optional[int], bool, str]:
         return None, False, ""
     if feature == F_UNIFIED:
         status = p[2]
-        ext_power = len(p) >= 4 and p[3] == 1
+        # HID++ 0x1004 external power: 0 none, 1 wired, 2 wireless (POWERPLAY). A full mouse
+        # on either charger stays "charging" so the UI shows 已充满 and the full reminder fires;
+        # unplugged (0) never sticks on charging (#2924/#2926).
+        ext_power = len(p) >= 4 and p[3] in (1, 2)
         if status in UNIFIED_ACTIVE_CHARGING:
             charging = True
         elif status == UNIFIED_CHARGING_COMPLETE:

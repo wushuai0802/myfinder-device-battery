@@ -540,6 +540,8 @@ class ParseTests(unittest.TestCase):
         (L.F_UNIFIED, [100, 8, 3], (100, False, "")),     # complete without ext power
         (L.F_UNIFIED, [100, 8, 3, 0], (100, False, "")),  # complete, unplugged (#2924)
         (L.F_UNIFIED, [100, 8, 3, 1], (100, True, "")),   # complete, on external power
+        (L.F_UNIFIED, [100, 8, 3, 2], (100, True, "")),   # complete, on POWERPLAY wireless charging
+        (L.F_UNIFIED, [100, 8, 3, 3], (100, False, "")),  # undefined external-power value
         (L.F_UNIFIED, [97, 8, 3, 0], (97, False, "")),    # stale full after unplug (#2926)
         (L.F_UNIFIED, [97, 8, 3, 1], (97, False, "")),    # below 100% never stays full-charging
         (L.F_UNIFIED, [40, 4, 4], (40, False, "")),       # 0x1004 state 4 = charging error
