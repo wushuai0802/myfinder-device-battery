@@ -332,6 +332,69 @@ class SafetyTests(SteelSeriesTestCase):
     def test_gamedac_is_not_polled(self):
         self.assertNotIn(0x1280, S.CLASSIC_MODELS)
 
+    def test_mouse_short_or_failed_write_aborts_immediately_without_retry(self):
+        mouse_pid = next(iter(S.MOUSE_MODELS))
+        for mode in ("short", "error"):
+            with self.subTest(mode=mode):
+                writes = []
+
+                class FailWriteDevice:
+                    def open_path(self, path):
+                        self.path = path
+
+                    def write(self, data):
+                        writes.append(list(data))
+                        if mode == "error":
+                            raise OSError("write failed")
+                        return 0
+
+                    def read(self, n, timeout=None):
+                        return []
+
+                    def close(self):
+                        pass
+
+                S.hid.device = FailWriteDevice
+                S.hidlist = types.SimpleNamespace(
+                    enumerate=lambda vid=0: [entry(mouse_pid, 3, S.VENDOR_USAGE_PAGE, b"ms")]
+                )
+                prov = S.SteelSeriesProvider()
+                self.assertEqual(prov.poll(), [])
+                self.assertEqual(len(writes), 1)
+                self.assertTrue(any("no retry" in line for line in prov.diagnostics()))
+
+    def test_headset_and_classic_short_write_abort_and_malformed_inventory_guarded(self):
+        writes = []
+
+        class ShortWriteDevice:
+            def open_path(self, path):
+                self.path = path
+
+            def write(self, data):
+                writes.append((self.path, list(data)))
+                return 1
+
+            def read(self, n, timeout=None):
+                raise AssertionError("must not read after short write")
+
+            def close(self):
+                pass
+
+        S.hid.device = ShortWriteDevice
+        entries = [
+            None,
+            "bad",
+            {"product_id": None, "usage_page": None, "usage": None, "path": b"x"},
+            {"product_id": 0x22A1, "interface_number": 3, "usage_page": None, "usage": None, "path": b"bad-usage"},
+            entry(0x22A1, 3, 0xFFC0, b"n7"),
+            entry(0x12AD, 5, 0xFF00, b"a7"),
+        ]
+        S.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: entries)
+        prov = S.SteelSeriesProvider()
+        self.assertEqual(prov.poll(), [])
+        self.assertEqual([p for p, _ in writes], [b"n7", b"a7"])
+        self.assertTrue(any("short/failed write" in line for line in prov.diagnostics()))
+
 
 if __name__ == "__main__":
     unittest.main()

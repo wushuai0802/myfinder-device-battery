@@ -418,11 +418,15 @@ class SteelSeriesProvider(Provider):
         interface 3 wins, which is where the Nova headsets and the Rival 3 have it, so their
         path is unchanged.
         """
-        mine = [d for d in infos
+        safe_infos = [d for d in (infos or ()) if isinstance(d, dict)]
+        mine = [d for d in safe_infos
                 if (d.get("usage_page"), d.get("usage")) == (VENDOR_USAGE_PAGE, 0x0001)]
         if not mine:
-            offered = ", ".join(f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}"
-                                for d in infos)
+            offered = ", ".join(
+                f"{d.get('usage_page') if type(d.get('usage_page')) is int else 0:04x}:"
+                f"{d.get('usage') if type(d.get('usage')) is int else 0:04x}"
+                for d in safe_infos
+            )
             self._diag.append(f"  no usage {VENDOR_USAGE_PAGE:04x}:0001 collection "
                               f"(found: {offered})")
             return None
@@ -439,10 +443,13 @@ class SteelSeriesProvider(Provider):
             self._diag.append(f"  open: {e}")
             return None
         try:
-            dev.write(REQUEST)
+            written = dev.write(REQUEST)
+            if type(written) is not int or written != len(REQUEST):
+                self._diag.append("  short/failed write; no retry")
+                return None
             first = None
-            end = time.time() + TIMEOUT
-            while time.time() < end:
+            end = time.monotonic() + TIMEOUT
+            while time.monotonic() < end:
                 r = dev.read(64, 100)
                 if not r:
                     continue
@@ -462,7 +469,7 @@ class SteelSeriesProvider(Provider):
             try:
                 dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("  HID handle close failed")
 
     def _read_mouse(self, path: bytes, parse=None, exchange=None) -> Optional[List[int]]:
         """The family's request out, then the first report the model's parser accepts.
@@ -484,12 +491,16 @@ class SteelSeriesProvider(Provider):
             return None
         try:
             write_len = RIVAL_PRO_WRITE_LEN if echo == RIVAL_PRO_ECHO else 64
+            payload_req = request + [0x00] * (write_len - len(request))
             for _ in range(MOUSE_WRITE_ATTEMPTS):
                 try:
-                    dev.write(request + [0x00] * (write_len - len(request)))
+                    written = dev.write(payload_req)
                 except (OSError, IOError, ValueError) as e:
-                    self._diag.append(f"  write: {e}")
-                    continue
+                    self._diag.append(f"  write: {e}; no retry")
+                    return None
+                if type(written) is not int or written != len(payload_req):
+                    self._diag.append("  short/failed write; no retry")
+                    return None
                 for _ in range(MOUSE_READ_ATTEMPTS):
                     r = list(dev.read(64, MOUSE_READ_TIMEOUT_MS) or [])
                     if not r:
@@ -517,7 +528,7 @@ class SteelSeriesProvider(Provider):
             try:
                 dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("  HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -526,20 +537,24 @@ class SteelSeriesProvider(Provider):
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(steelseries): %s", e)
             return []
+        safe_infos = [d for d in (infos or ()) if isinstance(d, dict)]
         out = []
-        for pid in sorted({d["product_id"] for d in infos}):
+        for pid in sorted({d.get("product_id") for d in safe_infos if type(d.get("product_id")) is int}):
             if pid not in MOUSE_MODELS and pid not in MODELS:
                 continue
-            mine = [d for d in infos if d["product_id"] == pid]
+            mine = [d for d in safe_infos if d.get("product_id") == pid]
             d = self._pick(mine)
             if d is None:
+                continue
+            path = d.get("path")
+            if not isinstance(path, (bytes, str)) or not path:
                 continue
             if pid in MOUSE_MODELS:
                 name, parse = MOUSE_MODELS[pid]
                 request, echo = MOUSE_EXCHANGE.get(pid, (MOUSE_REQUEST, MOUSE_ECHO))
                 self._diag.append(f"[SteelSeries] pid={pid:04x} '{name}' (mouse, "
                                   f"{echo:02x} exchange)")
-                level, chg, online = parse(self._read_mouse(d["path"], parse,
+                level, chg, online = parse(self._read_mouse(path, parse,
                                                             (request, echo)) or [])
                 if online and level is not None:
                     out.append(DeviceStatus(f"steelseries:{pid:04x}", name, level, chg, True,
@@ -549,11 +564,11 @@ class SteelSeriesProvider(Provider):
                 continue
             name, parse = MODELS[pid]
             self._diag.append(f"[SteelSeries] pid={pid:04x} '{name}'")
-            level, chg, online = parse(self._read(d["path"]) or [])
+            level, chg, online = parse(self._read(path) or [])
             if online and level is not None:
                 out.append(DeviceStatus(f"steelseries:{pid:04x}", name, level, chg, True,
                                         "steelseries", kind="headset"))
-        out += self._poll_classic(infos)
+        out += self._poll_classic(safe_infos)
         return out
 
     def _run_exchange(self, path: bytes, exchange: Callable[[Ask], Reading]):
@@ -568,9 +583,12 @@ class SteelSeriesProvider(Provider):
         answered = []
 
         def ask(request, accept):
-            dev.write(request)
-            end = time.time() + TIMEOUT
-            while time.time() < end:
+            written = dev.write(request)
+            if type(written) is not int or written != len(request):
+                self._diag.append(f"  {hexdump(request, 2)} -> short/failed write; no retry")
+                return None
+            end = time.monotonic() + TIMEOUT
+            while time.monotonic() < end:
                 r = list(dev.read(64, 100) or [])
                 if r and accept(r):
                     self._diag.append(f"  {hexdump(request, 2)} -> {hexdump(r, 8)}")
@@ -588,16 +606,18 @@ class SteelSeriesProvider(Provider):
             try:
                 dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("  HID handle close failed")
 
     def _poll_classic(self, infos: List[dict]) -> List[DeviceStatus]:
         out = []
+        safe_infos = [d for d in (infos or ()) if isinstance(d, dict)]
         for pid, (name, iface, page, exchange) in CLASSIC_MODELS.items():
             ifaces = iface if isinstance(iface, tuple) else (iface,)
-            paths = [d["path"] for d in infos
-                     if d["product_id"] == pid and d.get("interface_number") in ifaces
+            paths = [d["path"] for d in safe_infos
+                     if d.get("product_id") == pid and d.get("interface_number") in ifaces
+                     and isinstance(d.get("path"), (bytes, str)) and d.get("path")
                      and (d.get("usage_page") == page if page
-                          else (d.get("usage_page") or 0) >= 0xFF00)]
+                          else type(d.get("usage_page")) is int and d["usage_page"] >= 0xFF00)]
             if not paths:
                 continue
             self._diag.append(f"[SteelSeries] pid={pid:04x} '{name}'")
