@@ -364,6 +364,59 @@ class Wave3AtkNearlinkTests(unittest.TestCase):
                 patch.object(pulsar, "hid", SimpleNamespace(device=lambda: (_ for _ in ()).throw(AssertionError("pulsar must not open atk_nearlink")))):
             self.assertEqual(pulsar.PulsarProvider().poll(), [])
 
+    def test_atk_nearlink_casefold_grouping_clock_inventory_and_close_guards(self):
+        prov = atk_nearlink.AtkNearlinkProvider()
+        # Case-differing physical_id on the same dongle must collide as ambiguous (zero opens/writes).
+        dup_a = self._nearlink_info(physical_id=r"pnp:usb\vid_373b&pid_108c\unit1", path=b"atk-nl-a")
+        dup_b = self._nearlink_info(physical_id=r"PNP:USB\VID_373B&PID_108C\UNIT1", path=b"atk-nl-b")
+        with patch.object(atk_nearlink.hidlist, "enumerate", return_value=[dup_a, dup_b]), \
+                patch.object(atk_nearlink.hid_guard, "open_device") as mock_open:
+            self.assertEqual(prov.poll(), [])
+            mock_open.assert_not_called()
+
+        # None / non-dict / bool / unhashable / NUL-path inventory entries are ignored safely.
+        malformed = [
+            None,
+            "bad-entry",
+            self._nearlink_info(product_id=[0x108C]),
+            self._nearlink_info(usage=True),
+            self._nearlink_info(path=b"atk-nl\x00bad"),
+            self._nearlink_info(path="   "),
+        ]
+        for inv in (None, malformed):
+            with patch.object(atk_nearlink.hidlist, "enumerate", return_value=inv), \
+                    patch.object(atk_nearlink.hid_guard, "open_device") as mock_open:
+                self.assertEqual(prov.poll(), [])
+                mock_open.assert_not_called()
+
+        # Bool elements in list reply must be rejected by parse_reply.
+        bool_reply = [0x05, 1, 0, 0x1A, 0, 0, 0, 0, 80, True] + [0] * 54
+        self.assertIsNone(atk_nearlink.parse_reply(bool_reply, report_id=0x05, req_lo=1))
+
+        # Non-finite monotonic clock aborts cleanly without ValueError/OverflowError.
+        fake_nan = _FakeDev(reads=[[]])
+        with patch.object(atk_nearlink.hidlist, "enumerate", return_value=[self._nearlink_info()]), \
+                patch.object(atk_nearlink.hid_guard, "open_device", return_value=fake_nan), \
+                patch.object(atk_nearlink.time, "monotonic", return_value=float("nan")):
+            self.assertEqual(prov.poll(), [])
+        self.assertTrue(fake_nan.closed)
+
+        # ValueError on dev.close() preserves valid battery reading.
+        ok = bytearray(64)
+        ok[0], ok[1], ok[2], ok[3], ok[8], ok[9] = 0x05, 2, 0, 0x1A, 73, 0
+
+        class _CloseErrDev(_FakeDev):
+            def close(self):
+                self.closed = True
+                raise ValueError("already closed")
+
+        fake_close_err = _CloseErrDev(reads=[[], bytes(ok)])
+        with patch.object(atk_nearlink.hidlist, "enumerate", return_value=[self._nearlink_info()]), \
+                patch.object(atk_nearlink.hid_guard, "open_device", return_value=fake_close_err):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 73)
+
 
 if __name__ == "__main__":
     unittest.main()

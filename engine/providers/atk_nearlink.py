@@ -33,6 +33,7 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 import hid_guard
+from battery_hid import clamp_timeout_ms
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -59,6 +60,14 @@ PREFERRED_REPORT_IDS: Dict[int, Tuple[int, ...]] = {
     0x1156: (0x04,),
     0x11B5: (0x04,),
 }
+
+
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path.strip()) and "\x00" not in path
+    return False
 
 
 def _valid_parent(physical: object, pid: int) -> bool:
@@ -107,6 +116,8 @@ def make_request(report_id: int, req_lo: int = 1) -> bytes:
 def parse_reply(raw: object, *, report_id: int, req_lo: int) -> Optional[Tuple[int, bool]]:
     """Parse 64-byte Input reply -> `(level, charging)` or `None` if unmatched/offline/invalid."""
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != REPORT_LEN:
+        return None
+    if isinstance(raw, (list, tuple)) and any(type(b) is not int or not 0 <= b <= 255 for b in raw):
         return None
     try:
         buf = bytes(raw)
@@ -162,15 +173,22 @@ class AtkNearlinkProvider(Provider):
                 if not dev.read(REPORT_LEN, 1):
                     break
             written = dev.write(frame)
-            if written != len(frame):
+            if type(written) is not int or written != len(frame):
                 self._diag.append(f"373B:{info['product_id']:04X} short write; no retry")
                 return None
-            deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+            start = time.monotonic()
+            if not math.isfinite(start):
+                self._diag.append(f"373B:{info['product_id']:04X} non-finite monotonic clock")
+                return None
+            deadline = start + READ_TIMEOUT_MS / 1000.0
             for _ in range(MAX_READS):
-                remaining = deadline - time.monotonic()
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                remaining = deadline - now
                 if remaining <= 0:
                     break
-                raw = dev.read(REPORT_LEN, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
+                raw = dev.read(REPORT_LEN, clamp_timeout_ms(remaining, READ_TIMEOUT_MS))
                 if not raw:
                     break
                 parsed = parse_reply(raw, report_id=report_id, req_lo=req_lo)
@@ -185,7 +203,7 @@ class AtkNearlinkProvider(Provider):
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
@@ -195,30 +213,41 @@ class AtkNearlinkProvider(Provider):
         except OSError:
             self._diag.append("enumeration failed: nothing sent")
             return []
+        if not inventory:
+            return []
 
         groups: Dict[Tuple[int, str], List[dict]] = {}
         for info in inventory:
-            if info.get("vendor_id") != VID:
+            if not isinstance(info, dict):
                 continue
+            vid = info.get("vendor_id")
             pid = info.get("product_id")
-            if pid not in PIDS:
+            up = info.get("usage_page")
+            usage = info.get("usage")
+            if (
+                type(vid) is not int
+                or type(pid) is not int
+                or type(up) is not int
+                or type(usage) is not int
+            ):
                 continue
-            if (info.get("usage_page"), info.get("usage")) != COLLECTION:
+            if vid != VID or pid not in PIDS or (up, usage) != COLLECTION:
                 continue
             physical = info.get("physical_id")
             if not _valid_parent(physical, pid):
                 self._diag.append(f"373B:{pid:04X} USB parent unresolved: nothing sent")
                 continue
-            groups.setdefault((pid, physical), []).append(info)
+            groups.setdefault((pid, physical.casefold()), []).append(info)
 
         results: List[DeviceStatus] = []
-        for (pid, physical), candidates in sorted(groups.items()):
+        for (pid, _physical_key), candidates in sorted(groups.items()):
             if len(candidates) != 1:
                 self._diag.append(f"373B:{pid:04X} ambiguous FFB2:0001 collection: nothing sent")
                 continue
             info = candidates[0]
+            physical = info["physical_id"]
             path = info.get("path")
-            if not isinstance(path, (bytes, str)) or not path:
+            if not _valid_path(path):
                 self._diag.append(f"373B:{pid:04X} path unresolved: nothing sent")
                 continue
             report_id = _select_proven_report_id(info, pid)
