@@ -218,7 +218,7 @@ class CenturionTest(unittest.TestCase):
     def test_legacy_power_off_report(self):
         rx = Receiver(self.clock, mode="legacy")
         rx.write = lambda data, orig=rx.write: (
-            rx.queue.append([0x51, 0x05, 0, 0, 0, 0, 0x00] + [0] * 57)
+            (rx.queue.append([0x51, 0x05, 0, 0, 0, 0, 0x00] + [0] * 57) or len(data))
             if list(data[:10]) == L.LEGACY_REQUEST else orig(data))
         self.assertEqual(self.poll(rx), [])
         self.assertIn("headset off", " ".join(self.provider.diagnostics()))
@@ -365,6 +365,48 @@ class CenturionTest(unittest.TestCase):
             rx2 = G522Receiver(self.clock, level=74)
             self.assertEqual(self.poll(rx2, bad), [])
             self.assertEqual(rx2.writes, [])
+
+    def test_short_write_aborts_immediately_and_malformed_inventory_guarded(self):
+        reads = []
+
+        class ShortWriteDev:
+            def open_path(self, path):
+                pass
+
+            def write(self, data):
+                return 0
+
+            def read(self, n, timeout=None):
+                reads.append(n)
+                return []
+
+            def close(self):
+                pass
+
+        L.hid.device = ShortWriteDev
+        entries = [None, "junk", {"product_id": None, "path": b"bad"}, {"product_id": 0x0AF7, "usage_page": L.USAGE_PAGE, "usage": L.USAGE, "path": None}] + issue_103_entries()
+        L.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: entries)
+        self.assertEqual(self.provider.poll(), [])
+        self.assertEqual(reads, [])
+        self.assertTrue(any("short/failed write" in line for line in self.provider.diagnostics()))
+
+    def test_padded_write_count_is_success(self):
+        # Windows hidapi pads short writes to the output report length and returns that length.
+        class PaddedDev:
+            def write(self, data):
+                return len(data) + 1
+        self.provider._write(PaddedDev(), [0x51] * 20)
+        for bad in (0, -1, 19, None, True):
+            class BadDev:
+                def write(self, data, _r=bad):
+                    return _r
+            with self.assertRaises(OSError):
+                self.provider._write(BadDev(), [0x51] * 20)
+
+    def test_monotonic_window_immune_to_wall_clock_rollback(self):
+        L.time = types.SimpleNamespace(monotonic=self.clock.time, time=lambda: 0.0, sleep=self.clock.sleep)
+        rx = Receiver(self.clock, mode="off")
+        self.assertEqual(self.poll(rx), [])
 
 
 if __name__ == "__main__":
