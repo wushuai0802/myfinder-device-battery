@@ -30,7 +30,7 @@ namespace AtkBattery {
         internal static string ZipName(string version){return "myfinder-device-battery-v"+UpdateVersion.Parse(version)+"-windows-x64.zip";}
         internal static string SponsorAssetUrl(string version,string fileName){
             var parsed=UpdateVersion.Parse(version);
-            if(String.IsNullOrWhiteSpace(fileName)||fileName.IndexOf('/')>=0||fileName.IndexOf('\\')>=0)throw new InvalidDataException("Invalid sponsor asset name.");
+            if(String.IsNullOrWhiteSpace(fileName)||fileName=="."||fileName==".."||fileName.IndexOf('/')>=0||fileName.IndexOf('\\')>=0)throw new InvalidDataException("Invalid sponsor asset name.");
             return SponsorDownloadPrefix+Uri.EscapeDataString(parsed.ToString())+"/"+Uri.EscapeDataString(fileName);
         }
         internal static string ResolvePublicKey(string keyId){
@@ -244,6 +244,8 @@ namespace AtkBattery {
             using(var input=new FileStream(zipPath,FileMode.Open,FileAccess.Read,FileShare.Read))ExtractAndValidateStream(input,directory,version,token);
         }
         static void ExtractAndValidateStream(Stream input,string directory,string version,CancellationToken token){
+            if(String.IsNullOrWhiteSpace(directory))throw new InvalidDataException("Extraction directory is missing.");
+            directory=Path.GetFullPath(directory);
             UpdateVersion.Parse(version);UpdatePaths.NoLinks(directory);if(Directory.Exists(directory)||File.Exists(directory))throw new InvalidDataException("Extraction requires a fresh directory.");
             try {
                 using(var zip=new ZipArchive(input,ZipArchiveMode.Read,true)){
@@ -312,6 +314,8 @@ namespace AtkBattery {
             }catch(Exception){return 1;}
         }
         internal static void ValidateDirectory(string directory,string version,CancellationToken token,bool allowManifestSignature=false,byte[] preverifiedManifestBytes=null){
+            if(String.IsNullOrWhiteSpace(directory))throw new InvalidDataException("Update directory is missing.");
+            directory=Path.GetFullPath(directory);
             var release=UpdateJson.ReadFile<UpdateReleaseIdentity>(UpdatePaths.Resolve(directory,"release.json"),65536);
             var manifest=preverifiedManifestBytes!=null?UpdateJson.Read<UpdateManifest>(preverifiedManifestBytes):UpdateJson.ReadFile<UpdateManifest>(UpdatePaths.Resolve(directory,"package-manifest.json"),2097152);
             if(release==null||manifest==null||release.Schema!=1||release.AppId!=UpdateTrust.AppId||release.Version!=version||release.ConfigSchema!=1||release.EngineSchema!=1&&release.EngineSchema!=2||manifest.Schema!=1||manifest.AppId!=UpdateTrust.AppId||manifest.Version!=version||manifest.ConfigSchema!=release.ConfigSchema||manifest.EngineSchema!=release.EngineSchema||manifest.Files==null||manifest.Files.Length==0||manifest.Files.Length>5000)throw new InvalidDataException("Update package identity, version or schema mismatch.");
@@ -330,8 +334,11 @@ namespace AtkBattery {
             seen.Add("package-manifest.json");
             var diskFiles=new List<string>();
             CollectFilesNoLinks(directory,directory,diskFiles);
-            string normRoot=Path.GetFullPath(directory).TrimEnd('\\','/');
-            foreach(string file in diskFiles)if(!seen.Contains(file.Substring(normRoot.Length+1).Replace('\\','/')))throw new InvalidDataException("Unlisted update payload.");
+            string normRoot=directory.TrimEnd('\\','/');
+            string normPrefix=normRoot+Path.DirectorySeparatorChar;
+            foreach(string file in diskFiles){
+                if(file.Length<=normPrefix.Length||!file.StartsWith(normPrefix,StringComparison.OrdinalIgnoreCase)||!seen.Contains(file.Substring(normPrefix.Length).Replace('\\','/')))throw new InvalidDataException("Unlisted update payload.");
+            }
         }
     }
 
@@ -357,15 +364,19 @@ namespace AtkBattery {
             string sep=Path.DirectorySeparatorChar.ToString();
             return a.StartsWith(b+sep,StringComparison.OrdinalIgnoreCase)||b.StartsWith(a+sep,StringComparison.OrdinalIgnoreCase);
         }
-        static bool HasReparseAncestor(string fullPath) {
+        internal static bool HasReparseAncestor(string fullPath,Func<string,FileAttributes> getAttributes=null) {
+            if(String.IsNullOrWhiteSpace(fullPath))return true;
+            var reader=getAttributes??File.GetAttributes;
             string root=(Path.GetPathRoot(fullPath)??"").TrimEnd('\\','/');
             for(string cursor=fullPath.TrimEnd('\\','/');!String.IsNullOrEmpty(cursor)&&!String.Equals(cursor,root,StringComparison.OrdinalIgnoreCase);) {
                 string parent=Path.GetDirectoryName(cursor);
                 string next=String.IsNullOrEmpty(parent)||String.Equals(parent,cursor,StringComparison.OrdinalIgnoreCase)?null:parent.TrimEnd('\\','/');
                 FileAttributes attributes;
-                try { attributes=File.GetAttributes(cursor); }
+                try { attributes=reader(cursor); }
                 catch(FileNotFoundException) { cursor=next; continue; }
                 catch(DirectoryNotFoundException) { cursor=next; continue; }
+                catch(UnauthorizedAccessException ex) { SafeDiagnostic.Transition("update_validation","reparse_attr_err:"+ex.GetType().Name); return true; }
+                catch(IOException ex) { SafeDiagnostic.Transition("update_validation","reparse_attr_err:"+ex.GetType().Name); return true; }
                 if((attributes&FileAttributes.ReparsePoint)!=0)return true;
                 cursor=next;
             }
