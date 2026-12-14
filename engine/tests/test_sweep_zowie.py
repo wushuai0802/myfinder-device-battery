@@ -364,6 +364,92 @@ class ZowieEcCwTests(unittest.TestCase):
         self.assertEqual(dev_dw.writes, [EXPECTED_DW_REQUEST])
         self.assertIn("zowie", hid_guard.PROVIDER_WRITE_CAPABILITIES)
 
+    def test_short_write_bool_descriptors_inventory_clock_and_open_close_hardening(self):
+        # None or bool write() result must abort immediately without polling reads
+        class _BadWriteDev(_FakeHidDevice):
+            def __init__(self, result):
+                super().__init__(replies=[_cw_frame(4000, 75)])
+                self._result = result
+                self.read_after_write = 0
+
+            def write(self, data):
+                self.writes.append(bytes(data))
+                self._written = True
+                return self._result
+
+            def read(self, length, timeout_ms):
+                if self._written:
+                    self.read_after_write += 1
+                return super().read(length, timeout_ms)
+
+        for bad_res in (None, False, True):
+            dev = _BadWriteDev(bad_res)
+            res, prov = _poll_with_inventory(_ec_cw_inventory(0x8006), dev)
+            self.assertEqual(res, [])
+            self.assertEqual(dev.read_after_write, 0)
+            self.assertTrue(any("short write" in d for d in prov.diagnostics()))
+
+        # Bool descriptor fields (interface_number=True == 1, usage=True == 1) must be rejected
+        bool_row = _cw_row(pid=0x8006, interface_number=True, usage=True)
+        dev_bool = _FakeHidDevice(replies=[_cw_frame(4000, 75)])
+        res_bool, _ = _poll_with_inventory([bool_row], dev_bool)
+        self.assertEqual(res_bool, [])
+        self.assertEqual(dev_bool.writes, [])
+
+        # None / non-dict / unhashable / NUL-path inventory must not crash or write
+        with patch.object(zowie.hidlist, "enumerate", return_value=None):
+            self.assertEqual(zowie.ZowieProvider().poll(), [])
+        malformed_rows = [
+            None,
+            "bad",
+            {"vendor_id": 0x04A5, "product_id": [0x8006]},
+            _cw_row(pid=0x8006, path=b"\\\\?\\hid#bad\x00path"),
+            _cw_row(pid=0x8006, path="   "),
+        ]
+        dev_mal = _FakeHidDevice(replies=[_cw_frame(4000, 75)])
+        with patch.object(zowie.hidlist, "enumerate", return_value=malformed_rows), \
+             patch.object(zowie, "open_hid_device", return_value=dev_mal):
+            res_mal = zowie.ZowieProvider().poll()
+        self.assertEqual(res_mal, [])
+        self.assertEqual(dev_mal.writes, [])
+
+        # Non-finite monotonic clock aborts cleanly without looping
+        dev_nan = _FakeHidDevice(replies=[_cw_frame(4000, 75)])
+        with patch.object(zowie.hidlist, "enumerate", return_value=_ec_cw_inventory(0x8006)), \
+             patch.object(zowie, "open_hid_device", return_value=dev_nan), \
+             patch.object(zowie.time, "monotonic", return_value=float("nan")):
+            prov_nan = zowie.ZowieProvider()
+            self.assertEqual(prov_nan.poll(), [])
+            self.assertTrue(any("non-finite monotonic clock" in d for d in prov_nan.diagnostics()))
+
+        # open_hid_device failure on first device must not abort second device
+        row1 = _cw_row(pid=0x8006, physical_id=r"pnp:usb\vid_04a5&pid_8006\unit1", path=rb"\\?\hid#vid_04a5&pid_8006#u1")
+        row2 = _cw_row(pid=0x8006, physical_id=r"pnp:usb\vid_04a5&pid_8006\unit2", path=rb"\\?\hid#vid_04a5&pid_8006#u2")
+        dev_ok = _FakeHidDevice(replies=[_cw_frame(4048, 85)])
+
+        def _flaky_open(name, allowed_paths=()):
+            if allowed_paths == (row1["path"],):
+                raise hid_guard.HidWriteBlockedError("blocked test")
+            return dev_ok
+
+        with patch.object(zowie.hidlist, "enumerate", return_value=[row1, row2]), \
+             patch.object(zowie, "open_hid_device", side_effect=_flaky_open):
+            prov_iso = zowie.ZowieProvider()
+            res_iso = prov_iso.poll()
+        self.assertEqual(len(res_iso), 1)
+        self.assertEqual(res_iso[0].level, 85)
+
+        # close() raising ValueError must still return valid reading and record diagnostic
+        class _BadCloseDev(_FakeHidDevice):
+            def close(self):
+                raise ValueError("closed handle")
+
+        dev_bad_close = _BadCloseDev(replies=[_cw_frame(4048, 85)])
+        res_bc, prov_bc = _poll_with_inventory(_ec_cw_inventory(0x8006), dev_bad_close)
+        self.assertEqual(len(res_bc), 1)
+        self.assertEqual(res_bc[0].level, 85)
+        self.assertTrue(any("close failed" in d for d in prov_bc.diagnostics()))
+
 
 if __name__ == "__main__":
     unittest.main()
