@@ -395,5 +395,66 @@ class CableTest(PollTest):
                          [("razer:007a:000000000000", True), ("razer:007d:000000000000", False)])
 
 
+class RazerHardeningTests(PollTest):
+    def _poll_with(self, p, entries, mice):
+        bus = FakeBus(mice)
+        R.hid.device = bus.device_class()
+        R.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
+        return p.poll()
+
+    def test_short_feature_write_aborts_battery_and_dpi_exchange(self):
+        reads = []
+
+        class ShortSendDev:
+            def open_path(self, path):
+                self.path = path
+
+            def send_feature_report(self, data):
+                return 0
+
+            def get_feature_report(self, rid, size):
+                reads.append((rid, size))
+                return []
+
+            def close(self):
+                pass
+
+        R.hid.device = ShortSendDev
+        R.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: [entry(0x007B, b"rx", "Razer Viper Ultimate")])
+        p = R.RazerProvider()
+        self.assertEqual(p.poll(), [])
+        self.assertEqual(p.failure_code(), "razer_send_failed")
+        self.assertEqual(reads, [])
+
+        # _exchange (used by DPI read/write) also aborts cleanly on short/failed feature write
+        status, args = R._exchange(ShortSendDev(), 0x1F, 0x04, 0x85, 0x07, (0x01,), resend=False)
+        self.assertEqual((status, args), (None, None))
+        self.assertEqual(reads, [])
+
+    def test_monotonic_cache_cooldown_and_malformed_inventory_guards(self):
+        clock = [5000.0]
+        R.time = types.SimpleNamespace(monotonic=lambda: clock[0], time=lambda: 0.0, sleep=lambda s: None)
+        valid = entry(0x007B, b"rx", "Razer Viper Ultimate")
+        valid["usage_page"] = None
+        valid["usage"] = None
+        valid["interface_number"] = "bad"
+        entries = [
+            None,
+            "not-a-dict",
+            {"product_id": None, "path": b"bad"},
+            {"product_id": 0x007B, "path": None},
+            valid,
+        ]
+        p = R.RazerProvider()
+        out = self._poll_with(p, entries, {b"rx": FakeMouse(0xFF, raw_level=0x80)})
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].level, 50)
+
+        # Negative clock delta (rollback) must NOT treat stale cached sample as fresh asleep reading
+        p._last[out[0].key] = (50, False, clock[0] + 50.0)
+        asleep = self._poll_with(p, [valid], {b"rx": AsleepMouse(0xFF)})
+        self.assertEqual(asleep, [])
+
+
 if __name__ == "__main__":
     unittest.main()

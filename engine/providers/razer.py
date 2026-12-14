@@ -123,6 +123,11 @@ _NON_MOUSE_WORDS = ("blackshark", "barracuda", "nari", "kraken", "headset",
 _READS = 14       # feature-report reads per exchange (~1 s while the device is busy)
 
 
+def _monotonic_now() -> float:
+    mono = getattr(time, "monotonic", None)
+    return mono() if callable(mono) else time.time()
+
+
 def _crc_ok(data: List[int]) -> bool:
     crc = 0
     for b in data[2:88]:
@@ -140,9 +145,12 @@ def _exchange(dev, tid: int, cmd_class: int, cmd_id: int, size: int, args=(),
     status None: I/O failure; STATUS_FOREIGN: nothing but foreign packets; the reply args
     are only set for STATUS_OK."""
     req = build_request(tid, cmd_class, cmd_id, size, bytes(args))
+    packet = b"\x00" + req
     try:
-        dev.send_feature_report(b"\x00" + req)
+        sent = dev.send_feature_report(packet)
     except (OSError, ValueError):
+        return None, None
+    if type(sent) is not int or sent < len(req):
         return None, None
     sends, foreign, busy = 1, 0, 0
     time.sleep(0.06)
@@ -159,8 +167,10 @@ def _exchange(dev, tid: int, cmd_class: int, cmd_id: int, size: int, args=(),
             foreign += 1
             if resend and foreign % 4 == 0 and sends < SENDS:
                 try:
-                    dev.send_feature_report(b"\x00" + req)
+                    sent = dev.send_feature_report(packet)
                 except (OSError, ValueError):
+                    return None, None
+                if type(sent) is not int or sent < len(req):
                     return None, None
                 sends += 1
         elif status == STATUS_BUSY:
@@ -417,9 +427,13 @@ class RazerProvider(Provider):
     # ---- low level -------------------------------------------------------
     def _send(self, dev, req: bytes, tid: int) -> bool:
         try:
-            dev.send_feature_report(b"\x00" + req)
+            sent = dev.send_feature_report(b"\x00" + req)
         except (OSError, ValueError) as e:
             self._diag.append(f"    send tid={tid:02x}: {e}")
+            self._read_errors.add("send_failed")
+            return False
+        if type(sent) is not int or sent < len(req):
+            self._diag.append(f"    send tid={tid:02x}: short/failed ({sent})")
             self._read_errors.add("send_failed")
             return False
         return True
@@ -430,7 +444,7 @@ class RazerProvider(Provider):
             return None, None
         sends, foreign = 1, 0
         # The device does not reply instantly: poll for up to ~1 s while status is "busy".
-        deadline = time.time() + 1.0
+        deadline = _monotonic_now() + 1.0
         time.sleep(0.06)
         while True:
             try:
@@ -459,7 +473,7 @@ class RazerProvider(Provider):
             # (only a success status can hide somebody else's packet: 04 asleep and 05
             # not supported are final answers and come back right away)
             is_foreign = status == STATUS_OK and value is None
-            if time.time() < deadline and (status == STATUS_BUSY or is_foreign):
+            if _monotonic_now() < deadline and (status == STATUS_BUSY or is_foreign):
                 if is_foreign:
                     foreign += 1
                     # The other app's request may have replaced ours before the device
@@ -566,8 +580,12 @@ class RazerProvider(Provider):
         groups: Dict[Tuple[int, str], List[dict]] = {}
         hyperspeed_infos = []
         viper_infos = []
-        for d in infos:
-            pid = d["product_id"]
+        for d in (infos or ()):
+            if not isinstance(d, dict):
+                continue
+            pid = d.get("product_id")
+            if type(pid) is not int:
+                continue
             if self.device_pack.is_disabled(self.name, RAZER_VID, pid):
                 self._diag.append(f"  disabled: razer {RAZER_VID:04x}:{pid:04x}")
                 continue
@@ -577,10 +595,14 @@ class RazerProvider(Provider):
             if pid in razer_v4.PIDS:
                 viper_infos.append(d)
                 continue
+            path = d.get("path")
+            if not isinstance(path, (bytes, str)) or not path:
+                continue
             pack_entry = self._pack_entries.get(pid)
             if pack_entry and not pack_entry.match.matches(dict(d, vendor_id=RAZER_VID)):
                 continue
-            serial = d.get("serial_number") or ""
+            raw_serial = d.get("serial_number")
+            serial = raw_serial if isinstance(raw_serial, str) else ""
             groups.setdefault((pid, serial), []).append(d)
 
         # Windows re-parents some collections: Razer Synapse creates RZVIRTUAL
@@ -613,7 +635,8 @@ class RazerProvider(Provider):
             if not name and not pack_entry:
                 name = blackshark2020.PIDS.get(pid)
             if not name:
-                name = (ifaces[0].get("product_string") or f"Razer {pid:04x}").strip()
+                raw_prod = ifaces[0].get("product_string")
+                name = (raw_prod if isinstance(raw_prod, str) else "").strip() or f"Razer {pid:04x}"
             key = f"razer:{pid:04x}:{serial}"
             kind = (pack_entry.kind if pack_entry else "keyboard" if (pid in KEYBOARD_INTERFACE or pid in EXTRA_KEYBOARD_INTERFACE)
                     else "headset" if pid in blackshark2020.PIDS else "")
@@ -679,15 +702,15 @@ class RazerProvider(Provider):
                 # disappears from the tray, and no Razer headset is on hand to test a
                 # sleeping one, so they keep exactly the behaviour they had before.
                 last = self._last.get(key)
-                if not is_headset and last and time.time() - last[2] < ASLEEP_KEEP:
+                if not is_headset and last and 0.0 <= _monotonic_now() - last[2] < ASLEEP_KEEP:
                     out.append(DeviceStatus(key, name, last[0], last[1], False, "razer", kind=kind))
                 continue
             elif self._failing.pop(key, None) is not None:
                 log.info("[Razer] %s: answering again", name)
             status, level, charging = st
             if status == STATUS_OK:
-                if level is not None:
-                    self._last[key] = (level, bool(charging), time.time())
+                if not is_headset and level is not None:
+                    self._last[key] = (level, bool(charging), _monotonic_now())
                 approx = ""
                 if pid in blackshark2020.PIDS and level is None:
                     approx = "battery level unknown"
@@ -755,7 +778,7 @@ class RazerProvider(Provider):
         def rank(d):
             up = d.get("usage_page", 0)
             iface = d.get("interface_number", 0)
-            if iface is None or iface < 0:
+            if type(iface) is not int or iface < 0:
                 iface = 99
             feature_first = (gkey[0] == 0x00AB or gkey[0] in EXTRA_KEYBOARD_INTERFACE) and d.get("feature_report_length") in (90, 91)
             return (not feature_first, 0 if iface == want else 1, 0 if up in (0x0001, 0xFF00) else 1, iface)
@@ -763,17 +786,19 @@ class RazerProvider(Provider):
         ifaces = sorted(ifaces, key=rank)
         if gkey in self._rediscovery:
             return self._rediscover_group(gkey, ifaces, tids)
-        now = time.time()
+        now = _monotonic_now()
         timeout_hit = None
         attempted = False
         for d in ifaces:
             path = d["path"]
-            if self._dead.get(path, 0) > now:
+            if 0.0 < self._dead.get(path, 0.0) - now <= 300.0:
                 continue
             attempted = True
+            up = d.get("usage_page")
+            us = d.get("usage")
             self._diag.append(
-                f"  iface={d.get('interface_number')} usage={d.get('usage_page', 0):04x}:"
-                f"{d.get('usage', 0):04x}")
+                f"  iface={d.get('interface_number')} usage={up if type(up) is int else 0:04x}:"
+                f"{us if type(us) is int else 0:04x}")
             answered = False
             for tid in tids:
                 status, level, charging = self._read(path, tid)
@@ -810,14 +835,14 @@ class RazerProvider(Provider):
             return None
         cursor = self._rediscovery[gkey]
         start = (candidates.index(cursor) + 1) % len(candidates) if cursor in candidates else 0
-        now = time.time()
+        now = _monotonic_now()
         skipped = set()
         reads = 0
         foreign_hit = None
         timeout_hit = None
         for offset in range(len(candidates)):
             path, tid = candidates[(start + offset) % len(candidates)]
-            if path in skipped or self._dead.get(path, 0) > now:
+            if path in skipped or 0.0 < self._dead.get(path, 0.0) - now <= 300.0:
                 continue
             self._rediscovery[gkey] = (path, tid)
             status, level, charging = self._read(path, tid)
