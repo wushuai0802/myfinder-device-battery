@@ -208,6 +208,9 @@ class SweepSpec1A81Tests(unittest.TestCase):
             ("empty_path", _dongle_inventory(path=b"")),
             ("nul_path", _dongle_inventory(path=rb"\\?\hid#vid_1a81&pid_1202&mi_01\bad" + b"\x00")),
             ("path_mi02_mismatch", _dongle_inventory(path=rb"\\?\hid#vid_1a81&pid_1202&mi_02&col06#7&12345")),
+            ("unhashable_product_id", [_col06_target(product_id=[0x1202])]),
+            ("float_vendor_id", [_col06_target(vendor_id=float(0x1A81))]),
+            ("none_inventory", None),
         ]
         for label, bad_inv in bad_inventories:
             with self.subTest(case=label):
@@ -321,6 +324,32 @@ class SweepSpec1A81Tests(unittest.TestCase):
         with patch.object(IK.hidlist, "enumerate", side_effect=OSError("enum-secret-path")):
             self.assertEqual(prov_enum.poll(), [])
         self.assertEqual(prov_enum.diagnostics(), ["enumeration failed; nothing sent"])
+
+        # open_device() failure is isolated per receiver and never leaks raw error detail.
+        inv_two = _dongle_inventory() + [
+            _col06_target(
+                physical_id=r"pnp:usb\vid_1a81&pid_1202\6&second_unit&0&5",
+                path=rb"\\?\hid#vid_1a81&pid_1202&mi_01&col06#7&second&0&0005#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+            )
+        ]
+        bus_second = _FakeBus([[0, 0, 0, 0, 0, 0, 0, 77]])
+        open_calls = []
+
+        def _open_first_fails(name, allowed_paths=None):
+            open_calls.append(allowed_paths)
+            if len(open_calls) == 1:
+                raise hid_guard.HidWriteBlockedError("secret-open-device-failure")
+            policy = hid_guard.policy_for(name, allowed_paths=allowed_paths)
+            return hid_guard.GuardedHidDevice(bus_second.make_device(), policy)
+
+        prov_iso = IK.Ikbc1a81Provider()
+        with patch.object(IK.hidlist, "enumerate", return_value=inv_two), \
+             patch.object(IK.hid_guard, "open_device", side_effect=_open_first_fails):
+            statuses_iso = prov_iso.poll()
+        self.assertEqual(len(statuses_iso), 1)
+        self.assertEqual(statuses_iso[0].level, 77)
+        self.assertEqual(prov_iso.diagnostics(), ["HID open failed; nothing sent"])
+        self.assertNotIn("secret-open-device-failure", " ".join(prov_iso.diagnostics()))
 
     def test_readonly_hid_guard_static_source_and_ast_hygiene(self):
         # Proposed PASSIVE_READ_ONLY_PROVIDERS policy allows open_path + get_feature_report
