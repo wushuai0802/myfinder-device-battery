@@ -34,7 +34,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
-from battery_hid import report_proof_summary
+from battery_hid import clamp_timeout_ms, report_proof_summary
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -93,13 +93,29 @@ def _valid_parent(physical: object, pid: int) -> bool:
     ) is not None
 
 
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path
+    return False
+
+
 def matches_collection(info: object) -> bool:
     if not isinstance(info, dict):
         return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    upage = info.get("usage_page")
+    usage = info.get("usage")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
-        and (info.get("usage_page"), info.get("usage")) == COLLECTION
+        type(vid) is int
+        and vid == VID
+        and type(pid) is int
+        and pid in PIDS
+        and type(upage) is int
+        and type(usage) is int
+        and (upage, usage) == COLLECTION
     )
 
 
@@ -275,15 +291,22 @@ class MachenikeItonProvider(Provider):
 
     def _query_command(self, dev, read_length: int, cmd: int) -> Tuple[Optional[ItonReply], bool]:
         req = make_request(cmd)
-        if dev.write(req) != REPORT_BYTES:
+        written = dev.write(req)
+        if type(written) is not int or written != REPORT_BYTES:
             self._diag.append(f"ITON 0x{cmd:02X} short/failed battery query write; no retry")
             return None, False
-        deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+        start = time.monotonic()
+        if not math.isfinite(start):
+            return None, True
+        deadline = start + READ_TIMEOUT_MS / 1000.0
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            if not math.isfinite(now):
+                break
+            remaining = deadline - now
             if remaining <= 0:
                 break
-            raw = dev.read(read_length, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
+            raw = dev.read(read_length, clamp_timeout_ms(remaining, READ_TIMEOUT_MS))
             if not raw:
                 break
             parsed = parse_reply(raw)
@@ -294,7 +317,8 @@ class MachenikeItonProvider(Provider):
 
     def _read(self, path, read_length: int, physical: str) -> Optional[ItonReply]:
         dev = None
-        cmds = (CMD_INFO, CMD_STATUS) if physical in self._prefer_info else (CMD_STATUS, CMD_INFO)
+        phys_key = physical.casefold()
+        cmds = (CMD_INFO, CMD_STATUS) if phys_key in self._prefer_info else (CMD_STATUS, CMD_INFO)
         try:
             dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
@@ -303,13 +327,13 @@ class MachenikeItonProvider(Provider):
                 if not write_ok:
                     return None
                 if reply is not None:
+                    if cmd == CMD_STATUS and phys_key in self._prefer_info:
+                        self._prefer_info.discard(phys_key)
                     if not reply.online:
                         self._diag.append("ITON mouse offline or asleep")
                         return reply
                     if cmd == CMD_INFO and idx == 1:
-                        self._prefer_info.add(physical)
-                    elif cmd == CMD_STATUS and physical in self._prefer_info:
-                        self._prefer_info.discard(physical)
+                        self._prefer_info.add(phys_key)
                     return reply
             self._diag.append("ITON no valid battery reply within bounds")
             return None
@@ -320,7 +344,7 @@ class MachenikeItonProvider(Provider):
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
@@ -332,6 +356,8 @@ class MachenikeItonProvider(Provider):
         except OSError:
             self._diag.append("ITON enumeration failed: nothing sent")
             return []
+        if not inventory:
+            return []
 
         groups = {}
         for info in inventory:
@@ -342,18 +368,15 @@ class MachenikeItonProvider(Provider):
             if not _valid_parent(physical, pid):
                 self._diag.append("ITON USB parent unresolved: nothing sent")
                 continue
-            groups.setdefault((physical, pid), []).append(info)
+            groups.setdefault((physical.casefold(), pid), []).append(info)
 
         result: List[DeviceStatus] = []
-        for (physical, pid), candidates in groups.items():
-            if (
-                len(candidates) != 1
-                or not isinstance(candidates[0].get("path"), (bytes, str))
-                or not candidates[0].get("path")
-            ):
+        for (_phys_key, pid), candidates in sorted(groups.items()):
+            if len(candidates) != 1 or not _valid_path(candidates[0].get("path")):
                 self._diag.append("ITON FFA0:0002 collection missing or ambiguous: nothing sent")
                 continue
             info = candidates[0]
+            physical = info["physical_id"]
             if not reports_proven(info):
                 self._diag.append(
                     "ITON report A1/A0 64B unproven"
