@@ -46,6 +46,7 @@ static class BatteryHistoryTests {
             TestDailyHabitBatteryEstimate2195(outDir);
             TestApproximateLowThresholdAndChargingBolts(outDir);
             TestBatteryNotifierLabelApproxAndBoundedTrack();
+            TestHistoryFileHardeningAndCapacity(outDir);
 
             Console.WriteLine("BatteryHistoryTests passed (" + checks + " checks).");
             return 0;
@@ -1037,6 +1038,53 @@ static class BatteryHistoryTests {
         Check(sevFull == BatteryAlertSeverity.FullCharge && batchFull.FullChargeMessages.Count == 1
             && batchFull.FullChargeMessages[0] == "HeadsetPro",
             "FullChargeMessages receives sanitized displayLabel");
+    }
+
+    static void TestHistoryFileHardeningAndCapacity(string outDir) {
+        var now = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
+        string dir = Path.Combine(outDir, "history-hardening-" + Guid.NewGuid().ToString("N"));
+        string realDir = Path.Combine(dir, "real");
+        string juncDir = Path.Combine(dir, "junc");
+        Directory.CreateDirectory(realDir);
+
+        // 1. Worst-case capacity (64 devices x 300 points) fits within MaxFileBytes and round-trips through LoadFromFile.
+        var fullStore = new BatteryHistoryStore();
+        DateTime start = now.AddDays(-6);
+        for (int d = 0; d < BatteryHistoryStore.MaxDevices; d++) {
+            string id = "device-" + d.ToString("x24");
+            for (int p = 0; p < BatteryHistoryStore.MaxPointsPerDevice; p++) {
+                fullStore.Record(id, (p * 7 + d) % 101, (p % 5) == 0, start.AddMinutes(p * 25));
+            }
+        }
+        string fullJson = fullStore.EncodeJson(now);
+        int fullBytes = System.Text.Encoding.UTF8.GetByteCount(fullJson);
+        Check(fullBytes > 512 * 1024 && fullBytes <= BatteryHistoryStore.MaxFileBytes,
+            "full-capacity history (" + fullBytes + " B) exceeds legacy 512 KB cap yet fits within MaxFileBytes");
+        string fullPath = Path.Combine(realDir, "full-history.json");
+        File.WriteAllText(fullPath, fullJson);
+        var loadedFull = new BatteryHistoryStore();
+        Check(loadedFull.LoadFromFile(fullPath, now), "LoadFromFile restores full-capacity 64x300 history");
+        Check(loadedFull.Snapshot("device-" + (BatteryHistoryStore.MaxDevices - 1).ToString("x24"), now).Count == BatteryHistoryStore.MaxPointsPerDevice,
+            "restored full-capacity store retains all 300 points for 64th device");
+
+        // 2. UNC and control-char paths fail closed; an ancestor junction (moved AppData) still loads.
+        var guardStore = new BatteryHistoryStore();
+        Check(!guardStore.LoadFromFile(@"\\192.0.2.1\share\history.json", now), "LoadFromFile rejects UNC path");
+        Check(!guardStore.LoadFromFile(fullPath + "\0", now), "LoadFromFile rejects NUL control characters");
+        Check(!guardStore.LoadFromFile(fullPath + "\n", now), "LoadFromFile rejects trailing newline control characters");
+
+        using (var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + juncDir + "\" \"" + realDir + "\"") {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        })) {
+            Check(mk != null && mk.WaitForExit(5000) && mk.ExitCode == 0, "create BatteryHistory ancestor junction fixture");
+        }
+        try {
+            string viaJunction = Path.Combine(juncDir, "full-history.json");
+            Check(guardStore.LoadFromFile(viaJunction, now), "LoadFromFile still loads history through an ancestor directory junction");
+        } finally {
+            try { if (Directory.Exists(juncDir)) Directory.Delete(juncDir, false); }
+            catch (IOException ex) { SafeDiagnostic.Transition("battery_history", "test_cleanup:" + ex.GetType().Name); }
+        }
     }
 
     static BatteryHistoryPoint PtSeg(DateTime utc, int pct, bool chg, bool segStart) {

@@ -2,11 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Text;
 using System.Threading;
 using System.Xml;
+using AtkBattery;
 
 namespace AtkBatteryTray {
     [DataContract]
@@ -69,8 +71,13 @@ namespace AtkBatteryTray {
         internal const long SessionRestartGapMs = 15L * 60 * 1000;
         internal const int MaxPointsPerDevice = 300;
         internal const int MaxDevices = 64;
-        internal const int MaxFileBytes = 512 * 1024;
+        // Worst-case MaxDevices * MaxPointsPerDevice serialization (~1.3 MB) must always fit within MaxFileBytes.
+        internal const int MaxFileBytes = 2 * 1024 * 1024;
         static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern uint GetFinalPathNameByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
+        const uint FILE_NAME_NORMALIZED = 0x0;
 
         readonly object gate = new object();
         readonly Dictionary<string, List<BatteryHistoryPoint>> series = new Dictionary<string, List<BatteryHistoryPoint>>(StringComparer.Ordinal);
@@ -273,24 +280,65 @@ namespace AtkBatteryTray {
 
         static bool IsUnsafeFilePath(string path) {
             if (String.IsNullOrWhiteSpace(path)) return true;
-            if (path.StartsWith(@"\\", StringComparison.Ordinal) || path.StartsWith("//", StringComparison.Ordinal)) return true;
             for (int i = 0; i < path.Length; i++) {
                 if (Char.IsControl(path[i])) return true;
             }
+            string trimmed = path.Trim();
+            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return true;
             return false;
+        }
+
+        static bool IsLocalNonNetworkDrive(string fullPath) {
+            try {
+                if (String.IsNullOrWhiteSpace(fullPath) || fullPath.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+                string root = Path.GetPathRoot(fullPath);
+                if (String.IsNullOrEmpty(root) || root.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+                var di = new DriveInfo(root);
+                return di.DriveType != DriveType.Network && di.DriveType != DriveType.Unknown && di.DriveType != DriveType.NoRootDirectory;
+            } catch (Exception) {
+                return false;
+            }
+        }
+
+        static bool IsOpenedHandleLocalNonNetwork(Microsoft.Win32.SafeHandles.SafeFileHandle handle) {
+            if (handle == null || handle.IsInvalid) return false;
+            try {
+                var sb = new StringBuilder(512);
+                uint len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
+                if (len == 0) return false;
+                if (len >= sb.Capacity) {
+                    if (len > 4096) return false;
+                    sb = new StringBuilder((int)len + 1);
+                    len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
+                    if (len == 0 || len >= sb.Capacity) return false;
+                }
+                string finalPath = sb.ToString(0, (int)len);
+                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return false;
+                if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal)) finalPath = finalPath.Substring(4);
+                if (finalPath.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+                return IsLocalNonNetworkDrive(finalPath);
+            } catch (Exception) {
+                return false;
+            }
         }
 
         public bool LoadFromFile(string path, DateTime utcNow) {
             if (IsUnsafeFilePath(path)) return false;
             try {
-                if (!File.Exists(path)) return false;
-                FileAttributes attrs = File.GetAttributes(path);
-                if ((attrs & FileAttributes.Directory) != 0 || (attrs & FileAttributes.ReparsePoint) != 0) return false;
-                var info = new FileInfo(path);
+                string fullPath = Path.GetFullPath(path);
+                if (IsUnsafeFilePath(fullPath) || !IsLocalNonNetworkDrive(fullPath)) return false;
+                // Ancestor junctions are not rejected: users who moved AppData behind a junction
+                // would otherwise lose their history, while the writer keeps overwriting it.
+                if (!File.Exists(fullPath)) return false;
+                FileAttributes attrs = File.GetAttributes(fullPath);
+                if ((attrs & FileAttributes.Directory) != 0) return false;
+                if ((attrs & FileAttributes.ReparsePoint) != 0 && !AdaptationEvidence.IsCloudPlaceholderReparsePoint(fullPath)) return false;
+                var info = new FileInfo(fullPath);
                 if (info.Length <= 0 || info.Length > MaxFileBytes) return false;
                 byte[] data;
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                using (var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (var ms = new MemoryStream((int)Math.Min(info.Length, MaxFileBytes))) {
+                    if (!IsOpenedHandleLocalNonNetwork(fs.SafeFileHandle)) return false;
                     var buf = new byte[8192];
                     int total = 0;
                     int read;
