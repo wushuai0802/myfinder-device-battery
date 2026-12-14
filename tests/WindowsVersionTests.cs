@@ -110,6 +110,42 @@ static class WindowsVersionTests {
         Check(notes.Length==UpdateText.MaxNotesLength-1&&!Char.IsSurrogate(notes[notes.Length-1]),"UpdateText.Notes preserves UTF-16 surrogate boundary at MaxNotesLength");
         string bidi=UpdateText.Notes("hello\u202E\u2066\u200E\u200F\u061C\u2028world");
         Check(bidi=="hello\nworld","UpdateText.Notes strips Bidi format chars and normalizes line separator");
+
+        foreach(string badAsset in new[]{".","..","a/b","a\\b",""}){
+            bool rejected=false;
+            try{UpdateTrust.SponsorAssetUrl("1.4.4",badAsset);}catch(System.IO.InvalidDataException){rejected=true;}
+            Check(rejected,"SponsorAssetUrl rejects traversal/invalid asset name: "+badAsset);
+        }
+        Check(UpdateTrust.SponsorAssetUrl("1.4.4","SHA256SUMS.txt").EndsWith("/1.4.4/SHA256SUMS.txt",StringComparison.Ordinal),"SponsorAssetUrl accepts valid filename");
+
+        Check(UpdateInstallPaths.HasReparseAncestor(@"C:\dir\sub",delegate{throw new UnauthorizedAccessException();}),"HasReparseAncestor fails closed on UnauthorizedAccessException");
+        Check(UpdateInstallPaths.HasReparseAncestor(@"C:\dir\sub",delegate{throw new System.IO.IOException();}),"HasReparseAncestor fails closed on IOException");
+        Check(!UpdateInstallPaths.HasReparseAncestor(@"C:\dir\sub",delegate{return System.IO.FileAttributes.Directory;}),"HasReparseAncestor allows normal directory chain");
+
+        string stageParent=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"myfinder-updcanon-"+Guid.NewGuid().ToString("N"));
+        string stageDir=System.IO.Path.Combine(stageParent,"stage");
+        string dummySib=System.IO.Path.Combine(stageParent,"sib");
+        System.IO.Directory.CreateDirectory(stageDir);
+        System.IO.Directory.CreateDirectory(dummySib);
+        try{
+            var manifestFiles=new List<UpdateManifestFile>();
+            foreach(string req in UpdatePackageVerifier.RequiredFiles){
+                string full=System.IO.Path.Combine(stageDir,req.Replace('/',System.IO.Path.DirectorySeparatorChar));
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(full));
+                string content=req=="release.json"
+                    ?"{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"version\":\"1.4.4\",\"configSchema\":1,\"engineSchema\":2}"
+                    :"ok:"+req;
+                System.IO.File.WriteAllText(full,content,new System.Text.UTF8Encoding(false));
+                manifestFiles.Add(new UpdateManifestFile{Path=req,Length=new System.IO.FileInfo(full).Length,Sha256=UpdatePackageVerifier.HashFile(full)});
+            }
+            var manifest=new UpdateManifest{Schema=1,AppId="myfinder-device-battery",Version="1.4.4",ConfigSchema=1,EngineSchema=2,Files=manifestFiles.ToArray()};
+            System.IO.File.WriteAllText(System.IO.Path.Combine(stageDir,"package-manifest.json"),UpdateJson.Text(manifest),new System.Text.UTF8Encoding(false));
+            string nonCanonical=System.IO.Path.Combine(dummySib,"..","stage");
+            UpdatePackageVerifier.ValidateDirectory(nonCanonical,"1.4.4",CancellationToken.None);
+            Check(true,"ValidateDirectory accepts non-canonical directory path with .. segments");
+        }finally{
+            if(System.IO.Directory.Exists(stageParent))System.IO.Directory.Delete(stageParent,true);
+        }
     }
     [STAThread] static int Main(){
         Run("native Windows version priority and revision format",NativePriority);Run("registry Windows version fallback",RegistryFallback);Run("environment Windows version fallback",EnvironmentFallback);Run("Windows version in reports",Reports);Run("AppRuntime bounded reader and ChildProcessJob lifetime",AppRuntimeGuards);Run("UpdateValidation null JSON/key and surrogate/bidi notes guards",UpdateValidationGuards);
