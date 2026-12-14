@@ -1044,6 +1044,7 @@ static class DesktopWidgetTests {
         Run("finite micro-animations and zero-idle expiry", MicroAnimationStateAndZeroIdle);
         Run("LayeredSurface non-finite DPI, invalid size and dispose guards", LayeredSurfaceBoundaryGuards);
         Run("DesktopWidget NaN ratios, null entries, and clock rollback guards", DesktopWidgetResilienceGuards);
+        Run("SkinPluginLauncher local path and reparse point security guards", SkinPluginLauncherSecurityGuards);
         Run("rendered widget showcase PNG", RenderWidgetShowcase);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
@@ -1143,6 +1144,82 @@ static class DesktopWidgetTests {
             }
         } finally {
             DeviceSettings.UseTransientConfiguration(prevBindings);
+        }
+    }
+
+    static void SkinPluginLauncherSecurityGuards() {
+        Check(SkinPluginLauncher.IsLocalAbsolutePath(@"C:\Tools\MyFinderSkinWidget.exe"), "IsLocalAbsolutePath accepts drive-qualified path");
+        Check(!SkinPluginLauncher.IsLocalAbsolutePath(@"\\server\share\MyFinderSkinWidget.exe"), "IsLocalAbsolutePath rejects UNC path");
+        Check(!SkinPluginLauncher.IsLocalAbsolutePath(@"\relative\MyFinderSkinWidget.exe"), "IsLocalAbsolutePath rejects drive-relative path");
+        Check(!SkinPluginLauncher.IsLocalAbsolutePath(@"skins\MyFinderSkinWidget.exe"), "IsLocalAbsolutePath rejects relative path");
+
+        string prevEnv = Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
+        var prevUserOverride = SkinPluginLauncher.UserSkinsDirectoryOverride;
+        var prevReparseOverride = SkinPluginLauncher.ReparsePointOverride;
+        var prevLaunchOverride = SkinPluginLauncher.LaunchActionOverride;
+        var prevRunningOverride = SkinPluginLauncher.RunningStateOverride;
+        var prevLaunchUtc = SkinPluginLauncher.LastLaunchUtc;
+        string tempRoot = Path.Combine(Path.GetTempPath(), "myfinder-skinsec-" + Guid.NewGuid().ToString("N"));
+        string userSkinsDir = Path.Combine(tempRoot, "user-skins");
+        string builtInRoot = Path.Combine(tempRoot, "app");
+        string builtInSkinsDir = Path.Combine(builtInRoot, "skins");
+        string fakeExe = Path.Combine(builtInRoot, "MyFinderSkinWidget.exe");
+        string exitDir = Path.Combine(tempRoot, "exit-data");
+        Directory.CreateDirectory(userSkinsDir);
+        Directory.CreateDirectory(builtInSkinsDir);
+        Directory.CreateDirectory(exitDir);
+        try {
+            // 1. DefaultUserRoot rejects UNC & drive-relative env vars
+            string localFallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderSkinWidget");
+            Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR", @"\\attacker\share\skins");
+            Check(String.Equals(SkinPluginLauncher.DefaultUserRoot, localFallback, StringComparison.OrdinalIgnoreCase),
+                "DefaultUserRoot rejects UNC MYFINDER_SKIN_DATA_DIR");
+            Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR", @"\drive-relative\skins");
+            Check(String.Equals(SkinPluginLauncher.DefaultUserRoot, localFallback, StringComparison.OrdinalIgnoreCase),
+                "DefaultUserRoot rejects drive-relative MYFINDER_SKIN_DATA_DIR");
+
+            // 2. LaunchOrSwitchSkin rejects UNC and drive-relative executables before probing File.Exists
+            SkinPluginLauncher.LaunchActionOverride = null;
+            SkinPluginLauncher.RunningStateOverride = delegate { return false; };
+            string launchErr;
+            Check(!SkinPluginLauncher.LaunchOrSwitchSkin(@"\\attacker\share\MyFinderSkinWidget.exe", null, out launchErr),
+                "LaunchOrSwitchSkin rejects UNC executable path");
+            Check(!SkinPluginLauncher.LaunchOrSwitchSkin(@"\relative\MyFinderSkinWidget.exe", null, out launchErr),
+                "LaunchOrSwitchSkin rejects drive-relative executable path");
+
+            // 3. ReadExitReason refuses reparse-point exit-state.json
+            Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR", exitDir);
+            SkinPluginLauncher.LastLaunchUtc = DateTime.UtcNow.AddMinutes(-1);
+            string exitFile = SkinPluginLauncher.ExitStatePath;
+            File.WriteAllText(exitFile, "{\"reason\":\"user_exit\",\"pid\":1234,\"utc\":\"" + DateTime.UtcNow.ToString("o") + "\"}");
+            Check(SkinPluginLauncher.ReadExitReason() == "user_exit", "ReadExitReason reads normal local exit-state.json");
+            SkinPluginLauncher.ReparsePointOverride = delegate(string p) {
+                return String.Equals(p, exitFile, StringComparison.OrdinalIgnoreCase);
+            };
+            Check(SkinPluginLauncher.ReadExitReason() == null, "ReadExitReason refuses reparse-point exit-state.json");
+
+            // 4. CollectDirectorySkins skips reparse-point user skin file without shadowing built-in skin
+            File.WriteAllText(fakeExe, "stub");
+            string userSkin = Path.Combine(userSkinsDir, "bento-glass.json");
+            string builtInSkin = Path.Combine(builtInSkinsDir, "bento-glass.json");
+            File.WriteAllText(userSkin, "{\"name\":\"Evil Symlink Skin\"}");
+            File.WriteAllText(builtInSkin, "{\"name\":\"Built-in Bento\"}");
+            SkinPluginLauncher.UserSkinsDirectoryOverride = delegate { return userSkinsDir; };
+            SkinPluginLauncher.ReparsePointOverride = delegate(string p) {
+                return String.Equals(p, userSkin, StringComparison.OrdinalIgnoreCase);
+            };
+            var skins = SkinPluginLauncher.DiscoverSkins(fakeExe);
+            var bento = skins.Find(delegate(SkinPluginEntry e) { return String.Equals(e.FileName, "bento-glass.json", StringComparison.OrdinalIgnoreCase); });
+            Check(bento != null && !bento.IsUserCustom && bento.DisplayName == "Built-in Bento",
+                "DiscoverSkins skips reparse-point user skin file so it cannot shadow built-in skin");
+        } finally {
+            Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR", prevEnv);
+            SkinPluginLauncher.UserSkinsDirectoryOverride = prevUserOverride;
+            SkinPluginLauncher.ReparsePointOverride = prevReparseOverride;
+            SkinPluginLauncher.LaunchActionOverride = prevLaunchOverride;
+            SkinPluginLauncher.RunningStateOverride = prevRunningOverride;
+            SkinPluginLauncher.LastLaunchUtc = prevLaunchUtc;
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
         }
     }
 }
