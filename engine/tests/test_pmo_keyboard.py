@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _hidstub  # noqa: F401
+import hid_guard
 from providers import pmo_keyboard as P
 
 
@@ -241,6 +242,82 @@ class PmoKeyboardTests(unittest.TestCase):
         ) + bytes(12)
         self.assertIsNone(P.parse_device_info_model(bad_pid, payload_bytes=32))
         self.assertIsNone(P.parse_device_info_model(bad_magic, payload_bytes=32))
+
+    def test_casefold_grouping_inventory_nonfinite_clock_and_guard_isolation(self):
+        # 1. Non-dict / unhashable / bool inventory fields & control-char parent fail closed.
+        for bad in (
+            None,
+            "junk",
+            {"vendor_id": [0x36B0], "product_id": 0x3002, "usage_page": 0xFF60, "usage": 0x0061},
+            entry(product_id=[0x3002]),
+            entry(usage=True),
+        ):
+            self.assertFalse(P.matches_collection(bad))
+        self.assertIsNone(P.proven_report_bytes(None))
+        self.assertFalse(P._valid_parent(r"pnp:usb\vid_36b0&pid_3002\6&pmo" + "\x07", 0x3002))
+        self.assertFalse(P._valid_parent(r"pnp:usb\vid_36b0&pid_3002\\" + "a" * 257, 0x3002))
+
+        # 2. Mixed-case duplicate physical_id collapses into one ambiguous group (zero I/O).
+        dup_u = entry(physical=r"PNP:USB\VID_36B0&PID_3002\6&PMO&0&1", path=b"p1")
+        dup_l = entry(physical=r"pnp:usb\vid_36b0&pid_3002\6&pmo&0&1", path=b"p2")
+        with fixture([], [dup_u, dup_l]) as bus:
+            self.assertEqual(P.PmoKeyboardProvider().poll(), [])
+            self.assertEqual(bus.opened, [])
+
+        # 3. NUL/blank paths and None enumerate fail closed with zero I/O.
+        with fixture([], [entry(path=b"bad\x00path"), entry(path=b"   ")]) as bus:
+            self.assertEqual(P.PmoKeyboardProvider().poll(), [])
+            self.assertEqual(bus.opened, [])
+        with fixture([], []):
+            with patch.object(P.hidlist, "enumerate", return_value=None):
+                self.assertEqual(P.PmoKeyboardProvider().poll(), [])
+
+        # 4. Non-finite monotonic clock still returns valid reading without ValueError.
+        frames = [
+            rdr_reply(P.CMD_START_COMM),
+            rdr_reply(P.CMD_GET_DEVICEINFO, dev_info_payload(101)),
+            rdr_reply(P.CMD_GET_BATTERY_STATUS, bytes([78, 0])),
+        ]
+        with fixture(frames, [entry()]) as bus:
+            with patch.object(P, "time", SimpleNamespace(monotonic=lambda: float("nan"))):
+                status, = P.PmoKeyboardProvider().poll()
+            self.assertEqual((status.name, status.level), ("PMO Aurora 80", 78))
+
+        # 5. HidWriteBlockedError on one keyboard is isolated so sibling still reads; close ValueError handled.
+        e1 = entry(pid=0x3004, physical=r"pnp:usb\vid_36b0&pid_3004\6&pmo&0&1", path=b"blocked-pmo")
+        e2 = entry(pid=0x3004, physical=r"pnp:usb\vid_36b0&pid_3004\6&pmo&0&2", path=b"ok-pmo")
+        frames2 = [
+            rdr_reply(P.CMD_START_COMM),
+            rdr_reply(P.CMD_GET_BATTERY_STATUS, bytes([83, 0])),
+        ]
+        with fixture(frames2, [None, "junk", e1, e2]):
+            orig_open = P.hid_guard.open_device
+
+            class NoisyCloseProxy:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def open_path(self, path):
+                    return self._inner.open_path(path)
+
+                def write(self, data):
+                    return self._inner.write(data)
+
+                def read(self, size, timeout):
+                    return self._inner.read(size, timeout)
+
+                def close(self):
+                    self._inner.close()
+                    raise ValueError("closed")
+
+            def guarded_open(provider_name, allowed_paths=()):
+                if b"blocked-pmo" in allowed_paths:
+                    raise hid_guard.HidWriteBlockedError("blocked path")
+                return NoisyCloseProxy(orig_open(provider_name, allowed_paths=allowed_paths))
+
+            with patch.object(P.hid_guard, "open_device", side_effect=guarded_open):
+                statuses = P.PmoKeyboardProvider().poll()
+            self.assertEqual([(s.name, s.level) for s in statuses], [("PMO Aurora 80", 83)])
 
 
 if __name__ == "__main__":

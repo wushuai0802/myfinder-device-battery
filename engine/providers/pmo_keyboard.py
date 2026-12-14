@@ -30,7 +30,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
-from battery_hid import report_proof_summary
+from battery_hid import clamp_timeout_ms, report_proof_summary
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -76,31 +76,51 @@ MAX_READS = 16
 MAX_DRAIN_READS = 32
 
 
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
+
+
 def _valid_parent(physical: object, pid: int) -> bool:
-    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+    if type(pid) is not int or not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
         return False
     return re.fullmatch(
-        rf"pnp:usb\\vid_36b0&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\s]+",
+        rf"pnp:usb\\vid_36b0&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\x00-\x1f\s]{{1,256}}",
         physical,
         re.I | re.ASCII,
     ) is not None
 
 
-def matches_collection(info: dict) -> bool:
+def matches_collection(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    up = info.get("usage_page")
+    usage = info.get("usage")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
-        and (info.get("usage_page"), info.get("usage")) == COLLECTION
+        type(vid) is int and vid == VID
+        and type(pid) is int and pid in PIDS
+        and type(up) is int and type(usage) is int and (up, usage) == COLLECTION
     )
 
 
-def proven_report_bytes(info: dict) -> Optional[int]:
+def proven_report_bytes(info: object) -> Optional[int]:
+    if not isinstance(info, dict):
+        return None
     in_len = info.get("input_report_length")
     out_len = info.get("output_report_length")
     if (type(in_len) is not int or type(out_len) is not int
             or in_len != out_len or in_len not in SUPPORTED_REPORT_BYTES):
         return None
-    if info.get("input_report_sizes") != {"0": in_len} or info.get("output_report_sizes") != {"0": in_len}:
+    in_sizes = info.get("input_report_sizes")
+    out_sizes = info.get("output_report_sizes")
+    if (not isinstance(in_sizes, dict) or not isinstance(out_sizes, dict)
+            or in_sizes != {"0": in_len} or out_sizes != {"0": in_len}
+            or type(in_sizes.get("0")) is not int or type(out_sizes.get("0")) is not int):
         return None
     return in_len
 
@@ -198,7 +218,7 @@ class PmoKeyboardProvider(Provider):
         if hid is None:
             return []
         try:
-            inventory = hidlist.enumerate(VID)
+            inventory = hidlist.enumerate(VID) or ()
         except OSError:
             self._diag.append("PMO keyboard enumeration failed: nothing sent")
             return []
@@ -212,17 +232,15 @@ class PmoKeyboardProvider(Provider):
             if not _valid_parent(physical, pid):
                 self._diag.append("PMO USB parent unresolved: nothing sent")
                 continue
-            groups.setdefault((physical, pid), []).append(info)
+            groups.setdefault((physical.casefold(), pid), []).append(info)
 
         seen_keys = set()
         for physical in list(self._start_failures):
             if (physical, RECEIVER_PID) not in groups:
                 del self._start_failures[physical]
         result = []
-        for (physical, pid), candidates in groups.items():
-            if (len(candidates) != 1
-                    or not isinstance(candidates[0].get("path"), (bytes, str))
-                    or not candidates[0].get("path")):
+        for (physical, pid), candidates in sorted(groups.items()):
+            if len(candidates) != 1 or not _valid_path(candidates[0].get("path")):
                 self._diag.append("PMO FF60:0061 collection missing or ambiguous: nothing sent")
                 continue
             info = candidates[0]
@@ -238,7 +256,8 @@ class PmoKeyboardProvider(Provider):
             key = (physical, info["path"])
             seen_keys.add(key)
             cooldown = self._start_failures.get(physical)
-            if cooldown and cooldown[1] == info["path"] and time.monotonic() < cooldown[2]:
+            now = time.monotonic()
+            if cooldown and cooldown[1] == info["path"] and math.isfinite(now) and now < cooldown[2]:
                 self._diag.append("未知 PMO 接收器启动查询处于冷却期")
                 continue
             if cooldown and cooldown[1] != info["path"]:
@@ -279,19 +298,30 @@ class PmoKeyboardProvider(Provider):
     ) -> Optional[bytes]:
         payload_bytes = report_bytes - 1
         req = build_request(cmd, offset, length, report_bytes=report_bytes)
-        if dev.write(req) != report_bytes:
+        written = dev.write(req)
+        if type(written) is not int or written != report_bytes:
             return None
-        deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
+        start = time.monotonic()
+        deadline = start + READ_TIMEOUT_MS / 1000 if math.isfinite(start) else None
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            raw = dev.read(payload_bytes, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
+            if deadline is not None:
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+            else:
+                timeout_ms = READ_TIMEOUT_MS
+            raw = dev.read(payload_bytes, timeout_ms)
             if not raw:
                 break
             frame = _valid_rdr_reply(raw, cmd, offset, payload_bytes=payload_bytes)
             if frame is not None:
                 return frame
+            if deadline is None:
+                break
         return None
 
     def _query_device(
@@ -312,14 +342,16 @@ class PmoKeyboardProvider(Provider):
                     break
             try:
                 start_reply = self._exchange(dev, CMD_START_COMM, report_bytes=report_bytes)
-            except OSError:
+            except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                 start_reply = None
             if start_reply is None:
                 self._diag.append("PMO RDR start-comm no valid reply")
                 if pid == RECEIVER_PID and key not in self._models:
                     stage = self._start_failures.get(key[0], (0,))[0]
                     delay = (60, 300, 1800)[stage]
-                    self._start_failures[key[0]] = (min(stage + 1, 2), path, time.monotonic() + delay)
+                    now_fail = time.monotonic()
+                    if math.isfinite(now_fail):
+                        self._start_failures[key[0]] = (min(stage + 1, 2), path, now_fail + delay)
                     self._diag.append(f"未知 PMO 接收器启动查询无回复，冷却 {delay} 秒")
                 return None
             self._start_failures.pop(key[0], None)
@@ -357,7 +389,7 @@ class PmoKeyboardProvider(Provider):
                 return None
             level, charging = parsed
             return model_name, level, charging
-        except OSError:
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError):
             self._diag.append("PMO keyboard battery I/O failed")
             return None
         finally:
@@ -365,11 +397,11 @@ class PmoKeyboardProvider(Provider):
                 if started:
                     try:
                         dev.write(build_request(CMD_STOP_COMM, report_bytes=report_bytes))
-                    except OSError:
+                    except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                         self._diag.append("PMO RDR stop-comm write failed")
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def diagnostics(self) -> List[str]:
