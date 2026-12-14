@@ -556,9 +556,43 @@ static class ThemeTests {
             SupporterBadgeVerifier.PublicKeyOverride=origPub;
         }
     }
+    static void VisualDesignHardening() {
+        var prev=DeviceSettings.Current;
+        try {
+            // AudioCardFor tolerates null HiddenDeviceIds without NRE
+            var nullHid=new AudioBindings {PanelLayout="ring",HiddenDeviceIds=null};
+            DeviceSettings.UseTransientConfiguration(nullHid);
+            var card=VisualDesign.AudioCardFor(null,Audio());
+            Check(card!=null,"AudioCardFor handles null HiddenDeviceIds cleanly");
+
+            // HideMainPanelVolume and VolumeCollapsed produce consistent non-negative heights
+            var collapsedPref=new AudioBindings {PanelLayout="bar",HideMainPanelVolume=false,VolumeCollapsed=true};
+            DeviceSettings.UseTransientConfiguration(collapsedPref);
+            Check(VisualDesign.CurrentSystemVolumeHeight==VisualDesign.SystemVolumeHeightFor(true),"CurrentSystemVolumeHeight matches collapsed height");
+            var hiddenVolPref=new AudioBindings {PanelLayout="bar",HideMainPanelVolume=true,VolumeCollapsed=false};
+            DeviceSettings.UseTransientConfiguration(hiddenVolPref);
+            Check(VisualDesign.CurrentSystemVolumeHeight==0&&VisualDesign.SystemVolumeRectFor(false,null).Height==0,"HideMainPanelVolume collapses system volume height to 0");
+
+            // SelectionIconRect stays clamped inside segment bounds for long labels, while keeping short labels centered
+            var seg=new RectangleF(10f,20f,97f,26f);
+            var shortIcon=VisualDesign.SelectionIconRect(seg,"扬声器");
+            Check(shortIcon.X>seg.X+4f&&shortIcon.Right<=seg.Right,"short selection icon stays centered inside segment");
+            var longIcon=VisualDesign.SelectionIconRect(seg,"VeryLongLocalizedAudioEndpointName");
+            var longLabel=VisualDesign.SelectionIconLabelRect(seg,"VeryLongLocalizedAudioEndpointName");
+            Check(longIcon.X>=seg.X+4f&&longLabel.X>=longIcon.Right&&longLabel.Width>=0f,"long selection label clamps icon inside segment left bound");
+
+            // Non-finite inputs to SelectionIconRect / SelectionIconLabelRect / VolumeKnobRect return empty cleanly
+            var nanRect=new RectangleF(Single.NaN,0f,50f,20f);
+            Check(VisualDesign.SelectionIconRect(nanRect,"A").IsEmpty,"SelectionIconRect rejects NaN rect");
+            Check(VisualDesign.SelectionIconLabelRect(nanRect,"A").IsEmpty,"SelectionIconLabelRect rejects NaN rect");
+            Check(VisualDesign.VolumeKnobRect(new RectangleF(0f,0f,Single.PositiveInfinity,4f),50).IsEmpty,"VolumeKnobRect rejects infinite track");
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
     [STAThread] static int Main(string[] args){
         bool render=args.Length>0&&args[0]=="--render";output=Path.GetFullPath(args[render?1:0]);Directory.CreateDirectory(output);var previous=DeviceSettings.Current;
-        try{VisualDesign.HighContrastOverride=false;if(render){RenderThemes();return 0;}Run("ThemeStyle compatibility",Configuration);Run("exact palette and WCAG contrast",Palettes);Run("choice save and stay",Choices);Run("noninteractive preference groups and paging",Groups);Run("group-aligned preferences and bounded fallback",PreferencePages);Run("toggle knob rendering and contrast",ToggleKnobs);Run("mini swatches, selection and label spacing",ThemeSwatches);Run("icon/detail aligned rendering",IconDetailRows);Run("unchanged single-line, icon-free and special rows",UnchangedRowContent);Run("geometry and hit targets",Geometry);Run("fresh low battery rendering",LowBattery);Run("high contrast system roles and rendered frames",HighContrast);Run("flat surfaces, swatches, sync sizing and title feedback",Surfaces);Run("round volume knob states",VolumeKnobs);Run("ThemeStyle repaint cache",RepaintCache);Run("TrayGlyph percent clamping across render styles",TrayGlyphPercentClamping);Run("ControlCenterForm DPI, search theme, supporter save and null guards",ControlCenterFormHardening);Console.WriteLine(checks+" checks, "+failures+" failed groups; injected readers and TEMP settings only");return failures==0?0:1;}
+        try{VisualDesign.HighContrastOverride=false;if(render){RenderThemes();return 0;}Run("ThemeStyle compatibility",Configuration);Run("exact palette and WCAG contrast",Palettes);Run("choice save and stay",Choices);Run("noninteractive preference groups and paging",Groups);Run("group-aligned preferences and bounded fallback",PreferencePages);Run("toggle knob rendering and contrast",ToggleKnobs);Run("mini swatches, selection and label spacing",ThemeSwatches);Run("icon/detail aligned rendering",IconDetailRows);Run("unchanged single-line, icon-free and special rows",UnchangedRowContent);Run("geometry and hit targets",Geometry);Run("fresh low battery rendering",LowBattery);Run("high contrast system roles and rendered frames",HighContrast);Run("flat surfaces, swatches, sync sizing and title feedback",Surfaces);Run("round volume knob states",VolumeKnobs);Run("ThemeStyle repaint cache",RepaintCache);Run("TrayGlyph percent clamping across render styles",TrayGlyphPercentClamping);Run("ControlCenterForm DPI, search theme, supporter save and null guards",ControlCenterFormHardening);Run("VisualDesign settings null guards and selection/knob bounds",VisualDesignHardening);Console.WriteLine(checks+" checks, "+failures+" failed groups; injected readers and TEMP settings only");return failures==0?0:1;}
         finally{VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}
     }
 }
