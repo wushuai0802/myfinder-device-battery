@@ -151,6 +151,113 @@ class BluetoothBleGattAndCfgmgrTests(unittest.TestCase):
         self.assertIn("BluetoothCacheMode]::Uncached", bt.PS_WINRT_COMMON)
         self.assertIn("BluetoothCacheMode]::Cached", bt.PS_WINRT_COMMON)
 
+    def test_watcher_stop_during_popen_terminates_and_closes_stdout(self):
+        class FakeStdout:
+            def __init__(self):
+                self.closed = False
+
+            def __iter__(self):
+                return iter(())
+
+            def close(self):
+                self.closed = True
+
+        class FakeProc:
+            def __init__(self):
+                self.stdout = FakeStdout()
+                self.returncode = None
+                self.terminated = 0
+                self.waits = []
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.terminated += 1
+                self.returncode = -15
+
+            def wait(self, timeout=None):
+                self.waits.append(timeout)
+                self.returncode = -15
+                return self.returncode
+
+        proc = FakeProc()
+        watcher = bt.BluetoothWatcher(bt.BluetoothProvider(), lambda _: None)
+
+        def fake_popen(*args, **kwargs):
+            watcher.stop()  # simulate concurrent stop() before _proc assignment
+            return proc
+
+        with patch.dict(os.environ, {"SystemRoot": r"C:\Windows"}, clear=True), \
+             patch("providers.bluetooth.subprocess.Popen", side_effect=fake_popen):
+            watcher._run()
+        self.assertEqual(proc.terminated, 1)
+        self.assertTrue(proc.stdout.closed)
+        self.assertEqual(proc.waits, [3.0])
+        self.assertIsNone(watcher._proc)
+
+    def test_watcher_close_proc_kills_hung_child_on_wait_timeout(self):
+        class StubbornProc:
+            def __init__(self):
+                self.stdout = unittest.mock.MagicMock()
+                self.killed = 0
+                self.waits = []
+
+            def poll(self):
+                return None
+
+            def terminate(self):
+                pass
+
+            def kill(self):
+                self.killed += 1
+
+            def wait(self, timeout=None):
+                self.waits.append(timeout)
+                if len(self.waits) == 1:
+                    raise subprocess.TimeoutExpired(cmd="ps", timeout=timeout)
+                return -9
+
+        proc = StubbornProc()
+        bt.BluetoothWatcher._close_proc(proc, force_terminate=True)
+        self.assertEqual(proc.killed, 1)
+        self.assertEqual(proc.waits, [3.0, 2.0])
+        proc.stdout.close.assert_called_once()
+
+    def test_watcher_uses_monotonic_clock_for_quick_failure_detection(self):
+        class ShortLivedProc:
+            def __init__(self):
+                self.stdout = [b'{"devs":[],"props":[],"aep":[]}\n']
+                self.returncode = 0
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=None):
+                return 0
+
+        mono_vals = iter([100.0, 100.0, 101.0, 200.0, 200.0, 200.0, 201.0, 300.0, 300.0, 300.0, 301.0, 400.0])
+        wall_vals = iter([5000.0, 1000.0, 5000.0, 1000.0, 5000.0, 1000.0])
+        spawned = [0]
+        watcher = bt.BluetoothWatcher(bt.BluetoothProvider(), lambda _: None)
+
+        def fake_popen(*args, **kwargs):
+            spawned[0] += 1
+            if spawned[0] > 3:
+                watcher.stop()
+                raise OSError("stop")
+            return ShortLivedProc()
+
+        with patch.dict(os.environ, {"SystemRoot": r"C:\Windows"}, clear=True), \
+             patch("providers.bluetooth.subprocess.Popen", side_effect=fake_popen), \
+             patch("providers.bluetooth.time.monotonic", side_effect=lambda: next(mono_vals, 500.0)), \
+             patch("providers.bluetooth.time.time", side_effect=lambda: next(wall_vals, 0.0)), \
+             patch.object(watcher._stop, "wait", side_effect=lambda s=None: watcher._stop.set() if spawned[0] >= 3 else False):
+            watcher._run()
+        # Because monotonic elapsed was 100s (>= 30s) on every exit, quick_failures stays 0 and watcher.failed stays False!
+        self.assertFalse(watcher.failed)
+        self.assertEqual(spawned[0], 3)
+
 
 if __name__ == "__main__":
     unittest.main()
