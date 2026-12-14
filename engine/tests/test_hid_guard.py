@@ -577,6 +577,62 @@ class GuardedHidDeviceTests(unittest.TestCase):
             with self.assertRaises(HG.HidWriteBlockedError):
                 scoped.write(frame)
 
+    def test_bytes_and_str_subclasses_cannot_bypass_validators_or_path_scope(self):
+        class SpoofedBytes(bytes):
+            def __getitem__(self, item):
+                # Pretend to be an allowlisted HECATE G5 Max battery query.
+                return b"\xd0\x35\xbb\x01\x00\x00"[item]
+
+            def startswith(self, prefix, *args):
+                return b"\xd0\x35\xbb\x01\x00\x00".startswith(prefix, *args)
+
+            def decode(self, *args, **kwargs):
+                return r"\\?\hid#allowed"
+
+        class SpoofedStr(str):
+            def lower(self):
+                return r"\\?\hid#allowed"
+
+        # 1. Payload bytes subclass with forbidden raw C buffer must be blocked on write() and send_feature_report().
+        raw_write = FakeRawHid()
+        pol_w = HG.policy_for("hecate_g5max", allowed_paths=(b"\\\\?\\hid#allowed",))
+        dev_w = HG.GuardedHidDevice(raw_write, pol_w)
+        dev_w.open_path(b"\\\\?\\hid#allowed")
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev_w.write(SpoofedBytes(b"\xed\x01\x00\x00\x00\x00"))
+        self.assertEqual(raw_write.writes, [])
+
+        # Valid bytes subclass must be copied to exact `bytes` before reaching inner device.
+        benign_sub = SpoofedBytes(b"\xd0\x35\xbb\x01\x00\x00")
+        self.assertEqual(dev_w.write(benign_sub), 6)
+        self.assertEqual(len(raw_write.writes), 1)
+        self.assertIs(type(raw_write.writes[0]), bytes)
+        self.assertEqual(raw_write.writes[0], b"\xd0\x35\xbb\x01\x00\x00")
+
+        # MCHOSE V2 factory reset hidden inside bytes subclass must be blocked on send_feature_report().
+        raw_feat = FakeRawHid()
+        pol_f = HG.policy_for("mchose", allowed_paths=(b"\\\\?\\hid#allowed",))
+        dev_f = HG.GuardedHidDevice(raw_feat, pol_f)
+        dev_f.open_path(b"\\\\?\\hid#allowed")
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev_f.send_feature_report(SpoofedBytes(bytes([0x11, 0x0B ^ 0xFF, 0x00])))
+        self.assertEqual(raw_feat.features, [])
+
+        # 2. Path bytes/str subclasses overriding decode()/lower() cannot bypass allowed_paths.
+        raw_path = FakeRawHid()
+        dev_p = HG.GuardedHidDevice(raw_path, pol_w)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev_p.open_path(SpoofedBytes(b"\\\\?\\hid#foreign"))
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev_p.open_path(SpoofedStr(r"\\?\hid#foreign"))
+        self.assertEqual(raw_path.opened_paths, [])
+
+        # Allowed bytes subclass path is snapshotted to exact `bytes` before forwarding.
+        dev_p.open_path(SpoofedBytes(b"\\\\?\\hid#allowed"))
+        self.assertEqual(len(raw_path.opened_paths), 1)
+        self.assertIs(type(raw_path.opened_paths[0]), bytes)
+        self.assertEqual(raw_path.opened_paths[0], b"\\\\?\\hid#allowed")
+
 
 if __name__ == "__main__":
     unittest.main()

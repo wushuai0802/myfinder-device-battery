@@ -183,11 +183,22 @@ _UNSCOPED_DENY_POLICY = WritePolicy(
 )
 
 
-def _normalize_path(path: object) -> str:
+def _snapshot_path(path: object) -> object:
+    if type(path) is bytes or type(path) is str:
+        return path
     if isinstance(path, bytes):
-        return path.decode("utf-8", "replace").lower()
+        return bytes(memoryview(path))
     if isinstance(path, str):
-        return path.lower()
+        return str.__str__(path)
+    return path
+
+
+def _normalize_path(path: object) -> str:
+    snap = _snapshot_path(path)
+    if type(snap) is bytes:
+        return snap.decode("utf-8", "replace").lower()
+    if type(snap) is str:
+        return snap.lower()
     return ""
 
 
@@ -204,10 +215,10 @@ def _resolve_allowed_paths(allowed_paths: AllowedPathsArg) -> Tuple[FrozenSet[st
 
 
 def _to_bytes(data: object) -> bytes:
-    if isinstance(data, bytes):
+    if type(data) is bytes:
         return data
-    if isinstance(data, bytearray):
-        return bytes(data)
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(memoryview(data))
     if isinstance(data, memoryview):
         return data.tobytes()
     if isinstance(data, (str, dict)):
@@ -755,11 +766,12 @@ class GuardedHidDevice:
         self._block("raw hid.device.open(vid, pid) forbidden; use open_path() on proven collection")
 
     def open_path(self, path):
+        exact_path = _snapshot_path(path)
         if not self._policy.allow_any_path:
-            norm = _normalize_path(path)
+            norm = _normalize_path(exact_path)
             if not norm or norm not in self._policy.allowed_paths:
                 self._block("open_path outside scoped physical receiver inventory")
-        return self._inner.open_path(path)
+        return self._inner.open_path(exact_path)
 
     def _consume_write_budget(self) -> None:
         limit = self._policy.max_writes_per_scope
