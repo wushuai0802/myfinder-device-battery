@@ -249,6 +249,16 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
     )
 
 
+def _monotonic_now() -> float:
+    fn = getattr(time, "monotonic", None)
+    return float(fn()) if callable(fn) else float(time.time())
+
+
+def _valid_path(info: dict) -> bool:
+    path = info.get("path")
+    return isinstance(path, (bytes, bytearray)) and bool(path)
+
+
 class GWolvesProvider(Provider):
     name = "gwolves"
 
@@ -277,13 +287,14 @@ class GWolvesProvider(Provider):
             self._diag.append(f"    open: {e}")
             return None, False
         try:
+            frame = [0x00] + request
             try:
-                n = dev.send_feature_report([0x00] + request)
+                n = dev.send_feature_report(frame)
             except (OSError, ValueError) as e:
                 self._diag.append(f"    send: {e}")
                 return None, False
-            if n is not None and n < 0:
-                self._diag.append("    send: refused (no 64-byte feature report here)")
+            if type(n) is not int or n < len(frame) - 1:
+                self._diag.append(f"    send: refused or short ({n})")
                 return None, False
             for _ in range(REPLY_TRIES):
                 time.sleep(0.05)
@@ -300,17 +311,21 @@ class GWolvesProvider(Provider):
         finally:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"    close: {e}")
 
     def _read_pid(self, pid: int, ifaces: List[dict]) -> Optional[Reading]:
         path = self._path.get(pid)
-        if path is None or all(d["path"] != path for d in ifaces):
+        if path is None or all(d.get("path") != path for d in ifaces):
             path = None
             for d in ifaces:
+                if not _valid_path(d):
+                    continue
                 n = feature_length(d["path"])
+                up = d.get("usage_page")
+                u = d.get("usage")
                 self._diag.append(f"  iface={d.get('interface_number')} usage="
-                                  f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x} "
+                                  f"{(up if type(up) is int else 0):04x}:{(u if type(u) is int else 0):04x} "
                                   f"feature length={n}")
                 if n == FEATURE_LENGTH:
                     path = d["path"]
@@ -334,7 +349,11 @@ class GWolvesProvider(Provider):
         groups: Dict[int, List[dict]] = {}
         models: Dict[int, Dict[int, List[dict]]] = {}      # model -> pid -> collections
         for d in infos:
-            pid = d["product_id"]
+            if not isinstance(d, dict) or not _valid_path(d):
+                continue
+            pid = d.get("product_id")
+            if type(pid) is not int:
+                continue
             if pid == RECEIVER or pid in WIRED:
                 groups.setdefault(pid, []).append(d)
             elif pid in MODELS:
@@ -358,13 +377,14 @@ class GWolvesProvider(Provider):
                     break                  # on the cable: the receiver has nothing to add
         name = self._name or DEFAULT_NAME
         key = "gwolves"
+        now = _monotonic_now()
         if readings:
             batt, chg = readings[0]                        # the cable's reading, if it answered
-            self._last = (batt, chg, time.time())
+            self._last = (batt, chg, now)
             return out + [DeviceStatus(key, name, batt, chg, True, "gwolves", kind="mouse")]
         # the receiver cannot tell a sleeping mouse from a switched-off one: keep the last
         # value greyed out for a while, as the WLmouse provider does
-        if self._last and time.time() - self._last[2] < ASLEEP_KEEP:
+        if self._last and 0.0 <= now - self._last[2] < ASLEEP_KEEP:
             return out + [DeviceStatus(key, name, self._last[0], self._last[1], False, "gwolves",
                                        kind="mouse")]
         return out
@@ -384,14 +404,15 @@ class GWolvesProvider(Provider):
                 path = self._path.get(pid)
                 winning_info = next((d for d in pids[pid] if d.get("path") == path), None)
                 break
+        now = _monotonic_now()
         if reading is not None:
-            self._model_last[model] = (reading[0], reading[1], time.time())
+            self._model_last[model] = (reading[0], reading[1], now)
             dpi, dpi_target = (_capture_dpi(winning_info)
                                if getattr(self, "_read_dpi_enabled", True) else (None, None))
             return DeviceStatus(key, name, reading[0], reading[1], True, "gwolves", kind="mouse",
                                 dpi=dpi, dpi_target=dpi_target)
         last = self._model_last.get(model)
-        if last and time.time() - last[2] < ASLEEP_KEEP:
+        if last and 0.0 <= now - last[2] < ASLEEP_KEEP:
             return DeviceStatus(key, name, last[0], last[1], False, "gwolves", kind="mouse")
         return None
 

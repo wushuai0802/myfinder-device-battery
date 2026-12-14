@@ -166,6 +166,63 @@ class PollTest(ProviderTest):
         self.assertEqual(self.poll(e, cols), [])
         self.assertEqual(cols[e[0]["path"]].opened, 0)
 
+    def test_short_or_failed_send_feature_report_aborts_without_reading(self):
+        entries = issue_82_entries()
+        cols = receiver(entries, 5)
+        reads = [0]
+
+        class ShortSendDev:
+            def open_path(self, path):
+                self.c = cols[path]
+
+            def send_feature_report(self, data):
+                self.c.sent.append(list(data))
+                return 0
+
+            def get_feature_report(self, report_id, n):
+                reads[0] += 1
+                return self.c.reply()
+
+            def close(self):
+                pass
+
+        G.hid.device = ShortSendDev
+        G.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
+        G.feature_length = lambda path: cols[path].feature_len
+        self.assertEqual(self.provider.poll(), [])
+        self.assertEqual(reads[0], 0)
+        self.assertTrue(any("short" in line for line in self.provider.diagnostics()))
+
+    def test_asleep_keep_uses_monotonic_and_guards_clock_rollback(self):
+        mono = [200.0]
+        G.time = types.SimpleNamespace(time=lambda: 0.0, monotonic=lambda: mono[0], sleep=lambda s: None)
+        entries = issue_82_entries()
+        cols = receiver(entries, 5, answer=(0, 81))
+        res = self.poll(entries, cols)
+        self.assertEqual([(r.level, r.online) for r in res], [(81, True)])
+        for c in cols.values():
+            c.answer = None
+        mono[0] = 210.0
+        res = self.poll(entries, cols)
+        self.assertEqual([(r.level, r.online) for r in res], [(81, False)])
+        # Backward jump drops stale cached reading
+        mono[0] = 100.0
+        self.assertEqual(self.poll(entries, cols), [])
+
+    def test_malformed_inventory_and_none_usage_fields_are_safe(self):
+        entries = issue_82_entries()
+        entries[5]["usage_page"] = None
+        entries[5]["usage"] = None
+        cols = receiver(entries, 5, answer=(0, 68))
+        bad = [
+            None,
+            {"product_id": "3854", "path": b"bad-pid"},
+            {"product_id": G.RECEIVER, "path": None},
+            {"product_id": G.RECEIVER, "path": b""},
+        ]
+        res = self.poll(bad + entries, cols)
+        self.assertEqual([(r.level, r.online) for r in res], [(68, True)])
+
 
 class TableTest(unittest.TestCase):
     def test_warg_is_known(self):
