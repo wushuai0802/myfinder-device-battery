@@ -142,6 +142,39 @@ class LeobogGm3A5UltraTests(unittest.TestCase):
             self.assertEqual(prov_unknown.poll(), [])
         self.assertEqual([w[2] for w in fake_unknown.sent], [GM3.CMD_IDENTITY])
 
+    def test_id_reply_mismatch_checks_command_byte_and_handles_non_int_and_malformed_inventory(self):
+        info = {
+            "vendor_id": 0x258A,
+            "product_id": 0x0138,
+            "interface_number": 1,
+            "usage_page": 0xFF02,
+            "usage": 0x0002,
+            "product_string": "Gaming MS ",
+            "physical_id": r"pnp:usb\vid_258a&pid_0138\7&diag",
+            "path": rb"\\?\hid#vid_258a&pid_0138&mi_01&col07#diag",
+            "feature_report_length": 520,
+            "feature_report_sizes": {"9": 520},
+        }
+        # Byte 0 = REPORT_ID (0x09), byte 1 = checksum (0x00), byte 2 = CMD_IDENTITY (0x05), wrong arg 0x99
+        mismatch = [GM3.REPORT_ID, 0x00, GM3.CMD_IDENTITY, 0x99, 0x01, 0x00, 0x06, 0x00] + [0] * 10
+        fake = _FakeFeatureDev([mismatch])
+        prov = GM3.LeobogGm3Provider()
+        with patch.object(GM3.hidlist, "enumerate", return_value=[None, "junk", 123, info]), \
+             patch.object(GM3.hid, "device", return_value=fake), \
+             patch.object(GM3.time, "sleep"):
+            self.assertEqual(prov.poll(), [])
+        self.assertTrue(any("rid_ok=1 cmd_ok=1" in line for line in prov.diagnostics()))
+
+        # Non-int elements inside id_raw must not raise TypeError
+        bad_types = [None, "x", None, 0]
+        fake_bad = _FakeFeatureDev([bad_types])
+        prov_bad = GM3.LeobogGm3Provider()
+        with patch.object(GM3.hidlist, "enumerate", return_value=[info]), \
+             patch.object(GM3.hid, "device", return_value=fake_bad), \
+             patch.object(GM3.time, "sleep"):
+            self.assertEqual(prov_bad.poll(), [])
+        self.assertTrue(any("rid_ok=0 cmd_ok=0" in line for line in prov_bad.diagnostics()))
+
 
 class FamiliesHeadset20261213Tests(unittest.TestCase):
     def test_xiberia_k05s_36f9_c001_matches_and_parses(self):
