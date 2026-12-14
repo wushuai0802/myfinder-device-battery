@@ -244,6 +244,115 @@ class KeychronUltraLink8KTests(unittest.TestCase):
         self.assertEqual(server.reader_diagnostics(prov2), ["FFC1:0001 vendor collection missing: nothing sent"])
         self.assertIn("keychron", diag_proj.FIXED_FIRST_DIAGNOSTIC_PROVIDERS)
 
+    def test_keychron_short_or_failed_writes_keep_retries_and_ignore_malformed_inventory(self):
+        ffc1_col = {
+            "vendor_id": 0x3434,
+            "product_id": 0xD028,
+            "interface_number": 4,
+            "usage_page": 0xFFC1,
+            "usage": 0x0001,
+            "output_report_length": 64,
+            "input_report_length": 64,
+            "output_report_sizes": {"179": 64},
+            "input_report_sizes": {"180": 64},
+            "path": b"\\\\?\\hid#vid_3434&pid_d028&mi_04#ffc1",
+        }
+        # 1) Output short/failed write: no read, but the 3 attempts are kept (as before #3012)
+        for bad_ret in (0, -1, 10, None):
+            writes = [0]
+            reads = [0]
+
+            class ShortOutDev:
+                def open_path(self, p):
+                    pass
+
+                def set_nonblocking(self, flag):
+                    pass
+
+                def write(self, data):
+                    writes[0] += 1
+                    return bad_ret
+
+                def read(self, n, timeout=0):
+                    if timeout:
+                        reads[0] += 1
+                    return []
+
+                def close(self):
+                    pass
+
+            prov = keychron.KeychronProvider()
+            with self.subTest(bad_ret=bad_ret), \
+                 patch.object(keychron.hidlist, "enumerate", return_value=[ffc1_col]), \
+                 patch.object(keychron.hid, "device", return_value=ShortOutDev()), \
+                 patch.object(keychron.time, "sleep"):
+                self.assertEqual(prov.poll(), [])
+            self.assertEqual(writes[0], keychron.ATTEMPTS)
+            self.assertEqual(reads[0], 0)
+
+        # 2) Write exception retries on the next attempt
+        writes_err = [0]
+
+        class ErrOutDev:
+            def open_path(self, p):
+                pass
+
+            def set_nonblocking(self, flag):
+                pass
+
+            def write(self, data):
+                writes_err[0] += 1
+                raise OSError("write failed")
+
+            def read(self, n, timeout=0):
+                return []
+
+            def close(self):
+                pass
+
+        prov_err = keychron.KeychronProvider()
+        with patch.object(keychron.hidlist, "enumerate", return_value=[ffc1_col]), \
+             patch.object(keychron.hid, "device", return_value=ErrOutDev()), \
+             patch.object(keychron.time, "sleep"):
+            self.assertEqual(prov_err.poll(), [])
+        self.assertEqual(writes_err[0], keychron.ATTEMPTS)
+
+        # 3) Feature short write is logged; the status report is still read each attempt
+        feat_col = {
+            "vendor_id": 0x3434,
+            "product_id": 0xD048,
+            "interface_number": 4,
+            "usage_page": None,
+            "usage": None,
+            "path": b"\\\\?\\hid#vid_3434&pid_d048&mi_04#feat",
+        }
+        feat_sends = [0]
+        feat_reads = [0]
+
+        class ShortFeatDev:
+            def open_path(self, p):
+                pass
+
+            def send_feature_report(self, data):
+                feat_sends[0] += 1
+                return 8
+
+            def read(self, n, timeout=0):
+                feat_reads[0] += 1
+                return []
+
+            def close(self):
+                pass
+
+        bad_entries = [None, {"product_id": "d048", "path": b"x"}, {"product_id": 0xD048, "path": b""}]
+        prov_feat = keychron.KeychronProvider()
+        with patch.object(keychron.hidlist, "enumerate", return_value=bad_entries + [feat_col]), \
+             patch.object(keychron.hid, "device", return_value=ShortFeatDev()), \
+             patch.object(keychron.time, "sleep"):
+            self.assertEqual(prov_feat.poll(), [])
+        self.assertEqual(feat_sends[0], keychron.ATTEMPTS)
+        self.assertEqual(feat_reads[0], keychron.ATTEMPTS)
+
 
 class LunafuryLuna33Tests(unittest.TestCase):
     def test_luna33_0033_and_0032_read_and_indexed(self):
