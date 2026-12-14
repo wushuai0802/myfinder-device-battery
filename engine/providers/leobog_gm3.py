@@ -172,7 +172,8 @@ class LeobogGm3Provider(Provider):
     def _pick(self, mine: List[dict]) -> Optional[dict]:
         candidates = [
             info for info in mine
-            if (info.get("usage_page"), info.get("usage")) == COLLECTION
+            if isinstance(info, dict)
+            and (info.get("usage_page"), info.get("usage")) == COLLECTION
             and info.get("interface_number") == INTERFACE
         ]
         if not candidates:
@@ -194,7 +195,8 @@ class LeobogGm3Provider(Provider):
 
     def _exchange(self, dev, command: int, argument: int, length: int):
         req = make_request(command, argument, length)
-        if dev.send_feature_report(req) != REPORT_LEN:
+        sent = dev.send_feature_report(req)
+        if type(sent) is not int or sent != REPORT_LEN:
             self._diag.append(f"258A:0138 cmd {command:02X} short/failed send; no retry")
             return None
         time.sleep(CMD_SETTLE_S)
@@ -217,8 +219,9 @@ class LeobogGm3Provider(Provider):
                     sig_hex = "".join(f"{b:02X}" for b in sig)
                     self._diag.append(f"258A:0138 unverified signature {sig_hex}")
                 elif isinstance(id_raw, (bytes, bytearray, list, tuple)) and len(id_raw) >= 4:
-                    rid_ok = int((int(id_raw[0]) & 0xFF) == REPORT_ID)
-                    cmd_ok = int((int(id_raw[1]) & 0xFF) == CMD_IDENTITY)
+                    b0, b2 = id_raw[0], id_raw[2]
+                    rid_ok = int(type(b0) is int and (b0 & 0xFF) == REPORT_ID)
+                    cmd_ok = int(type(b2) is int and (b2 & 0xFF) == CMD_IDENTITY)
                     self._diag.append(
                         f"258A:0138 id_reply mismatch len={len(id_raw)} rid_ok={rid_ok} cmd_ok={cmd_ok}"
                     )
@@ -260,7 +263,8 @@ class LeobogGm3Provider(Provider):
             return []
         matching = [
             info for info in infos
-            if info.get("vendor_id") == VID and info.get("product_id") in PIDS
+            if isinstance(info, dict)
+            and info.get("vendor_id") == VID and info.get("product_id") in PIDS
         ]
         if not matching:
             return []
