@@ -432,9 +432,13 @@ static class TrayInteractionTests {
         Check(parsed["k1"]=="Hello\nWorld\t"+pair+"\uD800\uDC00","ParseContent strips Bidi/controls/lone surrogates while preserving escapes and valid surrogate pairs");
         Check(parsed["k2"].Length==Localization.MaxEntryValueLength,"ParseContent caps entry value length");
 
-        // 2. Format rejects excessive alignment widths (OOM DoS) and falls back to BuiltinZh when fallbackZh is null
+        // 2. Format rejects excessive alignment widths (OOM DoS), Int32.MinValue overflow, and space-before-comma bypass
         Check(!Localization.HasSafeFormatWidths("{0,99999999}")&&Localization.HasSafeFormatWidths("{{0,99999999}} {0,-10}"),
             "HasSafeFormatWidths rejects huge widths while allowing escaped braces and modest widths");
+        Check(!Localization.HasSafeFormatWidths("{0,-2147483648}"),
+            "HasSafeFormatWidths rejects Int32.MinValue alignment width without OverflowException");
+        Check(!Localization.HasSafeFormatWidths("{0 ,2147483647}")&&!Localization.HasSafeFormatWidths("{0   ,   -99999999}")&&Localization.HasSafeFormatWidths("{0 , -10}")&&Localization.HasSafeFormatWidths("{{0 ,2147483647}}"),
+            "HasSafeFormatWidths blocks space-before-comma width bypass while preserving modest/escaped formats");
         string prevLang=Localization.CurrentLanguage;
         string tempRoot=Path.Combine(Path.GetTempPath(),"myfinder-loc-guards-"+Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
@@ -443,13 +447,23 @@ static class TrayInteractionTests {
             Directory.CreateDirectory(customDir);
             File.WriteAllText(Path.Combine(customDir,"xx-TEST.lang"),
                 "tray.view_update = Bad {0,99999999}\n"
-                +"tray.my_feedback_unread = Broken {99}\n",
+                +"tray.my_feedback_unread = Broken {99}\n"
+                +"app.title = MinInt {0,-2147483648}\n"
+                +"nav.devices = Spaced {0 ,2147483647}\n",
                 new System.Text.UTF8Encoding(false));
             Localization.SetLanguage("xx-TEST",customDir,customDir);
             Check(Localization.Format("tray.view_update",null,"1.4.4")=="查看新版本 1.4.4",
                 "Format rejects huge alignment width and falls back to BuiltinZh");
             Check(Localization.Format("tray.my_feedback_unread",null,3)=="我的反馈（3）",
                 "Format falls back to BuiltinZh on FormatException even when fallbackZh is null");
+            Check(Localization.Format("app.title","fallback {0}","x")=="MyFinder 控制中心",
+                "Format rejects Int32.MinValue width without OverflowException");
+            Check(Localization.Format("nav.devices","fallback {0}","x")=="设备",
+                "Format rejects space-before-comma huge width without OutOfMemoryException");
+
+            // 2b. SetLanguage ignores malformed directory paths safely
+            Localization.SetLanguage("en-US","bad|dir?path","also|bad?");
+            Check(Localization.CurrentLanguage=="en-US","SetLanguage ignores malformed override dirs safely");
 
             // 3. ExportCustomTemplate writes atomically and rejects UNC/reparse targets
             string exported=Localization.ExportCustomTemplate(customDir);
@@ -462,7 +476,7 @@ static class TrayInteractionTests {
             catch(IOException){uncRejected=true;}
             Check(uncRejected,"ExportCustomTemplate refuses UNC/reparse directory");
 
-            // 4. Ancestor NTFS directory junctions remain blocked for Localization paths and ParseFile
+            // 4. Ancestor NTFS directory junctions (both live and dangling) remain blocked for Localization paths and ParseFile
             string realLangDir=Path.Combine(tempRoot,"real-lang-target");
             string juncLangDir=Path.Combine(tempRoot,"junc-lang-dir");
             Directory.CreateDirectory(realLangDir);
@@ -477,9 +491,13 @@ static class TrayInteractionTests {
                     string linkedPack=Path.Combine(juncLangDir,"fr-FR.lang");
                     Check(Localization.HasReparsePointInPath(linkedPack),"HasReparsePointInPath blocks ancestor NTFS directory junction");
                     Check(Localization.ParseFile(linkedPack).Count==0,"ParseFile refuses .lang file beneath NTFS directory junction");
+                    // Remove target so junction becomes dangling; HasReparsePointInPath must still reject it
+                    Directory.Delete(realLangDir,true);
+                    Check(Localization.HasReparsePointInPath(juncLangDir)&&Localization.HasReparsePointInPath(linkedPack),
+                        "HasReparsePointInPath blocks dangling NTFS directory junction and descendant paths");
                 }
             } finally {
-                if(juncCreated&&Directory.Exists(juncLangDir)){
+                if(juncCreated){
                     try{Directory.Delete(juncLangDir,false);}
                     catch(IOException ex){SafeDiagnostic.Transition("tests","loc_junc_cleanup:"+ex.GetType().Name);}
                 }
