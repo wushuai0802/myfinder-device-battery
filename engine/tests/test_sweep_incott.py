@@ -368,6 +368,55 @@ class SweepIncottTests(unittest.TestCase):
         self.assertIn("incott", hid_guard.PASSIVE_READ_ONLY_PROVIDERS)
         self.assertIn((0x093A, 0x522C), known_ids.SHARED_UNINDEXED)
 
+    def test_casefold_grouping_bool_descriptors_inventory_and_reader_isolation(self):
+        # None enumerate / non-dict / unhashable / bool usage / NUL-path / mixed-case dup never open
+        provider = incott.IncottProvider()
+        try:
+            with mock.patch.object(incott.hidlist, "enumerate", return_value=None):
+                self.assertEqual(provider.poll(), [])
+
+            bad_inv = [
+                None,
+                "bad",
+                {"vendor_id": 0x093A, "product_id": [0x522C]},
+                _make_info(product="incott 8K wireless mouse", usage=True),
+                _make_info(product="incott 8K wireless mouse", path=b"bad\x00path"),
+                _make_info(product="incott 8K wireless mouse", path="   "),
+                _make_info(product="incott 8K wireless mouse", path=bytearray(b"unhashable")),
+                {**_make_info(product="incott 8K wireless mouse"), "physical_id": "COLLECTION:bad"},
+                # Mixed-case duplicate parent must collapse into one ambiguous group
+                {**_make_info(product="incott 8K wireless mouse", path=b"p1"), "physical_id": r"pnp:usb\vid_093a&pid_522c\u1"},
+                {**_make_info(product="incott 8K wireless mouse", path=b"p2"), "physical_id": r"PNP:USB\VID_093A&PID_522C\U1"},
+            ]
+            fake = _FakeHidDevice(reads=[_pad33("09 5F 10 04 00 0F 0F 10")])
+            backend = types.SimpleNamespace(device=lambda: fake)
+            with mock.patch.dict(sys.modules, {"hid": backend}), \
+                    mock.patch.object(incott, "hid", backend), \
+                    mock.patch.object(hid_guard, "_hid_mod", backend), \
+                    mock.patch.object(incott.hidlist, "enumerate", return_value=bad_inv):
+                self.assertEqual(provider.poll(), [])
+            self.assertEqual(fake.opened, [])
+
+            # Reader thread ignores bool/malformed frames without crashing and accepts next valid frame
+            fake_bad_then_good = _FakeHidDevice(reads=[[0x09, True, 0x10] + [0] * 30, _pad33("09 5F 10 04 00 0F 0F 10")])
+            backend_bg = types.SimpleNamespace(device=lambda: fake_bad_then_good)
+            good_info = _make_info(product="incott 8K wireless mouse")
+            with mock.patch.dict(sys.modules, {"hid": backend_bg}), \
+                    mock.patch.object(incott, "hid", backend_bg), \
+                    mock.patch.object(hid_guard, "_hid_mod", backend_bg), \
+                    mock.patch.object(incott.hidlist, "enumerate", return_value=[good_info]):
+                res = provider.poll()
+                if not res:
+                    for _ in range(15):
+                        threading.Event().wait(0.01)
+                        res = provider.poll()
+                        if res:
+                            break
+            self.assertEqual(len(res), 1)
+            self.assertEqual((res[0].level, res[0].charging), (95, False))
+        finally:
+            provider.close()
+
 
 if __name__ == "__main__":
     unittest.main()
