@@ -235,6 +235,100 @@ class PollTest(unittest.TestCase):
         self.assertIn("M HUB running; stepping aside", provider.diagnostics())
         self.assertIn("M HUB running; stepping aside", provider.reader_diagnostics())
 
+    def test_short_or_failed_writes_abort_a5_g7_and_v2_collection(self):
+        # 1) A5 initial short send must not read
+        fake_a5 = FakeMchose(answer_path=FF_F1)
+        fake_a5.send_feature_report = lambda data: 0
+        out, _ = self.poll(fake_a5, entries())
+        self.assertEqual(out, [])
+        self.assertEqual(fake_a5.reads, 0)
+
+        # 2) A5 resend short send at A5_RESEND_AT aborts remaining reads
+        calls = [0]
+        fake_resend = FakeMchose(answer_path=None)
+
+        def flaky_send(data):
+            calls[0] += 1
+            return len(data) if calls[0] == 1 else -1
+
+        fake_resend.send_feature_report = flaky_send
+        out, _ = self.poll(fake_resend, [entries()[2]])
+        self.assertEqual(out, [])
+        self.assertEqual(calls[0], 2)
+        self.assertEqual(fake_resend.reads, M.A5_RESEND_AT)
+
+        # 3) G7 short write must not poll reads
+        g7_entry = {"vendor_id": M.G7_VID, "product_id": M.G7_PID, "path": b"g7-p",
+                    "interface_number": 1, "usage_page": M.CONFIG_PAGE, "usage": 1,
+                    "product_string": "MCHOSE G7"}
+
+        class ShortG7Dev:
+            def __init__(self):
+                self.reads = 0
+
+            def open_path(self, path):
+                pass
+
+            def set_nonblocking(self, flag):
+                pass
+
+            def write(self, data):
+                return 4
+
+            def read(self, n):
+                self.reads += 1
+                return []
+
+            def close(self):
+                pass
+
+        dev_g7 = ShortG7Dev()
+        out, _ = self.poll(dev_g7, [g7_entry])
+        self.assertEqual(out, [])
+        self.assertEqual(dev_g7.reads, 0)
+
+        # 4) V2 collection short send must not call get_feature_report
+        v2_entry = {"vendor_id": 0x3837, "product_id": 0x100B, "path": b"v2-short",
+                    "interface_number": 2, "usage_page": 0xFF01, "usage": 1,
+                    "product_string": "MCHOSE A7 V2 Ultra+"}
+        fake_v2 = FakeMchose()
+        fake_v2.send_feature_report = lambda data: 5
+        out, _ = self.poll(fake_v2, [v2_entry])
+        self.assertEqual(out, [])
+        self.assertEqual(fake_v2.reads, 0)
+
+    def test_asleep_keep_guards_clock_rollback(self):
+        fake = FakeMchose(level=66, charging=False, answer_path=FF_F1)
+        M.hid.device = lambda: fake
+        M.hidlist = types.SimpleNamespace(
+            enumerate=lambda vid=0: entries() if vid == M.A5_VID else [])
+        prov = M.MchoseProvider(running=lambda names: False)
+        out = prov.poll()
+        self.assertEqual([(s.level, s.online) for s in out], [(66, True)])
+        fake.answer_path = None
+        self.now[0] = 1010.0
+        out = prov.poll()
+        self.assertEqual([(s.level, s.online) for s in out], [(66, False)])
+        # Simulated clock rollback (now < last timestamp) drops stale cache
+        self.now[0] = 900.0
+        self.assertEqual(prov.poll(), [])
+
+    def test_malformed_inventory_entries_are_ignored(self):
+        bad = [
+            None,
+            {"vendor_id": "2023", "product_id": 0xF013, "path": b"bad-vid"},
+            {"vendor_id": 0x2023, "product_id": None, "path": b"bad-pid"},
+            {"vendor_id": 0x2023, "product_id": 0xF013, "usage_page": 0xFFFF, "usage": 1, "path": None},
+            {"vendor_id": 0x2023, "product_id": 0xF013, "usage_page": 0xFFFF, "usage": 1, "path": b""},
+        ]
+        fake = FakeMchose(level=72, charging=False, answer_path=FF_F1)
+        M.hid.device = lambda: fake
+        M.hidlist = types.SimpleNamespace(
+            enumerate=lambda vid=0: (bad + entries()) if vid == M.A5_VID else [])
+        prov = M.MchoseProvider(running=lambda names: False)
+        out = prov.poll()
+        self.assertEqual([(s.level, s.online) for s in out], [(72, True)])
+
 
 if __name__ == "__main__":
     unittest.main()
