@@ -206,6 +206,7 @@ static class WirelessTests {
             bool exited=false;for(int i=0;i<30&&!exited;i++){try{using(var process=Process.GetProcessById(pid))exited=process.HasExited;}catch(ArgumentException){exited=true;}if(!exited)Thread.Sleep(20);}
             Check(exited,"closing the widget worker leaves no background process");
             ShutdownChecks(fake);
+            GenericBatteryPumpAndStartLifecycleChecks(fake);
             WirelessStatusAndDiagnosticsSync();
             DeviceMergeHelperGuards();
             WirelessLayoutGuards();
@@ -390,5 +391,78 @@ static class WirelessTests {
                 Check(nativeCard!=null&&nativeCard.Battery.Percent==88&&otherCard!=null&&otherCard.Battery.Percent==40,"WiredTwin folded into native:mouse is excluded from FindGenericWiredTwins and not double-folded");
             }
         }finally{DeviceSettings.UseTransientConfiguration(saved);}
+    }
+    sealed class BlockingStream:Stream {
+        readonly ManualResetEventSlim gate=new ManualResetEventSlim(false);
+        public void Release(){gate.Set();}
+        public override bool CanRead{get{return true;}}
+        public override bool CanSeek{get{return false;}}
+        public override bool CanWrite{get{return false;}}
+        public override long Length{get{throw new NotSupportedException();}}
+        public override long Position{get{throw new NotSupportedException();}set{throw new NotSupportedException();}}
+        public override void Flush(){}
+        public override int Read(byte[] buffer,int offset,int count){gate.Wait(3000);return 0;}
+        public override long Seek(long offset,SeekOrigin origin){throw new NotSupportedException();}
+        public override void SetLength(long value){throw new NotSupportedException();}
+        public override void Write(byte[] buffer,int offset,int count){throw new NotSupportedException();}
+        protected override void Dispose(bool disposing){if(disposing){gate.Set();gate.Dispose();}base.Dispose(disposing);}
+    }
+    static void GenericBatteryPumpAndStartLifecycleChecks(string fakeWorkerRoot) {
+        var pumpType=typeof(GenericBatteryWorker).GetNestedType("ProcessStdoutPump",BindingFlags.NonPublic);
+        var tryTake=pumpType.GetMethod("TryTake",BindingFlags.Instance|BindingFlags.NonPublic);
+        var queueField=pumpType.GetField("queue",BindingFlags.Instance|BindingFlags.NonPublic);
+        var stopField=pumpType.GetField("stop",BindingFlags.Instance|BindingFlags.NonPublic);
+        var ownersField=pumpType.GetField("owners",BindingFlags.Instance|BindingFlags.NonPublic);
+
+        // 1. Disposing ProcessStdoutPump yields an EOF frame from TryTake instead of false/timeout,
+        //    and ref-counted ReleaseOwner disposes queue & CancellationTokenSource even when Join(200) times out.
+        using(var blocking=new BlockingStream())
+        using(var reader=new StreamReader(blocking)) {
+            var pump=(IDisposable)Activator.CreateInstance(pumpType,BindingFlags.Instance|BindingFlags.NonPublic,null,new object[]{reader},null);
+            pump.Dispose();
+            pump.Dispose(); // idempotent
+            var args=new object[]{2000,CancellationToken.None,null};
+            bool got=(bool)tryTake.Invoke(pump,args);
+            object frame=args[2];
+            bool isEof=frame!=null&&(bool)frame.GetType().GetField("Eof",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(frame);
+            Check(got&&isEof,"ProcessStdoutPump.TryTake classifies completed/disposed pump as EOF rather than timeout");
+            blocking.Release();
+            var deadline=Stopwatch.StartNew();
+            while((int)ownersField.GetValue(pump)!=0&&deadline.ElapsedMilliseconds<2000)Thread.Sleep(15);
+            Check((int)ownersField.GetValue(pump)==0,"ProcessStdoutPump ref-count reaches 0 after delayed reader thread exits");
+            bool queueDisposed=false;
+            try{var unused=((IDisposable)queueField.GetValue(pump));var takeMethod=unused.GetType().GetMethod("Take",Type.EmptyTypes);takeMethod.Invoke(unused,null);}
+            catch(TargetInvocationException tie){queueDisposed=tie.InnerException is ObjectDisposedException||tie.InnerException is InvalidOperationException;}
+            Check(queueDisposed,"ProcessStdoutPump disposes BlockingCollection even after Join(200) timeout");
+            bool ctsDisposed=false;
+            try{var _=((CancellationTokenSource)stopField.GetValue(pump)).Token;}
+            catch(ObjectDisposedException){ctsDisposed=true;}
+            Check(ctsDisposed,"ProcessStdoutPump disposes CancellationTokenSource even after Join(200) timeout");
+        }
+
+        // 2. BeginShutdown does not deadlock on lock(lifecycle) while Start() waits on SendFamilyMemoryCore.
+        var familyStore=new FamilyMemoryStore((string)null);
+        const string memKey="xiberia|unit-0123456789abcdef01234567";
+        familyStore.RecordDisable("{\""+memKey+"\":{\"working\":\"bat\",\"rounds\":1,\"retired\":[],\"disabled\":true,\"silentPolls\":0}}",memKey,"Mouse A");
+        using(var worker=new GenericBatteryWorker(fakeWorkerRoot,false,8000)) {
+            worker.UseFamilyMemory(familyStore);
+            var pollDone=new ManualResetEventSlim(false);
+            WirelessSnapshot snap=null;
+            var workerThread=new Thread((ThreadStart)delegate{
+                snap=worker.Poll(true);
+                pollDone.Set();
+            });
+            workerThread.Start();
+            // Wait briefly for child process spawn inside Start() before issuing BeginShutdown()
+            var spawnWait=Stopwatch.StartNew();
+            var procField=typeof(GenericBatteryWorker).GetField("process",BindingFlags.Instance|BindingFlags.NonPublic);
+            while(procField.GetValue(worker)==null&&spawnWait.ElapsedMilliseconds<2000)Thread.Sleep(15);
+            var shutdownClock=Stopwatch.StartNew();
+            worker.BeginShutdown();
+            shutdownClock.Stop();
+            Check(shutdownClock.ElapsedMilliseconds<3000,"BeginShutdown completes promptly instead of blocking on Start() IPC lock ("+shutdownClock.ElapsedMilliseconds+"ms)");
+            Check(pollDone.Wait(4000)&&snap!=null&&!String.IsNullOrEmpty(snap.Error),"in-flight Start()/Poll() aborts cleanly when BeginShutdown stops the child");
+            Check(procField.GetValue(worker)==null,"aborted Start() leaves no orphaned child process");
+        }
     }
 }
