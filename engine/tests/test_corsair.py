@@ -525,6 +525,61 @@ class VirtuosoFamilyTests(unittest.TestCase):
         self.assertEqual([(s.key, s.name, s.level) for s in out],
                          [("corsair:virtuoso-xt", "Corsair Virtuoso RGB Wireless XT", 55)])
 
+    def test_short_write_none_bool_aborts_and_malformed_inventory_guarded(self):
+        # 1. Legacy _write and Bragi _write_bragi reject None, bool True, and short writes
+        for bad_return in (None, True, 0, 8, -1):
+            class _ShortDev(FakeDongle):
+                def write(self, data, ret=bad_return):
+                    self.writes.append(bytes(data))
+                    return ret
+
+            d_leg = _ShortDev()
+            out_leg = self.poll([entry(0x2A08, b"leg", 4, 0xFF42, 0x0001)], {b"leg": d_leg})
+            self.assertEqual(out_leg, [])
+            # Tried 65B + 64B bare for CMD_FIRMWARE only; must NOT continue to CMD_HEARTBEAT or CMD_BATTERY
+            self.assertEqual(len(d_leg.writes), 2)
+            self.assertEqual(d_leg.reads, 0)
+
+            d_bragi = _ShortDev()
+            out_bragi = self.poll([entry(0x1B7F, b"br", 1, 0xFF42, 0x0001)], {b"br": d_bragi})
+            self.assertEqual(out_bragi, [])
+            self.assertEqual(len(d_bragi.writes), 2)
+            # Only 4 drain reads, zero ask reads after failed write
+            self.assertEqual(d_bragi.reads, 4)
+
+        # 2. Failed _bragi_session aborts _query_bragi before issuing battery writes
+        class _FailSession(FakeDongle):
+            def write(self, data):
+                self.writes.append(bytes(data))
+                return 0
+
+        fs = _FailSession()
+        out_se = self.poll([entry(0x0A40, b"se", 3, 0xFF42, 0x0001)], {b"se": fs})
+        self.assertEqual(out_se, [])
+        self.assertEqual(len(fs.writes), 1)
+
+        # 3. Malformed inventory (None, non-dict, None usage_page/usage, NUL path, interface 0 sorting, bool usage)
+        prov = C.CorsairProvider()
+        bad_inv = [
+            None,
+            "junk",
+            {"product_id": ["unhashable"], "path": b"p0"},
+            {"product_id": 0x1B7F, "path": b"bad\x00path", "usage_page": 0xFF42, "usage": 1},
+            {"product_id": 0x1B7F, "path": b"ok", "interface_number": 0, "usage_page": None, "usage": None},
+            {"product_id": 0x1B7F, "path": b"iface2", "interface_number": 2, "usage_page": None, "usage": True},
+        ]
+        # interface 0 must sort BEFORE interface 2 (old `or 99` demoted interface 0 to 99)
+        picked = prov._pick_bragi([bad_inv[5], bad_inv[4]])
+        self.assertEqual(picked[0]["path"], b"ok")
+        out_mal = self.poll(bad_inv, {b"ok": FakeDongle(bragi_reply(700)), b"iface2": FakeDongle(bragi_reply(100))})
+        self.assertEqual(len(out_mal), 1)
+        self.assertEqual(out_mal[0].level, 70)
+
+        # 4. HidWriteBlockedError from open_device is isolated cleanly
+        with mock.patch.object(C.hidlist, "enumerate", return_value=[entry(0x1B7F, b"blk", 1, 0xFF42, 0x0001)]), \
+             mock.patch.object(C.hid_guard, "open_device", side_effect=C.HidWriteBlockedError("blocked")):
+            self.assertEqual(C.CorsairProvider().poll(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
