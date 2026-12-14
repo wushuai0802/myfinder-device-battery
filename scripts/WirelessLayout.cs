@@ -205,7 +205,7 @@ namespace AtkBatteryTray {
                 if(device==null||String.IsNullOrEmpty(device.Id))continue;
                 if(folded!=null&&device.Id==folded)continue;
                 if(foldedWiredIds.Contains(device.Id))continue;
-                string alias;string name=pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(device.Id,out alias)?alias:device.Name;
+                string alias;string name=pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(device.Id,out alias)&&!String.IsNullOrWhiteSpace(alias)?alias:(!String.IsNullOrWhiteSpace(device.Name)?device.Name:"无线设备");
                 var view=owner.ViewWirelessDevice(device,now);
                 WirelessDevice wiredPartner;
                 if(genericTwins.TryGetValue(device.Id,out wiredPartner)&&wiredPartner!=null){
@@ -221,7 +221,7 @@ namespace AtkBatteryTray {
                 string sub=!String.IsNullOrEmpty(eta)?baseSub+" · "+eta:(view.WiredCharging&&view.Fresh?baseSub:null);
                 layout.All.Add(new WirelessCard {Id=device.Id,Name=name,Kind=device.Kind,Device=device,Buds=device.Buds,Battery=view,Subtitle=sub});
             }
-            if(VisualDesign.ShouldShowHeadset(owner.Headset))layout.All.Add(new WirelessCard {Id="native:headset",Name=pref.HeadsetAlias,Kind="headset",Battery=UiState.Headset(owner.Headset,now),NativeHeadset=true});
+            if(VisualDesign.ShouldShowHeadset(owner.Headset))layout.All.Add(new WirelessCard {Id="native:headset",Name=!String.IsNullOrWhiteSpace(pref.HeadsetAlias)?pref.HeadsetAlias:"HyperX Cloud Alpha",Kind="headset",Battery=UiState.Headset(owner.Headset,now),NativeHeadset=true});
             else {
                 var audio=UiState.AudioCard(owner.Audio,pref,owner.Headset,wirelessDevices);
                 if(audio!=null)layout.All.Add(new WirelessCard {Id="native:audio",Name=audio.Title??"耳机",Kind=audio.Kind??"headset",Subtitle=audio.Subtitle,AudioOnly=true});
@@ -229,10 +229,24 @@ namespace AtkBatteryTray {
             ApplyManualMerges(layout.All, pref);
             var hiddenIds=pref.HiddenDeviceIds??new List<string>();
             var hidden=new HashSet<string>(hiddenIds,StringComparer.Ordinal);
-            if(includeHidden)foreach(string id in hiddenIds)if(!String.IsNullOrEmpty(id)&&!layout.All.Exists(delegate(WirelessCard card){return card.Id==id;})) {
+            var suppressedHidden=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var card in layout.All)if(card!=null&&!String.IsNullOrEmpty(card.MergedPartnerId))suppressedHidden.Add(card.MergedPartnerId);
+            if(pref.ManualMergedPairs!=null)foreach(var pair in pref.ManualMergedPairs){
+                if(pair==null||String.IsNullOrEmpty(pair.PrimaryId)||String.IsNullOrEmpty(pair.SecondaryId)||String.Equals(pair.PrimaryId,pair.SecondaryId,StringComparison.Ordinal))continue;
+                if(hidden.Contains(pair.PrimaryId)&&hidden.Contains(pair.SecondaryId))suppressedHidden.Add(pair.SecondaryId);
+            }
+            if(includeHidden)foreach(string id in hiddenIds)if(!String.IsNullOrEmpty(id)&&!suppressedHidden.Contains(id)&&!layout.All.Exists(delegate(WirelessCard card){return card.Id==id;})) {
                 bool isAudio=id=="native:audio";
-                string alias;string name=id=="native:mouse"?pref.MouseAlias:id=="native:headset"?pref.HeadsetAlias:isAudio?"耳机":pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(id,out alias)?alias:"已隐藏设备";
-                layout.All.Add(new WirelessCard {Id=id,Name=name,Kind=isAudio?"headset":"device",AudioOnly=isAudio,Battery=isAudio?null:new BatteryView {Name=name},Subtitle=isAudio?"音频设备未连接":"设备未连接"});
+                string alias;string name=id=="native:mouse"?(!String.IsNullOrWhiteSpace(pref.MouseAlias)?pref.MouseAlias:"ATK A9 Air+"):id=="native:headset"?(!String.IsNullOrWhiteSpace(pref.HeadsetAlias)?pref.HeadsetAlias:"HyperX Cloud Alpha"):isAudio?"耳机":(pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(id,out alias)&&!String.IsNullOrWhiteSpace(alias)?alias:"已隐藏设备");
+                var offlineCard=new WirelessCard {Id=id,Name=name,Kind=isAudio?"headset":"device",AudioOnly=isAudio,Battery=isAudio?null:new BatteryView {Name=name},Subtitle=isAudio?"音频设备未连接":"设备未连接"};
+                if(pref.ManualMergedPairs!=null)foreach(var pair in pref.ManualMergedPairs){
+                    if(pair!=null&&String.Equals(pair.PrimaryId,id,StringComparison.Ordinal)&&!String.IsNullOrEmpty(pair.SecondaryId)&&!String.Equals(pair.PrimaryId,pair.SecondaryId,StringComparison.Ordinal)){
+                        offlineCard.MergedPartnerId=pair.SecondaryId;
+                        offlineCard.MergedPartnerName=String.IsNullOrWhiteSpace(pair.SecondaryName)?pair.SecondaryId:pair.SecondaryName;
+                        break;
+                    }
+                }
+                layout.All.Add(offlineCard);
             }
             var discovered=new List<WirelessCard>(layout.All);layout.All.Clear();var added=new HashSet<string>(StringComparer.Ordinal);
             Action<WirelessCard> add=delegate(WirelessCard card){if(card==null||!added.Add(card.Id))return;card.Hidden=hidden.Contains(card.Id);if(includeHidden||!card.Hidden)layout.All.Add(card);};
@@ -456,12 +470,18 @@ namespace AtkBatteryTray {
         internal static int DpiStageCount(WirelessDevice device){return EffectiveDpiStages(device).Length;}
         internal static string DpiLabel(WirelessDevice device){return HasCustomDpiStages(device)?"自定义DPI":(device!=null&&device.Dpi!=null&&device.Dpi.StageSource=="quick"?"快捷DPI":"DPI");}
         internal static bool DpiFresh(WirelessDevice device) {
-            return device!=null&&device.Dpi!=null&&device.Dpi.Supported&&device.Dpi.Current.HasValue&&WirelessDpi.ValidValue(device.Dpi.Current.Value)&&String.IsNullOrEmpty(device.Dpi.Error)&&(!device.Dpi.CanSet||WirelessDpi.ValidToken(device.Dpi.TargetToken))&&device.Online&&device.ConnectionState=="connected"&&UiState.Recent(device.Dpi.CheckedTime,DateTime.UtcNow,90);
+            return DpiFreshAt(device,DateTime.UtcNow);
+        }
+        internal static bool DpiFreshAt(WirelessDevice device,DateTime now) {
+            return device!=null&&device.Dpi!=null&&device.Dpi.Supported&&device.Dpi.Current.HasValue&&WirelessDpi.ValidValue(device.Dpi.Current.Value)&&String.IsNullOrEmpty(device.Dpi.Error)&&(!device.Dpi.CanSet||WirelessDpi.ValidToken(device.Dpi.TargetToken))&&device.Online&&device.ConnectionState=="connected"&&UiState.Recent(device.Dpi.CheckedTime,now,90);
         }
         internal static string DpiSubtitle(WirelessDevice device,int? pending,string failure) {
+            return DpiSubtitleAt(device,pending,failure,DateTime.UtcNow);
+        }
+        internal static string DpiSubtitleAt(WirelessDevice device,int? pending,string failure,DateTime now) {
             string label=DpiLabel(device);if(pending.HasValue)return label+" · 等待 "+pending.Value;
             if(!String.IsNullOrEmpty(failure))return label+" · 状态待确认";
-            if(device!=null&&device.Dpi!=null&&device.Dpi.Current.HasValue)return label+" · "+(DpiFresh(device)?"":"上次 ")+device.Dpi.Current.Value;
+            if(device!=null&&device.Dpi!=null&&device.Dpi.Current.HasValue)return label+" · "+(DpiFreshAt(device,now)?"":"上次 ")+device.Dpi.Current.Value;
             return label+" · 未读取";
         }
         internal static RectangleF DpiRect(WirelessCard card,int stage) {if(card==null)return RectangleF.Empty;if(VisualDesign.GridLayout&&!card.DpiTrack.IsEmpty)return VisualDesign.SelectionSegmentRect(card.DpiTrack,stage,GridLayout.DpiCount(card));var rect=VisualDesign.StageRect(stage,DpiStageCount(card.Device));rect.Y+=card.Top;return rect;}

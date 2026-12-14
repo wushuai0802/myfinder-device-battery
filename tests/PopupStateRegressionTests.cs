@@ -528,12 +528,83 @@ static class PopupStateRegressionTests {
             DeviceSettings.UseTransientConfiguration(prev);
         }
     }
+    static void WirelessLayoutHiddenMergeAliasAndClockGuards() {
+        var prev=DeviceSettings.Current.Clone();
+        try {
+            using(var fixture=new Fixture()) {
+                var owner=fixture.Owner;
+                owner.NativeMousePresent=false;
+                owner.GenericReady=true;
+
+                // 1. Blank/whitespace aliases must fall back to device/default names rather than emitting blank card titles
+                var pref=DeviceSettings.Current.Clone();
+                pref.HiddenDeviceIds=new List<string>{"native:mouse","native:headset","dev-hidden-blank"};
+                DeviceSettings.UseTransientConfiguration(pref);
+                var livePref=DeviceSettings.Current;
+                livePref.MouseAlias="   ";
+                livePref.HeadsetAlias="";
+                livePref.DeviceAliases["dev-blank"]="  \t ";
+                livePref.DeviceAliases["dev-hidden-blank"]="   ";
+                var blankDev=Device("dev-blank","Real Mouse",80);
+                owner.WirelessDevices=new[]{blankDev};
+                var layoutBlank=WirelessLayout.Build(owner,0,600,true);
+                var cBlank=layoutBlank.All.Find(delegate(WirelessCard c){return c.Id=="dev-blank";});
+                var cHidMouse=layoutBlank.All.Find(delegate(WirelessCard c){return c.Id=="native:mouse";});
+                var cHidHeadset=layoutBlank.All.Find(delegate(WirelessCard c){return c.Id=="native:headset";});
+                var cHidDev=layoutBlank.All.Find(delegate(WirelessCard c){return c.Id=="dev-hidden-blank";});
+                Check(cBlank!=null&&cBlank.Name=="Real Mouse","whitespace device alias falls back to device name");
+                Check(cHidMouse!=null&&cHidMouse.Name=="ATK A9 Air+","whitespace MouseAlias falls back to default mouse name");
+                Check(cHidHeadset!=null&&cHidHeadset.Name=="HyperX Cloud Alpha","empty HeadsetAlias falls back to default headset name");
+                Check(cHidDev!=null&&cHidDev.Name=="已隐藏设备","whitespace hidden device alias falls back to hidden label");
+
+                // 2. Manual merge + includeHidden must NOT emit duplicate offline card for merged SecondaryId
+                var prefMerge=DeviceSettings.Current.Clone();
+                prefMerge.ManualMergedPairs=new List<DeviceMergePair>{
+                    new DeviceMergePair {PrimaryId="pair-24g",PrimaryName="Mouse 2.4G",SecondaryId="pair-bt",SecondaryName="Mouse BT"}
+                };
+                prefMerge.HiddenDeviceIds=new List<string>{"pair-bt"};
+                DeviceSettings.UseTransientConfiguration(prefMerge);
+                owner.WirelessDevices=new[]{Device("pair-24g","Mouse 2.4G",70),Device("pair-bt","Mouse BT",68)};
+                var layoutMergedActive=WirelessLayout.Build(owner,0,600,true);
+                Check(layoutMergedActive.All.FindAll(delegate(WirelessCard c){return c.Id=="pair-24g"||c.Id=="pair-bt";}).Count==1,"includeHidden does not duplicate merged SecondaryId when both connections are present");
+
+                // Secondary online only (projected under PrimaryId) + SecondaryId in HiddenDeviceIds
+                owner.WirelessDevices=new[]{Device("pair-bt","Mouse BT",68)};
+                var layoutMergedProjected=WirelessLayout.Build(owner,0,600,true);
+                Check(layoutMergedProjected.All.FindAll(delegate(WirelessCard c){return c.Id=="pair-24g"||c.Id=="pair-bt";}).Count==1,"includeHidden does not duplicate merged SecondaryId when projected onto PrimaryId");
+
+                // Both offline and both hidden -> emit only PrimaryId with MergedPartnerId populated
+                prefMerge.HiddenDeviceIds=new List<string>{"pair-24g","pair-bt"};
+                DeviceSettings.UseTransientConfiguration(prefMerge);
+                owner.WirelessDevices=new WirelessDevice[0];
+                var layoutBothHidden=WirelessLayout.Build(owner,0,600,true);
+                var offlinePri=layoutBothHidden.All.Find(delegate(WirelessCard c){return c.Id=="pair-24g";});
+                var offlineSec=layoutBothHidden.All.Find(delegate(WirelessCard c){return c.Id=="pair-bt";});
+                Check(offlinePri!=null&&offlineSec==null&&offlinePri.MergedPartnerId=="pair-bt","when both merged endpoints are offline and hidden, only PrimaryId is synthesized");
+
+                // 3. Explicit clock DpiFreshAt / DpiSubtitleAt work deterministically without wall-clock drift and preserve single-overload GetMethod reflection for DpiFresh/DpiSubtitle
+                var baseTime=new DateTime(2026,12,14,6,0,0,DateTimeKind.Utc);
+                var dpiDev=Device("dpi-clk","DPI Mouse",90);
+                dpiDev.Online=true;dpiDev.ConnectionState="connected";
+                dpiDev.Dpi=new WirelessDpi {Supported=true,Current=1600,CanSet=false,Stages=new[]{800,1600},CheckedAtUtc=baseTime.ToString("o")};
+                Check(WirelessLayout.DpiFreshAt(dpiDev,baseTime.AddSeconds(30)),"DpiFreshAt returns true within 90s of explicit clock");
+                Check(!WirelessLayout.DpiFreshAt(dpiDev,baseTime.AddSeconds(95)),"DpiFreshAt returns false after 90s on explicit clock");
+                Check(WirelessLayout.DpiSubtitleAt(dpiDev,null,null,baseTime.AddSeconds(30))=="DPI · 1600","DpiSubtitleAt omits stale prefix when fresh");
+                Check(WirelessLayout.DpiSubtitleAt(dpiDev,null,null,baseTime.AddSeconds(95))=="DPI · 上次 1600","DpiSubtitleAt includes stale prefix when expired");
+                var singleFresh=typeof(WirelessLayout).GetMethod("DpiFresh",BindingFlags.Static|BindingFlags.NonPublic);
+                var singleSub=typeof(WirelessLayout).GetMethod("DpiSubtitle",BindingFlags.Static|BindingFlags.NonPublic);
+                Check(singleFresh!=null&&singleSub!=null,"DpiFresh and DpiSubtitle remain unambiguous for GetMethod reflection");
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
     [STAThread] static int Main() {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.Static|BindingFlags.NonPublic);object previous=cached.GetValue(null);
         try {
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
-            CaptureCancellation();PinRendering();TraySelectionAndTooltips();InputModeAndTooltips();DeviceSettingsAndOrganization();DeviceAudioNavigation();MainSystemVolume();VolumeSurfaceFeedback();UiStateHardeningGuards();PopupPagesGridHitInlineMuteAndNullGuards();
+            CaptureCancellation();PinRendering();TraySelectionAndTooltips();InputModeAndTooltips();DeviceSettingsAndOrganization();DeviceAudioNavigation();MainSystemVolume();VolumeSurfaceFeedback();UiStateHardeningGuards();PopupPagesGridHitInlineMuteAndNullGuards();WirelessLayoutHiddenMergeAliasAndClockGuards();
             Console.WriteLine("PASS "+checks+" popup/tray state regression checks; hidden owned windows, transient settings and fake hardware only");
             return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
