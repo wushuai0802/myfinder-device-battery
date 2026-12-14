@@ -164,6 +164,8 @@ def modes_for(product_id):
 
 
 def _listed(info):
+    if not isinstance(info, dict):
+        return False
     return (info.get("vendor_id"), info.get("product_id")) in PIDS
 
 
@@ -174,6 +176,8 @@ def matches_collection(info):
 
 
 def _report_size(info, direction):
+    if not isinstance(info, dict):
+        return None
     maximum = info.get(direction + "_report_length")
     sizes = info.get(direction + "_report_sizes")
     if (type(maximum) is not int or not isinstance(sizes, dict) or not sizes
@@ -264,6 +268,8 @@ def _xinput_any_connected() -> bool:
 
 
 def _is_xinput_hid_entry(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
     if (info.get("usage_page"), info.get("usage")) != (0x0001, 0x0005):
         return False
     path = info.get("path")
@@ -275,6 +281,8 @@ def _is_xinput_hid_entry(info: dict) -> bool:
 
 
 def _device_identity_key(info: dict):
+    if not isinstance(info, dict):
+        return ("invalid",)
     physical = info.get("physical_id")
     if isinstance(physical, str) and physical:
         return ("phys", physical.casefold())
