@@ -168,17 +168,17 @@ class _FakeMouseHid:
         return len(frame)
 
     def read(self, length, timeout_ms=0):
-        assert length == 64
+        assert length == 65
         assert timeout_ms >= 1
         if not self._written:
-            return self._stale.pop(0) if self._stale else b""
+            return self._stale.pop(0)[:length] if self._stale else b""
         queue = self._replies_by_index.get(self._last_index, [])
         if queue:
             item = queue.pop(0)
             if isinstance(item, Exception):
                 raise item
             self.now += 0.01
-            return item
+            return item[:length]
         self.now += timeout_ms / 1000.0
         return b""
 
@@ -268,6 +268,10 @@ class SweepNew054CTests(unittest.TestCase):
             ("mixed_output_report_ids", _mouse_a_inventory(0x0FAF, proof="mixed_out_ids")),
             ("missing_path", _mouse_a_inventory(0x0FAE, proof="missing_path")),
             ("nul_path", _mouse_a_inventory(0x0FAF, proof="nul_path")),
+            ("bool_usage_true", _mouse_a_inventory(0x0FAE, vendor_collection=(0xFF00, True))),
+            ("unhashable_product_id", [dict(_mouse_a_inventory(0x0FAE)[-1], product_id=[0x0FAE])]),
+            ("float_vendor_id", [dict(_mouse_a_inventory(0x0FAE)[-1], vendor_id=float(0x054C))]),
+            ("none_inventory", None),
         ]
         for label, bad_inv in bad_cases:
             with self.subTest(label=label):
@@ -397,6 +401,22 @@ class SweepNew054CTests(unittest.TestCase):
             dual_statuses = SIM.SonyInzoneMouseProvider().poll()
         self.assertEqual(len(dual_statuses), 2)
         self.assertEqual([(s.online, s.level, s.charging) for s in dual_statuses], [(True, 70, True), (False, None, False)])
+
+        # 6. Full 65-byte Report 0x00 prefixed replies must not be truncated by dev.read().
+        fake_dongle_65 = _FakeMouseHid(
+            stale_frames=[_reply_65(0x04, 0)],
+            replies_by_index={
+                0x03: [_reply_65(0x03, 0xCC)],
+                0x04: [_reply_65(0x04, 3)],  # 100%
+                0x09: [_reply_65(0x09, 1)],  # charging=True
+            },
+        )
+        _, fake_open_65 = _guard_open_factory({dongle_path: fake_dongle_65})
+        with patch.object(SIM.hidlist, "enumerate", return_value=dongle_inv), \
+             patch.object(SIM, "time", SimpleNamespace(monotonic=lambda: fake_dongle_65.now)), \
+             patch.object(SIM.hid_guard, "open_device", side_effect=fake_open_65):
+            [st_65] = SIM.SonyInzoneMouseProvider().poll()
+        self.assertEqual((st_65.online, st_65.level, st_65.charging, st_65.charging_known), (True, 100, True, True))
 
     def test_rejects_bad_frames_echoes_and_io_errors(self):
         bad_battery_frames = [
