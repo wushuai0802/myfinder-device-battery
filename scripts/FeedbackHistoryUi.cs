@@ -13,11 +13,11 @@ namespace AtkBatteryTray {
         const string EmptyText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里。";
         readonly RecordList records;readonly TextBox comments=new TextBox();readonly Label status,emptyRecords,warning;readonly ThemedSection listCard;
         readonly ToolTip recordTip=new ToolTip();
-        readonly ThemedButton refresh,web,supplement,delete;CancellationTokenSource pending;bool busy,loading;
+        readonly ThemedButton refresh,web,supplement,delete;readonly object pendingGate=new object();CancellationTokenSource pending;bool busy,loading;
         readonly object reloadGate=new object();bool watching,reloadRequested,reloadQueued;int reloadGeneration;
         internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null):base(dark){
             if(service==null||service.Store==null)throw new ArgumentNullException("service");
-            replies=service;report=snapshot;open=openLink??delegate(string url){Process.Start(new ProcessStartInfo(url) {UseShellExecute=true});};
+            replies=service;report=snapshot;open=openLink??OpenSafeExternalUrl;
             confirm=confirmation??delegate(string question){return ThemedMessage.Show(this,"删除本地记录",question,MessageBoxButtons.YesNo,MessageBoxDefaultButton.Button2)==DialogResult.Yes;};
             Text="我的反馈";ClientSize=new Size(600,580);ShowInTaskbar=false;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -48,7 +48,21 @@ namespace AtkBatteryTray {
             FormClosing+=delegate{CancelPending();};FormClosed+=delegate{StopWatching();};
             lock(reloadGate)watching=true;
             replies.Store.Changed+=StoreChanged;
-            try{Reload(selected);}catch{StopWatching();throw;}
+            try{Reload(selected);}catch{StopWatching();Dispose();throw;}
+        }
+        internal static bool IsSafeExternalUrl(string url,out Uri parsed){
+            parsed=null;
+            if(String.IsNullOrWhiteSpace(url))return false;
+            Uri uri;
+            if(!Uri.TryCreate(url,UriKind.Absolute,out uri))return false;
+            if(uri.Scheme!=Uri.UriSchemeHttp&&uri.Scheme!=Uri.UriSchemeHttps)return false;
+            parsed=uri;
+            return true;
+        }
+        static void OpenSafeExternalUrl(string url){
+            Uri uri;
+            if(!IsSafeExternalUrl(url,out uri))return;
+            using(var process=Process.Start(new ProcessStartInfo(uri.AbsoluteUri) {UseShellExecute=true})){}
         }
         void StoreChanged(object sender,EventArgs e){
             lock(reloadGate){if(!watching)return;reloadRequested=true;}
@@ -179,10 +193,13 @@ namespace AtkBatteryTray {
         FeedbackRecord Selected {get{var entry=records.SelectedItem as Entry;return entry==null?null:replies.Store.Find(entry.Record.Number);}}
         internal void Reload(long selected=0){
             var current=Selected;if(selected==0&&current!=null)selected=current.Number;
-            loading=true;records.ClearHover();records.BeginUpdate();records.Items.Clear();
-            var saved=replies.Store.Snapshot().Records;saved.Sort(delegate(FeedbackRecord a,FeedbackRecord b){return b.CreatedAt.CompareTo(a.CreatedAt);});
-            int index=-1;foreach(var record in saved)if(record.Number>0){if(record.Number==selected)index=records.Items.Count;records.Items.Add(new Entry {Record=record});}
-            records.SelectedIndex=index>=0?index:records.Items.Count>0?0:-1;records.EndUpdate();loading=false;
+            loading=true;records.ClearHover();records.BeginUpdate();
+            try{
+                records.Items.Clear();
+                var saved=replies.Store.Snapshot().Records;saved.Sort(delegate(FeedbackRecord a,FeedbackRecord b){return b.CreatedAt.CompareTo(a.CreatedAt);});
+                int index=-1;foreach(var record in saved)if(record.Number>0){if(record.Number==selected)index=records.Items.Count;records.Items.Add(new Entry {Record=record});}
+                records.SelectedIndex=index>=0?index:records.Items.Count>0?0:-1;
+            }finally{records.EndUpdate();loading=false;}
             emptyRecords.Visible=records.Items.Count==0;if(emptyRecords.Visible)emptyRecords.BringToFront();SizeRecords();SelectRecord();
         }
         void SelectRecord(){
@@ -206,24 +223,46 @@ namespace AtkBatteryTray {
             catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_ui","poll_invoke:"+ex.GetType().Name);}
         }
         void RefreshReplies(){
-            if(busy)return;busy=true;Buttons();status.Text="正在检查回复…";var cancellation=new CancellationTokenSource();pending=cancellation;var token=cancellation.Token;
-            ThreadPool.QueueUserWorkItem(delegate{
-                try{
-                    var result=replies.Poll(false,null,token);
-                    if(!token.IsCancellationRequested){
-                        string msg=result!=null?result.Message:"检查回复失败，请稍后重试。";
-                        PostUi(delegate{if(token.IsCancellationRequested)return;if(pending==cancellation)pending=null;busy=false;status.Text=msg;Reload();});
+            if(busy)return;busy=true;Buttons();status.Text="正在检查回复…";
+            CancellationTokenSource cancellation=null;bool queued=false;
+            try{
+                cancellation=new CancellationTokenSource();
+                lock(pendingGate)pending=cancellation;
+                var token=cancellation.Token;
+                ThreadPool.QueueUserWorkItem(delegate{
+                    try{
+                        var result=replies.Poll(false,null,token);
+                        if(!token.IsCancellationRequested){
+                            string msg=result!=null?result.Message:"检查回复失败，请稍后重试。";
+                            PostUi(delegate{busy=false;if(!token.IsCancellationRequested){status.Text=msg;Reload();}else Buttons();});
+                        }else{
+                            PostUi(delegate{busy=false;Buttons();});
+                        }
+                    }catch(OperationCanceledException){
+                        SafeDiagnostic.Transition("feedback_ui","poll_canceled");
+                        PostUi(delegate{busy=false;Buttons();});
+                    }catch(Exception ex){
+                        SafeDiagnostic.Transition("feedback_ui","poll_failed:"+ex.GetType().Name);
+                        PostUi(delegate{busy=false;if(!token.IsCancellationRequested)status.Text="检查回复失败，请稍后重试。";Buttons();});
+                    }finally{
+                        lock(pendingGate){if(pending==cancellation)pending=null;}
+                        cancellation.Dispose();
                     }
-                }catch(OperationCanceledException){
-                    SafeDiagnostic.Transition("feedback_ui","poll_canceled");
-                    PostUi(delegate{if(pending==cancellation)pending=null;busy=false;Buttons();});
-                }catch(Exception ex){
-                    SafeDiagnostic.Transition("feedback_ui","poll_failed:"+ex.GetType().Name);
-                    PostUi(delegate{if(token.IsCancellationRequested)return;if(pending==cancellation)pending=null;busy=false;status.Text="检查回复失败，请稍后重试。";Buttons();});
-                }finally{cancellation.Dispose();}
-            });
+                });
+                queued=true;
+            }finally{
+                if(!queued){
+                    if(cancellation!=null){lock(pendingGate){if(pending==cancellation)pending=null;}cancellation.Dispose();}
+                    busy=false;
+                    if(!IsDisposed&&!Disposing)Buttons();
+                }
+            }
         }
-        void CancelPending(){if(pending!=null)try{pending.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_ui","cancel_disposed");}}
+        void CancelPending(){
+            CancellationTokenSource current;
+            lock(pendingGate)current=pending;
+            if(current!=null)try{current.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_ui","cancel_disposed");}
+        }
         protected override void Dispose(bool disposing){if(disposing){StopWatching();CancelPending();}base.Dispose(disposing);if(disposing)recordTip.Dispose();}
     }
     internal sealed class FeedbackSupplementDialog:ThemedDialog {
@@ -231,6 +270,7 @@ namespace AtkBatteryTray {
         readonly Func<int,IList<string>,string> adaptationCollector;
         readonly TextBox description=new TextBox();readonly CheckBox diagnostics,adaptationEvidence;readonly LinkLabel preview,previewAdaptation;readonly Label remaining,status;readonly ThemedButton submit;
         readonly FeedbackImageStrip imageStrip;
+        readonly object pendingGate=new object();
         CancellationTokenSource pending;bool busy,success,adaptationCollected;
         string cachedAdaptationJson;
         internal FeedbackSupplementDialog(FeedbackReplies service,long issue,FeedbackReport snapshot,bool dark,Func<int,IList<string>,string> collectAdaptationEvidence=null):base(dark){
@@ -357,6 +397,15 @@ namespace AtkBatteryTray {
             try{BeginInvoke((MethodInvoker)delegate{if(!IsDisposed&&!Disposing)action();});}
             catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_ui","supplement_invoke:"+ex.GetType().Name);}
         }
+        internal static void DisposeAttachments(IList<FeedbackImageAttachment> attachments){
+            if(attachments==null)return;
+            for(int i=0;i<attachments.Count;i++){
+                var item=attachments[i];
+                if(item==null)continue;
+                try{item.Dispose();}
+                catch(Exception ex){SafeDiagnostic.Transition("feedback_ui","supplement_image_dispose:"+ex.GetType().Name);}
+            }
+        }
         void Submit(){
             if(success){Close();return;}if(busy||!submit.Enabled)return;
             string text=description.Text;
@@ -365,10 +414,16 @@ namespace AtkBatteryTray {
             bool needsCollectAdapt=includeAdapt&&!adaptationCollected;
             string reportText=report!=null?report.FullText:null;
             IList<string> unadapted=report!=null?report.UnadaptedVidPids:null;
-            var attachedImages=imageStrip.CloneAttachments();
-            busy=true;ValidateInput();status.Text=attachedImages.Count>0?"正在上传图片并提交…":"正在提交…";
-            var cancellation=new CancellationTokenSource();pending=cancellation;var token=cancellation.Token;
-            ThreadPool.QueueUserWorkItem(delegate{
+            IList<FeedbackImageAttachment> attachedImages=null;
+            CancellationTokenSource cancellation=null;bool queued=false;
+            try{
+                attachedImages=imageStrip.CloneAttachments();
+                busy=true;ValidateInput();status.Text=attachedImages.Count>0?"正在上传图片并提交…":"正在提交…";
+                cancellation=new CancellationTokenSource();
+                lock(pendingGate)pending=cancellation;
+                var token=cancellation.Token;
+                var imagesForWorker=attachedImages;
+                ThreadPool.QueueUserWorkItem(delegate{
                 try{
                     string adaptJson=preCollectedAdapt;
                     if(needsCollectAdapt){
@@ -377,25 +432,41 @@ namespace AtkBatteryTray {
                         adaptJson=budget>=AdaptationEvidence.MinEmbeddedChars?AdaptationEvidence.BoundCompactJson(raw,budget):null;
                     }
                     string diagnosticText=AdaptationEvidence.CombineDiagnostics(reportText,includeBase,adaptJson,includeAdapt);
-                    var result=replies.Supplement(number,text,diagnosticText,token,attachedImages);
+                    var result=replies.Supplement(number,text,diagnosticText,token,imagesForWorker);
                     if(!token.IsCancellationRequested){
                         bool succeeded=result!=null&&result.Kind==SupplementKind.Success;
                         string msg=result!=null?result.Message:"提交失败，请稍后重试。";
-                        PostUi(delegate{if(token.IsCancellationRequested)return;if(needsCollectAdapt){cachedAdaptationJson=adaptJson;adaptationCollected=true;}if(pending==cancellation)pending=null;busy=false;success=succeeded;status.Text=msg;ValidateInput();});
+                        PostUi(delegate{busy=false;if(!token.IsCancellationRequested){if(needsCollectAdapt){cachedAdaptationJson=adaptJson;adaptationCollected=true;}success=succeeded;status.Text=msg;}ValidateInput();});
+                    }else{
+                        PostUi(delegate{busy=false;ValidateInput();});
                     }
                 }catch(OperationCanceledException){
                     SafeDiagnostic.Transition("feedback_ui","supplement_canceled");
-                    PostUi(delegate{if(pending==cancellation)pending=null;busy=false;ValidateInput();});
+                    PostUi(delegate{busy=false;ValidateInput();});
                 }catch(Exception ex){
                     SafeDiagnostic.Transition("feedback_ui","supplement_failed:"+ex.GetType().Name);
-                    PostUi(delegate{if(token.IsCancellationRequested)return;if(pending==cancellation)pending=null;busy=false;status.Text="提交失败，请稍后重试。";ValidateInput();});
+                    PostUi(delegate{busy=false;if(!token.IsCancellationRequested)status.Text="提交失败，请稍后重试。";ValidateInput();});
                 }finally{
-                    for(int i=0;i<attachedImages.Count;i++)attachedImages[i].Dispose();
+                    DisposeAttachments(imagesForWorker);
+                    lock(pendingGate){if(pending==cancellation)pending=null;}
                     cancellation.Dispose();
                 }
             });
+            queued=true;
+            }finally{
+                if(!queued){
+                    DisposeAttachments(attachedImages);
+                    if(cancellation!=null){lock(pendingGate){if(pending==cancellation)pending=null;}cancellation.Dispose();}
+                    busy=false;
+                    if(!IsDisposed&&!Disposing)ValidateInput();
+                }
+            }
         }
-        void CancelPending(){if(pending!=null)try{pending.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_ui","supplement_cancel_disposed");}}
+        void CancelPending(){
+            CancellationTokenSource current;
+            lock(pendingGate)current=pending;
+            if(current!=null)try{current.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_ui","supplement_cancel_disposed");}
+        }
         protected override void Dispose(bool disposing){if(disposing)CancelPending();base.Dispose(disposing);}
     }
     internal sealed class FeedbackReplyController:IDisposable {
@@ -408,16 +479,52 @@ namespace AtkBatteryTray {
             replies=service;dispatch=control;notify=balloon;replies.BalloonReady+=OnBalloon;
             timer=new System.Threading.Timer(delegate{Check();},null,60000,60000);
         }
-        void OnBalloon(FeedbackBalloon balloon){if(disposed||dispatch.IsDisposed||!dispatch.IsHandleCreated)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{lock(gate){if(!disposed)notify(balloon);}});}catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_ui","balloon_invoke:"+ex.GetType().Name);}}
-        void Check(){
-            CancellationTokenSource cancel;lock(gate){if(disposed||pending!=null||!DeviceSettings.Current.CheckFeedbackReplies||DeviceSettings.UsingDefaults)return;cancel=new CancellationTokenSource();pending=cancel;}
-            try{replies.Poll(true,null,cancel.Token);}
-            catch(OperationCanceledException){SafeDiagnostic.Transition("feedback_ui","bg_poll_canceled");}
-            catch(Exception ex){SafeDiagnostic.Transition("feedback_ui","bg_poll_failed:"+ex.GetType().Name);}
-            finally{lock(gate){if(pending==cancel)pending=null;}cancel.Dispose();}
+        void OnBalloon(FeedbackBalloon balloon){
+            if(balloon==null)return;
+            lock(gate){if(disposed)return;}
+            if(dispatch.IsDisposed||!dispatch.IsHandleCreated)return;
+            try{dispatch.BeginInvoke((MethodInvoker)delegate{
+                bool active;lock(gate)active=!disposed;
+                if(active)notify(balloon);
+            });}catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_ui","balloon_invoke:"+ex.GetType().Name);}
         }
-        internal void ConfigurationChanged(){lock(gate){if((!DeviceSettings.Current.CheckFeedbackReplies||DeviceSettings.UsingDefaults)&&pending!=null)pending.Cancel();}}
-        public void Dispose(){lock(gate){disposed=true;timer.Dispose();replies.BalloonReady-=OnBalloon;if(pending!=null)pending.Cancel();}}
+        void Check(){
+            CancellationTokenSource cancel=null;
+            try{
+                lock(gate){
+                    var settings=DeviceSettings.Current;
+                    if(disposed||pending!=null||settings==null||!settings.CheckFeedbackReplies||DeviceSettings.UsingDefaults)return;
+                    cancel=new CancellationTokenSource();pending=cancel;
+                }
+                replies.Poll(true,null,cancel.Token);
+            }catch(OperationCanceledException){SafeDiagnostic.Transition("feedback_ui","bg_poll_canceled");}
+            catch(Exception ex){SafeDiagnostic.Transition("feedback_ui","bg_poll_failed:"+ex.GetType().Name);}
+            finally{
+                if(cancel!=null){
+                    lock(gate){if(pending==cancel)pending=null;}
+                    cancel.Dispose();
+                }
+            }
+        }
+        internal void ConfigurationChanged(){
+            CancellationTokenSource toCancel=null;
+            lock(gate){
+                var settings=DeviceSettings.Current;
+                if((settings==null||!settings.CheckFeedbackReplies||DeviceSettings.UsingDefaults)&&pending!=null)toCancel=pending;
+            }
+            if(toCancel!=null)try{toCancel.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_ui","bg_cancel_disposed");}
+        }
+        public void Dispose(){
+            CancellationTokenSource toCancel=null;
+            lock(gate){
+                if(disposed)return;
+                disposed=true;
+                toCancel=pending;
+            }
+            timer.Dispose();
+            replies.BalloonReady-=OnBalloon;
+            if(toCancel!=null)try{toCancel.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_ui","bg_dispose_cancel_disposed");}
+        }
     }
     internal enum TrayBalloonKind {LowBattery,Update,Feedback}
     internal sealed class TrayBalloonRoute {
