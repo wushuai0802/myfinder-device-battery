@@ -46,6 +46,11 @@ SHORT_RETRY = 30.0
 _VID_RE = re.compile(r"vid[_&]([0-9a-f]{4,8})")
 
 
+def _monotonic_now() -> float:
+    fn = getattr(time, "monotonic", None)
+    return float(fn()) if callable(fn) else float(time.time())
+
+
 def _path_vids(path: str) -> FrozenSet[int]:
     return frozenset(int(m.group(1)[-4:], 16) for m in _VID_RE.finditer(path))
 
@@ -84,6 +89,8 @@ def interface_paths() -> Optional[FrozenSet[str]]:
 def windows_interface_paths(guid_bytes: bytes) -> Optional[FrozenSet[str]]:
     """List present paths for a Windows interface class without opening them."""
     if _cfgmgr is None:
+        return None
+    if not isinstance(guid_bytes, (bytes, bytearray)) or len(guid_bytes) != ctypes.sizeof(_GUID):
         return None
     guid = _GUID.from_buffer_copy(guid_bytes)
     for _ in range(4):                       # the list can grow between the two calls
@@ -126,30 +133,42 @@ def enumerate(vid: int = 0) -> List[dict]:  # noqa: A001  (mirrors hid.enumerate
         return []
     paths = interface_paths()
     if paths is None:                        # no cfgmgr32: nothing to compare against
-        _stats["hidapi"] += 1
-        return hid.enumerate(vid)
+        with _lock:
+            _stats["hidapi"] += 1
+        raw = hid.enumerate(vid)
+        return list(raw) if raw else []
     with _lock:
         if vid and not vendor_present(paths, vid):
             _cache[vid] = (paths, [])
+            _short_at.pop(vid, None)
             _stats["skipped"] += 1
             return []
+        expected_count = len(paths_for(paths, vid))
         hit = _cache.get(vid)
         if hit is not None and hit[0] == paths:
             # A short result means hidapi could not open one of the vendor's collections and
             # left it out. Serving that from the cache would hide the collection for the life
             # of the process, so ask again - rate limited, because a permanently unopenable
             # collection would otherwise cost a full enumeration on every single call.
-            short = len(hit[1]) < len(paths_for(paths, vid))
-            if not short or time.time() - _short_at.get(vid, 0.0) < SHORT_RETRY:
+            short = len(hit[1]) < expected_count
+            now = _monotonic_now()
+            last_short = _short_at.get(vid)
+            if not short or (last_short is not None and 0.0 <= now - last_short < SHORT_RETRY):
                 _stats["cached"] += 1
                 return list(hit[1])
-            _short_at[vid] = time.time()
+            _short_at[vid] = now
             _stats["short"] += 1
-        result = hid.enumerate(vid)
+        else:
+            _short_at.pop(vid, None)
+        raw = hid.enumerate(vid)
+        result = list(raw) if raw else []
         _stats["hidapi"] += 1
         _cache[vid] = (paths, result)
+        if len(result) >= expected_count:
+            _short_at.pop(vid, None)
         return list(result)
 
 
 def stats() -> Dict[str, int]:
-    return dict(_stats)
+    with _lock:
+        return dict(_stats)

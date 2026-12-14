@@ -75,6 +75,43 @@ class HidlistTest(unittest.TestCase):
     def test_the_short_retry_is_well_clear_of_the_poll_interval(self):
         self.assertGreaterEqual(self._saved[2], 10.0)
 
+    def test_short_retry_uses_monotonic_works_on_low_uptime_and_clears_on_replug(self):
+        saved_time = hidlist.time
+        try:
+            mono = [5.0]  # < SHORT_RETRY (simulates freshly booted system)
+            hidlist.time = types.SimpleNamespace(time=lambda: 0.0, monotonic=lambda: mono[0])
+            self.script = [ALL[:9], ALL[:9], ALL[:9], ALL[:9], ALL]
+            self.assertEqual(len(hidlist.enumerate(VID)), 9)
+            # First short retry must run even when monotonic uptime < SHORT_RETRY
+            self.assertEqual(len(hidlist.enumerate(VID)), 9)
+            self.assertEqual(self.enumerations, 2)
+            # Within SHORT_RETRY window, served from cache
+            mono[0] = 20.0
+            self.assertEqual(len(hidlist.enumerate(VID)), 9)
+            self.assertEqual(self.enumerations, 2)
+            # Simulate backward jump (now < last_short) -> must not stall indefinitely
+            mono[0] = 1.0
+            self.assertEqual(len(hidlist.enumerate(VID)), 9)
+            self.assertEqual(self.enumerations, 3)
+            # Disconnect + replug clears stale _short_at so fresh short read retries immediately
+            hidlist.interface_paths = lambda: frozenset()
+            self.assertEqual(hidlist.enumerate(VID), [])
+            self.assertNotIn(VID, hidlist._short_at)
+            hidlist.interface_paths = lambda: PATHS
+            self.assertEqual(len(hidlist.enumerate(VID)), 9)
+            self.assertEqual(len(hidlist.enumerate(VID)), 10)
+            self.assertEqual(self.enumerations, 5)
+            self.assertNotIn(VID, hidlist._short_at)
+        finally:
+            hidlist.time = saved_time
+
+    def test_none_enumerate_result_and_invalid_guid_are_safe(self):
+        hidlist.hid = types.SimpleNamespace(enumerate=lambda vid=0: None)
+        self.assertEqual(hidlist.enumerate(VID), [])
+        hidlist.interface_paths = lambda: None
+        self.assertEqual(hidlist.enumerate(VID), [])
+        self.assertIsNone(hidlist.windows_interface_paths(b"short"))
+
 
 if __name__ == "__main__":
     unittest.main()
