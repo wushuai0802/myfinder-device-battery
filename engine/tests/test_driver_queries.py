@@ -595,3 +595,48 @@ class DriverQueryTests(unittest.TestCase):
         for replies in (case_frames()[::-1], case_frames()[:1] * 2, case_frames(b'{"UPDATE-BAT-CHA":true}'),
                         case_frames(b'{"UPDATE-BAT-CHA":108}'), case_frames(b'{"battery":30}')):
             self.assertEqual(poll([sample((0x0E8D, 0x0101))], [b""]*3+replies)[1], [])
+
+    def test_per_vid_enumeration_error_malformed_entries_and_bool_length_guards(self):
+        # 1) Boolean False must not masquerade as integer 0 in report-length checks
+        self.assertFalse(q.matches_collection(dict(sample((0x3837, 0x3016)), output_report_length=False)))
+        self.assertFalse(q.reports_proven(dict(sample((0x36EB, 0x1074)), feature_report_length=False)))
+        self.assertFalse(q.reports_proven(dict(sample((0x342D, 0xE554)), feature_report_length=False)))
+        self.assertEqual(q.identity(None), (None, None))
+        self.assertFalse(q.matches_collection("not-a-dict"))
+
+        # 2) OSError on one VID and malformed entries do not abort other vendors
+        good_key = (0x395A, 0x000A)
+        good_info = sample(good_key)
+        good_reply = SAMPLES["v12"][1][-1]
+
+        def flaky_enum(vid=0):
+            if vid == 0x046A:
+                raise OSError("usb busy")
+            if vid == 0x395A:
+                return [None, "bad", good_info]
+            return []
+
+        prov = q.DriverQueriesProvider()
+        fake = Fake([good_reply])
+        with patch.object(q.hidlist, "enumerate", side_effect=flaky_enum), \
+             patch.object(hid, "device", return_value=fake):
+            cards = prov.poll()
+        self.assertEqual(len(cards), 1)
+        self.assertTrue(any("046a" in line for line in prov.diagnostics()))
+
+        # 3) None reply returns clean no-response diagnostic, and dev.close() error preserves valid reading
+        fake_none = Fake([None])
+        prov_none = q.DriverQueriesProvider()
+        with patch.object(q.hidlist, "enumerate", side_effect=lambda vid=0: [good_info] if vid == 0x395A else []), \
+             patch.object(hid, "device", return_value=fake_none):
+            self.assertEqual(prov_none.poll(), [])
+        self.assertIn("No valid battery response", prov_none.diagnostics())
+
+        fake_close_err = Fake([good_reply])
+        fake_close_err.close = lambda: (_ for _ in ()).throw(OSError("close failed"))
+        prov_close = q.DriverQueriesProvider()
+        with patch.object(q.hidlist, "enumerate", side_effect=lambda vid=0: [good_info] if vid == 0x395A else []), \
+             patch.object(hid, "device", return_value=fake_close_err):
+            cards_close = prov_close.poll()
+        self.assertEqual(len(cards_close), 1)
+        self.assertIn("Device close failed", prov_close.diagnostics())
