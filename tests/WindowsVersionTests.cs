@@ -147,8 +147,110 @@ static class WindowsVersionTests {
             if(System.IO.Directory.Exists(stageParent))System.IO.Directory.Delete(stageParent,true);
         }
     }
+    static void DiagnosticsHardeningGuards(){
+        // 1. SafeDiagnostic.Clean strips C0/0x7F/C1/Bidi/lone surrogates while preserving valid pairs and path/MAC redaction
+        string cleaned=SafeDiagnostic.Clean(@"C:\secret\a.log AA:BB:CC:DD:EE:FF ok"+"\x00\x07\x7F\x85\u202E\u2066\u200E\u200F\u061C\u2028\uD800\uDC00\uDC00\uD800\uD83D\uDDB1\t\r\nend");
+        Check(cleaned=="[path] [device] ok\uD800\uDC00\uD83D\uDDB1   end","SafeDiagnostic.Clean strips control/Bidi/lone surrogates while preserving valid pairs and redactions");
+
+        // 2. SnapshotHealth.Describe normalizes Local DateTime to UTC before measuring slow-write elapsed seconds
+        DateTime attemptUtc=DateTime.UtcNow.AddSeconds(-1);
+        var health=new SnapshotHealth{InFlight=true,LastAttemptUtc=attemptUtc};
+        Check(health.Describe(attemptUtc.AddSeconds(1).ToLocalTime())=="正在保存","SnapshotHealth.Describe converts Local now to UTC instead of falsely flagging slow write");
+        Check(health.Describe(attemptUtc.AddSeconds(6).ToLocalTime())=="写入响应较慢","SnapshotHealth.Describe reports slow write once >=5s elapsed in UTC");
+
+        // 3. AtomicText.Write & TryVerifyOpenedLocalHandle reject null handles, UNC paths, directory targets, and ancestor NTFS junctions
+        Check(!AtomicText.TryVerifyOpenedLocalHandle(null),"AtomicText.TryVerifyOpenedLocalHandle rejects null handle");
+        Check(AtomicText.HasNonCloudReparseOrDirectory(@"\\server\share\file.txt",true),"AtomicText rejects UNC paths");
+        bool uncFailed=false;try{AtomicText.Write(@"\\server\share\file.txt","x");}catch(System.IO.IOException){uncFailed=true;}
+        Check(uncFailed,"AtomicText.Write refuses UNC path");
+
+        string root=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"myfinder-diag-guards-"+Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(root);
+        string realDir=System.IO.Path.Combine(root,"real");
+        string juncDir=System.IO.Path.Combine(root,"junc");
+        System.IO.Directory.CreateDirectory(realDir);
+        bool juncCreated=false;
+        var prevDir=StartupDiagnostics.StartupDirectoryOverride;
+        var prevExe=StartupDiagnostics.ExecutablePathOverride;
+        var prevApp=StartupDiagnostics.ApprovalReaderOverride;
+        var prevClr=StartupDiagnostics.ApprovalClearOverride;
+        try{
+            string okFile=System.IO.Path.Combine(realDir,"ok.txt");
+            AtomicText.Write(okFile,"hello");
+            Check(System.IO.File.ReadAllText(okFile)=="hello","AtomicText.Write writes valid local file cleanly");
+            bool dirFailed=false;try{AtomicText.Write(realDir,"x");}catch(System.IO.IOException){dirFailed=true;}
+            Check(dirFailed&&System.IO.Directory.GetFiles(root,"*.tmp").Length==0,"AtomicText.Write rejects directory target without leaving temp files");
+
+            using(var mk=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe","/c mklink /J \""+juncDir+"\" \""+realDir+"\""){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true})){
+                mk.WaitForExit(5000);
+                juncCreated=mk.ExitCode==0&&System.IO.Directory.Exists(juncDir);
+            }
+            if(juncCreated){
+                string juncFile=System.IO.Path.Combine(juncDir,"escape.txt");
+                bool juncWriteFailed=false;try{AtomicText.Write(juncFile,"bad");}catch(System.IO.IOException){juncWriteFailed=true;}
+                Check(juncWriteFailed&&!System.IO.File.Exists(System.IO.Path.Combine(realDir,"escape.txt")),"AtomicText.Write blocks ancestor NTFS junction");
+            }
+
+            // 4. StartupDiagnostics: atomic shortcut write, oversized .lnk guard, junction guard, and concurrent InvalidateCache race
+            string startupDir=System.IO.Path.Combine(root,"startup");
+            System.IO.Directory.CreateDirectory(startupDir);
+            string fakeExe=System.IO.Path.Combine(root,"AtkMouseBattery.exe");
+            System.IO.File.WriteAllText(fakeExe,"stub");
+            StartupDiagnostics.StartupDirectoryOverride=delegate{return startupDir;};
+            StartupDiagnostics.ExecutablePathOverride=delegate{return fakeExe;};
+            StartupDiagnostics.ApprovalReaderOverride=delegate{return null;};
+            StartupDiagnostics.ApprovalClearOverride=delegate{};
+            StartupDiagnostics.InvalidateCache();
+
+            string status,msg;
+            Check(StartupDiagnostics.TrySetEnabled(true,out status,out msg)&&status=="已启用","StartupDiagnostics.TrySetEnabled writes shortcut atomically");
+            Check(System.IO.Directory.GetFiles(startupDir,".startup-*.lnk").Length==0,"StartupDiagnostics atomic write leaves no stray temp .lnk files");
+
+            // Concurrent InvalidateCache during Describe must not poison cache with stale result
+            int calls=0;
+            string emptyStartup=System.IO.Path.Combine(root,"startup-empty");
+            System.IO.Directory.CreateDirectory(emptyStartup);
+            StartupDiagnostics.StartupDirectoryOverride=delegate{
+                calls++;
+                if(calls==1){
+                    StartupDiagnostics.InvalidateCache();
+                    return emptyStartup;
+                }
+                return startupDir;
+            };
+            StartupDiagnostics.InvalidateCache();
+            Check(StartupDiagnostics.Describe()=="未设置","first Describe observes empty directory");
+            Check(StartupDiagnostics.Describe()=="已启用","InvalidateCache during in-flight Describe prevents stale cache write");
+
+            // Oversized .lnk file (>256 KiB) fails closed to 无法确认
+            string hugeDir=System.IO.Path.Combine(root,"startup-huge");
+            System.IO.Directory.CreateDirectory(hugeDir);
+            System.IO.File.WriteAllBytes(System.IO.Path.Combine(hugeDir,"MyFinder 设备电量.lnk"),new byte[256*1024+16]);
+            StartupDiagnostics.StartupDirectoryOverride=delegate{return hugeDir;};
+            StartupDiagnostics.InvalidateCache();
+            Check(StartupDiagnostics.Describe()=="无法确认","StartupDiagnostics.ReadShortcut rejects oversized .lnk > 256 KiB");
+
+            if(juncCreated){
+                StartupDiagnostics.StartupDirectoryOverride=delegate{return juncDir;};
+                StartupDiagnostics.InvalidateCache();
+                Check(!StartupDiagnostics.TrySetEnabled(true,out status,out msg),"StartupDiagnostics.TrySetEnabled refuses NTFS junction startup directory");
+            }
+        }finally{
+            StartupDiagnostics.StartupDirectoryOverride=prevDir;
+            StartupDiagnostics.ExecutablePathOverride=prevExe;
+            StartupDiagnostics.ApprovalReaderOverride=prevApp;
+            StartupDiagnostics.ApprovalClearOverride=prevClr;
+            StartupDiagnostics.InvalidateCache();
+            if(juncCreated&&System.IO.Directory.Exists(juncDir)){
+                try{System.IO.Directory.Delete(juncDir,false);}catch(System.IO.IOException ex){SafeDiagnostic.Transition("tests","diag_junc_cleanup:"+ex.GetType().Name);}
+            }
+            if(System.IO.Directory.Exists(root)){
+                try{System.IO.Directory.Delete(root,true);}catch(Exception ex){SafeDiagnostic.Transition("tests","diag_cleanup:"+ex.GetType().Name);}
+            }
+        }
+    }
     [STAThread] static int Main(){
-        Run("native Windows version priority and revision format",NativePriority);Run("registry Windows version fallback",RegistryFallback);Run("environment Windows version fallback",EnvironmentFallback);Run("Windows version in reports",Reports);Run("AppRuntime bounded reader and ChildProcessJob lifetime",AppRuntimeGuards);Run("UpdateValidation null JSON/key and surrogate/bidi notes guards",UpdateValidationGuards);
+        Run("native Windows version priority and revision format",NativePriority);Run("registry Windows version fallback",RegistryFallback);Run("environment Windows version fallback",EnvironmentFallback);Run("Windows version in reports",Reports);Run("AppRuntime bounded reader and ChildProcessJob lifetime",AppRuntimeGuards);Run("UpdateValidation null JSON/key and surrogate/bidi notes guards",UpdateValidationGuards);Run("Diagnostics reparse, sanitization, clock, and startup cache race guards",DiagnosticsHardeningGuards);
         Console.WriteLine(checks+" checks, "+failures+" failed groups");return failures==0?0:1;
     }
 }

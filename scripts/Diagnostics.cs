@@ -9,6 +9,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
 
 namespace AtkBattery {
     // Reporting only: do not use manifest-independent versions for feature gates.
@@ -48,8 +49,52 @@ namespace AtkBattery {
     }
     internal static class AtomicText {
         const uint MoveFileReplaceExisting=0x1;
+        const uint FileNameNormalized=0x0;
         [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]
         static extern bool MoveFileExW(string existingFileName,string newFileName,uint flags);
+        [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle hFile,StringBuilder lpszFilePath,uint cchFilePath,uint dwFlags);
+        internal static bool HasNonCloudReparseOrDirectory(string path,bool rejectTargetDirectory){
+            if(String.IsNullOrWhiteSpace(path))return true;
+            string full;
+            try{full=Path.GetFullPath(path);}
+            catch(ArgumentException){return true;}
+            catch(NotSupportedException){return true;}
+            catch(PathTooLongException){return true;}
+            if(full.StartsWith(@"\\",StringComparison.Ordinal))return true;
+            bool isTarget=true;
+            for(string part=full;!String.IsNullOrEmpty(part);part=Path.GetDirectoryName(part)){
+                FileAttributes attributes;
+                try{attributes=File.GetAttributes(part);}
+                catch(FileNotFoundException){isTarget=false;continue;}
+                catch(DirectoryNotFoundException){isTarget=false;continue;}
+                catch(IOException){return true;}
+                catch(UnauthorizedAccessException){return true;}
+                if((attributes&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(part))return true;
+                if(rejectTargetDirectory&&isTarget&&(attributes&FileAttributes.Directory)!=0)return true;
+                isTarget=false;
+            }
+            return false;
+        }
+        internal static bool TryVerifyOpenedLocalHandle(SafeFileHandle handle){
+            if(handle==null||handle.IsInvalid||handle.IsClosed)return false;
+            int cap=512;
+            for(int attempt=0;attempt<2;attempt++){
+                var buffer=new StringBuilder(cap);
+                uint len=GetFinalPathNameByHandleW(handle,buffer,(uint)buffer.Capacity,FileNameNormalized);
+                if(len==0)return false;
+                if(len>=buffer.Capacity){
+                    if(attempt==0&&len<=4096){cap=(int)len+1;continue;}
+                    return false;
+                }
+                string finalPath=buffer.ToString(0,(int)len);
+                if(finalPath.StartsWith(@"\\?\UNC\",StringComparison.OrdinalIgnoreCase))return false;
+                if(finalPath.StartsWith(@"\\?\",StringComparison.Ordinal))finalPath=finalPath.Substring(4);
+                if(finalPath.Length<3||finalPath[1]!=':'||(finalPath[2]!='\\'&&finalPath[2]!='/'))return false;
+                return !HasNonCloudReparseOrDirectory(finalPath,false);
+            }
+            return false;
+        }
         internal static void ReplaceFile(string sourcePath,string destinationPath){
             if(String.IsNullOrEmpty(sourcePath))throw new ArgumentNullException("sourcePath");
             if(String.IsNullOrEmpty(destinationPath))throw new ArgumentNullException("destinationPath");
@@ -67,11 +112,24 @@ namespace AtkBattery {
             if(String.IsNullOrWhiteSpace(path))throw new ArgumentNullException("path");
             if(text==null)throw new ArgumentNullException("text");
             string full=Path.GetFullPath(path);
+            if(HasNonCloudReparseOrDirectory(full,true))throw new IOException("Refusing to write to a reparse point or directory target.");
             string dir=Path.GetDirectoryName(full);
-            if(!String.IsNullOrEmpty(dir))Directory.CreateDirectory(dir);
+            if(!String.IsNullOrEmpty(dir)){
+                Directory.CreateDirectory(dir);
+                if(HasNonCloudReparseOrDirectory(dir,false))throw new IOException("Refusing to write into a reparse point directory.");
+            }
             string temp=full+"."+Guid.NewGuid().ToString("N")+".tmp";
-            try{File.WriteAllText(temp,text,new UTF8Encoding(false));ReplaceFile(temp,full);}
-            finally{try{if(File.Exists(temp))File.Delete(temp);}catch(IOException ex){SafeDiagnostic.Transition("atomic_text","temp_cleanup_"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("atomic_text","temp_cleanup_"+ex.GetType().Name);}}
+            try{
+                byte[] payload=new UTF8Encoding(false).GetBytes(text);
+                using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                    if(!TryVerifyOpenedLocalHandle(stream.SafeFileHandle))throw new IOException("Refusing to write through a redirected file handle.");
+                    stream.Write(payload,0,payload.Length);
+                    stream.Flush(true);
+                }
+                if(HasNonCloudReparseOrDirectory(full,true))throw new IOException("Refusing to overwrite a reparse point or directory target.");
+                ReplaceFile(temp,full);
+            }
+            finally{try{if(!HasNonCloudReparseOrDirectory(temp,true)&&File.Exists(temp))File.Delete(temp);}catch(IOException ex){SafeDiagnostic.Transition("atomic_text","temp_cleanup_"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("atomic_text","temp_cleanup_"+ex.GetType().Name);}}
         }
     }
     internal sealed class SnapshotHealth {
@@ -80,7 +138,8 @@ namespace AtkBattery {
         internal string ErrorCode;
         internal bool InFlight,Pending;
         internal string Describe(DateTime now){
-            if(InFlight&&LastAttemptUtc!=DateTime.MinValue&&(now-LastAttemptUtc).TotalSeconds>=5)return "写入响应较慢";
+            DateTime utcNow=now.Kind==DateTimeKind.Local?now.ToUniversalTime():DateTime.SpecifyKind(now,DateTimeKind.Utc);
+            if(InFlight&&LastAttemptUtc!=DateTime.MinValue&&(utcNow-LastAttemptUtc).TotalSeconds>=5)return "写入响应较慢";
             if(!String.IsNullOrEmpty(ErrorCode))return ErrorCode=="access_denied"?"保存失败：访问被拒绝":"保存失败：文件写入异常";
             return LastSuccessUtc!=DateTime.MinValue?"正常":InFlight||Pending?"正在保存":"尚未保存";
         }
@@ -146,11 +205,41 @@ namespace AtkBattery {
     internal static class SafeDiagnostic {
         const int MaxCategories=256;
         static readonly object gate=new object();static readonly Dictionary<string,string> last=new Dictionary<string,string>();
-        static bool IsReparse(string filePath){try{return File.Exists(filePath)&&(File.GetAttributes(filePath)&FileAttributes.ReparsePoint)!=0;}catch(Exception){return true;}}
+        static bool IsReparse(string filePath){return AtomicText.HasNonCloudReparseOrDirectory(filePath,true);}
+        static bool IsBidiOrLineSeparator(char c){return c=='\u061C'||c=='\u200E'||c=='\u200F'||c=='\u2028'||c=='\u2029'||(c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069');}
         static string ClampMessage(string value,int maxLen){if(String.IsNullOrEmpty(value)||value.Length<=maxLen)return value??"";int cut=maxLen;if(cut>0&&Char.IsHighSurrogate(value[cut-1]))cut--;return value.Substring(0,cut);}
-        internal static string Clean(string value){value=Regex.Replace(value??"",@"(?i)(?:[a-z]:\\|\\\\\?\\)[^\r\n ]+","[path]");value=Regex.Replace(value,@"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b","[device]");return value.Replace("\r"," ").Replace("\n"," ");}
+        internal static string Clean(string value){
+            value=Regex.Replace(value??"",@"(?i)(?:[a-z]:\\|\\\\\?\\)[^\r\n ]+","[path]");
+            value=Regex.Replace(value,@"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b","[device]");
+            var sb=new StringBuilder(value.Length);
+            for(int i=0;i<value.Length;i++){
+                char c=value[i];
+                if(c=='\r'||c=='\n'||c=='\t'){sb.Append(' ');continue;}
+                if(Char.IsControl(c)||IsBidiOrLineSeparator(c))continue;
+                if(Char.IsHighSurrogate(c)){
+                    if(i+1<value.Length&&Char.IsLowSurrogate(value[i+1])){sb.Append(c);sb.Append(value[i+1]);i++;}
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c))continue;
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
         internal static void Transition(string category,string state){category=String.IsNullOrWhiteSpace(category)?"general":Clean(category);state=Clean(state);lock(gate){string old;if(last.TryGetValue(category,out old)&&old==state)return;if(!last.ContainsKey(category)&&last.Count>=MaxCategories)last.Clear();last[category]=state;
-            try{string path=Path.Combine(DeviceSettings.DataDirectory,"diagnostics.log");Directory.CreateDirectory(DeviceSettings.DataDirectory);if(IsReparse(path))return;if(File.Exists(path)&&new FileInfo(path).Length>1048576){string two=path+".2",one=path+".1";if(IsReparse(two)||IsReparse(one))return;if(File.Exists(two))File.Delete(two);if(File.Exists(one))File.Move(one,two);File.Move(path,one);}File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+category+" "+ClampMessage(state,320)+Environment.NewLine,new UTF8Encoding(false));}catch(IOException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}catch(UnauthorizedAccessException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}
+            try{
+                string dir=DeviceSettings.DataDirectory;
+                if(AtomicText.HasNonCloudReparseOrDirectory(dir,false))return;
+                Directory.CreateDirectory(dir);
+                if(AtomicText.HasNonCloudReparseOrDirectory(dir,false))return;
+                string path=Path.Combine(dir,"diagnostics.log");
+                if(IsReparse(path))return;
+                if(File.Exists(path)&&new FileInfo(path).Length>1048576){string two=path+".2",one=path+".1";if(IsReparse(two)||IsReparse(one))return;if(File.Exists(two))File.Delete(two);if(File.Exists(one))File.Move(one,two);File.Move(path,one);}
+                byte[] line=new UTF8Encoding(false).GetBytes(DateTime.UtcNow.ToString("o")+" "+category+" "+ClampMessage(state,320)+Environment.NewLine);
+                using(var stream=new FileStream(path,FileMode.Append,FileAccess.Write,FileShare.Read)){
+                    if(!AtomicText.TryVerifyOpenedLocalHandle(stream.SafeFileHandle))return;
+                    stream.Write(line,0,line.Length);
+                }
+            }catch(IOException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}catch(UnauthorizedAccessException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}
         }}
     }
     public static class StartupDiagnostics {
@@ -174,6 +263,7 @@ namespace AtkBattery {
             void SetPath([MarshalAs(UnmanagedType.LPWStr)] string value);
         }
         const string ShortcutFileName="MyFinder 设备电量.lnk";
+        const long MaxShortcutBytes=256*1024;
         const string ApprovalRegistryPath=@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
         const string CompatLayersRegistryPath=@"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
         static readonly object CacheLock=new object();
@@ -185,15 +275,19 @@ namespace AtkBattery {
         internal static Func<string,byte[]> ApprovalReaderOverride {get;set;}
         internal static Action<string> ApprovalClearOverride {get;set;}
         internal static Func<string,string> CompatLayerReaderOverride {get;set;}
-        internal static void InvalidateCache(){lock(CacheLock){cached=null;}System.Threading.Interlocked.Increment(ref stateVersion);}
+        internal static void InvalidateCache(){lock(CacheLock){cached=null;System.Threading.Interlocked.Increment(ref stateVersion);}}
         internal static bool IsEnabled(){return Describe()=="已启用";}
         static string ResolveStartupDirectory(){return StartupDirectoryOverride!=null?StartupDirectoryOverride():Environment.GetFolderPath(Environment.SpecialFolder.Startup);}
         static string ResolveExecutablePath(){return ExecutablePathOverride!=null?ExecutablePathOverride():Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AtkMouseBattery.exe");}
         static Exception Unwrap(Exception ex){var tie=ex as TargetInvocationException;return tie!=null&&tie.InnerException!=null?tie.InnerException:ex;}
         static void ReadShortcut(string path,out string target,out string args) {
+            string fullPath=Path.GetFullPath(path);
+            if(AtomicText.HasNonCloudReparseOrDirectory(fullPath,true))throw new IOException("Refusing to load reparse-point or directory shortcut.");
+            long len=new FileInfo(fullPath).Length;
+            if(len<=0||len>MaxShortcutBytes)throw new InvalidDataException("startup_shortcut_size");
             object native=new ShellLink();
             try {
-                ((IPersistFile)native).Load(Path.GetFullPath(path),0);
+                ((IPersistFile)native).Load(fullPath,0);
                 var link=(IShellLinkW)native;
                 var value=new StringBuilder(32768);
                 link.GetPath(value,value.Capacity,IntPtr.Zero,4);
@@ -207,18 +301,31 @@ namespace AtkBattery {
             }
         }
         static void WriteShortcut(string path,string fullExe) {
-            object native=new ShellLink();
+            string fullPath=Path.GetFullPath(path);
+            if(AtomicText.HasNonCloudReparseOrDirectory(fullPath,true))throw new IOException("Refusing to overwrite reparse-point or directory shortcut.");
+            string dir=Path.GetDirectoryName(fullPath);
+            if(String.IsNullOrEmpty(dir)||AtomicText.HasNonCloudReparseOrDirectory(dir,false))throw new IOException("Refusing to write shortcut into reparse-point directory.");
+            string temp=Path.Combine(dir,".startup-"+Guid.NewGuid().ToString("N")+".lnk");
             try {
-                var link=(IShellLinkW)native;
-                link.SetPath(fullExe);
-                link.SetArguments("");
-                link.SetWorkingDirectory(Path.GetDirectoryName(fullExe)??"");
-                link.SetDescription("MyFinder Device Battery - start quietly at login.");
-                link.SetShowCmd(1);
-                link.SetIconLocation(fullExe,0);
-                ((IPersistFile)native).Save(Path.GetFullPath(path),true);
+                object native=new ShellLink();
+                try {
+                    var link=(IShellLinkW)native;
+                    link.SetPath(fullExe);
+                    link.SetArguments("");
+                    link.SetWorkingDirectory(Path.GetDirectoryName(fullExe)??"");
+                    link.SetDescription("MyFinder Device Battery - start quietly at login.");
+                    link.SetShowCmd(1);
+                    link.SetIconLocation(fullExe,0);
+                    ((IPersistFile)native).Save(temp,true);
+                } finally {
+                    if(Marshal.IsComObject(native))Marshal.FinalReleaseComObject(native);
+                }
+                if(AtomicText.HasNonCloudReparseOrDirectory(fullPath,true))throw new IOException("Refusing to overwrite reparse-point or directory shortcut.");
+                AtomicText.ReplaceFile(temp,fullPath);
             } finally {
-                if(Marshal.IsComObject(native))Marshal.FinalReleaseComObject(native);
+                try{if(!AtomicText.HasNonCloudReparseOrDirectory(temp,true)&&File.Exists(temp))File.Delete(temp);}
+                catch(IOException ex){SafeDiagnostic.Transition("startup","shortcut_tmp_cleanup:"+ex.GetType().Name);}
+                catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("startup","shortcut_tmp_cleanup:"+ex.GetType().Name);}
             }
         }
         static bool TryReadApproval(string name,out byte[] approval) {
@@ -234,7 +341,8 @@ namespace AtkBattery {
             }catch(Exception ex){SafeDiagnostic.Transition("startup","approval_clear_error:"+Unwrap(ex).GetType().Name);}
         }
         public static string Describe(){
-            lock(CacheLock){double age=(DateTime.UtcNow-checkedAt).TotalSeconds;if(cached!=null&&age>=0&&age<5)return cached;}
+            int version;
+            lock(CacheLock){version=stateVersion;double age=(DateTime.UtcNow-checkedAt).TotalSeconds;if(cached!=null&&age>=0&&age<5)return cached;}
             string result="无法确认";
             try{
                 string dir=ResolveStartupDirectory();if(String.IsNullOrWhiteSpace(dir))result="无法确认";
@@ -250,7 +358,7 @@ namespace AtkBattery {
                     }
                 }
             }catch(Exception ex){SafeDiagnostic.Transition("startup","describe_error:"+Unwrap(ex).GetType().Name);result="无法确认";}
-            lock(CacheLock){checkedAt=DateTime.UtcNow;cached=result;}
+            lock(CacheLock){if(stateVersion==version){checkedAt=DateTime.UtcNow;cached=result;}}
             return result;
         }
         internal static bool TrySetEnabled(bool enable,out string status,out string message) {
@@ -275,12 +383,14 @@ namespace AtkBattery {
                         status="无法确认";message="Windows 启动项状态异常，请先检查任务管理器「启动应用」";return false;
                     }
                     string fullExe=Path.GetFullPath(exe);
+                    if(AtomicText.HasNonCloudReparseOrDirectory(dir,false))throw new IOException("Refusing to create startup shortcut in a reparse-point directory.");
                     Directory.CreateDirectory(dir);
                     WriteShortcut(path,fullExe);
                     InvalidateCache();status=Describe();
                     if(status=="已启用"){message="已开启开机自启（开机后将在托盘静默运行）";return true;}
                     message="启动快捷方式已写入，但当前状态为："+status;return false;
                 } else {
+                    if(AtomicText.HasNonCloudReparseOrDirectory(path,true))throw new IOException("Refusing to delete reparse-point or directory shortcut.");
                     if(File.Exists(path))File.Delete(path);
                     ClearApproval(ShortcutFileName);
                     InvalidateCache();status=Describe();
