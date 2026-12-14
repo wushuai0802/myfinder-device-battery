@@ -150,5 +150,68 @@ class PollPaTest(unittest.TestCase):
         self.assertEqual(pa_calls, [])
 
 
+class PASessionGuardsTest(unittest.TestCase):
+    def test_short_write_rejection_bounded_query_and_candidate_guards(self):
+        from unittest.mock import patch
+        import hid_guard
+
+        # 1. is_candidate rejects non-dict and non-int usage_page
+        self.assertFalse(blackshark.is_candidate("bad"))
+        self.assertFalse(blackshark.is_candidate({"usage_page": float(0xFF00)}))
+        self.assertTrue(blackshark.is_candidate({"usage_page": 0xFF00}))
+
+        # 2. _write rejects None, -1, 0, False, short counts, and HidWriteBlockedError; accepts len - 1
+        class _Dev:
+            def __init__(self, writes_ret):
+                self._ret = list(writes_ret)
+                self.writes = []
+                self.reads = 0
+
+            def open_path(self, _p):
+                pass
+
+            def write(self, data):
+                self.writes.append(bytes(data))
+                item = self._ret.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            def read(self, _n, _t=0):
+                self.reads += 1
+                return [0x00] * 64
+
+            def close(self):
+                raise OSError("close boom")
+
+        diag = []
+        dev = _Dev([None, -1, 0, False, 10, hid_guard.HidWriteBlockedError("blocked"), blackshark.REPORT_LEN - 1])
+        with patch.object(blackshark.hid, "device", return_value=dev):
+            sess = blackshark.PASession(b"bs-1", diag)
+            frame = blackshark.frame_remote(True)
+            for _ in range(6):
+                self.assertFalse(sess._write(frame))
+            self.assertTrue(sess._write(frame))
+            sess.close()
+        self.assertTrue(any("close: close boom" in line for line in diag))
+
+        # 3. query() stops immediately if _remote(True) fails (does not send frame_query) and bounds noisy reads
+        diag2 = []
+        # sacrificial _remote(True) -> ok, attempt 0 _remote(True) -> short write 0, final _remote(False) -> 0
+        dev2 = _Dev([64, 0, 0])
+        with patch.object(blackshark.hid, "device", return_value=dev2), \
+                patch.object(blackshark.time, "sleep"):
+            sess2 = blackshark.PASession(b"bs-2", diag2)
+            # _drain reads 32 times since _Dev.read returns non-empty; zero frame_query written after _remote fail
+            self.assertIsNone(sess2.query(blackshark.CMD_BATTERY))
+        self.assertEqual(len(dev2.writes), 3)
+        self.assertTrue(all(w[10] == blackshark.CMD_REMOTE for w in dev2.writes))
+
+        # 4. read_battery maps HidWriteBlockedError from open_device to "fail"
+        diag3 = []
+        with patch.object(blackshark.hid_guard, "open_device", side_effect=hid_guard.HidWriteBlockedError("blocked")):
+            self.assertEqual(blackshark.read_battery(b"bs-3", diag3), ("fail", None, False))
+
+
 if __name__ == "__main__":
     unittest.main()
