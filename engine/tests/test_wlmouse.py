@@ -356,6 +356,68 @@ class PollTest(ProviderTest):
         self.assertFalse(asleep[0].charging_known)
         self.assertEqual(asleep[0].verification_level, "C")
 
+    def test_parsers_none_write_nonfinite_seconds_w4k_sizes_and_none_usage_hardening(self):
+        # Parsers reject bools and non-sequence payloads
+        self.assertEqual(W.parse_feature([0xA1, 0, 0, 0x02, 0x00, 0x83, True, True]), (None, None))
+        self.assertEqual(W.parse_feature("not-a-frame"), (None, None))
+        self.assertEqual(W.parse_heartbeat([0x03, 0x00, True, 0]), (None, None))
+        self.assertIsNone(W.parse_compx_reply([0xA1, 0, 0x02, 0, 0x01, 0x81, True], 0x01, 0x81))
+
+        # is_w4k_candidate tolerates non-int report_sizes values & NUL paths without crashing
+        self.assertFalse(W.is_w4k_candidate({
+            "vendor_id": 0x36A7, "product_id": 0xA888,
+            "usage_page": W.W4K_USAGE_PAGE, "usage": W.W4K_USAGE,
+            "path": b"ok", "input_report_length": 64, "output_report_length": 64,
+            "input_report_proof": "caps", "output_report_proof": "caps",
+            "input_report_sizes": {"4": "bad"}, "output_report_sizes": {"4": 64},
+        }))
+        self.assertFalse(W.is_w4k_candidate({
+            "vendor_id": 0x36A7, "product_id": 0xA888,
+            "usage_page": W.W4K_USAGE_PAGE, "usage": W.W4K_USAGE,
+            "path": b"bad\x00path", "input_report_length": 64, "output_report_length": 64,
+            "input_report_proof": "caps", "output_report_proof": "caps",
+            "input_report_sizes": {"4": 64}, "output_report_sizes": {"4": 64},
+        }))
+
+        # _read_passive rejects bool / NaN / inf durations without opening HID
+        for bad_sec in (True, float("nan"), float("inf")):
+            self.assertEqual(self.provider._read_passive(b"wl-bad-sec", bad_sec), (None, None))
+
+        # _read_feature rejects None return from send_feature_report without polling
+        gets = []
+
+        class NoneWriteDev:
+            def open_path(self, path):
+                pass
+
+            def send_feature_report(self, data):
+                return None
+
+            def get_feature_report(self, rid, length):
+                gets.append((rid, length))
+                return feature_reply(70, 0)
+
+            def close(self):
+                pass
+
+        W.hid.device = NoneWriteDev
+        self.assertEqual(self.provider._read_feature(b"wl-none"), (None, None))
+        self.assertEqual(gets, [])
+
+        # None enumerate, None usage formatting, non-str product_string, and NUL paths do not crash
+        W.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: None)
+        self.assertEqual(self.provider.poll(), [])
+
+        none_usage = [
+            {"product_id": RECEIVER_PID, "usage_page": 0xFFFF, "usage": None,
+             "path": path_for(RECEIVER_PID, 0), "product_string": 12345},
+            {"product_id": RECEIVER_PID, "usage_page": 0xFFFF, "usage": 0,
+             "path": b"bad\x00path"},
+        ]
+        res = self.poll(none_usage, {path_for(RECEIVER_PID, 0): FakePuck(feature=feature_reply(74, 0))})
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0].level, 74)
+
 
 if __name__ == "__main__":
     unittest.main()
