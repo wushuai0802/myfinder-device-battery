@@ -369,6 +369,7 @@ namespace AtkBatteryTray {
                         return cur;
                     }
                 }
+                return IntPtr.Zero;
             }
             return FindWindow("Shell_TrayWnd", null);
         }
@@ -812,11 +813,12 @@ namespace AtkBatteryTray {
             out List<TaskbarOverlayRenderer.Item> fittedItems,
             out Size logicalSize,
             out Size physicalSize,
-            string dockSide = "right") {
+            string dockSide = "right",
+            string style = "native") {
             fittedItems = allItems != null ? new List<TaskbarOverlayRenderer.Item>(allItems) : new List<TaskbarOverlayRenderer.Item>();
             float safeScale = (Single.IsNaN(dpiScale) || Single.IsInfinity(dpiScale) || dpiScale < 1f) ? 1f : dpiScale;
             while (true) {
-                logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(fittedItems, showIcons, vertical, taskbarLogicalThickness, layoutMode);
+                logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(fittedItems, showIcons, vertical, taskbarLogicalThickness, layoutMode, style);
                 physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, safeScale);
                 if (vertical && snap != null && snap.TaskbarRect.Width > 0 && physicalSize.Width > snap.TaskbarRect.Width - 2) {
                     int clampedLogicalW = Math.Max(26, (int)Math.Floor((snap.TaskbarRect.Width - 2) / safeScale));
@@ -870,7 +872,7 @@ namespace AtkBatteryTray {
             float safeScale = (Single.IsNaN(dpiScale) || Single.IsInfinity(dpiScale) || dpiScale < 1f) ? 1f : dpiScale;
 
             if (!autoCrowdFallback || vertical) {
-                var direct = EvaluateFittingItems(snap, allItems, showIcons, vertical, taskbarLogicalThickness, safeScale, offsetX, normLayout, out fittedItems, out logicalSize, out physicalSize, normDockSide);
+                var direct = EvaluateFittingItems(snap, allItems, showIcons, vertical, taskbarLogicalThickness, safeScale, offsetX, normLayout, out fittedItems, out logicalSize, out physicalSize, normDockSide, normStyle);
                 direct.CrowdTier = direct.CanDisplay ? TaskbarCrowdTier.Normal : TaskbarCrowdTier.HiddenTrayFallback;
                 direct.EffectiveLayoutMode = normLayout;
                 direct.EffectiveStyle = normStyle;
@@ -1483,7 +1485,7 @@ namespace AtkBatteryTray {
         int zBounceCount;
         IntPtr lastCommittedHandle;
         string lastRenderKey;
-        bool pointerDown, dragging, dragDockLeft;
+        bool pointerDown, dragging, dragAllowed, dragDockLeft;
         Point dragStartScreen;
         int dragStartAxis, dragMinAxis, dragMaxAxis, dragAnchorMaxAxis, dragAnchorMinAxis;
 
@@ -1954,6 +1956,7 @@ namespace AtkBatteryTray {
             if (e.Button != MouseButtons.Left || IsDisposed) return;
             pointerDown = true;
             dragging = false;
+            dragAllowed = false;
             dragStartScreen = Cursor.Position;
             var pref = DeviceSettings.Current;
             var cfg = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
@@ -1966,7 +1969,11 @@ namespace AtkBatteryTray {
             bool vertical = snap != null && TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
             isVerticalLayout = vertical;
             float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / baseDpi) : 56f;
-            Size logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, cfg.ShowIcons, vertical, thickness, lastEffectiveLayoutMode);
+            Size logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, cfg.ShowIcons, vertical, thickness, lastEffectiveLayoutMode, lastEffectiveStyle);
+            if (!vertical) {
+                int pillW = Math.Max(logicalSize.Width, (int)Math.Ceiling(microAnim.CurrentPillWidth));
+                if (pillW > logicalSize.Width) logicalSize = new Size(pillW, logicalSize.Height);
+            }
             dpiScale = ComputeEffectiveScale(baseDpi, cfg.ScaleMode, snap, vertical, logicalSize);
             Size physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, dpiScale);
             if (vertical && snap != null && snap.TaskbarRect.Width > 0 && physicalSize.Width > snap.TaskbarRect.Width - 2) {
@@ -1980,6 +1987,7 @@ namespace AtkBatteryTray {
             int safeMin, maxAllowed, unusedCross;
             TaskbarOverlayPlacement unusedFail;
             if (TaskbarOverlayEvaluator.TryComputeBounds(snap, physicalSize, out computedVertical, out safeMin, out maxAllowed, out unusedCross, out unusedFail, effectiveDockSide)) {
+                dragAllowed = true;
                 isVerticalLayout = computedVertical;
                 dragDockLeft = !computedVertical && effectiveDockSide == "left";
                 dragStartAxis = computedVertical ? physicalLocation.Y : physicalLocation.X;
@@ -1995,6 +2003,7 @@ namespace AtkBatteryTray {
                     dragAnchorMaxAxis = maxAllowed;
                 }
             } else {
+                dragAllowed = false;
                 dragDockLeft = false;
                 dragMinAxis = dragStartAxis;
                 dragMaxAxis = dragStartAxis;
@@ -2005,7 +2014,7 @@ namespace AtkBatteryTray {
         }
 
         void HandleMouseMove(object sender, MouseEventArgs e) {
-            if (!pointerDown || IsDisposed) return;
+            if (!pointerDown || !dragAllowed || IsDisposed) return;
             int delta = isVerticalLayout ? (Cursor.Position.Y - dragStartScreen.Y) : (Cursor.Position.X - dragStartScreen.X);
             if (!dragging && Math.Abs(delta) >= 6) dragging = true;
             if (!dragging) return;
@@ -2443,8 +2452,6 @@ namespace AtkBatteryTray {
                 return;
             }
 
-            lastCommitError = 0;
-            recoveryPolicy.ObserveCommitResult(true, 0);
             if (!Visible) Show();
             if (IsDisposed || Disposing) return;
             IntPtr postShowHandle = Handle;
@@ -2452,7 +2459,7 @@ namespace AtkBatteryTray {
                 // Guard against handle recreation during Show(): re-commit pixels to the new handle before showing.
                 commitHandle = postShowHandle;
                 int retryErr;
-                CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
+                bool retryCommitted = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
                     if (!vertical) {
                         microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode);
                     } else {
@@ -2460,7 +2467,25 @@ namespace AtkBatteryTray {
                     }
                 }, out retryErr);
                 if (IsDisposed || Disposing) return;
+                if (!retryCommitted) {
+                    HideOverlayWindow();
+                    lastCommitError = retryErr;
+                    var cAction = recoveryPolicy.ObserveCommitResult(false, retryErr);
+                    if (cAction == TaskbarOverlayRecoveryAction.RecreateHandle && recreateRequested != null) {
+                        SafeDiagnostic.Transition("taskbar_overlay", "recreate_commit_failed_err=" + retryErr + "#" + recoveryPolicy.RecreateCount);
+                        recreateRequested("commit_failed");
+                        return;
+                    }
+                    UpdatePlacement(new TaskbarOverlayPlacement {
+                        CanDisplay = false,
+                        StatusCode = "commit_failed",
+                        StatusMessage = "任务栏浮层像素提交失败（Win32 错误 " + retryErr + "），已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。"
+                    });
+                    return;
+                }
             }
+            lastCommitError = 0;
+            recoveryPolicy.ObserveCommitResult(true, 0);
             if (!IsWindowVisible(commitHandle)) ShowWindow(commitHandle, SW_SHOWNOACTIVATE);
             if (forceZBounce) {
                 PromoteAboveTaskbar(true, gentleLiftOnly);
@@ -2510,6 +2535,7 @@ namespace AtkBatteryTray {
         readonly Func<TaskbarEnvironmentSnapshot> probeOverride;
         readonly TaskbarOverlayCommitFunc commitOverride;
         readonly TaskbarOverlayRecoveryPolicy recoveryPolicy = new TaskbarOverlayRecoveryPolicy();
+        readonly Dictionary<string, TaskbarOverlayRecoveryPolicy> secondaryPolicies = new Dictionary<string, TaskbarOverlayRecoveryPolicy>(StringComparer.OrdinalIgnoreCase);
         readonly List<TaskbarBatteryOverlayForm> secondaryForms = new List<TaskbarBatteryOverlayForm>();
         System.Windows.Forms.Timer postUpdateTimer;
         TaskbarBatteryOverlayForm form;
@@ -2619,11 +2645,19 @@ namespace AtkBatteryTray {
                 primaryRecreatePending = false;
                 StopPostUpdateTimer();
                 recoveryPolicy.ResetForManualRecreate();
+                ResetSecondaryPolicies();
                 CloseForm();
                 return;
             }
             bool independent = !cfg.MirrorOtherMonitors;
-            if (form == null || form.IsDisposed || independent != lastIndependentMode) {
+            string expectedPrimaryTarget = null;
+            if (probeOverride == null && independent) {
+                var targets = ResolveTargetMonitors(cfg, Screen.AllScreens);
+                expectedPrimaryTarget = targets.Count > 0 ? targets[0] : null;
+            }
+            bool primaryTargetChanged = probeOverride == null && form != null && !form.IsDisposed
+                && !PrimaryTargetMatches(form.FixedMonitorDeviceName, expectedPrimaryTarget);
+            if (form == null || form.IsDisposed || independent != lastIndependentMode || primaryTargetChanged) {
                 CloseForm();
                 CreateAndStartForm();
             } else {
@@ -2642,7 +2676,10 @@ namespace AtkBatteryTray {
             recreating = true;
             primaryRecreatePending = false;
             try {
-                if (resetBudget) recoveryPolicy.ResetForManualRecreate();
+                if (resetBudget) {
+                    recoveryPolicy.ResetForManualRecreate();
+                    ResetSecondaryPolicies();
+                }
                 recreateCount++;
                 lastRecoveryReason = String.IsNullOrEmpty(reason) ? "manual" : reason;
                 SafeDiagnostic.Transition("taskbar_overlay", "recreate:" + lastRecoveryReason + "#" + recreateCount);
@@ -2714,37 +2751,83 @@ namespace AtkBatteryTray {
             RecreateOverlay("taskbar_created", true);
         }
 
+        internal static bool PrimaryTargetMatches(string activeMonitor, string expectedMonitor) {
+            string a = String.IsNullOrWhiteSpace(activeMonitor) ? "" : activeMonitor.Trim();
+            string b = String.IsNullOrWhiteSpace(expectedMonitor) ? "" : expectedMonitor.Trim();
+            return String.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal TaskbarOverlayRecoveryPolicy GetSecondaryPolicy(string monitorDeviceName) {
+            string key = String.IsNullOrWhiteSpace(monitorDeviceName) ? "" : monitorDeviceName.Trim();
+            TaskbarOverlayRecoveryPolicy policy;
+            if (!secondaryPolicies.TryGetValue(key, out policy)) {
+                policy = new TaskbarOverlayRecoveryPolicy();
+                secondaryPolicies[key] = policy;
+            }
+            return policy;
+        }
+
+        void ResetSecondaryPolicies() {
+            foreach (var pair in secondaryPolicies) {
+                pair.Value.ResetForManualRecreate();
+            }
+            secondaryPolicies.Clear();
+        }
+
         void CreateAndStartForm() {
             var cfg = DeviceSettings.Current.TaskbarOverlay ?? new TaskbarOverlaySettings();
             lastIndependentMode = !cfg.MirrorOtherMonitors;
             var targets = ResolveTargetMonitors(cfg, Screen.AllScreens);
-            string primaryTarget = targets.Count > 0 ? targets[0] : null;
+            string primaryTarget = (!cfg.MirrorOtherMonitors && targets.Count > 0) ? targets[0] : null;
             form = new TaskbarBatteryOverlayForm(owner, probeOverride, commitOverride, recoveryPolicy, delegate(string reason) {
                 RequestPrimaryRecreate(reason);
             }, probeOverride != null ? null : primaryTarget);
             form.StartWatching();
             if (probeOverride == null && !cfg.MirrorOtherMonitors && targets.Count > 1) {
                 for (int i = 1; i < targets.Count; i++) {
-                    string secMon = targets[i];
-                    var sec = new TaskbarBatteryOverlayForm(owner, null, commitOverride, new TaskbarOverlayRecoveryPolicy(), delegate(string reason) {
-                        RecreateSecondaryForm(secMon, reason);
-                    }, secMon);
+                    var sec = CreateSecondaryForm(targets[i]);
                     secondaryForms.Add(sec);
                     sec.StartWatching();
                 }
             }
         }
 
-        void RecreateSecondaryForm(string monitorDeviceName, string reason) {
-            if (disposed || recreating || String.IsNullOrEmpty(monitorDeviceName)) return;
+        TaskbarBatteryOverlayForm CreateSecondaryForm(string monitorDeviceName) {
+            TaskbarBatteryOverlayForm secondary = null;
+            secondary = new TaskbarBatteryOverlayForm(owner, null, commitOverride, GetSecondaryPolicy(monitorDeviceName), delegate(string reason) {
+                RecreateSecondaryForm(secondary, reason);
+            }, monitorDeviceName);
+            return secondary;
+        }
+
+        internal TaskbarBatteryOverlayForm RebuildSingleSecondaryForm(TaskbarBatteryOverlayForm original, List<string> targets) {
+            if (disposed || original == null || original.IsDisposed) return null;
+            string monitorDeviceName = original.FixedMonitorDeviceName;
+            int i = targets.FindIndex(m => PrimaryTargetMatches(m, monitorDeviceName)) - 1;
+            if (i < 0 || i >= secondaryForms.Count || !ReferenceEquals(secondaryForms[i], original)) return null;
+
+            try { original.Close(); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "sec_close_err:" + ex.GetType().Name); }
+            if (!original.IsDisposed) {
+                try { original.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "sec_dispose_err:" + ex.GetType().Name); }
+            }
+            // Keep the target order used by SyncSecondaryForms, even for the first of several secondaries.
+            var replacement = CreateSecondaryForm(monitorDeviceName);
+            secondaryForms[i] = replacement;
+            return replacement;
+        }
+
+        void RecreateSecondaryForm(TaskbarBatteryOverlayForm original, string reason) {
+            if (disposed || recreating || original == null || String.IsNullOrEmpty(original.FixedMonitorDeviceName)) return;
             Action runRebuild = delegate {
-                if (disposed || recreating) return;
+                if (disposed || recreating || original.IsDisposed || !secondaryForms.Contains(original)) return;
                 var cfg = DeviceSettings.Current.TaskbarOverlay;
                 if (cfg == null || !cfg.Enabled || cfg.MirrorOtherMonitors) return;
                 recreating = true;
                 try {
+                    var replacement = RebuildSingleSecondaryForm(original, ResolveTargetMonitors(cfg, Screen.AllScreens));
+                    if (replacement == null) return;
                     SafeDiagnostic.Transition("taskbar_overlay", "recreate_secondary:" + (reason ?? "auto"));
-                    SyncSecondaryForms(cfg, true);
+                    replacement.StartWatching();
                 } finally {
                     recreating = false;
                 }
@@ -2754,6 +2837,8 @@ namespace AtkBatteryTray {
                 try {
                     form.BeginInvoke((MethodInvoker)delegate { runRebuild(); });
                     return;
+                } catch (ObjectDisposedException ex) {
+                    SafeDiagnostic.Transition("taskbar_overlay", "sec_defer_err:" + ex.GetType().Name);
                 } catch (InvalidOperationException ex) {
                     SafeDiagnostic.Transition("taskbar_overlay", "sec_defer_err:" + ex.GetType().Name);
                 }
@@ -2813,10 +2898,7 @@ namespace AtkBatteryTray {
             if (forceRebuild || anyDisposed || !SecondaryTargetsMatch(activeMonitors, targets)) {
                 CloseSecondaryForms();
                 for (int i = 1; i < targets.Count; i++) {
-                    string secMon = targets[i];
-                    var sec = new TaskbarBatteryOverlayForm(owner, null, commitOverride, new TaskbarOverlayRecoveryPolicy(), delegate(string reason) {
-                        RecreateSecondaryForm(secMon, reason);
-                    }, secMon);
+                    var sec = CreateSecondaryForm(targets[i]);
                     secondaryForms.Add(sec);
                     sec.StartWatching();
                 }
@@ -2848,6 +2930,7 @@ namespace AtkBatteryTray {
         }
 
         void CloseForm() {
+            primaryRecreatePending = false;
             CloseSecondaryForms();
             var current = form;
             form = null;
