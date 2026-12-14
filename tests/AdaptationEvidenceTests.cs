@@ -135,6 +135,7 @@ static class AdaptationEvidenceTests {
                 }
             }
             CompatibilityCatalogHardeningChecks(root);
+            AdaptationEvidenceHardeningChecks(root);
             Console.WriteLine("PASS " + checks + " adaptation export checks; fake paths and menu only");
             return 0;
         } catch (Exception error) {
@@ -173,6 +174,45 @@ static class AdaptationEvidenceTests {
                 Check(CompatibilityCatalog.ReadBoundedBytes(linkedFile, 4096) == null,
                     "CompatibilityCatalog.ReadBoundedBytes refuses reading file beneath directory junction");
             }
+        } finally {
+            if (created && Directory.Exists(juncDir)) {
+                try { Directory.Delete(juncDir, false); } catch (IOException) { /* temp junction cleanup */ }
+            }
+        }
+    }
+
+    static void AdaptationEvidenceHardeningChecks(string root) {
+        // 1. SanitizeCompactJson strips Bidi controls, replaces lone \uD800/\uDC00 surrogates, preserves valid \uD83D\uDE80 pairs, and rejects malformed \u escapes/unterminated strings
+        string dirtyJson = "{\"schema\":1,\"interfaces\":[{\"prod\":\"A\\u202EB\\uD800C\\uD83D\\uDE80D\\u 041E\\uZZZZ\"}]}";
+        string cleaned = AdaptationEvidence.SanitizeCompactJson(dirtyJson);
+        Check(cleaned != null && !cleaned.Contains("\u202E") && cleaned.Contains("\uD83D\uDE80") && cleaned.Contains("\uFFFD"),
+            "SanitizeCompactJson strips Bidi overrides, preserves valid surrogate pairs, and replaces lone surrogates");
+        Check(cleaned.Contains("041E") && cleaned.Contains("ZZZZ"),
+            "SanitizeCompactJson rejects whitespace/non-hex \\u escapes instead of misparsing");
+        Check(AdaptationEvidence.SanitizeCompactJson("{\"interfaces\":[{\"prod\":\"unterminated}") == null,
+            "SanitizeCompactJson rejects unterminated JSON string literals cleanly");
+
+        // 2. TryWriteExportFromHost handles directory junction cleanly (returns false with linked_path, never throws unhandled InvalidDataException)
+        string realDir = Path.Combine(root, "ae-real");
+        string juncDir = Path.Combine(root, "ae-junc");
+        Directory.CreateDirectory(realDir);
+        var tryWrite = typeof(AdaptationEvidence).GetMethod("TryWriteExportFromHost", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+        bool created = false;
+        try {
+            using (var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + juncDir + "\" \"" + realDir + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })) {
+                mk.WaitForExit(5000);
+                created = mk.ExitCode == 0 && Directory.Exists(juncDir);
+            }
+            if (created) {
+                object[] invokeArgs = new object[] { Path.Combine(juncDir, "out.json"), "{\"ok\":true}", Path.Combine(root, "app"), null };
+                bool wrote = (bool)tryWrite.Invoke(null, invokeArgs);
+                Check(!wrote && (string)invokeArgs[3] == "linked_path",
+                    "TryWriteExportFromHost catches InvalidDataException on junction path and reports linked_path");
+            }
+            object[] badArgs = new object[] { @"\\unc-server\share\out.json", "{\"ok\":true}", Path.Combine(root, "app"), null };
+            bool uncWrote = (bool)tryWrite.Invoke(null, badArgs);
+            Check(!uncWrote && (string)badArgs[3] == "invalid_path",
+                "TryWriteExportFromHost rejects UNC fallback target paths");
         } finally {
             if (created && Directory.Exists(juncDir)) {
                 try { Directory.Delete(juncDir, false); } catch (IOException) { /* temp junction cleanup */ }
