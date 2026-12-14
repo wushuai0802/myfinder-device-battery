@@ -28,7 +28,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
-from battery_hid import report_proof_summary
+from battery_hid import clamp_timeout_ms, report_proof_summary
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -55,46 +55,70 @@ MAX_READS = 32
 MAX_DRAIN_READS = 32
 
 
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
+
+
 def _valid_parent(physical: object, pid: int) -> bool:
-    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+    if type(pid) is not int or not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
         return False
     return re.fullmatch(
-        rf"pnp:usb\\vid_248a&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\s]+",
+        rf"pnp:usb\\vid_248a&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\x00-\x1f\s]{{1,256}}",
         physical,
         re.I | re.ASCII,
     ) is not None
 
 
-def _identity_allowed(info: dict) -> bool:
-    product = str(info.get("product_string") or "").strip().casefold()
+def _identity_allowed(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    raw_product = info.get("product_string")
+    product = raw_product.strip().casefold() if isinstance(raw_product, str) else ""
     if product != PRODUCT_NAME:
         return False
-    manufacturer = str(info.get("manufacturer_string") or "").strip().casefold()
+    raw_mfr = info.get("manufacturer_string")
+    manufacturer = raw_mfr.strip().casefold() if isinstance(raw_mfr, str) else ""
     if manufacturer and manufacturer != MANUFACTURER_NAME:
         return False
     return True
 
 
-def matches_collection(info: dict) -> bool:
+def matches_collection(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    iface = info.get("interface_number")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
-        and (info.get("usage_page"), info.get("usage")) == COLLECTION
-        and type(info.get("interface_number")) is int
-        and info.get("interface_number") == INTERFACE
+        type(vid) is int and vid == VID
+        and type(pid) is int and pid in PIDS
+        and type(up) is int and type(usage) is int and (up, usage) == COLLECTION
+        and type(iface) is int and iface == INTERFACE
         and _identity_allowed(info)
     )
 
 
-def is_candidate_info(info: dict) -> bool:
+def is_candidate_info(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
+        type(vid) is int and vid == VID
+        and type(pid) is int and pid in PIDS
         and _identity_allowed(info)
     )
 
 
-def reports_proven(info: dict) -> bool:
+def reports_proven(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
     in_len = info.get("input_report_length")
     feat_len = info.get("feature_report_length")
     if (type(in_len) is not int or in_len != INPUT_REPORT_BYTES
@@ -149,7 +173,7 @@ class DarmosharkM3Provider(Provider):
         if hid is None:
             return []
         try:
-            inventory = hidlist.enumerate(VID)
+            inventory = hidlist.enumerate(VID) or ()
         except OSError:
             self._diag.append("Darmoshark M3 enumeration failed: nothing sent")
             return []
@@ -163,13 +187,11 @@ class DarmosharkM3Provider(Provider):
             if not _valid_parent(physical, pid):
                 self._diag.append("Darmoshark M3 USB parent unresolved: nothing sent")
                 continue
-            groups.setdefault((physical, pid), []).append(info)
+            groups.setdefault((physical.casefold(), pid), []).append(info)
 
         result = []
         for (physical, pid), candidates in sorted(groups.items()):
-            if (len(candidates) != 1
-                    or not isinstance(candidates[0].get("path"), (bytes, str))
-                    or not candidates[0].get("path")):
+            if len(candidates) != 1 or not _valid_path(candidates[0].get("path")):
                 self._diag.append("Darmoshark M3 008C:0001 collection missing or ambiguous: nothing sent")
                 continue
             info = candidates[0]
@@ -216,12 +238,20 @@ class DarmosharkM3Provider(Provider):
             if type(written) is not int or written < len(SUBSCRIBE_REQUEST):
                 self._diag.append("Darmoshark M3 feature subscribe write failed")
                 return None
-            deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+            start = time.monotonic()
+            deadline = start + READ_TIMEOUT_MS / 1000.0 if math.isfinite(start) else None
             for _ in range(MAX_READS):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                raw = dev.read(INPUT_REPORT_BYTES, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
+                if deadline is not None:
+                    now = time.monotonic()
+                    if not math.isfinite(now):
+                        break
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        break
+                    timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+                else:
+                    timeout_ms = READ_TIMEOUT_MS
+                raw = dev.read(INPUT_REPORT_BYTES, timeout_ms)
                 if not raw:
                     break
                 status_level = _validated_status_level(raw)
@@ -230,16 +260,18 @@ class DarmosharkM3Provider(Provider):
                     return None
                 if status_level is not None:
                     return status_level
+                if deadline is None:
+                    break
             self._diag.append("Darmoshark M3 no valid 54 E3 reply within deadline")
             return None
-        except (OSError, ValueError):
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError):
             self._diag.append("Darmoshark M3 battery I/O failed; connection unknown")
             return None
         finally:
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def diagnostics(self) -> List[str]:
