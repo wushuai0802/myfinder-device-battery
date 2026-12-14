@@ -304,6 +304,37 @@ class MchoseG3V2Tests(unittest.TestCase):
                 self.assertEqual(len(cards), 1)
                 self._assert_reads(dev, 2)
 
+    def test_strict_types_raw_int_bool_rejection_and_nonfinite_clock(self):
+        # 1. Non-dict, unhashable fields, and bool values fail closed without TypeError.
+        for bad in (
+            None,
+            "junk",
+            receiver(product_id=[0x4245]),
+            receiver(product_string=["MCHOSE G3 V2"]),
+            receiver(vendor_id=True),
+            receiver(usage=True),
+        ):
+            self.assertFalse(MchoseG3V2Provider.matches_collection(bad))
+        self.assertEqual(MchoseG3V2Provider().device_name(None), "MCHOSE G3 V2")
+
+        # 2. Non-int write return (float 65.0) is treated as failed write without reading.
+        cards, dev, _ = self._poll([status_frame(0), battery_frame(80, 0)], writes=(65.0, 65))
+        self.assertEqual(cards, [])
+        dev.read.assert_not_called()
+
+        # 3. Raw integer 64 and bool-containing lists are rejected instead of coerced by bytes().
+        bool_bat = battery_frame(80, 0)
+        bool_bat[8] = True
+        for bad_raw in (64, bool_bat):
+            cards, _, _ = self._poll([status_frame(0), bad_raw])
+            self.assertEqual(cards, [])
+
+        # 4. Non-finite monotonic clock still returns valid reading without ValueError.
+        with patch('providers.mchose_g3v2.time.monotonic', return_value=float('nan')):
+            cards, _, _ = self._poll([status_frame(0), battery_frame(80, 0)])
+        self.assertEqual(len(cards), 1)
+        self.assertEqual(cards[0].level, 80)
+
 
 if __name__ == '__main__':
     unittest.main()
