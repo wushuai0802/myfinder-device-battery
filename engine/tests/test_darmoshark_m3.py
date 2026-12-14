@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _hidstub  # noqa: F401
+import hid_guard
 import known_ids
 import server
 from providers import darmoshark_m3 as D
@@ -243,6 +244,75 @@ class DarmosharkM3Tests(unittest.TestCase):
         self.assertEqual(server.recognized_candidate_count("mchose_by_keyboard", [other_05ac_info]), 1)
         yg98_05ac_info = {"vendor_id": 0x05AC, "product_id": 0x024F, "product_string": "2.4G Keyboard"}
         self.assertEqual(server.recognized_candidate_count("mchose_by_keyboard", [yg98_05ac_info]), 0)
+
+    def test_casefold_grouping_inventory_nonfinite_clock_and_guard_isolation(self):
+        # 1. Non-dict / unhashable / bool fields and control-char parent fail closed.
+        for bad in (
+            None,
+            "junk",
+            {"vendor_id": [0x248A], "product_id": 0xFF30, "usage_page": 0x008C, "usage": 1, "interface_number": 1, "product_string": "RF Dongle"},
+            entry(usage=True),
+            entry(product_id=[0xFF30]),
+        ):
+            self.assertFalse(D.matches_collection(bad))
+        self.assertFalse(D.is_candidate_info(None))
+        self.assertFalse(D.reports_proven(None))
+        self.assertFalse(D._valid_parent(r"pnp:usb\vid_248a&pid_ff30\6&m3" + "\x07", 0xFF30))
+        self.assertFalse(D._valid_parent(r"pnp:usb\vid_248a&pid_ff30\\" + "a" * 257, 0xFF30))
+
+        # 2. Mixed-case duplicate physical_id collapses into one ambiguous group (zero I/O).
+        dup_upper = entry(physical=r"PNP:USB\VID_248A&PID_FF30\6&M3&0&1", path=b"p1")
+        dup_lower = entry(physical=r"pnp:usb\vid_248a&pid_ff30\6&m3&0&1", path=b"p2")
+        with fixture(frames=[bytes([0x54, 0xE3, 0, 0, 0, 82]) + bytes(27)], inventory=[dup_upper, dup_lower]) as bus:
+            self.assertEqual(D.DarmosharkM3Provider().poll(), [])
+            self.assertEqual(bus.opened, [])
+
+        # 3. NUL/blank paths and None enumerate fail closed with zero I/O.
+        with fixture(inventory=[entry(path=b"bad\x00path"), entry(path=b"   ")]) as bus:
+            self.assertEqual(D.DarmosharkM3Provider().poll(), [])
+            self.assertEqual(bus.opened, [])
+        with fixture(inventory=[]):
+            with patch.object(D.hidlist, "enumerate", return_value=None):
+                self.assertEqual(D.DarmosharkM3Provider().poll(), [])
+
+        # 4. Non-finite monotonic clock still parses a valid reply without ValueError.
+        good_frame = bytes([0x54, 0xE3, 0, 0, 0, 76]) + bytes(27)
+        with fixture(frames=[good_frame], inventory=[entry()]) as bus:
+            with patch.object(D, "time", SimpleNamespace(monotonic=lambda: float("nan"))):
+                status, = D.DarmosharkM3Provider().poll()
+            self.assertEqual(status.level, 76)
+
+        # 5. HidWriteBlockedError on one receiver is isolated so sibling still reads; close ValueError is handled.
+        e1 = entry(physical=r"pnp:usb\vid_248a&pid_ff30\6&m3&0&1", path=b"blocked-m3")
+        e2 = entry(physical=r"pnp:usb\vid_248a&pid_ff30\6&m3&0&2", path=b"ok-m3")
+        with fixture(frames=[good_frame], inventory=[None, "junk", e1, e2]):
+            orig_open = D.hid_guard.open_device
+
+            class NoisyCloseProxy:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def open_path(self, path):
+                    return self._inner.open_path(path)
+
+                def send_feature_report(self, data):
+                    return self._inner.send_feature_report(data)
+
+                def read(self, size, timeout):
+                    return self._inner.read(size, timeout)
+
+                def close(self):
+                    self._inner.close()
+                    raise ValueError("already closed")
+
+            def guarded_open(provider_name, allowed_paths=()):
+                if b"blocked-m3" in allowed_paths:
+                    raise hid_guard.HidWriteBlockedError("blocked path")
+                return NoisyCloseProxy(orig_open(provider_name, allowed_paths=allowed_paths))
+
+            with patch.object(D.hid_guard, "open_device", side_effect=guarded_open):
+                statuses = D.DarmosharkM3Provider().poll()
+            self.assertEqual([s.level for s in statuses], [76])
 
 
 if __name__ == "__main__":
