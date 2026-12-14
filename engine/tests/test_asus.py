@@ -212,6 +212,73 @@ class PollTest(ProviderTest):
         self.assertEqual(mice[b"if0-ff02"].opened, 0)
         self.assertEqual(mice[b"if0-badlen"].opened, 0)
 
+    def test_short_write_keeps_retry_loop_and_read_error_aborts_cleanly(self):
+        # A short/failed write is logged; as on main, each attempt still reads once.
+        for bad_ret in (0, -1, 10, None):
+            writes = [0]
+            reads = [0]
+
+            class ShortDev:
+                def open_path(self, path):
+                    pass
+
+                def set_nonblocking(self, on):
+                    pass
+
+                def write(self, data):
+                    writes[0] += 1
+                    return bad_ret
+
+                def read(self, n, timeout=None):
+                    if timeout:
+                        reads[0] += 1
+                    return []
+
+                def close(self):
+                    pass
+
+            A.hid.device = ShortDev
+            A.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: issue_81_entries())
+            prov = A.AsusProvider()
+            self.assertEqual(prov.poll(), [], bad_ret)
+            self.assertEqual(writes[0], A.WRITE_ATTEMPTS, bad_ret)
+            self.assertEqual(reads[0], A.WRITE_ATTEMPTS, bad_ret)
+
+        class ReadErrDev:
+            def open_path(self, path):
+                pass
+
+            def set_nonblocking(self, on):
+                pass
+
+            def write(self, data):
+                return len(data)
+
+            def read(self, n, timeout=None):
+                if timeout:
+                    raise OSError("usb timeout")
+                return []
+
+            def close(self):
+                pass
+
+        A.hid.device = ReadErrDev
+        A.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: issue_81_entries())
+        prov_err = A.AsusProvider()
+        self.assertEqual(prov_err.poll(), [])
+        self.assertTrue(any("read:" in line for line in prov_err.diagnostics()))
+
+    def test_malformed_inventory_bool_interface_and_none_usage_are_safe(self):
+        good = dict(issue_81_entries()[0], usage=None)
+        bad = [
+            None,
+            {"product_id": 0x1A72, "interface_number": False, "usage_page": 0xFF01, "usage": 1, "path": b"bool-if"},
+            {"product_id": "1a72", "interface_number": 0, "usage_page": 0xFF01, "usage": 1, "path": b"str-pid"},
+            {"product_id": 0x1A72, "interface_number": 0, "usage_page": 0xFF01, "usage": 1, "path": b""},
+        ]
+        res = self.poll(bad + [good], {b"if0-ff01": FakeMouse(level=61)})
+        self.assertEqual([r.level for r in res], [61])
+
 
 if __name__ == "__main__":
     unittest.main()

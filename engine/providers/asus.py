@@ -388,14 +388,23 @@ class AsusProvider(Provider):
                 dev.set_nonblocking(False)
             except (OSError, IOError, ValueError):
                 pass
+            req = REQUEST + [0x00] * (PACKET_LENGTH - len(REQUEST))
             for _ in range(WRITE_ATTEMPTS):
                 try:
-                    dev.write(REQUEST + [0x00] * (PACKET_LENGTH - len(REQUEST)))
+                    written = dev.write(req)
                 except (OSError, IOError, ValueError) as e:
                     self._diag.append(f"    write: {e}")
                     return None
+                if type(written) is not int or written <= 0 or written < len(req) - 1:
+                    # Main ignored the write result: log it and keep the read / retry loop.
+                    self._diag.append(f"    write: short/failed ({written})")
                 for _ in range(READ_ATTEMPTS):
-                    r = list(dev.read(PACKET_LENGTH, READ_TIMEOUT_MS) or [])
+                    try:
+                        raw = dev.read(PACKET_LENGTH, READ_TIMEOUT_MS)
+                    except (OSError, IOError, ValueError) as e:
+                        self._diag.append(f"    read: {e}")
+                        return None
+                    r = list(raw or [])
                     if not r:
                         break                        # timeout: send the request again
                     if is_error(r):
@@ -416,8 +425,8 @@ class AsusProvider(Provider):
         finally:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"    close: {e}")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -430,10 +439,16 @@ class AsusProvider(Provider):
             return []
 
         candidates = [
-            d for d in infos
-            if d["product_id"] in KNOWN
-            and d.get("interface_number") == INTERFACE
-            and (d.get("usage_page") or 0) >= 0xFF00
+            d for d in (infos or ())
+            if isinstance(d, dict)
+            and type(d.get("product_id")) is int
+            and d["product_id"] in KNOWN
+            and type(d.get("interface_number")) is int
+            and d["interface_number"] == INTERFACE
+            and type(d.get("usage_page")) is int
+            and d["usage_page"] >= 0xFF00
+            and isinstance(d.get("path"), (bytes, bytearray))
+            and bool(d["path"])
             and d.get("output_report_length") in (None, PACKET_LENGTH)
             and d.get("input_report_length") in (None, PACKET_LENGTH)
         ]
@@ -448,8 +463,9 @@ class AsusProvider(Provider):
             if dev_key in answered_devices:
                 continue
             name, scale = KNOWN[pid]
+            u = d.get("usage")
             self._diag.append(f"[ASUS] {name} pid={pid:04x} usage="
-                              f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
+                              f"{d['usage_page']:04x}:{(u if type(u) is int else 0):04x}")
             res = self._read(d["path"], scale)
             if res is None:
                 continue
