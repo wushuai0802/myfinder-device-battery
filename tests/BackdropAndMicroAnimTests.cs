@@ -1041,6 +1041,7 @@ static class BackdropAndMicroAnimTests {
             TestDec05TriageFixes(workDir);
             TestBackdropClockRollbackResilience();
             TestMicroAnimationSafetyGuards();
+            TestTaskbarOverlayMultiMonitorAndRecoveryGuards();
         } catch (Exception ex) {
             failures++;
             Console.WriteLine("UNHANDLED EXCEPTION: " + ex);
@@ -1142,5 +1143,80 @@ static class BackdropAndMicroAnimTests {
         ctrl.Step(0.016f, 22000.0, "native", true, out spotP, out evT);
         Check(ctrl.Slots.Count == 0, "Step cleans up null slot entries safely");
         Console.WriteLine("PASS micro animation engine NaN, clock rollback, surrogate, and disconnect desync guards");
+    }
+
+    static void TestTaskbarOverlayMultiMonitorAndRecoveryGuards() {
+        // 1. FindTaskbarWindow returns IntPtr.Zero for non-primary monitor without a secondary taskbar instead of falling back to Shell_TrayWnd
+        bool isSec;
+        IntPtr missingSecondary = TaskbarEnvironmentProbe.FindTaskbarWindow(@"\\.\DISPLAY_NONEXISTENT_999", out isSec);
+        Check(missingSecondary == IntPtr.Zero && !isSec,
+            "FindTaskbarWindow does not bind missing non-primary monitor onto primary Shell_TrayWnd");
+
+        // 2. PrimaryTargetMatches compares normalized monitor keys case-insensitively and handles null/empty
+        Check(TaskbarBatteryOverlayController.PrimaryTargetMatches(null, ""), "PrimaryTargetMatches treats null and empty as equal");
+        Check(TaskbarBatteryOverlayController.PrimaryTargetMatches(@"\\.\DISPLAY1", @"\\.\display1"), "PrimaryTargetMatches ignores case");
+        Check(!TaskbarBatteryOverlayController.PrimaryTargetMatches(@"\\.\DISPLAY1", @"\\.\DISPLAY2"), "PrimaryTargetMatches detects switched primary target");
+        Check(!TaskbarBatteryOverlayController.PrimaryTargetMatches(@"\\.\DISPLAY2", null), "PrimaryTargetMatches detects unpinning back to dynamic primary");
+
+        // 3. EvaluateWithCrowdFallback (!autoCrowdFallback) forwards desiredStyle ("matrix"/"ring") into EvaluateFittingItems sizing
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "ATK Mouse", Kind = "mouse", Percent = 78, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "k1", Name = "Keyboard", Kind = "keyboard", Percent = 52, Fresh = true }
+        };
+        var snap = new TaskbarEnvironmentSnapshot {
+            HasTaskbarWindow = true,
+            TaskbarVisible = true,
+            TaskbarEdge = 3,
+            TaskbarRect = new Rectangle(0, 1032, 1920, 48),
+            PrimaryMonitorBounds = new Rectangle(0, 0, 1920, 1080),
+            TrayNotifyRect = new Rectangle(1680, 1032, 240, 48),
+            OccupiedRects = new List<Rectangle>()
+        };
+        List<TaskbarOverlayRenderer.Item> fittedNative, fittedMatrix;
+        Size logNative, physNative, logMatrix, physMatrix;
+        string effLayout, effStyle;
+        TaskbarCrowdTier tier;
+        TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+            snap, items, true, false, 48f, 1f, 0, "standard", "native", false, TaskbarCrowdTier.Normal,
+            out fittedNative, out logNative, out physNative, out effLayout, out effStyle, out tier);
+        TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+            snap, items, true, false, 48f, 1f, 0, "standard", "matrix", false, TaskbarCrowdTier.Normal,
+            out fittedMatrix, out logMatrix, out physMatrix, out effLayout, out effStyle, out tier);
+        Size expectedMatrix = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, false, 48f, "standard", "matrix");
+        Check(logMatrix.Width == expectedMatrix.Width && logMatrix.Height == expectedMatrix.Height,
+            "EvaluateWithCrowdFallback (!autoCrowdFallback) passes matrix style width into EvaluateFittingItems");
+
+        // 4. Secondary recovery policies persist per monitor across rebuilds (preventing unbounded recreate loops) and CloseForm clears primaryRecreatePending
+        var prevBindings = DeviceSettings.Current;
+        try {
+            var pref = new AudioBindings { Theme = "dark", ReducedMotion = true, RememberReadings = false };
+            pref.TaskbarOverlay.Enabled = false;
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var ctrl = new TaskbarBatteryOverlayController(null, delegate { return snap; })) {
+                var p1 = ctrl.GetSecondaryPolicy(@"\\.\DISPLAY2");
+                var p2 = ctrl.GetSecondaryPolicy(@"\\.\display2");
+                Check(ReferenceEquals(p1, p2), "GetSecondaryPolicy reuses the same policy instance per monitor");
+                var p3 = ctrl.GetSecondaryPolicy(@"\\.\DISPLAY3");
+                Check(!ReferenceEquals(p1, p3), "GetSecondaryPolicy isolates recovery budgets across secondary monitors");
+                // Exhausting p1 budget stops recreating after DefaultMaxRecreates instead of looping infinitely
+                int recreates = 0;
+                for (int i = 0; i < 10; i++) {
+                    var action = p1.ObserveCommitResult(false, 87);
+                    if (action == TaskbarOverlayRecoveryAction.RecreateHandle) recreates++;
+                }
+                Check(recreates == TaskbarOverlayRecoveryPolicy.DefaultMaxRecreates,
+                    "per-monitor secondary policy caps automatic recreates at DefaultMaxRecreates");
+
+                var pendingField = typeof(TaskbarBatteryOverlayController).GetField("primaryRecreatePending", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var closeMethod = typeof(TaskbarBatteryOverlayController).GetMethod("CloseForm", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                pendingField.SetValue(ctrl, true);
+                closeMethod.Invoke(ctrl, null);
+                Check(!(bool)pendingField.GetValue(ctrl), "CloseForm resets primaryRecreatePending so automatic recovery is never permanently stuck");
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prevBindings);
+        }
+
+        Console.WriteLine("PASS taskbar overlay multi-monitor placement, per-monitor recovery budget, style sizing, and pending-flag guards");
     }
 }
