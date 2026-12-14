@@ -1277,7 +1277,11 @@ namespace AtkBatteryTray {
                                 ?? ((item.DpiStages != null && item.DpiStages.Length > 0)
                                     ? item.DpiStages[Math.Max(0, Math.Min(item.DpiStages.Length - 1, item.ActiveDpiIndex))]
                                     : item.DpiMin);
-                            int hwIdx = item.HardwareDpiStages != null ? Array.IndexOf(item.HardwareDpiStages, curVal) : -1;
+                            int hwIdx = item.HardwareDpiStages == null ? -1
+                                : (!item.HasCustomDpiStages && item.ActiveDpiIndex >= 0 && item.ActiveDpiIndex < item.HardwareDpiStages.Length
+                                    && item.HardwareDpiStages[item.ActiveDpiIndex] == curVal)
+                                    ? item.ActiveDpiIndex
+                                    : Array.IndexOf(item.HardwareDpiStages, curVal);
                             int? stageIdx = hwIdx >= 0 ? (int?)hwIdx : null;
                             var pop = new InlineDpiEditPopup(anchor, curVal, item.DpiMin, item.DpiMax, item.DpiStep, dark, uiScale, delegate(int val, bool snapped) {
                                 if (closing || IsDisposed) return;

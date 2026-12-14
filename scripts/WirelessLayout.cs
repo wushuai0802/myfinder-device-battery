@@ -402,6 +402,14 @@ namespace AtkBatteryTray {
             Array.Copy(device.Dpi.Stages,fallback,cap);
             return fallback;
         }
+        // Onboard stage lists may repeat a value (Razer V4 [800,800,1600]); when the shown list is the
+        // hardware list in its original order, edit the slot at the same position instead of the first match.
+        internal static int HardwareStageIndex(WirelessDevice device,int shownIndex,int value){
+            int[] hw=device!=null&&device.Dpi!=null?device.Dpi.Stages:null;
+            if(hw==null)return -1;
+            if(!HasCustomDpiStages(device)&&shownIndex>=0&&shownIndex<hw.Length&&hw[shownIndex]==value)return shownIndex;
+            return Array.IndexOf(hw,value);
+        }
         internal static bool HasCustomDpiStages(WirelessDevice device,AudioBindings pref=null){
             var cfg=pref??DeviceSettings.Current;
             if(cfg==null||device==null)return false;

@@ -309,6 +309,13 @@ static class WirelessDpiUiTests {
             Check(InlineDpiEditValidator.TryValidate("1075",100,20000,50,out snapVal,out wasSnap,out valErr)&&snapVal==1100&&wasSnap,
                 "TryValidate rounds 1075 midpoint to even (1100)");
 
+            // Duplicate onboard values (Razer V4 [800,800,1600]) edit the slot at the shown position, not the first match
+            var dupDevice=Device("d",stages:new[]{800,800,1600});
+            Check(WirelessLayout.HardwareStageIndex(dupDevice,1,800)==1&&WirelessLayout.HardwareStageIndex(dupDevice,0,800)==0&&WirelessLayout.HardwareStageIndex(dupDevice,2,1600)==2,
+                "HardwareStageIndex keeps the positional slot for repeated onboard DPI values");
+            Check(WirelessLayout.HardwareStageIndex(dupDevice,1,1600)==2&&WirelessLayout.HardwareStageIndex(dupDevice,5,800)==0&&WirelessLayout.HardwareStageIndex(dupDevice,0,999)==-1,
+                "HardwareStageIndex falls back to value lookup when the position does not hold that value");
+
             // Shared SanitizeDeviceName strips controls, Bidi overrides/marks, and lone surrogates while keeping valid pairs
             string validPair="\uD83D\uDDB1"; // U+1F5B1 computer mouse
             string sanitized=InlineDpiEditValidator.SanitizeDeviceName("GPW4\r\n\u202E\u200F\u2066\u061C\uD800"+validPair+"\uDC00\x85");
