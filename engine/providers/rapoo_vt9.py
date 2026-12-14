@@ -21,13 +21,15 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
+import math
 import re
 import time
 
 import hid
 
 import hid_guard
-from battery_hid import report_proof_summary
+from hid_guard import HidWriteBlockedError
+from battery_hid import clamp_timeout_ms, report_proof_summary
 from . import hidlist
 from .base import DeviceStatus, Provider
 from .rapoo import (
@@ -79,7 +81,7 @@ def _identity_consistent(value, prefix: str, pid: int) -> bool:
             value = value.decode("ascii")
         except UnicodeDecodeError:
             return False
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str) or not value or "\x00" in value:
         return False
     value = value.lower()
     if not value.startswith(prefix) or len(value) <= len(prefix):
@@ -130,13 +132,15 @@ class RapooVT9Provider(Provider):
         self._seen_inputs = {}
 
     def _valid_identity(self, info) -> bool:
+        if not isinstance(info, dict):
+            return False
         pid = info.get("product_id")
-        if pid not in self.product_ids:
+        if type(pid) is not int or pid not in self.product_ids:
             return False
         physical = info.get("physical_id")
         path = info.get("path")
-        if (not isinstance(physical, str) or not physical
-                or physical.startswith("collection:")
+        if (not isinstance(physical, str) or not physical.strip()
+                or physical.strip().casefold().startswith("collection:")
                 or not _identity_consistent(physical, f"pnp:usb\\vid_24ae&pid_{pid:04x}\\", pid)):
             self._diag.append("VT9 USB parent unproven; not opened")
             return False
@@ -147,7 +151,13 @@ class RapooVT9Provider(Provider):
         return True
 
     def _pick_proven(self, infos, collection, direction: str, report_id: int, min_len: int):
-        candidates = [d for d in infos if (d.get("usage_page"), d.get("usage")) == collection]
+        candidates = [
+            d for d in infos
+            if isinstance(d, dict)
+            and type(d.get("usage_page")) is int
+            and type(d.get("usage")) is int
+            and (d["usage_page"], d["usage"]) == collection
+        ]
         if not candidates:
             return None
         if len(candidates) != 1 or not candidates[0].get("path"):
@@ -182,7 +192,13 @@ class RapooVT9Provider(Provider):
                 and max(sizes.values()) == maximum)
 
     def _pick_passive_only(self, infos, collection):
-        candidates = [d for d in infos if (d.get("usage_page"), d.get("usage")) == collection]
+        candidates = [
+            d for d in infos
+            if isinstance(d, dict)
+            and type(d.get("usage_page")) is int
+            and type(d.get("usage")) is int
+            and (d["usage_page"], d["usage"]) == collection
+        ]
         if not candidates:
             return None
         page, usage = collection
@@ -213,19 +229,21 @@ class RapooVT9Provider(Provider):
     def _read_feature(self, info):
         size = info["feature_report_sizes"][str(FEATURE_ID)]
         maximum = info["feature_report_length"]
-        dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             raw = list(dev.get_feature_report(FEATURE_ID, maximum) or [])
-        except (OSError, ValueError):
+        except (OSError, ValueError, HidWriteBlockedError):
             self._diag.append("feature read failed; no new measurement"
                               + report_proof_summary(info, "feature"))
             return None, None
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("HID handle close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("HID handle close failed")
         if len(raw) not in (size, maximum):
             self._diag.append("feature report length mismatch; rejected"
                               + report_proof_summary(info, "feature"))
@@ -252,12 +270,17 @@ class RapooVT9Provider(Provider):
                               + (",..." if len(seen) > 6 else "") + report_proof_summary(info, "input"))
 
     def _listen(self, dev, info):
-        deadline = time.monotonic() + READ_WINDOW_MS / 1000
+        start = time.monotonic()
+        deadline = start + READ_WINDOW_MS / 1000 if math.isfinite(start) else None
         expected_len = info["input_report_sizes"][str(INPUT_ID)]
         for _ in range(MAX_READS):
-            remaining_ms = min(READ_WINDOW_MS, int((deadline - time.monotonic()) * 1000))
-            if remaining_ms <= 0:
-                break
+            if deadline is None:
+                remaining_ms = READ_WINDOW_MS
+            else:
+                remaining = deadline - time.monotonic()
+                if not math.isfinite(remaining) or remaining <= 0:
+                    break
+                remaining_ms = clamp_timeout_ms(remaining, READ_WINDOW_MS)
             raw = dev.read(info["input_report_length"], remaining_ms)
             if not raw:
                 break
@@ -307,18 +330,18 @@ class RapooVT9Provider(Provider):
                 dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 try:
                     dev.open_path(info["path"])
-                except (OSError, ValueError):
+                except (OSError, ValueError, HidWriteBlockedError):
                     try:
                         dev.close()
-                    except OSError:
-                        pass
+                    except (OSError, ValueError):
+                        self._diag.append("HID handle close failed")
                     raise
                 self._handles[physical] = (info["path"], dev)
                 reading = self._listen(dev, info)
             else:
                 reading = self._drain(entry[1], info)
             return reading, info
-        except (OSError, ValueError):
+        except (OSError, ValueError, HidWriteBlockedError):
             self._diag.append("input read failed; no new measurement"
                               + report_proof_summary(info, "input"))
             self._release(physical)
@@ -330,7 +353,7 @@ class RapooVT9Provider(Provider):
             self._seen_inputs.pop(entry[0], None)
             try:
                 entry[1].close()
-            except OSError:
+            except (OSError, ValueError):
                 self._diag.append("HID handle close failed")
 
     def close(self):
@@ -352,17 +375,25 @@ class RapooVT9Provider(Provider):
             return [RapooProvider._historical(s) for s in self._last.values()]
 
         groups = {}
+        group_labels = {}
         present_paths = set()
         seen_paths = set()
         ambiguous_paths = False
-        for info in inventory:
-            if info.get("vendor_id") != VID or info.get("product_id") not in self.product_ids:
+        for info in inventory or ():
+            if not isinstance(info, dict):
+                continue
+            vid = info.get("vendor_id")
+            pid = info.get("product_id")
+            if type(vid) is not int or vid != VID or type(pid) is not int or pid not in self.product_ids:
                 continue
             path = info.get("path")
-            present_paths.add(path)
             if isinstance(path, bytes):
+                if b"\x00" not in path:
+                    present_paths.add(path)
                 norm_path = path.decode("ascii", "surrogateescape").lower()
             elif isinstance(path, str):
+                if "\x00" not in path:
+                    present_paths.add(path)
                 norm_path = path.lower()
             else:
                 norm_path = ""
@@ -371,18 +402,21 @@ class RapooVT9Provider(Provider):
                     ambiguous_paths = True
                 seen_paths.add(norm_path)
             physical = info.get("physical_id", "")
-            if not physical or physical.startswith("collection:"):
+            if not isinstance(physical, str) or not physical.strip() or physical.strip().casefold().startswith("collection:"):
                 self._diag.append("VT9 USB parent unproven; collection uniqueness unknown; not opened")
                 continue
-            groups.setdefault(physical, []).append(info)
+            phys_key = physical.casefold()
+            group_labels.setdefault(phys_key, physical)
+            groups.setdefault(phys_key, []).append(info)
 
         result = []
         found = set()
-        for physical, infos in groups.items():
-            self._paths[physical] = {d.get("path") for d in infos if d.get("path")}
+        for phys_key, infos in groups.items():
+            physical = group_labels[phys_key]
+            self._paths[phys_key] = {d.get("path") for d in infos if isinstance(d.get("path"), (bytes, str))}
             if ambiguous_paths or len({d.get("product_id") for d in infos}) != 1:
                 self._diag.append("ambiguous VT9 collection path or mixed PIDs; not opened")
-                self._release(physical)
+                self._release(phys_key)
                 continue
 
             reading = None
@@ -394,11 +428,11 @@ class RapooVT9Provider(Provider):
                     reading, winning = self._read_feature(feature_info)
 
             if reading is None:
-                passive_reading, passive_info = self._read_passive(physical, infos)
+                passive_reading, passive_info = self._read_passive(phys_key, infos)
                 if passive_reading is not None:
                     reading, winning = passive_reading, passive_info
             else:
-                self._release(physical)
+                self._release(phys_key)
 
             if reading is not None and winning is not None:
                 level, charging, charging_known = reading
@@ -410,21 +444,21 @@ class RapooVT9Provider(Provider):
                     charging_known=charging_known, verification_level="C",
                     measured_at_utc=received, queried_at_utc=received,
                 )
-                self._last[physical] = status
-                found.add(physical)
+                self._last[phys_key] = status
+                found.add(phys_key)
                 result.append(status)
 
-        for physical in list(self._paths):
-            if physical in found:
+        for phys_key in list(self._paths):
+            if phys_key in found:
                 continue
-            if physical in groups or self._paths[physical] & present_paths:
-                if physical in self._last:
-                    result.append(RapooProvider._historical(self._last[physical]))
+            if phys_key in groups or self._paths[phys_key] & present_paths:
+                if phys_key in self._last:
+                    result.append(RapooProvider._historical(self._last[phys_key]))
             else:
-                self._last.pop(physical, None)
-                del self._paths[physical]
-        for physical in [p for p in self._handles if p not in groups]:
-            self._release(physical)
+                self._last.pop(phys_key, None)
+                del self._paths[phys_key]
+        for phys_key in [p for p in self._handles if p not in groups]:
+            self._release(phys_key)
         return result
 
     def diagnostics(self):
