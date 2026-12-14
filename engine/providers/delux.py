@@ -153,9 +153,9 @@ class DeluxProvider(BatteryHidProvider):
                 return []
         # Avoid inherited fallback or secondary-collection selection: only this
         # descriptor-proven exact collection reaches open_path/write.
-        return self._poll_one(info, physical_clean)
+        return self._poll_one(info)
 
-    def _poll_one(self, info, physical: Optional[str] = None):
+    def _poll_one(self, info):
         dev = None
         try:
             dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
@@ -168,7 +168,7 @@ class DeluxProvider(BatteryHidProvider):
                 self._diag = ["no valid battery reply; connection unknown"]
                 return []
             level, _charging, approx = reading
-            phys = physical if physical is not None else (info.get("physical_id", "").strip() if isinstance(info.get("physical_id"), str) else "")
+            phys = info.get("physical_id", "").strip() if isinstance(info.get("physical_id"), str) else ""
             return [DeviceStatus(
                 f"{self.name}:{phys or repr(info['path'])}", self.device_name(info),
                 level, False, True, self.name, approx=approx, kind=self.kind,
