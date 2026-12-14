@@ -31,7 +31,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
-from battery_hid import report_proof_summary
+from battery_hid import clamp_timeout_ms, report_proof_summary
 import hid_guard
 from rate_gate import ReceiverRateGate
 from . import hidlist
@@ -68,34 +68,53 @@ def crc16_xmodem(data: bytes) -> int:
     return crc
 
 
-def _valid_parent(physical: object, pid: int) -> bool:
-    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path.strip()) and "\x00" not in path
+    return False
+
+
+def _valid_parent(physical: object, pid: object) -> bool:
+    if type(pid) is not int or not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
         return False
     return re.fullmatch(
-        rf"pnp:usb\\vid_1532&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\s]+",
+        rf"pnp:usb\\vid_1532&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\s\x00-\x1f]{{1,256}}",
         physical,
         re.I | re.ASCII,
     ) is not None
 
 
 def matches_collection(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    up = info.get("usage_page")
+    usage = info.get("usage")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
-        and (info.get("usage_page"), info.get("usage")) == COLLECTION
+        type(vid) is int and vid == VID
+        and type(pid) is int and pid in PIDS
+        and type(up) is int and type(usage) is int
+        and (up, usage) == COLLECTION
     )
 
 
 def reports_proven(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
+    in_len = info.get("input_report_length")
+    out_len = info.get("output_report_length")
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
+    in_rep = in_sizes.get(str(REPORT_ID)) if isinstance(in_sizes, dict) else None
+    out_rep = out_sizes.get(str(REPORT_ID)) if isinstance(out_sizes, dict) else None
     return (
-        info.get("input_report_length") == REPORT_BYTES
-        and info.get("output_report_length") == REPORT_BYTES
-        and isinstance(in_sizes, dict)
-        and isinstance(out_sizes, dict)
-        and in_sizes.get(str(REPORT_ID)) == REPORT_BYTES
-        and out_sizes.get(str(REPORT_ID)) == REPORT_BYTES
+        type(in_len) is int and in_len == REPORT_BYTES
+        and type(out_len) is int and out_len == REPORT_BYTES
+        and type(in_rep) is int and in_rep == REPORT_BYTES
+        and type(out_rep) is int and out_rep == REPORT_BYTES
     )
 
 
@@ -114,15 +133,15 @@ def build_ys_frame(payload: bytes) -> bytes:
 
 
 def build_remote_payload(seq: int, on: bool) -> bytes:
-    if not isinstance(seq, int) or not 1 <= seq <= 127:
+    if type(seq) is not int or not 1 <= seq <= 127:
         raise ValueError("invalid Barracuda X sequence number")
     return bytes((0x50, 0x41, REMOTE_GROUP, seq, 0x02, 0xE1, 1 if on else 0))
 
 
 def build_get_payload(seq: int, cmd: int) -> bytes:
-    if not isinstance(seq, int) or not 1 <= seq <= 127:
+    if type(seq) is not int or not 1 <= seq <= 127:
         raise ValueError("invalid Barracuda X sequence number")
-    if cmd not in (CMD_BATTERY, CMD_CABLE):
+    if type(cmd) is not int or cmd not in (CMD_BATTERY, CMD_CABLE):
         raise ValueError("undocumented Barracuda X command forbidden")
     return bytes((0x50, 0x41, CUSTOMER_GROUP, seq, 0x03, cmd, 0x00, 0x00))
 
@@ -217,23 +236,27 @@ class BarracudaXProvider(Provider):
             self._diag.append("Barracuda X enumeration failed: nothing sent")
             return []
 
+        if not inventory:
+            return []
+
         groups = {}
         for info in inventory:
             if not matches_collection(info):
                 continue
-            pid = info.get("product_id")
+            pid = info["product_id"]
             physical = info.get("physical_id")
             if not _valid_parent(physical, pid):
                 self._diag.append("Barracuda X physical parent unproven: nothing sent")
                 continue
-            groups.setdefault((physical, pid), []).append(info)
+            groups.setdefault((physical.casefold(), pid), []).append(info)
 
         results: List[DeviceStatus] = []
-        for (physical, pid), entries in sorted(groups.items()):
-            if len(entries) != 1 or not entries[0].get("path"):
+        for (phys_key, pid), entries in sorted(groups.items()):
+            if len(entries) != 1 or not _valid_path(entries[0].get("path")):
                 self._diag.append("Barracuda X FF00:0001 collection ambiguous: nothing sent")
                 continue
             info = entries[0]
+            physical = info["physical_id"]
             if not reports_proven(info):
                 self._diag.append(
                     "Barracuda X report lengths unproven"
@@ -242,7 +265,7 @@ class BarracudaXProvider(Provider):
                     + ": nothing sent"
                 )
                 continue
-            allowed, cached = self._gate.should_query(physical)
+            allowed, cached = self._gate.should_query(phys_key)
             if not allowed:
                 self._diag.append("Barracuda X rate-gated; reusing cached state")
                 if cached is not None:
@@ -279,10 +302,10 @@ class BarracudaXProvider(Provider):
                     level_unavailable=True,
                     verification_level="C",
                 )
-                if self._gate.has_good_reading(physical)
+                if self._gate.has_good_reading(phys_key)
                 else None
             )
-            shown = self._gate.record_result(physical, fresh, off=off)
+            shown = self._gate.record_result(phys_key, fresh, off=off)
             if shown is not None:
                 results.append(shown)
         return results
@@ -292,12 +315,15 @@ class BarracudaXProvider(Provider):
         for attempt in range(MAX_ACK_ATTEMPTS):
             if attempt:
                 time.sleep(ACK_RETRY_SLEEP_S)
-            if dev.write(frame) != REPORT_BYTES:
+            wrote = dev.write(frame)
+            if type(wrote) is not int or wrote != REPORT_BYTES:
                 return False
             status = dev.get_input_report(REPORT_ID, REPORT_BYTES)
-            if not status or len(status) < 2 or status[0] != REPORT_ID:
+            if not isinstance(status, (bytes, bytearray, list, tuple)) or len(status) < 2:
                 return False
-            ack_byte = status[1]
+            rep_id, ack_byte = status[0], status[1]
+            if type(rep_id) is not int or type(ack_byte) is not int or rep_id != REPORT_ID:
+                return False
             if ack_byte == ord("O"):
                 return True
             if ack_byte == ord("F"):
@@ -315,12 +341,19 @@ class BarracudaXProvider(Provider):
     ) -> Tuple[bool, Optional[object]]:
         if not self._send_ys_command(dev, payload):
             return False, None
-        deadline = time.monotonic() + timeout_ms / 1000.0
+        start = time.monotonic()
+        if not math.isfinite(start):
+            self._diag.append("Barracuda X non-finite monotonic clock")
+            return True, None
+        deadline = start + timeout_ms / 1000.0
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            if not math.isfinite(now):
+                break
+            remaining = deadline - now
             if remaining <= 0:
                 break
-            raw = dev.read(REPORT_BYTES, max(1, min(timeout_ms, math.ceil(remaining * 1000))))
+            raw = dev.read(REPORT_BYTES, clamp_timeout_ms(remaining, timeout_ms))
             if not raw:
                 break
             for frame in assembler.feed(ys_chunk(raw)):
@@ -330,11 +363,17 @@ class BarracudaXProvider(Provider):
         return True, None
 
     def _query(self, path) -> Optional[Tuple[int, bool, bool]]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-        except OSError:
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError):
             self._diag.append("Barracuda X open failed: nothing sent")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("Barracuda X handle close failed")
             return None
         assembler = FrameAssembler()
         remote_entered = False
@@ -379,7 +418,7 @@ class BarracudaXProvider(Provider):
             if chg_val and chg_val[0] in (0, 1):
                 return level, chg_val[0] == 1, True
             return level, False, False
-        except (OSError, ValueError):
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError):
             self._diag.append("Barracuda X I/O failed")
             return None
         finally:
@@ -393,11 +432,11 @@ class BarracudaXProvider(Provider):
                         lambda frame: parse_remote_ack(frame, seq_off),
                         REMOTE_TIMEOUT_MS,
                     )
-                except (OSError, ValueError):
+                except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                     self._diag.append("Barracuda X remote mode exit failed")
             try:
                 dev.close()
-            except OSError:
+            except (OSError, ValueError):
                 self._diag.append("Barracuda X handle close failed")
 
     def diagnostics(self) -> List[str]:
