@@ -53,10 +53,37 @@ namespace AtkBattery {
 
         internal static Func<DateTime> ClockOverride;
         internal static Func<string, Bitmap> ExtractOverride;
+        internal static Func<string, DriveType?> DriveTypeOverride;
 
         static DateTime NowUtc() {
             var fn = ClockOverride;
             return fn != null ? fn() : DateTime.UtcNow;
+        }
+
+        static bool IsLocalDrivePath(string key) {
+            if (String.IsNullOrWhiteSpace(key)) return false;
+            if (key.StartsWith(@"\\", StringComparison.Ordinal) || key.StartsWith("//", StringComparison.Ordinal)) {
+                return false;
+            }
+            try {
+                string root = Path.GetPathRoot(key);
+                if (String.IsNullOrEmpty(root) || root.StartsWith(@"\\", StringComparison.Ordinal) || root.StartsWith("//", StringComparison.Ordinal)) {
+                    return false;
+                }
+                var dtOverride = DriveTypeOverride;
+                DriveType dt;
+                if (dtOverride != null) {
+                    var mocked = dtOverride(root);
+                    if (!mocked.HasValue) return false;
+                    dt = mocked.Value;
+                } else {
+                    dt = new DriveInfo(root).DriveType;
+                }
+                return dt != DriveType.Network && dt != DriveType.Unknown && dt != DriveType.NoRootDirectory;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("audio_session_icon", "drive_check:" + ex.GetType().Name);
+                return false;
+            }
         }
 
         internal static int CachedCount {
@@ -76,47 +103,69 @@ namespace AtkBattery {
             }
         }
 
+        static Bitmap Get16Locked(string key, DateTime now) {
+            CacheEntry existing;
+            if (Cache.TryGetValue(key, out existing) && existing != null) {
+                if (existing.Icon != null) {
+                    if (existing.OrderNode != null) {
+                        Order.Remove(existing.OrderNode);
+                        Order.AddLast(existing.OrderNode);
+                    }
+                    return existing.Icon;
+                }
+                if ((now - existing.CheckedUtc) < NegativeCacheTtl && now >= existing.CheckedUtc) {
+                    return null;
+                }
+                if (existing.OrderNode != null) Order.Remove(existing.OrderNode);
+                Cache.Remove(key);
+            }
+            while (Cache.Count >= MaxEntries && Order.First != null) {
+                string oldest = Order.First.Value;
+                Order.RemoveFirst();
+                CacheEntry evicted;
+                if (Cache.TryGetValue(oldest, out evicted)) {
+                    Cache.Remove(oldest);
+                    if (evicted != null && evicted.Icon != null) {
+                        evicted.Icon.Dispose();
+                        evicted.Icon = null;
+                    }
+                }
+            }
+            var extractor = ExtractOverride;
+            Bitmap loaded = extractor != null ? extractor(key) : ExtractSafe16(key);
+            var node = Order.AddLast(key);
+            Cache[key] = new CacheEntry { Icon = loaded, CheckedUtc = now, OrderNode = node };
+            return loaded;
+        }
+
         internal static Bitmap Get16(string executablePath) {
             if (String.IsNullOrWhiteSpace(executablePath)) return null;
             string key = executablePath.Trim();
-            // Never probe UNC/network share paths on the UI paint thread (SMB timeouts can stall rendering).
-            if (key.StartsWith(@"\\", StringComparison.Ordinal) || key.StartsWith("//", StringComparison.Ordinal)) {
+            // Never probe UNC, relative, or mapped network-drive paths on the UI paint thread (SMB timeouts can stall rendering).
+            if (!IsLocalDrivePath(key)) {
                 return null;
             }
             DateTime now = NowUtc();
             lock (Gate) {
-                CacheEntry existing;
-                if (Cache.TryGetValue(key, out existing) && existing != null) {
-                    if (existing.Icon != null) {
-                        if (existing.OrderNode != null) {
-                            Order.Remove(existing.OrderNode);
-                            Order.AddLast(existing.OrderNode);
-                        }
-                        return existing.Icon;
-                    }
-                    if ((now - existing.CheckedUtc) < NegativeCacheTtl && now >= existing.CheckedUtc) {
-                        return null;
-                    }
-                    if (existing.OrderNode != null) Order.Remove(existing.OrderNode);
-                    Cache.Remove(key);
+                return Get16Locked(key, now);
+            }
+        }
+
+        internal static bool TryDraw16(Graphics g, string executablePath, RectangleF dest) {
+            if (g == null || dest.Width <= 0f || dest.Height <= 0f || String.IsNullOrWhiteSpace(executablePath)) return false;
+            string key = executablePath.Trim();
+            if (!IsLocalDrivePath(key)) return false;
+            DateTime now = NowUtc();
+            lock (Gate) {
+                Bitmap icon = Get16Locked(key, now);
+                if (icon == null) return false;
+                try {
+                    g.DrawImage(icon, dest);
+                    return true;
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("audio_session_icon", "draw_error:" + ex.GetType().Name);
+                    return false;
                 }
-                while (Cache.Count >= MaxEntries && Order.First != null) {
-                    string oldest = Order.First.Value;
-                    Order.RemoveFirst();
-                    CacheEntry evicted;
-                    if (Cache.TryGetValue(oldest, out evicted)) {
-                        Cache.Remove(oldest);
-                        if (evicted != null && evicted.Icon != null) {
-                            evicted.Icon.Dispose();
-                            evicted.Icon = null;
-                        }
-                    }
-                }
-                var extractor = ExtractOverride;
-                Bitmap loaded = extractor != null ? extractor(key) : ExtractSafe16(key);
-                var node = Order.AddLast(key);
-                Cache[key] = new CacheEntry { Icon = loaded, CheckedUtc = now, OrderNode = node };
-                return loaded;
             }
         }
 

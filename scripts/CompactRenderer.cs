@@ -880,10 +880,8 @@ namespace AtkBatteryTray {
                     }
                     if(feedback.KeyboardFocus==mutedId)FocusRing(g,muteRect,Blue(dark),7f,1.5f);
                     else if(muteHot)Outline(g,muteRect,VisualDesign.HighContrast?Blue(dark):Color.FromArgb(dark?110:85,muted?ThemePalette.LevelColor(10,dark):Blue(dark)),1f);
-                    var appIcon=AppSessionIconCache.Get16(s.ExecutablePath);
                     var iconRect=VisualDesign.CenteredRect(muteRect,16,16);
-                    if(appIcon!=null){
-                        g.DrawImage(appIcon,iconRect);
+                    if(AppSessionIconCache.TryDraw16(g,s.ExecutablePath,iconRect)){
                         if(muted){
                             using(var wash=new SolidBrush(Color.FromArgb(145,palette.Card)))g.FillRectangle(wash,iconRect);
                             using(var slash=new Pen(ThemePalette.LevelColor(10,dark),1.8f)){slash.StartCap=LineCap.Round;slash.EndCap=LineCap.Round;g.DrawLine(slash,iconRect.Left+1,iconRect.Top+1,iconRect.Right-1,iconRect.Bottom-1);}
