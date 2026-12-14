@@ -15,7 +15,12 @@ namespace AtkBattery {
         internal const int MaxWirelessCacheBytes = 131072;
         internal const int MaxNativeCacheBytes = 16384;
         static readonly object nativeCacheGate = new object();
+        static readonly object wirelessCacheGate = new object();
         static string lastKey;
+
+        static DateTime ToUtcTime(DateTime time) {
+            return time.Kind == DateTimeKind.Local ? time.ToUniversalTime() : time;
+        }
 
         internal static bool HasReparsePointInPath(string path) {
             if (String.IsNullOrWhiteSpace(path)) return false;
@@ -120,7 +125,7 @@ namespace AtkBattery {
             return mp+"|"+hp;
         }
         internal static string EncodeNative(BatteryReading mouse,HeadsetReading headset){
-            var value=new SavedReadings();if(mouse!=null&&Valid(mouse.Percent,mouse.TimestampUtc)){value.MousePercent=mouse.Percent;value.MouseTime=mouse.TimestampUtc;}if(headset!=null&&Valid(headset.Percent,headset.BatteryTimestampUtc)){value.HeadsetPercent=headset.Percent;value.HeadsetTime=headset.BatteryTimestampUtc;}
+            var value=new SavedReadings();if(mouse!=null&&Valid(mouse.Percent,mouse.TimestampUtc)){value.MousePercent=mouse.Percent;value.MouseTime=ToUtcTime(mouse.TimestampUtc);}if(headset!=null&&Valid(headset.Percent,headset.BatteryTimestampUtc)){value.HeadsetPercent=headset.Percent;value.HeadsetTime=ToUtcTime(headset.BatteryTimestampUtc);}
             using(var output=new MemoryStream()){new DataContractJsonSerializer(typeof(SavedReadings)).WriteObject(output,value);return System.Text.Encoding.UTF8.GetString(output.ToArray());}
         }
         internal static WirelessDevice[] LoadWireless(string path) {
@@ -152,32 +157,35 @@ namespace AtkBattery {
         internal static void SaveWireless(string path,IEnumerable<WirelessDevice> devices) {
             if(String.IsNullOrWhiteSpace(path))return;
             var saved=CollectValidWireless(devices);
-            string temporary=null;
-            try {
-                string fullPath=Path.GetFullPath(path);
-                if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_wireless_reparse");return;}
-                string dir=Path.GetDirectoryName(fullPath);
-                if(!String.IsNullOrEmpty(dir))Directory.CreateDirectory(dir);
-                if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_wireless_reparse");return;}
-                temporary=fullPath+"."+Guid.NewGuid().ToString("N")+".tmp";
-                using(var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
-                    new DataContractJsonSerializer(typeof(WirelessSnapshot)).WriteObject(output,new WirelessSnapshot {Schema=1,Devices=saved.ToArray()});
-                    output.Flush(true);
+            lock(wirelessCacheGate) {
+                string temporary=null;
+                try {
+                    string fullPath=Path.GetFullPath(path);
+                    if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_wireless_reparse");return;}
+                    string dir=Path.GetDirectoryName(fullPath);
+                    if(!String.IsNullOrEmpty(dir))Directory.CreateDirectory(dir);
+                    if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_wireless_reparse");return;}
+                    temporary=fullPath+"."+Guid.NewGuid().ToString("N")+".tmp";
+                    using(var output=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                        new DataContractJsonSerializer(typeof(WirelessSnapshot)).WriteObject(output,new WirelessSnapshot {Schema=1,Devices=saved.ToArray()});
+                        output.Flush(true);
+                    }
+                    if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_wireless_reparse");return;}
+                    AtomicText.ReplaceFile(temporary,fullPath);
                 }
-                if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_wireless_reparse");return;}
-                AtomicText.ReplaceFile(temporary,fullPath);
+                catch(IOException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
+                catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
+                catch(SerializationException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
+                catch(ArgumentException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
+                catch(InvalidDataException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
+                catch(NotSupportedException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
+                finally{try{if(temporary!=null&&File.Exists(temporary))File.Delete(temporary);}catch(IOException ex){SafeDiagnostic.Transition("reading_cache","cleanup_wireless:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","cleanup_wireless:"+ex.GetType().Name);}}
             }
-            catch(IOException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
-            catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
-            catch(SerializationException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
-            catch(ArgumentException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
-            catch(InvalidDataException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
-            catch(NotSupportedException ex){SafeDiagnostic.Transition("reading_cache","save_wireless:"+ex.GetType().Name);}
-            finally{try{if(temporary!=null&&File.Exists(temporary))File.Delete(temporary);}catch(IOException ex){SafeDiagnostic.Transition("reading_cache","cleanup_wireless:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","cleanup_wireless:"+ex.GetType().Name);}}
         }
         static bool Valid(int? percent,DateTime time) {
-            var age=DateTime.UtcNow-time;
-            return percent>=0&&percent<=100&&time!=DateTime.MinValue&&age.TotalSeconds>=-5&&age.TotalDays<=7;
+            if(time==DateTime.MinValue)return false;
+            var age=DateTime.UtcNow-ToUtcTime(time);
+            return percent>=0&&percent<=100&&age.TotalSeconds>=-5&&age.TotalDays<=7;
         }
         internal static void Load(string path,out BatteryReading mouse,out HeadsetReading headset) {
             mouse=null;headset=null;
@@ -188,37 +196,37 @@ namespace AtkBattery {
                 SavedReadings value;
                 using(var stream=new MemoryStream(raw,offset,raw.Length-offset,false))value=(SavedReadings)new DataContractJsonSerializer(typeof(SavedReadings)).ReadObject(stream);
                 if(value==null)return;
-                if(Valid(value.MousePercent,value.MouseTime))mouse=new BatteryReading {Percent=value.MousePercent.Value,TimestampUtc=value.MouseTime};
+                if(Valid(value.MousePercent,value.MouseTime))mouse=new BatteryReading {Percent=value.MousePercent.Value,TimestampUtc=ToUtcTime(value.MouseTime)};
                 // Saved headset data is only merged after a new radio-connected response.
-                if(Valid(value.HeadsetPercent,value.HeadsetTime))headset=new HeadsetReading {Connected=true,Percent=value.HeadsetPercent,BatteryTimestampUtc=value.HeadsetTime};
+                if(Valid(value.HeadsetPercent,value.HeadsetTime))headset=new HeadsetReading {Connected=true,Percent=value.HeadsetPercent,BatteryTimestampUtc=ToUtcTime(value.HeadsetTime)};
             }catch(IOException ex){SafeDiagnostic.Transition("reading_cache","load_native:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","load_native:"+ex.GetType().Name);}catch(SerializationException ex){SafeDiagnostic.Transition("reading_cache","load_native:"+ex.GetType().Name);}catch(ArgumentException ex){SafeDiagnostic.Transition("reading_cache","load_native:"+ex.GetType().Name);}catch(InvalidDataException ex){SafeDiagnostic.Transition("reading_cache","load_native:"+ex.GetType().Name);}catch(NotSupportedException ex){SafeDiagnostic.Transition("reading_cache","load_native:"+ex.GetType().Name);}
         }
         internal static void Save(string path,BatteryReading mouse,HeadsetReading headset) {
             if(String.IsNullOrWhiteSpace(path))return;
             var value=new SavedReadings();
-            if(mouse!=null&&Valid(mouse.Percent,mouse.TimestampUtc)){value.MousePercent=mouse.Percent;value.MouseTime=mouse.TimestampUtc;}
-            if(headset!=null&&Valid(headset.Percent,headset.BatteryTimestampUtc)){value.HeadsetPercent=headset.Percent;value.HeadsetTime=headset.BatteryTimestampUtc;}
-            string temp=null;
-            try {
-                string fullPath=Path.GetFullPath(path);
-                if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_native_reparse");return;}
-                string key=fullPath+"|"+value.MousePercent+"|"+value.MouseTime.Ticks+"|"+value.HeadsetPercent+"|"+value.HeadsetTime.Ticks;
-                lock(nativeCacheGate){
+            if(mouse!=null&&Valid(mouse.Percent,mouse.TimestampUtc)){value.MousePercent=mouse.Percent;value.MouseTime=ToUtcTime(mouse.TimestampUtc);}
+            if(headset!=null&&Valid(headset.Percent,headset.BatteryTimestampUtc)){value.HeadsetPercent=headset.Percent;value.HeadsetTime=ToUtcTime(headset.BatteryTimestampUtc);}
+            lock(nativeCacheGate) {
+                string temp=null;
+                try {
+                    string fullPath=Path.GetFullPath(path);
+                    if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_native_reparse");return;}
+                    string key=fullPath+"|"+value.MousePercent+"|"+value.MouseTime.Ticks+"|"+value.HeadsetPercent+"|"+value.HeadsetTime.Ticks;
                     if(key==lastKey&&File.Exists(fullPath))return;
-                }
-                string dir=Path.GetDirectoryName(fullPath);
-                if(!String.IsNullOrEmpty(dir))Directory.CreateDirectory(dir);
-                if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_native_reparse");return;}
-                temp=fullPath+"."+Guid.NewGuid().ToString("N")+".tmp";
-                using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
-                    new DataContractJsonSerializer(typeof(SavedReadings)).WriteObject(stream,value);
-                    stream.Flush(true);
-                }
-                if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_native_reparse");return;}
-                AtomicText.ReplaceFile(temp,fullPath);
-                lock(nativeCacheGate){lastKey=key;}
-            }catch(IOException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(SerializationException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(ArgumentException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(InvalidDataException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(NotSupportedException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}
-            finally{try{if(temp!=null&&File.Exists(temp))File.Delete(temp);}catch(IOException ex){SafeDiagnostic.Transition("reading_cache","cleanup_native:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","cleanup_native:"+ex.GetType().Name);}}
+                    string dir=Path.GetDirectoryName(fullPath);
+                    if(!String.IsNullOrEmpty(dir))Directory.CreateDirectory(dir);
+                    if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_native_reparse");return;}
+                    temp=fullPath+"."+Guid.NewGuid().ToString("N")+".tmp";
+                    using(var stream=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                        new DataContractJsonSerializer(typeof(SavedReadings)).WriteObject(stream,value);
+                        stream.Flush(true);
+                    }
+                    if(IsReparseOrDirectory(fullPath)){SafeDiagnostic.Transition("reading_cache","save_native_reparse");return;}
+                    AtomicText.ReplaceFile(temp,fullPath);
+                    lastKey=key;
+                }catch(IOException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(SerializationException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(ArgumentException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(InvalidDataException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}catch(NotSupportedException ex){SafeDiagnostic.Transition("reading_cache","save_native:"+ex.GetType().Name);}
+                finally{try{if(temp!=null&&File.Exists(temp))File.Delete(temp);}catch(IOException ex){SafeDiagnostic.Transition("reading_cache","cleanup_native:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("reading_cache","cleanup_native:"+ex.GetType().Name);}}
+            }
         }
     }
 }
