@@ -130,11 +130,14 @@ namespace AtkBattery {
                     if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, index, ref data)) break;
                     uint needed; SetupDiGetDeviceInterfaceDetail(set, ref data, IntPtr.Zero, 0, out needed, IntPtr.Zero);
                     if (needed < 8 || needed > 65536) continue;
-                    IntPtr detail = Marshal.AllocHGlobal((int)needed);
+                    uint allocSize = needed;
+                    IntPtr detail = Marshal.AllocHGlobal((int)allocSize);
                     try {
                         Marshal.WriteInt32(detail, IntPtr.Size == 8 ? 8 : 6);
-                        if (!SetupDiGetDeviceInterfaceDetail(set, ref data, detail, needed, out needed, IntPtr.Zero)) continue;
-                        string path = Marshal.PtrToStringUni(IntPtr.Add(detail, 4));
+                        uint actual;
+                        if (!SetupDiGetDeviceInterfaceDetail(set, ref data, detail, allocSize, out actual, IntPtr.Zero)) continue;
+                        uint usableBytes = actual >= 4 && actual <= allocSize ? actual - 4 : allocSize - 4;
+                        string path = ReadBoundedUniString(IntPtr.Add(detail, 4), (int)usableBytes);
                         if (path == null || path.IndexOf("vid_373b&pid_1278", StringComparison.OrdinalIgnoreCase) < 0) continue;
                         using (var file = CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
                             if (file.IsInvalid) continue;
@@ -151,6 +154,14 @@ namespace AtkBattery {
                 }
             } finally { SetupDiDestroyDeviceInfoList(set); }
             return result;
+        }
+        internal static string ReadBoundedUniString(IntPtr ptr, int byteCapacity) {
+            if (ptr == IntPtr.Zero || byteCapacity < 2) return null;
+            int maxChars = byteCapacity / 2;
+            string raw = Marshal.PtrToStringUni(ptr, maxChars);
+            if (raw == null) return null;
+            int nul = raw.IndexOf('\0');
+            return nul >= 0 ? raw.Substring(0, nul) : raw;
         }
         internal static string DecodeUsbProductString(byte[] bytes) {
             if(bytes==null||bytes.Length<2)return "ATK receiver";
@@ -177,6 +188,12 @@ namespace AtkBattery {
             var sb=new StringBuilder(value.Length+8);
             for(int i=0;i<value.Length;i++) {
                 char c=value[i];
+                if(Char.IsHighSurrogate(c)) {
+                    if(i+1<value.Length&&Char.IsLowSurrogate(value[i+1])) { sb.Append(c); sb.Append(value[++i]); }
+                    else sb.Append('\uFFFD');
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c)) { sb.Append('\uFFFD'); continue; }
                 switch(c) {
                     case '\\': sb.Append("\\\\"); break;
                     case '"': sb.Append("\\\""); break;
@@ -186,7 +203,7 @@ namespace AtkBattery {
                     case '\r': sb.Append("\\r"); break;
                     case '\t': sb.Append("\\t"); break;
                     default:
-                        if(c<0x20)sb.Append("\\u").Append(((int)c).ToString("x4"));
+                        if(c<0x20||c==0x7f)sb.Append("\\u").Append(((int)c).ToString("x4",System.Globalization.CultureInfo.InvariantCulture));
                         else sb.Append(c);
                         break;
                 }
@@ -200,12 +217,16 @@ namespace AtkBattery {
             var packet = new byte[length]; packet[0]=8; packet[1]=command; packet[16]=(byte)((0x55-8-command)&255);
             return packet;
         }
+        const int MaxReadAttempts = 256;
         static int Io(SafeFileHandle handle, byte[] bytes, bool writing, int timeout) {
+            if (bytes == null || bytes.Length == 0) throw new ArgumentException("HID buffer must not be empty.", "bytes");
             using (var signal = new ManualResetEvent(false)) {
                 var ov = new Ov(); ov.Event = signal.SafeWaitHandle.DangerousGetHandle();
-                IntPtr ptr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Ov)));
-                var pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
+                IntPtr ptr = IntPtr.Zero;
+                GCHandle pin = default(GCHandle);
                 try {
+                    ptr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Ov)));
+                    pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
                     Marshal.StructureToPtr(ov, ptr, false);
                     bool success = writing ? WriteFile(handle, pin.AddrOfPinnedObject(), (uint)bytes.Length, IntPtr.Zero, ptr)
                         : ReadFile(handle, pin.AddrOfPinnedObject(), (uint)bytes.Length, IntPtr.Zero, ptr);
@@ -223,18 +244,25 @@ namespace AtkBattery {
                     }
                     uint count; if (!GetOverlappedResult(handle, ptr, out count, false)) throw new IOException("HID result failed: " + Marshal.GetLastWin32Error());
                     return (int)count;
-                } finally { pin.Free(); Marshal.FreeHGlobal(ptr); }
+                } finally {
+                    if (pin.IsAllocated) pin.Free();
+                    if (ptr != IntPtr.Zero) Marshal.FreeHGlobal(ptr);
+                }
             }
         }
         static byte[] Query(SafeFileHandle handle, HidDevice device, byte command) {
+            if (device == null || device.InputLength < 17) throw new IOException("Unexpected HID input report length");
             var outgoing = QueryPacket(command, device.OutputLength);
             if(command==1) {
-                outgoing[5]=8;var rng=new Random();for(int i=0;i<4;i++)outgoing[6+i]=(byte)rng.Next(0,255);
+                outgoing[5]=8;
+                var nonce=new byte[4];
+                using(var rng=RandomNumberGenerator.Create())rng.GetBytes(nonce);
+                for(int i=0;i<4;i++)outgoing[6+i]=nonce[i];
                 int frameSum=0;for(int i=0;i<16;i++)frameSum+=outgoing[i];outgoing[16]=(byte)((0x55-frameSum)&255);
             }
             if(Io(handle, outgoing, true, 3000)!=outgoing.Length)throw new IOException("Incomplete battery query write");
             var watch = Stopwatch.StartNew();
-            while (watch.ElapsedMilliseconds < 3000) {
+            for (int attempt = 0; attempt < MaxReadAttempts && watch.ElapsedMilliseconds < 3000; attempt++) {
                 var incoming = new byte[device.InputLength]; int count = Io(handle, incoming, false, (int)Math.Max(100, 3000-watch.ElapsedMilliseconds));
                 if (count < 17 || incoming[0]!=8 || incoming[1]!=command) continue;
                 int sum=0; for(int i=0;i<17;i++) sum+=incoming[i];
@@ -249,10 +277,11 @@ namespace AtkBattery {
             int sum=0;for(int i=0;i<16;i++)sum+=raw[i];raw[16]=(byte)((0x55-sum)&255);return raw;
         }
         static byte[] EepromGet(SafeFileHandle handle,HidDevice device,ushort address,byte length) {
+            if (device == null || device.InputLength < 17) throw new IOException("Unexpected HID input report length");
             var outReport=EepromGetPacket(address,length,device.OutputLength);
             if(Io(handle,outReport,true,3000)!=outReport.Length)throw new IOException("Incomplete EEPROM read write");
             var watch=Stopwatch.StartNew();
-            while(watch.ElapsedMilliseconds<3000) {
+            for(int attempt=0;attempt<MaxReadAttempts&&watch.ElapsedMilliseconds<3000;attempt++) {
                 var input=new byte[device.InputLength];int count=Io(handle,input,false,(int)Math.Max(100,3000-watch.ElapsedMilliseconds));
                 if(count<17||input[0]!=8||input[1]!=8)continue;
                 int sum=0;for(int i=0;i<17;i++)sum+=input[i];
@@ -423,8 +452,9 @@ namespace AtkBattery {
         }
         public static string DpiDiagnostics() { return WithGate<string>(DpiDiagnosticsUnlocked); }
         static string DpiDiagnosticsUnlocked() {
-            var config=ReadDpiConfigUnlocked();var sb=new StringBuilder();sb.Append("{\"addressBase\":6912,\"activeStage\":").Append(config.ActiveStage).Append(",\"stageCount\":").Append(config.Stages.Count).Append(",\"stages\":[");
-            for(int i=0;i<config.Stages.Count;i++){if(i>0)sb.Append(',');var s=config.Stages[i];sb.Append("{\"index\":").Append(s.Index).Append(",\"address\":").Append(s.Address).Append(",\"xDpi\":").Append(s.XDpi).Append(",\"yDpi\":").Append(s.YDpi).Append(",\"raw\":\"").Append(Hex(s.Raw)).Append("\",\"crcValid\":true}");}
+            var inv=System.Globalization.CultureInfo.InvariantCulture;
+            var config=ReadDpiConfigUnlocked();var sb=new StringBuilder();sb.Append("{\"addressBase\":6912,\"activeStage\":").Append(config.ActiveStage.ToString(inv)).Append(",\"stageCount\":").Append(config.Stages.Count.ToString(inv)).Append(",\"stages\":[");
+            for(int i=0;i<config.Stages.Count;i++){if(i>0)sb.Append(',');var s=config.Stages[i];sb.Append("{\"index\":").Append(s.Index.ToString(inv)).Append(",\"address\":").Append(s.Address.ToString(inv)).Append(",\"xDpi\":").Append(s.XDpi.ToString(inv)).Append(",\"yDpi\":").Append(s.YDpi.ToString(inv)).Append(",\"raw\":\"").Append(Hex(s.Raw)).Append("\",\"crcValid\":true}");}
             sb.Append("]}");return sb.ToString();
         }
         public static BatteryReading Read() {
@@ -477,16 +507,17 @@ namespace AtkBattery {
                 try{online=Query(file,device,3);}catch(Exception e){onlineError=e.Message;}
                 if(online!=null){try{identity=Query(file,device,16);}catch(Exception e){identityError=e.Message;}}
                 if(identity!=null){try{battery=Query(file,device,4);}catch(Exception e){batteryError=e.Message;}}
-                string json="{\"onlineStatus\":"+(online==null?"null":online[6].ToString())+
+                var inv=System.Globalization.CultureInfo.InvariantCulture;
+                string json="{\"onlineStatus\":"+(online==null?"null":online[6].ToString(inv))+
                     ",\"onlineRaw\":"+(online==null?"null":"\""+Hex(online)+"\"")+
                     ",\"onlineError\":"+(onlineError==null?"null":"\""+EscapeJsonString(onlineError)+"\"")+
-                    ",\"cid\":"+(identity==null?"null":identity[6].ToString())+
-                    ",\"mid\":"+(identity==null?"null":identity[7].ToString())+
+                    ",\"cid\":"+(identity==null?"null":identity[6].ToString(inv))+
+                    ",\"mid\":"+(identity==null?"null":identity[7].ToString(inv))+
                     ",\"identityRaw\":"+(identity==null?"null":"\""+Hex(identity)+"\"")+
                     ",\"identityError\":"+(identityError==null?"null":"\""+EscapeJsonString(identityError)+"\"")+
-                    ",\"percent\":"+(battery==null?"null":battery[6].ToString())+
-                    ",\"chargeFlag\":"+(battery==null?"null":battery[7].ToString())+
-                    ",\"millivolts\":"+(battery==null?"null":((battery[8]<<8)|battery[9]).ToString())+
+                    ",\"percent\":"+(battery==null?"null":battery[6].ToString(inv))+
+                    ",\"chargeFlag\":"+(battery==null?"null":battery[7].ToString(inv))+
+                    ",\"millivolts\":"+(battery==null?"null":((battery[8]<<8)|battery[9]).ToString(inv))+
                     ",\"batteryRaw\":"+(battery==null?"null":"\""+Hex(battery)+"\"")+
                     ",\"batteryError\":"+(batteryError==null?"null":"\""+EscapeJsonString(batteryError)+"\"")+
                     "}";return json;

@@ -162,6 +162,24 @@ static class NativeIdentityTests {
             Check(UiState.SyncText(UiState.Mouse(new BatteryReading {Percent=80,TimestampUtc=now.AddSeconds(-42)},null,now),now)=="40秒前确认","elapsed text follows actual battery sample time");
             Check(UiState.SyncText(UiState.Mouse(new BatteryReading {Percent=80,TimestampUtc=now.AddSeconds(-65)},null,now),now)=="1分钟前确认","minute-old sample is not described as just updated");
             Check(UiState.SyncText(UiState.Mouse(null,new BatteryReading {Percent=80,TimestampUtc=now.AddDays(-1)},now),now).StartsWith("上次确认 "),"cached/failed reads retain their original time qualifier");
+
+            // MouseBattery bounded native string decoding, surrogate-safe JSON escaping, and Io buffer guard
+            var rawUni=Encoding.Unicode.GetBytes("abc\0extra");
+            var buf=System.Runtime.InteropServices.Marshal.AllocHGlobal(rawUni.Length);
+            try {
+                System.Runtime.InteropServices.Marshal.Copy(rawUni,0,buf,rawUni.Length);
+                Check(MouseBattery.ReadBoundedUniString(buf,rawUni.Length)=="abc","ReadBoundedUniString stops at first NUL");
+                Check(MouseBattery.ReadBoundedUniString(buf,4)=="ab","ReadBoundedUniString respects byteCapacity without reading past buffer");
+                Check(MouseBattery.ReadBoundedUniString(IntPtr.Zero,16)==null&&MouseBattery.ReadBoundedUniString(buf,1)==null,"ReadBoundedUniString handles null pointer and sub-char capacity");
+            } finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(buf); }
+            string escaped=MouseBattery.EscapeJsonString("ok\uD83D\uDE00_\uD800_\uDC00_\u007F");
+            Check(escaped=="ok\uD83D\uDE00_\uFFFD_\uFFFD_\\u007f","EscapeJsonString preserves valid surrogate pairs while replacing unpaired surrogates and escaping 0x7F");
+            var ioMethod=typeof(MouseBattery).GetMethod("Io",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+            bool ioNullRejected=false;
+            try { ioMethod.Invoke(null,new object[]{null,null,false,10}); }
+            catch(System.Reflection.TargetInvocationException tie) { ioNullRejected=tie.InnerException is ArgumentException; }
+            Check(ioNullRejected,"MouseBattery.Io rejects null buffer cleanly before unmanaged allocation");
+
             Console.WriteLine("PASS "+checks+" native identity/generation/persistence-metadata/sync-text checks; all hardware and writes are fake");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
