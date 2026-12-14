@@ -1014,6 +1014,75 @@ static class FeedbackRepliesTests {
             Check(submitBtn.Text=="关闭","FeedbackSupplementDialog handles null report cleanly on submit");
             dialog.Close();
         }
+
+        // MyFeedbackDialog URL scheme guard
+        Uri parsedUrl;
+        Check(MyFeedbackDialog.IsSafeExternalUrl("https://github.com/wushuai0802/myfinder-device-battery",out parsedUrl)&&parsedUrl.Scheme=="https","MyFeedbackDialog allows https external URLs");
+        Check(MyFeedbackDialog.IsSafeExternalUrl("http://example.com/path",out parsedUrl)&&parsedUrl.Scheme=="http","MyFeedbackDialog allows http external URLs");
+        Check(!MyFeedbackDialog.IsSafeExternalUrl(null,out parsedUrl)&&!MyFeedbackDialog.IsSafeExternalUrl("",out parsedUrl)&&!MyFeedbackDialog.IsSafeExternalUrl("file:///C:/Windows/win.ini",out parsedUrl)&&!MyFeedbackDialog.IsSafeExternalUrl("javascript:alert(1)",out parsedUrl)&&!MyFeedbackDialog.IsSafeExternalUrl("cmd.exe",out parsedUrl),"MyFeedbackDialog rejects non-http/https and empty URLs");
+
+        // FeedbackSupplementDialog.DisposeAttachments handles null list and null items without skipping valid disposals
+        FeedbackSupplementDialog.DisposeAttachments(null);
+        var thumb1=new Bitmap(4,4);
+        var thumb2=new Bitmap(4,4);
+        var att1=new FeedbackImageAttachment("image/png","",0,4,4,"a.png",thumb1);
+        var att2=new FeedbackImageAttachment("image/png","",0,4,4,"b.png",thumb2);
+        FeedbackSupplementDialog.DisposeAttachments(new FeedbackImageAttachment[]{att1,null,att2});
+        bool thumb2Disposed=false;
+        try{int unused=thumb2.Width;}catch(ArgumentException){thumb2Disposed=true;}
+        Check(thumb2Disposed,"DisposeAttachments skips null entries and still disposes subsequent attachments");
+
+        // CancelPending racing with non-OCE completion must still reset busy and re-enable Refresh/Submit
+        var releasePoll=new ManualResetEventSlim(false);
+        var pollStarted=new ManualResetEventSlim(false);
+        var cancelHttp=new Http {Reply=delegate{
+            pollStarted.Set();
+            releasePoll.Wait(3000);
+            throw new InvalidOperationException("late non-OCE error after cancel");
+        }};
+        var cancelService=Service(Store(Record(88)),cancelHttp);
+        using(var dialog=new MyFeedbackDialog(cancelService,Report(),false,delegate{},88)){
+            dialog.Opacity=0;dialog.Show();Application.DoEvents();
+            var refreshBtn=Find<ThemedButton>(dialog,"RefreshFeedbackReplies");
+            refreshBtn.PerformClick();
+            Check(pollStarted.Wait(3000),"manual refresh started worker");
+            typeof(MyFeedbackDialog).GetMethod("CancelPending",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(dialog,null);
+            releasePoll.Set();
+            var clock=System.Diagnostics.Stopwatch.StartNew();
+            while(!refreshBtn.Enabled&&clock.ElapsedMilliseconds<5000){Application.DoEvents();Thread.Sleep(10);}
+            Check(refreshBtn.Enabled,"MyFeedbackDialog resets busy and re-enables Refresh after CancelPending + late error");
+            dialog.Close();
+        }
+        releasePoll.Dispose();pollStarted.Dispose();
+
+        // FeedbackReplyController: OnBalloon runs notify OUTSIDE gate (no deadlock on cross-thread Dispose/ConfigurationChanged), Check/ConfigurationChanged handle null settings, double Dispose is safe
+        using(var host=new Form {Opacity=0,ShowInTaskbar=false}){
+            host.Show();Application.DoEvents();
+            var ctrlSvc=Service(Store(Record(99)),new Http());
+            FeedbackReplyController ctrl=null;
+            bool reentrantDone=false;
+            ctrl=new FeedbackReplyController(ctrlSvc,host,delegate(FeedbackBalloon b){
+                // Spawn a background thread calling ConfigurationChanged + Dispose while inside notify:
+                // would deadlock if notify were still invoked under lock(gate).
+                var bg=new Thread((ThreadStart)delegate{
+                    ctrl.ConfigurationChanged();
+                    ctrl.Dispose();
+                    ctrl.Dispose();
+                });
+                bg.IsBackground=true;bg.Start();
+                reentrantDone=bg.Join(3000);
+            });
+            try{
+                var onBalloon=typeof(FeedbackReplyController).GetMethod("OnBalloon",BindingFlags.Instance|BindingFlags.NonPublic);
+                var checkMethod=typeof(FeedbackReplyController).GetMethod("Check",BindingFlags.Instance|BindingFlags.NonPublic);
+                onBalloon.Invoke(ctrl,new object[]{null});
+                checkMethod.Invoke(ctrl,null);
+                onBalloon.Invoke(ctrl,new object[]{new FeedbackBalloon(99,1)});
+                var clock=System.Diagnostics.Stopwatch.StartNew();
+                while(!reentrantDone&&clock.ElapsedMilliseconds<5000){Application.DoEvents();Thread.Sleep(10);}
+                Check(reentrantDone,"FeedbackReplyController invokes notify outside gate so concurrent Dispose/ConfigurationChanged never deadlocks");
+            }finally{ctrl.Dispose();}
+        }
     }
     [STAThread] static int Main(string[] args){
         output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
