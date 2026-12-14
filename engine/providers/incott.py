@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
+import math
 import threading
 import time
 from typing import Dict, List, Optional, Tuple
@@ -105,14 +106,25 @@ def parse_packed_battery(raw: object) -> Optional[Tuple[int, bool]]:
     return None
 
 
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path.strip()) and "\x00" not in path
+    return False
+
+
 def reports_proven(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
     in_len = info.get("input_report_length")
     sizes = info.get("input_report_sizes")
+    rep = sizes.get(str(INPUT_ID)) if isinstance(sizes, dict) else None
     return (
         type(in_len) is int
         and INPUT_LEN <= in_len <= MAX_INPUT_LEN
-        and isinstance(sizes, dict)
-        and sizes.get(str(INPUT_ID)) == INPUT_LEN
+        and type(rep) is int
+        and rep == INPUT_LEN
     )
 
 
@@ -158,28 +170,35 @@ class IncottProvider(Provider):
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         candidates = [
             d for d in infos
-            if d.get("vendor_id") == VID
-            and d.get("product_id") in PIDS
-            and (d.get("usage_page"), d.get("usage")) == COLLECTION
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int and d["vendor_id"] == VID
+            and type(d.get("product_id")) is int and d["product_id"] in PIDS
+            and type(d.get("usage_page")) is int and type(d.get("usage")) is int
+            and (d["usage_page"], d["usage"]) == COLLECTION
         ]
         proven = [d for d in candidates if product_allowed(d.get("product_string")) and reports_proven(d)]
         if not proven and len(candidates) == 2:
             parent = candidates[0].get("physical_id")
-            if (isinstance(parent, str) and parent and not parent.startswith("collection:")
-                    and all(d.get("physical_id") == parent and d.get("path")
-                            and d.get("product_id") == 0x522C and d.get("interface_number") == 2
+            parent_norm = parent.strip().casefold() if isinstance(parent, str) else ""
+            if (parent_norm and not parent_norm.startswith("collection:")
+                    and all(isinstance(d.get("physical_id"), str) and d["physical_id"].strip().casefold() == parent_norm
+                            and _valid_path(d.get("path"))
+                            and d["product_id"] == 0x522C
+                            and type(d.get("interface_number")) is int and d["interface_number"] == 2
                             and d.get("manufacturer_string") == "PIXART"
                             and d.get("product_string") == "Wireless Gaming Mouse"
-                            and d.get("input_report_length") == d.get("output_report_length") == 33
+                            and type(d.get("input_report_length")) is int and d["input_report_length"] == 33
+                            and type(d.get("output_report_length")) is int and d["output_report_length"] == 33
                             for d in candidates)
                     and candidates[0]["path"] != candidates[1]["path"]):
                 for sibling, target in (candidates, candidates[::-1]):
                     if (sibling.get("input_report_sizes") == sibling.get("output_report_sizes") == {"8": 33}
-                            and sibling.get("feature_report_length") == 0
+                            and type(sibling.get("feature_report_length")) is int and sibling["feature_report_length"] == 0
                             and target.get("input_report_sizes") == target.get("output_report_sizes") == {"9": 33}
-                            and target.get("feature_report_length") == 9 and target.get("feature_report_sizes") == {"9": 9}):
+                            and type(target.get("feature_report_length")) is int and target["feature_report_length"] == 9
+                            and target.get("feature_report_sizes") == {"9": 9}):
                         return target
-        if len(proven) == 1 and proven[0].get("path"):
+        if len(proven) == 1 and _valid_path(proven[0].get("path")):
             return proven[0]
         if len(candidates) == 1 and product_allowed(candidates[0].get("product_string")) and not proven:
             self._diag.append("input report 09 length unproven"
@@ -238,21 +257,23 @@ class IncottProvider(Provider):
                 while not stop.is_set():
                     try:
                         raw = dev.read(read_len, READ_LOOP_MS)
-                    except OSError:
+                    except (OSError, ValueError):
                         return
                     if raw and not stop.is_set():
-                        parsed = self._decode_packet(physical, gen, stop, mode_hint, bytes(raw))
+                        parsed = self._decode_packet(physical, gen, stop, mode_hint, raw)
                         if parsed is not None:
                             level, charging = parsed
-                            measured_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-                            with self._lock:
-                                if not stop.is_set() and self._gen.get(physical) == gen:
-                                    self._value[physical] = (level, charging, time.monotonic(), measured_utc)
-                                    got_first.set()
+                            ts = time.monotonic()
+                            if math.isfinite(ts):
+                                measured_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                                with self._lock:
+                                    if not stop.is_set() and self._gen.get(physical) == gen:
+                                        self._value[physical] = (level, charging, ts, measured_utc)
+                                        got_first.set()
             finally:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     with self._lock:
                         self._close_errors += 1
 
@@ -299,7 +320,7 @@ class IncottProvider(Provider):
         if hid is None:
             return []
         try:
-            inventory = hidlist.enumerate(VID)
+            inventory = hidlist.enumerate(VID) or []
         except OSError:
             self._diag.append("enumeration failed; retaining history")
             return [self._historical(s) for s in self._last.values()]
@@ -307,35 +328,42 @@ class IncottProvider(Provider):
         candidates = set()
         present_paths = set()
         for info in inventory:
-            if (info.get("vendor_id") != VID
-                    or info.get("product_id") not in PIDS):
+            if not isinstance(info, dict):
                 continue
-            present_paths.add(info.get("path"))
+            vid_val = info.get("vendor_id")
+            pid_val = info.get("product_id")
+            if type(vid_val) is not int or vid_val != VID or type(pid_val) is not int or pid_val not in PIDS:
+                continue
+            raw_path = info.get("path")
+            if _valid_path(raw_path):
+                present_paths.add(raw_path)
             if product_allowed(info.get("product_string")):
-                candidates.add(info["product_id"])
+                candidates.add(pid_val)
             physical = info.get("physical_id", "")
-            if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+            phys_clean = physical.strip() if isinstance(physical, str) else ""
+            if not phys_clean or phys_clean.casefold().startswith("collection:"):
                 self._diag.append("USB parent unproven; not opened")
                 continue
-            groups.setdefault(physical, []).append(info)
+            groups.setdefault(phys_clean.casefold(), []).append(info)
         result: List[DeviceStatus] = []
         found = set()
-        for physical, infos in groups.items():
-            found.add(physical)
-            self._paths[physical] = {i.get("path") for i in infos}
+        for phys_key, infos in groups.items():
+            physical = infos[0]["physical_id"].strip()
+            found.add(phys_key)
+            self._paths[phys_key] = {i.get("path") for i in infos if _valid_path(i.get("path"))}
             info = self._pick(infos)
             if info is None:
-                self._release(physical)
-                if physical in self._last and any(product_allowed(i.get("product_string")) for i in infos):
-                    result.append(self._historical(self._last[physical]))
+                self._release(phys_key)
+                if phys_key in self._last and any(product_allowed(i.get("product_string")) for i in infos):
+                    result.append(self._historical(self._last[phys_key]))
                 else:
-                    self._last.pop(physical, None)
+                    self._last.pop(phys_key, None)
                 continue
             candidates.add(info["product_id"])
             identity = collection_identity(info)
-            handle_entry = self._handles.get(physical)
+            handle_entry = self._handles.get(phys_key)
             if handle_entry is None or handle_entry[0] != identity or not handle_entry[3].is_alive():
-                self._release(physical)
+                self._release(phys_key)
                 try:
                     dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                     try:
@@ -343,23 +371,24 @@ class IncottProvider(Provider):
                     except (OSError, ValueError):
                         try:
                             dev.close()
-                        except OSError:
+                        except (OSError, ValueError):
                             self._close_errors += 1
                         raise
-                except (OSError, ValueError, RuntimeError):
+                except (OSError, ValueError, RuntimeError, hid_guard.HidWriteBlockedError):
                     self._diag.append("passive input open failed; no new measurement")
-                    if physical in self._last:
-                        result.append(self._historical(self._last[physical]))
+                    if phys_key in self._last:
+                        result.append(self._historical(self._last[phys_key]))
                     continue
                 stop, thread, got_first = self._start_reader(
-                    physical, dev, info["input_report_length"], _protocol_mode(info)
+                    phys_key, dev, info["input_report_length"], _protocol_mode(info)
                 )
-                self._handles[physical] = (identity, dev, stop, thread)
+                self._handles[phys_key] = (identity, dev, stop, thread)
                 got_first.wait(timeout=FIRST_OPEN_WAIT_SECONDS)
             with self._lock:
-                sample = self._value.get(physical)
+                sample = self._value.get(phys_key)
             now = time.monotonic()
-            if sample is not None and now - sample[2] <= FRESH_SECONDS:
+            if (sample is not None and math.isfinite(now) and math.isfinite(sample[2])
+                    and 0 <= now - sample[2] <= FRESH_SECONDS):
                 level, charging, _, measured_utc = sample
                 queried_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                 status = DeviceStatus(
@@ -379,20 +408,20 @@ class IncottProvider(Provider):
                     verification_level="C",
                     unconfirmed=True,
                 )
-                self._last[physical] = status
+                self._last[phys_key] = status
                 result.append(status)
-            elif physical in self._last:
-                result.append(self._historical(self._last[physical]))
+            elif phys_key in self._last:
+                result.append(self._historical(self._last[phys_key]))
             else:
                 self._diag.append("listening on FF05:0001 report 0x09; waiting for push")
-        for physical in list(self._handles):
-            if physical not in found:
-                self._release(physical)
-        for physical in list(self._last):
-            if physical not in found:
-                if not (self._paths.get(physical, set()) & present_paths):
-                    self._last.pop(physical, None)
-                    self._paths.pop(physical, None)
+        for phys_key in list(self._handles):
+            if phys_key not in found:
+                self._release(phys_key)
+        for phys_key in list(self._last):
+            if phys_key not in found:
+                if not (self._paths.get(phys_key, set()) & present_paths):
+                    self._last.pop(phys_key, None)
+                    self._paths.pop(phys_key, None)
         self.candidate_count = len(candidates)
         return result
 
