@@ -26,7 +26,7 @@ namespace MyFinderSkinWidget {
                     string trimmed=custom.Trim();
                     if(trimmed.IndexOfAny(Path.GetInvalidPathChars())<0) {
                         try {
-                            if(Path.IsPathRooted(trimmed)) {
+                            if(System.Text.RegularExpressions.Regex.IsMatch(trimmed, @"\A[A-Za-z]:[\\/]")) {
                                 string full=Path.GetFullPath(trimmed);
                                 if(!HasReparsePoint(full))return full;
                             }
@@ -432,7 +432,7 @@ namespace MyFinderSkinWidget {
             string name = skinFileName ?? "glass-minimal.json";
             if (!String.IsNullOrEmpty(userSkinsDir)) {
                 string userPath = Path.Combine(userSkinsDir, name);
-                if (File.Exists(userPath)) return userPath;
+                if (!SkinSecurity.HasReparseAncestor(userPath) && File.Exists(userPath)) return userPath;
             }
             return Path.Combine(builtInSkinsDir, name);
         }
@@ -447,12 +447,12 @@ namespace MyFinderSkinWidget {
         }
 
         static void CollectSkinFiles(string dir, HashSet<string> seen, List<string> names) {
-            if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+            if (String.IsNullOrEmpty(dir) || SkinSecurity.HasReparseAncestor(dir) || !Directory.Exists(dir)) return;
             string[] files = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly);
             for (int i = 0; i < files.Length; i++) {
                 string name = Path.GetFileName(files[i]);
                 if (String.Equals(name, "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
-                if (seen.Add(name)) names.Add(name);
+                if (!SkinSecurity.HasReparseAncestor(files[i]) && seen.Add(name)) names.Add(name);
             }
         }
 

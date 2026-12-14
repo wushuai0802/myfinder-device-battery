@@ -1220,7 +1220,7 @@ static class SkinWidgetTests {
         Check(PluginSettings.DefaultPath==Path.Combine(PluginExitState.DataRoot,"settings.json"),"skin settings honor isolated data root");
         string savedSkinRoot=Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
         try {
-            foreach(string badEnv in new[]{"relative\\skin-dir","bad|path\0name"}) {
+            foreach(string badEnv in new[]{@"\\server\share\skin-dir",@"\skin-dir",@"C:skin-dir","relative\\skin-dir","bad|path\0name"}) {
                 Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR",badEnv);
                 Check(Path.IsPathRooted(PluginExitState.DataRoot)&&!PluginExitState.DataRoot.EndsWith("skin-dir",StringComparison.OrdinalIgnoreCase),"invalid MYFINDER_SKIN_DATA_DIR falls back safely");
             }

@@ -398,6 +398,9 @@ class BatteryHidProvider(Provider):
         if dev.write(request) != len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None
+        return self._read_query_reply(dev, info)
+
+    def _read_query_reply(self, dev, info):
         length = info["input_report_length"] - (self.input_id == 0)
         timeout_ms = self.read_timeout_ms if type(self.read_timeout_ms) is int and self.read_timeout_ms > 0 else READ_TIMEOUT_MS
         timeout_s = timeout_ms / 1000.0
