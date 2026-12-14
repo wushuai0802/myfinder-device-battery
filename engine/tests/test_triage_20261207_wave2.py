@@ -406,7 +406,7 @@ class Wave2NewProvidersTests(unittest.TestCase):
 
         fk_to = _FakeKernel32(timeout_ok=False)
         with patch.object(razer_kraken_v3pro.sys, "platform", "win32"), \
-             patch.object(razer_kraken_v3pro.ctypes, "WinDLL", return_value=fk_to):
+             patch.object(razer_kraken_v3pro.ctypes, "WinDLL", return_value=fk_to, create=True):
             self.assertEqual(razer_kraken_v3pro._win32_query_port("COM7"), ("io_error", None))
         self.assertEqual(fk_to.read_calls, 0)
         self.assertEqual(fk_to.closed, 1)
@@ -414,7 +414,7 @@ class Wave2NewProvidersTests(unittest.TestCase):
         # Read loop must cap iterations even when ReadFile returns 0 bytes repeatedly
         fk_spin = _FakeKernel32(timeout_ok=True, read_zero=True)
         with patch.object(razer_kraken_v3pro.sys, "platform", "win32"), \
-             patch.object(razer_kraken_v3pro.ctypes, "WinDLL", return_value=fk_spin), \
+             patch.object(razer_kraken_v3pro.ctypes, "WinDLL", return_value=fk_spin, create=True), \
              patch.object(razer_kraken_v3pro.time, "monotonic", return_value=10.0):
             self.assertEqual(razer_kraken_v3pro._win32_query_port("COM7"), ("no_reply", None))
         self.assertEqual(fk_spin.read_calls, razer_kraken_v3pro.MAX_READS)
