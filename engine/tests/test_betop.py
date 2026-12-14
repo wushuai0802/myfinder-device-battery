@@ -799,6 +799,23 @@ class BetopTests(unittest.TestCase):
                 self.assertEqual(p.poll(), [])
             self.assert_no_io(env)
 
+    def test_malformed_non_dict_inventory_entries_are_ignored_safely(self):
+        for bad in (None, "bad", 42, [], ("vid", "pid")):
+            self.assertFalse(B._listed(bad))
+            self.assertFalse(B.matches_collection(bad))
+            self.assertIsNone(B.reports_proven(bad))
+            self.assertFalse(B._is_xinput_hid_entry(bad))
+        valid = entry(pid=0x5126)
+        with fixture(scrambled_replies=[scrambled(73, state=0x50)], inventory=[valid]) as env:
+            with patch.object(
+                B.hidlist,
+                "enumerate",
+                side_effect=lambda vid: [None, "junk", 123, dict(valid)] if vid == valid["vendor_id"] else [],
+            ):
+                reading, = P().poll()
+        self.assertEqual((reading.level, reading.charging), (73, False))
+        self.assertEqual(env.bus.writes, [scrambled_request()])
+
 
 if __name__ == "__main__":
     unittest.main()
