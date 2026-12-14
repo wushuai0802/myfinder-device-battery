@@ -341,6 +341,38 @@ class AulaTests(unittest.TestCase):
                 self.assertEqual(health.get("diagnosticSummary"), expected)
                 self.assertLessEqual(len(health["diagnosticSummary"]), dp.READER_HEALTH_LIMIT)
 
+    def test_aula_keyboard_type_casefold_none_inventory_and_subprovider_isolation(self):
+        # is_candidate_info rejects unhashable/bool/non-str descriptors cleanly
+        self.assertFalse(K.is_candidate_info({"vendor_id": K.VID, "product_id": [0xFEFE], "product_string": K.PRODUCT}))
+        self.assertFalse(K.is_candidate_info({"vendor_id": K.F108_VID, "product_id": K.F108_PID, "product_string": ["bad"]}))
+        self.assertFalse(K.is_candidate_info({"vendor_id": True, "product_id": K.F108_PID, "product_string": K.F108_PRODUCT}))
+
+        # Uppercase COLLECTION: physical parent is rejected case-insensitively
+        bad_parent = entry(K.AulaKeyboardProvider, physical_id="COLLECTION:upper")
+        with fixture(K.AulaKeyboardProvider, [reply(K.AulaKeyboardProvider, 75)], [bad_parent]) as bus:
+            self.assertEqual(K.AulaKeyboardProvider().poll(), [])
+            self.assertEqual((bus.opened, bus.writes), ([], []))
+
+        # None returned by sub-provider hidlist.enumerate() or sub-provider OSError does not abort sibling results
+        good_entry = entry(K.AulaKeyboardProvider, product_string=K.PRODUCT)
+        f99_trigger = {"vendor_id": K.F99_VID, "product_id": K.F108_PID, "product_string": "F99 MAX Dongle"}
+
+        def _enum_side(vid=0):
+            if vid == K.VID:
+                return [good_entry]
+            if vid == K.F99_VID:
+                return [f99_trigger]
+            return None
+
+        with fixture(K.AulaKeyboardProvider, [reply(K.AulaKeyboardProvider, 68)], [good_entry]) as bus, \
+             patch.object(K.hidlist, "enumerate", side_effect=_enum_side), \
+             patch.object(K, "AulaF99MaxProvider", side_effect=OSError("f99 crash")):
+            prov = K.AulaKeyboardProvider()
+            res = prov.poll()
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0].level, 68)
+        self.assertTrue(any("F99 MAX poll failed" in d for d in prov.diagnostics()))
+
 
 if __name__ == "__main__":
     unittest.main()
