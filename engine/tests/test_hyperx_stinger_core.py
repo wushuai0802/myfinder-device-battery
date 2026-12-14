@@ -232,6 +232,58 @@ class HyperXStingerCoreTests(unittest.TestCase):
                 self.assertEqual(P().poll(), [])
                 self.assertEqual(bus.opened, bus.closed)
 
+    def test_casefold_rate_gate_bool_descriptors_inventory_and_open_isolation(self):
+        # None enumerate / non-dict / unhashable / bool usage / NUL-path / mixed-case dup never open
+        with patch.object(H.hidlist, "enumerate", return_value=None):
+            self.assertEqual(P().poll(), [])
+
+        bad_inv = [
+            None,
+            "bad",
+            {"vendor_id": [0x03F0], "product_id": 0x0A8E},
+            entry(usage=True),
+            entry(path=PATH + b"\x00"),
+            entry(path="   "),
+            entry(physical_id=PARENT + "\x07"),
+            # Mixed-case duplicate parent must be detected as ambiguous
+            entry(physical_id=PARENT.lower(), path=PATH + b"1"),
+            entry(physical_id=PARENT.upper(), path=PATH + b"2"),
+        ]
+        bus = FakeHid([conn_reply(True), batt_reply()])
+        with patch.object(H.hidlist, "enumerate", side_effect=lambda v: bad_inv if v == H.HP_VID else []), \
+             patch.object(H, "hid", bus), \
+             patch.object(H.time, "sleep"):
+            self.assertEqual(P().poll(), [])
+        self.assertEqual(bus.opened, [])
+
+        # Case-insensitive rate gate reuses cached reading across PnP casing changes
+        prov = P()
+        with fixture([conn_reply(True), batt_reply(mv=3905)], [entry(physical_id=PARENT.lower())]) as b1:
+            r1 = prov.poll()
+        self.assertEqual(len(r1), 1)
+        self.assertEqual(len(b1.opened), 1)
+        with fixture([], [entry(physical_id=PARENT.upper())]) as b2:
+            r2 = prov.poll()
+        self.assertEqual(len(r2), 1)
+        self.assertEqual(r2[0].level, r1[0].level)
+        self.assertEqual(b2.opened, [])
+
+        # HidWriteBlockedError on open_device for first receiver does not abort sibling receiver
+        e1 = entry(physical_id=r"pnp:usb\vid_03f0&pid_0a8e\u1", path=rb"\\?\hid#vid_03f0&pid_0a8e#u1")
+        e2 = entry(physical_id=r"pnp:usb\vid_03f0&pid_0a8e\u2", path=rb"\\?\hid#vid_03f0&pid_0a8e#u2")
+        real_open = H.hid_guard.open_device
+
+        def _flaky_open(name, allowed_paths=()):
+            if allowed_paths == (e1["path"],):
+                raise H.hid_guard.HidWriteBlockedError("blocked")
+            return real_open(name, allowed_paths=allowed_paths)
+
+        with fixture([conn_reply(True), batt_reply(mv=3905)], [e1, e2]) as b_iso, \
+             patch.object(H.hid_guard, "open_device", side_effect=_flaky_open):
+            res_iso = P().poll()
+        self.assertEqual(len(res_iso), 1)
+        self.assertEqual(b_iso.opened, [e2["path"]])
+
 
 if __name__ == "__main__":
     unittest.main()

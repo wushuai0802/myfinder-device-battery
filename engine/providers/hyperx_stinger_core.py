@@ -78,13 +78,23 @@ DISCHARGING_MV = (
 )
 
 
-def _valid_parent(physical: object, vid: int, pid: int) -> bool:
-    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path.strip()) and "\x00" not in path
+    return False
+
+
+def _valid_parent(physical: object, vid: object, pid: object) -> bool:
+    if (type(vid) is not int or type(pid) is not int
+            or not isinstance(physical, str) or not physical
+            or physical.casefold().startswith("collection:")):
         return False
     return re.fullmatch(
-        rf"pnp:usb\\vid_{vid:04x}&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\\s]+",
+        rf"pnp:usb\\vid_{vid:04x}&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\\s\x00-\x1f]{{1,256}}",
         physical,
-        re.I,
+        re.I | re.ASCII,
     ) is not None
 
 
@@ -208,12 +218,13 @@ class HyperXStingerCoreProvider(Provider):
     def _pick(self, physical: str, vid: int, pid: int, infos: List[dict]) -> Optional[dict]:
         candidates = [
             d for d in infos
-            if (d.get("vendor_id"), d.get("product_id")) == (vid, pid)
-            and (d.get("usage_page"), d.get("usage")) == self.collection
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int and type(d.get("product_id")) is int
+            and (d["vendor_id"], d["product_id"]) == (vid, pid)
+            and type(d.get("usage_page")) is int and type(d.get("usage")) is int
+            and (d["usage_page"], d["usage"]) == self.collection
         ]
-        if (len(candidates) != 1
-                or not isinstance(candidates[0].get("path"), (bytes, str))
-                or not candidates[0].get("path")):
+        if len(candidates) != 1 or not _valid_path(candidates[0].get("path")):
             self._diag.append("Stinger Core FF00:0001 collection missing or ambiguous: nothing sent")
             return None
         info = candidates[0]
@@ -242,7 +253,8 @@ class HyperXStingerCoreProvider(Provider):
         feat_len = info["feature_report_length"]
         if vid == KINGSTON_VID and pid in CLOUD_CORE_PIDS:
             batt_req = make_request(BATTERY_PREFIX, feat_len)
-            if dev.send_feature_report(batt_req) != len(batt_req):
+            wrote = dev.send_feature_report(batt_req)
+            if type(wrote) is not int or wrote != len(batt_req):
                 self._diag.append("Stinger Core battery query write short/failed; no retry")
                 return None
             saw_offline = False
@@ -265,7 +277,8 @@ class HyperXStingerCoreProvider(Provider):
         max_reads = HP_MAX_READS if is_hp else KINGSTON_MAX_READS
 
         conn_req = make_request(CONNECTION_PREFIX, feat_len)
-        if dev.send_feature_report(conn_req) != len(conn_req):
+        wrote_conn = dev.send_feature_report(conn_req)
+        if type(wrote_conn) is not int or wrote_conn != len(conn_req):
             self._diag.append("Stinger Core connection query write short/failed; no retry")
             return None
 
@@ -291,7 +304,8 @@ class HyperXStingerCoreProvider(Provider):
             return None
 
         batt_req = make_request(BATTERY_PREFIX, feat_len)
-        if dev.send_feature_report(batt_req) != len(batt_req):
+        wrote_batt = dev.send_feature_report(batt_req)
+        if type(wrote_batt) is not int or wrote_batt != len(batt_req):
             self._diag.append("Stinger Core battery query write short/failed; no retry")
             return None
 
@@ -312,36 +326,44 @@ class HyperXStingerCoreProvider(Provider):
         inventory = []
         for vid in (HP_VID, KINGSTON_VID):
             try:
-                inventory.extend(hidlist.enumerate(vid))
+                inventory.extend(hidlist.enumerate(vid) or ())
             except OSError:
                 self._diag.append("Stinger Core enumeration failed: nothing sent")
                 return []
 
         groups = {}
         for info in inventory:
-            pair = (info.get("vendor_id"), info.get("product_id"))
+            if not isinstance(info, dict):
+                continue
+            vid_val = info.get("vendor_id")
+            pid_val = info.get("product_id")
+            if type(vid_val) is not int or type(pid_val) is not int:
+                continue
+            pair = (vid_val, pid_val)
             if pair not in PIDS:
                 continue
             physical = info.get("physical_id", "")
             if not _valid_parent(physical, pair[0], pair[1]):
                 self._diag.append("Stinger Core USB parent unproven: nothing sent")
                 continue
-            groups.setdefault((physical, pair[0], pair[1]), []).append(info)
+            groups.setdefault((physical.casefold(), pair[0], pair[1]), []).append(info)
 
         result = []
-        for (physical, vid, pid), infos in groups.items():
+        for (phys_key, vid, pid), infos in groups.items():
+            physical = infos[0]["physical_id"]
             info = self._pick(physical, vid, pid, infos)
             if info is None:
                 continue
-            allowed, cached = self._gate.should_query(physical)
+            allowed, cached = self._gate.should_query(phys_key)
             if not allowed:
                 self._diag.append("Stinger Core rate-gated; reusing cached state")
                 if cached is not None:
                     result.append(cached)
                 continue
-            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
+            dev = None
             fresh = None
             try:
+                dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 dev.open_path(info["path"])
                 reading = self._query(dev, info)
                 if reading is not None:
@@ -360,13 +382,14 @@ class HyperXStingerCoreProvider(Provider):
                         charging_known=not (vid == KINGSTON_VID and pid in CLOUD_CORE_PIDS),
                         verification_level="C",
                     )
-            except (OSError, ValueError):
+            except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                 self._diag.append("Stinger Core battery I/O failed; connection unknown")
             finally:
-                try:
-                    dev.close()
-                except OSError:
-                    self._diag.append("HID handle close failed")
+                if dev is not None:
+                    try:
+                        dev.close()
+                    except (OSError, ValueError):
+                        self._diag.append("HID handle close failed")
             off = (
                 DeviceStatus(
                     f"{self.name}:{physical}",
@@ -382,10 +405,10 @@ class HyperXStingerCoreProvider(Provider):
                     level_unavailable=True,
                     verification_level="C",
                 )
-                if self._gate.has_good_reading(physical)
+                if self._gate.has_good_reading(phys_key)
                 else None
             )
-            shown = self._gate.record_result(physical, fresh, off=off)
+            shown = self._gate.record_result(phys_key, fresh, off=off)
             if shown is not None:
                 result.append(shown)
         return result
