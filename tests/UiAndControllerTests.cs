@@ -291,6 +291,61 @@ static class UiAndControllerTests {
                     }
                 }finally{ccOwner.ExitThread();DeviceSettings.UseTransientConfiguration(savedCcPref);}
             }
+            {
+                // TrayApp hardening regressions: external URL validation, clock rollback guards,
+                // BuildAudioSettingsMenu null elements, Details teardown re-entrancy, and post-exit UI guards.
+                Uri parsedUri;
+                Check(TrayContext.IsSafeExternalUrl("https://github.com/wushuai0802/myfinder-device-battery",out parsedUri)&&parsedUri.Scheme==Uri.UriSchemeHttps,"TrayContext.IsSafeExternalUrl accepts https URLs");
+                Check(TrayContext.IsSafeExternalUrl("http://127.0.0.1:8080/feedback",out parsedUri)&&parsedUri.Scheme==Uri.UriSchemeHttp,"TrayContext.IsSafeExternalUrl accepts http URLs");
+                Check(!TrayContext.IsSafeExternalUrl("file:///C:/Windows/System32/calc.exe",out parsedUri),"TrayContext.IsSafeExternalUrl rejects file:// URIs");
+                Check(!TrayContext.IsSafeExternalUrl("cmd.exe",out parsedUri),"TrayContext.IsSafeExternalUrl rejects bare executables");
+                Check(!TrayContext.IsSafeExternalUrl("javascript:alert(1)",out parsedUri),"TrayContext.IsSafeExternalUrl rejects javascript: URIs");
+                Check(!TrayContext.IsSafeExternalUrl(null,out parsedUri)&&!TrayContext.IsSafeExternalUrl("   ",out parsedUri),"TrayContext.IsSafeExternalUrl rejects null and whitespace");
+                bool rejectedUnsafeOpen=false;
+                try{TrayContext.OpenExternalUrl("file:///C:/Windows/System32/calc.exe");}catch(ArgumentException){rejectedUnsafeOpen=true;}
+                Check(rejectedUnsafeOpen,"TrayContext.OpenExternalUrl throws ArgumentException for unsafe URI schemes");
+
+                var tOwner=new TrayContext(false,delegate{return new MouseSnapshot();},delegate{return null;});
+                try{
+                    DateTime futureStamp=DateTime.UtcNow.AddHours(1);
+                    typeof(TrayContext).GetField("dpiActionFailure",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(tOwner,"stale-dpi");
+                    typeof(TrayContext).GetField("dpiFailureAt",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(tOwner,futureStamp);
+                    typeof(TrayContext).GetField("audioActionFailure",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(tOwner,"stale-audio");
+                    typeof(TrayContext).GetField("audioFailureAt",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(tOwner,futureStamp);
+                    typeof(TrayContext).GetField("sessionActionNotice",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(tOwner,"stale-session");
+                    typeof(TrayContext).GetField("sessionNoticeAt",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(tOwner,futureStamp);
+                    typeof(TrayContext).GetField("actionRequestedAt",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(tOwner,futureStamp);
+                    var rbFeedback=tOwner.GetFeedback();
+                    Check(rbFeedback.DpiFailure==null&&rbFeedback.AudioFailure==null&&rbFeedback.SessionNotice==null&&rbFeedback.ShowPendingHints,"GetFeedback clears future-stamped transient errors and does not stall pending hints on clock rollback");
+                    tOwner.Audio=Audio("speaker",false,50);
+                    Check(tOwner.AudioHotkeyReadinessWarning("toggle")==null,"AudioHotkeyReadinessWarning ignores future-stamped audioActionFailure on clock rollback");
+
+                    tOwner.Audio=new AudioReading{Devices=new AudioDeviceChoice[]{null,new AudioDeviceChoice{Id="spk",Name="Speaker",Flow=0}}};
+                    typeof(TrayContext).GetMethod("BuildAudioSettingsMenu",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(tOwner,null);
+                    Check(true,"BuildAudioSettingsMenu tolerates null entries in Audio.Devices");
+
+                    using(var d=new Details(tOwner)){
+                        typeof(TrayContext).GetField("details",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(tOwner,d);
+                        typeof(TrayContext).GetField("audioScopeDeviceId",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(tOwner,"device-scope-test");
+                        var layoutAnim=(System.Windows.Forms.Timer)typeof(Details).GetField("layoutAnimation",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(d);
+                        var pageAnim=(System.Windows.Forms.Timer)typeof(Details).GetField("pageAnimation",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(d);
+                        var closingField=typeof(Details).GetField("closing",BindingFlags.Instance|BindingFlags.NonPublic);
+                        closingField.SetValue(d,true);
+                        d.SyncDevices();
+                        Check(!layoutAnim.Enabled&&!pageAnim.Enabled,"Details.SyncDevices is a no-op while closing");
+                        closingField.SetValue(d,false);
+                        d.Dispose();
+                        d.SyncDevices();
+                        d.NoticeUpdated();
+                        Check(d.IsDisposed&&!layoutAnim.Enabled&&!pageAnim.Enabled,"Details.Dispose and post-dispose SyncDevices/NoticeUpdated do not re-enter or restart timers");
+                    }
+                }finally{
+                    tOwner.ExitThread();
+                }
+                tOwner.OpenMyFeedback();
+                typeof(TrayContext).GetMethod("UpdateIcon",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(tOwner,null);
+                Check(typeof(TrayContext).GetField("feedbackDialog",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(tOwner)==null,"TrayContext.OpenMyFeedback and UpdateIcon are no-ops after ExitThread");
+            }
             Console.WriteLine("PASS "+passed+" UI/controller checks; hardware and real audio writes were replaced with fakes");
             Console.WriteLine("UI previews: "+output);return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
