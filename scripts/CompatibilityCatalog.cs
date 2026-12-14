@@ -28,8 +28,8 @@ namespace AtkBatteryTray {
         const int MaxFamilyFileBytes = 256 * 1024;
         const int MaxSourcePreviewBytes = 1024 * 1024;
         static readonly object Gate = new object();
-        static readonly Regex VidPidRegex = new Regex(@"\b([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})\b", RegexOptions.Compiled);
-        static readonly Regex HexPairRegex = new Regex(@"\(\s*0x([0-9A-Fa-f]{4})\s*,\s*0x([0-9A-Fa-f]{4})\s*\)", RegexOptions.Compiled);
+        static readonly Regex VidPidRegex = new Regex(@"\b([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})\b", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
+        static readonly Regex HexPairRegex = new Regex(@"\(\s*0x([0-9A-Fa-f]{4})\s*,\s*0x([0-9A-Fa-f]{4})\s*\)", RegexOptions.Compiled, TimeSpan.FromSeconds(1));
         static List<CompatibilityCatalogEntry> cachedEntries;
         static int cachedReaderCount;
         static int cachedFamilyCount;
@@ -105,7 +105,7 @@ namespace AtkBatteryTray {
             EnsureLoaded();
             var list = cachedEntries;
             var results = new List<CompatibilityCatalogEntry>();
-            if (list == null || list.Count == 0) return results;
+            if (list == null || list.Count == 0 || maxResults <= 0) return results;
 
             string trimmed = (query ?? "").Trim();
             if (trimmed.Length == 0) {
@@ -126,6 +126,8 @@ namespace AtkBatteryTray {
 
             for (int i = 0; i < list.Count; i++) {
                 var entry = list[i];
+                if (entry == null) continue;
+                string blob = entry.SearchBlob ?? "";
                 bool allMatched = true;
                 bool anyExactVidPid = false;
                 bool allInName = true;
@@ -134,8 +136,8 @@ namespace AtkBatteryTray {
                 for (int t = 0; t < tokens.Count; t++) {
                     string tok = tokens[t];
                     string tokColon = tok.Length == 8 && IsHex8(tok) ? tok.Substring(0, 4) + ":" + tok.Substring(4, 4) : tok;
-                    if (entry.SearchBlob.IndexOf(tok, StringComparison.Ordinal) < 0 &&
-                        entry.SearchBlob.IndexOf(tokColon, StringComparison.Ordinal) < 0) {
+                    if (blob.IndexOf(tok, StringComparison.Ordinal) < 0 &&
+                        blob.IndexOf(tokColon, StringComparison.Ordinal) < 0) {
                         allMatched = false;
                         break;
                     }
@@ -166,7 +168,7 @@ namespace AtkBatteryTray {
         internal static List<string> FindEntryIdsForVidPid(int vid, int pid) {
             EnsureLoaded();
             var ids = new List<string>();
-            if (cachedEntries == null || cachedEntries.Count == 0) return ids;
+            if (vid < 0 || vid > 0xFFFF || pid < 0 || pid > 0xFFFF || cachedEntries == null || cachedEntries.Count == 0) return ids;
             string needle = String.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:X4}:{1:X4}", vid, pid);
             for (int i = 0; i < cachedEntries.Count; i++) {
                 var e = cachedEntries[i];
@@ -225,7 +227,7 @@ namespace AtkBatteryTray {
             if (String.IsNullOrEmpty(text) || maxLen <= 0) return "";
             if (text.Length <= maxLen) return text;
             int cut = maxLen;
-            if (cut > 0 && Char.IsHighSurrogate(text[cut - 1])) cut--;
+            while (cut > 0 && Char.IsHighSurrogate(text[cut - 1])) cut--;
             return cut > 0 ? text.Substring(0, cut) : "";
         }
 
@@ -262,20 +264,24 @@ namespace AtkBatteryTray {
             if (String.IsNullOrEmpty(text)) return new string[0];
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var list = new List<string>();
-            var matches = VidPidRegex.Matches(text);
-            for (int i = 0; i < matches.Count; i++) {
-                string pageCheck = matches[i].Groups[1].Value.ToUpperInvariant();
-                // Exclude obvious HID UsagePages like FF00..FFFF or 0001:0002/0006
-                if (pageCheck.StartsWith("FF", StringComparison.Ordinal) || pageCheck == "0001" || pageCheck == "000C") continue;
-                string vp = pageCheck + ":" + matches[i].Groups[2].Value.ToUpperInvariant();
-                if (seen.Add(vp)) list.Add(vp);
-            }
-            var hexPairs = HexPairRegex.Matches(text);
-            for (int i = 0; i < hexPairs.Count; i++) {
-                string pageCheck = hexPairs[i].Groups[1].Value.ToUpperInvariant();
-                if (pageCheck.StartsWith("FF", StringComparison.Ordinal) || pageCheck == "0001" || pageCheck == "000C") continue;
-                string vp = pageCheck + ":" + hexPairs[i].Groups[2].Value.ToUpperInvariant();
-                if (seen.Add(vp)) list.Add(vp);
+            try {
+                var matches = VidPidRegex.Matches(text);
+                for (int i = 0; i < matches.Count; i++) {
+                    string pageCheck = matches[i].Groups[1].Value.ToUpperInvariant();
+                    // Exclude obvious HID UsagePages like FF00..FFFF or 0001:0002/0006
+                    if (pageCheck.StartsWith("FF", StringComparison.Ordinal) || pageCheck == "0001" || pageCheck == "000C") continue;
+                    string vp = pageCheck + ":" + matches[i].Groups[2].Value.ToUpperInvariant();
+                    if (seen.Add(vp)) list.Add(vp);
+                }
+                var hexPairs = HexPairRegex.Matches(text);
+                for (int i = 0; i < hexPairs.Count; i++) {
+                    string pageCheck = hexPairs[i].Groups[1].Value.ToUpperInvariant();
+                    if (pageCheck.StartsWith("FF", StringComparison.Ordinal) || pageCheck == "0001" || pageCheck == "000C") continue;
+                    string vp = pageCheck + ":" + hexPairs[i].Groups[2].Value.ToUpperInvariant();
+                    if (seen.Add(vp)) list.Add(vp);
+                }
+            } catch (RegexMatchTimeoutException) {
+                SafeDiagnostic.Transition("compat_catalog", "vidpid_regex_timeout");
             }
             return list.ToArray();
         }
@@ -295,22 +301,41 @@ namespace AtkBatteryTray {
         }
 
         internal static byte[] ReadBoundedBytes(string path, int maxBytes) {
-            if (String.IsNullOrWhiteSpace(path) || maxBytes <= 0 || !File.Exists(path) || HasReparsePointInPath(path)) return null;
-            FileAttributes attrs = File.GetAttributes(path);
-            if ((attrs & FileAttributes.Directory) != 0 || ((attrs & FileAttributes.ReparsePoint) != 0 && !AtkBattery.AdaptationEvidence.IsCloudPlaceholderReparsePoint(path))) return null;
-            var info = new FileInfo(path);
-            if (info.Length <= 0 || info.Length > maxBytes) return null;
-            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var ms = new MemoryStream((int)Math.Min(info.Length, maxBytes))) {
-                var buf = new byte[8192];
-                int total = 0;
-                int read;
-                while ((read = fs.Read(buf, 0, Math.Min(buf.Length, maxBytes + 1 - total))) > 0) {
-                    total += read;
-                    if (total > maxBytes) return null;
-                    ms.Write(buf, 0, read);
+            if (String.IsNullOrWhiteSpace(path) || maxBytes <= 0) return null;
+            try {
+                string trimmed = path.Trim();
+                if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return null;
+                string full = Path.GetFullPath(trimmed);
+                if (full.StartsWith(@"\\", StringComparison.Ordinal) || !File.Exists(full) || HasReparsePointInPath(full)) return null;
+                FileAttributes attrs = File.GetAttributes(full);
+                if ((attrs & FileAttributes.Directory) != 0 || ((attrs & FileAttributes.ReparsePoint) != 0 && !AtkBattery.AdaptationEvidence.IsCloudPlaceholderReparsePoint(full))) return null;
+                var info = new FileInfo(full);
+                if (info.Length <= 0 || info.Length > maxBytes) return null;
+                using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var ms = new MemoryStream((int)Math.Min(info.Length, Math.Min((long)maxBytes, 1024L * 1024L)))) {
+                    var buf = new byte[8192];
+                    long total = 0;
+                    int read;
+                    while (true) {
+                        long remaining = (long)maxBytes + 1L - total;
+                        if (remaining <= 0) return null;
+                        int toRead = (int)Math.Min(buf.Length, remaining);
+                        read = fs.Read(buf, 0, toRead);
+                        if (read <= 0) break;
+                        total += read;
+                        if (total > maxBytes) return null;
+                        ms.Write(buf, 0, read);
+                    }
+                    return total > 0 ? ms.ToArray() : null;
                 }
-                return total > 0 ? ms.ToArray() : null;
+            } catch (IOException) {
+                return null;
+            } catch (UnauthorizedAccessException) {
+                return null;
+            } catch (ArgumentException) {
+                return null;
+            } catch (NotSupportedException) {
+                return null;
             }
         }
 

@@ -55,6 +55,7 @@ static class UnadaptedDiagnosticTests {
                 Check(cc.Controls.Find("CopyDiagnosticsButton",true).Length==1||all.Contains("复制诊断摘要"),"Control Center diagnostics page exposes copy diagnostics action");
             }
             DevicePackStoreGuards(args.Length>0?Path.GetFullPath(args[0]):Path.GetTempPath());
+            CompatibilityCatalogGuards(args.Length>0?Path.GetFullPath(args[0]):Path.GetTempPath());
             DiagnosticsPageSaveFailureAndDelegateGuards();
             Console.WriteLine("PASS "+checks+" unadapted diagnostics/license checks; fake devices only");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
@@ -184,6 +185,35 @@ static class UnadaptedDiagnosticTests {
             tA.Entered.Dispose();tA.Release.Dispose();tB.Entered.Dispose();tB.Release.Dispose();
             if(Directory.Exists(dirA))Directory.Delete(dirA,true);
             if(Directory.Exists(dirB))Directory.Delete(dirB,true);
+        }
+    }
+    static void CompatibilityCatalogGuards(string root){
+        string dir=Path.Combine(root,"cc-guard-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try{
+            string sample=Path.Combine(dir,"sample.json");
+            File.WriteAllText(sample,"{\"ok\":true}",new System.Text.UTF8Encoding(false));
+
+            // 1. ReadBoundedBytes handles maxBytes == Int32.MaxValue without signed overflow ArgumentOutOfRangeException
+            byte[] maxRead=CompatibilityCatalog.ReadBoundedBytes(sample,Int32.MaxValue);
+            Check(maxRead!=null&&maxRead.Length==11,"ReadBoundedBytes handles maxBytes == Int32.MaxValue without signed int overflow");
+
+            // 2. ReadBoundedBytes catches IOException on exclusively locked file and rejects UNC/invalid paths safely
+            using(var locked=new FileStream(sample,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+                Check(CompatibilityCatalog.ReadBoundedBytes(sample,4096)==null,"ReadBoundedBytes returns null cleanly on locked file IOException");
+            }
+            Check(CompatibilityCatalog.ReadBoundedBytes(@"\\invalid-unc-host\share\compat.json",4096)==null,"ReadBoundedBytes rejects UNC paths");
+            Check(CompatibilityCatalog.ReadBoundedBytes("C:\\bad|path.json",4096)==null,"ReadBoundedBytes rejects invalid path characters cleanly");
+
+            // 3. SafeTruncatePreview strips multiple trailing lone high surrogates at boundary
+            string multiHigh="AB\uD800\uD800tail";
+            Check(CompatibilityCatalog.SafeTruncatePreview(multiHigh,4)=="AB","SafeTruncatePreview trims consecutive lone high surrogates at cut boundary");
+
+            // 4. Search(non-positive maxResults) & FindEntryIdsForVidPid(out-of-range) return empty safely
+            Check(CompatibilityCatalog.Search("",0).Count==0&&CompatibilityCatalog.Search("mouse",-5).Count==0,"CompatibilityCatalog.Search handles <= 0 maxResults safely");
+            Check(CompatibilityCatalog.FindEntryIdsForVidPid(-1,0x120A).Count==0&&CompatibilityCatalog.FindEntryIdsForVidPid(0x10000,0x120A).Count==0,"FindEntryIdsForVidPid rejects out-of-range VID/PID");
+        }finally{
+            if(Directory.Exists(dir))Directory.Delete(dir,true);
         }
     }
 }
