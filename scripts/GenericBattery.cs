@@ -461,6 +461,8 @@ namespace AtkBattery {
             readonly CancellationTokenSource stop=new CancellationTokenSource();
             readonly Thread thread;
             volatile bool closed;
+            int owners=2;
+            int disposeCalled;
             internal ProcessStdoutPump(StreamReader reader){
                 thread=new Thread(new ThreadStart(delegate{
                     try{
@@ -473,14 +475,20 @@ namespace AtkBattery {
                         TryPost(new StdoutFrame(null,ex,true));
                     }finally{
                         CompleteQueue();
+                        ReleaseOwner();
                     }
                 })) {IsBackground=true,Name="MyFinderEngineStdout"};
                 thread.Start();
             }
             void CompleteQueue(){
                 try{queue.CompleteAdding();}
-                catch(ObjectDisposedException){return;}
-                catch(InvalidOperationException){return;}
+                catch(ObjectDisposedException ex){SafeDiagnostic.Transition("generic_battery","pump_complete:"+ex.GetType().Name);}
+                catch(InvalidOperationException ex){SafeDiagnostic.Transition("generic_battery","pump_complete:"+ex.GetType().Name);}
+            }
+            void ReleaseOwner(){
+                if(Interlocked.Decrement(ref owners)!=0)return;
+                try{queue.Dispose();}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("generic_battery","pump_queue_dispose:"+ex.GetType().Name);}
+                try{stop.Dispose();}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("generic_battery","pump_stop_dispose:"+ex.GetType().Name);}
             }
             bool TryPost(StdoutFrame frame){
                 try{if(closed||queue.IsAddingCompleted)return false;queue.Add(frame,stop.Token);return true;}
@@ -488,18 +496,23 @@ namespace AtkBattery {
             }
             internal bool TryTake(int timeoutMilliseconds,CancellationToken token,out StdoutFrame frame){
                 frame=null;
-                try{return queue.TryTake(out frame,Math.Max(1,timeoutMilliseconds),token);}
+                try{
+                    if(queue.TryTake(out frame,Math.Max(1,timeoutMilliseconds),token))return true;
+                    if(closed||queue.IsCompleted){frame=new StdoutFrame(null,null,true);return true;}
+                    return false;
+                }
                 catch(ObjectDisposedException){frame=new StdoutFrame(null,null,true);return true;}
                 catch(InvalidOperationException){frame=new StdoutFrame(null,null,true);return true;}
             }
             public void Dispose(){
+                if(Interlocked.Exchange(ref disposeCalled,1)!=0)return;
                 closed=true;
                 try{stop.Cancel();}
-                catch(ObjectDisposedException){return;}
+                catch(ObjectDisposedException ex){SafeDiagnostic.Transition("generic_battery","pump_cancel:"+ex.GetType().Name);}
                 CompleteQueue();
-                try{if(thread.Join(200)){queue.Dispose();stop.Dispose();}}
-                catch(ThreadStateException){return;}
-                catch(ObjectDisposedException){return;}
+                try{thread.Join(200);}
+                catch(ThreadStateException ex){SafeDiagnostic.Transition("generic_battery","pump_join:"+ex.GetType().Name);}
+                ReleaseOwner();
             }
         }
         int generation;long sequence;
@@ -536,45 +549,68 @@ namespace AtkBattery {
         [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr job,int kind,ref ExtendedLimits limits,uint length);
         [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
-        Process Start() {lock(lifecycle){
-            if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");
-            if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");
-            if(quarantined&&!Stop())throw new IOException("上次设备读取进程仍未退出，控制暂时停用。");
-            if(process!=null&&!process.HasExited)return process;
-            if(process!=null)ReportPackFailure();
-            if(!Stop())throw new IOException("上次设备读取进程仍未退出，控制暂时停用。");
-            if(!Available)throw new IOException("请使用带设备读取组件的完整发行包。");
+        Process Start() {
+            lock(lifecycle){
+                if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");
+                if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");
+                if(quarantined&&!Stop())throw new IOException("上次设备读取进程仍未退出，控制暂时停用。");
+                if(process!=null&&!process.HasExited)return process;
+                if(process!=null)ReportPackFailure();
+                if(!Stop())throw new IOException("上次设备读取进程仍未退出，控制暂时停用。");
+                if(!Available)throw new IOException("请使用带设备读取组件的完整发行包。");
+            }
             for(int attempt=0;attempt<3;attempt++)using(var lease=packManager==null?null:packManager.OpenForStart()){
-            if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");
-            string packPath=lease==null?explicitPackPath:lease.Path;
-            loadedPackVersion=lease==null?explicitPackVersion:lease.Record.Version;
-            var info=new ProcessStartInfo(Path.Combine(root,"runtime","python.exe"),"-I -B -u \""+Path.Combine(root,"server.py")+"\""+(smoke?" --package-smoke":"")+(packPath==null?"":" --device-pack "+UpdateProcess.Quote(packPath))+" --probe-families "+(CurrentProbeFamilies()?"on":"off")) {
-                WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,
-                RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
-            };
-            process=Process.Start(info);process.ErrorDataReceived+=delegate{};process.BeginErrorReadLine();
-            job=CreateJobObject(IntPtr.Zero,null);
-            if(job!=IntPtr.Zero){var limits=new ExtendedLimits();limits.Basic.Flags=0x2000;
-                if(!SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf(typeof(ExtendedLimits)))||!AssignProcessToJobObject(job,process.Handle)){Stop();throw new IOException("Reader process lifetime protection failed.");}}
-            else{Stop();throw new IOException("Reader process lifetime protection failed.");}
-            stdoutPump=new ProcessStdoutPump(process.StandardOutput);
-            generation++;
-            hotplugSyncSupported=false;
-            if(lease!=null){
-                try{var ready=ReadyCore(process,loadedPackVersion,20000,CancellationToken.None);packManager.SetLoaded(loadedPackVersion,ready.DevicePack.Disabled==null?0:ready.DevicePack.Disabled.Length);}
-                catch(Exception){long rejected=loadedPackVersion;if(!Stop())throw new IOException("pack_engine_stop_failed");if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");packManager.StartupRejected(rejected);continue;}
-            }
-            if(familyMemory!=null&&familyMemory.HasEntries){
-                var restore=SendFamilyMemoryCore(process,generation,"set",null,null,familyMemory.GetFamilyMemoryJson(),Math.Min(20000,queryBudget));
-                if(!restore.Ok){Stop();throw new IOException("family_memory_restore_failed:"+(restore.ErrorCode??"unknown"));}
-            }
-            return process;
+                Process child;
+                int childGen;
+                long childPackVer;
+                lock(lifecycle){
+                    if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");
+                    if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");
+                    string packPath=lease==null?explicitPackPath:lease.Path;
+                    childPackVer=lease==null?explicitPackVersion:lease.Record.Version;
+                    loadedPackVersion=childPackVer;
+                    var info=new ProcessStartInfo(Path.Combine(root,"runtime","python.exe"),"-I -B -u \""+Path.Combine(root,"server.py")+"\""+(smoke?" --package-smoke":"")+(packPath==null?"":" --device-pack "+UpdateProcess.Quote(packPath))+" --probe-families "+(CurrentProbeFamilies()?"on":"off")) {
+                        WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,
+                        RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
+                    };
+                    process=Process.Start(info);process.ErrorDataReceived+=delegate{};process.BeginErrorReadLine();
+                    job=CreateJobObject(IntPtr.Zero,null);
+                    if(job!=IntPtr.Zero){var limits=new ExtendedLimits();limits.Basic.Flags=0x2000;
+                        if(!SetInformationJobObject(job,9,ref limits,(uint)Marshal.SizeOf(typeof(ExtendedLimits)))||!AssignProcessToJobObject(job,process.Handle)){Stop();throw new IOException("Reader process lifetime protection failed.");}}
+                    else{Stop();throw new IOException("Reader process lifetime protection failed.");}
+                    stdoutPump=new ProcessStdoutPump(process.StandardOutput);
+                    generation++;
+                    hotplugSyncSupported=false;
+                    child=process;
+                    childGen=generation;
+                }
+                // Release lifecycle before synchronous IPC waits so BeginShutdown/Reset/Dispose can stop immediately.
+                // A handshake failure caused by Reset() (superseded child) must not roll back a good device pack.
+                if(lease!=null){
+                    try{var ready=ReadyCore(child,childPackVer,20000,CancellationToken.None,childGen);packManager.SetLoaded(childPackVer,ready.DevicePack.Disabled==null?0:ready.DevicePack.Disabled.Length);}
+                    catch(Exception){bool superseded;lock(lifecycle)superseded=process!=child||generation!=childGen||failedPackGeneration==childGen;if(!Stop())throw new IOException("pack_engine_stop_failed");if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");if(superseded)throw new IOException("读取组件已重置，请重新同步。");packManager.StartupRejected(childPackVer);continue;}
+                }
+                if(familyMemory!=null&&familyMemory.HasEntries){
+                    FamilyMemoryResult restore;
+                    try{restore=SendFamilyMemoryCore(child,childGen,"set",null,null,familyMemory.GetFamilyMemoryJson(),Math.Min(20000,queryBudget));}
+                    catch(Exception){Stop();throw;}
+                    if(!restore.Ok){Stop();throw new IOException("family_memory_restore_failed:"+(restore.ErrorCode??"unknown"));}
+                }
+                lock(lifecycle){
+                    if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");
+                    if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");
+                    if(process!=child||generation!=childGen)throw new IOException("读取组件已重置，请重新同步。");
+                    return child;
+                }
             }
             throw new IOException("pack_startup_failed");
-        }}
+        }
         internal WirelessSnapshot Ready(long version,int timeoutMilliseconds,CancellationToken token){lock(query){try{return ReadyCore(Start(),version,Math.Min(20000,timeoutMilliseconds),token);}catch{Stop();throw;}}}
-        WirelessSnapshot ReadyCore(Process child,long version,int timeoutMilliseconds,CancellationToken token){
-            token.ThrowIfCancellationRequested();long request=Interlocked.Increment(ref sequence);int currentGeneration=generation;
+        WirelessSnapshot ReadyCore(Process child,long version,int timeoutMilliseconds,CancellationToken token,int? expectedGeneration=null){
+            token.ThrowIfCancellationRequested();long request=Interlocked.Increment(ref sequence);
+            int currentGeneration;
+            if(expectedGeneration.HasValue)currentGeneration=expectedGeneration.Value;
+            else lock(lifecycle)currentGeneration=generation;
             child.StandardInput.WriteLine("{\"command\":\"ready\",\"requestId\":"+request+",\"generation\":"+currentGeneration+"}");child.StandardInput.Flush();
             var result=Receive(child,request,currentGeneration,null,null,timeoutMilliseconds,token);
             if(!String.IsNullOrEmpty(result.Error)||!result.Ready||result.Schema!=2||result.DevicePack==null||!result.DevicePack.Loaded||result.DevicePack.Version!=version)throw new InvalidDataException("pack_ready_rejected");
@@ -589,7 +625,8 @@ namespace AtkBattery {
                 token.ThrowIfCancellationRequested();if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");promote();
             }
             if(!Stop())throw new IOException("pack_engine_stop_failed");
-            Start();return loadedPackVersion==version;
+            try{Start();}catch{Stop();throw;}
+            lock(lifecycle)return loadedPackVersion==version;
         }}
         void ReportPackFailure(){lock(lifecycle){if(!ShuttingDown&&packManager!=null&&loadedPackVersion>0&&failedPackGeneration!=generation){failedPackGeneration=generation;packManager.EngineFailed(loadedPackVersion,DateTime.UtcNow);}}}
         internal FamilyMemoryResult DisableFamilyDevice(string deviceId){
