@@ -203,11 +203,11 @@ class _FakeZhiwanDevice:
         return len(frame)
 
     def read(self, length, timeout_ms=0):
-        assert length == 64
+        assert length == 65
         assert timeout_ms >= 1
         self.reads.append((length, timeout_ms))
         if not self._written:
-            return self._stale.pop(0) if self._stale else b""
+            return self._stale.pop(0)[:length] if self._stale else b""
         if self.raise_read:
             raise OSError("HID read failed")
         if self._replies:
@@ -215,7 +215,7 @@ class _FakeZhiwanDevice:
             if isinstance(item, Exception):
                 raise item
             self.now += 0.01
-            return item
+            return item[:length]
         self.now += timeout_ms / 1000.0
         return b""
 
@@ -278,6 +278,10 @@ class SweepNew4131Tests(unittest.TestCase):
             ("nul_path", _xeno_pro_inventory(path=b"\\\\?\\hid#vid_4131&pid_830a&mi_03#bad\x00path")),
             ("mi02_path_mismatch", _xeno_pro_inventory(path=br"\\?\hid#vid_4131&pid_830a&mi_02#7&xeno&0&0000")),
             ("other_pid_path_mismatch", _xeno_pro_inventory(path=br"\\?\hid#vid_4131&pid_8008&mi_03#7&xeno&0&0000")),
+            ("bool_usage_true", _xeno_pro_inventory(mi03_usage=True)),
+            ("unhashable_product_id", [dict(_xeno_pro_inventory()[0], product_id=[0x830A])]),
+            ("float_vendor_id", [dict(_xeno_pro_inventory()[0], vendor_id=float(0x4131))]),
+            ("none_inventory", None),
         ]
         for label, bad_inv in bad_cases:
             with self.subTest(label=label):
@@ -430,6 +434,30 @@ class SweepNew4131Tests(unittest.TestCase):
         self.assertIs(norm_dead["charging"], True)
         self.assertIs(norm_dead["chargingKnown"], True)
         self.assertIsNone(norm_dead["percent"])
+
+        # 9. Full 65-byte Report 0x00 prefixed reply with 64-byte frame_len must not be truncated by dev.read().
+        pad_str = b"p" * 41
+        full64_inner = bytes([
+            0x83,
+            0xA1, ord("c"), 0x0E,
+            0xA1, ord("r"), 0x82,
+            0xA2, ord("m"), ord("b"), 88,
+            0xA2, ord("c"), ord("s"), 0x01,
+            0xA1, ord("p"), 0xD9, len(pad_str),
+        ]) + pad_str
+        full64_frame = _zhiwan_frame(full64_inner)
+        self.assertEqual(len(full64_frame), 64)
+        self.assertEqual(full64_frame[1], 64)
+        report65 = _pad65(full64_frame)
+        self.assertEqual(len(report65), 65)
+        fake_65 = _FakeZhiwanDevice(stale_frames=[report65], replies=[report65])
+        with _with_leadjoy_guard_capability(), \
+                patch.object(LJ.hidlist, "enumerate", return_value=inv), \
+                patch.object(LJ.hid, "device", return_value=fake_65), \
+                patch.object(LJ, "time", SimpleNamespace(monotonic=lambda: fake_65.now)):
+            [st_65] = LJ.LeadJoyZhiwanProvider().poll()
+        self.assertEqual((st_65.level, st_65.charging, st_65.charging_known, st_65.online), (88, True, True, True))
+        self.assertTrue(all(length == 65 for length, _timeout in fake_65.reads))
 
     def test_rejects_bad_frames_checksum_msgpack_and_io_errors(self):
         bad_chk = bytearray(LIVE_CAPTURE_26B)
