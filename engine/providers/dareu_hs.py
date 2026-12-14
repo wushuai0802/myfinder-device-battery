@@ -19,11 +19,29 @@ Only read-only GET_CMD (0x80) power queries are ever sent; no settings writes.
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Optional, Tuple
 
 from battery_hid import BatteryHidProvider, report_proof_summary
 from hid_guard import HidWriteBlockedError
+
+
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path
+    return False
+
+
+def _to_bytes_65(raw: object) -> Optional[bytes]:
+    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != REPORT_LEN:
+        return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
+    return bytes(raw)
 
 VID = 0x260D
 REPORT_LEN = 65          # including the report-ID slot
@@ -95,32 +113,49 @@ class DareuHsProvider(BatteryHidProvider):
     read_timeout_ms = 1500
 
     def device_name(self, info):
-        return DEVICES.get(info.get("product_id"), (None, 0, TARGET_FIRST, "mouse", "Dareu 2.4G Device"))[4]
+        if not isinstance(info, dict):
+            return "Dareu 2.4G Device"
+        pid = info.get("product_id")
+        if type(pid) is not int:
+            return "Dareu 2.4G Device"
+        return DEVICES.get(pid, (None, 0, TARGET_FIRST, "mouse", "Dareu 2.4G Device"))[4]
 
     def _pick(self, infos):
-        candidates = [
-            info for info in infos
-            if info.get("vendor_id") == VID
-            and info.get("product_id") in DEVICES
-            and (DEVICES[info["product_id"]][0] is None
-                 or info.get("interface_number") == DEVICES[info["product_id"]][0])
-            and (info.get("usage_page"), info.get("usage")) == self.collection
-        ]
+        candidates = []
+        for info in infos or ():
+            if not isinstance(info, dict):
+                continue
+            vid = info.get("vendor_id")
+            pid = info.get("product_id")
+            page = info.get("usage_page")
+            usage = info.get("usage")
+            if (type(vid) is not int or vid != VID
+                    or type(pid) is not int or pid not in DEVICES
+                    or type(page) is not int or type(usage) is not int
+                    or (page, usage) != self.collection):
+                continue
+            expected_iface = DEVICES[pid][0]
+            if expected_iface is not None:
+                iface = info.get("interface_number")
+                if type(iface) is not int or iface != expected_iface:
+                    continue
+            candidates.append(info)
         proven = []
         for info in candidates:
             report_id = DEVICES[info["product_id"]][1]
+            feat_len = info.get("feature_report_length")
             sizes = info.get("feature_report_sizes")
             # v1.4.4-beta.1 gate: the target ID must be 65B and every Feature report on the
             # collection 65B too (several numbered IDs may coexist); an unnumbered report 0
             # must be the only one. Only the int type check is new.
-            if (info.get("feature_report_length") == REPORT_LEN
+            if (type(feat_len) is int and feat_len == REPORT_LEN
                     and isinstance(sizes, dict) and sizes
                     and all(type(n) is int for n in sizes.values())
                     and sizes.get(str(report_id)) == REPORT_LEN
                     and set(sizes.values()) == {REPORT_LEN}
                     and (report_id != 0 or set(sizes) == {"0"})):
                 proven.append(info)
-        if len(proven) != 1 or not proven[0].get("path"):
+        if len(proven) != 1 or not _valid_path(proven[0].get("path")):
             suffix = report_proof_summary(candidates[0], "feature", include_declared=True) if len(candidates) == 1 else ""
             self._diag.append("feature 65B collection not proven: nothing sent" + suffix)
             return None
@@ -130,33 +165,43 @@ class DareuHsProvider(BatteryHidProvider):
     def _query(self, dev, info):
         _, report_id, target_slot, _, _ = DEVICES[info["product_id"]]
         request = make_request(report_id, target_slot)
-        deadline = time.monotonic() + self.read_timeout_ms / 1000
+        start = time.monotonic()
+        deadline = start + self.read_timeout_ms / 1000 if math.isfinite(start) else None
         for _ in range(MAX_ATTEMPTS):
-            if time.monotonic() >= deadline:
-                break
+            if deadline is not None:
+                now = time.monotonic()
+                if not math.isfinite(now) or now >= deadline:
+                    break
             try:
                 sent = dev.send_feature_report(request)
-                if type(sent) is int and sent <= 0:
-                    self._diag.append("feature request refused; retrying")
-                    time.sleep(0.05)
-                    continue
-                time.sleep(0.06)   # dongle forwards the GET to the paired device first
-                raw = dev.get_feature_report(report_id, REPORT_LEN)
             except HidWriteBlockedError:
                 self._diag.append("feature request blocked by hid_guard")
                 return None
-            except OSError:
-                self._diag.append("transient feature I/O error")
+            except (OSError, ValueError):
+                self._diag.append("feature request write failed; no retry")
+                return None
+            if type(sent) is not int or sent != REPORT_LEN:
+                self._diag.append("feature request short/refused write; no retry")
+                return None
+            time.sleep(0.06)   # dongle forwards the GET to the paired device first
+            try:
+                raw = dev.get_feature_report(report_id, REPORT_LEN)
+            except HidWriteBlockedError:
+                self._diag.append("feature read blocked by hid_guard")
+                return None
+            except (OSError, ValueError):
+                self._diag.append("transient feature read error")
                 time.sleep(0.05)
                 continue
-            if not raw or len(raw) != REPORT_LEN or raw[0] != report_id:
+            buf = _to_bytes_65(raw)
+            if buf is None or buf[0] != report_id:
                 self._diag.append("rejected feature reply shape")
                 continue
-            reply = bytes(raw[1:])
+            reply = buf[1:]
             if (reply[0] & 0x0F) != STATUS_DONE:
                 time.sleep(0.04)
                 continue           # dongle still fetching; resend the GET
-            parsed = parse_reply(raw, report_id, target_slot)
+            parsed = parse_reply(buf, report_id, target_slot)
             if parsed is None:
                 self._diag.append("rejected battery reply")
                 return None
