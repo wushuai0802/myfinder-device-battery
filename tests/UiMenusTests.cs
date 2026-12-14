@@ -657,6 +657,32 @@ static class UiMenusTests {
             var opts=SkinPluginLauncher.ReadOptions();
             Check(opts.SkinName=="pro-telemetry-dock.json"&&opts.OpacityPercent==90,"ReadOptions round-trips persisted options");
             Check(Directory.GetFiles(root,"*.tmp.*").Length==0,"SaveSettingsDto leaves zero temp files behind");
+
+            // Handle verification, UNC/blank path fail-closed, oversized settings fallback, and watchdog clock-skew/overflow guards
+            Check(!SkinPluginLauncher.TryVerifyOpenedLocalHandle(null),"TryVerifyOpenedLocalHandle rejects null handle");
+            Check(SkinPluginLauncher.HasReparsePointInPath(null)&&SkinPluginLauncher.HasReparsePointInPath(@"\\server\share\skins"),"HasReparsePointInPath fails closed on null and UNC paths");
+            SkinPluginLauncher.SettingsPathOverride=delegate{return @"\\server\share\settings.json";};
+            Check(!SkinPluginLauncher.UpdateOptions(delegate(SkinPluginOptions o){o.TopMost=true;},out err)&&err!=null&&err.Contains("非本地"),"UpdateOptions refuses UNC settings path");
+            SkinPluginLauncher.SettingsPathOverride=delegate{return settingsPath;};
+
+            string bigSettings=Path.Combine(root,"oversized-settings.json");
+            File.WriteAllText(bigSettings,new string(' ',40000),new System.Text.UTF8Encoding(false));
+            SkinPluginLauncher.SettingsPathOverride=delegate{return bigSettings;};
+            Check(SkinPluginLauncher.ReadOptions().SkinName==SkinPluginLauncher.DefaultSkinFileName,"ReadOptions rejects oversized >32 KiB settings without unbounded read");
+            SkinPluginLauncher.SettingsPathOverride=delegate{return settingsPath;};
+
+            var wd=new SkinPluginWatchdog();
+            DateTime t0=new DateTime(2026,12,14,10,0,0,DateTimeKind.Utc);
+            wd.Observe(t0,true,null);
+            Check(!wd.Observe(t0.AddSeconds(1),false,null),"watchdog arms backoff timer on unexpected exit");
+            // Large backward clock jump (>35s) re-anchors nextAttempt instead of stalling indefinitely
+            Check(!wd.Observe(t0.AddHours(-1),false,null),"watchdog re-anchors backoff on backward clock jump");
+            Check(wd.Observe(t0.AddHours(-1).AddSeconds(3),false,null),"watchdog triggers restart 3s after re-anchored backward clock");
+            // Near DateTime.MaxValue does not overflow when computing nextAttempt
+            var wdMax=new SkinPluginWatchdog();
+            DateTime nearMax=DateTime.SpecifyKind(DateTime.MaxValue.AddSeconds(-1),DateTimeKind.Utc);
+            wdMax.Observe(nearMax,true,null);
+            Check(!wdMax.Observe(nearMax,false,null),"watchdog near DateTime.MaxValue clamps nextAttempt without ArgumentOutOfRangeException");
         }finally{
             SkinPluginLauncher.UserSkinsDirectoryOverride=prevUser;
             SkinPluginLauncher.SettingsPathOverride=prevSettings;
