@@ -437,6 +437,44 @@ class SweepNew25A7Tests(unittest.TestCase):
         rows = [(src.literal(k), src.name(v)) for k, v in src.table("PIDS")]
         self.assertEqual(rows, [(0x2420, "Akko / 御斧 Y98 / 达摩鲨 K7 Pro 2.4G 键盘")])
 
+    def test_malformed_inventory_strict_int_and_close_value_error(self):
+        base = _receiver_inventory()[0]
+        # Unhashable product_id, bool usage_page (True == 1), float VID/PID, non-dict entries must not crash or match
+        self.assertFalse(AY.matches_collection(None))
+        self.assertFalse(AY.matches_collection("bad"))
+        self.assertFalse(AY.matches_collection(dict(base, product_id=["unhashable"])))
+        self.assertFalse(AY.matches_collection(dict(base, usage_page=True)))
+        self.assertFalse(AY.matches_collection(dict(base, vendor_id=float(0x25A7))))
+        self.assertFalse(AY.matches_collection(dict(base, product_id=float(0x2420))))
+        self.assertFalse(AY.reports_proven(dict(base, feature_report_sizes={"0": 65.0})))
+
+        # None enumerate return safely returns [] without opening HID
+        prov_none = AY.AkkoYzwProvider()
+        with patch.object(AY.hidlist, "enumerate", return_value=None), \
+                patch.object(AY.hid_guard, "open_device") as mock_open:
+            self.assertEqual(prov_none.poll(), [])
+        mock_open.assert_not_called()
+
+        # ValueError during dev.close() must not discard a valid battery reading
+        inv = [None, "junk", dict(base, product_id=["bad"])] + _receiver_inventory()
+        fake = _FakeFeatureDevice([_pad65("AA 55"), _pad65("01 39 00 01")])
+
+        def _bad_close():
+            fake.closed += 1
+            raise ValueError("already closed")
+
+        fake.close = _bad_close
+        prov = AY.AkkoYzwProvider()
+        with _with_akko_guard_capability(), \
+                patch.object(AY.hidlist, "enumerate", return_value=inv), \
+                patch.object(AY.hid, "device", return_value=fake), \
+                patch.object(AY.time, "sleep"):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 57)
+        self.assertEqual(fake.closed, 1)
+        self.assertTrue(any("close failed" in d for d in prov.diagnostics()))
+
 
 if __name__ == "__main__":
     unittest.main()
