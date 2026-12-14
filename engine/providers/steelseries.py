@@ -68,11 +68,13 @@ Wireless base stations): product id -> (name, parser ...).
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Callable, Dict, List, Optional, Tuple, Union
 
 import hid
 
+from battery_hid import clamp_timeout_ms
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
@@ -82,16 +84,39 @@ INTERFACE = 3
 VENDOR_USAGE_PAGE = 0xFFC0       # the configuration collection, whatever interface it is on
 REQUEST = [0x00, 0xB0]
 TIMEOUT = 1.0
+MAX_READS = 64
 
 Reading = Tuple[Optional[int], bool, bool]   # level, charging, online
+
+
+def _as_bytes(raw) -> Optional[List[int]]:
+    if isinstance(raw, (bytes, bytearray)):
+        return list(raw)
+    if isinstance(raw, (list, tuple)):
+        out: List[int] = []
+        for item in raw:
+            if type(item) is not int or not (0 <= item <= 255):
+                return None
+            out.append(item)
+        return out
+    return None
+
+
+def _valid_path(path) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
 
 
 def parse_nova7(r) -> Reading:
     # the link byte must say "connected": the battery byte keeps its old value while
     # the headset is off, so without this check an old level shows as a live one
-    if len(r) < 4 or r[0] != 0xB0 or r[1] != 0x03 or r[3] == 0x00:
+    data = _as_bytes(r)
+    if data is None or len(data) < 4 or data[0] != 0xB0 or data[1] != 0x03 or data[3] == 0x00:
         return None, False, False
-    return min(r[2], 100), r[3] in (0x01, 0x02), True
+    return min(data[2], 100), data[3] in (0x01, 0x02), True
 
 
 def parse_nova7_discrete(r) -> Reading:
@@ -100,23 +125,26 @@ def parse_nova7_discrete(r) -> Reading:
 
 
 def parse_nova5(r) -> Reading:
-    if len(r) < 5 or r[0] != 0xB0 or r[1] == 0x02:
+    data = _as_bytes(r)
+    if data is None or len(data) < 5 or data[0] != 0xB0 or data[1] == 0x02:
         return None, False, False
-    return min(r[3], 100), r[4] == 0x01, True
+    return min(data[3], 100), data[4] == 0x01, True
 
 
 def parse_arctis7_plus(r) -> Reading:
     """Arctis 7+: b0 <status> <level 0..4> <charging>. Status 01 = headset off."""
-    if len(r) < 4 or r[0] != 0xB0 or r[1] == 0x01:
+    data = _as_bytes(r)
+    if data is None or len(data) < 4 or data[0] != 0xB0 or data[1] == 0x01:
         return None, False, False
-    return min(r[2], 4) * 25, r[3] == 0x01, True
+    return min(data[2], 4) * 25, data[3] == 0x01, True
 
 
 def parse_gamebuds(r) -> Reading:
     """Arctis GameBuds: the lower level of the buds that are out of the case."""
-    if len(r) < 7 or r[0] != 0xB0:
+    data = _as_bytes(r)
+    if data is None or len(data) < 7 or data[0] != 0xB0:
         return None, False, False
-    levels = [r[5 + i] for i in (0, 1) if r[3 + i] == 0x03]
+    levels = [data[5 + i] for i in (0, 1) if data[3 + i] == 0x03]
     if not levels:                        # both buds are in the case (or off)
         return None, False, False
     return min(min(levels), 100), False, True
@@ -197,16 +225,17 @@ def parse_rival3(r) -> Reading:
     The diagnostics print the raw reply, so which shape the mouse actually sends is visible
     in a probe.
     """
-    if not r:
+    data = _as_bytes(r)
+    if not data:
         return None, False, False
-    m = 1 if r[0] == 0x00 and len(r) > 1 else 0
-    if len(r) >= m + 4 and r[m] == MOUSE_ECHO:
-        level = r[m + 1]
+    m = 1 if data[0] == 0x00 and len(data) > 1 else 0
+    if len(data) >= m + 4 and data[m] == MOUSE_ECHO:
+        level = data[m + 1]
         if not 0 <= level <= 100:
             return None, False, False
-        return level, r[m + 3] != 0, True
-    if len(r) >= m + 3:
-        level, charging = r[m], r[m + 2]
+        return level, data[m + 3] != 0, True
+    if len(data) >= m + 3:
+        level, charging = data[m], data[m + 2]
         if 0 <= level <= 100 and charging in (0, 1):
             return level, charging == 1, True
     return None, False, False
@@ -221,12 +250,13 @@ def parse_aerox3(r) -> Reading:
     plus a 1..21 step value, or a direct percentage above 21 (steel-mouse). A level byte of
     0 means the mouse is off or asleep, so it is not read as an empty battery.
     """
-    if not r:
+    data = _as_bytes(r)
+    if not data:
         return None, False, False
-    m = 1 if r[0] == 0x00 and len(r) > 1 else 0
-    if len(r) < m + 2 or r[m] != AEROX_ECHO:
+    m = 1 if data[0] == 0x00 and len(data) > 1 else 0
+    if len(data) < m + 2 or data[m] != AEROX_ECHO:
         return None, False, False
-    b = r[m + 1]
+    b = data[m + 1]
     v = b & ~AEROX_CHARGING
     if v == 0:
         return None, False, False
@@ -240,12 +270,13 @@ def parse_rival_pro(r) -> Reading:
     Optional leading 0x00 report ID byte is skipped. Byte[2] == 0 means the mouse
     is asleep/off on the base station and yields no reading rather than 0%.
     """
-    if not r:
+    data = _as_bytes(r)
+    if not data:
         return None, False, False
-    m = 1 if r[0] == 0x00 and len(r) > 1 else 0
-    if len(r) < m + 3 or r[m] != RIVAL_PRO_ECHO or r[m + 1] != 0x00:
+    m = 1 if data[0] == 0x00 and len(data) > 1 else 0
+    if len(data) < m + 3 or data[m] != RIVAL_PRO_ECHO or data[m + 1] != 0x00:
         return None, False, False
-    level = r[m + 2]
+    level = data[m + 2]
     if not 1 <= level <= 100:
         return None, False, False
     return level, False, True
@@ -420,8 +451,9 @@ class SteelSeriesProvider(Provider):
         """
         safe_infos = [d for d in (infos or ()) if isinstance(d, dict)]
         mine = [d for d in safe_infos
-                if isinstance(d.get("path"), (bytes, str)) and d["path"]
-                and (d.get("usage_page"), d.get("usage")) == (VENDOR_USAGE_PAGE, 0x0001)]
+                if _valid_path(d.get("path"))
+                and type(d.get("usage_page")) is int and type(d.get("usage")) is int
+                and (d["usage_page"], d["usage"]) == (VENDOR_USAGE_PAGE, 0x0001)]
         if not mine:
             offered = ", ".join(
                 f"{d.get('usage_page') if type(d.get('usage_page')) is int else 0:04x}:"
@@ -432,15 +464,15 @@ class SteelSeriesProvider(Provider):
                               f"(found: {offered})")
             return None
         for d in mine:
-            if d.get("interface_number") == INTERFACE:
+            if type(d.get("interface_number")) is int and d["interface_number"] == INTERFACE:
                 return d
         return mine[0]
 
     def _read(self, path: bytes) -> Optional[List[int]]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-        except (OSError, IOError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  open: {e}")
             return None
         try:
@@ -449,21 +481,36 @@ class SteelSeriesProvider(Provider):
                 self._diag.append("  short/failed write; no retry")
                 return None
             first = None
-            end = time.monotonic() + TIMEOUT
-            while time.monotonic() < end:
-                r = dev.read(64, 100)
+            start = time.monotonic()
+            end = start + TIMEOUT if math.isfinite(start) else None
+            for _ in range(MAX_READS):
+                if end is not None:
+                    now = time.monotonic()
+                    if not math.isfinite(now):
+                        break
+                    remaining = end - now
+                    if remaining <= 0:
+                        break
+                    timeout_ms = clamp_timeout_ms(remaining, 100)
+                else:
+                    timeout_ms = 100
+                r = _as_bytes(dev.read(64, timeout_ms))
                 if not r:
+                    if end is None:
+                        break
                     continue
                 if r[0] == 0xB0:
                     self._diag.append(f"  reply: {hexdump(r, 8)}")
-                    return list(r)
-                first = first or list(r)
+                    return r
+                first = first or r
+                if end is None:
+                    break
             if first:                         # no b0 report: take what came, as HeadsetControl does
                 self._diag.append(f"  reply (not b0): {hexdump(first, 8)}")
             else:
                 self._diag.append("  no reply")
             return first
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  error: {e}")
             return None
         finally:
@@ -484,10 +531,10 @@ class SteelSeriesProvider(Provider):
         refused. Up to three rounds are tried, as steel-mouse does.
         """
         request, echo = exchange or (MOUSE_REQUEST, MOUSE_ECHO)
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-        except (OSError, IOError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  open: {e}")
             return None
         try:
@@ -503,7 +550,7 @@ class SteelSeriesProvider(Provider):
                     self._diag.append("  short/failed write")
                     continue
                 for _ in range(MOUSE_READ_ATTEMPTS):
-                    r = list(dev.read(64, MOUSE_READ_TIMEOUT_MS) or [])
+                    r = _as_bytes(dev.read(64, MOUSE_READ_TIMEOUT_MS))
                     if not r:
                         continue
                     if echo == RIVAL_PRO_ECHO:
@@ -522,7 +569,7 @@ class SteelSeriesProvider(Provider):
                     break
             self._diag.append(f"  no reply with the {echo:02x} echo")
             return None
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  error: {e}")
             return None
         finally:
@@ -543,7 +590,7 @@ class SteelSeriesProvider(Provider):
         for pid in sorted({d.get("product_id") for d in safe_infos if type(d.get("product_id")) is int}):
             if pid not in MOUSE_MODELS and pid not in MODELS:
                 continue
-            mine = [d for d in safe_infos if d.get("product_id") == pid]
+            mine = [d for d in safe_infos if type(d.get("product_id")) is int and d["product_id"] == pid]
             d = self._pick(mine)
             if d is None:
                 continue
@@ -559,7 +606,7 @@ class SteelSeriesProvider(Provider):
                     out.append(DeviceStatus(f"steelseries:{pid:04x}", name, level, chg, True,
                                             "steelseries", kind="mouse"))
                 continue
-            if pid not in MODELS or d.get("usage_page") != 0xFFC0:
+            if pid not in MODELS or type(d.get("usage_page")) is not int or d["usage_page"] != VENDOR_USAGE_PAGE:
                 continue
             name, parse = MODELS[pid]
             self._diag.append(f"[SteelSeries] pid={pid:04x} '{name}'")
@@ -573,10 +620,10 @@ class SteelSeriesProvider(Provider):
     def _run_exchange(self, path: bytes, exchange: Callable[[Ask], Reading]):
         """Open one collection and run an exchange on it.
         -> (reading, answered): answered is True if any request got an accepted reply."""
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-        except (OSError, IOError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  open: {e}")
             return (None, False, False), False
         answered = []
@@ -586,19 +633,32 @@ class SteelSeriesProvider(Provider):
             if type(written) is not int or written <= 0 or written < len(request):
                 self._diag.append(f"  {hexdump(request, 2)} -> short/failed write; no retry")
                 return None
-            end = time.monotonic() + TIMEOUT
-            while time.monotonic() < end:
-                r = list(dev.read(64, 100) or [])
+            start = time.monotonic()
+            end = start + TIMEOUT if math.isfinite(start) else None
+            for _ in range(MAX_READS):
+                if end is not None:
+                    now = time.monotonic()
+                    if not math.isfinite(now):
+                        break
+                    remaining = end - now
+                    if remaining <= 0:
+                        break
+                    timeout_ms = clamp_timeout_ms(remaining, 100)
+                else:
+                    timeout_ms = 100
+                r = _as_bytes(dev.read(64, timeout_ms))
                 if r and accept(r):
                     self._diag.append(f"  {hexdump(request, 2)} -> {hexdump(r, 8)}")
                     answered.append(True)
                     return r
+                if end is None:
+                    break
             self._diag.append(f"  {hexdump(request, 2)} -> no reply")
             return None
 
         try:
             return exchange(ask), bool(answered)
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  error: {e}")
             return (None, False, False), bool(answered)
         finally:
@@ -613,10 +673,11 @@ class SteelSeriesProvider(Provider):
         for pid, (name, iface, page, exchange) in CLASSIC_MODELS.items():
             ifaces = iface if isinstance(iface, tuple) else (iface,)
             paths = [d["path"] for d in safe_infos
-                     if d.get("product_id") == pid and d.get("interface_number") in ifaces
-                     and isinstance(d.get("path"), (bytes, str)) and d.get("path")
-                     and (d.get("usage_page") == page if page
-                          else type(d.get("usage_page")) is int and d["usage_page"] >= 0xFF00)]
+                     if type(d.get("product_id")) is int and d["product_id"] == pid
+                     and type(d.get("interface_number")) is int and d["interface_number"] in ifaces
+                     and _valid_path(d.get("path"))
+                     and type(d.get("usage_page")) is int
+                     and (d["usage_page"] == page if page else d["usage_page"] >= 0xFF00)]
             if not paths:
                 continue
             self._diag.append(f"[SteelSeries] pid={pid:04x} '{name}'")
