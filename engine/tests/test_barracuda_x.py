@@ -177,6 +177,111 @@ class BarracudaXTests(unittest.TestCase):
                     self.assertEqual(provider.poll(), [])
                     factory.assert_not_called()
 
+    def test_casefold_grouping_rate_gate_short_write_clock_and_inventory_hardening(self):
+        # Bool seq/cmd rejected by builders
+        with self.assertRaises(ValueError):
+            bx.build_remote_payload(True, True)
+        with self.assertRaises(ValueError):
+            bx.build_get_payload(True, bx.CMD_BATTERY)
+        with self.assertRaises(ValueError):
+            bx.build_get_payload(1, True)
+
+        # Malformed / None / unhashable / bool-descriptor / NUL-path inventory must not crash or open
+        provider = bx.BarracudaXProvider()
+        with patch.object(bx.hidlist, "enumerate", return_value=None), \
+             patch.object(bx.hid, "device") as factory:
+            self.assertEqual(provider.poll(), [])
+            factory.assert_not_called()
+
+        bad_inv = [
+            None,
+            "bad",
+            {"vendor_id": bx.VID, "product_id": [0x0550]},
+            collection(usage=True),
+            collection(path=PATH + b"\x00"),
+            collection(path="   "),
+            collection(physical_id=PARENT + "\x07"),
+            # Mixed-case duplicate physical parent must be detected as ambiguous
+            collection(physical_id=PARENT.upper(), path=PATH + b"a"),
+            collection(physical_id=PARENT.lower(), path=PATH + b"b"),
+        ]
+        with patch.object(bx.hidlist, "enumerate", return_value=bad_inv), \
+             patch.object(bx.hid, "device") as factory:
+            self.assertEqual(provider.poll(), [])
+            factory.assert_not_called()
+
+        # Case-insensitive rate gate reuses cached state across PnP casing changes
+        dev = MagicMock()
+        dev.write.return_value = 64
+        dev.get_input_report.return_value = [0x02, ord("O")] + [0] * 62
+        dev.read.side_effect = [
+            ys_report(remote_ack(1, 0)),
+            ys_report(customer_reply(bx.CMD_BATTERY, 73)),
+            ys_report(customer_reply(bx.CMD_CABLE, 0)),
+            ys_report(remote_ack(4, 0)),
+        ]
+        gated = bx.BarracudaXProvider()
+        with patch.object(bx.hidlist, "enumerate", return_value=[collection(physical_id=PARENT.lower())]), \
+             patch.object(bx.hid, "device", return_value=dev):
+            first = gated.poll()
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0].level, 73)
+        with patch.object(bx.hidlist, "enumerate", return_value=[collection(physical_id=PARENT.upper())]), \
+             patch.object(bx.hid, "device") as second_factory:
+            second = gated.poll()
+        self.assertEqual(len(second), 1)
+        self.assertEqual(second[0].level, 73)
+        second_factory.assert_not_called()
+
+        # Malformed get_input_report status & non-finite monotonic clock exit cleanly
+        bad_ack_dev = MagicMock()
+        bad_ack_dev.write.return_value = 64
+        bad_ack_dev.get_input_report.return_value = [0x02, True]
+        with patch.object(bx.hidlist, "enumerate", return_value=[collection()]), \
+             patch.object(bx.hid, "device", return_value=bad_ack_dev):
+            self.assertEqual(bx.BarracudaXProvider().poll(), [])
+        bad_ack_dev.read.assert_not_called()
+
+        nan_dev = MagicMock()
+        nan_dev.write.return_value = 64
+        nan_dev.get_input_report.return_value = [0x02, ord("O")] + [0] * 62
+        nan_dev.close.side_effect = ValueError("closed")
+        with patch.object(bx.hidlist, "enumerate", return_value=[collection()]), \
+             patch.object(bx.hid, "device", return_value=nan_dev), \
+             patch.object(bx.time, "monotonic", return_value=float("nan")):
+            nan_prov = bx.BarracudaXProvider()
+            self.assertEqual(nan_prov.poll(), [])
+        # Remote-on was accepted ('O') before NaN clock -> finally still sent remote-off
+        self.assertEqual(nan_dev.write.call_count, 2)
+        self.assertTrue(any("non-finite monotonic clock" in d for d in nan_prov.diagnostics()))
+        self.assertTrue(any("handle close failed" in d for d in nan_prov.diagnostics()))
+
+        # HidWriteBlockedError on first receiver does not abort sibling receiver
+        c1 = collection(physical_id=r"pnp:usb\vid_1532&pid_0550\u1", path=rb"\\?\HID#VID_1532&PID_0550#u1")
+        c2 = collection(physical_id=r"pnp:usb\vid_1532&pid_0550\u2", path=rb"\\?\HID#VID_1532&PID_0550#u2")
+        ok_dev = MagicMock()
+        ok_dev.write.return_value = 64
+        ok_dev.get_input_report.return_value = [0x02, ord("O")] + [0] * 62
+        ok_dev.read.side_effect = [
+            ys_report(remote_ack(1, 0)),
+            ys_report(customer_reply(bx.CMD_BATTERY, 88)),
+            ys_report(customer_reply(bx.CMD_CABLE, 1)),
+            ys_report(remote_ack(4, 0)),
+        ]
+        real_open = bx.hid_guard.open_device
+
+        def _flaky_open(name, allowed_paths=()):
+            if allowed_paths == (c1["path"],):
+                raise bx.hid_guard.HidWriteBlockedError("blocked")
+            return real_open(name, allowed_paths=allowed_paths)
+
+        with patch.object(bx.hidlist, "enumerate", return_value=[c1, c2]), \
+             patch.object(bx.hid_guard, "open_device", side_effect=_flaky_open), \
+             patch.object(bx.hid, "device", return_value=ok_dev):
+            iso_cards = bx.BarracudaXProvider().poll()
+        self.assertEqual(len(iso_cards), 1)
+        self.assertEqual(iso_cards[0].level, 88)
+
 
 if __name__ == "__main__":
     unittest.main()
