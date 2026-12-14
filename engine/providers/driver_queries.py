@@ -141,6 +141,8 @@ QUERIES = {
 
 
 def identity(info):
+    if not isinstance(info, dict):
+        return None, None
     return info.get("vendor_id"), info.get("product_id")
 
 
@@ -181,8 +183,12 @@ def _matches_endpoint(info, gate):
     if key == (0x3837, 0x3016):
         # #380 lists three FF00 siblings. Only the 8-in, zero-out Feature
         # interface is eligible. Do not select by collection order.
-        if (info.get("input_report_length") != 8 or info.get("output_report_length") != 0
-                or ("feature_report_length" in info and info["feature_report_length"] != 520)):
+        in_len = info.get("input_report_length")
+        out_len = info.get("output_report_length")
+        feat_len = info.get("feature_report_length")
+        if (type(in_len) is not int or in_len != 8
+                or type(out_len) is not int or out_len != 0
+                or ("feature_report_length" in info and (type(feat_len) is not int or feat_len != 520))):
             return False
     return (page, usage) == gate.collection
 
@@ -212,12 +218,18 @@ def reports_proven(info):
         return False
     if protocol in ("tr50", "g4"):
         mfr = "GTAI" if protocol == "tr50" else "Jieli Technology"
-        if (info.get("release_number") != 0x0100 or info.get("manufacturer_string") != mfr
-                or info.get("feature_report_length") != 0):
+        rel = info.get("release_number")
+        feat_len = info.get("feature_report_length")
+        if (type(rel) is not int or rel != 0x0100 or info.get("manufacturer_string") != mfr
+                or type(feat_len) is not int or feat_len != 0):
             return False
-    if protocol == "nut108" and (info.get("manufacturer_string") != "LEKU"
-                                or info.get("release_number") != 0x2004 or info.get("feature_report_length") != 0):
-        return False
+    if protocol == "nut108":
+        rel = info.get("release_number")
+        feat_len = info.get("feature_report_length")
+        if (info.get("manufacturer_string") != "LEKU"
+                or type(rel) is not int or rel != 0x2004
+                or type(feat_len) is not int or feat_len != 0):
+            return False
     if protocol in ("tr50", "g4", "ikf55", "compx8k", "g75_usb", "nut108"):
         path = info["path"]
         if isinstance(path, bytes):
@@ -260,7 +272,7 @@ def peers_proven(info, peers):
     protocol = protocol_for(info)
     if protocol not in ("g4", "tr50", "compx8k"):
         return True
-    same = [p for p in peers if identity(p) == identity(info) and valid_parent(p)
+    same = [p for p in (peers or ()) if isinstance(p, dict) and identity(p) == identity(info) and valid_parent(p)
             and p["physical_id"].casefold() == info["physical_id"].casefold()]
     paths = [p.get("path") for p in same]
     if not all(isinstance(path, (str, bytes)) and path for path in paths):
@@ -435,6 +447,10 @@ def _ready(protocol, raw):
     return False
 
 
+def _as_bytes(raw) -> bytes:
+    return bytes(raw) if raw else b""
+
+
 def _drain(dev, size):
     for _ in range(16):
         if not dev.read(size, 1):
@@ -449,7 +465,7 @@ def _case_status(dev):
     for n, request in enumerate((a, b)):
         if dev.write(request) != len(request):
             return None
-        ack = bytes(dev.read(21, 100))
+        ack = _as_bytes(dev.read(21, 100))
         if ack and (len(ack) != 21 or ack[:3] != b"\x02UU" or ack[3] != n or ack[-2:] != b"__"):
             return None
     if not _drain(dev, 21):
@@ -460,7 +476,7 @@ def _case_status(dev):
     parts = []
     total = None
     for idx in range(16):
-        chunk = bytes(dev.read(21, 100 if idx == 0 else 15))
+        chunk = _as_bytes(dev.read(21, 100 if idx == 0 else 15))
         if (len(chunk) != 21 or chunk[:3] != b"\x02\xee\xee" or chunk[-3:] != b"\0\xef\xef"
                 or chunk[3] != idx or not 1 <= chunk[4] <= 16 or (total is not None and chunk[4] != total)):
             return None
@@ -481,7 +497,7 @@ def _compx8k_status(dev, requests):
     for request in requests:
         if dev.write(request) != 17:
             return None
-        reply = bytes(dev.read(17, 250))
+        reply = _as_bytes(dev.read(17, 250))
         if (len(reply) != 17 or reply[:3] != request[:3] or reply == request
                 or sum(reply) & 255 != 0x55 or not 1 <= reply[5] <= 10):
             return None
@@ -504,7 +520,7 @@ def _compx8k_status(dev, requests):
 
 
 def _akg_fragment(dev):
-    raw = bytes(dev.get_input_report(7, 62))
+    raw = _as_bytes(dev.get_input_report(7, 62))
     if (len(raw) != 62 or raw[0] != 7 or raw[1] > 59
             or (raw[1] and raw[2] != 0x80)):
         return None
@@ -568,7 +584,7 @@ def _query(dev, protocol, requests):
     if protocol in FEATURE_PROTOCOLS:
         if dev.send_feature_report(query) != len(query):
             return None
-        return parse(protocol, bytes(dev.get_feature_report(6, 520)))
+        return parse(protocol, _as_bytes(dev.get_feature_report(6, 520)))
     if not _drain(dev, len(query)):
         return None
     if protocol == "compx8k":
@@ -577,13 +593,13 @@ def _query(dev, protocol, requests):
         return _case_status(dev)
     if len(requests) == 2:
         first = requests[0]
-        if dev.write(first) != len(first) or not _ready(protocol, bytes(dev.read(len(first), 300))):
+        if dev.write(first) != len(first) or not _ready(protocol, _as_bytes(dev.read(len(first), 300))):
             return None
     if dev.write(query) != len(query):
         return None
     # A stale notification, busy reply or an offline flag must not lead to
     # a retry or a second command. Defer to the next scheduled poll.
-    return parse(protocol, bytes(dev.read(len(query), 350)))
+    return parse(protocol, _as_bytes(dev.read(len(query), 350)))
 
 
 class DriverQueriesProvider(Provider):
@@ -600,7 +616,14 @@ class DriverQueriesProvider(Provider):
         groups = {}
         peers = {}
         for vid in VENDORS:
-            for info in hidlist.enumerate(vid):
+            try:
+                entries = hidlist.enumerate(vid)
+            except OSError:
+                self._diag.append(f"Enumeration {vid:04x} failed: nothing sent")
+                continue
+            for info in (entries or ()):
+                if not isinstance(info, dict):
+                    continue
                 gate = GATES.get(identity(info))
                 # Count sibling endpoints before filtering by product. A missing
                 # or conflicting string must not make a duplicate appear unique.
@@ -635,7 +658,10 @@ class DriverQueriesProvider(Provider):
                     dev.open_path(path)
                     reading = _query(dev, protocol, requests)
                 finally:
-                    dev.close()
+                    try:
+                        dev.close()
+                    except (OSError, ValueError):
+                        self._diag.append("Device close failed")
             except (OSError, ValueError, TypeError, hid_guard.HidWriteBlockedError):
                 self._diag.append("Battery query failed")
                 continue
