@@ -56,10 +56,15 @@ SETTLE_S = 0.03                  # one 2.4G round-trip is enough from cold
 ASLEEP_KEEP = 300                # s, as in the other receiver providers
 
 
+def _monotonic_now() -> float:
+    mono = getattr(time, "monotonic", None)
+    return mono() if callable(mono) else time.time()
+
+
 def control_collection(ifaces: List[dict]) -> Optional[dict]:
     """The one collection the status poll may go to: usage page 0xFFFF, usage 0x02."""
-    for d in ifaces:
-        if d.get("usage_page") == CONTROL_USAGE_PAGE and d.get("usage") == CONTROL_USAGE:
+    for d in (ifaces or ()):
+        if isinstance(d, dict) and d.get("usage_page") == CONTROL_USAGE_PAGE and d.get("usage") == CONTROL_USAGE:
             return d
     return None
 
@@ -73,7 +78,9 @@ def parse_charge(frame) -> Optional[int]:
     non-zero there is junk a wireless reconnect can return and is refused. A
     charge of 0 means the link is not up yet.
     """
-    if not frame or len(frame) < 4:
+    if (not isinstance(frame, (bytes, bytearray, list, tuple))
+            or len(frame) < 4
+            or any(type(b) is not int or not 0 <= b <= 255 for b in frame[:4])):
         return None
     charge_index = 3 if frame[0] == STATUS_REPORT_ID else 2
     for i in range(1, charge_index):
@@ -103,9 +110,12 @@ class AmInfinityProvider(Provider):
             for length in POLL_LENGTHS:
                 poll = [0x00, STATUS_POLL_OPCODE] + [0x00] * (length - 2)
                 try:
-                    dev.send_feature_report(poll)
+                    sent = dev.send_feature_report(poll)
                 except (OSError, ValueError) as e:
                     self._diag.append(f"    send (len={length}): {e}")
+                    continue
+                if type(sent) is not int or sent < length - 1:
+                    self._diag.append(f"    send (len={length}): short/failed ({sent})")
                     continue
                 time.sleep(SETTLE_S)
                 try:
@@ -123,7 +133,7 @@ class AmInfinityProvider(Provider):
             try:
                 dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("    HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -134,29 +144,37 @@ class AmInfinityProvider(Provider):
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(am_infinity): %s", e)
             return []
-        ifaces = [d for d in infos if d.get("product_id") == PID]
+        ifaces = [d for d in (infos or ()) if isinstance(d, dict) and d.get("product_id") == PID]
         if not ifaces:
             return []
-        self._diag.append(f"[AM Infinity] pid={PID:04x} "
-                          f"'{(ifaces[0].get('product_string') or '').strip()}'")
+        raw_prod = ifaces[0].get("product_string")
+        prod_text = raw_prod.strip() if isinstance(raw_prod, str) else ""
+        self._diag.append(f"[AM Infinity] pid={PID:04x} '{prod_text}'")
 
         d = control_collection(ifaces)
         if d is None:
             self._diag.append(f"  no {CONTROL_USAGE_PAGE:04x}:{CONTROL_USAGE:04x} "
                               f"collection: nothing sent")
         else:
-            self._diag.append(f"  iface={d.get('interface_number')} usage="
-                              f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
-            charge = self._read(d["path"])
-            if charge is not None:
-                self._last = (charge, time.time())
-                return [DeviceStatus("am_infinity", NAME, charge, False, True,
-                                     "am_infinity", kind="mouse")]
+            path = d.get("path")
+            if not isinstance(path, (bytes, str)) or not path:
+                self._diag.append("  missing collection path: nothing sent")
+            else:
+                up = d.get("usage_page")
+                us = d.get("usage")
+                self._diag.append(
+                    f"  iface={d.get('interface_number')} usage="
+                    f"{up if type(up) is int else 0:04x}:{us if type(us) is int else 0:04x}")
+                charge = self._read(path)
+                if charge is not None:
+                    self._last = (charge, _monotonic_now())
+                    return [DeviceStatus("am_infinity", NAME, charge, False, True,
+                                         "am_infinity", kind="mouse")]
 
         # Silent receiver: it cannot tell a sleeping mouse from a switched-off
         # one, so the last value stays (greyed out) for a while, then the icon
         # is hidden and comes back with the next reading.
-        if self._last and time.time() - self._last[1] < ASLEEP_KEEP:
+        if self._last and 0.0 <= _monotonic_now() - self._last[1] < ASLEEP_KEEP:
             return [DeviceStatus("am_infinity", NAME, self._last[0], False, False,
                                  "am_infinity", kind="mouse")]
         return []
