@@ -863,6 +863,15 @@ def _dpi_state(dev, info: dict) -> Tuple[dict, dict, int, Optional[bytes]]:
     raise ValueError("dpi_unsupported_device")
 
 
+def _valid_path(info: dict) -> bool:
+    path = info.get("path")
+    return isinstance(path, (bytes, bytearray)) and bool(path)
+
+
+def _valid_write_count(written, expected_len: int) -> bool:
+    return type(written) is int and written >= expected_len - 1
+
+
 def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
     if not info or not _dpi_eligible(info):
         return None, None
@@ -1031,7 +1040,7 @@ class MchoseProvider(Provider):
                     except (OSError, ValueError) as e:
                         self._diag.append(f"    send on report {SHORT_REPORT:#04x} ({buf_len}B): {e}")
                         break
-                    if type(written) is int and written < 0:
+                    if not _valid_write_count(written, len(req)):
                         self._diag.append(f"    send on report {SHORT_REPORT:#04x} ({buf_len}B): returned {written}")
                         break
                     time.sleep(ATTEMPT_GAP)
@@ -1053,8 +1062,8 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"    close: {e}")
 
     def _read_g7(self, path: bytes, *, freq_c: bool = False) -> Optional[Tuple[int, bool]]:
         """The G7 / EWEADN freq-c protocol: one output report, then wait for an AA 30 / F0 30 reply.
@@ -1074,11 +1083,15 @@ class MchoseProvider(Provider):
                 dev.set_nonblocking(True)
             except Exception:                       # pragma: no cover
                 pass
+            req = G7_FREQ_C_REQUEST if freq_c else G7_REQUEST
             try:
-                dev.write(G7_FREQ_C_REQUEST if freq_c else G7_REQUEST)
+                written = dev.write(req)
             except (OSError, ValueError) as e:
                 self._diag.append(f"    write: {e}")
                 return None
+            if not _valid_write_count(written, len(req)):
+                # Main ignored the write result and still polled: keep polling (as before #2996).
+                self._diag.append(f"    write: short/failed ({written}); reading anyway")
             for _ in range(G7_READS):
                 time.sleep(G7_READ_GAP)
                 try:
@@ -1094,8 +1107,8 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"    close: {e}")
 
     def _read_a5(self, path: bytes) -> Optional[Tuple[int, bool]]:
         """The A5 Pro Max's feature-report exchange, run as the reference runs it: write
@@ -1109,19 +1122,26 @@ class MchoseProvider(Provider):
             self._diag.append(f"    open: {e}")
             return None
         try:
+            req = make_a5_request()
             try:
-                dev.send_feature_report(make_a5_request())
+                written = dev.send_feature_report(req)
             except (OSError, ValueError) as e:
                 self._diag.append(f"    send: {e}")
                 return None
+            if not _valid_write_count(written, len(req)):
+                # Main ignored the send result and still read: keep reading (as before #2996).
+                self._diag.append(f"    send: short/failed ({written}); reading anyway")
             time.sleep(A5_WRITE_PAUSE)
             for attempt in range(A5_READS):
                 if attempt == A5_RESEND_AT:
                     try:
-                        dev.send_feature_report(make_a5_request())
+                        written = dev.send_feature_report(req)
                     except (OSError, ValueError) as e:
                         self._diag.append(f"    send: {e}")
                         return None
+                    if not _valid_write_count(written, len(req)):
+                        # The remaining reads can still carry the answer to the first send.
+                        self._diag.append(f"    send: short/failed ({written}); reading anyway")
                     time.sleep(A5_WRITE_PAUSE)
                 try:
                     resp = dev.get_feature_report(A5_REPORT_ID, 65)
@@ -1138,8 +1158,8 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"    close: {e}")
 
     def _note_v3(self, message):
         # Public reader health gets only these protocol-owned messages, never
@@ -1578,8 +1598,8 @@ class MchoseProvider(Provider):
         finally:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"    close: {e}")
         return None
 
 
@@ -1608,7 +1628,13 @@ class MchoseProvider(Provider):
         # a G7 and an M7 Ultra on one machine are two devices and get two icons
         groups: Dict[Tuple[int, int], List[dict]] = {}
         for d in infos:
-            identity = (d["vendor_id"], d["product_id"])
+            if not isinstance(d, dict):
+                continue
+            vid_raw = d.get("vendor_id")
+            pid_raw = d.get("product_id")
+            if type(vid_raw) is not int or type(pid_raw) is not int:
+                continue
+            identity = (vid_raw, pid_raw)
             # A path advertising 100C / 1102 / 1001 / 4762 with inconsistent attrs is quarantined
             # here too; it must not accidentally reach another legacy group.
             if _a5v2_path(d.get("path")) is not None:
@@ -1773,6 +1799,8 @@ class MchoseProvider(Provider):
                                   "no vendor collection")
                 continue
             for d in cols:
+                if not _valid_path(d):
+                    continue
                 self._diag.append(f"[MCHOSE] vid={vid:04x} pid={pid:04x} product='{product}' "
                                   f"iface={d.get('interface_number')} "
                                   f"usage={(d.get('usage_page') or 0):04x}:"
@@ -1798,6 +1826,7 @@ class MchoseProvider(Provider):
                     break
 
         out: List[DeviceStatus] = []
+        now = time.time() if (found or self._last) else 0.0
         for key, readings in found.items():
             # a wired mouse may be silent on the radio: prefer whichever source reports
             # charging, and one icon either way
@@ -1810,7 +1839,7 @@ class MchoseProvider(Provider):
                 self._diag.append(f"  -> {key} pid={pid:04x}"
                                   + (f" model=0x{model:04x}" if model else "")
                                   + f": {level}%{' (charging)' if charge else ''}")
-            self._last[key] = (level, charge, time.time())
+            self._last[key] = (level, charge, now)
             dpi, dpi_target = (_capture_dpi(winning_info) if getattr(self, "_read_dpi_enabled", True)
                                else (None, None))
             out.append(DeviceStatus(key, self._display_name(key), level, charge, True,
@@ -1818,9 +1847,8 @@ class MchoseProvider(Provider):
 
         # silent: a receiver cannot tell a switched-off mouse from one that went to sleep
         # a few seconds ago, so keep the last value greyed out for a while
-        now = time.time()
         for key, last in self._last.items():
-            if key in found or now - last[2] >= ASLEEP_KEEP:
+            if key in found or not (0.0 <= now - last[2] < ASLEEP_KEEP):
                 continue
             out.append(DeviceStatus(key, self._display_name(key), last[0], last[1],
                                     False, "mchose", kind="mouse"))
