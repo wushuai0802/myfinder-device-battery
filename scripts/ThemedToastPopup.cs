@@ -78,10 +78,15 @@ namespace AtkBatteryTray {
             internal bool Primary;
         }
 
+        static float ClampScale(float scale) {
+            if (Single.IsNaN(scale) || Single.IsInfinity(scale)) return 1f;
+            return Math.Max(1f, Math.Min(3f, scale));
+        }
+
         internal ThemedToastPopup(ThemedToastRequest req, bool darkTheme, float scale, Action<ToastActionKind, ThemedToastRequest> handler) {
             request = req ?? new ThemedToastRequest { Severity = BatteryAlertSeverity.Warning, Title = "外设电量提醒", Body = "" };
             dark = darkTheme;
-            uiScale = Math.Max(1f, Math.Min(3f, scale));
+            uiScale = ClampScale(scale);
             onAction = handler;
 
             FormBorderStyle = FormBorderStyle.None;
@@ -184,7 +189,7 @@ namespace AtkBatteryTray {
         internal void UpdateAppearance(bool darkTheme, float scale) {
             if (disposed || IsDisposed) return;
             dark = darkTheme;
-            uiScale = Math.Max(1f, Math.Min(3f, scale));
+            uiScale = ClampScale(scale);
             RebuildLayout();
             ApplyWindowChrome();
             Invalidate();
@@ -336,9 +341,9 @@ namespace AtkBatteryTray {
                 SafeDiagnostic.Transition("toast_screen", ex.GetType().Name);
             }
             if (screen != null) {
-                float dpiScale = NativeDisplay.ScaleAt(screen.WorkingArea.Location);
+                float dpiScale = ClampScale(NativeDisplay.ScaleAt(screen.WorkingArea.Location));
                 if (Math.Abs(dpiScale - uiScale) > 0.02f) {
-                    uiScale = Math.Max(1f, Math.Min(3f, dpiScale));
+                    uiScale = dpiScale;
                     RebuildLayout();
                 }
                 PositionInWorkArea(screen.WorkingArea);
@@ -364,9 +369,9 @@ namespace AtkBatteryTray {
         internal void TriggerAction(ToastActionKind kind) {
             if (actionTriggered) return;
             actionTriggered = true;
-            autoCloseTimer.Stop();
+            if (!disposed) autoCloseTimer.Stop();
             var cb = onAction;
-            if (!IsDisposed) Close();
+            if (!disposed && !IsDisposed) Close();
             if (cb != null) cb(kind, request);
         }
 

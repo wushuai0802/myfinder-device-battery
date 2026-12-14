@@ -676,7 +676,7 @@ static class UiMenusTests {
             Run("grid pointer, spatial keyboard, focus and fallback region",GridInputAndRegion);Run("grid whole-row scroll, fixed controls and group height animation",GridScrollAndAnimation);
             if(args.Length==1&&args[0]=="--grid")return failures==0?0:1;
             Run("layout preferences, immediate save and popup heights",PanelLayoutPreferences);
-            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);Run("SkinPluginLauncher built-in ordering, schema bounds, and atomic settings",SkinPluginLauncherOrderAndGuards);Run("ThemedContextMenu font lifecycle, dynamic dropdowns, and disposed guards",ThemedContextMenuLifecycleAndGuards);Run("PopupPages DPI stages, VolumeTrack bounds, and null wireless guards",PopupPagesSafetyGuards);
+            Run("more-options rows",MoreRows);Run("control center and desktop placement entries",ControlCenterPlacementEntries);Run("preference order",PreferenceOrder);Run("font size preferences, large layout and 96 DPI integer coordinates",FontSizePreferencesAndLayout);Run("help actions and routes",HelpActions);Run("empty-card entry",EmptyCard);Run("hidden empty-card recovery",HiddenEmptyCard);Run("empty reasons and wrapped bounds",EmptyReasonsAndBounds);Run("hidden detail access",HiddenDetails);Run("tray rules and fixed devices",TrayRulesAndPins);Run("hidden fixed devices",HiddenFixedDevices);Run("native pin consistency",NativePins);Run("tray pagination and identity",TrayPaginationAndIdentity);Run("new and legacy volume defaults",LegacyVolumeDefaults);Run("help accessibility and bounds",HelpAccessibilityAndBounds);Run("SkinPluginLauncher built-in ordering, schema bounds, and atomic settings",SkinPluginLauncherOrderAndGuards);Run("ThemedContextMenu font lifecycle, dynamic dropdowns, and disposed guards",ThemedContextMenuLifecycleAndGuards);Run("PopupPages DPI stages, VolumeTrack bounds, and null wireless guards",PopupPagesSafetyGuards);Run("ThemedToastPopup NaN/Infinity scale and lifecycle guards",ThemedToastPopupScaleAndLifecycleGuards);
             Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices, no real clipboard/browser/settings writes");return failures==0?0:1;
         }finally{VisualDesign.HighContrastOverride=null;cached.SetValue(null,previous);}
     }
@@ -747,5 +747,37 @@ static class UiMenusTests {
         }
         var clamped=ThemedContextMenu.ComputeSafeTopLevelLocation(new Rectangle(5000,5000,-100,-200),new Point(100,100),new Rectangle(0,0,1920,1080),new Rectangle(0,0,1920,1040),null,false);
         Check(clamped.X<=1918&&clamped.Y<=1036,"ComputeSafeTopLevelLocation clamps negative menu dimensions inside work area");
+    }
+    static void ThemedToastPopupScaleAndLifecycleGuards(){
+        var req=new ThemedToastRequest {
+            Severity=BatteryAlertSeverity.Warning,
+            Title="低电量提醒",
+            Body="鼠标电量仅剩 15%，请及时充电。",
+            DeviceKind="mouse",
+            Percent=15
+        };
+        foreach(float badScale in new[]{float.NaN,float.PositiveInfinity,float.NegativeInfinity,-2f,0f,10f}){
+            using(var toast=new ThemedToastPopup(req,true,badScale,null)){
+                float uiScale=(float)Field(toast,"uiScale");
+                Check(!Single.IsNaN(uiScale)&&!Single.IsInfinity(uiScale)&&uiScale>=1f&&uiScale<=3f,"ThemedToastPopup clamps invalid initial scale: "+badScale);
+                Check(toast.ClientSize.Width>100&&toast.ClientSize.Height>60,"ThemedToastPopup builds positive bounds for scale: "+badScale);
+                using(var bmp=new Bitmap(toast.ClientSize.Width,toast.ClientSize.Height))
+                using(var g=Graphics.FromImage(bmp)){
+                    typeof(ThemedToastPopup).GetMethod("OnPaint",Private).Invoke(toast,new object[]{new PaintEventArgs(g,new Rectangle(Point.Empty,toast.ClientSize))});
+                }
+            }
+        }
+        int fired=0;
+        var disposedToast=new ThemedToastPopup(req,false,1.5f,delegate{fired++;});
+        disposedToast.UpdateAppearance(true,float.NaN);
+        float afterNan=(float)Field(disposedToast,"uiScale");
+        Check(afterNan==1f,"UpdateAppearance resets NaN scale to 1f");
+        disposedToast.UpdateAppearance(false,float.PositiveInfinity);
+        float afterInf=(float)Field(disposedToast,"uiScale");
+        Check(afterInf==1f,"UpdateAppearance resets Infinity scale to 1f");
+        disposedToast.Dispose();
+        disposedToast.TriggerAction(ToastActionKind.Dismiss);
+        disposedToast.TriggerAction(ToastActionKind.Dismiss);
+        Check(fired==1,"TriggerAction after Dispose does not throw and remains single-fire");
     }
 }
