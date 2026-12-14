@@ -231,11 +231,14 @@ class Wave6Tests(unittest.TestCase):
             self.assertEqual([f[4] for f in dev2.feat_sent], [0])
             self.assertEqual(len(dev2.feat_gets), 4)
 
-        # SEQ2_PIDS (e.g. RK M3 0x1019) sends seq=2, checks expected_seq==2 and rejects reply[4]==0
+        # SEQ2_PIDS (e.g. RK M3 0x1019) sends seq=2 and accepts reply[4] in {0, 2} (beta.1 compatible)
         piao_reply_seq2 = list(piao_reply)
         piao_reply_seq2[4] = 2
-        self.assertIsNone(eweadn_s9pro.parse_reply(piao_reply, expected_seq=2))
+        self.assertEqual(eweadn_s9pro.parse_reply(piao_reply, expected_seq=2), (55, True, ""))
         self.assertEqual(eweadn_s9pro.parse_reply(piao_reply_seq2, expected_seq=2), (55, True, ""))
+        piao_reply_seq1 = list(piao_reply)
+        piao_reply_seq1[4] = 1
+        self.assertIsNone(eweadn_s9pro.parse_reply(piao_reply_seq1, expected_seq=2))
         dev_seq2 = _FakeDev(features=[piao_reply_seq2])
         with mock.patch.object(eweadn_s9pro.time, "sleep"):
             reading2 = eweadn_s9pro.EweadnS9ProProvider()._query(dev_seq2, {"vendor_id": 0x372E, "product_id": 0x1019})

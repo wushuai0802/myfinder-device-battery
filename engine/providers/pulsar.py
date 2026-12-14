@@ -1124,12 +1124,13 @@ def _pick_gravastar_control(infos):
     if (info.get("input_report_length") not in (None, PAYLOAD_LEN)
             or info.get("output_report_length") not in (None, PAYLOAD_LEN)):
         return None
-    # Missing report maps need positive Windows OutputReportByteLength proof.
+    # Missing report maps: as in v1.4.4-beta.1, an unknown (None) Windows OutputReportByteLength
+    # is accepted on the unique FF02:0002 control, but a probe error or any other length is not.
     try:
         proven = output_length(info["path"])
     except OSError:
         return None
-    return info if proven == PAYLOAD_LEN else None
+    return info if proven in (None, PAYLOAD_LEN) else None
 
 
 def voltage_mv(r) -> Optional[int]:

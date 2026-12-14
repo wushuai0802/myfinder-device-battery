@@ -199,8 +199,9 @@ class SweepPulsarCandidatesTests(unittest.TestCase):
                 self.assertEqual(dev.opened, [])
                 self.assertEqual(dev.writes, [])
 
-        # Also reject wrong HidP output_length when report size maps are absent.
-        for bad_len in (None, 0, 8, 16, 18, 64):
+        # Also reject wrong HidP output_length when report size maps are absent
+        # (an unknown/None length is accepted as in v1.4.4-beta.1; see test_f54b_unknown_length_*).
+        for bad_len in (0, 8, 16, 18, 64):
             with self.subTest(bad_len=bad_len):
                 no_maps = [
                     {
@@ -232,6 +233,15 @@ class SweepPulsarCandidatesTests(unittest.TestCase):
                  patch.object(P, "output_length", side_effect=OSError("no caps")):
                 self.assertEqual(P.PulsarProvider().poll(), [])
             self.assertEqual((dev.opened, dev.writes), ([], []))
+
+    def test_f54b_unknown_length_without_maps_is_selected_like_beta1(self):
+        rows = _compx_infos(0xF54B, "2.4G Wireless Receiver")
+        control = dict(rows[1], input_report_sizes=None, output_report_sizes=None,
+                       input_report_length=None, output_report_length=None)
+        with patch.object(P, "output_length", return_value=None):
+            self.assertIs(P._pick_gravastar_control([control]), control)
+        with patch.object(P, "output_length", return_value=P.PAYLOAD_LEN):
+            self.assertIs(P._pick_gravastar_control([control]), control)
 
     def test_f502_f54b_fb29_send_exact_readonly_query_and_decode_valid_replies(self):
         cases = (

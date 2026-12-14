@@ -110,11 +110,15 @@ class DareuHsProvider(BatteryHidProvider):
         for info in candidates:
             report_id = DEVICES[info["product_id"]][1]
             sizes = info.get("feature_report_sizes")
+            # v1.4.4-beta.1 gate: the target ID must be 65B and every Feature report on the
+            # collection 65B too (several numbered IDs may coexist); an unnumbered report 0
+            # must be the only one. Only the int type check is new.
             if (info.get("feature_report_length") == REPORT_LEN
-                    and isinstance(sizes, dict)
-                    and set(sizes) == {str(report_id)}
-                    and type(sizes.get(str(report_id))) is int
-                    and sizes[str(report_id)] == REPORT_LEN):
+                    and isinstance(sizes, dict) and sizes
+                    and all(type(n) is int for n in sizes.values())
+                    and sizes.get(str(report_id)) == REPORT_LEN
+                    and set(sizes.values()) == {REPORT_LEN}
+                    and (report_id != 0 or set(sizes) == {"0"})):
                 proven.append(info)
         if len(proven) != 1 or not proven[0].get("path"):
             suffix = report_proof_summary(candidates[0], "feature", include_declared=True) if len(candidates) == 1 else ""

@@ -255,12 +255,19 @@ class EweadnS9ProTests(unittest.TestCase):
         std_seq2[4] = 2
         self.assertIsNone(E.parse_reply(std_seq2))
         self.assertEqual(E.parse_reply(std_seq2, expected_seq=2), (84, True, ""))
-        self.assertIsNone(E.parse_reply(reply(84, True), expected_seq=2))
+        # beta.1 compatibility: SEQ2 models answering with index 0 still read.
+        self.assertEqual(E.parse_reply(reply(84, True), expected_seq=2), (84, True, ""))
+        # Any index other than 0 or the request seq is rejected.
+        for bad_seq in (1, 3, 0xFF):
+            std_bad = reply(84, True)
+            std_bad[4] = bad_seq
+            self.assertIsNone(E.parse_reply(std_bad, expected_seq=2))
+            self.assertIsNone(E.parse_reply(std_bad))
 
-        # 16B #315 short reply with expected_seq=2
+        # 16B #315 short reply: index byte is not checked (unchanged since beta.1).
         short_seq2 = short_reply(41, False)
         short_seq2[4] = 2
-        self.assertIsNone(E.parse_reply(short_seq2))
+        self.assertEqual(E.parse_reply(short_seq2), (41, False, ""))
         self.assertEqual(E.parse_reply(short_seq2, expected_seq=2), (41, False, ""))
 
         # PIAO 0x4F and piao_subcmd 0x81/0x01/0x00 with seq=2

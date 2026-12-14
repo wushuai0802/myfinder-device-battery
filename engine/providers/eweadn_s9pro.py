@@ -37,18 +37,21 @@ def make_request(seq: int = 0):
 
 
 def parse_reply(reply, piao_subcmd: bool = False, expected_seq: int = 0):
-    seq_byte = expected_seq & 0xFF
+    # Encapsulation index: firmware either echoes the request seq or answers 0 (the
+    # v1.4.4-beta.1 behaviour for SEQ2 models). Accept both; never any other value.
+    seq_bytes = {0, expected_seq & 0xFF}
     if reply and len(reply) == 16:
         # #315: short replies despite a descriptor-proven Feature 03/64.
+        # The short format never carried a checked seq byte before beta.2; keep it unchecked.
         if (reply[0] != REPORT_ID or reply[1] != 0x50 or reply[2] != 0
-                or reply[4] != seq_byte or reply[5] != 1):
+                or reply[5] != 1):
             return None
         level = reply[6] & 0x7F
         if not 1 <= level <= 100:
             return None
         return level, bool(reply[6] & 0x80), ""
     if (not reply or len(reply) != REPORT_BYTES or reply[0] != REPORT_ID
-            or reply[2] != 0 or reply[4] != seq_byte):
+            or reply[2] != 0 or reply[4] not in seq_bytes):
         return None
     # IPI PIAO / BY-tech command-echo format (ferloom piao.rs):
     # reply[1] == 0x50, 1 <= reply[3] <= 58 -> reply[7] when reply[5] == 0x4F;
@@ -68,7 +71,7 @@ def parse_reply(reply, piao_subcmd: bool = False, expected_seq: int = 0):
             return level, bool(raw_level & 0x80), ""
     if not 7 <= reply[3] <= REPORT_BYTES - 6:
         return None
-    # SDK response signature: ACK=0, encapsulation index matches expected_seq.
+    # SDK response signature: ACK=0, encapsulation index is 0 or echoes expected_seq.
     # TYPE/OFFSET and a reply checksum are not established constants; do not invent them.
     level = reply[6] & 0x7F
     if level > 100:

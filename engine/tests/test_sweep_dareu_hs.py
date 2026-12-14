@@ -119,13 +119,20 @@ class DareuFlex87Tests(unittest.TestCase):
             prov.diagnostics(),
         )
 
-        # Wrong interface, missing feature size proof, extra report ID, or unresolved physical_id -> zero send.
+        # Several numbered Feature IDs are fine when all are 65B (v1.4.4-beta.1 gate).
+        multi = dareu_hs.DareuHsProvider()._pick(
+            [_flex87_col09(feature_report_sizes={"10": 65, "11": 65})])
+        self.assertIsNotNone(multi)
+
+        # Wrong interface, missing feature size proof, mixed report lengths, or unresolved physical_id -> zero send.
         bad_cases = [
             [_flex87_col09(interface_number=0)],
             [_flex87_col09(usage_page=0xFF00, usage=0x0001)],
             [_flex87_col09(feature_report_sizes=None)],
             [_flex87_col09(feature_report_length=64, feature_report_sizes={"10": 64})],
-            [_flex87_col09(feature_report_sizes={"10": 65, "11": 65})],
+            [_flex87_col09(feature_report_sizes={"10": 65, "11": 64})],
+            [_flex87_col09(feature_report_sizes={"11": 65})],
+            [_flex87_col09(feature_report_sizes={"10": "65"})],
             [_flex87_col09(physical_id="collection:1")],
         ]
         for inv in bad_cases:
