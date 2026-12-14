@@ -1315,6 +1315,60 @@ static class Host {
             handled=(bool)processKey.Invoke(segments,new object[]{Keys.Down});
             Check(handled&&segments.SelectedIndex==0,"ThemedSegments Keys.Down wraps back to index 0");
         }
+
+        // 4. DialogDpi.SanitizeScale and ThemedDialog.ApplyDpiScale guard NaN/Infinity/non-positive scales
+        Check(DialogDpi.Scale(null)==1f&&DialogDpi.SanitizeScale(float.NaN)==1f&&DialogDpi.SanitizeScale(float.PositiveInfinity)==1f&&DialogDpi.SanitizeScale(0f)==1f&&DialogDpi.SanitizeScale(-2f)==1f&&DialogDpi.SanitizeScale(99f)==5f,"DialogDpi sanitizes null control and non-finite/extreme scales");
+        using(var msg=ThemedMessage.Create("确认","测试关闭原因",MessageBoxButtons.YesNo)){
+            msg.ApplyDpiScale(float.NaN);
+            msg.ApplyDpiScale(float.PositiveInfinity);
+            msg.ApplyDpiScale(-1f);
+            // 5. YesNo FormClosing blocks UserClosing Cancel, but allows WindowsShutDown / ApplicationExitCall
+            var onFormClosing=typeof(Form).GetMethod("OnFormClosing",Members);
+            msg.DialogResult=DialogResult.Cancel;
+            var userClose=new FormClosingEventArgs(CloseReason.UserClosing,false);
+            onFormClosing.Invoke(msg,new object[]{userClose});
+            Check(userClose.Cancel,"YesNo dialog still blocks UserClosing Cancel");
+            var shutdownClose=new FormClosingEventArgs(CloseReason.WindowsShutDown,false);
+            onFormClosing.Invoke(msg,new object[]{shutdownClose});
+            Check(!shutdownClose.Cancel,"YesNo dialog does not block WindowsShutDown");
+            var appExitClose=new FormClosingEventArgs(CloseReason.ApplicationExitCall,false);
+            onFormClosing.Invoke(msg,new object[]{appExitClose});
+            Check(!appExitClose.Cancel,"YesNo dialog does not block ApplicationExitCall");
+        }
+
+        // 6. Custom dialog controls safely handle zero/narrow OnPaint bounds without negative width crashes
+        using(var bmp=new Bitmap(64,64))using(var g=Graphics.FromImage(bmp)){
+            var theme=new DialogTheme(true);
+            using(var btn=new ThemedButton(theme,ThemedButtonKind.Primary) {Text="OK",Size=Size.Empty})
+            using(var btnNarrow=new ThemedButton(theme,ThemedButtonKind.Primary) {Text="OK",Size=new Size(6,12)})
+            using(var btnSecNarrow=new ThemedButton(theme,ThemedButtonKind.Secondary) {Text="OK",Size=new Size(6,12)})
+            using(var tb=new ThemedTextBox(theme,new TextBox()) {Size=Size.Empty})
+            using(var sw=new ThemedSwitch(theme) {Text="Narrow",AutoSize=false,Size=new Size(24,24)})
+            using(var swMid=new ThemedSwitch(theme) {Text="Mid",AutoSize=false,Size=new Size(40,24)})
+            using(var sw0=new ThemedSwitch(theme) {Text="Zero",AutoSize=false,Size=Size.Empty})
+            using(var seg=new ThemedSegments(theme) {Size=new Size(8,24)}){
+                seg.AddOption("A","A","a");
+                seg.AddOption("B","B","b");
+                foreach(Control c in new Control[]{btn,btnNarrow,btnSecNarrow,tb,sw,swMid,sw0,seg})
+                    c.GetType().GetMethod("OnPaint",Members).Invoke(c,new object[]{new PaintEventArgs(g,new Rectangle(0,0,Math.Max(1,c.Width),Math.Max(1,c.Height)))});
+            }
+            VisualDesign.HighContrastOverride=true;
+            try{
+                var hcTheme=new DialogTheme(false);
+                using(var hcSeg=new ThemedSegments(hcTheme) {Size=new Size(8,24)}){
+                    hcSeg.AddOption("A","A","a");
+                    hcSeg.AddOption("B","B","b");
+                    hcSeg.GetType().GetMethod("OnPaint",Members).Invoke(hcSeg,new object[]{new PaintEventArgs(g,new Rectangle(0,0,8,24))});
+                }
+            }finally{VisualDesign.HighContrastOverride=false;}
+        }
+
+        // 7. DialogVisibility.RestoreAndActivate safely returns if form disposes during Show()
+        using(var selfDisposing=new Form {Opacity=0,ShowInTaskbar=false}){
+            selfDisposing.Load+=delegate{selfDisposing.Dispose();};
+            DialogVisibility.RestoreAndActivate(selfDisposing);
+            Check(selfDisposing.IsDisposed,"RestoreAndActivate safely handles disposal triggered during Show()");
+        }
     }
     static void ControlCenterWidgetsHardening(){
         var pal=ThemePalette.For("ocean",true);

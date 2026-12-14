@@ -30,8 +30,10 @@ namespace AtkBatteryTray {
         internal static void RestoreAndActivate(Form form){
             if(form==null||form.IsDisposed||form.Disposing)return;
             if(!form.Visible)form.Show();
+            if(form.IsDisposed||form.Disposing||!form.IsHandleCreated)return;
             if(IsIconic(form.Handle))ShowWindow(form.Handle,Restore);
-            EnsureShown(form);form.Activate();
+            EnsureShown(form);
+            if(!form.IsDisposed&&!form.Disposing&&form.IsHandleCreated)form.Activate();
         }
     }
     internal static class DialogDpi {
@@ -43,11 +45,16 @@ namespace AtkBatteryTray {
             return deviceDpi==null?0:(int)deviceDpi.GetValue(control,null);
         }
         internal static Func<Control,int> DeviceDpiReader=DefaultDeviceDpi;
+        internal static float SanitizeScale(float scale){
+            if(Single.IsNaN(scale)||Single.IsInfinity(scale)||scale<=0f)return 1f;
+            return Math.Max(0.5f,Math.Min(5f,scale));
+        }
         internal static float Scale(Control control){
+            if(control==null)return 1f;
             // Children may still have their old DPI during layout or reparenting.
             Control window=control.FindForm()??control;
-            int dpi=DeviceDpiReader(window);if(dpi>0)return dpi/96f;
-            using(var graphics=window.CreateGraphics())return graphics.DpiX/96f;
+            int dpi=DeviceDpiReader(window);if(dpi>0)return SanitizeScale(dpi/96f);
+            using(var graphics=window.CreateGraphics())return SanitizeScale(graphics.DpiX/96f);
         }
     }
 
@@ -319,7 +326,8 @@ namespace AtkBatteryTray {
             foreach(Control child in root.Controls)ReplaceDialogFonts(child,oldBody,newBody,oldTitle,newTitle,oldCard,newCard,oldDesc,newDesc);
         }
         internal void ApplyDpiScale(float targetScale){
-            targetScale=Math.Max(1f,targetScale);
+            if(Single.IsNaN(targetScale)||Single.IsInfinity(targetScale)||targetScale<=0f)targetScale=1f;
+            targetScale=Math.Max(1f,Math.Min(5f,targetScale));
             bool needFonts=Math.Abs(targetScale-appliedFontScale)>=0.01f;
             bool needScale=Math.Abs(targetScale-appliedDpiScale)>=0.01f;
             if(!needFonts&&!needScale)return;
@@ -457,17 +465,18 @@ namespace AtkBatteryTray {
             return kind==ThemedButtonKind.Primary?theme.SelectedForeground:kind==ThemedButtonKind.Text?theme.Accent:theme.Foreground;
         }
         protected override void OnPaint(PaintEventArgs e){
+            if(Width<=0||Height<=0)return;
             if(theme.HighContrast){base.OnPaint(e);return;}
             float scale=ScaleFactor;var state=e.Graphics.Save();e.Graphics.ScaleTransform(scale,scale);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var rect=new RectangleF(0,0,Width/scale,Height/scale);
             if(kind==ThemedButtonKind.Primary){
                 // Solid accent call-to-action: Selected fill with SelectedForeground text; hover/pressed tint the fill, disabled falls back to the track.
                 CompactRenderer.Fill(e.Graphics,rect,FillFor(hovered,pressed),VisualDesign.SelectionRadius);
-                InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),rect,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,true,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,VisualDesign.SelectionTextRect(rect),VisualDesign.DeviceNameFontSize,true,TextFor(hovered,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(rect));
+                if(rect.Width>=12f&&rect.Height>4f)InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),rect,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,true,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,VisualDesign.SelectionTextRect(rect),VisualDesign.DeviceNameFontSize,true,TextFor(hovered,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(rect));
             }else if(kind!=ThemedButtonKind.Text){
                 CompactRenderer.Fill(e.Graphics,rect,theme.Track,VisualDesign.SelectionRadius);
-                CompactRenderer.Selection(e.Graphics,rect,Text,null,kind==ThemedButtonKind.Primary,Enabled,hovered,pressed,false,theme.Dark,Focused&&ShowFocusCues,DialogInteraction.Card(this,scale,rect));
-            }else{
+                if(rect.Width>=12f&&rect.Height>4f)CompactRenderer.Selection(e.Graphics,rect,Text,null,kind==ThemedButtonKind.Primary,Enabled,hovered,pressed,false,theme.Dark,Focused&&ShowFocusCues,DialogInteraction.Card(this,scale,rect));
+            }else if(rect.Width>=1f&&rect.Height>=1f){
                 InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),rect,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,false,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,rect,VisualDesign.DeviceNameFontSize,false,TextFor(hovered,pressed),StringAlignment.Center);});
             }
             e.Graphics.Restore(state);
@@ -517,7 +526,7 @@ namespace AtkBatteryTray {
         }
         protected override void OnFontChanged(EventArgs e){base.OnFontChanged(e);if(Input!=null&&!Input.Multiline)Height=Input.PreferredHeight+Padding.Vertical;}
         protected override void OnPaint(PaintEventArgs e){
-            if(theme.HighContrast)return;
+            if(theme.HighContrast||Width<=0||Height<=0)return;
             float scale=ScaleFactor;var state=e.Graphics.Save();e.Graphics.ScaleTransform(scale,scale);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
             var rect=new RectangleF(0,0,Width/scale,Height/scale);CompactRenderer.Fill(e.Graphics,rect,theme.Track,VisualDesign.SelectionRadius);
             if(Input.ContainsFocus)CompactRenderer.Outline(e.Graphics,rect,theme.Accent,1);e.Graphics.Restore(state);
@@ -592,7 +601,9 @@ namespace AtkBatteryTray {
             return viewport;
         }
         protected override void OnPaint(PaintEventArgs e){
-            base.OnPaint(e);float scale=ScaleFactor;var state=e.Graphics.Save();e.Graphics.SetClip(ClientRectangle,CombineMode.Intersect);
+            base.OnPaint(e);
+            if(Width<=0||Height<=0)return;
+            float scale=ScaleFactor;var state=e.Graphics.Save();e.Graphics.SetClip(ClientRectangle,CombineMode.Intersect);
             RectangleF? viewport=null;
             if(!theme.HighContrast){
                 e.Graphics.ScaleTransform(scale,scale);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
@@ -601,17 +612,22 @@ namespace AtkBatteryTray {
                 for(int row=0;row<Rows(columns);row++)CompactRenderer.Fill(e.Graphics,new RectangleF(0,row*(RowHeight+Gap)/scale,Width/scale,RowHeight/scale),theme.Track,VisualDesign.SelectionRadius);
             }
             for(int i=0;i<options.Count;i++){
-                var bounds=SegmentBounds(i);var segmentState=e.Graphics.Save();
+                var bounds=SegmentBounds(i);
+                if(bounds.Width<=0||bounds.Height<=0)continue;
+                var segmentState=e.Graphics.Save();
                 var rect=new RectangleF(bounds.X/scale,bounds.Y/scale,bounds.Width/scale,bounds.Height/scale);
                 e.Graphics.SetClip(theme.HighContrast?(RectangleF)bounds:rect,CombineMode.Intersect);
                 if(theme.HighContrast){
                     var radioState=!Enabled?(i==selectedIndex?System.Windows.Forms.VisualStyles.RadioButtonState.CheckedDisabled:System.Windows.Forms.VisualStyles.RadioButtonState.UncheckedDisabled):i==selectedIndex?System.Windows.Forms.VisualStyles.RadioButtonState.CheckedNormal:System.Windows.Forms.VisualStyles.RadioButtonState.UncheckedNormal;
                     var glyph=RadioButtonRenderer.GetGlyphSize(e.Graphics,radioState);
                     RadioButtonRenderer.DrawRadioButton(e.Graphics,new Point(bounds.Left,bounds.Top+(bounds.Height-glyph.Height)/2),radioState);
-                    var textBounds=Rectangle.FromLTRB(bounds.Left+glyph.Width+3,bounds.Top,bounds.Right,bounds.Bottom);
-                    TextRenderer.DrawText(e.Graphics,options[i].Name,Font,textBounds,Enabled?SystemColors.WindowText:SystemColors.GrayText,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.PreserveGraphicsClipping);
-                    if(Focused&&ShowFocusCues&&i==selectedIndex)ControlPaint.DrawFocusRectangle(e.Graphics,textBounds);
-                }else{
+                    int textLeft=Math.Min(bounds.Right,bounds.Left+glyph.Width+3);
+                    var textBounds=Rectangle.FromLTRB(textLeft,bounds.Top,bounds.Right,bounds.Bottom);
+                    if(textBounds.Width>0&&textBounds.Height>0){
+                        TextRenderer.DrawText(e.Graphics,options[i].Name,Font,textBounds,Enabled?SystemColors.WindowText:SystemColors.GrayText,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.PreserveGraphicsClipping);
+                        if(Focused&&ShowFocusCues&&i==selectedIndex)ControlPaint.DrawFocusRectangle(e.Graphics,textBounds);
+                    }
+                }else if(rect.Width>=12f&&rect.Height>4f){
                     var card=DialogInteraction.Card(this,scale,rect);
                     if(viewport.HasValue){
                         // Measure the full segment while the scroll viewport clips its visible pixels.
@@ -689,15 +705,19 @@ namespace AtkBatteryTray {
         }
         protected override void OnPaintBackground(PaintEventArgs e){if(theme.HighContrast)base.OnPaintBackground(e);else DialogPaint.Background(this,e,BackColor);}
         protected override void OnPaint(PaintEventArgs e){
+            if(Width<=0||Height<=0)return;
             if(theme.HighContrast){base.OnPaint(e);return;}
-            float scale=ScaleFactor;var state=e.Graphics.Save();e.Graphics.ScaleTransform(scale,scale);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            float scale=ScaleFactor;
             var rect=new RectangleF(0,0,Width/scale,Height/scale);
+            if(rect.Width<37f||rect.Height<VisualDesign.ToggleHeight)return;
+            var state=e.Graphics.Save();e.Graphics.ScaleTransform(scale,scale);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;e.Graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var viewport=DialogInteraction.ScrollViewport(this,scale);
             if(viewport.HasValue)e.Graphics.SetClip(viewport.Value,CombineMode.Intersect);
             var card=DialogInteraction.Card(this,scale,rect);
             if(viewport.HasValue){var switchCard=rect;switchCard.Inflate(8,8);card=RectangleF.Union(card,switchCard);}
             InteractionLayout.Paint(e.Graphics,card,rect,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,false,delegate{
-            CompactRenderer.DrawLabel(e.Graphics,Text,new RectangleF(6,0,rect.Width-51,rect.Height),VisualDesign.DeviceNameFontSize,false,Enabled?theme.Foreground:theme.Muted,StringAlignment.Near);
+            float labelWidth=Math.Max(0f,rect.Width-51f);
+            if(labelWidth>0f)CompactRenderer.DrawLabel(e.Graphics,Text,new RectangleF(6,0,labelWidth,rect.Height),VisualDesign.DeviceNameFontSize,false,Enabled?theme.Foreground:theme.Muted,StringAlignment.Near);
             PopupPages.DrawToggle(e.Graphics,rect,Checked,Enabled,theme.Dark);
             },viewport:viewport);e.Graphics.Restore(state);
         }
@@ -740,6 +760,7 @@ namespace AtkBatteryTray {
             if(!IsHandleCreated||theme.HighContrast)return;
             int start=SelectionStart,length=SelectionLength;SelectAll();
             float dpi;using(var g=CreateGraphics())dpi=g.DpiY;
+            if(Single.IsNaN(dpi)||Single.IsInfinity(dpi)||dpi<=0f)dpi=96f;
             var paragraph=new Paragraph {Size=(uint)Marshal.SizeOf(typeof(Paragraph)),Mask=0x100,LineRule=4,LineSpacing=(int)Math.Round(LineHeight*1440f/dpi),Tabs=new int[32]};
             SendMessage(Handle,0x0447,IntPtr.Zero,ref paragraph);Select(start,length);
         }
@@ -864,7 +885,7 @@ namespace AtkBatteryTray {
                 if(result==DialogResult.Cancel||buttons==MessageBoxButtons.OK)cancelControl=button;
             }
             // Yes/No and Abort/Retry/Ignore have no cancel result, like MessageBox.
-            if(cancelControl==null){dialog.ControlBox=false;dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e){if(dialog.DialogResult==DialogResult.Cancel)e.Cancel=true;};}
+            if(cancelControl==null){dialog.ControlBox=false;dialog.FormClosing+=delegate(object sender,FormClosingEventArgs e){if(e.CloseReason==CloseReason.UserClosing&&dialog.DialogResult==DialogResult.Cancel)e.Cancel=true;};}
             else if(buttons==MessageBoxButtons.OK)dialog.FormClosing+=delegate{if(dialog.DialogResult==DialogResult.Cancel||dialog.DialogResult==DialogResult.None)dialog.DialogResult=DialogResult.OK;};
             layout.Controls.Add(bar,0,1);dialog.Controls.Add(layout);
             Func<int,int> surrounding=delegate(int width){return card.Padding.Vertical+card.Margin.Vertical+heading.GetPreferredSize(new Size(Math.Max(1,width-card.Padding.Horizontal),0)).Height+heading.Margin.Vertical+message.Margin.Vertical;};
