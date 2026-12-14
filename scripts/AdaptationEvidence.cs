@@ -198,22 +198,52 @@ namespace AtkBattery {
                 stderrText.IndexOf("Permission denied", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        static bool TryWriteExportFromHost(string targetPath, string payload, out string writeErrorCode) {
+        static bool IsLocalDriveFilePath(string path) {
+            if (String.IsNullOrWhiteSpace(path) || path.Length < 3 || path[1] != ':' ||
+                (path[2] != Path.DirectorySeparatorChar && path[2] != Path.AltDirectorySeparatorChar) ||
+                path.IndexOf(':', 2) >= 0)
+                return false;
+            try {
+                string full = Path.GetFullPath(path);
+                string driveRoot = Path.GetPathRoot(full);
+                if (String.IsNullOrEmpty(driveRoot) || driveRoot.Length != 3 || driveRoot[1] != ':') return false;
+                return new DriveInfo(driveRoot).DriveType != DriveType.Network;
+            } catch (ArgumentException) {
+                return false;
+            } catch (IOException) {
+                return false;
+            }
+        }
+
+        static bool TryWriteExportFromHost(string targetPath, string payload, string installRoot, out string writeErrorCode) {
             writeErrorCode = null;
-            string dir = Path.GetDirectoryName(targetPath);
+            if (!IsLocalDriveFilePath(targetPath)) {
+                writeErrorCode = "invalid_path";
+                return false;
+            }
+            string fullTarget = Path.GetFullPath(targetPath);
+            if ((!String.IsNullOrWhiteSpace(installRoot) && Within(fullTarget, installRoot)) || Directory.Exists(fullTarget)) {
+                writeErrorCode = "invalid_path";
+                return false;
+            }
+            string dir = Path.GetDirectoryName(fullTarget);
             if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) {
                 writeErrorCode = "dir_missing";
                 return false;
             }
-            string tempFile = Path.Combine(dir, ".myfinder-export-" + Guid.NewGuid().ToString("N").Substring(0, 8) + ".tmp");
+            string tempFile = Path.Combine(dir, ".myfinder-export-" + Guid.NewGuid().ToString("N") + ".tmp");
             try {
-                NoSymlinkOrJunction(targetPath);
+                NoSymlinkOrJunction(fullTarget);
                 var utf8NoBom = new UTF8Encoding(false);
-                File.WriteAllText(tempFile, payload.EndsWith("\n", StringComparison.Ordinal) ? payload : (payload + "\n"), utf8NoBom);
+                byte[] bytes = utf8NoBom.GetBytes(payload.EndsWith("\n", StringComparison.Ordinal) ? payload : (payload + "\n"));
+                using (var fs = new FileStream(tempFile, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                    fs.Write(bytes, 0, bytes.Length);
+                    fs.Flush();
+                }
                 for (int attempt = 0; attempt < 3; attempt++) {
                     try {
-                        NoSymlinkOrJunction(targetPath);
-                        AtomicText.ReplaceFile(tempFile, targetPath);
+                        NoSymlinkOrJunction(fullTarget);
+                        AtomicText.ReplaceFile(tempFile, fullTarget);
                         return true;
                     } catch (UnauthorizedAccessException) {
                         if (attempt >= 2) {
@@ -230,6 +260,9 @@ namespace AtkBattery {
                     }
                 }
                 writeErrorCode = "host_io_error";
+                return false;
+            } catch (InvalidDataException) {
+                writeErrorCode = "linked_path";
                 return false;
             } catch (UnauthorizedAccessException) {
                 writeErrorCode = "host_access_denied";
@@ -255,12 +288,17 @@ namespace AtkBattery {
             readonly int maxChars;
             readonly bool clearOnError;
             readonly string diagPrefix;
+            bool overflowed;
             bool disposed;
 
             internal BoundedStreamCollector(int maxChars, bool clearOnError, string diagPrefix = null) {
                 this.maxChars = Math.Max(0, maxChars);
                 this.clearOnError = clearOnError;
                 this.diagPrefix = diagPrefix;
+            }
+
+            internal bool Overflowed {
+                get { lock (gate) return overflowed; }
             }
 
             internal void Start(StreamReader reader) {
@@ -272,7 +310,12 @@ namespace AtkBattery {
                             if (maxChars <= 0) continue;
                             lock (gate) {
                                 int rem = maxChars - buffer.Length;
-                                if (rem > 0) buffer.Append(chunk, 0, Math.Min(read, rem));
+                                if (read > rem) overflowed = true;
+                                if (rem > 0) {
+                                    int take = Math.Min(read, rem);
+                                    if (read > rem && take > 0 && Char.IsHighSurrogate(chunk[take - 1])) take--;
+                                    if (take > 0) buffer.Append(chunk, 0, take);
+                                }
                             }
                         }
                     } catch (IOException) {
@@ -380,7 +423,7 @@ namespace AtkBattery {
                     string payload = CollectFullStdout(stdoutStart, 35000);
                     if (!String.IsNullOrWhiteSpace(payload) && payload.StartsWith("{", StringComparison.Ordinal) && payload.EndsWith("}", StringComparison.Ordinal)) {
                         string hostErr;
-                        if (TryWriteExportFromHost(fallbackTargetPath, payload, out hostErr)) {
+                        if (TryWriteExportFromHost(fallbackTargetPath, payload, fallbackInstallRoot, out hostErr)) {
                             SafeDiagnostic.Transition("adaptation_export", "fallback_stdout_ok");
                             return new AdaptationExportResult { Succeeded = true, ErrorCode = "fallback_stdout_ok", UserMessage = "已保存接口资料，请手动附到对应反馈。" };
                         }
@@ -389,6 +432,8 @@ namespace AtkBattery {
                             return new AdaptationExportResult { Succeeded = false, ErrorCode = hostErr, UserMessage = "保存位置无写入权限或被系统保护拦截，请换到 D 盘等普通目录重试。" };
                         }
                     }
+                } catch (InvalidDataException) {
+                    SafeDiagnostic.Transition("adaptation_export", "fallback_linked_path");
                 } catch (IOException) {
                     SafeDiagnostic.Transition("adaptation_export", "fallback_io");
                 } catch (ArgumentException) {
@@ -420,9 +465,9 @@ namespace AtkBattery {
                             return null;
                         }
                         child.WaitForExit();
-                        outCollector.Wait(1500);
+                        bool drained = outCollector.Wait(1500);
                         errCollector.Wait(500);
-                        if (child.ExitCode != 0) return null;
+                        if (child.ExitCode != 0 || !drained || outCollector.Overflowed) return null;
                         string text = outCollector.Snapshot().TrimStart('\uFEFF').Trim();
                         return text.Length > 0 ? text : null;
                     }
@@ -449,8 +494,8 @@ namespace AtkBattery {
                             return null;
                         }
                         child.WaitForExit();
-                        outCollector.Wait(1500);
-                        if (child.ExitCode != 0) return null;
+                        bool drained = outCollector.Wait(1500);
+                        if (child.ExitCode != 0 || !drained || outCollector.Overflowed) return null;
                         string text = outCollector.Snapshot().TrimStart('\uFEFF').Trim();
                         return text.Length > 0 ? text : null;
                     }
@@ -483,14 +528,43 @@ namespace AtkBattery {
             }
         }
 
+        static readonly TimeSpan RedactRegexTimeout = TimeSpan.FromSeconds(1);
+
+        static bool IsBidiFormatChar(char c) {
+            return c == '\u061C' || c == '\u200E' || c == '\u200F' ||
+                (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069');
+        }
+
+        static bool IsAsciiHex(string s, int start, int length) {
+            if (start < 0 || start + length > s.Length) return false;
+            for (int k = start; k < start + length; k++) {
+                char c = s[k];
+                bool ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+                if (!ok) return false;
+            }
+            return true;
+        }
+
         static string RedactValueString(string value) {
             if (String.IsNullOrEmpty(value)) return value ?? "";
-            value = Regex.Replace(value, @"(?i)(?:[a-z]:[\\/]|\\\\|(?:hid|usb|bthenum|bthledevice)[\\#]|(?<!\w)/(?:[^\s/]+/))[^\r\n""']*", "[path]");
-            value = Regex.Replace(value, @"(?i)(?:\b(?:serial(?:[_ -]?number)?|s/n|sn|physical[_ -]?id|process[_ -]?id|pid|instance[_ -]?(?:id|time)|endpoint[_ -]?(?:id|name))\b|序列号|进程号)\s*[:=#：]?\s*(?:""[^""]*""|'[^']*'|[^\s]+)", "[private]");
-            value = Regex.Replace(value, @"(?i)\bdevice-[a-f0-9]{24}\b|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|\b\d{4}-\d{2}-\d{2}T\S+", "[device]");
+            try {
+                value = Regex.Replace(value, @"(?i)(?:[a-z]:[\\/]|\\\\|(?:hid|usb|bthenum|bthledevice)[\\#]|(?<!\w)/(?:[^\s/]+/))[^\r\n""']*", "[path]", RegexOptions.None, RedactRegexTimeout);
+                value = Regex.Replace(value, @"(?i)(?:\b(?:serial(?:[_ -]?number)?|s/n|sn|physical[_ -]?id|process[_ -]?id|pid|instance[_ -]?(?:id|time)|endpoint[_ -]?(?:id|name))\b|序列号|进程号)(?:\s*[:=#：]\s*|\s+)(?:""[^""]*""|'[^']*'|[^\s]+)", "[private]", RegexOptions.None, RedactRegexTimeout);
+                value = Regex.Replace(value, @"(?i)\bdevice-[a-f0-9]{24}\b|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|\b\d{4}-\d{2}-\d{2}T\S+", "[device]", RegexOptions.None, RedactRegexTimeout);
+            } catch (RegexMatchTimeoutException) {
+                value = "[redacted]";
+            }
             var clean = new StringBuilder(value.Length);
             for (int i = 0; i < value.Length; i++) {
                 char ch = value[i];
+                if (Char.IsHighSurrogate(ch)) {
+                    if (i + 1 < value.Length && Char.IsLowSurrogate(value[i + 1])) {
+                        clean.Append(ch);
+                        clean.Append(value[++i]);
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(ch) || IsBidiFormatChar(ch)) continue;
                 clean.Append(Char.IsControl(ch) ? ' ' : ch);
             }
             return clean.ToString();
@@ -509,12 +583,29 @@ namespace AtkBattery {
                     else if (next == 'n') sb.Append('\n');
                     else if (next == 'r') sb.Append('\r');
                     else if (next == 't') sb.Append('\t');
-                    else if (next == 'u' && i + 4 < rawInner.Length) {
-                        int code;
-                        if (Int32.TryParse(rawInner.Substring(i + 1, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out code)) {
-                            sb.Append((char)code);
-                            i += 4;
+                    else if (next == 'u' && i + 4 < rawInner.Length && IsAsciiHex(rawInner, i + 1, 4)) {
+                        int code = Int32.Parse(rawInner.Substring(i + 1, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                        char decoded = (char)code;
+                        i += 4;
+                        if (Char.IsHighSurrogate(decoded)) {
+                            if (i + 6 < rawInner.Length && rawInner[i + 1] == '\\' && rawInner[i + 2] == 'u' && IsAsciiHex(rawInner, i + 3, 4)) {
+                                int lowCode = Int32.Parse(rawInner.Substring(i + 3, 4), NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                                char low = (char)lowCode;
+                                if (Char.IsLowSurrogate(low)) {
+                                    sb.Append(decoded);
+                                    sb.Append(low);
+                                    i += 6;
+                                    continue;
+                                }
+                            }
+                            sb.Append('\uFFFD');
+                        } else if (Char.IsLowSurrogate(decoded)) {
+                            sb.Append('\uFFFD');
+                        } else {
+                            sb.Append(decoded);
                         }
+                    } else if (next == 'u') {
+                        sb.Append("\\u");
                     } else sb.Append(next);
                 } else {
                     sb.Append(c);
@@ -527,6 +618,14 @@ namespace AtkBattery {
             sb.Append('"');
             for (int i = 0; i < value.Length; i++) {
                 char c = value[i];
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < value.Length && Char.IsLowSurrogate(value[i + 1])) {
+                        sb.Append(c);
+                        sb.Append(value[++i]);
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(c) || IsBidiFormatChar(c)) continue;
                 if (c == '"') sb.Append("\\\"");
                 else if (c == '\\') sb.Append("\\\\");
                 else if (c == '\u2028') sb.Append("\\u2028");
@@ -562,8 +661,7 @@ namespace AtkBattery {
                     j++;
                 }
                 if (j >= src.Length) {
-                    sb.Append(RedactValueString(src.Substring(i)));
-                    break;
+                    return null;
                 }
                 int look = j + 1;
                 while (look < src.Length && Char.IsWhiteSpace(src[look])) look++;
