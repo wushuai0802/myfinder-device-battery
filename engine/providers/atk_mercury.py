@@ -41,9 +41,17 @@ EXPECTED_POWER_POINTER = 0x0100FE5C
 CAPACITY_ADDRESS = 0x0100FE78
 
 _USB_PARENT_RE = re.compile(
-    r"pnp:usb\\vid_373b&pid_107c(?:&rev_[0-9a-f]{4})?(?:&mi_[0-9a-f]{2})?\\[^\\\x00\s]+",
+    r"pnp:usb\\vid_373b&pid_107c(?:&rev_[0-9a-f]{4})?(?:&mi_[0-9a-f]{2})?\\[^\\\s\x00-\x1f]{1,256}",
     re.I | re.ASCII,
 )
+
+
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path.strip()) and "\x00" not in path
+    return False
 
 
 def make_version_request() -> bytes:
@@ -51,9 +59,11 @@ def make_version_request() -> bytes:
 
 
 def make_memory_request(address: int) -> bytes:
+    if type(address) is not int or not 0 <= address <= 0xFFFFFFFF:
+        raise ValueError("invalid ATK Mercury memory address")
     return (
         bytes((REPORT_ID, 0x03, 0x00, 0x01, 0x04))
-        + int(address).to_bytes(4, "big", signed=False)
+        + address.to_bytes(4, "big", signed=False)
         + bytes(REPORT_LENGTH - 9)
     )
 
@@ -75,15 +85,29 @@ def _valid_parent(physical: object) -> bool:
 
 
 def matches_collection(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    iface = info.get("interface_number")
+    up = info.get("usage_page")
+    usage = info.get("usage")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
-        and info.get("interface_number") == INTERFACE_NUMBER
-        and (info.get("usage_page"), info.get("usage")) == (USAGE_PAGE, USAGE)
+        type(vid) is int
+        and type(pid) is int
+        and type(iface) is int
+        and type(up) is int
+        and type(usage) is int
+        and vid == VID
+        and pid in PIDS
+        and iface == INTERFACE_NUMBER
+        and (up, usage) == (USAGE_PAGE, USAGE)
     )
 
 
 def reports_proven(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
     sizes = info.get("feature_report_sizes")
     key = str(REPORT_ID)
     return (
@@ -146,15 +170,15 @@ class AtkMercuryProvider(Provider):
         return _valid_frame(dev.get_feature_report(REPORT_ID, REPORT_LENGTH))
 
     def _query(self, path, physical: str) -> Optional[int]:
+        cache_key = (physical, path)
+        fw_ok = self._firmware_ok.get(cache_key)
+        if fw_ok is False:
+            self._diag.append("ATK Mercury firmware unsupported (requires 0007): nothing sent")
+            return None
         dev = None
         try:
             dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-            cache_key = (physical, path)
-            fw_ok = self._firmware_ok.get(cache_key)
-            if fw_ok is False:
-                self._diag.append("ATK Mercury firmware unsupported (requires 0007): nothing sent")
-                return None
             if fw_ok is None:
                 ver_reply = self._mailbox(dev, VERSION_REQUEST)
                 if ver_reply is None:
@@ -183,7 +207,7 @@ class AtkMercuryProvider(Provider):
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
@@ -193,11 +217,14 @@ class AtkMercuryProvider(Provider):
         except OSError:
             self._diag.append("ATK Mercury enumeration failed")
             return []
+        if not inventory:
+            self._firmware_ok.clear()
+            return []
 
         groups: Dict[str, List[dict]] = {}
         seen_keys = set()
         for info in inventory:
-            if info.get("vendor_id") != VID or info.get("product_id") not in PIDS:
+            if not isinstance(info, dict):
                 continue
             if not matches_collection(info):
                 continue
@@ -207,12 +234,13 @@ class AtkMercuryProvider(Provider):
                 continue
             key = physical.casefold()
             groups.setdefault(key, []).append(info)
-            if info.get("path"):
-                seen_keys.add((key, info["path"]))
+            path = info.get("path")
+            if _valid_path(path):
+                seen_keys.add((key, path))
 
         out: List[DeviceStatus] = []
         for physical, candidates in sorted(groups.items()):
-            if len(candidates) != 1 or not candidates[0].get("path"):
+            if len(candidates) != 1 or not _valid_path(candidates[0].get("path")):
                 self._diag.append("ATK Mercury FF22:0001 collection missing or ambiguous: nothing sent")
                 continue
             info = candidates[0]

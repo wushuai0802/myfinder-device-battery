@@ -196,6 +196,58 @@ class AtkMercuryTests(unittest.TestCase):
         with self.assertRaises(hid_guard.HidWriteBlockedError):
             dev.write(atk_mercury.VERSION_REQUEST)
 
+    def test_cached_bad_firmware_skips_hid_open_and_hardens_inventory_and_close(self):
+        # Cached unsupported firmware must NOT re-open the HID device on subsequent polls.
+        fake = _FakeHidDev(feature_replies=[_wire64("AA 01 00 00 00 08")])
+        prov = atk_mercury.AtkMercuryProvider(sleeper=lambda _: None)
+        with mock.patch.object(hid_guard, "_resolve_hid_module", return_value=SimpleNamespace(device=lambda: fake)), \
+                mock.patch.object(atk_mercury.hidlist, "enumerate", return_value=[self._entry()]):
+            self.assertEqual(prov.poll(), [])
+            self.assertEqual(len(fake.opened), 1)
+            self.assertEqual(prov.poll(), [])
+            self.assertEqual(len(fake.opened), 1)
+
+        # Bool interface_number=False must NOT match interface_number=0, and unhashable/NUL paths or None inventory are ignored safely.
+        self.assertFalse(atk_mercury.matches_collection(self._entry(interface_number=False)))
+        self.assertFalse(atk_mercury.matches_collection(self._entry(product_id=[0x107C])))
+        self.assertFalse(atk_mercury.matches_collection(None))
+        with self.assertRaises(ValueError):
+            atk_mercury.make_memory_request(True)
+        with self.assertRaises(ValueError):
+            atk_mercury.make_memory_request(-1)
+
+        malformed = [
+            None,
+            "not-a-dict",
+            self._entry(interface_number=False),
+            self._entry(path=bytearray(b"unhashable")),
+            self._entry(path=b"bad\x00path"),
+            self._entry(path="   "),
+        ]
+        for inv in (None, malformed):
+            with mock.patch.object(atk_mercury.hidlist, "enumerate", return_value=inv), \
+                    mock.patch.object(atk_mercury.hid_guard, "open_device") as mock_open:
+                self.assertEqual(prov.poll(), [])
+                mock_open.assert_not_called()
+
+        # ValueError on dev.close() preserves valid battery reading.
+        class _CloseErrDev(_FakeHidDev):
+            def close(self):
+                self.closed = True
+                raise ValueError("already closed")
+
+        fake_ok = _CloseErrDev(feature_replies=[
+            _wire64("AA 01 00 00 00 07 12"),
+            _wire64("AA 03 04 5C FE 00 01"),
+            _wire64("AA 03 04 55 00 00 00"),
+        ])
+        prov2 = atk_mercury.AtkMercuryProvider(sleeper=lambda _: None)
+        with mock.patch.object(hid_guard, "_resolve_hid_module", return_value=SimpleNamespace(device=lambda: fake_ok)), \
+                mock.patch.object(atk_mercury.hidlist, "enumerate", return_value=[self._entry()]):
+            statuses = prov2.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 0x55)
+
 
 class VgnZhouTests(unittest.TestCase):
     def _inventory(self):
