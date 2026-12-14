@@ -30,7 +30,7 @@ namespace AtkBatteryTray {
         const int MaxSseQueueItems = 4;
         const int ReadTimeoutMs = 5000;
 
-        static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false, true);
+        static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false, false);
 
         sealed class SseClient : IDisposable {
             internal readonly TcpClient Tcp;
@@ -141,7 +141,6 @@ namespace AtkBatteryTray {
             if (String.IsNullOrEmpty(snapshotJson)) return;
             string normalizedDevices = String.IsNullOrEmpty(devicesJson) ? "[]" : devicesJson;
             string nextKey = normalizedDevices + "|" + (visualPrefsJson ?? "");
-            List<SseClient> targets;
             lock (stateGate) {
                 if (hasSnapshot && currentSnapshotKey == nextKey) return;
                 hasSnapshot = true;
@@ -149,21 +148,18 @@ namespace AtkBatteryTray {
                 currentDevicesJson = normalizedDevices;
                 currentSnapshotKey = nextKey;
                 if (!running || sseClients.Count == 0) return;
-                targets = new List<SseClient>(sseClients);
+                string frame = FormatSseFrame("snapshot", snapshotJson);
+                for (int i = 0; i < sseClients.Count; i++) sseClients[i].Enqueue(frame);
             }
-            string frame = FormatSseFrame("snapshot", snapshotJson);
-            for (int i = 0; i < targets.Count; i++) targets[i].Enqueue(frame);
         }
 
         internal void BroadcastMicroEvent(string eventJson) {
             if (String.IsNullOrEmpty(eventJson)) return;
-            List<SseClient> targets;
             lock (stateGate) {
                 if (!running || sseClients.Count == 0) return;
-                targets = new List<SseClient>(sseClients);
+                string frame = FormatSseFrame("micro_event", eventJson);
+                for (int i = 0; i < sseClients.Count; i++) sseClients[i].Enqueue(frame);
             }
-            string frame = FormatSseFrame("micro_event", eventJson);
-            for (int i = 0; i < targets.Count; i++) targets[i].Enqueue(frame);
         }
 
         internal static string FormatSseFrame(string eventName, string payload) {
@@ -174,11 +170,23 @@ namespace AtkBatteryTray {
 
         static string SanitizeSseLine(string value) {
             if (String.IsNullOrEmpty(value)) return "";
-            if (value.IndexOf('\r') < 0 && value.IndexOf('\n') < 0) return value;
             var sb = new StringBuilder(value.Length);
             for (int i = 0; i < value.Length; i++) {
                 char c = value[i];
-                sb.Append((c == '\r' || c == '\n') ? ' ' : c);
+                if (c == '\r' || c == '\n') {
+                    sb.Append(' ');
+                } else if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < value.Length && Char.IsLowSurrogate(value[i + 1])) {
+                        sb.Append(c);
+                        sb.Append(value[++i]);
+                    } else {
+                        sb.Append('\uFFFD');
+                    }
+                } else if (Char.IsLowSurrogate(c)) {
+                    sb.Append('\uFFFD');
+                } else {
+                    sb.Append(c);
+                }
             }
             return sb.ToString();
         }
@@ -400,19 +408,17 @@ namespace AtkBatteryTray {
         }
 
         bool StartSseClient(TcpClient tcp, NetworkStream stream) {
-            var sse = new SseClient(tcp, stream);
+            SseClient sse = null;
             string initial = null;
-            bool accepted = false;
             lock (stateGate) {
                 if (running && sseClients.Count < MaxSseClients) {
+                    sse = new SseClient(tcp, stream);
                     sseClients.Add(sse);
                     initial = currentSnapshotJson;
-                    accepted = true;
                 }
             }
-            if (!accepted) {
+            if (sse == null) {
                 WriteHttpResponse(stream, 503, "application/json; charset=utf-8", "{\"error\":\"too_many_subscribers\"}");
-                sse.Dispose();
                 return false;
             }
             // Dedicated lightweight background thread keeps long-lived SSE subscribers
@@ -661,7 +667,16 @@ namespace AtkBatteryTray {
                 else if (c == '\n') sb.Append("\\n");
                 else if (c == '\t') sb.Append("\\t");
                 else if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
-                else sb.Append(c);
+                else if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < value.Length && Char.IsLowSurrogate(value[i + 1])) {
+                        sb.Append(c);
+                        sb.Append(value[++i]);
+                    } else {
+                        sb.Append('\uFFFD');
+                    }
+                } else if (Char.IsLowSurrogate(c)) {
+                    sb.Append('\uFFFD');
+                } else sb.Append(c);
             }
             return sb.ToString();
         }
