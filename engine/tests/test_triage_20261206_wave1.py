@@ -126,6 +126,92 @@ class Triage20261206Wave1Tests(unittest.TestCase):
             self.assertEqual(st2.level, 84)
             self.assertEqual(len(sent), 2)
 
+    def test_hyperx_short_write_aborts_before_sleep_and_read_and_guards_malformed_inventory(self):
+        path = b"\\\\?\\hid#vid_03f0&pid_0696&mi_03&col03#1"
+
+        # 1. Short/failed write (-1, 0, False, or < len - 1) aborts immediately without sleeping or reading
+        for bad_written in (-1, 0, False, 10):
+            calls = {"sleep": 0, "read": 0, "close": 0}
+
+            class _ShortWriteDev:
+                def open_path(self, p):
+                    self._p = p
+
+                def write(self, data):
+                    return bad_written
+
+                def read(self, n, t):
+                    calls["read"] += 1
+                    return [0x06, 0xFF, 0xBB, 0x02, 0, 0x0F, 0xA0, 77] + [0] * 12
+
+                def close(self):
+                    calls["close"] += 1
+                    raise OSError("close boom")
+
+            prov = hyperx.HyperXProvider()
+            inv = [{
+                "vendor_id": 0x03F0,
+                "product_id": 0x0696,
+                "interface_number": 3,
+                "usage_page": 0xFF90,
+                "usage": 0x0303,
+                "path": path,
+            }]
+            with patch.object(hyperx.hidlist, "enumerate", return_value=inv), \
+                    patch.object(hyperx.hid, "device", _ShortWriteDev), \
+                    patch.object(hyperx.time, "sleep", side_effect=lambda _s: calls.__setitem__("sleep", calls["sleep"] + 1)):
+                self.assertEqual(prov.poll(), [])
+            self.assertEqual(calls["sleep"], 0)
+            self.assertEqual(calls["read"], 0)
+            self.assertEqual(calls["close"], 1)
+            diag = "\n".join(prov.diagnostics())
+            self.assertIn("short write", diag)
+            self.assertIn("close: close boom", diag)
+
+        # 2. Malformed inventory (non-dict, None/bool/unhashable fields, NUL/empty path, None usage formatting)
+        malformed_inv = [
+            "not-a-dict",
+            {"product_id": [0x0696], "path": path, "usage_page": 0xFF90, "usage": 0x0303},
+            {"product_id": 0x0696, "path": b"", "usage_page": 0xFF90, "usage": 0x0303},
+            {"product_id": 0x0696, "path": b"bad\x00path", "usage_page": 0xFF90, "usage": 0x0303},
+            {"product_id": 0x0696, "path": b"other", "usage_page": None, "usage": None},
+            {"product_id": 0x0696, "path": bytearray(path), "usage_page": 0xFF90, "usage": 0x0303},
+        ]
+
+        class _LevelOnlyDev:
+            def open_path(self, p):
+                self._p = p
+
+            def write(self, data):
+                self._cmd = data[3]
+                return len(data) - 1  # hidapi report-ID-stripped full write is accepted
+
+            def read(self, n, t):
+                if self._cmd == hyperx.CMD_LEVEL:
+                    return [0x06, 0xFF, 0xBB, 0x02, 0, 0x0F, 0xA0, 62] + [0] * 12
+                return []
+
+            def close(self):
+                pass
+
+        prov = hyperx.HyperXProvider()
+        # First check _pick safely formats None usage_page/usage without TypeError
+        self.assertIsNone(prov._pick([{"usage_page": None, "usage": None}]))
+        self.assertTrue(any("None:None" in line for line in prov.diagnostics()))
+
+        # Then poll with malformed_inv + bytearray path + missing charging reply -> charging=False, charging_known=False
+        with patch.object(hyperx.hidlist, "enumerate", return_value=malformed_inv), \
+                patch.object(hyperx.hid, "device", _LevelOnlyDev), \
+                patch.object(hyperx.time, "sleep"):
+            [st] = prov.poll()
+            self.assertEqual((st.level, st.charging, st.charging_known), (62, False, False))
+
+        # 3. hid_guard.open_device() error is caught per device instead of escaping poll()
+        with patch.object(hyperx.hidlist, "enumerate", return_value=[malformed_inv[-1]]), \
+                patch.object(hyperx.hid_guard, "open_device", side_effect=OSError("guard open fail")):
+            self.assertEqual(prov.poll(), [])
+            self.assertTrue(any("open: guard open fail" in line for line in prov.diagnostics()))
+
     def test_razer_kraken_v4_accepts_non_60_reply_and_payload_only_xor_single_send(self):
         row = collection(
             vendor_id=0x1532, product_id=0x056C, product_string="Razer Kraken V4 - Chat",
