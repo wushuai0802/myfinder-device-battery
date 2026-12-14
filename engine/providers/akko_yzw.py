@@ -99,12 +99,21 @@ def _valid_path(path: object) -> bool:
 def matches_collection(info: object) -> bool:
     if not isinstance(info, dict):
         return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    iface = info.get("interface_number")
+    page = info.get("usage_page")
+    usage = info.get("usage")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
-        and type(info.get("interface_number")) is int
-        and info.get("interface_number") == INTERFACE
-        and (info.get("usage_page"), info.get("usage")) == COLLECTION
+        type(vid) is int
+        and vid == VID
+        and type(pid) is int
+        and pid in PIDS
+        and type(iface) is int
+        and iface == INTERFACE
+        and type(page) is int
+        and type(usage) is int
+        and (page, usage) == COLLECTION
     )
 
 
@@ -113,11 +122,14 @@ def reports_proven(info: object) -> bool:
         return False
     feat_len = info.get("feature_report_length")
     feat_sizes = info.get("feature_report_sizes")
+    key = str(FEATURE_ID)
     return (
         type(feat_len) is int
         and feat_len == FEATURE_BYTES
         and isinstance(feat_sizes, dict)
-        and feat_sizes == {str(FEATURE_ID): FEATURE_BYTES}
+        and len(feat_sizes) == 1
+        and type(feat_sizes.get(key)) is int
+        and feat_sizes[key] == FEATURE_BYTES
     )
 
 
@@ -247,7 +259,7 @@ class AkkoYzwProvider(Provider):
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
@@ -258,6 +270,8 @@ class AkkoYzwProvider(Provider):
             inventory = hidlist.enumerate(self.vid)
         except OSError:
             self._diag.append("Akko YZW enumeration failed: nothing sent")
+            return []
+        if not inventory:
             return []
 
         groups: Dict[Tuple[str, int], List[dict]] = {}
