@@ -487,10 +487,36 @@ static class AudioSettingsTests {
                         Check(resetBtn!=null,"SettingsForm contains reset audio button");
                         resetBtn.PerformClick();
                         Check(true,"SettingsForm reset button guards empty ComboBox lists without throwing");
+
+                        // Null device.Id must NOT match unbound null id; device.Name strips control/Bidi/lone surrogates
+                        ctx.Audio=new AudioReading {
+                            TimestampUtc=DateTime.UtcNow,
+                            Devices=new AudioDeviceChoice[]{
+                                new AudioDeviceChoice {Id=null,Name="Bad\u0007\u202E\uD800NullId",Flow=0},
+                                new AudioDeviceChoice {Id="spk-2",Name="Clean\u202E\u0007Speaker\uD83D\uDE80",Flow=0}
+                            }
+                        };
+                        form.Populate(false);
+                        Check(spk.SelectedIndex==0,"SettingsForm does not select null-Id audio device when binding is unset");
+                        Check(spk.Items[1].ToString()=="BadNullId"&&spk.Items[2].ToString()=="CleanSpeaker\uD83D\uDE80","SettingsForm sanitizes control/Bidi/lone surrogates in audio device choices");
+
+                        // ScaleControl ignores NaN/Infinity/negative scale factors without ArgumentOutOfRangeException
+                        var scaleMethod=typeof(SettingsForm).GetMethod("ScaleControl",sfFlags,null,new Type[]{typeof(System.Drawing.SizeF),typeof(System.Windows.Forms.BoundsSpecified)},null);
+                        var beforeMin=form.MinimumSize;
+                        scaleMethod.Invoke(form,new object[]{new System.Drawing.SizeF(Single.NaN,1f),System.Windows.Forms.BoundsSpecified.All});
+                        scaleMethod.Invoke(form,new object[]{new System.Drawing.SizeF(-2f,Single.PositiveInfinity),System.Windows.Forms.BoundsSpecified.All});
+                        Check(form.MinimumSize==beforeMin,"SettingsForm.ScaleControl ignores non-finite and negative scale factors");
                     }
                     bool fontDisposed=false;
                     try{var ignored=ownedFont.Height;}catch(ArgumentException){fontDisposed=true;}
                     Check(fontDisposed,"SettingsForm.Dispose releases its created GDI Font");
+
+                    // AudioUpdated after Dispose safely no-ops
+                    using(var disposedForm=new SettingsForm(ctx)) {
+                        disposedForm.Dispose();
+                        disposedForm.AudioUpdated();
+                        Check(disposedForm.IsDisposed,"SettingsForm.AudioUpdated safely no-ops after Dispose");
+                    }
                 }
 
                 // Reminders page: invalid CustomWavPath normalization, safe filename display, and save-failure toggle rollback
