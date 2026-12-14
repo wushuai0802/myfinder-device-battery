@@ -143,6 +143,79 @@ class AulaF108ProTests(unittest.TestCase):
                 self.assertEqual(F.AulaKeyboardProvider().poll(), [])
                 self.assertEqual((bus.opened, bus.writes), ([], []))
 
+    def test_f108_short_write_never_falls_back_to_aa1018_write(self):
+        class ShortWriteDev:
+            def __init__(self):
+                self.writes = []
+                self.reads = 0
+
+            def write(self, data):
+                self.writes.append(list(data))
+                return 0  # short write
+
+            def read(self, length, timeout_ms=0):
+                self.reads += 1
+                return []
+
+        dev = ShortWriteDev()
+        info = entry(product_string="GS3104T-PRO 2.4G", interface_number=3)
+        provider = F.AulaF108ProProvider()
+        self.assertIsNone(provider._query(dev, info))
+        self.assertEqual(len(dev.writes), 1)
+        self.assertEqual(dev.writes[0], F.F108_REQUEST)
+        self.assertEqual(dev.reads, 0)
+        self.assertTrue(any("short/failed" in d for d in provider.diagnostics()))
+
+    def test_aa1018_short_write_records_diagnostic_and_rejects_bool(self):
+        for ret in (0, 32, -1, True):
+            class BadFallbackDev:
+                def write(self, data):
+                    return ret
+
+                def read(self, length, timeout_ms=0):
+                    raise AssertionError("must not read after short/failed write")
+
+            provider = F.AulaF108ProProvider()
+            self.assertIsNone(provider._query_aa1018(BadFallbackDev()))
+            self.assertTrue(any("short/failed" in d for d in provider.diagnostics()))
+
+    def test_malformed_non_dict_entries_and_f99_oserror_do_not_crash_or_skip_rk(self):
+        self.assertIsNone(F.AulaF108ProProvider()._pick([None, "bad", 42]))
+        self.assertIsNone(F.RkSonix33Provider()._pick([None, "bad", 42]))
+        self.assertIsNone(F.AulaKeyboardProvider()._pick([None, "bad", 42]))
+
+        rk_entry = {
+            "vendor_id": F.RK_SONIX_VID,
+            "product_id": F.RK_SONIX_PID,
+            "usage_page": 0xFF60,
+            "usage": 0x0061,
+            "interface_number": F.RK_SONIX_INTERFACE,
+            "product_string": F.RK_SONIX_PRODUCT,
+            "path": b"rk-mi01",
+            "physical_id": "pnp:usb\\vid_342d&pid_e487\\rk1",
+            "input_report_length": 33,
+            "output_report_length": 33,
+            "input_report_sizes": {"0": 33},
+            "output_report_sizes": {"0": 33},
+        }
+        from unittest.mock import patch
+
+        def enum_side_effect(vid):
+            if vid == F.F99_VID:
+                raise OSError("f99 bus error")
+            if vid == F.RK_SONIX_VID:
+                return [None, "bad", dict(rk_entry)]
+            return [None, "bad"]
+
+        # Verify AulaKeyboardProvider.poll() still polls RkSonix33Provider when F99_VID enumeration raises OSError.
+        with fixture([reply(88)], []) as bus:
+            with patch.object(F.hidlist, "enumerate", side_effect=enum_side_effect), \
+                    patch("battery_hid.hidlist.enumerate", side_effect=enum_side_effect):
+                statuses = F.AulaKeyboardProvider().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level), (F.RK_SONIX_NAME, 88))
+        self.assertEqual(bus.opened, [b"rk-mi01"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -198,8 +198,9 @@ class AulaF108ProProvider(BatteryHidProvider):
         return self.pids[info["product_id"]]
 
     def _pick(self, infos):
+        dict_infos = [i for i in infos if isinstance(i, dict)]
         vendor_cols = [
-            i for i in infos
+            i for i in dict_infos
             if i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
             and (i.get("usage_page"), i.get("usage")) == self.collection
         ]
@@ -215,8 +216,8 @@ class AulaF108ProProvider(BatteryHidProvider):
             # Narrow MI_03 Sonix/HFD candidates strictly to MI_03 before
             # candidate uniqueness check so MI_04 (65B) is excluded while
             # duplicate MI_03 collections (including unproven ones) still fail.
-            infos = [
-                i for i in infos
+            dict_infos = [
+                i for i in dict_infos
                 if not (i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
                         and (i.get("usage_page"), i.get("usage")) == self.collection)
                 or (type(i.get("interface_number")) is int and i["interface_number"] == INTERFACE)
@@ -226,13 +227,13 @@ class AulaF108ProProvider(BatteryHidProvider):
               and any(type(i.get("interface_number")) is int and i["interface_number"] == INTERFACE for i in vendor_cols)):
             # #2076: F108Pro Dongle can expose both MI_03 (33B) and MI_04 (65B) FF60:0061;
             # narrow strictly to MI_03 while preserving duplicate-MI_03 fail-closed checks.
-            infos = [
-                i for i in infos
+            dict_infos = [
+                i for i in dict_infos
                 if not (i.get("vendor_id") == F108_VID and i.get("product_id") == F108_PID
                         and (i.get("usage_page"), i.get("usage")) == self.collection)
                 or (type(i.get("interface_number")) is int and i["interface_number"] == INTERFACE)
             ]
-        info = super()._pick(infos)
+        info = super()._pick(dict_infos)
         if info is None:
             return None
         physical = info.get("physical_id")
@@ -257,14 +258,25 @@ class AulaF108ProProvider(BatteryHidProvider):
     def _query_aa1018(self, dev):
         """Stateless read-only AA 10 18 00 fallback on an already-opened 33B MI_03 handle."""
         request = make_request()
-        if dev.write(request) != len(request):
+        written = dev.write(request)
+        if type(written) is not int or written != len(request):
+            self._diag.append("short/failed battery query write; no retry")
             return None
-        deadline = time.monotonic() + self.read_timeout_ms / 1000
+        timeout_ms = (self.read_timeout_ms
+                      if type(self.read_timeout_ms) is int and self.read_timeout_ms > 0
+                      else READ_TIMEOUT_MS)
+        start = time.monotonic()
+        if not math.isfinite(start):
+            return None
+        deadline = start + timeout_ms / 1000.0
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
+            now = time.monotonic()
+            if not math.isfinite(now) or now < start:
+                return None
+            remaining = deadline - now
             if remaining <= 0:
                 return None
-            reply = dev.read(32, max(1, min(self.read_timeout_ms, math.ceil(remaining * 1000))))
+            reply = dev.read(32, max(1, min(timeout_ms, math.ceil(remaining * 1000))))
             if not reply:
                 return None
             parsed = parse_reply(reply)
@@ -277,6 +289,8 @@ class AulaF108ProProvider(BatteryHidProvider):
         parsed = super()._query(dev, info)
         if parsed is not None:
             return parsed
+        if any("short/failed" in msg for msg in self._diag[before:]):
+            return None
         if (info.get("vendor_id") != F108_VID or info.get("product_id") != F108_PID
                 or info.get("interface_number") != INTERFACE
                 or info.get("product_string") not in SONIX_AA1018_FALLBACK_PRODUCTS):
@@ -305,19 +319,20 @@ class RkSonix33Provider(BatteryHidProvider):
     parse_reply = staticmethod(parse_f108_reply)
 
     def _pick(self, infos):
+        dict_infos = [i for i in infos if isinstance(i, dict)]
         vendor_cols = [
-            i for i in infos
+            i for i in dict_infos
             if i.get("vendor_id") == RK_SONIX_VID and i.get("product_id") == RK_SONIX_PID
             and (i.get("usage_page"), i.get("usage")) == self.collection
         ]
         if any(i.get("product_string") == RK_SONIX_PRODUCT for i in vendor_cols):
-            infos = [
-                i for i in infos
+            dict_infos = [
+                i for i in dict_infos
                 if not (i.get("vendor_id") == RK_SONIX_VID and i.get("product_id") == RK_SONIX_PID
                         and (i.get("usage_page"), i.get("usage")) == self.collection)
                 or (type(i.get("interface_number")) is int and i["interface_number"] == RK_SONIX_INTERFACE)
             ]
-        info = super()._pick(infos)
+        info = super()._pick(dict_infos)
         if info is None:
             return None
         physical = info.get("physical_id")
@@ -329,7 +344,7 @@ class RkSonix33Provider(BatteryHidProvider):
                 or info.get("product_string") != RK_SONIX_PRODUCT):
             self._diag.append("unverified AULA keyboard interface/product: nothing sent")
             return None
-        if info["input_report_sizes"] != {"0": 33} or info["output_report_sizes"] != {"0": 33}:
+        if info.get("input_report_sizes") != {"0": 33} or info.get("output_report_sizes") != {"0": 33}:
             self._diag.append("single unnumbered report 0/33 not proven: nothing sent")
             return None
         return info
@@ -352,14 +367,15 @@ class AulaKeyboardProvider(BatteryHidProvider):
         try:
             inventory = hidlist.enumerate(F99_VID)
         except OSError:
-            return result
+            inventory = ()
+        dict_inventory = [info for info in inventory if isinstance(info, dict)]
         if any(info.get("product_id") == F108_PID and info.get("product_string") == "F99 MAX Dongle"
-               for info in inventory):
+               for info in dict_inventory):
             f99 = AulaF99MaxProvider()
             result.extend(f99.poll())
             self._diag.extend(f99.diagnostics())
         if any(info.get("product_id") == F108_PID and info.get("product_string") in F108_PRODUCTS
-               for info in inventory):
+               for info in dict_inventory):
             f108 = AulaF108ProProvider()
             result.extend(f108.poll())
             self._diag.extend(f108.diagnostics())
@@ -367,7 +383,7 @@ class AulaKeyboardProvider(BatteryHidProvider):
             rk_inventory = hidlist.enumerate(RK_SONIX_VID)
         except OSError:
             rk_inventory = ()
-        if any(info.get("product_id") == RK_SONIX_PID and info.get("product_string") == RK_SONIX_PRODUCT
+        if any(isinstance(info, dict) and info.get("product_id") == RK_SONIX_PID and info.get("product_string") == RK_SONIX_PRODUCT
                for info in rk_inventory):
             rk = RkSonix33Provider()
             result.extend(rk.poll())
@@ -379,8 +395,9 @@ class AulaKeyboardProvider(BatteryHidProvider):
         return PRODUCTS_FOLDED.get(product) or PIDS.get(info.get("product_id"), "AULA Keyboard")
 
     def _pick(self, infos):
+        dict_infos = [i for i in infos if isinstance(i, dict)]
         vendor_cols = [
-            i for i in infos
+            i for i in dict_infos
             if i.get("vendor_id") == VID and i.get("product_id") in PIDS
             and (i.get("usage_page"), i.get("usage")) == self.collection
         ]
@@ -388,13 +405,13 @@ class AulaKeyboardProvider(BatteryHidProvider):
             # Narrow verified AULA 0C45:FEFE receivers strictly to MI_03 before
             # candidate uniqueness check so Sonix MI_04 (65B) is excluded while
             # duplicate MI_03 collections still fail closed.
-            infos = [
-                i for i in infos
+            dict_infos = [
+                i for i in dict_infos
                 if not (i.get("vendor_id") == VID and i.get("product_id") in PIDS
                         and (i.get("usage_page"), i.get("usage")) == self.collection)
                 or (type(i.get("interface_number")) is int and i["interface_number"] == INTERFACE)
             ]
-        info = super()._pick(infos)
+        info = super()._pick(dict_infos)
         if info is None:
             return None
         physical = info.get("physical_id")
@@ -405,8 +422,8 @@ class AulaKeyboardProvider(BatteryHidProvider):
               or info["interface_number"] != INTERFACE
               or product_folded not in PRODUCTS_FOLDED):
             self._diag.append("unverified AULA keyboard interface/product: nothing sent")
-        elif (info["input_report_sizes"] != {"0": 33}
-              or info["output_report_sizes"] != {"0": 33}):
+        elif (info.get("input_report_sizes") != {"0": 33}
+              or info.get("output_report_sizes") != {"0": 33}):
             self._diag.append("single unnumbered report 0/33 not proven: nothing sent")
         else:
             return info
