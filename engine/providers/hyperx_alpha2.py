@@ -25,6 +25,7 @@ above 100 is refused rather than shown as a made-up number.
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import List, Optional, Tuple
 
@@ -61,6 +62,20 @@ DRAIN_MAX = 64
 DRAIN_TIMEOUT_MS = 5
 READ_TIMEOUT_MS = 150
 REPLY_DEADLINE_MS = 1500
+MAX_READS = 4096
+
+
+def _valid_path(path: object):
+    if isinstance(path, (bytes, bytearray)):
+        raw = bytes(path)
+        return raw if raw and b"\x00" not in raw else None
+    if isinstance(path, str):
+        return path if path and "\x00" not in path else None
+    return None
+
+
+def _fmt_u16(val: object) -> str:
+    return f"{val:04x}" if type(val) is int else str(val)
 
 
 def make_request() -> List[int]:
@@ -89,18 +104,25 @@ class HyperXAlpha2Provider(Provider):
         """The battery collection by usage page/usage - never by interface number:
         the same station carries ff13:0001 on another interface, and the Chat half
         shares the vendor page without carrying the battery."""
-        for d in infos:
-            if (d.get("usage_page"), d.get("usage")) == (USAGE_PAGE, USAGE):
+        valid = [d for d in infos if isinstance(d, dict)]
+        for d in valid:
+            upage = d.get("usage_page")
+            usage = d.get("usage")
+            if type(upage) is int and type(usage) is int and (upage, usage) == (USAGE_PAGE, USAGE):
                 return d
-        offered = ", ".join(f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}" for d in infos)
+        offered = ", ".join(f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}" for d in valid)
         self._diag.append(f"  no usage {USAGE_PAGE:04x}:{USAGE:04x} collection (found: {offered})")
         return None
 
     def _query(self, path: bytes) -> Optional[Tuple[int, bool]]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
+            self._diag.append(f"  open: {e}")
+            return None
         try:
             dev.open_path(path)
-        except (OSError, IOError) as e:
+        except (OSError, IOError, ValueError) as e:
             self._diag.append(f"  open: {e}")
             return None
         try:
@@ -111,10 +133,20 @@ class HyperXAlpha2Provider(Provider):
                 if not dev.read(REPLY_LEN, DRAIN_TIMEOUT_MS):
                     break
                 drained += 1
-            dev.write(make_request())
-            deadline = time.monotonic() + REPLY_DEADLINE_MS / 1000.0
+            req = make_request()
+            written = dev.write(req)
+            if type(written) is not int or written < len(req) - 1:
+                self._diag.append(f"  short/failed write ({written!r}/{len(req)})")
+                return None
+            start = time.monotonic()
+            if not math.isfinite(start):
+                return None
+            deadline = start + REPLY_DEADLINE_MS / 1000.0
             seen = 0
-            while time.monotonic() < deadline:
+            for _ in range(MAX_READS):
+                now = time.monotonic()
+                if not math.isfinite(now) or now < start or now >= deadline:
+                    break
                 r = dev.read(REPLY_LEN, READ_TIMEOUT_MS)
                 if not r:
                     continue
@@ -128,14 +160,14 @@ class HyperXAlpha2Provider(Provider):
                 seen += 1
             self._diag.append(f"  no 51 02 reply ({seen} frame(s) seen, {drained} drained)")
             return None
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  error: {e}")
             return None
         finally:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"  close: {e}")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -146,15 +178,26 @@ class HyperXAlpha2Provider(Provider):
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(hyperx_alpha2): %s", e)
             return []
-        mine = [d for d in infos if d.get("product_id") == PID]
+        if not infos:
+            return []
+        mine = [
+            d for d in infos
+            if isinstance(d, dict)
+            and type(d.get("product_id")) is int
+            and d["product_id"] == PID
+            and _valid_path(d.get("path")) is not None
+        ]
         if not mine:
             return []
         d = self._pick(mine)
         if d is None:
             return []
+        path = _valid_path(d.get("path"))
+        if path is None:
+            return []
         self._diag.append(f"[HyperX Alpha 2] pid={PID:04x} iface={d.get('interface_number')} "
-                          f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
-        parsed = self._query(d["path"])
+                          f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}")
+        parsed = self._query(path)
         if parsed is None:
             return []
         level, charging = parsed
