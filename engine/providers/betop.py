@@ -19,6 +19,7 @@ import time
 
 import hid
 
+from battery_hid import clamp_timeout_ms
 import hid_guard
 from . import hidlist
 from . import xinput as _xinput
@@ -146,12 +147,22 @@ def unscramble(value):
 
 
 _PARENT = re.compile(
-    r"pnp:usb\\vid_(20bc|20dd)&pid_([0-9a-f]{4})(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
-    re.I,
+    r"pnp:usb\\vid_(20bc|20dd)&pid_([0-9a-f]{4})(?:&rev_[0-9a-f]{4})?\\[^\\\x00-\x1f\s]{1,256}",
+    re.I | re.ASCII,
 )
 
 
+def _valid_path(path) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
+
+
 def modes_for(product_id):
+    if type(product_id) is not int:
+        return ()
     if product_id in ASURA_NS_PIDS:
         return ("asura_ns", "plain", "scrambled")
     if product_id in SCRAMBLED_ONLY:
@@ -166,13 +177,18 @@ def modes_for(product_id):
 def _listed(info):
     if not isinstance(info, dict):
         return False
-    return (info.get("vendor_id"), info.get("product_id")) in PIDS
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    return type(vid) is int and type(pid) is int and (vid, pid) in PIDS
 
 
 def matches_collection(info):
     """Exact identity plus vendor collection; never usage 2/5/6 or unlisted IDs."""
-    return (_listed(info)
-            and (info.get("usage_page"), info.get("usage")) in COLLECTIONS)
+    if not _listed(info):
+        return False
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    return type(up) is int and type(usage) is int and (up, usage) in COLLECTIONS
 
 
 def _report_size(info, direction):
@@ -270,26 +286,32 @@ def _xinput_any_connected() -> bool:
 def _is_xinput_hid_entry(info: dict) -> bool:
     if not isinstance(info, dict):
         return False
-    if (info.get("usage_page"), info.get("usage")) != (0x0001, 0x0005):
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    if type(up) is not int or type(usage) is not int or (up, usage) != (0x0001, 0x0005):
         return False
     path = info.get("path")
     if isinstance(path, bytes) and b"&ig_" in path.lower():
         return True
     if isinstance(path, str) and "&ig_" in path.lower():
         return True
-    return (info.get("vendor_id"), info.get("product_id")) == (0x045E, 0x028E)
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    return type(vid) is int and type(pid) is int and (vid, pid) == (0x045E, 0x028E)
 
 
 def _device_identity_key(info: dict):
     if not isinstance(info, dict):
         return ("invalid",)
     physical = info.get("physical_id")
-    if isinstance(physical, str) and physical:
+    if isinstance(physical, str) and physical.strip() and "\x00" not in physical:
         return ("phys", physical.casefold())
     path = info.get("path")
-    if isinstance(path, (bytes, str)) and path:
+    if _valid_path(path):
         return ("path", path)
-    return ("vidpid", info.get("vendor_id"), info.get("product_id"))
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    return ("vidpid", vid if type(vid) is int else None, pid if type(pid) is int else None)
 
 
 def _xinput_device_online(
@@ -309,7 +331,9 @@ def _xinput_device_online(
     for entry in all_hid:
         if not isinstance(entry, dict):
             continue
-        if (entry.get("usage_page"), entry.get("usage")) != (0x0001, 0x0005):
+        up = entry.get("usage_page")
+        usage = entry.get("usage")
+        if type(up) is not int or type(usage) is not int or (up, usage) != (0x0001, 0x0005):
             continue
         ep_phys = entry.get("physical_id")
         if isinstance(ep_phys, str) and ep_phys.casefold() == physical:
@@ -318,8 +342,8 @@ def _xinput_device_online(
             continue
         if (
             gated_target_count == 1
-            and entry.get("vendor_id") == 0x045E
-            and entry.get("product_id") == 0x028E
+            and type(entry.get("vendor_id")) is int and entry["vendor_id"] == 0x045E
+            and type(entry.get("product_id")) is int and entry["product_id"] == 0x028E
         ):
             prod = str(entry.get("product_string") or "").upper()
             if "BEITONG" in prod or "BETOP" in prod:
@@ -367,17 +391,27 @@ class BetopProvider(Provider):
             self._diag.append("short/failed battery query write; no retry")
             return None, True
         parse = PARSERS[mode]
-        deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
+        start = time.monotonic()
+        deadline = start + READ_TIMEOUT_MS / 1000 if math.isfinite(start) else None
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            raw = dev.read(in_len, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
+            if deadline is not None:
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+            else:
+                timeout_ms = READ_TIMEOUT_MS
+            raw = dev.read(in_len, timeout_ms)
             if not raw:
                 break
             reading = parse(raw, in_len)
             if reading is not None:
                 return reading, False
+            if deadline is None:
+                break
         return None, False
 
     def _query(self, dev, info, sizes):
@@ -399,7 +433,7 @@ class BetopProvider(Provider):
         inventory = []
         for vid in BETOP_VIDS:
             try:
-                inventory.extend(hidlist.enumerate(vid))
+                inventory.extend(hidlist.enumerate(vid) or ())
             except OSError:
                 # A failed enumeration cannot prove that a receiver left the USB tree.
                 self._diag.append("enumeration failed; retaining history")
@@ -434,7 +468,12 @@ class BetopProvider(Provider):
         all_hid = None
         active_slots = None
         if gated_targets and self._xinput_online is None:
-            active_slots = (self._xinput_slots or _xinput_connected_count)()
+            try:
+                raw_slots = (self._xinput_slots or _xinput_connected_count)()
+                active_slots = raw_slots if type(raw_slots) is int and raw_slots > 0 else 0
+            except Exception:
+                self._diag.append("XInput slot query failed; nothing sent")
+                active_slots = 0
             if active_slots > 0:
                 try:
                     all_hid = hidlist.enumerate(0)
@@ -448,7 +487,7 @@ class BetopProvider(Provider):
                 continue
             info = candidates[0]
             path = info.get("path")
-            if not isinstance(path, (str, bytes)) or not path:
+            if not _valid_path(path):
                 self._diag.append("target path unproven: nothing sent")
                 continue
             sizes = reports_proven(info)
@@ -457,7 +496,12 @@ class BetopProvider(Provider):
                 continue
             if info["product_id"] in XINPUT_GATED_PIDS:
                 if self._xinput_online is not None:
-                    if not self._xinput_online():
+                    try:
+                        online_now = bool(self._xinput_online())
+                    except Exception:
+                        self._diag.append("XInput online check failed: nothing sent")
+                        continue
+                    if not online_now:
                         self._diag.append("gamepad offline (no active XInput slot): nothing sent")
                         continue
                 else:
@@ -500,13 +544,13 @@ class BetopProvider(Provider):
                 self._last[physical] = status
                 found.add(physical)
                 result.append(status)
-            except (OSError, ValueError):
+            except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                 self._diag.append("battery I/O failed; connection unknown")
             finally:
                 if dev is not None:
                     try:
                         dev.close()
-                    except OSError:
+                    except (OSError, ValueError):
                         self._diag.append("HID handle close failed")
 
         # Silence or lost descriptor proof does not expire history; only the

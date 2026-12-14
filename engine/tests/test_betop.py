@@ -11,6 +11,7 @@ ENGINE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ENGINE))
 import _hidstub  # noqa: E402,F401
 import catalog  # noqa: E402
+import hid_guard  # noqa: E402
 import known_ids  # noqa: E402
 import server  # noqa: E402
 from providers import betop as B  # noqa: E402
@@ -815,6 +816,88 @@ class BetopTests(unittest.TestCase):
                 reading, = P().poll()
         self.assertEqual((reading.level, reading.charging), (73, False))
         self.assertEqual(env.bus.writes, [scrambled_request()])
+
+    def test_type_path_clock_xinput_fail_closed_and_guard_isolation(self):
+        # 1. Unhashable / bool inventory fields fail closed without TypeError.
+        self.assertEqual(B.modes_for([]), ())
+        self.assertEqual(B.modes_for(True), ())
+        self.assertFalse(B._listed({"vendor_id": [0x20BC], "product_id": 0x5158}))
+        self.assertFalse(B.matches_collection({
+            "vendor_id": 0x20BC, "product_id": 0x5158, "usage_page": [0x00FF], "usage": 3,
+        }))
+        self.assertFalse(B._is_xinput_hid_entry({
+            "vendor_id": [0x045E], "product_id": 0x028E, "usage_page": True, "usage": 5,
+        }))
+        self.assertEqual(
+            B._device_identity_key({"vendor_id": [0x20BC], "product_id": [0x5158], "path": []}),
+            ("vidpid", None, None),
+        )
+
+        # 2. Control chars / overlong parent tails and NUL/blank paths are rejected with zero I/O.
+        self.assertIsNone(B._PARENT.fullmatch(r"pnp:usb\vid_20bc&pid_5158\tail" + "\x07"))
+        self.assertIsNone(B._PARENT.fullmatch(r"pnp:usb\vid_20bc&pid_5158\\" + "a" * 257))
+        bad_paths = [
+            entry(pid=0x5158, tail="nul", path=b"bad\x00path"),
+            entry(pid=0x5158, tail="blank", path=b"   "),
+        ]
+        with fixture(plain_replies=[plain(50)], inventory=bad_paths) as env:
+            self.assertEqual(P().poll(), [])
+            self.assert_no_io(env)
+
+        # 3. hidlist.enumerate returning None is tolerated without TypeError.
+        with fixture(plain_replies=[plain(50)], inventory=[]) as env:
+            with patch.object(B.hidlist, "enumerate", return_value=None):
+                self.assertEqual(P().poll(), [])
+            self.assert_no_io(env)
+
+        # 4. Failing or non-int XInput probes fail closed on XInput-gated PIDs (zero writes).
+        gated = entry(vid=0x20BC, pid=0x5191, tail="rx1")
+        for prov in (
+            P(xinput_slots=lambda: (_ for _ in ()).throw(RuntimeError("xinput boom"))),
+            P(xinput_slots=lambda: True),
+            P(xinput_online=lambda: (_ for _ in ()).throw(OSError("xinput err"))),
+        ):
+            with fixture(plain_replies=[plain(60)], inventory=[gated]) as env:
+                self.assertEqual(prov.poll(), [])
+                self.assert_no_io(env)
+
+        # 5. Non-finite monotonic clock still returns valid reading without ValueError.
+        with fixture(plain_replies=[plain(64)], inventory=[entry(pid=0x5158)]) as env:
+            with patch.object(B.time, "monotonic", return_value=float("nan")):
+                reading, = P().poll()
+            self.assertEqual(reading.level, 64)
+
+        # 6. HidWriteBlockedError on one device is isolated from siblings and close ValueError is handled.
+        e1 = entry(pid=0x5158, tail="blocked1")
+        e2 = entry(pid=0x5158, tail="good2")
+        with fixture(plain_replies=[plain(77)], inventory=[e1, e2]) as env:
+            orig_open = B.hid_guard.open_device
+
+            class NoisyCloseProxy:
+                def __init__(self, inner):
+                    self._inner = inner
+
+                def open_path(self, path):
+                    return self._inner.open_path(path)
+
+                def write(self, data):
+                    return self._inner.write(data)
+
+                def read(self, n, timeout=None):
+                    return self._inner.read(n, timeout)
+
+                def close(self):
+                    self._inner.close()
+                    raise ValueError("closed handle")
+
+            def guarded_open(provider_name, allowed_paths=()):
+                if e1["path"] in allowed_paths:
+                    raise hid_guard.HidWriteBlockedError("blocked path")
+                return NoisyCloseProxy(orig_open(provider_name, allowed_paths=allowed_paths))
+
+            with patch.object(B.hid_guard, "open_device", side_effect=guarded_open):
+                statuses = P().poll()
+            self.assertEqual([s.level for s in statuses], [77])
 
 
 if __name__ == "__main__":
