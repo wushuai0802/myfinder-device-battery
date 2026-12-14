@@ -24,7 +24,7 @@ import re
 import time
 
 import battery_hid
-from battery_hid import MAX_READS, READ_TIMEOUT_MS, BatteryHidProvider, report_proof_summary
+from battery_hid import MAX_READS, READ_TIMEOUT_MS, BatteryHidProvider, clamp_timeout_ms, report_proof_summary
 import hid_guard
 from providers import hidlist
 from providers.base import DeviceStatus
@@ -60,11 +60,21 @@ INPUT_BOUNDS = DONGLE_INPUT_BOUNDS
 OUTPUT_BYTES = DONGLE_OUTPUT_BYTES
 
 
+def _valid_path(path):
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
+
+
 def _valid_parent(physical, vid, pid):
-    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+    if (type(vid) is not int or type(pid) is not int
+            or not isinstance(physical, str) or not physical
+            or physical.casefold().startswith("collection:")):
         return False
     return re.fullmatch(
-        rf"pnp:usb\\vid_{vid:04x}&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\s]+",
+        rf"pnp:usb\\vid_{vid:04x}&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\x00-\x1f\s]{{1,256}}",
         physical,
         re.I | re.ASCII,
     ) is not None
@@ -72,10 +82,13 @@ def _valid_parent(physical, vid, pid):
 
 def is_candidate_info(info):
     """True when an enumerated HID interface belongs to supported 0C45:FEFC HFD dongles."""
+    if not isinstance(info, dict):
+        return False
     vid = info.get("vendor_id")
     pid = info.get("product_id")
-    product = str(info.get("product_string") or "").strip().casefold()
-    if vid == DONGLE_VENDOR and pid == 0xFEFC:
+    raw_product = info.get("product_string")
+    product = raw_product.strip().casefold() if isinstance(raw_product, str) else ""
+    if type(vid) is int and vid == DONGLE_VENDOR and type(pid) is int and pid == 0xFEFC:
         return (product.startswith(PRODUCT_PREFIX) and "dongle" in product) or product in MODE_C_PRODUCTS
     return False
 
@@ -126,17 +139,29 @@ class AulaF87V2CProvider(BatteryHidProvider):
         self._mode = None
 
     def device_name(self, info):
-        product = str(info.get("product_string") or "").strip().casefold()
-        if (info.get("vendor_id") == DONGLE_VENDOR and info.get("product_id") == 0xFEFC
+        if not isinstance(info, dict):
+            return NAME
+        raw_product = info.get("product_string")
+        product = raw_product.strip().casefold() if isinstance(raw_product, str) else ""
+        if (type(info.get("vendor_id")) is int and info["vendor_id"] == DONGLE_VENDOR
+                and type(info.get("product_id")) is int and info["product_id"] == 0xFEFC
                 and product in MODE_C_PRODUCTS):
             return MODE_C_PRODUCTS[product]
         return NAME
 
     def _match(self, info):
-        if info.get("vendor_id") == DONGLE_VENDOR and info.get("product_id") == 0xFEFC:
-            if (info.get("usage_page"), info.get("usage")) != DONGLE_COLLECTION:
+        if not isinstance(info, dict):
+            return None
+        vid = info.get("vendor_id")
+        pid = info.get("product_id")
+        up = info.get("usage_page")
+        usage = info.get("usage")
+        if (type(vid) is int and vid == DONGLE_VENDOR
+                and type(pid) is int and pid == 0xFEFC):
+            if type(up) is not int or type(usage) is not int or (up, usage) != DONGLE_COLLECTION:
                 return None
-            product = str(info.get("product_string") or "").strip().casefold()
+            raw_product = info.get("product_string")
+            product = raw_product.strip().casefold() if isinstance(raw_product, str) else ""
             if product in MODE_C_PRODUCTS:
                 return "C"
             if product.startswith(PRODUCT_PREFIX) and "dongle" in product:
@@ -152,7 +177,7 @@ class AulaF87V2CProvider(BatteryHidProvider):
                 continue
             info = candidates[0]
             path = info.get("path")
-            if not isinstance(path, (bytes, str)) or not path:
+            if not _valid_path(path):
                 self._diag.append("AULA F87 Pro V2 C path unresolved: nothing sent")
                 return None
             if not _valid_parent(info.get("physical_id"), DONGLE_VENDOR, 0xFEFC):
@@ -196,26 +221,44 @@ class AulaF87V2CProvider(BatteryHidProvider):
     def _query_mode(self, dev, info, mode):
         request = make_dongle_request()
         parser = parse_dongle_reply if mode == "B" else (lambda raw: parse_dongle_reply(raw, require_aula_id=False))
-        if dev.write(request) != len(request):
+        written = dev.write(request)
+        if type(written) is not int or written != len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None
         length = info["input_report_length"] - 1
-        deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+        start = time.monotonic()
+        deadline = start + READ_TIMEOUT_MS / 1000.0 if math.isfinite(start) else None
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            raw = dev.read(length, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
+            if deadline is not None:
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+            else:
+                timeout_ms = READ_TIMEOUT_MS
+            raw = dev.read(length, timeout_ms)
             if not raw:
                 break
+            if not isinstance(raw, (bytes, bytearray, list, tuple)):
+                self._diag.append("rejected battery reply")
+                if deadline is None:
+                    break
+                continue
             if len(raw) != length:
                 self._diag.append("rejected input report length")
+                if deadline is None:
+                    break
                 continue
             parsed = parser(raw)
             if parsed is not None:
                 return parsed
             mismatch = _describe_identity_mismatch(raw, mode)
             self._diag.append(mismatch or "rejected battery reply")
+            if deadline is None:
+                break
         self._diag.append("no valid reply within deadline/read limit; connection unknown")
         return None
 
@@ -225,7 +268,7 @@ class AulaF87V2CProvider(BatteryHidProvider):
         if battery_hid.hid is None:
             return []
         try:
-            inventory = hidlist.enumerate(DONGLE_VENDOR)
+            inventory = hidlist.enumerate(DONGLE_VENDOR) or ()
         except OSError:
             self._diag.append("enumeration failed: nothing sent")
             return []
@@ -237,7 +280,7 @@ class AulaF87V2CProvider(BatteryHidProvider):
             if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
                 self._diag.append("physical parent unresolved; uniqueness unknown: nothing sent")
                 continue
-            groups.setdefault(physical, []).append(info)
+            groups.setdefault(physical.casefold(), []).append(info)
         result = []
         for physical, infos in sorted(groups.items()):
             self._mode = None
@@ -245,8 +288,9 @@ class AulaF87V2CProvider(BatteryHidProvider):
             if info is None or self._mode is None:
                 continue
             mode = self._mode
-            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
+            dev = None
             try:
+                dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 dev.open_path(info["path"])
                 reading = self._query_mode(dev, info, mode)
                 if reading is not None:
@@ -257,11 +301,12 @@ class AulaF87V2CProvider(BatteryHidProvider):
                         connection_known=True, charging_known=self.charging_known,
                         verification_level=self.verification_level, level_unavailable=level is None,
                         unconfirmed=self.unconfirmed))
-            except (OSError, ValueError):
+            except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                 self._diag.append("battery I/O failed; connection unknown")
             finally:
-                try:
-                    dev.close()
-                except OSError:
-                    self._diag.append("HID handle close failed")
+                if dev is not None:
+                    try:
+                        dev.close()
+                    except (OSError, ValueError):
+                        self._diag.append("HID handle close failed")
         return result
