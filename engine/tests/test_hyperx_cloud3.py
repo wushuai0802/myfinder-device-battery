@@ -14,6 +14,7 @@ import os
 import sys
 import types
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _hidstub  # noqa: E402, F401
@@ -419,6 +420,47 @@ class HardeningTests(Base):
         state["poll"] = 2
         [s3] = prov.poll()
         self.assertEqual((s3.level, s3.charging, s3.cached, s3.online), (82, False, True, True))
+
+    def test_bool_parsers_nul_paths_none_inventory_and_open_isolation(self):
+        # Parsers reject bools and non-sequence frames
+        self.assertIsNone(H.parse_battery([H.REPORT_ID, H.CMD_BATTERY, True, 0, True]))
+        self.assertIsNone(H.parse_battery("not-a-frame"))
+        self.assertIsNone(H.parse_charging([H.REPORT_ID, H.CMD_CHARGING, True]))
+        self.assertIsNone(H.parse_charging("not-a-frame"))
+
+        # None inventory, bool usage, and NUL/blank paths must not crash or open
+        H.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: None)
+        self.assertEqual(H.HyperXCloud3Provider().poll(), [])
+
+        bad_entries = [
+            {"product_id": 0x05B7, "path": PATH + b"\x00bad", "usage_page": H.USAGE_PAGE, "usage": H.USAGE},
+            {"product_id": 0x05B7, "path": "   ", "usage_page": H.USAGE_PAGE, "usage": H.USAGE},
+            {"product_id": 0x05B7, "path": PATH, "usage_page": H.USAGE_PAGE, "usage": True},
+        ]
+        d_unused = FakeDongle(level=80, charging=0)
+        out, _ = self.poll_entries(d_unused, bad_entries)
+        self.assertEqual(out, [])
+        self.assertEqual(d_unused.opened, [])
+
+        # HidWriteBlockedError on open_device for first PID does not abort second PID
+        entries = [
+            {"product_id": 0x05B7, "path": b"path-blocked", "usage_page": H.USAGE_PAGE, "usage": H.USAGE},
+            {"product_id": 0x0995, "path": CORE_PATH_VENDOR, "usage_page": H.USAGE_PAGE, "usage": H.USAGE},
+        ]
+        ok_dongle = FakeDongle(level=77, charging=1)
+        real_open = H.hid_guard.open_device
+
+        def _flaky_open(name, allowed_paths=()):
+            if allowed_paths == (b"path-blocked",):
+                raise H.hid_guard.HidWriteBlockedError("blocked")
+            return real_open(name, allowed_paths=allowed_paths)
+
+        H.hid.device = lambda: ok_dongle
+        H.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
+        with unittest.mock.patch.object(H.hid_guard, "open_device", side_effect=_flaky_open):
+            res = H.HyperXCloud3Provider().poll()
+        self.assertEqual(len(res), 1)
+        self.assertEqual((res[0].key, res[0].level, res[0].charging), ("hyperx:0995", 77, True))
 
 
 if __name__ == "__main__":

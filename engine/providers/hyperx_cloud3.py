@@ -110,20 +110,34 @@ def make_request(cmd: int) -> List[int]:
     return [REPORT_ID, cmd] + [0x00] * (PACKET_LEN - 2)
 
 
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path.strip()) and "\x00" not in path
+    return False
+
+
 def parse_battery(r) -> Optional[int]:
-    if not r or len(r) <= 4:
+    if not isinstance(r, (bytes, bytearray, list, tuple)) or len(r) <= 4:
         return None
+    if not isinstance(r, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in r[:5]):
+            return None
     if r[0] != REPORT_ID or r[1] not in (CMD_BATTERY, RESP_BATTERY):
         return None
     if r[2] == 0 and r[3] == 0:
         return None                       # the reference's "no reading yet" case
     level = r[4]
-    return level if 0 <= level <= 100 else None
+    return int(level) if 0 <= level <= 100 else None
 
 
 def parse_charging(r) -> Optional[bool]:
-    if not r or len(r) <= 2:
+    if not isinstance(r, (bytes, bytearray, list, tuple)) or len(r) <= 2:
         return None
+    if not isinstance(r, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in r[:3]):
+            return None
     if r[0] != REPORT_ID or r[1] not in (CMD_CHARGING, RESP_CHARGING):
         return None
     state = r[2]
@@ -136,8 +150,8 @@ def parse_charging(r) -> Optional[bool]:
 
 def _cache_id(info: dict) -> str:
     phys = info.get("physical_id")
-    if isinstance(phys, str) and phys:
-        return phys
+    if isinstance(phys, str) and phys.strip():
+        return phys.strip().casefold()
     path = info.get("path")
     if isinstance(path, (bytes, bytearray)):
         return bytes(path).hex()
@@ -156,10 +170,13 @@ class HyperXCloud3Provider(Provider):
         """The battery collection by usage page/usage. Without it nothing is written: the
         other collections on that interface are consumer control and telephony."""
         for d in infos:
-            if (isinstance(d, dict)
-                    and (d.get("usage_page"), d.get("usage")) == (USAGE_PAGE, USAGE)
-                    and isinstance(d.get("path"), (bytes, str))
-                    and bool(d.get("path"))):
+            if not isinstance(d, dict):
+                continue
+            up = d.get("usage_page")
+            us = d.get("usage")
+            if (type(up) is int and type(us) is int
+                    and (up, us) == (USAGE_PAGE, USAGE)
+                    and _valid_path(d.get("path"))):
                 return d
         offered = ", ".join(
             f"{(d.get('usage_page') if type(d.get('usage_page')) is int else 0):04x}:"
@@ -188,7 +205,7 @@ class HyperXCloud3Provider(Provider):
             if type(n) is int and n >= len(packet):
                 return True
             err = f"-> {n} {self._error(dev)}".rstrip()
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             err = str(e)
         if not any(s in err.lower() for s in _FEATURE_ONLY):
             self._diag.append(f"  write: {err}")
@@ -201,7 +218,7 @@ class HyperXCloud3Provider(Provider):
                 return False
             self._diag.append("  feature report accepted")
             return True
-        except (OSError, IOError, ValueError) as e2:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e2:
             self._diag.append(f"  feature report: {e2}")
             return False
 
@@ -232,11 +249,17 @@ class HyperXCloud3Provider(Provider):
 
     def _query_ex(self, path: bytes, cmd: int, expected: tuple) -> Tuple[Optional[List[int]], str]:
         """Send one command and return `(reply, outcome)`."""
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-        except (OSError, IOError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  open: {e}")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("  close failed")
             return None, "open_failed"
         try:
             if not self._drain(dev):
@@ -248,16 +271,23 @@ class HyperXCloud3Provider(Provider):
             saw_explicit_offline = None
             saw_invalid_reply = None
             for _ in range(READ_ATTEMPTS):
-                r = list(dev.read(READ_LEN, READ_TIMEOUT_MS) or [])
+                raw = dev.read(READ_LEN, READ_TIMEOUT_MS)
+                if not isinstance(raw, (bytes, bytearray, list, tuple)):
+                    empty_reads += 1
+                    if empty_reads >= MAX_EMPTY_READS:
+                        break
+                    continue
+                r = list(raw)
                 if not r:
                     empty_reads += 1
                     if empty_reads >= MAX_EMPTY_READS:
                         break
                     continue
-                if r[0] == REPORT_ID and len(r) > 1 and r[1] in expected:
+                if len(r) > 1 and type(r[0]) is int and type(r[1]) is int and r[0] == REPORT_ID and r[1] in expected:
                     self._diag.append(f"  cmd {cmd:02x} reply: {hexdump(r, 8)}")
                     if cmd == CMD_BATTERY:
-                        if len(r) > 3 and r[2] == 0 and r[3] == 0:
+                        if (len(r) > 3 and type(r[2]) is int and type(r[3]) is int
+                                and r[2] == 0 and r[3] == 0):
                             # Dongles may echo `66 89 00 00` before the RF battery frame arrives;
                             # keep reading this window before treating it as powered off.
                             saw_explicit_offline = r
@@ -275,14 +305,14 @@ class HyperXCloud3Provider(Provider):
             self._diag.append(f"  cmd {cmd:02x}: no reply carrying "
                               f"{'/'.join(f'{e:02x}' for e in expected)}")
             return None, "no_reply"
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  cmd {cmd:02x} error: {e}")
             return None, "write_failed"
         finally:
             try:
                 dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("  close failed")
 
     def _query(self, path: bytes, cmd: int, expected: tuple) -> Optional[List[int]]:
         """Send one command and return the first reply carrying the echo or response id."""
@@ -294,7 +324,7 @@ class HyperXCloud3Provider(Provider):
         if hid is None:
             return []
         try:
-            infos = hidlist.enumerate(HP_VID)
+            infos = hidlist.enumerate(HP_VID) or []
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(hyperx cloud iii): %s", e)
             return []
@@ -306,9 +336,9 @@ class HyperXCloud3Provider(Provider):
             mine = [
                 d for d in infos
                 if isinstance(d, dict)
-                and d.get("product_id") == pid
-                and isinstance(d.get("path"), (bytes, str))
-                and bool(d.get("path"))
+                and (d.get("vendor_id") is None or (type(d.get("vendor_id")) is int and d["vendor_id"] == HP_VID))
+                and type(d.get("product_id")) is int and d["product_id"] == pid
+                and _valid_path(d.get("path"))
                 and d["path"] not in seen
             ]
             if not mine:
