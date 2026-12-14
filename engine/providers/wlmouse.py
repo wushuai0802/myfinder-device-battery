@@ -17,6 +17,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import math
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -65,10 +66,31 @@ def _monotonic_now() -> float:
     return fn() if fn is not None else time.time()
 
 
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path.strip()) and "\x00" not in path
+    return False
+
+
+def _fmt_u16(val: object) -> str:
+    return f"{val:04x}" if type(val) is int and 0 <= val <= 0xFFFF else "0000"
+
+
+def _valid_byte_seq(raw: object) -> Optional[List[int]]:
+    if not isinstance(raw, (bytes, bytearray, list, tuple)):
+        return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
+    return list(raw)
+
+
 def parse_feature(resp) -> Tuple[Optional[int], Optional[bool]]:
-    if not resp:
+    r = _valid_byte_seq(resp)
+    if not r:
         return None, None
-    r = list(resp)
     for i in range(5, len(r) - 2):
         if r[i] == 0x83 and r[i - 1] == 0x00 and r[i - 2] == 0x02 and r[i - 5] in (0xA1, 0xA2):
             charge, batt = r[i + 1], r[i + 2]
@@ -78,7 +100,9 @@ def parse_feature(resp) -> Tuple[Optional[int], Optional[bool]]:
 
 
 def parse_heartbeat(data) -> Tuple[Optional[int], Optional[bool]]:
-    d = list(data or [])
+    d = _valid_byte_seq(data)
+    if not d:
+        return None, None
     for off in (0, 1):
         if len(d) >= off + 4 and d[off] == 0x03 and d[off + 1] == 0x00:
             batt = d[off + 2]
@@ -146,9 +170,10 @@ def make_compx_request(page: int, command: int, length: int, args: Tuple[int, ..
 
 
 def parse_compx_reply(resp, page: int, command: int) -> Optional[bytes]:
-    if not resp or len(resp) < 7:
+    seq = _valid_byte_seq(resp)
+    if not seq or len(seq) < 7:
         return None
-    r = bytes(resp)
+    r = bytes(seq)
     for off in (0, 1):
         if (len(r) >= off + 7
                 and r[off] == 0xA1
@@ -162,7 +187,7 @@ def parse_compx_reply(resp, page: int, command: int) -> Optional[bytes]:
 def _compx_exchange(dev, page: int, command: int, length: int, args: Tuple[int, ...] = ()) -> bytes:
     req = make_compx_request(page, command, length, args)
     written = dev.send_feature_report(req)
-    if written is not None and (type(written) is not int or written not in (64, 65)):
+    if type(written) is not int or written not in (64, 65):
         raise ValueError("dpi_write_failed")
     for _ in range(COMPX_DPI_TRIES):
         time.sleep(COMPX_DPI_PAUSE_S)
@@ -275,7 +300,7 @@ def compx_set_device_dpi(inventory, target, value, expected_dpi, target_token, *
         req = make_compx_request(COMPX_PAGE_PROFILE, COMPX_CMD_SET_ACTIVE_STAGE, 0x02, (profile, index + 1))
         attempted = True
         written = dev.send_feature_report(req)
-        if written not in (None, 64, 65):
+        if type(written) is not int or written not in (64, 65):
             return result("dpi_readback_unconfirmed", unknown=True)
         ack = None
         for _ in range(COMPX_DPI_TRIES):
@@ -333,18 +358,26 @@ def is_w4k_candidate(info: dict) -> bool:
     """Require exact VID:PID, FF1C:0092 collection, and proven 64B Report 0x04 I/O."""
     if not isinstance(info, dict):
         return False
-    if (info.get("vendor_id") != WLMOUSE_VIDS[0]
-            or info.get("product_id") not in W4K_POLL_PIDS
-            or (info.get("usage_page"), info.get("usage")) != (W4K_USAGE_PAGE, W4K_USAGE)
-            or not info.get("path")):
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    up = info.get("usage_page")
+    us = info.get("usage")
+    if (type(vid) is not int or vid != WLMOUSE_VIDS[0]
+            or type(pid) is not int or pid not in W4K_POLL_PIDS
+            or type(up) is not int or type(us) is not int
+            or (up, us) != (W4K_USAGE_PAGE, W4K_USAGE)
+            or not _valid_path(info.get("path"))):
         return False
-    if info.get("input_report_length") != W4K_REPORT_LEN or info.get("output_report_length") != W4K_REPORT_LEN:
+    in_len = info.get("input_report_length")
+    out_len = info.get("output_report_length")
+    if type(in_len) is not int or in_len != W4K_REPORT_LEN or type(out_len) is not int or out_len != W4K_REPORT_LEN:
         return False
     for direction in ("input", "output"):
         sizes = info.get(f"{direction}_report_sizes")
         if (info.get(f"{direction}_report_proof") not in ("caps", "descriptor")
                 or not isinstance(sizes, dict)
                 or not sizes
+                or any(type(v) is not int for v in sizes.values())
                 or max(sizes.values()) != W4K_REPORT_LEN
                 or sizes.get(str(W4K_REPORT_ID)) != W4K_REPORT_LEN):
             return False
@@ -352,16 +385,21 @@ def is_w4k_candidate(info: dict) -> bool:
 
 
 def _dpi_eligible(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    up = info.get("usage_page")
+    flen = info.get("feature_report_length")
     return (
-        isinstance(info, dict)
-        and info.get("vendor_id") in WLMOUSE_VIDS
-        and info.get("product_id") not in WLMOUSE_4K_PIDS
-        and info.get("usage_page") == 0xFFFF
+        type(vid) is int and vid in WLMOUSE_VIDS
+        and type(pid) is int and pid not in WLMOUSE_4K_PIDS
+        and type(up) is int and up == 0xFFFF
         and isinstance(info.get("physical_id"), str)
-        and bool(info["physical_id"])
+        and bool(info["physical_id"].strip())
         and info.get("modelSource", info.get("model_source")) != "pack"
-        and info.get("feature_report_length") in (None, 65)
-        and bool(info.get("path"))
+        and (flen is None or (type(flen) is int and flen == 65))
+        and _valid_path(info.get("path"))
     )
 
 
@@ -374,14 +412,14 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         dev.open_path(info["path"])
         view, target, _ = compx_dpi_state(dev, info, "wlmouse")
         return view, target if view["canSet"] else None
-    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError, hid_guard.HidWriteBlockedError):
         return None, None
     finally:
         if dev is not None:
             try:
                 dev.close()
             except (OSError, ValueError):
-                pass
+                log.debug("wlmouse dpi close failed")
 
 
 def set_device_dpi(inventory, target, value, expected_dpi, target_token):
@@ -434,7 +472,7 @@ class WLmouseProvider(Provider):
                     return batt
             self._diag.append("    no valid 4k battery reply")
             return None
-        except (AttributeError, OSError, IOError, ValueError, RuntimeError) as e:
+        except (AttributeError, OSError, IOError, ValueError, RuntimeError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"    4k hid: {e}")
             return None
         finally:
@@ -442,23 +480,29 @@ class WLmouseProvider(Provider):
                 try:
                     dev.close()
                 except (OSError, ValueError):
-                    pass
+                    self._diag.append("    close failed")
 
     def _read_feature(self, path: bytes) -> Tuple[Optional[int], Optional[bool]]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-        except (OSError, IOError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"    open: {e}")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("    close failed")
             return None, None
         try:
             report = [0x00] + QUERY + [0x00] * (64 - len(QUERY))
             try:
                 written = dev.send_feature_report(report)
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, hid_guard.HidWriteBlockedError) as e:
                 self._diag.append(f"    send: {e}")
                 return None, None
-            if written is not None and (type(written) is not int or written not in (64, 65)):
+            if type(written) is not int or written not in (64, 65):
                 self._diag.append(f"    send short/failed: {written}")
                 return None, None
             for _ in range(15):
@@ -479,29 +523,35 @@ class WLmouseProvider(Provider):
             try:
                 dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("    close failed")
 
     def _read_passive(self, path: bytes, seconds: float) -> Tuple[Optional[int], Optional[bool]]:
-        if not isinstance(seconds, (int, float)) or seconds <= 0:
+        if (isinstance(seconds, bool)
+                or not isinstance(seconds, (int, float))
+                or not math.isfinite(seconds)
+                or seconds <= 0):
             return None, None
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        dev = None
         opened = False
         try:
             try:
+                dev = hid_guard.open_device(self.name, allowed_paths=(path,))
                 dev.open_path(path)
                 opened = True
                 nb = dev.set_nonblocking(True)
-            except (OSError, IOError, ValueError):
+            except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError):
                 return None, None
             if type(nb) is int and nb < 0:
                 self._diag.append(f"    passive set_nonblocking failed: {nb}")
                 return None, None
             start = _monotonic_now()
+            if not math.isfinite(start):
+                return None, None
             deadline = start + seconds
-            max_reads = max(1, int(seconds / 0.02) + 16)
+            max_reads = max(1, min(500, int(seconds / 0.02) + 16))
             for _ in range(max_reads):
                 now = _monotonic_now()
-                if now < start or now >= deadline:
+                if not math.isfinite(now) or now < start or now >= deadline:
                     break
                 try:
                     data = dev.read(64)
@@ -514,11 +564,11 @@ class WLmouseProvider(Provider):
                         return batt, chg
                 time.sleep(0.02)
         finally:
-            if opened:
+            if opened and dev is not None:
                 try:
                     dev.close()
                 except (OSError, ValueError):
-                    pass
+                    self._diag.append("    close failed")
         return None, None
 
     def _read_group(self, ifaces: List[dict]) -> Tuple[Optional[int], Optional[bool]]:
@@ -541,15 +591,15 @@ class WLmouseProvider(Provider):
         vendor = [
             d for d in ifaces
             if isinstance(d, dict)
-            and d.get("usage_page") == 0xFFFF
-            and d.get("feature_report_length") in (None, 64, 65)
-            and isinstance(d.get("path"), (bytes, str))
-            and bool(d.get("path"))
+            and type(d.get("usage_page")) is int and d["usage_page"] == 0xFFFF
+            and (d.get("feature_report_length") is None
+                 or (type(d.get("feature_report_length")) is int and d["feature_report_length"] in (64, 65)))
+            and _valid_path(d.get("path"))
         ]
-        vendor.sort(key=lambda d: 0 if d.get("usage") == 0 else 1)
+        vendor.sort(key=lambda d: 0 if type(d.get("usage")) is int and d["usage"] == 0 else 1)
         for d in vendor:
             self._diag.append(f"  iface={d.get('interface_number')} usage="
-                              f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
+                              f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}")
             batt, chg = self._read_feature(d["path"])
             if batt is not None:
                 self._winning_info[d["product_id"]] = d
@@ -561,8 +611,7 @@ class WLmouseProvider(Provider):
             if isinstance(d, dict)
             and type(d.get("usage_page")) is int
             and d["usage_page"] >= 0xFF00
-            and isinstance(d.get("path"), (bytes, str))
-            and bool(d.get("path"))
+            and _valid_path(d.get("path"))
         ][:2]
         for d in listen:
             batt, chg = self._read_passive(d["path"], 2.0 / max(1, len(listen)))
@@ -585,7 +634,7 @@ class WLmouseProvider(Provider):
         infos = []
         for vid in WLMOUSE_VIDS:
             try:
-                infos += hidlist.enumerate(vid)
+                infos += (hidlist.enumerate(vid) or ())
             except Exception as e:  # pragma: no cover
                 log.warning("hid.enumerate(wlmouse): %s", e)
         if not infos:
@@ -613,7 +662,8 @@ class WLmouseProvider(Provider):
         # charging cable appearing) walks at once.
         now = _monotonic_now()
         last_v = self._last.get(key)
-        fresh = last_v is not None and 0 <= now - last_v[2] < ASLEEP_KEEP
+        fresh = (last_v is not None and math.isfinite(now) and math.isfinite(last_v[2])
+                 and 0 <= now - last_v[2] < ASLEEP_KEEP)
         sig = tuple(sorted((pid, len(ifaces)) for pid, ifaces in groups.items()))
         if not fresh:
             if self._silent < BACKOFF_FIRST:
@@ -628,14 +678,16 @@ class WLmouseProvider(Provider):
 
         def is_receiver(item):
             pid, ifaces = item
-            return "RECEIVER" in (ifaces[0].get("product_string") or "").upper() or pid in RECEIVERS
+            ps = ifaces[0].get("product_string")
+            return (isinstance(ps, str) and "RECEIVER" in ps.upper()) or pid in RECEIVERS
 
         # the mouse on the cable first, then the receiver
         for pid, ifaces in sorted(groups.items(), key=is_receiver):
             if readings and readings[0][1] and is_receiver((pid, ifaces)):
                 self._diag.append(f"[WLmouse] pid={pid:04x}: mouse is on the cable, skipping the receiver")
                 continue
-            product = (ifaces[0].get("product_string") or "").strip()
+            raw_ps = ifaces[0].get("product_string")
+            product = raw_ps.strip() if isinstance(raw_ps, str) else ""
             if pid in KNOWN:
                 self._name = KNOWN[pid]
             elif not getattr(self, "_name", None) and product:
@@ -670,7 +722,7 @@ class WLmouseProvider(Provider):
         self._silent_sig = sig
         last = self._last.get(key)
         now_after = _monotonic_now()
-        if last and 0 <= now_after - last[2] < ASLEEP_KEEP:
+        if last and math.isfinite(now_after) and math.isfinite(last[2]) and 0 <= now_after - last[2] < ASLEEP_KEEP:
             cached_extra = last[3] if len(last) > 3 and isinstance(last[3], dict) else {}
             return [DeviceStatus(key, name, last[0], last[1], False, "wlmouse", **cached_extra)]
         return []
