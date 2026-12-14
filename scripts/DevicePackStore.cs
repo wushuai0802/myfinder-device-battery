@@ -3,19 +3,44 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 namespace AtkBattery {
     internal static class DevicePackFiles {
+        const uint FileNameNormalized=0x0;
+        [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle hFile,StringBuilder lpszFilePath,uint cchFilePath,uint dwFlags);
         internal static void NoLinks(string path){
             for(string part=Path.GetFullPath(path);!String.IsNullOrEmpty(part);part=Path.GetDirectoryName(part)){
                 FileAttributes attributes;
                 try{attributes=File.GetAttributes(part);}catch(FileNotFoundException){continue;}catch(DirectoryNotFoundException){continue;}
-                if((attributes&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("pack_linked_path");
+                if((attributes&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(part))throw new InvalidDataException("pack_linked_path");
             }
+        }
+        internal static void VerifyOpenedHandle(SafeFileHandle handle){
+            if(handle==null||handle.IsInvalid||handle.IsClosed)throw new InvalidDataException("pack_linked_path");
+            int cap=512;
+            for(int attempt=0;attempt<2;attempt++){
+                var buffer=new StringBuilder(cap);
+                uint len=GetFinalPathNameByHandleW(handle,buffer,(uint)buffer.Capacity,FileNameNormalized);
+                if(len==0)throw new InvalidDataException("pack_linked_path");
+                if(len>=buffer.Capacity){
+                    if(attempt==0&&len<=4096){cap=(int)len+1;continue;}
+                    throw new InvalidDataException("pack_linked_path");
+                }
+                string finalPath=buffer.ToString(0,(int)len);
+                if(finalPath.StartsWith(@"\\?\UNC\",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("pack_linked_path");
+                if(finalPath.StartsWith(@"\\?\",StringComparison.Ordinal))finalPath=finalPath.Substring(4);
+                if(finalPath.Length<3||finalPath[1]!=':'||(finalPath[2]!='\\'&&finalPath[2]!='/'))throw new InvalidDataException("pack_linked_path");
+                NoLinks(finalPath);
+                return;
+            }
+            throw new InvalidDataException("pack_linked_path");
         }
     }
     [DataContract] internal sealed class DevicePackRecord {
@@ -46,7 +71,9 @@ namespace AtkBattery {
             try{
                 DevicePackFiles.NoLinks(path);DevicePackFiles.NoLinks(path+".sig");
                 lease.json=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+                DevicePackFiles.VerifyOpenedHandle(lease.json.SafeFileHandle);
                 lease.sig=new FileStream(path+".sig",FileMode.Open,FileAccess.Read,FileShare.Read);
+                DevicePackFiles.VerifyOpenedHandle(lease.sig.SafeFileHandle);
                 lease.Raw=Read(lease.json,DevicePackTrust.MaxPackBytes);lease.Signature=Read(lease.sig,DevicePackTrust.MaxMetadataBytes);
                 DevicePackTrust.Verify(lease.Raw,lease.Signature,keys);lease.Document=DevicePackValidation.Validate(lease.Raw);return lease;
             }catch{lease.Dispose();throw;}
@@ -71,7 +98,7 @@ namespace AtkBattery {
     internal sealed class DevicePackManager {
         internal const string NotUsedDiagnostic="未使用型号数据包";
         static readonly HashSet<string> RejectionCodes=new HashSet<string>((
-            "pack_const pack_datetime pack_digest_mismatch pack_download_size pack_duplicate_key pack_entry_limit pack_enum pack_file_size pack_integer pack_integer_range "+
+            "pack_const pack_datetime pack_digest_mismatch pack_download_size pack_duplicate_key pack_entry_limit pack_enum pack_families_loader pack_file_size pack_integer pack_integer_range "+
             "pack_json pack_json_escape pack_linked_path pack_local_identity pack_missing_field pack_non_printable pack_previous_invalid pack_profile_revision pack_quarantined "+
             "pack_ready_rejected pack_redirect pack_rollback_refused pack_schema_missing pack_schema_type pack_signature_format pack_signature_invalid pack_signature_size pack_size "+
             "pack_source pack_string_format pack_string_length pack_trial_failed pack_trial_path pack_trial_timeout pack_unknown_field pack_unknown_key pack_url pack_version_digest_conflict pack_version_mismatch "+
@@ -137,7 +164,7 @@ namespace AtkBattery {
             if(String.IsNullOrEmpty(directory))throw new InvalidDataException("pack_storage_failed");
             Directory.CreateDirectory(directory);DevicePackFiles.NoLinks(directory);
             string temp=Path.Combine(directory,".pack-"+Guid.NewGuid().ToString("N")+".tmp");
-            try{using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){file.Write(bytes,0,bytes.Length);file.Flush(true);}
+            try{using(var file=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)){DevicePackFiles.VerifyOpenedHandle(file.SafeFileHandle);file.Write(bytes,0,bytes.Length);file.Flush(true);}
                 DevicePackFiles.NoLinks(fullPath);AtomicText.ReplaceFile(temp,fullPath);
             }finally{try{DevicePackFiles.NoLinks(temp);if(File.Exists(temp))File.Delete(temp);}catch(Exception ex){SafeDiagnostic.Transition("device_pack","cleanup_temp:"+ex.GetType().Name);}}
         }
@@ -164,14 +191,20 @@ namespace AtkBattery {
             try{Rollback("pack_startup_rollback");return Open("current",state.Current);}catch(Exception ex){SafeDiagnostic.Transition("device_pack","rollback_start:"+ex.GetType().Name);valid=false;state.Result="pack_storage_failed";return null;}
         }}
         internal DevicePackLease LockTrial(string path){lock(gate){
-            if(!valid||!String.Equals(Path.GetDirectoryName(Path.GetFullPath(path)),Path.Combine(root,"staging"),StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("pack_trial_path");
-            return DevicePackLease.Open(path,keys);
+            if(!valid||String.IsNullOrWhiteSpace(path))throw new InvalidDataException("pack_trial_path");
+            string fullPath;
+            try{fullPath=Path.GetFullPath(path);}
+            catch(ArgumentException ex){throw new InvalidDataException("pack_trial_path",ex);}
+            catch(NotSupportedException ex){throw new InvalidDataException("pack_trial_path",ex);}
+            catch(PathTooLongException ex){throw new InvalidDataException("pack_trial_path",ex);}
+            if(!String.Equals(Path.GetDirectoryName(fullPath),Path.Combine(root,"staging"),StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("pack_trial_path");
+            return DevicePackLease.Open(fullPath,keys);
         }}
         internal void StartupRejected(long version){lock(gate){if(valid&&state.Current!=null&&state.Current.Version==version)try{Rollback("pack_ready_rejected");}catch(Exception ex){SafeDiagnostic.Transition("device_pack","startup_reject:"+ex.GetType().Name);valid=false;state.Result="pack_storage_failed";}}}
         internal bool EngineFailed(long version,DateTime now){lock(gate){
             now=NormalizeUtc(now);
             DateTime activated=NormalizeUtc(state.ActivatedUtc);
-            if(!valid||state.Current==null||state.Current.Version!=version||activated==DateTime.MinValue||now<activated||now>activated.AddMinutes(10))return false;
+            if(!valid||state.Current==null||state.Current.Version!=version||activated==DateTime.MinValue||(activated-now).TotalSeconds>5||(now-activated).TotalMinutes>10)return false;
             try{state.Failures++;if(state.Failures>=3){Rollback("pack_crash_rollback");return true;}Save();}catch(Exception ex){SafeDiagnostic.Transition("device_pack","engine_failed:"+ex.GetType().Name);valid=false;state.Result="pack_storage_failed";}return false;
         }}
         internal void SetLoaded(long version,int disabled){lock(gate){if(state.Current!=null&&state.Current.Version==version)state.Current.Disabled=Math.Max(0,Math.Min(2000,disabled));}}
@@ -215,9 +248,9 @@ namespace AtkBattery {
             DateTime lastCheck=NormalizeUtc(state.LastCheckUtc);
             DateTime lastSuccess=NormalizeUtc(state.LastSuccessUtc);
             if(lastCheck==DateTime.MinValue&&lastSuccess==DateTime.MinValue)
-                return now<started||(now-started).TotalSeconds>=20;
-            bool checkDue=now<lastCheck||(now-lastCheck).TotalHours>=12;
-            bool successDue=lastSuccess==DateTime.MinValue||now<lastSuccess||(now-lastSuccess).TotalMinutes>=720+checkJitterMinutes;
+                return (started-now).TotalSeconds>5||(now-started).TotalSeconds>=20;
+            bool checkDue=(lastCheck-now).TotalSeconds>5||(now-lastCheck).TotalHours>=12;
+            bool successDue=lastSuccess==DateTime.MinValue||(lastSuccess-now).TotalSeconds>5||(now-lastSuccess).TotalMinutes>=720+checkJitterMinutes;
             return checkDue&&successDue;
         }
         internal void Check(bool automatic,DateTime now,CancellationToken token){
