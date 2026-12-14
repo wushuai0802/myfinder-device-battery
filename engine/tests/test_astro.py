@@ -123,10 +123,60 @@ class AstroGen4Tests(unittest.TestCase):
             [gen4_entry(output_report_sizes={"3": 64})],
             [gen4_entry(physical_id="collection:unknown")],
             [gen4_entry(), gen4_entry(path=b"dup")],
+            [gen4_entry(), gen4_entry(physical_id=r"pnp:usb\VID_9886&PID_002C\0001", path=b"dup-case")],
+            [gen4_entry(path=b"astro\x00bad")],
         ):
             with self.subTest(inv=bad_inv[0]), fixture([gen4_reply(0x02), gen4_reply(70)], bad_inv) as bus:
                 self.assertEqual(A.AstroProvider().poll(), [])
                 self.assertEqual((bus.opened, bus.writes), ([], []))
+
+    def test_gen5_short_write_aborts_before_read_and_guards_malformed_inventory(self):
+        gen5_reply = bytearray(64)
+        gen5_reply[0], gen5_reply[1], gen5_reply[4], gen5_reply[6], gen5_reply[8] = (
+            A.REPORT_ID, A.MARKER, A.CMD_BATTERY, 73, 1
+        )
+        gen5_entry = {
+            "vendor_id": A.ASTRO_VID,
+            "product_id": A.ASTRO_PID_A50_GEN5,
+            "interface_number": 3,
+            "usage_page": A.USAGE_PAGE,
+            "usage": A.USAGE,
+            "path": b"astro-gen5-ff32",
+        }
+        # 1. Short/failed write aborts before entering POLL_ATTEMPTS read loop
+        for bad_written in (-1, 0, False, 10):
+            with self.subTest(bad_written=bad_written), fixture([bytes(gen5_reply)], [gen5_entry], write_result=bad_written) as bus:
+                prov = A.AstroProvider()
+                self.assertEqual(prov.poll(), [])
+                self.assertEqual(bus.reads, [])
+                self.assertEqual(bus.opened, bus.closed)
+                self.assertTrue(any("short write" in line for line in prov.diagnostics()))
+
+        # 2. Malformed inventory (None, non-dict, None usage_page/usage fallback, NUL/empty path, bool/unhashable fields)
+        malformed = [
+            "not-a-dict",
+            {"vendor_id": A.ASTRO_VID, "product_id": [A.ASTRO_PID_A50_GEN5], "path": b"bad"},
+            {"vendor_id": A.ASTRO_VID, "product_id": A.ASTRO_PID_A50_GEN5, "path": b"bad\x00path"},
+            {"vendor_id": A.ASTRO_VID, "product_id": A.ASTRO_PID_A50_GEN5, "path": b"astro-gen5-none", "usage_page": None, "usage": None},
+        ]
+        bus = FakeBus([bytes(gen5_reply)], write_result=63)  # len(req) - 1 accepted
+        prov = A.AstroProvider()
+        with patch.object(A.hid, "device", bus.device), \
+                patch.object(A.hidlist, "enumerate", side_effect=lambda vid=0: malformed if vid == A.ASTRO_VID else ["bad", None]):
+            [st] = prov.poll()
+        self.assertEqual((st.level, st.charging), (73, True))
+        self.assertTrue(any("None:None" in line for line in prov.diagnostics()))
+
+        # 3. hid_guard.open_device() error is caught cleanly instead of escaping poll()
+        with patch.object(A.hidlist, "enumerate", side_effect=lambda vid=0: [gen5_entry] if vid == A.ASTRO_VID else None), \
+                patch.object(A.hid_guard, "open_device", side_effect=OSError("guard boom")):
+            self.assertEqual(prov.poll(), [])
+            self.assertTrue(any("open: guard boom" in line for line in prov.diagnostics()))
+
+        # 4. Gen 4 non-dict / non-int checks
+        self.assertFalse(A.gen4_matches_collection("bad"))
+        self.assertFalse(A.gen4_reports_proven("bad"))
+        self.assertFalse(A.gen4_reports_proven(gen4_entry(input_report_length=64.0)))
 
 
 if __name__ == "__main__":
