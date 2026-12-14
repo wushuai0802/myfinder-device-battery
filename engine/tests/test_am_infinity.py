@@ -160,6 +160,41 @@ class PollTest(unittest.TestCase):
         self.provider._last = (100, time.time() - A.ASLEEP_KEEP)
         self.assertEqual(self.poll(entries, cols), [])
 
+    def test_short_feature_write_skips_read_and_malformed_entries_guarded(self):
+        reads = []
+
+        class ShortSendDev:
+            def open_path(self, path):
+                pass
+
+            def send_feature_report(self, data):
+                return 0
+
+            def get_feature_report(self, report_id, n):
+                reads.append((report_id, n))
+                return WIN100
+
+            def close(self):
+                pass
+
+        A.hid.device = ShortSendDev
+        entries = [None, "junk", {"product_id": A.PID, "product_string": 123, "usage_page": A.CONTROL_USAGE_PAGE, "usage": A.CONTROL_USAGE, "path": b"p"}]
+        A.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: entries)
+        self.assertEqual(self.provider.poll(), [])
+        self.assertEqual(reads, [])
+        self.assertTrue(any("short/failed" in line for line in self.provider.diagnostics()))
+
+    def test_clock_rollback_does_not_pin_stale_asleep_cache(self):
+        clock = [2000.0]
+        A.time = types.SimpleNamespace(monotonic=lambda: clock[0], time=lambda: 0.0, sleep=lambda s: None)
+        entries = infinity_entries()
+        cols = self.cols(entries, replies=(WIN100,))
+        self.assertEqual([r.level for r in self.poll(entries, cols)], [100])
+        self.provider._last = (100, clock[0] + 60.0)
+        for c in cols.values():
+            c.replies = [None]
+        self.assertEqual(self.poll(entries, cols), [])
+
 
 if __name__ == "__main__":
     unittest.main()
