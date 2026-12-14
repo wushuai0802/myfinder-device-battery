@@ -380,13 +380,14 @@ namespace AtkBatteryTray {
         static extern int AccessibleChildren(Accessibility.IAccessible container,int start,int count,[Out,MarshalAs(UnmanagedType.LPArray,SizeParamIndex=2)] object[] children,out int obtained);
         sealed class ButtonBounds {
             internal IntPtr Hwnd;internal Rectangle Bar;internal bool Centered;
-            internal DateTime Utc;internal List<Rectangle> Buttons=new List<Rectangle>();
+            internal long CapturedMs;internal List<Rectangle> Buttons=new List<Rectangle>();
             internal List<Rectangle> Reserved=new List<Rectangle>();
         }
         static readonly object buttonProbeGate=new object();
+        static readonly System.Diagnostics.Stopwatch buttonProbeClock=System.Diagnostics.Stopwatch.StartNew();
         static ButtonBounds buttonBounds;
         static bool buttonProbeBusy;
-        static DateTime buttonProbeStarted;
+        static long buttonProbeStartedMs=-10000;
         internal static bool ResolveCenteredAlignment(int build,object alignment) {
             return build>=22000&&(alignment==null||Convert.ToString(alignment,System.Globalization.CultureInfo.InvariantCulture)=="1");
         }
@@ -426,10 +427,11 @@ namespace AtkBatteryTray {
                 }
                 if(!(child is int)||((int)child)!=0)return;
                 int count=Math.Min(128,Math.Max(0,accessible.accChildCount));
+                if(count==0)return;
                 var children=new object[count];int obtained=0;
-                if(count==0||AccessibleChildren(accessible,0,count,children,out obtained)<0)return;
-                int limit=Math.Min(count,obtained);
                 try {
+                    if(AccessibleChildren(accessible,0,count,children,out obtained)<0)return;
+                    int limit=Math.Min(count,Math.Max(0,obtained));
                     for(int i=0;i<limit&&budget>0&&watch.ElapsedMilliseconds<=180;i++) {
                         var nested=children[i] as Accessibility.IAccessible;
                         if(nested!=null) {
@@ -439,7 +441,7 @@ namespace AtkBatteryTray {
                         } else if(children[i] is int)ReadAccessibleButtons(accessible,children[i],depth+1,result,ref budget,watch);
                     }
                 } finally {
-                    for(int i=0;i<limit;i++) {
+                    for(int i=0;i<children.Length;i++) {
                         var leftover=children[i];
                         if(leftover!=null&&Marshal.IsComObject(leftover))Marshal.ReleaseComObject(leftover);
                     }
@@ -450,10 +452,11 @@ namespace AtkBatteryTray {
             snap.CenteredAlignment=ReadCenteredAlignment();
             if(snap.TaskbarHwnd==IntPtr.Zero||!IsHorizontalEdge(snap.TaskbarEdge))return;
             ButtonBounds cached;
+            long nowMs=buttonProbeClock.ElapsedMilliseconds;
             lock(buttonProbeGate) {
                 cached=buttonBounds;
-                if(!buttonProbeBusy&&(DateTime.UtcNow-buttonProbeStarted).TotalSeconds>=2) {
-                    buttonProbeBusy=true;buttonProbeStarted=DateTime.UtcNow;
+                if(!buttonProbeBusy&&nowMs-buttonProbeStartedMs>=2000) {
+                    buttonProbeBusy=true;buttonProbeStartedMs=nowMs;
                     var result=new ButtonBounds {Hwnd=snap.TaskbarHwnd,Bar=snap.TaskbarRect,Centered=snap.CenteredAlignment};
                     // A single background worker contains even a hung cross-process COM provider.
                     // UI never waits; native rectangles and the previous conservative guards remain available.
@@ -480,16 +483,16 @@ namespace AtkBatteryTray {
                                 finally {if(acc!=null&&Marshal.IsComObject(acc))Marshal.ReleaseComObject(acc);}
                                 return true;
                             },IntPtr.Zero);
-                            result.Utc=DateTime.UtcNow;
+                            result.CapturedMs=buttonProbeClock.ElapsedMilliseconds;
                             lock(buttonProbeGate)buttonBounds=result;
                         } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","buttons_probe:"+ex.GetType().Name);}
                         finally {lock(buttonProbeGate)buttonProbeBusy=false;}
                     });
                     worker.IsBackground=true;worker.SetApartmentState(System.Threading.ApartmentState.STA);
                     try {worker.Start();}catch(Exception ex){buttonProbeBusy=false;SafeDiagnostic.Transition("taskbar_overlay","buttons_worker:"+ex.GetType().Name);}
-                } else if(buttonProbeBusy&&(DateTime.UtcNow-buttonProbeStarted).TotalSeconds>2)SafeDiagnostic.Transition("taskbar_overlay","accessible_pending_using_fallback");
+                } else if(buttonProbeBusy&&nowMs-buttonProbeStartedMs>2000)SafeDiagnostic.Transition("taskbar_overlay","accessible_pending_using_fallback");
             }
-            if(cached!=null&&cached.Hwnd==snap.TaskbarHwnd&&cached.Bar==snap.TaskbarRect&&cached.Centered==snap.CenteredAlignment&&(DateTime.UtcNow-cached.Utc).TotalSeconds<5)
+            if(cached!=null&&cached.Hwnd==snap.TaskbarHwnd&&cached.Bar==snap.TaskbarRect&&cached.Centered==snap.CenteredAlignment&&buttonProbeClock.ElapsedMilliseconds-cached.CapturedMs<5000)
                 ApplyButtonBounds(snap,cached.Buttons,cached.Reserved);
         }
 
@@ -1140,6 +1143,7 @@ namespace AtkBatteryTray {
         }
 
         internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode, string customBgHex = null, string customTextHex = null) {
+            if (g == null || Single.IsNaN(size.Width) || Single.IsNaN(size.Height) || Single.IsInfinity(size.Width) || Single.IsInfinity(size.Height) || size.Width < 10f || size.Height < 4f) return;
             var pill = new RectangleF(0.5f, 0.5f, size.Width - 1f, size.Height - 1f);
             BackdropSample effectiveBackdrop = backdrop ?? BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 25, 29) : Color.FromArgb(246, 247, 249));
             SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(effectiveBackdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
@@ -1191,9 +1195,9 @@ namespace AtkBatteryTray {
                     float itemFont = !it.Fresh ? Math.Max(8.5f, fontSize - 0.8f) : (pct.Length >= 4 && !showIcons && charging ? Math.Max(8.0f, fontSize - 1.2f) : fontSize);
                     if (!showIcons && charging) {
                         MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
-                        CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, size.Width - 10f, 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, Math.Max(1f, size.Width - 10f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                     } else {
-                        CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, size.Width - 2f, 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, Math.Max(1f, size.Width - 2f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                     }
 
                     float barY = showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f);
@@ -1204,7 +1208,7 @@ namespace AtkBatteryTray {
                         if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge, 1.25f);
                     }
 
-                    if (i < items.Count - 1) {
+                    if (i < items.Count - 1 && size.Width > 14f) {
                         float sepY = y + itemH + gap / 2f;
                         using (var pen = new Pen(flatPal.Divider, 1f)) {
                             g.DrawLine(pen, 7f, sepY, size.Width - 7f, sepY);
@@ -1256,7 +1260,7 @@ namespace AtkBatteryTray {
                     if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge, 1.25f);
                 }
 
-                if (i < items.Count - 1) {
+                if (i < items.Count - 1 && size.Height > 12f) {
                     float sepX = x + itemW + hGap / 2f;
                     using (var pen = new Pen(flatPal.Divider, 1f)) {
                         g.DrawLine(pen, sepX, 6f, sepX, size.Height - 6f);
@@ -1519,10 +1523,10 @@ namespace AtkBatteryTray {
             Cursor = NativeCursors.Hand;
 
             BuildContextMenu();
-            watchTimer.Tick += delegate { EvaluateAndRender(); };
+            watchTimer.Tick += delegate { if (!IsDisposed && !Disposing) EvaluateAndRender(); };
             startupVerifyTimer.Tick += delegate {
-                startupVerifyTimer.Stop();
                 if (IsDisposed || Disposing) return;
+                startupVerifyTimer.Stop();
                 if (!dragging) {
                     Style.InvalidateTheme();
                     BackdropColorSampler.InvalidateTaskbarCache();
@@ -1536,6 +1540,7 @@ namespace AtkBatteryTray {
                 }
             };
             flyoutSettleTimer.Tick += delegate {
+                if (IsDisposed || Disposing) return;
                 flyoutSettleTimer.Stop();
                 TryImmediateLiftAboveTaskbar(true);
                 flyoutSettleStep++;
@@ -1546,8 +1551,9 @@ namespace AtkBatteryTray {
                 }
             };
             fullscreenSettleTimer.Tick += delegate {
+                if (IsDisposed || Disposing) return;
                 fullscreenSettleTimer.Stop();
-                if (IsDisposed || Disposing || dragging) return;
+                if (dragging) return;
                 fullscreenExitConfirmed = true;
                 EvaluateAndRender();
             };
@@ -1795,11 +1801,33 @@ namespace AtkBatteryTray {
             }
         }
 
+        static void ClearAndDisposeMenuItems(ToolStripItemCollection items) {
+            if (items == null || items.Count == 0) return;
+            var snapshot = new ToolStripItem[items.Count];
+            items.CopyTo(snapshot, 0);
+            items.Clear();
+            for (int i = 0; i < snapshot.Length; i++) {
+                var item = snapshot[i];
+                if (item == null) continue;
+                var dropDown = item as ToolStripDropDownItem;
+                if (dropDown != null && dropDown.HasDropDown) {
+                    ClearAndDisposeMenuItems(dropDown.DropDownItems);
+                }
+                item.Dispose();
+            }
+        }
+
+        static TaskbarOverlaySettings EnsureOverlaySettings(AudioBindings pref) {
+            if (pref == null) return new TaskbarOverlaySettings();
+            if (pref.TaskbarOverlay == null) pref.TaskbarOverlay = new TaskbarOverlaySettings();
+            return pref.TaskbarOverlay;
+        }
+
         void BuildContextMenu() {
             ThemedContextMenu.Apply(contextMenu);
             contextMenu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e) {
-                contextMenu.Items.Clear();
-                var pref = DeviceSettings.Current;
+                ClearAndDisposeMenuItems(contextMenu.Items);
+                var pref = DeviceSettings.Current ?? new AudioBindings();
                 var openPanel = new ToolStripMenuItem("打开设备电量面板");
                 openPanel.Click += delegate { if (owner != null) owner.ShowDetailsFromOverlay(); };
                 var openCc = new ToolStripMenuItem("打开控制中心 → 显示位置");
@@ -1810,17 +1838,19 @@ namespace AtkBatteryTray {
                 nudgeLeft.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
-                    string monKey = ActiveMonitorKey(p.TaskbarOverlay);
-                    bool useLeft = !isVerticalLayout && p.TaskbarOverlay.EffectiveDockSide(monKey) == "left";
-                    if (!p.TaskbarOverlay.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
-                        var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(monKey);
+                    if (p == null) return;
+                    var cfg = EnsureOverlaySettings(p);
+                    string monKey = ActiveMonitorKey(cfg);
+                    bool useLeft = !isVerticalLayout && cfg.EffectiveDockSide(monKey) == "left";
+                    if (!cfg.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
+                        var ov = cfg.GetOrCreateMonitorOverride(monKey);
                         ov.OffsetX = useLeft
                             ? Math.Max(0, Math.Min(TaskbarOverlayEvaluator.MaxOffsetX, ov.OffsetX + 40))
                             : Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, ov.OffsetX - 40));
                     } else {
-                        p.TaskbarOverlay.OffsetX = useLeft
-                            ? Math.Max(0, Math.Min(TaskbarOverlayEvaluator.MaxOffsetX, p.TaskbarOverlay.OffsetX + 40))
-                            : Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, p.TaskbarOverlay.OffsetX - 40));
+                        cfg.OffsetX = useLeft
+                            ? Math.Max(0, Math.Min(TaskbarOverlayEvaluator.MaxOffsetX, cfg.OffsetX + 40))
+                            : Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, cfg.OffsetX - 40));
                     }
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "nudge_err:" + ex.GetType().Name); }
                 };
@@ -1828,12 +1858,14 @@ namespace AtkBatteryTray {
                 resetOffset.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
-                    string monKey = ActiveMonitorKey(p.TaskbarOverlay);
-                    if (!p.TaskbarOverlay.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
-                        var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(monKey);
+                    if (p == null) return;
+                    var cfg = EnsureOverlaySettings(p);
+                    string monKey = ActiveMonitorKey(cfg);
+                    if (!cfg.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
+                        var ov = cfg.GetOrCreateMonitorOverride(monKey);
                         ov.OffsetX = 0;
                     } else {
-                        p.TaskbarOverlay.OffsetX = 0;
+                        cfg.OffsetX = 0;
                     }
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "reset_offset_err:" + ex.GetType().Name); }
                 };
@@ -1841,15 +1873,17 @@ namespace AtkBatteryTray {
                 toggleDockLeft.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
-                    string monKey = ActiveMonitorKey(p.TaskbarOverlay);
+                    if (p == null) return;
+                    var cfg = EnsureOverlaySettings(p);
+                    string monKey = ActiveMonitorKey(cfg);
                     string nextSide = leftDockChecked ? "right" : "left";
-                    if (!p.TaskbarOverlay.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
-                        var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(monKey);
+                    if (!cfg.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
+                        var ov = cfg.GetOrCreateMonitorOverride(monKey);
                         ov.DockSide = nextSide;
                         ov.OffsetX = 0;
                     } else {
-                        p.TaskbarOverlay.DockSide = nextSide;
-                        p.TaskbarOverlay.OffsetX = 0;
+                        cfg.DockSide = nextSide;
+                        cfg.OffsetX = 0;
                     }
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_dock_side_err:" + ex.GetType().Name); }
                 };
@@ -1858,13 +1892,15 @@ namespace AtkBatteryTray {
                 toggleStacked.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
+                    if (p == null) return;
+                    var cfg = EnsureOverlaySettings(p);
                     string nextMode = stackedChecked ? "standard" : "stacked";
-                    string monKey = ActiveMonitorKey(p.TaskbarOverlay);
-                    if (!p.TaskbarOverlay.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
-                        var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(monKey);
+                    string monKey = ActiveMonitorKey(cfg);
+                    if (!cfg.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
+                        var ov = cfg.GetOrCreateMonitorOverride(monKey);
                         ov.LayoutMode = nextMode;
                     } else {
-                        p.TaskbarOverlay.LayoutMode = nextMode;
+                        cfg.LayoutMode = nextMode;
                     }
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_stacked_err:" + ex.GetType().Name); }
                 };
@@ -1872,7 +1908,9 @@ namespace AtkBatteryTray {
                 toggleIcons.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
-                    p.TaskbarOverlay.ShowIcons = !p.TaskbarOverlay.ShowIcons;
+                    if (p == null) return;
+                    var cfg = EnsureOverlaySettings(p);
+                    cfg.ShowIcons = !cfg.ShowIcons;
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
                     catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_icons_err:" + ex.GetType().Name); }
                 };
@@ -1880,13 +1918,16 @@ namespace AtkBatteryTray {
                 toggleHideOffline.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
-                    p.TaskbarOverlay.HideOfflineDevices = !p.TaskbarOverlay.HideOfflineDevices;
+                    if (p == null) return;
+                    var cfg = EnsureOverlaySettings(p);
+                    cfg.HideOfflineDevices = !cfg.HideOfflineDevices;
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { SafeDiagnostic.Transition("taskbar_overlay", "save_hide_offline_failed"); }
                 };
                 var toggleTray = new ToolStripMenuItem("显示托盘图标") { Checked = !pref.HideTrayIcon };
                 toggleTray.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
+                    if (p == null) return;
                     p.HideTrayIcon = !p.HideTrayIcon;
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
                     catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_tray_err:" + ex.GetType().Name); }
@@ -1895,7 +1936,8 @@ namespace AtkBatteryTray {
                 disableItem.Click += delegate {
                     if (owner == null) return;
                     var p = DeviceSettings.Current;
-                    p.TaskbarOverlay.Enabled = false;
+                    if (p == null) return;
+                    EnsureOverlaySettings(p).Enabled = false;
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
                     catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "disable_err:" + ex.GetType().Name); }
                 };
@@ -1916,8 +1958,10 @@ namespace AtkBatteryTray {
                     primaryItem.Click += delegate {
                         if (owner == null) return;
                         var p = DeviceSettings.Current;
-                        p.TaskbarOverlay.MonitorDeviceName = null;
-                        p.TaskbarOverlay.OffsetX = 0;
+                        if (p == null) return;
+                        var cfg = EnsureOverlaySettings(p);
+                        cfg.MonitorDeviceName = null;
+                        cfg.OffsetX = 0;
                         try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "switch_monitor_primary_failed:" + ex.GetType().Name); }
                     };
                     monMenu.DropDownItems.Add(primaryItem);
@@ -1932,8 +1976,10 @@ namespace AtkBatteryTray {
                         secItem.Click += delegate {
                             if (owner == null) return;
                             var p = DeviceSettings.Current;
-                            p.TaskbarOverlay.MonitorDeviceName = devName;
-                            p.TaskbarOverlay.OffsetX = 0;
+                            if (p == null) return;
+                            var cfg = EnsureOverlaySettings(p);
+                            cfg.MonitorDeviceName = devName;
+                            cfg.OffsetX = 0;
                             try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "switch_monitor_secondary_failed:" + ex.GetType().Name); }
                         };
                         monMenu.DropDownItems.Add(secItem);
@@ -2027,6 +2073,7 @@ namespace AtkBatteryTray {
         }
 
         void HandleMouseUp(object sender, MouseEventArgs e) {
+            if (IsDisposed || Disposing) return;
             if (e.Button == MouseButtons.Left) {
                 bool wasDown = pointerDown;
                 bool wasDragging = dragging;
@@ -2040,21 +2087,24 @@ namespace AtkBatteryTray {
                         : Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, currentAxis - dragAnchorMaxAxis));
                     if (owner != null) {
                         var p = DeviceSettings.Current;
-                        string monKey = ActiveMonitorKey(p.TaskbarOverlay);
-                        if (!p.TaskbarOverlay.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
-                            var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(monKey);
-                            ov.OffsetX = newOffset;
-                        } else {
-                            p.TaskbarOverlay.OffsetX = newOffset;
+                        if (p != null) {
+                            var cfg = EnsureOverlaySettings(p);
+                            string monKey = ActiveMonitorKey(cfg);
+                            if (!cfg.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
+                                var ov = cfg.GetOrCreateMonitorOverride(monKey);
+                                ov.OffsetX = newOffset;
+                            } else {
+                                cfg.OffsetX = newOffset;
+                            }
+                            try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "drag_save_err:" + ex.GetType().Name); }
                         }
-                        try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "drag_save_err:" + ex.GetType().Name); }
                     }
                     RefreshNow(true);
                     return;
                 }
                 if (wasDown && owner != null) owner.ShowDetailsFromOverlay();
             } else if (e.Button == MouseButtons.Right) {
-                contextMenu.Show(Cursor.Position);
+                if (contextMenu != null && !contextMenu.IsDisposed) contextMenu.Show(Cursor.Position);
             }
         }
 
@@ -2514,19 +2564,22 @@ namespace AtkBatteryTray {
             if (disposing) {
                 UninstallForegroundHook();
                 watchTimer.Stop();
-                watchTimer.Dispose();
                 startupVerifyTimer.Stop();
-                startupVerifyTimer.Dispose();
                 flyoutSettleTimer.Stop();
-                flyoutSettleTimer.Dispose();
                 fullscreenSettleTimer.Stop();
-                fullscreenSettleTimer.Dispose();
                 animTimer.Stop();
+            }
+            base.Dispose(disposing);
+            if (disposing) {
+                watchTimer.Dispose();
+                startupVerifyTimer.Dispose();
+                flyoutSettleTimer.Dispose();
+                fullscreenSettleTimer.Dispose();
                 animTimer.Dispose();
+                ClearAndDisposeMenuItems(contextMenu.Items);
                 contextMenu.Dispose();
                 surface.Dispose();
             }
-            base.Dispose(disposing);
         }
     }
 
