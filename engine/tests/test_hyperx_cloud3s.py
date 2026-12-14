@@ -201,6 +201,74 @@ class Cloud3STest(unittest.TestCase):
         self.assertEqual(self.poll(dongle, entries), [])
         self.assertEqual(dongle.opened, [])
 
+    def test_short_write_rejected_nonblocking_failure_closed_and_read_loop_bounded(self):
+        # 1. Short/zero/bool/None write counts are rejected (not treated as accepted)
+        class _ShortWriteDev:
+            def __init__(self, ret):
+                self._ret = ret
+
+            def write(self, _data):
+                return self._ret
+
+        for bad_ret in (None, -1, 0, False, 10):
+            self.assertFalse(self.provider._write(_ShortWriteDev(bad_ret), H.CMD_BATTERY))
+        self.assertTrue(self.provider._write(_ShortWriteDev(H.PACKET_LEN - 1), H.CMD_BATTERY))
+
+        # 2. set_nonblocking failure closes the opened handle and skips it
+        closed = []
+
+        class _BadNbDev:
+            def open_path(self, path):
+                self.path = path
+
+            def set_nonblocking(self, _on):
+                return -1
+
+            def close(self):
+                closed.append(self.path)
+
+        H.hid.device = _BadNbDev
+        handles = self.provider._open([{"product_id": 0x02CC, "usage_page": None, "usage": None, "path": b"nb-fail"}])
+        self.assertEqual(handles, [])
+        self.assertEqual(closed, [b"nb-fail"])
+        self.assertTrue(any("None:None" in line for line in self.provider.diagnostics()))
+
+        # 3. Continuous noise frames cannot spin _ask() past MAX_READ_ROUNDS even if clock never advances
+        reads = [0]
+
+        class _NoisyDev:
+            def open_path(self, _path):
+                pass
+
+            def set_nonblocking(self, _on):
+                return 0
+
+            def write(self, data):
+                return len(data)
+
+            def read(self, _n):
+                reads[0] += 1
+                return [0x0F, 0x01] + [0] * 62
+
+            def close(self):
+                pass
+
+        H.hid.device = _NoisyDev
+        H.hidlist = types.SimpleNamespace(
+            enumerate=lambda vid=0: [
+                "not-a-dict",
+                {"product_id": [0x02CC], "path": b"bad-pid"},
+                {"product_id": 0x02CC, "path": b"bad\x00path"},
+                {"product_id": 0x02CC, "usage_page": None, "usage": None, "path": b"noisy"},
+            ]
+        )
+        self.assertEqual(self.provider.poll(), [])
+        self.assertEqual(reads[0], H.MAX_READ_ROUNDS)
+
+        # 4. None inventory & clock rollback exit cleanly
+        H.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: None)
+        self.assertEqual(self.provider.poll(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
