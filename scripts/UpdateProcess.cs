@@ -50,26 +50,42 @@ namespace AtkBattery {
                 return matches==1&&!String.IsNullOrWhiteSpace(location)&&Path.IsPathRooted(location)&&Path.GetFullPath(location).TrimEnd('\\').Equals(installRoot.TrimEnd('\\'),StringComparison.OrdinalIgnoreCase);
             }catch(Exception){return false;}
         }
+        internal Func<ProcessStartInfo,Process> ProcessStarter;
         public bool IsStable(CancellationToken token){
             token.ThrowIfCancellationRequested();
             if(String.IsNullOrEmpty(root))return false;
-            string script=Path.Combine(root,@"scripts\Apply-Update.ps1");if(!File.Exists(script))return false;
-            try{UpdatePaths.NoLinks(script);}catch(Exception ex){SafeDiagnostic.Transition("update_process","stable_link_reject:"+ex.GetType().Name);return false;}
+            string scriptsDir=Path.Combine(root,"scripts");
+            string script=Path.Combine(scriptsDir,"Apply-Update.ps1");
+            try{
+                UpdatePaths.NoLinks(scriptsDir);
+                foreach(string name in HelperScriptNames){
+                    string helperPath=Path.Combine(scriptsDir,name);
+                    if(!File.Exists(helperPath))return false;
+                    UpdatePaths.NoLinks(helperPath);
+                }
+                VerifyInstalledHelperScripts(root);
+            }catch(Exception ex){SafeDiagnostic.Transition("update_process","stable_integrity_reject:"+ex.GetType().Name);return false;}
             // Negative prefilter only: ordinary portable copies never start even a probe process.
             // A matching location still requires the installer's complete receipt/marker decision.
             if(!HasMatchingStableReceipt(executable,dataDirectory))return false;
             var info=HelperStartInfo(script,new[]{"-Probe","-ExecutablePath",executable,"-DataDirectory",dataDirectory});info.RedirectStandardOutput=true;
-            using(var process=Process.Start(info)){
-                if(process==null)return false;
-                var read=process.StandardOutput.ReadToEndAsync();var clock=Stopwatch.StartNew();
-                while(!process.WaitForExit(100)){
-                    if(token.IsCancellationRequested||clock.Elapsed.TotalSeconds>30){
-                        try{process.Kill();process.WaitForExit(1000);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("update_process","timeout_kill:"+ex.GetType().Name);}catch(System.ComponentModel.Win32Exception ex){SafeDiagnostic.Transition("update_process","timeout_kill:"+ex.GetType().Name);}
-                        token.ThrowIfCancellationRequested();return false;
+            try{
+                using(var process=ProcessStarter!=null?ProcessStarter(info):Process.Start(info)){
+                    if(process==null)return false;
+                    var read=process.StandardOutput.ReadToEndAsync();var clock=Stopwatch.StartNew();
+                    while(!process.WaitForExit(100)){
+                        if(token.IsCancellationRequested||clock.Elapsed.TotalSeconds>30){
+                            try{process.Kill();process.WaitForExit(1000);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("update_process","timeout_kill:"+ex.GetType().Name);}catch(System.ComponentModel.Win32Exception ex){SafeDiagnostic.Transition("update_process","timeout_kill:"+ex.GetType().Name);}
+                            token.ThrowIfCancellationRequested();return false;
+                        }
                     }
+                    return read.Wait(1000)&&process.ExitCode==0&&read.Result=="stable";
                 }
-                return read.Wait(1000)&&process.ExitCode==0&&read.Result=="stable";
-            }
+            }catch(OperationCanceledException){throw;}
+            catch(System.ComponentModel.Win32Exception ex){SafeDiagnostic.Transition("update_process","stable_probe_failed:"+ex.GetType().Name);return false;}
+            catch(IOException ex){SafeDiagnostic.Transition("update_process","stable_probe_failed:"+ex.GetType().Name);return false;}
+            catch(InvalidOperationException ex){SafeDiagnostic.Transition("update_process","stable_probe_failed:"+ex.GetType().Name);return false;}
+            catch(AggregateException ex){SafeDiagnostic.Transition("update_process","stable_probe_failed:"+ex.GetType().Name);return false;}
         }
         static readonly string[] HelperScriptNames={"Apply-Update.ps1","Update.Common.ps1","Install.Common.ps1","Manifest.Common.ps1"};
         internal bool CanInstallPortable {
@@ -140,6 +156,27 @@ namespace AtkBattery {
             }else{
                 Directory.CreateDirectory(directory,security);
             }
+            UpdatePaths.NoLinks(directory);
+        }
+        internal static string StageHelperDirectory(string installRoot,string workDirectory){
+            if(String.IsNullOrEmpty(installRoot))throw new InvalidDataException("Install root directory is unavailable.");
+            if(String.IsNullOrWhiteSpace(workDirectory))throw new InvalidDataException("Update work directory is unavailable.");
+            UpdatePaths.NoLinks(workDirectory);
+            string scriptsDir=Path.Combine(installRoot,"scripts");
+            UpdatePaths.NoLinks(scriptsDir);
+            string helper=Path.Combine(workDirectory,"helper-"+Guid.NewGuid().ToString("N"));
+            CreateProtectedDirectory(helper);
+            // The currently installed helper survives the replacement. Copy into a fresh
+            // user-only ACL helper directory first, then verify hashes of the exact
+            // copied scripts before launching PowerShell (eliminating copy->verify TOCTOU
+            // and preventing retry collisions in an existing work directory).
+            foreach(string name in HelperScriptNames){
+                string source=Path.Combine(scriptsDir,name);
+                UpdatePaths.NoLinks(source);
+                File.Copy(source,Path.Combine(helper,name),false);
+            }
+            VerifyInstalledHelperScripts(installRoot,helper);
+            return helper;
         }
         public void Start(PreparedUpdate update){
             if(update==null)throw new ArgumentNullException("update");
@@ -147,16 +184,7 @@ namespace AtkBattery {
             if(update.PortableInstall&&String.IsNullOrWhiteSpace(update.InstallDirectory))throw new InvalidDataException("Portable update installation requires an explicit target directory.");
             string target=String.IsNullOrWhiteSpace(update.InstallDirectory)?root:UpdateInstallPaths.ValidateTargetOrThrow(update.InstallDirectory,root,dataDirectory,true);
             if(update.PortableInstall&&UpdateInstallPaths.IsSameDirectory(target,root))throw new InvalidDataException("Portable copies cannot be updated in place.");
-            UpdatePaths.NoLinks(update.WorkDirectory);
-            string helper=Path.Combine(update.WorkDirectory,"helper");
-            CreateProtectedDirectory(helper);
-            // The currently installed helper survives the replacement. Copy into the
-            // user-only ACL helper directory first, then verify hashes of the exact
-            // copied scripts before launching PowerShell (eliminating copy->verify TOCTOU).
-            foreach(string name in HelperScriptNames){
-                string source=Path.Combine(root,"scripts",name);UpdatePaths.NoLinks(source);File.Copy(source,Path.Combine(helper,name),false);
-            }
-            VerifyInstalledHelperScripts(root,helper);
+            string helper=StageHelperDirectory(root,update.WorkDirectory);
             using(var parent=Process.GetCurrentProcess()){
                 var args=new List<string>{"-ExecutablePath",executable,"-DataDirectory",dataDirectory,"-Version",update.Version,"-WorkDirectory",update.WorkDirectory,"-ParentId",parent.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),"-ParentStartUtc",parent.StartTime.ToUniversalTime().ToString("o")};
                 if(update.PortableInstall){
