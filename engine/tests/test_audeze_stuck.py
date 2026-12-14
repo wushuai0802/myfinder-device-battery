@@ -121,7 +121,7 @@ class ZeroAtPowerOnTests(unittest.TestCase):
         for p in (mock.patch.object(audeze.hid, "device", lambda: self.dongle),
                   mock.patch.object(audeze.hidlist, "enumerate", lambda vid: self.infos),
                   mock.patch.object(audeze.time, "sleep", lambda s: None),
-                  mock.patch.object(audeze.time, "time", lambda: self.now)):
+                  mock.patch.object(audeze.time, "monotonic", lambda: self.now)):
             p.start()
             self.addCleanup(p.stop)
         self.p = audeze.AudezeProvider()
@@ -166,6 +166,39 @@ class ZeroAtPowerOnTests(unittest.TestCase):
             res = self.p.poll()
         self.assertEqual(opened, [])
         self.assertEqual([(s.level, s.online) for s in res], [(None, True)])
+
+    def test_short_or_failed_write_aborts_without_full_sequence_fallback_and_malformed_guarded(self):
+        for mode in ("short", "error"):
+            with self.subTest(mode=mode):
+                writes = []
+
+                class FailWriteDongle:
+                    def open_path(self, path):
+                        pass
+
+                    def write(self, data):
+                        writes.append(list(data))
+                        if mode == "error":
+                            raise OSError("write failed")
+                        return 0
+
+                    def get_input_report(self, report_id, size):
+                        raise AssertionError("must not read after short/failed write")
+
+                    def close(self):
+                        pass
+
+                self.infos = [
+                    None,
+                    "bad",
+                    {"product_id": None, "path": PATH},
+                    {"product_id": 0x4B18, "usage_page": 0xFF13, "usage": None, "path": None},
+                ] + ifaces()
+                prov = audeze.AudezeProvider()
+                with mock.patch.object(audeze.hid, "device", lambda: FailWriteDongle()):
+                    self.assertEqual(prov.poll(), [])
+                self.assertEqual(len(writes), 1)
+                self.assertTrue(any("no retry" in line for line in prov.diagnostics()))
 
 
 if __name__ == "__main__":

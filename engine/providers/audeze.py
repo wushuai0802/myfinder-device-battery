@@ -294,11 +294,15 @@ class AudezeProvider(Provider):
         frames: List[bytes] = []
         unanswered = 0
         for req in requests:
+            pkt = packet(req)
             try:
-                dev.write(packet(req))
+                written = dev.write(pkt)
             except (OSError, ValueError) as e:
-                self._diag.append(f"    write {req[7]:02x}:{req[8]:02x}: {e}")
-                break
+                self._diag.append(f"    write {req[7]:02x}:{req[8]:02x}: {e}; no retry")
+                return frames, False
+            if type(written) is not int or written != len(pkt):
+                self._diag.append(f"    write {req[7]:02x}:{req[8]:02x}: short/failed ({written}); no retry")
+                return frames, False
             time.sleep(PACKET_DELAY)
             frame = self._read_frame(dev)
             if frame:
@@ -369,7 +373,7 @@ class AudezeProvider(Provider):
             try:
                 dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("    HID handle close failed")
 
     # ---- high level ------------------------------------------------------
     def poll(self) -> List[DeviceStatus]:
@@ -387,16 +391,23 @@ class AudezeProvider(Provider):
         # something a battery reader should do. An unknown id is named in the diagnostics
         # so a reporter can ask for it.
         groups: Dict[Tuple[int, str], List[dict]] = {}
-        for d in infos:
-            pid = d["product_id"]
+        for d in (infos or ()):
+            if not isinstance(d, dict):
+                continue
+            pid = d.get("product_id")
+            if type(pid) is not int:
+                continue
             if pid not in KNOWN:
-                name = (d.get("product_string") or "").strip()
+                raw_name = d.get("product_string")
+                name = raw_name.strip() if isinstance(raw_name, str) else ""
                 line = (f"[Audeze] pid={pid:04x} '{name}' is not a known Maxwell, "
                         f"not writing the sequence to it")
                 if line not in self._diag:
                     self._diag.append(line)
                 continue
-            groups.setdefault((pid, d.get("serial_number") or ""), []).append(d)
+            raw_serial = d.get("serial_number")
+            serial = raw_serial if isinstance(raw_serial, str) else ""
+            groups.setdefault((pid, serial), []).append(d)
 
         # One icon per headset. The dongle and the cable are the same Maxwell:
         # plugged in for charging the headset keeps its wireless link and both
@@ -411,7 +422,9 @@ class AudezeProvider(Provider):
         out: List[DeviceStatus] = []
         stuck: Optional[DeviceStatus] = None
         for (pid, serial), ifaces in order:
-            name = KNOWN.get(pid) or (ifaces[0].get("product_string") or f"Audeze {pid:04x}").strip()
+            raw_prod = ifaces[0].get("product_string")
+            prod_str = raw_prod.strip() if isinstance(raw_prod, str) else ""
+            name = KNOWN.get(pid) or prod_str or f"Audeze {pid:04x}"
             diag_from = len(self._diag)
             self._diag.append(f"[Audeze] {name} pid={pid:04x}, interfaces: {len(ifaces)}")
             # The vendor collection (usage page 0xFF13) is the only one that
@@ -449,10 +462,16 @@ class AudezeProvider(Provider):
                                   "(switched off), skipping the read")
             else:
                 for d in cands:
+                    path = d.get("path")
+                    if not isinstance(path, (bytes, str)) or not path:
+                        continue
                     if len(cands) > 1:
-                        self._diag.append(f"  iface={d.get('interface_number')} "
-                                          f"usage={d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
-                    level, _ = self._read_battery(d["path"], (pid, serial))
+                        up = d.get("usage_page")
+                        us = d.get("usage")
+                        self._diag.append(
+                            f"  iface={d.get('interface_number')} "
+                            f"usage={up if type(up) is int else 0:04x}:{us if type(us) is int else 0:04x}")
+                    level, _ = self._read_battery(path, (pid, serial))
                     if level is not None:
                         break
                     echoed = echoed or self._last_echo_only
@@ -482,9 +501,9 @@ class AudezeProvider(Provider):
                 continue
             # whichever endpoint answered, this headset is alive again
             self._down_logged.discard(serial)
-            now = time.time()
+            now = time.monotonic()
             since = self._up_since.setdefault(serial, now)
-            if level == 0 and now - since < ZERO_GRACE:
+            if 0.0 <= now - since < ZERO_GRACE and level == 0:
                 self._diag.append(f"    0% within {now - since:.0f} s of the headset coming on: "
                                   f"not measured yet, re-checking in a few seconds")
                 self.pending = True
