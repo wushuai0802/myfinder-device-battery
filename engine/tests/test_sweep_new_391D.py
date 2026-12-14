@@ -385,6 +385,55 @@ class SweepNew391DTests(unittest.TestCase):
         rows = [(src.literal(k), src.name(v)) for k, v in src.table("PIDS")]
         self.assertEqual(rows, [(0x0010, "VGN Siren V2")])
 
+    def test_malformed_inventory_strict_int_nonfinite_clock_and_close_value_error(self):
+        col02 = _siren_inventory()[1]
+        # Unhashable product_id, bool usage (True == 1), float VID/PID, non-dict entries must not crash or match
+        self.assertFalse(VS.matches_collection(None))
+        self.assertFalse(VS.matches_collection("bad"))
+        self.assertFalse(VS.matches_collection(dict(col02, product_id=["unhashable"])))
+        self.assertFalse(VS.matches_collection(dict(col02, usage=True)))
+        self.assertFalse(VS.matches_collection(dict(col02, vendor_id=float(0x391D))))
+        self.assertFalse(VS.matches_collection(dict(col02, product_id=float(0x0010))))
+
+        # None enumerate return safely returns [] without opening HID
+        prov_none = VS.VgnSirenV2Provider()
+        with patch.object(VS.hidlist, "enumerate", return_value=None), \
+                patch.object(VS.hid_guard, "open_device") as mock_open:
+            self.assertEqual(prov_none.poll(), [])
+        mock_open.assert_not_called()
+
+        # Non-finite monotonic clock + ValueError on close() must still return valid reading without OverflowError
+        inv = [None, "junk", dict(col02, product_id=["bad"])] + _siren_inventory()
+        fake = _FakeSirenHid(post_write_frames=[_siren_reply(0x07)])
+
+        def _bad_close():
+            fake.closed += 1
+            raise ValueError("already closed")
+
+        fake.close = _bad_close
+        prov = VS.VgnSirenV2Provider()
+        with patch.object(VS.hidlist, "enumerate", return_value=inv), \
+                patch.object(VS, "time", SimpleNamespace(monotonic=lambda: float("nan"))), \
+                patch.object(
+                    hid_guard,
+                    "open_device",
+                    side_effect=lambda name, allowed_paths=None: hid_guard.GuardedHidDevice(
+                        fake,
+                        hid_guard.WritePolicy(
+                            provider=name,
+                            read_only=False,
+                            allow_write=True,
+                            allow_feature=False,
+                            allowed_paths=hid_guard._resolve_allowed_paths(allowed_paths)[0],
+                        ),
+                    ),
+                ):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 80)
+        self.assertEqual(fake.closed, 1)
+        self.assertTrue(any("close failed" in d for d in prov.diagnostics()))
+
 
 if __name__ == "__main__":
     unittest.main()
