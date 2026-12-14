@@ -24,6 +24,7 @@ namespace AtkBatteryTray {
         readonly Timer deferredRefreshTimer = new Timer { Interval = 120 };
         readonly bool ownsWindowIcon;
         readonly Icon windowIcon;
+        bool windowIconDisposed;
         InlineDpiEditPopup activeInlineDpiPopup;
 
         internal Func<string> ChooseAdaptationExportPath { get; set; }
@@ -45,6 +46,7 @@ namespace AtkBatteryTray {
         Font titleFont, headingFont, bodyFont, subFont, boldFont, subBoldFont;
         Color secondary;
         float uiScale = 1f;
+        float currentFontScale;
 
         internal float CurrentDpiScale { get { return uiScale; } }
         int S(int px) { return ControlCenterTokens.Px(px, uiScale); }
@@ -89,7 +91,7 @@ namespace AtkBatteryTray {
             noticeTimer.Tick += delegate { noticeTimer.Stop(); if (!IsDisposed) noticeBar.Visible = false; };
             skinStateTimer.Tick += delegate {
                 skinStateTimer.Stop();
-                if (!IsDisposed && (currentPage == ControlCenterPage.DesktopPlugins || currentPage == ControlCenterPage.Settings)) RebuildCurrentPage();
+                if (!IsDisposed && !Disposing && !closing && (currentPage == ControlCenterPage.DesktopPlugins || currentPage == ControlCenterPage.Settings)) RebuildCurrentPage();
             };
             deferredRefreshTimer.Tick += delegate {
                 if (IsDisposed || Disposing || closing || !deferredDataRefresh) {
@@ -118,20 +120,29 @@ namespace AtkBatteryTray {
             ApplyChromeColors();
             RebuildCurrentPage();
             LayoutGlobalSearch();
-            Resize += delegate { LayoutGlobalSearch(); };
+            Resize += delegate {
+                if (IsDisposed || Disposing || closing) return;
+                LayoutGlobalSearch();
+            };
             Deactivate += delegate {
+                if (IsDisposed || Disposing || closing) return;
                 if (capturingHotkeySlot != null) StopHotkeyCapture(true);
                 if (globalSearchExpanded) CollapseGlobalSearch();
             };
+        }
+
+        internal static float NormalizeDpiScale(float scale) {
+            if (Single.IsNaN(scale) || Single.IsInfinity(scale) || scale < 1f) return 1f;
+            return scale > 5f ? 5f : scale;
         }
 
         float ResolveInitialDpiScale() {
             var saved = DeviceSettings.Current.ControlCenterBounds;
             if (DialogDpi.DeviceDpiReader == DialogDpi.DefaultDeviceDpi && saved != null && saved.HasPosition && saved.Width >= 600 && saved.Height >= 420) {
                 int dpi = NativeDisplay.DpiAt(new Point(saved.X + saved.Width / 2, saved.Y + saved.Height / 2));
-                if (dpi >= 96) return dpi / 96f;
+                if (dpi >= 96) return NormalizeDpiScale(dpi / 96f);
             }
-            return Math.Max(1f, DialogDpi.Scale(this));
+            return NormalizeDpiScale(DialogDpi.Scale(this));
         }
 
         internal ControlCenterPage CurrentPage { get { return currentPage; } }
@@ -168,8 +179,11 @@ namespace AtkBatteryTray {
         BufferedPanel globalSearchBar;
         TextBox globalSearchInput;
         Panel globalSearchDropdown;
+        Panel globalSearchHeader;
+        BufferedPanel globalSearchScrollHost;
         FlowLayoutPanel globalSearchResults;
         Label globalSearchCatalogBadge;
+        Action layoutGlobalSearchHeader;
         GlobalSearchOutsideClickFilter globalSearchFilter;
         readonly SpringChannel searchExpandT = new SpringChannel(0f, SpringParams.Smooth);
         object searchMotionHandle;
@@ -280,7 +294,7 @@ namespace AtkBatteryTray {
                 using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
             };
 
-            var ddHeader = new Panel { Dock = DockStyle.Top, Height = S(30), BackColor = palette.Card, Margin = Padding.Empty };
+            globalSearchHeader = new Panel { Name = "GlobalSearchHeader", Dock = DockStyle.Top, Height = S(30), BackColor = palette.Card, Margin = Padding.Empty };
             int readerCount = CompatibilityCatalog.ReaderCount;
             int familyCount = CompatibilityCatalog.FamilyCount;
             globalSearchCatalogBadge = new Label {
@@ -306,24 +320,27 @@ namespace AtkBatteryTray {
                 CollapseGlobalSearch();
                 OpenDeviceSupportFeedback();
             };
-            ddHeader.Controls.Add(globalSearchCatalogBadge);
-            ddHeader.Controls.Add(reqBtn);
-            Action layoutDdHdr = delegate {
-                int cw = ddHeader.ClientSize.Width;
+            globalSearchHeader.Controls.Add(globalSearchCatalogBadge);
+            globalSearchHeader.Controls.Add(reqBtn);
+            layoutGlobalSearchHeader = delegate {
+                if (globalSearchHeader == null || globalSearchHeader.IsDisposed) return;
+                int cw = globalSearchHeader.ClientSize.Width;
                 if (cw <= 0) return;
+                globalSearchCatalogBadge.Location = new Point(S(4), S(6));
                 reqBtn.Location = new Point(Math.Max(S(140), cw - reqBtn.Width - S(4)), S(6));
                 globalSearchCatalogBadge.MaximumSize = new Size(Math.Max(S(120), reqBtn.Left - S(12)), S(20));
             };
-            ddHeader.Resize += delegate { layoutDdHdr(); };
-            layoutDdHdr();
+            globalSearchHeader.Resize += delegate { layoutGlobalSearchHeader(); };
+            layoutGlobalSearchHeader();
 
-            var resultsScrollHost = new BufferedPanel {
+            globalSearchScrollHost = new BufferedPanel {
+                Name = "GlobalSearchScrollHost",
                 Dock = DockStyle.Fill,
                 AutoScroll = true,
                 BackColor = palette.Card,
                 Padding = Sp(0, 4, 0, 0)
             };
-            DialogScrollbars.Track(resultsScrollHost, dialogTheme);
+            DialogScrollbars.Track(globalSearchScrollHost, dialogTheme);
 
             globalSearchResults = new FlowLayoutPanel {
                 Name = "CompatibilityResultsPanel",
@@ -336,10 +353,10 @@ namespace AtkBatteryTray {
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
-            resultsScrollHost.Controls.Add(globalSearchResults);
+            globalSearchScrollHost.Controls.Add(globalSearchResults);
 
-            globalSearchDropdown.Controls.Add(resultsScrollHost);
-            globalSearchDropdown.Controls.Add(ddHeader);
+            globalSearchDropdown.Controls.Add(globalSearchScrollHost);
+            globalSearchDropdown.Controls.Add(globalSearchHeader);
         }
 
         void EnsureSearchOutsideFilter(bool active) {
@@ -391,7 +408,7 @@ namespace AtkBatteryTray {
         }
 
         internal void CollapseGlobalSearch() {
-            if (globalSearchBar == null || globalSearchBar.IsDisposed) return;
+            if (IsDisposed || Disposing || closing || globalSearchBar == null || globalSearchBar.IsDisposed) return;
             bool wasExpanded = globalSearchExpanded;
             globalSearchExpanded = false;
             globalSearchClearHovered = false;
@@ -404,8 +421,13 @@ namespace AtkBatteryTray {
             if (!searchExpandT.Settled) EnsureSearchMotion();
             LayoutGlobalSearch();
             globalSearchBar.Invalidate();
-            if (wasExpanded && deferredDataRefresh && !ShouldDeferDataRefresh()) {
-                RefreshData();
+            if (wasExpanded && deferredDataRefresh) {
+                if (!ShouldDeferDataRefresh()) {
+                    deferredRefreshTimer.Stop();
+                    RefreshData();
+                } else {
+                    EnsureDeferredRefreshPoll();
+                }
             }
         }
 
@@ -417,25 +439,38 @@ namespace AtkBatteryTray {
                 globalSearchTopStrip.Invalidate();
             }
             globalSearchBar.BackColor = palette.WindowBackground;
-            globalSearchInput.Font = subFont;
+            AssignFont(globalSearchInput, subFont);
             globalSearchInput.BackColor = palette.Card;
             globalSearchInput.ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : palette.Foreground;
             globalSearchDropdown.BackColor = palette.Card;
+            globalSearchDropdown.Padding = Sp(10, 8, 10, 10);
+            if (globalSearchHeader != null && !globalSearchHeader.IsDisposed) {
+                globalSearchHeader.BackColor = palette.Card;
+                globalSearchHeader.Height = S(30);
+                globalSearchHeader.Invalidate();
+            }
+            if (globalSearchScrollHost != null && !globalSearchScrollHost.IsDisposed) {
+                globalSearchScrollHost.BackColor = palette.Card;
+                globalSearchScrollHost.Padding = Sp(0, 4, 0, 0);
+                globalSearchScrollHost.Invalidate();
+            }
             globalSearchResults.BackColor = palette.Card;
             if (globalSearchCatalogBadge != null) {
-                globalSearchCatalogBadge.Font = subFont;
+                AssignFont(globalSearchCatalogBadge, subFont);
                 globalSearchCatalogBadge.ForeColor = secondary;
                 globalSearchCatalogBadge.BackColor = palette.Card;
             }
             var reqControls = globalSearchDropdown.Controls.Find("RequestDeviceSupportButton", true);
             if (reqControls != null && reqControls.Length > 0 && reqControls[0] is LinkLabel) {
                 var lnk = (LinkLabel)reqControls[0];
-                lnk.Font = subFont;
+                AssignFont(lnk, subFont);
                 lnk.BackColor = palette.Card;
                 lnk.LinkColor = VisualDesign.HighContrast ? SystemColors.HotTrack : palette.Accent;
                 lnk.ActiveLinkColor = palette.Selected;
                 lnk.VisitedLinkColor = lnk.LinkColor;
             }
+            if (layoutGlobalSearchHeader != null) layoutGlobalSearchHeader();
+            LayoutGlobalSearch();
             if (globalSearchDropdown.Visible) {
                 RenderGlobalSearchResults(globalSearchInput.Text);
             } else if (globalSearchResults != null && !globalSearchResults.IsDisposed) {
@@ -627,7 +662,7 @@ namespace AtkBatteryTray {
                         for (int i = 0; i < compatMatches.Count; i++) {
                             var m = compatMatches[i];
                             string subLine = m.Kind + " · " + m.TransportSummary + " · " + m.VerificationText +
-                                (!String.IsNullOrEmpty(m.MatchSummary) ? " · " + (m.MatchSummary.Length > 42 ? m.MatchSummary.Substring(0, 42) + "…" : m.MatchSummary) : "");
+                                (!String.IsNullOrEmpty(m.MatchSummary) ? " · " + TruncateWithEllipsis(m.MatchSummary, 42) : "");
                             Action showCompat = delegate {
                                 CollapseGlobalSearch();
                                 ShowNotice("已支持硬件：" + m.Name + "（" + m.VerificationText + "）");
@@ -670,6 +705,14 @@ namespace AtkBatteryTray {
                 globalSearchResults.ResumeLayout(true);
             }
             LayoutGlobalSearch();
+        }
+
+        internal static string TruncateWithEllipsis(string text, int maxChars) {
+            if (String.IsNullOrEmpty(text) || maxChars <= 0) return "";
+            if (text.Length <= maxChars) return text;
+            int cut = maxChars;
+            if (cut > 0 && Char.IsHighSurrogate(text[cut - 1])) cut--;
+            return cut > 0 ? text.Substring(0, cut) + "…" : "…";
         }
 
         void AddGlobalSearchSectionHeading(string text) {
@@ -745,9 +788,20 @@ namespace AtkBatteryTray {
             secondary = ControlCenterTokens.SecondaryText(palette, dark);
         }
 
+        static void AssignFont(Control control, Font font) {
+            if (control == null || control.IsDisposed || font == null) return;
+            if (ReferenceEquals(control.Font, font)) return;
+            if (control.Font != null && control.Font.Equals(font)) control.Font = null;
+            control.Font = font;
+        }
+
         Font[] RebuildFonts() {
-            var oldFonts = new[] { titleFont, headingFont, bodyFont, subFont, boldFont, subBoldFont };
             float scale = uiScale * (VisualDesign.LargeFont ? 1.12f : 1f);
+            if (titleFont != null && Math.Abs(scale - currentFontScale) < 0.0001f) {
+                return null;
+            }
+            var oldFonts = new[] { titleFont, headingFont, bodyFont, subFont, boldFont, subBoldFont };
+            currentFontScale = scale;
             titleFont = new Font("Microsoft YaHei UI", 20f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
             headingFont = new Font("Microsoft YaHei UI", 16f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
             bodyFont = new Font("Microsoft YaHei UI", 13.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
@@ -773,8 +827,8 @@ namespace AtkBatteryTray {
             noticeBar.BackColor = palette.RaisedSurface;
             noticeLabel.BackColor = palette.RaisedSurface;
             noticeLabel.ForeColor = palette.Foreground;
-            noticeLabel.Font = subFont;
-            pickerMenu.Font = subFont;
+            AssignFont(noticeLabel, subFont);
+            AssignFont(pickerMenu, subFont);
             rail.ApplyTheme(palette, dark);
             SyncSupporterRail();
             ApplyGlobalSearchTheme();
@@ -786,10 +840,15 @@ namespace AtkBatteryTray {
         }
 
         internal static Size ResolveMinimumSize(Rectangle workArea, float dpiScale) {
-            float s = Math.Max(1f, dpiScale);
+            float s = NormalizeDpiScale(dpiScale);
             int maxW = Math.Min(Math.Max(ControlCenterTokens.Px(480, s), workArea.Width - ControlCenterTokens.Px(24, s)), Math.Max(320, workArea.Width - 24));
             int maxH = Math.Min(Math.Max(ControlCenterTokens.Px(360, s), workArea.Height - ControlCenterTokens.Px(24, s)), Math.Max(240, workArea.Height - 24));
             return new Size(Math.Min(ControlCenterTokens.Px(860, s), maxW), Math.Min(ControlCenterTokens.Px(580, s), maxH));
+        }
+
+        internal static Rectangle ResolveDpiChangedSuggestedBounds(Rectangle suggested, Rectangle targetWorkArea, float dpiScale, out Size minSize) {
+            minSize = ResolveMinimumSize(targetWorkArea, dpiScale);
+            return ClampToWorkArea(suggested, targetWorkArea, minSize);
         }
 
         internal static Rectangle ClampToWorkArea(Rectangle requested, Rectangle workArea, Size minSize) {
@@ -804,11 +863,13 @@ namespace AtkBatteryTray {
             loadingBounds = true;
             try {
                 var saved = DeviceSettings.Current.ControlCenterBounds;
-                Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+                var initialScreen = Screen.FromPoint(Cursor.Position) ?? Screen.PrimaryScreen;
+                Rectangle area = initialScreen != null ? initialScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
                 Rectangle target;
                 if (saved != null && saved.HasPosition && saved.Width >= 600 && saved.Height >= 420) {
                     var savedRect = new Rectangle(saved.X, saved.Y, saved.Width, saved.Height);
-                    area = Screen.FromRectangle(savedRect).WorkingArea;
+                    var savedScreen = Screen.FromRectangle(savedRect) ?? initialScreen;
+                    if (savedScreen != null) area = savedScreen.WorkingArea;
                     MinimumSize = ResolveMinimumSize(area, uiScale);
                     target = ClampToWorkArea(savedRect, area, MinimumSize);
                 } else {
@@ -836,28 +897,53 @@ namespace AtkBatteryTray {
             owner.SavePreferencesIfLoaded(pref);
         }
 
+        // A DPI change that lands while the page is rebuilding must not dispose live fonts,
+        // but it must not be lost either: keep the latest request and apply it afterwards.
+        float? pendingDpiScale;
+        bool pendingDpiRescaleBounds;
+
+        void FlushPendingDpiScale() {
+            if (rebuilding || !pendingDpiScale.HasValue) return;
+            float scale = pendingDpiScale.Value;
+            bool rescale = pendingDpiRescaleBounds;
+            pendingDpiScale = null;
+            ApplyDpiScale(scale, rescale);
+        }
+
         internal void ApplyDpiScale(float nextScale, bool rescaleBounds) {
-            if (Single.IsNaN(nextScale) || Single.IsInfinity(nextScale) || nextScale < 1f) nextScale = 1f;
+            if (IsDisposed || Disposing || closing) return;
+            nextScale = NormalizeDpiScale(nextScale);
+            if (rebuilding) {
+                pendingDpiScale = nextScale;
+                pendingDpiRescaleBounds = rescaleBounds;
+                return;
+            }
+            pendingDpiScale = null;
             if (Math.Abs(nextScale - uiScale) < 0.01f) return;
             StopHotkeyCapture(false);
             float ratio = nextScale / uiScale;
             uiScale = nextScale;
             Font[] oldFonts = RebuildFonts();
             try {
-                if (rail != null) rail.ApplyDpi(uiScale);
-                if (noticeBar != null) {
+                if (rail != null && !rail.IsDisposed) rail.ApplyDpi(uiScale);
+                if (noticeBar != null && !noticeBar.IsDisposed) {
                     noticeBar.Height = S(32);
                     noticeBar.Padding = Sp(28, 5, 28, 5);
                 }
-                if (pageHost != null) {
+                if (pageHost != null && !pageHost.IsDisposed) {
                     pageHost.Padding = Sp(30, 14, 30, 24);
                 }
                 if (IsHandleCreated) {
-                    var area = Screen.FromHandle(Handle).WorkingArea;
-                    MinimumSize = ResolveMinimumSize(area, uiScale);
-                    if (rescaleBounds && WindowState == FormWindowState.Normal) {
-                        var scaled = new Rectangle(Left, Top, (int)Math.Round(Width * ratio), (int)Math.Round(Height * ratio));
-                        Bounds = ClampToWorkArea(scaled, area, MinimumSize);
+                    var curScreen = Screen.FromHandle(Handle) ?? Screen.PrimaryScreen;
+                    if (curScreen != null) {
+                        var area = curScreen.WorkingArea;
+                        MinimumSize = ResolveMinimumSize(area, uiScale);
+                        if (rescaleBounds && WindowState == FormWindowState.Normal) {
+                            var scaled = new Rectangle(Left, Top, (int)Math.Round(Width * ratio), (int)Math.Round(Height * ratio));
+                            Bounds = ClampToWorkArea(scaled, area, MinimumSize);
+                        }
+                    } else {
+                        MinimumSize = Sz(860, 580);
                     }
                 } else {
                     MinimumSize = Sz(860, 580);
@@ -874,7 +960,7 @@ namespace AtkBatteryTray {
         protected override void OnHandleCreated(EventArgs e) {
             base.OnHandleCreated(e);
             ThemedTitleBar.Apply(Handle, dialogTheme, palette.WindowBackground);
-            float actual = Math.Max(1f, DialogDpi.Scale(this));
+            float actual = NormalizeDpiScale(DialogDpi.Scale(this));
             if (Math.Abs(actual - uiScale) >= 0.01f) {
                 ApplyDpiScale(actual, true);
             }
@@ -885,23 +971,38 @@ namespace AtkBatteryTray {
 
         protected override void WndProc(ref Message m) {
             base.WndProc(ref m);
-            if (m.Msg == 0x02E0 && IsHandleCreated) {
+            if (m.Msg == 0x02E0 && IsHandleCreated && !IsDisposed && !Disposing && !closing) {
                 int msgDpi = (int)(m.WParam.ToInt64() & 0xFFFF);
                 float nextScale = (DialogDpi.DeviceDpiReader == DialogDpi.DefaultDeviceDpi && msgDpi >= 96)
-                    ? (msgDpi / 96f)
-                    : Math.Max(1f, DialogDpi.Scale(this));
+                    ? NormalizeDpiScale(msgDpi / 96f)
+                    : NormalizeDpiScale(DialogDpi.Scale(this));
                 bool hasSuggested = m.LParam != IntPtr.Zero && WindowState == FormWindowState.Normal;
                 ApplyDpiScale(nextScale, !hasSuggested);
-                var area = Screen.FromHandle(Handle).WorkingArea;
-                MinimumSize = ResolveMinimumSize(area, uiScale);
+                bool appliedSuggested = false;
                 if (hasSuggested) {
                     var sr = (NativeSuggestedRect)Marshal.PtrToStructure(m.LParam, typeof(NativeSuggestedRect));
                     int sw = sr.Right - sr.Left, sh = sr.Bottom - sr.Top;
                     if (sw > 0 && sh > 0) {
-                        Bounds = ClampToWorkArea(new Rectangle(sr.Left, sr.Top, sw, sh), area, MinimumSize);
+                        var req = new Rectangle(sr.Left, sr.Top, sw, sh);
+                        var targetScreen = Screen.FromRectangle(req) ?? Screen.FromHandle(Handle) ?? Screen.PrimaryScreen;
+                        if (targetScreen != null) {
+                            Size nextMin;
+                            Rectangle nextBounds = ResolveDpiChangedSuggestedBounds(req, targetScreen.WorkingArea, nextScale, out nextMin);
+                            MinimumSize = nextMin;
+                            Bounds = nextBounds;
+                            appliedSuggested = true;
+                        }
                     }
-                } else if (WindowState == FormWindowState.Normal && (Width > area.Width || Height > area.Height || Width < MinimumSize.Width || Height < MinimumSize.Height)) {
-                    Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
+                }
+                if (!appliedSuggested) {
+                    var curScreen = Screen.FromHandle(Handle) ?? Screen.PrimaryScreen;
+                    if (curScreen != null) {
+                        var area = curScreen.WorkingArea;
+                        MinimumSize = ResolveMinimumSize(area, nextScale);
+                        if (WindowState == FormWindowState.Normal && (Width > area.Width || Height > area.Height || Width < MinimumSize.Width || Height < MinimumSize.Height)) {
+                            Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
+                        }
+                    }
                 }
             }
             if (m.Msg == 0x001F && inSizeMove) { // WM_CANCELMODE
@@ -916,13 +1017,16 @@ namespace AtkBatteryTray {
             }
             if (m.Msg == 0x0232) {
                 inSizeMove = false;
-                if (IsHandleCreated) {
-                    float actual = Math.Max(1f, DialogDpi.Scale(this));
+                if (IsHandleCreated && !IsDisposed && !Disposing && !closing) {
+                    float actual = NormalizeDpiScale(DialogDpi.Scale(this));
                     if (Math.Abs(actual - uiScale) >= 0.01f) ApplyDpiScale(actual, true);
-                    var area = Screen.FromHandle(Handle).WorkingArea;
-                    MinimumSize = ResolveMinimumSize(area, uiScale);
-                    if (WindowState == FormWindowState.Normal && (Width > area.Width || Height > area.Height)) {
-                        Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
+                    var curScreen = Screen.FromHandle(Handle) ?? Screen.PrimaryScreen;
+                    if (curScreen != null) {
+                        var area = curScreen.WorkingArea;
+                        MinimumSize = ResolveMinimumSize(area, uiScale);
+                        if (WindowState == FormWindowState.Normal && (Width > area.Width || Height > area.Height)) {
+                            Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
+                        }
                     }
                 }
                 PersistBounds();
@@ -939,6 +1043,7 @@ namespace AtkBatteryTray {
             closing = true;
             inSizeMove = false;
             noticeTimer.Stop();
+            skinStateTimer.Stop();
             deferredRefreshTimer.Stop();
             base.OnFormClosing(e);
         }
@@ -994,6 +1099,13 @@ namespace AtkBatteryTray {
             return inSizeMove || ActiveControl is TextBox || capturingHotkeySlot != null || IsPointerButtonHeld();
         }
 
+        void EnsureDeferredRefreshPoll() {
+            if (IsDisposed || Disposing || closing) return;
+            // Only poll for pointer/size-move release; TextBox and hotkey capture flush on their own exit events.
+            bool needsReleasePoll = (IsPointerButtonHeld() || inSizeMove) && !(ActiveControl is TextBox) && capturingHotkeySlot == null;
+            if (needsReleasePoll && !deferredRefreshTimer.Enabled) deferredRefreshTimer.Start();
+        }
+
         internal bool HasDeferredDataRefresh { get { return deferredDataRefresh; } }
 
         internal void RefreshData() {
@@ -1007,9 +1119,7 @@ namespace AtkBatteryTray {
             if (rebuilding) return;
             if (ShouldDeferDataRefresh()) {
                 deferredDataRefresh = true;
-                // Only poll for pointer/size-move release; TextBox and hotkey capture flush on their own exit events.
-                bool needsReleasePoll = (IsPointerButtonHeld() || inSizeMove) && !(ActiveControl is TextBox) && capturingHotkeySlot == null;
-                if (needsReleasePoll && !deferredRefreshTimer.Enabled) deferredRefreshTimer.Start();
+                EnsureDeferredRefreshPoll();
                 return;
             }
             string sig = ComputeDataSignature();
@@ -1044,6 +1154,7 @@ namespace AtkBatteryTray {
 
         string ComputeDataSignature() {
             var pref = DeviceSettings.Current;
+            if (pref == null) return "";
             var sb = new System.Text.StringBuilder();
             sb.Append(currentPage).Append('|').Append(selectedDeviceKey ?? "").Append('|').Append(selectedPlacementCard).Append('|');
             sb.Append(pref.Theme).Append('|').Append(pref.ThemeStyle).Append('|').Append(pref.PanelLayout).Append('|').Append(pref.FontSize).Append('|');
@@ -1233,8 +1344,8 @@ namespace AtkBatteryTray {
                     IsNativeMouse = card.NativeMouse,
                     IsNativeHeadset = card.NativeHeadset,
                     IsAudioOnly = card.AudioOnly,
-                    Hidden = pref.HiddenDeviceIds.Contains(card.Id),
-                    PinnedTray = pref.TrayDeviceId == card.Id,
+                    Hidden = pref != null && pref.HiddenDeviceIds != null && pref.HiddenDeviceIds.Contains(card.Id),
+                    PinnedTray = pref != null && pref.TrayDeviceId == card.Id,
                     CanRename = !card.AudioOnly && (card.NativeMouse || card.NativeHeadset || card.Device != null),
                     CanHide = true,
                     CanPinTray = !card.AudioOnly,
@@ -1262,7 +1373,7 @@ namespace AtkBatteryTray {
                             : offlineText;
                     }
                     item.VerificationText = "本项目已实机验证（A 级）";
-                    if (pref.DpiControlEnabled && owner.Dpi != null && owner.Dpi.Stages != null && owner.Dpi.Stages.Count > 0) {
+                    if (pref != null && pref.DpiControlEnabled && owner.Dpi != null && owner.Dpi.Stages != null && owner.Dpi.Stages.Count > 0) {
                         var arr = new int[owner.Dpi.Stages.Count];
                         for (int i = 0; i < owner.Dpi.Stages.Count; i++) arr[i] = owner.Dpi.Stages[i].XDpi;
                         item.DpiStages = arr;
@@ -1301,7 +1412,7 @@ namespace AtkBatteryTray {
                     }
                     item.CanStopFamily = dev.CanDisable;
                     item.Buds = dev.Buds;
-                    if (pref.DpiControlEnabled && dev.Dpi != null && dev.Dpi.Supported && dev.Dpi.Stages != null && dev.Dpi.Stages.Length > 0) {
+                    if (pref != null && pref.DpiControlEnabled && dev.Dpi != null && dev.Dpi.Supported && dev.Dpi.Stages != null && dev.Dpi.Stages.Length > 0) {
                         int[] effectiveStages = WirelessLayout.EffectiveDpiStages(dev, pref);
                         item.DpiStages = effectiveStages.Length > 0 ? effectiveStages : dev.Dpi.Stages;
                         item.HardwareDpiStages = dev.Dpi.Stages;
@@ -1337,7 +1448,7 @@ namespace AtkBatteryTray {
                         ? VendorStepAsideHelper.MatchUnadapted(u, stepAsideEntries, CompatibilityCatalog.FindEntryIdsForVidPid)
                         : null;
                     string hideKey = BuildNoBatteryHideKey(u);
-                    bool isHiddenNoBat = pref.IsNoBatteryDeviceHidden(hideKey);
+                    bool isHiddenNoBat = pref != null && pref.IsNoBatteryDeviceHidden(hideKey);
                     list.Add(new ControlCenterDeviceItem {
                         Key = String.Format("unadapted:{0:X4}:{1:X4}:{2}", u.VendorId, u.ProductId, i),
                         Name = clean,
@@ -1384,11 +1495,14 @@ namespace AtkBatteryTray {
             SupporterBadgeInfo badge;
             if (!SupporterBadgeVerifier.TryVerify(rawToken, out badge, out error)) return false;
             string cleanToken = SupporterBadgeVerifier.NormalizeTokenInput(rawToken);
-            UpdatePreference(delegate(AudioBindings p) {
+            if (!UpdatePreference(delegate(AudioBindings p) {
                 p.SupporterToken = cleanToken;
                 p.SupporterBadgeStyle = badge.BadgeStyle;
                 p.HideSupporterBadge = false;
-            });
+            })) {
+                error = "设置未保存，请稍后重试。";
+                return false;
+            }
             SyncSupporterRail();
             ShowNotice("已激活支持者小勋章：" + badge.Glyph + " " + badge.Nickname + "（同步解锁典藏桌面皮肤）");
             return true;
@@ -1398,11 +1512,12 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             using (var dlg = new SupporterTokenDialog(dark, pref != null ? pref.SupporterToken : null)) {
                 if (dlg.ShowDialog(this) == DialogResult.OK && dlg.VerifiedBadge != null) {
-                    UpdatePreference(delegate(AudioBindings p) {
+                    if (closing || IsDisposed) return;
+                    if (!UpdatePreference(delegate(AudioBindings p) {
                         p.SupporterToken = dlg.NormalizedToken;
                         p.SupporterBadgeStyle = dlg.VerifiedBadge.BadgeStyle;
                         p.HideSupporterBadge = false;
-                    });
+                    })) return;
                     SyncSupporterRail();
                     ShowNotice("已激活支持者小勋章：" + dlg.VerifiedBadge.Glyph + " " + dlg.VerifiedBadge.Nickname + "（同步解锁典藏桌面皮肤）");
                 }
@@ -1465,6 +1580,7 @@ namespace AtkBatteryTray {
                     RedrawWindow(pageHost.Handle, IntPtr.Zero, IntPtr.Zero, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
                 }
             }
+            FlushPendingDpiScale();
         }
 
         Panel CreateSpacer(int height, Color? backColor = null) {
@@ -1520,13 +1636,14 @@ namespace AtkBatteryTray {
         }
 
         internal static List<ControlCenterDeviceItem> SortDevicesByUrgency(List<ControlCenterDeviceItem> items) {
+            if (items == null) return new List<ControlCenterDeviceItem>();
             var indexed = new List<KeyValuePair<int, ControlCenterDeviceItem>>(items.Count);
             for (int i = 0; i < items.Count; i++) indexed.Add(new KeyValuePair<int, ControlCenterDeviceItem>(i, items[i]));
             indexed.Sort(delegate(KeyValuePair<int, ControlCenterDeviceItem> a, KeyValuePair<int, ControlCenterDeviceItem> b) {
                 int ra = UrgencyRank(a.Value), rb = UrgencyRank(b.Value);
                 if (ra != rb) return ra.CompareTo(rb);
-                int pa = a.Value.Battery != null && a.Value.Battery.Percent.HasValue ? a.Value.Battery.Percent.Value : 101;
-                int pb = b.Value.Battery != null && b.Value.Battery.Percent.HasValue ? b.Value.Battery.Percent.Value : 101;
+                int pa = a.Value != null && a.Value.Battery != null && a.Value.Battery.Percent.HasValue ? a.Value.Battery.Percent.Value : 101;
+                int pb = b.Value != null && b.Value.Battery != null && b.Value.Battery.Percent.HasValue ? b.Value.Battery.Percent.Value : 101;
                 if (pa != pb) return pa.CompareTo(pb);
                 return a.Key.CompareTo(b.Key);
             });
@@ -1766,12 +1883,17 @@ namespace AtkBatteryTray {
             } catch (Exception ex) {
                 ShowNotice("设置未保存：" + ex.Message);
                 RebuildCurrentPage();
+            } finally {
+                FlushPendingDpiScale();
             }
         }
 
 
         protected override void Dispose(bool disposing) {
             if (disposing) {
+                closing = true;
+                globalSearchExpanded = false;
+                inSizeMove = false;
                 CloseInlineDpiPopup();
                 EnsureSearchOutsideFilter(false);
                 if (searchMotionHandle != null) { SharedMotionDriver.Unsubscribe(searchMotionHandle); searchMotionHandle = null; }
@@ -1786,15 +1908,20 @@ namespace AtkBatteryTray {
                 deferredRefreshTimer.Dispose();
                 installTip.Dispose();
                 if (supportAssets != null) { supportAssets.Dispose(); supportAssets = null; }
-                if (titleFont != null) titleFont.Dispose();
-                if (headingFont != null) headingFont.Dispose();
-                if (bodyFont != null) bodyFont.Dispose();
-                if (subFont != null) subFont.Dispose();
-                if (boldFont != null) boldFont.Dispose();
-                if (subBoldFont != null) subBoldFont.Dispose();
-                if (ownsWindowIcon && windowIcon != null) windowIcon.Dispose();
             }
-            base.Dispose(disposing);
+            try {
+                base.Dispose(disposing);
+            } finally {
+                if (disposing) {
+                    if (titleFont != null) { titleFont.Dispose(); titleFont = null; }
+                    if (headingFont != null) { headingFont.Dispose(); headingFont = null; }
+                    if (bodyFont != null) { bodyFont.Dispose(); bodyFont = null; }
+                    if (subFont != null) { subFont.Dispose(); subFont = null; }
+                    if (boldFont != null) { boldFont.Dispose(); boldFont = null; }
+                    if (subBoldFont != null) { subBoldFont.Dispose(); subBoldFont = null; }
+                    if (ownsWindowIcon && !windowIconDisposed && windowIcon != null) { windowIconDisposed = true; windowIcon.Dispose(); }
+                }
+            }
         }
     }
 }

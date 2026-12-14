@@ -433,9 +433,132 @@ static class ThemeTests {
             }
         }
     }
+    static string BuildTestSupporterToken(System.Security.Cryptography.RSACryptoServiceProvider rsa,string nickname,string badge,string tier){
+        string json="{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\""+nickname+"\",\"badge\":\""+badge+"\",\"tier\":\""+tier+"\",\"issued\":\"2026-12-10\",\"key_id\":\"primary\"}";
+        byte[] payload=System.Text.Encoding.UTF8.GetBytes(json);
+        byte[] sig=rsa.SignData(payload,System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+        return SupporterBadgeVerifier.TokenPrefix+Convert.ToBase64String(payload).TrimEnd('=').Replace('+','-').Replace('/','_')+"."+Convert.ToBase64String(sig).TrimEnd('=').Replace('+','-').Replace('/','_');
+    }
+    static void ControlCenterFormHardening(){
+        // 1. DPI normalization and ResolveMinimumSize non-finite guards
+        Check(ControlCenterForm.NormalizeDpiScale(float.NaN)==1f,"NormalizeDpiScale maps NaN to 1");
+        Check(ControlCenterForm.NormalizeDpiScale(float.PositiveInfinity)==1f,"NormalizeDpiScale maps +Infinity to 1");
+        Check(ControlCenterForm.NormalizeDpiScale(float.NegativeInfinity)==1f,"NormalizeDpiScale maps -Infinity to 1");
+        Check(ControlCenterForm.NormalizeDpiScale(0.5f)==1f,"NormalizeDpiScale clamps sub-1 to 1");
+        Check(ControlCenterForm.NormalizeDpiScale(1.5f)==1.5f,"NormalizeDpiScale keeps valid 1.5");
+        Check(ControlCenterForm.NormalizeDpiScale(10f)==5f,"NormalizeDpiScale caps extreme scale");
+        var nanMin=ControlCenterForm.ResolveMinimumSize(new Rectangle(0,0,1920,1040),float.NaN);
+        var infMin=ControlCenterForm.ResolveMinimumSize(new Rectangle(0,0,1920,1040),float.PositiveInfinity);
+        Check(nanMin.Width==860&&nanMin.Height==580&&infMin.Width==860&&infMin.Height==580,"ResolveMinimumSize sanitizes NaN and Infinity scales");
+
+        // 2. WM_DPICHANGED destination-monitor clamping helper
+        var secondMonitor=new Rectangle(1920,0,2560,1400);
+        var suggestedOnSecond=new Rectangle(2050,80,1500,980);
+        Size nextMin;
+        var resolved=ControlCenterForm.ResolveDpiChangedSuggestedBounds(suggestedOnSecond,secondMonitor,1.5f,out nextMin);
+        Check(resolved.X==2050&&resolved.Y==80&&secondMonitor.Contains(resolved)&&nextMin.Width==1290&&nextMin.Height==870,"ResolveDpiChangedSuggestedBounds clamps against destination monitor instead of old monitor");
+
+        // 3. UTF-16 surrogate-safe truncation
+        Check(ControlCenterForm.TruncateWithEllipsis(null,42)==""&&ControlCenterForm.TruncateWithEllipsis("abc",0)=="","TruncateWithEllipsis handles null and non-positive limits");
+        Check(ControlCenterForm.TruncateWithEllipsis("short",42)=="short","TruncateWithEllipsis keeps short strings untouched");
+        string withEmoji=new string('a',41)+"\uD83D\uDD0Btail";
+        string trunc=ControlCenterForm.TruncateWithEllipsis(withEmoji,42);
+        Check(trunc==new string('a',41)+"…"&&!Char.IsHighSurrogate(trunc[trunc.Length-2]),"TruncateWithEllipsis never splits a trailing UTF-16 surrogate pair");
+
+        // 4. SortDevicesByUrgency null list and null entries
+        Check(ControlCenterForm.SortDevicesByUrgency(null).Count==0,"SortDevicesByUrgency handles null list");
+        var urgent=new ControlCenterDeviceItem {Key="low",Battery=new BatteryView {Fresh=true,Percent=15,Charging=false}};
+        var charging=new ControlCenterDeviceItem {Key="chg",Battery=new BatteryView {Fresh=true,Percent=80,Charging=true}};
+        var sorted=ControlCenterForm.SortDevicesByUrgency(new List<ControlCenterDeviceItem>{null,charging,null,urgent});
+        Check(sorted.Count==4&&sorted[0]==urgent&&sorted[1]==charging&&sorted[2]==null&&sorted[3]==null,"SortDevicesByUrgency handles multiple null elements without NRE");
+
+        // 5. Live ControlCenterForm regressions: theme sync, ApplyDpiScale re-entrancy/disposal, search collapse poll, supporter save failure, null HiddenDeviceIds
+        var origPub=SupporterBadgeVerifier.PublicKeyOverride;
+        bool failSaves=false;
+        try {
+            var pref=new AudioBindings {Theme="dark",ThemeStyle="ocean",PanelLayout="bar",ReducedMotion=true,RememberReadings=false};
+            DeviceSettings.UseTransientConfiguration(pref);
+            using(var owner=new TrayContext(false,delegate(bool b){return new MouseSnapshot {Battery=new BatteryReading {Percent=76,TimestampUtc=DateTime.UtcNow},Dpi=Dpi()};},delegate(int s){throw new Exception("No device writes");},null,Audio,false,null,null,null,delegate{return false;},null,null,null,null,
+                delegate(AudioBindings settings){if(failSaves)throw new IOException("disk full");DeviceSettings.UseTransientConfiguration(settings);})){
+                try {
+                    DateTime until=DateTime.UtcNow.AddSeconds(5);while((owner.IsRefreshing||owner.IsAudioBusy||owner.Audio==null)&&DateTime.UtcNow<until){Application.DoEvents();Thread.Sleep(2);}
+                    ((System.Windows.Forms.Timer)Field(owner,"refresh")).Stop();
+                    owner.Current=new BatteryReading {Percent=76,TimestampUtc=DateTime.UtcNow};owner.Dpi=Dpi();owner.Audio=Audio();owner.NativeMousePresent=true;
+                    using(var form=new ControlCenterForm(owner,ControlCenterPage.Devices,null,null)){
+                        form.Opacity=0;form.ShowInTaskbar=false;form.Show();Application.DoEvents();
+                        var hdrControls=form.Controls.Find("GlobalSearchHeader",true);
+                        var scrollControls=form.Controls.Find("GlobalSearchScrollHost",true);
+                        Check(hdrControls.Length==1&&scrollControls.Length==1,"global search exposes header and scroll host panels");
+                        var darkCard=ThemePalette.For("ocean",true).Card;
+                        var lightCard=ThemePalette.For("ocean",false).Card;
+                        Check(hdrControls[0].BackColor.ToArgb()==darkCard.ToArgb()&&scrollControls[0].BackColor.ToArgb()==darkCard.ToArgb(),"global search header and scroll host start with dark card color");
+
+                        var lightPref=DeviceSettings.Current.Clone();lightPref.Theme="light";DeviceSettings.UseTransientConfiguration(lightPref);
+                        form.RefreshTheme();Application.DoEvents();
+                        Check(hdrControls[0].BackColor.ToArgb()==lightCard.ToArgb()&&scrollControls[0].BackColor.ToArgb()==lightCard.ToArgb(),"RefreshTheme updates global search header and scroll host colors");
+
+                        // ApplyDpiScale re-entrancy guard must not dispose live fonts
+                        float beforeScale=form.CurrentDpiScale;
+                        var liveFont=(Font)Field(form,"bodyFont");
+                        Set(form,"rebuilding",true);
+                        try{form.ApplyDpiScale(beforeScale+0.5f,false);}finally{Set(form,"rebuilding",false);}
+                        Check(Math.Abs(form.CurrentDpiScale-beforeScale)<0.01f&&liveFont.Size>0f,"ApplyDpiScale during rebuilding returns early without disposing live fonts");
+                        Check(((float?)Field(form,"pendingDpiScale")).HasValue,"ApplyDpiScale during rebuilding keeps the latest DPI request pending");
+                        form.GetType().GetMethod("FlushPendingDpiScale",Private).Invoke(form,null);Application.DoEvents();
+                        Check(Math.Abs(form.CurrentDpiScale-(beforeScale+0.5f))<0.01f&&!((float?)Field(form,"pendingDpiScale")).HasValue,"pending DPI request is applied once rebuilding ends");
+                        form.ApplyDpiScale(beforeScale,false);Application.DoEvents();
+
+                        // ApplyDpiScale with expanded dropdown updates dropdown geometry cleanly
+                        form.ExpandGlobalSearch(false);Application.DoEvents();
+                        form.ApplyDpiScale(beforeScale+0.5f,false);Application.DoEvents();
+                        Check(Math.Abs(form.CurrentDpiScale-(beforeScale+0.5f))<0.01f,"ApplyDpiScale applies cleanly when not rebuilding");
+
+                        // CollapseGlobalSearch starts deferredRefreshTimer if pointer is held when deferred refresh is pending
+                        bool pointerHeld=true;
+                        form.PointerPressedReader=delegate{return pointerHeld;};
+                        Set(form,"deferredDataRefresh",true);
+                        var deferTimer=(System.Windows.Forms.Timer)Field(form,"deferredRefreshTimer");
+                        deferTimer.Stop();
+                        form.CollapseGlobalSearch();
+                        Check(form.HasDeferredDataRefresh&&deferTimer.Enabled,"CollapseGlobalSearch arms deferredRefreshTimer when pointer is held");
+                        pointerHeld=false;
+                        deferTimer.Stop();
+
+                        // BuildDeviceItems tolerates null HiddenDeviceIds
+                        var nullHidPref=DeviceSettings.Current.Clone();nullHidPref.HiddenDeviceIds=null;DeviceSettings.UseTransientConfiguration(nullHidPref);
+                        Check(form.BuildDeviceItems().Count>0,"BuildDeviceItems tolerates null HiddenDeviceIds");
+
+                        // ApplySupporterToken returns false and preserves save failure notice when persistence throws
+                        using(var rsa=new System.Security.Cryptography.RSACryptoServiceProvider(2048)){
+                            rsa.PersistKeyInCsp=false;
+                            SupporterBadgeVerifier.PublicKeyOverride=rsa.ToXmlString(false);
+                            string token=BuildTestSupporterToken(rsa,"测试支持者","star","supporter");
+                            failSaves=true;
+                            string err;
+                            bool applied=form.ApplySupporterToken(token,out err);
+                            var rail=(ControlCenterRail)Field(form,"rail");
+                            var noticeLbl=(Label)Field(form,"noticeLabel");
+                            Check(!applied&&!String.IsNullOrEmpty(err)&&rail.ActiveSupporterBadge==null&&noticeLbl.Text.Contains("disk full"),"ApplySupporterToken fails cleanly and keeps save error notice when persistence throws");
+                        }
+
+                        form.ExpandGlobalSearch(false);
+                        Application.DoEvents();
+                        form.Dispose();
+                        form.ApplyDpiScale(2f,false);
+                        form.Dispose();
+                        Check(form.IsDisposed,"Dispose with expanded global search, ApplyDpiScale and double Dispose after disposal complete cleanly");
+                    }
+                } finally {
+                    owner.ExitThread();
+                }
+            }
+        } finally {
+            SupporterBadgeVerifier.PublicKeyOverride=origPub;
+        }
+    }
     [STAThread] static int Main(string[] args){
         bool render=args.Length>0&&args[0]=="--render";output=Path.GetFullPath(args[render?1:0]);Directory.CreateDirectory(output);var previous=DeviceSettings.Current;
-        try{VisualDesign.HighContrastOverride=false;if(render){RenderThemes();return 0;}Run("ThemeStyle compatibility",Configuration);Run("exact palette and WCAG contrast",Palettes);Run("choice save and stay",Choices);Run("noninteractive preference groups and paging",Groups);Run("group-aligned preferences and bounded fallback",PreferencePages);Run("toggle knob rendering and contrast",ToggleKnobs);Run("mini swatches, selection and label spacing",ThemeSwatches);Run("icon/detail aligned rendering",IconDetailRows);Run("unchanged single-line, icon-free and special rows",UnchangedRowContent);Run("geometry and hit targets",Geometry);Run("fresh low battery rendering",LowBattery);Run("high contrast system roles and rendered frames",HighContrast);Run("flat surfaces, swatches, sync sizing and title feedback",Surfaces);Run("round volume knob states",VolumeKnobs);Run("ThemeStyle repaint cache",RepaintCache);Run("TrayGlyph percent clamping across render styles",TrayGlyphPercentClamping);Console.WriteLine(checks+" checks, "+failures+" failed groups; injected readers and TEMP settings only");return failures==0?0:1;}
+        try{VisualDesign.HighContrastOverride=false;if(render){RenderThemes();return 0;}Run("ThemeStyle compatibility",Configuration);Run("exact palette and WCAG contrast",Palettes);Run("choice save and stay",Choices);Run("noninteractive preference groups and paging",Groups);Run("group-aligned preferences and bounded fallback",PreferencePages);Run("toggle knob rendering and contrast",ToggleKnobs);Run("mini swatches, selection and label spacing",ThemeSwatches);Run("icon/detail aligned rendering",IconDetailRows);Run("unchanged single-line, icon-free and special rows",UnchangedRowContent);Run("geometry and hit targets",Geometry);Run("fresh low battery rendering",LowBattery);Run("high contrast system roles and rendered frames",HighContrast);Run("flat surfaces, swatches, sync sizing and title feedback",Surfaces);Run("round volume knob states",VolumeKnobs);Run("ThemeStyle repaint cache",RepaintCache);Run("TrayGlyph percent clamping across render styles",TrayGlyphPercentClamping);Run("ControlCenterForm DPI, search theme, supporter save and null guards",ControlCenterFormHardening);Console.WriteLine(checks+" checks, "+failures+" failed groups; injected readers and TEMP settings only");return failures==0?0:1;}
         finally{VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}
     }
 }
