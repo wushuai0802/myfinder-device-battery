@@ -1161,6 +1161,56 @@ static class UpdateTests {
         var dupProc=new UpdateProcess(Path.Combine(root,"portable-copy","outputs","AtkMouseBattery.exe"),dupData);
         string fallbackTarget=dupProc.DefaultPortableInstallTarget();
         Check(!UpdateInstallPaths.IsSameDirectory(fallbackTarget,dupTarget),"DefaultPortableInstallTarget ignores receipts with duplicate case-insensitive InstallDirectory keys");
+
+        // IsStable verifies all sibling helper scripts and installed package-manifest integrity before launching PowerShell
+        string probeRoot=Path.Combine(root,"probe-integrity");
+        string probeScripts=Path.Combine(probeRoot,"scripts");
+        string probeData=Path.Combine(root,"probe-integrity-data");
+        Directory.CreateDirectory(Path.Combine(probeRoot,"outputs"));
+        Directory.CreateDirectory(probeScripts);
+        Directory.CreateDirectory(probeData);
+        string probeExe=Path.Combine(probeRoot,"outputs","AtkMouseBattery.exe");
+        File.WriteAllText(probeExe,"fixture");
+        string probeMarker="{\"AppId\":\"myfinder-device-battery\",\"Schema\":1,\"InstallDirectory\":\""+probeRoot.Replace("\\","\\\\")+"\"}";
+        File.WriteAllText(Path.Combine(probeRoot,".myfinder-device-battery-install.json"),probeMarker);
+        File.WriteAllText(Path.Combine(probeData,"install.json"),probeMarker);
+        File.WriteAllText(Path.Combine(probeScripts,"Apply-Update.ps1"),"# stub");
+        int launchAttempts=0;
+        var probeProc=new UpdateProcess(probeExe,probeData);
+        probeProc.ProcessStarter=delegate{launchAttempts++;return null;};
+        Check(!probeProc.IsStable(CancellationToken.None)&&launchAttempts==0,"IsStable refuses missing sibling helper scripts without launching PowerShell");
+
+        string[] helperNames=new[]{"Apply-Update.ps1","Update.Common.ps1","Install.Common.ps1","Manifest.Common.ps1"};
+        var manifestEntries=new List<string>();
+        foreach(string name in helperNames){
+            string content="# fixture "+name;
+            string p=Path.Combine(probeScripts,name);
+            File.WriteAllText(p,content,new UTF8Encoding(false));
+            byte[] bytes=File.ReadAllBytes(p);
+            manifestEntries.Add("{\"path\":\"scripts/"+name+"\",\"length\":"+bytes.Length+",\"sha256\":\""+Hash(bytes)+"\"}");
+        }
+        string manifestPath=Path.Combine(probeRoot,"package-manifest.json");
+        File.WriteAllText(manifestPath,"{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"version\":\"1.4.4\",\"configSchema\":1,\"engineSchema\":2,\"files\":["+String.Join(",",manifestEntries.ToArray())+"]}",new UTF8Encoding(false));
+
+        // Tampering with Update.Common.ps1 must fail IsStable BEFORE launching PowerShell
+        string commonPath=Path.Combine(probeScripts,"Update.Common.ps1");
+        string origCommon=File.ReadAllText(commonPath,new UTF8Encoding(false));
+        File.WriteAllText(commonPath,"# tampered",new UTF8Encoding(false));
+        Check(!probeProc.IsStable(CancellationToken.None)&&launchAttempts==0,"IsStable rejects tampered helper script against package-manifest.json without launching PowerShell");
+        File.WriteAllText(commonPath,origCommon,new UTF8Encoding(false));
+
+        // Process.Start failures (Win32Exception / IOException) return false cleanly instead of throwing
+        probeProc.ProcessStarter=delegate{launchAttempts++;throw new System.ComponentModel.Win32Exception(2,"powershell missing");};
+        Check(!probeProc.IsStable(CancellationToken.None)&&launchAttempts==1,"IsStable catches Win32Exception from Process.Start and returns false");
+        probeProc.ProcessStarter=delegate{launchAttempts++;throw new IOException("io failure");};
+        Check(!probeProc.IsStable(CancellationToken.None)&&launchAttempts==2,"IsStable catches IOException from Process.Start and returns false");
+
+        // StageHelperDirectory creates distinct protected staging directories so retries in the same WorkDirectory never throw IOException
+        string stageWork=Path.Combine(root,"stage-retry-work");
+        Directory.CreateDirectory(stageWork);
+        string helper1=UpdateProcess.StageHelperDirectory(probeRoot,stageWork);
+        string helper2=UpdateProcess.StageHelperDirectory(probeRoot,stageWork);
+        Check(!String.Equals(helper1,helper2,StringComparison.OrdinalIgnoreCase)&&File.Exists(Path.Combine(helper1,"Apply-Update.ps1"))&&File.Exists(Path.Combine(helper2,"Apply-Update.ps1")),"StageHelperDirectory uses fresh unique protected folders so update retries never collide");
     }
     static void SponsorDirectUpdateAndConfettiEgg(string root){
         int before=passed;
