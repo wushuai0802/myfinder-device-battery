@@ -280,11 +280,11 @@ namespace AtkBatteryTray {
 
         static bool IsUnsafeFilePath(string path) {
             if (String.IsNullOrWhiteSpace(path)) return true;
+            for (int i = 0; i < path.Length; i++) {
+                if (Char.IsControl(path[i])) return true;
+            }
             string trimmed = path.Trim();
             if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return true;
-            for (int i = 0; i < trimmed.Length; i++) {
-                if (Char.IsControl(trimmed[i])) return true;
-            }
             return false;
         }
 
@@ -325,7 +325,7 @@ namespace AtkBatteryTray {
         public bool LoadFromFile(string path, DateTime utcNow) {
             if (IsUnsafeFilePath(path)) return false;
             try {
-                string fullPath = Path.GetFullPath(path.Trim());
+                string fullPath = Path.GetFullPath(path);
                 if (IsUnsafeFilePath(fullPath) || !IsLocalNonNetworkDrive(fullPath)) return false;
                 if (ReadingCache.HasReparsePointInPath(fullPath)) return false;
                 if (!File.Exists(fullPath)) return false;

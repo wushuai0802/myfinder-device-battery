@@ -1070,7 +1070,8 @@ static class BatteryHistoryTests {
         // 2. UNC, control-char, and ancestor-junction paths fail closed in LoadFromFile.
         var guardStore = new BatteryHistoryStore();
         Check(!guardStore.LoadFromFile(@"\\192.0.2.1\share\history.json", now), "LoadFromFile rejects UNC path");
-        Check(!guardStore.LoadFromFile(fullPath + "\0", now), "LoadFromFile rejects control characters");
+        Check(!guardStore.LoadFromFile(fullPath + "\0", now), "LoadFromFile rejects NUL control characters");
+        Check(!guardStore.LoadFromFile(fullPath + "\n", now), "LoadFromFile rejects trailing newline control characters");
 
         using (var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + juncDir + "\" \"" + realDir + "\"") {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
