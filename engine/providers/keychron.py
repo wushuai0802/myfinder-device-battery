@@ -155,20 +155,27 @@ class KeychronProvider(Provider):
             for attempt in range(ATTEMPTS):
                 if attempt:
                     time.sleep(RETRY_DELAY)
+                req = make_request()
                 try:
                     if use_output:
-                        written = dev.write(make_request())
-                        if type(written) is int and written < 0:
-                            self._diag.append(f"  attempt {attempt + 1} write returned {written}")
-                            continue
+                        written = dev.write(req)
                     else:
-                        dev.send_feature_report(make_request())
+                        written = dev.send_feature_report(req)
                 except (OSError, IOError, ValueError) as e:
                     self._diag.append(f"  attempt {attempt + 1} send: {e}")
-                    continue
+                    self._public_diag.append("send failed on vendor collection")
+                    return None
+                if type(written) is not int or written < len(req) - 1:
+                    self._diag.append(f"  attempt {attempt + 1} short/failed send ({written})")
+                    self._public_diag.append("short or failed write on vendor collection")
+                    return None
                 reads = MAX_READS_PER_ATTEMPT if use_output else 1
                 for _ in range(reads):
-                    r = dev.read(REPORT_SIZE, READ_TIMEOUT_MS)
+                    try:
+                        r = dev.read(REPORT_SIZE, READ_TIMEOUT_MS)
+                    except (OSError, IOError, ValueError) as e:
+                        self._diag.append(f"  attempt {attempt + 1} read: {e}")
+                        return None
                     if not r:
                         self._diag.append(f"  attempt {attempt + 1}: no reply")
                         break
@@ -181,21 +188,30 @@ class KeychronProvider(Provider):
         finally:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"  close: {e}")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
         self._public_diag = []
+        if hid is None:
+            return []
         try:
             infos = hidlist.enumerate(KEYCHRON_VID)
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(keychron): %s", e)
             return []
+        valid_infos = [
+            d for d in (infos or ())
+            if isinstance(d, dict)
+            and type(d.get("product_id")) is int
+            and isinstance(d.get("path"), (bytes, bytearray))
+            and bool(d["path"])
+        ]
         out = []
         seen = set()
         for pid in PIDS:
-            mine = [d for d in infos if d["product_id"] == pid and d["path"] not in seen]
+            mine = [d for d in valid_infos if d["product_id"] == pid and d["path"] not in seen]
             if not mine:
                 continue
             d, use_output = self._pick(mine)
@@ -203,9 +219,11 @@ class KeychronProvider(Provider):
                 continue
             seen.add(d["path"])
             name = PIDS[pid]
+            up = d.get("usage_page")
+            u = d.get("usage")
             self._diag.append(f"[Keychron] pid={pid:04x} '{name}' "
                               f"iface={d.get('interface_number')} "
-                              f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x} "
+                              f"{(up if type(up) is int else 0):04x}:{(u if type(u) is int else 0):04x} "
                               f"transport={'output' if use_output else 'feature'}")
             reply = self._query(d["path"], use_output=use_output)
             parsed = parse_status(reply)
