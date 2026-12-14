@@ -271,6 +271,23 @@ static class FeedbackImagesTests {
                 Check(CustomDeviceIconStore.TryDrawCustomIcon(g,"dev-missing-test",new RectangleF(0,0,24,24),false),
                     "negative cache recovers immediately after backward clock rollback instead of pinning null");
             }
+
+            // 3. Leaf reparse points are only permitted when allowCloudFileReparse is true AND the reparse tag is a verified cloud placeholder.
+            Check(CustomDeviceIconStore.IsAllowedLeafReparsePoint(iconPath,FileAttributes.Normal,false),
+                "regular non-reparse file is allowed");
+            Check(!CustomDeviceIconStore.IsAllowedLeafReparsePoint(iconPath,FileAttributes.ReparsePoint,false),
+                "leaf reparse point is rejected when allowCloudFileReparse is false");
+            Check(!CustomDeviceIconStore.IsAllowedLeafReparsePoint(iconPath,FileAttributes.ReparsePoint,true),
+                "non-cloud leaf reparse point is rejected even when allowCloudFileReparse is true");
+            CustomDeviceIconStore.CloudPlaceholderOverride=delegate{return true;};
+            try{
+                Check(CustomDeviceIconStore.IsAllowedLeafReparsePoint(iconPath,FileAttributes.ReparsePoint,true),
+                    "verified cloud placeholder leaf reparse point is permitted during ImportIconForDevice");
+                Check(!CustomDeviceIconStore.IsAllowedLeafReparsePoint(iconPath,FileAttributes.ReparsePoint,false),
+                    "cloud placeholder leaf reparse point stays rejected when allowCloudFileReparse is false");
+            }finally{
+                CustomDeviceIconStore.CloudPlaceholderOverride=null;
+            }
         }finally{
             CustomDeviceIconStore.ClearCache();
             DeviceSettings.UseTransientConfiguration(prevBindings);
