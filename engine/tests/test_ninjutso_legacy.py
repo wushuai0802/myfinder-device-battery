@@ -9,6 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _hidstub  # noqa: F401
 import battery_hid as H
+import hid_guard
 from providers import ninjutso_legacy as N
 from standardhid import Caps
 from test_battery_caps import FakeApi
@@ -17,11 +18,25 @@ P = N.NinjutsoLegacyProvider
 
 
 def entry(**changes):
-    info = dict(vendor_id=0x1915, product_id=0xAE1C, usage_page=0xFFA0, usage=1,
-                path=b"legacy-receiver", physical_id="receiver-a", product_string="Ninjutso Sora V2",
+    # The original two-stage protocol still applies on the AE12 cable.
+    info = dict(vendor_id=0x1915, product_id=0xAE12, usage_page=0xFFA0, usage=1,
+                path=b"legacy-cable", physical_id="cable-a", product_string="Ninjutso Sora V2",
                 feature_report_length=704, feature_report_sizes={"4": 704, "5": 32})
     info.update(changes)
     return info
+
+
+def receiver(**changes):
+    info = entry(product_id=0xAE1C, interface_number=1, feature_report_proof="descriptor",
+                 path=br"\\?\hid#vid_1915&pid_ae1c&mi_01&col04#test",
+                 physical_id=r"pnp:usb\vid_1915&pid_ae1c\test",
+                 input_report_length=0, output_report_length=0)
+    info.update(changes)
+    return info
+
+
+def state_reply(level=66, charging=0, full=0, online=1):
+    return [5, 0x15, 0, 0, 1, 0, 0, 0, 0, level, charging, full, online] + [0] * 19
 
 
 def profile_reply(profile=1):
@@ -77,6 +92,89 @@ def fixture(frames=(), inventory=None, short_at=None, error_at=None):
 
 
 class NinjutsoLegacyTests(unittest.TestCase):
+    def test_ae11_cable_status_does_not_depend_on_a_wireless_link(self):
+        cable = receiver(product_id=0xAE11, path=receiver()["path"].replace(b"ae1c", b"ae11"),
+                         physical_id=r"pnp:usb\vid_1915&pid_ae11\test")
+        raw = state_reply(76, 1, 0, 0)
+        with fixture([raw], [cable]) as bus:
+            status, = P().poll()
+            self.assertEqual((status.level, status.charging), (76, True))
+            self.assertEqual(bus.writes, [list(N.STATE_QUERY)])
+        for bad in (raw, list(N.STATE_QUERY)):
+            with fixture([bad], [receiver()]) as bus:
+                self.assertEqual(P().poll(), [])
+        with fixture([list(N.STATE_QUERY)], [cable]) as bus:
+            self.assertEqual(P().poll(), [])
+            # No valid status: fall back to the beta.1 profile/settings read, never a second status query.
+            self.assertEqual(bus.writes[0], list(N.STATE_QUERY))
+            self.assertNotIn(list(N.STATE_QUERY), bus.writes[1:])
+        for change in (dict(product_string="Sora V2"),
+                       dict(feature_report_length=32), dict(feature_report_sizes={"5": 32})):
+            with fixture([raw], [dict(cable, **change)]) as bus:
+                self.assertEqual(P().poll(), [])
+                self.assertEqual(bus.writes, [])
+        # Endpoint proof missing keeps the beta.1 read and never sends the status query.
+        with fixture([profile_reply(2), reply(70, 0)], [dict(cable, interface_number=0)]) as bus:
+            status, = P().poll()
+            self.assertEqual(status.level, 70)
+            self.assertNotIn(list(N.STATE_QUERY), bus.writes)
+
+    def test_ae1c_state_only_no_profile_or_block(self):
+        for raw, expected in ((state_reply(), (66, False)), (state_reply(72, 1), (72, True)),
+                              (state_reply(0, 1, 1), (100, False))):
+            with fixture([raw], [receiver()]) as bus:
+                status, = P().poll()
+            self.assertEqual((status.level, status.charging, status.verification_level), (*expected, "C"))
+            self.assertEqual(bus.writes, [[5, 0x15, 0, 0, 1] + [0] * 27])
+            self.assertEqual((bus.reads, bus.waits), ([(5, 32)], [0.015]))
+            self.assertEqual(bus.opened, bus.closed)
+
+    def test_ae1c_never_probes_another_endpoint_or_guesses_report_5(self):
+        for change in (dict(interface_number=2),
+                       dict(path=receiver()["path"].replace(b"col04", b"col03")),
+                       dict(physical_id=r"pnp:usb\vid_1915&pid_ae11\test"),
+                       dict(input_report_length=1), dict(output_report_length=1),
+                       dict(feature_report_proof="failed")):
+            # Without the status endpoint proof the beta.1 profile/settings read is kept.
+            with self.subTest(change=change), fixture([profile_reply(2), reply(70, 0)], [receiver(**change)]) as bus:
+                status, = P().poll()
+                self.assertEqual(status.level, 70)
+                self.assertNotIn(list(N.STATE_QUERY), bus.writes)
+        for change in (dict(product_string="Ninjutso Sora V2 8K"),
+                       dict(usage_page=0xFF00), dict(usage=2), dict(product_id=0xAE1B),
+                       dict(feature_report_length=32),
+                       dict(feature_report_sizes=None), dict(feature_report_sizes={"4": 704}),
+                       dict(feature_report_sizes={"4": 704, "5": 31}),
+                       dict(feature_report_sizes={"4": 74, "5": 32})):
+            with self.subTest(change=change), fixture([state_reply()], [receiver(**change)]) as bus:
+                self.assertEqual(P().poll(), [])
+                self.assertEqual((bus.opened, bus.writes), ([], []))
+        with fixture([state_reply()], [receiver(), receiver()]) as bus:
+            self.assertEqual(P().poll(), [])
+            self.assertEqual(bus.opened, [])
+
+    def test_ae1c_offline_bad_status_or_short_transfer_stops(self):
+        for raw in ([], state_reply()[:-1], state_reply()+[0], list(N.STATE_QUERY), profile_reply(),
+                    state_reply(0), state_reply(101), state_reply(75, 0, 1), state_reply(74, 2),
+                    state_reply(full=7), state_reply(online=0), state_reply(online=2)):
+            with fixture([raw, state_reply()], [receiver()]) as bus:
+                self.assertEqual(P().poll(), [])
+                self.assertEqual((bus.writes[0], bus.reads[0]), (list(N.STATE_QUERY), (5, 32)))
+                self.assertNotIn(list(N.STATE_QUERY), bus.writes[1:])
+        with fixture([state_reply()], [receiver()], short_at=1) as bus:
+            self.assertEqual(P().poll(), [])
+            self.assertEqual(bus.writes[0], list(N.STATE_QUERY))
+
+    def test_only_exact_ninjutso_reads_allowed(self):
+        policy = hid_guard.policy_for("ninjutso_legacy")
+        self.assertFalse(policy.allow_write)
+        for frame in (N.STATE_QUERY, bytes(N.profile_request()), bytes(N.settings_request(1)),
+                      bytes(N.settings_request(2, compact=True))):
+            self.assertIsNone(policy.feature_validator(frame))
+            for bad in (frame[:-1], frame+b"\0", frame[:-1]+b"\x01", b"\x06"+frame[1:],
+                        frame[:1]+b"\xff"+frame[2:]):
+                self.assertIsNotNone(policy.feature_validator(bad))
+
     def test_only_two_read_requests_and_synthetic_battery(self):
         for level, charging in ((0, 0), (87, 0), (100, 1)):
             with self.subTest(level=level, charging=charging), fixture([profile_reply(2), reply(level, charging)]) as bus:

@@ -26,7 +26,11 @@ CASES = ((V, 0x391D, 0x1A01, "VgnDragonfly3Provider"),
 
 
 def frames(module, level=73):
-    return ([N.profile_reply()] if module is N else []) + [module.reply(level)]
+    return [N.state_reply(level)] if module is N else [module.reply(level)]
+
+
+def entry(module):
+    return N.receiver() if module is N else module.entry()
 
 
 class Batch139BridgeTests(unittest.TestCase):
@@ -53,15 +57,15 @@ class Batch139BridgeTests(unittest.TestCase):
             with self.subTest(provider=module.P.name):
                 engine = server.BatteryEngine([module.P()], include_native=True)
                 self.addCleanup(engine.close)
-                with module.fixture():
+                with module.fixture(inventory=[entry(module)]):
                     empty = engine.poll()
                 self.assertEqual((empty["devices"], empty["errors"]), ([], []))
-                with module.fixture(frames(module)):
+                with module.fixture(frames(module), inventory=[entry(module)]):
                     first, = engine.poll()["devices"]
                 self.assertEqual((first["percent"], first["verificationLevel"]), (73, "C"))
-                no_readings = [[], [module.reply(73, 1)]] if module is V else [[], [N.profile_reply(), []]]
+                no_readings = [[], [module.reply(73, 1)]] if module is V else [[], [N.state_reply(online=0)]]
                 for quiet in no_readings:
-                    with module.fixture(quiet):
+                    with module.fixture(quiet, inventory=[entry(module)]):
                         snapshot = engine.poll()
                     stale, = snapshot["devices"]
                     self.assertEqual(stale["percent"], 73)
@@ -71,14 +75,42 @@ class Batch139BridgeTests(unittest.TestCase):
                     self.assertEqual(snapshot["errors"], [])
                     self.assertFalse(engine.failures)
                     self.assertFalse(engine.retry_after)
-                with module.fixture(frames(module, 72)):
+                with module.fixture(frames(module, 72), inventory=[entry(module)]):
                     awake, = engine.poll()["devices"]
                 self.assertEqual(awake["percent"], 72)
                 self.assertTrue(awake["fresh"])
 
+    def test_failing_state_reads_expose_only_the_failure_stage(self):
+        from providers.aula_sc580se import AulaSc580seProvider
+        from diagnostics_projection import PROJECTED_DIAGNOSTIC_PROVIDERS
+        sora = N.P()
+        with N.fixture([N.state_reply()], [N.receiver(feature_report_sizes=None)]) as bus:
+            self.assertEqual(sora.poll(), [])
+            self.assertEqual(bus.writes, [])
+        aula = AulaSc580seProvider()
+        self.assertIsNone(aula._pick([dict(vendor_id=0x248D, product_id=0x5B5F,
+                                          usage_page=0xFF00, usage=1)]))
+        for provider, reason in ((sora, "Sora V2 endpoint or 05/32 proof missing"),
+                                 (aula, "feature 0x0C/33B collection not proven: nothing sent")):
+            self.assertIn(provider.name, PROJECTED_DIAGNOSTIC_PROVIDERS)
+            private = reason + " private-path"
+            provider._diag.insert(0, private)
+            shown = server.reader_diagnostics(provider)
+            self.assertEqual(shown[0], reason)
+            self.assertNotIn("private-path", str(shown))
+            for measured in (False, True):
+                entry = {}
+                server.apply_reader_diagnostics(entry, provider.name, measured, [private, reason], [])
+                self.assertNotIn("private-path", str(entry))
+                summary = entry.get("diagnosticSummary")
+                self.assertTrue(summary is None if measured else reason.startswith(summary))
+        with N.fixture([N.state_reply(online=0)], [N.receiver()]):
+            self.assertEqual(sora.poll(), [])
+        self.assertIn("no valid Sora V2 status; using legacy read", server.reader_diagnostics(sora))
+
     def test_scoped_reader_preserves_descriptor_proof(self):
         for module, *_ in CASES:
-            info = module.entry()
+            info = entry(module)
             request = dict(action="query", sequence=1, provider=module.P.name,
                            physicalId=info["physical_id"], inventory=[info])
             data = (json.dumps(request, default=wire_encode) + "\n").encode()
@@ -98,7 +130,7 @@ class Batch139BridgeTests(unittest.TestCase):
         case = T.DescriptorCacheTests()
         case.setUp()
         self.addCleanup(case.doCleanups)
-        info = module.entry()
+        info = entry(module)
         case.identities[T.PATH_A] = (info["vendor_id"], info["product_id"])
 
         def caps(data, pointer):

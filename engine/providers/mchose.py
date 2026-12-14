@@ -506,9 +506,19 @@ def parse_v3(resp) -> Optional[Tuple[int, bool]]:
 def parse_v7(resp) -> Optional[Tuple[int, bool]]:
     """M HUB treats a zero wireless percentage as disconnected."""
     power = parse_v3(resp)
-    if power is None or not power[0] or resp[19] not in (0, 1):
+    if power is None or not power[0]:
+        return None
+    if resp[19] not in (0, 1) and not _v7_full(bytes(resp)):
         return None
     return power
+
+
+def _v7_full(r: bytes) -> bool:
+    # #2963 / Voltide #64. Called only after framing, VID and XOR checks.
+    # 02 is established only for the 403E mouse on its online 2.4G link.
+    return (r[2:4] == b"\x01\x10" and r[6:8] == b"\0\0"
+            and r[10:12] == b"\x3e\x40" and r[18:21] == b"\x01\x02\x64"
+            and not any(r[25:]))
 
 
 def _classify_v3_rejection(resp, *, require_v7: bool = False) -> str:
@@ -543,7 +553,7 @@ def _classify_v3_rejection(resp, *, require_v7: bool = False) -> str:
         return "level range"
     if require_v7 and data[12] == 0:
         return "zero level"
-    if require_v7 and r[19] not in (0, 1):
+    if require_v7 and r[19] not in (0, 1) and not _v7_full(r):
         return "charge status"
     return "rejected"
 

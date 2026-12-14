@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from typing import NamedTuple
 
 import hid_guard
-from . import aula_keyboard, hidlist, vgn_v4_keyboard
+from . import aula_keyboard, hecate_g5max, hidlist, vgn_v4_keyboard
 from .base import DeviceStatus, Provider
 
 
@@ -28,13 +28,16 @@ IDENTITIES = {
     (0x0D8C, 0x0334): ("iKF-V11 Max (report 55)", "headset", "ikf55"),
     (0x0D8C, 0x035B): ("TAIDU THS326", "headset", "taidu"),
     (0x0E8D, 0x0101): ("Angry Miao 充电盒", "headset", "am_case"),
+    (0x0ECB, 0x20D9): ("AKG N9 Hybrid", "headset", "akg_n9"),
     (0x248A, 0x60AB): ("MicLink AiMouse", "mouse", "miclink"),
     (0x258A, 0x02D7): ("LEOBOG Hi87 Pro / EWEADN X98 Pro", "keyboard", "bykb"),
     (0x2B0D, 0x0168): ("Lomz Clear W", "headset", "lomz"),
     (0x342D, 0xE554): ("NUT108 2.4G (SignalRGB)", "keyboard", "nut108"),
     (0x3554, 0xFB35): ("Ulu Games Reload", "mouse", "reload"),
+    (0x35BB, 0xA239): ("HECATE G2 MAX 无线版", "headset", "g2_max"),
     (0x3654, 0x4255): ("DaiLing G4", "headset", "g4"),
     (0x36EB, 0x1074): ("SAVAGE TR50", "headset", "tr50"),
+    (0x372E, 0x10AD): ("VGN Dragonfly King", "mouse", "vgn_king"),
     (0x3837, 0x2020): ("MCHOSE K99 V3 有线", "keyboard", "k99_usb"),
     (0x3837, 0x3016): ("MCHOSE G75 V2 有线", "keyboard", "g75_usb"),
     (0x391D, 0x1A2E): ("VGN Dragonfly F1 V2 SE+", "mouse", "uni21"),
@@ -54,6 +57,7 @@ class Gate(NamedTuple):
     collection: tuple
     interface: int | None = None
     products: tuple = ()
+    col: int | None = None
 
 
 GATES = {
@@ -65,6 +69,7 @@ GATES = {
     (0x0D8C, 0x0334): Gate((0xFF02, 2), 3, ("iKF-V11 Max",)),
     (0x0D8C, 0x035B): Gate((0xFF02, 2)),
     (0x0E8D, 0x0101): Gate((0xFFA0, 1)),
+    (0x0ECB, 0x20D9): Gate((0xFF13, 1), 3, ("AKG N9 Hybrid",), 2),
     (0x248A, 0x60AB): Gate((0xFF91, 0), 2, ("AiMouse",)),
     (0x258A, 0x02D7): Gate((0xFF60, 0x61), 3, tuple(BYKB_NAMES)),
     # C-Media selects by report 55, not MI. Only consider the three vendor
@@ -73,8 +78,10 @@ GATES = {
     (0x342D, 0xE554): Gate((0xFF60, 0x61), 2, ("NUT108 2.4G WIRELESS",)),
     # Different products and transactions. The generic string never selects Reload.
     (0x3554, 0xFB35): Gate((0xFF02, 2), 1, ("Reload", COMPX_8K)),
+    (0x35BB, 0xA239): Gate((0xFF02, 2), 3, ("HECATE G2 MAX无线版",), 2),
     (0x3654, 0x4255): Gate((0xFF02, 2), 3, ("DaiLingG4",)),
     (0x36EB, 0x1074): Gate((0x008C, 1), 3, ("SAVAGE TR50",)),
+    (0x372E, 0x10AD): Gate((0xFF10, 0x10), 2, ("VGN Dragonfly King",), 4),
     (0x3837, 0x2020): Gate((1, 0), None, ("MCHOSE K99 V3",)),
     (0x3837, 0x3016): Gate((0xFF00, 1), None, ("MCHOSE G75 V2",)),
     (0x391D, 0x1A2E): Gate((0xFF04, 1), 1),
@@ -107,6 +114,9 @@ QUERIES = {
     # independently generated, read-only paired-model queries (see transaction).
     "compx8k": (_frame("08 03", 16) + b"\x4a", _frame("08 04", 16) + b"\x49"),
     "ikf55": _CMEDIA,
+    "akg_n9": (_frame("06 07 80 05 5A 03 00 D6 0C 00", 62),),
+    "g2_max": (bytes(hecate_g5max.make_request(0xD0, 64)),),
+    "vgn_king": (_frame("20 11 00 28 01 00 01 00 08"),),
     "g4": (_frame("00 55 65 01", 65),),
     # SignalRGB firmware-type GET gates status. Never use 21 (stock vendor config).
     "nut108": (_frame("00 28", 33), _frame("00 2E", 33)),
@@ -154,6 +164,13 @@ def _matches_endpoint(info, gate):
     path = path.decode("utf-8", "replace") if isinstance(path, bytes) else path
     if "\0" in path:
         return False
+    if gate.col is not None:
+        vid, pid = key
+        if type(vid) is not int or type(pid) is not int:
+            return False
+        prefix = rf"\\?\hid#vid_{vid:04x}&pid_{pid:04x}&mi_{mi:02x}&col{gate.col:02x}#"
+        if not path.casefold().startswith(prefix):
+            return False
     if key == (0x2B0D, 0x0168):
         return page in (0xFF22, 0xFF82, 0xFF90) and 0 <= usage <= 0xFFFF
     if key == (0x391D, 0x1A37) and (page, usage) == (0xFF00, 1):
@@ -189,6 +206,10 @@ def reports_proven(info):
     if not matches_collection(info):
         return False
     protocol = protocol_for(info)
+    strict_io = GATES[identity(info)].col is not None
+    if strict_io and (type(info.get("feature_report_length")) is not int
+                      or info["feature_report_length"] != 0 or info.get("report_descriptor_error")):
+        return False
     if protocol in ("tr50", "g4"):
         mfr = "GTAI" if protocol == "tr50" else "Jieli Technology"
         if (info.get("release_number") != 0x0100 or info.get("manufacturer_string") != mfr
@@ -211,13 +232,15 @@ def reports_proven(info):
     query = QUERIES[protocol][0]
     for direction in directions(info):
         sizes = info.get(direction + "_report_sizes")
-        if protocol in ("p729", "p729_03", "reload", "k99_usb", "tr50", "g4", "ikf55", "compx8k", "g75_usb", "nut108") and (
-                type(info.get(direction + "_report_length")) is not int
-                or not isinstance(sizes, dict) or len(sizes) != 1
-                or type(sizes.get(str(query[0]))) is not int):
-            return False
+        rid = 7 if protocol == "akg_n9" and direction == "input" else query[0]
+        if strict_io or protocol in ("p729", "p729_03", "reload", "k99_usb", "tr50", "g4",
+                                     "ikf55", "compx8k", "g75_usb", "nut108"):
+            if (type(info.get(direction + "_report_length")) is not int
+                    or not isinstance(sizes, dict) or len(sizes) != 1
+                    or type(sizes.get(str(rid))) is not int):
+                return False
         if (info.get(direction + "_report_length") != len(query)
-                or not isinstance(sizes, dict) or sizes.get(str(query[0])) != len(query)
+                or not isinstance(sizes, dict) or sizes.get(str(rid)) != len(query)
                 or info.get(direction + "_report_proof") not in ("caps", "descriptor")):
             return False
     return True
@@ -225,6 +248,8 @@ def reports_proven(info):
 
 def valid_parent(info):
     vid, pid = identity(info)
+    if type(vid) is not int or type(pid) is not int:
+        return False
     parent = info.get("physical_id")
     pattern = rf"pnp:usb\\vid_{vid:04x}&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\/\s\x00-\x1f]+"
     return isinstance(parent, str) and bool(re.fullmatch(pattern, parent, re.I | re.ASCII))
@@ -334,6 +359,16 @@ def parse(protocol, raw):
     elif protocol == "g4":
         if raw[:3] == b"\0\x55\x65" and raw[4] in (2, 3, 4):
             return _reading(raw[3], raw[4] == 3)
+    elif protocol == "g2_max":
+        if raw[3] in (3, 4) and (raw[3] == 3 or raw[7] in (0, 1, 2)):
+            status = hecate_g5max.parse_reply(raw, 0xD0, 64)
+            if status:
+                level, charging, known = status
+                return _reading(level, charging if known else None)
+    elif protocol == "vgn_king":
+        if raw[8] == 0x08:
+            # VHUB calls bit 1 of raw[16] the link mode, not a charging flag.
+            return _reading(raw[17])
     elif protocol == "nut108":
         # The wireless module starts with a cached 100 even when absent.
         # Require 2.4G, wireless transport and connected; 100 also needs the full pin.
@@ -468,8 +503,68 @@ def _compx8k_status(dev, requests):
     return reading
 
 
+def _akg_fragment(dev):
+    raw = bytes(dev.get_input_report(7, 62))
+    if (len(raw) != 62 or raw[0] != 7 or raw[1] > 59
+            or (raw[1] and raw[2] != 0x80)):
+        return None
+    return raw[3:3 + raw[1]]  # The remaining bytes may contain old readings.
+
+
+def _akg_status(dev, query):
+    # Only the control input carries RACE messages on the N9. Require an
+    # idle snapshot before the one request and a fresh ACK before any result.
+    for _ in range(4):
+        fragment = _akg_fragment(dev)
+        if fragment is None:
+            return None
+        if not fragment:
+            break
+        time.sleep(0.015)
+    else:
+        return None
+    if dev.write(query) != 62:
+        return None
+    pending = bytearray()
+    prior = None
+    acknowledged = False
+    for _ in range(12):
+        time.sleep(0.015)
+        fragment = _akg_fragment(dev)
+        if fragment is None:
+            return None
+        if fragment == prior:
+            continue
+        prior = fragment
+        pending.extend(fragment)
+        level = None
+        while len(pending) >= 4:
+            size = 4 + int.from_bytes(pending[2:4], "little")
+            if pending[0] != 5 or pending[1] not in (0x5B, 0x5C, 0x5D) or not 6 <= size <= 1024:
+                return None
+            if len(pending) < size:
+                break
+            message = pending[:size]
+            del pending[:size]
+            if message[4:6] != b"\xd6\x0c":
+                continue
+            if message[1] == 0x5B:
+                if message[6:] != b"\0":
+                    return None
+                acknowledged, level = True, None
+            elif message[1] == 0x5D and acknowledged:
+                if size != 9 or message[6:8] != b"\0\0" or not 1 <= message[8] <= 100:
+                    return None
+                level = message[8]
+        if level is not None and not pending:
+            return _reading(level)
+    return None
+
+
 def _query(dev, protocol, requests):
     query = requests[-1]
+    if protocol == "akg_n9":
+        return _akg_status(dev, query)
     if protocol in FEATURE_PROTOCOLS:
         if dev.send_feature_report(query) != len(query):
             return None

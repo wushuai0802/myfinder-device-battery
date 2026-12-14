@@ -165,6 +165,8 @@ class DescriptorCacheTests(unittest.TestCase):
 
         def fields(direction, values, count, data):
             report, widths = rows[self.handles[data.value]][-2:]
+            if isinstance(report, tuple):
+                report = report[direction]
             for i, field in enumerate(values):
                 if hasattr(field, "report_id"):
                     field.report_id = report
@@ -196,6 +198,31 @@ class DescriptorCacheTests(unittest.TestCase):
             self.assertFalse(q.reports_proven(rows[1]))
         calls = self.hid.HidP_InitializeReportForID.call_args_list[-2:]
         self.assertEqual([(c.args[0], c.args[1], c.args[4]) for c in calls], [(0, 0, 65), (1, 0, 65)])
+
+    def test_dec14_battery_collections_need_both_report_ids(self):
+        from providers import driver_queries as q
+        for vid_pid, product, maker, suffix, page, usage, size, ids in (
+                ((0x372E, 0x10AD), "VGN Dragonfly King", "Funge Electronics Co., Ltd",
+                 "02&col04", 0xFF10, 16, 64, (32, 32)),
+                ((0x0ECB, 0x20D9), "AKG N9 Hybrid", "Harman International Inc",
+                 "03&col02", 0xFF13, 1, 62, (7, 6))):
+            for reports, width, expected in ((ids, size - 1, True), (ids, size - 2, False),
+                                             ((ids[0], 2), size - 1, False)):
+                with self.subTest(product=product, reports=reports, width=width):
+                    row, = self.receiver_scan(vid_pid, product, maker, [
+                        (suffix, page, usage, size, size, reports, (width,))])
+                    self.assertEqual(q.reports_proven(row), expected)
+
+    def test_hecate_g2_max_needs_single_d0_both_ways_never_ed(self):
+        from providers import driver_queries as q
+        for reports, init, expected in (((208, 208), False, False), ((208, 237), True, False),
+                                        ((237, 208), True, False), ((208, 208), True, True)):
+            rows = self.receiver_scan((0x35BB, 0xA239), "HECATE G2 MAX无线版", "", [
+                ("03&col02", 0xFF02, 2, 64, 64, reports, ()),
+                ("03&col03", 0xFF02, 2, 64, 64, 0xED, ())], initialize=init)
+            self.assertEqual([q.reports_proven(r) for r in rows], [expected, False])
+        calls = self.hid.HidP_InitializeReportForID.call_args_list[-2:]
+        self.assertEqual([(c.args[0], c.args[1], c.args[4]) for c in calls], [(0, 208, 64), (1, 208, 64)])
 
     def test_tr50_split_fields_prove_all_bytes_or_nothing(self):
         from providers import driver_queries as q

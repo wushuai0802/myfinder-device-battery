@@ -31,6 +31,10 @@ ULTRA_42 = bytes.fromhex(
     "4d 01 01 10 00 09 00 00 37 38 26 40 04 00 00 00 00 10 02 00 2a 00 08 e4 a1"
 ).ljust(64, b"\x00")
 REQUEST = bytes.fromhex("4d 01 01 00 00 09 00 00 08").ljust(64, b"\x00")
+# Public full-battery sample from Voltide #64, not a local capture.
+V7_FULL = bytes.fromhex(
+    "4d 01 01 10 00 09 00 00 37 38 3e 40 03 00 00 50 00 00 01 02 64 00 00 00 5d"
+).ljust(64, b"\x00")
 BUSY = bytes.fromhex("4d 01 01 01 00 09 00 00 ff f6").ljust(64, b"\x00")
 REFUSAL = bytes.fromhex("4d 01 00 00 00 00 00 ff").ljust(64, b"\x00")
 
@@ -78,7 +82,7 @@ def v7_inventory():
     parent = r"pnp:usb\vid_3837&pid_101d\v7-parent"
     return [
         dict(vendor_id=0x3837, product_id=0x101D, physical_id=parent,
-             path=b"v7-ff01", usage_page=0xFF01, usage=0x0001,
+             path=b"v7-ff01", interface_number=2, usage_page=0xFF01, usage=0x0001,
              product_string="MCHOSE V7 Pro",
              input_report_length=64, output_report_length=64,
              input_report_sizes={"77": 64}, output_report_sizes={"77": 64},
@@ -156,6 +160,18 @@ class V3ProtocolTests(unittest.TestCase):
                              ("MCHOSE V7 Pro", 85, True))
             self.assertEqual(bus.opened, [b"v7-ff01"])
             self.assertEqual(bus.sent, [REQUEST])
+
+    def test_101d_403e_full_is_online_not_charging(self):
+        with fixture([V7_FULL], v7_inventory()) as bus:
+            status, = M.MchoseProvider().poll()
+            self.assertEqual((status.level, status.charging), (100, False))
+            self.assertEqual(bus.sent, [REQUEST])
+        for offset, value in ((2, 0), (3, 14), (6, 1), (7, 1), (8, 0), (10, 0x26),
+                              (11, 0), (18, 0), (18, 2), (19, 3), (20, 99), (63, 1)):
+            with self.subTest(offset=offset, value=value):
+                self.assertIsNone(M.parse_v7(edited(V7_FULL, **{str(offset): value})))
+        self.assertIsNone(M.parse_v7(V7_FULL[:24] + bytes(40)))
+        self.assertIsNone(M.parse_v7(V7_FULL[:-1]))
 
     def test_101d_rejects_bad_responses_after_one_query(self):
         for frame in (
@@ -254,6 +270,7 @@ class V3ProtocolTests(unittest.TestCase):
         candidate = v7_inventory()[0]
         for infos in (
                 [dict(candidate, product_string="MCHOSE V7")],
+                [dict(candidate, input_report_length=63)],
                 [dict(candidate, physical_id="collection:orphan")],
                 [dict(candidate, physical_id="")],
                 [dict(candidate, input_report_sizes=None)],

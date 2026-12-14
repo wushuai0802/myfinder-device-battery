@@ -42,7 +42,7 @@ def sample(key):
     gate = q.GATES[key]
     vid, pid = key
     mi = gate.interface if gate.interface is not None else 2
-    col = {0x2201: 6, 0x1074: 2}.get(pid, 1)
+    col = {0x2201: 6, 0x1074: 2, 0x10AD: 4, 0xA239: 2, 0x20D9: 2}.get(pid, 1)
     page, usage = gate.collection or (0xFF90, 1)
     info = dict(path=fr"\\?\hid#vid_{vid:04x}&pid_{pid:04x}&mi_{mi:02x}&col{col:02x}#test".encode(),
                 physical_id=fr"pnp:usb\vid_{vid:04x}&pid_{pid:04x}\fake",
@@ -63,6 +63,10 @@ def sample(key):
         info[d+"_report_sizes"] = {str(request[0]): len(request)}
         info[d+"_report_length"] = len(request)
         info[d+"_report_proof"] = "caps"
+    if pid in (0x10AD, 0xA239, 0x20D9):
+        info["feature_report_length"] = 0
+    if key == (0x0ECB, 0x20D9):
+        info["input_report_sizes"] = {"7": 62}
     return info
 
 
@@ -104,6 +108,11 @@ SAMPLES = {
     "reload": ([frame("08 04", 16) + b"\x49"], [reload_frame(74, 1)], True),
     "tr50": ([frame("02 12 01", 62) + b"\x71\x12"], [frame("02 12 01 00 4a", 62) + b"\x79\xaf"], False),
     "g4": ([frame("00 55 65 01", 65)], [frame("55 65 4a 03")], True),
+    "vgn_king": ([frame("20 11 00 28 01 00 01 00 08")],
+                 [frame("20 00 00 00 00 00 00 00 08", 16) + b"\x02\x4a" + bytes(46)], None),
+    "g2_max": ([frame("D0 35 BB 01 00")], [frame("D0 35 BB 04 00 01 4A 01")], True),
+    "akg_n9": ([frame("06 07 80 05 5A 03 00 D6 0C 00", 62)],
+               [frame("07 10 80 05 5B 03 00 D6 0C 00 05 5D 05 00 D6 0C 00 00 4A", 62)], None),
     "nut108": ([frame("00 28", 33), frame("00 2E", 33)],
                [frame("28 02", 32), frame("2E 00 4A 06 02 02 01", 32)], True),
     "ikf55": ([frame("55 65 01")], [frame("55 65 4a 02")], False),
@@ -120,6 +129,8 @@ class Fake:
     def __init__(self, replies=(), short=False):
         self.opens, self.outputs, self.features, self.closed = [], [], [], False
         self.replies, self.short = list(replies), short
+        self.control_reads = []
+        self.idle = frame("07 00 80", 62)
 
     def open_path(self, path):
         self.opens.append(path)
@@ -135,6 +146,12 @@ class Fake:
     def get_feature_report(self, rid, length):
         assert (rid, length) == (6, 520)
         return self.replies.pop(0)
+
+    def get_input_report(self, rid, length):
+        self.control_reads.append((rid, length))
+        if not self.outputs:
+            return self.idle
+        return self.replies.pop(0) if self.replies else b""
 
     def read(self, size, timeout):
         return self.replies.pop(0) if self.outputs and self.replies else b""
@@ -174,7 +191,7 @@ class DriverQueryTests(unittest.TestCase):
             self.assertEqual(dev.opens, [info["path"]])
 
     def test_exact_transactions_and_charging(self):
-        self.assertEqual(len(q.IDENTITIES), 24)
+        self.assertEqual(len(q.IDENTITIES), 27)
         self.assertEqual(set(q.GATES), set(q.IDENTITIES))
         for key, (name, kind, protocol) in q.IDENTITIES.items():
             with self.subTest(key=key):
@@ -240,6 +257,67 @@ class DriverQueryTests(unittest.TestCase):
                 self.assertEqual((device.closed, len(device.outputs + device.features), result), (True, 1, []))
                 for last in (requests[-1], replies[-1][:-2]):
                     self.assertEqual(poll(layout(sample(key)), replies[:-1]+[last])[1], [])
+
+    def test_dec14_collections_are_exact_and_the_guard_covers_padding(self):
+        for key in ((0x372E, 0x10AD), (0x35BB, 0xA239), (0x0ECB, 0x20D9)):
+            info = sample(key)
+            path = info["path"]
+            sibling = dict(info, path=path.split(b"&col")[0] + b"&col03#sibling")
+            for changed in (sibling, dict(info, product_id=key[1]-1), dict(info, feature_report_length=1),
+                            dict(info, input_report_sizes={**info["input_report_sizes"], "9": 6}),
+                            dict(info, path=path.replace(b"&mi_0", b"&mi_1"))):
+                device, result = poll([changed])
+                self.assertEqual((device.opens, device.outputs, device.control_reads, result), ([], [], [], []))
+            requests, replies, _ = SAMPLES[q.IDENTITIES[key][2]]
+            device, result = poll([sibling, info], replies)
+            self.assertEqual((device.opens, device.outputs, result[0].level), ([path], requests, 74))
+            raw = Fake()
+            guard = hid_guard.GuardedHidDevice(raw, hid_guard.policy_for("driver_queries", allowed_paths=[path]))
+            guard.bind_driver_queries(info)
+            cmd, = requests
+            for bad in (cmd[:-1], cmd+b"\0", cmd[:-1]+b"\1", b"\xed"+cmd[1:]):
+                with self.assertLogs("halo_battery", level="WARNING"), self.assertRaises(hid_guard.HidWriteBlockedError):
+                    guard.write(bad)
+            self.assertEqual(raw.outputs, [])
+
+    def test_king_and_g2_reject_foreign_status_offline_and_placeholders(self):
+        for key, changes in (
+                ((0x372E, 0x10AD), [(0, 0), (8, 0x88), (8, 0xF0), (17, 0), (17, 101)]),
+                ((0x35BB, 0xA239), [(0, 0xED), (1, 0), (2, 0), (3, 2), (3, 65), (4, 1),
+                                    (5, 0), (5, 2), (6, 0), (6, 101), (7, 3)])):
+            requests, replies, _ = SAMPLES[q.IDENTITIES[key][2]]
+            for pos, value in changes:
+                bad = bytearray(replies[0])
+                bad[pos] = value
+                device, result = poll([sample(key)], [bad])
+                self.assertEqual((device.outputs, result), (requests, []))
+        self.assertEqual(q.parse("g2_max", frame("D0 35 BB 03 00 01 28")), (40, None))
+        self.assertEqual(q.parse("g2_max", frame("D0 35 BB 04 00 01 64 02")), (100, False))
+
+    def test_n9_control_reports_ignore_cached_tail_and_require_this_ack(self):
+        info = sample((0x0ECB, 0x20D9))
+        ack = "05 5B 03 00 D6 0C 00"
+        result = "05 5D 05 00 D6 0C 00 00 32"
+        whole = frame(f"07 10 80 {ack} {result}", 62)
+        part = frame(f"07 0B 80 {ack} 05 5D 05 00", 62)
+        for replies in ([whole], [part, part, frame("07 05 80 D6 0C 00 00 32", 62)],
+                        [frame(f"07 10 80 {result} {ack}", 62), frame(f"07 09 80 {result}", 62)]):
+            dev, statuses = poll([info], replies)
+            self.assertEqual(dev.control_reads, [(7, 62)] * (1 + len(replies)))
+            self.assertEqual((statuses[0].level, statuses[0].charging_known), (50, False))
+            self.assertEqual(dev.outputs, SAMPLES["akg_n9"][0])
+        for pos, value in ((0, 6), (1, 7), (1, 60), (2, 0), (3, 1), (5, 2), (9, 1),
+                           (11, 0x5C), (14, 0), (16, 1), (17, 1), (18, 0), (18, 101)):
+            bad = bytearray(whole)
+            bad[pos] = value
+            self.assertEqual(poll([info], [bad])[1], [])
+        self.assertEqual(poll([info], [frame(f"07 09 80 {result}", 62)])[1], [])
+        self.assertEqual(poll([info], [frame(f"07 10 80 {result} {ack}", 62)])[1], [])
+        dev = Fake()
+        dev.idle = whole
+        with patch.object(q.time, "sleep"):
+            self.assertIsNone(q._akg_status(dev, SAMPLES["akg_n9"][0][0]))
+        self.assertEqual(dev.outputs, [])
 
     def test_nut108_no_stock_vendor_command_or_unknown_firmware_fallback(self):
         info = sample((0x342D, 0xE554))

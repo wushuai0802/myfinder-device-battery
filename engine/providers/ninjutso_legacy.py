@@ -1,13 +1,13 @@
-"""Sora V2 / Sora V2 8K battery via two read-only legacy feature requests; no settings writes.
+"""Sora V2 / Sora V2 8K battery via read-only feature requests.
 
-OpenMouse's pinned readLegacySettings path (src/ninjutso/index.ts &
-src/drivers/ninjutso/hid.ts) is documented in upstream-protocols:
-- 1K receiver (1915:AE1C) and wired USB (1915:AE11..AE16, product "Ninjutso Sora V2"):
+- 1K receiver and cable (1915:AE1C/AE11, #2904): one 32-byte report 5 status query.
+- Other wired USB (1915:AE12..AE16, product "Ninjutso Sora V2"):
   Report 5 profile read (32B) + Report 4 settings read (704B, sum[:701] == u16le[702:704]).
 - 8K receiver (1915:AE8A / 1915:AE8C, product "Ninjutso Sora V2 8K", #2143):
   Report 5 profile read (32B) + Report 4 compact settings read (74B, sum[:71] == u16le[72:74]).
 Report-6 battery commands belong to the newer 093A protocol and are never used here.
 """
+import re
 import time
 
 from battery_hid import BatteryHidProvider
@@ -25,11 +25,49 @@ PIDS = {
     0xAE16: "Ninjutso Sora V2",
 }
 COMPACT_PIDS = frozenset((0xAE8A, 0xAE8C))
-LEGACY_1K_PIDS = frozenset((0xAE1C, 0xAE11, 0xAE12, 0xAE13, 0xAE14, 0xAE15, 0xAE16))
+RECEIVER_PID = 0xAE1C
+CABLE_PID = 0xAE11
+WIRED_PIDS = frozenset((0xAE12, 0xAE13, 0xAE14, 0xAE15, 0xAE16))
+STATE_QUERY = bytes.fromhex("05 15 00 00 01") + bytes(27)
 COMPACT_NAME = "Ninjutso Sora V2 8K"
 LEGACY_NAME = "Ninjutso Sora V2"
 COMPACT_REPORT_LEN = 74
 FULL_REPORT_LEN = 704
+
+
+def _state_endpoint(info):
+    path = info["path"]
+    pid = info["product_id"]
+    if isinstance(path, bytes):
+        path = path.decode("ascii", "replace")
+    parent = info.get("physical_id")
+    return (type(pid) is int and type(info.get("vendor_id")) is int
+            and isinstance(path, str) and "\0" not in path
+            and path.casefold().startswith(rf"\\?\hid#vid_1915&pid_{pid:04x}&mi_01&col04#")
+            and isinstance(parent, str)
+            and re.fullmatch(rf"pnp:usb\\vid_1915&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\/\s\x00-\x1f]+",
+                             parent, re.I | re.ASCII) is not None
+            and type(info.get("interface_number")) is int and info["interface_number"] == 1
+            and all(type(info.get(d)) is int and info[d] == 0
+                    for d in ("input_report_length", "output_report_length"))
+            and not info.get("report_descriptor_error")
+            and info.get("feature_report_proof") in ("caps", "descriptor")
+            and info.get("feature_report_sizes") == {"4": 704, "5": 32})
+
+
+def parse_state(raw, *, cable):
+    if (not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != 32
+            or any(type(b) is not int or not 0 <= b <= 255 for b in raw)
+            or bytes(raw[:2]) != STATE_QUERY[:2] or bytes(raw) == STATE_QUERY
+            or raw[12] not in (0, 1) or (not cable and raw[12] != 1)):
+        return None
+    level, charging, full = raw[9:12]
+    if level > 100 or charging not in (0, 1) or full not in (0, 1):
+        return None
+    # Do not turn an online placeholder zero into a full battery.
+    if full:
+        return (100, False, "") if level in (0, 100) else None
+    return (level, bool(charging), "") if level else None
 
 
 def profile_request():
@@ -80,12 +118,15 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
         pid = info.get("product_id")
         product = info.get("product_string")
         sizes = info.get("feature_report_sizes")
-        # OpenMouse selects the 74-byte compact format for "Ninjutso Sora V2 8K" (AE8A/AE8C)
-        # and the 704-byte full format for "Ninjutso Sora V2" (AE1C / wired AE11..AE16).
+        # AE1C/AE11 retain the full descriptor fingerprint but never read report 4.
         if pid in COMPACT_PIDS and product == COMPACT_NAME:
             expected_len = COMPACT_REPORT_LEN
             compact = True
-        elif pid in LEGACY_1K_PIDS and product == LEGACY_NAME:
+        elif product == LEGACY_NAME and (pid in WIRED_PIDS or pid in (RECEIVER_PID, CABLE_PID)):
+            # #2904: the 05/15 status query needs its own endpoint proof. Without it,
+            # keep the beta.1 profile/settings read instead of dropping the device.
+            if pid in (RECEIVER_PID, CABLE_PID) and not _state_endpoint(info):
+                self._diag.append("Sora V2 endpoint or 05/32 proof missing")
             expected_len = FULL_REPORT_LEN
             compact = False
         else:
@@ -98,9 +139,19 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
                 or sizes.get("4") != expected_len or sizes.get("5") != 32):
             self._diag.append("legacy variant/report IDs/lengths unknown or incompatible: nothing sent")
             return None
-        return dict(info, _ninjutso_compact=compact)
+        state = pid in (RECEIVER_PID, CABLE_PID) and _state_endpoint(info)
+        return dict(info, _ninjutso_compact=compact, _ninjutso_state=state)
 
     def _query(self, dev, info):
+        if info.get("_ninjutso_state"):
+            if dev.send_feature_report(STATE_QUERY) != len(STATE_QUERY):
+                self._diag.append("short/failed status request; using legacy read")
+            else:
+                time.sleep(0.015)
+                reading = parse_state(dev.get_feature_report(5, 32), cable=info["product_id"] == CABLE_PID)
+                if reading is not None:
+                    return reading
+                self._diag.append("no valid Sora V2 status; using legacy read")
         compact = bool(info.get("_ninjutso_compact"))
         report_len = COMPACT_REPORT_LEN if compact else FULL_REPORT_LEN
         profile = None

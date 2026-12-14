@@ -6,6 +6,7 @@
 
 ### 电量与设备
 
+- 新增 VGN 蜻蜓王、HECATE G2 MAX 无线版和 AKG N9 Hybrid 接收器的电量读取候选。调整 Ninjutso Sora V2 状态查询、迈从 V7 Pro 满电识别和狼蛛 SC580SE 无线刷新。以上均为 C 级，待实机验证。
 - 纳入 32 项夜间适配，涉及 VGN、GravaStar、机械师、达摩鲨、雷蛇、卓威、雷柏、Sony、iKBC、LeadJoy 等；IPI 雾 `372E:10F9/10F8` 改用 MouseUni 协议。包含配对编号与有线模式，条目数不等于独立型号数。
 - 按厂商软件静态证据接入 15 组定向读取：CHERRY MX 8.2 / PIXIU98、狼蛛 F98Pro V3 / V5Pro、钛度 THS326、怒喵充电盒、MicLink AiMouse、Hi87 Pro / X98 Pro、雷魔人 Clear W、VGN F1 V2 SE+ / Pro+ / V87Pro V2、Scyrox V12L、迈从 G87 有线、黑爵 8K。完整条件见[兼容清单](docs/compatibility.md)。怒喵仅显示充电盒，V87Pro V2 仅接受 FF60:0061，G87 有线仅使用已证明的 520 字节 Feature 报告。
 - 另增 4 组定向读取候选：Scyrox V12M Ultra 接收器、ROG Gladius IV Ace 有线、迈从 K99 V3 有线和 Ulu Games Reload。K99 V3 不按插线推断充电；Reload 的电压换算属于估算。

@@ -105,10 +105,29 @@ ZHUAUDIO_DIAGNOSTICS = frozenset({
     "HID handle close failed",
 })
 
+# #2904 / #2152: expose only the fixed failure stage. No exception text,
+# raw reports, USB instance IDs or paths at either side of the IPC boundary.
+_STATUS_QUERY_REASONS = {
+    "ninjutso_legacy": frozenset({
+        "Sora V2 endpoint or 05/32 proof missing", "short/failed status request; using legacy read",
+        "no valid Sora V2 status; using legacy read", "battery I/O failed; connection unknown",
+        # beta.1 legacy profile/settings path (8K, wired and fallback).
+        "missing or ambiguous eligible collection: nothing sent",
+        "legacy variant/report IDs/lengths unknown or incompatible: nothing sent",
+        "short/failed profile read request; no retry", "no valid legacy profile; connection unknown",
+        "short/failed settings read request; no retry", "no valid legacy battery reply; connection unknown",
+    }),
+    "aula_sc580se": frozenset({
+        "feature 0x0C/33B collection not proven: nothing sent", "SC580 short or failed battery query",
+        "SC580 no matching online battery reply", "battery I/O failed; connection unknown",
+    }),
+}
+
+
 # Providers whose safe diagnosticSummary may be projected onto outgoing
 # ReaderHealth.errorCode when no real errorCode is set.
 PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
-    "driver_queries",
+    *_STATUS_QUERY_REASONS, "driver_queries",
     "families",
     "mchose_by_keyboard", "mchose_glw_keyboard", "mchose_k99v3", "mchose_qhw_keyboard",
     "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "vgn_kc2", "vgn_v4_keyboard", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "am_infinity_97", "mchose",
@@ -123,7 +142,7 @@ PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
 })
 
 FIXED_FIRST_DIAGNOSTIC_PROVIDERS = frozenset({
-    "driver_queries",
+    *_STATUS_QUERY_REASONS, "driver_queries",
     "rapoo", "rapoo_mt560", "rapoo_vt9", "rainyrt", "inphic", "eweadn_s9pro", "ajazz_ak980", "aula_f87v2c",
     "moondrop", "hyperx_cloud_flight", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se",
     "asus_azoth", "cherry_mw5500", "lunafury", "vgn_ry_ms", "vgn_v4_keyboard", "atk_hechi", "atk_hfd_keyboard", "atk_n9_serial", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3",
@@ -336,7 +355,13 @@ def eweadn_x23_diagnostic_summary(line):
 
 def filter_provider_diagnostics(name, lines):
     """Filter raw diagnostics collected from a provider before returning over IPC."""
-    if name == "zhuaudio":
+    if name in _STATUS_QUERY_REASONS:
+        # Fixed reasons only; a proof summary appended to a fixed reason is dropped.
+        allowed = _STATUS_QUERY_REASONS[name]
+        lines = [next((reason for reason in allowed if line.startswith(reason)), None)
+                 for line in lines if isinstance(line, str)]
+        lines = list(dict.fromkeys(line for line in lines if line))
+    elif name == "zhuaudio":
         lines = [line for line in lines if isinstance(line, str) and line in ZHUAUDIO_DIAGNOSTICS]
     elif name == "cherry":
         lines = [reason for line in lines if isinstance(line, str)
@@ -407,6 +432,8 @@ def _match_prefix_rules(diagnostics, rules):
 def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses, failure_code=""):
     """Populate bounded diagnostics and safe diagnosticSummary on a ReaderHealth entry."""
     if isinstance(diagnostics, (list, tuple)):
+        if name in _STATUS_QUERY_REASONS:
+            diagnostics = filter_provider_diagnostics(name, diagnostics)
         if name == "zhuaudio":
             diagnostics = [line for line in diagnostics if isinstance(line, str) and line in ZHUAUDIO_DIAGNOSTICS]
             if not measured and diagnostics:

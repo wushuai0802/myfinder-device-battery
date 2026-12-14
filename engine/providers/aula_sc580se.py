@@ -2,13 +2,15 @@
 
 Protocol facts referenced cleanly from ferloom/Wireless-Device-Battery-Monitor
 (GPL-3.0, src/drivers/aula_sc580se.rs; no upstream code copied) and user
-diagnostics (#1789, #1922):
+diagnostics (#1789, #1922). Wireless refresh and link checks follow the
+public X-Battery samples and ferloom #1124 (see upstream-protocols.md, #2152):
 - Vendor collection FF00:0001 on 248D:5B5F (2.4G receiver) and 248D:5B5E (USB cable),
   exposing a descriptor-proven 33-byte Feature report 0x0C.
-- Read-only Feature query: SET_FEATURE `[0x0C, 0x01, 0x20, 0x00, 0x01] + 0x00 * 28`,
+- Read-only Feature query (wireless rev 0212 increments byte 4 from 1..255):
+  SET_FEATURE `[0x0C, 0x01, 0x20, 0x00, 0x01] + 0x00 * 28`,
   then GET_FEATURE `0x0C` (33 bytes).
 - Reply check: `r[0] == 0x0C`, `r[2] == 0x20`, `r[3] == 0x00`, `r[6] != 0`,
-  model tag `r[8:12] == b"M057"` (prevents collisions on shared 248D:5B5F IDs),
+  SC580SE model tag `r[8:12] == b"M057"` (prevents collisions on shared 248D:5B5F IDs),
   `r[18] <= 100` (percent), `r[19] in (0, 1, 2)` (0=battery, 1=charging, 2=full),
   and `r[21] != 0` (online).
 No DPI, lighting, macro, pairing or firmware writes exist in this module.
@@ -43,13 +45,17 @@ def _is_valid_model_tag(tag: bytes) -> bool:
     return all((48 <= b <= 57) or (65 <= b <= 90) or (97 <= b <= 122) for b in tag[1:])
 
 
-def make_request() -> bytes:
-    return bytes((REPORT_ID, 0x01, 0x20, 0x00, 0x01)) + bytes(REPORT_LEN - 5)
+def make_request(sequence=1) -> bytes:
+    if type(sequence) is not int or not 1 <= sequence <= 255:
+        raise ValueError("invalid battery sequence")
+    return bytes((REPORT_ID, 0x01, 0x20, 0x00, sequence)) + bytes(REPORT_LEN - 5)
 
 
-def parse_reply(raw: object) -> Optional[Tuple[int, bool, str]]:
+def parse_reply(raw: object, *, sequence=None) -> Optional[Tuple[Optional[int], bool, str]]:
     """Decode one 33-byte Feature 0x0C reply into (percent, charging, approx) or None."""
-    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) < 22:
+    # beta.1 accepted any reply of at least 22 bytes; only the 0212 sequenced path is exact.
+    if (not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) < 22
+            or (sequence is not None and len(raw) != REPORT_LEN)):
         return None
     if not isinstance(raw, (bytes, bytearray)):
         if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
@@ -59,6 +65,17 @@ def parse_reply(raw: object) -> Optional[Tuple[int, bool, str]]:
             or buf[6] == 0 or not _is_valid_model_tag(buf[8:12])
             or buf[18] > 100 or buf[19] > 2 or buf[21] == 0):
         return None
+    if sequence is not None:
+        # A waking receiver may still serve the previous poll or a cached
+        # percentage with a fresh sequence but the link down (#2152).
+        if (buf[:8] != bytes((REPORT_ID, 1, 0x20, 0, sequence, 1, 16, 0))
+                or buf[21] != 1 or buf[8:12] not in MODEL_NAMES):
+            return None
+        if buf[8:12] == MODEL_TAG:
+            if buf[19] == 1 and buf[18] == 100:
+                return None, True, ""  # Observed placeholder while charging.
+            if buf[19] == 2 and buf[18] != 100:
+                return None
     return buf[18], (buf[19] == 1), ""
 
 
@@ -73,6 +90,7 @@ class AulaSc580seProvider(BatteryHidProvider):
     def __init__(self):
         super().__init__()
         self._model_tags: dict = {}
+        self._sequence = 0
 
     @staticmethod
     def _device_key(info) -> str:
@@ -96,9 +114,9 @@ class AulaSc580seProvider(BatteryHidProvider):
         proven = []
         for info in candidates:
             sizes = info.get("feature_report_sizes")
-            if (info.get("feature_report_length") == REPORT_LEN
+            if (type(info.get("feature_report_length")) is int and info["feature_report_length"] == REPORT_LEN
                     and isinstance(sizes, dict)
-                    and sizes.get(str(REPORT_ID)) == REPORT_LEN):
+                    and type(sizes.get(str(REPORT_ID))) is int and sizes[str(REPORT_ID)] == REPORT_LEN):
                 proven.append(info)
         if len(proven) != 1 or not proven[0].get("path"):
             suffix = report_proof_summary(candidates[0], "feature", include_declared=True) if len(candidates) == 1 else ""
@@ -107,14 +125,20 @@ class AulaSc580seProvider(BatteryHidProvider):
         return proven[0]
 
     def _query(self, dev, info):
-        request = make_request()
+        sequence = None
+        if info["product_id"] == 0x5B5F and info.get("release_number") == 0x0212:
+            self._sequence = self._sequence % 255 + 1
+            sequence = self._sequence
+        request = make_request(sequence or 1)
         try:
             sent = dev.send_feature_report(request)
+            # Windows pads Feature writes and may report the padded length; only a
+            # non-positive count is a failure (beta.1 behaviour, wired reads work).
             if type(sent) is int and sent <= 0:
-                self._diag.append("feature request refused")
+                self._diag.append("SC580 short or failed battery query")
                 return None
-        except OSError as error:
-            self._diag.append(f"feature write failed: {error}")
+        except OSError:
+            self._diag.append("SC580 short or failed battery query")
             return None
         key = self._device_key(info)
         for _ in range(READ_ATTEMPTS):
@@ -123,10 +147,10 @@ class AulaSc580seProvider(BatteryHidProvider):
                 raw = dev.get_feature_report(REPORT_ID, REPORT_LEN)
             except OSError:
                 continue
-            parsed = parse_reply(raw)
+            parsed = parse_reply(raw, sequence=sequence)
             if parsed is not None:
                 self._model_tags[key] = bytes(raw[8:12])
                 return parsed
         self._model_tags.pop(key, None)
-        self._diag.append("no XC TECH M-series battery reply (mouse asleep or different vendor on shared ID)")
+        self._diag.append("SC580 no matching online battery reply")
         return None

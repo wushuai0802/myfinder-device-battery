@@ -622,6 +622,25 @@ def _mchose_poll_feature_validator(frame: bytes) -> Optional[str]:
     return _mchose_feature_validator(frame, False)
 
 
+def _aula_sc580_feature(frame: bytes) -> Optional[str]:
+    if (len(frame) == 33 and frame[:4] == b"\x0c\x01\x20\0"
+            and frame[4] != 0 and not any(frame[5:])):
+        return None
+    return "unrecognized SC580 battery read"
+
+
+def _ninjutso_battery_feature(frame: bytes) -> Optional[str]:
+    if frame == b"\x05\x15\0\0\x01" + bytes(27):
+        return None
+    # Existing wired and 8K paths read the active profile, then its settings.
+    if frame == b"\x05\x0d\0\0\x01\0\0\x16" + bytes(24):
+        return None
+    if (len(frame) in (74, 704) and frame[:6] == b"\x04\x26\0\0\x01\0"
+            and frame[6] and not any(frame[7:])):
+        return None
+    return "unrecognized Ninjutso battery read"
+
+
 QUERY_OUTPUT = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, True, False, False)
 QUERY_FEATURE = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, False, True, False)
 QUERY_BOTH = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, True, True, False)
@@ -672,7 +691,7 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "aula_mouse": QUERY_OUTPUT,
     "aula_sc360se": replace(QUERY_OUTPUT,
         write_validator=_aula_sc360se_write_validator),
-    "aula_sc580se": QUERY_FEATURE,
+    "aula_sc580se": replace(QUERY_FEATURE, feature_validator=_aula_sc580_feature),
     "barracuda": QUERY_OUTPUT,
     "barracuda_x": QUERY_OUTPUT,
     "betop": QUERY_OUTPUT,
@@ -751,7 +770,7 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "mchose_qhw_keyboard": QUERY_OUTPUT,
     "mchose_v9pro2": QUERY_OUTPUT,
     "moondrop": QUERY_OUTPUT,
-    "ninjutso_legacy": QUERY_FEATURE,
+    "ninjutso_legacy": replace(QUERY_FEATURE, feature_validator=_ninjutso_battery_feature),
     "nintendo_switch": replace(QUERY_OUTPUT,
         write_validator=_nintendo_switch_write_validator,
         feature_validator=_SWITCH_FORBID_FEATURE),
