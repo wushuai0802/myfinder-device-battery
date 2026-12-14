@@ -208,6 +208,27 @@ static class AudioStateRegressionTests {
         Check(AudioControl.FindEndpoint(mixed,"headset",null,out amb)==hst&&!amb,"FindEndpoint skips null elements and resolves headset");
         var memory=new SpeakerEndpointMemory();
         Check(memory.FindSpeaker(mixed,null,"spk-1",out amb)==spk&&!amb,"SpeakerEndpointMemory.FindSpeaker tolerates null bindings and null elements");
+
+        // Endpoint COMException isolation: one invalidated endpoint must not abort healthy sibling endpoints
+        var isolated=AudioControl.EnumerateWithIsolation(3,delegate(uint idx){
+            if(idx==1)throw new System.Runtime.InteropServices.COMException("device invalidated",unchecked((int)0x88890004));
+            return new AudioEndpointInfo {Id="ep-"+idx,Name="Device "+idx,Flow=0};
+        },0);
+        Check(isolated.Count==2&&isolated[0].Id=="ep-0"&&isolated[1].Id=="ep-2","EnumerateWithIsolation skips invalidated COM endpoint and keeps remaining endpoints");
+
+        // Post-rollback ReadAfterFailure preserves original error and rollback outcome even if post-read throws
+        var failedRead=AudioControl.ReadAfterFailure(
+            delegate { throw new System.Runtime.InteropServices.COMException("read failed",unchecked((int)0x80070490)); },
+            "切换系统音源失败",
+            true,
+            "已恢复原默认音源。",
+            null);
+        Check(failedRead!=null&&!failedRead.OperationSucceeded&&failedRead.Error.Contains("切换系统音源失败")&&failedRead.Error.Contains("已恢复原默认音源。")&&failedRead.Error.Contains("read failed"),"ReadAfterFailure preserves primary error, rollback status, and post-read failure");
+
+        // Endpoint text sanitization strips C0/C1/DEL/Bidi controls while keeping normal names intact
+        Check(AudioControl.SanitizeEndpointText("扬声器 (Realtek Audio)")=="扬声器 (Realtek Audio)","SanitizeEndpointText keeps normal names intact");
+        Check(AudioControl.SanitizeEndpointText("Headset\u202E\u0007\r\nPro\u2066")=="Headset Pro","SanitizeEndpointText strips Bidi overrides and control characters");
+        Check(AudioControl.SanitizeEndpointText("\u202E\u0000\t")==null,"SanitizeEndpointText returns null for control-only strings");
     }
     static void BrokerDecodeAndDisposeSafety(){
         Check(AudioBrokerClient.Decode<AudioCommand>("{broken json")==null,"Decode returns null on malformed JSON instead of throwing");
