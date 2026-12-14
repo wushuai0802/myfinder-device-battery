@@ -74,6 +74,11 @@ class Offline(Exception):
     """The headset is off or out of range: the receiver answers, the headset does not."""
 
 
+def _monotonic_now() -> float:
+    mono = getattr(time, "monotonic", None)
+    return mono() if callable(mono) else time.time()
+
+
 def _valid_centurion50_parent(physical: object, pid: int = G522_PID) -> bool:
     if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
         return False
@@ -89,6 +94,8 @@ def _valid_g522_parent(physical: object) -> bool:
 
 
 def centurion50_matches_collection(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
     pid = info.get("product_id")
     if (info.get("vendor_id") != LOGITECH_VID
             or pid not in CENTURION_50_PIDS
@@ -100,6 +107,8 @@ def centurion50_matches_collection(info: dict) -> bool:
 
 
 def g522_matches_collection(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
     return (
         info.get("vendor_id") == LOGITECH_VID
         and info.get("product_id") == G522_PID
@@ -108,6 +117,8 @@ def g522_matches_collection(info: dict) -> bool:
 
 
 def g522_reports_proven(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
     key = str(G522_REPORT_ID)
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
@@ -198,12 +209,14 @@ class LogitechCenturionProvider(Provider):
 
     # ---- transport ---------------------------------------------------------
     def _write(self, dev, data: List[int]) -> None:
-        dev.write(data)
+        written = dev.write(data)
+        if type(written) is not int or written != len(data):
+            raise OSError(f"short/failed write ({written})")
 
     def _replies(self, dev):
         """Frames that arrive within the window."""
-        end = time.time() + WINDOW
-        while time.time() < end:
+        end = _monotonic_now() + WINDOW
+        while _monotonic_now() < end:
             r = list(dev.read(FRAME_SIZE, READ_TIMEOUT_MS) or [])
             if r:
                 yield r
@@ -372,7 +385,7 @@ class LogitechCenturionProvider(Provider):
             try:
                 dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("  HID handle close failed")
 
     # ---- poll ------------------------------------------------------------------
     def poll(self) -> List[DeviceStatus]:
@@ -386,9 +399,11 @@ class LogitechCenturionProvider(Provider):
             return []
         out: List[DeviceStatus] = []
         c50_groups: Dict[Tuple[int, str], List[dict]] = {}
-        for d in infos:
-            pid = d["product_id"]
-            name = PIDS.get(pid)
+        for d in (infos or ()):
+            if not isinstance(d, dict):
+                continue
+            pid = d.get("product_id")
+            name = PIDS.get(pid) if type(pid) is int else None
             if name is None or (d.get("usage_page"), d.get("usage")) != (USAGE_PAGE, USAGE):
                 continue
             if pid in CENTURION_50_PIDS:
@@ -401,17 +416,20 @@ class LogitechCenturionProvider(Provider):
                     continue
                 c50_groups.setdefault((pid, physical), []).append(d)
                 continue
+            path = d.get("path")
+            if not isinstance(path, (bytes, str)) or not path:
+                continue
             key = f"logitech-centurion:{pid:04x}"
             self._diag.append(f"[Logitech] pid={pid:04x} '{name}' "
                               f"iface={d.get('interface_number')} {USAGE_PAGE:04x}:{USAGE:04x}")
             try:
-                res = self._read(d["path"], pid)
+                res = self._read(path, pid)
             except Offline as e:
                 self._diag.append(f"  {e}")
                 res = None
             except (TimeoutError, ValueError, OSError, IOError, IndexError) as e:
                 self._diag.append(f"  {e}")
-                self._features.pop(d["path"], None)       # discover again next time
+                self._features.pop(path, None)       # discover again next time
                 res = None
             # a switched-off headset leaves the tray (README: The icon)
             if res is not None:
@@ -421,7 +439,8 @@ class LogitechCenturionProvider(Provider):
 
         for (pid, physical), candidates in sorted(c50_groups.items()):
             label = "G522" if pid == G522_PID else "PRO X 3"
-            if len(candidates) != 1 or not candidates[0].get("path"):
+            path = candidates[0].get("path") if len(candidates) == 1 else None
+            if len(candidates) != 1 or not isinstance(path, (bytes, str)) or not path:
                 self._diag.append(f"{label} FFA0:0001 collection missing or ambiguous: nothing sent")
                 continue
             d = candidates[0]
