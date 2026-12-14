@@ -69,13 +69,18 @@ namespace AtkBatteryTray {
         internal const long MinHeartbeatMs = 20L * 60 * 1000;
         internal const long SegmentBreakGapMs = 2L * 60 * 60 * 1000;
         internal const long SessionRestartGapMs = 15L * 60 * 1000;
+        internal const long MaxClockRollbackToleranceMs = 5000L;
         internal const int MaxPointsPerDevice = 300;
         internal const int MaxDevices = 64;
         // Worst-case MaxDevices * MaxPointsPerDevice serialization (~1.3 MB) must always fit within MaxFileBytes.
         internal const int MaxFileBytes = 2 * 1024 * 1024;
+        const long MinUnixMs = -62135596800000L;
+        const long MaxUnixMs = 253402300799999L;
+        const long MaxSafeTimestampSec = long.MaxValue / 1000L;
         static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern uint GetFinalPathNameByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
         const uint FILE_NAME_NORMALIZED = 0x0;
 
@@ -99,7 +104,24 @@ namespace AtkBatteryTray {
         }
 
         public static DateTime FromUnixMs(long ms) {
+            if (ms <= MinUnixMs) return DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc);
+            if (ms >= MaxUnixMs) return DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc);
             return UnixEpoch.AddMilliseconds(ms);
+        }
+
+        static bool HasUnsafeUnicode(string text) {
+            for (int i = 0; i < text.Length; i++) {
+                char c = text[i];
+                if (Char.IsControl(c) || c == '\u2028' || c == '\u2029') return true;
+                if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format) return true;
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 >= text.Length || !Char.IsLowSurrogate(text[i + 1])) return true;
+                    i++;
+                } else if (Char.IsLowSurrogate(c)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public static string NormalizeKey(string deviceId) {
@@ -108,9 +130,7 @@ namespace AtkBatteryTray {
             if (trimmed == "mouse") return "native:mouse";
             if (trimmed == "headset") return "native:headset";
             if (trimmed.Length > 64) return null;
-            foreach (char c in trimmed) {
-                if (Char.IsControl(c)) return null;
-            }
+            if (HasUnsafeUnicode(trimmed)) return null;
             return trimmed;
         }
 
@@ -134,15 +154,17 @@ namespace AtkBatteryTray {
                 bool isStart = forceSegmentStart || list.Count == 0;
                 if (list.Count > 0) {
                     var last = list[list.Count - 1];
-                    if (nowMs < last.TimestampMs) return false;
+                    if (nowMs < last.TimestampMs - MaxClockRollbackToleranceMs) return false;
+                    if (nowMs < last.TimestampMs) nowMs = last.TimestampMs;
                     long gapMs = nowMs - last.TimestampMs;
-                    bool hadSessionRestart = pendingSessionStart.Remove(key);
+                    bool hadSessionRestart = pendingSessionStart.Contains(key);
                     if (gapMs > SegmentBreakGapMs || (hadSessionRestart && gapMs >= SessionRestartGapMs)) {
                         isStart = true;
                     }
                     if (!isStart && last.Percent == percent && last.Charging == charging && gapMs < MinHeartbeatMs) {
                         return false;
                     }
+                    pendingSessionStart.Remove(key);
                 } else {
                     pendingSessionStart.Remove(key);
                 }
@@ -280,11 +302,13 @@ namespace AtkBatteryTray {
 
         static bool IsUnsafeFilePath(string path) {
             if (String.IsNullOrWhiteSpace(path)) return true;
-            for (int i = 0; i < path.Length; i++) {
-                if (Char.IsControl(path[i])) return true;
-            }
+            if (HasUnsafeUnicode(path)) return true;
             string trimmed = path.Trim();
-            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return true;
+            if (trimmed.Length >= 2) {
+                bool s0 = trimmed[0] == '\\' || trimmed[0] == '/';
+                bool s1 = trimmed[1] == '\\' || trimmed[1] == '/';
+                if (s0 && s1) return true;
+            }
             return false;
         }
 
@@ -396,11 +420,14 @@ namespace AtkBatteryTray {
                     if (key == null) continue;
                     var clean = new List<BatteryHistoryPoint>();
                     long lastTs = 0;
+                    long maxAllowedMs = nowMs > long.MaxValue - 60000L ? long.MaxValue : nowMs + 60000L;
                     for (int i = 0; i < item.Points.Count; i++) {
                         var pt = item.Points[i];
                         if (pt == null || pt.Percent < 0 || pt.Percent > 100) continue;
-                        long tsMs = pt.TimestampMs > 0 ? pt.TimestampMs : (pt.TimestampSec > 0 ? pt.TimestampSec * 1000L : 0L);
-                        if (tsMs <= 0 || tsMs > nowMs + 60000L) continue;
+                        long tsMs = pt.TimestampMs > 0
+                            ? pt.TimestampMs
+                            : (pt.TimestampSec > 0 && pt.TimestampSec <= MaxSafeTimestampSec ? pt.TimestampSec * 1000L : 0L);
+                        if (tsMs <= 0 || tsMs > maxAllowedMs) continue;
                         if (tsMs < nowMs - MaxAgeMs) continue;
                         if (tsMs < lastTs) continue;
                         bool segStart = pt.IsSegmentStart || clean.Count == 0 || (lastTs > 0 && (tsMs - lastTs) > SegmentBreakGapMs);
@@ -598,7 +625,7 @@ namespace AtkBatteryTray {
 
             for (int i = 0; i < points.Count; i++) {
                 var cur = points[i];
-                if (cur == null) continue;
+                if (cur == null || cur.TimestampMs <= 0) continue;
                 if (cur.Charging) {
                     AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours);
                     runStart = null;
@@ -641,9 +668,9 @@ namespace AtkBatteryTray {
             if (points == null || points.Count == 0) return null;
             for (int i = points.Count - 1; i >= 0; i--) {
                 var cur = points[i];
-                if (cur == null) continue;
+                if (cur == null || cur.TimestampMs <= 0) continue;
                 if (cur.Charging) return cur.UtcTime;
-                if (i > 0 && points[i - 1] != null && (cur.Percent - points[i - 1].Percent) > WobbleTolerance) {
+                if (i > 0 && points[i - 1] != null && points[i - 1].TimestampMs > 0 && (cur.Percent - points[i - 1].Percent) > WobbleTolerance) {
                     return cur.UtcTime;
                 }
             }
@@ -697,11 +724,19 @@ namespace AtkBatteryTray {
             return summary;
         }
 
+        const double MaxFormattableHours = 365.0 * 24.0 * 100.0;
+
+        static bool IsPositiveFinite(double value) {
+            return !Double.IsNaN(value) && !Double.IsInfinity(value) && value > 0.0;
+        }
+
         static string FormatDaysValue(double days) {
-            if (days >= 9.95) {
-                return ((int)Math.Round(days)).ToString(CultureInfo.InvariantCulture);
+            if (!IsPositiveFinite(days)) return "0";
+            double clamped = Math.Min(days, MaxFormattableHours / 24.0);
+            if (clamped >= 9.95) {
+                return ((int)Math.Round(clamped)).ToString(CultureInfo.InvariantCulture);
             }
-            double rounded = Math.Round(days, 1);
+            double rounded = Math.Round(clamped, 1);
             if (Math.Abs(rounded - Math.Round(rounded)) < 0.05) {
                 return ((int)Math.Round(rounded)).ToString(CultureInfo.InvariantCulture);
             }
@@ -711,16 +746,16 @@ namespace AtkBatteryTray {
         public static string FormatSummaryRemaining(BatteryRuntimeSummary summary) {
             if (summary == null) return "样本收集中";
             if (summary.IsCharging) return summary.CurrentPercent.HasValue && summary.CurrentPercent.Value >= 100 ? "已充满" : "正在充电";
-            if (!summary.EstimatedHoursLeft.HasValue) return "样本收集中";
-            if (summary.EffectiveMode == ModeDaily && summary.EstimatedDaysLeft.HasValue && summary.EstimatedDaysLeft.Value >= 1.0) {
+            if (!summary.EstimatedHoursLeft.HasValue || !IsPositiveFinite(summary.EstimatedHoursLeft.Value)) return "样本收集中";
+            if (summary.EffectiveMode == ModeDaily && summary.EstimatedDaysLeft.HasValue && IsPositiveFinite(summary.EstimatedDaysLeft.Value) && summary.EstimatedDaysLeft.Value >= 1.0) {
                 return "约 " + FormatDaysValue(summary.EstimatedDaysLeft.Value) + " 天";
             }
             return FormatRemaining(summary.EstimatedHoursLeft, false, summary.CurrentPercent);
         }
 
         public static string FormatSummaryCompactRemaining(BatteryRuntimeSummary summary) {
-            if (summary == null || summary.IsCharging || !summary.EstimatedHoursLeft.HasValue) return null;
-            if (summary.EffectiveMode == ModeDaily && summary.EstimatedDaysLeft.HasValue && summary.EstimatedDaysLeft.Value >= 1.0) {
+            if (summary == null || summary.IsCharging || !summary.EstimatedHoursLeft.HasValue || !IsPositiveFinite(summary.EstimatedHoursLeft.Value)) return null;
+            if (summary.EffectiveMode == ModeDaily && summary.EstimatedDaysLeft.HasValue && IsPositiveFinite(summary.EstimatedDaysLeft.Value) && summary.EstimatedDaysLeft.Value >= 1.0) {
                 return "约剩" + FormatDaysValue(summary.EstimatedDaysLeft.Value) + "天";
             }
             return FormatCompactRemaining(summary.EstimatedHoursLeft);
@@ -728,49 +763,52 @@ namespace AtkBatteryTray {
 
         public static string FormatSummaryDrainRate(BatteryRuntimeSummary summary) {
             if (summary == null) return "样本收集中";
-            if (summary.EffectiveMode == ModeDaily && summary.DrainPerDay.HasValue) {
+            if (summary.EffectiveMode == ModeDaily && summary.DrainPerDay.HasValue && IsPositiveFinite(summary.DrainPerDay.Value)) {
                 string baseText = summary.DrainPerDay.Value.ToString("0.0", CultureInfo.InvariantCulture) + "% / 天";
-                if (summary.AverageActiveHoursPerDay.HasValue && summary.AverageActiveHoursPerDay.Value >= 0.5) {
+                if (summary.AverageActiveHoursPerDay.HasValue && IsPositiveFinite(summary.AverageActiveHoursPerDay.Value) && summary.AverageActiveHoursPerDay.Value >= 0.5) {
                     return baseText + "（日均用 " + summary.AverageActiveHoursPerDay.Value.ToString("0.0", CultureInfo.InvariantCulture) + "h）";
                 }
                 return baseText;
             }
-            if (!summary.DrainPerHour.HasValue) return "样本收集中";
+            if (!summary.DrainPerHour.HasValue || !IsPositiveFinite(summary.DrainPerHour.Value)) return "样本收集中";
             string activeRate = FormatDrainRate(summary.DrainPerHour);
             return summary.UsedActiveFallback ? (activeRate + "（不足 1 天，暂按连续使用）") : activeRate;
         }
 
         public static string FormatRemaining(double? hours, bool charging, int? percent) {
             if (charging) return percent.HasValue && percent.Value >= 100 ? "已充满" : "正在充电";
-            if (!hours.HasValue) return "样本收集中";
-            if (hours.Value < 1.0) {
-                int mins = Math.Max(1, (int)Math.Round(hours.Value * 60.0));
+            if (!hours.HasValue || !IsPositiveFinite(hours.Value)) return "样本收集中";
+            double h = Math.Min(hours.Value, MaxFormattableHours);
+            if (h < 1.0) {
+                int mins = Math.Max(1, (int)Math.Round(h * 60.0));
                 return "约 " + mins + " 分钟";
             }
-            if (hours.Value < 24.0) {
-                int hrs = Math.Max(1, (int)Math.Round(hours.Value));
+            if (h < 24.0) {
+                int hrs = Math.Max(1, (int)Math.Round(h));
                 return "约 " + hrs + " 小时";
             }
-            int days = (int)Math.Floor(hours.Value / 24.0);
-            int remHours = (int)Math.Round(hours.Value - days * 24.0);
+            int days = (int)Math.Floor(h / 24.0);
+            int remHours = (int)Math.Round(h - days * 24.0);
             if (remHours >= 24) { days++; remHours = 0; }
             return remHours > 0 ? ("约 " + days + " 天 " + remHours + " 小时") : ("约 " + days + " 天");
         }
 
         public static string FormatShortRemaining(double? hours, bool charging, int? percent) {
             if (charging) return percent.HasValue && percent.Value >= 100 ? "已充满" : "充电中";
-            if (!hours.HasValue) return null;
-            if (hours.Value < 1.0) return "约" + Math.Max(1, (int)Math.Round(hours.Value * 60.0)) + "分";
-            if (hours.Value < 24.0) return "约" + Math.Max(1, (int)Math.Round(hours.Value)) + "小时";
-            int days = (int)Math.Floor(hours.Value / 24.0);
-            int remHours = (int)Math.Round(hours.Value - days * 24.0);
+            if (!hours.HasValue || !IsPositiveFinite(hours.Value)) return null;
+            double h = Math.Min(hours.Value, MaxFormattableHours);
+            if (h < 1.0) return "约" + Math.Max(1, (int)Math.Round(h * 60.0)) + "分";
+            if (h < 24.0) return "约" + Math.Max(1, (int)Math.Round(h)) + "小时";
+            int days = (int)Math.Floor(h / 24.0);
+            int remHours = (int)Math.Round(h - days * 24.0);
             if (remHours >= 24) { days++; remHours = 0; }
             return remHours > 0 ? ("约" + days + "天" + remHours + "小时") : ("约" + days + "天");
         }
 
         public static string FormatCompactRemaining(double? hours) {
-            if (!hours.HasValue || Double.IsNaN(hours.Value) || Double.IsInfinity(hours.Value) || hours.Value <= 0) return null;
-            int totalMinutes = Math.Max(1, (int)Math.Round(hours.Value * 60.0));
+            if (!hours.HasValue || !IsPositiveFinite(hours.Value)) return null;
+            double h = Math.Min(hours.Value, MaxFormattableHours);
+            int totalMinutes = Math.Max(1, (int)Math.Round(h * 60.0));
             if (totalMinutes < 60) return "约剩" + totalMinutes + "分";
             int totalHours = totalMinutes / 60;
             if (totalHours < 24) return "约剩" + totalHours + "h";
@@ -787,7 +825,7 @@ namespace AtkBatteryTray {
         }
 
         public static string FormatDrainRate(double? drainPerHour) {
-            if (!drainPerHour.HasValue) return "样本收集中";
+            if (!drainPerHour.HasValue || !IsPositiveFinite(drainPerHour.Value)) return "样本收集中";
             if (drainPerHour.Value >= 1.5) {
                 return drainPerHour.Value.ToString("0.0", CultureInfo.InvariantCulture) + "% / 小时";
             }
@@ -796,11 +834,14 @@ namespace AtkBatteryTray {
 
         public static string FormatLastCharged(DateTime? lastChargedUtc, DateTime utcNow) {
             if (!lastChargedUtc.HasValue) return "近 7 天无记录";
-            TimeSpan span = utcNow - lastChargedUtc.Value;
+            DateTime charged = lastChargedUtc.Value.Kind == DateTimeKind.Local ? lastChargedUtc.Value.ToUniversalTime() : lastChargedUtc.Value;
+            DateTime now = utcNow.Kind == DateTimeKind.Local ? utcNow.ToUniversalTime() : utcNow;
+            TimeSpan span = now - charged;
             if (span.TotalMinutes < 5) return "刚刚";
             if (span.TotalHours < 1) return Math.Max(1, (int)Math.Round(span.TotalMinutes)) + " 分钟前";
             if (span.TotalHours < 24) return Math.Max(1, (int)Math.Round(span.TotalHours)) + " 小时前";
-            return Math.Max(1, (int)Math.Floor(span.TotalDays)) + " 天前";
+            int days = (int)Math.Min((double)int.MaxValue, Math.Max(1.0, Math.Floor(span.TotalDays)));
+            return days + " 天前";
         }
 
         public static string FormatTimeAgo(DateTime utc, DateTime nowUtc) {
@@ -824,7 +865,16 @@ namespace AtkBatteryTray {
             string key = BatteryHistoryStore.NormalizeKey(deviceKey);
             if (key == null) return;
             DateTime norm = nowUtc.Kind == DateTimeKind.Utc ? nowUtc : nowUtc.ToUniversalTime();
-            DateTime until = duration.HasValue ? norm.Add(duration.Value) : DateTime.MaxValue;
+            DateTime until;
+            if (!duration.HasValue) {
+                until = DateTime.MaxValue;
+            } else if (duration.Value <= TimeSpan.Zero) {
+                lock (gate) mutedUntilUtc.Remove(key);
+                return;
+            } else {
+                TimeSpan maxRemaining = DateTime.MaxValue - norm;
+                until = duration.Value >= maxRemaining ? DateTime.MaxValue : norm.Add(duration.Value);
+            }
             lock (gate) mutedUntilUtc[key] = until;
         }
 
@@ -858,7 +908,8 @@ namespace AtkBatteryTray {
                 if (!mutedUntilUtc.TryGetValue(key, out until)) return null;
                 if (until == DateTime.MaxValue) return "本次会话已静音";
                 if (norm >= until) { mutedUntilUtc.Remove(key); return null; }
-                int mins = Math.Max(1, (int)Math.Ceiling((until - norm).TotalMinutes));
+                double ceilMins = Math.Ceiling((until - norm).TotalMinutes);
+                int mins = ceilMins >= int.MaxValue ? int.MaxValue : Math.Max(1, (int)ceilMins);
                 return "静音中（剩 " + mins + " 分钟）";
             }
         }
