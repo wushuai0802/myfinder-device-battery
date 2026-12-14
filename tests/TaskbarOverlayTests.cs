@@ -1813,6 +1813,38 @@ static class TaskbarOverlayTests {
                 new string[0],
                 new[] { @"\\.\DISPLAY1" }),
             "SecondaryTargetsMatch returns true when single monitor has zero secondary forms");
+
+        // 4. TaskbarOverlayRenderer.Paint safely no-ops on null Graphics, NaN/Infinity, and tiny/zero dimensions
+        TaskbarOverlayRenderer.Paint(null, new SizeF(120, 32), sparseItems, true, palette, true, false);
+        using (var tinyBmp = new Bitmap(32, 32))
+        using (var g = Graphics.FromImage(tinyBmp)) {
+            foreach (SizeF badSize in new[] { new SizeF(0, 0), new SizeF(-10, 20), new SizeF(6, 20), new SizeF(40, 2), new SizeF(float.NaN, 28), new SizeF(80, float.PositiveInfinity) }) {
+                TaskbarOverlayRenderer.Paint(g, badSize, sparseItems, true, palette, true, false);
+                TaskbarOverlayRenderer.Paint(g, badSize, sparseItems, true, palette, true, true);
+                TaskbarOverlayRenderer.Paint(g, badSize, new List<TaskbarOverlayRenderer.Item>(), true, palette, true, false);
+            }
+        }
+        Check(true, "TaskbarOverlayRenderer.Paint guards null Graphics, NaN/Infinity, and zero/tiny bounds without throwing");
+
+        // 5. Disposed TaskbarBatteryOverlayForm tolerates HandleMouseUp (left/right) and ClearAndDisposeMenuItems disposes nested dropdown items
+        using (var form = new TaskbarBatteryOverlayForm(null, MakeValidBottomBar, null, null, null, null)) {
+            var menu = (ContextMenuStrip)Field(form, "contextMenu");
+            bool subDisposed = false, childDisposed = false;
+            var sub = new ToolStripMenuItem("sub");
+            var child = new ToolStripMenuItem("child");
+            sub.Disposed += delegate { subDisposed = true; };
+            child.Disposed += delegate { childDisposed = true; };
+            sub.DropDownItems.Add(child);
+            menu.Items.Add(sub);
+            typeof(TaskbarBatteryOverlayForm).GetMethod("ClearAndDisposeMenuItems", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { menu.Items });
+            Check(menu.Items.Count == 0 && subDisposed && childDisposed,
+                "ClearAndDisposeMenuItems disposes both top-level and nested dropdown menu items");
+            form.Dispose();
+            var mouseUp = typeof(TaskbarBatteryOverlayForm).GetMethod("HandleMouseUp", Private);
+            mouseUp.Invoke(form, new object[] { form, new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0) });
+            mouseUp.Invoke(form, new object[] { form, new MouseEventArgs(MouseButtons.Right, 1, 0, 0, 0) });
+            Check(true, "HandleMouseUp safely no-ops on disposed TaskbarBatteryOverlayForm");
+        }
     }
 
     static void PrioritizeLowestAndFlyoutSettleRegression() {
