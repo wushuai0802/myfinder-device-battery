@@ -241,6 +241,46 @@ class PollTest(unittest.TestCase):
         clock["now"] = 400.0  # simulated backward clock jump never pins stale entry forever
         self.assertEqual(self.poll(entries, cols), [])
 
+    def test_none_write_unhashable_inventory_none_usage_and_open_isolation(self):
+        # None return from send_feature_report must abort immediately without polling replies.
+        entries = [dict(maya_x_entries()[6], vendor_id=0x373E, usage=None)]
+        gets = []
+
+        class NoneWriteDev:
+            def open_path(self, path):
+                pass
+
+            def send_feature_report(self, data):
+                return None
+
+            def get_feature_report(self, report_id, length):
+                gets.append((report_id, length))
+                return [0x00, 0xA1, 0x00, 0x02, 0x02, 0x00, 0x83, 0, 99] + [0] * 56
+
+            def close(self):
+                raise ValueError("close error")
+
+        L.hid.device = NoneWriteDev
+        L.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
+        self.assertEqual(self.provider.poll(), [])
+        self.assertEqual(gets, [])
+
+        # None enumerate, unhashable path/pid, NUL path, and bool descriptor fields never crash poll().
+        malformed = [
+            {"vendor_id": 0x373E, "product_id": [L.DONGLE], "interface_number": 2, "usage_page": 0xFFFF, "path": b"ok"},
+            {"vendor_id": 0x373E, "product_id": L.DONGLE, "interface_number": 2, "usage_page": 0xFFFF, "path": bytearray(b"unhashable")},
+            {"vendor_id": 0x373E, "product_id": L.DONGLE, "interface_number": 2, "usage_page": 0xFFFF, "path": b"nul\x00path"},
+            {"vendor_id": 0x373E, "product_id": L.DONGLE, "interface_number": True, "usage_page": 0xFFFF, "path": b"bool-if"},
+        ]
+        L.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: None)
+        self.assertEqual(self.provider.poll(), [])
+        self.assertEqual(self.poll(malformed, {}), [])
+
+        # open_device() error on first device is isolated without aborting poll().
+        L.hid.device = lambda: (_ for _ in ()).throw(OSError("open_device failed"))
+        L.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
+        self.assertEqual(self.provider.poll(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

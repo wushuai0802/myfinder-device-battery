@@ -17,6 +17,7 @@ layouts are separately hardware-verified.
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from typing import Dict, FrozenSet, List, Optional, Tuple
@@ -164,31 +165,52 @@ def _monotonic_now() -> float:
     return fn() if fn is not None else time.time()
 
 
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path.strip()) and "\x00" not in path
+    return False
+
+
+def _fmt_u16(value: object) -> str:
+    return f"{value:04x}" if type(value) is int and 0 <= value <= 0xFFFF else "????"
+
+
 def vendor_collection(ifaces: List[dict]) -> Optional[dict]:
     """The one collection the request may go to: interface 2, usage page 0xFFFF."""
     for d in ifaces:
-        if (isinstance(d, dict)
-                and d.get("interface_number") == INTERFACE
-                and d.get("usage_page") == USAGE_PAGE
-                and d.get("feature_report_length") in (None, 65)
-                and isinstance(d.get("path"), (bytes, str))
-                and bool(d.get("path"))):
+        if not isinstance(d, dict):
+            continue
+        iface = d.get("interface_number")
+        up = d.get("usage_page")
+        flen = d.get("feature_report_length")
+        if (type(iface) is int and iface == INTERFACE
+                and type(up) is int and up == USAGE_PAGE
+                and (flen is None or (type(flen) is int and flen == 65))
+                and _valid_path(d.get("path"))):
             return d
     return None
 
 
 def _dpi_eligible(info: dict) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    iface = info.get("interface_number")
+    up = info.get("usage_page")
+    flen = info.get("feature_report_length")
     return (
-        isinstance(info, dict)
-        and info.get("vendor_id") == LAMZU_VID
-        and info.get("product_id") in PIDS
-        and info.get("interface_number") == INTERFACE
-        and info.get("usage_page") == USAGE_PAGE
+        type(vid) is int and vid == LAMZU_VID
+        and type(pid) is int and pid in PIDS
+        and type(iface) is int and iface == INTERFACE
+        and type(up) is int and up == USAGE_PAGE
         and isinstance(info.get("physical_id"), str)
         and bool(info["physical_id"])
         and info.get("modelSource", info.get("model_source")) != "pack"
-        and info.get("feature_report_length") in (None, 65)
-        and bool(info.get("path"))
+        and (flen is None or (type(flen) is int and flen == 65))
+        and _valid_path(info.get("path"))
     )
 
 
@@ -201,7 +223,7 @@ def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         dev.open_path(info["path"])
         view, target, _ = compx_dpi_state(dev, info, "lamzu")
         return view, target if view["canSet"] else None
-    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError):
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError, IndexError, hid_guard.HidWriteBlockedError):
         return None, None
     finally:
         if dev is not None:
@@ -230,27 +252,28 @@ class LamzuProvider(Provider):
         self._last_by_key: Dict[str, Tuple[int, bool, float]] = {}
 
     def _read(self, path: bytes) -> Optional[Reading]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-        except (OSError, IOError) as e:
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"    open: {e}")
             return None
         try:
             frame = [0x00] + QUERY + [0x00] * (64 - len(QUERY))
             try:
                 written = dev.send_feature_report(frame)
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, hid_guard.HidWriteBlockedError) as e:
                 self._diag.append(f"    send: {e}")
                 return None
-            if written is not None and (type(written) is not int or written not in (64, 65)):
+            if type(written) is not int or written not in (64, 65):
                 self._diag.append(f"    send short/failed: {written}")
                 return None
             for _ in range(REPLY_TRIES):
                 time.sleep(0.05)
                 try:
                     resp = dev.get_feature_report(0, 65)
-                except (OSError, ValueError):
+                except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                     resp = None
                 batt, chg = parse_feature(resp)
                 if batt is not None:
@@ -259,10 +282,11 @@ class LamzuProvider(Provider):
             self._diag.append("    no a1 reply to request 0x83 (mouse asleep or off)")
             return None
         finally:
-            try:
-                dev.close()
-            except (OSError, ValueError):
-                pass
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("    close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -276,17 +300,22 @@ class LamzuProvider(Provider):
             except Exception as e:  # pragma: no cover
                 log.warning("hid.enumerate(lamzu %04x): %s", vid, e)
                 continue
+            if not rows:
+                continue
             for entry in rows:
                 if not isinstance(entry, dict):
                     continue
-                marker = (
-                    entry.get("path"),
-                    entry.get("vendor_id"),
-                    entry.get("product_id"),
-                    entry.get("interface_number"),
-                    entry.get("usage_page"),
-                    entry.get("usage"),
-                )
+                epath = entry.get("path")
+                if epath is not None and not isinstance(epath, (bytes, str)):
+                    continue
+                evid = entry.get("vendor_id")
+                epid = entry.get("product_id")
+                eiface = entry.get("interface_number")
+                eup = entry.get("usage_page")
+                eusage = entry.get("usage")
+                if any(v is not None and type(v) is not int for v in (evid, epid, eiface, eup, eusage)):
+                    continue
+                marker = (epath, evid, epid, eiface, eup, eusage)
                 if marker not in seen_entries:
                     seen_entries.add(marker)
                     infos.append(entry)
@@ -297,9 +326,11 @@ class LamzuProvider(Provider):
             vid = d.get("vendor_id")
             if vid is None:
                 vid = LAMZU_VID
-            if vid not in LAMZU_VIDS:
+            if type(vid) is not int or vid not in LAMZU_VIDS:
                 continue
             pid = d.get("product_id")
+            if type(pid) is not int:
+                continue
             identity = (vid, pid)
             model_name = IDENTITIES.get(identity)
             if model_name is None:
@@ -320,9 +351,10 @@ class LamzuProvider(Provider):
             for identity in sorted(groups, key=lambda vp: vp not in WIRED_IDENTITIES):
                 vid, pid = identity
                 transport = "cable" if identity in WIRED_IDENTITIES else PIDS.get(pid, "dongle")
+                prod = groups[identity][0].get("product_string")
+                prod_str = prod.strip() if isinstance(prod, str) else ""
                 self._diag.append(
-                    f"[Lamzu] {vid:04x}:{pid:04x} ({transport}) "
-                    f"'{(groups[identity][0].get('product_string') or '').strip()}'"
+                    f"[Lamzu] {vid:04x}:{pid:04x} ({transport}) '{prod_str}'"
                 )
                 d = vendor_collection(groups[identity])
                 if d is None:
@@ -333,7 +365,7 @@ class LamzuProvider(Provider):
                     continue
                 self._diag.append(
                     f"  iface={d.get('interface_number')} usage="
-                    f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}"
+                    f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}"
                 )
                 res = self._read(d["path"])
                 if res is not None:
@@ -346,9 +378,10 @@ class LamzuProvider(Provider):
             if winning_reading is not None:
                 batt, chg = winning_reading
                 now = _monotonic_now()
-                self._last_by_key[key] = (batt, chg, now)
-                if key == "lamzu":
-                    self._last = (batt, chg, now)
+                if math.isfinite(now):
+                    self._last_by_key[key] = (batt, chg, now)
+                    if key == "lamzu":
+                        self._last = (batt, chg, now)
                 dpi, dpi_target = (
                     _capture_dpi(winning_info)
                     if getattr(self, "_read_dpi_enabled", True)
@@ -372,7 +405,7 @@ class LamzuProvider(Provider):
 
             cached = self._last if key == "lamzu" else self._last_by_key.get(key)
             now = _monotonic_now()
-            if cached and 0 <= now - cached[2] < ASLEEP_KEEP:
+            if cached and math.isfinite(now) and math.isfinite(cached[2]) and 0 <= now - cached[2] < ASLEEP_KEEP:
                 only_legacy = all(id_ in ((LAMZU_VID, DONGLE), (LAMZU_VID, WIRED)) for id_ in groups)
                 statuses.append(
                     DeviceStatus(
