@@ -152,6 +152,15 @@ class SweepNew369BTests(unittest.TestCase):
             ("wrong_input_length", _iton_inventory(0x0054, "L8 Air", proof="wrong_in_len")),
             ("wrong_output_report_id", _iton_inventory(0x0054, "L8 Air", proof="wrong_out_id")),
             ("missing_path", _iton_inventory(0x0044, proof="missing_path")),
+            ("nul_bytes_path", [dict(_iton_inventory(0x0044)[4], path=b"iton\x00bad")]),
+            ("nul_str_path", [dict(_iton_inventory(0x0044)[4], path="iton\x00bad")]),
+            ("case_variant_duplicate_physical_id", [
+                _iton_inventory(0x0043, physical=r"pnp:usb\vid_369b&pid_0043\5&l8_unit")[4],
+                dict(_iton_inventory(0x0043, physical=r"pnp:usb\VID_369B&PID_0043\5&L8_UNIT")[4], path=b"iton-0043-dup"),
+            ]),
+            ("unhashable_product_id", [dict(_iton_inventory(0x0043)[4], product_id=[0x0043])]),
+            ("float_product_id", [dict(_iton_inventory(0x0043)[4], product_id=float(0x0043))]),
+            ("none_inventory", None),
         ]
         for label, inv in bad_cases:
             with self.subTest(label=label):
@@ -361,6 +370,30 @@ class SweepNew369BTests(unittest.TestCase):
             self.assertEqual(prov_short.poll(), [])
         self.assertEqual(dev_short.writes, [REQ_50])
         self.assertEqual(dev_short.closed, 1)
+
+        # 5) Offline CMD_STATUS reply clears stale _prefer_info (even with case-differing physical_id)
+        inv_44_upper = _iton_inventory(0x0044, "L8 Max", physical=r"pnp:usb\VID_369B&PID_0044\5&L8_UNIT")
+        dev_off_recover = _FakeItonDevice(reads_by_cmd={0x02: [], 0x50: [REPLY_OFFLINE]})
+        with patch.object(MI.hidlist, "enumerate", return_value=inv_44_upper), \
+             patch.object(MI.hid_guard, "open_device", return_value=dev_off_recover):
+            self.assertEqual(prov_fb.poll(), [])
+        self.assertEqual(dev_off_recover.writes, [REQ_02, REQ_50])
+        # Next poll starts with CMD_STATUS (0x50) again instead of staying stuck in _prefer_info
+        dev_back_50 = _FakeItonDevice(reads_by_cmd={0x50: [REPLY_BRIMDECK_31]})
+        with patch.object(MI.hidlist, "enumerate", return_value=inv_44), \
+             patch.object(MI.hid_guard, "open_device", return_value=dev_back_50):
+            [st_back] = prov_fb.poll()
+        self.assertEqual(st_back.level, 31)
+        self.assertEqual(dev_back_50.writes, [REQ_50])
+
+        # 6) Non-finite monotonic clock fails closed cleanly without OverflowError
+        dev_inf = _FakeItonDevice(reads_by_cmd={0x50: [REPLY_BRIMDECK_31]})
+        prov_inf = MI.MachenikeItonProvider()
+        with patch.object(MI.hidlist, "enumerate", return_value=inv_44), \
+             patch.object(MI.hid_guard, "open_device", return_value=dev_inf), \
+             patch.object(MI.time, "monotonic", return_value=float("inf")):
+            self.assertEqual(prov_inf.poll(), [])
+        self.assertEqual(dev_inf.closed, 1)
 
 
 if __name__ == "__main__":
