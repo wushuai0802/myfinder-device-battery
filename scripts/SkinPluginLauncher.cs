@@ -88,8 +88,9 @@ namespace AtkBatteryTray {
         internal static string ExitStatePath {get{return Path.Combine(DefaultUserRoot,"exit-state.json");}}
         internal static string ReadExitReason() {
             try {
-                if(!File.Exists(ExitStatePath))return null;
-                using(var stream=new FileStream(ExitStatePath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
+                string exitPath=ExitStatePath;
+                if (!IsLocalAbsolutePath(exitPath) || HasReparsePointInPath(exitPath) || !File.Exists(exitPath)) return null;
+                using(var stream=new FileStream(exitPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
                     if(stream.Length<=0||stream.Length>4096)throw new InvalidDataException("exit_state_size");
                     var state=(ExitState)new DataContractJsonSerializer(typeof(ExitState)).ReadObject(stream);
                     DateTime utc;
@@ -136,6 +137,7 @@ namespace AtkBatteryTray {
 
         static readonly Regex SafeSkinFileRegex = new Regex(@"^[\w\-][\w\-\. ]{0,74}\.json\z", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex ReservedDeviceRegex = new Regex(@"^(con|prn|aux|nul|com[1-9]|lpt[1-9])\z", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex LocalDrivePathRegex = new Regex(@"\A[A-Za-z]:[\\/]", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
         // Deterministic test seams (null in production)
         internal static Func<string> ExecutableOverride;
@@ -147,6 +149,13 @@ namespace AtkBatteryTray {
         internal static Action RescueActionOverride;
         internal static Action ExitActionOverride;
         internal static Action<string> OpenFolderActionOverride;
+        internal static Func<string, bool> ReparsePointOverride;
+
+        internal static bool IsLocalAbsolutePath(string path) {
+            if (String.IsNullOrWhiteSpace(path)) return false;
+            string trimmed = path.Trim();
+            return !trimmed.StartsWith(@"\\", StringComparison.Ordinal) && LocalDrivePathRegex.IsMatch(trimmed);
+        }
 
         [DataContract]
         sealed class PluginSettingsDto {
@@ -195,9 +204,9 @@ namespace AtkBatteryTray {
                 string custom = Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
                 if (!String.IsNullOrWhiteSpace(custom)) {
                     string trimmed = custom.Trim();
-                    if (trimmed.IndexOfAny(Path.GetInvalidPathChars()) < 0) {
+                    if (trimmed.IndexOfAny(Path.GetInvalidPathChars()) < 0 && IsLocalAbsolutePath(trimmed)) {
                         try {
-                            if (Path.IsPathRooted(trimmed)) return Path.GetFullPath(trimmed);
+                            return Path.GetFullPath(trimmed);
                         } catch (Exception ex) { SafeDiagnostic.Transition("skin_plugin", "invalid_data_dir:" + ex.GetType().Name); }
                     }
                 }
@@ -249,7 +258,10 @@ namespace AtkBatteryTray {
             }
 
             for (int i = 0; i < candidates.Count; i++) {
-                if (File.Exists(candidates[i])) return candidates[i];
+                string candidate = candidates[i];
+                if (IsLocalAbsolutePath(candidate) && !HasReparsePointInPath(candidate) && File.Exists(candidate)) {
+                    return candidate;
+                }
             }
             return null;
         }
@@ -283,6 +295,7 @@ namespace AtkBatteryTray {
 
         internal static bool HasReparsePointInPath(string path) {
             if (String.IsNullOrWhiteSpace(path)) return false;
+            if (ReparsePointOverride != null && ReparsePointOverride(path)) return true;
             string full;
             try {
                 full = Path.GetFullPath(path);
@@ -533,12 +546,12 @@ namespace AtkBatteryTray {
         }
 
         static void CollectDirectorySkins(string dir, bool isUser, HashSet<string> seen, List<SkinPluginEntry> list) {
-            if (String.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir) || HasReparsePointInPath(dir)) return;
+            if (!IsLocalAbsolutePath(dir) || HasReparsePointInPath(dir) || !Directory.Exists(dir)) return;
             try {
                 string[] files = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly);
                 for (int i = 0; i < files.Length; i++) {
                     string file = Path.GetFileName(files[i]);
-                    if (!IsSafeSkinFileName(file) || !seen.Add(file)) continue;
+                    if (!IsSafeSkinFileName(file) || HasReparsePointInPath(files[i]) || !seen.Add(file)) continue;
                     var entry = ReadSkinMetadata(files[i], file, isUser);
                     list.Add(entry);
                 }
@@ -609,12 +622,16 @@ namespace AtkBatteryTray {
                 SendReload();
                 return true;
             }
-            if (String.IsNullOrWhiteSpace(executablePath) || !File.Exists(executablePath)) {
+            if (String.IsNullOrWhiteSpace(executablePath)) {
                 error = "未找到透明皮肤插件程序（MyFinderSkinWidget.exe）";
                 return false;
             }
-            if (!Path.IsPathRooted(executablePath) || HasReparsePointInPath(executablePath)) {
-                error = "拒绝启动非绝对路径或符号链接插件程序";
+            if (!IsLocalAbsolutePath(executablePath) || HasReparsePointInPath(executablePath)) {
+                error = "拒绝启动非本地绝对路径或符号链接插件程序";
+                return false;
+            }
+            if (!File.Exists(executablePath)) {
+                error = "未找到透明皮肤插件程序（MyFinderSkinWidget.exe）";
                 return false;
             }
             if (safeSkin != null) {
@@ -622,7 +639,8 @@ namespace AtkBatteryTray {
                 UpdateOptions(delegate(SkinPluginOptions o) { o.SkinName = safeSkin; }, out persistErr);
             }
             try {
-                if(File.Exists(ExitStatePath))File.Delete(ExitStatePath);
+                string exitPath = ExitStatePath;
+                if (IsLocalAbsolutePath(exitPath) && !HasReparsePointInPath(exitPath) && File.Exists(exitPath)) File.Delete(exitPath);
                 LastLaunchUtc = DateTime.UtcNow;
                 if(!automaticRestart)Watchdog.ManualReset();
                 var psi = new ProcessStartInfo {
@@ -631,6 +649,7 @@ namespace AtkBatteryTray {
                     WorkingDirectory = Path.GetDirectoryName(executablePath),
                     UseShellExecute = false
                 };
+                psi.EnvironmentVariables["MYFINDER_SKIN_DATA_DIR"] = DefaultUserRoot;
                 using (Process.Start(psi)) {
                     // Fire-and-forget companion process
                 }
