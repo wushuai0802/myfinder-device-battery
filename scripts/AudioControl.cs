@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 namespace AtkBattery {
@@ -161,12 +162,12 @@ namespace AtkBattery {
                         if (attempted && policyObject != null) {
                             rollbackError = RestoreOutputs((IPolicyConfig)policyObject, session, before);
                         }
-                        AudioReading after = ReadCore(session);
-                        after.OperationSucceeded = false;
-                        after.Error = AddError(after.Error, Describe(ex));
-                        if (attempted)
-                            after.Error = AddError(after.Error, rollbackError == null ? "已恢复原默认音源。" : rollbackError);
-                        return after;
+                        return ReadAfterFailure(
+                            delegate { return ReadCore(session); },
+                            Describe(ex),
+                            attempted,
+                            "已恢复原默认音源。",
+                            rollbackError);
                     } finally {
                         ReleaseCom(policyObject);
                     }
@@ -227,12 +228,12 @@ namespace AtkBattery {
                         if (attempted && policyObject != null) {
                             rollbackError = RestoreInputs((IPolicyConfig)policyObject, session, before);
                         }
-                        AudioReading after = ReadCore(session);
-                        after.OperationSucceeded = false;
-                        after.Error = AddError(after.Error, Describe(ex));
-                        if (attempted)
-                            after.Error = AddError(after.Error, rollbackError == null ? "已恢复原默认麦克风。" : rollbackError);
-                        return after;
+                        return ReadAfterFailure(
+                            delegate { return ReadCore(session); },
+                            Describe(ex),
+                            attempted,
+                            "已恢复原默认麦克风。",
+                            rollbackError);
                     } finally {
                         ReleaseCom(policyObject);
                     }
@@ -326,12 +327,12 @@ namespace AtkBattery {
                                 rollbackError = "恢复原麦克风状态失败：" + Describe(rollbackEx);
                             }
                         }
-                        AudioReading after = ReadCore(session);
-                        after.OperationSucceeded = false;
-                        after.Error = AddError(after.Error, Describe(ex));
-                        if (attempted)
-                            after.Error = AddError(after.Error, rollbackError == null ? "已恢复原麦克风静音状态。" : rollbackError);
-                        return after;
+                        return ReadAfterFailure(
+                            delegate { return ReadCore(session); },
+                            Describe(ex),
+                            attempted,
+                            "已恢复原麦克风静音状态。",
+                            rollbackError);
                     } finally {
                         ReleaseCom(volumeObject);
                         ReleaseCom(microphone);
@@ -361,7 +362,7 @@ namespace AtkBattery {
                     }catch(Exception error) {
                         string message=Describe(error);
                         if(changed&&native!=null&&!Single.IsNaN(old)&&!Single.IsInfinity(old))try{Guid context=ChangeContext;Check(((IAudioEndpointVolume)native).SetMasterVolumeLevelScalar(Math.Max(0f,Math.Min(1f,old)),ref context),"恢复原音量");}catch(Exception restore){message=AddError(message,Describe(restore));}
-                        var after=ReadCore(session);after.OperationSucceeded=false;after.Error=AddError(after.Error,message);return after;
+                        return ReadAfterFailure(delegate { return ReadCore(session); }, message, false, null, null);
                     }finally{ReleaseCom(native);ReleaseCom(device);}
                 }
             });
@@ -603,18 +604,76 @@ namespace AtkBattery {
         static void Check(int hr, string operation) { if (hr < 0) throw new COMException(operation + "失败", hr); }
         static void ReleaseCom(object value) { if (value != null && Marshal.IsComObject(value)) Marshal.FinalReleaseComObject(value); }
 
+        internal static AudioReading ReadAfterFailure(
+            Func<AudioReading> readAfter,
+            string primaryError,
+            bool attempted,
+            string rollbackSuccessMessage,
+            string rollbackError) {
+            AudioReading after = null;
+            string readError = null;
+            if (readAfter != null) {
+                try { after = readAfter(); }
+                catch (Exception ex) {
+                    readError = Describe(ex);
+                    SafeDiagnostic.Transition("audio.read_after_failure", ex.GetType().Name);
+                }
+            }
+            if (after == null) after = new AudioReading { TimestampUtc = DateTime.UtcNow, ActiveOutput = "other" };
+            after.OperationSucceeded = false;
+            if (!String.IsNullOrEmpty(primaryError)) after.Error = AddError(after.Error, primaryError);
+            if (attempted) {
+                string rollbackNote = rollbackError == null ? rollbackSuccessMessage : rollbackError;
+                if (!String.IsNullOrEmpty(rollbackNote)) after.Error = AddError(after.Error, rollbackNote);
+            }
+            if (!String.IsNullOrEmpty(readError)) after.Error = AddError(after.Error, readError);
+            return after;
+        }
+
+        internal static List<AudioEndpointInfo> EnumerateWithIsolation(uint count, Func<uint, AudioEndpointInfo> readItem, int flow) {
+            var endpoints = new List<AudioEndpointInfo>();
+            if (readItem == null) return endpoints;
+            for (uint index = 0; index < count; index++) {
+                try {
+                    var info = readItem(index);
+                    if (info != null) endpoints.Add(info);
+                } catch (ExternalException ex) {
+                    SafeDiagnostic.Transition("audio.enumerate.endpoint", "skipped flow=" + flow + " hr=0x" + ex.ErrorCode.ToString("X8"));
+                }
+            }
+            return endpoints;
+        }
+
+        internal static string SanitizeEndpointText(string raw) {
+            if (String.IsNullOrEmpty(raw)) return raw;
+            var sb = new StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++) {
+                char c = raw[i];
+                if (c == '\r' || c == '\n' || c == '\t') {
+                    if (sb.Length > 0 && sb[sb.Length - 1] != ' ') sb.Append(' ');
+                    continue;
+                }
+                if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)) continue;
+                if ((c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069') || c == '\u200E' || c == '\u200F' || c == '\u061C') continue;
+                sb.Append(c);
+            }
+            string cleaned = sb.ToString().Trim();
+            return cleaned.Length == 0 ? null : cleaned;
+        }
+
         sealed class AudioSession : IDisposable {
             internal IMMDeviceEnumerator Enumerator;
             internal AudioSession() { Enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator(); }
             internal List<AudioEndpointInfo> Enumerate() {
                 var endpoints = new List<AudioEndpointInfo>();
                 for (int flow = 0; flow <= 1; flow++) {
+                    int currentFlow = flow;
                     IMMDeviceCollection collection = null;
                     try {
-                        Check(Enumerator.EnumAudioEndpoints(flow, 1, out collection), "枚举活动音频设备");
+                        Check(Enumerator.EnumAudioEndpoints(currentFlow, 1, out collection), "枚举活动音频设备");
                         uint count;
                         Check(collection.GetCount(out count), "读取音频设备数量");
-                        for (uint index = 0; index < count; index++) {
+                        endpoints.AddRange(EnumerateWithIsolation(count, delegate (uint index) {
                             IMMDevice device = null;
                             IPropertyStore properties = null;
                             try {
@@ -622,15 +681,15 @@ namespace AtkBattery {
                                 string id;
                                 Check(device.GetId(out id), "读取音频设备 ID");
                                 Check(device.OpenPropertyStore(0, out properties), "读取音频设备属性");
-                                endpoints.Add(new AudioEndpointInfo {
+                                return new AudioEndpointInfo {
                                     Id = id,
                                     Name = ReadString(properties, FriendlyNameKey),
                                     InterfaceName = ReadString(properties, InterfaceNameKey),
-                                    Flow = flow,
+                                    Flow = currentFlow,
                                     FormFactor = ReadNumber(properties, FormFactorKey)
-                                });
+                                };
                             } finally { ReleaseCom(properties); ReleaseCom(device); }
-                        }
+                        }, currentFlow));
                     } finally { ReleaseCom(collection); }
                 }
                 return endpoints;
@@ -665,7 +724,7 @@ namespace AtkBattery {
             int hr = properties.GetValue(ref key, out value);
             try {
                 if (hr < 0 || value.VariantType != 31 || value.PointerValue == IntPtr.Zero) return null;
-                return Marshal.PtrToStringUni(value.PointerValue);
+                return SanitizeEndpointText(Marshal.PtrToStringUni(value.PointerValue));
             } finally { PropVariantClear(ref value); }
         }
         static int? ReadNumber(IPropertyStore properties, PropertyKey key) {
