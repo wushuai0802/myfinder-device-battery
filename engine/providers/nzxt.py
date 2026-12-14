@@ -128,16 +128,43 @@ def parse_telemetry(r) -> Optional[Reading]:
     return level, mv, charging
 
 
+def _monotonic_now() -> float:
+    fn = getattr(time, "monotonic", None)
+    if fn is None:
+        return time.time()
+    return fn()
+
+
+def _valid_path(path: object):
+    if isinstance(path, (bytes, bytearray)):
+        raw = bytes(path)
+        return raw if raw and b"\x00" not in raw else None
+    if isinstance(path, str):
+        return path if path and "\x00" not in path else None
+    return None
+
+
+def _fmt_u16(val: object) -> str:
+    return f"{val:04x}" if type(val) is int else str(val)
+
+
 def candidates(ifaces: List[dict]) -> List[dict]:
     """The dongle's vendor collection(s): usage page ffca / usage 0001, in order."""
+    if not ifaces:
+        return []
     seen = set()
     out = []
     for d in ifaces:
-        if (d.get("usage_page"), d.get("usage")) != (VENDOR_PAGE, VENDOR_USAGE):
+        if not isinstance(d, dict):
             continue
-        if d["path"] in seen:
+        upage = d.get("usage_page")
+        usage = d.get("usage")
+        if type(upage) is not int or type(usage) is not int or (upage, usage) != (VENDOR_PAGE, VENDOR_USAGE):
             continue
-        seen.add(d["path"])
+        path = _valid_path(d.get("path"))
+        if path is None or path in seen:
+            continue
+        seen.add(path)
         out.append(d)
     return out
 
@@ -152,10 +179,14 @@ class NzxtProvider(Provider):
 
     def _read(self, path: bytes) -> Optional[Reading]:
         """Ask the dongle for the mouse's telemetry and read the reply."""
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
+            self._diag.append(f"    open: {e}")
+            return None
         try:
             dev.open_path(path)
-        except (OSError, IOError) as e:
+        except (OSError, IOError, ValueError) as e:
             self._diag.append(f"    open: {e}")
             return None
         try:
@@ -166,12 +197,15 @@ class NzxtProvider(Provider):
                 self._diag.append(f"    drained stale: {hexdump(r, 8)}")
             try:
                 n = dev.write(REQUEST)
-            except (OSError, IOError) as e:
+            except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
                 self._diag.append(f"    write refused: {e}")
                 return None
-            if isinstance(n, int) and n < 0:
-                self._diag.append("    Windows refused the 64-byte request "
-                                  "(the collection did not take it)")
+            if type(n) is not int or n < len(REQUEST) - 1:
+                if type(n) is int and n < 0:
+                    self._diag.append("    Windows refused the 64-byte request "
+                                      "(the collection did not take it)")
+                else:
+                    self._diag.append(f"    short/failed write ({n!r}/{len(REQUEST)})")
                 return None
             for _ in range(READ_ATTEMPTS):
                 r = dev.read(64, READ_TIMEOUT_MS)
@@ -189,14 +223,14 @@ class NzxtProvider(Provider):
             self._diag.append("    no telemetry reply in ~1.5 s "
                               "(mouse off, or the request never reached it)")
             return None
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"    read error: {e}")
             return None
         finally:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"    close: {e}")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -207,11 +241,16 @@ class NzxtProvider(Provider):
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(nzxt): %s", e)
             return []
+        if not infos:
+            return []
         out: List[DeviceStatus] = []
         answered: List[Tuple[int, int, bool, int]] = []   # level, mV, charging, pid
         for pid in sorted(PIDS):
             label = PIDS[pid]
-            mine = [d for d in infos if d["product_id"] == pid]
+            mine = [
+                d for d in infos
+                if isinstance(d, dict) and type(d.get("product_id")) is int and d["product_id"] == pid
+            ]
             if not mine:
                 continue
             self._diag.append(f"[NZXT] pid={pid:04x} '{label}' "
@@ -222,31 +261,35 @@ class NzxtProvider(Provider):
                 continue
             chosen = self._chosen.get(pid)
             if chosen is not None:
-                order = sorted(order, key=lambda d: d["path"] != chosen)
+                order = sorted(order, key=lambda d: _valid_path(d.get("path")) != chosen)
             got = None
             for d in order[:MAX_CANDIDATES]:
+                path = _valid_path(d.get("path"))
+                if path is None:
+                    continue
                 self._diag.append(f"  asking on iface={d.get('interface_number')} "
-                                  f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
-                got = self._read(d["path"])
+                                  f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}")
+                got = self._read(path)
                 if got is not None:
-                    self._chosen[pid] = d["path"]
+                    self._chosen[pid] = path
                     break
             if got is not None:
                 level, mv, charging = got
-                self._last = (level, mv, charging, time.time())
+                self._last = (level, mv, charging, _monotonic_now())
                 self._diag.append(f"  {level} % (cell {mv} mV"
                                   + (", on the charging cable" if charging else "")
                                   + ")")
                 answered.append((level, mv, charging, pid))
             else:
                 self._diag.append(f"  pid={pid:04x}: no reply")
+        now = _monotonic_now()
         if answered:
             # One icon for the mouse: when both ids answer, the charging reading
             # wins (the wired one is the one on its cable); otherwise the first.
             level, mv, charging, pid = next((a for a in answered if a[2]), answered[0])
             out.append(DeviceStatus(SHARED_KEY, NAME, level, charging, True, "nzxt",
                                     kind="mouse"))
-        elif self._last and time.time() - self._last[3] < ASLEEP_KEEP:
+        elif self._last and 0.0 <= now - self._last[3] < ASLEEP_KEEP:
             self._diag.append("  no reply from either id; keeping the last level, greyed out")
             out.append(DeviceStatus(SHARED_KEY, NAME, self._last[0], self._last[2], False,
                                     "nzxt", kind="mouse"))

@@ -339,6 +339,45 @@ class PollTest(unittest.TestCase):
         self.assertEqual(self.order[0], second_cand["path"])
         self.assertNotEqual(first_cand["path"], second_cand["path"])
 
+    def test_short_or_bool_write_aborts_before_reading_and_monotonic_rollback_expires_cache(self):
+        entries = receiver_entries()
+        for bad_written in (0, False, 10, "64"):
+            with self.subTest(bad_written=bad_written):
+                cols = self.cols(entries)
+                out = self.poll(entries, cols, write_result=bad_written)
+                self.assertEqual(out, [])
+                self.assertTrue(any("short/failed write" in line for line in self.provider.diagnostics()))
+
+        # len(REQUEST) - 1 (63) is accepted; clock rollback drops stale cached level
+        cols = self.cols(entries)
+        out = self.poll(entries, cols, write_result=len(N.REQUEST) - 1)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(out[0].level, 76)
+        self.now[0] -= 5.0
+        self.assertEqual(self.poll(entries, self.cols(entries, post=())), [])
+
+    def test_malformed_inventory_and_open_device_errors_are_isolated(self):
+        from unittest.mock import patch
+
+        # Reject bool usage=True, unhashable/non-int pid, non-dict entries, NUL/empty paths, None inventory
+        bad = [
+            "not-a-dict",
+            {"product_id": N.RECEIVER_PID, "usage_page": N.VENDOR_PAGE, "usage": True, "path": b"bool-usage"},
+            {"product_id": [N.RECEIVER_PID], "usage_page": N.VENDOR_PAGE, "usage": N.VENDOR_USAGE, "path": b"bad-pid"},
+            {"product_id": N.RECEIVER_PID, "usage_page": N.VENDOR_PAGE, "usage": N.VENDOR_USAGE, "path": b"bad\x00path"},
+            {"product_id": N.RECEIVER_PID, "usage_page": N.VENDOR_PAGE, "usage": N.VENDOR_USAGE, "path": b""},
+        ]
+        self.assertEqual([c["path"] for c in N.candidates(bad)], [b"bad-pid"])
+        self.assertEqual(self.poll(bad, {}), [])
+        N.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: None)
+        self.assertEqual(self.provider.poll(), [])
+
+        entries = receiver_entries()
+        N.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: list(entries))
+        with patch.object(N.hid_guard, "open_device", side_effect=OSError("guard open fail")):
+            self.assertEqual(self.provider.poll(), [])
+            self.assertTrue(any("open: guard open fail" in line for line in self.provider.diagnostics()))
+
 
 if __name__ == "__main__":
     unittest.main()
