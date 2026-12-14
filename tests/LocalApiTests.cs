@@ -312,6 +312,37 @@ static class LocalApiTests {
         try { LocalApiServer.WriteProtectedSessionFile("   ", 54321, "tok"); }
         catch (ArgumentException) { blankRejected = true; }
         Check(blankRejected, "WriteProtectedSessionFile rejects whitespace path cleanly");
+
+        // 7. Unpaired UTF-16 surrogates are sanitized in EscapeJson, FormatJsonRpcId, FormatSseFrame, and live HTTP JSON-RPC responses.
+        string loneHigh = "bad\uD83Dmid";
+        string loneLow = "bad\uDC00end";
+        string validPair = "ok\uD83D\uDE00pair";
+        string escHigh = LocalApiServer.EscapeJson(loneHigh);
+        string escLow = LocalApiServer.EscapeJson(loneLow);
+        string escPair = LocalApiServer.EscapeJson(validPair);
+        Check(escHigh == "bad\uFFFDmid" && escLow == "bad\uFFFDend" && escPair == validPair, "EscapeJson replaces lone surrogates with U+FFFD while preserving valid surrogate pairs");
+        string sseHigh = LocalApiServer.FormatSseFrame("snap\uD83D", "{\"name\":\"a\uDC00b\"}");
+        Check(sseHigh.Contains("event: snap\uFFFD\n") && sseHigh.Contains("data: {\"name\":\"a\uFFFDb\"}\n\n"), "FormatSseFrame replaces lone surrogates with U+FFFD");
+        var rpcObj = new Dictionary<string, object>();
+        rpcObj["id"] = loneHigh;
+        Check(LocalApiServer.FormatJsonRpcId(rpcObj) == "\"bad\uFFFDmid\"", "FormatJsonRpcId sanitizes lone surrogates inside string id");
+
+        string rpcSession = Path.Combine(output, "surrogate-rpc-session.json");
+        using (var srv = new LocalApiServer(rpcSession)) {
+            srv.Start(0);
+            string sessionText = File.ReadAllText(rpcSession);
+            var mTok = System.Text.RegularExpressions.Regex.Match(sessionText, "\"token\"\\s*:\\s*\"([^\"]+)\"");
+            Check(mTok.Success, "surrogate RPC server wrote session token");
+            string token = mTok.Groups[1].Value;
+            srv.UpdateSnapshot("{\"schema\":1,\"deviceCount\":1,\"devices\":[{\"name\":\"Mouse\uD83DTest\"}]}", "[{\"name\":\"Mouse\uD83DTest\"}]");
+            int rpcStatus;
+            string resp = PostRpc(srv.Port, token, "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"getSnapshot\"}", out rpcStatus);
+            Check(rpcStatus == 200 && resp.Contains("\"id\":7") && resp.Contains("Mouse"), "getSnapshot returns HTTP 200 instead of dropping socket when snapshot contains an unpaired surrogate");
+            int badIdStatus;
+            string badIdResp = PostRpc(srv.Port, token, "{\"jsonrpc\":\"2.0\",\"id\":\"req-\\uD83D-test\",\"method\":\"ping\"}", out badIdStatus);
+            Check(badIdStatus == 200 && (badIdResp.Contains("\"ok\":true") || badIdResp.Contains("-32700")), "JSON-RPC with unpaired surrogate id returns a valid HTTP 200 response without dropping the socket");
+            srv.Stop();
+        }
     }
 
     [STAThread]
