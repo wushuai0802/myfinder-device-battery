@@ -33,28 +33,32 @@ namespace AtkBatteryTray {
             var battery=selected==null||selected.Battery==null?new BatteryView {Name="无线设备"}:selected.Battery;
             string tooltip;
             if(groupName!=null){
-                if(selected==null)tooltip=groupName+"：没有已连接的设备";
+                string safeGroup=SanitizeTooltipText(groupName,false);
+                if(selected==null)tooltip=ClampTooltip(safeGroup+"：没有已连接的设备");
                 else {
-                    string name=String.IsNullOrWhiteSpace(selected.Name)?"无线设备":selected.Name;
-                    string prefix=groupName+"：",suffix=" "+(battery.Percent.HasValue?(battery.Approximate?"约":"")+battery.Percent+"%":"--")+(battery.Percent.HasValue&&!battery.Fresh?"（历史读数）":battery.Charging?" · "+battery.ChargingLabel:"");
+                    string rawName=SanitizeTooltipText(selected.Name,false);
+                    string name=String.IsNullOrWhiteSpace(rawName)?"无线设备":rawName;
+                    string prefix=safeGroup+"：",suffix=" "+(battery.Percent.HasValue?(battery.Approximate?"约":"")+battery.Percent+"%":"--")+(battery.Percent.HasValue&&!battery.Fresh?"（历史读数）":battery.Charging?" · "+battery.ChargingLabel:"");
                     int budget=63-prefix.Length-suffix.Length;
-                    tooltip=budget>0?prefix+Fit(name,budget)+suffix:Fit(prefix+name+suffix,63);
+                    tooltip=ClampTooltip(budget>0?prefix+Fit(name,budget)+suffix:Fit(prefix+name+suffix,63));
                 }
             }else {
                 var ordered=new List<WirelessCard>();
                 if(selected!=null)ordered.Add(selected);
                 if(candidates!=null)foreach(var card in candidates){if(card!=null&&card!=selected)ordered.Add(card);}
-                var text=new StringBuilder(selected==null?"无线设备":battery.TooltipFor(selected.Name));bool extra=false;
-                foreach(var card in ordered){if(card==selected)continue;var cardBattery=card.Battery??new BatteryView {Name="无线设备"};text.Append(extra?" | ":"\n").Append(cardBattery.TooltipFor(card.Name));extra=true;}
-                tooltip=text.ToString();
+                string primaryName=selected==null?null:SanitizeTooltipText(selected.Name,false);
+                var text=new StringBuilder(selected==null?"无线设备":battery.TooltipFor(primaryName));bool extra=false;
+                foreach(var card in ordered){if(card==selected)continue;var cardBattery=card.Battery??new BatteryView {Name="无线设备"};text.Append(extra?" | ":"\n").Append(cardBattery.TooltipFor(SanitizeTooltipText(card.Name,false)));extra=true;}
+                tooltip=SanitizeTooltipText(text.ToString(),true);
                 if(tooltip.Length>63)tooltip=BuildCompactTooltip(ordered);
+                tooltip=ClampTooltip(tooltip);
             }
             return new TrayView {Battery=battery,Tooltip=tooltip,DeviceKind=selected==null?"device":selected.Kind};
         }
         static string BuildCompactTooltip(List<WirelessCard> ordered){
             if(ordered==null||ordered.Count==0)return "无线设备";
             var primary=ordered[0];
-            string primaryFull=(primary.Battery??new BatteryView {Name="无线设备"}).TooltipFor(primary.Name);
+            string primaryFull=SanitizeTooltipText((primary.Battery??new BatteryView {Name="无线设备"}).TooltipFor(SanitizeTooltipText(primary.Name,false)),false);
             // Preserve the selected device's full qualifier when it fits comfortably on line 1,
             // and apply smart percentage-preserving budgeting to the remaining lines.
             if(ordered.Count>1&&primaryFull.Length<=32){
@@ -123,7 +127,8 @@ namespace AtkBatteryTray {
             return sb.ToString();
         }
         static string CompactDeviceName(string raw){
-            string s=String.IsNullOrWhiteSpace(raw)?"无线设备":raw.Trim();
+            string clean=SanitizeTooltipText(raw,false);
+            string s=String.IsNullOrWhiteSpace(clean)?"无线设备":clean.Trim();
             string[] noise={
                 " Wireless Gaming Mouse"," Gaming Mouse"," Wireless Mouse",
                 " Wireless Gaming Keyboard"," Gaming Keyboard"," Wireless Keyboard",
@@ -136,8 +141,38 @@ namespace AtkBatteryTray {
             }
             return s.Length>0?s:"无线设备";
         }
-        internal static string ClampTooltip(string value){if(String.IsNullOrEmpty(value))return "";return value.Length<=63?value:Fit(value,63);}
-        static string Fit(string value,int length){if(length<=0)return "";value=value??"无线设备";if(value.Length<=length)return value;int take=Math.Max(0,length-1);if(take>0&&Char.IsHighSurrogate(value[take-1]))take--;return value.Substring(0,take)+"…";}
+        static bool IsBidiFormatChar(char c){
+            return c=='\u061C'||c=='\u200E'||c=='\u200F'||(c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069');
+        }
+        internal static string SanitizeTooltipText(string value,bool allowNewline){
+            if(String.IsNullOrEmpty(value))return "";
+            var sb=new StringBuilder(value.Length);
+            for(int i=0;i<value.Length;i++){
+                char c=value[i];
+                if(Char.IsHighSurrogate(c)){
+                    if(i+1<value.Length&&Char.IsLowSurrogate(value[i+1])){sb.Append(c);sb.Append(value[++i]);}
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c))continue;
+                if(IsBidiFormatChar(c))continue;
+                if(Char.IsControl(c)){if(allowNewline&&c=='\n')sb.Append(c);continue;}
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
+        internal static string ClampTooltip(string value){
+            string clean=SanitizeTooltipText(value,true);
+            if(String.IsNullOrEmpty(clean))return "";
+            return clean.Length<=63?clean:Fit(clean,63);
+        }
+        static string Fit(string value,int length){
+            if(length<=0)return "";
+            string clean=SanitizeTooltipText(value??"无线设备",true);
+            if(clean.Length<=length)return clean;
+            int take=Math.Max(0,length-1);
+            while(take>0&&Char.IsHighSurrogate(clean[take-1]))take--;
+            return clean.Substring(0,take)+"…";
+        }
     }
     internal static class TrayVisibilityPolicy {
         internal static bool HasClickableWidget(AudioBindings pref){
@@ -181,24 +216,33 @@ namespace AtkBatteryTray {
             var battery=view.Battery??new BatteryView {Name="无线设备"};bool taskbarDark=BackdropColorSampler.ResolveTaskbarDarkForTray(Style.TaskbarDark);
             string key=battery.Key+"|"+style+"|"+view.DeviceKind+"|"+dark+"|"+size+"|"+view.UpdateBadge+"|"+(view.UpdateBadge?view.UpdateColor.ToArgb():0)+"|"+taskbarDark;bool changed=key!=lastKey;
             if(changed){
+                bool updatedIcon=false;
                 Color? badge=view.UpdateBadge?(Color?)view.UpdateColor:null;
                 using(var bitmap=TrayGlyph.RenderStyle(style,battery.Percent,battery.Charging,dark,battery.Percent.HasValue&&!battery.Fresh,size,view.DeviceKind,battery.Approximate,badge,taskbarDark)){
                     if(bitmap!=null){
                         IntPtr handle=bitmap.GetHicon();
                         if(handle!=IntPtr.Zero){
                             Icon next;try{using(var raw=Icon.FromHandle(handle)){next=(Icon)raw.Clone();}}finally{DestroyIcon(handle);}
-                            var old=icon;icon=next;tray.Icon=icon;if(old!=null)old.Dispose();
+                            var old=icon;icon=next;
+                            try{tray.Icon=icon;}
+                            finally{if(old!=null)old.Dispose();}
+                            updatedIcon=true;
                         }
                     }
                 }
-                lastKey=key;
+                if(updatedIcon)lastKey=key;
             }
             string safeTooltip=TraySelection.ClampTooltip(view.Tooltip);
             if(safeTooltip!=lastTooltip){tray.Text=safeTooltip;lastTooltip=safeTooltip;}
-            tray.Visible=hostAllowed&&userVisible;return changed;
+            tray.Visible=hostAllowed&&userVisible&&icon!=null;return changed;
         }
         public void Recreate(){if(disposed||tray==null)return;tray.Visible=false;tray.Visible=hostAllowed&&userVisible&&icon!=null;}
-        public void Dispose(){if(disposed)return;disposed=true;if(tray!=null){tray.Visible=false;tray.Dispose();}if(icon!=null){icon.Dispose();icon=null;}}
+        public void Dispose(){
+            if(disposed)return;
+            disposed=true;
+            try{if(tray!=null){tray.Visible=false;tray.Dispose();}}
+            finally{if(icon!=null){icon.Dispose();icon=null;}}
+        }
     }
     // Owns the original icon for its entire lifetime. Only changed IDs are created
     // or disposed; Explorer recovery re-adds each existing instance to the shell.
@@ -211,14 +255,25 @@ namespace AtkBatteryTray {
         internal void Sync(IEnumerable<TrayGroup> groups){
             if(disposed)return;var ids=new HashSet<string>(StringComparer.Ordinal);var valid=new List<TrayGroup>();
             if(groups!=null)foreach(var group in groups){if(group!=null&&!String.IsNullOrEmpty(group.Id)&&ids.Add(group.Id))valid.Add(group);}
-            foreach(string id in new List<string>(extras.Keys))if(!ids.Contains(id)){var stale=extras[id];if(stale!=null)stale.Dispose();extras.Remove(id);}
-            if(factory==null)return;
-            foreach(var group in valid)if(!extras.ContainsKey(group.Id)){
-                var created=factory(group.Id);
-                if(created==null)continue;
-                var native=created as NativeTrayIcon;if(native!=null)native.SetUserVisible(userVisible);
-                extras.Add(group.Id,created);
+            Exception firstError=null;
+            foreach(string id in new List<string>(extras.Keys))if(!ids.Contains(id)){
+                var stale=extras[id];extras.Remove(id);
+                if(stale!=null){try{stale.Dispose();}catch(Exception ex){if(firstError==null)firstError=ex;}}
             }
+            if(factory!=null){
+                foreach(var group in valid)if(!extras.ContainsKey(group.Id)){
+                    var created=factory(group.Id);
+                    if(created==null)continue;
+                    try{
+                        var native=created as NativeTrayIcon;if(native!=null)native.SetUserVisible(userVisible);
+                        extras.Add(group.Id,created);
+                    }catch{
+                        created.Dispose();
+                        throw;
+                    }
+                }
+            }
+            if(firstError!=null)throw firstError;
         }
         internal void SetAllUserVisible(bool show){
             if(disposed)return;
@@ -228,6 +283,14 @@ namespace AtkBatteryTray {
         }
         internal ITrayIcon For(string id){if(id==TrayConfiguration.FirstId)return First;ITrayIcon icon;return id!=null&&extras.TryGetValue(id,out icon)?icon:null;}
         internal void RecreateAll(){if(disposed)return;if(First!=null)First.Recreate();foreach(var icon in extras.Values)if(icon!=null)icon.Recreate();}
-        public void Dispose(){if(disposed)return;disposed=true;if(First!=null)First.Dispose();foreach(var icon in extras.Values)if(icon!=null)icon.Dispose();extras.Clear();}
+        public void Dispose(){
+            if(disposed)return;disposed=true;
+            Exception firstError=null;
+            try{
+                if(First!=null){try{First.Dispose();}catch(Exception ex){if(firstError==null)firstError=ex;}}
+                foreach(var icon in new List<ITrayIcon>(extras.Values))if(icon!=null){try{icon.Dispose();}catch(Exception ex){if(firstError==null)firstError=ex;}}
+            }finally{extras.Clear();}
+            if(firstError!=null)throw firstError;
+        }
     }
 }

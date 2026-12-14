@@ -553,6 +553,7 @@ static class TrayGroupsTests {
             Run("tray icon style options badge & minimal (#1184)",TrayIconStyleOptions);
             Run("device+number combo style and per-group tray styles (#1112)",DeviceNumberComboAndPerGroupStyles);
             Run("tray icons null safety, tooltip clamp and dispose guards",TrayIconsNullSafetyTooltipClampAndDispose);
+            Run("TrayIcons tooltip sanitization, empty-group clamp, and dispose fault isolation",TrayIconsSanitizationAndLifecycleHardening);
             Run("DeviceSettings null guards, surrogate/bidi sanitization and atomic unread backup",DeviceSettingsHardeningGuards);
             foreach(int size in new[]{16,20,24,32}){int pixels=size;Run("battery bars at "+pixels+"px",delegate{BatteryBars(pixels);});}
             Console.WriteLine(checks+" checks, "+failures+" failures");return failures==0?0:1;
@@ -609,5 +610,45 @@ static class TrayGroupsTests {
         File.WriteAllBytes(hugeFile,new byte[70000]);
         DeviceSettings.PreserveUnreadSettingsFile(hugeFile);
         Check(!File.Exists(hugeFile+".unread.bak"),"PreserveUnreadSettingsFile skips files exceeding 64KB cap");
+    }
+    sealed class ThrowingTrayIcon:ITrayIcon {
+        internal bool ThrowOnDispose;
+        internal int DisposeCount;
+        public bool Update(TrayView view,string style,bool dark,int size){return false;}
+        public void Recreate(){}
+        public void Dispose(){DisposeCount++;if(ThrowOnDispose)throw new InvalidOperationException("simulated dispose error");}
+    }
+    static void TrayIconsSanitizationAndLifecycleHardening(){
+        // 1. ClampTooltip & Present strip NUL, C0/C1 controls, Bidi overrides, and lone UTF-16 surrogates while preserving valid emoji & newlines
+        string dirty="Mouse\0Hidden\u0007\u202E\u2066\uD800\uD83D\uDE80\uDC00\nLine2";
+        string clamped=TraySelection.ClampTooltip(dirty);
+        Check(clamped=="MouseHidden\uD83D\uDE80\nLine2","ClampTooltip strips NUL/C0/Bidi/lone surrogates while keeping emoji and newline");
+
+        // 2. Unselected group tooltip is clamped to <= 63 chars even for very long group names
+        string longGroup=new string('组',60)+"\u202E\0";
+        var emptyView=TraySelection.Present(new List<WirelessCard>(),null,longGroup);
+        Check(emptyView.Tooltip.Length<=63&&!emptyView.Tooltip.Contains("\0")&&!emptyView.Tooltip.Contains("\u202E"),"Present clamps and sanitizes empty-group tooltip to <= 63 chars");
+
+        // 3. Single-line device name strips embedded newlines/NUL/Bidi before building tooltip
+        var dirtyCard=new WirelessCard {Id="c1",Name="ATK\0\r\n\u202EMouse",Kind="mouse",Battery=new BatteryView {Percent=88,Fresh=true}};
+        var dirtyView=TraySelection.Present(new List<WirelessCard>{dirtyCard},dirtyCard,"组\n名");
+        Check(dirtyView.Tooltip.Length<=63&&!dirtyView.Tooltip.Contains("\n")&&!dirtyView.Tooltip.Contains("\0")&&!dirtyView.Tooltip.Contains("\u202E"),"Present strips embedded control/Bidi chars from group and device names");
+
+        // 4. TrayIconSet.Sync and Dispose isolate throwing Dispose() so remaining icons are still disposed and removed
+        var firstIcon=new ThrowingTrayIcon {ThrowOnDispose=true};
+        var extra1=new ThrowingTrayIcon {ThrowOnDispose=true};
+        var extra2=new ThrowingTrayIcon {ThrowOnDispose=false};
+        var set=new TrayIconSet(firstIcon,delegate(string id){return id=="g2"?(ITrayIcon)extra1:extra2;});
+        set.Sync(new[]{new TrayGroup {Id="g2"},new TrayGroup {Id="g3"}});
+        bool syncThrew=false;
+        try{set.Sync(new TrayGroup[0]);}catch(InvalidOperationException){syncThrew=true;}
+        Check(syncThrew&&extra1.DisposeCount==1&&extra2.DisposeCount==1&&set.For("g2")==null&&set.For("g3")==null,"TrayIconSet.Sync disposes and removes all stale icons even if one Dispose throws");
+
+        var extra3=new ThrowingTrayIcon {ThrowOnDispose=false};
+        var set2=new TrayIconSet(firstIcon,delegate(string id){return extra3;});
+        set2.Sync(new[]{new TrayGroup {Id="g4"}});
+        bool disposeThrew=false;
+        try{set2.Dispose();}catch(InvalidOperationException){disposeThrew=true;}
+        Check(disposeThrew&&firstIcon.DisposeCount==1&&extra3.DisposeCount==1&&set2.For("g4")==null,"TrayIconSet.Dispose still disposes all extra icons and clears map if First.Dispose throws");
     }
 }
