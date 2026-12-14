@@ -10,7 +10,9 @@ sys.path.insert(0, str(ENGINE / "tests"))
 import _hidstub  # noqa: F401,E402 -- keep providers importable without hidapi
 
 import battery_hid  # noqa: E402
+import hid_guard  # noqa: E402
 import known_ids  # noqa: E402
+from providers import aula_f87v2c as A  # noqa: E402
 from providers import hidlist  # noqa: E402
 from providers.aula_f87v2c import (  # noqa: E402
     AulaF87V2CProvider,
@@ -247,6 +249,84 @@ class ProviderGateTests(unittest.TestCase):
             statuses_bad = provider.poll()
         self.assertEqual(statuses_bad, [])
         self.assertIn("unexpected device identity 38A6:2799", provider.diagnostics())
+
+    def test_casefold_grouping_inventory_nonfinite_clock_and_guard_isolation(self):
+        # 1. Non-dict / bool / non-str fields & control-char parent fail closed.
+        self.assertFalse(is_candidate_info(None))
+        self.assertFalse(is_candidate_info(dongle_info(vendor_id=True)))
+        self.assertFalse(is_candidate_info(dongle_info(product_string=123)))
+        self.assertIsNone(AulaF87V2CProvider()._match(dongle_info(usage=True)))
+        self.assertFalse(A._valid_parent(r"pnp:usb\vid_0c45&pid_fefc\dongle" + "\x07", 0x0C45, 0xFEFC))
+        self.assertFalse(A._valid_parent(r"pnp:usb\vid_0c45&pid_fefc\\" + "a" * 257, 0x0C45, 0xFEFC))
+
+        # 2. Mixed-case duplicate physical_id collapses into one ambiguous group (zero I/O).
+        dup_u = dongle_info(physical_id=r"PNP:USB\VID_0C45&PID_FEFC\DONGLE-B", path=b"p1")
+        dup_l = dongle_info(physical_id=r"pnp:usb\vid_0c45&pid_fefc\dongle-b", path=b"p2")
+        opened = []
+        with patch.object(hidlist, "enumerate", return_value=[dup_u, dup_l]), \
+                patch.object(battery_hid.hid, "device", side_effect=lambda: opened.append(1) or FakeDevice()):
+            self.assertEqual(AulaF87V2CProvider().poll(), [])
+        self.assertEqual(opened, [])
+
+        # 3. NUL/blank paths and None enumerate fail closed with zero I/O.
+        with patch.object(hidlist, "enumerate", return_value=[dongle_info(path=b"bad\x00p"), dongle_info(path=b"   ")]), \
+                patch.object(battery_hid.hid, "device", side_effect=lambda: opened.append(1) or FakeDevice()):
+            self.assertEqual(AulaF87V2CProvider().poll(), [])
+        self.assertEqual(opened, [])
+        with patch.object(hidlist, "enumerate", return_value=None):
+            self.assertEqual(AulaF87V2CProvider().poll(), [])
+
+        # 4. Non-finite monotonic clock and non-sequence read returns fail closed / recover safely.
+        dev_ok = FakeDevice([dongle_frame(68)])
+        with patch.object(hidlist, "enumerate", return_value=[dongle_info()]), \
+                patch.object(battery_hid.hid, "device", return_value=dev_ok), \
+                patch.object(A.time, "monotonic", return_value=float("nan")):
+            status, = AulaF87V2CProvider().poll()
+        self.assertEqual(status.level, 68)
+
+        class RawReturnDevice(FakeDevice):
+            def read(self, size, timeout):
+                return self.packets.pop(0) if self.packets else []
+
+        dev_int = RawReturnDevice([12345, dongle_frame(61)])
+        with patch.object(hidlist, "enumerate", return_value=[dongle_info()]), \
+                patch.object(battery_hid.hid, "device", return_value=dev_int):
+            status2, = AulaF87V2CProvider().poll()
+        self.assertEqual(status2.level, 61)
+
+        # 5. HidWriteBlockedError on one dongle is isolated so sibling still reads; close ValueError handled.
+        d1 = dongle_info(physical_id=r"pnp:usb\vid_0c45&pid_fefc\dongle-1", path=b"blocked-aula")
+        d2 = dongle_info(physical_id=r"pnp:usb\vid_0c45&pid_fefc\dongle-2", path=b"ok-aula")
+        dev_sib = FakeDevice([dongle_frame(74)])
+        orig_open = A.hid_guard.open_device
+
+        class NoisyCloseProxy:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def open_path(self, path):
+                return self._inner.open_path(path)
+
+            def write(self, data):
+                return self._inner.write(data)
+
+            def read(self, size, timeout):
+                return self._inner.read(size, timeout)
+
+            def close(self):
+                self._inner.close()
+                raise ValueError("closed")
+
+        def guarded_open(provider_name, allowed_paths=()):
+            if b"blocked-aula" in allowed_paths:
+                raise hid_guard.HidWriteBlockedError("blocked path")
+            return NoisyCloseProxy(orig_open(provider_name, allowed_paths=allowed_paths))
+
+        with patch.object(hidlist, "enumerate", return_value=[None, "junk", d1, d2]), \
+                patch.object(battery_hid.hid, "device", return_value=dev_sib), \
+                patch.object(A.hid_guard, "open_device", side_effect=guarded_open):
+            statuses = AulaF87V2CProvider().poll()
+        self.assertEqual([s.level for s in statuses], [74])
 
 
 if __name__ == "__main__":
