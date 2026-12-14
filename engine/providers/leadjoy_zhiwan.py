@@ -115,12 +115,21 @@ def matches_collection(info: object) -> bool:
     """True only for LeadJoy 4131:830A MI_03 FF80:0001 vendor HID collection."""
     if not isinstance(info, dict):
         return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    iface = info.get("interface_number")
+    upage = info.get("usage_page")
+    usage = info.get("usage")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
-        and type(info.get("interface_number")) is int
-        and info.get("interface_number") == INTERFACE
-        and (info.get("usage_page"), info.get("usage")) == COLLECTION
+        type(vid) is int
+        and vid == VID
+        and type(pid) is int
+        and pid in PIDS
+        and type(iface) is int
+        and iface == INTERFACE
+        and type(upage) is int
+        and type(usage) is int
+        and (upage, usage) == COLLECTION
     )
 
 
@@ -423,7 +432,7 @@ class LeadJoyZhiwanProvider(Provider):
             dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             for _ in range(MAX_DRAIN):
-                if not dev.read(PAYLOAD_BYTES, 1):
+                if not dev.read(REPORT_BYTES, 1):
                     break
             written = dev.write(BATTERY_REQUEST)
             if type(written) is not int or written != REPORT_BYTES:
@@ -440,7 +449,7 @@ class LeadJoyZhiwanProvider(Provider):
                 remaining = deadline - now
                 if remaining <= 0:
                     break
-                raw = dev.read(PAYLOAD_BYTES, clamp_timeout_ms(remaining, READ_TIMEOUT_MS))
+                raw = dev.read(REPORT_BYTES, clamp_timeout_ms(remaining, READ_TIMEOUT_MS))
                 if not raw:
                     break
                 reading = parse_battery_reply(raw)
@@ -455,7 +464,7 @@ class LeadJoyZhiwanProvider(Provider):
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
@@ -467,6 +476,8 @@ class LeadJoyZhiwanProvider(Provider):
             inventory = hidlist.enumerate(self.vid)
         except OSError:
             self._diag.append("LeadJoy 4131:830A enumeration failed")
+            return []
+        if not inventory:
             return []
 
         groups: Dict[Tuple[str, int], List[dict]] = {}
