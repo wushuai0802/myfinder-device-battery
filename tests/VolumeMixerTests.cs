@@ -1350,9 +1350,52 @@ static class VolumeMixerTests {
             // 3. ClearCache disposes all cached bitmaps
             AppSessionIconCache.ClearCache();
             Check(AppSessionIconCache.CachedCount == 0 && IsBitmapDisposed(hotBmp) && IsBitmapDisposed(overflow), "ClearCache disposes all retained bitmaps");
+
+            // 4. Mapped network drives, Unknown/NoRootDirectory drives, and relative paths are rejected without probing disk
+            int beforeNetCalls = extractCalls;
+            AppSessionIconCache.DriveTypeOverride = delegate(string root) {
+                if (root.StartsWith("Z:", StringComparison.OrdinalIgnoreCase)) return DriveType.Network;
+                if (root.StartsWith("Y:", StringComparison.OrdinalIgnoreCase)) return DriveType.Unknown;
+                if (root.StartsWith("X:", StringComparison.OrdinalIgnoreCase)) return DriveType.NoRootDirectory;
+                return DriveType.Fixed;
+            };
+            Check(AppSessionIconCache.Get16(@"Z:\share\app.exe") == null, "mapped network drive path is rejected before probing");
+            Check(AppSessionIconCache.Get16(@"Y:\unknown\app.exe") == null, "unknown drive type path is rejected before probing");
+            Check(AppSessionIconCache.Get16(@"X:\missing\app.exe") == null, "NoRootDirectory drive path is rejected before probing");
+            Check(AppSessionIconCache.Get16(@"relative\app.exe") == null, "relative executable path is rejected before probing");
+            Check(extractCalls == beforeNetCalls, "rejected network/relative paths trigger zero disk extraction probes");
+
+            // 5. TryDraw16 draws safely under cache lock even under concurrent ClearCache churn
+            var drawErrors = new List<Exception>();
+            bool stopChurn = false;
+            var churner = new Thread((ThreadStart)delegate {
+                int k = 0;
+                while (!stopChurn) {
+                    AppSessionIconCache.Get16(@"C:\Apps\churn_" + (k++ % 160) + ".exe");
+                    if ((k % 17) == 0) AppSessionIconCache.ClearCache();
+                }
+            });
+            churner.Start();
+            try {
+                using (var surface = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(surface)) {
+                    for (int i = 0; i < 80; i++) {
+                        try {
+                            Check(AppSessionIconCache.TryDraw16(g, @"C:\Apps\churn_" + (i % 10) + ".exe", new RectangleF(4, 4, 16, 16)), "TryDraw16 succeeds atomically under cache lock");
+                        } catch (Exception ex) {
+                            lock (drawErrors) drawErrors.Add(ex);
+                        }
+                    }
+                }
+            } finally {
+                stopChurn = true;
+                churner.Join();
+            }
+            Check(drawErrors.Count == 0, "TryDraw16 suffers zero use-after-dispose exceptions under concurrent ClearCache/LRU eviction");
         } finally {
             AppSessionIconCache.ClockOverride = null;
             AppSessionIconCache.ExtractOverride = null;
+            AppSessionIconCache.DriveTypeOverride = null;
             AppSessionIconCache.ClearCache();
         }
     }
