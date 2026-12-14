@@ -332,6 +332,104 @@ class SafetyTests(SteelSeriesTestCase):
     def test_gamedac_is_not_polled(self):
         self.assertNotIn(0x1280, S.CLASSIC_MODELS)
 
+    def test_padded_headset_writes_and_invalid_preferred_path(self):
+        entries = [
+            entry(0x22A1, 3, 0xFFC0, b""),
+            entry(0x22A1, 2, 0xFFC0, b"n7"),
+            entry(0x12AD, 5, 0xFF00, b"a7"),
+            entry(0x1290, 0, 0xFF00, b"pw"),
+        ]
+        bus = self.use(entries, {
+            b"n7": answer([0xB0, 0x03, 73, 0x03]),
+            b"a7": lambda req: [[0x06, req[1], 3 if req[1] == 0x14 else 75, 0]],
+            b"pw": lambda req: [[0x04, 0]] if req[0] == 0x41 else [[3]],
+        })
+
+        class PaddedDevice(bus.device_class()):
+            def write(self, data):
+                super().write(data)
+                return 64
+
+        S.hid.device = PaddedDevice
+        statuses = S.SteelSeriesProvider().poll()
+        self.assertEqual({s.key: s.level for s in statuses},
+                         {"steelseries:22a1": 73, "steelseries:12ad": 75, "steelseries:1290": 75})
+        self.assertEqual({len(req) for _, req in bus.writes}, {2, 31})
+
+    def test_mouse_recovers_from_exception_and_short_write_then_padded_success(self):
+        bus = self.use([entry(0x1830, 3, S.VENDOR_USAGE_PAGE, b"ms")],
+                       {b"ms": answer([0xAA, 62, 0, 0])})
+        attempts = []
+
+        class RetryDevice(bus.device_class()):
+            def write(self, data):
+                attempts.append(len(data))
+                if len(attempts) == 1:
+                    raise OSError("temporary failure")
+                if len(attempts) == 2:
+                    return len(data) - 1
+                super().write(data)
+                return 65
+
+            def read(self, n, timeout=None):
+                if len(attempts) < 3:
+                    raise AssertionError("read after failed write")
+                return super().read(n, timeout)
+
+        S.hid.device = RetryDevice
+        status, = S.SteelSeriesProvider().poll()
+        self.assertEqual(status.level, 62)
+        self.assertEqual(attempts, [64, 64, 64])
+
+    def test_mouse_failed_writes_exhaust_only_original_budget(self):
+        for result in (0, -1, True, None, 63):
+            with self.subTest(result=result):
+                bus = self.use([entry(0x1830, 3, S.VENDOR_USAGE_PAGE, b"ms")], {b"ms": answer([])})
+
+                class FailWriteDevice(bus.device_class()):
+                    def write(self, data):
+                        super().write(data)
+                        return result
+
+                    def read(self, n, timeout=None):
+                        raise AssertionError("read after failed write")
+
+                S.hid.device = FailWriteDevice
+                self.assertEqual(S.SteelSeriesProvider().poll(), [])
+                self.assertEqual(len(bus.writes), S.MOUSE_WRITE_ATTEMPTS)
+
+    def test_headset_and_classic_short_write_abort_and_malformed_inventory_guarded(self):
+        writes = []
+
+        class ShortWriteDevice:
+            def open_path(self, path):
+                self.path = path
+
+            def write(self, data):
+                writes.append((self.path, list(data)))
+                return 1
+
+            def read(self, n, timeout=None):
+                raise AssertionError("must not read after short write")
+
+            def close(self):
+                pass
+
+        S.hid.device = ShortWriteDevice
+        entries = [
+            None,
+            "bad",
+            {"product_id": None, "usage_page": None, "usage": None, "path": b"x"},
+            {"product_id": 0x22A1, "interface_number": 3, "usage_page": None, "usage": None, "path": b"bad-usage"},
+            entry(0x22A1, 3, 0xFFC0, b"n7"),
+            entry(0x12AD, 5, 0xFF00, b"a7"),
+        ]
+        S.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: entries)
+        prov = S.SteelSeriesProvider()
+        self.assertEqual(prov.poll(), [])
+        self.assertEqual([p for p, _ in writes], [b"n7", b"a7"])
+        self.assertTrue(any("short/failed write" in line for line in prov.diagnostics()))
+
 
 if __name__ == "__main__":
     unittest.main()
