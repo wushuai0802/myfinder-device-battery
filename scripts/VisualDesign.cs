@@ -13,9 +13,9 @@ namespace AtkBatteryTray {
     }
     // Shared logical geometry: rendering and hit testing must use the same layout.
     public static class VisualDesign {
-        internal static bool RingLayout {get{return PanelLayouts.Effective(DeviceSettings.Current.PanelLayout)=="ring";}}
-        internal static bool GridLayout {get{return PanelLayouts.Effective(DeviceSettings.Current.PanelLayout)=="grid";}}
-        internal static bool LargeFont {get{return DeviceSettings.Current.FontSize=="large";}}
+        internal static bool RingLayout {get{var s=DeviceSettings.Current;return PanelLayouts.Effective(s==null?null:s.PanelLayout)=="ring";}}
+        internal static bool GridLayout {get{var s=DeviceSettings.Current;return PanelLayouts.Effective(s==null?null:s.PanelLayout)=="grid";}}
+        internal static bool LargeFont {get{var s=DeviceSettings.Current;return s!=null&&s.FontSize=="large";}}
         internal static float DialogScale {get{return LargeFont?1.15f:1f;}}
         public static int PanelWidth {get{return LargeFont?300:260;}}
         public static int CardHeightNormal {get{return RingLayout?RingGeometry.CardHeight(4):BarGeometry.CardHeight(4);}}
@@ -48,7 +48,7 @@ namespace AtkBatteryTray {
         internal const float ToggleWidth=30,ToggleHeight=18,ToggleKnobSize=14,ToggleInset=2;
         public static int SystemVolumeHeight {get{return LargeFont?40:36;}}
         public static int SystemVolumeHeightFor(bool collapsed){return collapsed?(LargeFont?36:32):SystemVolumeHeight;}
-        public static int CurrentSystemVolumeHeight {get{return (DeviceSettings.Current!=null&&DeviceSettings.Current.HideMainPanelVolume)?0:SystemVolumeHeightFor(DeviceSettings.Current.VolumeCollapsed);}}
+        public static int CurrentSystemVolumeHeight {get{var s=DeviceSettings.Current;return (s!=null&&s.HideMainPanelVolume)?0:SystemVolumeHeightFor(s!=null&&s.VolumeCollapsed);}}
         static bool IsFinite(float value){return !Single.IsNaN(value)&&!Single.IsInfinity(value);}
         internal static float SnapFontSize(float size){if(!IsFinite(size))return 1f;return (float)Math.Max(1,Math.Round(size,MidpointRounding.AwayFromZero));}
         internal static RectangleF SnapTextRect(RectangleF rect){
@@ -65,7 +65,7 @@ namespace AtkBatteryTray {
         internal static RectangleF MainVolumeTrack(RectangleF slider){return new RectangleF(slider.X+31,slider.Y+slider.Height/2-2,Math.Max(0f,slider.Width-73),4);}
         internal static RectangleF VolumeSpeakerRect(RectangleF slider){return new RectangleF(slider.X+4,slider.Y+(slider.Height-14)/2,14,14);}
         internal static RectangleF VolumeValueRect(RectangleF slider){return new RectangleF(slider.Right-37,slider.Y,34,slider.Height);}
-        internal static RectangleF VolumeKnobRect(RectangleF track,int percent,bool active=false){float size=active?14:12;return new RectangleF(track.X+track.Width*Math.Max(0,Math.Min(100,percent))/100f-size/2,track.Y+track.Height/2-size/2,size,size);}
+        internal static RectangleF VolumeKnobRect(RectangleF track,int percent,bool active=false){if(!IsFinite(track.X)||!IsFinite(track.Y)||!IsFinite(track.Width)||!IsFinite(track.Height))return RectangleF.Empty;float size=active?14:12;return new RectangleF(track.X+track.Width*Math.Max(0,Math.Min(100,percent))/100f-size/2,track.Y+track.Height/2-size/2,size,size);}
         internal static RectangleF CenteredRect(RectangleF rect,float width,float height){return new RectangleF((float)Math.Floor(rect.X+(rect.Width-width)/2),(float)Math.Floor(rect.Y+(rect.Height-height)/2),width,height);}
         // The last two pixels of each slot contain the layered downward shadow.
         // Nothing extends outside the panel or into an animation's clipped slot.
@@ -110,12 +110,13 @@ namespace AtkBatteryTray {
         internal static RectangleF BatteryPendingRect(float top){var meter=HeaderMeterHitRect(top);return new RectangleF(meter.X,top+(LargeFont?42:36),meter.Width,14);}
         public static Size PanelSize {get{return PanelSizeFor(false);}}
         public static float PanelRadius {get{return 12;}}
-        public static int MouseCardHeight(DpiConfig dpi){return !DeviceSettings.Current.DpiControlEnabled?GenericCardHeight:dpi!=null&&dpi.Stages!=null&&dpi.Stages.Count>4?CardHeightExpanded:CardHeightNormal;}
+        public static int MouseCardHeight(DpiConfig dpi){var s=DeviceSettings.Current;return (s!=null&&!s.DpiControlEnabled)?GenericCardHeight:dpi!=null&&dpi.Stages!=null&&dpi.Stages.Count>4?CardHeightExpanded:CardHeightNormal;}
         public static bool ShouldShowHeadset(HeadsetReading headset) {
             return headset!=null&&headset.Connected&&(headset.ConnectionVerified||(headset.ReceiverPresent&&headset.ConnectionTimestampUtc!=DateTime.MinValue));
         }
         internal static AudioCardView AudioCardFor(HeadsetReading headset,AudioReading audio) {
-            return ShouldShowHeadset(headset)||DeviceSettings.Current.HiddenDeviceIds.Contains("native:audio")?null:UiState.AudioCard(audio,DeviceSettings.Current,headset);
+            var s=DeviceSettings.Current;
+            return ShouldShowHeadset(headset)||(s!=null&&s.HiddenDeviceIds!=null&&s.HiddenDeviceIds.Contains("native:audio"))?null:UiState.AudioCard(audio,s,headset);
         }
         internal static bool HasAudioCard(HeadsetReading headset,AudioReading audio){return ShouldShowHeadset(headset)||AudioCardFor(headset,audio)!=null;}
         public static Size PanelSizeFor(HeadsetReading headset){return PanelSizeFor(headset,null);}
@@ -127,9 +128,10 @@ namespace AtkBatteryTray {
         public static RectangleF HeadsetMeterRectFor(DpiConfig dpi){return HeaderMeterHitRect(MouseCardHeight(dpi)+DeviceGap);}
         public static RectangleF SystemVolumeRectFor(bool headset,DpiConfig dpi){
             if(GridLayout)return AtkBatteryTray.GridLayout.Native(headset,dpi).VolumeRect;
-            bool hideVol=DeviceSettings.Current!=null&&DeviceSettings.Current.HideMainPanelVolume;
+            var s=DeviceSettings.Current;
+            bool hideVol=s!=null&&s.HideMainPanelVolume;
             float cardBottom=MouseCardHeight(dpi)+(headset?SecondCardStep:0);
-            return hideVol?new RectangleF(0,cardBottom,PanelWidth,0):new RectangleF(0,cardBottom+DeviceGap,PanelWidth,CurrentSystemVolumeHeight);
+            return hideVol?new RectangleF(0,cardBottom,PanelWidth,0):new RectangleF(0,cardBottom+DeviceGap,PanelWidth,SystemVolumeHeightFor(s!=null&&s.VolumeCollapsed));
         }
         public static RectangleF FooterRectFor(bool headset,DpiConfig dpi){return new RectangleF(0,GridLayout?AtkBatteryTray.GridLayout.Native(headset,dpi).Footer:SystemVolumeRectFor(headset,dpi).Bottom+MainFooterGap,PanelWidth,FooterHeight);}
         internal static float FooterCardTop(float top){return top+FooterTopGap;}
@@ -164,8 +166,8 @@ namespace AtkBatteryTray {
         internal static RectangleF SelectionPipRect(RectangleF rect){return new RectangleF((float)Math.Floor(rect.X+(rect.Width-12)/2),rect.Bottom-3,12,2);}
         internal static RectangleF SelectionPendingDotRect(RectangleF rect,int index){var pip=SelectionPipRect(rect);return new RectangleF(pip.X+index*5,pip.Y,2,2);}
         internal static RectangleF SelectionFocusRect(RectangleF rect){rect.Inflate(3,3);return rect;}
-        internal static RectangleF SelectionIconRect(RectangleF rect,string label){float width=(label??"").Length*SmallFontSize+18;return new RectangleF((float)Math.Floor(rect.X+(rect.Width-width)/2),(float)Math.Floor(rect.Y+(rect.Height-15)/2),13,13);}
-        internal static RectangleF SelectionIconLabelRect(RectangleF rect,string label){var icon=SelectionIconRect(rect,label);return new RectangleF(icon.X+17,rect.Y,Math.Max(0f,rect.Right-icon.X-18),Math.Max(0f,rect.Height-4));}
+        internal static RectangleF SelectionIconRect(RectangleF rect,string label){if(!IsFinite(rect.X)||!IsFinite(rect.Y)||!IsFinite(rect.Width)||!IsFinite(rect.Height))return RectangleF.Empty;float width=(label??"").Length*SmallFontSize+18;float minX=rect.X+Math.Min(4f,Math.Max(0f,rect.Width/4f));float x=Math.Max(minX,(float)Math.Floor(rect.X+(rect.Width-width)/2f));return new RectangleF(x,(float)Math.Floor(rect.Y+(rect.Height-15)/2f),13,13);}
+        internal static RectangleF SelectionIconLabelRect(RectangleF rect,string label){if(!IsFinite(rect.X)||!IsFinite(rect.Y)||!IsFinite(rect.Width)||!IsFinite(rect.Height))return RectangleF.Empty;var icon=SelectionIconRect(rect,label);return new RectangleF(icon.X+17,rect.Y,Math.Max(0f,rect.Right-icon.X-18),Math.Max(0f,rect.Height-4));}
         internal static RectangleF SelectionDetailRect(RectangleF rect,bool second){var text=SelectionTextRect(rect);return new RectangleF(text.X,text.Y+(second?text.Height/2:0),text.Width,text.Height/2);}
         public static RectangleF StageRect(int index,int count) {
             count=Math.Max(1,Math.Min(8,count));return SelectionSegmentRect(StageTrackRect(0,count),index,count);
