@@ -12,9 +12,11 @@ import os
 import sys
 import types
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _hidstub  # noqa: E402, F401
+import hid_guard  # noqa: E402
 
 from providers import steelseries as S  # noqa: E402
 
@@ -429,6 +431,95 @@ class SafetyTests(SteelSeriesTestCase):
         self.assertEqual(prov.poll(), [])
         self.assertEqual([p for p, _ in writes], [b"n7", b"a7"])
         self.assertTrue(any("short/failed write" in line for line in prov.diagnostics()))
+
+    def test_parsers_inventory_clock_read_cap_and_guard_isolation(self):
+        # 1. Parsers reject bool elements, out-of-range ints, and non-sequences.
+        for bad in (
+            None,
+            42,
+            "bad",
+            [0xB0, 0x03, True, 0x03],
+            [0xB0, 0x03, -1, 0x03],
+            [0xB0, 0x03, 256, 0x03],
+            [0xB0, 0x00, 0x00, True, 0x01],
+            [0xB0, 0x00, 0x00, 0x03, 0x03, True, 50],
+            [0xAA, True, 0, 0],
+            [0xD2, True],
+            [0x92, 0x00, True],
+        ):
+            self.assertEqual(S.parse_nova7(bad), (None, False, False))
+            self.assertEqual(S.parse_nova5(bad), (None, False, False))
+            self.assertEqual(S.parse_arctis7_plus(bad), (None, False, False))
+            self.assertEqual(S.parse_gamebuds(bad), (None, False, False))
+            self.assertEqual(S.parse_rival3(bad), (None, False, False))
+            self.assertEqual(S.parse_aerox3(bad), (None, False, False))
+            self.assertEqual(S.parse_rival_pro(bad), (None, False, False))
+
+        # 2. Strict int & path validation blocks bool usage=True, interface_number=False, NUL/blank paths.
+        entries = [
+            entry(0x22A1, 3, 0xFFC0, b"bad\x00path", usage=1),
+            entry(0x22A1, 3, 0xFFC0, b"   ", usage=1),
+            entry(0x22A1, 3, 0xFFC0, b"bool-usage", usage=True),
+            entry(0x12C2, False, 0xFF00, b"bool-iface", usage=1),
+            entry(0x12C2, 0, 0xFF00, b"bad\x00classic", usage=1),
+        ]
+        bus = self.use(entries, {
+            b"bool-usage": answer([0xB0, 0x03, 80, 0x03]),
+            b"bool-iface": answer([0xAA, 0x01, 0, 0x7F, 0]),
+        })
+        self.assertEqual(S.SteelSeriesProvider().poll(), [])
+        self.assertEqual(bus.writes, [])
+
+        # 3. Non-finite monotonic clock and MAX_READS cap prevent spin loops, and non-seq read returns fail closed.
+        read_calls = {"n": 0}
+
+        class SpinDevice:
+            def open_path(self, path):
+                self.path = path
+
+            def write(self, data):
+                return len(data)
+
+            def read(self, n, timeout=None):
+                read_calls["n"] += 1
+                return 12345 if read_calls["n"] == 1 else []
+
+            def close(self):
+                pass
+
+        S.hid.device = SpinDevice
+        S.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: [
+            entry(0x22A1, 3, 0xFFC0, b"n7"),
+            entry(0x12E0, 4, 0xFF00, b"np"),
+        ])
+        with unittest.mock.patch.object(S.time, "monotonic", return_value=0.0):
+            self.assertEqual(S.SteelSeriesProvider().poll(), [])
+        self.assertEqual(read_calls["n"], S.MAX_READS * 2)
+
+        read_calls["n"] = 0
+        with unittest.mock.patch.object(S.time, "monotonic", return_value=float("nan")):
+            self.assertEqual(S.SteelSeriesProvider().poll(), [])
+        self.assertEqual(read_calls["n"], 2)
+
+        # 4. HidWriteBlockedError on one SteelSeries device is isolated so sibling devices still poll.
+        entries2 = [
+            entry(0x22A1, 3, 0xFFC0, b"blocked-n7"),
+            entry(0x1830, 3, 0xFFC0, b"ok-mouse"),
+        ]
+        bus2 = self.use(entries2, {
+            b"blocked-n7": answer([0xB0, 0x03, 50, 0x03]),
+            b"ok-mouse": answer([0xAA, 77, 0, 0]),
+        })
+        orig_open = S.hid_guard.open_device
+
+        def guarded_open(provider_name, allowed_paths=()):
+            if b"blocked-n7" in allowed_paths:
+                raise hid_guard.HidWriteBlockedError("blocked path")
+            return orig_open(provider_name, allowed_paths=allowed_paths)
+
+        with unittest.mock.patch.object(S.hid_guard, "open_device", side_effect=guarded_open):
+            statuses = S.SteelSeriesProvider().poll()
+        self.assertEqual([(s.key, s.level) for s in statuses], [("steelseries:1830", 77)])
 
 
 if __name__ == "__main__":
