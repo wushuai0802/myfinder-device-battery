@@ -7,6 +7,7 @@ import time
 
 import hid
 
+from battery_hid import clamp_timeout_ms
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -22,19 +23,26 @@ DRAIN_TIMEOUT_MS = 40
 MAX_DRAIN_READS = 16
 
 _PARENT = re.compile(
-    r"pnp:usb\\vid_7768&pid_642e(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
-    re.I,
+    r"pnp:usb\\vid_7768&pid_642e(?:&rev_[0-9a-f]{4})?\\[^\\\x00-\x1f\s]{1,256}",
+    re.I | re.ASCII,
 )
 _HARDWARE = re.compile(
     r"vid_7768&pid_642e(?:&rev_[0-9a-f]{4})?&mi_01(?:&col[0-9a-f]{2})?",
-    re.I,
+    re.I | re.ASCII,
 )
 
 
 def _target(info):
-    return (info.get("vendor_id") == VID
-            and info.get("product_id") in PIDS
-            and (info.get("usage_page"), info.get("usage")) == COLLECTION)
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    return (type(vid) is int and vid == VID
+            and type(pid) is int and pid in PIDS
+            and type(up) is int and type(usage) is int
+            and (up, usage) == COLLECTION)
 
 
 def matches_collection(info):
@@ -58,12 +66,16 @@ def matches_collection(info):
 
 
 def reports_proven(info):
-    return all(
-        type(info.get(direction + "_report_length")) is int
-        and info[direction + "_report_length"] == REPORT_BYTES
-        and info.get(direction + "_report_sizes") == {"6": REPORT_BYTES}
-        for direction in ("input", "output")
-    )
+    if not isinstance(info, dict):
+        return False
+    for direction in ("input", "output"):
+        length = info.get(direction + "_report_length")
+        sizes = info.get(direction + "_report_sizes")
+        if (type(length) is not int or length != REPORT_BYTES
+                or not isinstance(sizes, dict) or sizes != {"6": REPORT_BYTES}
+                or type(sizes.get("6")) is not int):
+            return False
+    return True
 
 
 def make_request():
@@ -103,13 +115,18 @@ class AjazzAj179NlpProvider(Provider):
         self._diag = []
 
     def _drain(self, dev):
-        deadline = time.monotonic() + DRAIN_TIMEOUT_MS / 1000
+        start = time.monotonic()
+        deadline = start + DRAIN_TIMEOUT_MS / 1000 if math.isfinite(start) else None
         for _ in range(MAX_DRAIN_READS):
-            if time.monotonic() >= deadline:
-                break
+            if deadline is not None:
+                now = time.monotonic()
+                if not math.isfinite(now) or now >= deadline:
+                    break
             # Positive timeout also bounds bindings where zero selects blocking read.
             if not dev.read(REPORT_BYTES, 1):
                 return True
+            if deadline is None:
+                break
         self._diag.append("input queue did not drain within bounds: nothing sent")
         return False
 
@@ -122,12 +139,20 @@ class AjazzAj179NlpProvider(Provider):
             return None
 
         pending = None
-        deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
+        start = time.monotonic()
+        deadline = start + READ_TIMEOUT_MS / 1000 if math.isfinite(start) else None
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            raw = dev.read(REPORT_BYTES, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
+            if deadline is not None:
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+            else:
+                timeout_ms = READ_TIMEOUT_MS
+            raw = dev.read(REPORT_BYTES, timeout_ms)
             if not raw:
                 break
             status = parse_status(raw)
@@ -138,6 +163,8 @@ class AjazzAj179NlpProvider(Provider):
             notification = parse_notification(raw)
             if notification is not None:
                 pending = notification
+            if deadline is None:
+                break
         if pending is None:
             self._diag.append("no valid battery reply within bounds; connection unknown")
         return pending
@@ -147,7 +174,7 @@ class AjazzAj179NlpProvider(Provider):
         if hid is None:
             return []
         try:
-            inventory = hidlist.enumerate(VID)
+            inventory = hidlist.enumerate(VID) or ()
         except OSError:
             self._diag.append("enumeration failed: nothing sent")
             return []
@@ -168,7 +195,7 @@ class AjazzAj179NlpProvider(Provider):
             return []
 
         result = []
-        for physical, candidates in groups.items():
+        for physical, candidates in sorted(groups.items()):
             if len(candidates) != 1:
                 self._diag.append("ambiguous target collection: nothing sent")
                 continue
@@ -202,13 +229,13 @@ class AjazzAj179NlpProvider(Provider):
                     level_unavailable=not online,
                     unconfirmed=True,
                 ))
-            except (OSError, ValueError):
+            except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                 self._diag.append("battery I/O failed; connection unknown")
             finally:
                 if dev is not None:
                     try:
                         dev.close()
-                    except OSError:
+                    except (OSError, ValueError):
                         self._diag.append("HID handle close failed")
         return result
 
