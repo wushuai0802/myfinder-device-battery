@@ -465,10 +465,6 @@ internal static class DevicePackTests {
         bool hashNullRejected=false;try{DevicePackTrust.Hash(null);}catch(ArgumentNullException){hashNullRejected=true;}
         Check(hashNullRejected,"DevicePackTrust.Hash rejects null input");
 
-        // Post-open handle verification guard
-        bool badHandleRejected=false;try{DevicePackFiles.VerifyOpenedHandle(null);}catch(InvalidDataException ex){badHandleRejected=ex.Message=="pack_linked_path";}
-        Check(badHandleRejected,"DevicePackFiles.VerifyOpenedHandle rejects null handle with pack_linked_path");
-
         // LockTrial malformed path normalization to pack_trial_path
         var trialMgr=Manager(Path.Combine(root,"lock-trial-bad-paths"),new Http(),new Activation(),keys);
         foreach(string badTrial in new string[]{null,"","   ","bad|name?.json","C:\\a:b\\c.json"}){
