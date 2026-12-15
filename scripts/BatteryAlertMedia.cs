@@ -307,6 +307,12 @@ namespace AtkBatteryTray {
             }
         }
 
+        static bool HasRiffWaveHeader(byte[] bytes, int length) {
+            return bytes != null && length >= 12
+                && bytes[0] == (byte)'R' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F' && bytes[3] == (byte)'F'
+                && bytes[8] == (byte)'W' && bytes[9] == (byte)'A' && bytes[10] == (byte)'V' && bytes[11] == (byte)'E';
+        }
+
         static bool TryValidateAndOptionallyReadWav(string path, bool loadAllBytes, out string resolvedPath, out byte[] wavBytes) {
             resolvedPath = null;
             wavBytes = null;
